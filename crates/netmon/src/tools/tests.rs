@@ -18,8 +18,29 @@ fn cx(dir: &std::path::Path) -> ToolCx {
 }
 
 fn tools(dir: &std::path::Path) -> Vec<DynTool> {
-    all(Arc::new(NetmonCtx { data_dir: dir.to_path_buf() }))
+    all(Arc::new(NetmonCtx::new(dir.to_path_buf())))
 }
+
+/// Records forwarded calls; answers as engine `p50`, treats `me` as this engine, cannot reach anything else.
+#[derive(Default)]
+struct MockForward {
+    calls: std::sync::Mutex<Vec<(String, String, Value)>>,
+}
+
+#[async_trait::async_trait]
+impl Forward for MockForward {
+    async fn call(&self, engine: &str, tool: &str, args: Value) -> anyhow::Result<Option<ToolOutput>> {
+        self.calls.lock().unwrap().push((engine.into(), tool.into(), args.clone()));
+        match engine {
+            "me" => Ok(None),
+            "p50" => Ok(Some(output(format!("{tool} on p50"), json!({"args": args}), None, &Default::default()))),
+            _ => anyhow::bail!("not connected"),
+        }
+    }
+}
+
+/// Tools implemented by lane core (the rest are other lanes' stubs until they land).
+const CORE: [&str; 3] = ["net_status", "net_usage", "net_new"];
 
 /// Smallest valid arguments of each tool (its required fields).
 fn minimal(name: &str) -> Value {
@@ -80,33 +101,73 @@ fn enum_arguments_list_their_values() {
 }
 
 #[tokio::test]
-async fn every_stub_answers_not_implemented_with_sources() {
+async fn every_tool_answers_with_sources() {
     let dir = tempfile::tempdir().unwrap();
     for t in tools(dir.path()) {
         let name = t.spec().name;
         let out = ErasedTool::call(&*t, minimal(&name), cx(dir.path())).await.unwrap();
         assert!(!out.is_error, "{name}: {}", out.content);
         let v = out.structured.unwrap();
-        assert_eq!(v["available"], false, "{name}: {v}");
-        let want = if cfg!(target_os = "ios") { "not available on iOS" } else { "not implemented yet" };
-        assert_eq!(v["reason"], want, "{name}: {v}");
-        assert_eq!(v["sources"], json!([]));
-        assert_eq!(v["blind_spots"], json!([]));
-        assert_eq!(out.content, v["reason"].as_str().unwrap());
+        assert!(v["sources"].is_array() && v["blind_spots"].is_array(), "{name}: {v}");
+        if cfg!(target_os = "ios") {
+            assert_eq!(v["reason"], "not available on iOS", "{name}: {v}");
+        } else if CORE.contains(&name.as_str()) {
+            assert_eq!(v["available"], true, "{name}: {v}");
+            assert!(v["card"]["root"].is_string(), "{name} has no card: {v}");
+        } else {
+            assert_eq!(v["available"], false, "{name}: {v}");
+            assert_eq!(v["reason"], "not implemented yet", "{name}: {v}");
+            assert_eq!(out.content, v["reason"].as_str().unwrap());
+        }
     }
 }
 
 #[tokio::test]
-async fn another_engine_is_routed_not_run_here() {
+async fn engine_argument_is_forwarded_without_engine() {
     let dir = tempfile::tempdir().unwrap();
-    let t = &tools(dir.path())[0];
-    let out = ErasedTool::call(&**t, json!({"engine": "p50"}), cx(dir.path())).await.unwrap();
+    let fwd = Arc::new(MockForward::default());
+    let ctx = NetmonCtx { forward: fwd.clone(), ..NetmonCtx::new(dir.path().to_path_buf()) };
+    let tools = all(Arc::new(ctx));
+    let usage = tools.iter().find(|t| t.spec().name == "net_usage").unwrap();
+    let out = ErasedTool::call(&**usage, json!({"engine": "p50", "window": "1h"}), cx(dir.path())).await.unwrap();
+    assert_eq!(out.content, "net_usage on p50");
     let v = out.structured.unwrap();
     assert_eq!(v["engine"], "p50");
+    assert_eq!(v["args"], json!({"window": "1h"}), "engine is not passed on (no second hop)");
+    assert_eq!(fwd.calls.lock().unwrap()[0].0, "p50");
+
+    // This engine's own name runs here.
+    let status = &tools[0];
+    let v = ErasedTool::call(&**status, json!({"engine": "me"}), cx(dir.path())).await.unwrap().structured.unwrap();
+    let here = !cfg!(target_os = "ios");
+    assert_eq!(v["available"], here, "{v}");
+    assert!(v.get("engine").is_none());
+
+    // An unreachable engine is an answer, not a local run.
+    let v = ErasedTool::call(&**status, json!({"engine": "gone"}), cx(dir.path())).await.unwrap().structured.unwrap();
+    assert_eq!(v["available"], false);
+    assert!(v["reason"].as_str().unwrap().contains("could not ask engine `gone`"), "{v}");
     assert_eq!(v["tool"], "net_status");
+
+    // Unset / local never forwards.
+    let n = fwd.calls.lock().unwrap().len();
+    ErasedTool::call(&**status, json!({"engine": "local"}), cx(dir.path())).await.unwrap();
+    ErasedTool::call(&**status, json!({}), cx(dir.path())).await.unwrap();
+    assert_eq!(fwd.calls.lock().unwrap().len(), n);
     assert_eq!(route(Some(" local ")), Route::Local);
     assert_eq!(route(Some("")), Route::Local);
     assert_eq!(route(None), Route::Local);
+}
+
+#[test]
+fn windows_parse() {
+    assert_eq!(window_ms("90s").unwrap(), 90_000);
+    assert_eq!(window_ms("5m").unwrap(), 300_000);
+    assert_eq!(window_ms("24h").unwrap(), 86_400_000);
+    assert_eq!(window_ms("90d").unwrap(), 30 * 86_400_000, "capped at 30 days");
+    assert!(window_ms("5w").is_err());
+    assert!(window_ms("0m").is_err());
+    assert!(window_ms("m").is_err());
 }
 
 #[test]

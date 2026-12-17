@@ -17,11 +17,21 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+# lane core: store, time, `engine` forwarding (251 C5) over the mesh like `engine_logs`.
+agent = { workspace = true }
+chrono = { workspace = true }
+jsonrpsee = { workspace = true }
+platform = { workspace = true }
+rpc-core = { workspace = true }
+rpc-core-macros = { workspace = true }
+rusqlite = "=0.38.0"
+tokio-util = { workspace = true }
 
 [dev-dependencies]
+figment = { workspace = true }
 surface = { workspace = true }
 tempfile = "3"
-tokio-util = { workspace = true }
+replica = { workspace = true }
 
 [lints]
 workspace = true

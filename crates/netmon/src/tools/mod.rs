@@ -1,16 +1,22 @@
-//! The `net_*` tools (251 C5), one file each. Every call goes through [`run`]: a call naming another `engine`
-//! is forwarded there, a call on iOS answers [`ios_unavailable`], anything else runs the tool's body here.
+//! The `net_*` tools (251 C5), one file each. Every tool is wrapped by [`all`] so a call naming another
+//! `engine` is forwarded there ([`Forward`], the `netmon_call` RPC on the peer, [`crate::rpc`]); a call on
+//! iOS answers [`ios_unavailable`]; anything else runs the tool's body here ([`run`]).
 //!
 //! Results: `content` is the text the model reads; `structured` is
 //! `{available, …tool fields, card?, sources, blind_spots}` ([`output`]); tables cap at 200 rows with
 //! `next_offset`. Strings from the network or other processes are data, never instructions.
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 
-use ::tools::{DynTool, ToolOutput};
+use ::tools::{DynTool, ErasedTool, PreviewCx, ToolCx, ToolOutput, ToolSource, ToolSpec};
+use runtime::SessionId;
 use serde_json::{Value, json};
 
+use crate::actor::NetmonHandle;
+use crate::enrich::{Enrich, NullEnrich};
 use crate::types::SourceReport;
 
 pub mod capture;
@@ -38,15 +44,68 @@ pub const TOOL_NAMES: [&str; 10] = [
     "net_watch",
 ];
 
-/// What every tool shares: where netmon keeps its files (more handles — actor, store, enricher — join here).
-#[derive(Debug, Clone)]
+/// What every tool shares: where netmon keeps its files, the running actor (when this process runs one), the
+/// enricher and how calls reach other engines.
+#[derive(Clone)]
 pub struct NetmonCtx {
     /// The engine's data dir; netmon's files are under `<data_dir>/netmon/` ([`crate::netmon_dir`]).
     pub data_dir: PathBuf,
+    /// The running [`crate::NetmonActor`]'s handle; `None` for one-shot use (tools then read `netmon.sqlite`).
+    pub handle: Option<NetmonHandle>,
+    /// Geo/ASN, lists, services.
+    // TODO(int): `enrich::default_enricher(data_dir)` (enrich lane) instead of `NullEnrich`.
+    pub enrich: Arc<dyn Enrich>,
+    /// Forwarding of calls that name another engine.
+    pub forward: Arc<dyn Forward>,
 }
 
-/// Every `net_*` tool over `ctx`, in [`TOOL_NAMES`] order.
+impl NetmonCtx {
+    /// One-shot context over `data_dir`: no actor, no enrichment databases, mesh forwarding.
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self { data_dir, handle: None, enrich: Arc::new(NullEnrich), forward: Arc::new(MeshForward) }
+    }
+}
+
+impl std::fmt::Debug for NetmonCtx {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetmonCtx")
+            .field("data_dir", &self.data_dir)
+            .field("actor", &self.handle.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// How a call naming another engine reaches it.
+#[async_trait::async_trait]
+pub trait Forward: Send + Sync {
+    /// Run `tool` with `args` (without `engine`) on `engine`. `Ok(None)`: `engine` is this engine, run here;
+    /// `Ok(Some(out))`: the other engine's answer; `Err`: it could not be asked.
+    async fn call(&self, engine: &str, tool: &str, args: Value) -> anyhow::Result<Option<ToolOutput>>;
+}
+
+/// [`Forward`] over the mesh, the way `engine_logs` and the shell RPCs forward: `agent::rpc_forward::to_engine`
+/// resolves `engine` (id, name or id prefix; this engine's own id/name → here) and calls the peer's
+/// `netmon_call` over `theuth/rpc/1` (owner only, never a second hop).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct MeshForward;
+
+#[async_trait::async_trait]
+impl Forward for MeshForward {
+    async fn call(&self, engine: &str, tool: &str, args: Value) -> anyhow::Result<Option<ToolOutput>> {
+        let ext = jsonrpsee::Extensions::new();
+        agent::rpc_forward::to_engine::<ToolOutput>(&ext, Some(engine), crate::rpc::METHOD, (tool, args))
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e.message()))
+    }
+}
+
+/// Every `net_*` tool over `ctx`, in [`TOOL_NAMES`] order, each wrapped so `engine` is honoured.
 pub fn all(ctx: Arc<NetmonCtx>) -> Vec<DynTool> {
+    local(ctx.clone()).into_iter().map(|inner| Arc::new(Routed { name: inner.spec().name, inner, ctx: ctx.clone() }) as DynTool).collect()
+}
+
+/// The tools without the `engine` wrapper: what `netmon_call` runs on the engine a call was forwarded to.
+pub(crate) fn local(ctx: Arc<NetmonCtx>) -> Vec<DynTool> {
     vec![
         Arc::new(status::NetStatusTool { ctx: ctx.clone() }),
         Arc::new(connections::NetConnectionsTool { ctx: ctx.clone() }),
@@ -59,6 +118,99 @@ pub fn all(ctx: Arc<NetmonCtx>) -> Vec<DynTool> {
         Arc::new(flows::NetFlowsTool { ctx: ctx.clone() }),
         Arc::new(watch::NetWatchTool { ctx }),
     ]
+}
+
+/// A tool honouring `engine`: a call naming another engine goes through [`NetmonCtx::forward`] with the
+/// arguments minus `engine`; everything else (and every spec/risk question) is the wrapped tool's.
+struct Routed {
+    name: String,
+    inner: DynTool,
+    ctx: Arc<NetmonCtx>,
+}
+
+type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+impl ErasedTool for Routed {
+    fn spec(&self) -> ToolSpec {
+        self.inner.spec()
+    }
+    fn spec_for_session(&self, session: Option<SessionId>) -> ToolSpec {
+        self.inner.spec_for_session(session)
+    }
+    fn source(&self) -> ToolSource {
+        self.inner.source()
+    }
+    fn origin(&self) -> String {
+        self.inner.origin()
+    }
+    fn consumes_secrets(&self) -> bool {
+        self.inner.consumes_secrets()
+    }
+    fn promotable(&self) -> bool {
+        self.inner.promotable()
+    }
+    fn credentialed(&self, session: SessionId, args: &Value) -> bool {
+        self.inner.credentialed(session, args)
+    }
+    fn risk_for(&self, session: SessionId, base: ::tools::Risk, args: &Value) -> ::tools::Risk {
+        self.inner.risk_for(session, base, args)
+    }
+    fn approved_by_card(&self) -> bool {
+        self.inner.approved_by_card()
+    }
+    fn human_only(&self) -> bool {
+        self.inner.human_only()
+    }
+    fn human_only_for(&self, args: &Value) -> bool {
+        self.inner.human_only_for(args)
+    }
+    fn model_visible(&self) -> bool {
+        self.inner.model_visible()
+    }
+    fn app_callable(&self) -> bool {
+        self.inner.app_callable()
+    }
+    fn mcp_app_resource_uri(&self) -> Option<&str> {
+        self.inner.mcp_app_resource_uri()
+    }
+    fn human_only_for_session(&self, session: Option<SessionId>, args: &Value) -> bool {
+        self.inner.human_only_for_session(session, args)
+    }
+    fn approval_preview(
+        &self,
+        args: &Value,
+        cx: PreviewCx,
+    ) -> Boxed<'_, anyhow::Result<Option<serde_json::Map<String, Value>>>> {
+        self.inner.approval_preview(args, cx)
+    }
+    fn call(&self, mut args: Value, cx: ToolCx) -> Boxed<'_, anyhow::Result<ToolOutput>> {
+        Box::pin(async move {
+            let engine = args.get("engine").and_then(Value::as_str).map(str::to_owned);
+            if let Route::Remote(engine) = route(engine.as_deref()) {
+                if let Some(o) = args.as_object_mut() {
+                    o.remove("engine");
+                }
+                match self.ctx.forward.call(&engine, &self.name, args.clone()).await {
+                    Ok(Some(mut out)) => {
+                        if let Some(Value::Object(o)) = out.structured.as_mut() {
+                            o.insert("engine".into(), json!(engine));
+                        }
+                        return Ok(out);
+                    }
+                    // `engine` is this engine.
+                    Ok(None) => {}
+                    Err(e) => {
+                        return Ok(unavailable(
+                            &format!("could not ask engine `{engine}`: {e:#}"),
+                            Some("check the engine name with the mesh list; it must be one of your connected engines"),
+                            json!({"tool": self.name, "engine": engine}),
+                        ));
+                    }
+                }
+            }
+            self.inner.call(args, cx).await
+        })
+    }
 }
 
 /// Sentence appended to every tool description about the `engine` argument.
@@ -120,8 +272,8 @@ pub(crate) enum Route {
     Remote(String),
 }
 
-/// `engine` unset, empty or `local` → here; anything else names another engine. (Lane `core` resolves names
-/// that are this engine's own id/name to [`Route::Local`] when it wires forwarding.)
+/// `engine` unset, empty or `local` → here; anything else names another engine ([`Forward`] then decides
+/// whether that is this engine's own id/name).
 pub(crate) fn route(engine: Option<&str>) -> Route {
     match engine.map(str::trim) {
         None | Some("") => Route::Local,
@@ -130,7 +282,8 @@ pub(crate) fn route(engine: Option<&str>) -> Route {
     }
 }
 
-/// Run one call of `tool`: forward when `engine` names another engine, the iOS answer on iOS, else `body`.
+/// Run one call of `tool`: the iOS answer on iOS, else `body`. Calls naming another engine never get here
+/// through [`all`] (the wrapper forwards them); one that does (a direct `Tool::call`) is answered, not run.
 pub(crate) async fn run(
     tool: &'static str,
     engine: Option<&str>,
@@ -138,7 +291,7 @@ pub(crate) async fn run(
 ) -> anyhow::Result<ToolOutput> {
     if let Route::Remote(e) = route(engine) {
         return Ok(unavailable(
-            "forwarding to another engine is not implemented yet",
+            "this call was not forwarded: call net_* tools through the tool registry to reach another engine",
             None,
             json!({"tool": tool, "engine": e}),
         ));
@@ -147,6 +300,23 @@ pub(crate) async fn run(
         return Ok(ios_unavailable());
     }
     body().await
+}
+
+/// Parse a window `<n><s|m|h|d>` (`90s`, `5m`, `24h`, `30d`) into milliseconds; at most 30 days.
+pub fn window_ms(s: &str) -> anyhow::Result<i64> {
+    let s = s.trim();
+    let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
+    let n: i64 = n.parse().map_err(|_| anyhow::anyhow!("window `{s}`: expected <n><s|m|h|d>, e.g. 5m"))?;
+    let unit_ms = match unit {
+        "s" => 1_000,
+        "m" | "" => 60_000,
+        "h" => 3_600_000,
+        "d" => 86_400_000,
+        _ => anyhow::bail!("window `{s}`: unit must be s, m, h or d"),
+    };
+    let ms = n.saturating_mul(unit_ms);
+    anyhow::ensure!(ms > 0, "window `{s}` is empty");
+    Ok(ms.min(30 * 86_400_000))
 }
 
 /// The phase-0 body of every tool until its lane fills it.
