@@ -509,6 +509,10 @@ gltf = { version = "1.4", default-features = false }
 # on v11.4.0 exposing transport-free `call_tool` / `tool_schemas`; MIT; acadrust is MPL-2.0),
 # gated behind the `cad` feature on `theuth` (default ON for desktop/CLI, OFF for iOS / lightweight).
 cad = { path = "crates/cad" }
+# Email accounts for agents (crates/mail/CONTRACT.md): JMAP via Stalwart's jmap-client (Apache-2.0 OR MIT),
+# IMAP/SMTP behind the same MailBackend trait.
+mail = { path = "crates/mail" }
+jmap-client = { version = "=0.4.5", default-features = false, features = ["async"] }
 maiyulao-cad = { git = "https://github.com/skymoore/maiyulao-cad", rev = "0abc651d2c3d9ccdde52e712f2e8849c4b98acef", default-features = false }
 # SVG & image toolkit (in-process vector/raster creation, verification, export, tracing, animation).
 svg-toolkit = { path = "crates/svg-toolkit" }

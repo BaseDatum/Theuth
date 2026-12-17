@@ -202,6 +202,7 @@ pub const PLUGIN_PROMPT_GROUPS: &[(&str, &[&str])] = &[
     ("dreaming", &["dreaming"]),
     ("environments", &["environments"]),
     ("knowledge", &["knowledge"]),
+    ("mail", &["mail"]),
     ("meeting", &["meetings"]),
     ("plugins", &["plugins"]),
     ("roster", &["roster"]),
@@ -284,6 +285,10 @@ pub fn plugin_meta(plugin: &str) -> (String, String) {
         "cad" => (
             "CAD drawings",
             "Inspecting, querying, measuring, rendering, auditing, diffing, and annotating DWG/DXF drawings.",
+        ),
+        "mail" => (
+            "Email",
+            "Reading, searching, drafting, sending and filing the user's email accounts (JMAP, IMAP/SMTP).",
         ),
         "cells" => (
             "User cells",
