@@ -274,11 +274,11 @@ impl<'d> Program<'d> {
                 let mut k = 0u64;
                 for (_, r) in f.dynamic_relocations().into_iter().flatten() {
                     let object::RelocationFlags::Elf { r_type } = r.flags() else { continue };
-                    if r_type != slot_type {
+                    if r_type != object::elf::RelocationType(slot_type) {
                         continue;
                     }
                     if let RelocationTarget::Symbol(si) = r.target() {
-                        if let Some(n) = f.dynamic_symbol_table().and_then(|t| t.symbol_by_index(si).ok()).and_then(|s| s.name().ok()) {
+                        if let Some(n) = f.dynamic_symbol_table().and_then(|t| object::ObjectSymbolTable::symbol_by_index(&t, si).ok()).and_then(|s| s.name().ok()) {
                             addr_names.insert(plt.address() + header + 16 * k, format!("{}@plt", demangle(n)));
                         }
                     }
