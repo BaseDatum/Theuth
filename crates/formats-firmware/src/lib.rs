@@ -1,7 +1,10 @@
 //! Firmware and embedded formats: ELF/DWARF (plus Mach-O and PE through `object`), Intel HEX,
-//! Motorola S-record, raw binary images, CMSIS SVD, flattened device-tree blobs and VCD/FST waveforms.
+//! Motorola S-record, raw binary images, CMSIS SVD, device trees (blobs and preprocessed
+//! sources) and VCD/FST waveforms.
 
 mod dtb;
+mod dts;
+mod dtspp;
 mod elf;
 mod hexfmt;
 mod mapsvg;
@@ -14,6 +17,7 @@ use serde_json::Value;
 use std::path::Path;
 
 pub use dtb::DtbFormat;
+pub use dts::DtsFormat;
 pub use elf::ElfFormat;
 pub use hexfmt::{BinFormat, IhexFormat, SrecFormat};
 pub use svd::SvdFormat;
@@ -27,6 +31,7 @@ pub fn register(reg: &mut Registry) {
     reg.add(Box::new(BinFormat));
     reg.add(Box::new(SvdFormat));
     reg.add(Box::new(DtbFormat));
+    reg.add(Box::new(DtsFormat));
     reg.add(Box::new(VcdFormat));
     reg.add(Box::new(FstFormat));
     reg.add(Box::new(GhwFormat));

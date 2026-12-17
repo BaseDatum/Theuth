@@ -29,13 +29,16 @@ reqwest = { workspace = true }
 chrono = { workspace = true }
 regex = { workspace = true }
 
+# The local browser tier; off on iOS and in the lite `t` (`browser` feature).
 [target.'cfg(not(target_os = "ios"))'.dependencies]
-browser = { workspace = true }
+browser = { workspace = true, optional = true }
 
 [dev-dependencies]
 wiremock = { workspace = true }
 
 [features]
+default = ["browser"]
+browser = ["dep:browser"]
 ts = ["web/ts"]
 
 [lints]

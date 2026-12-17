@@ -1710,9 +1710,12 @@ fn first_run(data_dir: &Path, config_path: &Path) -> std::io::Result<()> {
         ), // 232
         ("decide.md", decision::tool::DECIDE_SKILL.to_owned()),
         ("double.md", double::tool::DOUBLE_SKILL.to_owned()),
+        #[cfg(feature = "computer")]
         ("native-apps.md", computer::NATIVE_APPS_SKILL.to_owned()),
         ("cells.md", cells::prompt::SKILL.to_owned()), // 171:A1
+        #[cfg(feature = "3d")]
         ("forma.md", theuth_3d::FORMA_SKILL.to_owned()), // 236
+        #[cfg(feature = "svg")]
         ("svg-craft.md", svg_toolkit::SVG_CRAFT_SKILL.to_owned()),
     ] {
         let path = skills.join(name);
@@ -2258,10 +2261,14 @@ async fn run() -> anyhow::Result<()> {
     // FIRST: its obscura isolate lives for the whole process and so fixes V8's shared
     // read-only heap to obscura's snapshot, which js-runtime's isolates (V8's built-in
     // snapshot) can share but not the other way round (see `browser::warmup`).
-    let browser_cfg = config
-        .extract_inner::<browser::BrowserConfig>("browser")
-        .unwrap_or_default();
-    browser::warmup(&browser_cfg);
+    // The lite `t` has no embedded browser and so no eager warmup (design 226 §6).
+    #[cfg(feature = "browser")]
+    {
+        let browser_cfg = config
+            .extract_inner::<browser::BrowserConfig>("browser")
+            .unwrap_or_default();
+        browser::warmup(&browser_cfg);
+    }
     // The documents helper and the app parsers run in-process (crate js-runtime), each bundle on its own
     // thread: initialise V8 and build the first isolate here, on the main thread, also when the browser
     // (and so its warmup) is disabled. Here = synchronously in this future, which `main`'s `block_on`
@@ -2353,16 +2360,22 @@ async fn run() -> anyhow::Result<()> {
             Box::new(environments::EnvironmentsPlugin::new()), // 232
             Box::new(knowledge::KnowledgePlugin),
             Box::new(web::WebPlugin),
+            #[cfg(feature = "browser")]
             Box::new(browser::BrowserPlugin),
             Box::new(scrape::ScrapePlugin),
             Box::new(codeindex::CodeindexPlugin),
+            #[cfg(feature = "browser")]
             Box::new(routes::RoutesPlugin),
+            #[cfg(feature = "computer")]
             Box::new(computer::ComputerPlugin),
             Box::new(artifact::ArtifactPlugin),
+            #[cfg(feature = "svg")]
             Box::new(svg_toolkit::SvgToolkitPlugin),
+            #[cfg(feature = "3d")]
             Box::new(theuth_3d::ThreeDPlugin),
             #[cfg(feature = "cad")]
             Box::new(cad::CadPlugin),
+            Box::new(mail::MailPlugin),
             #[cfg(feature = "formats")]
             Box::new(formats_tools::FormatsPlugin),
             Box::new(app::AppPlugin),
@@ -2523,7 +2536,9 @@ fn rpc_composition(
         a2a::rpc_module(server.clone()),
         app::rpc_module(server.clone()),
         artifact::rpc_module(server.clone()),
+        #[cfg(feature = "browser")]
         browser::rpc_module(server.clone()),
+        mail::rpc_module(server.clone()),
         document::rpc_module(server.clone()),
         decks::rpc_module(server.clone()),
         widgets::rpc_module(server.clone()),
@@ -2535,6 +2550,7 @@ fn rpc_composition(
         sessionsync::rpc_module(server.clone()),
         signal::rpc_module(server.clone()),
         slack::rpc_module(server.clone()),
+        #[cfg(feature = "talk")]
         talk::rpc_module(server.clone()),
         tasks::rpc_module(server.clone()),
         telegram::rpc_module(server.clone()),
@@ -2542,6 +2558,7 @@ fn rpc_composition(
         tools::rpc_module(server.clone()),
         update::rpc_module(server.clone()),
         web::rpc_module(server.clone()),
+        #[cfg(feature = "computer")]
         computer::rpc_module(server.clone()),
         mcp_server::rpc_module(server.clone()),
         codeindex::rpc_module(server.clone()),
@@ -2550,6 +2567,7 @@ fn rpc_composition(
         secrets::rpc_module(server.clone()),
         webprofile::rpc_module(server.clone()),
         plugins::rpc_module(server.clone()),
+        #[cfg(feature = "meeting")]
         meeting::rpc_module(server.clone()),
         dreaming::rpc_module(server.clone()),
         autoresearch::rpc_module(server.clone()),
@@ -2733,16 +2751,22 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         Box::new(environments::EnvironmentsPlugin::new()), // 232
         Box::new(knowledge::KnowledgePlugin),
         Box::new(web::WebPlugin),
+        #[cfg(feature = "browser")]
         Box::new(browser::BrowserPlugin),
         Box::new(scrape::ScrapePlugin),
         Box::new(codeindex::CodeindexPlugin),
+        #[cfg(feature = "browser")]
         Box::new(routes::RoutesPlugin),
+        #[cfg(feature = "computer")]
         Box::new(computer::ComputerPlugin),
         Box::new(artifact::ArtifactPlugin),
+        #[cfg(feature = "svg")]
         Box::new(svg_toolkit::SvgToolkitPlugin),
+        #[cfg(feature = "3d")]
         Box::new(theuth_3d::ThreeDPlugin),
         #[cfg(feature = "cad")]
         Box::new(cad::CadPlugin),
+        Box::new(mail::MailPlugin),
         #[cfg(feature = "formats")]
         Box::new(formats_tools::FormatsPlugin),
         Box::new(app::AppPlugin),
@@ -2795,12 +2819,14 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         Box::new(a2a::A2aPlugin),
         Box::new(update::UpdatePlugin),
         Box::new(voice::VoicePlugin),
+        #[cfg(feature = "talk")]
         Box::new(talk::TalkPlugin),
         Box::new(decision::DecisionPlugin),
         // 126: the owner's double; off unless `double.enabled: true` (a client of the bus, after decision).
         Box::new(double::DoublePlugin),
     ];
     // 58 §6.1: capture backends per OS; `MeetingStatus.supported` says what this host can do.
+    #[cfg(feature = "meeting")]
     plugins.push(Box::new(meeting::MeetingPlugin));
     plugins.push(Box::new(rpc_compose::RpcPlugin {
         implicit: !serve,
@@ -3228,6 +3254,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(feature = "3d")]
     #[test]
     fn first_run_installs_and_registers_forma_builtin_skill() {
         let unique = std::time::SystemTime::now()

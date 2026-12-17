@@ -1,0 +1,92 @@
+// SoC description written for the theuth formats-firmware tests.
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/gpio/gpio.h>
+
+#define SOC_PERIPH(addr) 0x0 (0x10000000 + (addr))
+#define UART_NODE(n, off, irq)						\
+	uart##n: serial@1000##off##000 {					\
+		compatible = "theuth,uart", "ns16550a";			\
+		reg = <SOC_PERIPH(0x##off##000) 0x0 0x1000>;		\
+		interrupts = <GIC_SPI irq IRQ_TYPE_LEVEL_HIGH>;		\
+		clocks = <&clk_apb>;					\
+		status = "disabled";					\
+	}
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	interrupt-parent = <&gic>;
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0>;
+		};
+		cpu1: cpu@1 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <1>;
+		};
+	};
+
+	clk_apb: clock-apb {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <(100 * 1000 * 1000)>;
+	};
+
+	timer {
+		compatible = "arm,armv8-timer";
+		interrupts = <GIC_PPI 13 (GIC_CPU_MASK_SIMPLE(2) | IRQ_TYPE_LEVEL_HIGH)>,
+			     <GIC_PPI 14 (GIC_CPU_MASK_SIMPLE(2) | IRQ_TYPE_LEVEL_HIGH)>;
+	};
+
+	soc: soc {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0x0 0x0 0x0 0x40000000>;
+
+		gic: interrupt-controller@8000000 {
+			compatible = "arm,gic-v3";
+			#interrupt-cells = <3>;
+			interrupt-controller;
+			reg = <0x08000000 0x10000>, <0x080a0000 0xf60000>;
+		};
+
+		periph: bus@10000000 {
+			compatible = "simple-bus";
+			#address-cells = <2>;
+			#size-cells = <2>;
+			ranges = <0x0 0x10000000 0x10000000 0x0 0x1000000>;
+
+			UART_NODE(0, 0, 32);
+			UART_NODE(1, 1, 33);
+
+			gpio0: gpio@10002000 {
+				compatible = "theuth,gpio";
+				reg = <SOC_PERIPH(0x2000) 0x0 0x1000>;
+				gpio-controller;
+				#gpio-cells = <2>;
+			};
+
+			i2c1: i2c@10003000 {
+				compatible = "theuth,i2c";
+				reg = <SOC_PERIPH(0x3000) 0x0 0x1000>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				clocks = <&clk_apb>;
+				status = "disabled";
+			};
+
+			spi0: spi@10004000 {
+				compatible = "theuth,spi";
+				reg = <SOC_PERIPH(0x4000) 0x0 0x1000>;
+				status = "disabled";
+			};
+		};
+	};
+};

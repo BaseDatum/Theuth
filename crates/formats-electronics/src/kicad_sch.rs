@@ -1,8 +1,14 @@
 //! KiCad schematic (`.kicad_sch`, KiCad 6+): hierarchy, components, connectivity (nets), BOM, ERC-style checks,
-//! queries, BOM/netlist export, diff and format-preserving field edits.
+//! queries, schematic rendering (SVG/PNG), BOM/netlist export, visual + connectivity diff and format-preserving
+//! field edits.
 
+#[path = "kicad_sch_render.rs"]
+mod render;
+
+use crate::kicad_pcb::BBox;
 use crate::sexpr::{self, Node};
-use crate::{arg_bool, arg_str, file_stem, natural_cmp, read_text, rows_json, write_csv, write_json};
+use crate::{arg_bool, arg_str, arg_u32, file_stem, natural_cmp, r4, read_text, rows_json, write_csv, write_json, write_svg_png};
+use render::{Mark, MarkShape};
 use formats::{Ctx, FmtError, FormatInfo, Op, OpResult, Output};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -15,9 +21,9 @@ static INFO: FormatInfo = FormatInfo {
     name: "KiCad schematic",
     family: "electronics",
     extensions: &["kicad_sch"],
-    used_for: "KiCad 6+ schematics: hierarchy, components/BOM, nets, ERC-style checks, netlist export, diff, field edits",
-    ops: &[Op::Inspect, Op::Query, Op::Convert, Op::Diff, Op::Edit],
-    convert_to: &["csv", "net", "json"],
+    used_for: "KiCad 6+ schematics: render sheets to SVG/PNG, hierarchy, components/BOM, nets, ERC-style checks, netlist export, visual diff, field edits",
+    ops: &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff, Op::Edit],
+    convert_to: &["svg", "png", "csv", "net", "json"],
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -774,6 +780,299 @@ impl Design {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Rendering
+
+impl Design {
+    /// Instance references of the placed symbols in sheet instance `si` (symbol UUID → reference).
+    fn instance_refs(&self, si: usize) -> HashMap<String, String> {
+        self.comps.iter().filter(|c| c.inst == si).map(|c| (c.uuid.clone(), c.reference.clone())).collect()
+    }
+
+    fn page_of(&self, si: usize) -> String {
+        let p = &self.sheets[si].page;
+        if p.is_empty() { (si + 1).to_string() } else { p.clone() }
+    }
+
+    fn scene(&self, si: usize, page_frame: bool) -> render::Scene {
+        let s = &self.sheets[si];
+        let file = &self.files[s.file];
+        let opts = render::Opts { page_frame, sheet_path: s.name_path.clone(), file_name: file.name(), page: self.page_of(si), pages: self.sheets.len() };
+        render::scene(&file.root, &self.instance_refs(si), &opts)
+    }
+
+    /// Sheet instance chosen by `sel`: a path ("/amp/"), sheet name, page number or file name; None = root.
+    fn pick_sheet(&self, sel: Option<&str>) -> Result<usize, FmtError> {
+        let Some(sel) = sel else { return Ok(0) };
+        let t = sel.trim_matches('/');
+        self.sheets
+            .iter()
+            .position(|s| s.name_path.trim_matches('/') == t || s.name == sel || s.page == sel || self.files[s.file].name() == sel)
+            .ok_or_else(|| FmtError::Args(format!("no sheet {sel:?}; sheets: {}", self.sheet_list())))
+    }
+
+    fn sheet_list(&self) -> String {
+        self.sheets.iter().enumerate().map(|(i, s)| format!("{} (page {})", s.name_path, self.page_of(i))).collect::<Vec<_>>().join(", ")
+    }
+}
+
+type Pt = (i64, i64);
+
+fn pt(p: (f64, f64)) -> Pt {
+    ((p.0 * 1000.0).round() as i64, (p.1 * 1000.0).round() as i64)
+}
+
+fn unpt(p: Pt) -> (f64, f64) {
+    (p.0 as f64 / 1000.0, p.1 as f64 / 1000.0)
+}
+
+fn fmt_pt(p: Pt) -> String {
+    let q = unpt(p);
+    format!("{},{}", crate::f(q.0), crate::f(q.1))
+}
+
+/// Comparable connectivity-drawing items of one sheet.
+#[derive(Default)]
+struct SheetItems {
+    wires: BTreeSet<(Pt, Pt)>,
+    buses: BTreeSet<(Pt, Pt)>,
+    junctions: BTreeSet<Pt>,
+    no_connects: BTreeSet<Pt>,
+    /// (kind, text, anchor).
+    labels: BTreeSet<(String, String, Pt)>,
+    texts: BTreeSet<(String, Pt)>,
+    /// Shown reference → (x, y, rotation, mirror, body box).
+    symbols: BTreeMap<String, (f64, f64, f64, String, BBox)>,
+}
+
+fn sheet_items(root: &Node, sc: &render::Scene) -> SheetItems {
+    let mut it = SheetItems::default();
+    let segs = |n: &Node, out: &mut BTreeSet<(Pt, Pt)>| {
+        let pts: Vec<Pt> = n.get("pts").map(|p| p.all("xy").filter_map(|xy| Some(pt((xy.f64_at(1)?, xy.f64_at(2)?)))).collect()).unwrap_or_default();
+        for w in pts.windows(2) {
+            out.insert(if w[0] <= w[1] { (w[0], w[1]) } else { (w[1], w[0]) });
+        }
+    };
+    for n in root.items() {
+        let at = n.at().map(|(x, y, _)| pt((x, y)));
+        match n.head() {
+            Some("wire") => segs(n, &mut it.wires),
+            Some("bus") => segs(n, &mut it.buses),
+            Some("junction") => it.junctions.extend(at),
+            Some("no_connect") => it.no_connects.extend(at),
+            Some(k @ ("label" | "global_label" | "hierarchical_label" | "directive_label")) => {
+                if let Some(a) = at {
+                    it.labels.insert((k.to_string(), n.str_at(1).unwrap_or("").to_string(), a));
+                }
+            }
+            Some("text") => {
+                if let Some(a) = at {
+                    it.texts.insert((n.str_at(1).unwrap_or("").to_string(), a));
+                }
+            }
+            _ => {}
+        }
+    }
+    for d in &sc.symbols {
+        it.symbols.insert(d.reference.clone(), (d.at.0, d.at.1, d.at.2, d.mirror.clone(), d.bbox));
+    }
+    it
+}
+
+fn pt_box(p: Pt, r: f64) -> BBox {
+    let q = unpt(p);
+    BBox { min: (q.0 - r, q.1 - r), max: (q.0 + r, q.1 + r) }
+}
+
+/// Placement/drawing changes between two renders of the same sheet. Pushes CSV rows and diff marks.
+struct VisualDiff {
+    summary: Value,
+    marks_a: Vec<Mark>,
+    marks_b: Vec<Mark>,
+    changes: usize,
+}
+
+fn sheet_visual_diff(sheet: &str, a: &SheetItems, b: &SheetItems, comp_changed: &BTreeSet<String>, sa: &render::Scene, sb: &render::Scene, rows: &mut Vec<Vec<String>>) -> VisualDiff {
+    let mut marks_a = Vec::new();
+    let mut marks_b = Vec::new();
+    let mut changes = 0;
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut moved = Vec::new();
+    for (r, (x, y, rot, mir, bb)) in &b.symbols {
+        match a.symbols.get(r) {
+            None => {
+                added.push(r.clone());
+                marks_b.push(Mark { shape: MarkShape::Box(*bb), color: render::ADDED, label: format!("+{r}") });
+                rows.push(vec!["symbol_added".into(), r.clone(), sheet.into(), String::new(), format!("{},{} {}°", crate::f(*x), crate::f(*y), crate::f(*rot))]);
+            }
+            Some((x0, y0, rot0, mir0, bb0)) => {
+                let mv = (x - x0).abs() > 1e-4 || (y - y0).abs() > 1e-4;
+                let rt = (rot - rot0).abs() > 1e-4;
+                let mr = mir != mir0;
+                if mv || rt || mr {
+                    let mut kinds = Vec::new();
+                    if mv {
+                        kinds.push("moved");
+                    }
+                    if rt {
+                        kinds.push("rotated");
+                    }
+                    if mr {
+                        kinds.push("mirrored");
+                    }
+                    moved.push(json!({"ref": r, "change": kinds, "from": {"x": r4(*x0), "y": r4(*y0), "rotation": rot0, "mirror": mir0}, "to": {"x": r4(*x), "y": r4(*y), "rotation": rot, "mirror": mir}}));
+                    rows.push(vec![format!("symbol_{}", kinds.join("_")), r.clone(), sheet.into(), format!("{},{} {}° {mir0}", crate::f(*x0), crate::f(*y0), crate::f(*rot0)), format!("{},{} {}° {mir}", crate::f(*x), crate::f(*y), crate::f(*rot))]);
+                    marks_a.push(Mark { shape: MarkShape::Box(*bb0), color: render::CHANGED, label: format!("{r} {}", kinds.join("+")) });
+                    marks_b.push(Mark { shape: MarkShape::Box(*bb), color: render::CHANGED, label: format!("{r} {}", kinds.join("+")) });
+                }
+            }
+        }
+    }
+    for (r, (x, y, rot, _, bb)) in &a.symbols {
+        if !b.symbols.contains_key(r) {
+            removed.push(r.clone());
+            marks_a.push(Mark { shape: MarkShape::Box(*bb), color: render::REMOVED, label: format!("-{r}") });
+            rows.push(vec!["symbol_removed".into(), r.clone(), sheet.into(), format!("{},{} {}°", crate::f(*x), crate::f(*y), crate::f(*rot)), String::new()]);
+        }
+    }
+    changes += added.len() + removed.len() + moved.len();
+    // Field/value changes (from the component diff) on symbols that did not move: highlight them too.
+    let moved_refs: BTreeSet<String> = moved.iter().filter_map(|m| m["ref"].as_str().map(str::to_string)).collect();
+    let mut field_changed = Vec::new();
+    for (side, marks) in [(sa, &mut marks_a), (sb, &mut marks_b)] {
+        for d in &side.symbols {
+            if comp_changed.contains(&d.ref_base) && !moved_refs.contains(&d.reference) {
+                marks.push(Mark { shape: MarkShape::Box(d.bbox), color: render::CHANGED, label: d.reference.clone() });
+                if std::ptr::eq(side, sb) {
+                    field_changed.push(d.reference.clone());
+                }
+            }
+        }
+    }
+    changes += field_changed.len();
+    let mut segs = |name: &str, sa: &BTreeSet<(Pt, Pt)>, sb: &BTreeSet<(Pt, Pt)>, marks_a: &mut Vec<Mark>, marks_b: &mut Vec<Mark>| {
+        let add: Vec<&(Pt, Pt)> = sb.difference(sa).collect();
+        let del: Vec<&(Pt, Pt)> = sa.difference(sb).collect();
+        for s in &add {
+            marks_b.push(Mark { shape: MarkShape::Seg(unpt(s.0), unpt(s.1)), color: render::ADDED, label: String::new() });
+            rows.push(vec![format!("{name}_added"), String::new(), sheet.into(), String::new(), format!("{} - {}", fmt_pt(s.0), fmt_pt(s.1))]);
+        }
+        for s in &del {
+            marks_a.push(Mark { shape: MarkShape::Seg(unpt(s.0), unpt(s.1)), color: render::REMOVED, label: String::new() });
+            rows.push(vec![format!("{name}_removed"), String::new(), sheet.into(), format!("{} - {}", fmt_pt(s.0), fmt_pt(s.1)), String::new()]);
+        }
+        json!({"added": add.len(), "removed": del.len()})
+    };
+    let wires = segs("wire", &a.wires, &b.wires, &mut marks_a, &mut marks_b);
+    let buses = segs("bus", &a.buses, &b.buses, &mut marks_a, &mut marks_b);
+    let mut points = |name: &str, sa: &BTreeSet<Pt>, sb: &BTreeSet<Pt>, marks_a: &mut Vec<Mark>, marks_b: &mut Vec<Mark>| {
+        let add: Vec<Pt> = sb.difference(sa).copied().collect();
+        let del: Vec<Pt> = sa.difference(sb).copied().collect();
+        for p in &add {
+            marks_b.push(Mark { shape: MarkShape::Box(pt_box(*p, 1.0)), color: render::ADDED, label: String::new() });
+            rows.push(vec![format!("{name}_added"), String::new(), sheet.into(), String::new(), fmt_pt(*p)]);
+        }
+        for p in &del {
+            marks_a.push(Mark { shape: MarkShape::Box(pt_box(*p, 1.0)), color: render::REMOVED, label: String::new() });
+            rows.push(vec![format!("{name}_removed"), String::new(), sheet.into(), fmt_pt(*p), String::new()]);
+        }
+        json!({"added": add.iter().map(|p| [unpt(*p).0, unpt(*p).1]).collect::<Vec<_>>(), "removed": del.iter().map(|p| [unpt(*p).0, unpt(*p).1]).collect::<Vec<_>>()})
+    };
+    let junctions = points("junction", &a.junctions, &b.junctions, &mut marks_a, &mut marks_b);
+    let no_connects = points("no_connect", &a.no_connects, &b.no_connects, &mut marks_a, &mut marks_b);
+    let mut labels = |sa: &BTreeSet<(String, String, Pt)>, sb: &BTreeSet<(String, String, Pt)>, marks_a: &mut Vec<Mark>, marks_b: &mut Vec<Mark>| {
+        let add: Vec<&(String, String, Pt)> = sb.difference(sa).collect();
+        let del: Vec<&(String, String, Pt)> = sa.difference(sb).collect();
+        for (k, t, p) in &add {
+            marks_b.push(Mark { shape: MarkShape::Box(pt_box(*p, 1.5)), color: render::ADDED, label: format!("+{t}") });
+            rows.push(vec![format!("{k}_added"), t.clone(), sheet.into(), String::new(), fmt_pt(*p)]);
+        }
+        for (k, t, p) in &del {
+            marks_a.push(Mark { shape: MarkShape::Box(pt_box(*p, 1.5)), color: render::REMOVED, label: format!("-{t}") });
+            rows.push(vec![format!("{k}_removed"), t.clone(), sheet.into(), fmt_pt(*p), String::new()]);
+        }
+        let j = |v: &Vec<&(String, String, Pt)>| v.iter().map(|(k, t, p)| json!({"kind": k, "text": t, "at": [unpt(*p).0, unpt(*p).1]})).collect::<Vec<_>>();
+        json!({"added": j(&add), "removed": j(&del)})
+    };
+    let label_diff = labels(&a.labels, &b.labels, &mut marks_a, &mut marks_b);
+    let text_add = b.texts.difference(&a.texts).count();
+    let text_del = a.texts.difference(&b.texts).count();
+    let count = |v: &Value, k: &str| v[k].as_u64().map(|n| n as usize).unwrap_or_else(|| v[k].as_array().map_or(0, Vec::len));
+    for v in [&wires, &buses, &junctions, &no_connects, &label_diff] {
+        changes += count(v, "added") + count(v, "removed");
+    }
+    changes += text_add + text_del;
+    let summary = json!({
+        "sheet": sheet,
+        "changes": changes,
+        "symbols": {"added": added, "removed": removed, "moved": moved, "fields_changed": field_changed},
+        "wires": wires, "buses": buses, "junctions": junctions, "no_connects": no_connects, "labels": label_diff,
+        "texts": {"added": text_add, "removed": text_del},
+    });
+    VisualDiff { summary, marks_a, marks_b, changes }
+}
+
+/// Visual diff over all sheet instances matched by path; renders the chosen sheet (or the first changed one) as a
+/// before/after pair on one shared extent.
+#[allow(clippy::too_many_arguments)]
+fn visual_diff(ctx: &Ctx, da: &Design, db: &Design, a: &Path, b: &Path, args: &Value, comp_changed: &BTreeSet<String>, rows: &mut Vec<Vec<String>>) -> Result<(Value, Vec<Output>, usize), FmtError> {
+    let mut per_sheet = Vec::new();
+    let mut total = 0;
+    let mut first_changed: Option<(usize, usize)> = None;
+    let mut results: Vec<(usize, usize, render::Scene, render::Scene, VisualDiff)> = Vec::new();
+    for (ia, s) in da.sheets.iter().enumerate() {
+        ctx.check_deadline()?;
+        let Some(ib) = db.sheets.iter().position(|t| t.name_path == s.name_path) else { continue };
+        let sa = da.scene(ia, true);
+        let sb = db.scene(ib, true);
+        let ita = sheet_items(&da.files[s.file].root, &sa);
+        let itb = sheet_items(&db.files[db.sheets[ib].file].root, &sb);
+        let vd = sheet_visual_diff(&s.name_path, &ita, &itb, comp_changed, &sa, &sb, rows);
+        total += vd.changes;
+        if vd.changes > 0 {
+            per_sheet.push(vd.summary.clone());
+            first_changed.get_or_insert((ia, ib));
+        }
+        results.push((ia, ib, sa, sb, vd));
+    }
+    let sheets_removed: Vec<&str> = da.sheets.iter().filter(|s| !db.sheets.iter().any(|t| t.name_path == s.name_path)).map(|s| s.name_path.as_str()).collect();
+    let sheets_added: Vec<&str> = db.sheets.iter().filter(|s| !da.sheets.iter().any(|t| t.name_path == s.name_path)).map(|s| s.name_path.as_str()).collect();
+    total += sheets_removed.len() + sheets_added.len();
+    let (ia, ib) = match arg_str(args, "sheet") {
+        Some(sel) => {
+            let ia = da.pick_sheet(Some(sel))?;
+            let ib = db.sheets.iter().position(|t| t.name_path == da.sheets[ia].name_path).unwrap_or(db.pick_sheet(Some(sel)).unwrap_or(0));
+            (ia, ib)
+        }
+        None => first_changed.unwrap_or((0, 0)),
+    };
+    let width = arg_u32(args, "width", 1600);
+    let mut outputs = Vec::new();
+    let (sa, sb, ma, mb) = match results.iter_mut().position(|r| r.0 == ia && r.1 == ib) {
+        Some(i) => {
+            let r = results.swap_remove(i);
+            (r.2, r.3, r.4.marks_a, r.4.marks_b)
+        }
+        None => (da.scene(ia, true), db.scene(ib, true), Vec::new(), Vec::new()),
+    };
+    let mut frame = render::view_box(&sa, true);
+    frame.union(&render::view_box(&sb, true));
+    let svg_a = render::svg(&sa, frame, true, &ma);
+    let svg_b = render::svg(&sb, frame, true, &mb);
+    outputs.extend(write_svg_png(ctx, &format!("{}-before", file_stem(a)), &svg_a, width, Some("before"))?);
+    outputs.extend(write_svg_png(ctx, &format!("{}-after", file_stem(b)), &svg_b, width, Some("after"))?);
+    let summary = json!({
+        "rendered_sheet": da.sheets[ia].name_path,
+        "changes": total,
+        "sheets_added": sheets_added,
+        "sheets_removed": sheets_removed,
+        "per_sheet": per_sheet,
+        "highlights": "before: removed (red), changed/moved (orange); after: added (green), changed/moved (orange)",
+    });
+    Ok((summary, outputs, total))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Ops
 
 impl formats::Format for KicadSchFormat {
@@ -804,13 +1103,26 @@ impl formats::Format for KicadSchFormat {
                 "exact": {"type": "boolean", "default": false, "description": "Exact (case-sensitive) match instead of case-insensitive substring"},
                 "csv": {"type": "boolean", "default": false, "description": "Always write the rows to a CSV output (written anyway above 50 rows)"}
             }}),
+            Op::Render => json!({"type": "object", "properties": {
+                "sheet": {"type": "string", "description": "Sheet instance to draw: path (\"/\" root, \"/amp/\"), sheet name, page number or sheet file name. Default: root sheet. Errors list the available sheets."},
+                "all_sheets": {"type": "boolean", "default": false, "description": "Render every sheet instance of the hierarchy (one PNG + SVG each, role \"page-<n>\")"},
+                "frame": {"type": "string", "enum": ["page", "content"], "default": "page", "description": "page = whole paper with border and title block (like KiCad's plot); content = crop to the drawn items without the frame (bigger text for small circuits)"},
+                "width": {"type": "integer", "minimum": 64, "maximum": 8192, "default": 1600, "description": "PNG width in pixels"},
+                "hierarchy": {"type": "boolean", "default": true, "description": "Load sub-sheets, so sub-sheet instances can be picked and references are resolved per instance"}
+            }, "description": "Draws symbols from the embedded lib_symbols (graphics, pins with names/numbers, fields) under each placement's rotation/mirror, wires, buses, junctions, no-connects, local/global/hierarchical labels, sheet boxes with pins, notes and the title block, in KiCad's default colours. Writes PNG + SVG."}),
             Op::Convert => json!({"type": "object", "properties": {
                 "table": {"type": "string", "enum": ["bom", "netlist", "components"], "default": "bom",
-                          "description": "For to=csv: bom = KiCad-style grouped BOM (Reference,Value,Datasheet,Footprint,Qty,DNP); netlist = one row per pin (Net,Ref,Pin,PinName,PinType,Sheet); components = one row per part with all fields"}
-            }, "description": "to=csv (see table), net = KiCad s-expression netlist (export version E) for Pcbnew import, json = full design (components, nets, BOM, hierarchy)"}),
+                          "description": "For to=csv: bom = KiCad-style grouped BOM (Reference,Value,Datasheet,Footprint,Qty,DNP); netlist = one row per pin (Net,Ref,Pin,PinName,PinType,Sheet); components = one row per part with all fields"},
+                "sheet": {"type": "string", "description": "For to=svg/png: sheet instance to draw (see render)"},
+                "all_sheets": {"type": "boolean", "default": false, "description": "For to=svg/png: every sheet instance"},
+                "frame": {"type": "string", "enum": ["page", "content"], "default": "page", "description": "For to=svg/png: see render"},
+                "width": {"type": "integer", "default": 1600, "description": "For to=png: width in pixels"}
+            }, "description": "to=svg/png = schematic drawing (same as render), csv (see table), net = KiCad s-expression netlist (export version E) for Pcbnew import, json = full design (components, nets, BOM, hierarchy)"}),
             Op::Diff => json!({"type": "object", "properties": {
-                "hierarchy": {"type": "boolean", "default": true, "description": "Compare whole designs including sub-sheets"}
-            }, "description": "Compares components by reference (added/removed, value/footprint/lib/field changes) and net connectivity (pins joining or leaving each net, renamed nets)."}),
+                "hierarchy": {"type": "boolean", "default": true, "description": "Compare whole designs including sub-sheets"},
+                "sheet": {"type": "string", "description": "Sheet instance to draw as the before/after pair (path, name, page or file). Default: the first sheet with drawing changes, else the root."},
+                "width": {"type": "integer", "minimum": 64, "maximum": 8192, "default": 1600, "description": "Width of the before/after PNGs"}
+            }, "description": "Compares components by reference (added/removed, value/footprint/lib/field changes), net connectivity (pins joining or leaving each net, renamed nets) and the drawing per sheet (symbols added/removed/moved/rotated/mirrored, wires, buses, junctions, no-connects, labels). Writes before/after PNGs on one shared page extent with the changes highlighted, plus a CSV of every change."}),
             Op::Edit => json!({"type": "object", "required": ["ref"], "properties": {
                 "ref": {"type": "string", "description": "Reference designator to edit (every unit of a multi-unit part is changed)"},
                 "value": {"type": "string", "description": "New Value"},
@@ -821,7 +1133,6 @@ impl formats::Format for KicadSchFormat {
                 "out": {"type": "string", "description": "Output path (default <stem>.edited.kicad_sch next to the input)"},
                 "in_place": {"type": "boolean", "default": false, "description": "Overwrite the input"}
             }, "description": "Splices the original text, so the rest of the file stays byte-identical; the result is re-parsed to verify."}),
-            _ => json!({"type": "object"}),
         }
     }
 
@@ -881,7 +1192,6 @@ impl formats::Format for KicadSchFormat {
             "nets": net_list,
             "checks": d.checks(),
             "warnings": d.warnings,
-            "render": "Schematic rendering is not implemented (planned separately); use query/convert for content.",
         });
         Ok(OpResult { summary, outputs: vec![], truncated })
     }
@@ -976,7 +1286,49 @@ impl formats::Format for KicadSchFormat {
         Ok(OpResult { summary: json!({"kind": kind, "count": rows.len(), "rows": out_rows}), outputs, truncated })
     }
 
+    fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
+        let d = load_scoped(ctx, path, args)?;
+        let width = arg_u32(args, "width", 1600);
+        let frame_mode = arg_str(args, "frame").unwrap_or("page");
+        if !matches!(frame_mode, "page" | "content") {
+            return Err(FmtError::Args(format!("frame {frame_mode:?}: use page or content")));
+        }
+        let page_frame = frame_mode == "page";
+        let all = arg_bool(args, "all_sheets", false);
+        let targets: Vec<usize> = if all { (0..d.sheets.len()).collect() } else { vec![d.pick_sheet(arg_str(args, "sheet"))?] };
+        let stem = file_stem(path);
+        let mut outputs = Vec::new();
+        let mut sheets = Vec::new();
+        for si in targets {
+            ctx.check_deadline()?;
+            let sc = d.scene(si, page_frame);
+            let vb = render::view_box(&sc, page_frame);
+            let svg = render::svg(&sc, vb, page_frame, &[]);
+            let s = &d.sheets[si];
+            let name = if si == 0 { stem.clone() } else { format!("{stem}-{}", s.name_path.trim_matches('/').replace('/', "_")) };
+            let role = all.then(|| format!("page-{}", d.page_of(si)));
+            outputs.extend(write_svg_png(ctx, &name, &svg, width, role.as_deref())?);
+            let c = sc.content;
+            sheets.push(json!({
+                "sheet": s.name_path, "page": d.page_of(si), "file": d.files[s.file].name(),
+                "paper": d.files[s.file].root.val("paper"), "page_mm": [sc.page.0, sc.page.1],
+                "content_mm": if c.valid() { json!([r4(c.min.0), r4(c.min.1), r4(c.max.0), r4(c.max.1)]) } else { Value::Null },
+                "symbols_drawn": sc.symbols.len(),
+            }));
+        }
+        let mut summary = json!({"frame": frame_mode, "width_px": width, "rendered": sheets});
+        if !all && d.sheets.len() > 1 {
+            summary["other_sheets"] = json!(d.sheet_list());
+        }
+        Ok(OpResult { summary, outputs, truncated: false })
+    }
+
     fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+        if matches!(to, "svg" | "png") {
+            let r = self.render(ctx, path, args)?;
+            let outputs = r.outputs.into_iter().filter(|o| o.path.extension().and_then(|e| e.to_str()) == Some(to)).collect();
+            return Ok(OpResult { summary: r.summary, outputs, truncated: false });
+        }
         let d = load_design(path, ctx)?;
         let stem = file_stem(path);
         match to {
@@ -1041,7 +1393,7 @@ impl formats::Format for KicadSchFormat {
                 let out = write_json(ctx, &stem, &v)?;
                 Ok(OpResult { summary: json!({"components": comps.len(), "nets": nets.len()}), outputs: vec![out], truncated: false })
             }
-            t => Err(FmtError::Unsupported(format!("convert kicad_sch to {t:?}; use csv, net or json"))),
+            t => Err(FmtError::Unsupported(format!("convert kicad_sch to {t:?}; use svg, png, csv, net or json"))),
         }
     }
 
@@ -1140,18 +1492,21 @@ impl formats::Format for KicadSchFormat {
                 rows.push(vec!["net_added".into(), String::new(), String::new(), String::new(), name.clone()]);
             }
         }
+        let comp_changed: BTreeSet<String> = changed.iter().filter_map(|c| c["ref"].as_str().map(str::to_string)).collect();
+        let (visual, mut outputs, drawing_changes) = visual_diff(ctx, &da, &db, a, b, args, &comp_changed, &mut rows)?;
+        outputs.retain(|o| o.kind != formats::OutputKind::Svg);
         let cap = ctx.max_rows;
         let truncated = added.len() > cap || removed.len() > cap || changed.len() > cap || net_changes.len() > cap;
-        let mut outputs = Vec::new();
         if !rows.is_empty() {
             outputs.push(write_csv(ctx, &format!("{}-vs-{}", file_stem(a), file_stem(b)), &["change", "item", "detail", "before", "after"], &rows)?);
         }
-        let identical = added.is_empty() && removed.is_empty() && changed.is_empty() && net_changes.is_empty() && renamed.is_empty();
+        let identical = added.is_empty() && removed.is_empty() && changed.is_empty() && net_changes.is_empty() && renamed.is_empty() && drawing_changes == 0;
         Ok(OpResult {
             summary: json!({
                 "identical": identical,
                 "components": {"before": ca.len(), "after": cb.len(), "added": cap_vec(added, cap), "removed": cap_vec(removed, cap), "changed": cap_vec(changed, cap)},
                 "nets": {"before": na.len(), "after": nb.len(), "renamed": renamed, "connectivity_changes": cap_vec(net_changes, cap)},
+                "drawing": visual,
             }),
             outputs,
             truncated,

@@ -247,10 +247,14 @@ impl ConfigFlagKey {
                 let c: a2a::config::A2aConfig = config.extract_inner(s).unwrap_or_default();
                 c.enabled
             }
+            #[cfg(feature = "computer")]
             Self::Computer => {
                 let c: computer::ComputerConfig = config.extract_inner(s).unwrap_or_default();
                 c.enabled
             }
+            // Compiled out of this build (the lite `t`): never on.
+            #[cfg(not(feature = "computer"))]
+            Self::Computer => false,
             Self::Double => {
                 let c: double::DoubleConfig = config.extract_inner(s).unwrap_or_default();
                 c.enabled
@@ -259,10 +263,13 @@ impl ConfigFlagKey {
                 let c: web::WebConfig = config.extract_inner(s).unwrap_or_default();
                 c.allow_private_network
             }
+            #[cfg(feature = "browser")]
             Self::BrowserPrivateNetwork => {
                 let c: browser::BrowserConfig = config.extract_inner(s).unwrap_or_default();
                 c.allow_private_network
             }
+            #[cfg(not(feature = "browser"))]
+            Self::BrowserPrivateNetwork => false,
             Self::AgentStatusTool | Self::AgentAutoTitle | Self::AgentSuggestions => {
                 let c: agent::AgentConfig = config.extract_inner(s).unwrap_or_default();
                 match self {

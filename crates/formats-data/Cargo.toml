@@ -15,9 +15,15 @@ parquet = { version = "60.1", default-features = false, features = ["arrow", "sn
 hdf5-pure = "=0.48.0"
 netcdf-reader = { version = "=0.13.0", features = ["netcdf4"] }
 matio-rs = { version = "=2.0.0", default-features = false, features = ["v73"] }
-# Zarr v2/v3. No blosc (C library); gzip, zlib, zstd, crc32c, sharding and transpose codecs.
+# Zarr v2/v3. zarrs' own blosc feature builds C-Blosc, so `src/blosc.rs` registers a pure-Rust Blosc decoder;
+# gzip, zlib, zstd, crc32c, sharding and transpose codecs come from zarrs.
 zarrs = { version = "=0.23.14", default-features = false, features = ["filesystem", "gzip", "zlib", "zstd", "crc32c", "sharding", "transpose", "adler32", "fletcher32"] }
 zarrs_zip = "=0.5.2"
+# Blosc inner codecs, all pure Rust.
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-decode", "checked-decode"] }
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+snap = "1.1"
 png = "0.18"
 base64 = "0.22"
 

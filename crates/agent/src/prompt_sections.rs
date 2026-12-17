@@ -203,6 +203,7 @@ pub const PLUGIN_PROMPT_GROUPS: &[(&str, &[&str])] = &[
     ("environments", &["environments"]),
     ("formats", &["formats"]),
     ("knowledge", &["knowledge"]),
+    ("mail", &["mail"]),
     ("meeting", &["meetings"]),
     ("plugins", &["plugins"]),
     ("roster", &["roster"]),
@@ -286,6 +287,10 @@ pub fn plugin_meta(plugin: &str) -> (String, String) {
             "CAD drawings",
             "Inspecting, querying, measuring, rendering, auditing, diffing, and annotating DWG/DXF drawings.",
         ),
+        "mail" => (
+            "Email",
+            "Reading, searching, drafting, sending and filing the user's email accounts (JMAP, IMAP/SMTP).",
+        ),
         "cells" => (
             "User cells",
             "Writing runnable command cells and runbooks executed directly by the user.",
@@ -316,7 +321,7 @@ pub fn plugin_meta(plugin: &str) -> (String, String) {
         ),
         "formats" => (
             "Engineering file formats",
-            "Inspecting, querying, rendering, converting, diffing, and editing engineering and data files (BIM, piping, CAD, point clouds, GIS, diagrams, data, firmware, network and CAN captures, test data, schedules, P&IDs, electronics).",
+            "Inspecting, querying, rendering, converting, diffing, and editing engineering and data files (BIM, piping, CAD, point clouds, GIS, diagrams, data, firmware, network and CAN captures, test data, schedules, P&IDs, electronics and EDA, simulation meshes and results, PLC and automation, requirements and system models).",
         ),
         "knowledge" => (
             "Knowledge base",

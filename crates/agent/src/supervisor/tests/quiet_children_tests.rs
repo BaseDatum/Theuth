@@ -2199,6 +2199,9 @@
                 .insert((child, t2), "task 2 suppressed findings".into());
             a1.child_finished(child, t2, "end_turn").await;
             assert_eq!(parent_inputs(&a1, p).await.len(), 1);
+            // As `archived_stream_parked_first_life`: no first-life writer
+            // outlives this life.
+            a1.store.close().await;
             (p, child)
         }
 

@@ -15,6 +15,69 @@ use std::path::{Path, PathBuf};
 pub use dbc::DbcFormat;
 pub use logs::{LogFormat, LogKind};
 
+/// A loaded CAN database (DBC) that decodes frame payloads into physical signal values.
+/// Shared with other format crates (MDF bus-logging groups decode through it).
+pub struct CanDb(db::Db);
+
+/// One decoded signal of a frame.
+pub struct DecodedSignal<'a> {
+    pub name: &'a str,
+    pub unit: &'a str,
+    /// Raw integer (or float) value before factor/offset.
+    pub raw: f64,
+    /// Physical value: raw * factor + offset.
+    pub value: f64,
+    /// Value-table label of the raw value, if the DBC defines one.
+    pub label: Option<&'a str>,
+}
+
+/// A frame decoded against its DBC message.
+pub struct DecodedMessage<'a> {
+    /// Index of the message in the database (stable for the life of the `CanDb`).
+    pub index: usize,
+    pub name: &'a str,
+    pub signals: Vec<DecodedSignal<'a>>,
+}
+
+impl CanDb {
+    /// Parse a DBC file.
+    pub fn load(path: &Path) -> Result<Self, FmtError> {
+        db::Db::load(path).map(CanDb)
+    }
+
+    pub fn message_count(&self) -> usize {
+        self.0.msgs.len()
+    }
+
+    pub fn signal_count(&self) -> usize {
+        self.0.signal_count()
+    }
+
+    /// Decode a frame. `extended` = None when the log does not say: the 11-bit id is tried first for ids
+    /// that fit, then the 29-bit one. None when the database has no message with this id.
+    pub fn decode(&self, id: u32, extended: Option<bool>, data: &[u8]) -> Option<DecodedMessage<'_>> {
+        let index = match extended {
+            Some(ext) => self.0.message_index(id, ext)?,
+            None => (id <= 0x7FF)
+                .then(|| self.0.message_index(id, false))
+                .flatten()
+                .or_else(|| self.0.message_index(id, true))?,
+        };
+        let m = &self.0.msgs[index];
+        let signals = db::decode(m, data)
+            .into_iter()
+            .map(|d| DecodedSignal {
+                name: &d.sig.name,
+                unit: &d.sig.unit,
+                raw: d.raw,
+                value: d.value,
+                label: d.label,
+            })
+            .collect();
+        Some(DecodedMessage { index, name: &m.name, signals })
+    }
+}
+
 /// Register every vehicle-bus format.
 pub fn register(reg: &mut Registry) {
     reg.add(Box::new(DbcFormat));

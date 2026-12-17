@@ -635,5 +635,10 @@ use super::*;
             "parked child result must be durably recorded in peer_exchanges"
         );
         assert_eq!(parked_before[0].text, report_body);
+        // The first engine's writers are gone before the second opens the file:
+        // in-flight writes finish, later ones fail, then `first_life` drops the
+        // runtime (an old store's in-process `session_log` seq would collide
+        // with the second store's: UNIQUE seq).
+        store1.close().await;
         (s1, s2, child)
     }

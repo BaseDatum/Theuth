@@ -269,7 +269,8 @@ pub(crate) fn with_test_registry<F: Future>(body: F) -> F::Output {
 /// dead — as after a process exit — before the second `Agents` boots on the
 /// same store. Dropping only the first `Agents` (or killing its actor) left
 /// its session actors running on the shared test runtime, where a turn they
-/// opened raced the second boot's reconciliation (T-769).
+/// opened raced the second boot's reconciliation (T-769). The body closes its
+/// store last, so a write already in flight finishes before the second opens.
 #[cfg(test)]
 pub(crate) fn first_life<F>(body: F) -> F::Output
 where
