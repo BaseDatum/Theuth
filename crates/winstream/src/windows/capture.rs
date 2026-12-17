@@ -539,7 +539,7 @@ fn configure_wgc_session(session: &GraphicsCaptureSession, fps: u32, is_monitor:
     if ApiInformation::IsPropertyPresent(type_name, h!("MinUpdateInterval")).unwrap_or(false) {
         let interval_100ns = (10_000_000i64 / i64::from(fps.clamp(15, 60))).max(1);
         let _ = session.SetMinUpdateInterval(TimeSpan {
-            Duration: interval_100ns,
+            duration: interval_100ns,
         });
     }
 }
