@@ -1630,8 +1630,12 @@ impl State {
             group,
         } = input;
         // 120 §9a: a compiled `.pdf` is sniffed by its compiler; everything else by its bytes/header.
+        // An archive whose name does not say so (`blob.bin`, a bare `.gz` holding a tar) is one by magic.
         let (kind, demoted) = match (kind::of(&name), &content) {
             (Kind::Pdf, Some(_)) => (Kind::Pdf, None),
+            (Kind::File, _) if archive::by_content(&name, body.sniff_bytes()) => {
+                (Kind::Archive, None)
+            }
             (k, _) => sniff::demote(k, body.sniff_bytes(), kind::ext(&name).as_deref()),
         };
         let is_media = matches!(kind, Kind::Video | Kind::Audio | Kind::Image);
@@ -1769,7 +1773,14 @@ impl State {
                     // Headers only, never extracted (35 §3.2); a corrupt archive is
                     // still shown as an Archive, just without a listing.
                     (Kind::Archive, _) => {
-                        match archive::list(&bytes, &name) {
+                        let n = name.clone();
+                        let (bytes, listed) = tokio::task::spawn_blocking(move || {
+                            let listed = archive::list(&bytes, &n);
+                            (bytes, listed)
+                        })
+                        .await
+                        .map_err(|e| format!("{name}: {e}"))?;
+                        match listed {
                             Ok(l) => {
                                 receipt.files = Some(l.total_entries);
                                 listing = Some(l);

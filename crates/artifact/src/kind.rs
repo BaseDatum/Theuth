@@ -13,12 +13,12 @@ pub fn ext(name: &str) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
-/// [`Kind`] from the extension of `name` (`.tar.gz`-style double suffixes
-/// first, then the last extension); unknown → [`Kind::File`].
+/// [`Kind`] from the extension of `name` (archives announced by name first,
+/// see [`crate::archive::named`], then the last extension); unknown → [`Kind::File`].
 /// Never [`Kind::App`]: a `.openui` file shown the ordinary way is inert
 /// text; only a validated [`crate::Commit`] makes an active app (46 §3.2).
 pub fn of(name: &str) -> Kind {
-    if crate::archive::format(name).is_some() {
+    if crate::archive::named(name) {
         return Kind::Archive;
     }
     match ext(name).as_deref() {
@@ -64,11 +64,40 @@ pub fn mime(kind: Kind, name: &str) -> String {
         Kind::Pdf => "application/pdf",
         // `mime_guess` maps `.mmd` to a karaoke format; the diagram type wins.
         Kind::Mermaid => return "text/vnd.mermaid".to_owned(),
-        Kind::Archive => match crate::archive::format(name) {
-            Some(crate::archive::Format::Zip) => "application/zip",
-            Some(crate::archive::Format::Tar) => "application/x-tar",
-            _ => "application/gzip",
-        },
+        Kind::Archive => {
+            return match ext(name).as_deref() {
+                Some("zip" | "whl" | "egg" | "nupkg" | "aar") => "application/zip",
+                Some("jar" | "war" | "ear") => "application/java-archive",
+                Some("apk") => "application/vnd.android.package-archive",
+                Some("vsix") => "application/vsix",
+                Some("xpi") => "application/x-xpinstall",
+                Some("crx") => "application/x-chrome-extension",
+                Some("cbz") => "application/vnd.comicbook+zip",
+                Some("cbr") => "application/vnd.comicbook-rar",
+                Some("kmz") => "application/vnd.google-earth.kmz",
+                Some("tar") => "application/x-tar",
+                Some("gz" | "gzip" | "tgz" | "crate") => "application/gzip",
+                Some("bz2" | "tbz" | "tbz2") => "application/x-bzip2",
+                Some("xz" | "txz") => "application/x-xz",
+                Some("zst" | "tzst") => "application/zstd",
+                Some("lzma" | "tlz") => "application/x-lzma",
+                Some("z" | "taz") => "application/x-compress",
+                Some("7z") => "application/x-7z-compressed",
+                Some("rar") => "application/vnd.rar",
+                Some("cab") => "application/vnd.ms-cab-compressed",
+                Some("deb" | "udeb") => "application/vnd.debian.binary-package",
+                Some("rpm") => "application/x-rpm",
+                Some("cpio") => "application/x-cpio",
+                Some("iso") => "application/x-iso9660-image",
+                Some("xar" | "pkg") => "application/x-xar",
+                Some("lzh" | "lha") => "application/x-lzh-compressed",
+                Some("arj") => "application/x-arj",
+                Some("asar") => "application/x-asar",
+                Some("ar" | "a" | "lib") => "application/x-archive",
+                _ => "application/octet-stream",
+            }
+            .to_owned();
+        }
         Kind::App => return "text/x-openui".to_owned(),
         Kind::Model => {
             return match ext(name).as_deref() {
@@ -338,6 +367,22 @@ mod tests {
         assert_eq!(mime(Kind::Archive, "a.zip"), "application/zip");
         assert_eq!(mime(Kind::Archive, "a.tar"), "application/x-tar");
         assert_eq!(mime(Kind::Archive, "a.tar.gz"), "application/gzip");
+        assert_eq!(of("torch-2.0-py3-none-any.whl"), Kind::Archive);
+        assert_eq!(
+            mime(Kind::Archive, "torch-2.0-py3-none-any.whl"),
+            "application/zip"
+        );
+        assert_eq!(of("Backup.7Z"), Kind::Archive);
+        assert_eq!(
+            mime(Kind::Archive, "Backup.7Z"),
+            "application/x-7z-compressed"
+        );
+        assert_eq!(of("app.jar"), Kind::Archive);
+        assert_eq!(mime(Kind::Archive, "app.jar"), "application/java-archive");
+        assert_eq!(of("serde-1.0.0.crate"), Kind::Archive);
+        assert_eq!(of("dump.gz"), Kind::File);
+        assert_eq!(of("libc.a"), Kind::File);
+        assert_eq!(mime(Kind::Archive, "blob.bin"), "application/octet-stream");
         assert_eq!(of("thread.eml"), Kind::File);
         assert_eq!(of("archive.mbox"), Kind::File);
         assert_eq!(of("outlook.msg"), Kind::File);

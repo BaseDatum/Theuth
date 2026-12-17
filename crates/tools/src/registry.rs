@@ -6911,6 +6911,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<ActorRef<ToolRegistry>> {
         Arc::new(reminder::CancelReminderTool(jobs.clone())),
         Arc::new(fs::ReadFile),
         Arc::new(fs::WriteFile),
+        Arc::new(crate::archive_read::ArchiveExtract),
         Arc::new(fs::ListDir),
         Arc::new(fs::Grep),
         Arc::new(glob::Glob),
