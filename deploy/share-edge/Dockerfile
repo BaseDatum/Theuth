@@ -25,7 +25,7 @@ ARG FEATURES=""
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3-pip \
  && rm -rf /var/lib/apt/lists/* \
- && pip3 install --break-system-packages --no-cache-dir ziglang==0.13.0 cargo-zigbuild==0.24.1
+ && pip3 install --break-system-packages --no-cache-dir ziglang==0.17.1 cargo-zigbuild==0.25.0
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 RUN case "$TARGETARCH" in \
