@@ -108,28 +108,31 @@ function useCompile(source: string, incomplete: boolean): Result | null {
   return state?.key === key ? state.result : null
 }
 
-/** The first error (else the first diagnostic) as `line:col message`. */
-const located = (d: Diag): string => `${d.line}:${d.col} ${d.message}`
+/** A diagnostic as `line:col message` (`file:line:col` outside the fence's own source). */
+const located = (d: Diag): string => `${d.file ? `${d.file}:` : ''}${d.line}:${d.col} ${d.message}`
 
-/** The compile failed: the first diagnostic, its hints, and the source with that line marked behind a toggle. */
+/** The compile failed: the first error, its hints, and the source with that line marked behind a toggle. */
 function TypstError({ source, diags, error }: { source: string; diags: Diag[]; error?: string }) {
   const { running, hasLaterAssistant } = useContext(FenceContext)
   const [open, setOpen] = useScopedDisclosure('source')
   const snap = useSnapshot()
-  const first = diags.find((d) => d.severity === 'error') ?? diags[0]
+  // Warnings (an unknown theme font, say) never explain a failed compile.
+  const errors = diags.filter((d) => d.severity === 'error')
+  const first = errors[0] ?? diags[0]
   const headline = first ? located(first) : (error ?? 'typst compile failed')
+  const marked = first && !first.file ? first.line : 0
   // 164 D3: a channel picture of a broken fence is no picture.
   useEffect(() => {
     snap?.fail(`typst: ${headline}`)
   }, [snap, headline])
   // The reply is still being written or a later one corrects it (250 §4: the agent gets a `<surface_error>`).
   if (running || hasLaterAssistant) return null
-  const others = diags.length - 1
+  const others = errors.length - 1
   return (
     <div data-streamdown="typst-error" role="group" aria-label="typst error" className="my-2 rounded-lg border border-border bg-layer-1 px-3 py-2 text-xs">
       <div className="flex items-baseline gap-2">
         <span className="shrink-0 font-medium text-fg-tertiary">typst</span>
-        <span className="min-w-0 font-mono text-status-danger-fg wrap-anywhere">{headline}</span>
+        <span className="min-w-0 font-mono text-danger wrap-anywhere">{headline}</span>
       </div>
       {first?.hints.map((h, i) => (
         <div key={i} className="mt-1 text-fg-secondary">
@@ -144,8 +147,8 @@ function TypstError({ source, diags, error }: { source: string; diags: Diag[]; e
       </div>
       {open && (
         <pre className="mt-2 max-h-56 overflow-auto rounded-md bg-layer-2 py-2 font-mono text-xs leading-5">
-          {source.split('\n').map((line, i) => (
-            <div key={i} data-marked={first && i + 1 === first.line ? '' : undefined} className={cn('flex px-3', first && i + 1 === first.line && 'bg-status-danger-bg text-status-danger-fg')}>
+          {source.replace(/\n$/, '').split('\n').map((line, i) => (
+            <div key={i} data-marked={i + 1 === marked ? '' : undefined} className={cn('flex px-3', i + 1 === marked && 'bg-danger-bg text-danger')}>
               <span className="mr-3 w-6 shrink-0 text-right text-fg-tertiary select-none">{i + 1}</span>
               <span className="whitespace-pre-wrap wrap-anywhere">{line}</span>
             </div>

@@ -26,7 +26,10 @@ const broken: CompileOutput = {
   ...ok(),
   ok: false,
   pages: [],
-  diagnostics: [{ severity: 'error', message: 'unknown variable: foo', hints: ['did you mean `for`?'], line: 2, col: 4, endLine: 2, endCol: 7 }],
+  diagnostics: [
+    { severity: 'error', message: 'unknown variable: foo', hints: ['did you mean `for`?'], line: 2, col: 4, endLine: 2, endCol: 7 },
+    { severity: 'warning', message: 'unknown font family: x', hints: [], file: 'theme preamble', line: 2, col: 39, endLine: 2, endCol: 40 },
+  ],
 }
 
 let root: Root
@@ -72,6 +75,7 @@ test('a failing compile shows line:col, the hint, and the source with that line 
   const card = host.querySelector('[data-streamdown="typst-error"]')!
   expect(card.textContent).toContain('2:4 unknown variable: foo')
   expect(card.textContent).toContain('hint: did you mean `for`?')
+  expect(card.textContent).not.toContain('more')
   const toggle = [...card.querySelectorAll('button')].find((b) => b.textContent === 'show source')!
   await act(async () => toggle.click())
   expect(card.querySelector('[data-marked]')?.textContent).toBe('2#foo(1)')
