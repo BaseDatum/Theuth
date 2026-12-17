@@ -245,6 +245,9 @@ pub fn units(x: &Exchange) -> Value {
     for (k, v) in found {
         out.insert(k.into(), json!(v.keys().cloned().collect::<Vec<_>>()));
     }
+    if let Some((label, mm)) = geometry_length_unit(x) {
+        out.insert("geometry_length".into(), json!({"unit": label, "mm_per_unit": mm}));
+    }
     out.insert("mesh_output".into(), json!("mm (all geometry is converted to millimetres)"));
     Value::Object(out)
 }
@@ -444,11 +447,22 @@ fn default_deflection(size_mm: Option<f64>) -> f64 {
     size_mm.map(|d| (d / 5000.0).clamp(0.01, 2.0)).unwrap_or(0.05)
 }
 
-/// Bounding-box diagonal of every CARTESIAN_POINT, in mm (scaled by the file's dominant length unit).
+/// Bounding-box diagonal of the B-rep vertices (VERTEX_POINT; every CARTESIAN_POINT when there are none), in mm
+/// (scaled by the file's first length unit). PMI and annotation points are left out where vertices exist.
 pub fn size_mm(x: &Exchange) -> Option<f64> {
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
-    for e in x.entities.values() {
+    let vertex_points: Vec<u64> = x
+        .entities
+        .values()
+        .filter_map(|e| e.records.first().filter(|r| r.name == "VERTEX_POINT").and_then(|r| pref(r.params.get(1))))
+        .collect();
+    let points: Box<dyn Iterator<Item = &stepmesh::p21::Entity>> = if vertex_points.is_empty() {
+        Box::new(x.entities.values())
+    } else {
+        Box::new(vertex_points.iter().filter_map(|id| x.entities.get(id)))
+    };
+    for e in points {
         let Some(r) = e.records.first().filter(|r| r.name == "CARTESIAN_POINT") else { continue };
         let Some(PV::List(c)) = r.params.get(1) else { continue };
         for (i, v) in c.iter().take(3).enumerate() {
@@ -465,17 +479,83 @@ pub fn size_mm(x: &Exchange) -> Option<f64> {
     if !(d > 0.0 && d.is_finite()) {
         return None;
     }
-    let u = units(x);
-    let first = u["length"].get(0).and_then(Value::as_str).unwrap_or("mm");
-    let f = match first {
-        "inch" => 25.4,
-        "foot" => 304.8,
-        "m" => 1000.0,
-        "cm" => 10.0,
-        "µm" => 0.001,
-        _ => 1.0,
-    };
-    Some(d * f)
+    Some(d * geometry_length_unit(x).map(|u| u.1).unwrap_or(1.0))
+}
+
+fn unit_label_mm(x: &Exchange, unit: u64) -> Option<(String, f64)> {
+    let e = x.entities.get(&unit)?;
+    for r in &e.records {
+        match r.name.as_str() {
+            "SI_UNIT" => {
+                let pre = match r.params.first() {
+                    Some(PV::Enum(p)) => p.as_str(),
+                    _ => "",
+                };
+                let f = match pre {
+                    "MILLI" => 1.0,
+                    "CENTI" => 10.0,
+                    "DECI" => 100.0,
+                    "KILO" => 1e6,
+                    "MICRO" => 1e-3,
+                    "NANO" => 1e-6,
+                    _ => 1000.0,
+                };
+                return Some((format!("{}m", si_prefix(pre)), f));
+            }
+            "CONVERSION_BASED_UNIT" => {
+                let name = pstr(r.params.first()).unwrap_or_default().to_ascii_lowercase();
+                let f = match name.as_str() {
+                    "inch" | "in" => 25.4,
+                    "foot" | "ft" => 304.8,
+                    "yard" => 914.4,
+                    "mile" => 1_609_344.0,
+                    "millimetre" | "millimeter" | "mm" => 1.0,
+                    "centimetre" | "centimeter" | "cm" => 10.0,
+                    "metre" | "meter" | "m" => 1000.0,
+                    "micron" | "micrometre" => 1e-3,
+                    _ => return Some((name, f64::NAN)),
+                };
+                return Some((name, f));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Length unit of the representation context most representations use: (label, mm per unit).
+pub fn geometry_length_unit(x: &Exchange) -> Option<(String, f64)> {
+    let contexts: Vec<(u64, u64)> = x
+        .entities
+        .iter()
+        .filter_map(|(&id, e)| {
+            let g = e.records.iter().find(|r| r.name == "GLOBAL_UNIT_ASSIGNED_CONTEXT")?;
+            let PV::List(units) = g.params.first()? else { return None };
+            let len = units.iter().filter_map(|u| pref(Some(u))).find(|u| {
+                x.entities.get(u).is_some_and(|e| e.records.iter().any(|r| r.name == "LENGTH_UNIT"))
+            })?;
+            Some((id, len))
+        })
+        .collect();
+    if contexts.is_empty() {
+        return None;
+    }
+    let mut uses: HashMap<u64, usize> = contexts.iter().map(|(c, _)| (*c, 0)).collect();
+    for e in x.entities.values() {
+        for r in &e.records {
+            if r.name.contains("REPRESENTATION") {
+                for p in &r.params {
+                    if let PV::Ref(id) = p
+                        && let Some(n) = uses.get_mut(id)
+                    {
+                        *n += 1;
+                    }
+                }
+            }
+        }
+    }
+    let (_, unit) = contexts.iter().max_by_key(|(c, _)| (uses[c], std::cmp::Reverse(*c)))?;
+    unit_label_mm(x, *unit).filter(|(_, f)| f.is_finite())
 }
 
 pub fn mesh_schema() -> Value {

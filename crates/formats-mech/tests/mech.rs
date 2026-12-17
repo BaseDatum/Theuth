@@ -99,7 +99,12 @@ fn step_declared_units_listed() {
     let s = fmt(&r, &p, "step").inspect(&c, &p, &json!({"tessellate": false})).unwrap().summary;
     let declared = s["declared_units"]["length"].as_array().unwrap();
     assert!(declared.iter().any(|u| u == "inch"), "{declared:?}");
+    assert_eq!(s["declared_units"]["geometry_length"]["mm_per_unit"], 25.4);
     assert!(s.get("parts").is_none(), "tessellate=false has no part table");
+    // NIST CTC 1 declares mm for geometry (and other units for PMI presentation).
+    let p = fx("nist_ctc_01_asme1_ap242-e1.stp");
+    let s = fmt(&r, &p, "step").inspect(&c, &p, &json!({"tessellate": false})).unwrap().summary;
+    assert_eq!(s["declared_units"]["geometry_length"]["mm_per_unit"], 1.0, "{}", s["declared_units"]);
 }
 
 #[test]
