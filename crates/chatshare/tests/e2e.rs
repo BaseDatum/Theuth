@@ -34,7 +34,11 @@ async fn history_and_streaming() {
     assert_eq!(open.status, 200);
     assert_eq!(open.body["mode"], "observe");
     assert_eq!(open.body["key"], true);
-    assert_eq!(open.body["title"], "Trip");
+    assert_eq!(
+        open.body,
+        json!({"key": true, "mode": "observe"}),
+        "keyed open: no title, id or expiry before the key"
+    );
     let grant = w.join(&s, "Ana", ip(1)).await;
     let (mut g, welcome) = w.guest(&grant, ip(1)).await;
     assert_eq!(welcome["mode"], "observe");

@@ -537,3 +537,95 @@ use super::*;
             "promoted permit-free"
         );
     }
+
+    /// 251 §5: a subagent spawned in a chat-share guest's turn keeps the turn's ceiling, its
+    /// guest deny set and its card rules (cards and questions name the guest; the double
+    /// cannot answer them) after the turn ends, and so does a child it spawns; a guest's turn
+    /// spawns no external agent; the owner's own turn spawns an unlimited child again.
+    #[test]
+    fn a_guest_turns_subagent_keeps_the_ceiling_deny_set_and_card_rules() {
+        crate::with_test_registry(async {
+            let reg_dir = crate::test_dir("guest-spawn-reg");
+            let reg = tools::registry::start(&runtime::Runtime::new(
+                figment::Figment::new(),
+                reg_dir.path().to_path_buf(),
+            ))
+            .await
+            .unwrap();
+            let (_scratch, mut a) = crate::supervisor::tests::agents_with(true).await;
+            std::sync::Arc::make_mut(&mut a.cfg).subagents.max_depth = 2;
+            let (chat, _) = a.session(None, None, None, (None, None)).await.unwrap();
+            let agents = <Agents as kameo::actor::Spawn>::spawn(a);
+            let spawn = |parent, agent: Option<&str>| crate::supervisor::SpawnChild {
+                parent,
+                name: Some(format!("x{}", uuid::Uuid::now_v7())),
+                role: None,
+                task: "look around".into(),
+                agent: agent.map(str::to_owned),
+                cwd: None,
+                model: None,
+                effort: None,
+                cap: None,
+                skills: Vec::new(),
+                call_id: String::new(),
+                progress: true,
+            };
+            let ana = tools::ChatGuest {
+                share: "cs_1".into(),
+                guest: "g_0a1b2c3d".into(),
+                name: "Ana".into(),
+            };
+            // The guest's turn, as `set_guest_limits` installs it.
+            tools::set_turn_guest(chat, Some(ana.clone())).await.unwrap();
+            reg.ask(tools::SetTurnCap {
+                session: chat,
+                cap: Some(tools::Risk::ReadOnly),
+            })
+            .await
+            .unwrap();
+            reg.ask(tools::SetTurnDeny {
+                session: chat,
+                tools: Some(tools::guest_turn_deny()),
+            })
+            .await
+            .unwrap();
+            let e = agents.ask(spawn(chat, Some("claude"))).await.unwrap_err();
+            assert!(e.to_string().contains("spawns only theuth subagents"), "{e}");
+            let (_, child, _) = agents.ask(spawn(chat, None)).await.unwrap();
+            // The turn ends: its own limits go, the child's stay.
+            tools::set_turn_guest(chat, None).await.unwrap();
+            reg.ask(tools::SetTurnCap {
+                session: chat,
+                cap: None,
+            })
+            .await
+            .unwrap();
+            reg.ask(tools::SetTurnDeny {
+                session: chat,
+                tools: None,
+            })
+            .await
+            .unwrap();
+            let (_, grandchild, _) = agents.ask(spawn(child, None)).await.unwrap();
+            let probe = vec!["secret_show".to_owned(), "vault_list".into(), "chat_share".into(), "read_file".into()];
+            for s in [child, grandchild] {
+                assert_eq!(
+                    reg.ask(tools::EffectiveCap(s)).await.unwrap(),
+                    Some(tools::Risk::ReadOnly),
+                    "the guest's ceiling"
+                );
+                assert_eq!(
+                    reg.ask(tools::Allowlisted(s, probe.clone())).await.unwrap(),
+                    ["read_file"],
+                    "the guest's deny set"
+                );
+                assert_eq!(tools::guest_of(s).await.unwrap(), Some(ana.clone()), "card rules");
+            }
+            // The owner's chat is the owner's again, and so is its next child.
+            assert_eq!(tools::guest_of(chat).await.unwrap(), None);
+            let (_, owners, _) = agents.ask(spawn(chat, None)).await.unwrap();
+            assert_eq!(reg.ask(tools::EffectiveCap(owners)).await.unwrap(), None);
+            assert_eq!(reg.ask(tools::Allowlisted(owners, probe.clone())).await.unwrap(), probe);
+            assert_eq!(tools::guest_of(owners).await.unwrap(), None);
+        });
+    }

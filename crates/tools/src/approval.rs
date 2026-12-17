@@ -166,13 +166,56 @@ pub struct ChatGuest {
 }
 
 /// `ask` → `()` (251 §5): the chat-share guest whose turn runs in `session` now; `None` when it
-/// ends. Approvals the session raises meanwhile carry it as `requested_by`.
+/// ends. Approvals and `ask_user` questions the session raises meanwhile carry it
+/// (`requested_by`) and answer only to a human.
 #[derive(Clone, Debug)]
 pub struct SetTurnGuest {
     /// The shared chat.
     pub session: SessionId,
     /// The guest; `None` clears.
     pub guest: Option<ChatGuest>,
+}
+
+/// `ask` → `()` (251 §5): `session` is a subagent a chat-share guest's turn spawned (or one
+/// below it), for its whole life: its approvals and `ask_user` questions name the guest and
+/// answer only to a human, as the turn's own do.
+#[derive(Clone, Debug)]
+pub struct SetSubagentGuest {
+    /// The subagent.
+    pub session: SessionId,
+    /// The guest whose turn spawned it.
+    pub guest: ChatGuest,
+}
+
+/// `ask` → `Option<ChatGuest>` (251 §5): the chat-share guest `session` acts for now — its
+/// running guest turn's ([`SetTurnGuest`]) or, for a subagent a guest turn spawned, that
+/// turn's guest ([`SetSubagentGuest`]).
+#[derive(Clone, Copy, Debug)]
+pub struct GuestOf(pub SessionId);
+
+/// 251 §5: who a session acts for, as the approval and ask actors each keep it.
+#[derive(Default)]
+pub(crate) struct Guests {
+    turn: HashMap<SessionId, ChatGuest>,
+    subagent: HashMap<SessionId, ChatGuest>,
+}
+
+impl Guests {
+    /// The guest `session` acts for: its guest turn's, else its spawning guest turn's.
+    pub(crate) fn of(&self, session: SessionId) -> Option<&ChatGuest> {
+        self.turn.get(&session).or_else(|| self.subagent.get(&session))
+    }
+
+    pub(crate) fn set_turn(&mut self, m: SetTurnGuest) {
+        match m.guest {
+            Some(g) => self.turn.insert(m.session, g),
+            None => self.turn.remove(&m.session),
+        };
+    }
+
+    pub(crate) fn set_subagent(&mut self, m: SetSubagentGuest) {
+        self.subagent.insert(m.session, m.guest);
+    }
 }
 
 /// Why a call is always ask (219 §2.2, 221 D10): it raises a card even with approvals off,
@@ -491,8 +534,8 @@ pub struct Approval {
     honoured: HashMap<(SessionId, String), (Decision, bool, Option<Answerer>)>,
     /// 109 §6.1: the journal seam the `questions` rows go through.
     pub(crate) journal: Arc<dyn Journal>,
-    /// 251 §5: sessions running a chat-share guest's turn ([`SetTurnGuest`]).
-    turn_guest: HashMap<SessionId, ChatGuest>,
+    /// 251 §5: who each session acts for ([`SetTurnGuest`], [`SetSubagentGuest`]).
+    guests: Guests,
 }
 
 impl Approval {
@@ -504,7 +547,7 @@ impl Approval {
             pending: HashMap::new(),
             honoured: HashMap::new(),
             journal: Arc::new(crate::NoopJournal),
-            turn_guest: HashMap::new(),
+            guests: Guests::default(),
         }
     }
 
@@ -595,7 +638,7 @@ impl Approval {
         // 219 §2.3: the stored answer of a call that is always ask or reads secrets counts only
         // if a human gave it; otherwise it is dropped and the card is raised. 251 §5: so does
         // the stored answer of a call a chat-share guest's turn raised.
-        let guest_turn = self.turn_guest.contains_key(&m.session);
+        let guest_turn = self.guests.of(m.session).is_some();
         if let Some((decision, dismissed, _)) = m
             .call_id
             .as_ref()
@@ -633,7 +676,7 @@ impl Approval {
             secret_reads: m.secret_reads,
             root_session: m.root_session,
             deadline_ms,
-            requested_by: self.turn_guest.get(&m.session).cloned(),
+            requested_by: self.guests.of(m.session).cloned(),
         };
         let row = QuestionRow {
             id: id.0.to_string(),
@@ -805,24 +848,68 @@ impl Message<SetTurnGuest> for Approval {
     type Reply = ();
 
     async fn handle(&mut self, m: SetTurnGuest, _: &mut Context<Self, Self::Reply>) {
-        match m.guest {
-            Some(g) => self.turn_guest.insert(m.session, g),
-            None => self.turn_guest.remove(&m.session),
-        };
+        self.guests.set_turn(m);
     }
 }
 
-/// [`SetTurnGuest`] on the registered approval actor; `Ok` when none runs (no card can be
-/// raised then).
+impl Message<SetSubagentGuest> for Approval {
+    type Reply = ();
+
+    async fn handle(&mut self, m: SetSubagentGuest, _: &mut Context<Self, Self::Reply>) {
+        self.guests.set_subagent(m);
+    }
+}
+
+impl Message<GuestOf> for Approval {
+    type Reply = Option<ChatGuest>;
+
+    async fn handle(&mut self, m: GuestOf, _: &mut Context<Self, Self::Reply>) -> Option<ChatGuest> {
+        self.guests.of(m.0).cloned()
+    }
+}
+
+/// [`SetTurnGuest`] on the registered approval and ask actors; `Ok` for one that does not run
+/// (no card can be raised there).
 pub async fn set_turn_guest(session: SessionId, guest: Option<ChatGuest>) -> Result<(), String> {
-    let Ok(Some(approval)) = kameo::actor::ActorRef::<Approval>::lookup(crate::APPROVAL_ACTOR)
-    else {
-        return Ok(());
-    };
-    approval
-        .ask(SetTurnGuest { session, guest })
-        .await
-        .map_err(|e| format!("turn guest: {e}"))
+    let m = SetTurnGuest { session, guest };
+    if let Ok(Some(approval)) = kameo::actor::ActorRef::<Approval>::lookup(crate::APPROVAL_ACTOR) {
+        approval
+            .ask(m.clone())
+            .await
+            .map_err(|e| format!("turn guest: {e}"))?;
+    }
+    if let Ok(Some(ask)) = kameo::actor::ActorRef::<crate::AskUser>::lookup(crate::ASK_ACTOR) {
+        ask.ask(m).await.map_err(|e| format!("turn guest: {e}"))?;
+    }
+    Ok(())
+}
+
+/// [`SetSubagentGuest`] on the registered approval and ask actors; `Ok` for one that does not
+/// run.
+pub async fn set_subagent_guest(session: SessionId, guest: ChatGuest) -> Result<(), String> {
+    let m = SetSubagentGuest { session, guest };
+    if let Ok(Some(approval)) = kameo::actor::ActorRef::<Approval>::lookup(crate::APPROVAL_ACTOR) {
+        approval
+            .ask(m.clone())
+            .await
+            .map_err(|e| format!("subagent guest: {e}"))?;
+    }
+    if let Ok(Some(ask)) = kameo::actor::ActorRef::<crate::AskUser>::lookup(crate::ASK_ACTOR) {
+        ask.ask(m).await.map_err(|e| format!("subagent guest: {e}"))?;
+    }
+    Ok(())
+}
+
+/// [`GuestOf`] on the registered approval actor. `Err` when it cannot answer (a caller that
+/// gates on it fails closed); `Ok(None)` when none runs.
+pub async fn guest_of(session: SessionId) -> Result<Option<ChatGuest>, String> {
+    match kameo::actor::ActorRef::<Approval>::lookup(crate::APPROVAL_ACTOR) {
+        Ok(Some(approval)) => approval
+            .ask(GuestOf(session))
+            .await
+            .map_err(|e| format!("guest of: {e}")),
+        _ => Ok(None),
+    }
 }
 
 impl Message<Dismiss> for Approval {

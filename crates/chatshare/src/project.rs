@@ -1223,6 +1223,35 @@ mod tests {
         assert_eq!(p.guests_waiting(), 0);
     }
 
+    /// A guest's input the agent withdraws (owner's withdraw, a draining Stop, a batch that
+    /// never opened) frees its share queue slot and is acked `rejected` to that guest.
+    #[test]
+    fn withdrawn_guest_input_frees_its_slot() {
+        let session = SessionId::new();
+        let mut p = Projector::new(Scrubber {
+            session,
+            strip: vec![],
+        });
+        let (input, client) = (uuid::Uuid::now_v7(), uuid::Uuid::new_v4());
+        p.guest_input(input, client, "g_1".into(), "Ana".into(), "hi".into());
+        assert_eq!(p.guests_waiting(), 1);
+        let (out, fx) = p.agent(
+            &ev(serde_json::json!({"type": "InputWithdrawn", "session": session, "id": input})),
+            Instant::now(),
+            &mut none,
+        );
+        assert!(out.is_empty());
+        assert_eq!(
+            fx,
+            vec![Effect::Sent {
+                guest: "g_1".into(),
+                client,
+                state: "rejected"
+            }]
+        );
+        assert_eq!(p.guests_waiting(), 0, "the slot is free again");
+    }
+
     /// The share's token split across deltas never streams half-way: its prefix is held back
     /// until the rest decides; a tail that is no prefix of anything is not held.
     #[test]

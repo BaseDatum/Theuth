@@ -2811,7 +2811,9 @@ impl Session {
     /// Remove every queued input matching `pick` and release it (50 §8): a
     /// peer exchange's ticket through [`PeerIntakeFailed`] (its row
     /// suppressed only when `suppress`; a cancelled task's rows are the task
-    /// owner's to settle), a harness input's through [`InputDropped`].
+    /// owner's to settle), a harness input's through [`InputDropped`]. 251 §5: a
+    /// chat-share guest's input is also `InputWithdrawn`, so its share frees the guest's
+    /// queue slot.
     async fn drop_queued(&self, pick: impl Fn(&Input) -> bool, reason: &str, suppress: bool) {
         let dropped: Vec<Queued> = {
             let mut queue = self.shared.steer.lock().unwrap_or_else(|p| p.into_inner());
@@ -2821,7 +2823,7 @@ impl Session {
             *queue = keep;
             drop
         };
-        for (_, input) in &dropped {
+        for (id, input) in &dropped {
             match (&input.peer, input.ticket) {
                 (Some(p), _) => {
                     refuse_peer(
@@ -2842,6 +2844,15 @@ impl Session {
                     .await;
                 }
                 (None, None) => {}
+            }
+            if let (Some(id), Some(_)) = (id, &input.guest) {
+                self.shared
+                    .rt
+                    .publish(AgentEvent::InputWithdrawn {
+                        session: self.shared.id,
+                        id: *id,
+                    })
+                    .await;
             }
         }
     }
@@ -2948,6 +2959,8 @@ impl Session {
         task.endless_start().await;
         let mut inputs = inputs.into_iter();
         let mut ids = Vec::new();
+        // 251 §5: guest inputs of the batch, withdrawn if none of it opens the turn.
+        let mut guest_ids = Vec::new();
         let mut texts = Vec::new();
         let mut opened = false;
         let mut channel = None;
@@ -2964,6 +2977,9 @@ impl Session {
             let from_other = foreign(&input);
             let direct = direct_user_input(&input);
             ids.extend(id);
+            if input.guest.is_some() {
+                guest_ids.extend(id);
+            }
             if task.take_input(input).await {
                 owner &= !from_other;
                 pin_batch &= direct;
@@ -2980,6 +2996,17 @@ impl Session {
             }
         }
         if !opened {
+            // 251 §5: a guest's input that never entered the context is withdrawn, so its
+            // share frees the guest's queue slot.
+            for id in guest_ids {
+                self.shared
+                    .rt
+                    .publish(AgentEvent::InputWithdrawn {
+                        session: self.shared.id,
+                        id,
+                    })
+                    .await;
+            }
             if self.scope.cap.is_some()
                 && let Err(e) = set_turn_limits(self.shared.id, None, None).await
             {
@@ -26271,6 +26298,80 @@ mod tests {
                 "the guest cannot close the wrapper or forge a sender: {text}"
             );
             assert_eq!(text.matches("</message>").count(), 1, "{text}");
+            release.notify_waiters();
+            actor.kill();
+        });
+    }
+
+    /// 251 §5: a queued guest message the session discards (a draining Stop) is
+    /// `InputWithdrawn`, so its share frees the guest's queue slot instead of holding it until
+    /// the share ends.
+    #[test]
+    fn a_dropped_guest_message_is_withdrawn() {
+        crate::with_test_registry(async {
+            use kameo::actor::Spawn as _;
+
+            let scratch = crate::test_dir("guest-drop");
+            let dir = scratch.path();
+            tools::registry::start(&Runtime::new(figment::Figment::new(), dir.to_path_buf()))
+                .await
+                .unwrap();
+            let store = Store::open_memory().await.unwrap();
+            let id = SessionId::new();
+            store
+                .create_session(id, "fake/m", None, None, None)
+                .await
+                .unwrap();
+            let (base_url, hits, release) = fake_openai_blocking_first().await;
+            let (sess, mut rx) = gateway_session(dir, store.clone(), id, base_url).await;
+            let actor = Session::spawn_with_mailbox(sess, runtime::subscriber_mailbox());
+            // The owner's turn holds the session.
+            actor.tell(plain_input("owner words")).await.unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while hits.load(Ordering::SeqCst) == 0 && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(hits.load(Ordering::SeqCst), 1, "the owner's turn reached the model");
+            let input = InputId::new();
+            actor
+                .ask(GuestTurnInput {
+                    id: input,
+                    guest: crate::ChatGuest {
+                        share: "share-1".into(),
+                        guest: "g_0a1b2c3d".into(),
+                        name: "Ana".into(),
+                    },
+                    text: "hi".into(),
+                    files: Vec::new(),
+                    ceiling: tools::Risk::ReadOnly,
+                    ticket: InputTicket { id: 1, epoch: 0 },
+                })
+                .await
+                .unwrap();
+            actor
+                .ask(CancelTurn {
+                    keep: None,
+                    drain_queue: true,
+                    hold_queue: false,
+                })
+                .await
+                .unwrap();
+            let (mut queued, mut withdrawn) = (false, false);
+            let mut seen = Vec::new();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while tokio::time::Instant::now() < deadline && !withdrawn {
+                match tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
+                    Ok(Some(AgentEvent::InputQueued { id: i, .. })) if i == input => queued = true,
+                    Ok(Some(AgentEvent::InputWithdrawn { id: i, .. })) if i == input => withdrawn = true,
+                    Ok(Some(AgentEvent::InputInjected { id: i, .. })) if i == input => {
+                        panic!("the dropped guest message entered a turn")
+                    }
+                    Ok(Some(ev)) => seen.push(format!("{ev:?}")),
+                    Ok(None) => panic!("event bus closed"),
+                    Err(_) => {}
+                }
+            }
+            assert!(queued && withdrawn, "{seen:?}");
             release.notify_waiters();
             actor.kill();
         });

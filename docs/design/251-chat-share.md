@@ -674,6 +674,14 @@ Guests also get a fixed deny set regardless of ceiling: every tool in the `secre
 categories plus `chat_share*`. This is a new `SetTurnDeny{session, tools: Vec<String>}` in
 `registry.rs`, which is turn-scoped and cleared with the cap. Lane 1 owns it.
 
+Subagents (desk decision, as built): a subagent spawned in a guest turn keeps the turn's limits for
+its whole life, after the turn ends, and so does every child below it. It takes the ceiling as its
+own `SetCap` (`EffectiveCap`, as for contact turns) and the deny set as its own `SetDeny`
+(`EffectiveDeny` = the turn's `SetTurnDeny` plus any ancestor's `SetDeny`; inherited down
+`parents`). Its cards and questions name the guest (`tools::SetSubagentGuest`) and answer only to
+a human. A guest turn spawns no external harness or remote agent (`spawns only theuth
+subagents`): neither would enforce the deny set.
+
 ### Approvals
 
 Approvals always go to the owner. A guest turn's `ApprovalRequested` is the normal event, and every
@@ -689,6 +697,10 @@ see `approval_wait` only.
 - As built: the agent tells the approval actor the turn's guest (`tools::SetTurnGuest`, set with the
   cap at the guest turn's start, cleared with it); every card the session raises meanwhile carries
   `requested_by`. A stored answer replayed for such a call (109 §6.2) counts only if a human gave it.
+- `ask_user` follows the same rule: a question raised in a guest turn, or by a subagent it
+  spawned, answers only to a human. `AnswerAskBy{by: Double}` is refused and the question stays
+  pending for the owner. The ask actor learns the guest the same way (`SetTurnGuest`,
+  `SetSubagentGuest`).
 
 ### Concurrency
 
@@ -701,6 +713,10 @@ The existing scoped-turn rules apply unchanged (`TurnScope::admits`, `loop_.rs#L
 - Several guests' inputs on one share share a scope, so they may batch into one guest turn.
 
 Inputs from different shares do not share a turn.
+
+A guest input the session drops without running it (a draining Stop, or a batch where no input
+opened the turn) is published as `InputWithdrawn`. The share then acks `rejected` to the guest and
+frees its queue slot, instead of holding it until the share ends.
 
 ### Observe mode
 

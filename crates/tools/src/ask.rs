@@ -191,13 +191,14 @@ enum Verdict {
     LeftToAgent,
 }
 
-/// A waiting tool call: its session, questions, journal row and where its
-/// answers go.
+/// A waiting tool call: its session, questions, journal row, where its
+/// answers go, and whether a chat-share guest's turn (or a subagent one spawned) asked it.
 struct Waiter {
     session: SessionId,
     questions: Vec<Question>,
     row: QuestionRow,
     tx: oneshot::Sender<Verdict>,
+    guest: bool,
 }
 
 /// The ask actor.
@@ -208,6 +209,8 @@ pub struct AskUser {
     pending: HashMap<AskId, Waiter>,
     /// 109 §6.1: the journal seam the `questions` rows go through.
     pub(crate) journal: Arc<dyn Journal>,
+    /// 251 §5: who each session acts for (`SetTurnGuest`, `SetSubagentGuest`).
+    guests: crate::approval::Guests,
 }
 
 impl AskUser {
@@ -218,6 +221,7 @@ impl AskUser {
             timeout,
             pending: HashMap::new(),
             journal: Arc::new(crate::NoopJournal),
+            guests: crate::approval::Guests::default(),
         }
     }
 
@@ -292,6 +296,7 @@ impl AskUser {
                 .await;
         }
         let (atx, arx) = oneshot::channel();
+        let guest = self.guests.of(session).is_some();
         self.pending.insert(
             id,
             Waiter {
@@ -299,6 +304,7 @@ impl AskUser {
                 questions: questions.clone(),
                 row,
                 tx: atx,
+                guest,
             },
         );
         let rt = self.rt.clone();
@@ -446,8 +452,35 @@ impl Message<AnswerAsk> for AskUser {
 impl Message<AnswerAskBy> for AskUser {
     type Reply = Option<SessionId>;
 
+    /// 251 §5: a question a chat-share guest's turn (or a subagent it spawned) asked answers
+    /// only to a human, as its approval cards do: the double is refused (`None`) and the
+    /// question stays pending for the owner.
     async fn handle(&mut self, m: AnswerAskBy, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        if m.by != Answerer::Human && self.pending.get(&m.id).is_some_and(|w| w.guest) {
+            tracing::warn!(id = ?m.id, by = ?m.by, "refused: a guest turn's question answers only to a human");
+            return None;
+        }
         self.answer(m.id, Some(m.answers), m.by).await
+    }
+}
+
+impl Message<crate::approval::SetTurnGuest> for AskUser {
+    type Reply = ();
+
+    async fn handle(&mut self, m: crate::approval::SetTurnGuest, _: &mut Context<Self, Self::Reply>) {
+        self.guests.set_turn(m);
+    }
+}
+
+impl Message<crate::approval::SetSubagentGuest> for AskUser {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: crate::approval::SetSubagentGuest,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
+        self.guests.set_subagent(m);
     }
 }
 
@@ -1159,5 +1192,82 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    /// 251 §5: a question a chat-share guest's turn asks — or a subagent that turn spawned —
+    /// answers only to a human: the double is refused and the question stays pending for the
+    /// owner. The owner's own turn's question the double may answer.
+    #[tokio::test]
+    async fn guest_turn_question_refuses_the_double() {
+        use crate::journal::Answerer as By;
+        let (_rt, actor, _journal) = with_journal(Duration::from_secs(30)).await;
+        let ana = crate::ChatGuest {
+            share: "cs_1".into(),
+            guest: "g_0a1b2c3d".into(),
+            name: "Ana".into(),
+        };
+        let (turn, child, owner) = (SessionId::new(), SessionId::new(), SessionId::new());
+        actor
+            .ask(crate::approval::SetTurnGuest {
+                session: turn,
+                guest: Some(ana.clone()),
+            })
+            .await
+            .unwrap();
+        actor
+            .ask(crate::approval::SetSubagentGuest {
+                session: child,
+                guest: ana,
+            })
+            .await
+            .unwrap();
+        for (session, guest) in [(turn, true), (child, true), (owner, false)] {
+            let asked = tokio::spawn({
+                let actor = actor.clone();
+                async move {
+                    actor
+                        .ask(Request {
+                            session,
+                            questions: one_question(),
+                            call_id: Some("c1".into()),
+                        })
+                        .await
+                        .unwrap()
+                }
+            });
+            let id = loop {
+                if let Some(a) = actor.ask(PendingAsks).await.unwrap().first() {
+                    break a.id;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            };
+            let by_double = actor
+                .ask(AnswerAskBy {
+                    id,
+                    answers: vec![Answer::Choice { index: 0 }],
+                    by: By::Double,
+                })
+                .await
+                .unwrap();
+            if guest {
+                assert_eq!(by_double, None, "the double never answers a guest's question");
+                assert_eq!(actor.ask(PendingAsks).await.unwrap().len(), 1, "still the owner's");
+                let by_owner = actor
+                    .ask(AnswerAsk {
+                        id,
+                        answers: Some(vec![Answer::Skipped]),
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(by_owner, Some(session));
+                assert_eq!(asked.await.unwrap().answers, Some(vec![Answer::Skipped]));
+            } else {
+                assert_eq!(by_double, Some(session), "an owner turn's question");
+                assert_eq!(
+                    asked.await.unwrap().answers,
+                    Some(vec![Answer::Choice { index: 0 }])
+                );
+            }
+        }
     }
 }

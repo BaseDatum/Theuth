@@ -793,11 +793,16 @@ impl Engine {
         if row.locked_ms.is_some() {
             return ApiAnswer::refused(Refusal::Locked(std::time::Duration::from_secs(3600)));
         }
+        // Keyed share: nothing about the chat (title, id, expiry) before the key is accepted;
+        // the title arrives in `welcome`. http.rs `pre_auth` cuts the same way as a backstop.
+        if row.key_phc.is_some() {
+            return ApiAnswer::ok(json!({"key": true, "mode": row.mode.as_str()}));
+        }
         let title = self.title(&row).await;
         ApiAnswer::ok(json!({
             "share": row.id,
             "mode": row.mode.as_str(),
-            "key": row.key_phc.is_some(),
+            "key": false,
             "title": title,
             "expires_ms": row.expires_ms,
         }))
