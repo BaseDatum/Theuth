@@ -98,14 +98,30 @@ fn open(path: &Path) -> Result<Rc<dyn Store>, FmtError> {
     if !head.starts_with(MAGIC) {
         return Err(FmtError::Parse("not an Outlook .pst/.ost: no !BDN signature".into()));
     }
+    match version(&head) {
+        Some(14 | 15 | 23) => {}
+        Some(36) => {
+            return Err(FmtError::Unsupported(
+                "Outlook 2013+ .ost with 4 KiB pages (wVer 36) is not readable by outlook-pst; only ANSI (14/15) and \
+                 Unicode (23) files are"
+                    .into(),
+            ));
+        }
+        v => return Err(FmtError::Parse(format!("unknown PST/OST version {v:?}"))),
+    }
     guarded("pst", || outlook_pst::open_store(path).map_err(io_err))
 }
 
-/// Whether the file is a Unicode (wVer ≥ 23) or ANSI (14/15) PST.
+/// `wVer` of the header (MS-PST 2.2.2.6): 14/15 ANSI, 23 Unicode, 36 Unicode with 4 KiB pages (OST 2013+).
+fn version(head: &[u8]) -> Option<u16> {
+    head.get(10..12).map(|b| u16::from_le_bytes([b[0], b[1]]))
+}
+
+/// Whether the file is a Unicode (wVer 23) or ANSI (14/15) PST.
 fn flavour(path: &Path) -> &'static str {
-    match formats::read_head(path).ok().and_then(|h| h.get(10..12).map(|b| u16::from_le_bytes([b[0], b[1]]))) {
+    match formats::read_head(path).ok().as_deref().and_then(version) {
         Some(14 | 15) => "ansi",
-        Some(v) if v >= 23 => "unicode",
+        Some(23) => "unicode",
         _ => "unknown",
     }
 }

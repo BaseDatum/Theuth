@@ -247,6 +247,10 @@ fn pst_malformed_is_an_error() {
     assert!(formats::Format::inspect(&f, &c, &cut, &json!({})).is_err());
     let p = write(&dir, "plain.pst", b"hello");
     assert!(formats::Format::inspect(&f, &c, &p, &json!({})).is_err());
+    let mut ost2013 = full;
+    ost2013[10..12].copy_from_slice(&36u16.to_le_bytes());
+    let p = write(&dir, "new.ost", &ost2013);
+    assert!(matches!(formats::Format::inspect(&f, &c, &p, &json!({})), Err(FmtError::Unsupported(_))));
 }
 
 // ---------------------------------------------------------------- access
