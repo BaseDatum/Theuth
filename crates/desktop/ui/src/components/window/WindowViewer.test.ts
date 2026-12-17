@@ -22,10 +22,13 @@ import {
   computeLetterboxRect,
   createClickTracker,
   createResizeScheduler,
+  formatLockedMessage,
+  isSessionLockedError,
+  lockedMachineLabel,
   mapClientPointToWindow,
   sendKeysForPlatform,
 } from './WindowViewer'
-import type { WindowCapabilities } from './wire'
+import { ERROR_CODE_SESSION_LOCKED, type WindowCapabilities } from './wire'
 
 function baseToolbarProps(overrides: Partial<WindowToolbarProps> = {}): WindowToolbarProps {
   const capabilities: WindowCapabilities = {
@@ -364,5 +367,56 @@ describe('capability-driven WindowToolbar & OS Send Keys (§4.2)', () => {
     expect(codecPillLabel('avc1', 2)).toBe('H.264 · 2×')
     expect(codecPillLabel('hvc1', 1)).toBe('HEVC')
     expect(codecPillLabel('jpeg', 1)).toBe('JPEG')
+  })
+
+  test('classifies session_locked frames and formats accurate locked copy without permission denied', () => {
+    expect(
+      isSessionLockedError({
+        message: 'P50 is locked — unlock it to view; the view resumes automatically',
+        recoverable: true,
+        code: ERROR_CODE_SESSION_LOCKED,
+      }),
+    ).toBe(true)
+    expect(
+      isSessionLockedError({
+        message: 'Windows session locked or UAC Secure Desktop active',
+        recoverable: true,
+      }),
+    ).toBe(true)
+    expect(
+      isSessionLockedError({
+        message: 'monitor hmon-10001 could not be captured (E_INVALIDARG 0x80070057)',
+        recoverable: false,
+      }),
+    ).toBe(false)
+
+    expect(lockedMachineLabel('P50 Desktop', '69ceb45674')).toBe('P50')
+    expect(lockedMachineLabel('P50 · \\\\.\\DISPLAY1', '69ceb45674')).toBe('P50')
+    expect(lockedMachineLabel('Desktop', 'P50')).toBe('P50')
+    expect(lockedMachineLabel('Desktop', '69ceb45674')).toBeNull()
+
+    expect(formatLockedMessage('P50 Desktop', '69ceb45674', 'DESKTOP-123 is locked')).toBe(
+      'P50 is locked — unlock it to view; the view resumes automatically',
+    )
+    expect(formatLockedMessage('Desktop', undefined, 'P50 is locked — unlock it to view; the view resumes automatically')).toBe(
+      'P50 is locked — unlock it to view; the view resumes automatically',
+    )
+    expect(formatLockedMessage('Desktop', undefined, '')).toBe(
+      'This machine is locked — unlock it to view; the view resumes automatically',
+    )
+
+    const lockedToolbar = renderToStaticMarkup(
+      createElement(
+        WindowToolbar,
+        baseToolbarProps({
+          isDesktop: true,
+          locked: true,
+          desktopCanControl: false,
+        }),
+      ),
+    )
+    expect(lockedToolbar).toContain('data-window-status="locked"')
+    expect(lockedToolbar).toContain('data-desktop-control-state="locked"')
+    expect(lockedToolbar).toContain('>locked<')
   })
 })

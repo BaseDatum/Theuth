@@ -242,9 +242,12 @@ export interface ClosedPayload {
   reason: string
 }
 
+export const ERROR_CODE_SESSION_LOCKED = 'session_locked' as const
+
 export interface ErrorPayload {
   message: string
   recoverable: boolean
+  code?: string | null
 }
 
 export type ClientControlMsg =

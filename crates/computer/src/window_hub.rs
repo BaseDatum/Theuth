@@ -2265,6 +2265,7 @@ impl WindowHub {
                     let err_msg = winstream::ServerControlMsg::Error(ErrorPayload {
                         message: e.to_string(),
                         recoverable: true,
+                        code: None,
                     });
                     let mut guard = in_ctrl_send.lock().await;
                     if write_quinn_json(&mut guard, &err_msg).await.is_err() {
@@ -2526,7 +2527,7 @@ impl WindowHub {
                 let frame = match maybe_msg {
                     winstream::ServerControlMsg::Geometry(g) => Frame::geometry(&g).ok(),
                     winstream::ServerControlMsg::Closed(c) => Frame::closed(c.reason).ok(),
-                    winstream::ServerControlMsg::Error(e) => Frame::error(e.message, e.recoverable).ok(),
+                    winstream::ServerControlMsg::Error(e) => Frame::from_error_payload(&e).ok(),
                 };
                 if let Some(frame) = frame
                     && ctrl_out_tx.send(frame).await.is_err()
@@ -5030,5 +5031,81 @@ mod tests {
                 displays: Vec::new(),
             }
         );
+    }
+
+    #[tokio::test]
+    async fn session_locked_error_frame_preserves_code_over_ws_and_control_bridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = MockHost::macos_default();
+        let hub = WindowHub::with_host(
+            test_runtime(dir.path()),
+            &ComputerConfig::default(),
+            OwnOrigins::new("127.0.0.1:7777", None),
+            Arc::clone(&host) as Arc<dyn Host>,
+        );
+
+        let reply = hub
+            .open_window_rpc(
+                WindowOpenReq {
+                    window_id: "display-1".to_owned(),
+                    engine: None,
+                    codecs: vec![winstream::CodecKind::Jpeg],
+                    prefer_hevc: false,
+                    max_edge: None,
+                    fps: None,
+                    scale: None,
+                },
+                CallerKind::Local,
+                None,
+            )
+            .await
+            .unwrap();
+        let ws_url = reply.ws_url.expect("expected loopback ws_url");
+        let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+
+        let locked = Frame::session_locked(
+            "P50 is locked \u{2014} unlock it to view; the view resumes automatically",
+        )
+        .unwrap();
+        host.frame_tx
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .send(locked)
+            .await
+            .unwrap();
+
+        let msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
+            .await
+            .expect("locked frame timeout")
+            .unwrap()
+            .unwrap();
+        let WsMessage::Binary(raw) = msg else {
+            panic!("expected binary frame");
+        };
+        let frame = Frame::decode_bytes(raw).unwrap();
+        assert_eq!(frame.header.frame_type, FrameType::Error);
+        let payload: ErrorPayload = serde_json::from_slice(&frame.payload).unwrap();
+        assert!(payload.recoverable);
+        assert_eq!(
+            payload.code.as_deref(),
+            Some(winstream::ERROR_CODE_SESSION_LOCKED)
+        );
+        assert!(payload.message.contains("P50 is locked"));
+
+        // Verify ServerControlMsg::Error round-trip preserves `code`.
+        let srv_msg = winstream::ServerControlMsg::Error(payload.clone());
+        let json = serde_json::to_vec(&srv_msg).unwrap();
+        let parsed: winstream::ServerControlMsg = serde_json::from_slice(&json).unwrap();
+        let winstream::ServerControlMsg::Error(re) = parsed else {
+            panic!("expected ServerControlMsg::Error");
+        };
+        let rebuilt = Frame::from_error_payload(&re).unwrap();
+        let rebuilt_payload: ErrorPayload = serde_json::from_slice(&rebuilt.payload).unwrap();
+        assert_eq!(rebuilt_payload, payload);
+
+        let _ = ws.close(None).await;
+        hub.shutdown().await;
     }
 }

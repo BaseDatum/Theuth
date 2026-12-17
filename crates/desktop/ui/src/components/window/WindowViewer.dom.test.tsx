@@ -11,7 +11,14 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { RpcClient } from '@/rpc/client'
 import { useConnection } from '@/store/connection'
 import { WindowViewer } from './WindowViewer'
-import { type ClientControlMsg, FrameType, type WindowOpenReply, decodeWindowFrame, encodeWindowFrame } from './wire'
+import {
+  type ClientControlMsg,
+  ERROR_CODE_SESSION_LOCKED,
+  FrameType,
+  type WindowOpenReply,
+  decodeWindowFrame,
+  encodeWindowFrame,
+} from './wire'
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = []
@@ -1081,5 +1088,113 @@ describe('WindowViewer whole-desktop mode (viewing default, take-control toggle,
       resetZoomBtn!.click()
     })
     expect(container.querySelector('[data-desktop-zoom-reset]')).toBeNull()
+  })
+
+  test('shows locked state instead of error/Reconnect when session_locked arrives, and auto-resumes on video frame', async () => {
+    const reply = makeOpenReply({
+      window_id: 'display-1',
+      title: '\\\\.\\DISPLAY1',
+      app: 'Desktop',
+      codec: 'jpeg',
+      logical_w: 1536,
+      logical_h: 864,
+      capabilities: {
+        background_input: false,
+        resize: false,
+        virtual_display: false,
+        take_control: true,
+        encoder: 'mediafoundation',
+        platform: 'windows',
+      },
+    })
+    const { client } = createFakeClient(reply)
+    useConnection.setState({ client })
+    root = createRoot(container!)
+    await act(async () => {
+      root!.render(
+        createElement(WindowViewer, {
+          windowId: 'display-1',
+          title: 'P50 Desktop',
+          app: 'Desktop',
+          engine: '69ceb45674',
+        }),
+      )
+    })
+    await vi.waitFor(() => expect(FakeWebSocket.last).not.toBeNull())
+    const ws = FakeWebSocket.last!
+    await act(async () => {
+      ws.open()
+    })
+
+    // Host sends session_locked immediately on open while workstation is locked.
+    const lockedPayload = new TextEncoder().encode(
+      JSON.stringify({
+        message: 'P50 is locked — unlock it to view; the view resumes automatically',
+        recoverable: true,
+        code: ERROR_CODE_SESSION_LOCKED,
+      }),
+    )
+    const lockedFrame = encodeWindowFrame(
+      {
+        frameType: FrameType.Error,
+        flags: 0,
+        gopId: 0,
+        seq: 0,
+        ptsUs: 0,
+        widthPx: 0,
+        heightPx: 0,
+        logicalW: 0,
+        logicalH: 0,
+      },
+      lockedPayload,
+    )
+    await act(async () => {
+      ws.onmessage?.(new MessageEvent('message', { data: lockedFrame.buffer }))
+    })
+
+    // Shows accurate locked overlay — NOT failed overlay, NO Reconnect button inside overlay.
+    const lockedEl = container!.querySelector('[data-window-locked]')
+    expect(lockedEl).not.toBeNull()
+    expect(lockedEl!.textContent).toContain('P50 is locked — unlock it to view; the view resumes automatically')
+    expect(lockedEl!.textContent).not.toContain('Reconnect')
+    expect(lockedEl!.textContent).not.toContain('permission denied')
+    expect(container!.querySelector('[data-window-overlay="failed"]')).toBeNull()
+    expect(container!.querySelector('[data-window-status="locked"]')).not.toBeNull()
+    expect(container!.querySelector<HTMLButtonElement>('[data-desktop-take-control]')?.disabled).toBe(true)
+
+    // Workstation unlocks and host sends first video frame -> locked overlay clears automatically.
+    const jpegFrame = encodeWindowFrame(
+      {
+        frameType: FrameType.JpegFrame,
+        flags: 0,
+        gopId: 1,
+        seq: 1,
+        ptsUs: 1000,
+        widthPx: 1440,
+        heightPx: 810,
+        logicalW: 1536,
+        logicalH: 864,
+      },
+      new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+    )
+    await act(async () => {
+      ws.onmessage?.(new MessageEvent('message', { data: jpegFrame.buffer }))
+    })
+
+    expect(container!.querySelector('[data-window-locked]')).toBeNull()
+    expect(container!.querySelector('[data-window-status="connected"]')).not.toBeNull()
+    expect(container!.querySelector<HTMLButtonElement>('[data-desktop-take-control]')?.disabled).toBe(false)
+
+    // User takes control, then workstation locks mid-session -> control drops and locked state returns.
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[data-desktop-take-control]')!.click()
+    })
+    expect(container!.querySelector('[data-desktop-control-state="controlling"]')).not.toBeNull()
+
+    await act(async () => {
+      ws.onmessage?.(new MessageEvent('message', { data: lockedFrame.buffer }))
+    })
+    expect(container!.querySelector('[data-window-locked]')).not.toBeNull()
+    expect(container!.querySelector('[data-desktop-control-state="locked"]')).not.toBeNull()
   })
 })

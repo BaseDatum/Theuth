@@ -25,6 +25,10 @@ pub const REASON_APP_QUIT: &str = "app_quit";
 pub const REASON_DRIVER_EXITED: &str = "driver_exited";
 /// Standard close reason when access/policy was revoked.
 pub const REASON_REVOKED: &str = "revoked";
+/// Standard machine-readable error/state code when the host desktop session is locked
+/// (e.g. Windows Winlogon lock screen or UAC Secure Desktop). Streaming resumes automatically
+/// when the session is unlocked.
+pub const ERROR_CODE_SESSION_LOCKED: &str = "session_locked";
 
 /// Negotiated wire video codec (§3.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -407,14 +411,35 @@ impl Frame {
 
     /// Construct an `Error (0x07)` frame.
     pub fn error(message: impl Into<String>, recoverable: bool) -> Result<Self, FrameError> {
-        let bytes = serde_json::to_vec(&ErrorPayload {
+        Self::error_with_code(message, recoverable, None::<String>)
+    }
+
+    /// Construct an `Error (0x07)` frame carrying an optional machine-readable `code`.
+    pub fn error_with_code(
+        message: impl Into<String>,
+        recoverable: bool,
+        code: Option<impl Into<String>>,
+    ) -> Result<Self, FrameError> {
+        Self::from_error_payload(&ErrorPayload {
             message: message.into(),
             recoverable,
-        })?;
+            code: code.map(Into::into),
+        })
+    }
+
+    /// Construct an `Error (0x07)` frame from an existing [`ErrorPayload`].
+    pub fn from_error_payload(payload: &ErrorPayload) -> Result<Self, FrameError> {
+        let bytes = serde_json::to_vec(payload)?;
         Self::new(
             FrameHeader::control(FrameType::Error, bytes.len() as u32),
             bytes,
         )
+    }
+
+    /// Construct a recoverable `Error (0x07)` frame signalling that the host session is locked
+    /// (`code = "session_locked"`) and streaming will resume automatically on unlock.
+    pub fn session_locked(message: impl Into<String>) -> Result<Self, FrameError> {
+        Self::error_with_code(message, true, Some(ERROR_CODE_SESSION_LOCKED))
     }
 
     /// Construct a `ClientControl (0x10)` frame.
@@ -517,6 +542,9 @@ pub struct ErrorPayload {
     pub message: String,
     /// True when the stream may recover automatically (e.g. screen unlock / UAC dismissal).
     pub recoverable: bool,
+    /// Optional machine-readable error/state code (e.g. [`ERROR_CODE_SESSION_LOCKED`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 /// Point inside a window, as fractions of its bounds (origin top-left), where the host should
@@ -837,5 +865,46 @@ mod tests {
         assert!(!f.header.flags.is_control_hid());
         let decoded: GeometryPayload = serde_json::from_slice(&f.payload).unwrap();
         assert_eq!(decoded, geom);
+    }
+
+    #[test]
+    fn error_payload_code_round_trip_and_legacy_compat() {
+        // Legacy error frame omits `"code"` on the wire and deserializes with `code: None`.
+        let plain = Frame::error("transient fault", true).unwrap();
+        let plain_val: serde_json::Value = serde_json::from_slice(&plain.payload).unwrap();
+        assert_eq!(
+            plain_val,
+            serde_json::json!({ "message": "transient fault", "recoverable": true })
+        );
+        let decoded_legacy: ErrorPayload =
+            serde_json::from_str(r#"{"message":"old host","recoverable":false}"#).unwrap();
+        assert_eq!(
+            decoded_legacy,
+            ErrorPayload {
+                message: "old host".to_owned(),
+                recoverable: false,
+                code: None,
+            }
+        );
+
+        // Session locked frame sets recoverable=true and code="session_locked".
+        let locked = Frame::session_locked(
+            "P50 is locked — unlock it to view; the view resumes automatically",
+        )
+        .unwrap();
+        assert_eq!(locked.header.frame_type, FrameType::Error);
+        assert!(locked.header.frame_type.is_non_droppable());
+        let decoded_locked: ErrorPayload = serde_json::from_slice(&locked.payload).unwrap();
+        assert_eq!(
+            decoded_locked,
+            ErrorPayload {
+                message: "P50 is locked — unlock it to view; the view resumes automatically"
+                    .to_owned(),
+                recoverable: true,
+                code: Some(ERROR_CODE_SESSION_LOCKED.to_owned()),
+            }
+        );
+        let reencoded = Frame::from_error_payload(&decoded_locked).unwrap();
+        assert_eq!(reencoded.payload, locked.payload);
     }
 }
