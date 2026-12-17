@@ -24,6 +24,8 @@ pub const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
 pub const OUTLOOK_BASE: &str = "https://outlook.office.com/api/v2.0";
 /// Default Teams presence root.
 pub const PRESENCE_BASE: &str = "https://presence.teams.microsoft.com";
+/// Default Teams Substrate root ([`Resource::Teams`]).
+pub const TEAMS_BASE: &str = "https://substrate.office.com";
 
 /// Most 429/503 retries per request.
 pub const MAX_THROTTLE_RETRIES: u32 = 2;
@@ -44,6 +46,7 @@ fn known_hosts(res: Resource) -> &'static [&'static str] {
             "outlook.cloud.microsoft",
         ],
         Resource::Presence => &["presence.teams.microsoft.com"],
+        Resource::Teams => &["substrate.office.com"],
     }
 }
 
@@ -174,6 +177,7 @@ pub struct GraphClient {
     graph_base: Url,
     outlook_base: Url,
     presence_base: Url,
+    teams_base: Url,
 }
 
 impl GraphClient {
@@ -203,6 +207,7 @@ impl GraphClient {
             graph_base: base_url(graph_base),
             outlook_base: base_url(outlook_base),
             presence_base: base_url(PRESENCE_BASE),
+            teams_base: base_url(TEAMS_BASE),
         }
     }
 
@@ -213,6 +218,13 @@ impl GraphClient {
         self
     }
 
+    /// Use `teams_base` for [`Resource::Teams`] (tests).
+    #[must_use]
+    pub fn with_teams_base(mut self, teams_base: &str) -> Self {
+        self.teams_base = base_url(teams_base);
+        self
+    }
+
     /// The API root of `res`.
     #[must_use]
     pub fn base(&self, res: Resource) -> &Url {
@@ -220,6 +232,7 @@ impl GraphClient {
             Resource::Graph => &self.graph_base,
             Resource::Outlook => &self.outlook_base,
             Resource::Presence => &self.presence_base,
+            Resource::Teams => &self.teams_base,
         }
     }
 

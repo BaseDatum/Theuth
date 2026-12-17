@@ -12,7 +12,7 @@ additive only.
 ## 1. Tokens (`src/token.rs`)
 
 ```rust
-pub enum Resource { Graph, Outlook, Presence }          // serde: "graph" | "outlook" | "presence"
+pub enum Resource { Graph, Outlook, Presence, Teams }   // serde: "graph" | "outlook" | "presence" | "teams"
 pub enum TokenError { NotSignedIn(String), NoHost, Unavailable(Resource), Other(String) }
 #[async_trait] pub trait TokenSource: Send + Sync {
     async fn token(&self, resource: Resource) -> Result<String, TokenError>;   // no "Bearer " prefix
@@ -42,6 +42,7 @@ impl GraphClient {
     pub fn new(tokens: Arc<dyn TokenSource>) -> Self;     // GRAPH_BASE / OUTLOOK_BASE / PRESENCE_BASE
     pub fn with_base(tokens: Arc<dyn TokenSource>, graph_base: &str, outlook_base: &str) -> Self;
     pub fn with_presence_base(self, presence_base: &str) -> Self;
+    pub fn with_teams_base(self, teams_base: &str) -> Self;   // additive (teams lane)
     pub async fn get_json(&self, res: Resource, path_or_url: &str) -> Result<Value, GraphError>;
     pub async fn get_json_with(&self, res, path_or_url, headers: &[(&str, &str)]) -> Result<Value, GraphError>;
     pub async fn post_json(&self, res: Resource, path: &str, body: &Value) -> Result<Value, GraphError>;
@@ -61,11 +62,12 @@ impl GraphError { pub fn status(&self) -> Option<u16>; pub fn user_message(&self
 ```
 
 Bases are API roots: `https://graph.microsoft.com/v1.0`, `https://outlook.office.com/api/v2.0`,
-`https://presence.teams.microsoft.com`. A relative `path` is appended to the root of `res`
-(`/me/calendars?$top=100`). An absolute URL must be on the root's own origin or https on one of
-the resource's known hosts (Graph: `graph.microsoft.com`; Outlook: `outlook.office.com`,
-`outlook.office365.com`, `outlook.cloud.microsoft`; Presence: `presence.teams.microsoft.com`;
-subdomains included) — anything else is refused before a token is attached.
+`https://presence.teams.microsoft.com`, `https://substrate.office.com` (Teams). A relative `path`
+is appended to the root of `res` (`/me/calendars?$top=100`). An absolute URL must be on the root's
+own origin or https on one of the resource's known hosts (Graph: `graph.microsoft.com`; Outlook:
+`outlook.office.com`, `outlook.office365.com`, `outlook.cloud.microsoft`; Presence:
+`presence.teams.microsoft.com`; Teams: `substrate.office.com`; subdomains included) — anything
+else is refused before a token is attached.
 
 Behaviour:
 - Every request sends `Authorization: Bearer <token>` (marked sensitive) and
@@ -163,7 +165,7 @@ events are `Exposure::Internal` and carry no token.
 
 | Direction | Name | Payload |
 |---|---|---|
-| engine → desktop (event) | topic `m365.token-request` (`wire::M365TokenRequest`) | `{ "type": "M365TokenRequest", "id": "<uuid>", "resource": "graph"\|"outlook"\|"presence", "timeout_ms": 600000, "after_rejection": false, "claims_challenge": false }` |
+| engine → desktop (event) | topic `m365.token-request` (`wire::M365TokenRequest`) | `{ "type": "M365TokenRequest", "id": "<uuid>", "resource": "graph"\|"outlook"\|"presence"\|"teams", "timeout_ms": 600000, "after_rejection": false, "claims_challenge": false }` |
 | engine → desktop (event) | topic `m365.token-invalidate` (`wire::M365TokenInvalidate`) | `{ "type": "M365TokenInvalidate", "resource": "graph" }` |
 | engine → desktop (event) | topic `m365.signin-show` (`wire::M365SigninShow`) | `{ "type": "M365SigninShow", "machine": "Sky's MacBook" \| null }` — raise and focus the sign-in window (ignore when `machine` names another machine) |
 | desktop → engine (RPC, owner) | `m365_signin_show(machine?) -> bool` | the Attention item's "Show sign-in window" action; publishes `m365.signin-show` |
@@ -195,6 +197,13 @@ Semantics (`host.rs`):
   resource.
 - The desktop must answer only with tokens captured from a pinned Outlook page to a known host
   of that resource (`M365Origins.Classify` in opencalendarcompanion).
+- `teams` (added by the teams lane, additive): a bearer token a pinned **Teams on the web** page
+  (`teams.cloud.microsoft`, `teams.microsoft.com`) sends to `substrate.office.com` — Teams' own
+  Substrate calls (MSAL caches it under scope `https://substrate.office.com/SubstrateSearch-Internal.ReadWrite`;
+  msteams-mcp refreshes it as `https://substrate.office.com/.default`). Pick it by request host,
+  not by `aud`. Used for the Substrate `WorkingSetFiles` API (meeting recordings with their
+  transcripts). A desktop that does not capture Teams answers `failed` / `unavailable`; the
+  tools then say so and fall back to Graph. Evidence: `TEAMS-TOKENS.md`.
 - An engine with no desktop app connected (headless server, iOS) answers every tool with
   "Open the theuth desktop app and sign in to Microsoft 365 when prompted".
 
