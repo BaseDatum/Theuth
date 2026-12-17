@@ -6,6 +6,7 @@ import { createContext, type FocusEvent, type KeyboardEvent, useCallback, useCon
 import { ChevronLeft, Plus, Search, X } from 'lucide-react'
 import { LiveSession } from '@/components/chat/LiveSession'
 import { BriefMeButton, BriefingDock } from '@/components/briefing/BriefingDock'
+import { PhoneBriefMeButton, PhoneBriefingSheet } from '@/components/briefing/phone/PhoneBriefingSheet'
 import { briefItemInfo } from '@/components/briefing/model'
 import { NewChat } from '@/components/chat/NewChatPane'
 import { snoozeUntil } from '@/components/hud/model'
@@ -811,7 +812,7 @@ export function Page() {
                     </SelectContent>
                   </Select>
                 )}
-                <BriefMeButton />
+                {mobile ? <PhoneBriefMeButton /> : <BriefMeButton />}
                 <Button size="xs" variant="outline" className="shrink-0 rounded-[7px]" onClick={openNew} title="Start a new session">
                   <Plus />
                   New
@@ -946,7 +947,11 @@ export function Page() {
             />
           )}
         </div>
-        <BriefingDock describe={describeItem} onFocusItem={focusItem} />
+        {mobile ? (
+          <PhoneBriefingSheet describe={describeItem} onFocusItem={focusItem} />
+        ) : (
+          <BriefingDock describe={describeItem} onFocusItem={focusItem} />
+        )}
       </article>
     </ViewContext.Provider>
   )

@@ -48,6 +48,19 @@ describe('runBriefMe', () => {
     expect(seen).toEqual([{ surface: 'desktop', resume: true, aec: false, talk: 't' }])
   })
 
+  test('the phone (CallKit call) briefs as surface phone with echo cancellation on, whatever the talk reports', async () => {
+    const seen: unknown[] = []
+    const call = async <T,>(method: string, params: unknown[]): Promise<T> => {
+      seen.push([method, params])
+      return (method === 'briefing_start' ? { state: state({ surface: 'phone' }), say: [] } : null) as T
+    }
+    await runBriefMe({ talk: async () => ({ id: 'call_1', aec: 'none' }), call }, 'phone')
+    expect(seen).toEqual([
+      ['briefing_start', [{ surface: 'phone', resume: true, aec: true, talk: 'call_1' }]],
+      ['talk_set_responder', ['call_1', { kind: 'briefing', id: 'brf_1' }]],
+    ])
+  })
+
   test('a failed talk start never reaches the engine', async () => {
     const call = vi.fn()
     await expect(runBriefMe({ talk: async () => Promise.reject(new Error('no mic')), call })).rejects.toThrow('no mic')

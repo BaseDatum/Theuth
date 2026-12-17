@@ -326,3 +326,14 @@ See `248-briefme-lanes/README.md`.
   - Brief order: allow → skip → talk to it → undo → talk to it again → recap. Only one action is held at a time (the next answer commits it), so the undo after item 3 reverts item 3's forward; the owner then says it again. A second run says "undo" on the approval inside its window (never resolved).
   - `BRIEFME_PROOF_OUT=<file.md>` writes the readable transcript (spoken script with refs, heard label / confidence / outcome, undo, recap, before/after attention, owner turns, action-path calls, log verdicts).
 - `scripts/briefme-proof/briefme-live-proof.sh` (+ `briefme-fake-model.py`, `briefme-live-drive.py`): isolated `t --headless --data-dir /tmp/briefme-dev`, fake OpenAI-compatible model making real `shell` / `ask_user` calls, drives `briefing_*` over HTTP JSON-RPC, PASS/FAIL lines, report `/tmp/briefme-live-proof.md`. Shell approvals are `destructive`, so the live allow is read back and answered "yes".
+
+### Lane 3 — iPhone (`th/briefme-ios`)
+
+- Start: phone Inbox (mobile layout) **Brief me** → `briefMe(api, null, 'phone')` (`lib/briefing-talk.ts`, new `surface` arg) → CallKit call (`talk.open` → `call_start`) → `briefing_start{surface: phone, resume, aec: true, talk}` → `talk_set_responder`.
+- Headset / AirPods (native, works locked): Swift `MPRemoteCommandCenter` (toggle/play/pause/next) → `NativeCallAction::RemoteCommand = 7` + `RemoteCommand` arg →
+  `ios_call.rs` session: `briefing_state(null)`, acts only on a `surface: phone` briefing. Pause = `talk_set_responder(talk, null)`; resume =
+  `briefing_start{resume}` + re-attach (Talk speaks what follows the last heard seq); next = detach + resume + `briefing_answer{label: skip, source: button}` + re-attach.
+  CallKit mute (an AirPods press in a call) pauses; unmute resumes only a mute-made pause. Hang-up sends `talk_set_responder(talk, null)` before `talk_stop`.
+- Screen `components/briefing/phone/`: call line ("Briefing · 1:48 · item 3 of 4"), current item card (said / you / read-back yes-no), chips, counts,
+  keys mute · undo (in window) · skip · pause|resume · queue · end, transcript lines linked to items, recap. Fixture `src/dev/briefing-phone-fixture.html`.
+- No new wire types or RPCs. `ios-call-event` unchanged.
