@@ -382,7 +382,7 @@ enum AskNext {
     Dismiss,
 }
 
-struct State {
+pub(crate) struct State {
     allowed: Vec<String>,
     channels: Vec<String>,
     threads: Threads,
@@ -412,6 +412,10 @@ struct State {
     app_token: Option<String>,
     /// 210 §7.4: the owner-DM live-share message.
     live: crate::public_share::LiveMessage,
+    /// 248 §5.4: the owner's running briefing, by DM channel.
+    pub(crate) briefs: HashMap<String, crate::brief::Live>,
+    /// Audio-clip transcripts the briefing took but did not use, by message ts.
+    pub(crate) heard: HashMap<String, Result<voice::Transcript, String>>,
 }
 
 /// Everything shared by the listener callbacks, the inbound worker, the
@@ -422,7 +426,7 @@ pub struct Channel {
     live: Option<Arc<Api>>,
     port: Arc<dyn Port>,
     pub(crate) rt: Runtime,
-    owner: String,
+    pub(crate) owner: String,
     tools: ToolCards,
     reasoning: bool,
     /// 110 §5: the plan message is on.
@@ -436,6 +440,10 @@ pub struct Channel {
     // ponytail: one std mutex for all state, never held across an await; split if it ever contends.
     state: Mutex<State>,
     inbound_tx: mpsc::UnboundedSender<Inbound>,
+    /// 248 §5.4: the briefing engine (the `briefing` actor; a fake in tests).
+    pub(crate) briefer: Arc<dyn briefing::clauses::Briefer>,
+    /// Transcription and synthesis for the briefing (the `voice` plugin; a fake in tests).
+    pub(crate) speech: Arc<dyn crate::brief::Speech>,
 }
 
 /// Control handle the `"slack"` actor uses. Cheap to clone.
@@ -710,13 +718,17 @@ impl Channel {
                 socket: None,
                 app_token: None,
                 live: crate::public_share::LiveMessage::default(),
+                briefs: HashMap::new(),
+                heard: HashMap::new(),
             }),
             inbound_tx,
+            briefer: Arc::new(briefing::clauses::ActorBriefer),
+            speech: Arc::new(crate::brief::ActorSpeech),
             rt,
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -934,6 +946,10 @@ impl Channel {
         match ev {
             Inbound::Push(ev) => self.handle_push(*ev).await,
             Inbound::Action(ev) => {
+                // 248 §5.4: briefing read-back / undo buttons.
+                if let Some(click) = crate::brief::click(&ev) {
+                    return self.brief_click(click).await;
+                }
                 if let Some(click) = approvals::click(&ev) {
                     return self.handle_click(click).await;
                 }
@@ -1373,6 +1389,21 @@ impl Channel {
     /// `<name>: …` addresses a roster agent, `theuth: …` the default (67 §10);
     /// a thread stays with the agent it was last addressed to.
     async fn handle_message(self: &Arc<Self>, m: Msg) {
+        // 248 §5.4: "brief me" and numbered replies, owner DM only.
+        if m.dm
+            && m.user == self.owner
+            && self
+                .brief_intercept(
+                    &m.channel,
+                    &m.ts,
+                    m.thread_ts.as_deref(),
+                    strip_mentions(&m.text).trim(),
+                    &m.files,
+                )
+                .await
+        {
+            return;
+        }
         let mut lines: Vec<String> = Vec::new();
         let thread_ts = m.thread_ts.clone().unwrap_or_else(|| m.ts.clone());
         let key = thread_key(&m.channel, &thread_ts);
@@ -1631,7 +1662,13 @@ impl Channel {
             match saved {
                 Ok((path, len)) => {
                     if mime.starts_with("audio/") {
-                        match transcribe(&path).await {
+                        // 248 §5.4: the briefing intercept may have transcribed it already.
+                        let kept = self.lock().heard.remove(ts);
+                        let heard = match kept {
+                            Some(r) => r,
+                            None => self.speech.transcribe(&path).await,
+                        };
+                        match heard {
                             Ok(t) if t.text.is_empty() => lines.push(format!(
                                 "[voice note, {} s] (nothing recognized)",
                                 t.duration_ms.div_ceil(1000).max(1)
@@ -2267,7 +2304,7 @@ pub(crate) fn split_key(key: &str) -> (&str, &str) {
 }
 
 /// `Transcribe` on the `voice` plugin's actor; `Err` when it is not running (45 §4.5.1).
-async fn transcribe(path: &Path) -> Result<voice::Transcript, String> {
+pub(crate) async fn transcribe(path: &Path) -> Result<voice::Transcript, String> {
     let stt = ActorRef::<voice::Transcriber>::lookup(voice::TRANSCRIBER_ACTOR)
         .ok()
         .flatten()
@@ -3583,6 +3620,8 @@ pub(crate) mod tests {
     pub(crate) struct Fixture {
         pub(crate) api: Arc<FakeApi>,
         pub(crate) stub: Arc<Stub>,
+        pub(crate) brief: Arc<briefing::clauses::fake::FakeBriefer>,
+        pub(crate) speech: Arc<crate::brief::tests::FakeSpeech>,
         pub(crate) chan: Arc<Channel>,
         _dir: tempfile::TempDir,
     }
@@ -3620,14 +3659,19 @@ pub(crate) mod tests {
             ..cfg
         };
         let (tx, _rx) = mpsc::unbounded_channel();
-        let chan = Arc::new(Channel::new(
+        let brief = Arc::new(briefing::clauses::fake::FakeBriefer::demo());
+        let speech = Arc::new(crate::brief::tests::FakeSpeech::default());
+        let mut chan = Channel::new(
             Arc::clone(&api) as Arc<dyn SlackApi>,
             None,
             cfg,
             rt,
             Arc::clone(&stub) as Arc<dyn Port>,
             tx,
-        ));
+        );
+        chan.briefer = Arc::clone(&brief) as Arc<dyn briefing::clauses::Briefer>;
+        chan.speech = Arc::clone(&speech) as Arc<dyn crate::brief::Speech>;
+        let chan = Arc::new(chan);
         let _ = chan.identity.set(Identity {
             bot_user: "UBOT".into(),
             team: "T1".into(),
@@ -3636,6 +3680,8 @@ pub(crate) mod tests {
         Fixture {
             api,
             stub,
+            brief,
+            speech,
             chan,
             _dir: dir,
         }
@@ -5887,4 +5933,118 @@ pub(crate) mod tests {
         })
         .await;
     }
+    // -- 248 §5.4: "brief me" on Slack ----------------------------------------
+
+    fn brief_click(user: &str, action: &str, value: &str) -> Inbound {
+        let ev: SlackInteractionEvent = serde_json::from_value(json!({
+            "type": "block_actions",
+            "team": { "id": "T1" },
+            "user": { "id": user },
+            "api_app_id": "A1",
+            "container": { "type": "message", "message_ts": "7.7", "channel_id": DM },
+            "trigger_id": "tr1",
+            "channel": { "id": DM, "name": "dm" },
+            "actions": [{ "type": "button", "action_id": action, "value": value }],
+        }))
+        .unwrap();
+        Inbound::Action(Box::new(ev))
+    }
+
+    async fn say(f: &Fixture, user: &str, ts: &str, text: &str) {
+        f.chan
+            .handle_inbound(Inbound::Push(Box::new(dm(user, ts, None, text))))
+            .await;
+    }
+
+    fn posts(f: &Fixture) -> Vec<String> {
+        f.api
+            .calls()
+            .into_iter()
+            .filter(|c| c.starts_with("post_markdown"))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn slack_brief_me_uploads_one_clip_then_the_numbered_list() {
+        let f = fixture();
+        f.speech.enable();
+        say(&f, OWNER, "1.1", "brief me").await;
+        let calls = f.api.calls();
+        assert!(calls[0].starts_with(&format!("upload_file {DM} - [briefing.mp3]")), "{calls:?}");
+        assert!(
+            calls[1].starts_with(&format!(
+                "post_markdown {DM} - 1. Build fixer \u{2014} run cargo clean (allow / deny)"
+            )),
+            "{calls:?}"
+        );
+        assert!(calls[1].contains("4. Channel setup \u{2014} a secret \u{2014} needs your screen"));
+        assert_eq!(f.brief.log(), vec!["start surface=Slack"]);
+        assert!(f.stub.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn slack_clip_reply_answers_each_numbered_item() {
+        let f = fixture();
+        f.speech.enable();
+        say(&f, OWNER, "1.1", "brief me").await;
+        f.speech.hear(b"bytes", "one allow two later");
+        let mut ev = json!({
+            "type": "message", "channel": DM, "channel_type": "im", "user": OWNER,
+            "text": "", "ts": "2.2", "subtype": "file_share",
+            "files": [{ "id": "F1", "name": "clip.m4a", "mimetype": "audio/mp4",
+                        "url_private_download": "https://files.slack.com/clip.m4a" }],
+        });
+        ev["text"] = json!("");
+        f.chan.handle_inbound(Inbound::Push(Box::new(push(ev)))).await;
+        assert_eq!(
+            f.brief.performed(),
+            vec![
+                ("approval:1".to_owned(), "allow".to_owned()),
+                ("ask:2".to_owned(), "later".to_owned())
+            ]
+        );
+        let blocks = f.api.blocks();
+        let last = blocks.last().unwrap();
+        assert_eq!(last[0]["text"], "1 \u{2014} Allowed.\n2 \u{2014} Later.");
+        assert_eq!(last[1]["elements"][0]["action_id"], "brf:u");
+        let uploads = f.api.uploads();
+        assert_eq!(uploads.len(), 2, "overview + spoken confirmation");
+        assert_eq!(&uploads[1].bytes[4..], b"1: Allowed. 2: Later.");
+        assert!(f.stub.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn slack_read_back_is_a_button_and_only_the_owner_presses_it() {
+        let f = fixture();
+        f.speech.enable();
+        say(&f, OWNER, "1.1", "brief me").await;
+        say(&f, OWNER, "2.2", "3 allow").await;
+        assert!(f.brief.performed().is_empty());
+        let rb = f.api.blocks().last().unwrap().clone();
+        assert_eq!(rb[1]["elements"][0]["action_id"], "brf:y");
+        assert_eq!(rb[1]["elements"][0]["value"], "3");
+        f.chan.handle_inbound(brief_click(FRIEND, "brf:y", "3")).await;
+        assert!(f.brief.performed().is_empty());
+        f.chan.handle_inbound(brief_click(OWNER, "brf:y", "3")).await;
+        assert_eq!(
+            f.brief.performed(),
+            vec![("approval:3".to_owned(), "allow".to_owned())]
+        );
+        assert!(f.api.calls().contains(&format!("update_blocks {DM} 7.7")));
+        assert!(f.brief.log().iter().any(|l| l.contains("source=Button")));
+    }
+
+    #[tokio::test]
+    async fn slack_plain_text_still_reaches_the_agent() {
+        let f = fixture();
+        f.speech.enable();
+        say(&f, OWNER, "1.1", "brief me").await;
+        say(&f, OWNER, "2.2", "allow all").await;
+        assert!(posts(&f).last().unwrap().ends_with(briefing::clauses::ONE_BY_ONE));
+        say(&f, OWNER, "3.3", "use 2 threads for the build").await;
+        say(&f, FRIEND, "4.4", "brief me").await;
+        assert_eq!(f.stub.calls().len(), 2, "both went to agents");
+        assert_eq!(f.brief.log(), vec!["start surface=Slack"]);
+    }
+
 }
