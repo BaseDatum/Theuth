@@ -193,9 +193,9 @@ mp3lame-encoder = "0.3"  # outbound clips: MP3 24 kHz mono 48 kbit/s, the one co
 # block is lifted by `vendor/flexaudio-os-macos` (see [patch.crates-io]); bumping parking_lot is the dependency owner's call.
 parking_lot = "0.12"  # the STT model slot: locked only inside `spawn_blocking`, no poisoning to unwrap
 # Dictation (design doc 54): the daemon owns the mic and gates a streaming Nemotron session with TEN-VAD.
-flexaudio = "0.8"  # 54 §0.2: native default-input capture, 48 kHz mono f32 on a dedicated thread (`voice::mic`)
+flexaudio = "0.8.2"  # 54 §0.2: native default-input capture, 48 kHz mono f32 on a dedicated thread (`voice::mic`)
 wavekat-vad = { version = "0.1", default-features = false, features = ["ten-vad"] }  # 54 §0.4: TEN-VAD on the same `ort` dylib, 256-sample frames (`voice::vad`); model fetched at build unless `TEN_VAD_MODEL_PATH`
-cpal = "0.16"  # 76 §0.3: the daemon's speaker (`voice::out::Player`), default output, f32; same major flexaudio already pins (held: flexaudio-mic 0.8.1 needs cpal ^0.16, and 0.18's alsa-sys 0.4 clashes with its alsa-sys 0.3 on `links = "alsa"`)
+cpal = "0.18"  # 76 §0.3: the daemon's speaker (`voice::out::Player`), default output, f32; the same cpal `vendor/flexaudio-mic` is ported to (one `links = "alsa"` per graph)
 # Update (design doc 39): semver compare, the updater plugin's own minisign verifier, tar for the
 # single-file CLI payload. The desktop side is tauri-plugin-updater below.
 semver = "1"
@@ -665,16 +665,20 @@ a2a-client-lf = { path = "vendor/a2a-client" }
 # flexaudio-os-macos (under flexaudio, the daemon mic): every upstream release >= 0.3.0 pins
 # `libc = "=0.2.186"`, which held the whole graph at 0.2.186; agent-desktop-macos (161) needs
 # libc >= 0.2.189 for `proc_bsdshortinfo` / `PROC_PIDT_SHORTBSDINFO`. flexaudio only uses
-# `libc::kill` and errno values. `vendor/flexaudio-os-macos` = crates.io 0.8.1
-# (Studio-Sadola/flexaudio b9569e1) with the pin relaxed to `0.2.186`. Drop when an upstream
+# `libc::kill` and errno values. `vendor/flexaudio-os-macos` = crates.io 0.8.2
+# (Studio-Sadola/flexaudio cc864e8) with the pin relaxed to `0.2.186`. Drop when an upstream
 # release relaxes the pin.
 flexaudio-os-macos = { path = "vendor/flexaudio-os-macos" }
 # flexaudio-mic (under flexaudio, the daemon mic): upstream rejects native microphone formats
 # with more than two channels (`UnsupportedFormat`), which breaks 4-channel laptop microphone
-# arrays (e.g. Windows Intel Smart Sound Technology). `vendor/flexaudio-mic` = crates.io 0.8.1
-# (Studio-Sadola/flexaudio b9569e1) accepting 1..=32 native channels and downmixing >2-channel
-# frames to mono in the capture callback before `RawSink`. Drop when an upstream release accepts
-# more than two native channels.
+# arrays (e.g. Windows Intel Smart Sound Technology). `vendor/flexaudio-mic` = crates.io 0.8.2
+# (Studio-Sadola/flexaudio cc864e8) accepting 1..=32 native channels and downmixing >2-channel
+# frames to mono in the capture callback before `RawSink`, and ported from cpal 0.16 to 0.18 (one
+# cpal per graph: 0.18's alsa-sys 0.4 and 0.16's alsa-sys 0.3 both claim `links = "alsa"`): the
+# unified `cpal::Error` (xruns, refused real-time priority and default-device reroutes do not end
+# capture), `description().name()` for the name selector, config by value, and F64 / I24 capture
+# (0.18's default config ranks both above I16). Drop when an upstream release accepts more than two
+# native channels and builds on cpal 0.18.
 flexaudio-mic = { path = "vendor/flexaudio-mic" }
 # libsqlite3-sys (under presage-store-sqlite, the Signal channel's encrypted store, via sqlx and
 # rusqlite): crates.io 0.36.0 compiles SQLCipher against OpenSSL 3 on Linux/Windows and

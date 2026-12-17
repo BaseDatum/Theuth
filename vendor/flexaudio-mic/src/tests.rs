@@ -72,7 +72,7 @@ fn unavailable_runtime_device_uses_typed_device_lost_without_text_classification
     let mut backend = CpalMicBackend::with_format(None, FALLBACK_FORMAT);
     backend
         .callback_errors
-        .record(cpal::StreamError::DeviceNotAvailable);
+        .record(cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
     assert_eq!(
         backend.poll_event(),
         Some(Event::TerminalError {
@@ -91,11 +91,10 @@ fn runtime_mailbox_has_one_writer_and_one_delivery_per_generation() {
         for _ in 0..8 {
             let mailbox = mailbox.clone();
             scope.spawn(move || {
-                mailbox.record(cpal::StreamError::BackendSpecific {
-                    err: cpal::BackendSpecificError {
-                        description: "injected CPAL failure".into(),
-                    },
-                })
+                mailbox.record(cpal::Error::with_message(
+                    cpal::ErrorKind::BackendError,
+                    "injected CPAL failure",
+                ))
             });
         }
     });
@@ -103,12 +102,9 @@ fn runtime_mailbox_has_one_writer_and_one_delivery_per_generation() {
     let Some(callback_mailbox::CallbackFailure::Native(error)) = mailbox.take() else {
         panic!("native CPAL cause must remain typed");
     };
-    assert_eq!(
-        error.to_string(),
-        "A backend-specific error has occurred: injected CPAL failure"
-    );
+    assert_eq!(error.to_string(), "injected CPAL failure");
     assert!(mailbox.take().is_none());
-    mailbox.record(cpal::StreamError::DeviceNotAvailable);
+    mailbox.record(cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
     assert!(mailbox.take().is_none());
 }
 

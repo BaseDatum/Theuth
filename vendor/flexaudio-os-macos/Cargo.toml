@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.85"
 name = "flexaudio-os-macos"
-version = "0.8.1"
+version = "0.8.2"
 authors = ["tubome (Studio Sadola)"]
 build = false
 autolib = false
@@ -50,7 +50,7 @@ name = "flexaudio_os_macos"
 path = "src/lib.rs"
 
 [dependencies.flexaudio-core]
-version = "0.8.1"
+version = "0.8.2"
 
 [target.'cfg(target_os = "macos")'.dependencies.block2]
 version = "=0.6.2"

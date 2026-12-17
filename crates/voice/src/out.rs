@@ -313,15 +313,17 @@ impl Player {
         let dev = match device {
             Some(name) => host
                 .output_devices()?
-                .find(|d| d.name().is_ok_and(|n| n == name))
+                .find(|d| d.description().is_ok_and(|d| d.name() == name))
                 .ok_or_else(|| anyhow::anyhow!("no output device named {name:?}"))?,
             None => host
                 .default_output_device()
                 .ok_or_else(|| anyhow::anyhow!("no default output device"))?,
         };
-        let name = dev.name().unwrap_or_else(|_| "?".into());
+        let name = dev
+            .description()
+            .map_or_else(|_| "?".into(), |d| d.name().to_owned());
         let cfg = pick(&dev)?;
-        let rate = cfg.sample_rate.0;
+        let rate = cfg.sample_rate;
         let channels = cfg.channels;
         let ring = Arc::new(Ring::new(
             rate,
@@ -464,7 +466,7 @@ fn pick(dev: &cpal::Device) -> anyhow::Result<cpal::StreamConfig> {
     ranges.sort_by_key(|r| r.channels() != default.channels());
     let at_rate = ranges
         .iter()
-        .find_map(|r| r.try_with_sample_rate(cpal::SampleRate(RATE)));
+        .find_map(|r| r.try_with_sample_rate(RATE));
     let cfg = match at_rate {
         Some(c) => c,
         None if default.sample_format() == cpal::SampleFormat::F32 => default,
@@ -490,12 +492,16 @@ fn run(
 ) {
     let channels = usize::from(cfg.channels);
     let stream = dev.build_output_stream(
-        cfg,
+        *cfg,
         move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
             let ts = info.timestamp();
-            ring.fill(out, channels, ts.playback.duration_since(&ts.callback));
+            ring.fill(out, channels, ts.playback.checked_duration_since(ts.callback));
         },
-        |e| tracing::warn!("speaker stream: {e}"),
+        // cpal 0.18 reports every xrun here (0.16 reported none); the stream keeps playing.
+        |e: cpal::Error| match e.kind() {
+            cpal::ErrorKind::Xrun => tracing::debug!("speaker stream: {e}"),
+            _ => tracing::warn!("speaker stream: {e}"),
+        },
         None,
     );
     let stream = match stream
