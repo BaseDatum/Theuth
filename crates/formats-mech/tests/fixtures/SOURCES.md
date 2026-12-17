@@ -24,3 +24,12 @@ Larger optional samples (tests skip when absent) are read from `$MECH_SAMPLES` (
 | `multicomb_0.vts` (CFD combustor, zlib appended base64), `blow.vtk` (FEA blow moulding, legacy), `QuadraticTetra.vtu` (raw appended, UInt64 header) | pyvista example data, <https://github.com/pyvista/data/tree/master/Data> | Apache-2.0 |
 
 Optional larger sample (`$MECH_SAMPLES`, default `/tmp/mechdl`): none required; `can.vtu` from the same pyvista repository was used for a manual render check.
+
+## Imported scene formats (`dae/`, `fbx/`, `usd/`)
+
+| File | Origin | Licence |
+|-|-|-|
+| `dae/two_parts.dae`, `fbx/cube_hierarchy_ascii.fbx`, `usd/scene.usda`, `usd/materials.usda` | written by hand for these tests (theuth) | AGPL-3.0-or-later (this repository) |
+
+PLY mesh, OFF, 3DS, AMF, VRML/X3D, binary FBX and USDZ fixtures are generated inside the tests (`tests/imports.rs`,
+`tests/fbx.rs`, `tests/usd.rs`); nothing is downloaded.
