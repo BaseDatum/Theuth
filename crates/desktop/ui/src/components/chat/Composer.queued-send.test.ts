@@ -173,6 +173,22 @@ test('a send while the connection is up goes at once, as before', async () => {
   expect(useOutbox.getState().held).toEqual([])
 })
 
+test('cold launch connecting (no info yet): a send and a new chat both queue and complete once open', async () => {
+  useConnection.setState({ state: 'connecting', info: null })
+  await mount(SESSION)
+  api.send_input.mockResolvedValue(SESSION)
+  await send(SESSION, 'sent during cold launch')
+
+  expect(api.send_input).not.toHaveBeenCalled()
+  expect(rows()).toEqual(['sent during cold launch'])
+  expect(useOutbox.getState().held.map((q) => q.text)).toEqual(['sent during cold launch'])
+
+  await connection('open')
+  await vi.waitFor(() => expect(api.send_input).toHaveBeenCalledTimes(1))
+  expect(api.send_input.mock.calls[0]![1]).toBe('sent during cold launch')
+  expect(useOutbox.getState().held).toEqual([])
+})
+
 test('a new chat started while reconnecting waits, stays pending on the draft screen, then is created and sent, in order', async () => {
   await mount(null)
   api.new_session.mockResolvedValue('s-new')

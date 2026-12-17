@@ -15,7 +15,7 @@ export class EngineSwitch {
   readonly lastChat = new Map<string, string>()
   readonly #listeners = new Set<() => void>()
 
-  constructor(private readonly navigate: (href: string) => Promise<void>) {}
+  constructor(private readonly navigate: (href: string, opts?: { replace?: boolean }) => Promise<void>) {}
 
   /** `useSyncExternalStore` seam. */
   subscribe = (fn: () => void): (() => void) => {
@@ -30,13 +30,21 @@ export class EngineSwitch {
   }
 
   /**
-   * `active` changed (or hydration read it). The first call shows at once, deep link kept. A later one records
+   * `active` changed (or hydration read it). The first call shows at once, deep link kept — or navigates to
+   * `initialHref` (the persisted last route on cold launch) before revealing the Shell. A later one records
    * the chat left (`loc` names it only while that engine's tree is on screen), navigates to the destination's last
    * chat, and shows it when the navigation has landed — unless a newer switch superseded it. Resolves when settled.
    */
-  activate(active: string, loc: Location): Promise<void> {
+  activate(active: string, loc: Location, initialHref?: string): Promise<void> {
     if (!this.#started) {
       this.#started = true
+      if (initialHref && initialHref !== loc.href) {
+        const token = ++this.#token
+        const land = () => {
+          if (token === this.#token) this.#show(active)
+        }
+        return this.navigate(initialHref, { replace: true }).then(land, land)
+      }
       this.#show(active)
       return Promise.resolve()
     }

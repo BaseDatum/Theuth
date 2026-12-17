@@ -1481,9 +1481,10 @@ export function Composer({
             ? 'epochs'
             : draftCreate.memory
           : useDrafts.getState().settings.create?.memory
-        if (!draftHarness && draftCreate?.private && (!client || !supports(client.discovery, privateRequirements))) throw new UnsupportedCapability('private sessions')
-        if (!draftHarness && draftMemory === 'endless' && (!client || !supports(client.discovery, endlessRequirements))) throw new UnsupportedCapability('fractal context')
-        if (!draftHarness && !draftCreate?.private && draftMemory === 'log' && (!client || !supports(client.discovery, logRequirements))) throw new UnsupportedCapability('log mode')
+        const liveClient = client ?? connection.getState().client
+        if (!draftHarness && draftCreate?.private && (!liveClient || !supports(liveClient.discovery, privateRequirements))) throw new UnsupportedCapability('private sessions')
+        if (!draftHarness && draftMemory === 'endless' && (!liveClient || !supports(liveClient.discovery, endlessRequirements))) throw new UnsupportedCapability('fractal context')
+        if (!draftHarness && !draftCreate?.private && draftMemory === 'log' && (!liveClient || !supports(liveClient.discovery, logRequirements))) throw new UnsupportedCapability('log mode')
         if (!draftHarness && draftCreate?.private && !usePrivate.getState().acknowledged)
           throw new Error('Acknowledge the private session notice first')
         if (draftCreate?.needsMeshChoice)
