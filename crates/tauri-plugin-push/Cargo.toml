@@ -21,9 +21,9 @@ tracing = { workspace = true }
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { workspace = true, features = ["NSBundle", "NSData", "NSError", "NSObject", "NSString"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSBundle", "NSData", "NSDictionary", "NSError", "NSJSONSerialization", "NSObject", "NSSet", "NSString"] }
 objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIApplication", "UIResponder"] }
-objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationSettings", "UNNotificationResponse", "UNNotification", "UNNotificationRequest", "UNNotificationTrigger"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationSettings", "UNNotificationResponse", "UNNotification", "UNNotificationRequest", "UNNotificationTrigger", "UNNotificationAction", "UNNotificationActionIcon", "UNNotificationCategory", "UNNotificationContent"] }
 tokio = { workspace = true, features = ["sync", "time"] }
 
 [lints]

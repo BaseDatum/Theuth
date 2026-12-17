@@ -62,6 +62,19 @@ pub enum CallCueMode {
     Full,
 }
 
+/// Optional opening context passed to `talk_start` when answering a `theuth.needs_you`
+/// push notification via the "Call me" action. When omitted, calling behaves identically to
+/// standard Talk calls (zero extra parameters sent to `talk_start`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TalkOpenWith {
+    /// Make the agent speak what it needs first when the call connects, then listen for the answer.
+    NeedsYou {
+        /// Attention item identifier from the notification's `theuth.attention` field.
+        attention: String,
+    },
+}
+
 /// Parameters required to open a native Noise session to the paired remote engine.
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,6 +109,9 @@ pub struct CallLinkConfig {
     /// Call audio cue volume offset in dB (`-12..=6`, default `0`).
     #[serde(default)]
     pub cue_volume_db: f32,
+    /// Optional opening context (`open_with`) for `theuth.needs_you` "Call me" calls.
+    #[serde(default, alias = "open_with")]
+    pub open_with: Option<TalkOpenWith>,
 }
 
 impl fmt::Debug for CallLinkConfig {
@@ -119,6 +135,7 @@ impl fmt::Debug for CallLinkConfig {
             .field("has_engine_mldsa_pub", &self.engine_mldsa_pub_b64.is_some())
             .field("cue_mode", &self.cue_mode)
             .field("cue_volume_db", &self.cue_volume_db)
+            .field("open_with", &self.open_with)
             .finish()
     }
 }
@@ -133,6 +150,7 @@ pub(crate) struct ParsedLink {
     pub engine_name: String,
     pub session_id: String,
     pub sample_rate: u32,
+    pub open_with: Option<TalkOpenWith>,
 }
 
 fn decode_b64_any(s: &str) -> anyhow::Result<Vec<u8>> {
@@ -190,6 +208,18 @@ impl CallLinkConfig {
         if engine_mldsa_pub.is_some() && engine_mlkem_pub.is_none() {
             anyhow::bail!("engine_mldsa_pub pinned without engine_mlkem_pub");
         }
+        let open_with = match &self.open_with {
+            Some(TalkOpenWith::NeedsYou { attention }) => {
+                let trimmed = attention.trim();
+                if trimmed.is_empty() {
+                    anyhow::bail!("open_with.attention must be non-empty");
+                }
+                Some(TalkOpenWith::NeedsYou {
+                    attention: trimmed.to_owned(),
+                })
+            }
+            None => None,
+        };
         Ok(ParsedLink {
             relay_url: self.relay_url.trim_end_matches('/').to_owned(),
             engine_pub,
@@ -199,6 +229,7 @@ impl CallLinkConfig {
             engine_name: self.engine_name.clone(),
             session_id: self.session_id.clone(),
             sample_rate: self.sample_rate,
+            open_with,
         })
     }
 }
@@ -2360,6 +2391,21 @@ async fn pump_connection(
     }
 }
 
+/// Build JSON-RPC positional parameters for `talk_start`.
+///
+/// When `open_with` is `None`, emits the exact legacy 3-element array `[session, "client", rate]`
+/// so existing calling behavior and older engines are 100% unaffected.
+pub(crate) fn build_talk_start_params(
+    session_id: &str,
+    sample_rate: u32,
+    open_with: Option<&TalkOpenWith>,
+) -> serde_json::Value {
+    match open_with {
+        Some(ow) => serde_json::json!([session_id, "client", sample_rate, ow]),
+        None => serde_json::json!([session_id, "client", sample_rate]),
+    }
+}
+
 async fn run_session(
     parsed: ParsedLink,
     timing: CallTiming,
@@ -2406,10 +2452,15 @@ async fn run_session(
         return;
     }
 
+    let talk_start_params = build_talk_start_params(
+        &parsed.session_id,
+        parsed.sample_rate,
+        parsed.open_with.as_ref(),
+    );
     let talk_id = match conn
         .call_rpc(
             "talk_start",
-            serde_json::json!([parsed.session_id, "client", parsed.sample_rate]),
+            talk_start_params,
             timing.handshake_timeout,
             &mut ctx,
         )
@@ -2618,6 +2669,7 @@ mod tests {
         connections: Arc<AtomicU32>,
         reattach_calls: Arc<AtomicU32>,
         audio_frames: Arc<Mutex<Vec<RecordedAudioFrame>>>,
+        talk_start_params: Arc<Mutex<Vec<Vec<serde_json::Value>>>>,
         pong_received: Arc<AtomicBool>,
         stop_received: Arc<AtomicBool>,
         drop_first_conn: Arc<Notify>,
@@ -2653,6 +2705,7 @@ mod tests {
             let connections = Arc::new(AtomicU32::new(0));
             let reattach_calls = Arc::new(AtomicU32::new(0));
             let audio_frames = Arc::new(Mutex::new(Vec::new()));
+            let talk_start_params = Arc::new(Mutex::new(Vec::new()));
             let pong_received = Arc::new(AtomicBool::new(false));
             let stop_received = Arc::new(AtomicBool::new(false));
             let drop_first_conn = Arc::new(Notify::new());
@@ -2664,6 +2717,7 @@ mod tests {
             let s_conns = connections.clone();
             let s_reattach = reattach_calls.clone();
             let s_audio = audio_frames.clone();
+            let s_talk_start_params = talk_start_params.clone();
             let s_pong = pong_received.clone();
             let s_stop = stop_received.clone();
             let s_drop = drop_first_conn.clone();
@@ -2684,6 +2738,7 @@ mod tests {
                     let eng_id = engine_identity.clone();
                     let reattach = s_reattach.clone();
                     let audio = s_audio.clone();
+                    let talk_start_params = s_talk_start_params.clone();
                     let pong = s_pong.clone();
                     let stop = s_stop.clone();
                     let drop_notify = s_drop.clone();
@@ -2843,6 +2898,7 @@ mod tests {
                                             }));
                                         }
                                         "talk_start" => {
+                                            talk_start_params.lock().push(params.clone());
                                             let session =
                                                 params[0].as_str().unwrap_or("").to_owned();
                                             let tid = uuid::Uuid::now_v7().to_string();
@@ -3036,6 +3092,7 @@ mod tests {
                 connections,
                 reattach_calls,
                 audio_frames,
+                talk_start_params,
                 pong_received,
                 stop_received,
                 drop_first_conn,
@@ -3067,6 +3124,7 @@ mod tests {
             engine_mldsa_pub_b64: Some(mock.engine_mldsa_pub.clone()),
             cue_mode: CallCueMode::Full,
             cue_volume_db: 0.0,
+            open_with: None,
         };
 
         let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
@@ -3211,6 +3269,7 @@ mod tests {
             engine_mldsa_pub_b64: None,
             cue_mode: CallCueMode::Full,
             cue_volume_db: 0.0,
+            open_with: None,
         };
 
         let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
@@ -3275,6 +3334,7 @@ mod tests {
             engine_mldsa_pub_b64: None,
             cue_mode: CallCueMode::Full,
             cue_volume_db: 0.0,
+            open_with: None,
         };
         let dbg = format!("{cfg:?}");
         assert!(!dbg.contains("SUPER_SECRET"));
@@ -3384,6 +3444,7 @@ mod tests {
             engine_mldsa_pub_b64: None,
             cue_mode: CallCueMode::Full,
             cue_volume_db: 0.0,
+            open_with: None,
         };
 
         // 1. App starts call -> CallKit starts outgoing & reports connected once talk_start succeeds.
@@ -3992,4 +4053,196 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn talk_start_params_and_config_parse_with_and_without_open_with() {
+        // Without open_with: exact 3-element legacy RPC params array.
+        assert_eq!(
+            build_talk_start_params("sess-1", 16_000, None),
+            serde_json::json!(["sess-1", "client", 16_000])
+        );
+
+        // With open_with: 4th parameter carries { kind: "needs_you", attention }.
+        let ow = TalkOpenWith::NeedsYou {
+            attention: "attn-42".into(),
+        };
+        assert_eq!(
+            build_talk_start_params("sess-1", 16_000, Some(&ow)),
+            serde_json::json!([
+                "sess-1",
+                "client",
+                16_000,
+                { "kind": "needs_you", "attention": "attn-42" }
+            ])
+        );
+
+        // Deserialize both camelCase `openWith` (from TS) and snake_case `open_with`, and reject blank attention.
+        let key_b64 = b64(&[7u8; 32]);
+        let camel: CallLinkConfig = serde_json::from_value(serde_json::json!({
+            "relayUrl": "ws://127.0.0.1:1234",
+            "engineId": key_b64,
+            "engineName": "Mac",
+            "sessionId": "sess-1",
+            "sampleRate": 16_000,
+            "devicePrivateB64": key_b64,
+            "openWith": { "kind": "needs_you", "attention": " attn-99 " }
+        }))
+        .unwrap();
+        let parsed = camel.parse().unwrap();
+        assert_eq!(
+            parsed.open_with,
+            Some(TalkOpenWith::NeedsYou {
+                attention: "attn-99".into()
+            })
+        );
+
+        let snake: CallLinkConfig = serde_json::from_value(serde_json::json!({
+            "relayUrl": "ws://127.0.0.1:1234",
+            "engineId": key_b64,
+            "engineName": "Mac",
+            "sessionId": "sess-1",
+            "sampleRate": 16_000,
+            "devicePrivateB64": key_b64,
+            "open_with": { "kind": "needs_you", "attention": "attn-snake" }
+        }))
+        .unwrap();
+        assert_eq!(
+            snake.parse().unwrap().open_with,
+            Some(TalkOpenWith::NeedsYou {
+                attention: "attn-snake".into()
+            })
+        );
+
+        let blank: CallLinkConfig = serde_json::from_value(serde_json::json!({
+            "relayUrl": "ws://127.0.0.1:1234",
+            "engineId": key_b64,
+            "engineName": "Mac",
+            "sessionId": "sess-1",
+            "sampleRate": 16_000,
+            "devicePrivateB64": key_b64,
+            "openWith": { "kind": "needs_you", "attention": "   " }
+        }))
+        .unwrap();
+        assert!(blank.parse().is_err());
+    }
+
+    #[tokio::test]
+    async fn call_session_forwards_open_with_to_talk_start_and_omits_when_absent() {
+        let mut dev_priv = [0u8; 32];
+        rand::fill(&mut dev_priv);
+        let dev_id = Identity::from_private(dev_priv);
+        let mock = MockEngine::spawn(dev_id.public, false).await;
+
+        let make_cfg = |session_id: &str, open_with: Option<TalkOpenWith>| CallLinkConfig {
+            relay_url: mock.relay_url.clone(),
+            engine_id: mock.engine_id.clone(),
+            engine_name: "Mac Studio".into(),
+            session_id: session_id.into(),
+            sample_rate: 16_000,
+            device_private_b64: b64(&dev_priv),
+            device_mlkem_seed_b64: None,
+            device_mldsa_seed_b64: None,
+            engine_mlkem_pub_b64: None,
+            engine_mldsa_pub_b64: None,
+            cue_mode: CallCueMode::Off,
+            cue_volume_db: 0.0,
+            open_with,
+        };
+
+        let timing = CallTiming {
+            initial_backoff: Duration::from_millis(20),
+            max_backoff: Duration::from_millis(100),
+            reconnect_budget: Duration::from_secs(5),
+            ..CallTiming::default()
+        };
+
+        // 1. Standard call WITHOUT open_with -> exact 3-element talk_start params.
+        let (ev_tx1, mut ev_rx1) = mpsc::unbounded_channel();
+        let h1 = CallSession::start_on(
+            &tokio::runtime::Handle::current(),
+            make_cfg("sess-standard", None),
+            timing,
+            Arc::new(move |ev| {
+                let _ = ev_tx1.send(ev);
+            }),
+        )
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(ev) = ev_rx1.recv().await {
+                if matches!(ev, CallEvent::Connected { .. }) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("standard call must connect");
+        h1.stop();
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            while let Some(ev) = ev_rx1.recv().await {
+                if matches!(ev, CallEvent::Ended { .. }) {
+                    break;
+                }
+            }
+        })
+        .await;
+
+        // 2. Call-me call WITH open_with -> 4-element talk_start params including open_with.
+        let (ev_tx2, mut ev_rx2) = mpsc::unbounded_channel();
+        let h2 = CallSession::start_on(
+            &tokio::runtime::Handle::current(),
+            make_cfg(
+                "sess-needs-you",
+                Some(TalkOpenWith::NeedsYou {
+                    attention: "attn-777".into(),
+                }),
+            ),
+            timing,
+            Arc::new(move |ev| {
+                let _ = ev_tx2.send(ev);
+            }),
+        )
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(ev) = ev_rx2.recv().await {
+                if matches!(ev, CallEvent::Connected { .. }) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("open_with call must connect");
+        h2.stop();
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            while let Some(ev) = ev_rx2.recv().await {
+                if matches!(ev, CallEvent::Ended { .. }) {
+                    break;
+                }
+            }
+        })
+        .await;
+
+        let recorded = mock.talk_start_params.lock().clone();
+        assert_eq!(recorded.len(), 2, "expected 2 talk_start calls, got {recorded:?}");
+        assert_eq!(
+            recorded[0],
+            vec![
+                serde_json::json!("sess-standard"),
+                serde_json::json!("client"),
+                serde_json::json!(16_000),
+            ],
+            "standard call must not send extra open_with param"
+        );
+        assert_eq!(
+            recorded[1],
+            vec![
+                serde_json::json!("sess-needs-you"),
+                serde_json::json!("client"),
+                serde_json::json!(16_000),
+                serde_json::json!({ "kind": "needs_you", "attention": "attn-777" }),
+            ],
+            "call-me call must forward open_with as 4th talk_start param"
+        );
+        mock.shutdown.cancel();
+    }
 }
+
