@@ -8179,6 +8179,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "formats-iges"
+version = "0.1.0"
+dependencies = [
+ "formats",
+ "serde_json",
+ "spade",
+ "tempfile",
+]
+
+[[package]]
 name = "formats-tools"
 version = "2.48.0"
 dependencies = [
