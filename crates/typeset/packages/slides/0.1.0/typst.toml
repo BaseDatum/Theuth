@@ -1,0 +1,7 @@
+[package]
+name = "slides"
+version = "0.1.0"
+entrypoint = "lib.typ"
+authors = ["theuth"]
+license = "AGPL-3.0-or-later"
+description = "theuth slide decks (design doc 250 §5). Placeholder until lane 4 lands the real package."

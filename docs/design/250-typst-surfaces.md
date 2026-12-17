@@ -92,18 +92,29 @@ Typst Universe (`@preview/*`): offline-first. If typst-as-lib 0.17 / typst-kit o
 (feature `packages`), enable it with the cache at `<data_dir>/typst/packages` and network only on a cache
 miss; otherwise `@preview` imports fail with a clear diagnostic. Lane 1 records what works in §9.
 
+As built (lane 1): `typeset` implements its own `typst::World` (`src/world.rs`, the typst-cli pattern) over
+typst-kit fonts instead of typst-as-lib's world, so a session can keep one world and swap `/main.typ` in
+place (`Source::replace`, incremental reparse + comemo reuse). Additions to the API above:
+`Config { data_dir, font_dirs, network }` + `configure()` (the artifact plugin calls it at start with
+`rt.data_dir`, `artifact.fonts`, `network: true`); `preview(req, max_edge) -> Preview { pages, png, diagnostics }`
+(page-1 PNG for `show`); `picture(req, px_per_pt) -> Picture { png, svg, width, height, pages }` (page 1 on
+the theme `bg`, for `render_visual`/channel pictures); `format_diags`. `Diag.line == 0` = no location;
+`Diag.file` is `None` for `/main.typ`, else a project path, `@ns/name:ver/path`, or `theme preamble`.
+`@theuth/theme` also exports `themed: bool`. `Page.hash` hashes the laid-out frame (incl. source spans):
+equal hash ⇒ identical SVG; after a full reparse unchanged pages may get a new hash and be resent.
+
 ## 2. RPC (hub, `owner = "typst"`, audience owner; bindings `method.typst.*.ts`) — lane 1 owns
 
 | method | params | result |
 |---|---|---|
 | `typst_compile` | `{ source, layout, theme?, inputs?, files? }` | `CompileOutput` |
-| `typst_doc_open` | `{ artifact: string, theme? }` (artifact id or name) | `{ session: string, artifact: string, version: u32, name: string, source: string, output: CompileOutput }` |
+| `typst_doc_open` | `{ artifact: string, theme? }` (record call id, artifact id or name; always the latest version of that session+name) | `{ session: string, artifact: string, version: u32, name: string, source: string, output: CompileOutput }` (`artifact` = artifact id) |
 | `typst_doc_update` | `{ session, source }` (full text; client debounces 150 ms) | `CompileOutput` (pages whose `hash` the client already has may carry `svg: ""`; client keeps its copy) |
 | `typst_doc_save` | `{ session }` | `{ artifact, version }` (new artifact version, same name) |
-| `typst_doc_jump` | `{ session, page, xPt, yPt }` | `{ line, col } \| null` |
+| `typst_doc_jump` | `{ session, page, xPt, yPt }` (`page` 0-based like `Page.index`; pt from the page's top-left) | `{ line, col } \| null` |
 | `typst_doc_close` | `{ session }` | `null` |
-| `typst_export` | `{ session? , source?, format: "pdf"\|"png"\|"svg", page?: u32, scale?: f32 }` | `{ artifact: string, name: string, paths: string[] }` (stored as an artifact; UI offers download/open) |
-| `typst_render` | `{ template: string, data?: Json, dataFiles?: VirtualFile[], inputs?, out: "pdf"\|"png"\|"svg", name?: string }` | `{ artifact, paths: string[], pages: u32, diagnostics: Diag[] }` |
+| `typst_export` | `{ session? , source?, format: "pdf"\|"png"\|"svg", page?: u32, scale?: f32 }` (exactly one of session/source; png/svg store one artifact per page `<stem>-N.png`, `page` keeps one; a `source` export is recorded under the export session) | `{ artifact: string, name: string, paths: string[] }` (stored as an artifact; UI offers download/open) |
+| `typst_render` | `{ template: string, data?: Json, dataFiles?: VirtualFile[], inputs?, out: "pdf"\|"png"\|"svg", name?: string }` | `{ artifact, paths: string[], pages: u32, diagnostics: Diag[] }` (`artifact` empty + diagnostics when the template does not compile) |
 
 `theme` on the wire is `Theme` above. Sessions are per-connection-agnostic ids; the engine keeps them
 in `typeset::sessions()`. Live agent edits: when an artifact named `*.typ` gets a new version (show with
@@ -118,8 +129,10 @@ Wire types: any new struct crossing `crates/wire` goes through `just wire-schema
 - `show{content, name:"x.typ"}` / `show{path:"/abs/dir/main.typ"}`: store the source as an artifact version,
   compile it (paged, unthemed), return a page-1 PNG preview in the result like `.pdf` does, and report
   diagnostics in the result text (`x.typ:12:5: error: …`) without refusing to store. `path` sets the
-  document root to the file's directory for relative `#image("fig.png")` / `#read("data.csv")`
-  (copied into the artifact store as sibling assets of that artifact, recorded in its metadata `typstRoot`).
+  document root to the file's directory for relative `#image("fig.png")` / `#read("data.csv")`. As built:
+  the root is `Artifact::origin`'s directory of the newest version of that name shown from a `path`
+  (read in place at compile time, not copied; no `typstRoot` metadata, no schema change). Content-only
+  `.typ` artifacts have no root (relative reads fail with a located diagnostic).
 - `show{name, edits}` works for `.typ` like any text artifact (that is the agent's edit path; no separate
   typst_doc_edit tool).
 - TUI: `.typ` card shows the source with a one-line "N pages · open in app" footer.
@@ -186,7 +199,10 @@ Wire types: any new struct crossing `crates/wire` goes through `just wire-schema
 - Lane 1 engine: `Cargo.toml`, `Cargo.lock`, `crates/typeset/**` except `packages/slides/**`, `typst.md`,
   `examples/**`, `src/skill.rs` body; `crates/artifact/src/{kind.rs,lib.rs,tools.rs (show .typ),render_tool.rs,
   rpc_hub.rs or new rpc_typst.rs}`, `crates/artifact/Cargo.toml`, hub RPC registration, `crates/wire/**`,
-  `crates/tools/src/builtins.rs` (typst_render registration), TS binding generation.
+  `crates/tools/src/builtins.rs` (typst_render registration), TS binding generation. Also touched (as built):
+  `crates/artifact/src/{store.rs (show .typ compile/preview, edits base), search.rs (index .typ text)}`, and a
+  compile-only arm in `crates/tui/src/components/artifacts_apps.rs` (`Kind::Typst` reads/renders as text,
+  lane 3 replaces it with the real card).
 - Lane 2 inline: `crates/agent/src/{context.rs,loop_.rs}` (typst in SURFACE_LANGS + native check),
   `crates/agent/Cargo.toml`, `crates/surface/src/lib.rs` (only if the error formatting needs it),
   `crates/desktop/ui/src/lib/{surface-fences.ts,typst-theme.ts}`, `components/chat/TypstBlock.tsx`
