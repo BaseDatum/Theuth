@@ -16,7 +16,7 @@ use crate::tools::{NetmonCtx, TOOL_NAMES};
 pub const METHOD: &str = "netmon_call";
 
 #[rpc_core_macros::rpc_descriptors(owner = "netmon", descriptors = rpc_descriptors, audience = "owner")]
-#[rpc(server, client)]
+#[rpc(server)]
 pub trait NetmonApi {
     /// Run the `net_*` tool `tool` with `args` on this engine for another engine of the owner's mesh (the
     /// `engine` argument of every `net_*` tool). `engine` inside `args` is ignored: a forwarded call runs here.

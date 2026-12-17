@@ -210,9 +210,10 @@ pub fn usage(q: UsageQuery, samples: &[Sample]) -> UsageReport {
     });
 
     // Bins: at least the resolution, at most MAX_BINS of them across the window.
-    let min_bin = (q.window_ms + MAX_BINS as i64 - 1) / MAX_BINS as i64;
-    let bin = min_bin.max(q.resolution_ms).div_ceil(q.resolution_ms) * q.resolution_ms;
-    let n = ((q.window_ms + bin - 1) / bin).max(1) as usize;
+    let (window, res) = (q.window_ms.max(1) as u64, q.resolution_ms.max(1) as u64);
+    let bin = window.div_ceil(MAX_BINS as u64).max(res).div_ceil(res) * res;
+    let n = window.div_ceil(bin).max(1) as usize;
+    let bin = bin as i64;
     let first = q.now - n as i64 * bin;
     let labels: Vec<String> = (0..n).map(|i| ago(q.now - (first + i as i64 * bin))).collect();
     let lines: Vec<&str> = rows.iter().take(SERIES_LINES).map(|r| r.key.as_str()).collect();

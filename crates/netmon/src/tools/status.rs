@@ -415,7 +415,7 @@ mod tests {
         let out = render(gather(&ctx));
         let v = out.structured.unwrap();
         assert_eq!(v["available"], true);
-        assert_eq!(v["helper"].as_str().is_some(), true);
+        assert!(v["helper"].is_string());
         assert_eq!(v["geo"][0]["name"], "dbip-country-lite-2026-12.mmdb");
         assert_eq!(v["disk_bytes"], 10);
         let card = v["card"].to_string();
