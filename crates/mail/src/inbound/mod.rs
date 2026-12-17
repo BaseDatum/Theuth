@@ -9,8 +9,8 @@
 //! Subject, sender and preview are untrusted text: they are cleaned ([`preview::clean`]) for
 //! the inbox and never reach a model except through the fenced `mail_read` tool.
 
-pub mod inbox;
 mod idle;
+pub mod inbox;
 pub mod preview;
 mod push;
 pub mod routines;
@@ -105,6 +105,10 @@ mod tests {
         assert!(!w.enabled);
         assert_eq!(w.interval_secs, DEFAULT_INTERVAL_SECS);
         // Absent stays absent on the way back out (config.yaml and the RPC).
-        assert!(!serde_json::to_string(&a.to_rpc()).unwrap().contains("watch\":null"));
+        assert!(
+            !serde_json::to_string(&a.to_rpc())
+                .unwrap()
+                .contains("watch\":null")
+        );
     }
 }

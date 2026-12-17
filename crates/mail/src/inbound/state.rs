@@ -246,7 +246,10 @@ mod tests {
         }
 
         let mut s = Store::load(Some(path.clone()));
-        assert_eq!(s.resume_state("me", "jmap|https://a|me").as_deref(), Some("st-7"));
+        assert_eq!(
+            s.resume_state("me", "jmap|https://a|me").as_deref(),
+            Some("st-7")
+        );
         assert!(!s.account("me").first_sight("m1"), "dedupe set persisted");
         assert!(s.item("mail:me:m1").is_some());
 

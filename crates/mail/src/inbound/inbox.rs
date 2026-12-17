@@ -44,12 +44,19 @@ pub enum Added {
 /// Add one arrival at `now_ms` to `items` (one account's, oldest first).
 pub fn add(items: &mut Vec<Pending>, account: &str, b: Brief, now_ms: u64) -> Added {
     let k = key(account, &b.id);
-    if items.iter().any(|p| p.key == k || p.messages.iter().any(|m| m.id == b.id)) {
+    if items
+        .iter()
+        .any(|p| p.key == k || p.messages.iter().any(|m| m.id == b.id))
+    {
         return Added::Duplicate;
     }
     let since = now_ms.saturating_sub(BURST_WINDOW_MS);
     // A running burst keeps absorbing while arrivals keep coming within the window.
-    if let Some(p) = items.iter_mut().rev().find(|p| p.is_burst() && p.at_ms >= since) {
+    if let Some(p) = items
+        .iter_mut()
+        .rev()
+        .find(|p| p.is_burst() && p.at_ms >= since)
+    {
         if p.messages.len() < BURST_KEEP {
             p.messages.push(b);
         }
@@ -143,7 +150,13 @@ fn sender_name(from: &str) -> &str {
 #[must_use]
 pub fn attention_item(p: &Pending) -> AttentionItem {
     let item = |title: String, detail: String| {
-        AttentionItem::new(p.key.clone(), AttentionKind::Mail, title, Some(detail), p.at_ms)
+        AttentionItem::new(
+            p.key.clone(),
+            AttentionKind::Mail,
+            title,
+            Some(detail),
+            p.at_ms,
+        )
     };
     if p.is_burst() {
         let mut lines: Vec<String> = p
@@ -151,7 +164,11 @@ pub fn attention_item(p: &Pending) -> AttentionItem {
             .iter()
             .take(5)
             .map(|m| {
-                let subject = if m.subject.is_empty() { "(no subject)" } else { &m.subject };
+                let subject = if m.subject.is_empty() {
+                    "(no subject)"
+                } else {
+                    &m.subject
+                };
                 format!("{} — {subject}", sender_name(&m.from))
             })
             .collect();
@@ -163,13 +180,28 @@ pub fn attention_item(p: &Pending) -> AttentionItem {
         return AttentionItem {
             waiting_since_ms: None,
             expires_ms: Some(p.at_ms.saturating_add(ITEM_TTL_MS)),
-            why_here: Some(format!("{} new emails in {} within a minute", p.count, p.account)),
-            actions: vec![action(ACTION_HAND, "Hand to agent", "mail_inbound_handoff", &params)],
-            ..item(format!("{} new emails · {}", p.count, p.account), lines.join("\n"))
+            why_here: Some(format!(
+                "{} new emails in {} within a minute",
+                p.count, p.account
+            )),
+            actions: vec![action(
+                ACTION_HAND,
+                "Hand to agent",
+                "mail_inbound_handoff",
+                &params,
+            )],
+            ..item(
+                format!("{} new emails · {}", p.count, p.account),
+                lines.join("\n"),
+            )
         };
     }
     let m = &p.messages[0];
-    let subject = if m.subject.is_empty() { "(no subject)" } else { &m.subject };
+    let subject = if m.subject.is_empty() {
+        "(no subject)"
+    } else {
+        &m.subject
+    };
     let detail = if m.preview.is_empty() {
         format!("{} · {}", m.from, p.account)
     } else {
@@ -180,7 +212,12 @@ pub fn attention_item(p: &Pending) -> AttentionItem {
         expires_ms: Some(p.at_ms.saturating_add(ITEM_TTL_MS)),
         why_here: Some(format!("new email in {} · {}", p.account, m.mailbox)),
         actions: vec![
-            action(ACTION_OPEN, "Open", "mail_inbound_message", &[("item", &p.key)]),
+            action(
+                ACTION_OPEN,
+                "Open",
+                "mail_inbound_message",
+                &[("item", &p.key)],
+            ),
             action(
                 ACTION_REPLY,
                 "Reply",
@@ -217,8 +254,14 @@ mod tests {
     #[test]
     fn dedupes_by_message_id() {
         let mut items = Vec::new();
-        assert_eq!(add(&mut items, "me", brief("m1", 1_000), 1_000), Added::Single);
-        assert_eq!(add(&mut items, "me", brief("m1", 2_000), 2_000), Added::Duplicate);
+        assert_eq!(
+            add(&mut items, "me", brief("m1", 1_000), 1_000),
+            Added::Single
+        );
+        assert_eq!(
+            add(&mut items, "me", brief("m1", 2_000), 2_000),
+            Added::Duplicate
+        );
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].key, "mail:me:m1");
     }
@@ -228,7 +271,12 @@ mod tests {
         let mut items = Vec::new();
         let t0 = 1_000_000;
         for i in 0..BURST_MAX {
-            let r = add(&mut items, "me", brief(&format!("m{i}"), t0), t0 + i as u64 * 1000);
+            let r = add(
+                &mut items,
+                "me",
+                brief(&format!("m{i}"), t0),
+                t0 + i as u64 * 1000,
+            );
             assert_eq!(r, Added::Single);
         }
         assert_eq!(items.len(), BURST_MAX);
@@ -240,11 +288,20 @@ mod tests {
         assert_eq!(items[0].count, 11);
         assert_eq!(items[0].messages[0].id, "m0");
         // Arrivals keep landing in it while they come within a minute of the last one.
-        assert_eq!(add(&mut items, "me", brief("m11", t0), t0 + 85_000), Added::Burst(k.clone()));
-        assert_eq!(add(&mut items, "me", brief("m10", t0), t0 + 86_000), Added::Duplicate);
+        assert_eq!(
+            add(&mut items, "me", brief("m11", t0), t0 + 85_000),
+            Added::Burst(k.clone())
+        );
+        assert_eq!(
+            add(&mut items, "me", brief("m10", t0), t0 + 86_000),
+            Added::Duplicate
+        );
         assert_eq!(items[0].count, 12);
         // A quiet minute later a message is its own item again.
-        assert_eq!(add(&mut items, "me", brief("m12", t0), t0 + 200_000), Added::Single);
+        assert_eq!(
+            add(&mut items, "me", brief("m12", t0), t0 + 200_000),
+            Added::Single
+        );
         assert_eq!(items.len(), 2);
 
         let a = attention_item(&items[0]);
@@ -261,7 +318,10 @@ mod tests {
     fn spread_out_mail_never_collapses() {
         let mut items = Vec::new();
         for i in 0..30u64 {
-            assert_eq!(add(&mut items, "me", brief(&format!("m{i}"), 0), i * 7_000), Added::Single);
+            assert_eq!(
+                add(&mut items, "me", brief(&format!("m{i}"), 0), i * 7_000),
+                Added::Single
+            );
         }
         assert_eq!(items.len(), 30);
         assert!(items.iter().all(|p| !p.is_burst()));
@@ -282,7 +342,12 @@ mod tests {
     fn items_expire_and_are_capped() {
         let mut items = Vec::new();
         for i in 0..(MAX_ITEMS as u64 + 5) {
-            add(&mut items, "me", brief(&format!("m{i}"), 0), i * BURST_WINDOW_MS);
+            add(
+                &mut items,
+                "me",
+                brief(&format!("m{i}"), 0),
+                i * BURST_WINDOW_MS,
+            );
         }
         assert_eq!(items.len(), MAX_ITEMS);
         assert_eq!(items[0].messages[0].id, "m5");

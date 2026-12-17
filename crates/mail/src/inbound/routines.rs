@@ -101,7 +101,7 @@ mod tests {
         assert!(e.event_id.starts_with("mail_") && e.event_id.len() == 31);
         assert_eq!(e.event_id, inbound_event(&ev()).event_id, "stable");
         assert_eq!(e.received_ms, 1_797_494_400_000);
-        assert_eq!(e.body["type"], "mail.new");
+        assert_eq!(e.body["type"], "MailNew", "the wire event's own tag");
         assert_eq!(e.body["subject"], "[theuth] PR #12 merged");
     }
 
@@ -118,11 +118,20 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            ok(&on(serde_json::json!({ "subject": { "glob": "*merged*" }, "mailbox": ["inbox", "work"] }), None)),
+            ok(&on(
+                serde_json::json!({ "subject": { "glob": "*merged*" }, "mailbox": ["inbox", "work"] }),
+                None
+            )),
             Ok(())
         );
         assert!(ok(&on(serde_json::json!({ "account": "work" }), None)).is_err());
-        assert!(ok(&on(serde_json::json!({ "from": { "not": ["GitHub <noreply@github.com>"] } }), None)).is_err());
+        assert!(
+            ok(&on(
+                serde_json::json!({ "from": { "not": ["GitHub <noreply@github.com>"] } }),
+                None
+            ))
+            .is_err()
+        );
         assert!(ok(&on(serde_json::json!({}), Some("mail.sent"))).is_err());
     }
 }

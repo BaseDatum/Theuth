@@ -39,7 +39,8 @@ pub trait MailInboundApi {
     /// a burst item is always triaged) and take the item out of the inbox. Returns the new
     /// session id. The session reads the message itself through the fenced `mail_read` tool.
     #[method(name = "mail_inbound_handoff", with_extensions)]
-    async fn mail_inbound_handoff(&self, item: String, intent: Option<String>) -> RpcResult<String>;
+    async fn mail_inbound_handoff(&self, item: String, intent: Option<String>)
+    -> RpcResult<String>;
 }
 
 #[async_trait]

@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
-use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader};
+use tokio::io::{
+    AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader,
+};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -56,11 +58,20 @@ impl Conn {
             let literal = trimmed
                 .strip_suffix(b"}")
                 .and_then(|t| t.iter().rposition(|&b| b == b'{').map(|i| &t[i + 1..]))
-                .and_then(|n| std::str::from_utf8(n).ok()?.trim_end_matches('+').parse::<usize>().ok());
+                .and_then(|n| {
+                    std::str::from_utf8(n)
+                        .ok()?
+                        .trim_end_matches('+')
+                        .parse::<usize>()
+                        .ok()
+                });
             match literal {
                 Some(len) if out.len() + len <= MAX_LINE => {
                     let mut buf = vec![0; len];
-                    self.io.read_exact(&mut buf).await.map_err(|e| net("read", e))?;
+                    self.io
+                        .read_exact(&mut buf)
+                        .await
+                        .map_err(|e| net("read", e))?;
                     out.extend_from_slice(&buf);
                 }
                 Some(_) => return Err(MailError::Protocol("IMAP literal too long".into())),
@@ -99,7 +110,10 @@ impl Conn {
                     _ if rest.to_ascii_uppercase().contains("AUTHENTICATIONFAILED") => {
                         Err(MailError::Auth("IMAP sign-in refused".into()))
                     }
-                    _ => Err(MailError::Protocol(format!("IMAP: {}", crate::inbound::preview::clean(rest, 200)))),
+                    _ => Err(MailError::Protocol(format!(
+                        "IMAP: {}",
+                        crate::inbound::preview::clean(rest, 200)
+                    ))),
                 };
             }
             if l.starts_with("+ ") || l == "+" {
@@ -112,16 +126,21 @@ impl Conn {
 
 /// `"..."` with `\` and `"` escaped, or `None` when `s` needs a literal.
 fn quoted(s: &str) -> Option<String> {
-    if s.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0 || b >= 0x80) {
+    if s.bytes()
+        .any(|b| b == b'\r' || b == b'\n' || b == 0 || b >= 0x80)
+    {
         return None;
     }
-    Some(format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")))
+    Some(format!(
+        "\"{}\"",
+        s.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
 }
 
 fn has_idle(lines: &[String]) -> bool {
     lines.iter().any(|l| {
         let u = l.to_ascii_uppercase();
-        u.contains("CAPABILITY") && u.split(|c: char| c == ' ' || c == ']').any(|w| w == "IDLE")
+        u.contains("CAPABILITY") && u.split([' ', ']']).any(|w| w == "IDLE")
     })
 }
 
@@ -161,7 +180,12 @@ mod tls {
             c: &CertificateDer<'_>,
             d: &DigitallySignedStruct,
         ) -> Result<HandshakeSignatureValid, rustls::Error> {
-            rustls::crypto::verify_tls12_signature(m, c, d, &self.0.signature_verification_algorithms)
+            rustls::crypto::verify_tls12_signature(
+                m,
+                c,
+                d,
+                &self.0.signature_verification_algorithms,
+            )
         }
         fn verify_tls13_signature(
             &self,
@@ -169,7 +193,12 @@ mod tls {
             c: &CertificateDer<'_>,
             d: &DigitallySignedStruct,
         ) -> Result<HandshakeSignatureValid, rustls::Error> {
-            rustls::crypto::verify_tls13_signature(m, c, d, &self.0.signature_verification_algorithms)
+            rustls::crypto::verify_tls13_signature(
+                m,
+                c,
+                d,
+                &self.0.signature_verification_algorithms,
+            )
         }
         fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
             self.0.signature_verification_algorithms.supported_schemes()
@@ -193,8 +222,12 @@ async fn wrap_tls(tcp: Box<dyn Io>, host: &str, accept_invalid: bool) -> MailRes
         };
         builder.with_root_certificates(roots).with_no_client_auth()
     };
-    let name = rustls::pki_types::ServerName::try_from(host.trim_start_matches('[').trim_end_matches(']').to_owned())
-        .map_err(|e| net("TLS name", e))?;
+    let name = rustls::pki_types::ServerName::try_from(
+        host.trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_owned(),
+    )
+    .map_err(|e| net("TLS name", e))?;
     let stream = tokio_rustls::TlsConnector::from(Arc::new(config))
         .connect(name, tcp)
         .await
@@ -225,7 +258,9 @@ async fn open(account: &AccountConfig, password: &str) -> MailResult<Conn> {
         .await
         .map_err(|_| net("greeting", "timed out"))??;
     if !greeting.starts_with("* OK") && !greeting.starts_with("* PREAUTH") {
-        return Err(MailError::Protocol("IMAP server refused the connection".into()));
+        return Err(MailError::Protocol(
+            "IMAP server refused the connection".into(),
+        ));
     }
     if imap.tls == TlsMode::Starttls {
         c.command("STARTTLS").await?;
@@ -257,7 +292,9 @@ async fn open(account: &AccountConfig, password: &str) -> MailResult<Conn> {
     let caps = c.command("CAPABILITY").await?;
     if !has_idle(&caps) {
         let _ = c.command("LOGOUT").await;
-        return Err(MailError::Unsupported("the IMAP server does not advertise IDLE".into()));
+        return Err(MailError::Unsupported(
+            "the IMAP server does not advertise IDLE".into(),
+        ));
     }
     c.command("EXAMINE INBOX").await?;
     Ok(c)
@@ -326,7 +363,9 @@ mod tests {
         assert!(is_exists("* 1 exists"));
         assert!(!is_exists("* 23 EXPUNGE"));
         assert!(!is_exists("* OK still here"));
-        assert!(has_idle(&["* CAPABILITY IMAP4rev1 LITERAL+ IDLE NAMESPACE".into()]));
+        assert!(has_idle(&[
+            "* CAPABILITY IMAP4rev1 LITERAL+ IDLE NAMESPACE".into()
+        ]));
         assert!(has_idle(&["w1 OK [CAPABILITY IMAP4rev1 IDLE] done".into()]));
         assert!(!has_idle(&["* CAPABILITY IMAP4rev1 IDLEX".into()]));
         assert_eq!(quoted(r#"a"b\c"#).as_deref(), Some(r#""a\"b\\c""#));
@@ -357,7 +396,9 @@ mod tests {
                 let reply = match cmd.split(' ').next().unwrap_or("") {
                     "LOGIN" => format!("{tag} OK logged in\r\n"),
                     "CAPABILITY" => format!("* CAPABILITY IMAP4rev1 IDLE\r\n{tag} OK done\r\n"),
-                    "EXAMINE" => format!("* 3 EXISTS\r\n* FLAGS {{4}}\r\n(\\x)\r\n{tag} OK [READ-ONLY] done\r\n"),
+                    "EXAMINE" => format!(
+                        "* 3 EXISTS\r\n* FLAGS {{4}}\r\n(\\x)\r\n{tag} OK [READ-ONLY] done\r\n"
+                    ),
                     "IDLE" => "+ idling\r\n* 4 EXISTS\r\n".to_owned(),
                     "LOGOUT" => format!("* BYE\r\n{tag} OK bye\r\n"),
                     _ if l == "DONE" => "w4 OK idle done\r\n".to_owned(),
@@ -378,12 +419,22 @@ mod tests {
         let mut attempt = 3;
         let fut = {
             let stop = stop.clone();
-            async move { run(&account, "pw\"x", &tx, &mut attempt, &stop).await.map(|()| attempt) }
+            async move {
+                run(&account, "pw\"x", &tx, &mut attempt, &stop)
+                    .await
+                    .map(|()| attempt)
+            }
         };
         let task = tokio::spawn(fut);
         // The catch-up wake on connect, then the EXISTS one.
-        tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
-        tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
         stop.cancel();
         assert_eq!(task.await.unwrap().unwrap(), 0);
         let seen = server.await.unwrap();

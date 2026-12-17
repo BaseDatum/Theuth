@@ -95,7 +95,10 @@ async fn jmap(
         AuthKind::Basic => Credentials::basic(account.login(), password),
         AuthKind::Bearer => Credentials::bearer(password),
     };
-    let accept_invalid = account.jmap.as_ref().is_some_and(|j| j.accept_invalid_certs)
+    let accept_invalid = account
+        .jmap
+        .as_ref()
+        .is_some_and(|j| j.accept_invalid_certs)
         && crate::config::is_loopback(&host);
     let client = Client::new()
         .credentials(credentials)
@@ -106,10 +109,17 @@ async fn jmap(
         .await
         .map_err(|e| MailError::Network(format!("JMAP session: {e}")))?;
     if client.session().event_source_url().is_empty() {
-        return Err(MailError::Unsupported("the JMAP server has no eventSourceUrl".into()));
+        return Err(MailError::Unsupported(
+            "the JMAP server has no eventSourceUrl".into(),
+        ));
     }
     let mut events = client
-        .event_source(Some([jmap_client::DataType::Email]), false, Some(PING_SECS), None)
+        .event_source(
+            Some([jmap_client::DataType::Email]),
+            false,
+            Some(PING_SECS),
+            None,
+        )
         .await
         .map_err(|e| MailError::Network(format!("JMAP EventSource: {e}")))?;
     tracing::debug!(target: "mail", account = %account.name, "JMAP push connected");
