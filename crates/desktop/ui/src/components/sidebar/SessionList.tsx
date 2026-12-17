@@ -121,10 +121,10 @@ export function ProjectHeader({
   const newLabel = create?.label ?? newChatLabel(project)
   const onNew = () => (create ? create.run() : openNewChat(navigate, project))
   return (
-    <div className="group/menu-item relative">
+    <div className="group/menu-item relative min-w-0">
       <button
         type="button"
-        className="flex w-full items-center gap-1 px-2.5 pt-4 pb-1.5 text-xs font-semibold text-fg-secondary pointer-coarse:pr-16"
+        className="flex w-full min-w-0 items-center gap-1 overflow-hidden px-2.5 pt-4 pb-1.5 text-xs font-semibold text-fg-secondary pointer-coarse:pr-16"
         aria-expanded={!collapsed}
         onClick={toggle}
         onContextMenu={(e) => {
@@ -132,9 +132,9 @@ export function ProjectHeader({
           setOpen(true)
         }}
       >
-        {collapsed ? <ChevronRight className="size-3" /> : <ChevronDown className="size-3" />}
-        <ProjectIcon project={project} className="size-4" />
-        <span className="truncate">{project ?? UNGROUPED}</span>
+        {collapsed ? <ChevronRight className="size-3 shrink-0" /> : <ChevronDown className="size-3 shrink-0" />}
+        <ProjectIcon project={project} className="size-4 shrink-0" />
+        <span className="min-w-0 truncate">{project ?? UNGROUPED}</span>
       </button>
       <SidebarMenuAction
         showOnHover
@@ -688,7 +688,7 @@ export function SessionList({
         </div>
       )}
       {/* `shrink-0`: a flex item of the scroller; without it the column layout squeezes the measured height away. */}
-      <ul ref={list} className="relative block shrink-0" style={{ height: v.getTotalSize() }}>
+      <ul ref={list} className="relative block w-full min-w-0 shrink-0" style={{ height: v.getTotalSize() }}>
         {v.getVirtualItems().map((item) => {
           const row = rows[item.index]
           if (!row) return null
@@ -699,7 +699,7 @@ export function SessionList({
               ref={v.measureElement}
               // A lingering root (no longer active) sits a little quieter below the working ones.
               // `px-1.5` lives on the `<li>` (not `<ul>`): `absolute left-0 w-full` ignores the containing block's padding.
-              className={cn('absolute top-0 left-0 w-full px-1.5', 'recent' in row && row.recent && 'opacity-70')}
+              className={cn('absolute top-0 left-0 w-full min-w-0 px-1.5', 'recent' in row && row.recent && 'opacity-70')}
               style={{ transform: `translateY(${item.start - offset}px)` }}
             >
               {'project' in row ? (
@@ -711,15 +711,15 @@ export function SessionList({
               ) : 'archived' in row ? (
                 <button
                   type="button"
-                  className="flex w-full items-center gap-1 px-2.5 pt-4 pb-1.5 text-xs font-semibold text-fg-tertiary"
+                  className="flex w-full min-w-0 items-center gap-1 overflow-hidden px-2.5 pt-4 pb-1.5 text-xs font-semibold text-fg-tertiary"
                   aria-expanded={!row.collapsed}
                   onClick={toggleArchived}
                 >
-                  {row.collapsed ? <ChevronRight className="size-3" /> : <ChevronDown className="size-3" />}
-                  <span className="truncate">Archived ({row.archived})</span>
+                  {row.collapsed ? <ChevronRight className="size-3 shrink-0" /> : <ChevronDown className="size-3 shrink-0" />}
+                  <span className="min-w-0 truncate">Archived ({row.archived})</span>
                 </button>
               ) : 'label' in row ? (
-                <div className="px-2.5 pt-4 pb-1.5 text-xs font-medium text-fg-tertiary">{row.label}</div>
+                <div className="truncate px-2.5 pt-4 pb-1.5 text-xs font-medium text-fg-tertiary">{row.label}</div>
               ) : 'session' in row ? (
                 <SessionItem
                   id={row.session.id}

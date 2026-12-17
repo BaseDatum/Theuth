@@ -1,6 +1,6 @@
 import { QueryClient } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { connectionLost, createConnection, followConnection, mirror, routerMounted, watchDrops } from './connection'
+import { canMountBeforeInfo, connectionLost, createConnection, followConnection, mirror, routerMounted, watchDrops } from './connection'
 import type { Api } from '@/rpc/bindings/client'
 import type { ConnState, Retry } from '@/rpc/client'
 import type { Info } from "@/rpc/bindings/method.rpc_2dcompose.output"
@@ -162,14 +162,69 @@ test('a cold start with no state, a refusal and a failed discovery still get the
   expect(routerMounted(failed.getState(), false)).toBe(false)
 })
 
-test('connectionLost: only once connected before, and not for a closed client', () => {
+test('already-paired app on cold launch mounts the router immediately while connecting or reconnecting; refused and unpaired still show StartupScreen', () => {
+  const mesh = { id: 'mesh-1', pairedAt: 1_700_000_000_000 }
+  const unpaired = { id: 'node-2', pairedAt: 0 }
+
+  // Paired remote/mesh engine always mounts before info on any platform.
+  expect(canMountBeforeInfo('mesh-1', [mesh], false, false)).toBe(true)
+  expect(canMountBeforeInfo('mesh-1', [mesh], false, true)).toBe(true)
+  // Unpaired / offline-introduced node does not mount before info.
+  expect(canMountBeforeInfo('node-2', [mesh, unpaired], false, true)).toBe(false)
+  // First-ever launch on local (no paired engines, no saved route) keeps StartupScreen.
+  expect(canMountBeforeInfo('local', [], false, true)).toBe(false)
+  expect(canMountBeforeInfo('local', [], false, false)).toBe(false)
+  // Previously-used or paired iOS app on local mounts before info; desktop local keeps LocalStartup.
+  expect(canMountBeforeInfo('local', [], true, true)).toBe(true)
+  expect(canMountBeforeInfo('local', [mesh], false, true)).toBe(true)
+  expect(canMountBeforeInfo('local', [mesh], true, false)).toBe(false)
+
+  // Cold launch while connecting or reconnecting (even after a transient connect error): router mounts, NO StartupScreen.
+  const coldPaired = createConnection()
+  expect(routerMounted(coldPaired.getState(), false, false, true)).toBe(true)
+  coldPaired.setState({ state: 'reconnecting', error: 'link: socket closed' })
+  expect(routerMounted(coldPaired.getState(), false, false, true)).toBe(true)
+
+  // Refused engine still shows StartupScreen until open again.
+  expect(routerMounted(coldPaired.getState(), true, false, true)).toBe(false)
+  coldPaired.setState({ state: 'open' })
+  expect(routerMounted(coldPaired.getState(), true, false, true)).toBe(true)
+
+  // Discovery failure still shows StartupScreen even when paired.
+  coldPaired.setState({ discovery: { phase: 'failed', capabilities: null, document: null, unavailable: new Set(), error: 'bad schema' } })
+  expect(routerMounted(coldPaired.getState(), false, false, true)).toBe(false)
+})
+
+test('connectionLost: true while connecting or reconnecting (including cold launch), false when open or closed', () => {
   const conn = createConnection()
-  expect(connectionLost(conn.getState())).toBe(false)
+  expect(connectionLost(conn.getState())).toBe(true)
+  for (const [state, lost] of [['open', false], ['reconnecting', true], ['connecting', true], ['closed', false]] as const) {
+    conn.setState({ state })
+    expect(connectionLost(conn.getState())).toBe(lost)
+  }
   conn.setState({ info: {} as Info })
   for (const [state, lost] of [['open', false], ['reconnecting', true], ['connecting', true], ['closed', false]] as const) {
     conn.setState({ state })
     expect(connectionLost(conn.getState())).toBe(lost)
   }
+})
+
+test('reads follow the socket on cold launch: queries pause while connecting and run as soon as open', async () => {
+  const conn = createConnection()
+  const off = followConnection(conn)
+  const qc = new QueryClient()
+  qc.mount()
+  const fetchIt = vi.fn(async () => 'loaded')
+  const pending = qc.fetchQuery({ queryKey: ['cold'], queryFn: fetchIt, staleTime: 0 })
+  await vi.advanceTimersByTimeAsync(5_000)
+  expect(fetchIt).not.toHaveBeenCalled()
+  expect(qc.getQueryState(['cold'])).toMatchObject({ fetchStatus: 'paused', error: null })
+
+  conn.getState().setConnState('open')
+  await expect(pending).resolves.toBe('loaded')
+  expect(fetchIt).toHaveBeenCalledTimes(1)
+  off()
+  qc.unmount()
 })
 
 test('reads follow the socket: a drop pauses queries on their cached data (no error), reconnect refetches the stale ones', async () => {

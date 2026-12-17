@@ -36,7 +36,8 @@ import { Checklist } from '@/components/onboarding/Checklist'
 import { SidebarSlot } from '@/components/plugins/SidebarSlot'
 import { StatusStrip } from '@/components/plugins/StatusStrip'
 import { isMacDesktop } from '@/lib/hotkeys'
-import { isIos, isIpad } from '@/lib/platform'
+import { usePointerCoarse } from '@/lib/mobile'
+import { isAndroid, isIos, isIpad } from '@/lib/platform'
 import { sectionOf } from '@/lib/nav'
 import { type DragPayload, type DropPlacement, newDraft, openTabInActivePane, safeRandomId, usePanes } from '@/lib/panes'
 import { canPopout, openPopout } from '@/lib/popout'
@@ -187,6 +188,9 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   if (!rail && !kept) setKept(true)
   const mac = isMacDesktop()
   const ipad = isIos() && isIpad()
+  const coarse = usePointerCoarse()
+  // Keyboard-shortcut hints are noise on touch devices (iOS/iPadOS, Android, coarse-pointer tablets, phones).
+  const showShortcutHint = !isMobile && !coarse && !isIos() && !isIpad() && !isAndroid()
   // Phones: the sidebar is a sheet over the chat, so every tap that navigates (a chat, New chat,
   // Knowledge, Settings) also dismisses it. Selecting rows for deletion does not navigate.
   const href = useRouterState({ select: (s) => s.location.href })
@@ -228,9 +232,16 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   const peers = machineRows(useMesh().data).length > 0
   // Reserve right padding for each row's one-click pane/window actions so hovering never shifts the label.
   // On phone (`isMobile`), `SidebarRowActions` is hidden so rows reclaim the full width.
+  // When `peers` is true, `NewChatOnMenu` renders a `SidebarMenuAction` (`data-sidebar="menu-action"`), so
+  // `chatPad` must also override `SidebarMenuButton`'s `group-has-data-[sidebar=menu-action]/menu-item:pr-8`
+  // to keep the shortcut hint clear of `SidebarRowActions` at `right-7`.
   const popoutAllowed = canPopout()
   const pad = isMobile ? undefined : popoutAllowed ? 'pr-14' : 'pr-8'
-  const chatPad = isMobile ? (peers ? 'pr-8' : undefined) : popoutAllowed ? (peers ? 'pr-20' : 'pr-14') : (peers ? 'pr-14' : 'pr-8')
+  const chatPad = isMobile
+    ? (peers ? 'pr-8' : undefined)
+    : popoutAllowed
+      ? (peers ? 'pr-21 group-has-data-[sidebar=menu-action]/menu-item:pr-21' : 'pr-15')
+      : (peers ? 'pr-14 group-has-data-[sidebar=menu-action]/menu-item:pr-14' : 'pr-9')
   const closeMobile = () => {
     if (isMobile) setOpenMobile(false)
   }
@@ -357,7 +368,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             </Capability>
             <WorkspaceRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Spaces">{t}</RailTip>} />
             <RailTip
-              label={`New chat${newChat ? ` (${label(newChat)})` : ''}`}
+              label={`New chat${showShortcutHint && newChat ? ` (${label(newChat)})` : ''}`}
               actions={{
                 name: 'Chat',
                 onOpenPane: openNewChatInPane,
@@ -483,13 +494,13 @@ export function AppSidebar({ session }: { session: string | undefined }) {
       {(kept || !rail) && (
       <div
         // Fades out over the collapse slide and is then `invisible`; layout is kept (no reflow, no resize observer fires).
-        className={cn('flex min-h-0 w-full flex-1 flex-col transition-[opacity,visibility] duration-200', rail && 'invisible opacity-0')}
+        className={cn('flex min-h-0 min-w-0 w-full flex-1 flex-col transition-[opacity,visibility] duration-200', rail && 'invisible opacity-0')}
         inert={rail}
         aria-hidden={rail || undefined}
       >
       <SidebarHeader
         data-tauri-drag-region={isMacDesktop() || undefined}
-        className={cn('h-[52px] flex-row items-center', isMacDesktop() && 'pl-20')}
+        className={cn('h-[52px] min-w-0 flex-row items-center', isMacDesktop() && 'pl-20')}
       >
         <EngineSwitcher className="min-w-0 flex-1 justify-start" />
         <div className="ml-auto flex shrink-0 items-center">
@@ -516,7 +527,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           </Button>
         </div>
       </SidebarHeader>
-      <SidebarContent ref={setScrollEl} className="gap-0 overflow-y-auto">
+      <SidebarContent ref={setScrollEl} className="gap-0 overflow-x-hidden overflow-y-auto">
         <SidebarMenu className="px-1.5">
           <Capability required={attentionRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-inbox">
             <SidebarMenuButton asChild isActive={section === 'attention'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
@@ -546,7 +557,11 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 }}
               >
                 <MessageCircle /> Chat
-                {!isMobile && <span className="ml-auto text-xs text-fg-tertiary">{label(newChat)}</span>}
+                {showShortcutHint && (
+                  <span data-shortcut-hint="" className="ml-auto shrink-0 text-xs text-fg-tertiary pointer-coarse:hidden">
+                    {label(newChat)}
+                  </span>
+                )}
               </Link>
             </SidebarMenuButton>
             {/* New chat creates nothing until its first send (`/new`), so its window is that page; every press a new
@@ -626,7 +641,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
         <SessionList scrollEl={scrollEl} barEl={barEl} active={session} />
       </SidebarContent>
       <div ref={setBarEl} className="shrink-0 empty:hidden" />
-      <SidebarFooter className="px-1.5">
+      <SidebarFooter className="min-w-0 px-1.5">
         <Checklist />
         {/* 216: on a phone the status bar is gone; plugin status items live here. */}
         <StatusStrip variant="sheet" />
