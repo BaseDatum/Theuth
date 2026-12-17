@@ -11,6 +11,7 @@ formats = { workspace = true }
 # Family crates (each exports `pub fn register(reg: &mut formats::Registry)`), one optional dep + feature each.
 formats-bim = { workspace = true, optional = true }
 formats-pcf = { workspace = true, optional = true }
+formats-photo = { workspace = true, optional = true }
 formats-mech = { workspace = true, optional = true }
 formats-pointcloud = { workspace = true, optional = true }
 formats-gis = { workspace = true, optional = true }
@@ -47,6 +48,7 @@ tracing = { workspace = true }
 # One feature per family crate; each gates its `formats_<family>::register` call in `build_registry`.
 formats-bim = ["dep:formats-bim"]
 formats-pcf = ["dep:formats-pcf"]
+formats-photo = ["dep:formats-photo"]
 formats-mech = ["dep:formats-mech"]
 formats-pointcloud = ["dep:formats-pointcloud"]
 formats-gis = ["dep:formats-gis"]
@@ -71,6 +73,7 @@ formats-simres = ["dep:formats-simres"]
 all = [
     "formats-bim",
     "formats-pcf",
+    "formats-photo",
     "formats-mech",
     "formats-pointcloud",
     "formats-gis",

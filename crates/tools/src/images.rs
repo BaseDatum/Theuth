@@ -489,6 +489,46 @@ pub fn tool_output(
     })
 }
 
+/// The result of `tool` reading a HEIC/HEIF or camera RAW file (`kind` from
+/// [`photocodecs::sniff`]): decoded by the OS codec or the pure-Rust fallback
+/// (a RAW's embedded preview when it is big enough), scaled to [`MAX_EDGE`],
+/// then [`tool_output`]'s picture; the header names the source format, its
+/// size and the decoder. Blocking.
+pub fn photo_output(
+    tool: &str,
+    shown: &str,
+    bytes: &[u8],
+    kind: photocodecs::Kind,
+    dir: &Path,
+) -> anyhow::Result<crate::ToolOutput> {
+    let req = photocodecs::Request {
+        max_edge: Some(MAX_EDGE),
+        deadline: Some(std::time::Instant::now() + std::time::Duration::from_secs(60)),
+        ..photocodecs::Request::default()
+    };
+    let pic = photocodecs::decode(bytes, kind, &req)
+        .map_err(|e| anyhow::anyhow!("{shown}: {} {e}", kind.label()))?;
+    let jpeg = photocodecs::encode_jpeg(&pic.image, 90).map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
+    let f = fit(&jpeg, MAX_EDGE).map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
+    let path = save_fitted(&f, dir)?;
+    let (w, h) = pic.source;
+    let (sw, sh) = f.scaled.unwrap_or(f.source);
+    let mut text = format!(
+        "[{tool} {shown}: {} {w}\u{d7}{h}, {}; decoded by {}",
+        kind.mime(),
+        platform::fmt::bytes(bytes.len() as u64),
+        pic.decoder
+    );
+    if (sw, sh) != (w, h) {
+        text.push_str(&format!("; shown at {sw}\u{d7}{sh}"));
+    }
+    text.push(']');
+    Ok(crate::ToolOutput {
+        files: vec![path],
+        ..crate::ToolOutput::ok(text)
+    })
+}
+
 fn write_blob(bytes: &[u8], mime: &str, dir: &Path) -> anyhow::Result<PathBuf> {
     let ext = format_of(mime)
         .map_err(anyhow::Error::msg)?

@@ -30,6 +30,8 @@ pub fn build_registry() -> Registry {
     formats_bim::register(&mut reg);
     #[cfg(feature = "formats-pcf")]
     formats_pcf::register(&mut reg);
+    #[cfg(feature = "formats-photo")]
+    formats_photo::register(&mut reg);
     #[cfg(feature = "formats-mech")]
     formats_mech::register(&mut reg);
     #[cfg(feature = "formats-pointcloud")]

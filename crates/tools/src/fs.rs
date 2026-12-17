@@ -234,6 +234,10 @@ impl Tool for ReadFile {
             .extension()
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase);
+        // TIFF-based camera RAW (DNG, CR2, NEF, ...) before plain TIFF.
+        if let Some(kind) = photocodecs::sniff(&bytes) {
+            return read_photo(&shown, bytes, kind, &a, &cx).await;
+        }
         if let Some(kind) = crate::images::foreign_kind(&bytes, ext.as_deref()) {
             return read_image(&shown, bytes, Some(kind), &a, &cx).await;
         }
@@ -433,6 +437,27 @@ fn hex_dump(bytes: &[u8]) -> String {
         out.push_str(&format!("{:08x}  {:<47}  |{ascii}|\n", i * 16, hex.join(" ")));
     }
     out
+}
+
+/// `read_file` on a HEIC/HEIF or camera RAW file: decoded to a picture
+/// ([`crate::images::photo_output`]); line selectors are refused as for an image.
+async fn read_photo(
+    shown: &str,
+    bytes: Vec<u8>,
+    kind: photocodecs::Kind,
+    a: &ReadFileArgs,
+    cx: &ToolCx,
+) -> anyhow::Result<ToolOutput> {
+    anyhow::ensure!(
+        a.offset.is_none() && a.limit.is_none() && a.tail.is_none() && a.ranges.is_none() && !a.outline,
+        "{shown} is an image: line options apply to text; read it without them to see the picture"
+    );
+    let dir = cx.resources.dir("images").join(cx.session.to_string());
+    let shown = shown.to_owned();
+    tokio::task::spawn_blocking(move || {
+        crate::images::photo_output("read_file", &shown, &bytes, kind, &dir)
+    })
+    .await?
 }
 
 /// Cache root for images extracted by `read_file` / [`text_of`]: prefers the
@@ -1681,6 +1706,24 @@ mod tests {
         let out = read(args(&p, None, None)).await;
         assert!(out.contains("gzip-compressed SVG"), "{out}");
         assert!(out.contains("<svg xmlns"), "{out}");
+    }
+
+    /// A HEIC (detected by its bytes, here under a `.bin` name) is decoded to
+    /// a picture whose header names the source format, size and decoder.
+    #[tokio::test]
+    async fn read_heic_decodes_to_a_picture() {
+        let heic = include_bytes!("../../photocodecs/tests/fixtures/grid-1100x700.heic");
+        let dir = crate::test_dir("read-heic");
+        let p = dir.path().join("photo.bin");
+        std::fs::write(&p, heic).unwrap();
+        let out = Tool::call(&ReadFile, args(&p, None, None), cx())
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        let header = format!("[read_file {}: image/heic 1100\u{d7}700, ", p.display());
+        assert!(out.content.starts_with(&header), "{}", out.content);
+        assert!(out.content.contains("; decoded by "), "{}", out.content);
+        assert_eq!(image::image_dimensions(&out.files[0]).unwrap(), (1100, 700));
     }
 
     #[tokio::test]
