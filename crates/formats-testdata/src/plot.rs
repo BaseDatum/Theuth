@@ -23,6 +23,8 @@ pub(crate) struct Panel<'a> {
     pub traces: Vec<Trace<'a>>,
     /// Fixed y range (for before/after pairs); else fitted to the traces.
     pub y: Option<(f64, f64)>,
+    /// Fixed time range (for before/after pairs); else the traces' extent.
+    pub x: Option<(f64, f64)>,
 }
 
 /// Finite min/max of the values whose time falls in `x`.
@@ -50,17 +52,19 @@ pub(crate) fn x_extent<'a>(traces: impl Iterator<Item = &'a Trace<'a>>) -> Optio
     r
 }
 
-pub(crate) fn plot_svg(title: &str, x_label: &str, panels: &[Panel<'_>], x: Option<(f64, f64)>) -> String {
+pub(crate) fn plot_svg(title: &str, x_label: &str, panels: &[Panel<'_>]) -> String {
     let n = panels.len().max(1);
     let ph = if n <= 2 { 300.0 } else if n <= 4 { 220.0 } else { 170.0 };
-    let gap = 44.0; // legend row above each panel
+    // One time axis for all panels, unless their spans differ by more than 5x (then each panel gets its own).
+    let spans: Vec<Option<(f64, f64)>> = panels.iter().map(|p| p.x.or_else(|| x_extent(p.traces.iter()))).collect();
+    let widths: Vec<f64> = spans.iter().flatten().map(|(a, b)| (b - a).max(1e-12)).collect();
+    let shared = widths.is_empty() || widths.iter().copied().fold(0.0, f64::max) <= 5.0 * widths.iter().copied().fold(f64::INFINITY, f64::min);
+    let gap = if shared { 44.0 } else { 66.0 }; // legend row (+ own tick labels) per panel
     let top0 = if title.is_empty() { 16.0 } else { 52.0 };
     let bottom = 62.0;
     let h = top0 + n as f64 * (ph + gap) + bottom;
     let pw = W - LEFT - RIGHT;
-    let (x0, x1) = x.or_else(|| x_extent(panels.iter().flat_map(|p| p.traces.iter()))).unwrap_or((0.0, 1.0));
-    let (x_ticks, x0, x1) = nice_ticks(x0, x1, 10);
-    let sx = |t: f64| LEFT + (t - x0) / (x1 - x0) * pw;
+    let global = spans.iter().flatten().fold(None, |acc: Option<(f64, f64)>, &(a, b)| Some(acc.map_or((a, b), |(p, q)| (p.min(a), q.max(b))))).unwrap_or((0.0, 1.0));
 
     let mut s = String::with_capacity(64 * 1024);
     let _ = write!(
@@ -78,6 +82,9 @@ pub(crate) fn plot_svg(title: &str, x_label: &str, panels: &[Panel<'_>], x: Opti
     }
     for (pi, p) in panels.iter().enumerate() {
         let top = top0 + gap + pi as f64 * (ph + gap);
+        let (x0, x1) = if shared { global } else { spans[pi].unwrap_or(global) };
+        let (x_ticks, x0, x1) = nice_ticks(x0, x1, 10);
+        let sx = |t: f64| LEFT + (t - x0) / (x1 - x0) * pw;
         // Legend.
         let mut lx = LEFT;
         for tr in &p.traces {
@@ -115,7 +122,7 @@ pub(crate) fn plot_svg(title: &str, x_label: &str, panels: &[Panel<'_>], x: Opti
         for t in &x_ticks {
             let xx = sx(*t);
             let _ = write!(s, "<line x1=\"{xx:.1}\" x2=\"{xx:.1}\" y1=\"{top}\" y2=\"{}\" stroke=\"#eef1f4\"/>", top + ph);
-            if pi + 1 == n {
+            if pi + 1 == n || !shared {
                 let _ = write!(
                     s,
                     "<text x=\"{xx:.1}\" y=\"{}\" font-size=\"12\" fill=\"#57606a\" text-anchor=\"middle\">{}</text>",
@@ -126,10 +133,16 @@ pub(crate) fn plot_svg(title: &str, x_label: &str, panels: &[Panel<'_>], x: Opti
         }
         if !p.unit.is_empty() {
             let cy = top + ph / 2.0;
+            let max = (ph / 8.5) as usize;
+            let label: String = if p.unit.chars().count() > max {
+                p.unit.chars().take(max.saturating_sub(1)).chain(std::iter::once('…')).collect()
+            } else {
+                p.unit.clone()
+            };
             let _ = write!(
                 s,
                 "<text x=\"20\" y=\"{cy}\" font-size=\"14\" font-weight=\"600\" fill=\"#424a53\" text-anchor=\"middle\" transform=\"rotate(-90 20 {cy})\">{}</text>",
-                esc(&p.unit)
+                esc(&label)
             );
         }
         let _ = write!(s, "<clipPath id=\"c{pi}\"><rect x=\"{LEFT}\" y=\"{top}\" width=\"{pw}\" height=\"{ph}\"/></clipPath><g clip-path=\"url(#c{pi})\">");
@@ -176,8 +189,10 @@ fn path(tr: &Trace<'_>, sx: &dyn Fn(f64) -> f64, sy: &dyn Fn(f64) -> f64, x0: f6
     }
     let cols = pw.ceil() as usize;
     let col = |t: f64| (((t - x0) / (x1 - x0) * cols as f64) as usize).min(cols - 1);
-    let mut cur: Option<(usize, (f64, f64), (f64, f64), (f64, f64), (f64, f64))> = None; // col, first, min, max, last
-    let flush = |d: &mut String, c: &(usize, (f64, f64), (f64, f64), (f64, f64), (f64, f64)), pen_up: &mut bool| {
+    // Per pixel column: column, first, min, max, last (each a (t, v) point).
+    type Bucket = (usize, (f64, f64), (f64, f64), (f64, f64), (f64, f64));
+    let mut cur: Option<Bucket> = None;
+    let flush = |d: &mut String, c: &Bucket, pen_up: &mut bool| {
         let mut v = [c.1, c.2, c.3, c.4];
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (t, y) in v {

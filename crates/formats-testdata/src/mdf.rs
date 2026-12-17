@@ -17,6 +17,9 @@ pub(crate) enum File {
     V3(Box<Mdf3File>),
 }
 
+/// Groups above this many samples get no time span in inspect (it would decode the whole master channel).
+const INSPECT_TIMING_MAX_SAMPLES: u64 = 50_000_000;
+
 pub(crate) struct Mdf {
     pub file: File,
     meas: Meas,
@@ -165,14 +168,26 @@ impl Mdf {
             if let Some(m) = g.channels.iter().find(|c| c.is_master) {
                 gj.insert("master".into(), json!(m.name));
             }
-            let t = self.time(gi)?;
-            if let (Some(a), Some(b)) = (t.first(), t.last()) {
-                t_lo = t_lo.min(*a);
-                t_hi = t_hi.max(*b);
-                gj.insert("t_start".into(), model::num(*a));
-                gj.insert("t_end".into(), model::num(*b));
-                if t.len() > 1 && b > a {
-                    gj.insert("rate_hz".into(), model::num((t.len() - 1) as f64 / (b - a)));
+            // Timing decodes the master channel; skip it for huge groups so inspect stays fast.
+            let samples = g.channels.first().map_or(0, |c| c.samples);
+            if samples > INSPECT_TIMING_MAX_SAMPLES {
+                gj.insert("timing".into(), json!(format!("skipped: {samples} samples; query with stats_only for the time span")));
+            } else {
+                match self.time(gi) {
+                    Ok(t) => {
+                        if let (Some(a), Some(b)) = (t.first(), t.last()) {
+                            t_lo = t_lo.min(*a);
+                            t_hi = t_hi.max(*b);
+                            gj.insert("t_start".into(), model::num(*a));
+                            gj.insert("t_end".into(), model::num(*b));
+                            if t.len() > 1 && b > a {
+                                gj.insert("rate_hz".into(), model::num((t.len() - 1) as f64 / (b - a)));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        gj.insert("timing".into(), json!(format!("unreadable: {e}")));
+                    }
                 }
             }
             let mut chans = Vec::new();

@@ -831,3 +831,28 @@ impl crate::model::Source for TdmsSrc {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strided_reads_cross_interleaved_and_contiguous_segments() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/labview_structure.tdms");
+        let t = Tdms::open(&p, std::time::Instant::now() + std::time::Duration::from_secs(30)).unwrap();
+        let g = t.groups.iter().find(|g| g.name == "structure").unwrap();
+        let ch2 = g.channels.iter().find(|c| c.name == "ch2").unwrap();
+        for (start, end, step) in [(0, 10000, 7), (995, 2013, 3), (1500, 1501, 1), (0, 10000, 10000)] {
+            let got = t.read(ch2, start, end, step).unwrap();
+            let want: Vec<f64> = (start..end).step_by(step as usize).map(|i| 10000.0 + i as f64).collect();
+            assert_eq!(got, want, "{start}..{end} step {step}");
+        }
+    }
+
+    #[test]
+    fn timestamps_and_paths() {
+        assert_eq!(timestamp_iso(0.0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(timestamp_iso(1_796_117_400.25), "2026-12-01T09:30:00.250Z");
+        assert_eq!(split_path("/'a''b'/'c/d'"), vec!["a'b".to_string(), "c/d".to_string()]);
+    }
+}

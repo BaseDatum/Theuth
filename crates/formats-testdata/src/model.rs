@@ -409,9 +409,10 @@ fn panels<'a>(sel: &[Sel], series: &'a [Series], layout: &str) -> Vec<Panel<'a>>
     for (i, (s, se)) in sel.iter().zip(series).enumerate() {
         let tr = Trace { label: s.name.clone(), t: &se.t, v: &se.v, color: i, dashed: false };
         let slot = match layout {
-            "overlay" => Some(0).filter(|_| !out.is_empty()),
+            "overlay" => (!out.is_empty()).then_some(0),
             "stacked" => None,
-            _ => by_unit.get(&s.unit).copied(),
+            // Unitless channels share nothing: each gets its own panel.
+            _ => by_unit.get(&s.unit).copied().filter(|_| !s.unit.is_empty()),
         };
         match slot {
             Some(k) => {
@@ -422,8 +423,14 @@ fn panels<'a>(sel: &[Sel], series: &'a [Series], layout: &str) -> Vec<Panel<'a>>
             }
             None => {
                 by_unit.insert(s.unit.clone(), out.len());
-                let unit = if layout == "stacked" && !s.unit.is_empty() { format!("{} [{}]", s.name, s.unit) } else { s.unit.clone() };
-                out.push(Panel { unit, traces: vec![tr], y: None });
+                let unit = if s.unit.is_empty() && layout != "overlay" {
+                    s.name.clone()
+                } else if layout == "stacked" {
+                    format!("{} [{}]", s.name, s.unit)
+                } else {
+                    s.unit.clone()
+                };
+                out.push(Panel { unit, traces: vec![tr], y: None, x: None });
             }
         }
     }
@@ -447,7 +454,7 @@ pub(crate) fn render(src: &dyn Source, ctx: &Ctx, path: &Path, a: &Value) -> Res
     let layout = a.get("layout").and_then(Value::as_str).unwrap_or("auto");
     let ps = panels(&sel, &series, layout);
     let title = a.get("title").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| file_name(path));
-    let svg = plot::plot_svg(&title, &time_axis(src, &sel), &ps, None);
+    let svg = plot::plot_svg(&title, &time_axis(src, &sel), &ps);
     let width = usize_arg(a, "width").unwrap_or(1600).clamp(200, 8000) as u32;
     let outputs = write_plot(ctx, &format!("{}-chart", stem(path)), &svg, width)?;
     let chans: Vec<Value> = sel
@@ -697,15 +704,6 @@ pub(crate) fn diff(sa: &dyn Source, sb: &dyn Source, ctx: &Ctx, pa: &Path, pb: &
     let picks: Vec<String> = picks.into_iter().filter(|k| loaded.contains_key(k)).collect();
     if !picks.is_empty() {
         let unit_of = |k: &str| ib.get(k).map(|&(g, c)| mb.groups[g].channels[c].unit.clone()).unwrap_or_default();
-        let xr = {
-            let mut all = Vec::new();
-            for k in &picks {
-                let (x, y) = &loaded[k];
-                all.push(Trace { label: String::new(), t: &x.t, v: &x.v, color: 0, dashed: false });
-                all.push(Trace { label: String::new(), t: &y.t, v: &y.v, color: 0, dashed: false });
-            }
-            plot::x_extent(all.iter()).unwrap_or((0.0, 1.0))
-        };
         let build = |which: u8| -> Vec<Panel<'_>> {
             picks
                 .iter()
@@ -717,23 +715,26 @@ pub(crate) fn diff(sa: &dyn Source, sb: &dyn Source, ctx: &Ctx, pa: &Path, pb: &
                         Trace { label: String::new(), t: &x.t, v: &x.v, color: 0, dashed: false },
                         Trace { label: String::new(), t: &y.t, v: &y.v, color: 0, dashed: false },
                     ];
+                    // A and B share each panel's time and value range, so the pair compares like for like.
+                    let xr = plot::x_extent(both.iter()).unwrap_or((0.0, 1.0));
                     let yr = plot::y_extent(&both, xr);
                     let u = unit_of(k);
                     let traces = match which {
                         0 => vec![Trace { color: 0, label: format!("{k} (A)"), ..ta }],
                         1 => vec![tb],
-                        _ => vec![ta, tb],
+                        // B underneath, A dashed on top so both stay visible where they coincide.
+                        _ => vec![tb, ta],
                     };
-                    Panel { unit: u, traces, y: yr }
+                    Panel { unit: u, traces, y: yr, x: Some(xr) }
                 })
                 .collect()
         };
         let tl = time_axis(sb, &[]);
         let (na, nb) = (file_name(pa), file_name(pb));
         let base = format!("{}-vs-{}", stem(pa), stem(pb));
-        let before = plot::plot_svg(&format!("A: {na}"), &tl, &build(0), Some(xr));
-        let after = plot::plot_svg(&format!("B: {nb}"), &tl, &build(1), Some(xr));
-        let overlay = plot::plot_svg(&format!("{na} (A, dashed) vs {nb} (B)"), &tl, &build(2), Some(xr));
+        let before = plot::plot_svg(&format!("A: {na}"), &tl, &build(0));
+        let after = plot::plot_svg(&format!("B: {nb}"), &tl, &build(1));
+        let overlay = plot::plot_svg(&format!("{na} (A, dashed) vs {nb} (B)"), &tl, &build(2));
         let pb_ = ctx.out_path(&format!("{base}-before"), "png");
         formats::render::svg_to_png(&before, &pb_, width)?;
         let pa_ = ctx.out_path(&format!("{base}-after"), "png");
