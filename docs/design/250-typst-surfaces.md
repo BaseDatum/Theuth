@@ -232,4 +232,16 @@ Wire types: any new struct crossing `crates/wire` goes through `just wire-schema
   declared and registered, generated bindings, pushed to `th/typst-engine` with commit subject starting
   `typst M0:`. Lanes 2–5 merge it when they need real calls; until then UI lanes hand-patch the git-ignored
   bindings from §2.
-- Findings (lane 1 fills): package fetch support, typst-ide yes/no, iOS build result, cache numbers.
+- Findings (lane 1, as built):
+  - Packages: typst-as-lib 0.17 has `packages` + `ureq`/`reqwest` features, but its resolver is tied to its
+    own world. `typeset` uses typst-kit 0.15 `universe-packages` (`UniversePackages` + `FsPackages::store`,
+    atomic unpack) with its own `Downloader` over ureq 3 + rustls (no `system-downloader`: native-tls/openssl).
+    Cache `<data_dir>/typst/packages/<ns>/<name>/<ver>/`; a hit never touches the network; a miss downloads
+    once (serialised) when `Config::network`; other namespaces are cache-only (drop a local package there).
+    Network-free path tested (`preview_package_from_cache_without_network`); live fetch: see the
+    `live_universe_download` result below.
+  - typst-ide 0.15.1: yes, same typst 0.15.1 (`cargo tree -d -e normal` has no typst* duplicate);
+    `jump_from_click` drives `typst_doc_jump`.
+  - comemo: stateless compiles `evict(10)`; sessions never evict per compile (close/idle sweep evicts(10)).
+    `artifact::pdf` still calls `evict(0)` after each PDF compile, which also drops session memos (next session
+    update recompiles cold once) — acceptable, noted for a later pdf.rs cleanup.
