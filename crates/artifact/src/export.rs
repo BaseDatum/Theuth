@@ -1427,6 +1427,95 @@ mod pipeline_tests {
         assert_eq!(a.pages, r.pages);
     }
 
+    /// `bytes` through theuth's own document reader (what `file_read` shows the model).
+    async fn read_back(bytes: &[u8], format: tools::doc::Format) -> tools::doc::Converted {
+        tools::doc::convert_any(bytes.to_vec(), tools::doc::Kind::Doc(format))
+            .await
+            .unwrap()
+    }
+
+    /// Copy an export to `$OFFICE_EVIDENCE_DIR/<name>` when set (manual Quick Look evidence).
+    fn evidence(name: &str, bytes: &[u8]) {
+        if let Some(dir) = std::env::var_os("OFFICE_EVIDENCE_DIR") {
+            let dir = PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn board_exports_to_docx_and_pptx_keeping_sections_excerpts_and_the_diagram() {
+        let (state, dir) = open().await;
+        let (_, ids) = annotated(BOARD);
+        let assets = vec![ExportAsset {
+            id: ids[0].clone(),
+            svg: SVG.into(),
+        }];
+        for (format, ext, reader) in [
+            (ExportFormat::Docx, "docx", tools::doc::Format::Docx),
+            (ExportFormat::Pptx, "pptx", tools::doc::Format::Pptx),
+        ] {
+            let dest = dir.path().join("out").join(format!("board.{ext}"));
+            let mut d = doc(format, Some(dest.clone()), assets.clone());
+            d.markdown = annotated(BOARD).0;
+            let r = state.export_doc(d).await.unwrap();
+            assert_eq!(r.path.as_deref(), Some(dest.as_path()));
+            let bytes = std::fs::read(&dest).unwrap();
+            assert!(bytes.starts_with(b"PK"), "{ext}");
+            evidence(&format!("board.{ext}"), &bytes);
+            let back = read_back(&bytes, reader).await;
+            let md = &back.markdown;
+            for section in ["What and why", "Map", "How it works", "Decisions and trade-offs", "Checks"] {
+                assert!(
+                    md.lines().any(|l| l.starts_with('#') && l.contains(section)),
+                    "{ext}: section {section:?} is a heading:\n{md}"
+                );
+            }
+            // The rust excerpt survives as monospace text; the diagram with an asset as a picture.
+            assert!(md.contains("// crates/surface/src/"), "{ext}:\n{md}");
+            assert!(!md.contains("```json-render"), "{ext}:\n{md}");
+            assert!(!back.images.is_empty(), "{ext}: the f1 diagram is a picture:\n{md}");
+            assert!(
+                std::fs::read_dir(state.dir.join("export"))
+                    .map(|d| d.count() == 0)
+                    .unwrap_or(true),
+                "{ext}: scratch is cleaned up"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn note_exports_to_docx_and_pptx_artifacts_with_its_attachment_image() {
+        let (state, dir) = open().await;
+        let att_dir = dir.path().join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        std::fs::write(att_dir.join("deadbeef12345678.png"), sample_png()).unwrap();
+        let md = "<!-- t -->\n# Flow\n\n<!-- p -->\nSome **bold** text and a [link](https://example.com).\n\n\
+                  <!-- l -->\n- one\n- two\n  - two.a\n\n<!-- tb -->\n| Name | Qty |\n|---|---|\n| Apples | 3 |\n\n\
+                  <!-- i1 -->\n![Architecture](attachments/deadbeef12345678.png)\n\n<!-- h -->\n## Next\n\nAfter.\n";
+        for (format, ext, reader) in [
+            (ExportFormat::Docx, "docx", tools::doc::Format::Docx),
+            (ExportFormat::Pptx, "pptx", tools::doc::Format::Pptx),
+        ] {
+            let mut d = note(md.into(), None, Vec::new());
+            d.format = format;
+            let r = state.export_doc(d).await.unwrap();
+            let call_id = r.call_id.expect("an artifact");
+            let a = state.record(&call_id).await.unwrap();
+            assert_eq!(a.name, format!("Flow.{ext}"));
+            let bytes = std::fs::read(&a.path).unwrap();
+            if ext == "docx" {
+                evidence("note.docx", &bytes);
+            }
+            let back = read_back(&bytes, reader).await;
+            let text = &back.markdown;
+            for want in ["Flow", "Next", "one", "two.a", "Apples", "Qty"] {
+                assert!(text.contains(want), "{ext}: {want:?} missing:\n{text}");
+            }
+            assert_eq!(back.images.len(), 1, "{ext}: the attachment is embedded:\n{text}");
+        }
+    }
+
     #[tokio::test]
     async fn export_sets_source_doc_and_show_persists_notebook_and_project_snapshot() {
         let (state, _dir) = open().await;

@@ -117,7 +117,14 @@ pub fn parse(md: &str) -> Vec<Block> {
         links: Vec::new(),
         image: None,
     };
-    for ev in Parser::new_ext(md, opts) {
+    // XML 1.0 forbids C0 controls other than tab and newlines, and U+FFFE / U+FFFF.
+    let md: String = md
+        .chars()
+        .filter(|&c| {
+            !matches!(c, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
+        })
+        .collect();
+    for ev in Parser::new_ext(&md, opts) {
         b.event(ev);
     }
     while b.stack.len() > 1 {

@@ -3,7 +3,7 @@
 //! section that does not fit continues on "(cont.)" slides.
 
 use ppt_rs::generator::{
-    AutoFit, BulletPoint, BulletStyle, BulletTextFormat, CodeBlock, Image, SlideContent,
+    AutoFit, BulletPoint, BulletStyle, BulletTextFormat, Image, SlideContent,
     SlideLayout, Table, TableCell, TableRow, create_pptx_with_content,
 };
 
@@ -21,7 +21,7 @@ const LINE_BUDGET: usize = 9;
 const CHARS_PER_LINE: usize = 80;
 const TABLE_ROWS_PER_SLIDE: usize = 10;
 const CODE_LINES_PER_SLIDE: usize = 16;
-const CODE_LINE_EMU: u32 = 270_000;
+const MONO: &str = "Consolas";
 
 struct Line {
     level: u32,
@@ -38,7 +38,6 @@ enum Chunk {
         rows: Vec<Vec<String>>,
     },
     Code {
-        lang: String,
         text: String,
     },
     Picture(Picture, String),
@@ -133,8 +132,7 @@ fn collect(b: &Block, level: u32, italic: bool, assets: &[Asset<'_>], out: &mut 
                 }
             }
         }
-        Block::Code { lang, text } => out.push(Chunk::Code {
-            lang: lang.clone(),
+        Block::Code { text, .. } => out.push(Chunk::Code {
             text: text.trim_end_matches('\n').to_owned(),
         }),
         Block::Quote(inner) => {
@@ -251,17 +249,26 @@ fn section_slides(s: Section) -> Vec<SlideContent> {
                     slides.push(table_slide(&title, &head, page, cols));
                 }
             }
-            Chunk::Code { lang, text } => {
+            Chunk::Code { text, .. } => {
+                // ppt-rs's `CodeBlock` without its `syntect` feature writes `<a:t>` straight into
+                // `<p:txBody>` (no `<a:p>`), which readers drop; code is monospace body text instead.
                 let lines: Vec<&str> = text.split('\n').collect();
                 for page in lines.chunks(CODE_LINES_PER_SLIDE) {
                     let title = next_title(&slides);
-                    let height = (CODE_LINE_EMU * page.len().max(2) as u32).min(BODY_H);
-                    let mut slide = SlideContent::new(&title).layout(SlideLayout::TitleOnly);
-                    slide.code_blocks.push(
-                        CodeBlock::new(&page.join("\n"), &lang)
-                            .position(i64::from(BODY_X), i64::from(BODY_Y))
-                            .size(i64::from(BODY_W), i64::from(height)),
-                    );
+                    let mut slide = SlideContent::new(&title)
+                        .title_size(32)
+                        .content_size(14)
+                        .autofit(AutoFit::ShrinkText);
+                    for l in page {
+                        // An empty paragraph collapses; a no-break space keeps the blank line.
+                        let l = if l.is_empty() { "\u{a0}" } else { l };
+                        slide.content.push(l.to_owned());
+                        slide.bullets.push(
+                            BulletPoint::new(l)
+                                .with_style(BulletStyle::None)
+                                .with_format(BulletTextFormat::new().font_family(MONO).font_size(14)),
+                        );
+                    }
                     slides.push(slide);
                 }
             }
@@ -279,7 +286,7 @@ fn section_slides(s: Section) -> Vec<SlideContent> {
                 if !alt.is_empty() {
                     img = img.with_alt_text(&alt);
                 }
-                let mut slide = SlideContent::new(&title).layout(SlideLayout::TitleOnly);
+                let mut slide = SlideContent::new(&title).title_size(32);
                 slide.has_image = true;
                 slide.images.push(img);
                 slides.push(slide);
@@ -336,9 +343,7 @@ fn table_slide(title: &str, head: &[String], rows: &[Vec<String>], cols: usize) 
     for r in rows {
         out.push(row(r, false));
     }
-    let mut slide = SlideContent::new(title)
-        .title_size(32)
-        .layout(SlideLayout::TitleOnly);
+    let mut slide = SlideContent::new(title).title_size(32);
     slide.has_table = true;
     slide.table = Some(Table::new(out, vec![col_w; cols], BODY_X, BODY_Y));
     slide
