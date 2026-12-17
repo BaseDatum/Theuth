@@ -33,15 +33,19 @@ const KIDS = new Map([['c', { done: 2, total: 5, open: 3 }]])
 
 // jsdom has no layout: the scroller is 800 px tall, every row 32 px, like the desktop list.
 const offsetHeight = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, 'offsetHeight')
-Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', {
-  configurable: true,
-  get(this: HTMLElement) {
-    return this.dataset.scroller ? 800 : 32
-  },
-})
+// The virtualizer reads the scroller's viewport from `clientHeight` and each row from `offsetHeight`.
+for (const prop of ['offsetHeight', 'clientHeight']) {
+  Object.defineProperty(window.HTMLElement.prototype, prop, {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.dataset.scroller ? 800 : 32
+    },
+  })
+}
 
 afterAll(() => {
   if (offsetHeight) Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', offsetHeight)
+  delete (window.HTMLElement.prototype as { clientHeight?: number }).clientHeight
 })
 
 let unmount = async () => {}

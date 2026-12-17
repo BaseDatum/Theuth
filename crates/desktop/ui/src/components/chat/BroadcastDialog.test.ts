@@ -237,6 +237,7 @@ afterEach(() => {
 })
 // jsdom lays nothing out: give every box a height, so the chat list's virtualizer has a window to fill.
 Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 800 })
+Object.defineProperty(window.HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 800 })
 
 async function mount(req: Parameters<typeof Form>[0]['req'] = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })

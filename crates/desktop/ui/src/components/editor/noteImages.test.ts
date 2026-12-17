@@ -763,6 +763,7 @@ describe('imageBlock LRU pinning', () => {
       resolveFileUrl: vi.fn(async () => 'blob:http://localhost/pinned'),
       isEditable: true,
       onUploadStart: () => () => {},
+      onUploadEnd: () => () => {},
       dictionary: { file_blocks: { image: { add_button_text: 'Add image' } } },
     } as unknown as Parameters<NonNullable<typeof imageBlock.implementation.render>>[1]
 
@@ -823,6 +824,7 @@ describe('fileBlock LRU pinning, size display, and click download', () => {
       resolveFileUrl,
       isEditable: true,
       onUploadStart: () => () => {},
+      onUploadEnd: () => () => {},
       dictionary: { file_blocks: { file: { add_button_text: 'Add file' } } },
     } as unknown as Parameters<NonNullable<typeof fileBlock.implementation.render>>[1]
 

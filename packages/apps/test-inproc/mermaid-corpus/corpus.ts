@@ -66,7 +66,7 @@ export function corpus(): Case[] {
     ["big-32k-error-at-end", `${big().slice(0, 32 * 1024 - 60)}\n  ${GARBAGE}`],
     ["big-32k-under-edge-limit", big(" padding padding padding padding padding padding")],
     ["big-32k-under-edge-limit-error-at-end", `${big(" padding padding padding padding padding padding")}\n  ${GARBAGE}`],
-    // A TypeError inside the timeline db: the message is the JS engine's own wording.
+    // mermaid 12 threw a TypeError inside the timeline db here (JS engine wording); mermaid 13 reports a parse error.
     ["timeline-typeerror", "timeline\n: x"],
     ["ishikawa-lenient", `ishikawa-beta\n  Problem\n${GARBAGE}`],
     ["classDef-style", "flowchart LR\n  A:::hot --> B\n  classDef hot fill:#f96,stroke:#333\n  style B fill:#bbf"],

@@ -314,6 +314,7 @@ test('artifacts left the header for the bar: one narrow sand dash opens the tray
   // The opened tray holds the card, not an Artifacts tile: folded to its header until the dash opens it.
   // jsdom has no layout: give the card's scroller a height, or its virtual list shows nothing.
   const offset = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(288)
+  const client = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(288)
   try {
     await click('Show background activity')
     expect(document.querySelectorAll('[data-tray-tiles] > *')).toHaveLength(0)
@@ -331,6 +332,7 @@ test('artifacts left the header for the bar: one narrow sand dash opens the tray
     expect(useSessions.getState().sessions.s1?.artifactPanel).toBe('c2')
   } finally {
     offset.mockRestore()
+    client.mockRestore()
   }
 })
 

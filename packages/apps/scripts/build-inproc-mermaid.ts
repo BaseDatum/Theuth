@@ -4,11 +4,10 @@
  *
  *   bun run scripts/build-inproc-mermaid.ts               → dist/theuth-mermaid-inproc.js (minified IIFE)
  *   bun run scripts/build-inproc-mermaid.ts --no-minify
- *   bun run scripts/build-inproc-mermaid.ts --no-trim     → keep the render-only layout engines (5.4 MB instead of 2.9 MB)
  *   bun run scripts/build-inproc-mermaid.ts --out <file>
  *
- * `dompurify` is always aliased to the identity shim (src/inproc/dompurify-shim.ts). The build fails when the
- * output names a `node:`/`bun:` module, a `require(` call, jsdom, or React.
+ * mermaid 13 pulls in no DOM or render-only library on its parse path, so nothing is aliased. The build fails
+ * when the output names a `node:`/`bun:` module, a `require(` call, jsdom, DOMPurify, or React.
  */
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -16,28 +15,14 @@ import { localInputs, writeInputs } from "./bundle-inputs.ts";
 
 const pkgDir = join(import.meta.dir, "..");
 const minify = !process.argv.includes("--no-minify");
-/** Render-only engines are stubbed (src/inproc/stub.ts) unless `--no-trim`: same parity-corpus answers, half the bytes. */
-const trim = !process.argv.includes("--no-trim");
 const outIdx = process.argv.indexOf("--out");
 const outfile = outIdx !== -1 ? process.argv[outIdx + 1]! : join(pkgDir, "dist", "theuth-mermaid-inproc.js");
-
-/** Render-only: layout engines and hand-drawn rendering the parse path never calls (verified by the parity corpus). */
-const TRIMMED = /^(cytoscape|cytoscape-fcose|cytoscape-cose-bilkent|elkjs(\/.*)?|roughjs(\/.*)?|katex(\/.*)?|@upsetjs\/venn\.js)$/;
-
-const alias: Bun.BunPlugin = {
-  name: "theuth-inproc-alias",
-  setup(build) {
-    build.onResolve({ filter: /^dompurify$/ }, () => ({ path: join(pkgDir, "src", "inproc", "dompurify-shim.ts") }));
-    if (trim) build.onResolve({ filter: TRIMMED }, () => ({ path: join(pkgDir, "src", "inproc", "stub.ts") }));
-  },
-};
 
 const options: Bun.BuildConfig = {
   entrypoints: [join(pkgDir, "src", "inproc-mermaid.ts")],
   target: "browser",
   format: "iife",
   define: { "process.env.NODE_ENV": "'production'" },
-  plugins: [alias],
 };
 
 mkdirSync(dirname(outfile), { recursive: true });
@@ -57,4 +42,4 @@ if (!out.success) throw new AggregateError(out.logs, "inproc mermaid bundle fail
 if (out.outputs.length !== 1) throw new Error(`expected one output file, got ${out.outputs.map((o) => o.path).join(", ")}`);
 await Bun.write(outfile, out.outputs[0]!);
 await writeInputs(outfile, localInputs(text, pkgDir));
-console.error(`built ${outfile}${trim ? " (trimmed)" : ""}: ${Bun.file(outfile).size} bytes, ${modules.length} packages:\n  ${modules.join("\n  ")}`);
+console.error(`built ${outfile}: ${Bun.file(outfile).size} bytes, ${modules.length} packages:\n  ${modules.join("\n  ")}`);

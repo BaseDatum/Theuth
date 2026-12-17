@@ -48,6 +48,7 @@ function makeEditor(resolveFileUrl?: (url: string) => Promise<string>) {
     resolveFileUrl,
     isEditable: true,
     onUploadStart: () => () => {},
+    onUploadEnd: () => () => {},
     getExtension: () => undefined,
     dictionary: { file_blocks: { add_button_text: { image: 'Add image', file: 'Add file' } } },
   } as unknown as Parameters<NonNullable<typeof imageBlock.implementation.render>>[1]

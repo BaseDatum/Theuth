@@ -15,6 +15,9 @@ let unmount = async () => {}
 beforeAll(() => {
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(800)
   vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1280)
+  // The virtualizer reads its viewport from `client*` (rows still from `offset*`).
+  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(800)
+  vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(1280)
 })
 afterAll(() => vi.restoreAllMocks())
 afterEach(async () => {
