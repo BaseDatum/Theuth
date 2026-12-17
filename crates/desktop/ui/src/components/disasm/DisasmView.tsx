@@ -59,9 +59,11 @@ export interface DisasmViewProps {
 
 /** The file's header first: a fat Mach-O picks its slice, a probe that does not parse falls back. */
 export function DisasmView(p: DisasmViewProps) {
-  const [arch, setArch] = useState<string | undefined>(undefined)
+  const [picked, setArch] = useState<string | undefined>(undefined)
   const base = useMemo(() => binaryClient(p.call, p.path), [p.call, p.path])
   const head = useInspect(p.scope, base)
+  // A universal Mach-O: every call names its slice (the engine's default one until the user picks another).
+  const arch = picked ?? head.data?.slice ?? head.data?.slices?.[0]?.arch
   const client = useMemo(() => (arch ? binaryClient(p.call, p.path, arch) : base), [p.call, p.path, arch, base])
   const sliced = useInspect(p.scope, client)
   if (head.error) {
@@ -94,7 +96,7 @@ export function DisasmView(p: DisasmViewProps) {
       client={client}
       info={info}
       slices={slices.map((s) => s.arch)}
-      arch={arch ?? info.slice ?? slices[0]?.arch}
+      arch={arch}
       setArch={slices.length > 1 ? setArch : undefined}
     />
   )
@@ -148,15 +150,16 @@ function Viewer(
     return () => ro.disconnect()
   }, [])
 
-  /** Show `loc`: in the listing for code (re-opened when outside the loaded window), the hex view for data. */
+  /** Show `loc`: in the listing for code (re-opened when outside the loaded window), the hex view for data. `from` is
+  * what Back returns to (default: the selection; a followed operand passes its own row), `null` pushes nothing. */
   const show = useCallback(
-    (loc: Loc, push = true) => {
+    (loc: Loc, from: Loc | null | undefined = undefined) => {
       if (!listing || !sections) return
       const addr = big(loc.addr)
       if (addr === null) return
       const s = sections.find((x) => x.name === loc.section)
-      if (push) {
-        history.current.push(sel)
+      if (from !== null) {
+        history.current.push(from ?? sel)
         setBacks(history.current.size)
       }
       setGotoErr(null)
@@ -194,7 +197,7 @@ function Viewer(
     const go = async () => {
       const want = p.initialGoto ? await resolveGoto(p.initialGoto) : null
       const loc = want && 'section' in want ? want : fallback()
-      if (loc) show(loc, false)
+      if (loc) show(loc, null)
       else setStatus('no code section with file bytes')
     }
     void go()
@@ -262,7 +265,8 @@ function Viewer(
         setStatus(`${row.target} is outside every section${row.note ? ` (${row.note})` : ''}`)
         return
       }
-      show({ section: s.name, addr: hex(t) })
+      // Back returns to the row that was followed (its click selects it in the same event).
+      show({ section: s.name, addr: hex(t) }, sel ? { section: sel.section, addr: row.addr } : undefined)
     },
     [sections, sel, show],
   )
@@ -270,7 +274,7 @@ function Viewer(
   const back = useCallback(() => {
     const to = history.current.back()
     setBacks(history.current.size)
-    if (to) show(to, false)
+    if (to) show(to, null)
   }, [show])
 
   // The function under the cursor drives the Graph tab.
@@ -490,7 +494,7 @@ function Viewer(
                 onSelect={(addr) => sel && setSel({ section: sel.section, addr })}
                 onOpen={(addr) => {
                   if (!sel) return
-                  show({ section: sel.section, addr }, false)
+                  show({ section: sel.section, addr }, null)
                   setTab('listing')
                 }}
                 onFollow={follow}

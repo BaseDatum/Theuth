@@ -14,8 +14,8 @@ export const STRING_ROWS = 5_000
 
 export const binaryKey = (scope: string, path: string, arch: string | undefined) => ['disasm', scope, path, arch ?? ''] as const
 
-export function useInspect(scope: string, c: BinaryClient) {
-  return useQuery({ ...OPTS, queryKey: [...binaryKey(scope, c.path, c.arch), 'inspect'], queryFn: () => c.inspect() })
+export function useInspect(scope: string, c: BinaryClient, enabled = true) {
+  return useQuery({ ...OPTS, enabled, queryKey: [...binaryKey(scope, c.path, c.arch), 'inspect'], queryFn: () => c.inspect() })
 }
 
 /** A side-pane list and whether the engine cut it at `max_rows`. */

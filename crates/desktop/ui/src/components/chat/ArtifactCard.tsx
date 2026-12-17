@@ -25,6 +25,7 @@ import {
   Table,
   Workflow,
   Wrench,
+  Cpu,
 } from "lucide-react";
 import {
   lazy,
@@ -78,6 +79,8 @@ import { MediaPlayerCard } from "@/components/media/player/MediaPlayerCard";
 import { classifyMediaArtifact } from "@/components/media/player/types";
 import { showArtifact } from "@/components/tiles/open";
 import { toolCardFill } from "./tool-card";
+import { BinaryCardMeta } from "@/components/disasm/BinaryCardMeta";
+import { binaryClass } from "@/components/disasm/detect";
 
 const LazyImageMediaCard = lazy(() =>
   import("@/components/media/image/ImageMediaCard").then((m) => ({
@@ -487,7 +490,7 @@ function Preview({ a, text }: { a: Artifact; text: string | null }) {
       </pre>
     );
   }
-  const Glyph = GLYPH[a.kind] ?? File;
+  const Glyph = a.kind === "file" && binaryClass(a.name, a.mime) === "yes" ? Cpu : (GLYPH[a.kind] ?? File);
   return (
     <div
       className={cn(box, "flex items-center justify-center text-fg-tertiary")}
@@ -745,6 +748,9 @@ export const ArtifactCard = memo(function ArtifactCard({
             <div className="truncate text-xs text-fg-secondary">
               {metaLine(artifact, rows)}
             </div>
+            {artifact.kind === "file" && binaryClass(artifact.name, artifact.mime) !== "no" && (
+              <BinaryCardMeta session={artifact.session} path={artifact.path} />
+            )}
           </div>
           {artifact.version > 1 && (
             <span className="shrink-0 rounded-md bg-layer-2 px-1.5 py-0.5 text-[11px] text-fg-secondary">
