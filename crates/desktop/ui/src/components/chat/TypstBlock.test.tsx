@@ -27,7 +27,7 @@ const broken: CompileOutput = {
   ok: false,
   pages: [],
   diagnostics: [
-    { severity: 'error', message: 'unknown variable: foo', hints: ['did you mean `for`?'], line: 2, col: 4, endLine: 2, endCol: 7 },
+    { severity: 'error', message: 'unknown variable: foo', hints: ['did you mean `for`?'], file: null, line: 2, col: 4, endLine: 2, endCol: 7 },
     { severity: 'warning', message: 'unknown font family: x', hints: [], file: 'theme preamble', line: 2, col: 39, endLine: 2, endCol: 40 },
   ],
 }
