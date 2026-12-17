@@ -1,12 +1,11 @@
 //! BIM family: IFC2x3 / IFC4 / IFC4.3 STEP files (`.ifc`, `.ifczip`) on ifc-lite.
 //!
-//! inspect, query, render, convert (glb/csv/json) and diff. No `edit`: ifc-lite
-//! 35 has no Rust STEP writer (its "export with mutations" lives in the
-//! TypeScript package), so a written copy would need a hand-rolled Part 21
-//! writer.
+//! inspect, query, render, convert (glb/csv/json), diff and edit. Edits are
+//! byte splices into a copy (ifc-lite has no Rust STEP writer), see `edit`.
 
 mod geom;
 mod model;
+mod edit;
 mod ops;
 
 use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Registry};
@@ -25,7 +24,7 @@ static INFO: FormatInfo = FormatInfo {
     family: "bim",
     extensions: &["ifc", "ifczip"],
     used_for: "openBIM building/infrastructure models (IFC2x3, IFC4, IFC4.3): spatial tree, elements, property sets, quantities, 3D geometry",
-    ops: &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff],
+    ops: &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff, Op::Edit],
     convert_to: &["glb", "csv", "json"],
 };
 
@@ -137,7 +136,7 @@ impl Format for Ifc {
                     "include_spaces": {"type": "boolean", "default": false, "description": "Draw IfcSpace and IfcSpatialZone volumes in the images."}
                 }
             }),
-            Op::Edit => json!({"type": "object"}),
+            Op::Edit => edit::schema(),
         }
     }
 
@@ -155,5 +154,8 @@ impl Format for Ifc {
     }
     fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {
         ops::diff(ctx, a, b, args)
+    }
+    fn edit(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
+        edit::edit(ctx, path, args)
     }
 }

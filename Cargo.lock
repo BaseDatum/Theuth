@@ -7929,6 +7929,7 @@ dependencies = [
  "ifc-lite-processing",
  "serde_json",
  "tempfile",
+ "zip 9.2.2",
 ]
 
 [[package]]

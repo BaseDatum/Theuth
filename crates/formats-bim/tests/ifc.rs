@@ -44,7 +44,7 @@ fn detect_and_sniff() {
         assert_eq!(r.detect(&fixture(f)).unwrap().info().id, "ifc");
     }
     assert_eq!(ifc(&r).sniff(Path::new("x.txt"), b"hello"), 0);
-    for op in [Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff] {
+    for op in [Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff, Op::Edit] {
         assert!(ifc(&r).info().ops.contains(&op));
         assert!(ifc(&r).args_schema(op)["type"] == "object");
     }
@@ -299,4 +299,128 @@ fn ifc43_bridge_when_present() {
     let res = ifc(&r).render(&c, &p, &json!({"views": ["iso", "front"]})).unwrap();
     keep_pngs(&res, "bridge43");
     assert!(res.summary["triangles"].as_u64().unwrap() > 10_000);
+}
+
+#[test]
+fn ifczip_inspect_and_query() {
+    use std::io::Write;
+    let d = tempfile::tempdir().unwrap();
+    let zpath = d.path().join("house.ifczip");
+    let mut zw = zip::ZipWriter::new(std::fs::File::create(&zpath).unwrap());
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    zw.start_file("Building-Architecture.ifc", opts).unwrap();
+    zw.write_all(&std::fs::read(fixture("ifc4-building-architecture.ifc")).unwrap()).unwrap();
+    zw.finish().unwrap();
+
+    let r = reg();
+    assert_eq!(r.detect(&zpath).unwrap().info().id, "ifc");
+    let c = ctx(&d);
+    let ins = ifc(&r).inspect(&c, &zpath, &json!({})).unwrap();
+    assert_eq!(ins.summary["schema"], "IFC4");
+    assert_eq!(ins.summary["classes"]["IfcWall"], 4);
+    let q = ifc(&r).query(&c, &zpath, &json!({"classes": ["IfcSlab"]})).unwrap();
+    assert_eq!(q.summary["matched"], 3);
+}
+
+/// Every byte outside the reported splices is identical to the input.
+fn assert_only_spliced(orig: &[u8], out: &[u8], splices: &[Value], befores: &[String]) {
+    let (mut o, mut n) = (0usize, 0usize);
+    for s in splices {
+        let off = s["offset"].as_u64().unwrap() as usize;
+        let old_len = s["old_len"].as_u64().unwrap() as usize;
+        let new_len = s["new_len"].as_u64().unwrap() as usize;
+        let keep = off - n;
+        assert_eq!(&out[n..off], &orig[o..o + keep], "bytes outside splices changed");
+        o += keep;
+        let old = String::from_utf8_lossy(&orig[o..o + old_len]).into_owned();
+        assert!(befores.contains(&old), "spliced span {old:?} is not an edited token");
+        o += old_len;
+        n = off + new_len;
+    }
+    assert_eq!(&out[n..], &orig[o..], "tail changed");
+}
+
+fn edit_case(file: &str) {
+    let r = reg();
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(&d);
+    let input = fixture(file);
+    let orig = std::fs::read(&input).unwrap();
+    let out = d.path().join("edited.ifc");
+    let slab = "3zR0BOEcLADRKln4HYporH";
+    let res = ifc(&r)
+        .edit(
+            &c,
+            &input,
+            &json!({"out": out, "edits": [
+                {"global_id": slab, "attribute": "Name", "value": "Bodenplatte – Keller's ä"},
+                {"global_id": slab, "attribute": "Description", "value": null},
+                {"global_id": slab, "attribute": "ObjectType", "value": "slab on ground"},
+                {"global_id": slab, "pset": "pset_slabcommon", "property": "FireRating", "value": "REI90"},
+                {"global_id": slab, "pset": "Pset_SlabCommon", "property": "IsExternal", "value": false}
+            ]}),
+        )
+        .unwrap();
+    assert_eq!(std::fs::read(&input).unwrap(), orig, "input modified");
+    assert_eq!(res.outputs[0].path, out);
+    let s = &res.summary;
+    assert_eq!(s["verified"], true);
+    let edits = s["edits"].as_array().unwrap();
+    assert_eq!(edits[0]["after"], "'Bodenplatte \\X2\\2013\\X0\\ Keller''s \\X2\\00E4\\X0\\'");
+    assert_eq!(edits[1]["after"], "$");
+    assert_eq!(edits[3]["before"], "IFCLABEL('REI30')");
+    assert_eq!(edits[3]["after"], "IFCLABEL('REI90')");
+    assert_eq!(edits[4]["after"], "IFCBOOLEAN(.F.)");
+    let befores: Vec<String> = edits.iter().map(|e| e["before"].as_str().unwrap().to_string()).collect();
+    let written = std::fs::read(&out).unwrap();
+    assert_only_spliced(&orig, &written, s["splices"].as_array().unwrap(), &befores);
+
+    // A consumer reading the copy sees the new values.
+    let q = ifc(&r).query(&c, &out, &json!({"global_ids": [slab], "attributes": true, "psets": ["Pset_SlabCommon"]})).unwrap();
+    let row = &q.summary["rows"][0];
+    assert_eq!(row["name"], "Bodenplatte – Keller's ä");
+    assert!(row["description"].is_null());
+    assert_eq!(row["object_type"], "slab on ground");
+    assert_eq!(row["properties"]["Pset_SlabCommon.FireRating"], "REI90");
+    assert_eq!(row["properties"]["Pset_SlabCommon.IsExternal"], "false");
+    let before = ifc(&r).inspect(&c, &input, &json!({})).unwrap();
+    let after = ifc(&r).inspect(&c, &out, &json!({})).unwrap();
+    assert_eq!(before.summary["file"]["entity_count"], after.summary["file"]["entity_count"]);
+}
+
+#[test]
+fn edit_ifc2x3() {
+    edit_case("ifc2x3-building-architecture.ifc");
+}
+
+#[test]
+fn edit_ifc4() {
+    edit_case("ifc4-building-architecture.ifc");
+}
+
+#[test]
+fn edit_default_target_and_errors() {
+    let r = reg();
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(&d);
+    let input = d.path().join("wall.ifc");
+    std::fs::copy(fixture("ifc4-wall-with-opening-and-window.ifc"), &input).unwrap();
+    let wall = "3ZYW59sxj8lei475l7EhLU";
+    let res = ifc(&r)
+        .edit(&c, &input, &json!({"edits": [{"global_id": wall, "pset": "Pset_WallCommon", "property": "FireRating", "value": "EI 60"}]}))
+        .unwrap();
+    assert_eq!(res.outputs[0].path, d.path().join("wall.edited.ifc"));
+    // the pset was IFCLABEL('') before; the type is kept
+    assert_eq!(res.summary["edits"][0]["after"], "IFCLABEL('EI 60')");
+    let bad = |a: Value| ifc(&r).edit(&c, &input, &a).is_err();
+    assert!(bad(json!({"edits": []})));
+    assert!(bad(json!({"edits": [{"global_id": "nope", "attribute": "Name", "value": "x"}]})));
+    assert!(bad(json!({"edits": [{"global_id": wall, "attribute": "Tag", "value": "x"}]})));
+    assert!(bad(json!({"edits": [{"global_id": wall, "pset": "Pset_WallCommon", "property": "NoSuchProp", "value": "x"}]})));
+    assert!(bad(json!({"edits": [{"global_id": wall, "pset": "Pset_WallCommon", "property": "Combustible", "value": "maybe"}]})));
+    assert!(bad(json!({"out": input, "edits": [{"global_id": wall, "attribute": "Name", "value": "x"}]})));
+    // in_place rewrites the input itself
+    let ok = ifc(&r).edit(&c, &input, &json!({"in_place": true, "edits": [{"global_id": wall, "attribute": "Name", "value": "W1"}]})).unwrap();
+    assert_eq!(ok.outputs[0].path, input);
+    assert!(std::fs::read_to_string(&input).unwrap().contains("'W1'"));
 }
