@@ -1006,6 +1006,10 @@ mod tests {
             let (_scratch, mut a) = super::super::tests::agents_with(true).await;
             let rt = a.rt.clone();
             let store = a.store.clone();
+            // A live jobs actor of this test's own: the process-global name
+            // otherwise points at an earlier test's (dead) one, and the bulk
+            // archive refuses when jobs do not answer.
+            let _reg = tools::registry::start(&rt).await.unwrap();
             let (desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
             store.set_desk(desk, Some("theuth")).await.unwrap();
 

@@ -135,13 +135,17 @@ async fn scenario() {
 
     // The next turn replays the stored rows; its wire body carries no blank
     // content (an empty assistant message would get `EMPTY_PLACEHOLDER`).
+    // The OpenAI wire writes a tool-call-only assistant turn as `content: ""`
+    // beside `tool_calls`: that is the adapter's shape, not a stored text.
     let (turn, tid) = h.turn("openai/textonly", CancellationToken::new()).await;
     turn.run(tid, vec![h.input("after", false)]).await;
     h.drain().await;
     let reqs = h.requests().await;
     let last = reqs.last().expect("the next turn's request");
     for m in last["messages"].as_array().expect("messages") {
-        if let Some(s) = m["content"].as_str() {
+        if let Some(s) = m["content"].as_str()
+            && m.get("tool_calls").is_none()
+        {
             assert!(
                 !s.trim().is_empty(),
                 "no blank string content on the wire: {m}"

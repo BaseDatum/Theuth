@@ -522,7 +522,12 @@ use super::*;
         assert_eq!(parked_before[0].text, report_body);
 
         // Simulate engine restart: stop first Agents and build a fresh Agents on the same store.
+        // The first engine's writers are gone before the second opens the file: its
+        // session actors and their tasks still hold store clones, whose in-process
+        // `session_log` seq would collide with the second store's (UNIQUE seq).
         agents1.kill();
+        agents1.wait_for_shutdown().await;
+        store1.close().await;
         drop(store1);
 
         let mut a2 = agents_on(dir, None, true).await;

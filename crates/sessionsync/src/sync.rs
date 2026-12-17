@@ -6241,7 +6241,12 @@ mod tests {
         let chunks_before = node_a
             .snapshot_chunks_sent
             .load(std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(chunks_before, 3, "the expired chunk was never sent");
+        assert!(chunks_before >= 3, "{chunks_before} chunks before the expiry");
+        assert_eq!(
+            node_a.snapshot_sent_cursors.lock().last().copied(),
+            Some((saved_cursor.table_idx, saved_cursor.last_rowid)),
+            "the expired chunk was never sent: B holds the last chunk A sent"
+        );
 
         // The cause clears; the dialer's next stream picks up where B is.
         *node_a.on_snapshot_chunk_ack.lock() = None;
