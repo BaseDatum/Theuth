@@ -78,6 +78,8 @@ pub const FLUX_MIN_ASNS: usize = 3;
 pub const MAX_EVIDENCE: usize = 12;
 /// Most processes, parents and names tracked at once (oldest dropped first).
 pub const MAX_TRACKED: usize = 20_000;
+/// Most findings kept in memory (oldest dropped first; core's store keeps the full record).
+pub const MAX_FINDINGS: usize = 10_000;
 
 /// Prefix of the enrich lane's DoH lists (dibdot/DoH-IP-blocklists).
 pub const DOH_LIST_PREFIX: &str = "dibdot-doh";
@@ -375,7 +377,7 @@ pub struct Analyzer {
     learning_until: i64,
     doh_hashes: HashMap<String, &'static str>,
     findings: HashMap<String, Finding>,
-    order: Vec<String>,
+    order: VecDeque<String>,
     procs: HashMap<String, ProcWin>,
     parents: HashMap<String, ParentWin>,
     flux: HashMap<String, VecDeque<(i64, IpAddr)>>,
@@ -395,7 +397,7 @@ impl Analyzer {
                 .map(|h| (super::macos::fnv1a_name(h), *h))
                 .collect(),
             findings: HashMap::new(),
-            order: Vec::new(),
+            order: VecDeque::new(),
             procs: HashMap::new(),
             parents: HashMap::new(),
             flux: HashMap::new(),
@@ -997,8 +999,13 @@ impl Analyzer {
                     process,
                     domain,
                 };
+                if self.order.len() >= MAX_FINDINGS
+                    && let Some(old) = self.order.pop_front()
+                {
+                    self.findings.remove(&old);
+                }
                 self.findings.insert(id.clone(), f.clone());
-                self.order.push(id);
+                self.order.push_back(id);
                 Some(f)
             }
         }

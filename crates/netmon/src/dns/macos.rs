@@ -544,7 +544,9 @@ impl crate::observe::DnsSource for MacLogSource {
             ) {
                 Ok(s) => self.stream = Some(s),
                 Err(e) => {
-                    self.error = Some(format!("log stream: {e}"));
+                    self.error = Some(format!(
+                        "the resolver log could not be read: log stream: {e}"
+                    ));
                     anyhow::bail!("log stream: {e}");
                 }
             }
@@ -563,13 +565,19 @@ impl crate::observe::DnsSource for MacLogSource {
     fn blind_spots(&self) -> Vec<String> {
         let mut v = blind_spots();
         if let Some(e) = &self.error {
-            v.push(format!("the resolver log could not be read: {e}"));
+            v.push(e.clone());
         }
         v
     }
 
     fn history(&mut self, window: Duration) -> anyhow::Result<Vec<DnsEvent>> {
         let secs = window.min(MAX_HISTORY).as_secs().max(1);
+        if window > MAX_HISTORY {
+            self.error = Some(format!(
+                "only the last {} h of the unified log are read; the rest of the window is not covered",
+                MAX_HISTORY.as_secs() / 3600
+            ));
+        }
         let last = format!("{secs}s");
         let (text, cut) = super::supervise::run_bounded(
             "/usr/bin/log",
@@ -585,8 +593,9 @@ impl crate::observe::DnsSource for MacLogSource {
             HISTORY_DEADLINE,
         )?;
         if cut {
+            // `log show` prints oldest first, so a cut loses the newest part.
             self.error = Some(format!(
-                "reading {secs} s of the unified log took longer than {} s; the oldest part of the window is missing",
+                "reading {secs} s of the unified log took longer than {} s; the newest part of the window is missing",
                 HISTORY_DEADLINE.as_secs()
             ));
         }

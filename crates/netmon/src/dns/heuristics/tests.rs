@@ -205,6 +205,24 @@ fn benign_traffic_produces_no_findings() {
     assert!(f.is_empty(), "{f:#?}");
 }
 
+/// False-positive guard: a real 5-minute `log show` of this Mac's mDNSResponder (333, 2026-12-17 21:15 UTC,
+/// reduced to `timestamp` + `eventMessage`; names hashed by the OS) yields no high-severity finding.
+#[test]
+fn real_five_minutes_of_macos_traffic_has_no_high_findings() {
+    let events = super::super::macos::parse_ndjson(fixture!("macos_mdns_5m.ndjson"));
+    assert!(events.len() > 100, "{} events", events.len());
+    let mut a = analyzer(Arc::new(NullEnrich));
+    for e in &events {
+        a.ingest(e, &[]);
+    }
+    let high: Vec<Finding> = a
+        .findings()
+        .into_iter()
+        .filter(|f| f.severity == Severity::High)
+        .collect();
+    assert!(high.is_empty(), "{high:#?}");
+}
+
 #[test]
 fn known_bad_domain_and_answer() {
     let ev = |name: &str, answers: &[&str]| DnsEvent {
