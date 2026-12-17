@@ -99,7 +99,7 @@ fn op_jsrt_reply(state: &mut OpState, #[string] out: String) {
 
 #[op2(fast)]
 fn op_jsrt_random_fill(state: &mut OpState, #[buffer] buf: &mut [u8]) {
-    guarded(state, |_| getrandom::getrandom(buf).expect("OS randomness"));
+    guarded(state, |_| getrandom::fill(buf).expect("OS randomness"));
 }
 
 /// Test hook for the panic guard: registered only in this crate's unit tests.
