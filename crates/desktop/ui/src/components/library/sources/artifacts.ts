@@ -42,6 +42,7 @@ export const artifactsSource: LibrarySource = {
     { value: 'audio', label: 'Audio' },
     { value: 'svg', label: 'SVG' },
     { value: 'pdf', label: 'PDF' },
+    { value: 'typst', label: 'Typst' },
     { value: 'html', label: 'HTML' },
     { value: 'app', label: 'App' },
     { value: 'archive', label: 'Archive' },

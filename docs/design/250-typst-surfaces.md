@@ -180,6 +180,13 @@ Wire types: any new struct crossing `crates/wire` goes through `just wire-schema
   error bar), export buttons PDF/PNG (`typst_export`), Save version (`typst_doc_save`).
 - Viewer.tsx dispatches `kind === 'typst'` → `TypstDocPane`; chat `ArtifactCard` shows page-1 thumbnail +
   "N pages". iPhone/compact width: preview-first with an Edit toggle; slides get a Present button (lane 4).
+- As built (lane 3): `TypstDocPane({ artifact, fill?, toolbarExtra? })` where
+  `toolbarExtra?: (ctx: { view: DocView; doc: TypstDoc; current: number }) => ReactNode` (lane 4 renders Present when
+  `view.slides`; `view.pages`/`view.notes` feed present mode; `current` is the page in view). `DocView`/`TypstDoc` live in
+  `components/typst/doc.ts`; reusable page pieces: `TypstPage({ page, maxWidth?, onPoint? })`, `PageStrip({ pages, current,
+  onSelect, orientation? })`. The pane calls `typst_doc_open(artifact.call_id)` (the record's `call_id`). All RPC
+  positional-param knowledge is in `components/typst/rpc.ts`. Pages render as sanitised SVG in `<img>` (data URL).
+  Compact = `useIsMobile()` or pane width < 640 px.
 
 ## 8. File ownership (disjoint; touch nothing else without writing it here)
 
@@ -193,7 +200,8 @@ Wire types: any new struct crossing `crates/wire` goes through `just wire-schema
   (+ tests), fence routing in `MessageAssistant.tsx`, `editor/CodeBlock.tsx`, `board/blocks.ts`/`BoardReader.tsx`,
   `decks/deck-markdown.tsx`, `dev/fence-stream-fixture.tsx`, `crates/tui/**` fence fallback.
 - Lane 3 document: `crates/desktop/ui/src/components/typst/**` (except `Present*`), `artifacts/Viewer.tsx`,
-  `chat/ArtifactCard.tsx`, `library/sources/artifacts.ts`, `FileView.tsx` if needed, `crates/tui/src/components/artifacts_apps.rs`.
+  `chat/ArtifactCard.tsx`, `library/sources/artifacts.ts` (+ its `KINDS` list in `library/libraryFilter.test.ts`),
+  `lib/typst-types.ts` (identical copy of lane 2's), `FileView.tsx` if needed, `crates/tui/src/components/artifacts_apps.rs`.
 - Lane 4 slides: `crates/typeset/packages/slides/**`, `crates/desktop/ui/src/components/typst/Present*.tsx`
   (+ `present-*.ts`), one Present-button hook-up line in `TypstDocPane.tsx` (coordinate: lane 3 exports
   a `toolbarExtra` slot; lane 4 fills it).
