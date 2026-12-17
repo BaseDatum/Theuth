@@ -202,6 +202,7 @@ pub const PLUGIN_PROMPT_GROUPS: &[(&str, &[&str])] = &[
     ("dreaming", &["dreaming"]),
     ("environments", &["environments"]),
     ("knowledge", &["knowledge"]),
+    ("m365", &["m365"]),
     ("meeting", &["meetings"]),
     ("plugins", &["plugins"]),
     ("roster", &["roster"]),
@@ -284,6 +285,10 @@ pub fn plugin_meta(plugin: &str) -> (String, String) {
         "cad" => (
             "CAD drawings",
             "Inspecting, querying, measuring, rendering, auditing, diffing, and annotating DWG/DXF drawings.",
+        ),
+        "m365" => (
+            "Microsoft 365",
+            "Reading the user's Outlook calendar, people, mail, files and Teams through the desktop app's sign-in.",
         ),
         "cells" => (
             "User cells",

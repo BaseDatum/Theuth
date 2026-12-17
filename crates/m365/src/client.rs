@@ -1,0 +1,546 @@
+//! [`GraphClient`]: authenticated GET/POST against Microsoft Graph, Outlook REST and Teams
+//! presence with the token rules of CONTRACT.md §2: a 401 invalidates the token and retries once
+//! with a fresh one; 429/503 honour `Retry-After` (at most 2 retries, each wait capped at 30 s);
+//! `ConsistencyLevel: eventual` rides along whenever the URL uses `$search`/`$count`; absolute
+//! URLs (an `@odata.nextLink`, a caller's full URL) must stay on the resource's own origin, so a
+//! response can never point our bearer token somewhere else. Logs carry the resource, method,
+//! path, status, Graph error code and request id; never a token, never a query string.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use serde_json::Value;
+use url::Url;
+
+use crate::token::{Resource, TokenError, TokenSource};
+
+/// Default Microsoft Graph API root.
+pub const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
+/// Default Outlook REST API root (the API Outlook on the web itself uses).
+pub const OUTLOOK_BASE: &str = "https://outlook.office.com/api/v2.0";
+/// Default Teams presence root.
+pub const PRESENCE_BASE: &str = "https://presence.teams.microsoft.com";
+
+/// Most 429/503 retries per request.
+pub const MAX_THROTTLE_RETRIES: u32 = 2;
+/// Longest single `Retry-After` wait honoured.
+pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
+/// Overall timeout of one HTTP request.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Hosts (and their subdomains) that are each resource's own, besides the configured base.
+fn known_hosts(res: Resource) -> &'static [&'static str] {
+    match res {
+        Resource::Graph => &["graph.microsoft.com"],
+        Resource::Outlook => &[
+            "outlook.office.com",
+            "outlook.office365.com",
+            "outlook.cloud.microsoft",
+        ],
+        Resource::Presence => &["presence.teams.microsoft.com"],
+    }
+}
+
+/// A failed request.
+#[derive(Debug, thiserror::Error)]
+pub enum GraphError {
+    /// No token.
+    #[error(transparent)]
+    Token(#[from] TokenError),
+    /// Microsoft answered with an error status.
+    #[error("Microsoft 365 answered {status}{}: {message}", code.as_deref().map(|c| format!(" ({c})")).unwrap_or_default())]
+    Http {
+        /// HTTP status.
+        status: u16,
+        /// Graph / Outlook `error.code`.
+        code: Option<String>,
+        /// `error.message`, or the status text.
+        message: String,
+        /// `request-id` header (or `error.innerError.request-id`), for support.
+        request_id: Option<String>,
+    },
+    /// Network failure, refused URL, unreadable body.
+    #[error("{0}")]
+    Other(String),
+}
+
+impl GraphError {
+    /// The HTTP status, if Microsoft answered with one.
+    #[must_use]
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Self::Http { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
+
+    /// What the model should tell the user: the failure and exactly what to do about it.
+    #[must_use]
+    pub fn user_message(&self) -> String {
+        match self {
+            Self::Token(TokenError::NoHost) => "Microsoft 365 is not connected: no theuth desktop app is running on \
+                 this computer to sign in with. Open the theuth desktop app and sign in to Microsoft 365 \
+                 when prompted, then retry."
+                .into(),
+            Self::Token(TokenError::NotSignedIn(why)) => format!(
+                "Not signed in to Microsoft 365 ({why}). Open the theuth desktop app and sign in to \
+                 Microsoft 365 in the window it shows (Outlook on the web), then retry."
+            ),
+            Self::Token(TokenError::Unavailable(r)) => format!(
+                "Outlook on the web is signed in but did not provide a {r} token. Open the theuth desktop \
+                 app, open Microsoft 365 sign-in and reload Outlook on the web, then retry."
+            ),
+            Self::Token(TokenError::Other(why)) => format!(
+                "Could not get a Microsoft 365 token: {why}. Open the theuth desktop app and sign in to \
+                 Microsoft 365 when prompted, then retry."
+            ),
+            Self::Http {
+                status: 401, code, ..
+            } => format!(
+                "Microsoft 365 rejected the sign-in{} even with a fresh token. Sign out and back in to \
+                 Microsoft 365 in the theuth desktop app, then retry.",
+                code.as_deref().map(|c| format!(" ({c})")).unwrap_or_default()
+            ),
+            Self::Http {
+                status: 403,
+                code,
+                message,
+                ..
+            } => format!(
+                "Microsoft 365 refused access{}: {message}. The account or tenant does not allow this \
+                 through Outlook on the web; nothing to retry.",
+                code.as_deref().map(|c| format!(" ({c})")).unwrap_or_default()
+            ),
+            Self::Http {
+                status: 404,
+                message,
+                ..
+            } => format!("Not found in Microsoft 365: {message}. Check the id or name and retry."),
+            Self::Http {
+                status: 429 | 503, ..
+            } => "Microsoft 365 is throttling requests right now. Wait a minute and retry, ideally \
+                 with a narrower request."
+                .into(),
+            Self::Http { .. } => {
+                let mut s = self.to_string();
+                if let Self::Http {
+                    request_id: Some(id),
+                    ..
+                } = self
+                {
+                    s.push_str(&format!(" (request-id {id})"));
+                }
+                s
+            }
+            Self::Other(why) => format!("Microsoft 365 request failed: {why}"),
+        }
+    }
+}
+
+/// One collection read through `@odata.nextLink`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Paged {
+    /// The items, at most the cap asked for.
+    pub items: Vec<Value>,
+    /// More items existed than returned (the cap was hit, or a next page was refused).
+    pub truncated: bool,
+}
+
+/// Authenticated client for Graph, Outlook REST and presence. Cheap to share (`Arc`).
+pub struct GraphClient {
+    http: reqwest::Client,
+    tokens: Arc<dyn TokenSource>,
+    graph_base: Url,
+    outlook_base: Url,
+    presence_base: Url,
+}
+
+impl GraphClient {
+    /// Against the commercial-cloud endpoints.
+    #[must_use]
+    pub fn new(tokens: Arc<dyn TokenSource>) -> Self {
+        Self::with_base(tokens, GRAPH_BASE, OUTLOOK_BASE)
+    }
+
+    /// Against `graph_base` (`https://graph.microsoft.com/v1.0`) and `outlook_base`
+    /// (`https://outlook.office.com/api/v2.0`): other clouds, and tests (wiremock).
+    ///
+    /// # Panics
+    /// When a base is not an absolute URL (a programming or config error caught at startup).
+    #[must_use]
+    pub fn with_base(tokens: Arc<dyn TokenSource>, graph_base: &str, outlook_base: &str) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .connect_timeout(Duration::from_secs(15))
+            .user_agent(concat!("theuth-m365/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .expect("reqwest client");
+        Self {
+            http,
+            tokens,
+            graph_base: base_url(graph_base),
+            outlook_base: base_url(outlook_base),
+            presence_base: base_url(PRESENCE_BASE),
+        }
+    }
+
+    /// Use `presence_base` for [`Resource::Presence`] (tests, other clouds).
+    #[must_use]
+    pub fn with_presence_base(mut self, presence_base: &str) -> Self {
+        self.presence_base = base_url(presence_base);
+        self
+    }
+
+    /// The API root of `res`.
+    #[must_use]
+    pub fn base(&self, res: Resource) -> &Url {
+        match res {
+            Resource::Graph => &self.graph_base,
+            Resource::Outlook => &self.outlook_base,
+            Resource::Presence => &self.presence_base,
+        }
+    }
+
+    /// The token source (for tools that need a raw token check).
+    #[must_use]
+    pub fn tokens(&self) -> &Arc<dyn TokenSource> {
+        &self.tokens
+    }
+
+    /// GET JSON. `path_or_url` is relative to the resource's API root (`/me/calendars?$top=10`)
+    /// or an absolute URL on the resource's own origin. Sends `Prefer: outlook.timezone="UTC"`.
+    pub async fn get_json(&self, res: Resource, path_or_url: &str) -> Result<Value, GraphError> {
+        self.get_json_with(res, path_or_url, &[]).await
+    }
+
+    /// [`Self::get_json`] with extra request headers (e.g. another `Prefer`).
+    pub async fn get_json_with(
+        &self,
+        res: Resource,
+        path_or_url: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<Value, GraphError> {
+        let url = self.resolve(res, path_or_url)?;
+        let resp = self
+            .send(res, reqwest::Method::GET, url, None, "application/json", headers)
+            .await?;
+        json_body(resp).await
+    }
+
+    /// POST JSON (read-only query APIs such as Graph `/search/query`).
+    pub async fn post_json(
+        &self,
+        res: Resource,
+        path: &str,
+        body: &Value,
+    ) -> Result<Value, GraphError> {
+        let url = self.resolve(res, path)?;
+        let resp = self
+            .send(
+                res,
+                reqwest::Method::POST,
+                url,
+                Some(body),
+                "application/json",
+                &[],
+            )
+            .await?;
+        json_body(resp).await
+    }
+
+    /// GET raw bytes with `Accept: accept`: `(content-type, bytes)`.
+    pub async fn get_bytes(
+        &self,
+        res: Resource,
+        path_or_url: &str,
+        accept: &str,
+    ) -> Result<(String, Vec<u8>), GraphError> {
+        let url = self.resolve(res, path_or_url)?;
+        let resp = self
+            .send(res, reqwest::Method::GET, url, None, accept, &[])
+            .await?;
+        let ct = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| GraphError::Other(format!("reading the response: {e}")))?;
+        Ok((ct, bytes.to_vec()))
+    }
+
+    /// Read a collection: `value` arrays across `@odata.nextLink` pages, at most `max_items`.
+    /// A next link is followed only on the origin that served the page it came with.
+    pub async fn paged(&self, res: Resource, path: &str, max_items: usize) -> Result<Paged, GraphError> {
+        self.paged_with(res, path, max_items, &[]).await
+    }
+
+    /// [`Self::paged`] with extra request headers.
+    pub async fn paged_with(
+        &self,
+        res: Resource,
+        path: &str,
+        max_items: usize,
+        headers: &[(&str, &str)],
+    ) -> Result<Paged, GraphError> {
+        let mut url = self.resolve(res, path)?;
+        let mut out = Paged::default();
+        loop {
+            let resp = self
+                .send(res, reqwest::Method::GET, url.clone(), None, "application/json", headers)
+                .await?;
+            let page = json_body(resp).await?;
+            let values = match page.get("value") {
+                Some(Value::Array(a)) => a.clone(),
+                Some(_) | None => {
+                    return Err(GraphError::Other(format!(
+                        "{} answered without a `value` list",
+                        url.path()
+                    )));
+                }
+            };
+            let room = max_items.saturating_sub(out.items.len());
+            if values.len() > room {
+                out.truncated = true;
+            }
+            out.items.extend(values.into_iter().take(room));
+            let next = page
+                .get("@odata.nextLink")
+                .or_else(|| page.get("odata.nextLink"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty());
+            let Some(next) = next else { break };
+            if out.items.len() >= max_items {
+                out.truncated = true;
+                break;
+            }
+            match url.join(next) {
+                Ok(n) if same_origin(&n, &url) => url = n,
+                _ => {
+                    tracing::warn!(target: "m365", %res, path = url.path(), "refusing @odata.nextLink to another origin; stopping");
+                    out.truncated = true;
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// `path_or_url` as an absolute URL on `res`'s own origin.
+    fn resolve(&self, res: Resource, path_or_url: &str) -> Result<Url, GraphError> {
+        let base = self.base(res);
+        if path_or_url.starts_with("https://") || path_or_url.starts_with("http://") {
+            let url = Url::parse(path_or_url)
+                .map_err(|e| GraphError::Other(format!("bad URL: {e}")))?;
+            if self.allowed(res, &url) {
+                return Ok(url);
+            }
+            tracing::warn!(target: "m365", %res, host = url.host_str().unwrap_or("?"), "refusing to send a token to a foreign origin");
+            return Err(GraphError::Other(format!(
+                "refusing to send a {res} token to {}",
+                url.host_str().unwrap_or("an unknown host")
+            )));
+        }
+        let mut s = base.as_str().trim_end_matches('/').to_owned();
+        if !path_or_url.starts_with('/') {
+            s.push('/');
+        }
+        s.push_str(path_or_url);
+        Url::parse(&s).map_err(|e| GraphError::Other(format!("bad path {path_or_url}: {e}")))
+    }
+
+    /// Whether `url` is on `res`'s configured base origin, or https on one of its known hosts.
+    fn allowed(&self, res: Resource, url: &Url) -> bool {
+        if same_origin(url, self.base(res)) {
+            return true;
+        }
+        url.scheme() == "https"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.host_str().is_some_and(|h| {
+                let h = h.to_ascii_lowercase();
+                known_hosts(res)
+                    .iter()
+                    .any(|k| h == *k || h.ends_with(&format!(".{k}")))
+            })
+    }
+
+    async fn send(
+        &self,
+        res: Resource,
+        method: reqwest::Method,
+        url: Url,
+        body: Option<&Value>,
+        accept: &str,
+        extra: &[(&str, &str)],
+    ) -> Result<reqwest::Response, GraphError> {
+        let mut retried_401 = false;
+        let mut throttled = 0;
+        let eventual = needs_eventual(&url);
+        loop {
+            let token = self.tokens.token(res).await?;
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                reqwest::header::ACCEPT,
+                HeaderValue::from_str(accept)
+                    .unwrap_or_else(|_| HeaderValue::from_static("*/*")),
+            );
+            let mut auth = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
+                GraphError::Token(TokenError::Other("the captured token is malformed".into()))
+            })?;
+            auth.set_sensitive(true);
+            headers.insert(reqwest::header::AUTHORIZATION, auth);
+            headers.append(
+                HeaderName::from_static("prefer"),
+                HeaderValue::from_static("outlook.timezone=\"UTC\""),
+            );
+            if eventual {
+                headers.insert(
+                    HeaderName::from_static("consistencylevel"),
+                    HeaderValue::from_static("eventual"),
+                );
+            }
+            for (k, v) in extra {
+                if let (Ok(k), Ok(v)) = (HeaderName::try_from(*k), HeaderValue::from_str(v)) {
+                    headers.append(k, v);
+                }
+            }
+            let mut req = self.http.request(method.clone(), url.clone()).headers(headers);
+            if let Some(b) = body {
+                req = req.json(b);
+            }
+            let started = Instant::now();
+            let resp = match req.send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    let e = e.without_url();
+                    tracing::warn!(target: "m365", %res, %method, path = url.path(), error = %e, "request failed");
+                    return Err(GraphError::Other(format!("could not reach Microsoft 365: {e}")));
+                }
+            };
+            let status = resp.status().as_u16();
+            if resp.status().is_success() {
+                tracing::debug!(target: "m365", %res, %method, path = url.path(), status, ms = started.elapsed().as_millis() as u64, "ok");
+                return Ok(resp);
+            }
+            if status == 401 && !retried_401 {
+                tracing::info!(target: "m365", %res, %method, path = url.path(), "401: invalidating token and retrying once");
+                retried_401 = true;
+                self.tokens.invalidate(res);
+                continue;
+            }
+            if matches!(status, 429 | 503) && throttled < MAX_THROTTLE_RETRIES {
+                throttled += 1;
+                let wait = retry_after(resp.headers()).unwrap_or(Duration::from_secs(2 * u64::from(throttled)));
+                let wait = wait.min(MAX_RETRY_AFTER);
+                tracing::info!(target: "m365", %res, %method, path = url.path(), status, wait_ms = wait.as_millis() as u64, attempt = throttled, "throttled; retrying");
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+            let err = http_error(resp).await;
+            if let GraphError::Http {
+                status,
+                code,
+                message,
+                request_id,
+            } = &err
+            {
+                tracing::warn!(
+                    target: "m365",
+                    %res,
+                    %method,
+                    path = url.path(),
+                    status,
+                    code = code.as_deref().unwrap_or("-"),
+                    request_id = request_id.as_deref().unwrap_or("-"),
+                    message = %truncate(message, 300),
+                    "request failed"
+                );
+            }
+            return Err(err);
+        }
+    }
+}
+
+fn base_url(s: &str) -> Url {
+    Url::parse(s.trim_end_matches('/')).unwrap_or_else(|e| panic!("m365 base URL {s:?}: {e}"))
+}
+
+/// Same scheme, host and port.
+fn same_origin(a: &Url, b: &Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str().map(str::to_ascii_lowercase) == b.host_str().map(str::to_ascii_lowercase)
+        && a.port_or_known_default() == b.port_or_known_default()
+        && a.username().is_empty()
+        && a.password().is_none()
+}
+
+/// `$search` / `$count` in the query (raw or percent-encoded).
+fn needs_eventual(url: &Url) -> bool {
+    url.query_pairs()
+        .any(|(k, _)| k == "$search" || k == "$count")
+        || url.path().ends_with("/$count")
+}
+
+fn retry_after(h: &HeaderMap) -> Option<Duration> {
+    let v = h.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim();
+    if let Ok(secs) = v.parse::<u64>() {
+        return Some(Duration::from_secs(secs));
+    }
+    let when = chrono::DateTime::parse_from_rfc2822(v).ok()?;
+    let delta = when.timestamp_millis() - chrono::Utc::now().timestamp_millis();
+    Some(Duration::from_millis(delta.max(0) as u64))
+}
+
+async fn json_body(resp: reqwest::Response) -> Result<Value, GraphError> {
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| GraphError::Other(format!("reading the response: {e}")))?;
+    if bytes.is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|e| GraphError::Other(format!("Microsoft 365 sent unreadable JSON: {e}")))
+}
+
+async fn http_error(resp: reqwest::Response) -> GraphError {
+    let status = resp.status();
+    let header_id = ["request-id", "client-request-id", "x-ms-request-id"]
+        .iter()
+        .find_map(|h| resp.headers().get(*h)?.to_str().ok().map(str::to_owned));
+    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    let err = body.get("error");
+    let code = err
+        .and_then(|e| e.get("code"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let message = err
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| status.canonical_reason().unwrap_or("error").to_owned());
+    let inner_id = err
+        .and_then(|e| e.get("innerError").or_else(|| e.get("innererror")))
+        .and_then(|i| i.get("request-id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    GraphError::Http {
+        status: status.as_u16(),
+        code,
+        message,
+        request_id: header_id.or(inner_id),
+    }
+}
+
+fn truncate(s: &str, max: usize) -> &str {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => &s[..i],
+        None => s,
+    }
+}

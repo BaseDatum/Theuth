@@ -326,6 +326,18 @@ pub const CATEGORIES: &[CategoryDef] = &[
         prefixes: &["cad_"],
     },
     CategoryDef {
+        id: "m365",
+        label: "Microsoft 365",
+        description: "Read the user's Outlook calendar, people, mail, OneDrive/SharePoint files and Teams",
+        exact: &[
+            "m365_calendar_view",
+            "m365_calendar_event",
+            "m365_calendars",
+            "m365_calendar_search",
+        ],
+        prefixes: &["m365_"],
+    },
+    CategoryDef {
         id: "subagents",
         label: "Subagents",
         description: "Spawn, stop and archive subagents and list available models",
@@ -548,6 +560,7 @@ pub const CATEGORY_ALIASES: &[CategoryAlias] = &[
             "whiteboards",
             "3d",
             "cad",
+            "m365",
             "plugins",
             "environments",
             "webhooks",
@@ -813,6 +826,15 @@ mod tests {
                     "cad_audit",
                     "cad_diff",
                     "cad_annotate",
+                ],
+            ),
+            (
+                "m365",
+                &[
+                    "m365_calendar_view",
+                    "m365_calendar_event",
+                    "m365_calendars",
+                    "m365_calendar_search",
                 ],
             ),
             (
