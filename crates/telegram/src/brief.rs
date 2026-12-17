@@ -509,7 +509,7 @@ pub(crate) mod tests {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use briefing::clauses::fake::{FakeBriefer, FakeItem};
+    use briefing::clauses::fake::FakeBriefer;
     use parking_lot::Mutex;
 
     use super::*;
@@ -573,22 +573,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// Four items: a plain approval, an ask, a destructive approval (read back), a secret.
     pub(crate) fn fake_briefer() -> FakeBriefer {
-        let mut risky = FakeItem::approval("approval:3", "Build fixer \u{2014} delete the target folder");
-        risky.read_back = true;
-        let mut secret = FakeItem::approval("secret:4", "Channel setup \u{2014} a secret");
-        secret.needs_screen = true;
-        secret.labels.clear();
-        FakeBriefer::new(vec![
-            FakeItem::approval("approval:1", "Build fixer \u{2014} run cargo clean"),
-            FakeItem {
-                labels: vec!["release".into(), "debug".into(), "later".into()],
-                ..FakeItem::approval("ask:2", "Migration writer \u{2014} which profile?")
-            },
-            risky,
-            secret,
-        ])
+        FakeBriefer::demo()
     }
 
     const CHAT: i64 = OWNER as i64;

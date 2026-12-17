@@ -547,6 +547,10 @@ pub(crate) struct State {
     pub(crate) lease: roster::lease::Follower,
     /// 210 §7.4 item 9: the owner's live-share notices.
     sharing: sharing::Notices,
+    /// 248 §5.4: the owner's running briefing, by number.
+    pub(crate) briefs: HashMap<String, briefing::clauses::ChannelBrief>,
+    /// Voice-note transcripts the briefing took but did not use, by envelope timestamp.
+    pub(crate) heard: HashMap<u64, Result<voice::Transcript, String>>,
 }
 
 pub(crate) struct Channel {
@@ -565,6 +569,10 @@ pub(crate) struct Channel {
     approvals: tokio::sync::Mutex<approvals::Pending>,
     /// Open `ask_user` questions per number.
     asks: tokio::sync::Mutex<asks::Pending>,
+    /// 248 §5.4: the briefing engine (the `briefing` actor; a fake in tests).
+    pub(crate) briefer: Arc<dyn briefing::clauses::Briefer>,
+    /// Transcription and synthesis for the briefing (the `voice` plugin; a fake in tests).
+    pub(crate) speech: Arc<dyn crate::brief::Speech>,
 }
 
 /// Control handle the `"signal"` actor uses. Cheap to clone.
@@ -782,9 +790,13 @@ impl Channel {
                 active_qr: None,
                 lease: roster::lease::Follower::default(),
                 sharing: sharing::Notices::default(),
+                briefs: HashMap::new(),
+                heard: HashMap::new(),
             }),
             approvals: tokio::sync::Mutex::new(approvals::Pending::default()),
             asks: tokio::sync::Mutex::new(asks::Pending::default()),
+            briefer: Arc::new(briefing::clauses::ActorBriefer),
+            speech: Arc::new(crate::brief::ActorSpeech),
             rt,
         }
     }
@@ -1584,6 +1596,13 @@ impl Channel {
             self.send_chunks(&sender, &reply).await;
             return;
         }
+        // 248 §5.4: "brief me" and numbered replies to the owner's running briefing.
+        if self
+            .brief_intercept(&sender, body, &env.attachments, env.timestamp)
+            .await
+        {
+            return;
+        }
         if !body.is_empty() {
             let reply = {
                 let status = self.status().await;
@@ -1906,12 +1925,11 @@ impl Channel {
             }
             let mut suffix = "";
             if a.voice_note || mime.starts_with("audio/") {
-                let heard = match ActorRef::<voice::Transcriber>::lookup(voice::TRANSCRIBER_ACTOR) {
-                    Ok(Some(stt)) => stt
-                        .ask(voice::Transcribe { path: path.clone() })
-                        .await
-                        .map_err(|e| e.to_string()),
-                    _ => Err("voice plugin is not running".to_owned()),
+                // 248 §5.4: the briefing intercept may have transcribed it already.
+                let kept = if n == 0 { self.lock().heard.remove(&ts) } else { None };
+                let heard = match kept {
+                    Some(r) => r,
+                    None => self.speech.transcribe(&path).await,
                 };
                 match heard {
                     Ok(t) if !t.text.trim().is_empty() => {
@@ -2610,6 +2628,8 @@ mod tests {
     struct Fixture {
         transport: MockTransport,
         stub: Arc<Stub>,
+        brief: Arc<briefing::clauses::fake::FakeBriefer>,
+        speech: Arc<crate::brief::tests::FakeSpeech>,
         chan: Arc<Channel>,
         handle: Handle,
         events: Arc<Mutex<Vec<SignalEvent>>>,
@@ -2698,18 +2718,25 @@ mod tests {
             parents: Mutex::new(HashMap::new()),
         });
         let (tx, _rx) = mpsc::unbounded_channel();
+        let brief = Arc::new(briefing::clauses::fake::FakeBriefer::demo());
+        let speech = Arc::new(crate::brief::tests::FakeSpeech::default());
+        let mut chan = Channel::new(
+            Arc::new(transport.clone()),
+            cfg,
+            rt,
+            Arc::clone(&stub) as Arc<dyn Port>,
+            tx,
+        );
+        chan.briefer = Arc::clone(&brief) as Arc<dyn briefing::clauses::Briefer>;
+        chan.speech = Arc::clone(&speech) as Arc<dyn crate::brief::Speech>;
         let handle = Handle {
-            chan: Arc::new(Channel::new(
-                Arc::new(transport.clone()),
-                cfg,
-                rt,
-                Arc::clone(&stub) as Arc<dyn Port>,
-                tx,
-            )),
+            chan: Arc::new(chan),
         };
         Fixture {
             transport,
             stub,
+            brief,
+            speech,
             chan: Arc::clone(&handle.chan),
             handle,
             events,
@@ -4398,4 +4425,126 @@ mod tests {
             "application/octet-stream"
         );
     }
+    // -- 248 §5.4: "brief me" on Signal ---------------------------------------
+
+    fn voice_env(ts: u64, bytes: &[u8]) -> SignalEnvelope {
+        SignalEnvelope {
+            text: None,
+            attachments: vec![IncomingAttachment {
+                bytes: bytes.to_vec(),
+                mime: "audio/aac".into(),
+                file_name: None,
+                voice_note: true,
+                duration_ms: Some(2_000),
+            }],
+            ..env(OWNER, ts, "")
+        }
+    }
+
+    fn texts(sent: &[SentItem]) -> Vec<String> {
+        sent.iter()
+            .filter_map(|s| match s {
+                SentItem::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn clips(sent: &[SentItem]) -> Vec<String> {
+        sent.iter()
+            .filter_map(|s| match s {
+                SentItem::Attachment { mime, bytes, .. } if mime == "audio/mpeg" => {
+                    Some(String::from_utf8_lossy(&bytes[4..]).into_owned())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn briefed(f: &Fixture) -> usize {
+        f.speech.enable();
+        f.chan.handle_envelope(env(OWNER, 1, "brief me")).await;
+        f.transport.sent().len()
+    }
+
+    #[tokio::test]
+    async fn signal_brief_me_sends_one_clip_then_the_numbered_list() {
+        let f = fixture().await;
+        briefed(&f).await;
+        let sent = f.transport.sent();
+        let first = sent
+            .iter()
+            .position(|s| matches!(s, SentItem::Text { .. } | SentItem::Attachment { .. }))
+            .unwrap();
+        assert!(matches!(&sent[first], SentItem::Attachment { mime, .. } if mime == "audio/mpeg"));
+        assert!(clips(&sent)[0].starts_with("4 things need you."));
+        let list = texts(&sent);
+        assert!(
+            list[0].starts_with(
+                "1. Build fixer \u{2014} run cargo clean (allow / deny)\n2. Migration writer"
+            ),
+            "{list:?}"
+        );
+        assert!(list[0].contains("4. Channel setup \u{2014} a secret \u{2014} needs your screen"));
+        assert_eq!(f.brief.log(), vec!["start surface=Signal"]);
+        assert!(f.stub.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn signal_voice_reply_answers_each_numbered_item_and_speaks_the_confirmation() {
+        let f = fixture().await;
+        let before = briefed(&f).await;
+        let note = b"AAC one allow two later";
+        f.speech.hear(note, "one allow two later");
+        f.chan.handle_envelope(voice_env(2, note)).await;
+        assert_eq!(
+            f.brief.performed(),
+            vec![
+                ("approval:1".to_owned(), "allow".to_owned()),
+                ("ask:2".to_owned(), "later".to_owned())
+            ]
+        );
+        let sent = f.transport.sent()[before..].to_vec();
+        assert_eq!(
+            texts(&sent)[0],
+            "1 \u{2014} Allowed.\n2 \u{2014} Later.\n(\u{201c}undo\u{201d} reverts the last one for a few seconds)"
+        );
+        assert_eq!(clips(&sent), vec!["1: Allowed. 2: Later."]);
+        assert!(f.stub.calls().is_empty());
+        assert_eq!(f.speech.transcribed.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn signal_read_back_is_answered_by_number() {
+        let f = fixture().await;
+        let before = briefed(&f).await;
+        f.chan.handle_envelope(env(OWNER, 2, "3 allow")).await;
+        assert!(f.brief.performed().is_empty());
+        assert_eq!(
+            texts(&f.transport.sent()[before..]),
+            vec!["3 \u{2014} Build fixer \u{2014} delete the target folder \u{2014} allow, right? Reply \u{201c}3 yes\u{201d} or \u{201c}3 no\u{201d}."]
+        );
+        f.chan.handle_envelope(env(OWNER, 3, "3 yes")).await;
+        assert_eq!(
+            f.brief.performed(),
+            vec![("approval:3".to_owned(), "allow".to_owned())]
+        );
+        f.chan.handle_envelope(env(OWNER, 4, "undo")).await;
+        assert_eq!(f.brief.performed()[1].1, "undo allow");
+    }
+
+    #[tokio::test]
+    async fn signal_plain_text_and_other_senders_still_reach_the_agent() {
+        let f = fixture().await;
+        briefed(&f).await;
+        f.chan
+            .handle_envelope(env(OWNER, 2, "use 2 threads for the build"))
+            .await;
+        f.chan.handle_envelope(env(FRIEND, 3, "brief me")).await;
+        let calls = f.stub.calls();
+        assert!(calls.iter().any(|c| matches!(c, Call::SendInput(_, t, _) if t == "use 2 threads for the build")));
+        assert!(calls.iter().any(|c| matches!(c, Call::SendInput(_, t, _) if t == "brief me")));
+        assert_eq!(f.brief.log(), vec!["start surface=Signal"]);
+    }
+
 }

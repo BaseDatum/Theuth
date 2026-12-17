@@ -769,6 +769,27 @@ pub mod fake {
             }
         }
 
+        /// The channel tests' list: a plain approval, an ask, a destructive approval
+        /// (read back) and a secret (needs the screen).
+        #[must_use]
+        pub fn demo() -> Self {
+            let mut risky =
+                FakeItem::approval("approval:3", "Build fixer \u{2014} delete the target folder");
+            risky.read_back = true;
+            let mut secret = FakeItem::approval("secret:4", "Channel setup \u{2014} a secret");
+            secret.needs_screen = true;
+            secret.labels.clear();
+            Self::new(vec![
+                FakeItem::approval("approval:1", "Build fixer \u{2014} run cargo clean"),
+                FakeItem {
+                    labels: vec!["release".into(), "debug".into(), "later".into()],
+                    ..FakeItem::approval("ask:2", "Migration writer \u{2014} which profile?")
+                },
+                risky,
+                secret,
+            ])
+        }
+
         fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
             self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
         }
