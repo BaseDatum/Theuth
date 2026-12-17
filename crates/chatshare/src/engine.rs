@@ -375,6 +375,11 @@ impl Engine {
         self.live.read().get(id).cloned()
     }
 
+    /// At least one share is live (the mount's resume rule).
+    pub fn has_live(&self) -> bool {
+        !self.live.read().is_empty()
+    }
+
     /// Live shares of `session`.
     pub fn live_of(&self, session: SessionId) -> Vec<Arc<Live>> {
         self.live
