@@ -12,7 +12,7 @@ export const TAB_IDS = [
   'meetings', 'detection', 'live', 'speakers', 'templates',
   'calendar', 'briefs', 'upcoming',
   'machine', 'mesh', 'devices', 'messaging',
-  'vms', 'cloud-nodes',
+  'vms', 'cloud-nodes', 'nodes', 'updates',
   'shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains', 'events',
   'vault', 'external-secrets', 'environment-settings',
   'signal', 'slack', 'telegram', 'whatsapp', 'mail',
@@ -54,7 +54,7 @@ export const CATEGORY_TABS: readonly CategoryMeta[] = [
   { id: 'meetings', tabs: [tab('meetings'), tab('detection'), tab('live'), tab('speakers'), tab('templates')] },
   { id: 'calendar', tabs: [tab('calendar'), tab('briefs'), tab('upcoming')] },
   { id: 'network', tabs: [tab('machine'), tab('mesh'), tab('devices'), tab('messaging')] },
-  { id: 'compute', tabs: [tab('vms'), tab('cloud-nodes')] },
+  { id: 'compute', tabs: [tab('vms'), tab('cloud-nodes'), tab('nodes'), tab('updates')] },
   { id: 'sharing', tabs: [tab('shared'), tab('contacts'), tab('shared-chats'), tab('shared-notes'), tab('sharing'), tab('domains'), tab('events')] },
   { id: 'security', tabs: [tab('vault'), tab('external-secrets'), tab('environment-settings')] },
   { id: 'channels', tabs: [tab('signal'), tab('slack'), tab('telegram'), tab('whatsapp'), tab('mail')] },
@@ -79,7 +79,7 @@ export function shownTabMeta(id: string): string {
 
 /**
  * 188: ids of the old 24-tab modal that are no longer tabs, and the tab that holds most of what each one had.
- * `machines` moved to `mesh` when the Mesh settings tab replaced Machines. Every other old id is still a tab id.
+ * `machines` (later Network › Mesh's machine list) is Compute › Nodes since 2026-12-17. Every other old id is still a tab id.
  */
 export const MOVED_TABS: Readonly<Record<string, string>> = {
   general: 'appearance',
@@ -88,7 +88,7 @@ export const MOVED_TABS: Readonly<Record<string, string>> = {
   agents: 'harnesses',
   labs: 'decision',
   network: 'machine',
-  machines: 'mesh',
+  machines: 'nodes',
   link: 'devices',
   channels: 'signal',
   communication: 'messaging',

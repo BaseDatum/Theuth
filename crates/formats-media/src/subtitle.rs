@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output};
+use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output, TextUnit};
 use serde_json::{Value, json};
 
 use crate::model::round3;
@@ -70,7 +70,7 @@ fn parse_timing(line: &str) -> Option<(f64, f64, Option<String>)> {
     Some((parse_ts(a)?, parse_ts(b)?, settings.filter(|s| !s.is_empty())))
 }
 
-fn fmt_ts(t: f64, vtt: bool) -> String {
+pub(crate) fn fmt_ts(t: f64, vtt: bool) -> String {
     let ms = (t.max(0.0) * 1000.0).round() as u64;
     let (h, m, s, f) = (ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000);
     format!("{h:02}:{m:02}:{s:02}{}{f:03}", if vtt { '.' } else { ',' })
@@ -139,7 +139,7 @@ pub(crate) fn load(path: &Path) -> Result<Doc, FmtError> {
 }
 
 /// Visible characters of a cue (tags like `<i>`, `{\an8}` removed).
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut out = String::new();
     let mut depth = 0i32;
     for c in text.chars() {
@@ -346,6 +346,31 @@ impl Format for Subtitle {
         std::fs::write(&out, body)?;
         Ok(OpResult { summary: json!({"cues": doc.cues.len(), "written": out}), outputs: vec![Output::file(out)], truncated: false })
     }
+
+    fn has_text(&self) -> bool {
+        true
+    }
+
+    /// One unit per cue at its start time (`00:01:02.500`), markup stripped.
+    fn text(&self, ctx: &Ctx, path: &Path) -> Result<Vec<TextUnit>, FmtError> {
+        let doc = load(path)?;
+        let mut out = Vec::new();
+        let mut total = 0usize;
+        for c in &doc.cues {
+            ctx.check_deadline()?;
+            let text = plain(&c.text);
+            let text = text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            total += text.len();
+            out.push(TextUnit::at(fmt_ts(c.start, true), text));
+            if total >= ctx.max_text {
+                break;
+            }
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -371,5 +396,40 @@ mod tests {
         let srt = parse(&to_srt(&d));
         assert_eq!(srt.cues[1].text, "Bye");
         assert_eq!(srt.cues[0].settings, None);
+    }
+
+    fn units(name: &str, body: &str) -> Vec<TextUnit> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        std::fs::write(&path, body).unwrap();
+        let ctx = Ctx::new(dir.path().join("out"), std::time::Duration::from_secs(60)).unwrap();
+        Subtitle.text(&ctx, &path).unwrap()
+    }
+
+    #[test]
+    fn srt_text_units_at_cue_start() {
+        let u = units(
+            "a.srt",
+            "1\r\n00:00:01,000 --> 00:00:02,000\r\nHello\r\n\r\n2\r\n01:02:03,456 --> 01:02:05,000\r\n<i>The aardvark</i>\r\n{\\an8}sleeps\r\n",
+        );
+        assert_eq!(u.len(), 2);
+        assert_eq!(u[1], TextUnit::at("01:02:03.456", "The aardvark\nsleeps"));
+        assert_eq!(u[0].loc.as_deref(), Some("00:00:01.000"));
+    }
+
+    #[test]
+    fn vtt_text_units_at_cue_start() {
+        let u = units("a.vtt", "WEBVTT\n\nNOTE skip me\n\n00:01.000 --> 00:02.000\nFirst\n\nid2\n00:02:07.250 --> 00:02:09.000 align:start\n<v Bob>A <b>zebra</b>\n");
+        assert_eq!(u, vec![TextUnit::at("00:00:01.000", "First"), TextUnit::at("00:02:07.250", "A zebra")]);
+    }
+
+    #[test]
+    fn text_stops_at_max_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.srt");
+        std::fs::write(&path, "1\n00:00:01,000 --> 00:00:02,000\nabcdef\n\n2\n00:00:03,000 --> 00:00:04,000\nghijkl\n").unwrap();
+        let mut ctx = Ctx::new(dir.path().join("out"), std::time::Duration::from_secs(60)).unwrap();
+        ctx.max_text = 4;
+        assert_eq!(Subtitle.text(&ctx, &path).unwrap(), vec![TextUnit::at("00:00:01.000", "abcdef")]);
     }
 }

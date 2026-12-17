@@ -59,12 +59,12 @@ export function Desks({ active, tick }: { active: string | undefined; tick?: Tic
   const open = desks.find((d) => d.id !== null && (d.id === active || (subs.get(d.id)?.some((s) => s.id === active) ?? false)))
   return (
     <>
-      <SidebarGroupLabel className="mt-2" data-desks>
+      <SidebarGroupLabel className="mt-2 min-w-0 truncate" data-desks>
         Agents
       </SidebarGroupLabel>
       <SidebarMenuItem>
         {/* Fine pointer 44 px min per column, a finger 64 px (room for the short name; see `DeskTile`). */}
-        <ul className="grid grid-cols-[repeat(auto-fill,minmax(44px,1fr))] gap-1 px-1 pb-1 pointer-coarse:grid-cols-[repeat(auto-fill,minmax(64px,1fr))]">
+        <ul className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(44px,1fr))] gap-1 px-1 pb-1 pointer-coarse:grid-cols-[repeat(auto-fill,minmax(64px,1fr))]">
           {desks.map((d, i) => (
             <DeskTile
               key={d.name}
@@ -109,25 +109,25 @@ function DeskTree({ id, name, active, tick, sessions }: { id: string; name: stri
     : `${n} live · ${finished} finished`
   const header = (
     <>
-      <span className="truncate font-semibold">{name}</span>
-      <span className="shrink-0 tabular-nums text-fg-tertiary">{summary}</span>
+      <span className="min-w-0 truncate font-semibold">{name}</span>
+      <span className="min-w-0 truncate tabular-nums text-fg-tertiary">{summary}</span>
     </>
   )
   return (
     <SidebarMenuItem>
       {rows.length > 0 &&
         (tick ? (
-          <div data-desk-header className="mx-1 flex h-7 items-center gap-1.5 px-2 text-xs">
+          <div data-desk-header className="mx-1 flex h-7 min-w-0 items-center gap-1.5 overflow-hidden px-2 text-xs">
             {header}
           </div>
         ) : (
-          <div className="group/popout-row relative">
+          <div className="group/popout-row relative min-w-0">
             <Link
               to="/c/$session"
               params={{ session: id }}
               {...drag}
               data-desk-header
-              className="mx-1 flex h-7 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-sidebar-accent pointer-fine:pr-8"
+              className="mx-1 flex h-7 min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-2 text-xs hover:bg-sidebar-accent pointer-fine:pr-8"
               onClick={(e) => {
                 if (sidebar?.isMobile) {
                   usePanes.getState().show(id)
@@ -218,7 +218,7 @@ function DeskTile({
     </>
   )
   return (
-    <li className="relative">
+    <li className="relative min-w-0">
       <Tooltip>
         <TooltipTrigger asChild>
           <SidebarMenuButton

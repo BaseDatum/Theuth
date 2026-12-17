@@ -42,6 +42,7 @@ similar = { workspace = true }
 grep-regex = { workspace = true }
 grep-searcher = { workspace = true }
 anydoc = { workspace = true }
+pdf-inspector = { workspace = true }  # grep's document mode: PDF text page by page
 cfb = { workspace = true }
 encoding_rs = { workspace = true }
 hex = { workspace = true }

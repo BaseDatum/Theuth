@@ -83,7 +83,11 @@ export function TaskDetail({ id }: { id: string }) {
     if (!itemFallback.data) return
     void navigate({
       to: '/tasks',
-      search: { view: 'items', q: itemFallback.data.key ?? itemFallback.data.id },
+      search: {
+        view: 'items',
+        item: itemFallback.data.key ?? itemFallback.data.id,
+        ...(itemFallback.data.project ? { project: itemFallback.data.project } : {}),
+      },
       replace: true,
     })
   }, [itemFallback.data, navigate])

@@ -2,7 +2,7 @@
 //! tables to CSV or the whole database to JSON. Password-protected files need `args.password`.
 
 use crate::{arg_str, arg_usize, guarded, stem, write_json};
-use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output};
+use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output, TextUnit};
 use jetdb::{
     CatalogEntry, CsvOptions, FileError, PageReader, TableDef, TableRows, Value as JValue, calculated_column_types_in,
     find_table, query_to_sql, read_catalog, read_queries_in, read_relationships_in, read_table_def, table_names,
@@ -155,6 +155,51 @@ fn rows(
     Ok((out, more, it.skipped_rows()))
 }
 
+/// A cell as display text for `text`: None for nulls and blobs.
+fn cell_text(v: &JValue) -> Option<String> {
+    match v {
+        JValue::Null | JValue::Binary(_) => None,
+        other => match cell(other) {
+            Value::String(s) => Some(s),
+            Value::Null => None,
+            v => Some(v.to_string()),
+        },
+    }
+}
+
+/// One `table <name>, row <n>` unit per row of every user table, text `col=value | col=value`.
+fn text_units(ctx: &Ctx, reader: &mut PageReader) -> Result<Vec<TextUnit>, FmtError> {
+    let catalog = read_catalog(reader).map_err(file_err)?;
+    let mut out = Vec::new();
+    let mut bytes = 0usize;
+    for name in user_tables(reader)? {
+        let def = table_def(reader, &catalog, &name)?;
+        let calculated = calculated_column_types_in(&catalog, &def);
+        let mut it = TableRows::new(&def, &calculated);
+        let mut n = 0usize;
+        while let Some(row) = it.next_row(reader).map_err(file_err)? {
+            ctx.check_deadline()?;
+            if bytes > ctx.max_text {
+                return Ok(out);
+            }
+            n += 1;
+            let text = def
+                .columns
+                .iter()
+                .zip(&row.values)
+                .filter_map(|(c, v)| cell_text(v).map(|s| format!("{}={s}", c.name)))
+                .collect::<Vec<_>>()
+                .join(" | ");
+            if text.is_empty() {
+                continue;
+            }
+            bytes += text.len();
+            out.push(TextUnit::at(format!("table {name}, row {n}"), text));
+        }
+    }
+    Ok(out)
+}
+
 fn string_list(args: &Value, key: &str) -> Result<Option<Vec<String>>, FmtError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -171,6 +216,18 @@ fn string_list(args: &Value, key: &str) -> Result<Option<Vec<String>>, FmtError>
 impl Format for Access {
     fn info(&self) -> &'static FormatInfo {
         &INFO
+    }
+
+    fn has_text(&self) -> bool {
+        true
+    }
+
+    fn text(&self, ctx: &Ctx, path: &Path) -> Result<Vec<TextUnit>, FmtError> {
+        let mut reader = open(path, &Value::Null).map_err(|e| match e {
+            FmtError::Args(m) if m.contains("password") => FmtError::Encrypted(m),
+            e => e,
+        })?;
+        guarded("access", || text_units(ctx, &mut reader))
     }
 
     fn sniff(&self, _path: &Path, head: &[u8]) -> u8 {
@@ -334,5 +391,22 @@ impl Format for Access {
             }
             Ok(OpResult { summary: json!({"to": to, "tables": written}), outputs, truncated: false })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn access_text_units_per_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/testV1997.mdb");
+        let c = Ctx::new(dir.path().join("out"), std::time::Duration::from_secs(60)).unwrap();
+        let units = Access.text(&c, &p).unwrap();
+        assert!(!units[0].numbered);
+        assert_eq!(units[0].loc.as_deref(), Some("table Table1, row 1"));
+        assert_eq!(units[0].text, "A=a | B=b | C=0 | D=0 | E=0 | F=0.0 | G=1981-12-12 | H=0.0000 | I=false");
+        assert_eq!(units[1].loc.as_deref(), Some("table Table1, row 2"));
     }
 }

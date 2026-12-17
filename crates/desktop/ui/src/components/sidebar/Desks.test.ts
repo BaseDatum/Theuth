@@ -223,3 +223,16 @@ test('238: DeskTile counts live streams and DeskTree summarizes live streams and
   expect(header.textContent).toBe('stas1 stream · 1 subagent · 1 done')
   await act(async () => root.unmount())
 })
+
+test('agent chip grid, tiles, and desk-tree header carry min-w-0 / overflow-hidden to prevent horizontal overflow', async () => {
+  useSessions.getState().setChildren('d-sergei', [info('sub-1', 'd-sergei', 'running')])
+  const { host, root } = await mount('d-sergei')
+  const grid = host.querySelector<HTMLElement>('ul.grid')!
+  expect(grid.className.split(/\s+/)).toContain('min-w-0')
+  for (const li of grid.querySelectorAll<HTMLElement>(':scope > li')) {
+    expect(li.className.split(/\s+/)).toContain('min-w-0')
+  }
+  const header = host.querySelector<HTMLElement>('[data-desk-header]')!
+  expect(header.className.split(/\s+/)).toEqual(expect.arrayContaining(['min-w-0', 'overflow-hidden']))
+  await act(async () => root.unmount())
+})
