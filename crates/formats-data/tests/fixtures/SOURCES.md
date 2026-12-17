@@ -1,0 +1,9 @@
+# Test fixtures
+
+| File | Origin | Licence |
+|---|---|---|
+| alltypes_plain.parquet, alltypes_tiny_pages_plain.parquet, datapage_v2.snappy.parquet, nested_lists.snappy.parquet | https://github.com/apache/parquet-testing/tree/master/data | Apache-2.0 |
+| generated_primitive.arrow_file, generated_primitive.arrows (renamed from `generated_primitive.stream`) | https://github.com/apache/arrow-testing/tree/master/data/arrow-ipc-stream/integration/1.0.0-littleendian | Apache-2.0 |
+| multi_var.nc (CDF-1), nc4_basic.nc (NetCDF-4), shuf.h5, nested.h5, oldv1.h5, btv2.h5 | test corpus of https://github.com/roteiro-gis/netcdf-rust (netcdf-reader / hdf5-reader), collected by the engineering-formats research probe | MIT OR Apache-2.0 |
+| matlab_v7.mat, matlab_v73.mat, matlab_table_v7.mat, matlab_sparse_v6.mat | MATLAB-written files from https://github.com/rconan/matio-rs/tree/main/tests/data (crate matio-rs 2.0.0) | MIT |
+| teststruct_7.4_GLNX86.mat, testcell_7.4_GLNX86.mat, testmatrix_7.4_GLNX86.mat | https://github.com/scipy/scipy/tree/main/scipy/io/matlab/tests/data | BSD-3-Clause |
