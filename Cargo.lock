@@ -9161,6 +9161,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "formats-crypto"
+version = "0.1.0"
+dependencies = [
+ "aes 0.8.4",
+ "base64 0.23.1",
+ "cbc 0.1.2",
+ "formats",
+ "hex",
+ "hmac 0.12.1",
+ "pbkdf2 0.12.2",
+ "plist",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha1 0.11.0",
+ "sha2 0.10.9",
+ "sha2 0.11.1",
+ "tempfile",
+ "x509-parser",
+]
+
+[[package]]
 name = "formats-data"
 version = "0.1.0"
 dependencies = [
@@ -9471,6 +9492,7 @@ dependencies = [
  "formats-archive",
  "formats-bim",
  "formats-can",
+ "formats-crypto",
  "formats-data",
  "formats-diagram",
  "formats-drawio",

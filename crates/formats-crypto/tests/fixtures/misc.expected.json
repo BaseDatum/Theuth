@@ -1,0 +1,26 @@
+{
+ "lnk": {
+  "arguments": "--profile test",
+  "created": "2026-01-02T03:04:05Z",
+  "drive_serial": "1234-ABCD",
+  "file_size": 12345,
+  "icon": "C:\\Program Files\\Theuth\\theuth.ico",
+  "machine_id": "p50-test",
+  "name": "Theuth launcher",
+  "target": "C:\\Program Files\\Theuth\\theuth.exe",
+  "volume_label": "OS",
+  "working_dir": "C:\\Program Files\\Theuth"
+ },
+ "torrent": {
+  "multi": {
+   "files": 3,
+   "info_hash": "3d9ed4ac9772144fe08a03402bb77f4cc6f60eee",
+   "pieces": 4,
+   "total_size": 53500
+  },
+  "single": {
+   "info_hash": "9ebd2b36f29dfc004eecdf0868c8b47f08f8f889",
+   "total_size": 40000
+  }
+ }
+}
