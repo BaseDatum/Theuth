@@ -1,7 +1,7 @@
 //! Engine plugin exposing the engineering file-format registry (`formats`) as tools: `file_formats` lists what
 //! is registered (and each op's args schema), `file_inspect` / `file_query` / `file_render` / `file_convert` /
 //! `file_diff` run a read-only op, `file_edit` writes an edited copy. Every op runs on a blocking thread under a
-//! deadline and writes its outputs under `<data_dir>/artifacts/formats/<id>/`.
+//! deadline and writes its outputs under `<data_dir>/artifacts/formats/<session>/`.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
@@ -381,7 +381,7 @@ async fn run(reg: Arc<Registry>, req: Request, cx: &ToolCx) -> ToolOutput {
     }
     let secs = req.common.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, MAX_TIMEOUT_SECS);
     let timeout = Duration::from_secs(secs);
-    let out_dir = cx.resources.dir("artifacts").join("formats").join(uuid::Uuid::now_v7().simple().to_string());
+    let out_dir = cx.resources.dir("artifacts").join("formats").join(cx.session.to_string());
     let max_rows = req.common.max_rows.unwrap_or(Ctx::DEFAULT_MAX_ROWS).clamp(1, 100_000);
 
     let worker_dir = out_dir.clone();
@@ -444,7 +444,7 @@ async fn run(reg: Arc<Registry>, req: Request, cx: &ToolCx) -> ToolOutput {
     };
 
     let cleanup = || {
-        // Drop an output dir nothing was written to.
+        // Drop the session output dir while nothing was ever written to it.
         let _ = std::fs::remove_dir(&out_dir);
     };
     match outcome {
@@ -492,7 +492,7 @@ fn ok_output(tool: &str, op: Op, format: &'static str, r: OpResult) -> ToolOutpu
         .iter()
         .map(|o| json!({"path": o.path, "kind": o.kind, "mime": o.mime, "role": o.role}))
         .collect();
-    let v = json!({
+    let mut v = json!({
         "format": format,
         "op": op,
         "summary": r.summary,
@@ -500,13 +500,14 @@ fn ok_output(tool: &str, op: Op, format: &'static str, r: OpResult) -> ToolOutpu
         "truncated": r.truncated,
     });
     let images: Vec<&formats::Output> = r.outputs.iter().filter(|o| o.kind == OutputKind::Image).collect();
+    let role = |name: &str| r.outputs.iter().find(|o| o.role.as_deref() == Some(name)).map(|o| o.path.display().to_string());
+    let pair = (op == Op::Diff).then(|| role("before").zip(role("after"))).flatten();
+    if let Some((b, a)) = &pair {
+        v["compare"] = json!({"before": b, "after": a, "show_args": {"path": a, "compare_to": b}});
+    }
     let mut content = v.to_string();
-    if op == Op::Diff && r.outputs.iter().any(|o| o.role.as_deref() == Some("before")) {
-        let before = r.outputs.iter().find(|o| o.role.as_deref() == Some("before")).map(|o| o.path.display().to_string());
-        let after = r.outputs.iter().find(|o| o.role.as_deref() == Some("after")).map(|o| o.path.display().to_string());
-        if let (Some(b), Some(a)) = (before, after) {
-            content.push_str(&format!("\nShow the change: show{{path: \"{a}\", compare_to: \"{b}\"}}"));
-        }
+    if let Some((b, a)) = &pair {
+        content.push_str(&format!("\nShow the change: show{{path: \"{a}\", compare_to: \"{b}\"}}"));
     } else if !images.is_empty() || r.outputs.iter().any(|o| o.kind == OutputKind::Svg) {
         content.push_str("\nShow image outputs to the user with show{path}.");
     }

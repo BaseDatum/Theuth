@@ -2348,6 +2348,7 @@ async fn run() -> anyhow::Result<()> {
             Box::new(external_backends::ExternalBackendsPlugin), // 221
             Box::new(document::DocumentPlugin),
             Box::new(decks::DecksPlugin),
+            Box::new(widgets::WidgetsPlugin),
             Box::new(guard::GuardPlugin),                      // 232
             Box::new(environments::EnvironmentsPlugin::new()), // 232
             Box::new(knowledge::KnowledgePlugin),
@@ -2360,6 +2361,8 @@ async fn run() -> anyhow::Result<()> {
             Box::new(artifact::ArtifactPlugin),
             Box::new(svg_toolkit::SvgToolkitPlugin),
             Box::new(theuth_3d::ThreeDPlugin),
+            #[cfg(feature = "cad")]
+            Box::new(cad::CadPlugin),
             #[cfg(feature = "formats")]
             Box::new(formats_tools::FormatsPlugin),
             Box::new(app::AppPlugin),
@@ -2523,6 +2526,7 @@ fn rpc_composition(
         browser::rpc_module(server.clone()),
         document::rpc_module(server.clone()),
         decks::rpc_module(server.clone()),
+        widgets::rpc_module(server.clone()),
         environments::rpc_module(server.clone()),
         knowledge::rpc_module(server.clone()),
         link::rpc_module(server.clone()),
@@ -2724,6 +2728,7 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         Box::new(external_backends::ExternalBackendsPlugin), // 221
         Box::new(document::DocumentPlugin),
         Box::new(decks::DecksPlugin),
+        Box::new(widgets::WidgetsPlugin),
         Box::new(guard::GuardPlugin),                      // 232
         Box::new(environments::EnvironmentsPlugin::new()), // 232
         Box::new(knowledge::KnowledgePlugin),
@@ -2736,6 +2741,8 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         Box::new(artifact::ArtifactPlugin),
         Box::new(svg_toolkit::SvgToolkitPlugin),
         Box::new(theuth_3d::ThreeDPlugin),
+        #[cfg(feature = "cad")]
+        Box::new(cad::CadPlugin),
         #[cfg(feature = "formats")]
         Box::new(formats_tools::FormatsPlugin),
         Box::new(app::AppPlugin),

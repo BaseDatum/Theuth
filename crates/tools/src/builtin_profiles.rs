@@ -204,7 +204,7 @@ pub const BUILTIN_PROFILES: &[BuiltinProfileDef] = &[
         description: "Parametric 3D modeling, SVG/image helpers, file I/O, and visual previews.",
         groups: &[
             ("3d", GroupState::Included),
-            ("file-formats", GroupState::Included),
+            ("formats", GroupState::Included),
             ("svg-image", GroupState::Included),
             ("files", GroupState::Included),
             ("display", GroupState::Included),

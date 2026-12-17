@@ -77,6 +77,38 @@ impl PushReg {
     }
 }
 
+/// Per-device WidgetKit APNs push registration (T-822). Replicated with the
+/// device row; never serialized into UI shapes or bus events.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WidgetPushReg {
+    /// Lowercase hex APNs WidgetKit push token (2..=512 hex chars / 1..=256 raw bytes).
+    pub token: String,
+    /// Base iOS bundle id (e.g. `io.theuth.ios`); relay sends `apns-topic: <app>.push-type.widgets`.
+    pub app: String,
+    /// Bit `0` (`0x01`): APNs sandbox (`api.sandbox.push.apple.com`); `0` = production.
+    /// Follows the iOS build environment (`#if DEBUG` / provisioning `aps-environment`).
+    pub flags: u8,
+    /// Relay registration id (engine id or mesh id).
+    pub via: String,
+    /// Unix ms of last registration write.
+    pub at_ms: u64,
+}
+
+impl WidgetPushReg {
+    /// Whether the wire-significant fields match (ignoring `at_ms`).
+    pub fn same_target(&self, other: &Self) -> bool {
+        self.token == other.token
+            && self.app == other.app
+            && self.flags == other.flags
+            && self.via == other.via
+    }
+
+    /// Whether this widget push token targets the APNs sandbox environment.
+    pub fn sandbox(&self) -> bool {
+        self.flags & crate::push::FLAG_APNS_SANDBOX != 0
+    }
+}
+
 /// One device row (`static_pub` is base64url in sqlite, raw bytes here).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -96,6 +128,8 @@ pub struct Row {
     pub revoked_ms: Option<u64>,
     /// Push notification registration (42 §6.1); `None` when unregistered or revoked.
     pub push: Option<PushReg>,
+    /// WidgetKit APNs push token registration (T-822); `None` when unregistered or revoked.
+    pub widget_push: Option<WidgetPushReg>,
     /// Device's optional ML-KEM-768 encapsulation key (base64url, 241 §3.5).
     pub mlkem_pub: Option<String>,
     /// Unix ms when this device first completed a `theuth-link-2` pairing or session (241 review fix 4).
@@ -378,17 +412,18 @@ impl Devices {
         self.rows.retain(|r| r.key != row.key);
         self.deleted.remove(&row.id);
         self.unflushed.insert(row.id.clone());
-        self.write(Op::PutDevice(row.clone()));
+        self.write(Op::PutDevice(Box::new(row.clone())));
         self.rows.push(row);
     }
 
-    /// Revoke by `Device.id` (`revoked_ms = now`, push columns cleared); the row stays. Returns the
+    /// Revoke by `Device.id` (`revoked_ms = now`, push and widget push columns cleared); the row stays. Returns the
     /// row when it was active.
     pub fn remove(&mut self, id: &str) -> Option<Row> {
         let row = self.rows.iter_mut().find(|r| r.id == id && r.active())?;
         let at_ms = now_ms();
         row.revoked_ms = Some(at_ms);
         row.push = None;
+        row.widget_push = None;
         let row = row.clone();
         self.write(Op::Revoke {
             id: id.to_owned(),
@@ -456,6 +491,27 @@ impl Devices {
         self.write(Op::SetPush {
             id: id.to_owned(),
             push,
+        });
+        Some(true)
+    }
+
+    /// Set or clear WidgetKit push registration for an active row by `Device.id` (T-822).
+    /// Writes `Op::SetWidgetPush` and returns `Some(true)` iff the target registration changed;
+    /// `Some(false)` when unchanged; `None` when unknown or revoked.
+    pub fn set_widget_push(&mut self, id: &str, widget_push: Option<WidgetPushReg>) -> Option<bool> {
+        let row = self.rows.iter_mut().find(|r| r.id == id && r.active())?;
+        let unchanged = match (&row.widget_push, &widget_push) {
+            (None, None) => true,
+            (Some(cur), Some(next)) => cur.same_target(next),
+            _ => false,
+        };
+        if unchanged {
+            return Some(false);
+        }
+        row.widget_push = widget_push.clone();
+        self.write(Op::SetWidgetPush {
+            id: id.to_owned(),
+            widget_push,
         });
         Some(true)
     }
@@ -628,6 +684,7 @@ mod tests {
             last_seen_ms: 0,
             revoked_ms: None,
             push: None,
+            widget_push: None,
             mlkem_pub: None,
             v2_confirmed_ms: None,
             mldsa_pub: None,
@@ -804,7 +861,7 @@ mod tests {
                 revoked_ms,
                 ..row(key, "x")
             };
-            store.apply(&Op::PutDevice(r)).await.unwrap();
+            store.apply(&Op::PutDevice(Box::new(r))).await.unwrap();
         }
         for (id, expires_ms) in [("old", now - 1), ("edge", now), ("live", now + 1)] {
             store

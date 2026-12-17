@@ -160,6 +160,7 @@ mod tests {
                 entries: Mutex::default(),
                 ttl,
             }),
+            widgets: Arc::default(),
             proxy_hops: 0,
             tls: false,
         };

@@ -271,6 +271,21 @@ impl Relay {
         let p = &m.push;
         let _ = writeln!(s, "push_frames {}", p.frames.load(Ordering::Relaxed));
         let _ = writeln!(s, "push_sent_apns {}", p.sent_apns.load(Ordering::Relaxed));
+        let _ = writeln!(
+            s,
+            "push_sent_apns_widgets {}",
+            p.sent_apns_widgets.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(
+            s,
+            "push_widget_coalesced {}",
+            p.widget_coalesced.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(
+            s,
+            "push_widget_budget_dropped {}",
+            p.widget_budget_dropped.load(Ordering::Relaxed)
+        );
         let _ = writeln!(s, "push_sent_fcm {}", p.sent_fcm.load(Ordering::Relaxed));
         let _ = writeln!(s, "push_gone {}", p.gone.load(Ordering::Relaxed));
         let _ = writeln!(s, "push_failed {}", p.failed.load(Ordering::Relaxed));
@@ -934,6 +949,7 @@ mod tests {
             web: None,
             oauth: Arc::new(crate::oauth_do::DoOauth::new(None)),
             claims: Arc::default(),
+            widgets: Arc::default(),
             proxy_hops: 0,
             tls: false,
         };

@@ -287,9 +287,9 @@ pub const CATEGORIES: &[CategoryDef] = &[
     CategoryDef {
         id: "decks",
         label: "Decks",
-        description: "Create, edit, script and show collaborative decks",
+        description: "Create, edit, script and show collaborative decks and widgets",
         exact: &["show_deck"],
-        prefixes: &["deck_"],
+        prefixes: &["deck_", "widget_"],
     },
     CategoryDef {
         id: "whiteboards",
@@ -311,7 +311,22 @@ pub const CATEGORIES: &[CategoryDef] = &[
         prefixes: &[],
     },
     CategoryDef {
-        id: "file-formats",
+        id: "cad",
+        label: "CAD drawings",
+        description: "Inspect, query, measure, render, audit, diff and annotate DWG/DXF drawings",
+        exact: &[
+            "cad_inspect",
+            "cad_query",
+            "cad_measure",
+            "cad_render",
+            "cad_audit",
+            "cad_diff",
+            "cad_annotate",
+        ],
+        prefixes: &["cad_"],
+    },
+    CategoryDef {
+        id: "formats",
         label: "Engineering file formats",
         description: "Inspect, query, render, convert, diff and edit engineering and data files (IFC, point clouds, CAD, GIS, diagrams, parquet, firmware)",
         exact: &[
@@ -547,6 +562,7 @@ pub const CATEGORY_ALIASES: &[CategoryAlias] = &[
             "decks",
             "whiteboards",
             "3d",
+            "cad",
             "plugins",
             "environments",
             "webhooks",
@@ -803,7 +819,19 @@ mod tests {
                 ],
             ),
             (
-                "file-formats",
+                "cad",
+                &[
+                    "cad_inspect",
+                    "cad_query",
+                    "cad_measure",
+                    "cad_render",
+                    "cad_audit",
+                    "cad_diff",
+                    "cad_annotate",
+                ],
+            ),
+            (
+                "formats",
                 &[
                     "file_formats",
                     "file_inspect",

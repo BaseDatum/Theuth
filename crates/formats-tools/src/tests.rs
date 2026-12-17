@@ -135,7 +135,10 @@ async fn render_and_diff_name_their_outputs() {
         .await
         .unwrap();
     assert!(out.content.contains("compare_to"), "{}", out.content);
-    assert_eq!(out.structured.unwrap()["summary"]["changed"], true);
+    let v = out.structured.unwrap();
+    assert_eq!(v["summary"]["changed"], true);
+    assert_eq!(v["compare"]["show_args"]["compare_to"], v["outputs"][0]["path"]);
+    assert_eq!(v["compare"]["show_args"]["path"], v["outputs"][1]["path"]);
 }
 
 #[tokio::test]

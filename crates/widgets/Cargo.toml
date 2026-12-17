@@ -1,0 +1,53 @@
+[package]
+name = "widgets"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Agent-made declarative iOS/Home Screen widgets: WidgetSpec store (mesh-synced), closed Node validator, deck-bound snapshot builder with push rate limiting, offscreen preview rendering, and agent tools (T-820)"
+
+[dependencies]
+agent = { workspace = true }
+artifact = { workspace = true }
+decks = { workspace = true }
+document = { workspace = true }
+link = { workspace = true }
+platform = { workspace = true }
+replica = { workspace = true }
+rpc-core = { workspace = true }
+rpc-core-macros = { workspace = true }
+runtime = { workspace = true }
+tools = { workspace = true }
+wire = { workspace = true }
+
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+base64 = { workspace = true }
+chacha20poly1305 = { workspace = true }
+chrono = { workspace = true }
+hex = { workspace = true }
+jsonrpsee = { workspace = true }
+kameo = { workspace = true }
+parking_lot = { workspace = true }
+rand = { workspace = true }
+reqwest = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+snow = { workspace = true }
+sqlx = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+figment = { workspace = true }
+tempfile = "3"
+wiremock = { workspace = true }
+
+[lints]
+workspace = true

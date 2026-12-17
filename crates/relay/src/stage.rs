@@ -714,6 +714,7 @@ mod tests {
             web: None,
             oauth: Arc::new(crate::oauth_do::DoOauth::new(None)),
             claims: Arc::default(),
+            widgets: Arc::default(),
             proxy_hops: 0,
             tls: false,
         }
