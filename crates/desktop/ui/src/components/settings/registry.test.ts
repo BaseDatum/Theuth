@@ -118,7 +118,7 @@ test('S4: a hidden tab leaves its band and lands on its category’s first shown
   expect(shownTab('machine')).toBe('mesh')
   expect(shownTab('messaging')).toBe('mesh')
   expect(shownTab('vms')).toBe('cloud-nodes')
-  hide('vms', 'cloud-nodes')
+  hide('vms', 'cloud-nodes', 'nodes', 'updates')
   expect(shownTab('vms')).toBe('appearance')
   expect(shownTab('contacts')).toBe('contacts')
 })

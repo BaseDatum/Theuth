@@ -80,8 +80,8 @@ export const UPGRADE_TIP = 'Engine update required'
 /** Lines `View logs` asks `engine_logs` for. */
 const LOG_TAIL = 400
 
-/** Below this pane width the role and reachability columns fold under the name (`@container/settings`). */
-const NARROW = '@max-[600px]/settings'
+// Below 600 px of pane width (`@max-[600px]/settings`, the `@container/settings` of the Settings page) the role and
+// reachability columns fold under the name. Tailwind finds classes in the source text, so each variant is written out.
 
 /** 183 §6.7 path chip: `LAN 2 ms`, `Relay 41 ms`, `offline 3h`, or `Syncing mesh history…` while bootstrapping; `online` from an engine too old to name its path.
  * A snapshot state (`peerSyncBadge`) wins over bootstrapping: `Copying history… 62%`, `Snapshot failed`, `Upgrade required` (dot `bad`).
@@ -702,11 +702,11 @@ function NodeList({ s, focus, defaultOpen, onUnpair }: { s: MeshStatus; focus?: 
                 }}
                 className={cn(
                   'grid cursor-pointer grid-cols-[2rem_minmax(0,1fr)_8.5rem_9.5rem_2rem] items-center gap-x-3 gap-y-1 px-3.5 py-2.5 hover:bg-layer-2/40',
-                  `${NARROW}:grid-cols-[2rem_minmax(0,1fr)_2rem]`,
+                  '@max-[600px]/settings:grid-cols-[2rem_minmax(0,1fr)_2rem]',
                   !v.reachable && 'opacity-60',
                 )}
               >
-                <div className={`${NARROW}:row-span-2 ${NARROW}:self-start`}>
+                <div className="@max-[600px]/settings:row-span-2 @max-[600px]/settings:self-start">
                   <OsGlyph os={v.stats?.os} />
                 </div>
                 <div className="min-w-0">
@@ -729,12 +729,12 @@ function NodeList({ s, focus, defaultOpen, onUnpair }: { s: MeshStatus; focus?: 
                   </div>
                 </div>
                 {/* Role and reachability: two columns wide, one folded line under the name when narrow. */}
-                <div className={`contents ${NARROW}:col-start-2 ${NARROW}:row-start-2 ${NARROW}:flex ${NARROW}:min-w-0 ${NARROW}:items-center ${NARROW}:gap-3 ${NARROW}:overflow-hidden`}>
-                  <div data-node-role="" className={`min-w-0 text-xs ${NARROW}:flex ${NARROW}:gap-2`}>
+                <div className="contents @max-[600px]/settings:col-start-2 @max-[600px]/settings:row-start-2 @max-[600px]/settings:flex @max-[600px]/settings:min-w-0 @max-[600px]/settings:items-center @max-[600px]/settings:gap-3 @max-[600px]/settings:overflow-hidden">
+                  <div data-node-role="" className="min-w-0 text-xs @max-[600px]/settings:flex @max-[600px]/settings:gap-2">
                     <div className="truncate">Hub: {HUB_LABEL[v.hubPref]}</div>
                     <div className="truncate text-[11px] text-fg-tertiary">Class: {classText(v.classChoice, v.stats)}</div>
                   </div>
-                  <div data-node-reach="" className={`min-w-0 truncate text-right text-xs ${NARROW}:text-left`}>
+                  <div data-node-reach="" className="min-w-0 truncate text-right text-xs @max-[600px]/settings:text-left">
                     {v.isSelf ? (
                       <span className="inline-flex items-center gap-1.5">
                         <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
@@ -747,7 +747,7 @@ function NodeList({ s, focus, defaultOpen, onUnpair }: { s: MeshStatus; focus?: 
                     )}
                   </div>
                 </div>
-                <div className={`flex justify-center ${NARROW}:col-start-3 ${NARROW}:row-span-2 ${NARROW}:row-start-1`}>
+                <div className="flex justify-center @max-[600px]/settings:col-start-3 @max-[600px]/settings:row-span-2 @max-[600px]/settings:row-start-1">
                   <Button
                     variant="ghost"
                     size="icon-sm"
@@ -762,14 +762,14 @@ function NodeList({ s, focus, defaultOpen, onUnpair }: { s: MeshStatus; focus?: 
               </div>
 
               {v.peer && (
-                <div className={cn('min-w-0 px-3.5 pb-2.5 pl-[3.6rem] empty:hidden', `${NARROW}:pl-3.5`)}>
+                <div className="min-w-0 px-3.5 pb-2.5 pl-[3.6rem] empty:hidden @max-[600px]/settings:pl-3.5">
                   <SnapshotAlert peer={v.peer} sync={sync} from={s.self_name} />
                 </div>
               )}
 
               {isOpen && (
-                <div id={detailId} data-node-detail={v.id} className={cn('flex min-w-0 flex-col gap-3.5 px-3.5 pb-3.5 pl-[3.6rem]', `${NARROW}:pl-3.5`)}>
-                  <div className={`grid min-w-0 grid-cols-2 gap-x-6 gap-y-3.5 ${NARROW}:grid-cols-1`}>
+                <div id={detailId} data-node-detail={v.id} className="flex min-w-0 flex-col gap-3.5 px-3.5 pb-3.5 pl-[3.6rem] @max-[600px]/settings:pl-3.5">
+                  <div className="grid min-w-0 grid-cols-2 gap-x-6 gap-y-3.5 @max-[600px]/settings:grid-cols-1">
                     <Field label="Hub preference">
                       <Select value={v.hubPref} disabled={v.hubDisabled} onValueChange={(x) => setNodeHub.mutate({ id: v.id, pref: x as HubPref, isSelf: v.isSelf })}>
                         <SelectTrigger size="sm" className="w-full" data-hub-select={v.id} aria-label={`Hub eligibility for ${v.name}`} disabled={v.hubDisabled} title={v.hubTip}>
@@ -941,14 +941,14 @@ function NodeList({ s, focus, defaultOpen, onUnpair }: { s: MeshStatus; focus?: 
           <li
             key={q.id}
             data-quarantined={q.id}
-            className={cn('grid min-w-0 grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 border-t border-border-subtle px-3.5 py-2.5', `${NARROW}:grid-cols-[2rem_minmax(0,1fr)]`)}
+            className="grid min-w-0 grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 border-t border-border-subtle px-3.5 py-2.5 @max-[600px]/settings:grid-cols-[2rem_minmax(0,1fr)]"
           >
             <OsGlyph os={undefined} dashed />
             <div className="min-w-0">
               <div className="truncate text-sm font-medium">{q.name}</div>
               <div className="text-[13px] break-words text-danger">Added by {q.added_by_name} after it was unpaired — not paired with this machine until you remove or keep it</div>
             </div>
-            <div className={`flex items-center gap-2 ${NARROW}:col-start-2`}>
+            <div className="flex items-center gap-2 @max-[600px]/settings:col-start-2">
               <Button size="sm" variant="outline" aria-label={`Keep ${q.name} paired`} disabled={confirm.isPending} onClick={() => setKeeping(q)}>
                 Keep paired…
               </Button>

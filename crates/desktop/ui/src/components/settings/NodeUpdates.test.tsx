@@ -356,7 +356,7 @@ test('a mesh that agrees with itself but is behind the latest release is not gre
   await mount()
   expect(document.querySelector('[data-latest-release]')?.textContent).toBe('Latest release: v2.49.1')
   // Nobody is "Up to date": the three that can update say so with a button, the desktop app on P50 says where it updates.
-  expect(document.body.textContent).not.toContain('Up to date')
+  expect(document.querySelector('[data-node-updates]')!.textContent).not.toContain('Up to date')
   expect(['self', 'edge', 'box'].map(kind)).toEqual(['available', 'available', 'available'])
   expect(rowOf('p50').querySelector('[data-how]')?.textContent).toBe('The desktop app updates itself on P50')
   expect(rowOf('p50').textContent).toContain('Update on P50')

@@ -166,9 +166,8 @@ const ACTION: Record<RowAction, { label: string; primary: boolean }> = {
 /** Rows whose note is a reason the viewer should read, set off with a rule. */
 const bordered = (k: RowModel['kind']): boolean => k === 'failed' || k === 'timeout'
 
-/** Below this pane width the version and "How it updates" fold under the node's name (`@container/settings`). */
-const NARROW = '@max-[600px]/settings'
-const GRID = cn('grid grid-cols-[2rem_minmax(0,1fr)_5.5rem_minmax(0,13rem)_minmax(0,9.5rem)] items-center gap-x-3', `${NARROW}:grid-cols-[2rem_minmax(0,1fr)_auto]`)
+/** The table's columns; below 600 px of pane width (`@container/settings`) the version and "How it updates" fold under the name. */
+const GRID = 'grid grid-cols-[2rem_minmax(0,1fr)_5.5rem_minmax(0,13rem)_minmax(0,9.5rem)] items-center gap-x-3 @max-[600px]/settings:grid-cols-[2rem_minmax(0,1fr)_auto]'
 
 /** This device's own desktop app, which updates itself (Settings › General › App runs the same two calls). */
 function AppUpdater({ latest, behind }: { latest: string | null; behind: boolean }) {
@@ -296,7 +295,7 @@ function NodeUpdateRow({
   return (
     <li data-node-update={status.peer || 'self'} data-kind={m.kind} className={cn('min-w-0 border-t border-border-subtle px-3.5 py-2.5 first:border-t-0', offline && 'opacity-60')}>
       <div className={cn(GRID, 'gap-y-0.5')}>
-        <div className={`${NARROW}:row-span-2 ${NARROW}:self-start`}>
+        <div className="@max-[600px]/settings:row-span-2 @max-[600px]/settings:self-start">
           <OsGlyph os={ios ? 'ios' : os} />
         </div>
         <div className="min-w-0">
@@ -311,22 +310,22 @@ function NodeUpdateRow({
           </div>
           <div className="truncate text-xs text-fg-tertiary">
             {kind ?? '—'}
-            <span className={`hidden font-mono ${NARROW}:inline`}> · {m.version ?? '—'}</span>
+            <span className="hidden font-mono @max-[600px]/settings:inline"> · {m.version ?? '—'}</span>
           </div>
         </div>
-        <span data-node-version="" className={`min-w-0 truncate font-mono text-xs tabular-nums ${NARROW}:hidden`} title={m.version ?? undefined}>
+        <span data-node-version="" className="min-w-0 truncate font-mono text-xs tabular-nums @max-[600px]/settings:hidden" title={m.version ?? undefined}>
           {m.version ?? '—'}
         </span>
-        <span data-how={how.kind} className={`min-w-0 truncate text-xs text-fg-secondary ${NARROW}:col-start-2 ${NARROW}:row-start-2`} title={how.detail ?? how.text}>
+        <span data-how={how.kind} className="min-w-0 truncate text-xs text-fg-secondary @max-[600px]/settings:col-start-2 @max-[600px]/settings:row-start-2" title={how.detail ?? how.text}>
           {how.text}
         </span>
-        <div className={`flex min-w-0 flex-wrap items-center justify-end gap-1.5 ${NARROW}:col-start-3 ${NARROW}:row-span-2 ${NARROW}:row-start-1`}>{action}</div>
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 @max-[600px]/settings:col-start-3 @max-[600px]/settings:row-span-2 @max-[600px]/settings:row-start-1">{action}</div>
       </div>
       <div role="status" aria-live="polite" className="sr-only">
         {summary}
       </div>
       {(m.step || note) && (
-        <div className={`flex min-w-0 flex-col gap-1.5 pt-1.5 pl-11 ${NARROW}:pl-0`}>
+        <div className="flex min-w-0 flex-col gap-1.5 pt-1.5 pl-11 @max-[600px]/settings:pl-0">
           {m.step && <Stepper step={m.step} finished={m.kind === 'rejoined'} active={working} />}
           {note && (
             <p className={cn('min-w-0 text-[13px] break-words text-fg-secondary', bordered(m.kind) && 'border-l-2 border-border pl-2')} data-note="">
@@ -464,14 +463,14 @@ export function NodeUpdates({ status: mesh, desktopApp = isTauri() }: { status: 
       </p>
       {ownerRefused && anyAction && <p className="pb-2 text-[13px] text-fg-secondary">{OWNER_ONLY}</p>}
       <div className="min-w-0 overflow-hidden rounded-xl border border-border-subtle bg-layer-1">
-        <div aria-hidden="true" className={cn(GRID, `px-3.5 pt-2 pb-1.5 text-[11px] tracking-wide text-fg-tertiary uppercase ${NARROW}:hidden`)}>
+        <div aria-hidden="true" className={cn(GRID, 'px-3.5 pt-2 pb-1.5 text-[11px] tracking-wide text-fg-tertiary uppercase @max-[600px]/settings:hidden')}>
           <span />
           <span>Node</span>
           <span>Version</span>
           <span>How it updates</span>
           <span />
         </div>
-        <ul data-node-updates="" className={`min-w-0 border-t border-border-subtle ${NARROW}:border-t-0`}>
+        <ul data-node-updates="" className="min-w-0 border-t border-border-subtle @max-[600px]/settings:border-t-0">
           {inputs.map(({ r, self, os, ios }) => (
             <NodeUpdateRow
               key={r.peer || 'self'}
