@@ -9,19 +9,19 @@
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr},
-    sync::Once,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, anyhow, bail};
 use bytes::Bytes;
 use microsandbox::{
-    CreationProgress, LocalBackend, MicrosandboxError, ModificationDisposition, NetworkPolicy,
-    NetworkProfile, PlannedChange, ResourceConvergenceState, Sandbox,
+    Checkpoints, Context as _, CreationProgress, LocalContext, MicrosandboxError,
+    ModificationDisposition, NetworkPolicy, NetworkProfile, PlannedChange,
+    ResourceConvergenceState, Sandbox, SandboxConfigPatch, Sandboxes,
     config::GlobalConfig,
     logs::LogOptions,
     protocol::fs::FsSetAttrs,
-    sandbox::{RootfsSource, SandboxBuilder, SandboxHandle, SandboxStatus},
+    sandbox::{RootfsSource, SandboxBuilder, SandboxSpecPatch, SandboxStatus},
     snapshot::GuestFlush,
 };
 use parking_lot::Mutex;
@@ -39,8 +39,10 @@ pub const LABEL: &str = "io.theuth.sandbox";
 const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const LIST_PAGE: u32 = 100;
 
-static BACKEND: Once = Once::new();
-/// The `home` the backend was built for, so `reset_backend` rebuilds the same one.
+/// The process-wide SDK context (one catalog and sqlite pool set per home), built for the
+/// first `Microsandbox`'s home and rebuilt in place by [`reset_context`].
+static CONTEXT: Mutex<Option<LocalContext>> = Mutex::new(None);
+/// The `home` the context was built for, so `reset_context` rebuilds the same one.
 static HOME: Mutex<String> = Mutex::new(String::new());
 
 /// Mounts/ports recorded by `set_mounts`/`set_ports`, applied by the next `start`.
@@ -61,39 +63,50 @@ pub struct Microsandbox {
     extract_failed: Mutex<Option<String>>,
 }
 
-/// Build the SDK backend for `home` (`""` = the SDK default) and install it process-wide.
-/// Repeatable: `swap_default_backend` is a `RwLock`, the previous backend drops with its pools.
-fn reset_backend(home: &str) {
-    let mut b = LocalBackend::builder();
+/// The SDK context for `home` (`""` = the SDK default). The catalog opens lazily.
+fn local_context(home: &str) -> microsandbox::MicrosandboxResult<LocalContext> {
+    let mut b = LocalContext::builder();
     if !home.is_empty() {
         b = b.home(home);
     }
-    match b.build_lazy() {
-        Ok(backend) => {
-            microsandbox::swap_default_backend(backend);
-        }
-        Err(e) => tracing::error!("microsandbox backend for {home:?} could not be rebuilt: {e}"),
+    b.build()
+}
+
+/// Rebuild the process-wide context for `home`; the previous one drops with its pools.
+fn reset_context(home: &str) {
+    match local_context(home) {
+        Ok(c) => *CONTEXT.lock() = Some(c),
+        Err(e) => tracing::error!("microsandbox context for {home:?} could not be rebuilt: {e}"),
     }
 }
 
+fn context() -> LocalContext {
+    CONTEXT
+        .lock()
+        .clone()
+        .expect("Microsandbox::new installs the SDK context")
+}
+
+fn sandboxes() -> Sandboxes {
+    context().sandboxes()
+}
+
+fn checkpoints() -> Checkpoints {
+    context().checkpoints()
+}
+
 impl Microsandbox {
-    /// Installs the process-wide `LocalBackend` for `cfg.home` once.
+    /// Installs the process-wide SDK context for `cfg.home` once.
     pub fn new(cfg: VmConfig) -> anyhow::Result<Self> {
         let sdk = install::config(&cfg.home);
-        let mut err = None;
-        BACKEND.call_once(|| {
-            let mut b = LocalBackend::builder();
-            if !cfg.home.is_empty() {
-                b = b.home(&cfg.home);
+        {
+            let mut slot = CONTEXT.lock();
+            if slot.is_none() {
+                let c = local_context(&cfg.home)
+                    .map_err(|e| anyhow!("microsandbox context for {}: {e}", sdk.home().display()))?;
+                *slot = Some(c);
+                *HOME.lock() = cfg.home.clone();
             }
-            match b.build_lazy() {
-                Ok(backend) => microsandbox::set_default_backend(backend),
-                Err(e) => err = Some(e),
-            }
-            *HOME.lock() = cfg.home.clone();
-        });
-        if let Some(e) = err {
-            bail!("microsandbox backend for {}: {e}", sdk.home().display());
         }
         Ok(Self {
             cfg,
@@ -118,18 +131,22 @@ impl Microsandbox {
         }
     }
 
-    async fn handle(&self, name: &str) -> anyhow::Result<SandboxHandle> {
-        Sandbox::get(name)
+    async fn handle(&self, name: &str) -> anyhow::Result<Sandbox> {
+        sandboxes()
+            .get(name)
             .await
             .with_context(|| ctx(name, "lookup"))
     }
 
+    /// The sandbox for guest operations, only when it already runs: SDK operations on a stopped
+    /// sandbox would start it (microsandbox 0.8), which theuth leaves to `start`.
     async fn connect(&self, name: &str) -> anyhow::Result<Sandbox> {
-        self.handle(name)
-            .await?
-            .connect()
-            .await
-            .with_context(|| ctx(name, "connect"))
+        let sb = self.handle(name).await?;
+        let status = sb.status().await.with_context(|| ctx(name, "connect"))?;
+        if !matches!(status, SandboxStatus::Running | SandboxStatus::Draining) {
+            bail!("{}: not running (status: {status:?})", ctx(name, "connect"));
+        }
+        Ok(sb)
     }
 
     /// Boot `builder` (detached), streaming progress; on failure remove the stopped record the
@@ -154,12 +171,13 @@ impl Microsandbox {
         let sb = match task.await.with_context(|| ctx(name, "create task"))? {
             Ok(sb) => sb,
             Err(e) => {
-                let _ = Sandbox::remove(name).await;
+                let _ = sandboxes().remove(name).await;
                 // Smoke bug 2: one boot that died in the runtime child left the SDK's single write
                 // connection wedged (every later `insert run` hit a FK error until the engine was
-                // restarted). A fresh `LocalBackend` = fresh sqlite pools; cheap, so do it on every
+                // restarted). A fresh `LocalContext` = fresh sqlite pools; cheap, so do it on every
                 // boot failure rather than only on the FK text.
-                reset_backend(&HOME.lock());
+                let home = HOME.lock().clone();
+                reset_context(&home);
                 let e = anyhow!(e);
                 let e = if format!("{e:#}").contains("FOREIGN KEY constraint failed") {
                     e.context("the runtime database rejected the new sandbox row; the SDK connection was rebuilt — retry, and if it persists restart the engine to recover")
@@ -169,7 +187,7 @@ impl Microsandbox {
                 return Err(e).with_context(|| ctx(name, "boot"));
             }
         };
-        if sb.config().spec.init.is_some() {
+        if is_systemd(&sb).await {
             let deadline = Instant::now() + Duration::from_secs(15);
             while Instant::now() < deadline {
                 if let Ok(o) = sb.shell("cat /proc/1/comm").await
@@ -189,7 +207,8 @@ impl Microsandbox {
             ImageRef::Oci { r#ref } => r#ref.clone(),
             ImageRef::Bootstrap { base, .. } => base.clone(),
         };
-        let mut b = Sandbox::builder(&spec.name)
+        let mut b = sandboxes()
+            .builder(&spec.name)
             .image_with(|i| i.oci(image).root_disk(spec.root_disk_mib))
             .cpus(spec.cpus)
             .max_cpus(spec.max_cpus)
@@ -208,10 +227,10 @@ impl Microsandbox {
             b = b.env(k, v);
         }
         if let Some(s) = spec.idle_timeout_secs {
-            b = b.idle_timeout(u64::from(s));
+            b = b.idle_timeout(Duration::from_secs(u64::from(s)));
         }
         if let Some(s) = spec.max_duration_secs {
-            b = b.max_duration(u64::from(s));
+            b = b.max_duration(Duration::from_secs(u64::from(s)));
         }
         if !spec.files.is_empty() {
             let files = spec.files.clone();
@@ -231,27 +250,32 @@ impl Microsandbox {
     /// and the labels; the helper snapshot stays as `auto-reconfigure-<ts>` for the actor to prune.
     async fn recreate(
         &self,
-        h: &SandboxHandle,
+        h: &Sandbox,
         mounts: Option<Vec<Mount>>,
         ports: Option<Vec<Port>>,
         out: &Progress,
     ) -> anyhow::Result<()> {
         let name = h.name().to_owned();
-        let mut config = h.config().with_context(|| ctx(&name, "read config"))?;
-        if matches!(
-            h.status_snapshot(),
-            SandboxStatus::Running | SandboxStatus::Paused
-        ) {
+        let mut spec = h
+            .config()
+            .await
+            .with_context(|| ctx(&name, "read config"))?
+            .local_spec()
+            .cloned()
+            .ok_or_else(|| anyhow!("{}: not a local sandbox", ctx(&name, "read config")))?;
+        let status = h.status().await.with_context(|| ctx(&name, "status"))?;
+        if matches!(status, SandboxStatus::Running | SandboxStatus::Paused) {
             h.stop_with_timeout(Duration::from_secs(30))
                 .await
                 .with_context(|| ctx(&name, "stop before reconfigure"))?;
         }
         let label = format!("auto-reconfigure-{}", now_ms() / 1000);
-        h.snapshot(&label)
+        capture(h, &label, false, None)
             .await
             .with_context(|| ctx(&name, "snapshot before reconfigure"))?;
         out.say("start", format!("disk snapshot {name}:{label}"));
-        Sandbox::remove(&name)
+        sandboxes()
+            .remove(&name)
             .await
             .with_context(|| ctx(&name, "remove before reconfigure"))?;
         out.say(
@@ -259,14 +283,19 @@ impl Microsandbox {
             format!("removed {name}; recreating with the new shares/ports"),
         );
         // Patches were baked into the disk we keep; mounts/ports are replaced below.
-        config.spec.patches.clear();
+        spec.patches.clear();
         if mounts.is_some() {
-            config.spec.mounts.clear();
+            spec.mounts.clear();
         }
         if ports.is_some() {
-            config.spec.network.ports.clear();
+            spec.network.ports.clear();
         }
-        let mut b = SandboxBuilder::from(config).override_snapshot(format!("{name}:{label}"));
+        // The persisted spec as an overlay on a builder bound to theuth's context (the SDK's
+        // `SandboxBuilder::from(SandboxConfig)` binds the ambient default context instead).
+        let mut b = sandboxes()
+            .builder(&name)
+            .overlay(SandboxConfigPatch::new().spec(SandboxSpecPatch::from(spec)))
+            .override_snapshot(format!("{name}:{label}"));
         if let Some(m) = &mounts {
             b = with_mounts(b, m)?;
         }
@@ -276,6 +305,39 @@ impl Microsandbox {
         Self::boot(&name, b, out, "start").await?;
         Ok(())
     }
+}
+
+/// Capture checkpoint `label` of `sb` into the snapshot group named after the sandbox, which
+/// microsandbox 0.7 created implicitly; 0.8 creates a group only on request.
+async fn capture(
+    sb: &Sandbox,
+    label: &str,
+    full: bool,
+    flush: Option<GuestFlush>,
+) -> microsandbox::MicrosandboxResult<microsandbox::Checkpoint> {
+    let vm = sb.name();
+    if context().snapshots().get(vm).await.is_ok() {
+        let mut b = checkpoints().builder(label).group(vm).from_sandbox(vm);
+        if full {
+            b = b.full();
+        }
+        if let Some(f) = flush {
+            b = b.guest_flush(f);
+        }
+        return b.create().await;
+    }
+    sb.snapshot_with(vm, |o| {
+        let mut o = o.initial_checkpoint(label);
+        if full {
+            o = o.full();
+        }
+        if let Some(f) = flush {
+            o = o.guest_flush(f);
+        }
+        o
+    })
+    .await
+    .map(|r| r.checkpoint)
 }
 
 fn ctx(name: &str, stage: &str) -> String {
@@ -375,8 +437,16 @@ fn map_exec(o: microsandbox::ExecOutput) -> ExecOutput {
     }
 }
 
-fn is_systemd(h: &SandboxHandle) -> bool {
-    h.config().is_ok_and(|c| c.spec.init.is_some())
+async fn is_systemd(sb: &Sandbox) -> bool {
+    sb.config()
+        .await
+        .is_ok_and(|c| c.local_spec().is_some_and(|s| s.init.is_some()))
+}
+
+async fn status_of(sb: &Sandbox) -> anyhow::Result<SandboxStatus> {
+    sb.status()
+        .await
+        .with_context(|| ctx(sb.name(), "status"))
 }
 
 /// `nproc` and `MemTotal` (MiB) as the guest sees them.
@@ -453,20 +523,24 @@ impl VmRuntime for Microsandbox {
         ) {
             self.setup_runtime(out).await?;
         }
-        if let Ok(h) = Sandbox::get(name).await {
-            let cfg = h.config().with_context(|| ctx(name, "read config"))?;
-            if cfg.spec.labels.get(LABEL).is_none_or(|v| v != name) {
+        if let Ok(h) = sandboxes().get(name).await {
+            let cfg = h.config().await.with_context(|| ctx(name, "read config"))?;
+            let cfg = cfg
+                .local_spec()
+                .ok_or_else(|| anyhow!("sandbox {name}: not a local sandbox"))?;
+            if cfg.labels.get(LABEL).is_none_or(|v| v != name) {
                 bail!("sandbox {name}: the name is taken by a sandbox theuth did not create");
             }
-            let same_image = match (&cfg.spec.image, &spec.image) {
+            let same_image = match (&cfg.image, &spec.image) {
                 (RootfsSource::Oci(o), ImageRef::Oci { r#ref }) => o.reference == *r#ref,
                 (RootfsSource::Oci(o), ImageRef::Bootstrap { base, .. }) => o.reference == *base,
                 _ => false,
             };
             if same_image {
                 out.say("create", format!("adopting existing sandbox {name}"));
-                if map_status(h.status_snapshot()) == VmStatus::Stopped {
-                    h.start_detached()
+                if map_status(status_of(&h).await?) == VmStatus::Stopped {
+                    sandboxes()
+                        .start_detached(name)
                         .await
                         .with_context(|| ctx(name, "start"))?;
                 }
@@ -520,8 +594,8 @@ impl VmRuntime for Microsandbox {
     }
 
     async fn status(&self, h: &VmHandle) -> anyhow::Result<VmStatus> {
-        match Sandbox::get(&h.name).await {
-            Ok(sh) => Ok(map_status(sh.status_snapshot())),
+        match sandboxes().get(&h.name).await {
+            Ok(sh) => Ok(map_status(status_of(&sh).await?)),
             Err(MicrosandboxError::SandboxNotFound(_)) => Ok(VmStatus::Gone),
             Err(e) => Err(anyhow!(e)).with_context(|| ctx(&h.name, "status")),
         }
@@ -534,8 +608,8 @@ impl VmRuntime for Microsandbox {
             Some(p) if p.mounts.is_some() || p.ports.is_some() => {
                 self.recreate(&sh, p.mounts, p.ports, out).await
             }
-            _ => sh
-                .start_detached()
+            _ => sandboxes()
+                .start_detached(&h.name)
                 .await
                 .map(|_| ())
                 .with_context(|| ctx(&h.name, "start")),
@@ -573,10 +647,10 @@ impl VmRuntime for Microsandbox {
 
     async fn destroy(&self, h: &VmHandle) -> anyhow::Result<()> {
         self.pending.lock().remove(&h.name);
-        match Sandbox::get(&h.name).await {
+        match sandboxes().get(&h.name).await {
             Ok(sh) => {
                 // `destroy` (like `remove`) refuses a paused VM: "still running".
-                if sh.status_snapshot() == SandboxStatus::Paused {
+                if status_of(&sh).await? == SandboxStatus::Paused {
                     sh.resume()
                         .await
                         .with_context(|| ctx(&h.name, "resume before destroy"))?;
@@ -642,7 +716,12 @@ impl VmRuntime for Microsandbox {
         let sh = self.handle(&h.name).await?;
         // The SDK silently ignores a smaller root disk; design §5.5 says refuse it.
         if let Some(want) = change.root_disk_mib {
-            let current = match sh.config().ok().map(|c| c.spec.image) {
+            let current = match sh
+                .config()
+                .await
+                .ok()
+                .and_then(|c| c.local_spec().map(|s| s.image.clone()))
+            {
                 Some(RootfsSource::Oci(o)) => match o.root_disk {
                     Some(microsandbox::sandbox::RootDisk::Managed { size_mib: Some(m) }) => Some(m),
                     _ => None,
@@ -722,11 +801,19 @@ impl VmRuntime for Microsandbox {
         }
         let mut status = ResizeStatus::Applied;
         if live != ResourceChange::default() {
-            let applied = with(sh.modify(), &live)
+            with(sh.modify(), &live)
                 .apply()
                 .await
                 .with_context(|| ctx(&h.name, "resize apply"))?;
-            for r in &applied.resize_status {
+            // 0.8 reports convergence through the sandbox, not the applied plan.
+            let resized = match sh.resize_status().await {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!("sandbox {}: resize status: {e}", h.name);
+                    Vec::new()
+                }
+            };
+            for r in &resized {
                 match r.state {
                     ResourceConvergenceState::GuestRefused | ResourceConvergenceState::Failed => {
                         status = ResizeStatus::GuestRefused {
@@ -786,7 +873,7 @@ impl VmRuntime for Microsandbox {
             .or_default()
             .mounts = Some(mounts.to_vec());
         Ok(Pending {
-            restart_required: map_status(sh.status_snapshot()) != VmStatus::Stopped,
+            restart_required: map_status(status_of(&sh).await?) != VmStatus::Stopped,
         })
     }
 
@@ -794,7 +881,7 @@ impl VmRuntime for Microsandbox {
         let sh = self.handle(&h.name).await?;
         self.pending.lock().entry(h.name.clone()).or_default().ports = Some(resolve_ports(ports)?);
         Ok(Pending {
-            restart_required: map_status(sh.status_snapshot()) != VmStatus::Stopped,
+            restart_required: map_status(status_of(&sh).await?) != VmStatus::Stopped,
         })
     }
 
@@ -844,9 +931,8 @@ impl VmRuntime for Microsandbox {
                 line: String::from_utf8_lossy(&e.data).trim_end().to_owned(),
             })
             .collect();
-        if is_systemd(&sh)
-            && map_status(sh.status_snapshot()) == VmStatus::Running
-            && let Ok(sb) = sh.connect().await
+        if is_systemd(&sh).await
+            && let Ok(sb) = self.connect(&h.name).await
             && let Ok(o) = sb
                 .shell(format!(
                     "journalctl -n {tail} --no-pager -o short-unix 2>/dev/null"
@@ -875,27 +961,24 @@ impl VmRuntime for Microsandbox {
         out: &Progress,
     ) -> anyhow::Result<SnapshotId> {
         let sh = self.handle(&h.name).await?;
-        let systemd = is_systemd(&sh);
+        let systemd = is_systemd(&sh).await;
         if full && systemd {
             bail!(
                 "sandbox {}: full snapshots are not available for systemd guests (init auto) in microsandbox 0.7.4 — the workload freezer is unavailable; take a disk snapshot instead",
                 h.name
             );
         }
-        let running = map_status(sh.status_snapshot()) == VmStatus::Running;
-        let mut b = microsandbox::Snapshot::builder(name).from_sandbox(&h.name);
-        if full {
-            b = b.full();
-        } else if running {
+        let running = map_status(status_of(&sh).await?) == VmStatus::Running;
+        let mut flush = None;
+        if !full && running {
             // Default flush needs the freezer; `sync` in the guest + Skip is the working route.
-            if let Ok(sb) = sh.connect().await {
+            if let Ok(sb) = self.connect(&h.name).await {
                 let _ = sb.shell("sync").await;
             }
-            b = b.guest_flush(GuestFlush::Skip);
+            flush = Some(GuestFlush::Skip);
         }
         let t = Instant::now();
-        let snap = b
-            .create()
+        let snap = capture(&sh, name, full, flush)
             .await
             .with_context(|| ctx(&h.name, &format!("snapshot {name}")))?;
         out.say(
@@ -916,7 +999,7 @@ impl VmRuntime for Microsandbox {
             .await
             .is_ok_and(|l| l.iter().any(|s| s.id == id))
         {
-            match microsandbox::Snapshot::reindex_default().await {
+            match checkpoints().reindex_default().await {
                 Ok(n) => out.say(
                     "snapshot",
                     format!("{} was not indexed; reindexed {n} snapshots", id.0),
@@ -936,7 +1019,7 @@ impl VmRuntime for Microsandbox {
         spec: &VmSpec,
         out: &Progress,
     ) -> anyhow::Result<VmHandle> {
-        if Sandbox::get(as_name).await.is_ok() {
+        if sandboxes().get(as_name).await.is_ok() {
             bail!("sandbox {as_name}: already exists; restore needs a free name");
         }
         let mut spec = spec.clone();
@@ -954,7 +1037,8 @@ impl VmRuntime for Microsandbox {
 
     async fn snapshots(&self, h: &VmHandle) -> anyhow::Result<Vec<VmSnapshotInfo>> {
         let prefix = format!("{}:", h.name);
-        let all = microsandbox::Snapshot::list()
+        let all = checkpoints()
+            .list()
             .await
             .with_context(|| ctx(&h.name, "list snapshots"))?;
         Ok(all
@@ -982,7 +1066,7 @@ impl VmRuntime for Microsandbox {
     /// another member of the same VM first, then retry.
     async fn delete_snapshot(&self, id: &SnapshotId) -> anyhow::Result<()> {
         let stage = || format!("snapshot {}: delete", id.0);
-        match microsandbox::Snapshot::remove(&id.0, true).await {
+        match checkpoints().remove(&id.0, true).await {
             Ok(()) => return Ok(()),
             Err(e) if e.to_string().contains("cannot remove current head") => {}
             Err(e) => return Err(anyhow!(e)).with_context(stage),
@@ -1003,10 +1087,17 @@ impl VmRuntime for Microsandbox {
                     stage()
                 )
             })?;
-        microsandbox::Snapshot::group_head(&other.id.0)
+        let (group, member) = other.id.0.split_once(':').unwrap_or((vm, &other.id.0));
+        context()
+            .snapshots()
+            .get(group)
+            .await
+            .with_context(|| format!("{}: open group {group}", stage()))?
+            .set_head(member)
             .await
             .with_context(|| format!("{}: move head to {}", stage(), other.id.0))?;
-        microsandbox::Snapshot::remove(&id.0, true)
+        checkpoints()
+            .remove(&id.0, true)
             .await
             .with_context(stage)
     }
@@ -1015,7 +1106,7 @@ impl VmRuntime for Microsandbox {
         let mut out = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
-            let page = Sandbox::list_with(|l| {
+            let page = sandboxes().list_with(|l| {
                 let l = l.limit(LIST_PAGE);
                 match &cursor {
                     Some(c) => l.cursor(c),
@@ -1025,7 +1116,10 @@ impl VmRuntime for Microsandbox {
             .await
             .context("sandbox list")?;
             for sh in page.sandboxes {
-                let ours = sh.config().is_ok_and(|c| c.spec.labels.contains_key(LABEL));
+                let ours = sh
+                    .config()
+                    .await
+                    .is_ok_and(|c| c.local_spec().is_some_and(|s| s.labels.contains_key(LABEL)));
                 if ours {
                     out.push(VmHandle {
                         name: sh.name().to_owned(),
