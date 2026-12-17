@@ -532,7 +532,7 @@ fn mat_render_convert_diff() {
 #[test]
 fn args_schemas_describe_every_op() {
     let reg = registry();
-    for id in ["parquet", "arrow", "csv", "hdf5", "netcdf", "mat"] {
+    for id in ["parquet", "arrow", "csv", "hdf5", "netcdf", "mat", "zarr"] {
         let f = reg.get(id).unwrap();
         for op in f.info().ops {
             let s = f.args_schema(*op);
@@ -650,4 +650,217 @@ fn hdf5_compound_datasets() {
     assert_eq!(d[0]["elements_changed"], 1);
     assert_eq!(d[0]["first_changed_index"], json!([7]));
     assert_eq!(d[0]["max_abs_diff"], 29.0);
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// Zarr (stores written here with zarrs, by hand per the v2 spec, and zipped)
+
+/// v3 hierarchy: /temp float32 [6,8] (gzip, chunks 4x4, dims y,x, units K), coordinates /y and /x, /meta/flags.
+fn write_zarr_v3(dir: &Path, bump: Option<(usize, f32)>) {
+    use std::sync::Arc;
+    use zarrs::array::{ArrayBuilder, codec::GzipCodec, data_type};
+    let store = Arc::new(zarrs::filesystem::FilesystemStore::new(dir).unwrap());
+    let mut attrs = serde_json::Map::new();
+    attrs.insert("title".into(), json!("formats-data test"));
+    zarrs::group::GroupBuilder::new().attributes(attrs).build(store.clone(), "/").unwrap().store_metadata().unwrap();
+    let mut temp: Vec<f32> = (0..48).map(|i| ((i / 8) * 10 + i % 8) as f32).collect();
+    if let Some((i, v)) = bump {
+        temp[i] = v;
+    }
+    let mut a_attrs = serde_json::Map::new();
+    a_attrs.insert("units".into(), json!("K"));
+    let a = ArrayBuilder::new(vec![6, 8], vec![4, 4], data_type::float32(), 0.0f32)
+        .bytes_to_bytes_codecs(vec![Arc::new(GzipCodec::new(5).unwrap())])
+        .dimension_names(["y", "x"].into())
+        .attributes(a_attrs)
+        .build(store.clone(), "/temp")
+        .unwrap();
+    a.store_metadata().unwrap();
+    a.store_array_subset(&[0..6, 0..8], temp).unwrap();
+    let y = ArrayBuilder::new(vec![6], vec![6], data_type::float64(), 0.0f64).dimension_names(["y"].into()).build(store.clone(), "/y").unwrap();
+    y.store_metadata().unwrap();
+    y.store_array_subset(&y.subset_all(), (0..6).map(|i| 100.0 + i as f64).collect::<Vec<f64>>()).unwrap();
+    let x = ArrayBuilder::new(vec![8], vec![8], data_type::int32(), 0i32).dimension_names(["x"].into()).build(store.clone(), "/x").unwrap();
+    x.store_metadata().unwrap();
+    x.store_array_subset(&x.subset_all(), (0..8).map(|i| i * 2).collect::<Vec<i32>>()).unwrap();
+    zarrs::group::GroupBuilder::new().build(store.clone(), "/meta").unwrap().store_metadata().unwrap();
+    let f = ArrayBuilder::new(vec![8], vec![3], data_type::uint8(), 0u8).build(store.clone(), "/meta/flags").unwrap();
+    f.store_metadata().unwrap();
+    f.store_array_subset(&f.subset_all(), vec![1u8, 0, 1, 1, 0, 0, 1, 255]).unwrap();
+}
+
+/// A v2 store by hand: uncompressed C-order chunks, xarray `_ARRAY_DIMENSIONS`.
+fn write_zarr_v2(dir: &Path) {
+    std::fs::create_dir_all(dir.join("t")).unwrap();
+    std::fs::write(dir.join(".zgroup"), r#"{"zarr_format": 2}"#).unwrap();
+    std::fs::write(dir.join(".zattrs"), r#"{"source": "hand-written v2"}"#).unwrap();
+    std::fs::write(
+        dir.join("t/.zarray"),
+        r#"{"chunks": [2, 3], "compressor": null, "dtype": "<i2", "fill_value": 0, "filters": null, "order": "C", "shape": [3, 4], "zarr_format": 2}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("t/.zattrs"), r#"{"_ARRAY_DIMENSIONS": ["time", "station"], "units": "mm"}"#).unwrap();
+    // Value at (r, c) = r * 100 - c; chunks of 2x3 (edge chunks padded to full size).
+    for (ci, cj) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        let mut b = Vec::new();
+        for r in 0..2 {
+            for c in 0..3 {
+                let (gr, gc) = (ci * 2 + r, cj * 3 + c);
+                let v: i16 = if gr < 3 && gc < 4 { (gr * 100 - gc) as i16 } else { 0 };
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        std::fs::write(dir.join(format!("t/{ci}.{cj}")), b).unwrap();
+    }
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = !0u32;
+    for &b in data {
+        c ^= u32::from(b);
+        for _ in 0..8 {
+            c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+        }
+    }
+    !c
+}
+
+/// Zip (STORED) every file under `dir` with paths relative to it, metadata files first.
+fn zip_dir(dir: &Path, out: &Path) {
+    let mut files = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            if e.path().is_dir() {
+                stack.push(e.path());
+            } else {
+                files.push(e.path().strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    files.sort_by_key(|f| (!f.ends_with("zarr.json"), f.clone()));
+    let (mut body, mut central) = (Vec::new(), Vec::new());
+    for name in &files {
+        let data = std::fs::read(dir.join(name)).unwrap();
+        let (crc, len, off) = (crc32(&data), data.len() as u32, body.len() as u32);
+        let common = |v: &mut Vec<u8>| {
+            v.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            v.extend_from_slice(&crc.to_le_bytes());
+            v.extend_from_slice(&len.to_le_bytes());
+            v.extend_from_slice(&len.to_le_bytes());
+            v.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            v.extend_from_slice(&[0, 0]);
+        };
+        body.extend_from_slice(b"PK\x03\x04");
+        common(&mut body);
+        body.extend_from_slice(name.as_bytes());
+        body.extend_from_slice(&data);
+        central.extend_from_slice(b"PK\x01\x02\x14\x00");
+        common(&mut central);
+        // comment length, disk start, internal and external attributes
+        central.extend_from_slice(&[0; 10]);
+        central.extend_from_slice(&off.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+    }
+    let (cd_off, cd_len, n) = (body.len() as u32, central.len() as u32, files.len() as u16);
+    body.extend_from_slice(&central);
+    body.extend_from_slice(b"PK\x05\x06\x00\x00\x00\x00");
+    body.extend_from_slice(&n.to_le_bytes());
+    body.extend_from_slice(&n.to_le_bytes());
+    body.extend_from_slice(&cd_len.to_le_bytes());
+    body.extend_from_slice(&cd_off.to_le_bytes());
+    body.extend_from_slice(&[0, 0]);
+    std::fs::write(out, body).unwrap();
+}
+
+#[test]
+fn zarr_v3_directory_all_ops() {
+    let t = setup();
+    let z = t.ctx.out_dir.join("t.zarr");
+    write_zarr_v3(&z, None);
+    let f = t.reg.get("zarr").unwrap();
+    assert_eq!(f.sniff(&z, &[]), 100);
+    let s = f.inspect(&t.ctx, &z, &json!({})).unwrap().summary;
+    assert_eq!(s["file"]["zarr_format"], 3);
+    assert_eq!(s["file"]["store"], "directory");
+    assert_eq!(s["file"]["root_attrs"]["title"], "formats-data test");
+    let temp = s["tree"].as_array().unwrap().iter().find(|n| n["path"] == "/temp").unwrap().clone();
+    assert_eq!(temp["dtype"], "float32");
+    assert_eq!(temp["dims"], json!(["y", "x"]));
+    assert_eq!(temp["units"], "K");
+    assert_eq!(temp["attrs"]["_chunks"], json!([4, 4]));
+    assert!(temp["attrs"]["_codecs"].to_string().contains("gzip"), "{temp}");
+    assert_eq!(s["preview"]["/meta/flags"], json!([1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 255.0]));
+
+    // Hyperslab across chunk boundaries with coordinate columns.
+    let r = f.query(&t.ctx, &z, &json!({"var": "temp", "slice": "1, 2:5"})).unwrap();
+    assert_eq!(r.summary["columns"], json!(["x", "temp"]));
+    assert_eq!(col(&r.summary["rows"], "x"), vec![json!(4.0), json!(6.0), json!(8.0)]);
+    assert_eq!(col(&r.summary["rows"], "temp"), vec![json!(12.0), json!(13.0), json!(14.0)]);
+    let r = f.query(&t.ctx, &z, &json!({"var": "/temp", "slice": "::5, ::3", "where": "y >= 105"})).unwrap();
+    assert_eq!(col(&r.summary["rows"], "temp"), vec![json!(50.0), json!(53.0), json!(56.0)]);
+    let r = f.query(&t.ctx, &z, &json!({"var": "/temp", "group_by": "y", "agg": "max(temp)", "sort": "y"})).unwrap();
+    assert_eq!(r.summary["rows"][5]["max(temp)"], 57.0);
+    let r = f.query(&t.ctx, &z, &json!({"stats": true})).unwrap();
+    assert!((r.summary["arrays"]["/temp"]["mean"].as_f64().unwrap() - 28.5).abs() < 1e-9);
+
+    let r = f.render(&t.ctx, &z, &json!({})).unwrap();
+    assert_eq!(r.summary["kind"], "heatmap");
+    assert_eq!(r.summary["image_rows"], 6);
+    assert_png(&r);
+    let r = f.render(&t.ctx, &z, &json!({"var": "/meta/flags"})).unwrap();
+    assert_eq!(r.summary["kind"], "line");
+    assert_png(&r);
+    let pq = output(&f.convert(&t.ctx, &z, "parquet", &json!({"var": "/temp"})).unwrap(), "parquet");
+    assert_eq!(t.inspect(&pq).summary["rows"], 48);
+
+    // Diff against a copy with one value changed: values plus before/after heatmaps.
+    let z2 = t.ctx.out_dir.join("t2.zarr");
+    write_zarr_v3(&z2, Some((13, -7.0)));
+    let r = f.diff(&t.ctx, &z, &z2, &json!({"var": "/temp"})).unwrap();
+    let d = &r.summary["data_changed"][0];
+    assert_eq!(d["path"], "/temp");
+    assert_eq!(d["elements_changed"], 1);
+    assert_eq!(d["first_changed_index"], json!([1, 5]));
+    assert_eq!(d["max_abs_diff"], 22.0);
+    let roles: Vec<_> = r.outputs.iter().filter_map(|o| o.role.clone()).collect();
+    assert_eq!(roles, vec!["before", "after"]);
+    assert_eq!(f.diff(&t.ctx, &z, &z, &json!({})).unwrap().summary["identical"], true);
+}
+
+#[test]
+fn zarr_v2_and_zip_stores() {
+    let t = setup();
+    let f = t.reg.get("zarr").unwrap();
+    let v2 = t.ctx.out_dir.join("v2.zarr");
+    write_zarr_v2(&v2);
+    let s = f.inspect(&t.ctx, &v2, &json!({})).unwrap().summary;
+    assert_eq!(s["file"]["zarr_format"], 2);
+    let n = &s["tree"][1];
+    assert_eq!(n["path"], "/t");
+    assert_eq!(n["dtype"], "int16");
+    assert_eq!(n["dims"], json!(["time", "station"]));
+    assert_eq!(n["units"], "mm");
+    let r = f.query(&t.ctx, &v2, &json!({"var": "t", "slice": "2, :"})).unwrap();
+    assert_eq!(col(&r.summary["rows"], "t"), vec![json!(200.0), json!(199.0), json!(198.0), json!(197.0)]);
+    assert_eq!(r.summary["columns"], json!(["station", "t"]));
+    let csv = output(&f.convert(&t.ctx, &v2, "csv", &json!({})).unwrap(), "csv");
+    assert_eq!(std::fs::read_to_string(csv).unwrap().lines().next().unwrap(), "time,station,t");
+
+    // Zip store: detected from the file head, same content as the directory.
+    let dir = t.ctx.out_dir.join("z.zarr");
+    write_zarr_v3(&dir, None);
+    let zip = t.ctx.out_dir.join("z.zarr.zip");
+    zip_dir(&dir, &zip);
+    assert_eq!(t.fmt(&zip).info().id, "zarr");
+    let s = t.inspect(&zip).summary;
+    assert_eq!(s["file"]["store"], "zip");
+    let a = t.query(&zip, json!({"var": "/temp", "slice": "3, :"}));
+    let b = f.query(&t.ctx, &dir, &json!({"var": "/temp", "slice": "3, :"})).unwrap();
+    assert_eq!(a.summary["rows"], b.summary["rows"]);
+    assert_png(&t.render(&zip, json!({})));
+    assert_eq!(t.diff(&zip, &dir, json!({})).summary["data_changed"], json!([]));
+    // v2 vs v3: different trees.
+    let r = f.diff(&t.ctx, &v2, &dir, &json!({"metadata_only": true})).unwrap();
+    assert!(r.summary["added"].as_array().unwrap().iter().any(|a| a["path"] == "/temp"));
 }

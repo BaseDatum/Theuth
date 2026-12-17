@@ -1,5 +1,6 @@
 //! Scientific and tabular data formats for the `formats` registry: Parquet, Arrow IPC / Feather v2, CSV/TSV,
-//! HDF5, NetCDF 3/4 and MATLAB `.mat` (v5/v7 and v7.3). All pure Rust.
+//! HDF5, NetCDF 3/4, MATLAB `.mat` (v5/v7 and v7.3) and Zarr v2/v3 (directory or zip store). Pure Rust except the
+//! bundled zstd codec.
 
 mod arrays;
 mod h5;
@@ -7,6 +8,7 @@ mod mat;
 mod nc;
 mod tabular;
 mod util;
+mod zarr;
 
 use std::path::Path;
 
@@ -24,6 +26,7 @@ pub fn register(reg: &mut Registry) {
     reg.add(Box::new(ArrayFormat { kind: ArrayKind::Hdf5, info: &HDF5 }));
     reg.add(Box::new(ArrayFormat { kind: ArrayKind::NetCdf, info: &NETCDF }));
     reg.add(Box::new(ArrayFormat { kind: ArrayKind::Mat, info: &MAT }));
+    reg.add(Box::new(ArrayFormat { kind: ArrayKind::Zarr, info: &ZARR }));
 }
 
 const TABLE_OPS: &[Op] = &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff];
@@ -88,6 +91,27 @@ static MAT: FormatInfo = FormatInfo {
     ops: TABLE_OPS,
     convert_to: TARGETS,
 };
+
+static ZARR: FormatInfo = FormatInfo {
+    id: "zarr",
+    name: "Zarr v2 / v3 (directory or zip store)",
+    family: "data",
+    extensions: &["zarr", "zip"],
+    used_for: "Chunked cloud-native N-d arrays: xarray/climate datasets, microscopy (OME-Zarr), simulation checkpoints",
+    ops: TABLE_OPS,
+    convert_to: TARGETS,
+};
+
+/// A Zarr directory store (v2 `.zgroup`/`.zarray` or v3 `zarr.json` at its root).
+fn is_zarr_dir(path: &Path) -> bool {
+    path.is_dir() && [".zgroup", ".zarray", "zarr.json"].iter().any(|f| path.join(f).is_file())
+}
+
+/// A zip whose head names Zarr metadata keys.
+fn is_zarr_zip(head: &[u8]) -> bool {
+    head.starts_with(b"PK\x03\x04")
+        && [&b"zarr.json"[..], b".zgroup", b".zarray"].iter().any(|k| head.windows(k.len()).any(|w| w == *k))
+}
 
 fn is_text(head: &[u8]) -> bool {
     !head.is_empty() && !head.contains(&0)
@@ -264,6 +288,7 @@ enum ArrayKind {
     Hdf5,
     NetCdf,
     Mat,
+    Zarr,
 }
 
 struct ArrayFormat {
@@ -276,14 +301,20 @@ fn open_store(kind: ArrayKind, path: &Path) -> Result<Box<dyn ArrayStore>, FmtEr
         ArrayKind::Hdf5 => Box::new(h5::H5Store::open(path)?),
         ArrayKind::NetCdf => Box::new(nc::NcStore::open(path)?),
         ArrayKind::Mat => Box::new(mat::MatStore::open(path)?),
+        ArrayKind::Zarr => Box::new(zarr::ZarrStore::open(path)?),
     })
 }
 
 /// The store kind of another file (diff accepts e.g. a NetCDF-4 file against an HDF5 one).
 fn array_kind_of(path: &Path, fallback: ArrayKind) -> Result<ArrayKind, FmtError> {
+    if is_zarr_dir(path) {
+        return Ok(ArrayKind::Zarr);
+    }
     let head = formats::read_head(path)?;
     let ext = util::ext_of(path);
-    Ok(if head.starts_with(b"MATLAB") {
+    Ok(if is_zarr_zip(&head) {
+        ArrayKind::Zarr
+    } else if head.starts_with(b"MATLAB") {
         ArrayKind::Mat
     } else if head.starts_with(b"CDF") || (hdf5_magic(&head) && NETCDF.extensions.contains(&ext.as_str())) {
         ArrayKind::NetCdf
@@ -324,6 +355,15 @@ impl Format for ArrayFormat {
                     100
                 } else if hdf5_magic(head) && nc_ext {
                     95
+                } else {
+                    0
+                }
+            }
+            ArrayKind::Zarr => {
+                if is_zarr_dir(path) {
+                    100
+                } else if is_zarr_zip(head) {
+                    90
                 } else {
                     0
                 }
