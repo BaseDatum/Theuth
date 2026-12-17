@@ -37,6 +37,10 @@ sha2 = { workspace = true }
 # Public Suffix List for registrable domains (lane dns); crate MIT OR Apache-2.0, list data MPL-2.0.
 psl = "=2.1.246"
 
+# Lane observe: libproc / sysctl (macOS) and /proc + sock_diag netlink (Linux) syscalls.
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [dev-dependencies]
 figment = { workspace = true }
 surface = { workspace = true }
