@@ -138,14 +138,15 @@ impl SocketSource for ProcNetSockets {
     }
 
     fn blind_spots(&self) -> Vec<String> {
-        let mut v = vec![
-            format!(
+        let mut v = Vec::new();
+        if self.unowned > 0 {
+            v.push(format!(
                 "the process of {} sockets owned by other users or root (listed without a process: /proc/<pid>/fd is readable only for the user's own processes)",
                 self.unowned
-            ),
-            "short-lived connections and UDP exchanges that open and close between two snapshots".to_owned(),
-            "sockets of other network namespaces (containers)".to_owned(),
-        ];
+            ));
+        }
+        v.push("short-lived connections and UDP exchanges that open and close between two snapshots".to_owned());
+        v.push("sockets of other network namespaces (containers)".to_owned());
         if !self.diag {
             v.push("per-socket TCP byte counts (sock_diag did not answer)".to_owned());
         }
