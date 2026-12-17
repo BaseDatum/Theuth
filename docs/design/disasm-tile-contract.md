@@ -116,7 +116,9 @@ wasm rows: `{index, name, kind: "import" | "defined", offset, size}`.
 ```
 
 * Edge kinds: `taken`, `not_taken`, `jump`, `fallthrough`. Block 0 is the entry. Calls do not split blocks.
-* A CFG needs function bounds: `symbol`, an `address` at a sized function start, or `address` + `bytes`.
+* Function bounds come from `symbol` (or an `address` at a sized function start) or `address` + `bytes`; otherwise
+  (stripped code, entry points) the function ends at the first return/jump/trap that no earlier forward branch skips,
+  and `bounded_by` is `heuristic`.
 * `indirect_jumps > 0` means switch tables or tail calls through registers: successors are unknown.
 * `rows` per block only with `include_insns: true` (capped at 4 × `max_rows` instructions in total).
 * Layout is the tile's job; `file_render {view: "cfg"}` is a static PNG/SVG for export and for the agent.

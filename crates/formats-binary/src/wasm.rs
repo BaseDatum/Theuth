@@ -90,7 +90,7 @@ pub(crate) fn parse(ctx: &Ctx, data: &[u8]) -> Result<Module, FmtError> {
                 Payload::CustomSection(c) => format!("custom:{}", c.name()),
                 _ => section_name(id, m.component).to_string(),
             };
-            m.sections.push((name, range.start, range.end - range.start));
+            m.sections.push((name, range.start as usize, (range.end - range.start) as usize));
         }
         match payload {
             Payload::Version { num, encoding, .. } => {
@@ -137,7 +137,7 @@ pub(crate) fn parse(ctx: &Ctx, data: &[u8]) -> Result<Module, FmtError> {
             Payload::DataSection(r) => m.data_segments = r.count(),
             Payload::CodeSectionEntry(body) => {
                 let r = body.range();
-                m.funcs.push(Func { index: imported_funcs + defined, name: None, imported: false, body: Some((r.start, r.end - r.start)) });
+                m.funcs.push(Func { index: imported_funcs + defined, name: None, imported: false, body: Some((r.start as usize, (r.end - r.start) as usize)) });
                 defined += 1;
             }
             Payload::CustomSection(c) => {
@@ -269,22 +269,26 @@ pub(crate) fn function_wat(ctx: &Ctx, data: &[u8], m: &Module, which: &str) -> R
     cfg.print(data, &mut wasmprinter::PrintFmtWrite(&mut out)).map_err(|e| FmtError::Parse(format!("wasm print: {e}")))?;
     let tag = format!("(;{};)", f.index);
     let lines: Vec<&str> = out.lines().collect();
+    // Lines may carry a `(;@1a ;)` offset prefix; module fields are the shallowest `(` lines after it.
+    let body = |l: &'_ str| -> String {
+        match l.trim_start().strip_prefix("(;@") {
+            Some(r) => r.split_once(";)").map(|x| x.1).unwrap_or(r).to_string(),
+            None => l.to_string(),
+        }
+    };
+    let indent = |l: &str| {
+        let b = body(l);
+        b.len() - b.trim_start().len()
+    };
     let start = lines
         .iter()
-        .position(|l| l.contains("(func ") && l.contains(&tag))
+        .position(|l| body(l).trim_start().starts_with("(func ") && l.contains(&tag))
         .ok_or_else(|| FmtError::Other(format!("function {} not found in printed WAT", f.index)))?;
-    let indent = |l: &str| {
-        let body = match l.trim_start().strip_prefix("(;@") {
-            Some(r) => r.split_once(";)").map(|x| x.1).unwrap_or(r),
-            None => l,
-        };
-        body.len() - body.trim_start().len()
-    };
     let base = indent(lines[start]);
     let mut text = String::from(lines[start]);
     for l in &lines[start + 1..] {
-        let t = l.trim();
-        if indent(l) <= base && !t.is_empty() && !t.starts_with(')') && t.contains('(') {
+        let b = body(l);
+        if indent(l) <= base && b.trim_start().starts_with('(') {
             break;
         }
         text.push('\n');

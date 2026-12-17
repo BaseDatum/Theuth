@@ -63,7 +63,6 @@ pub(crate) struct Program<'d> {
     pub data: &'d [u8],
     /// Offset of `data` within the file.
     pub base_off: u64,
-    pub container: Container,
     pub arch: Arch,
     pub bits: u8,
     pub little_endian: bool,
@@ -87,9 +86,9 @@ fn section_kind(k: SectionKind) -> &'static str {
         SectionKind::Text => "code",
         SectionKind::Data | SectionKind::Tls => "data",
         SectionKind::ReadOnlyData | SectionKind::ReadOnlyString | SectionKind::ReadOnlyDataWithRel => "rodata",
-        SectionKind::UninitializedData | SectionKind::UninitializedTls | SectionKind::Common => "bss",
+        SectionKind::UninitializedData | SectionKind::UninitializedTls => "bss",
         SectionKind::Debug | SectionKind::DebugString => "debug",
-        SectionKind::Linker | SectionKind::Metadata | SectionKind::Note | SectionKind::Elf(_) => "metadata",
+        SectionKind::Linker | SectionKind::Metadata | SectionKind::Note => "metadata",
         _ => "other",
     }
 }
@@ -151,7 +150,6 @@ impl<'d> Program<'d> {
         Program {
             data,
             base_off: 0,
-            container,
             arch: Arch::X86_16,
             bits: 16,
             little_endian: true,
@@ -287,7 +285,6 @@ impl<'d> Program<'d> {
         let mut p = Program {
             data,
             base_off: 0,
-            container,
             arch,
             bits: if f.is_64() { 64 } else { 32 },
             little_endian: f.is_little_endian(),

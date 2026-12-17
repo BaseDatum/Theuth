@@ -85,6 +85,7 @@ async fn every_family_inspects_and_renders() {
         ("drawio", "data_flow_1.xml", "drawio"),
         ("data", "alltypes_plain.parquet", "parquet"),
         ("firmware", "blinky.elf", "elf"),
+        ("binary", "demo.dll", "binary"),
         ("netcap", "dhcp.pcap", "pcap"),
         ("can", "motohawk.dbc", "dbc"),
         ("testdata", "engine_a.mf4", "mdf"),

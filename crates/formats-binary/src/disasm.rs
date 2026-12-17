@@ -144,6 +144,8 @@ pub(crate) fn mode_for(p: &Program<'_>, addr: u64, explicit: Option<&str>) -> Re
 /// Address → (size, name) table the x86 formatter uses to print `call classify` instead of `call 0x1130`.
 struct Names {
     table: BTreeMap<u64, (u64, String)>,
+    /// Relocatable object: memory displacements are unrelocated, so only branch targets get names.
+    relocatable: bool,
 }
 
 impl Names {
@@ -160,7 +162,7 @@ impl Names {
         for (a, n) in &p.addr_names {
             table.insert(*a, (0, n.clone()));
         }
-        Names { table }
+        Names { table, relocatable: p.relocatable }
     }
     fn lookup(&self, addr: u64) -> Option<(u64, &str)> {
         let (a, (size, name)) = self.table.range(..=addr).next_back()?;
@@ -171,7 +173,20 @@ impl Names {
 struct Resolver(Arc<Names>);
 
 impl SymbolResolver for Resolver {
-    fn symbol(&mut self, _i: &iced_x86::Instruction, _o: u32, _io: Option<u32>, address: u64, _s: u32) -> Option<SymbolResult<'_>> {
+    fn symbol(&mut self, i: &iced_x86::Instruction, _o: u32, io: Option<u32>, address: u64, _s: u32) -> Option<SymbolResult<'_>> {
+        use iced_x86::{OpKind, Register};
+        // Name branch targets and absolute or RIP-relative memory operands; never immediates or base+disp offsets.
+        match io.map(|k| i.op_kind(k))? {
+            OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64 => {}
+            OpKind::Memory if !self.0.relocatable => {
+                let rip = i.is_ip_rel_memory_operand();
+                let absolute = i.memory_base() == Register::None && i.memory_index() == Register::None;
+                if !(rip || absolute) {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
         self.0.lookup(address).map(|(a, n)| SymbolResult::with_string(a, n.to_string()))
     }
 }

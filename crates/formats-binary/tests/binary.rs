@@ -113,7 +113,7 @@ fn pe_exe_and_dll() {
     assert!(ex.contains(&"classify") && ex.contains(&"greet"), "{ex:?}");
     let d = query("demo.dll", json!({"kind": "disasm", "symbol": "classify"}));
     assert!(listing(&d).contains("ret"), "{}", listing(&d));
-    let imp = query("demo.exe", json!({"kind": "imports", "pattern": "^Exit"}));
+    let imp = query("demo.exe", json!({"kind": "imports", "pattern": "CriticalSection$"}));
     assert!(imp["total"].as_u64().unwrap() >= 1, "{imp}");
 }
 
@@ -161,8 +161,8 @@ fn dos_com() {
     let s = inspect("hello.com", json!({}));
     assert_eq!(s["container"], "dos-com");
     let first = s["first_instructions"].as_str().unwrap();
-    assert!(first.contains("mov ah, 9") || first.contains("mov ah,9"), "{first}");
-    assert!(first.contains("int 21h"), "{first}");
+    let flat = first.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("mov ah, 9") && flat.contains("int 21h"), "{first}");
     let st = query("hello.com", json!({"kind": "strings", "min_len": 6}));
     assert_eq!(st["rows"][0]["text"], "Hello, COM!$");
     assert_eq!(st["rows"][0]["addr"], "0x10d");

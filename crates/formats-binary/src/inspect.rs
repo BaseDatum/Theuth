@@ -136,7 +136,7 @@ fn elf(data: &[u8]) -> Result<Value, FmtError> {
         header::ET_CORE => "core dump",
         _ => "other",
     };
-    let names = |syms: &goblin::elf::Symtab<'_>, strtab: &goblin::elf::Strtab<'_>, undefined: bool| -> Vec<String> {
+    let names = |syms: &goblin::elf::Symtab<'_>, strtab: &goblin::strtab::Strtab<'_>, undefined: bool| -> Vec<String> {
         syms.iter()
             .filter(|s| (s.st_shndx == 0) == undefined && s.st_name != 0 && (undefined || s.st_bind() != goblin::elf::sym::STB_LOCAL))
             .filter_map(|s| strtab.get_at(s.st_name).map(str::to_string))
@@ -329,7 +329,7 @@ fn pe(data: &[u8]) -> Result<Value, FmtError> {
     );
     v["exports_total"] = json!(p.exports.len());
     if let Some(rd) = &p.resource_data {
-        let types: Vec<String> = rd.entries().map(|e| resource_type(e.name_or_id)).collect();
+        let types: Vec<String> = rd.entries().flatten().map(|e| resource_type(e.name_or_id)).collect();
         v["resources"] = json!(types);
         if let Some(vi) = &rd.version_info {
             let s = &vi.string_info;

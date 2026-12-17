@@ -9292,6 +9292,7 @@ dependencies = [
  "async-trait",
  "formats",
  "formats-bim",
+ "formats-binary",
  "formats-can",
  "formats-data",
  "formats-diagram",

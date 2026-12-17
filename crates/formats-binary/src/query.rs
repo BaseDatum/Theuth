@@ -188,16 +188,31 @@ fn q_disasm(ctx: &Ctx, l: &Loaded, args: &Value, stem: &str) -> Result<OpResult,
 
 /// Decode the function at the requested range and build its CFG.
 fn function_cfg<'p>(ctx: &Ctx, p: &'p Program<'_>, args: &Value) -> Result<(Range<'p>, Mode, cfg::Cfg), FmtError> {
-    let r = range(p, args)?;
-    if r.bounded_by != "symbol" && arg_num(args, "bytes")?.is_none() {
-        return Err(FmtError::Args(
-            "a CFG needs function bounds: pass `symbol` (or an `address` at a sized function start), or `address` + `bytes`".into(),
-        ));
-    }
+    let mut r = range(p, args)?;
     let mode = disasm::mode_for(p, r.start, arg_str(args, "mode"))?;
     let syntax = Syntax::parse(arg_str(args, "syntax"))?;
     let max = (arg_num(args, "max_insns")?.unwrap_or(MAX_INSNS as u64) as usize).clamp(1, MAX_INSNS);
-    let insns = disasm::decode(ctx, p, r.sec, r.start, r.end, max, mode, syntax)?;
+    let mut insns = disasm::decode(ctx, p, r.sec, r.start, r.end, max, mode, syntax)?;
+    if r.bounded_by != "symbol" && arg_num(args, "bytes")?.is_none() {
+        // No size known (stripped binary, entry point): end the function at the first return/jump/trap that no
+        // earlier forward branch jumps past.
+        let mut furthest = r.start;
+        let mut cut = insns.len();
+        for (k, i) in insns.iter().enumerate() {
+            if let Some(t) = i.target.filter(|_| matches!(i.flow, disasm::Flow::Jump | disasm::Flow::CondJump)) {
+                if t > i.addr && t < r.end {
+                    furthest = furthest.max(t);
+                }
+            }
+            let next = i.addr + i.bytes.len() as u64;
+            if matches!(i.flow, disasm::Flow::Return | disasm::Flow::Stop | disasm::Flow::Jump | disasm::Flow::IndirectJump) && next > furthest {
+                cut = k + 1;
+                break;
+            }
+        }
+        insns.truncate(cut);
+        r.bounded_by = "heuristic";
+    }
     Ok((r, mode, cfg::build(insns)))
 }
 
@@ -212,6 +227,7 @@ fn q_cfg(ctx: &Ctx, l: &Loaded, args: &Value) -> Result<OpResult, FmtError> {
     s["kind"] = json!("cfg");
     s["arch"] = json!(mode.name());
     s["start"] = json!(hex(r.start));
+    s["bounded_by"] = json!(r.bounded_by);
     s["symbol"] = json!(r.symbol.map(|x| x.demangled.clone()));
     if arg_bool(args, "include_insns", false) {
         let blocks = s["blocks"].as_array_mut().expect("blocks");
@@ -332,13 +348,24 @@ fn q_imports_exports(ctx: &Ctx, l: &Loaded, args: &Value, stem: &str, exports: b
             let p = Program::load(&l.data, l.container, arg_str(args, "arch"))?;
             let f = object::File::parse(p.data).map_err(|e| FmtError::Parse(e.to_string()))?;
             if exports {
-                for e in f.exports().map_err(|e| FmtError::Parse(e.to_string()))? {
-                    let n = String::from_utf8_lossy(e.name()).into_owned();
-                    rows.push(vec![crate::demangle(&n), n, hex(e.address())]);
+                for e in f.exports().map_err(|e| FmtError::Parse(e.to_string()))?.into_iter().flatten() {
+                    let n = match e.name() {
+                        object::NameOrOrdinal::Name(n) => String::from_utf8_lossy(n).into_owned(),
+                        object::NameOrOrdinal::Ordinal(o) => format!("#{o}"),
+                    };
+                    let addr = match e.target() {
+                        object::ExportTarget::Address { address } => hex(address),
+                        object::ExportTarget::Absolute { value } => format!("abs {}", hex(value)),
+                        _ => "forwarded".into(),
+                    };
+                    rows.push(vec![crate::demangle(&n), n, addr]);
                 }
             } else {
-                for i in f.imports().map_err(|e| FmtError::Parse(e.to_string()))? {
-                    let n = String::from_utf8_lossy(i.name()).into_owned();
+                for i in f.imports().map_err(|e| FmtError::Parse(e.to_string()))?.into_iter().flatten() {
+                    let n = match i.name() {
+                        object::NameOrOrdinal::Name(n) => String::from_utf8_lossy(n).into_owned(),
+                        object::NameOrOrdinal::Ordinal(o) => format!("#{o}"),
+                    };
                     rows.push(vec![String::from_utf8_lossy(i.library()).into_owned(), crate::demangle(&n), n]);
                 }
             }
@@ -441,7 +468,7 @@ fn q_strings(ctx: &Ctx, l: &Loaded, args: &Value, stem: &str) -> Result<OpResult
     Ok(OpResult { summary: json!({"kind": "strings", "total": total, "capped_at": (total >= cap).then_some(cap), "rows": v}), outputs, truncated })
 }
 
-fn q_hexdump(ctx: &Ctx, l: &Loaded, args: &Value) -> Result<OpResult, FmtError> {
+fn q_hexdump(_ctx: &Ctx, l: &Loaded, args: &Value) -> Result<OpResult, FmtError> {
     let prog = if l.container == Container::Wasm { None } else { Program::load(&l.data, l.container, arg_str(args, "arch")).ok() };
     let start = match (arg_num(args, "offset")?, arg_num(args, "address")?) {
         (Some(o), _) => o,

@@ -264,7 +264,7 @@ impl Cfg {
                 .collect::<String>(),
             xml_esc(title)
         );
-        let mut back_lane = 0.0;
+        let mut back_lane = 0.0f64;
         for &(a, b, kind) in &self.edges {
             let (k, color) = match kind {
                 EdgeKind::Taken => (0, "#2e7d32"),
