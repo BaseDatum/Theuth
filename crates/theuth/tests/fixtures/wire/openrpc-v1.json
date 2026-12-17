@@ -178700,6 +178700,20 @@
           }
         ]
       },
+      "method.talk.input.SpeakLastTurn": {
+        "anyOf": [
+          {
+            "description": "Numeric turn sequence id.",
+            "format": "int64",
+            "type": "integer"
+          },
+          {
+            "description": "Stringified turn sequence id (e.g. from mobile push `theuth.turn`).",
+            "type": "string"
+          }
+        ],
+        "description": "Optional turn selector accepted by `session_speak_last`: accepts either an integer turn seq\n(`42`) or its string representation (`\"42\"`, matching APNs `theuth.turn`)."
+      },
       "method.talk.input.SpeechId": {
         "description": "One utterance. Time-ordered like [`runtime::InputId`].",
         "format": "uuid",
@@ -178789,6 +178803,29 @@
         "description": "One talk (start → stop). Time-ordered like [`SpeechId`].",
         "format": "uuid",
         "type": "string"
+      },
+      "method.talk.input.TalkOpenWith": {
+        "description": "Optional opening parameter on `talk_start` / [`crate::StartTalk`].\n\nOnly activates the speak-first / need-routing flow when present; omitting it keeps existing\nlive-call behavior unchanged.",
+        "oneOf": [
+          {
+            "description": "Start a call for a `needs_you` notification (pending question or tool approval).",
+            "properties": {
+              "attention": {
+                "description": "Attention item identifier from the push notification (`theuth.attention`), e.g.\n`\"ask:<uuid>\"`, `\"approval:<uuid>\"`, or a raw UUID.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "needs_you",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "attention"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "method.talk.input.TtsEngine": {
         "description": "`voice.tts_engine`: who speaks replies and renders clips.",
@@ -180125,6 +180162,53 @@
             "type": "string"
           }
         ]
+      },
+      "method.talk.output.SpeakLastReply": {
+        "description": "Reply to the `session_speak_last` RPC: synthesized audio for the last (or requested turn's)\nassistant reply plus its text.",
+        "properties": {
+          "audio_b64": {
+            "description": "Standard base64-encoded audio bytes (e.g. MP3 from `voice::Synthesize`).",
+            "type": "string"
+          },
+          "duration_ms": {
+            "description": "Duration of the synthesized audio clip in milliseconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mime": {
+            "description": "MIME type of the encoded audio (e.g. `\"audio/mpeg\"`).",
+            "type": "string"
+          },
+          "session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.SessionId"
+              }
+            ],
+            "description": "Target session identifier."
+          },
+          "text": {
+            "description": "Plain assistant reply text that was synthesized.",
+            "type": "string"
+          },
+          "turn": {
+            "description": "Turn/sequence identifier of the spoken assistant reply, if available.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session",
+          "text",
+          "audio_b64",
+          "mime",
+          "duration_ms"
+        ],
+        "type": "object"
       },
       "method.talk.output.SpeechId": {
         "description": "One utterance. Time-ordered like [`runtime::InputId`].",
@@ -181944,6 +182028,53 @@
             "type": "string"
           }
         ]
+      },
+      "method.talk.receiver.SpeakLastReply": {
+        "description": "Reply to the `session_speak_last` RPC: synthesized audio for the last (or requested turn's)\nassistant reply plus its text.",
+        "properties": {
+          "audio_b64": {
+            "description": "Standard base64-encoded audio bytes (e.g. MP3 from `voice::Synthesize`).",
+            "type": "string"
+          },
+          "duration_ms": {
+            "description": "Duration of the synthesized audio clip in milliseconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mime": {
+            "description": "MIME type of the encoded audio (e.g. `\"audio/mpeg\"`).",
+            "type": "string"
+          },
+          "session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.SessionId"
+              }
+            ],
+            "description": "Target session identifier."
+          },
+          "text": {
+            "description": "Plain assistant reply text that was synthesized.",
+            "type": "string"
+          },
+          "turn": {
+            "description": "Turn/sequence identifier of the spoken assistant reply, if available.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session",
+          "text",
+          "audio_b64",
+          "mime",
+          "duration_ms"
+        ],
+        "type": "object"
       },
       "method.talk.receiver.SpeechId": {
         "description": "One utterance. Time-ordered like [`runtime::InputId`].",
@@ -218331,6 +218462,47 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "session_speak_last",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.talk.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "turn",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.input.SpeakLastTurn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.talk.output.SpeakLastReply"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.talk.receiver.SpeakLastReply"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "talk"
+    },
+    {
       "name": "session_suffix",
       "paramStructure": "by-position",
       "params": [
@@ -223765,6 +223937,23 @@
           },
           "x-theuth-aliases": [
             "sampleRate"
+          ]
+        },
+        {
+          "name": "open_with",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.input.TalkOpenWith"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": [
+            "openWith"
           ]
         }
       ],
