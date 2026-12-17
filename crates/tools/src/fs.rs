@@ -195,7 +195,7 @@ impl Tool for ReadFile {
     type Args = ReadFileArgs;
 
     fn description(&self) -> String {
-        "Read a text file, an image (as a picture you can see) or a document (PDF, Office, ODF, RTF, EPUB, email) as Markdown. Paths are relative to the working directory, `~` is not expanded. An image (PNG, JPEG, GIF or WebP, detected from its bytes) comes back as a picture you can look at, with the one-line header `[read_file <path>: image/png W×H, N kB]` (`; scaled to W×H` when it was downscaled to fit); `offset`/`limit`/`tail`/`ranges`/`outline` are refused for an image. A text-only model gets a description from the vision fallback model instead, or a note that nobody has looked at it. A document is rendered from PDF / Word / PowerPoint / Excel / ODF / RTF / EPUB / email (.eml, .mbox, .msg), with embedded images saved to paths you can read with `read_file`. For text, line 1 is always a header `[read_file <path>: N lines, B bytes, @<id>; showing lines a–b]`, then each line as `N<tab>text` (`cat -n`) — strip the `N<tab>` prefix before reusing text in `edit`/`write_file`, or pass `numbers=false` for raw text. `@<id>` names this read's snapshot: line refs take it (`path#L40-L52@<id>` in move_text, copy_text, clip; `L40-L52@<id>` in edit's `range` and indent), and they keep pointing at the same lines after your own later edits elsewhere in the file (documents and files over 4 MiB get no id). By default the first 2000 lines are shown and a `[read_file: N more lines …]` footer names the rest; select with `offset`/`limit` (1-based line window), `tail=N` (last N lines), `ranges=[[a,b],…]` (several windows, each under an `@@ lines a–b @@` line), or `outline=true` for the code_outline symbol view of an indexed source file. Lines over 2000 chars are cut with ` …[+K chars]` and output is hard-capped at 64 KiB; both are noted in the header. Never write a read result back as file content: the header, numbers and cut markers are not the file's text.".into()
+        "Read a text file, an image (as a picture you can see) or a document (PDF, Office, ODF, RTF, EPUB, email) as Markdown. Paths are relative to the working directory, `~` is not expanded. An image (PNG, JPEG, GIF or WebP, detected from its bytes) comes back as a picture you can look at (HEIC/HEIF and camera RAW such as DNG, CR2, CR3, NEF, ARW, ORF, RW2, PEF, SRW and RAF are decoded to one too, the header naming the decoder), with the one-line header `[read_file <path>: image/png W×H, N kB]` (`; scaled to W×H` when it was downscaled to fit); `offset`/`limit`/`tail`/`ranges`/`outline` are refused for an image. A text-only model gets a description from the vision fallback model instead, or a note that nobody has looked at it. A document is rendered from PDF / Word / PowerPoint / Excel / ODF / RTF / EPUB / email (.eml, .mbox, .msg), with embedded images saved to paths you can read with `read_file`. For text, line 1 is always a header `[read_file <path>: N lines, B bytes, @<id>; showing lines a–b]`, then each line as `N<tab>text` (`cat -n`) — strip the `N<tab>` prefix before reusing text in `edit`/`write_file`, or pass `numbers=false` for raw text. `@<id>` names this read's snapshot: line refs take it (`path#L40-L52@<id>` in move_text, copy_text, clip; `L40-L52@<id>` in edit's `range` and indent), and they keep pointing at the same lines after your own later edits elsewhere in the file (documents and files over 4 MiB get no id). By default the first 2000 lines are shown and a `[read_file: N more lines …]` footer names the rest; select with `offset`/`limit` (1-based line window), `tail=N` (last N lines), `ranges=[[a,b],…]` (several windows, each under an `@@ lines a–b @@` line), or `outline=true` for the code_outline symbol view of an indexed source file. Lines over 2000 chars are cut with ` …[+K chars]` and output is hard-capped at 64 KiB; both are noted in the header. Never write a read result back as file content: the header, numbers and cut markers are not the file's text.".into()
     }
 
     async fn call(&self, a: ReadFileArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -205,6 +205,9 @@ impl Tool for ReadFile {
         let bytes = read_bounded(&path, &shown, READ_MAX).await?;
         if crate::images::sniff(&bytes).is_some() {
             return read_image(&shown, bytes, &a, &cx).await;
+        }
+        if let Some(kind) = photocodecs::sniff(&bytes) {
+            return read_photo(&shown, bytes, kind, &a, &cx).await;
         }
         if let Some(kind) = crate::images::unsupported_kind(&bytes) {
             anyhow::bail!(
@@ -277,6 +280,27 @@ async fn read_image(
     let shown = shown.to_owned();
     tokio::task::spawn_blocking(move || {
         crate::images::tool_output("read_file", &shown, &bytes, &dir)
+    })
+    .await?
+}
+
+/// `read_file` on a HEIC/HEIF or camera RAW file: decoded to a picture
+/// ([`crate::images::photo_output`]); line selectors are refused as for an image.
+async fn read_photo(
+    shown: &str,
+    bytes: Vec<u8>,
+    kind: photocodecs::Kind,
+    a: &ReadFileArgs,
+    cx: &ToolCx,
+) -> anyhow::Result<ToolOutput> {
+    anyhow::ensure!(
+        a.offset.is_none() && a.limit.is_none() && a.tail.is_none() && a.ranges.is_none() && !a.outline,
+        "{shown} is an image: line options apply to text; read it without them to see the picture"
+    );
+    let dir = cx.resources.dir("images").join(cx.session.to_string());
+    let shown = shown.to_owned();
+    tokio::task::spawn_blocking(move || {
+        crate::images::photo_output("read_file", &shown, &bytes, kind, &dir)
     })
     .await?
 }

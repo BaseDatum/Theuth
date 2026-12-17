@@ -528,6 +528,7 @@ maiyulao-cad = { git = "https://github.com/skymoore/maiyulao-cad", rev = "0abc65
 svg-toolkit = { path = "crates/svg-toolkit" }
 # Engineering file formats: the `Format` trait/registry/helpers, and the `file_*` tools plugin over it.
 formats = { path = "crates/formats" }
+photocodecs = { path = "crates/photocodecs" }
 formats-tools = { path = "crates/formats-tools" }
 formats-bim = { path = "crates/formats-bim" }
 formats-pcf = { path = "crates/formats-pcf" }
@@ -539,6 +540,7 @@ formats-drawio = { path = "crates/formats-drawio" }
 formats-data = { path = "crates/formats-data" }
 formats-firmware = { path = "crates/formats-firmware" }
 formats-netcap = { path = "crates/formats-netcap" }
+formats-photo = { path = "crates/formats-photo" }
 formats-can = { path = "crates/formats-can" }
 formats-testdata = { path = "crates/formats-testdata" }
 formats-sched = { path = "crates/formats-sched" }
