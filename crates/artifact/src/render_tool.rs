@@ -1,4 +1,4 @@
-//! The `render_visual` tool: renders `json-render`, `mermaid`, `openui`, `html`, or `svg`
+//! The `render_visual` tool: renders `json-render`, `mermaid`, `openui`, `html`, `svg` or `typst`
 //! visuals into PNG and/or SVG files on disk under `<resources>/artifacts/renders/<session>/`,
 //! ready to attach via `message_user(files=[...])` or show via `show(path=...)`.
 
@@ -44,6 +44,8 @@ pub enum RenderKind {
     Html,
     /// Raw SVG markup (rasterized headlessly via resvg; no app required).
     Svg,
+    /// Typst markup, typeset engine-side (content-sized page, theme by `appearance`; no app required).
+    Typst,
 }
 
 impl RenderKind {
@@ -54,6 +56,7 @@ impl RenderKind {
             Self::Openui => "openui",
             Self::Html => "html",
             Self::Svg => "svg",
+            Self::Typst => "typst",
         }
     }
 }
@@ -74,7 +77,7 @@ pub enum RenderFormat {
 /// Arguments of `render_visual`. Pass `kind` and exactly one of `source` or `source_path`.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct RenderVisualArgs {
-    /// Visual language: `json-render`, `mermaid`, `openui`, `html`, or `svg`.
+    /// Visual language: `json-render`, `mermaid`, `openui`, `html`, `svg`, or `typst`.
     pub kind: RenderKind,
     /// Visual source text. For `json-render`/`mermaid`/`openui`, pass the fence body without
     /// surrounding ```` ``` ```` lines (surrounding fences are tolerated and stripped). Required
@@ -85,7 +88,8 @@ pub struct RenderVisualArgs {
     /// Output format: `png` (default), `svg`, or `both`. For `kind: "svg"`, omitting `format`
     /// writes both `.svg` and `.png`.
     pub format: Option<RenderFormat>,
-    /// Frame width in CSS px, 240–1600 (default 720). Ignored for `kind: "svg"`.
+    /// Frame width in CSS px, 240–1600 (default 720). Ignored for `svg` and `typst` (sized by
+    /// the content; a Typst source may `#set page(width: …)`).
     pub width: Option<u32>,
     /// Device-pixel ratio, 1–3 (default 2). Ignored for `kind: "svg"`.
     pub scale: Option<u32>,
@@ -111,13 +115,15 @@ impl Tool for RenderVisualTool {
     type Args = RenderVisualArgs;
 
     fn description(&self) -> String {
-        "Render a visual (`json-render`, `mermaid`, `openui`, `html`, or raw `svg`) into PNG \
-         and/or SVG files on disk, using the same renderer the desktop app draws. Use this to \
+        "Render a visual (`json-render`, `mermaid`, `openui`, `html`, raw `svg`, or `typst`) into \
+         PNG and/or SVG files on disk, using the same renderer the desktop app draws. Use this to \
          produce image files you can attach to Slack/Telegram/Signal/WhatsApp via \
          `message_user(files=[...])`, pass to external tools, or inspect visually. `kind: \"svg\"` \
-         renders headlessly with no app connected; the other kinds require a connected desktop or \
-         web app. Files are written under this session's artifacts renders directory; the result \
-         names the exact absolute path(s) and attaches the PNG so you can inspect it."
+         and `kind: \"typst\"` (math, tables, typeset text; page sized to the content, colours by \
+         `appearance`) render headlessly with no app connected; the other kinds require a \
+         connected desktop or web app. Files are written under this session's artifacts renders \
+         directory; the result names the exact absolute path(s) and attaches the PNG so you can \
+         inspect it."
             .into()
     }
 
@@ -161,7 +167,7 @@ impl RenderVisualTool {
         };
 
         let body = match args.kind {
-            RenderKind::JsonRender | RenderKind::Mermaid | RenderKind::Openui => {
+            RenderKind::JsonRender | RenderKind::Mermaid | RenderKind::Openui | RenderKind::Typst => {
                 strip_surrounding_fence(&raw_source).to_owned()
             }
             RenderKind::Html | RenderKind::Svg => raw_source,
@@ -211,7 +217,7 @@ impl RenderVisualTool {
                     Err(msg) => return Ok(ToolOutput::err(msg)),
                 }
             }
-            RenderKind::Mermaid | RenderKind::Openui | RenderKind::Svg => body,
+            RenderKind::Mermaid | RenderKind::Openui | RenderKind::Svg | RenderKind::Typst => body,
         };
 
         let stem = pick_stem(args.name.as_deref(), &prepared);
@@ -245,6 +251,39 @@ impl RenderVisualTool {
                 )
                 .await
             }
+            RenderKind::Typst => {
+                let theme = typeset::Theme::for_appearance(match appearance {
+                    Appearance::Dark => typeset::Appearance::Dark,
+                    Appearance::Light => typeset::Appearance::Light,
+                });
+                let req = typeset::CompileRequest {
+                    source: prepared,
+                    layout: typeset::Layout::Inline,
+                    theme: Some(theme),
+                    ..typeset::CompileRequest::default()
+                };
+                // `scale` is the device-pixel ratio; one pt is 4/3 CSS px.
+                let ppp = scale as f32 * 4.0 / 3.0;
+                let picture = tokio::task::spawn_blocking(move || typeset::picture(&req, ppp))
+                    .await
+                    .map_err(|e| anyhow::anyhow!("typst render task failed: {e}"))?;
+                let picture = match picture {
+                    Ok(p) => p,
+                    Err(e) => return Ok(ToolOutput::err(format!("render_visual: {e:#}"))),
+                };
+                write_and_reply(
+                    args.kind,
+                    format,
+                    &out_dir,
+                    &stem,
+                    picture.png,
+                    Some(picture.svg),
+                    picture.width,
+                    picture.height,
+                    None,
+                )
+                .await
+            }
             RenderKind::JsonRender | RenderKind::Mermaid | RenderKind::Openui | RenderKind::Html => {
                 if !live {
                     return Ok(ToolOutput::err(NO_RENDERER_MSG));
@@ -254,7 +293,7 @@ impl RenderVisualTool {
                     RenderKind::Mermaid => FenceLang::Mermaid,
                     RenderKind::Openui => FenceLang::Openui,
                     RenderKind::Html => FenceLang::Html,
-                    RenderKind::Svg => unreachable!(),
+                    RenderKind::Svg | RenderKind::Typst => unreachable!(),
                 };
                 let opts = RenderOptions {
                     session: Some(cx.session),
@@ -860,6 +899,45 @@ mod tests {
         let s3 = out3.structured.unwrap();
         assert!(s3.get("png_path").is_none());
         assert!(s3["svg_path"].as_str().unwrap().ends_with("only-vec.svg"));
+    }
+
+    /// 250 §4: `kind: "typst"` typesets engine-side with no app connected, on the theme's
+    /// background, and reports a located compile error.
+    #[tokio::test]
+    async fn typst_kind_renders_headlessly_on_the_theme_background() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = RenderVisualTool {
+            rt: test_rt(dir.path()),
+        };
+        let cx = test_cx(dir.path(), false);
+        let args = |source: &str| RenderVisualArgs {
+            kind: RenderKind::Typst,
+            source: Some(source.into()),
+            source_path: None,
+            format: Some(RenderFormat::Both),
+            width: None,
+            scale: Some(1),
+            appearance: Some(Appearance::Dark),
+            name: Some("eq".into()),
+        };
+        let out = tool
+            .call_gated(args("```typst\n$ e^(i pi) + 1 = 0 $\n```"), cx.clone(), false)
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        let s = out.structured.unwrap();
+        assert_eq!(s["kind"], "typst");
+        assert_eq!(s["svg_available"], true);
+        let png = std::fs::read(s["png_path"].as_str().unwrap()).unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
+        assert!((40..400).contains(&width), "content-sized, got {width}");
+        let svg = std::fs::read_to_string(s["svg_path"].as_str().unwrap()).unwrap();
+        assert!(svg.contains("#e6edf3"), "dark fg in the svg");
+
+        let bad = tool.call_gated(args("#nope"), cx, false).await.unwrap();
+        assert!(bad.is_error);
+        assert!(bad.content.contains("1:2: error: unknown variable: nope"), "{}", bad.content);
     }
 
     #[tokio::test]
