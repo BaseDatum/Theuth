@@ -16,7 +16,7 @@ shapefile = { version = "=0.9.0", features = ["geo-types", "encoding_rs"] }
 kml = { version = "=0.15.0", features = ["zip", "geo-types"] }
 geotiff-reader = "=0.11.1"
 proj-core = "=0.13.1"
-sha2 = "0.10"
+sha2 = "0.11"
 proj-wkt = "=0.13.1"
 ndarray = "0.17"
 dbase = "0.8"

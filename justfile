@@ -450,13 +450,13 @@ share-edge-docker-push tag="":
 # defaults to that version so the deployed relay always matches the crate engines link.
 # Needs buildx + ghcr login. k8s base pulls ghcr.io/skymoore/theuth/iroh-relay:latest.
 # Usage: just iroh-relay-docker-push
-#        just iroh-relay-docker-push 1.2.0
+#        just iroh-relay-docker-push 1.7.0
 iroh-relay-docker-push tag="":
     #!/usr/bin/env bash
     set -euo pipefail
-    # Pinned iroh line is "1.2" (two components); only a full x.y.z pin overrides the default.
+    # Pinned iroh line is "1.7" (two components); only a full x.y.z pin overrides the default.
     PINNED="$( { grep -E '^iroh\s*=' Cargo.toml || true; } | { grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || true; } | head -1)"
-    VERSION="${THEUTH_IROH_RELAY_VERSION:-${PINNED:-1.2.0}}"
+    VERSION="${THEUTH_IROH_RELAY_VERSION:-${PINNED:-1.7.0}}"
     TAG="{{tag}}"
     if [ -z "$TAG" ]; then TAG="$VERSION"; fi
     IMAGE="${THEUTH_IROH_RELAY_IMAGE:-ghcr.io/skymoore/theuth/iroh-relay}"

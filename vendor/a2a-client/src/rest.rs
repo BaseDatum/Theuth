@@ -5,6 +5,7 @@ use a2a::*;
 use a2a_pb::protojson_conv::{self, ProtoJsonPayload};
 use async_trait::async_trait;
 use futures::stream::BoxStream;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, PercentEncode, utf8_percent_encode};
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::Value;
@@ -19,6 +20,27 @@ use crate::wire;
 const REST_SEND_MESSAGE_PATH: &str = "/message:send";
 const REST_STREAM_MESSAGE_PATH: &str = "/message:stream";
 const REST_EXTENDED_AGENT_CARD_PATH: &str = "/extendedAgentCard";
+
+/// Everything but the RFC 3986 unreserved characters is percent-encoded, so an
+/// id always stays one path segment (`/`, `?`, `#` and `%` in it change nothing).
+const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+fn segment(id: &str) -> PercentEncode<'_> {
+    utf8_percent_encode(id, PATH_SEGMENT)
+}
+
+/// The proto's `/{tenant}/…` binding of `path` when the request names a
+/// tenant (§8.3.2): on HTTP+JSON the tenant travels in the path.
+fn tenant_path(tenant: Option<&str>, path: &str) -> String {
+    match tenant {
+        Some(tenant) if !tenant.is_empty() => format!("/{}{path}", segment(tenant)),
+        _ => path.to_owned(),
+    }
+}
 
 #[derive(Debug, Deserialize)]
 struct RestErrorEnvelope {
@@ -238,15 +260,18 @@ impl RestTransport {
 }
 
 fn parse_rest_error(status: reqwest::StatusCode, body: &str) -> A2AError {
-    let Ok(envelope) = serde_json::from_str::<RestErrorEnvelope>(body) else {
-        return A2AError::internal(format!("HTTP {status}: {body}"));
-    };
+    rest_error(body).unwrap_or_else(|| A2AError::internal(format!("HTTP {status}: {body}")))
+}
 
-    crate::a2a_error_from_details(
+/// The `{"error": google.rpc.Status}` body of an HTTP+JSON error, which a
+/// stream also sends in-band as an event (§11.6).
+pub(crate) fn rest_error(body: &str) -> Option<A2AError> {
+    let envelope = serde_json::from_str::<RestErrorEnvelope>(body).ok()?;
+    Some(a2a::a2a_error_from_details(
         error_code::INTERNAL_ERROR,
         envelope.error.message,
         envelope.error.details,
-    )
+    ))
 }
 
 fn should_retry_subscribe_with_legacy_path(err: &A2AError) -> bool {
@@ -272,7 +297,8 @@ impl Transport for RestTransport {
         params: &ServiceParams,
         req: &SendMessageRequest,
     ) -> Result<SendMessageResponse, A2AError> {
-        self.post_json(REST_SEND_MESSAGE_PATH, params, req).await
+        let path = tenant_path(req.tenant.as_deref(), REST_SEND_MESSAGE_PATH);
+        self.post_json(&path, params, req).await
     }
 
     async fn send_streaming_message(
@@ -280,8 +306,8 @@ impl Transport for RestTransport {
         params: &ServiceParams,
         req: &SendMessageRequest,
     ) -> Result<BoxStream<'static, Result<StreamResponse, A2AError>>, A2AError> {
-        self.post_streaming(REST_STREAM_MESSAGE_PATH, params, req)
-            .await
+        let path = tenant_path(req.tenant.as_deref(), REST_STREAM_MESSAGE_PATH);
+        self.post_streaming(&path, params, req).await
     }
 
     async fn get_task(
@@ -289,7 +315,10 @@ impl Transport for RestTransport {
         params: &ServiceParams,
         req: &GetTaskRequest,
     ) -> Result<Task, A2AError> {
-        let path = format!("/tasks/{}", req.id);
+        let path = tenant_path(
+            req.tenant.as_deref(),
+            &format!("/tasks/{}", segment(&req.id)),
+        );
         let mut query_parts = Vec::new();
         if let Some(hl) = req.history_length {
             query_parts.push(("historyLength".to_string(), hl.to_string()));
@@ -323,12 +352,16 @@ impl Transport for RestTransport {
             query_parts.push(("historyLength".to_string(), hl.to_string()));
         }
         if let Some(ref ts) = req.status_timestamp_after {
-            query_parts.push(("statusTimestampAfter".to_string(), ts.to_rfc3339()));
+            query_parts.push((
+                "statusTimestampAfter".to_string(),
+                a2a::format_timestamp(ts),
+            ));
         }
         if let Some(ia) = req.include_artifacts {
             query_parts.push(("includeArtifacts".to_string(), ia.to_string()));
         }
-        self.get_json("/tasks", params, &query_parts).await
+        let path = tenant_path(req.tenant.as_deref(), "/tasks");
+        self.get_json(&path, params, &query_parts).await
     }
 
     async fn cancel_task(
@@ -336,7 +369,8 @@ impl Transport for RestTransport {
         params: &ServiceParams,
         req: &CancelTaskRequest,
     ) -> Result<Task, A2AError> {
-        self.post_json(&format!("/tasks/{}:cancel", req.id), params, req)
+        let path = format!("/tasks/{}:cancel", segment(&req.id));
+        self.post_json(&tenant_path(req.tenant.as_deref(), &path), params, req)
             .await
     }
 
@@ -345,11 +379,13 @@ impl Transport for RestTransport {
         params: &ServiceParams,
         req: &SubscribeToTaskRequest,
     ) -> Result<BoxStream<'static, Result<StreamResponse, A2AError>>, A2AError> {
-        let canonical_path = format!("/tasks/{}:subscribe", req.id);
+        let tenant = req.tenant.as_deref();
+        let canonical_path = tenant_path(tenant, &format!("/tasks/{}:subscribe", segment(&req.id)));
         match self.get_streaming(&canonical_path, params).await {
             Ok(stream) => Ok(stream),
             Err(err) if should_retry_subscribe_with_legacy_path(&err) => {
-                self.get_streaming(&format!("/tasks/{}/subscribe", req.id), params)
+                let legacy_path = format!("/tasks/{}/subscribe", segment(&req.id));
+                self.get_streaming(&tenant_path(tenant, &legacy_path), params)
                     .await
             }
             Err(err) => Err(err),
@@ -363,7 +399,10 @@ impl Transport for RestTransport {
     ) -> Result<TaskPushNotificationConfig, A2AError> {
         let payload = self
             .post_value(
-                &format!("/tasks/{}/pushNotificationConfigs", req.task_id),
+                &tenant_path(
+                    req.tenant.as_deref(),
+                    &format!("/tasks/{}/pushNotificationConfigs", segment(&req.task_id)),
+                ),
                 params,
                 req,
             )
@@ -378,7 +417,14 @@ impl Transport for RestTransport {
     ) -> Result<TaskPushNotificationConfig, A2AError> {
         let payload = self
             .get_value(
-                &format!("/tasks/{}/pushNotificationConfigs/{}", req.task_id, req.id),
+                &tenant_path(
+                    req.tenant.as_deref(),
+                    &format!(
+                        "/tasks/{}/pushNotificationConfigs/{}",
+                        segment(&req.task_id),
+                        segment(&req.id)
+                    ),
+                ),
                 params,
                 &[],
             )
@@ -401,7 +447,10 @@ impl Transport for RestTransport {
 
         let payload = self
             .get_value(
-                &format!("/tasks/{}/pushNotificationConfigs", req.task_id),
+                &tenant_path(
+                    req.tenant.as_deref(),
+                    &format!("/tasks/{}/pushNotificationConfigs", segment(&req.task_id)),
+                ),
                 params,
                 &query_parts,
             )
@@ -415,7 +464,14 @@ impl Transport for RestTransport {
         req: &DeleteTaskPushNotificationConfigRequest,
     ) -> Result<(), A2AError> {
         self.delete(
-            &format!("/tasks/{}/pushNotificationConfigs/{}", req.task_id, req.id),
+            &tenant_path(
+                req.tenant.as_deref(),
+                &format!(
+                    "/tasks/{}/pushNotificationConfigs/{}",
+                    segment(&req.task_id),
+                    segment(&req.id)
+                ),
+            ),
             params,
         )
         .await
@@ -424,10 +480,10 @@ impl Transport for RestTransport {
     async fn get_extended_agent_card(
         &self,
         params: &ServiceParams,
-        _req: &GetExtendedAgentCardRequest,
+        req: &GetExtendedAgentCardRequest,
     ) -> Result<AgentCard, A2AError> {
-        self.get_json(REST_EXTENDED_AGENT_CARD_PATH, params, &[])
-            .await
+        let path = tenant_path(req.tenant.as_deref(), REST_EXTENDED_AGENT_CARD_PATH);
+        self.get_json(&path, params, &[]).await
     }
 
     async fn destroy(&self) -> Result<(), A2AError> {
@@ -567,6 +623,145 @@ mod tests {
         });
 
         format!("http://{addr}")
+    }
+
+    /// Answers one request with a task and hands back its request line.
+    async fn spawn_request_line_server() -> (String, tokio::sync::oneshot::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            let _ = tx.send(request.lines().next().unwrap_or_default().to_owned());
+            let body =
+                json!({"id": "t", "contextId": "c", "status": {"state": "TASK_STATE_WORKING"}})
+                    .to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body,
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        (format!("http://{addr}/a2a"), rx)
+    }
+
+    #[tokio::test]
+    async fn test_task_ids_are_percent_encoded_into_one_path_segment() {
+        let (url, line) = spawn_request_line_server().await;
+        let transport = RestTransport::new(crate::default_reqwest_client(None).unwrap(), url);
+        let _ = transport
+            .get_task(
+                &ServiceParams::new(),
+                &GetTaskRequest {
+                    id: "../admin?x=1".into(),
+                    history_length: None,
+                    tenant: None,
+                },
+            )
+            .await;
+        assert_eq!(
+            line.await.unwrap(),
+            "GET /a2a/tasks/..%2Fadmin%3Fx%3D1 HTTP/1.1"
+        );
+
+        let (url, line) = spawn_request_line_server().await;
+        let transport = RestTransport::new(crate::default_reqwest_client(None).unwrap(), url);
+        let _ = transport
+            .cancel_task(
+                &ServiceParams::new(),
+                &CancelTaskRequest {
+                    id: "t#1 %".into(),
+                    metadata: None,
+                    tenant: None,
+                },
+            )
+            .await;
+        assert_eq!(
+            line.await.unwrap(),
+            "POST /a2a/tasks/t%231%20%25:cancel HTTP/1.1"
+        );
+    }
+
+    /// A request that names a tenant goes to the proto's `/{tenant}/…`
+    /// binding, its tenant percent-encoded like an id.
+    #[tokio::test]
+    async fn test_requests_with_a_tenant_use_the_tenant_path() {
+        let params = ServiceParams::new();
+        let tenant = Some("acme eu".to_string());
+
+        let (url, line) = spawn_request_line_server().await;
+        let transport = RestTransport::new(crate::default_reqwest_client(None).unwrap(), url);
+        let req = GetTaskRequest {
+            id: "t1".into(),
+            history_length: None,
+            tenant: tenant.clone(),
+        };
+        let _ = transport.get_task(&params, &req).await;
+        assert_eq!(line.await.unwrap(), "GET /a2a/acme%20eu/tasks/t1 HTTP/1.1");
+
+        let (url, line) = spawn_request_line_server().await;
+        let transport = RestTransport::new(crate::default_reqwest_client(None).unwrap(), url);
+        let req = DeleteTaskPushNotificationConfigRequest {
+            task_id: "t1".into(),
+            id: "c1".into(),
+            tenant: tenant.clone(),
+        };
+        let _ = transport.delete_push_config(&params, &req).await;
+        assert_eq!(
+            line.await.unwrap(),
+            "DELETE /a2a/acme%20eu/tasks/t1/pushNotificationConfigs/c1 HTTP/1.1"
+        );
+
+        let (url, line) = spawn_request_line_server().await;
+        let transport = RestTransport::new(crate::default_reqwest_client(None).unwrap(), url);
+        let req = GetExtendedAgentCardRequest { tenant };
+        let _ = transport.get_extended_agent_card(&params, &req).await;
+        assert_eq!(
+            line.await.unwrap(),
+            "GET /a2a/acme%20eu/extendedAgentCard HTTP/1.1"
+        );
+
+        let (url, line) = spawn_request_line_server().await;
+        let transport = RestTransport::new(crate::default_reqwest_client(None).unwrap(), url);
+        let req = GetTaskRequest {
+            id: "t1".into(),
+            history_length: None,
+            tenant: Some(String::new()),
+        };
+        let _ = transport.get_task(&params, &req).await;
+        assert_eq!(line.await.unwrap(), "GET /a2a/tasks/t1 HTTP/1.1");
+    }
+
+    /// §5.6.1: a timestamp on the wire is UTC with the `Z` designator and
+    /// MUST NOT carry another offset, as chrono's `to_rfc3339` (`+00:00`)
+    /// did.
+    #[tokio::test]
+    async fn test_status_timestamp_after_is_sent_with_z() {
+        let (url, line) = spawn_request_line_server().await;
+        let transport = RestTransport::new(crate::default_reqwest_client(None).unwrap(), url);
+        let _ = transport
+            .list_tasks(
+                &ServiceParams::new(),
+                &ListTasksRequest {
+                    context_id: None,
+                    status: None,
+                    page_size: None,
+                    page_token: None,
+                    history_length: None,
+                    status_timestamp_after: Some("2025-01-01T00:00:00.5Z".parse().unwrap()),
+                    include_artifacts: None,
+                    tenant: None,
+                },
+            )
+            .await;
+        assert_eq!(
+            line.await.unwrap(),
+            "GET /a2a/tasks?statusTimestampAfter=2025-01-01T00%3A00%3A00.500Z HTTP/1.1"
+        );
     }
 
     #[test]
