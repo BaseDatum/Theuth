@@ -114,7 +114,7 @@ mod tests {
     /// An asar of the JSON `header` followed by `data`.
     fn build(header: &str, data: &[u8]) -> Vec<u8> {
         let json = header.as_bytes();
-        let padded = (json.len() + 3) / 4 * 4;
+        let padded = json.len().div_ceil(4) * 4;
         let payload = 4 + padded;
         let mut out = Vec::new();
         for w in [4u32, payload as u32 + 4, payload as u32, json.len() as u32] {

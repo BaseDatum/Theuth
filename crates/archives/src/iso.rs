@@ -84,7 +84,7 @@ fn record_time(b: &[u8]) -> Option<i64> {
 /// A descriptor text field: ASCII (trailing spaces trimmed) or UCS-2BE for Joliet.
 fn field(b: &[u8], joliet: bool) -> String {
     let s = if joliet {
-        let units: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
         String::from_utf16_lossy(&units)
     } else {
         String::from_utf8_lossy(b).into_owned()

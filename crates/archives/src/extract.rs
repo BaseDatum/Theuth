@@ -140,10 +140,10 @@ impl Visitor for Extractor<'_> {
             self.report.stopped = Some(format!("total size cap of {} bytes reached", self.opts.max_total_bytes));
             return Ok(Step::Stop);
         }
-        if let Some(parent) = rel.parent() {
-            if let Err(err) = self.make_dirs(parent) {
-                return self.skip(e, err.to_string());
-            }
+        if let Some(parent) = rel.parent()
+            && let Err(err) = self.make_dirs(parent)
+        {
+            return self.skip(e, err.to_string());
         }
         let target = self.root.join(&rel);
         match fs::symlink_metadata(&target) {

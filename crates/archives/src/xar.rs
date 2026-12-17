@@ -234,20 +234,25 @@ mod tests {
         assert_eq!(detect(&bytes, "sample.xar"), Some(Detected::Container(Kind::Xar)));
         let limits = Limits::default();
         let l = list(&mut Cursor::new(&bytes), Kind::Xar, 100, &limits).unwrap();
-        let got: Vec<_> = l.entries.iter().map(|e| (e.path.as_str(), e.kind, e.size)).collect();
+        // Sibling order is the TOC's (libxar writes the last-added first); parents precede children.
+        let mut got: Vec<_> = l.entries.iter().map(|e| (e.path.as_str(), e.kind, e.size)).collect();
+        let docs = got.iter().position(|g| g.0 == "docs").unwrap();
+        assert!(got.iter().position(|g| g.0 == "docs/deep/note.md").unwrap() > docs);
+        got.sort_by_key(|g| g.0);
         assert_eq!(
             got,
             [
-                ("hello.txt", EntryKind::File, 10),
                 ("docs", EntryKind::Dir, 0),
                 ("docs/deep", EntryKind::Dir, 0),
                 ("docs/deep/note.md", EntryKind::File, 17),
+                ("hello.txt", EntryKind::File, 10),
                 ("link", EntryKind::Symlink, 0),
             ]
         );
-        assert_eq!(l.entries[4].link.as_deref(), Some("hello.txt"));
-        assert_eq!(l.entries[0].mode, Some(0o644));
-        assert!(l.entries[0].mtime.unwrap() > 1_700_000_000);
+        let find = |p: &str| l.entries.iter().find(|e| e.path == p).unwrap();
+        assert_eq!(find("link").link.as_deref(), Some("hello.txt"));
+        assert_eq!(find("hello.txt").mode, Some(0o644));
+        assert!(find("hello.txt").mtime.unwrap() > 1_700_000_000);
         assert_eq!(l.meta.get("toc_checksum").and_then(|v| v.as_str()), Some("sha1"));
         assert_eq!(l.meta.get("signed").and_then(|v| v.as_bool()), Some(false));
         assert!(l.meta.contains_key("creation_time"));
@@ -265,8 +270,9 @@ mod tests {
         assert_eq!(detect(&bytes, "sample.pkg"), Some(Detected::Container(Kind::Xar)));
         let limits = Limits::default();
         let l = list(&mut Cursor::new(&bytes), Kind::Xar, 100, &limits).unwrap();
-        let paths: Vec<_> = l.entries.iter().map(|e| e.path.as_str()).collect();
-        assert_eq!(paths, ["Bom", "Payload", "PackageInfo"]);
+        let mut paths: Vec<_> = l.entries.iter().map(|e| e.path.as_str()).collect();
+        paths.sort_unstable();
+        assert_eq!(paths, ["Bom", "PackageInfo", "Payload"]);
         assert_eq!(l.meta.get("package_info").and_then(|v| v.as_bool()), Some(true));
         assert_eq!(l.meta.get("distribution").and_then(|v| v.as_bool()), Some(false));
         let m = read_member(&mut Cursor::new(&bytes), Kind::Xar, "PackageInfo", 1 << 16, &limits).unwrap();

@@ -128,10 +128,10 @@ fn layout(src: &mut dyn ReadSeek) -> anyhow::Result<(Header, u64)> {
 
 pub(crate) fn walk(src: &mut dyn ReadSeek, limits: &Limits, v: &mut dyn Visitor) -> anyhow::Result<()> {
     let (main, payload) = layout(src)?;
-    if let Some(format) = main.string(src, TAG_PAYLOADFORMAT)? {
-        if format != "cpio" {
-            anyhow::bail!("rpm: unsupported payload format {format:?}");
-        }
+    if let Some(format) = main.string(src, TAG_PAYLOADFORMAT)?
+        && format != "cpio"
+    {
+        anyhow::bail!("rpm: unsupported payload format {format:?}");
     }
     let compressor = main.string(src, TAG_PAYLOADCOMPRESSOR)?.unwrap_or_default();
     let total = src.seek(SeekFrom::End(0))?;
@@ -180,7 +180,7 @@ mod tests {
         let mut data: Vec<u8> = Vec::new();
         for &(tag, ty, val) in tags {
             if ty == TYPE_INT32 {
-                while data.len() % 4 != 0 {
+                while !data.len().is_multiple_of(4) {
                     data.push(0);
                 }
             }
@@ -202,7 +202,7 @@ mod tests {
         let mut out = LEAD_MAGIC.to_vec();
         out.resize(LEAD_LEN as usize, 0);
         out.extend(header(&[(1000, TYPE_INT32, &[0, 0, 0, 1]), (1004, TYPE_STRING, b"md5\0")]));
-        while out.len() % 8 != 0 {
+        while !out.len().is_multiple_of(8) {
             out.push(0);
         }
         out.extend(header(&[

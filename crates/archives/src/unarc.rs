@@ -67,10 +67,10 @@ pub(crate) fn walk(src: &mut dyn ReadSeek, kind: Kind, limits: &Limits, v: &mut 
                         io::Error::other(msg)
                     })
                 });
-                if let (Err(_), Some(ae)) = (&step, inner) {
-                    if is_password_error(&ae) {
-                        anyhow::bail!("{}: encrypted member; no password was given", e.path);
-                    }
+                if let (Err(_), Some(ae)) = (&step, inner)
+                    && is_password_error(&ae)
+                {
+                    anyhow::bail!("{}: encrypted member; no password was given", e.path);
                 }
                 step?
             }
