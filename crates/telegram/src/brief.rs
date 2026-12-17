@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use briefing::clauses::{self, Briefer, ChannelBrief, ClauseResult, Reply};
+use briefing::clauses::{self, ChannelBrief, ClauseResult, Reply};
 use briefing::{AnswerSource, BriefingStart, BriefingStep, BriefingSurface};
 use kameo::actor::ActorRef;
 
@@ -894,7 +894,7 @@ pub(crate) mod tests {
         use crate::TelegramConfig;
         use crate::api::Api;
         use crate::channel::tests::fixture_on;
-        use crate::poll::{self, Incoming};
+        use crate::poll;
 
         const TOKEN: &str = "123:TEST";
         const OGG: &[u8] = b"OggS\0fixture voice note: one allow two later";
