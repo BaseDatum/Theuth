@@ -79,14 +79,15 @@ impl Repo {
     pub fn open(root: &Path) -> anyhow::Result<Self> {
         // Isolated: no global/system config, no environment — the bundle's
         // history must not depend on the user's git setup.
-        let opts = gix::open::Options::isolated();
-        let inner = match gix::ThreadSafeRepository::open_opts(root, opts.clone()) {
+        // `open::Options` is not `Clone` (gix 0.91): build it for each call.
+        let opts = gix::open::Options::isolated;
+        let inner = match gix::ThreadSafeRepository::open_opts(root, opts()) {
             Ok(repo) => repo,
             Err(_) => gix::ThreadSafeRepository::init_opts(
                 root,
                 gix::create::Kind::WithWorktree,
                 gix::create::Options::default(),
-                opts,
+                opts(),
             )
             .with_context(|| format!("init knowledge repo at {}", root.display()))?,
         };
