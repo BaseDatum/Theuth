@@ -186,7 +186,8 @@ function SnapshotAlert({ peer, sync, from }: { peer: Peer; sync?: PeerSync; from
           style={pct === null ? undefined : { width: `${pct}%` }}
         />
       </div>
-      <span className="min-w-0 font-mono text-[11.5px] break-words text-fg-secondary tabular-nums">{line.left}</span>
+      {/* The title already says it stopped: the counts and when it started, then the last ack. */}
+      <span className="min-w-0 font-mono text-[11.5px] break-words text-fg-secondary tabular-nums">{failed ? line.left.replace(/^Stopped at /, '') : line.left}</span>
       {line.right && <span className="min-w-0 break-words text-fg-tertiary tabular-nums">{line.right}</span>}
       {failed && <span className="min-w-0 text-fg-tertiary">· retries by itself</span>}
     </div>
@@ -845,77 +846,84 @@ function NodeList({ s, focus, defaultOpen, onUnpair }: { s: MeshStatus; focus?: 
                       agent messaging between {s.self_name} and {v.name} is off on {s.self_name}
                     </p>
                   )}
-                  <div data-node-actions={v.id} className="flex min-w-0 flex-wrap items-center gap-2 border-t border-dashed border-border-subtle pt-3">
-                    {v.desktop.kind !== 'unavailable' ? (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        data-desktop-peer={v.id}
-                        aria-label={`View desktop on ${v.name}`}
-                        disabled={desktopPending.has(v.id)}
-                        onClick={() => openDesktop(v.id, v.name, v.isSelf, v.desktop)}
-                      >
-                        {desktopPending.has(v.id) ? <Loader2 className="animate-spin" /> : <Monitor aria-hidden="true" />}
-                        View desktop
-                      </Button>
-                    ) : (
-                      <span data-desktop-reason={v.id} className="inline-flex items-center gap-1.5 text-xs text-fg-tertiary" title={v.desktop.reason}>
-                        <Monitor className="size-3.5" aria-hidden="true" />
-                        <span>{v.desktop.reason}</span>
-                        {v.desktop.canPromptPermission && (
-                          <button
-                            type="button"
-                            data-desktop-prompt={v.id}
-                            disabled={desktopPending.has(v.id)}
-                            onClick={() => promptDesktopPermission(v.id, v.isSelf)}
-                            className="underline underline-offset-2 hover:text-foreground disabled:opacity-50"
-                          >
-                            Grant…
-                          </button>
-                        )}
-                      </span>
-                    )}
-                    <Tip tip={terminalTip}>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        data-terminal-peer={v.id}
-                        aria-label={`Open terminal on ${v.name}`}
-                        disabled={!v.reachable || terminalPending.has(v.id)}
-                        onClick={() => openTerminal(v.id, v.name)}
-                      >
-                        {terminalPending.has(v.id) ? <Loader2 className="animate-spin" /> : <Terminal aria-hidden="true" />}
-                        Open terminal
-                      </Button>
-                    </Tip>
-                    {showForce && (
-                      <Tip tip={forceTip}>
+                  {/* The actions bar spans the row (not the form's indent): buttons left, the messaging switch and ⋯ right, one line; narrow, they stack. */}
+                  <div
+                    data-node-actions={v.id}
+                    className="-ml-[2.75rem] flex min-w-0 items-center gap-3 border-t border-dashed border-border-subtle pt-3 @max-[600px]/settings:ml-0 @max-[600px]/settings:flex-col @max-[600px]/settings:items-stretch"
+                  >
+                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                      {v.desktop.kind !== 'unavailable' ? (
                         <Button
                           size="xs"
                           variant="outline"
-                          data-force-hub={v.id}
-                          aria-label={`Make ${v.name} hub now — promotes to prefer and hands over the hub lease`}
-                          title={forceTip}
-                          disabled={!v.reachable || !canForceHub || forcingId !== null}
-                          onClick={() => forceHub.mutate({ id: v.id, name: v.name })}
+                          data-desktop-peer={v.id}
+                          aria-label={`View desktop on ${v.name}`}
+                          disabled={desktopPending.has(v.id)}
+                          onClick={() => openDesktop(v.id, v.name, v.isSelf, v.desktop)}
                         >
-                          {forcingId === v.id ? <Loader2 className="animate-spin" /> : <Crown aria-hidden="true" />}
-                          Make hub now
+                          {desktopPending.has(v.id) ? <Loader2 className="animate-spin" /> : <Monitor aria-hidden="true" />}
+                          View desktop
+                        </Button>
+                      ) : (
+                        <span data-desktop-reason={v.id} className="inline-flex h-6 items-center gap-1.5 text-xs text-fg-tertiary" title={v.desktop.reason}>
+                          <Monitor className="size-3.5" aria-hidden="true" />
+                          {/* Nothing to do about it: the reason is the tooltip; one that can be granted is spelled out beside its Grant… */}
+                          <span className={v.desktop.canPromptPermission ? undefined : 'sr-only'}>{v.desktop.reason}</span>
+                          {v.desktop.canPromptPermission && (
+                            <button
+                              type="button"
+                              data-desktop-prompt={v.id}
+                              disabled={desktopPending.has(v.id)}
+                              onClick={() => promptDesktopPermission(v.id, v.isSelf)}
+                              className="underline underline-offset-2 hover:text-foreground disabled:opacity-50"
+                            >
+                              Grant…
+                            </button>
+                          )}
+                        </span>
+                      )}
+                      <Tip tip={terminalTip}>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          data-terminal-peer={v.id}
+                          aria-label={`Open terminal on ${v.name}`}
+                          disabled={!v.reachable || terminalPending.has(v.id)}
+                          onClick={() => openTerminal(v.id, v.name)}
+                        >
+                          {terminalPending.has(v.id) ? <Loader2 className="animate-spin" /> : <Terminal aria-hidden="true" />}
+                          Open terminal
                         </Button>
                       </Tip>
-                    )}
-                    {canLogs && (
-                      <Tip tip={logsTip}>
-                        <Button size="xs" variant="outline" data-logs-peer={v.id} aria-label={`View logs of ${v.name}`} disabled={!v.reachable} onClick={() => setLogsOf({ id: v.id, name: v.name, isSelf: v.isSelf })}>
-                          <FileText aria-hidden="true" />
-                          View logs
-                        </Button>
-                      </Tip>
-                    )}
+                      {showForce && (
+                        <Tip tip={forceTip}>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            data-force-hub={v.id}
+                            aria-label={`Make ${v.name} hub now — promotes to prefer and hands over the hub lease`}
+                            title={forceTip}
+                            disabled={!v.reachable || !canForceHub || forcingId !== null}
+                            onClick={() => forceHub.mutate({ id: v.id, name: v.name })}
+                          >
+                            {forcingId === v.id ? <Loader2 className="animate-spin" /> : <Crown aria-hidden="true" />}
+                            Make hub now
+                          </Button>
+                        </Tip>
+                      )}
+                      {canLogs && (
+                        <Tip tip={logsTip}>
+                          <Button size="xs" variant="outline" data-logs-peer={v.id} aria-label={`View logs of ${v.name}`} disabled={!v.reachable} onClick={() => setLogsOf({ id: v.id, name: v.name, isSelf: v.isSelf })}>
+                            <FileText aria-hidden="true" />
+                            View logs
+                          </Button>
+                        </Tip>
+                      )}
+                    </div>
                     {v.peer && (
-                      <span className="ml-auto flex shrink-0 items-center gap-2">
-                        <span className="text-[13px] whitespace-nowrap text-fg-secondary" title={`Applies locally on ${s.self_name}`}>
-                          Agents can message <span className="text-xs text-fg-tertiary">(from {s.self_name})</span>
+                      <span className="flex shrink-0 items-center gap-2 @max-[600px]/settings:justify-end">
+                        <span className="flex min-w-0 items-baseline gap-1 text-[13px] whitespace-nowrap text-fg-secondary" title={`Applies locally on ${s.self_name}`}>
+                          Agents can message <span className="max-w-[8rem] truncate text-xs text-fg-tertiary">(from {s.self_name})</span>
                         </span>
                         <Switch aria-label={`Agents can message ${v.name}`} checked={v.messaging} disabled={messaging.isPending} onCheckedChange={(on) => messaging.mutate({ id: v.id, on })} />
                         <PeerMenu peer={v.peer} onRename={() => setRenaming(v.id)} onUnpair={() => onUnpair(v.peer!)} />

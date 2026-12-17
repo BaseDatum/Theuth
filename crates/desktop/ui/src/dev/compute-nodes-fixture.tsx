@@ -3,6 +3,7 @@
 // `mesh_status`, `sessions_sync`, `node_update_status_all`, `desktop_status`, `engine_logs`); no socket is ever opened.
 // The mesh: 333 (this machine, hub, open), P50 (Windows over LAN), sky-cloud (a container whose history copy stopped),
 // a long-named build server with many harnesses, and xeus (offline 40 days). Size the window to see the narrow layout.
+import '@/openui-devtools-off' // first: OpenUI's dev Inspect bubble is not part of the app
 import '@/styles.css'
 import { RouterProvider, createMemoryHistory, createRootRoute, createRouter } from '@tanstack/react-router'
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -12,6 +13,7 @@ import { TabBand } from '@/components/nav/SectionBand'
 import { compute } from '@/components/settings/categories/compute'
 import { NodesTab } from '@/components/settings/ComputeNodes'
 import { UpdatesTab } from '@/components/settings/NodeUpdates'
+import { SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { type Api, METHODS, SUBSCRIPTIONS } from '@/rpc/bindings/client'
 import type { EngineStats, MeshStatus, Peer } from '@/rpc/bindings/method.nodes.output'
@@ -146,7 +148,7 @@ function Page() {
   const [tab, setTab] = useState(initial)
   return (
     <StoresProvider stores={st}>
-      <div className="@container/settings flex h-dvh min-w-0 flex-col bg-background text-foreground">
+      <div className="@container/settings flex h-dvh min-w-0 flex-1 flex-col bg-background text-foreground">
         <TabBand tabs={compute.tabs.map((t) => ({ id: t.id, label: t.label, icon: t.icon }))} value={tab} onValueChange={setTab} inset={false} />
         <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-[720px] px-4 pt-4 pb-8 md:px-6">{tab === 'updates' ? <UpdatesTab desktopApp /> : <NodesTab focus={null} defaultOpen={['333', 'sky']} />}</div>
@@ -184,7 +186,9 @@ if (query.get('measure') === '1') {
 const root = createRootRoute({
   component: () => (
     <TooltipProvider>
-      <Page />
+      <SidebarProvider>
+        <Page />
+      </SidebarProvider>
     </TooltipProvider>
   ),
 })

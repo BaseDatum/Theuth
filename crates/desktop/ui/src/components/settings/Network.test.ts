@@ -497,7 +497,8 @@ test('Nodes peer rows: failed strip with where it stopped, done line is quiet wi
   const { html } = await render(NODES())
   expect(html).toContain('Snapshot failed')
   const hhmm = `${String(new Date(failedAt).getHours()).padStart(2, '0')}:${String(new Date(failedAt).getMinutes()).padStart(2, '0')}`
-  expect(html).toContain(`Stopped at ${(410_000).toLocaleString()} of ~${(2_000_000).toLocaleString()} rows · started ${hhmm}`)
+  expect(html).toContain('History copy stopped')
+  expect(html).toContain(`>${(410_000).toLocaleString()} of ~${(2_000_000).toLocaleString()} rows · started ${hhmm}<`)
   expect(html).toContain('last ack 3m ago')
   expect(html).toContain(`History copied`)
   expect(html).toContain(`${(2_000_000).toLocaleString()} rows`)
