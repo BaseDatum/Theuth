@@ -280,8 +280,8 @@ bitwarden-sync = { git = "https://github.com/bitwarden/sdk-internal", rev = "2b0
 bitwarden-collections = { git = "https://github.com/bitwarden/sdk-internal", rev = "2b06afa3b3579af116cd60f83d65b9e411fd2a56" }
 bitwarden-crypto = { git = "https://github.com/bitwarden/sdk-internal", rev = "2b06afa3b3579af116cd60f83d65b9e411fd2a56", features = ["no-memory-hardening"] }
 bitwarden-api-api = { git = "https://github.com/bitwarden/sdk-internal", rev = "2b06afa3b3579af116cd60f83d65b9e411fd2a56" }
-brush-core = "0.5"
-brush-builtins = "0.2"
+brush-core = "0.6"
+brush-builtins = "0.3"
 # Client features for crates/tools; `server` + `transport-streamable-http-server` for crates/mcp-server (158 §12.2)
 # and the `t mcp` shim (crates/theuth adds `transport-io`). Features unify workspace-wide anyway.
 rmcp = { version = "3", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest", "server", "transport-streamable-http-server"] }
@@ -604,12 +604,12 @@ all = { level = "deny", priority = -1 }
 [patch.crates-io]
 # brush-core: `ExecutionParameters::on_spawn` hook reporting (pid, pgid) of every
 # spawned external command, so the shell tool can `killpg` orphans on timeout.
-# Branch `on-spawn-0.5` = tag brush-core-v0.5.0 + one commit. brush-parser is
-# patched to the same commit (identical to crates.io 0.4.0) because brush-core
+# Branch `on-spawn-0.6` = tag brush-core-v0.6.0 + one commit. brush-parser is
+# patched to the same commit (identical to crates.io 0.5.0) because brush-core
 # depends on it by path inside the fork; without this entry cargo would build two
 # brush-parser copies and brush-builtins' AST types would mismatch brush-core's.
-brush-core = { git = "https://github.com/skymoore/brush", branch = "on-spawn-0.5" }
-brush-parser = { git = "https://github.com/skymoore/brush", branch = "on-spawn-0.5" }
+brush-core = { git = "https://github.com/skymoore/brush", branch = "on-spawn-0.6" }
+brush-parser = { git = "https://github.com/skymoore/brush", branch = "on-spawn-0.6" }
 # iocraft: `TextInput.newline_modifiers` so a multiline input inserts a newline
 # only on Shift+Enter and leaves plain Enter to the parent (submit),
 # `TextInput.ignore_paste` so the owner, not the input, handles upstream's

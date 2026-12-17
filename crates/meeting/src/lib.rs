@@ -1559,7 +1559,7 @@ fn restore_plan(
 /// Test seam (194 R1): every `restore_session` call, by session.
 #[cfg(test)]
 static RESTORED: parking_lot::Mutex<Vec<(SessionId, Restore)>> =
-    parking_lot::const_mutex(Vec::new());
+    parking_lot::Mutex::new(Vec::new());
 
 /// 194 R1: put `session` back after its summary turn ([`restore_plan`]). Awaited by every
 /// exit that ends the summary — a queue failure, the turn's end, a withdrawal, the

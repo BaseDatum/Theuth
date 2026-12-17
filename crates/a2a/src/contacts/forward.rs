@@ -48,7 +48,7 @@ const VERSION: &str = "1.0";
 /// The plugin's context for the owner side, published at each start (as `reach::Gate` holds a
 /// `Weak<Ctx>`; a restarted plugin replaces it): `rpc`'s `a2a_forward` reaches the gate and the
 /// router through it, never through the a2a actor's mailbox.
-static OWNER_SIDE: parking_lot::Mutex<Weak<Ctx>> = parking_lot::const_mutex(Weak::new());
+static OWNER_SIDE: parking_lot::Mutex<Weak<Ctx>> = parking_lot::Mutex::new(Weak::new());
 
 /// Publish `c` as the owner side of `a2a_forward` (the plugin, at start).
 pub(crate) fn publish(c: &Arc<Ctx>) {
