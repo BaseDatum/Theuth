@@ -199,6 +199,7 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
         voice::VoiceEvent,
         #[cfg(feature = "talk")]
         talk::TalkEvent,
+        briefing::BriefingEvent,
         #[cfg(feature = "meeting")]
         meeting::MeetingEvent,
         #[cfg(feature = "meeting")]

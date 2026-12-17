@@ -47,6 +47,7 @@ search-providers = { workspace = true }
 update = { workspace = true }
 voice = { workspace = true }
 talk = { workspace = true, optional = true }
+briefing = { workspace = true }  # 248: `briefing.events` mirror
 meeting = { workspace = true, optional = true }
 mcp-server = { workspace = true }
 decision = { workspace = true }
