@@ -1,4 +1,5 @@
 //! Integration tests over real example files.
+#![cfg(feature = "plantuml")]
 
 mod common;
 
@@ -111,4 +112,18 @@ fn convert_and_diff() {
     assert_eq!(s["edges"]["added"][0]["to"], "Cache");
     check_png(&res, Some("before"));
     check_png(&res, Some("after"));
+}
+
+#[test]
+fn render_draws_package_boxes() {
+    let r = registry();
+    let f = fixture("class.puml");
+    let res = format(&r, &f).render(&ctx("puml-packages"), &f, &json!({})).unwrap();
+    let svg = svg_text(&res);
+    let layer = &svg[svg.find("<g class=\"clusters\">").expect("cluster layer")..];
+    // net > net.dummy nested, and util.
+    for label in [">net</text>", ">dummy</text>", ">util</text>"] {
+        assert!(layer.contains(label), "{label} missing");
+    }
+    check_png(&res, None);
 }

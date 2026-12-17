@@ -67,7 +67,7 @@ impl Backend for PlantUml {
         })?;
         if needs_graphviz(diagram.base().diagram_type) {
             let g = parse_inner(src);
-            return crate::dot::layout_dot(&styled(&g).to_dot()).map(|s| (s, false));
+            return crate::layout::layout_graph(&styled(&g)).map(|s| (s, false));
         }
         let src = src.to_string();
         let svg = guarded("plantuml render", move || plantuml_core::render(&src))?

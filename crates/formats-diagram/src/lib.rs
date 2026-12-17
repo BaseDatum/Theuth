@@ -4,25 +4,42 @@
 //! Every language plugs in through [`Backend`]; [`DiagramFormat`] implements the `formats::Format`
 //! operations on top of it, so inspect, query, render, convert and diff behave the same for all four.
 
+#![cfg_attr(
+    not(any(feature = "dot", feature = "mermaid", feature = "plantuml", feature = "d2")),
+    allow(dead_code, unused_imports)
+)]
+
 use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output, Registry};
 use serde_json::{Value, json};
 use std::path::Path;
 
+#[cfg(feature = "d2")]
 mod d2;
+#[cfg(feature = "dot")]
 mod dot;
+#[cfg(any(feature = "dot", feature = "plantuml"))]
+mod layout;
+#[cfg(feature = "mermaid")]
 mod mermaid;
 mod model;
+#[cfg(feature = "plantuml")]
 mod plantuml;
 mod theme;
 
 use model::Graph;
 
 /// Register the diagram formats.
+/// Each engine is behind its cargo feature (`dot`, `mermaid`, `plantuml`, `d2`; all on by default).
 pub fn register(reg: &mut Registry) {
+    #[cfg(feature = "dot")]
     reg.add(Box::new(DiagramFormat(dot::Dot)));
+    #[cfg(feature = "mermaid")]
     reg.add(Box::new(DiagramFormat(mermaid::Mermaid)));
+    #[cfg(feature = "plantuml")]
     reg.add(Box::new(DiagramFormat(plantuml::PlantUml)));
+    #[cfg(feature = "d2")]
     reg.add(Box::new(DiagramFormat(d2::D2)));
+    let _ = reg;
 }
 
 /// Render options shared by every language.

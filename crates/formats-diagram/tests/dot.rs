@@ -1,4 +1,5 @@
 //! Integration tests over real example files.
+#![cfg(feature = "dot")]
 
 mod common;
 
@@ -101,4 +102,19 @@ fn diff_structural_with_images() {
     assert_eq!(s["clusters"]["relabelled"][0]["after"], "process two");
     check_png(&res, Some("before"));
     check_png(&res, Some("after"));
+}
+
+#[test]
+fn render_draws_cluster_boxes() {
+    let r = registry();
+    let f = fixture("cluster.gv");
+    let res = format(&r, &f).render(&ctx("dot-clusters"), &f, &json!({})).unwrap();
+    let svg = svg_text(&res);
+    let layer = &svg[svg.find("<g class=\"clusters\">").expect("cluster layer")..];
+    assert_eq!(layer.matches("<rect").count() - layer[layer.find("</g>").unwrap()..].matches("<rect").count(), 2);
+    assert!(layer.contains(">process #1</text>") && layer.contains(">process #2</text>"));
+    // process #1 is style=filled, color=lightgrey; process #2 has color=blue.
+    assert!(layer.contains("fill=\"lightgrey\""), "{layer}");
+    assert!(layer.contains("stroke=\"blue\""), "{layer}");
+    check_png(&res, None);
 }
