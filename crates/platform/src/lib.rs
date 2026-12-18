@@ -20,6 +20,7 @@ pub mod target;
 pub mod text;
 pub mod time;
 pub mod version;
+pub mod wal;
 
 pub use process::{ProcessTree, Signal, TreeSample};
 pub use shell::{ShellKind, pty_command, shell};

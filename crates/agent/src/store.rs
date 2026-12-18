@@ -98,6 +98,10 @@ pub struct Store {
     /// On-disk database path (`None` for private `:memory:` stores), used to
     /// inspect `<path>-wal` size during periodic WAL maintenance.
     path: Option<PathBuf>,
+    /// UNF-25: reads every `wal_checkpoint` result of this file and warns when a
+    /// TRUNCATE reports busy or the WAL is oversize or keeps growing (`None`
+    /// on private stores).
+    wal_watch: Arc<parking_lot::Mutex<Option<platform::wal::WalWatch>>>,
     /// This engine's mesh id as `sessions.owner` spells it; `""` when opened
     /// without one (a lone engine: every `''` row is ours).
     me: Arc<str>,
@@ -847,6 +851,14 @@ const ROOT_HOPS: usize = 32;
 /// `model_calls.cache_write_5m_tokens` and `model_calls.cache_write_1h_tokens`.
 pub const SESSIONS_WIRE_SCHEMA: u32 = 106;
 
+/// The database's file name for WAL messages (`sessions.sqlite`).
+fn wal_label(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
 impl Store {
     /// Open (creating) the database in WAL mode and run migrations. Two
     /// pools on one file (68 §3): `write` holds exactly one connection that
@@ -861,6 +873,9 @@ impl Store {
     /// still owned by `''` (pre-68, or created while unknown) are backfilled
     /// to it; `None` keeps `''` and treats it as self.
     pub async fn open(path: &Path, engine: Option<mesh::EngineId>) -> anyhow::Result<Self> {
+        // UNF-25: a huge WAL makes this open (and the pool's first connections)
+        // slow enough to time out; say so in the log and startup.json first.
+        platform::wal::check_size(&wal_label(path), path);
         let opts = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true)
@@ -1012,6 +1027,10 @@ impl Store {
             session,
             private: false,
             path: Some(path.to_path_buf()),
+            wal_watch: Arc::new(parking_lot::Mutex::new(Some(platform::wal::WalWatch::new(
+                wal_label(path),
+                path,
+            )))),
             #[cfg(not(target_os = "ios"))]
             clock,
             me,
@@ -1094,6 +1113,7 @@ impl Store {
             session: Arc::new(Mutex::new(None)),
             private: true,
             path: None,
+            wal_watch: Arc::default(),
             me: Arc::from(""),
             #[cfg(not(target_os = "ios"))]
             tables: Arc::new(Vec::new()),
@@ -1173,14 +1193,32 @@ impl Store {
     /// main database file before OS suspension (e.g. iOS backgrounding).
     /// No-op on private in-memory stores.
     pub async fn wal_checkpoint_truncate(&self) -> anyhow::Result<()> {
-        if self.private {
-            return Ok(());
-        }
-        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-            .execute(&self.write)
-            .await
-            .context("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        self.wal_checkpoint(platform::wal::Mode::Truncate).await?;
         Ok(())
+    }
+
+    /// UNF-25: `PRAGMA wal_checkpoint(<mode>)` on the write connection, with its
+    /// `(busy, log, checkpointed)` row read instead of discarded: the store's
+    /// [`platform::wal::WalWatch`] logs it and warns (log and startup.json) on a
+    /// busy TRUNCATE or a WAL that is oversize or keeps growing. A busy result is
+    /// not an error: SQLite returns it after `busy_timeout` when a reader still
+    /// holds a snapshot. `None` on private in-memory stores.
+    pub async fn wal_checkpoint(
+        &self,
+        mode: platform::wal::Mode,
+    ) -> anyhow::Result<Option<platform::wal::Checkpoint>> {
+        if self.private {
+            return Ok(None);
+        }
+        let (busy, log, checkpointed): (i64, i64, i64) = sqlx::query_as(mode.pragma())
+            .fetch_one(&self.write)
+            .await
+            .context(mode.pragma())?;
+        let cp = platform::wal::Checkpoint::from_row(busy, log, checkpointed);
+        if let Some(watch) = self.wal_watch.lock().as_mut() {
+            watch.observe(mode, cp);
+        }
+        Ok(Some(cp))
     }
 
     /// Periodic WAL hygiene, incremental freelist reclamation, and query
@@ -1189,21 +1227,11 @@ impl Store {
         if self.private {
             return Ok(());
         }
-        sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
-            .execute(&self.write)
-            .await
-            .context("PRAGMA wal_checkpoint(PASSIVE)")?;
+        self.wal_checkpoint(platform::wal::Mode::Passive).await?;
         if let Some(path) = &self.path {
             const WAL_TRUNCATE_THRESHOLD: u64 = 64 * 1024 * 1024;
-            let mut wal = path.as_os_str().to_os_string();
-            wal.push("-wal");
-            if let Ok(meta) = std::fs::metadata(&wal)
-                && meta.len() > WAL_TRUNCATE_THRESHOLD
-            {
-                sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-                    .execute(&self.write)
-                    .await
-                    .context("PRAGMA wal_checkpoint(TRUNCATE)")?;
+            if platform::wal::wal_bytes(path).is_some_and(|n| n > WAL_TRUNCATE_THRESHOLD) {
+                self.wal_checkpoint(platform::wal::Mode::Truncate).await?;
             }
         }
         sqlx::query("PRAGMA incremental_vacuum(2000)")

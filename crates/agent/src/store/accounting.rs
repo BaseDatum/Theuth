@@ -1794,62 +1794,21 @@ impl Store {
             cls: i64,
             cache_read: i64,
         }
-        // Fast exit: only scan sessions that actually have at least one settled keep_warm call.
+        // UNF-25: the owners with a successful ping are found once (one index range
+        // over `kind = 'keep_warm'`); only their calls are read. The correlated
+        // `EXISTS` this replaces re-scanned an owner's whole call history for each of
+        // its calls — O(calls²) per session, 8.7 h on P50, whose desks hold 100k+ calls — and
+        // held one read snapshot the whole time, so no checkpoint could reset the WAL.
         let rows: Vec<RawCall> = match roots {
             Some([]) => return Ok(Vec::new()),
             Some(roots) => {
                 let roots_json = serde_json::to_string(roots).unwrap_or_default();
-                sqlx::query_as(
-                    "SELECT m.owner_id, c.root_id, \
-                            COALESCE(m.provider, '') AS provider, \
-                            COALESCE(m.requested_model, '') AS model, \
-                            m.kind, m.created_at, \
-                            CASE WHEN m.returned_nanos IS NOT NULL THEN 0 \
-                                 WHEN m.estimated_nanos IS NOT NULL THEN 2 ELSE 3 END AS cls, \
-                            COALESCE(m.cache_read_tokens, 0) AS cache_read \
-                     FROM cost_owners c \
-                     JOIN model_calls m ON m.owner_id = c.id \
-                     WHERE c.root_id IN (SELECT value FROM json_each(?1)) \
-                       AND m.status = 'settled' \
-                       AND m.kind IN ('round', 'keep_warm') \
-                       AND EXISTS ( \
-                           SELECT 1 FROM model_calls k \
-                           WHERE k.owner_id = m.owner_id \
-                             AND k.kind = 'keep_warm' \
-                             AND k.status = 'settled' \
-                             AND COALESCE(k.cache_read_tokens, 0) > 0 \
-                       ) \
-                     ORDER BY m.owner_id, m.created_at, m.call_id",
-                )
-                .bind(roots_json)
-                .fetch_all(&self.read)
-                .await?
+                sqlx::query_as(KEEP_WARM_ROWS_FOR_ROOTS)
+                    .bind(roots_json)
+                    .fetch_all(&self.read)
+                    .await?
             }
-            None => {
-                sqlx::query_as(
-                    "SELECT m.owner_id, c.root_id, \
-                            COALESCE(m.provider, '') AS provider, \
-                            COALESCE(m.requested_model, '') AS model, \
-                            m.kind, m.created_at, \
-                            CASE WHEN m.returned_nanos IS NOT NULL THEN 0 \
-                                 WHEN m.estimated_nanos IS NOT NULL THEN 2 ELSE 3 END AS cls, \
-                            COALESCE(m.cache_read_tokens, 0) AS cache_read \
-                     FROM cost_owners c \
-                     JOIN model_calls m ON m.owner_id = c.id \
-                     WHERE m.status = 'settled' \
-                       AND m.kind IN ('round', 'keep_warm') \
-                       AND EXISTS ( \
-                           SELECT 1 FROM model_calls k \
-                           WHERE k.owner_id = m.owner_id \
-                             AND k.kind = 'keep_warm' \
-                             AND k.status = 'settled' \
-                             AND COALESCE(k.cache_read_tokens, 0) > 0 \
-                       ) \
-                     ORDER BY m.owner_id, m.created_at, m.call_id",
-                )
-                .fetch_all(&self.read)
-                .await?
-            }
+            None => sqlx::query_as(KEEP_WARM_ROWS).fetch_all(&self.read).await?,
         };
 
         // 1-hour cache window + 5 min request/clock latency allowance.
@@ -2388,6 +2347,35 @@ pub(crate) struct NativeGroup {
     pub(crate) cache_write_1h: Option<i64>,
 }
 
+/// Select list and order shared by the two keep-warm reads below.
+macro_rules! keep_warm_rows {
+    ($root_filter:literal) => {
+        concat!(
+            "SELECT m.owner_id, c.root_id, \
+                    COALESCE(m.provider, '') AS provider, \
+                    COALESCE(m.requested_model, '') AS model, \
+                    m.kind, m.created_at, \
+                    CASE WHEN m.returned_nanos IS NOT NULL THEN 0 \
+                         WHEN m.estimated_nanos IS NOT NULL THEN 2 ELSE 3 END AS cls, \
+                    COALESCE(m.cache_read_tokens, 0) AS cache_read \
+             FROM (SELECT DISTINCT owner_id FROM model_calls \
+                   WHERE kind = 'keep_warm' AND status = 'settled' \
+                     AND cache_read_tokens > 0) w \
+             JOIN cost_owners c ON c.id = w.owner_id \
+             JOIN model_calls m ON m.owner_id = w.owner_id \
+             WHERE m.status = 'settled' AND m.kind IN ('round', 'keep_warm') ",
+            $root_filter,
+            " ORDER BY m.owner_id, m.created_at, m.call_id"
+        )
+    };
+}
+/// UNF-25: settled `round`/`keep_warm` calls of every owner with a successful
+/// (`cache_read_tokens > 0`) settled `keep_warm` ping, in per-owner time order.
+pub(crate) const KEEP_WARM_ROWS: &str = keep_warm_rows!("");
+/// [`KEEP_WARM_ROWS`] narrowed to the roots in the JSON array `?1`.
+pub(crate) const KEEP_WARM_ROWS_FOR_ROOTS: &str =
+    keep_warm_rows!("AND c.root_id IN (SELECT value FROM json_each(?1))");
+
 /// 01a25c7c-8688: one group of [`Store::cost_keep_warm_saved`].
 pub(crate) struct KeepWarmSavedRow {
     /// `YYYY-MM-DDTHH` (UTC) of the warm real turn.
@@ -2472,6 +2460,8 @@ pub(crate) struct CallRowOut {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
 
     async fn fresh() -> (Store, crate::TestDir) {
         let scratch = crate::test_dir("acct");
@@ -4145,5 +4135,221 @@ mod tests {
                 output_tokens: 15,
             })
         );
+    }
+
+    // ---- UNF-25: WAL checkpoints vs the cost cube's keep-warm read ----
+
+    /// The planner statistics of a real 20 GB store (333, 2026-12-18): ~55 calls
+    /// per owner, ~667 per `kind`. With them SQLite drives the old correlated
+    /// `EXISTS` through `model_calls_created (owner_id=?)`, the plan P50 ran.
+    const REAL_STATS: &str = "DELETE FROM sqlite_stat1; INSERT INTO sqlite_stat1 VALUES \
+        ('model_calls','model_calls_kind_created','254321 667 1'), \
+        ('model_calls','model_calls_created','254321 55 1'), \
+        ('model_calls','sqlite_autoindex_model_calls_1','254321 1'), \
+        ('cost_owners','sqlite_autoindex_cost_owners_1','1640 1'), \
+        ('cost_owners','cost_owners_root','1640 5');";
+
+    /// A store shaped like P50's: one desk owner with `calls` settled `round`
+    /// calls and no successful keep-warm ping (the old query read all of them for
+    /// nothing), one small owner with a ping, and the real planner statistics.
+    async fn desk_sized_store(calls: u32) -> (Store, crate::TestDir) {
+        let (store, dir) = fresh().await;
+        sqlx::query(
+            "INSERT INTO cost_owners (id, root_id, history_coverage) VALUES \
+             ('desk', 'desk', 'complete'), ('warm', 'warm', 'complete')",
+        )
+        .execute(&store.write)
+        .await
+        .unwrap();
+        sqlx::query(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1) \
+             INSERT INTO model_calls (call_id, owner_id, request_id, attempt, kind, status, \
+                 coverage, created_at, cache_read_tokens, returned_nanos, returned_currency) \
+             SELECT 'd' || i, 'desk', 'r' || i, 0, 'round', 'settled', 'complete', \
+                 printf('2026-12-18T%02d:%02d:%02dZ', (i / 3600) % 24, (i / 60) % 60, i % 60), \
+                 100, 1000, 'USD' FROM n",
+        )
+        .bind(calls)
+        .execute(&store.write)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO model_calls (call_id, owner_id, request_id, attempt, kind, status, \
+                 coverage, created_at, cache_read_tokens, returned_nanos, returned_currency) VALUES \
+             ('w1', 'warm', 'w1', 0, 'keep_warm', 'settled', 'complete', '2026-12-18T00:00:00Z', 900, 10, 'USD'), \
+             ('w2', 'warm', 'w2', 0, 'round', 'settled', 'complete', '2026-12-18T00:30:00Z', 800, 10, 'USD')",
+        )
+        .execute(&store.write)
+        .await
+        .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ANALYZE; {REAL_STATS} CREATE TABLE unf25_bump(x); DROP TABLE unf25_bump;"
+        )))
+        .execute(&store.write)
+        .await
+        .unwrap();
+        (store, dir)
+    }
+
+    /// UNF-25 root cause, pinned: with the real planner statistics the engine's
+    /// read connection runs the keep-warm reads without a per-row subquery over
+    /// `model_calls`. The correlated `EXISTS` it replaced planned as
+    /// `SEARCH k EXISTS USING INDEX model_calls_created (owner_id=?)` inside the
+    /// loop over every call: O(calls²) per owner, 8.7 h on P50.
+    #[tokio::test]
+    async fn keep_warm_reads_have_no_per_call_subquery() {
+        let (store, _dir) = desk_sized_store(100).await;
+        let mut conn = store.read.acquire().await.unwrap();
+        for (sql, roots) in [
+            (KEEP_WARM_ROWS, None),
+            (KEEP_WARM_ROWS_FOR_ROOTS, Some(r#"["desk"]"#)),
+        ] {
+            let mut q = sqlx::query_as::<_, (i64, i64, i64, String)>(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN QUERY PLAN {sql}"
+            )));
+            if let Some(r) = roots {
+                q = q.bind(r);
+            }
+            let plan: Vec<String> = q
+                .fetch_all(&mut *conn)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|p| p.3)
+                .collect();
+            assert!(
+                !plan
+                    .iter()
+                    .any(|d| d.contains("EXISTS") || d.contains("CORRELATED")),
+                "keep-warm read re-scans model_calls per call: {plan:?}"
+            );
+            // The calls are read once, by owner, only for owners with a ping.
+            assert!(
+                plan.iter()
+                    .any(|d| d.contains("USING INDEX model_calls_kind_created (kind=?)")),
+                "{plan:?}"
+            );
+        }
+        // And the answer is the same: only the warm owner's calls come back.
+        let rows = sqlx::query(KEEP_WARM_ROWS)
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+    }
+
+    /// UNF-25 mechanism: a reader holding a snapshot (what a long statement on
+    /// the read pool holds) makes `wal_checkpoint(TRUNCATE)` report busy — a
+    /// result row, not an error, which the old code discarded — and the WAL watch
+    /// turns it into a warning. Once the reader ends, the same checkpoint completes
+    /// and the WAL file is truncated.
+    #[tokio::test]
+    async fn truncate_checkpoint_reports_busy_while_a_reader_holds_a_snapshot() {
+        use platform::wal::{Checkpoint, Finding, Mode, WalWatch};
+        use sqlx::Connection as _;
+        let (store, _dir) = desk_sized_store(10).await;
+        let path = store.path.clone().unwrap();
+        // Connection 1: the reader, on the engine's read pool, mid-snapshot.
+        let mut reader = store.read.acquire().await.unwrap();
+        sqlx::query("BEGIN").execute(&mut *reader).await.unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM model_calls")
+            .fetch_one(&mut *reader)
+            .await
+            .unwrap();
+        assert_eq!(n, 12);
+        // A commit after the reader's snapshot: frames the reader does not see.
+        sqlx::query("UPDATE cost_owners SET revision = revision + 1")
+            .execute(&store.write)
+            .await
+            .unwrap();
+        // Connection 2: the checkpoint, without waiting (busy_timeout 0).
+        let mut ck = sqlx::SqliteConnection::connect_with(
+            &sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&path)
+                .busy_timeout(Duration::ZERO),
+        )
+        .await
+        .unwrap();
+        let (busy, log, done): (i64, i64, i64) = sqlx::query_as(Mode::Truncate.pragma())
+            .fetch_one(&mut ck)
+            .await
+            .unwrap();
+        let cp = Checkpoint::from_row(busy, log, done);
+        assert!(
+            cp.busy && !cp.complete(),
+            "a held snapshot must block TRUNCATE: {cp:?}"
+        );
+        let findings = WalWatch::new("sessions.sqlite", &path).observe(Mode::Truncate, cp);
+        assert!(
+            matches!(
+                findings.as_slice(),
+                [Finding::Busy {
+                    mode: Mode::Truncate,
+                    ..
+                }]
+            ),
+            "{findings:?}"
+        );
+        // The reader ends; the store's own checkpoint completes.
+        sqlx::query("COMMIT").execute(&mut *reader).await.unwrap();
+        drop(reader);
+        ck.close().await.unwrap();
+        let cp = store.wal_checkpoint(Mode::Truncate).await.unwrap().unwrap();
+        assert!(cp.complete(), "{cp:?}");
+        assert_eq!(platform::wal::wal_bytes(&path), Some(0));
+    }
+
+    /// UNF-25 end to end: while the cost cube's real readers run back to back on
+    /// a desk-sized owner, the store's `wal_checkpoint(TRUNCATE)` (5 s busy
+    /// timeout, as in the maintenance tick) completes every time and leaves an
+    /// empty WAL. Before the fix one keep-warm read outlived the busy timeout, so
+    /// the checkpoint reported busy and the WAL could never be reset.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn truncate_checkpoints_complete_while_the_cost_cube_reads() {
+        use platform::wal::Mode;
+        let (store, _dir) = desk_sized_store(12_000).await;
+        let path = store.path.clone().unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reads = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut readers = Vec::new();
+        for _ in 0..2 {
+            let (store, stop, reads) = (store.clone(), stop.clone(), reads.clone());
+            readers.push(tokio::spawn(async move {
+                let desk = vec!["desk".to_owned()];
+                while !stop.load(Ordering::Relaxed) {
+                    store.cost_keep_warm_saved(None, None).await.unwrap();
+                    store
+                        .cost_keep_warm_saved(Some(desk.as_slice()), None)
+                        .await
+                        .unwrap();
+                    store
+                        .cost_native(Some(desk.as_slice()), None)
+                        .await
+                        .unwrap();
+                    reads.fetch_add(1, Ordering::Relaxed);
+                }
+            }));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        for i in 0..4 {
+            sqlx::query("UPDATE cost_owners SET revision = ? WHERE id = 'warm'")
+                .bind(i)
+                .execute(&store.write)
+                .await
+                .unwrap();
+            let started = std::time::Instant::now();
+            let cp = store.wal_checkpoint(Mode::Truncate).await.unwrap().unwrap();
+            assert!(
+                cp.complete(),
+                "TRUNCATE {i} did not complete under the cube's readers after {:?}: {cp:?}",
+                started.elapsed()
+            );
+            assert_eq!(platform::wal::wal_bytes(&path), Some(0));
+        }
+        stop.store(true, Ordering::Relaxed);
+        for r in readers {
+            r.await.unwrap();
+        }
+        assert!(reads.load(Ordering::Relaxed) >= 2, "the readers ran");
     }
 }

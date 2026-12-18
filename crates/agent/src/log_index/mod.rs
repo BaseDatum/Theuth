@@ -178,6 +178,8 @@ impl LogIndex {
     }
 
     fn open_sync(path: PathBuf, sessions_db: PathBuf, cfg: LogConfig) -> Result<LogIndex> {
+        // UNF-25: a runaway log.sqlite-wal (2.6 GB on P50) is named at startup.
+        platform::wal::check_size("log.sqlite", &path);
         let path_str = path.to_string_lossy().into_owned();
         let swap_gate = SwapGate::new();
         let signal = Signal::new();

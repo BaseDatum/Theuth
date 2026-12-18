@@ -18,6 +18,8 @@ use serde_json::json;
 pub const FILE: &str = "startup.json";
 /// `done` keeps the last this many finished phases.
 const DONE_CAP: usize = 200;
+/// `warnings` keeps at most this many keys (the oldest goes).
+const WARNINGS_CAP: usize = 32;
 const HEARTBEAT: Duration = Duration::from_secs(1);
 
 static REPORTER: OnceLock<Reporter> = OnceLock::new();
@@ -82,6 +84,17 @@ pub fn scope(id: &str, label: &str) -> Scope<'static> {
     match REPORTER.get() {
         Some(r) => r.scope(id, label),
         None => Scope::none(),
+    }
+}
+
+/// UNF-25: a standing warning in `startup.json` (`warnings`, one entry per
+/// `key`, the newest `message` with its `at_ms` and a `count`), written now and
+/// kept for the rest of this boot — also after [`ready`] or [`failed`], so the
+/// desktop and a person reading the file see why a later start may be slow (a
+/// runaway WAL). Logging is the caller's job.
+pub fn warning(key: &str, message: &str) {
+    if let Some(r) = REPORTER.get() {
+        r.warning(key, message);
     }
 }
 
@@ -150,6 +163,13 @@ struct Done {
     ms: u64,
 }
 
+struct Warning {
+    key: String,
+    message: String,
+    at_ms: u64,
+    count: u64,
+}
+
 struct Inner {
     path: PathBuf,
     tmp: PathBuf,
@@ -162,6 +182,7 @@ struct Inner {
     scopes: Vec<ActiveScope>,
     done: VecDeque<Done>,
     error: Option<String>,
+    warnings: Vec<Warning>,
 }
 
 /// The reporter behind the free functions; one per boot.
@@ -223,6 +244,7 @@ impl Reporter {
             scopes: Vec::new(),
             done: VecDeque::new(),
             error: None,
+            warnings: Vec::new(),
         };
         inner.write();
         Reporter {
@@ -343,6 +365,28 @@ impl Reporter {
         g.error = Some(error.to_owned());
         g.write();
     }
+
+    /// Any state: warnings outlive startup. `seq` does not move (it tracks progress).
+    fn warning(&self, key: &str, message: &str) {
+        let mut g = self.lock();
+        let at_ms = now_ms();
+        if let Some(w) = g.warnings.iter_mut().find(|w| w.key == key) {
+            w.message = message.to_owned();
+            w.at_ms = at_ms;
+            w.count += 1;
+        } else {
+            if g.warnings.len() == WARNINGS_CAP {
+                g.warnings.remove(0);
+            }
+            g.warnings.push(Warning {
+                key: key.to_owned(),
+                message: message.to_owned(),
+                at_ms,
+                count: 1,
+            });
+        }
+        g.write();
+    }
 }
 
 impl Inner {
@@ -385,6 +429,7 @@ impl Inner {
             "step": step.map(|(n, of)| json!({"n": n, "of": of})),
             "done": self.done.iter().map(|d| json!({"phase": d.phase, "label": d.label, "ms": d.ms})).collect::<Vec<_>>(),
             "error": self.error,
+            "warnings": self.warnings.iter().map(|w| json!({"key": w.key, "message": w.message, "at_ms": w.at_ms, "count": w.count})).collect::<Vec<_>>(),
         })
     }
 
@@ -781,6 +826,29 @@ mod tests {
         assert_eq!(names, vec![FILE.to_owned()]);
         let v = read(&d);
         assert_eq!(v["step"], json!({"n": 2, "of": 2}));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn warnings_dedup_by_key_and_outlive_ready() {
+        let d = dir();
+        let r = Reporter::new(&d, Instant::now(), "lock", "Lock");
+        assert_eq!(read(&d)["warnings"], json!([]));
+        r.warning("wal:sessions.sqlite:oversize", "first");
+        r.ready();
+        r.warning("wal:sessions.sqlite:oversize", "second");
+        r.warning("wal:log.sqlite:busy", "other");
+        let v = read(&d);
+        assert_eq!(v["state"], "ready");
+        let w = v["warnings"].as_array().unwrap();
+        assert_eq!(w.len(), 2);
+        assert_eq!(w[0]["key"], "wal:sessions.sqlite:oversize");
+        assert_eq!(w[0]["message"], "second");
+        assert_eq!(w[0]["count"], 2);
+        assert_eq!(w[1]["key"], "wal:log.sqlite:busy");
+        let seq = v["seq"].clone();
+        r.warning("wal:log.sqlite:busy", "again");
+        assert_eq!(read(&d)["seq"], seq, "warnings do not move seq");
         let _ = std::fs::remove_dir_all(d);
     }
 

@@ -162,6 +162,7 @@ pub fn open_writer(path: &Path) -> Result<Connection> {
          PRAGMA synchronous = NORMAL;\n\
          PRAGMA temp_store = MEMORY;\n\
          PRAGMA cache_size = -64000;\n\
+         PRAGMA journal_size_limit = 67108864;\n\
          PRAGMA busy_timeout = 5000;",
     )
     .context("configure log index write pragmas")?;

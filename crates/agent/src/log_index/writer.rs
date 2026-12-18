@@ -492,6 +492,9 @@ struct WriterWorker {
     last_reconcile: Instant,
     reconcile_needed: bool,
     backfill_duty_pct: u32,
+    /// UNF-25: reads this file's checkpoint results and warns on a WAL that is
+    /// oversize or keeps growing.
+    wal_watch: platform::wal::WalWatch,
 }
 
 impl WriterWorker {
@@ -514,6 +517,7 @@ impl WriterWorker {
         };
 
         Self {
+            wal_watch: platform::wal::WalWatch::new("log.sqlite", init.path.clone()),
             path: init.path,
             sessions_db: init.sessions_db,
             cfg: init.cfg,
@@ -1481,7 +1485,21 @@ impl WriterWorker {
         }
         let now = chrono::Utc::now().to_rfc3339();
         schema::set_meta(conn, META_LAST_OPTIMIZE, &now)?;
-        let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        // UNF-25: read the result instead of discarding it (log.sqlite reached 2.6 GB on P50).
+        let mode = platform::wal::Mode::Passive;
+        match conn.query_row(mode.pragma(), [], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        }) {
+            Ok((busy, log, done)) => {
+                self.wal_watch
+                    .observe(mode, platform::wal::Checkpoint::from_row(busy, log, done));
+            }
+            Err(e) => tracing::debug!("log index: wal_checkpoint(PASSIVE): {e}"),
+        }
         self.rows_since_optimize = 0;
         Ok(())
     }
