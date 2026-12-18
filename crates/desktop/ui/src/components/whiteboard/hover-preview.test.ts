@@ -20,8 +20,16 @@ let doc: Y.Doc
 let store: WbStore
 const canvas = createRef<WhiteboardCanvasHandle>()
 
+const realSetTimeout = globalThis.setTimeout
+const realClearTimeout = globalThis.clearTimeout
+const origRaf = window.requestAnimationFrame
+const origCancelRaf = window.cancelAnimationFrame
+
 beforeEach(async () => {
   Element.prototype.setPointerCapture ??= () => {}
+  // jsdom 31's _renderingScheduler schedules rAF through setTimeout, so fake timers would freeze frames().
+  window.requestAnimationFrame = (cb) => realSetTimeout(() => cb(performance.now()), 0) as unknown as number
+  window.cancelAnimationFrame = (id) => realClearTimeout(id as unknown as ReturnType<typeof setTimeout>)
   el = document.createElement('div')
   document.body.append(el)
   doc = new Y.Doc()
@@ -36,6 +44,8 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.useRealTimers()
+  window.requestAnimationFrame = origRaf
+  window.cancelAnimationFrame = origCancelRaf
   act(() => root.unmount())
   el.remove()
   document.body.innerHTML = ''
@@ -115,7 +125,7 @@ describe('Pencil hover preview', () => {
     await hover('pen', 300, 250)
     expect(dot().hidden).toBe(false)
     expect(dot().style.boxShadow).toContain('inset')
-    expect(dot().style.background).toBe('transparent')
+    expect(dot().style.backgroundColor).toBe('transparent')
   })
 
   it('the mouse previews with an ink tool and not without one', async () => {

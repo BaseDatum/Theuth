@@ -1,0 +1,7 @@
+[package]
+name = "slides"
+version = "0.1.0"
+entrypoint = "lib.typ"
+authors = ["theuth"]
+license = "MIT"
+description = "16:9 slide decks with presenter notes, presentable in theuth."

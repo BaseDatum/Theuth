@@ -96,6 +96,7 @@ governor = "0.10.4"  # 210 §9.4
 sandbox = { path = "crates/sandbox" }  # make an engine: ssh installer / docker container → mesh peer (67 §13, 64 §4)
 archives = { path = "crates/archives" }
 artifact = { path = "crates/artifact" }
+typeset = { path = "crates/typeset" }  # 250: Typst display surfaces — compile to SVG pages, doc sessions, export
 app = { path = "crates/app" }  # interactive OpenUI apps: publish, app RPC, one-press tool bridge (46)
 secrets = { path = "crates/secrets" }  # secrets vault (37)
 update = { path = "crates/update" }  # self-update from the release bucket (39)
@@ -217,6 +218,12 @@ bzip2 = "0.6"
 zstd = "0.13"  # 232: terminal history raw.log.zst compression/decompression
 typst-pdf = "0.15"
 typst-render = "0.15"
+# 250 (typst surfaces): SVG pages for the UI, click-to-source, fonts + Universe package cache through typst-kit
+# (no `system-downloader`: its native-tls/openssl; `typeset` downloads through ureq/rustls, already in the tree).
+typst-svg = "0.15"
+typst-ide = "0.15"
+typst-kit = { version = "0.15", default-features = false }
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 resvg = "0.47"  # held at 0.47: typst-render/krilla-svg (typst 0.15, latest) require ^0.47; 0.49 would add a second resvg+usvg
 csv = "1.4"
 

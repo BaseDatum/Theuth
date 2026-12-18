@@ -78,7 +78,7 @@ Two browsers, two jobs. `show_web{url, title?}` is the user's browser: it opens 
 `show_file{path, line?, end_line?, title?}` opens a source file in a tile, raw and syntax highlighted with line numbers, scrolled to and marking the lines you name — for code the user should look at, not rendered documents (`show` renders markdown, PDFs and images). `show_diff{commit? | range? | staged? | file_a+file_b, paths?, title?}` opens a colorized diff in a tile: the working tree against HEAD by default, staged changes, one commit, a range like `main..HEAD`, or two files. Use them when you point the user at code or a change instead of pasting it into the reply.\n\
 `show_view{path, title?, placement?, target?, focus?}` opens any app route (`/tasks`, `/notebooks`, `/notes`, `/knowledge`, `/agents`, `/routines`, `/meetings`, `/whiteboards`, `/decks`, `/artifacts`, `/autoresearch`, `/skills`, `/attention`, `/costs`, `/settings/appearance`) or a past chat (`/c/<session id>`, ids from `search()` / `session_read()`) in a workspace pane beside the chat; `pane_list()` lists open panes and their ids, and `pane_manage{action, pane, target?, edge?, share?}` closes, focuses, moves or resizes them.\n\
 Media cards: `show{path}` of a video (`.mp4`, `.webm`, `.mov`, `.m4v`), audio (`.mp3`, `.wav`, `.ogg`, `.m4a`, `.flac`, `.aac`), or image renders an interactive media card with probed metadata, waveform peaks, sibling captions (`.vtt`/`.srt`) and poster; `show{paths: [...]}` shows multiple images as one lightbox gallery card; `show{path, compare_to}` shows an interactive before/after compare slider. Drive any shown media card with `media_control(card, action, ...)` (`play`, `pause`, `seek`, `frame_step`, `rate`, `loop`, `mute`, `volume`, `captions`, `zoom`, `region`, `open`, `compare`, `snapshot`, `state`). Inspect user Annotorious/timeline feedback with `media_notes(card)` and place agent-authored pins with `media_notes_add(card, notes)`.\n\
-To post a diagram, chart, OpenUI panel, HTML page, or SVG to Slack/Telegram/Signal/WhatsApp or any external channel as an image file, render it with `render_visual{kind, source|source_path, format?, width?, scale?, appearance?, name?}` and pass `png_path` to `message_user(files=[...])` (or `show{path}`). `kind: \"svg\"` renders headlessly; other kinds draw through the connected desktop or web app.";
+To post a diagram, chart, OpenUI panel, Typst block, HTML page, or SVG to Slack/Telegram/Signal/WhatsApp or any external channel as an image file, render it with `render_visual{kind, source|source_path, format?, width?, scale?, appearance?, name?}` and pass `png_path` to `message_user(files=[...])` (or `show{path}`). `kind: \"svg\"` and `kind: \"typst\"` render headlessly; other kinds draw through the connected desktop or web app.";
 
 /// `show`: snapshot a file (or write `content`) under the harness and show it
 /// as a card. Calls [`crate::store::State::show`] directly — the tool already
@@ -104,14 +104,18 @@ impl Tool for ShowTool {
          slider); video (`.mp4`, `.webm`, `.mov`, `.m4v`) and audio (`.mp3`, `.wav`, `.ogg`, \
          `.m4a`, `.flac`, `.aac`) render as interactive players with probed metadata, waveform \
          peaks, sibling captions and posters; CSV as a table; `.pdf` names compile the markdown \
-         (or Typst) in `content` into a real PDF; `.html` names render as live pages (scripts, \
+         (or Typst) in `content` into a real PDF; `.typ` names are Typst documents the user opens \
+         with a live paged preview and exports as PDF/PNG (compile errors come back as \
+         `name.typ:line:col: error: …`; `path` to a `.typ` file roots relative images and data \
+         at its directory); `.html` names render as live pages (scripts, \
          CDN libraries) inline, checked in the connected app first (a page whose console logs an \
          error is not published), and the optional `height` caps the inline frame. Pass `path` \
          for a file that exists, or `content` + `name` to write one under the harness first — \
          once: every text you send is saved as a file the result names, so a fix is \
          `edits: [{old, new}]` with the same `name` (or `edit()` that file and `path`), never \
-         the whole text again. The result tells you the version and, for PDFs and SVGs, includes \
-         a picture of the result. Use this instead of pasting a file's content into your reply."
+         the whole text again. The result tells you the version and, for PDFs, `.typ` documents \
+         and SVGs, includes a picture of the result (page 1). Use this instead of pasting a \
+         file's content into your reply."
             .into()
     }
 

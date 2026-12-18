@@ -128,3 +128,28 @@ test('a fixed, top-anchored surface defined in a stylesheet is rendered through 
   }
   expect(offenders).toEqual([])
 })
+
+test('MainShell pads SidebarInset once with safeChromeClass and no in-flow routed surface wraps itself in SafeChrome again', () => {
+  const mainShell = files.find((f) => f.rel === 'routes/-MainShell.tsx')
+  expect(mainShell?.src).toMatch(/<SidebarInset[^>]*safeChromeClass\(/)
+
+  const fixedClasses = new Set<string>()
+  for (const css of walk(SRC, '.css')) {
+    for (const cls of fixedCssClasses(readFileSync(css, 'utf8'))) fixedClasses.add(cls)
+  }
+
+  const offenders: string[] = []
+  for (const f of files) {
+    for (const m of f.src.matchAll(/<SafeChrome\b[\s\S]*?>/g)) {
+      const tag = m[0]
+      const isFixedInline = FIXED.test(tag) || INLINE_FIXED.test(tag)
+      const isFixedCss = [...fixedClasses].some((cls) => new RegExp(`['"\\s\`]${cls}['"\\s\`]`).test(tag))
+      if (!isFixedInline && !isFixedCss) {
+        offenders.push(
+          `${f.rel}: renders an in-flow <SafeChrome> without position:fixed; MainShell's SidebarInset already applies safe-area insets to routed pages, so an in-flow <SafeChrome> doubles the top/side inset`,
+        )
+      }
+    }
+  }
+  expect(offenders).toEqual([])
+})

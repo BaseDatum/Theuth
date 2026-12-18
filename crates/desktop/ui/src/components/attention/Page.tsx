@@ -16,7 +16,6 @@ import { useProfileOffers } from '@/components/profiles/queries'
 import { useInsideTile } from '@/components/tiles/tile-context'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { SafeChrome } from '@/components/ui/safe-chrome'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useSidebar } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -566,7 +565,7 @@ export function Page() {
   const detailOpen = Boolean(active) || pane !== 'attention'
 
   // T-815 Variant B: Unified full-width reading view on desktop, iPad, and phone — zero dead zone at 768–1023 px
-  // and full-page SafeChrome layout on phone (eliminating the auto-height bottom-sheet body collapse).
+  // (eliminating the auto-height bottom-sheet body collapse). Safe-area insets come once from MainShell's SidebarInset.
   if (detailOpen) {
     const stage =
       pane === 'chat' && search.chat ? (
@@ -583,36 +582,20 @@ export function Page() {
         <Outlet />
       )
 
-    if (mobile) {
-      return (
-        <ViewContext.Provider value={viewContextValue}>
-          <SafeChrome
-            as="article"
-            edges={['top', 'bottom', 'left', 'right']}
-            className="flex min-h-0 w-full max-w-full min-w-0 flex-1 flex-col overflow-hidden bg-background"
-          >
-            {stage}
-          </SafeChrome>
-        </ViewContext.Provider>
-      )
-    }
-
     return (
       <ViewContext.Provider value={viewContextValue}>
-        <article className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">{stage}</article>
+        <article className="flex min-h-0 w-full max-w-full min-w-0 flex-1 flex-col overflow-hidden bg-background">{stage}</article>
       </ViewContext.Provider>
     )
   }
 
-  // Design 248 §4.4: Phone queue layout — SafeChrome, three-segment lane control, full-width effort cards.
+  // Design 248 §4.4: Phone queue layout — three-segment lane control, full-width effort cards.
+  // MainShell's SidebarInset already applies the top/side safe-area insets (and PhoneStatusLine clears the bottom),
+  // so this routed article must not wrap itself in a second SafeChrome.
   if (mobile) {
     return (
       <ViewContext.Provider value={viewContextValue}>
-        <SafeChrome
-          as="article"
-          edges={['top', 'bottom', 'left', 'right']}
-          className="flex min-h-0 w-full max-w-full min-w-0 flex-1 flex-col overflow-x-hidden bg-background"
-        >
+        <article className="flex min-h-0 w-full max-w-full min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
           <header className="flex min-w-0 shrink-0 items-center gap-2 px-3.5 pt-2 pb-2">
             {!insideTile && <SidebarLead />}
             <h1 className="min-w-0 truncate text-[24px] leading-tight font-bold tracking-[-0.02em] text-foreground">Needs you</h1>
@@ -695,7 +678,7 @@ export function Page() {
               </div>
             )}
           </div>
-        </SafeChrome>
+        </article>
       </ViewContext.Provider>
     )
   }

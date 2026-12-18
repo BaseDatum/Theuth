@@ -433,7 +433,7 @@ async fn extract(a: &Artifact, pending: &mut Option<PendingSlot>) -> Result<Body
         (Kind::Image, _) => Body::Metadata("image: metadata only, not OCR'd"),
         (Kind::Video, _) => Body::Metadata("video: metadata only"),
         (Kind::Audio, _) => Body::Metadata("audio: metadata only"),
-        (Kind::Markdown | Kind::Text | Kind::Csv | Kind::Mermaid, _) => {
+        (Kind::Markdown | Kind::Text | Kind::Csv | Kind::Mermaid | Kind::Typst, _) => {
             utf8(&a.path, "content").await
         }
         (Kind::Html | Kind::Svg | Kind::App, _) => utf8(&a.path, "source").await,

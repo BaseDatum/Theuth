@@ -9,7 +9,9 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type * as Rpc from '@/lib/rpc'
 import { flush } from '@/components/settings/link-test-kit'
 import { ATTENTION_FIXTURE_NOW as NOW, design248Fixture } from '@/components/settings/attention-fixtures'
-import { SidebarProvider } from '@/components/ui/sidebar'
+import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
+import { safeChromeClass } from '@/components/ui/safe-chrome'
+import { clearancePx, insetAncestor, PHONE_LANDSCAPE, PHONE_PORTRAIT, setInsets } from '@/components/ui/safe-chrome-contract'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
 import { disconnected } from '@/rpc/discovery'
@@ -74,7 +76,18 @@ afterEach(async () => {
 async function mount(items: AttentionItem[]) {
   api.attention_list.mockResolvedValue(items)
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const top = createRootRoute({ component: () => h(TooltipProvider, null, h(SidebarProvider, null, h(Outlet))) })
+  const top = createRootRoute({
+    component: () =>
+      h(
+        TooltipProvider,
+        null,
+        h(
+          SidebarProvider,
+          null,
+          h(SidebarInset, { className: `min-h-0 overflow-hidden ${safeChromeClass(['top', 'right', 'left'])}` }, h(Outlet)),
+        ),
+      ),
+  })
   const attention = createRoute({ getParentRoute: () => top, path: '/attention', component: Page })
   const router = createRouter({ routeTree: top.addChildren([attention]), history: createMemoryHistory({ initialEntries: ['/attention'] }) })
   host = document.body.appendChild(document.createElement('div'))
@@ -133,8 +146,33 @@ test('same input produces identical lane-1 order on desktop and phone', async ()
   await mount(items)
   const phoneKeys = [...host.querySelectorAll('[data-effort-id]')].map((el) => el.getAttribute('data-effort-id'))
   expect(phoneKeys).toEqual(desktopKeys)
-  expect(host.querySelector('[data-safe-chrome]')).not.toBeNull()
   // Three-segment lane control on phone
   const tabs = [...host.querySelectorAll('[role="tab"]')].map((el) => el.textContent)
   expect(tabs).toEqual(['Stopped · 4', 'When you can · 3', 'Digest · 12'])
+})
+
+test.each([
+  ['portrait', PHONE_PORTRAIT],
+  ['landscape', PHONE_LANDSCAPE],
+] as const)('phone Inbox header applies the iOS top/side safe-area inset exactly once (%s)', async (_name, insets) => {
+  const prevContainer = document.documentElement.dataset.container
+  document.documentElement.dataset.container = 'ios'
+  const restore = setInsets(insets)
+  try {
+    mobileMock.value = true
+    await mount(design248Fixture(NOW))
+    const header = host.querySelector('header')!
+    expect(header).not.toBeNull()
+    expect(insetAncestor(header, 'top')?.getAttribute('data-slot')).toBe('sidebar-inset')
+    // Header has its own pt-2 (8px), not a second --safe-top; total inset-derived clearance must equal the single shell inset.
+    expect(clearancePx(header, 'top')).toBe(insets.top)
+    expect(clearancePx(header, 'left')).toBe(insets.left)
+    expect(clearancePx(header, 'right')).toBe(insets.right)
+    // Bottom inset is owned by PhoneStatusLine in MainShell, never stacked on the page article.
+    expect(clearancePx(header, 'bottom')).toBe(0)
+  } finally {
+    restore()
+    if (prevContainer === undefined) delete document.documentElement.dataset.container
+    else document.documentElement.dataset.container = prevContainer
+  }
 })

@@ -4893,6 +4893,27 @@
         assert!(lines.iter().any(|l| l == "let x = 1;"), "{lines:?}");
     }
 
+    /// 250 §4: the TUI draws no images, so a ```typst fence is its source in the code block
+    /// titled `typst`, every line kept verbatim.
+    #[test]
+    fn assistant_typst_fence_shows_its_source_titled_typst() {
+        let mut m = Model::new("m".into(), true);
+        let s = SessionId::new();
+        m.session = Some(s);
+        m.width = 80;
+        let body = "$ x = (-b plus.minus sqrt(b^2 - 4 a c)) / (2 a) $\n#table(columns: 2)[a][b]";
+        m.apply_agent(AgentEvent::TextDelta {
+            session: s,
+            turn: TurnId::new(),
+            text: format!("```typst\n{body}\n```\n").into(),
+        });
+        let lines = assistant_lines(&mut m);
+        assert_eq!(lines[0], "╭ typst", "{lines:?}");
+        for src in body.lines() {
+            assert!(lines.iter().any(|l| l == src), "{src} in {lines:?}");
+        }
+    }
+
     #[test]
     fn header_numbers() {
         assert_eq!(k(999), "999");

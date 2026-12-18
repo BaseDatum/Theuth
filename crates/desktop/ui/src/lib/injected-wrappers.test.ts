@@ -45,7 +45,7 @@ function rustFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     const p = join(dir, e.name)
     if (e.isDirectory()) return e.name === 'tests' ? [] : rustFiles(p)
-    return e.name.endsWith('.rs') && !/(^|_)tests?\.rs$/.test(e.name) ? [p] : []
+    return e.name.endsWith('.rs') && !/(^|_)(?:tests?|fixtures?)\.rs$/.test(e.name) ? [p] : []
   })
 }
 

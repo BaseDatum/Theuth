@@ -152,8 +152,8 @@ describe('the outline on desktop and iPad: a side panel beside the live canvas',
   it('opening and closing the panel keeps what was on screen in place: the view moves back by the panel width', async () => {
     await mount()
     const at = () => {
-      const m = /translate\((-?[\d.]+)px, ?(-?[\d.]+)px\) scale\(([\d.]+)\)/.exec(viewport())!
-      return { x: Number(m[1]), y: Number(m[2]), zoom: Number(m[3]) }
+      const m = /translate\((-?[\d.]+)px(?:, ?(-?[\d.]+)px)?\) scale\(([\d.]+)\)/.exec(viewport())!
+      return { x: Number(m[1]), y: Number(m[2] ?? 0), zoom: Number(m[3]) }
     }
     const before = at()
     await key('o')
@@ -231,8 +231,8 @@ describe('the outline on desktop and iPad: a side panel beside the live canvas',
     })
 
     const at = () => {
-      const m = /translate\((-?[\d.]+)px, ?(-?[\d.]+)px\) scale\(([\d.]+)\)/.exec(viewport())!
-      return { x: Number(m[1]), y: Number(m[2]), zoom: Number(m[3]) }
+      const m = /translate\((-?[\d.]+)px(?:, ?(-?[\d.]+)px)?\) scale\(([\d.]+)\)/.exec(viewport())!
+      return { x: Number(m[1]), y: Number(m[2] ?? 0), zoom: Number(m[3]) }
     }
     // `far` card is at x=3000, y=2000, w=220, h=150 → world center (3110, 2075).
     const farCenterScreenX = () => {

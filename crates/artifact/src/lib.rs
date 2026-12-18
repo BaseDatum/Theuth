@@ -16,12 +16,15 @@
 pub mod rpc_artifacts;
 /// Hub RPC methods and typed clients.
 pub mod rpc_hub;
+/// Typst display-surface RPC (250 §2), owner `typst`.
+pub mod rpc_typst;
 
 /// Assemble this plugin's RPC methods.
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
     rpc_core::merge_described([
         rpc_artifacts::rpc_module(server.clone()),
-        rpc_hub::rpc_module(server),
+        rpc_hub::rpc_module(server.clone()),
+        rpc_typst::rpc_module(server),
     ])
     .expect("artifact RPC composition")
 }
@@ -178,6 +181,8 @@ pub enum Kind {
     Model,
     /// `scene3d`: a 3D data visualization scene spec (design doc 236 §8.1).
     Scene,
+    /// `typ`: a Typst document, compiled to SVG pages in the app (design doc 250 §3).
+    Typst,
     /// Anything else: download only.
     File,
 }
@@ -200,6 +205,7 @@ impl Kind {
             Self::Mermaid => "mermaid",
             Self::Model => "model",
             Self::Scene => "scene",
+            Self::Typst => "typst",
             Self::File => "file",
         }
     }
@@ -221,6 +227,7 @@ impl Kind {
             Self::Mermaid,
             Self::Model,
             Self::Scene,
+            Self::Typst,
             Self::File,
         ]
         .into_iter()
@@ -1236,6 +1243,12 @@ impl runtime::Plugin for ArtifactPlugin {
             tracing::info!("artifact disabled by config");
             return Ok(());
         }
+        // 250: typeset's packages/templates live under the data dir; fonts as for PDFs.
+        typeset::configure(typeset::Config {
+            data_dir: Some(rt.data_dir.clone()),
+            font_dirs: cfg.fonts.clone(),
+            network: true,
+        });
         let state = match State::open(&rt.data_dir, rt.clone(), cfg.fonts).await {
             Ok(s) => Arc::new(s),
             Err(e) => {
@@ -1312,6 +1325,9 @@ impl runtime::Plugin for ArtifactPlugin {
                     .ask(::tools::RegisterTool(Arc::new(tools::ShowTool {
                         stores: stores.clone(),
                     })))
+                    .await;
+                let _ = reg
+                    .ask(::tools::RegisterTool(rpc_typst::tool()))
                     .await;
                 let _ = reg
                     .ask(::tools::RegisterTool(Arc::new(webview::ShowWebTool {

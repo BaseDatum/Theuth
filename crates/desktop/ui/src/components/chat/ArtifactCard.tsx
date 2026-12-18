@@ -81,6 +81,7 @@ import { showArtifact } from "@/components/tiles/open";
 import { toolCardFill } from "./tool-card";
 import { BinaryCardMeta } from "@/components/disasm/BinaryCardMeta";
 import { binaryClass } from "@/components/disasm/detect";
+import { TypstPageCount, TypstThumb } from "@/components/typst/TypstThumb";
 
 const LazyImageMediaCard = lazy(() =>
   import("@/components/media/image/ImageMediaCard").then((m) => ({
@@ -107,6 +108,7 @@ export const TEXT_KINDS: Record<Kind, boolean> = {
   mermaid: true,
   model: false,
   scene: false,
+  typst: true,
 };
 
 /** One lucide glyph per kind; the card slot, the explorer's thumbs and its kind chips share it. */
@@ -126,6 +128,7 @@ export const GLYPH: Record<Kind, typeof File> = {
   mermaid: Workflow,
   model: Box,
   scene: Box,
+  typst: FileText,
 };
 
 const fail = (e: unknown) =>
@@ -739,14 +742,32 @@ export const ArtifactCard = memo(function ArtifactCard({
       <Frame
         name={tool.name}
         extra={source}
-        slot={<Preview a={artifact} text={text} />}
+        slot={
+          // 250 §7: a `.typ` without the engine's preview PNG compiles its source for the page-1 thumbnail.
+          artifact.kind === "typst" && !artifact.preview ? (
+            <TypstThumb
+              id={artifact.id}
+              source={text}
+              fallback={<Preview a={artifact} text={text} />}
+              className="h-[72px] w-14 shrink-0 overflow-hidden rounded-lg bg-white"
+            />
+          ) : (
+            <Preview a={artifact} text={text} />
+          )
+        }
         onClick={open}
       >
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
             <div className="truncate font-medium">{artifact.title}</div>
             <div className="truncate text-xs text-fg-secondary">
-              {metaLine(artifact, rows)}
+              {artifact.kind === "typst" && artifact.pages == null ? (
+                <TypstPageCount id={artifact.id} source={text}>
+                  {(pages) => metaLine({ ...artifact, pages }, rows)}
+                </TypstPageCount>
+              ) : (
+                metaLine(artifact, rows)
+              )}
             </div>
             {artifact.kind === "file" && binaryClass(artifact.name, artifact.mime) !== "no" && (
               <BinaryCardMeta session={artifact.session} path={artifact.path} />

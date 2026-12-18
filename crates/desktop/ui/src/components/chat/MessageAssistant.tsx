@@ -26,6 +26,7 @@ import { CitationLink, CitationsProvider, References } from './Citations'
 import { openContextPicker } from './ContextPicker'
 import { requestFollowBottom } from './follow'
 import { MermaidFence } from './Mermaid'
+import { TypstFence } from './TypstBlock'
 import { Model3dFence } from './Model3dFence'
 import { Reserve } from './Reserve'
 import { RemovedFence, ShakeFenceContext, pieceOf, shakeFences } from './ShakeFence'
@@ -38,9 +39,10 @@ import { CELL_LANGUAGES, CellFence, CellOrdinals, EMPTY_CELL_ORDINALS, cellOrdin
 import { FenceText } from './disclosure'
 
 // Module scope: a new object per render would re-initialise the highlighter.
-// `json-render`, `mermaid` and `openui` fences use streamdown's `plugins.renderers` (matched by language before the
+// `json-render`, `mermaid`, `openui` and `typst` fences use streamdown's `plugins.renderers` (matched by language before the
 // built-in code block), so no `components.code` override is needed and every other language keeps the `@streamdown/code`
-// renderer. Mermaid itself is configured in `Mermaid.tsx` (30 §11) and rendered there, not by streamdown.
+// renderer. Mermaid itself is configured in `Mermaid.tsx` (30 §11) and rendered there, not by streamdown; typst is
+// typeset by the engine (`TypstBlock.tsx`, 250 §4).
 export const plugins: PluginConfig = {
   code,
   renderers: [
@@ -48,6 +50,7 @@ export const plugins: PluginConfig = {
     { language: 'mermaid', component: MermaidFence },
     { language: 'openui', component: OpenUIFence },
     { language: 'model3d', component: Model3dFence },
+    { language: 'typst', component: TypstFence },
   ],
 }
 /** 171 §4.1: assistant replies only add `CellFence` for shell and python fences; every other surface keeps `plugins`.

@@ -29,6 +29,7 @@ computer = { workspace = true, optional = true }
 search-providers = { workspace = true }
 agent = { workspace = true }
 surface = { workspace = true }
+typeset = { workspace = true }  # 250: the `typst` skill and starter templates written by first_run
 rpc = { workspace = true }
 rpc-compose = { workspace = true }
 rpc-core = { workspace = true }
