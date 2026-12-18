@@ -24,7 +24,6 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { SidebarMenuAction, useOptionalSidebar } from '@/components/ui/sidebar'
 import { Switch } from '@/components/ui/switch'
@@ -48,7 +47,7 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { isHarnessSession, sessionCaps } from '@/lib/sessionCaps'
 import type { EntryInfo } from '@/rpc/bindings/method.agent.output'
 import { cn } from '@/lib/utils'
-import { type Engine, LOCAL, useEngines } from '@/link/engines'
+import { LOCAL, useEngines } from '@/link/engines'
 import type { EndlessConfig, MemoryMode, Project } from "@/rpc/bindings/method.agent.output"
 import type { EngineClass } from "@/rpc/bindings/method.nodes.output"
 import type { MeshStatus } from "@/rpc/bindings/method.nodes.output"
@@ -1148,105 +1147,6 @@ export function MachineBar({
   )
 }
 
-/** Paired meshes reachable from this device (`kind === 'mesh'` and `pairedAt > 0`). */
-export const pairedMeshesOf = (engines: readonly Engine[]): Engine[] =>
-  engines.filter((e) => e.kind === 'mesh' && e.pairedAt > 0)
-
-/**
- * Shape A multi-mesh scoping: when starting a non-private chat on the local engine (`active === LOCAL`) and the
- * device is paired with more than one mesh, the user must explicitly choose which mesh the chat belongs to (or
- * "This device only", stored as `mesh_id: null`) before sending.
- */
-export function meshChoiceRequired(
-  active: string,
-  engines: readonly Engine[],
-  priv: boolean,
-  meshId: string | null | undefined,
-): boolean {
-  if (active !== LOCAL || priv) return false
-  const paired = pairedMeshesOf(engines)
-  if (paired.length <= 1) return false
-  if (meshId === undefined) return true
-  return meshId !== null && !paired.some((m) => m.id === meshId)
-}
-
-/**
- * Shape A multi-mesh picker: shown on `active === LOCAL` only when more than one mesh is paired. Lets the user scope
- * the new on-device chat to a specific paired mesh (`mesh_id: id`) or keep it device-only (`mesh_id: null`).
- */
-export function MeshBar({ priv, active: activeProp, engines: enginesProp, meshId: meshIdProp }: { priv: boolean; active?: string; engines?: readonly Engine[]; meshId?: string | null }) {
-  const storeActive = useEngines((s) => s.active)
-  const storeEngines = useEngines((s) => s.engines)
-  const storeMeshId = useDrafts((s) => s.settings.create?.mesh_id)
-  const active = activeProp ?? storeActive
-  const engines = enginesProp ?? storeEngines
-  const meshId = meshIdProp !== undefined ? meshIdProp : storeMeshId
-  const setCreate = useDrafts((s) => s.setCreate)
-  const mobile = useIsMobile()
-  const [menu, setMenu] = useState(false)
-  const mid = useId()
-  const paired = pairedMeshesOf(engines)
-  const stale = typeof meshId === 'string' && !paired.some((m) => m.id === meshId)
-  useEffect(() => {
-    if (stale) setCreate({ mesh_id: undefined })
-  }, [stale, setCreate])
-  if (active !== LOCAL || paired.length <= 1) return null
-  const chosen = typeof meshId === 'string' ? paired.find((m) => m.id === meshId) : undefined
-  const label = meshId === null ? 'This device only' : chosen ? (chosen.meshName ?? chosen.name) : 'Choose mesh…'
-  const unchosen = !priv && meshId !== null && !chosen
-  const triggerBtn = (
-    <Button
-      id={mid}
-      variant="outline"
-      size="sm"
-      disabled={priv}
-      title={priv ? 'A private chat stays on this device' : undefined}
-      aria-label={`Mesh: ${label}`}
-      className={cn('touch-manipulation pointer-coarse:min-h-10', unchosen && 'border-fg-accent/50 text-foreground')}
-    >
-      {label}
-      <ChevronDown className="size-4" aria-hidden="true" />
-    </Button>
-  )
-  const items = (
-    <>
-      {paired.map((m) => {
-        const name = m.meshName ?? m.name
-        return (
-          <PickerItem key={m.id} onSelect={() => setCreate({ mesh_id: m.id })}>
-            <span className="min-w-0 flex-1 truncate">{name}</span>
-            {meshId === m.id && <Check className="size-3.5" aria-hidden="true" />}
-          </PickerItem>
-        )
-      })}
-      <PickerSeparator />
-      <PickerItem onSelect={() => setCreate({ mesh_id: null })}>
-        <span className="min-w-0 flex-1 truncate">This device only</span>
-        {meshId === null && <Check className="size-3.5" aria-hidden="true" />}
-      </PickerItem>
-    </>
-  )
-  return (
-    <div className="flex min-w-0 items-center gap-2">
-      <Label htmlFor={mid} className="text-fg-secondary">
-        Mesh
-      </Label>
-      {mobile ? (
-        <PickerBottomSheet open={menu} onOpenChange={setMenu} title="Mesh" description="Choose which mesh this chat belongs to" trigger={triggerBtn}>
-          {items}
-        </PickerBottomSheet>
-      ) : (
-        <DropdownMenu open={menu} onOpenChange={setMenu}>
-          <DropdownMenuTrigger asChild>{triggerBtn}</DropdownMenuTrigger>
-          <DropdownMenuContent side="top" align="center" collisionPadding={8} className="w-[min(18rem,calc(100vw-2rem))] max-w-[calc(100vw-1rem)]">
-            <div className="max-h-[min(20rem,calc(var(--visible-band,100dvh)-10rem))] overflow-y-auto">{items}</div>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
-    </div>
-  )
-}
-
 /**
  * The new-chat body shared by the `/new` route and a draft pane: header, prompt, composer, create options.
  * Nothing exists until the first send's `new_session` / `create_session` reply (`openDraftSession`) names the session.
@@ -1278,7 +1178,6 @@ export function NewChat({
   const activeLens = useActiveLens()
   const archivedProjects = useArchivedProjectNames()
   const active = useEngines((s) => s.active)
-  const engines = useEngines((s) => s.engines)
   const create = useDrafts((s) => s.settings.create)
   const setCreate = useDrafts((s) => s.setCreate)
   const harness = isHarnessSession(create?.harness) ? create!.harness!.trim() : null
@@ -1292,10 +1191,6 @@ export function NewChat({
     create && 'project' in create
       ? (create.project ?? null)
       : (preset ?? spaceDefaultProject)
-  const pairedMeshes = pairedMeshesOf(engines)
-  const rawMeshId = create?.mesh_id
-  const meshId = active === LOCAL && !priv && pairedMeshes.length > 1 ? rawMeshId : undefined
-  const needsMeshChoice = meshChoiceRequired(active, engines, priv, rawMeshId)
   const { data: mesh } = useMesh()
   const { byPeer } = usePeerSync()
   const targetEngine = useDraftTarget((s) => s.engine)
@@ -1324,8 +1219,7 @@ export function NewChat({
     harness,
     ...(create?.environments !== undefined ? { environments: create.environments } : {}),
     ...(profiles ? { profiles } : {}),
-    ...(meshId !== undefined ? { meshId } : {}),
-    ...(needsMeshChoice ? { needsMeshChoice: true } : {}),
+    ...(active === LOCAL ? { meshId: null } : {}),
     ...(syncingNote ? { waitingReason: syncingNote } : {}),
   }
   return (
@@ -1360,7 +1254,6 @@ export function NewChat({
             <>
               <HarnessBar harness={harness} />
               <MachineBar priv={priv} />
-              <MeshBar priv={priv} />
             </>
           }
         />

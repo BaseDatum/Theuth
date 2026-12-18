@@ -87,3 +87,31 @@ test('hydrate: rows persisted before 69 get kind engine; a mesh row keeps its ki
     vi.doUnmock('./idb')
   }
 })
+
+test('hydrate safely ignores a legacy lastMesh field in IndexedDB and never stores or exposes lastMesh', async () => {
+  const m1 = { id: 'm1', name: 'Main Hub', kind: 'mesh' as const, meshName: 'Main', relayHost: 'relay.test', secure: true, pairedAt: 1, lastSeen: 1, order: 0 }
+  const m2 = { id: 'm2', name: 'Work Hub', kind: 'mesh' as const, meshName: 'Work', relayHost: 'relay.test', secure: true, pairedAt: 2, lastSeen: 2, order: 1 }
+  const put = vi.fn(() => Promise.resolve())
+  vi.doMock('./idb', () => ({
+    idbGet: () => Promise.resolve({ harnesses: [m1, m2], active: 'local', lastMesh: 'm2' }),
+    idbPut: put,
+  }))
+  try {
+    const m = await load(UA.iphone, true, 5)
+    await m.hydrateEngines()
+    const s = m.useEngines.getState()
+    expect(s.active).toBe(m.LOCAL)
+    expect(s.engines.map((h) => h.id)).toEqual(['m1', 'm2'])
+    expect('lastMesh' in s).toBe(false)
+
+    s.setActive('m2')
+    s.setActive(m.LOCAL)
+    expect('lastMesh' in m.useEngines.getState()).toBe(false)
+    expect(put).toHaveBeenCalled()
+    for (const call of put.mock.calls as unknown[][]) {
+      expect(call[2]).not.toHaveProperty('lastMesh')
+    }
+  } finally {
+    vi.doUnmock('./idb')
+  }
+})
