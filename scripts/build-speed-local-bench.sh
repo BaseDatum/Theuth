@@ -15,7 +15,8 @@
 #
 # The sccache rows use a private cache directory and server port under BENCH_ROOT, so they neither read
 # nor fill the real ~/Library/Caches/theuth-sccache (justfile) and never touch a running server.
-# Results: a table on stdout and BENCH_ROOT/results.tsv.
+# Results: a table on stdout and BENCH_ROOT/results.tsv. `units` counts cargo's "Compiling" lines, which include
+# units sccache served; rust_hits/rust_misses are sccache's (build scripts, proc-macros and bins are never cached).
 #
 # Environment:
 #   BENCH_REF       commit to build (default HEAD of this checkout)
@@ -85,7 +86,7 @@ trap cleanup EXIT
 log "ref $REF, crate $CRATE, $JOBS jobs, scratch $ROOT"
 git -C "$REPO" worktree add --detach "$WT_A" "$REF" >/dev/null 2>&1
 git -C "$REPO" worktree add --detach "$WT_B" "$REF" >/dev/null 2>&1
-printf 'row\tworktree\twall_s\tcompiled\trust_hits\trust_misses\ttarget\n' >"$RESULTS"
+printf 'row\tworktree\twall_s\tunits\trust_hits\trust_misses\ttarget\n' >"$RESULTS"
 
 # run <row> <worktree dir> <target dir> <mode: plain|sccache|mbx>
 run() {
@@ -102,7 +103,7 @@ run() {
         sccache)
             envs+=("RUSTC_WRAPPER=$SCCACHE" "CMAKE_C_COMPILER_LAUNCHER=$SCCACHE" "CMAKE_CXX_COMPILER_LAUNCHER=$SCCACHE"
                 "SCCACHE_BASEDIRS=$wt" "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH")
-            "$SCCACHE" --zero-stats >/dev/null
+            "$SCCACHE" --zero-stats >/dev/null 2>&1
             ;;
         mbx)
             # The shim must win on PATH and must not see a wrapper (mbx defers to RUSTC_WRAPPER).
@@ -148,4 +149,4 @@ fi
 echo
 echo "crate $CRATE at $(git -C "$REPO" rev-parse --short "$REF"), CARGO_BUILD_JOBS=$JOBS, $(rustc -V 2>/dev/null)${SCCACHE:+, $("$SCCACHE" --version)}"
 column -t -s $'\t' "$RESULTS"
-[ "${KEEP:-0}" = "1" ] && echo "results: $RESULTS"
+if [ "${KEEP:-0}" = "1" ]; then echo "results: $RESULTS"; fi

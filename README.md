@@ -179,6 +179,7 @@ Deep dives: [`docs/design/00-architecture.md`](docs/design/00-architecture.md) Â
 - **Rust** stable toolchain ([`rust-toolchain.toml`](rust-toolchain.toml), Edition 2024) and [`just`](https://github.com/casey/just)
 - **Native build tools** for the embedded browser's BoringSSL: `cmake`, `clang` / `libclang`, `llvm-objcopy`, `llvm-nm` (`brew install cmake llvm` on macOS; `apt install cmake clang libclang-dev` on Debian/Ubuntu)
 - **Network** on the first build to fetch the prebuilt V8 archive (or set `RUSTY_V8_ARCHIVE` to build offline)
+- **`sccache`** 0.21+ (optional; `brew install sccache` or `cargo install sccache --locked`): `just` recipes then share compiled crates across every checkout and worktree ([docs/build-cache.md](docs/build-cache.md))
 - **`bun`** (`brew install oven-sh/bun/bun`) â€” required only for the desktop UI and rebuilding committed JS bundles (`just apps-bundle`, `just documents-bundle`); installed `t` binaries need neither Node nor Bun at runtime
 
 ### Common `just` Recipes
