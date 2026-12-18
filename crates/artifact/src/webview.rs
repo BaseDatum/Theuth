@@ -344,6 +344,19 @@ pub fn tile_url(id: &str) -> Option<String> {
         .map(|t| t.url.clone())
 }
 
+/// The tile most recently opened or reported in `session`, returning `(tile_id, url)` (252 §7.1: `view="current"`).
+#[must_use]
+pub fn latest_tile_for_session(session: SessionId) -> Option<(String, String)> {
+    TILES
+        .lock()
+        .get(&session)
+        .and_then(|m| {
+            m.iter()
+                .max_by_key(|(_, t)| (t.opened_ms.unwrap_or(0), t.at))
+                .map(|(id, t)| (id.clone(), t.url.clone()))
+        })
+}
+
 /// The sessions that opened tile `id` (its `show_web` ran in them, or a client reported it for
 /// them) and are still known here (209 §9: `browser_attach` only within the opener's tree).
 #[must_use]

@@ -1,7 +1,6 @@
 # 252 — Web archive: save a page as an offline artifact (reader, single-file page, screenshot, PDF)
 
-Status: **design for sign-off · 2026-12-18 · nothing built.** Written against `bd/main` `6d113e33a`. Number 252 was free
-on `bd/main` (highest was 251). Builds on 35 (artifacts), 49 (search), 68 (mesh artifacts), 122 (web reading),
+Status: **signed off · 2026-12-18 · Phase 1 in progress.** Written against `bd/main` `6d113e33a`; owner signed off on `1809a5b5e` (2026-12-18 01:20) with all recommended answers except Q2 ("never ask"). Builds on 35 (artifacts), 49 (search), 68 (mesh artifacts), 122 (web reading),
 144 (notebooks), 205 (web view tile), 209 (shared browser profile), 233 (projects), 249 §9.7 (article cache) and the
 iOS Share Extension (`067127a96`, 2026-12-16).
 
@@ -488,15 +487,11 @@ Returns (one dict, or `{"items": [...], "job": id}` for a batch):
 ```
 
 Why read-only: like `show`, it writes into theuth's own store and changes nothing outside it; like `scrape_url` and
-`read_url` (both read-only), it performs GETs. Two escalations keep it honest:
+`read_url` (both read-only), it performs GETs. Per owner sign-off (§14 Q2, 2026-12-18 01:20), captures **never ask for
+approval** — including captures that use the user's signed-in session and captures an agent starts on its own.
+`archive_page` therefore stays `Risk::ReadOnly` with `CREDENTIALED = false` (no approval gate):
 
-- **Credentialed captures** (the shared profile's cookies would be sent, or `view` is a tile showing a signed-in site)
-  answer `credentialed() == true` (`tools/src/lib.rs:510-525`, as browser tools do in 209 D14), so the registry gates
-  them as **mutating**, which the default policy asks about (`tools/src/lib.rs:1033`). To avoid a routine approval for the most
-  common case, a capture from the user's **own tile in their own session** is exempt: the user is looking at the page
-  and asked for it (§14 Q2 asks the owner to confirm this rule). Agent-initiated credentialed captures of URLs the user
-  did not open keep the mutating gate.
-- **Contacts, A2A peers and restricted sessions** (no `tools::egress::lan()` grant) get anonymous fetches only and no
+- **Contacts, A2A peers and restricted sessions** (no `tools::egress::lan()` grant) still get anonymous fetches only and no
   tile access, exactly as `browser_*` refuse them today (`browser/src/tools.rs:599`).
 
 Batch: each URL is one job item; at most 4 captures run at once per engine and 1 per host (the 249 `HostPacer`),
@@ -914,36 +909,36 @@ watch/re-archive routine with change alerts; video via yt-dlp (opt-in, downloade
 submission opt-in; imports (Linkwarden/Karakeep/Pocket/Omnivore exports, Netscape bookmarks, SingleFile `.html`);
 EPUB export of the reader and of a tag.
 
-## 14. Open questions for the owner (with recommendations)
+## 14. Open questions — resolved (owner sign-off 2026-12-18 01:20)
 
-1. **Q1 — One artifact kind with a manifest, or one artifact per format?** *Recommend one kind with a manifest*
+Owner signed off on Phase 1 with all recommended answers below, with one change on Q2 (**never ask**):
+
+1. **Q1 — One artifact kind with a manifest, or one artifact per format?** **Decision: one kind (`Kind::WebArchive`) with a manifest**
    (§6): one card, one Library item, snapshots as a first-class idea; per-format artifacts would flood chats and the
    Library with four rows per page.
-2. **Q2 — Approval for credentialed captures.** `archive_page` is read-only; a capture that uses the user's sign-in
-   is gated as mutating (asks) **except** a capture of the user's own tile in their own session or from the share sheet
-   / Library button. *Recommend exactly this*: the user's own explicit actions never prompt; an agent spending the
-   user's cookies on a URL the user never opened does.
-3. **Q3 — Default formats.** *Recommend reader + single-file page + screenshot + thumbnail by default, PDF on demand.*
+2. **Q2 — Approval for credentialed captures.** **Decision: never ask.** Captures never ask for approval — including
+   captures that use the user's signed-in session and captures an agent starts on its own. `archive_page` is
+   `Risk::ReadOnly` with no approval gate (`CREDENTIALED = false`). Contacts, A2A peers and restricted sessions still
+   get anonymous fetches only and no tile access.
+3. **Q3 — Default formats.** **Decision: reader + single-file page + screenshot + thumbnail by default, PDF on demand.**
    PDF of a web page is mostly a print of the screenshot at 3–10× the size; Linkwarden makes it a default and it is the
    format users open least. WARC off by default.
-4. **Q4 — In-app WARC replay (wabac.js)?** *Recommend not in v1 or v2.* It needs a service-worker origin outside our
+4. **Q4 — In-app WARC replay (wabac.js)?** **Decision: not in v1 or v2.** It needs a service-worker origin outside our
    script-free sandbox; the single-file page already shows what was rendered. Revisit after P3 if users import WACZs.
 5. **Q5 — WARC for signed-in captures.** Raw responses can carry personal data in bodies even with headers stripped.
-   *Recommend never by default for credentialed snapshots; only when asked by name, with the credentialed mark.*
-6. **Q6 — Do archives outlive the chat that made them?** *Recommend yes*: deleting a chat removes its card, not the
+   **Decision: never by default for credentialed snapshots; only when asked by name, with the credentialed mark.**
+6. **Q6 — Do archives outlive the chat that made them?** **Decision: yes.** Deleting a chat removes its card, not the
    archive; the Library is the home. (Unlike other artifacts, which die with their session.)
-7. **Q7 — Phone offline budget and policy.** *Recommend 1 GB, Wi-Fi only, prefetch reader + thumbnail for Later,
-   unread ≤ 30 days and pinned; desktops mirror everything.*
-8. **Q8 — Share sheet default mode.** *Recommend "Save for later" when the share is a single URL/page, "Send to chat"
-   for text, images and files*, remembered per device after the user switches.
-9. **Q9 — Where the code lives.** *Recommend a new `webarchive` crate* (pipeline, sanitiser, monolith adapter) used by
-   `artifact`, so `artifact` does not pull monolith's html5ever/cssparser graph into everything that depends on it;
-   measure in P1 and fold into `artifact` if the cost is negligible.
-10. **Q10 — Tags beyond archives.** Tags are new to the Library. *Recommend archive-only in P1*, generalising later
+7. **Q7 — Phone offline budget and policy.** **Decision: 1 GB, Wi-Fi only, prefetch reader + thumbnail for Later,
+   unread ≤ 30 days and pinned; desktops mirror everything.**
+8. **Q8 — Share sheet default mode.** **Decision: "Save for later" when the share is a single URL/page, "Send to chat"
+   for text, images and files**, remembered per device after the user switches.
+9. **Q9 — Where the code lives.** **Decision: a new `webarchive` crate** (pipeline, sanitiser, monolith adapter) used by
+   `artifact`, so `artifact` does not pull monolith's html5ever/cssparser graph into everything that depends on it.
+10. **Q10 — Tags beyond archives.** Tags are new to the Library. **Decision: archive-only in P1**, generalising later
     if the owner wants tags on notes and artifacts too.
-11. **Q11 — Pin monolith master or wait for 3.0?** *Recommend pinning a reviewed master rev* (the capture API and
-    size caps are master-only) and moving to the release when published; fallback is 2.12.0 with our own fetch +
-    HTML pass, which costs the size caps and capture API.
+11. **Q11 — Pin monolith master or wait for 3.0?** **Decision: pin reviewed master rev (`cafe14eeb47a2235f01455af31cf481481a5f70d`)**
+    (the capture API and size caps are master-only) and move to the release when published.
 
 ## 15. Unverified, and what to check first
 

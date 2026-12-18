@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="UTF-8" />
+<!-- The Web archive fixture at iPhone 390 px width: a headless Chrome window cannot be narrower than ~500 px, an iframe can. -->
+<title>Web archive fixture, 390 px</title>
+<body style="margin:0;background:#1a1816;display:flex;justify-content:center;align-items:flex-start;min-height:100vh">
+  <iframe id="f" width="390" height="844" style="border:0;display:block"></iframe>
+  <script>
+    document.getElementById('f').src = '/src/dev/web-archive-fixture.html' + (location.search || '?view=pane')
+  </script>
+</body>

@@ -92,7 +92,7 @@ const LazyImageMediaCard = lazy(() =>
 type Tool = Extract<Entry, { kind: "tool" }>;
 
 /** Kinds whose bytes are UTF-8 text: previewed as lines, copied as text. */
-export const TEXT_KINDS: Record<Kind, boolean> = {
+export const TEXT_KINDS: Record<Kind | 'webarchive', boolean> = {
   markdown: true,
   text: true,
   csv: true,
@@ -109,10 +109,11 @@ export const TEXT_KINDS: Record<Kind, boolean> = {
   model: false,
   scene: false,
   typst: true,
+  webarchive: false,
 };
 
 /** One lucide glyph per kind; the card slot, the explorer's thumbs and its kind chips share it. */
-export const GLYPH: Record<Kind, typeof File> = {
+export const GLYPH: Record<Kind | 'webarchive', typeof File> = {
   markdown: FileText,
   text: FileText,
   csv: Table,
@@ -129,6 +130,7 @@ export const GLYPH: Record<Kind, typeof File> = {
   model: Box,
   scene: Box,
   typst: FileText,
+  webarchive: FileArchive,
 };
 
 const fail = (e: unknown) =>

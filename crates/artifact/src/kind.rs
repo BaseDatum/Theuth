@@ -110,6 +110,7 @@ pub fn mime(kind: Kind, name: &str) -> String {
             .to_owned();
         }
         Kind::App => return "text/x-openui".to_owned(),
+        Kind::WebArchive => return "application/vnd.theuth.webarchive+json".to_owned(),
         Kind::Model => {
             return match ext(name).as_deref() {
                 Some("glb") => "model/gltf-binary",
@@ -441,6 +442,7 @@ mod tests {
             Kind::Model,
             Kind::Scene,
             Kind::Typst,
+            Kind::WebArchive,
             Kind::File,
         ] {
             assert_eq!(Kind::parse(k.as_str()), Some(k));
@@ -450,6 +452,8 @@ mod tests {
             );
         }
         assert_eq!(Kind::parse("zip"), None);
+        // 252 §6.1: `Kind::WebArchive` is never derived from an extension.
+        assert_ne!(of("site-post.webarchive.json"), Kind::WebArchive);
     }
 
     fn record(name: &str, kind: Kind, bytes: u64) -> Artifact {

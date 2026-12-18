@@ -508,6 +508,7 @@ pub(crate) fn artifact_read_path(a: &artifact::Artifact) -> Option<std::path::Pa
         | Kind::Scene
         | Kind::Typst => Some(a.path.clone()),
         Kind::Archive => Some(artifact::archive::sidecar(&a.path)),
+        Kind::WebArchive => Some(a.path.clone()),
         Kind::Model => a.preview.clone(),
         Kind::Image | Kind::Video | Kind::Audio | Kind::Svg | Kind::Pdf | Kind::File => None,
     }
@@ -610,6 +611,36 @@ pub(crate) fn artifact_text(
                         "\n\n… (+{} entries, o opens)",
                         l.total_entries - ARCHIVE_ROWS as u64
                     ));
+                }
+                out
+            }
+        },
+        Kind::WebArchive => match bytes
+            .map_err(str::to_owned)
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).map_err(|e| e.to_string()))
+        {
+            Err(e) => unreadable(&e),
+            Ok(v) => {
+                let title = v["title"].as_str().unwrap_or(&a.title);
+                let url = v["final_url"]
+                    .as_str()
+                    .or_else(|| v["url"].as_str())
+                    .unwrap_or("");
+                let excerpt = v["excerpt"].as_str().unwrap_or("");
+                let mut fmts = Vec::new();
+                if let Some(obj) = v["formats"].as_object() {
+                    for (k, fv) in obj {
+                        if let Some(st) = fv["status"].as_str()
+                            && (st == "ok" || st == "partial")
+                        {
+                            fmts.push(k.as_str());
+                        }
+                    }
+                }
+                let mut out = format!("**{title}**\n{url}\nFormats: {}", fmts.join(", "));
+                if !excerpt.is_empty() {
+                    out.push_str("\n\n");
+                    out.push_str(excerpt);
                 }
                 out
             }

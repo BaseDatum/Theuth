@@ -18,13 +18,16 @@ pub mod rpc_artifacts;
 pub mod rpc_hub;
 /// Typst display-surface RPC (250 §2), owner `typst`.
 pub mod rpc_typst;
+/// Web archive store, RPC methods, and agent tools (252 Phase 1).
+pub mod webarchive;
 
 /// Assemble this plugin's RPC methods.
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
     rpc_core::merge_described([
         rpc_artifacts::rpc_module(server.clone()),
         rpc_hub::rpc_module(server.clone()),
-        rpc_typst::rpc_module(server),
+        rpc_typst::rpc_module(server.clone()),
+        webarchive::rpc::rpc_module(server),
     ])
     .expect("artifact RPC composition")
 }
@@ -183,6 +186,9 @@ pub enum Kind {
     Scene,
     /// `typ`: a Typst document, compiled to SVG pages in the app (design doc 250 §3).
     Typst,
+    /// An offline web archive manifest (`<site>-<slug>.webarchive.json`, design doc 252 §6.1).
+    /// Never derived from an extension: only the webarchive pipeline creates one.
+    WebArchive,
     /// Anything else: download only.
     File,
 }
@@ -206,6 +212,7 @@ impl Kind {
             Self::Model => "model",
             Self::Scene => "scene",
             Self::Typst => "typst",
+            Self::WebArchive => "webarchive",
             Self::File => "file",
         }
     }
@@ -228,6 +235,7 @@ impl Kind {
             Self::Model,
             Self::Scene,
             Self::Typst,
+            Self::WebArchive,
             Self::File,
         ]
         .into_iter()
@@ -517,6 +525,10 @@ pub struct ArtifactStorageStats {
     /// Sum of deduplicated stored bytes across all kinds.
     pub total_bytes: u64,
 }
+
+/// `ask` → `Arc<Stores>`: internal accessor for `webarchive::rpc` handlers.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GetStores;
 
 /// `ask` → `Result<ArtifactStorageStats, String>`: aggregate artifact storage totals by kind.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
@@ -925,6 +937,14 @@ impl Message<search::ReadSearchMatch> for ArtifactActor {
     }
 }
 
+impl Message<GetStores> for ArtifactActor {
+    type Reply = Arc<Stores>;
+
+    async fn handle(&mut self, _: GetStores, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.stores.clone()
+    }
+}
+
 impl Message<StorageStats> for ArtifactActor {
     type Reply = DelegatedReply<Result<ArtifactStorageStats, String>>;
 
@@ -1285,6 +1305,31 @@ impl runtime::Plugin for ArtifactPlugin {
         // 68 §7: blobs and spill files for replicas, on `theuth/artifacts/1`.
         tokio::spawn(mesh::serve(rt.clone(), stores.clone()));
 
+        // 252 §6.4: attach the replicated web archive index tables once the replica plugin is up.
+        {
+            let rep_pool = state.pool().clone();
+            let rep_rt = rt.clone();
+            tokio::spawn(async move {
+                if rep_rt
+                    .lookup_when::<replica::Replica>(replica::REPLICA_ACTOR)
+                    .await
+                    .is_some()
+                {
+                    match replica::attach(&rep_pool, webarchive::REPLICATED_TABLES).await {
+                        Ok(_handle) => {
+                            tracing::debug!(
+                                "attached web archive tables {:?} to replica",
+                                webarchive::REPLICATED_TABLES
+                            );
+                        }
+                        Err(e) => {
+                            tracing::warn!("web archive replica attach failed: {e:#}");
+                        }
+                    }
+                }
+            });
+        }
+
         tokio::spawn(async move {
             match state.sweep().await {
                 Ok(0) => {}
@@ -1385,6 +1430,27 @@ impl runtime::Plugin for ArtifactPlugin {
                     .ask(::tools::RegisterTool(Arc::new(media_notes::MediaNotesTool {
                         stores: stores.clone(),
                     })))
+                    .await;
+                let _ = reg
+                    .ask(::tools::RegisterTool(Arc::new(
+                        webarchive::tools::ArchivePageTool {
+                            stores: stores.clone(),
+                        },
+                    )))
+                    .await;
+                let _ = reg
+                    .ask(::tools::RegisterTool(Arc::new(
+                        webarchive::tools::ArchiveListTool {
+                            stores: stores.clone(),
+                        },
+                    )))
+                    .await;
+                let _ = reg
+                    .ask(::tools::RegisterTool(Arc::new(
+                        webarchive::tools::ArchiveReadTool {
+                            stores: stores.clone(),
+                        },
+                    )))
                     .await;
                 let _ = reg
                     .ask(::tools::RegisterTool(Arc::new(
@@ -1489,6 +1555,9 @@ mod tests {
                 && names.iter().any(|n| n == "media_control")
                 && names.iter().any(|n| n == "media_notes")
                 && names.iter().any(|n| n == "media_notes_add")
+                && names.iter().any(|n| n == "archive_page")
+                && names.iter().any(|n| n == "archive_list")
+                && names.iter().any(|n| n == "archive_read")
             {
                 break names;
             }

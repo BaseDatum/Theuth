@@ -526,11 +526,188 @@ impl Scrape {
         }
     }
 
+    /// Fetch `url` and return the HTML DOM from the fetch → obscura render ladder
+    /// (design doc 252 §9.1, §13 P1). Unlike [`Self::fetch_page`], the render rung
+    /// also serialises `document.documentElement.outerHTML` so callers (such as
+    /// `webarchive`) receive the rendered DOM for single-file archiving and reader
+    /// extraction.
+    pub async fn fetch_dom(&self, url: &Url, force_render: bool) -> anyhow::Result<FetchedDom> {
+        if force_render {
+            return self.render_dom(url).await;
+        }
+        let page = match self.fetch_http(url, true).await {
+            Ok(page) => page,
+            Err(e) => {
+                #[cfg(all(feature = "browser", not(target_os = "ios")))]
+                {
+                    let guard = matches!(
+                        e.downcast_ref::<web::fetch::FetchError>(),
+                        Some(f @ web::fetch::FetchError::Rejected(_)) if !f.is_redirect_limit()
+                    );
+                    if let Some(actor) = browser_actor().filter(|_| !guard && tools::egress::lan())
+                    {
+                        tracing::debug!(url = %url, error = %e, "fetch_dom failed; trying obscura");
+                        return self
+                            .render_dom_with(&actor, url)
+                            .await
+                            .map_err(|re| anyhow::anyhow!("{e}; render: {re}"));
+                    }
+                }
+                return Err(e);
+            }
+        };
+        let thin = is_thin(&page.html, &page.markdown);
+        let kind = page.issue.as_ref().map(|i| i.kind);
+        let should_render = match kind {
+            None => thin,
+            Some(IssueKind::EmptyShell | IssueKind::ConsentWall) => true,
+            Some(_) => page
+                .issue
+                .as_ref()
+                .is_some_and(|i| i.next.contains(&Next::Rendered)),
+        };
+        #[cfg(all(feature = "browser", not(target_os = "ios")))]
+        if should_render && let Some(actor) = browser_actor().filter(|_| tools::egress::lan()) {
+            tracing::debug!(url = %url, issue = ?kind, "fetch_dom escalating to obscura");
+            if let Ok(rendered) = self.render_dom_with(&actor, url).await
+                && !rendered.html.trim().is_empty()
+            {
+                return Ok(rendered);
+            }
+        }
+        #[cfg(not(all(feature = "browser", not(target_os = "ios"))))]
+        let _ = should_render;
+        Ok(FetchedDom {
+            url: page.url,
+            title: page.title,
+            html: page.html,
+            markdown: page.markdown,
+            tier: page.tier,
+            issue: page.issue,
+            meta: page.meta,
+            charset: page.charset,
+        })
+    }
+
+    /// Render `url` in obscura and return its live DOM HTML (252 §9.1).
+    #[cfg(all(feature = "browser", not(target_os = "ios")))]
+    pub async fn render_dom(&self, url: &Url) -> anyhow::Result<FetchedDom> {
+        anyhow::ensure!(tools::egress::lan(), web::actor::CONTACT_NO_RENDER);
+        let actor = browser_actor()
+            .ok_or_else(|| anyhow::anyhow!("browser not available for rendered fetch"))?;
+        self.render_dom_with(&actor, url).await
+    }
+
+    /// Rendered DOM fetches are not supported on iOS.
+    #[cfg(not(all(feature = "browser", not(target_os = "ios"))))]
+    pub async fn render_dom(&self, url: &Url) -> anyhow::Result<FetchedDom> {
+        let _ = url;
+        anyhow::bail!("rendered browser fetches are not supported on iOS")
+    }
+
+    #[cfg(all(feature = "browser", not(target_os = "ios")))]
+    async fn render_dom_with(
+        &self,
+        actor: &ActorRef<browser::Browsers>,
+        url: &Url,
+    ) -> anyhow::Result<FetchedDom> {
+        anyhow::ensure!(tools::egress::lan(), web::actor::CONTACT_NO_RENDER);
+        if let Some(sid) = web::fetch::current_session() {
+            tools::guard_gate::check_http_redirect_hop(sid, url.as_str())
+                .map_err(|msg| anyhow::anyhow!("{msg}"))?;
+            if tools::guard_gate::guarded_http_client_for_session(sid)?.is_some() {
+                anyhow::bail!(
+                    "rendered browser fetch is denied in guarded sessions (pooled render slot has no per-session guard proxy)"
+                );
+            }
+        }
+        let slot = self.slots.acquire().await?;
+        let session = slot.session;
+        let navigated = call(
+            actor,
+            session,
+            "browser_navigate",
+            json!({ "url": url.as_str() }),
+        )
+        .await?;
+        let raw_dom = call(
+            actor,
+            session,
+            "browser_eval",
+            json!({ "expression": "document.documentElement ? document.documentElement.outerHTML : ''" }),
+        )
+        .await;
+        let markdown_res = call(
+            actor,
+            session,
+            "browser_markdown",
+            json!({ "max_chars": PAGE_CHARS }),
+        )
+        .await;
+        let _ = call(actor, session, "browser_close", json!({})).await;
+        drop(slot);
+        let html = raw_dom
+            .ok()
+            .and_then(|s| serde_json::from_str::<String>(&s).ok().or(Some(s)))
+            .unwrap_or_default();
+        let markdown = markdown_res
+            .map(|m| firecrawl_native::post_process_markdown(strip_base64_images(m)))
+            .unwrap_or_default();
+        let (final_url, title) = parse_navigated(&navigated).unwrap_or((url.as_str(), None));
+        let final_url_parsed = Url::parse(final_url).unwrap_or_else(|_| url.clone());
+        let meta = if html.is_empty() {
+            PageMeta {
+                title: title.map(str::to_owned),
+                ..PageMeta::default()
+            }
+        } else {
+            page_meta(&html, &final_url_parsed, PageMeta::default())
+        };
+        let issue = (self.detect)(
+            200,
+            &HeaderMap::new(),
+            &final_url_parsed,
+            if html.is_empty() { &markdown } else { &html },
+            prose_chars(&markdown),
+        );
+        Ok(FetchedDom {
+            url: final_url.to_owned(),
+            title: title.map(str::to_owned).or_else(|| meta.title.clone()),
+            html,
+            markdown,
+            tier: "render",
+            issue,
+            meta,
+            charset: "utf-8".to_owned(),
+        })
+    }
+
     /// Per-page timeout from config.
     #[must_use]
     pub fn page_timeout(&self) -> Duration {
         Duration::from_millis(self.cfg.page_timeout_ms.max(1))
     }
+}
+
+/// One fetched page with its HTML DOM (design doc 252 §9.1).
+#[derive(Clone, Debug)]
+pub struct FetchedDom {
+    /// Final URL after redirects.
+    pub url: String,
+    /// Document title, if extracted.
+    pub title: Option<String>,
+    /// Raw or rendered HTML document (`document.documentElement.outerHTML`).
+    pub html: String,
+    /// Extracted markdown from the fetch/render step.
+    pub markdown: String,
+    /// `"fetch"` or `"render"`.
+    pub tier: &'static str,
+    /// Detected page issue (login wall, consent wall, challenge), if any.
+    pub issue: Option<PageIssue>,
+    /// Page metadata.
+    pub meta: PageMeta,
+    /// Character encoding label.
+    pub charset: String,
 }
 
 /// One fetched page before crawl bookkeeping.

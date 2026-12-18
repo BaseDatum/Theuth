@@ -8,6 +8,7 @@ import { openLink } from '@/lib/open-link'
 import { Streamdown } from 'streamdown'
 import { AppView } from '@/components/apps/AppView'
 import { ArchiveView } from '@/components/artifacts/ArchiveView'
+import { WebArchiveViewer } from '@/components/webarchive/WebArchiveViewer'
 import { sessionLabel } from '@/components/artifacts/sessionLabel'
 import { MermaidView } from '@/components/artifacts/MermaidView'
 import { Model3DView } from '@/components/model3d/Model3DView'
@@ -611,6 +612,7 @@ function Body({ a, fill, popped }: { a: Artifact; fill: boolean; popped: boolean
   if (a.kind === 'pdf') return <Pdf a={a} />
   if (a.kind === 'html') return <HtmlBody a={a} text={text} />
   if (a.kind === 'archive') return <ArchiveView a={a} />
+  if ((a.kind as string) === 'webarchive') return <WebArchiveViewer archiveId={a.call_id} />
   if (classifyArtifactRoute(a.kind) === 'model') return <ModelBody a={a} fill={fill} owner={owner} />
   if (classifyArtifactRoute(a.kind) === 'scene') return <SceneBody a={a} fill={fill} owner={owner} />
   if (classifyMediaArtifact(a)) {

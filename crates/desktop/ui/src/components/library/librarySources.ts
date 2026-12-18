@@ -34,6 +34,7 @@ import { notesSource } from './sources/notes'
 import { skillsSource } from './sources/skills'
 import { terminalsSource } from './sources/terminals'
 import { terminalHistorySource } from './sources/terminalHistory'
+import { webArchivesSource } from './sources/webArchives'
 import { whiteboardsSource } from './sources/whiteboards'
 
 /** Normalized row produced by a `LibrarySource` and rendered in the unified Library list. */
@@ -150,6 +151,7 @@ export function rowKey(row: Pick<LibraryRow, 'key' | 'type' | 'sub' | 'id'>): st
  */
 export const librarySources: LibrarySource[] = [
   artifactsSource,
+  webArchivesSource,
   knowledgeSource,
   skillsSource,
   notesSource,

@@ -412,7 +412,7 @@ fn invocation_from_row(r: InvRow) -> Result<Invocation, String> {
     })
 }
 
-fn sha16(bytes: &[u8]) -> String {
+pub(crate) fn sha16(bytes: &[u8]) -> String {
     let mut hex = platform::sha256::hex(bytes);
     hex.truncate(16);
     hex
@@ -992,6 +992,120 @@ impl State {
             owner_lock: None,
             search: Arc::default(),
         })
+    }
+
+    /// SQLite pool backing this store (used by `webarchive::store` and `replica::attach`).
+    pub(crate) fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    /// True for the durable engine store, false for an ephemeral private-tree store.
+    pub(crate) fn is_durable(&self) -> bool {
+        self.owner_lock.is_some()
+    }
+
+    /// Name of this store opener (fallback engine label).
+    pub(crate) fn owner_name(&self) -> &str {
+        &self.owner
+    }
+
+    /// Write an auxiliary content-addressed blob under `self.dir` while holding `self.gate`.
+    pub(crate) async fn put_blob_bytes(&self, filename: &str, bytes: &[u8]) -> anyhow::Result<()> {
+        let _writing = self.gate.read().await;
+        self.admit().map_err(|e| anyhow::anyhow!(e))?;
+        self.put_blob(filename, bytes).await
+    }
+
+    /// Commit (or update an in-flight `pending`) `Kind::WebArchive` manifest record and publish
+    /// [`ArtifactShown`] (design doc 252 §6.1, §9.5).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn commit_webarchive_record(
+        &self,
+        session: SessionId,
+        call_id: String,
+        name: String,
+        title: String,
+        manifest_bytes: Vec<u8>,
+        thumb_blob: Option<String>,
+        project_override: Option<String>,
+    ) -> Result<Artifact, CommitError> {
+        let id = sha16(&manifest_bytes);
+        let blob = format!("{id}.json");
+        let (source_doc, notebook, project_snapshot) =
+            capture_provenance(session, Provenance::default()).await;
+        let project = project_override.or(project_snapshot);
+        let preview_path = thumb_blob.as_deref().map(|t| self.dir.join(t));
+
+        let mut artifact = Artifact {
+            mime: kind::mime(Kind::WebArchive, &name),
+            path: self.dir.join(&blob),
+            source: None,
+            preview: preview_path,
+            id,
+            session,
+            call_id,
+            name,
+            title,
+            kind: Kind::WebArchive,
+            bytes: manifest_bytes.len() as u64,
+            version: 0,
+            pages: None,
+            origin: None,
+            media: None,
+            created_at: chrono::Utc::now().timestamp(),
+            rowid: None,
+            project: project.clone(),
+        };
+
+        let _writing = self.gate.read().await;
+        self.admit()
+            .map_err(|e| CommitError::Other(format!("{}: {e}", artifact.name)))?;
+        self.put_blob(&blob, &manifest_bytes)
+            .await
+            .map_err(|e| CommitError::Other(format!("{}: {e:#}", artifact.name)))?;
+
+        let session_str = artifact.session.to_string();
+        let inserted = sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO artifacts ({COLS}) VALUES (?,?,?,?,?,?,?,?,\
+             (SELECT COUNT(*) + 1 FROM artifacts WHERE session = ? AND name = ?),\
+             NULL,?,NULL,NULL,?,NULL,?,?,?) \
+             ON CONFLICT(call_id) DO UPDATE SET \
+               id = excluded.id, title = excluded.title, bytes = excluded.bytes, \
+               preview = excluded.preview, created_at = excluded.created_at \
+             RETURNING version, rowid"
+        )))
+        .bind(&artifact.call_id)
+        .bind(&artifact.id)
+        .bind(&session_str)
+        .bind(&artifact.name)
+        .bind(&artifact.title)
+        .bind(artifact.kind.as_str())
+        .bind(&artifact.mime)
+        .bind(i64::try_from(artifact.bytes).unwrap_or(i64::MAX))
+        .bind(&session_str)
+        .bind(&artifact.name)
+        .bind(&thumb_blob)
+        .bind(artifact.created_at)
+        .bind(&source_doc)
+        .bind(&notebook)
+        .bind(&project)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| CommitError::Other(format!("{}: index: {e}", artifact.name)))?;
+
+        artifact.version = u32::try_from(inserted.0).unwrap_or_default();
+        artifact.rowid = Some(inserted.1);
+        self.search.invalidate();
+        drop(_writing);
+
+        self.rt
+            .publish(ArtifactShown {
+                session: artifact.session,
+                call_id: artifact.call_id.clone(),
+                artifact: artifact.clone(),
+            })
+            .await;
+        Ok(artifact)
     }
 
     /// Close barrier of a private tree (51 §4.4): refuse every writer from
@@ -3262,10 +3376,14 @@ impl State {
             sqlx::query_as("SELECT DISTINCT source FROM artifacts WHERE source IS NOT NULL")
                 .fetch_all(&self.pool)
                 .await?;
+        let webarchive_live = crate::webarchive::store::live_blob_stems(&self.pool)
+            .await
+            .unwrap_or_default();
         let live: HashSet<String> = ids
             .into_iter()
             .map(|(id,)| id)
             .chain(sources.into_iter().map(|(s,)| stem(&s).to_owned()))
+            .chain(webarchive_live)
             .collect();
         let mut removed = 0;
         let mut rd = tokio::fs::read_dir(&self.dir).await?;

@@ -7,10 +7,13 @@ import {
 } from '@tanstack/react-virtual'
 import {
   AppWindow,
+  Archive,
   Copy,
   ExternalLink,
   FileText,
+  LayoutGrid,
   Layers,
+  List as ListIcon,
   Loader2,
   Mic,
   MoreHorizontal,
@@ -97,6 +100,9 @@ import { rememberLibraryReturn, validateLibrarySearch } from './origin'
 import { type LibraryRow, rowKey } from './librarySources'
 import { ScrollableChipRow } from './ScrollableChipRow'
 import { useLibraryItems } from './useLibraryItems'
+import { WebArchiveGrid } from './WebArchiveGrid'
+import { webArchiveRpc } from '@/components/webarchive/types'
+import type { WebArchiveListItem } from '@/components/webarchive/types'
 
 /** Derived icon lookup per registered `LibrarySource` type. */
 let typeIconsCache: Readonly<Record<string, LucideIcon>> | undefined
@@ -357,6 +363,20 @@ export function UnifiedLibrary() {
   const sidebar = useSidebar()
   const insideTile = useInsideTile()
   const mac = isMacDesktop()
+  // 252 §8.3: `type:archive` defaults to a thumbnail grid with a List toggle.
+  const [archiveLayout, setArchiveLayout] = useState<'grid' | 'list'>('grid')
+  const [archivePromptOpen, setArchivePromptOpen] = useState(false)
+  const [archiveUrlInput, setArchiveUrlInput] = useState('')
+  const archiveUrlMut = useMutation({
+    mutationFn: (url: string) => webArchiveRpc(api).capture({ url }),
+    onSuccess: (res) => {
+      setArchiveUrlInput('')
+      setArchivePromptOpen(false)
+      void qc.invalidateQueries({ queryKey: ['web-archive'] })
+      toast.success(res.status === 'unchanged' ? 'Already archived (unchanged)' : `Archived ${res.title}`)
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : String(e)),
+  })
 
   // Back from an opened item lands on `/library?q=&sort=`: start from that filter (none = defaults).
   const search = useRouterState({ select: (s) => s.location.search })
@@ -757,6 +777,91 @@ export function UnifiedLibrary() {
         )}
 
         <div className="ml-auto flex items-center gap-2">
+          {activeTypes.size === 1 && activeTypes.has('archive') && (
+            <>
+              <div
+                role="group"
+                aria-label="Web archive layout"
+                className="inline-flex h-7 overflow-hidden rounded-md border border-border-default bg-layer-1 text-xs"
+              >
+                <button
+                  type="button"
+                  data-archive-view="grid"
+                  aria-pressed={archiveLayout === 'grid'}
+                  onClick={() => setArchiveLayout('grid')}
+                  className={cn(
+                    'inline-flex items-center gap-1 border-r border-border-default px-2',
+                    archiveLayout === 'grid'
+                      ? 'bg-layer-2 font-semibold text-foreground'
+                      : 'text-fg-secondary hover:text-foreground',
+                  )}
+                >
+                  <LayoutGrid className="size-3.5" aria-hidden />
+                  <span className="hidden sm:inline">Grid</span>
+                </button>
+                <button
+                  type="button"
+                  data-archive-view="list"
+                  aria-pressed={archiveLayout === 'list'}
+                  onClick={() => setArchiveLayout('list')}
+                  className={cn(
+                    'inline-flex items-center gap-1 px-2',
+                    archiveLayout === 'list'
+                      ? 'bg-layer-2 font-semibold text-foreground'
+                      : 'text-fg-secondary hover:text-foreground',
+                  )}
+                >
+                  <ListIcon className="size-3.5" aria-hidden />
+                  <span className="hidden sm:inline">List</span>
+                </button>
+              </div>
+              {archivePromptOpen ? (
+                <form
+                  className="inline-flex items-center gap-1"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    const u = archiveUrlInput.trim()
+                    if (u) archiveUrlMut.mutate(u)
+                  }}
+                >
+                  <input
+                    type="url"
+                    required
+                    value={archiveUrlInput}
+                    onChange={(e) => setArchiveUrlInput(e.target.value)}
+                    placeholder="https://example.com/article"
+                    aria-label="URL to archive"
+                    className="h-7 w-48 rounded-md border border-border-default bg-layer-1 px-2 text-xs text-foreground outline-none focus:border-[var(--fg-accent)] sm:w-64"
+                    autoFocus
+                  />
+                  <Button type="submit" size="sm" className="h-7 px-2 text-xs" disabled={archiveUrlMut.isPending}>
+                    {archiveUrlMut.isPending ? <Loader2 className="size-3 animate-spin" /> : 'Save'}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-1.5 text-xs text-fg-secondary"
+                    onClick={() => setArchivePromptOpen(false)}
+                  >
+                    Cancel
+                  </Button>
+                </form>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  data-archive-new-url
+                  className="h-7 gap-1 px-2.5 text-xs"
+                  onClick={() => setArchivePromptOpen(true)}
+                >
+                  <Archive className="size-3.5" aria-hidden />
+                  <span>Archive a URL</span>
+                </Button>
+              )}
+            </>
+          )}
+
           <span className="text-xs text-fg-tertiary tabular-nums" data-library-count>
             {rows.length === allItems.length ? `${rows.length} items` : `${rows.length} of ${allItems.length}`}
           </span>
@@ -774,17 +879,19 @@ export function UnifiedLibrary() {
         </div>
       </div>
 
-      {/* Column headers on wider panes */}
-      <div className="hidden shrink-0 grid-cols-[28px_minmax(0,1.5fr)_minmax(0,1fr)_120px_76px_32px] items-center gap-2.5 border-b border-border-subtle px-3 py-1.5 text-[11px] font-semibold tracking-wider text-fg-tertiary uppercase @xl:grid">
-        <span />
-        <span>Item</span>
-        <span>Details</span>
-        <span>Project</span>
-        <span className="text-right">Updated</span>
-        <span />
-      </div>
+      {/* Column headers on wider panes (hidden in web archive grid view) */}
+      {!(activeTypes.size === 1 && activeTypes.has('archive') && archiveLayout === 'grid') && (
+        <div className="hidden shrink-0 grid-cols-[28px_minmax(0,1.5fr)_minmax(0,1fr)_120px_76px_32px] items-center gap-2.5 border-b border-border-subtle px-3 py-1.5 text-[11px] font-semibold tracking-wider text-fg-tertiary uppercase @xl:grid">
+          <span />
+          <span>Item</span>
+          <span>Details</span>
+          <span>Project</span>
+          <span className="text-right">Updated</span>
+          <span />
+        </div>
+      )}
 
-      {/* Main dense unified virtualized list */}
+      {/* Main dense unified virtualized list (or thumbnail grid when type:archive is active) */}
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto" data-library-list>
         {isLoading ? (
           <div className="space-y-2 p-4">
@@ -808,6 +915,16 @@ export function UnifiedLibrary() {
               </Button>
             )}
           </div>
+        ) : activeTypes.size === 1 && activeTypes.has('archive') && archiveLayout === 'grid' ? (
+          <WebArchiveGrid
+            items={rows
+              .map((r) => (r.raw as { kind?: string; item?: WebArchiveListItem } | undefined)?.item)
+              .filter((item): item is WebArchiveListItem => Boolean(item))}
+            onOpen={(item) => {
+              const row = rows.find((r) => r.id === item.id)
+              if (row) handleOpenRow(row)
+            }}
+          />
         ) : (
           <ul
             className="relative w-full"

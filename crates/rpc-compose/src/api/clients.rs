@@ -1,5 +1,6 @@
     pub use agent::rpc_artifacts::AgentArtifactsApiClient;
     pub use artifact::rpc_artifacts::ArtifactArtifactsApiClient;
+    pub use artifact::webarchive::rpc::ArtifactWebArchiveApiClient;
     pub use app::rpc_artifacts::AppArtifactsApiClient;
     pub use knowledge::rpc_concepts::KnowledgeConceptsApiClient;
     pub use agent::rpc_concepts::AgentConceptsApiClient;

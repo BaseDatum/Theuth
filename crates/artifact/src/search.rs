@@ -441,6 +441,8 @@ async fn extract(a: &Artifact, pending: &mut Option<PendingSlot>) -> Result<Body
         (Kind::Model, Some(source)) => utf8(source, "source").await,
         (Kind::Model, None) => Body::Metadata("3d model: metadata only"),
         (Kind::Scene, _) => utf8(&a.path, "source").await,
+        // 252 §12.3: web archives have their own FTS5 index; never double-index manifests.
+        (Kind::WebArchive, _) => Body::Metadata("webarchive: indexed separately"),
         (Kind::Pdf | Kind::File, _) => return convert(a, pending).await,
         // The member paths, one per line: a file name inside is findable;
         // member contents are never extracted (35 §3.2).
@@ -840,10 +842,17 @@ impl Cache {
             }
             (known, inner.pending.take())
         };
+        let rows: Vec<ArtifactRecord> = rows
+            .into_iter()
+            .filter(|r| r.artifact.kind != Kind::WebArchive)
+            .collect();
         let mut kept: HashMap<PathBuf, Arc<Body>> = HashMap::new();
         let mut all: HashMap<PathBuf, Arc<Body>> = HashMap::new();
         for rec in &rows {
             let a = &rec.artifact;
+            if a.kind == Kind::WebArchive {
+                continue;
+            }
             let k = key(a);
             if all.contains_key(&k) {
                 continue;

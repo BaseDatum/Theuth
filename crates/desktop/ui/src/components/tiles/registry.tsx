@@ -1,5 +1,6 @@
 import {
   AppWindow,
+  Archive,
   BookOpen,
   Brain,
   FileDiff,
@@ -31,6 +32,7 @@ import { closeTile, type Tile, tileId, useTile } from '@/lib/tiles'
 import { viewTitle } from '@/lib/view-title'
 import { useSessions } from '@/store/sessions'
 import type {
+  ArchiveProps,
   ArtifactProps,
   DiagramProps,
   DiffProps,
@@ -91,6 +93,11 @@ function lazyTile<K extends string>(
 
 /** Every generic tile kind, by the `kind` its opener passes to `openTile`. */
 export const TILE_KINDS: Record<string, TileKind> = {
+  archive: lazyTile(
+    (tile) => (tile.props as ArchiveProps).title || 'Web archive',
+    () => import('./kinds/archive'),
+    'archiveTile',
+  ),
   artifact: lazyTile(
     (tile) => {
       const { callId } = tile.props as ArtifactProps
@@ -144,6 +151,7 @@ export const TILE_KINDS: Record<string, TileKind> = {
 
 /** Each kind's Trellis tab icon (the tab bar shows while views share a panel, e.g. tiles of one kind). */
 export const TILE_ICONS: Record<string, LucideIcon> = {
+  archive: Archive,
   artifact: Sparkles,
   browser: MousePointer2,
   codemap: MapIcon,

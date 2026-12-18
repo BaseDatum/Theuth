@@ -2621,6 +2621,34 @@ impl Worker {
     /// with a one-line caption (`name · parts or layers · size`).
     async fn artifact(&self, a: Artifact) {
         let title = a.title.trim();
+        if a.kind == artifact::Kind::WebArchive {
+            if let Some((thumb_bytes, caption)) =
+                artifact::snapshot::webarchive_channel_picture(&a).await
+            {
+                if let Some(bytes) = thumb_bytes {
+                    let file = crate::api::UploadFile {
+                        name: format!("{}.jpg", a.id),
+                        mime: "image/jpeg".to_owned(),
+                        bytes,
+                        title: Some(caption.clone()),
+                        alt: Some(a.title.clone()),
+                    };
+                    let _ = self
+                        .chan
+                        .api
+                        .upload_file(
+                            &self.channel,
+                            Some(&self.thread_ts),
+                            std::slice::from_ref(&file),
+                            Some(caption.as_str()),
+                        )
+                        .await;
+                } else {
+                    self.card(ui::card(a.title.trim(), &caption)).await;
+                }
+            }
+            return;
+        }
         if a.kind == artifact::Kind::App {
             let title = if title.is_empty() { "App" } else { title };
             self.card(ui::card(title, APP_NOTE)).await;

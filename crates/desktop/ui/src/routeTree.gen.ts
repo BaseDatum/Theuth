@@ -33,6 +33,7 @@ import { Route as WhiteboardsRouteImport } from './routes/whiteboards'
 import { Route as WorkspaceRouteImport } from './routes/workspace'
 import { Route as AgentsIndexRouteImport } from './routes/agents.index'
 import { Route as AgentsNewRouteImport } from './routes/agents.new'
+import { Route as ArchivesIdRouteImport } from './routes/archives.$id'
 import { Route as ArtifactsIndexRouteImport } from './routes/artifacts.index'
 import { Route as ArtifactsCallIdRouteImport } from './routes/artifacts.$callId'
 import { Route as AskSessionRouteImport } from './routes/ask_.$session'
@@ -203,6 +204,11 @@ const AgentsIndexRoute = AgentsIndexRouteImport.update({
 const AgentsNewRoute = AgentsNewRouteImport.update({
   id: '/agents/new',
   path: '/agents/new',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ArchivesIdRoute = ArchivesIdRouteImport.update({
+  id: '/archives/$id',
+  path: '/archives/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ArtifactsIndexRoute = ArtifactsIndexRouteImport.update({
@@ -486,6 +492,7 @@ export interface FileRoutesByFullPath {
   '/whiteboards': typeof WhiteboardsRoute
   '/workspace': typeof WorkspaceRoute
   '/agents/new': typeof AgentsNewRoute
+  '/archives/$id': typeof ArchivesIdRoute
   '/artifacts/$callId': typeof ArtifactsCallIdRoute
   '/ask/$session': typeof AskSessionRoute
   '/attention/$id': typeof AttentionIdRoute
@@ -562,6 +569,7 @@ export interface FileRoutesByTo {
   '/whiteboards': typeof WhiteboardsRoute
   '/workspace': typeof WorkspaceRoute
   '/agents/new': typeof AgentsNewRoute
+  '/archives/$id': typeof ArchivesIdRoute
   '/artifacts/$callId': typeof ArtifactsCallIdRoute
   '/ask/$session': typeof AskSessionRoute
   '/attention/$id': typeof AttentionIdRoute
@@ -640,6 +648,7 @@ export interface FileRoutesById {
   '/whiteboards': typeof WhiteboardsRoute
   '/workspace': typeof WorkspaceRoute
   '/agents/new': typeof AgentsNewRoute
+  '/archives/$id': typeof ArchivesIdRoute
   '/artifacts/$callId': typeof ArtifactsCallIdRoute
   '/ask_/$session': typeof AskSessionRoute
   '/attention/$id': typeof AttentionIdRoute
@@ -719,6 +728,7 @@ export interface FileRouteTypes {
     | '/whiteboards'
     | '/workspace'
     | '/agents/new'
+    | '/archives/$id'
     | '/artifacts/$callId'
     | '/ask/$session'
     | '/attention/$id'
@@ -795,6 +805,7 @@ export interface FileRouteTypes {
     | '/whiteboards'
     | '/workspace'
     | '/agents/new'
+    | '/archives/$id'
     | '/artifacts/$callId'
     | '/ask/$session'
     | '/attention/$id'
@@ -872,6 +883,7 @@ export interface FileRouteTypes {
     | '/whiteboards'
     | '/workspace'
     | '/agents/new'
+    | '/archives/$id'
     | '/artifacts/$callId'
     | '/ask_/$session'
     | '/attention/$id'
@@ -950,6 +962,7 @@ export interface RootRouteChildren {
   WhiteboardsRoute: typeof WhiteboardsRoute
   WorkspaceRoute: typeof WorkspaceRoute
   AgentsNewRoute: typeof AgentsNewRoute
+  ArchivesIdRoute: typeof ArchivesIdRoute
   ArtifactsCallIdRoute: typeof ArtifactsCallIdRoute
   AskSessionRoute: typeof AskSessionRoute
   CSessionRoute: typeof CSessionRoute
@@ -1166,6 +1179,13 @@ declare module '@tanstack/react-router' {
       path: '/agents/new'
       fullPath: '/agents/new'
       preLoaderRoute: typeof AgentsNewRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/archives/$id': {
+      id: '/archives/$id'
+      path: '/archives/$id'
+      fullPath: '/archives/$id'
+      preLoaderRoute: typeof ArchivesIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/artifacts/': {
@@ -1603,6 +1623,7 @@ const rootRouteChildren: RootRouteChildren = {
   WhiteboardsRoute: WhiteboardsRoute,
   WorkspaceRoute: WorkspaceRoute,
   AgentsNewRoute: AgentsNewRoute,
+  ArchivesIdRoute: ArchivesIdRoute,
   ArtifactsCallIdRoute: ArtifactsCallIdRoute,
   AskSessionRoute: AskSessionRoute,
   CSessionRoute: CSessionRoute,

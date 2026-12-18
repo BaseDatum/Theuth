@@ -191,6 +191,23 @@ pub struct RawFeedResponse {
     pub took_ms: u64,
 }
 
+/// Raw reply of [`Fetcher::request_asset`] (design doc 252 §4.2, §10.3).
+#[derive(Clone, Debug)]
+pub struct RawAssetResponse {
+    /// Final URL after redirects.
+    pub url: String,
+    /// HTTP status code.
+    pub status: u16,
+    /// Response headers as `(lowercase name, value)`; non-UTF-8 values skipped.
+    pub headers: Vec<(String, String)>,
+    /// Raw body bytes (empty when `too_large` or on `HEAD`).
+    pub body: Vec<u8>,
+    /// Whether `Content-Length` or the streamed body exceeded the caller's `max_bytes` cap.
+    pub too_large: bool,
+    /// Wall time of the request in milliseconds.
+    pub took_ms: u64,
+}
+
 /// Why a fetch produced nothing.
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum FetchError {
@@ -961,6 +978,148 @@ impl Fetcher {
                 headers,
                 body,
                 truncated,
+                took_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            });
+        }
+    }
+
+    /// Asset/subresource fetch for web archiving (design doc 252 §4.2, §10.3):
+    /// SSRF-checked on every hop (up to 10 redirects), enforces a caller-supplied
+    /// `max_bytes` streaming cap (returning `too_large: true` instead of truncating),
+    /// supports a per-request timeout, and drops `Cookie`/`Authorization` headers if a
+    /// redirect leaves the initial origin.
+    pub async fn request_asset(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        max_bytes: usize,
+        timeout: Option<Duration>,
+    ) -> Result<RawAssetResponse, FetchError> {
+        self.lane()
+            .request_asset_on_lane(method, url, headers, max_bytes, timeout)
+            .await
+    }
+
+    async fn request_asset_on_lane(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        max_bytes: usize,
+        timeout: Option<Duration>,
+    ) -> Result<RawAssetResponse, FetchError> {
+        let started = Instant::now();
+        let method = reqwest::Method::from_bytes(method.as_bytes())
+            .map_err(|_| FetchError::Rejected(format!("invalid method: {method}")))?;
+        let mut current = ssrf::parse_absolute(url)?;
+        let session = current_session();
+        let guarded_client = match session {
+            Some(sid) => client::guarded_reqwest_client_for_session(&self.cfg, sid)
+                .map_err(FetchError::from)?,
+            None => None,
+        };
+        let http_client = guarded_client.as_ref().unwrap_or(&self.client);
+        let initial_origin = current.origin();
+        let max_redirects = self.max_redirects.min(10);
+        let mut redirects = 0usize;
+        loop {
+            if let Some(sid) = session {
+                tools::guard_gate::check_http_redirect_hop(sid, current.as_str())
+                    .map_err(FetchError::Rejected)?;
+            }
+            ssrf::check_static(&current, &self.allow, self.private)?;
+            let mut req = http_client.request(method.clone(), current.as_str());
+            if let Some(t) = timeout {
+                req = req.timeout(t);
+            }
+            let same_origin = current.origin() == initial_origin;
+            for (name, value) in headers {
+                if name.eq_ignore_ascii_case("host") || name.eq_ignore_ascii_case("content-length")
+                {
+                    continue;
+                }
+                if !same_origin
+                    && (name.eq_ignore_ascii_case("cookie")
+                        || name.eq_ignore_ascii_case("authorization"))
+                {
+                    continue;
+                }
+                req = req.header(name.as_str(), value.as_str());
+            }
+            let response = req.send().await.map_err(|e| FetchError::from_reqwest(&e))?;
+            let status = response.status();
+            if Self::is_redirect(status) {
+                if redirects >= max_redirects {
+                    return Err(FetchError::Rejected(format!(
+                        "{TOO_MANY_REDIRECTS} (max {max_redirects})"
+                    )));
+                }
+                let location = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(|| FetchError::Failed("redirect missing Location header".into()))?;
+                current = current
+                    .join(location)
+                    .map_err(|e| FetchError::Failed(format!("invalid redirect Location: {e}")))?;
+                if let Some(sid) = session {
+                    tools::guard_gate::check_http_redirect_hop(sid, current.as_str())
+                        .map_err(FetchError::Rejected)?;
+                }
+                redirects += 1;
+                continue;
+            }
+            let resp_headers: Vec<(String, String)> = response
+                .headers()
+                .iter()
+                .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
+                .collect();
+            let took_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            if method == reqwest::Method::HEAD {
+                return Ok(RawAssetResponse {
+                    url: current.to_string(),
+                    status: status.as_u16(),
+                    headers: resp_headers,
+                    body: Vec::new(),
+                    too_large: false,
+                    took_ms,
+                });
+            }
+            if let Some(cl) = response.content_length()
+                && usize::try_from(cl).map_or(true, |n| n > max_bytes)
+            {
+                return Ok(RawAssetResponse {
+                    url: current.to_string(),
+                    status: status.as_u16(),
+                    headers: resp_headers,
+                    body: Vec::new(),
+                    too_large: true,
+                    took_ms,
+                });
+            }
+            let mut body = Vec::new();
+            let mut stream = response.bytes_stream();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|e| FetchError::from_reqwest(&e))?;
+                if body.len().saturating_add(chunk.len()) > max_bytes {
+                    return Ok(RawAssetResponse {
+                        url: current.to_string(),
+                        status: status.as_u16(),
+                        headers: resp_headers,
+                        body: Vec::new(),
+                        too_large: true,
+                        took_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    });
+                }
+                body.extend_from_slice(&chunk);
+            }
+            return Ok(RawAssetResponse {
+                url: current.to_string(),
+                status: status.as_u16(),
+                headers: resp_headers,
+                body,
+                too_large: false,
                 took_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             });
         }

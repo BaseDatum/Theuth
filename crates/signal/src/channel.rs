@@ -2105,6 +2105,21 @@ impl Channel {
                     }
                     return;
                 }
+                if a.kind == artifact::Kind::WebArchive {
+                    if let Some((thumb_bytes, caption)) =
+                        artifact::snapshot::webarchive_channel_picture(&a).await
+                    {
+                        if let Some(bytes) = thumb_bytes {
+                            let name = format!("{}.jpg", a.id);
+                            let _ = self
+                                .send_attachment(&to, &bytes, "image/jpeg", Some(&name), Some(&caption))
+                                .await;
+                        } else {
+                            let _ = self.send_text(&to, &caption).await;
+                        }
+                    }
+                    return;
+                }
                 let bytes = match tokio::fs::read(&a.path).await {
                     Ok(b) => b,
                     Err(e) => {

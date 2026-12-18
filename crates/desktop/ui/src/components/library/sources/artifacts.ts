@@ -16,6 +16,8 @@ import { EMPTY_ROWS, LIBRARY_QUERY_OPTIONS } from './helpers'
 function latestArtifacts(all: readonly Artifact[]): Artifact[] {
   const byLineage = new Map<string, Artifact>()
   for (const a of all) {
+    // 252 §6.5: webarchive records live under the dedicated `Web archives` Library source.
+    if ((a.kind as string) === 'webarchive') continue
     const key = `${a.session}\0${a.name}`
     const prev = byLineage.get(key)
     if (!prev || a.version > prev.version || (a.version === prev.version && a.created_at > prev.created_at)) {

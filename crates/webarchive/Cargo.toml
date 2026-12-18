@@ -1,0 +1,45 @@
+[package]
+name = "webarchive"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Offline web page archiving: reader extraction, single-file HTML via monolith, streaming HTML sanitiser, thumbnail and screenshot encoding (design doc 252)"
+
+[dependencies]
+web = { workspace = true }
+webprofile = { workspace = true }
+firecrawl-native = { workspace = true }
+scrape = { workspace = true }
+monolith = { workspace = true }
+dom_smoothie = { workspace = true }
+lol_html = { workspace = true }
+html-to-markdown-rs = { workspace = true }
+pulldown-cmark = { workspace = true }
+anydoc = { workspace = true }
+image = { workspace = true, features = ["png", "jpeg"] }
+flate2 = { workspace = true }
+url = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+schemars = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+regex = { workspace = true }
+ts-rs = { workspace = true, optional = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+tempfile = "3"
+
+[features]
+ts = ["dep:ts-rs"]
+
+[lints]
+workspace = true

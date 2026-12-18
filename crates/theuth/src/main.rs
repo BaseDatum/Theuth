@@ -1706,6 +1706,7 @@ fn first_run(data_dir: &Path, config_path: &Path) -> std::io::Result<()> {
         ("harness.md", HARNESS_SKILL.to_owned()),
         ("visualize.md", surface::visualize_skill()),
         ("pdf.md", artifact::pdf::skill()),
+        ("web-archive.md", artifact::webarchive::skill()), // 252 §7.6
         ("loops.md", schedule::tools::LOOPS_SKILL.to_owned()),
         ("routines.md", schedule::tools::ROUTINES_SKILL.to_owned()),
         ("apps.md", app::skill()),

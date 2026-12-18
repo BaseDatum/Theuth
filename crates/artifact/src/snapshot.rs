@@ -53,6 +53,41 @@ const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 #[serde(transparent)]
 pub struct FenceSnapshotId(pub uuid::Uuid);
 
+/// Render a `Kind::WebArchive` artifact's thumbnail picture and channel caption for text channels
+/// (Slack, Signal, Telegram, WhatsApp — design doc 252 §6.1, §8.1).
+pub async fn webarchive_channel_picture(
+    a: &crate::Artifact,
+) -> Option<(Option<Vec<u8>>, String)> {
+    if a.kind != crate::Kind::WebArchive {
+        return None;
+    }
+    let manifest_bytes = tokio::fs::read(&a.path).await.ok();
+    let manifest = manifest_bytes
+        .as_deref()
+        .and_then(|b| serde_json::from_slice::<webarchive::Manifest>(b).ok());
+    let title = manifest
+        .as_ref()
+        .map(|m| m.title.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(a.title.as_str());
+    let url = manifest
+        .as_ref()
+        .map(|m| m.final_url.as_str())
+        .unwrap_or("");
+    let caption = if url.is_empty() {
+        format!("{title} — Saved, offline in theuth")
+    } else {
+        format!("{title} — {url} — Saved, offline in theuth")
+    };
+    let thumb_bytes = if let Some(path) = crate::webarchive::store::channel_thumbnail_path(a).await
+    {
+        tokio::fs::read(&path).await.ok()
+    } else {
+        None
+    };
+    Some((thumb_bytes, caption))
+}
+
 /// The fence languages supported by the snapshot path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]

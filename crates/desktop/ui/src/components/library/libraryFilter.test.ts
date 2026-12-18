@@ -42,6 +42,7 @@ const SAMPLE_ITEMS: LibraryRow[] = [
   { key: 'whiteboard:w1', id: 'w1', type: 'whiteboard', title: 'Navigation Wireframes', project: 'theuth', updatedAt: NOW - 2 * HOUR, open: noop },
   { key: 'deck:d1', id: 'd1', type: 'deck', title: 'Workspace Pulse', updatedAt: NOW - 30 * 60_000, open: noop },
   { key: 'artifact:a1', id: 'a1', type: 'artifact', title: 'Latency Benchmark Report', project: 'infra', updatedAt: NOW - 5 * HOUR, open: noop },
+  { key: 'archive:wa1', id: 'wa1', type: 'archive', title: 'Offline Web Snapshot Guide', project: 'infra', updatedAt: NOW - 4 * DAY, open: noop },
   { key: 'knowledge:k1', id: 'k1', type: 'knowledge', title: 'Library Architecture Decision', project: 'theuth', updatedAt: NOW - 6 * DAY, open: noop },
   { key: 'skill:s1', id: 's1', type: 'skill', title: 'release-cut', updatedAt: 0, open: noop },
   { key: 'terminal:t1', id: 't1', type: 'terminal', sub: 'live', title: 'mac-studio — zsh', updatedAt: NOW - 10 * 60_000, open: noop },

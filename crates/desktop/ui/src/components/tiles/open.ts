@@ -23,6 +23,13 @@ export type ArtifactProps = { callId: string }
 export const openArtifactTile = (host: string, callId: string): string | null =>
   openTile({ kind: 'artifact', host, props: { callId } satisfies ArtifactProps })
 
+/** A saved web archive viewer tile (`kind: 'archive'`, design doc 252 §8.2). */
+export type ArchiveProps = { archiveId: string; snapshotId?: string; title?: string }
+
+/** Open (or retarget) a web archive viewer tile beside `host`; on mobile falls back to route navigation. */
+export const openArchiveTile = (host: string, props: ArchiveProps): string | null =>
+  openTile({ kind: 'archive', host, key: props.archiveId, props })
+
 /** Show `callId`: a tile where `session`'s chat is in a pane of a tiling layout, else the artifact sheet. */
 export function showArtifact(session: string, callId: string): void {
   if (tileable(session)) openArtifactTile(session, callId)

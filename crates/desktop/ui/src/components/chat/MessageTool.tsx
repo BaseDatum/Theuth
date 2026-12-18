@@ -9,6 +9,7 @@ import { DiffStats, DiffView } from './DiffView'
 import { cn } from '@/lib/utils'
 import { type Entry, useSessions } from '@/store/sessions'
 import { ArtifactCard, Progress, SourceControl } from './ArtifactCard'
+import { WebArchiveCard } from './WebArchiveCard'
 import { AnsweredAskCard, askQuestions } from './AskCard'
 import { BoardCard, isBoardCreate } from './BoardCard'
 import { ScrapeCard } from './ScrapeCard'
@@ -114,6 +115,8 @@ export const MessageTool = memo(function MessageTool({ tool, session, readOnly }
       <McpAppCard tool={tool} session={session} readOnly={readOnly} />
     ) : tool.name === 'show' || tool.name === 'app' || tool.name === 'task_draft' || tool.name === 'agent_draft' || tool.name === 'routine_draft' || tool.name === 'autoresearch_draft' ? (
       <ArtifactCard tool={tool} session={session} readOnly={readOnly} />
+    ) : tool.name === 'archive_page' ? (
+      <WebArchiveCard tool={tool} session={session} readOnly={readOnly} />
     ) : tool.name === 'show_web' ? (
       <WebViewCard tool={tool} session={session} />
     ) : tool.name === 'browser_show_element' ? (
