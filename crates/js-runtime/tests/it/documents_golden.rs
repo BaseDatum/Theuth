@@ -3,7 +3,7 @@
 
 use js_runtime::{DOCUMENTS, JsRuntime};
 
-#[path = "support/documents_script.rs"]
+#[path = "../support/documents_script.rs"]
 mod documents_script;
 
 #[test]

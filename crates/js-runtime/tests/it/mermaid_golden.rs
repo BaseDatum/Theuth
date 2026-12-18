@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 #[tokio::test]
 async fn mermaid_corpus_replays_against_the_jsdom_golden() {
     let golden: serde_json::Map<String, Value> =
-        serde_json::from_str(include_str!("mermaid_golden.json")).expect("golden.json parses");
+        serde_json::from_str(include_str!("../mermaid_golden.json")).expect("golden.json parses");
     assert_eq!(golden.len(), 148);
     let t = JsThread::new(
         &MERMAID,

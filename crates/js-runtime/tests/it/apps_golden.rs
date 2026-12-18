@@ -23,7 +23,7 @@ struct Case {
 #[tokio::test]
 async fn golden_transcript_replays_byte_for_byte() {
     let golden: Golden =
-        serde_json::from_str(include_str!("apps_golden.json")).expect("golden.json parses");
+        serde_json::from_str(include_str!("../apps_golden.json")).expect("golden.json parses");
     assert!(golden.cases.len() >= 30, "{} cases", golden.cases.len());
     let t = JsThread::new(&APPS, Limits::default(), CancellationToken::new());
     // Enqueue everything first: one runtime serves the transcript in order.
