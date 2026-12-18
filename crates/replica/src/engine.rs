@@ -845,6 +845,13 @@ impl Engine {
         self.settling.lock().contains_key(table)
     }
 
+    /// Hold `write_lock`: nothing is captured, applied or settled until the guard
+    /// drops. For tests that need a deferred attach's reconciliation to wait (254 P5).
+    #[doc(hidden)]
+    pub async fn hold_writes(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.write_lock.lock().await
+    }
+
     /// 254 P5: tables whose deferred reconciliation runs now, with how long it
     /// has run (ms), by name.
     pub fn settling_tables(&self) -> Vec<(String, u64)> {

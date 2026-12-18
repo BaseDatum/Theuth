@@ -716,6 +716,11 @@ impl Engine {
         // 254 P5 F3: what lands here was published on the feed when it parked,
         // before it was written; it is published again once it is.
         let mut landed: Vec<(String, Vec<Change>)> = Vec::new();
+        // Every table's parked entries are read before the write transaction
+        // opens: a pool read while `book` holds the write lock may need a new
+        // connection, whose setup pragmas then wait out the busy timeout
+        // behind `book` ("database is locked").
+        let mut pending: Vec<(Attached, &str, Vec<(String, i64, Vec<u8>)>)> = Vec::new();
         for &table in tables {
             let attached = self.tables.lock().get(table).cloned();
             let Some(attached) = attached else { continue };
@@ -728,9 +733,11 @@ impl Engine {
             .bind(table)
             .fetch_all(self.store.pool())
             .await?;
-            if parked.is_empty() {
-                continue;
+            if !parked.is_empty() {
+                pending.push((attached, table, parked));
             }
+        }
+        for (attached, table, parked) in pending {
             if book.is_none() {
                 book = Some(self.store.pool().begin_with("BEGIN IMMEDIATE").await?);
             }
