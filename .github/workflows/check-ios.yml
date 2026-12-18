@@ -161,9 +161,9 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
   # Design 253 CI hooks: the build-configuration gates the cargo lane's recipes implement. Plain ubuntu, no
-  # compile: both read Cargo metadata only.
+  # compile: it reads Cargo metadata only. (Row 1.1's `just hakari-check` was dropped with the workspace-hack.)
   workspace-checks:
-    name: Workspace build checks (frozen versions, hakari)
+    name: Workspace build checks (frozen versions)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -173,10 +173,10 @@ jobs:
       - name: Setup Rust toolchain
         uses: ./.github/actions/rust-toolchain
 
-      - name: Install just and cargo-hakari
+      - name: Install just
         uses: taiki-e/install-action@v2
         with:
-          tool: just,cargo-hakari
+          tool: just
 
       - name: Cache Cargo registry
         uses: actions/cache@v6
@@ -190,7 +190,3 @@ jobs:
       # 253 row 0.1: only the binaries carry the product version; library crates stay frozen.
       - name: Check frozen library versions
         run: just check-frozen-versions
-
-      # 253 row 1.1: crates/workspace-hack matches `cargo hakari generate` and every crate depends on it.
-      - name: Check workspace-hack is up to date
-        run: just hakari-check
