@@ -34,6 +34,7 @@ export function PhoneBriefing({
   muted = false,
   now: fixedNow,
   onFocusItem,
+  className,
 }: {
   state: BriefingState
   describe: (item: string) => BriefItemInfo | undefined
@@ -41,6 +42,7 @@ export function PhoneBriefing({
   muted?: boolean
   now?: number
   onFocusItem?: (item: string) => void
+  className?: string
 }) {
   const [tick, setTick] = useState(() => Date.now())
   const [queue, setQueue] = useState(false)
@@ -74,7 +76,10 @@ export function PhoneBriefing({
   return (
     <section
       aria-label="Briefing"
-      className="flex h-full min-h-0 flex-col bg-[linear-gradient(180deg,#1b1530,#08070c)] px-[22px] pt-[max(env(safe-area-inset-top),24px)] pb-[max(env(safe-area-inset-bottom),20px)] text-[#f2f0f7]"
+      className={cn(
+        'flex h-full min-h-0 flex-col bg-[linear-gradient(180deg,#1b1530,#08070c)] px-[22px] pt-6 pb-5 text-[#f2f0f7]',
+        className,
+      )}
     >
       <header className="text-center">
         <b className="text-[24px] font-[650]">theuth</b>

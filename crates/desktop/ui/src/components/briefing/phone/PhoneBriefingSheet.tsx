@@ -7,6 +7,7 @@
 import { AudioLines } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
+import { MobileScreen } from '@/components/ui/safe-chrome'
 import { useBriefing } from '@/lib/briefing'
 import { briefMe, endBriefing } from '@/lib/briefing-talk'
 import { muteNativeCall, onNativeCallEvent } from '@/lib/ios-call'
@@ -71,8 +72,9 @@ export function PhoneBriefingSheet({
   const live = st?.status === 'running' || st?.status === 'awaiting_read_back' || st?.status === 'paused'
   if (!st || (st.id === closed && !live)) return null
   return (
-    <div className="fixed inset-0 z-50">
+    <MobileScreen className="z-50" backgroundClassName="bg-[linear-gradient(180deg,#1b1530,#08070c)]">
       <PhoneBriefing
+        className="bg-transparent"
         state={st}
         describe={describe}
         muted={muted}
@@ -101,6 +103,6 @@ export function PhoneBriefingSheet({
             : null,
         }}
       />
-    </div>
+    </MobileScreen>
   )
 }
