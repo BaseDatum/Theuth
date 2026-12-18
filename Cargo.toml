@@ -784,12 +784,7 @@ debug = true
 [profile.release.package.microsandbox]
 codegen-units = 1
 
-# The lite `t` (headless nodes, `--no-default-features --features lite -p theuth`): symbols stripped
-# and thin LTO. The full release keeps its symbols for crash symbolication.
-[profile.release-lite]
-inherits = "release"
-strip = "symbols"
-lto = "thin"
-
-[profile.release-lite.package.microsandbox]
-codegen-units = 1
+# The lite `t` (headless nodes, `--no-default-features --features lite -p theuth`) has no profile of its
+# own (design 253 row 1.2): scripts/package-lite.sh builds it with `--release` in the full build's target
+# dir, so it shares that build's units, and strips the symbols after the link. The full release keeps its
+# symbols for crash symbolication.

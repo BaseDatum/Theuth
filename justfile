@@ -342,7 +342,7 @@ package-update-macos:
 stage-linux:
     ./scripts/stage-linux.sh
 
-# The lite headless `t` (desktop-only subsystems compiled out, stripped, thin LTO) as a CLI tarball for this
+# The lite headless `t` (desktop-only subsystems compiled out, release profile, stripped) as a CLI tarball for this
 # host → target/release/dist/theuth_<ver>_lite-<os>-<arch>.tar.gz (manifest key cli-lite-<os>-<arch>).
 package-lite:
     ./scripts/package-lite.sh
