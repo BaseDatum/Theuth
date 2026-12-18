@@ -81,7 +81,11 @@ impl Draft {
     /// All lines joined.
     #[must_use]
     pub fn text(&self) -> String {
-        self.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ")
+        self.lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -206,13 +210,21 @@ fn clip_words(s: &str, n: usize) -> String {
     if w.len() <= n {
         s.trim().trim_end_matches(['.', '…']).to_owned()
     } else {
-        w[..n].join(" ").trim_end_matches([',', ';', ':']).to_owned()
+        w[..n]
+            .join(" ")
+            .trim_end_matches([',', ';', ':'])
+            .to_owned()
     }
 }
 
 /// The asker's role (or the agent, or "An agent") and the field it came from.
 pub fn who(i: &AttentionItem) -> (String, &'static str) {
-    if let Some(r) = i.asker.as_ref().map(|a| a.role.trim()).filter(|r| !r.is_empty()) {
+    if let Some(r) = i
+        .asker
+        .as_ref()
+        .map(|a| a.role.trim())
+        .filter(|r| !r.is_empty())
+    {
         return (r.to_owned(), "asker.role");
     }
     if let Some(a) = i.agent.as_deref().filter(|a| !a.is_empty()) {
@@ -265,8 +277,14 @@ pub fn overview(
         (0, 0) => "Nothing is stopped on you, and nothing else is waiting.".to_owned(),
         (0, w) => format!("Nothing is stopped on you; {} can wait.", number(w)),
         (1, 0) => "One thing has an agent stopped on you.".to_owned(),
-        (s, 0) => format!("{} things have agents stopped on you.", capitalise(&number(s))),
-        (1, w) => format!("One thing has an agent stopped on you; {} more can wait.", number(w)),
+        (s, 0) => format!(
+            "{} things have agents stopped on you.",
+            capitalise(&number(s))
+        ),
+        (1, w) => format!(
+            "One thing has an agent stopped on you; {} more can wait.",
+            number(w)
+        ),
         (s, w) => format!(
             "{} things have agents stopped on you; {} more can wait.",
             capitalise(&number(s)),
@@ -283,8 +301,16 @@ pub fn overview(
             _ => "One approval",
         };
         let place = i.effort.as_ref().map_or(role.clone(), |e| e.name.clone());
-        let f = if i.effort.is_some() { "effort.name" } else { role_ref };
-        tail.push(Line::new(Some(&i.id), format!("{what}, for {place}, needs your screen."), &[f, "kind"]));
+        let f = if i.effort.is_some() {
+            "effort.name"
+        } else {
+            role_ref
+        };
+        tail.push(Line::new(
+            Some(&i.id),
+            format!("{what}, for {place}, needs your screen."),
+            &[f, "kind"],
+        ));
     }
     let fixed: u32 = head.iter().chain(&tail).map(|l| words(&l.text)).sum();
     let mut lines = head;
@@ -308,7 +334,11 @@ pub fn overview(
         said += 1;
     }
     if said < n && said > 0 {
-        lines.push(Line::new(None, format!("And {} more.", number(n - said)), &["attention.lane"]));
+        lines.push(Line::new(
+            None,
+            format!("And {} more.", number(n - said)),
+            &["attention.lane"],
+        ));
     }
     lines.extend(tail);
     Draft::new(UtteranceKind::Overview, None, lines)
@@ -322,7 +352,11 @@ pub fn item(i: &AttentionItem, budget: u32) -> Draft {
     let id = i.id.as_str();
     let (role, role_ref) = who(i);
     let intro = match i.effort.as_ref() {
-        Some(e) => Line::new(Some(id), format!("{role}, on {}.", e.name), &[role_ref, "effort.name"]),
+        Some(e) => Line::new(
+            Some(id),
+            format!("{role}, on {}.", e.name),
+            &[role_ref, "effort.name"],
+        ),
         None => Line::new(Some(id), end_sentence(&role), &[role_ref]),
     };
     let (a, ask_ref) = ask(i);
@@ -343,7 +377,11 @@ pub fn item(i: &AttentionItem, budget: u32) -> Draft {
     let waiting = (!i.waiting_behind.is_empty()).then(|| {
         let names: Vec<String> = i.waiting_behind.iter().map(|w| w.role.clone()).collect();
         let verb = if names.len() == 1 { "is" } else { "are" };
-        Line::new(Some(id), format!("{} {verb} waiting on it.", and_list(&names)), &["waiting_behind"])
+        Line::new(
+            Some(id),
+            format!("{} {verb} waiting on it.", and_list(&names)),
+            &["waiting_behind"],
+        )
     });
     let labels = item_labels(i);
     let question = (!labels.is_empty() && never_by_voice(i).is_none())
@@ -368,10 +406,14 @@ pub fn item(i: &AttentionItem, budget: u32) -> Draft {
     }
     if d.words() > budget {
         // The ask itself is long: clip it, keep the question.
-        let room = budget.saturating_sub(words(&intro.text) + question.as_ref().map_or(0, |q| words(&q.text)));
+        let room = budget
+            .saturating_sub(words(&intro.text) + question.as_ref().map_or(0, |q| words(&q.text)));
         let clipped = Line::new(
             Some(id),
-            end_sentence(&clip_words(&capitalise(&a), usize::try_from(room.max(4)).unwrap_or(4))),
+            end_sentence(&clip_words(
+                &capitalise(&a),
+                usize::try_from(room.max(4)).unwrap_or(4),
+            )),
             &[ask_ref],
         );
         d.lines = vec![intro.clone(), clipped];
@@ -387,8 +429,17 @@ pub fn item(i: &AttentionItem, budget: u32) -> Draft {
 pub fn more(i: &AttentionItem, budget: u32) -> Draft {
     let id = i.id.as_str();
     let mut lines = Vec::new();
-    if let Some(m) = i.asker.as_ref().and_then(|a| a.mission.as_deref()).filter(|m| !m.trim().is_empty()) {
-        lines.push(Line::new(Some(id), format!("Its job: {}", end_sentence(m)), &["asker.mission"]));
+    if let Some(m) = i
+        .asker
+        .as_ref()
+        .and_then(|a| a.mission.as_deref())
+        .filter(|m| !m.trim().is_empty())
+    {
+        lines.push(Line::new(
+            Some(id),
+            format!("Its job: {}", end_sentence(m)),
+            &["asker.mission"],
+        ));
     }
     if let Some(w) = i.why_here.as_deref().filter(|w| !w.trim().is_empty()) {
         lines.push(Line::new(Some(id), end_sentence(w), &["why_here"]));
@@ -429,7 +480,11 @@ pub fn more(i: &AttentionItem, budget: u32) -> Draft {
 #[must_use]
 pub fn read_back(i: &AttentionItem, label: &str) -> Draft {
     let (a, ask_ref) = ask(i);
-    let text = format!("{} — {}, right?", capitalise(&clip_words(&a, 12)), label.to_lowercase());
+    let text = format!(
+        "{} — {}, right?",
+        capitalise(&clip_words(&a, 12)),
+        label.to_lowercase()
+    );
     let mut d = Draft::new(
         UtteranceKind::ReadBack,
         Some(&i.id),
@@ -443,7 +498,11 @@ pub fn read_back(i: &AttentionItem, label: &str) -> Draft {
 /// Earcon + ≤ 3 words.
 #[must_use]
 pub fn confirm(item: Option<&str>, text: &str, earcon: Earcon) -> Draft {
-    let mut d = Draft::new(UtteranceKind::Confirm, item, vec![Line::new(item, text, &["action"])]);
+    let mut d = Draft::new(
+        UtteranceKind::Confirm,
+        item,
+        vec![Line::new(item, text, &["action"])],
+    );
     d.earcon = Some(earcon);
     d
 }
@@ -472,7 +531,11 @@ pub fn confirm_words(action: &str) -> (&'static str, Earcon) {
 /// A one-line notice ("New: …", "Picking up — two left.", failures).
 #[must_use]
 pub fn notice(item: Option<&str>, text: &str, refs: &[&str], earcon: Option<Earcon>) -> Draft {
-    let mut d = Draft::new(UtteranceKind::Notice, item, vec![Line::new(item, text, refs)]);
+    let mut d = Draft::new(
+        UtteranceKind::Notice,
+        item,
+        vec![Line::new(item, text, refs)],
+    );
     d.earcon = earcon;
     d
 }
@@ -482,7 +545,12 @@ pub fn notice(item: Option<&str>, text: &str, refs: &[&str], earcon: Option<Earc
 pub fn new_item(i: &AttentionItem) -> Draft {
     let (role, role_ref) = who(i);
     let (a, ask_ref) = ask(i);
-    notice(Some(&i.id), &format!("New: {role} — {}.", clip_words(&a, 10)), &[role_ref, ask_ref], None)
+    notice(
+        Some(&i.id),
+        &format!("New: {role} — {}.", clip_words(&a, 10)),
+        &[role_ref, ask_ref],
+        None,
+    )
 }
 
 /// "That's everything stopped on you. Three more can wait — keep going?"
@@ -533,7 +601,11 @@ pub fn recap_text(c: &Counts) -> String {
         parts.push(format!("{} done", n(c.acted)));
     }
     if c.forwarded > 0 {
-        let what = if c.forwarded == 1 { "sent to its agent" } else { "sent to their agents" };
+        let what = if c.forwarded == 1 {
+            "sent to its agent"
+        } else {
+            "sent to their agents"
+        };
         parts.push(format!("{} {what}", n(c.forwarded)));
     }
     if c.later > 0 {
@@ -552,7 +624,10 @@ pub fn recap_text(c: &Counts) -> String {
     };
     if c.needs_screen > 0 {
         let verb = if c.needs_screen == 1 { "needs" } else { "need" };
-        out.push_str(&format!(" {} {verb} your screen.", capitalise(&n(c.needs_screen))));
+        out.push_str(&format!(
+            " {} {verb} your screen.",
+            capitalise(&n(c.needs_screen))
+        ));
     }
     if c.failed > 0 {
         out.push_str(&format!(" {} didn't go through.", capitalise(&n(c.failed))));
@@ -563,7 +638,11 @@ pub fn recap_text(c: &Counts) -> String {
 /// The recap utterance.
 #[must_use]
 pub fn recap(c: &Counts) -> Draft {
-    Draft::new(UtteranceKind::Recap, None, vec![Line::new(None, recap_text(c), &["briefing.items"])])
+    Draft::new(
+        UtteranceKind::Recap,
+        None,
+        vec![Line::new(None, recap_text(c), &["briefing.items"])],
+    )
 }
 
 /// Every field of the item a polish output may draw from, normalised (for the validator and
@@ -601,7 +680,13 @@ pub fn fields_text(i: &AttentionItem) -> String {
 /// D8 validator: every proper noun, number, path, tool name and option label in `output` must
 /// appear in `fields` (normalised), and every option `template` names must survive. `Err` is
 /// the reason for the `rejected:<reason>` log row.
-pub fn validate(output: &str, fields: &str, template: &str, options: &[String], budget: u32) -> Result<(), String> {
+pub fn validate(
+    output: &str,
+    fields: &str,
+    template: &str,
+    options: &[String],
+    budget: u32,
+) -> Result<(), String> {
     if output.trim().is_empty() {
         return Err("empty".into());
     }
@@ -612,13 +697,17 @@ pub fn validate(output: &str, fields: &str, template: &str, options: &[String], 
     let known_text = format!("{}\n{}", fields.to_lowercase(), template.to_lowercase());
     for sentence in output.split_inclusive(['.', '?', '!', ';', ':', '—']) {
         for (n, raw) in sentence.split_whitespace().enumerate() {
-            let word = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '/' && c != '_' && c != '-' && c != '.');
+            let word = raw.trim_matches(|c: char| {
+                !c.is_alphanumeric() && c != '/' && c != '_' && c != '-' && c != '.'
+            });
             let word = word.trim_end_matches('.');
             if word.is_empty() {
                 continue;
             }
             let has_digit = word.chars().any(|c| c.is_ascii_digit());
-            let path_like = word.contains('/') || word.contains('_') || (word.contains('.') && !word.ends_with('.'));
+            let path_like = word.contains('/')
+                || word.contains('_')
+                || (word.contains('.') && !word.ends_with('.'));
             let proper = n > 0 && word.chars().next().is_some_and(char::is_uppercase);
             if has_digit || path_like {
                 if !known_text.contains(&word.to_lowercase()) {
@@ -635,7 +724,9 @@ pub fn validate(output: &str, fields: &str, template: &str, options: &[String], 
     let out_tokens = tokens(output).join(" ");
     for o in options {
         let ot = tokens(o).join(" ");
-        if template.to_lowercase().contains(&o.to_lowercase()) && !format!(" {out_tokens} ").contains(&format!(" {ot} ")) {
+        if template.to_lowercase().contains(&o.to_lowercase())
+            && !format!(" {out_tokens} ").contains(&format!(" {ot} "))
+        {
             return Err(format!("missing_option:{o}"));
         }
     }
@@ -666,16 +757,28 @@ mod tests {
 
     #[test]
     fn long_commands_are_described_and_paths_shortened() {
-        let s = speakable("Wants to run shell: cargo build --release -p theuth --features full --locked");
+        let s = speakable(
+            "Wants to run shell: cargo build --release -p theuth --features full --locked",
+        );
         assert_eq!(s, "Wants to run shell: a cargo command");
-        assert_eq!(speakable("Edit /Users/sky/x/crates/briefing/src/lib.rs now"), "Edit src/lib.rs now");
-        assert_eq!(speakable("run `rm -rf target` please"), "run rm -rf target please");
+        assert_eq!(
+            speakable("Edit /Users/sky/x/crates/briefing/src/lib.rs now"),
+            "Edit src/lib.rs now"
+        );
+        assert_eq!(
+            speakable("run `rm -rf target` please"),
+            "run rm -rf target please"
+        );
     }
 
     #[test]
     fn echo_needs_word_pairs_not_single_words() {
-        let last = "Build fixer, on Vault redesign. Wants to delete the target folder. Allow or deny?";
-        assert!(is_echo("wants to delete the target folder allow or deny", last));
+        let last =
+            "Build fixer, on Vault redesign. Wants to delete the target folder. Allow or deny?";
+        assert!(is_echo(
+            "wants to delete the target folder allow or deny",
+            last
+        ));
         assert!(!is_echo("allow", last));
         assert!(!is_echo("deny it please now", last));
     }

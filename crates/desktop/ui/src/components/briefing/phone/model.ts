@@ -58,11 +58,19 @@ export type PhoneLine = { key: string; who: 'theuth' | 'you'; text: string; item
 export function transcriptLines(st: BriefingState): PhoneLine[] {
   const out: PhoneLine[] = []
   for (const u of st.said) {
-    u.sentences.forEach((s, i) => out.push({ key: `${u.seq}.${i}`, who: 'theuth', text: s.text, item: s.item ?? u.item ?? null }))
+    u.sentences.forEach((s, i) =>
+      out.push({ key: `${u.seq}.${i}`, who: 'theuth', text: s.text, item: s.item ?? u.item ?? null }),
+    )
     st.heard
       .filter((h) => h.after_seq === u.seq)
       .forEach((h, i) =>
-        out.push({ key: `${u.seq}.h${i}`, who: 'you', text: h.transcript, item: u.item ?? null, note: outcomeLine(h.outcome).text }),
+        out.push({
+          key: `${u.seq}.h${i}`,
+          who: 'you',
+          text: h.transcript,
+          item: u.item ?? null,
+          note: outcomeLine(h.outcome).text,
+        }),
       )
   }
   return out
@@ -74,5 +82,12 @@ export type PhoneKey = 'mute' | 'undo' | 'skip' | 'pause' | 'resume' | 'queue' |
 export function phoneKeys(st: BriefingState, now: number): PhoneKey[] {
   const undo = undoLeftMs(st, now) > 0
   if (st.status === 'done') return [...(undo ? (['undo'] as const) : []), 'queue', 'end']
-  return ['mute', ...(undo ? (['undo'] as const) : []), 'skip', st.status === 'paused' ? 'resume' : 'pause', 'queue', 'end']
+  return [
+    'mute',
+    ...(undo ? (['undo'] as const) : []),
+    'skip',
+    st.status === 'paused' ? 'resume' : 'pause',
+    'queue',
+    'end',
+  ]
 }

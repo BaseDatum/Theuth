@@ -33,7 +33,9 @@ use std::sync::Arc;
 pub const BRIEFING_ACTOR: &str = "briefing";
 
 /// When to walk the `when_you_can` lane after the stopped one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum WalkWhenYouCan {
     /// Say the boundary and wait for "keep going".
@@ -291,7 +293,9 @@ impl runtime::Plugin for BriefingPlugin {
             match store::SqliteStore::open(&rt.data_dir.join(roster::DB)).await {
                 Ok(s) => Arc::new(s),
                 Err(e) => {
-                    tracing::warn!("briefing: store unavailable, keeping briefings in memory: {e:#}");
+                    tracing::warn!(
+                        "briefing: store unavailable, keeping briefings in memory: {e:#}"
+                    );
                     Arc::new(ports::MemoryStore::default())
                 }
             };
@@ -303,7 +307,9 @@ impl runtime::Plugin for BriefingPlugin {
             clock: Arc::new(ports::SystemClock),
             classifier: Arc::new(classifier),
             // D8 polish (`briefing.polish`, off by default): the title-role side call, validated.
-            polisher: cfg.polish.then(|| Arc::new(live::TitlePolisher::default()) as Arc<dyn ports::Polisher>),
+            polisher: cfg
+                .polish
+                .then(|| Arc::new(live::TitlePolisher::default()) as Arc<dyn ports::Polisher>),
             store,
         };
         let actor = Briefing::spawn(Briefing::new(cfg, deps, Some(rt.clone())));

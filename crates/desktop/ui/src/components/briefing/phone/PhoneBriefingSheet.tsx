@@ -46,7 +46,13 @@ export function PhoneBriefMeButton() {
 }
 
 /** Full-screen phone briefing over the Inbox while a briefing runs (and its recap until End). */
-export function PhoneBriefingSheet({ describe, onFocusItem }: { describe: (item: string) => BriefItemInfo | undefined; onFocusItem: (item: string) => void }) {
+export function PhoneBriefingSheet({
+  describe,
+  onFocusItem,
+}: {
+  describe: (item: string) => BriefItemInfo | undefined
+  onFocusItem: (item: string) => void
+}) {
   const b = useBriefing('phone')
   const st = b.state
   const api = useConnection((c) => c.api)

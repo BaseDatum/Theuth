@@ -70,7 +70,8 @@ export type BriefingPanelProps = {
   className?: string
 }
 
-const FIXED_SAY = 'option name · more · repeat · skip · later / tomorrow · talk to it · answer plus a note · let theuth decide · undo · go back · stop'
+const FIXED_SAY =
+  'option name · more · repeat · skip · later / tomorrow · talk to it · answer plus a note · let theuth decide · undo · go back · stop'
 
 const TONE_TEXT: Record<Tone, string> = {
   ok: 'text-success',
@@ -113,13 +114,30 @@ function useNow(frozen: number | undefined, live: boolean, ms: number): number {
   return frozen ?? now
 }
 
-const hueVar = (info: BriefItemInfo | undefined): string | undefined => (info?.hue === undefined ? undefined : effortColorVar(info.hue))
+const hueVar = (info: BriefItemInfo | undefined): string | undefined =>
+  info?.hue === undefined ? undefined : effortColorVar(info.hue)
 
 function Dot({ info }: { info: BriefItemInfo | undefined }) {
-  return <span aria-hidden className="inline-block size-2 shrink-0 rounded-full bg-fg-tertiary" style={{ backgroundColor: hueVar(info) }} />
+  return (
+    <span
+      aria-hidden
+      className="inline-block size-2 shrink-0 rounded-full bg-fg-tertiary"
+      style={{ backgroundColor: hueVar(info) }}
+    />
+  )
 }
 
-export function BriefingPanel({ state: st, actions, log, describe, onFocusItem, aec, now: frozen, hover, className }: BriefingPanelProps) {
+export function BriefingPanel({
+  state: st,
+  actions,
+  log,
+  describe,
+  onFocusItem,
+  aec,
+  now: frozen,
+  hover,
+  className,
+}: BriefingPanelProps) {
   const live = st.status === 'running' || st.status === 'awaiting_read_back'
   const undoActive = frozen === undefined && undoLeftMs(st, Date.now()) > 0
   const now = useNow(frozen, live || undoActive, undoActive ? 250 : 1000)
@@ -162,7 +180,8 @@ export function BriefingPanel({ state: st, actions, log, describe, onFocusItem, 
     end.current?.scrollIntoView({ block: 'nearest' })
   }, [lines])
   const headTone: Tone = st.status === 'running' ? 'ok' : st.status === 'awaiting_read_back' ? 'warn' : 'muted'
-  const headText = st.status === 'running' ? '● Live' : st.status === 'awaiting_read_back' ? 'Read-back' : statusLine(st)
+  const headText =
+    st.status === 'running' ? '● Live' : st.status === 'awaiting_read_back' ? 'Read-back' : statusLine(st)
   const phase =
     st.status === 'awaiting_read_back'
       ? 'Waiting for yes or no'
@@ -309,7 +328,13 @@ export function BriefingPanel({ state: st, actions, log, describe, onFocusItem, 
         )}
       >
         <div className="mb-2 flex items-center gap-2 text-[11px] font-semibold tracking-[0.06em] text-fg-tertiary uppercase">
-          {u.item && <span aria-hidden className="inline-block size-3 rounded-[4px] bg-fg-tertiary" style={{ backgroundColor: color }} />}
+          {u.item && (
+            <span
+              aria-hidden
+              className="inline-block size-3 rounded-[4px] bg-fg-tertiary"
+              style={{ backgroundColor: color }}
+            />
+          )}
           <span className={cn(u.kind === 'read_back' && 'text-danger')}>{utteranceTitle(u)}</span>
           <span className="flex-1" />
           {u.polished && <span className="tracking-normal normal-case">polished</span>}
@@ -332,7 +357,14 @@ export function BriefingPanel({ state: st, actions, log, describe, onFocusItem, 
           <div className="mt-3 flex flex-wrap items-center gap-1.5">
             <span className="text-[11.5px] text-fg-tertiary">Answer</span>
             {chips.map((c) => (
-              <Button key={c} size="xs" variant="outline" className="rounded-full" disabled={busy} onClick={() => answer(c)}>
+              <Button
+                key={c}
+                size="xs"
+                variant="outline"
+                className="rounded-full"
+                disabled={busy}
+                onClick={() => answer(c)}
+              >
                 {c}
               </Button>
             ))}
@@ -344,7 +376,10 @@ export function BriefingPanel({ state: st, actions, log, describe, onFocusItem, 
 
   return (
     <TooltipProvider delayDuration={150}>
-      <section data-testid="briefing-panel" className={cn('@container min-h-0 overflow-hidden bg-background text-[13px] text-foreground', className)}>
+      <section
+        data-testid="briefing-panel"
+        className={cn('@container min-h-0 overflow-hidden bg-background text-[13px] text-foreground', className)}
+      >
         {/* Narrow: status on top, the rest scrolls. Wide: three columns, each scrolling on its own. */}
         <div className="flex h-full flex-col @5xl:grid @5xl:grid-cols-[300px_minmax(0,1fr)_320px] @5xl:grid-rows-1">
           {/* Status and controls */}
@@ -377,7 +412,9 @@ export function BriefingPanel({ state: st, actions, log, describe, onFocusItem, 
               </div>
             </div>
             {lastLine && <p className="mt-4 text-[15px] leading-snug font-medium @5xl:text-center">“{lastLine}”</p>}
-            {lastHeard && <p className="mt-2 text-[13px] text-fg-tertiary @5xl:text-center">You: “{lastHeard.transcript}”</p>}
+            {lastHeard && (
+              <p className="mt-2 text-[13px] text-fg-tertiary @5xl:text-center">You: “{lastHeard.transcript}”</p>
+            )}
             <div className="mt-4 flex flex-wrap gap-1.5 @5xl:mt-auto @5xl:justify-center @5xl:pt-6">
               {st.status === 'paused' ? (
                 <Button size="xs" variant="outline" disabled={busy} onClick={() => run(actions.resume)}>
@@ -385,12 +422,22 @@ export function BriefingPanel({ state: st, actions, log, describe, onFocusItem, 
                   Resume
                 </Button>
               ) : (
-                <Button size="xs" variant="outline" disabled={busy || st.status === 'done'} onClick={() => run(actions.pause)}>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busy || st.status === 'done'}
+                  onClick={() => run(actions.pause)}
+                >
                   <Pause />
                   Pause
                 </Button>
               )}
-              <Button size="xs" variant="outline" disabled={busy || st.status !== 'running'} onClick={() => run(actions.next)}>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busy || st.status !== 'running'}
+                onClick={() => run(actions.next)}
+              >
                 <SkipForward />
                 Next
               </Button>
@@ -398,7 +445,13 @@ export function BriefingPanel({ state: st, actions, log, describe, onFocusItem, 
                 <Undo2 />
                 Undo
               </Button>
-              <Button size="xs" variant="outline" className="text-danger" disabled={busy} onClick={() => run(actions.end)}>
+              <Button
+                size="xs"
+                variant="outline"
+                className="text-danger"
+                disabled={busy}
+                onClick={() => run(actions.end)}
+              >
                 <X />
                 {st.status === 'done' ? 'Close' : 'End'}
               </Button>
@@ -454,8 +507,16 @@ export function BriefingPanel({ state: st, actions, log, describe, onFocusItem, 
                   const tag = queueTag(it.state)
                   const i = info(it.item)
                   return (
-                    <li key={it.item} className="flex items-start gap-2.5 border-b border-border-subtle py-2 text-[12.5px] last:border-b-0">
-                      <span className={cn('w-[58px] shrink-0 pt-0.5 text-[10.5px] font-bold tracking-[0.04em] uppercase', TONE_TEXT[tag.tone])}>
+                    <li
+                      key={it.item}
+                      className="flex items-start gap-2.5 border-b border-border-subtle py-2 text-[12.5px] last:border-b-0"
+                    >
+                      <span
+                        className={cn(
+                          'w-[58px] shrink-0 pt-0.5 text-[10.5px] font-bold tracking-[0.04em] uppercase',
+                          TONE_TEXT[tag.tone],
+                        )}
+                      >
                         {tag.text}
                       </span>
                       <button
@@ -468,8 +529,12 @@ export function BriefingPanel({ state: st, actions, log, describe, onFocusItem, 
                           <Dot info={i} />
                           <b className="font-semibold">{i?.title ?? it.item}</b>
                         </span>
-                        {(it.action || i?.detail) && <span className="text-fg-secondary"> — {it.action ?? i?.detail}</span>}
-                        {it.lane === 'when_you_can' && <span className="block text-[11.5px] text-fg-tertiary">when you can</span>}
+                        {(it.action || i?.detail) && (
+                          <span className="text-fg-secondary"> — {it.action ?? i?.detail}</span>
+                        )}
+                        {it.lane === 'when_you_can' && (
+                          <span className="block text-[11.5px] text-fg-tertiary">when you can</span>
+                        )}
                       </button>
                     </li>
                   )
@@ -492,17 +557,24 @@ export function BriefingPanel({ state: st, actions, log, describe, onFocusItem, 
                       {log.map((r) => {
                         const v = validatorVerdict(r.validator)
                         return (
-                          <li key={`${r.seq}:${r.at_ms}`} className="border-b border-border-subtle py-2 text-[12px] last:border-b-0">
+                          <li
+                            key={`${r.seq}:${r.at_ms}`}
+                            className="border-b border-border-subtle py-2 text-[12px] last:border-b-0"
+                          >
                             <div className="flex items-center gap-1.5">
                               <span className="font-mono text-[10.5px] text-fg-tertiary">#{r.seq}</span>
                               <Tag tone={v.tone} className="normal-case tracking-normal">
                                 {v.text}
                               </Tag>
-                              <span className="truncate font-mono text-[10.5px] text-fg-tertiary">{r.model ?? 'no model'}</span>
+                              <span className="truncate font-mono text-[10.5px] text-fg-tertiary">
+                                {r.model ?? 'no model'}
+                              </span>
                             </div>
                             <p className="mt-1 leading-snug">{r.text}</p>
                             {r.refs.length > 0 && (
-                              <p className="mt-0.5 font-mono text-[10px] leading-snug text-fg-tertiary">{refsLine(r.refs)}</p>
+                              <p className="mt-0.5 font-mono text-[10px] leading-snug text-fg-tertiary">
+                                {refsLine(r.refs)}
+                              </p>
                             )}
                           </li>
                         )

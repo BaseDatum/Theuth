@@ -29,70 +29,79 @@ const s = (text: string, refs: string[], item: string | null = null) => ({ text,
 /** An utterance with the engine's defaults for the fields a fixture leaves out. */
 type Said = Omit<BriefingUtterance, 'item' | 'earcon' | 'labels' | 'polished'> & Partial<BriefingUtterance>
 const full = (u: Said): BriefingUtterance => ({ item: null, earcon: null, labels: [], polished: false, ...u })
-const said: BriefingUtterance[] = ([
-  {
-    seq: 0,
-    kind: 'overview',
-    sentences: [
-      s('Three things have agents stopped on you.', [`${ASK}.lane`, `${RM}.lane`, `${TAG}.lane`]),
-      s('Vault redesign: Migration writer has a question,', [`${ASK}.effort.name`, `${ASK}.asker.role`], ASK),
-      s('and Build fixer wants to delete the target folder for a clean build; Test runner is waiting on it.', [`${RM}.asker.role`, `${RM}.ask_line`, `${RM}.waiting_behind`], RM),
-      s('Release 2.44: Release captain wants to push the tag to bd.', [`${TAG}.effort.name`, `${TAG}.ask_line`], TAG),
-      s('Start with Migration writer?', []),
-    ],
-    expects_answer: true,
-    labels: ['go', 'skip'],
-    words: 46,
-  },
-  {
-    seq: 1,
-    kind: 'item',
-    item: ASK,
-    sentences: [
-      s('Migration writer, on Vault redesign, asks:', [`${ASK}.asker.role`, `${ASK}.effort.name`]),
-      s('keep the v1 export endpoint for one more release, or remove it now?', [`${ASK}.ask_line`]),
-      s('Removing it drops two integration tests and the export v1 flag.', [`${ASK}.outcomes[1].detail`]),
-      s('Keep, or remove?', [`${ASK}.outcomes`]),
-    ],
-    expects_answer: true,
-    labels: ['keep one release', 'remove now'],
-    words: 33,
-  },
-  {
-    seq: 2,
-    kind: 'confirm',
-    item: ASK,
-    sentences: [s('Kept. Note sent to Migration writer.', [`${ASK}.asker.role`])],
-    earcon: 'done',
-    expects_answer: false,
-    words: 6,
-  },
-  {
-    seq: 3,
-    kind: 'item',
-    item: RM,
-    sentences: [
-      s('Build fixer, on Vault redesign,', [`${RM}.asker.role`, `${RM}.effort.name`]),
-      s('wants to run rm -rf target for a clean rebuild — about six minutes.', [`${RM}.ask_line`, `${RM}.detail`]),
-      s('Allow, and it continues and Test runner resumes. Deny, and it stops.', [`${RM}.outcomes`, `${RM}.waiting_behind`]),
-      s('Your double says allow.', [`${RM}.double`]),
-      s('Allow or deny?', [`${RM}.outcomes`]),
-    ],
-    expects_answer: true,
-    labels: ['allow', 'deny'],
-    words: 38,
-    polished: true,
-  },
-  {
-    seq: 4,
-    kind: 'read_back',
-    item: RM,
-    sentences: [s('Delete the target folder — allow, right?', [`${RM}.ask_line`, `${RM}.risk`])],
-    expects_answer: true,
-    labels: ['yes', 'no'],
-    words: 7,
-  },
-] satisfies Said[]).map(full)
+const said: BriefingUtterance[] = (
+  [
+    {
+      seq: 0,
+      kind: 'overview',
+      sentences: [
+        s('Three things have agents stopped on you.', [`${ASK}.lane`, `${RM}.lane`, `${TAG}.lane`]),
+        s('Vault redesign: Migration writer has a question,', [`${ASK}.effort.name`, `${ASK}.asker.role`], ASK),
+        s(
+          'and Build fixer wants to delete the target folder for a clean build; Test runner is waiting on it.',
+          [`${RM}.asker.role`, `${RM}.ask_line`, `${RM}.waiting_behind`],
+          RM,
+        ),
+        s('Release 2.44: Release captain wants to push the tag to bd.', [`${TAG}.effort.name`, `${TAG}.ask_line`], TAG),
+        s('Start with Migration writer?', []),
+      ],
+      expects_answer: true,
+      labels: ['go', 'skip'],
+      words: 46,
+    },
+    {
+      seq: 1,
+      kind: 'item',
+      item: ASK,
+      sentences: [
+        s('Migration writer, on Vault redesign, asks:', [`${ASK}.asker.role`, `${ASK}.effort.name`]),
+        s('keep the v1 export endpoint for one more release, or remove it now?', [`${ASK}.ask_line`]),
+        s('Removing it drops two integration tests and the export v1 flag.', [`${ASK}.outcomes[1].detail`]),
+        s('Keep, or remove?', [`${ASK}.outcomes`]),
+      ],
+      expects_answer: true,
+      labels: ['keep one release', 'remove now'],
+      words: 33,
+    },
+    {
+      seq: 2,
+      kind: 'confirm',
+      item: ASK,
+      sentences: [s('Kept. Note sent to Migration writer.', [`${ASK}.asker.role`])],
+      earcon: 'done',
+      expects_answer: false,
+      words: 6,
+    },
+    {
+      seq: 3,
+      kind: 'item',
+      item: RM,
+      sentences: [
+        s('Build fixer, on Vault redesign,', [`${RM}.asker.role`, `${RM}.effort.name`]),
+        s('wants to run rm -rf target for a clean rebuild — about six minutes.', [`${RM}.ask_line`, `${RM}.detail`]),
+        s('Allow, and it continues and Test runner resumes. Deny, and it stops.', [
+          `${RM}.outcomes`,
+          `${RM}.waiting_behind`,
+        ]),
+        s('Your double says allow.', [`${RM}.double`]),
+        s('Allow or deny?', [`${RM}.outcomes`]),
+      ],
+      expects_answer: true,
+      labels: ['allow', 'deny'],
+      words: 38,
+      polished: true,
+    },
+    {
+      seq: 4,
+      kind: 'read_back',
+      item: RM,
+      sentences: [s('Delete the target folder — allow, right?', [`${RM}.ask_line`, `${RM}.risk`])],
+      expects_answer: true,
+      labels: ['yes', 'no'],
+      words: 7,
+    },
+  ] satisfies Said[]
+).map(full)
 
 const STATE: BriefingState = {
   id: 'brf_01JFX7Q2M8Y4V6T0B3N5K9H2D1',

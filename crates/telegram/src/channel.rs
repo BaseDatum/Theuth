@@ -3366,7 +3366,12 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn msg(chat: ChatRef, from: u64, thread: Option<i64>, text: &str) -> IncomingMessage {
+    pub(crate) fn msg(
+        chat: ChatRef,
+        from: u64,
+        thread: Option<i64>,
+        text: &str,
+    ) -> IncomingMessage {
         let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
         let command = text.strip_prefix('/').map(|rest| {
             let (name, arg) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -4561,7 +4566,10 @@ pub(crate) mod tests {
             chat_common::model3d::png_dimensions(m_bytes),
             Some((1120, 560))
         );
-        assert_eq!(crate::api::file_kind(m_mime, m_bytes), crate::api::FileKind::Photo);
+        assert_eq!(
+            crate::api::file_kind(m_mime, m_bytes),
+            crate::api::FileKind::Photo
+        );
         assert_eq!(m_cap.as_deref(), Some("Flange · 4 parts · 36.7 kB"));
 
         let (s_name, s_mime, s_bytes, s_cap) = &sent[1];
@@ -4571,7 +4579,10 @@ pub(crate) mod tests {
         let (sw, sh) = chat_common::model3d::png_dimensions(s_bytes).expect("valid PNG");
         assert!(sw <= chat_common::model3d::PictureTarget::TELEGRAM.pixel_width());
         assert!(sh > 0);
-        assert_eq!(crate::api::file_kind(s_mime, s_bytes), crate::api::FileKind::Photo);
+        assert_eq!(
+            crate::api::file_kind(s_mime, s_bytes),
+            crate::api::FileKind::Photo
+        );
         assert!(
             s_cap
                 .as_deref()

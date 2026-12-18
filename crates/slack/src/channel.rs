@@ -4498,9 +4498,8 @@ pub(crate) mod tests {
         ev.artifact.preview = Some(preview_path);
 
         f.chan.route(Event::Artifact(Box::new(ev))).await;
-        let want = format!(
-            "upload_file {DM} 100.1 [flange.preview.png] Flange · 4 parts · 36.7 kB"
-        );
+        let want =
+            format!("upload_file {DM} 100.1 [flange.preview.png] Flange · 4 parts · 36.7 kB");
         f.until(|calls| calls.contains(&want)).await;
 
         let uploads = f.api.uploads();
@@ -4539,7 +4538,9 @@ pub(crate) mod tests {
         f.chan.route(Event::Artifact(Box::new(ev))).await;
         f.until(|calls| {
             calls.iter().any(|c| {
-                c.starts_with(&format!("upload_file {DM} 100.1 [plot.preview.png] Residuals · 2 layers · "))
+                c.starts_with(&format!(
+                    "upload_file {DM} 100.1 [plot.preview.png] Residuals · 2 layers · "
+                ))
             })
         })
         .await;
@@ -5970,7 +5971,10 @@ pub(crate) mod tests {
         f.speech.enable();
         say(&f, OWNER, "1.1", "brief me").await;
         let calls = f.api.calls();
-        assert!(calls[0].starts_with(&format!("upload_file {DM} - [briefing.mp3]")), "{calls:?}");
+        assert!(
+            calls[0].starts_with(&format!("upload_file {DM} - [briefing.mp3]")),
+            "{calls:?}"
+        );
         assert!(
             calls[1].starts_with(&format!(
                 "post_markdown {DM} - 1. Build fixer \u{2014} run cargo clean (allow / deny)"
@@ -5995,7 +5999,9 @@ pub(crate) mod tests {
                         "url_private_download": "https://files.slack.com/clip.m4a" }],
         });
         ev["text"] = json!("");
-        f.chan.handle_inbound(Inbound::Push(Box::new(push(ev)))).await;
+        f.chan
+            .handle_inbound(Inbound::Push(Box::new(push(ev))))
+            .await;
         assert_eq!(
             f.brief.performed(),
             vec![
@@ -6023,9 +6029,13 @@ pub(crate) mod tests {
         let rb = f.api.blocks().last().unwrap().clone();
         assert_eq!(rb[1]["elements"][0]["action_id"], "brf:y");
         assert_eq!(rb[1]["elements"][0]["value"], "3");
-        f.chan.handle_inbound(brief_click(FRIEND, "brf:y", "3")).await;
+        f.chan
+            .handle_inbound(brief_click(FRIEND, "brf:y", "3"))
+            .await;
         assert!(f.brief.performed().is_empty());
-        f.chan.handle_inbound(brief_click(OWNER, "brf:y", "3")).await;
+        f.chan
+            .handle_inbound(brief_click(OWNER, "brf:y", "3"))
+            .await;
         assert_eq!(
             f.brief.performed(),
             vec![("approval:3".to_owned(), "allow".to_owned())]
@@ -6040,7 +6050,12 @@ pub(crate) mod tests {
         f.speech.enable();
         say(&f, OWNER, "1.1", "brief me").await;
         say(&f, OWNER, "2.2", "allow all").await;
-        assert!(posts(&f).last().unwrap().ends_with(briefing::clauses::ONE_BY_ONE));
+        assert!(
+            posts(&f)
+                .last()
+                .unwrap()
+                .ends_with(briefing::clauses::ONE_BY_ONE)
+        );
         say(&f, OWNER, "3.3", "use 2 threads for the build").await;
         say(&f, FRIEND, "4.4", "brief me").await;
         // The owner's new DM thread opens a root first (`NewRoot` + `SendInput`); count the inputs.
@@ -6053,9 +6068,11 @@ pub(crate) mod tests {
             })
             .collect();
         assert_eq!(inputs.len(), 2, "both went to agents: {calls:?}");
-        assert!(inputs[0].contains("use 2 threads for the build"), "{inputs:?}");
+        assert!(
+            inputs[0].contains("use 2 threads for the build"),
+            "{inputs:?}"
+        );
         assert!(inputs[1].contains("brief me"), "{inputs:?}");
         assert_eq!(f.brief.log(), vec!["start surface=Slack"]);
     }
-
 }

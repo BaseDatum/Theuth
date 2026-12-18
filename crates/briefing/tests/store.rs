@@ -18,7 +18,8 @@ fn row(seq: u32, text: &str, validator: &str) -> BriefingLogRow {
 
 #[tokio::test]
 async fn briefings_and_lines_round_trip_and_orphan_lines_are_dropped() {
-    let dir = std::env::temp_dir().join(format!("briefing-store-{}", uuid::Uuid::now_v7().simple()));
+    let dir =
+        std::env::temp_dir().join(format!("briefing-store-{}", uuid::Uuid::now_v7().simple()));
     std::fs::create_dir_all(&dir).unwrap();
     let store = SqliteStore::open(&dir.join("roster.db")).await.unwrap();
 
@@ -37,7 +38,13 @@ async fn briefings_and_lines_round_trip_and_orphan_lines_are_dropped() {
     };
     store.save(&s, None).await.unwrap();
     store
-        .append(&s.id, &[row(1, "Two need you.", "template"), row(0, "Hi.", "template")])
+        .append(
+            &s.id,
+            &[
+                row(1, "Two need you.", "template"),
+                row(0, "Hi.", "template"),
+            ],
+        )
         .await
         .unwrap();
     s.status = BriefingStatus::Done;
@@ -49,14 +56,19 @@ async fn briefings_and_lines_round_trip_and_orphan_lines_are_dropped() {
 
     let log = store.log(&s.id).await.unwrap();
     assert_eq!(
-        log.iter().map(|r| (r.seq, r.text.as_str())).collect::<Vec<_>>(),
+        log.iter()
+            .map(|r| (r.seq, r.text.as_str()))
+            .collect::<Vec<_>>(),
         vec![(0, "Hi."), (1, "Two need you."), (2, "Done.")]
     );
     assert_eq!(log[2], row(2, "Done.", "rejected:invented_name"));
 
     // Lines for a briefing that was never saved are not written (no orphan rows).
     let ghost = BriefingId::new();
-    store.append(&ghost, &[row(0, "ghost", "template")]).await.unwrap();
+    store
+        .append(&ghost, &[row(0, "ghost", "template")])
+        .await
+        .unwrap();
     assert!(store.log(&ghost).await.unwrap().is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);

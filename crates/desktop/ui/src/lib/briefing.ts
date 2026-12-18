@@ -129,9 +129,15 @@ export function applyEvent(s: Briefings, e: BriefingEvent): Briefings {
         : put({ ...cur, said: [...cur.said, ev.utterance].sort((a, b) => a.seq - b.seq) })
     case 'answered': {
       const h = ev.heard
-      if (cur.heard.some((x) => x.after_seq === h.after_seq && x.at_ms === h.at_ms && x.transcript === h.transcript)) return s
+      if (cur.heard.some((x) => x.after_seq === h.after_seq && x.at_ms === h.at_ms && x.transcript === h.transcript))
+        return s
       const undo = h.outcome.kind === 'acted' ? h.outcome.undo_until_ms : cur.undo_until_ms
-      const status: BriefingStatus = h.outcome.kind === 'read_back' ? 'awaiting_read_back' : cur.status === 'awaiting_read_back' ? 'running' : cur.status
+      const status: BriefingStatus =
+        h.outcome.kind === 'read_back'
+          ? 'awaiting_read_back'
+          : cur.status === 'awaiting_read_back'
+            ? 'running'
+            : cur.status
       return put({ ...cur, heard: [...cur.heard, h], undo_until_ms: undo ?? null, status })
     }
     case 'undone':

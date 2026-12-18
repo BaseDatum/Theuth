@@ -62,7 +62,12 @@ impl World {
                     })
                     .collect(),
             ),
-            turns: Mutex::new(sessions.iter().map(|s| ((*s).to_owned(), Vec::new())).collect()),
+            turns: Mutex::new(
+                sessions
+                    .iter()
+                    .map(|s| ((*s).to_owned(), Vec::new()))
+                    .collect(),
+            ),
             calls: Mutex::new(Vec::new()),
             clock,
         }
@@ -87,11 +92,20 @@ impl World {
     }
 
     fn state_of(&self, id: &str) -> String {
-        self.states().into_iter().find(|(i, _)| i == id).map(|(_, s)| s).unwrap()
+        self.states()
+            .into_iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, s)| s)
+            .unwrap()
     }
 
     fn turns_of(&self, session: &str) -> Vec<String> {
-        self.turns.lock().unwrap().get(session).cloned().unwrap_or_default()
+        self.turns
+            .lock()
+            .unwrap()
+            .get(session)
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn calls(&self) -> Vec<String> {
@@ -116,16 +130,25 @@ impl AttentionSource for World {
 
 #[async_trait::async_trait]
 impl ActionSink for World {
-    async fn act(&self, item: &AttentionItem, action: &str, note: Option<&str>) -> Result<(), String> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(format!("act {} {action}{}", item.id, note.map(|n| format!(" note={n:?}")).unwrap_or_default()));
+    async fn act(
+        &self,
+        item: &AttentionItem,
+        action: &str,
+        note: Option<&str>,
+    ) -> Result<(), String> {
+        self.calls.lock().unwrap().push(format!(
+            "act {} {action}{}",
+            item.id,
+            note.map(|n| format!(" note={n:?}")).unwrap_or_default()
+        ));
         if item.kind == AttentionKind::Secret {
             return Err("a secret has no voice path".into());
         }
         let mut items = self.items.lock().unwrap();
-        let w = items.iter_mut().find(|w| w.item.id == item.id).ok_or("gone")?;
+        let w = items
+            .iter_mut()
+            .find(|w| w.item.id == item.id)
+            .ok_or("gone")?;
         if w.resolved.is_some() {
             return Err("already resolved".into());
         }
@@ -137,7 +160,10 @@ impl ActionSink for World {
     }
 
     async fn snooze(&self, item: &str, until_ms: u64) -> Result<(), String> {
-        self.calls.lock().unwrap().push(format!("snooze {item} {until_ms}"));
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("snooze {item} {until_ms}"));
         let mut items = self.items.lock().unwrap();
         let w = items.iter_mut().find(|w| w.item.id == item).ok_or("gone")?;
         w.snoozed_until = Some(until_ms);
@@ -145,7 +171,10 @@ impl ActionSink for World {
     }
 
     async fn forward(&self, session: &str, text: &str) -> Result<(), String> {
-        self.calls.lock().unwrap().push(format!("forward {session} {text:?}"));
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("forward {session} {text:?}"));
         let mut turns = self.turns.lock().unwrap();
         let t = turns
             .get_mut(session)
@@ -179,7 +208,12 @@ impl Polisher for FakePolisher {
         "fake-polish".into()
     }
 
-    async fn polish(&self, _session: Option<&str>, fields: &str, template: &str) -> Result<String, String> {
+    async fn polish(
+        &self,
+        _session: Option<&str>,
+        fields: &str,
+        template: &str,
+    ) -> Result<String, String> {
         if fields.starts_with("ask:2") {
             Ok(format!("Ask Marvin first. {template}"))
         } else {
@@ -198,7 +232,13 @@ struct FakeTts {
 }
 
 impl FakeTts {
-    fn play(&mut self, engine: &mut Engine, clock: &FakeClock, id: &BriefingId, say: &[BriefingUtterance]) {
+    fn play(
+        &mut self,
+        engine: &mut Engine,
+        clock: &FakeClock,
+        id: &BriefingId,
+        say: &[BriefingUtterance],
+    ) {
         for u in say {
             clock.advance(PLAY_MS);
             self.played.push(u.clone());
@@ -346,14 +386,27 @@ impl Fx {
             md: String::new(),
         };
         writeln!(fx.md, "# {title}\n").unwrap();
-        writeln!(fx.md, "Briefing `{}` on surface `test`; keyword classifier; polish on (fake model).\n", fx.id).unwrap();
+        writeln!(
+            fx.md,
+            "Briefing `{}` on surface `test`; keyword classifier; polish on (fake model).\n",
+            fx.id
+        )
+        .unwrap();
         fx.md.push_str("## Attention before\n\n");
         fx.md.push_str(&table(&fx.before));
         fx.md.push_str("\n## Script\n\n");
         if !step.list.is_empty() {
             fx.md.push_str("Numbered list (channel surfaces):\n\n");
             for e in &step.list {
-                writeln!(fx.md, "{}. `{}` {} [{}]", e.n, e.item, e.line, e.labels.join(" / ")).unwrap();
+                writeln!(
+                    fx.md,
+                    "{}. `{}` {} [{}]",
+                    e.n,
+                    e.item,
+                    e.line,
+                    e.labels.join(" / ")
+                )
+                .unwrap();
             }
             fx.md.push('\n');
         }
@@ -362,7 +415,8 @@ impl Fx {
     }
 
     fn play(&mut self, step: &BriefingStep) {
-        self.tts.play(&mut self.engine, &self.clock, &self.id, &step.say);
+        self.tts
+            .play(&mut self.engine, &self.clock, &self.id, &step.say);
         for u in &step.say {
             self.md.push_str(&utterance_md(u));
         }
@@ -372,7 +426,10 @@ impl Fx {
     /// scripted transcript goes in as a voice answer.
     async fn answer(&mut self) -> BriefingStep {
         let last = self.tts.played.last().cloned().unwrap();
-        assert!(last.expects_answer, "the surface only listens after a question: {last:?}");
+        assert!(
+            last.expects_answer,
+            "the surface only listens after a question: {last:?}"
+        );
         self.clock.advance(THINK_MS);
         self.engine.tick().await;
         let transcript = self.stt.listen();
@@ -405,16 +462,23 @@ impl Fx {
 
     fn heard_md(&mut self, step: &BriefingStep) {
         let h = step.state.heard.last().unwrap();
-        let (label, conf, classifier) = h
-            .answer
-            .as_ref()
-            .map_or(("—".to_owned(), "—".to_owned(), "—".to_owned()), |m| {
+        let (label, conf, classifier) = h.answer.as_ref().map_or(
+            ("—".to_owned(), "—".to_owned(), "—".to_owned()),
+            |m| {
                 (
-                    format!("{}{}", m.label, m.action.as_ref().map(|a| format!(" → {a}")).unwrap_or_default()),
+                    format!(
+                        "{}{}",
+                        m.label,
+                        m.action
+                            .as_ref()
+                            .map(|a| format!(" → {a}"))
+                            .unwrap_or_default()
+                    ),
                     format!("{:.2}", m.confidence),
                     m.classifier.clone(),
                 )
-            });
+            },
+        );
         writeln!(
             self.md,
             "\n> **Heard** “{}” · label **{label}** · confidence {conf} · {classifier} · outcome `{}`\n",
@@ -433,7 +497,9 @@ impl Fx {
     async fn finish(mut self, out_suffix: &str) -> (Self, BriefingState) {
         let state = self.engine.state(Some(&self.id)).unwrap();
         let log = self.engine.log(&self.id).await.unwrap();
-        self.md.push_str("\n## Briefing items\n\n| item | lane | state | action |\n|---|---|---|---|\n");
+        self.md.push_str(
+            "\n## Briefing items\n\n| item | lane | state | action |\n|---|---|---|---|\n",
+        );
         for b in &state.items {
             writeln!(
                 self.md,
@@ -495,11 +561,20 @@ fn utterance_md(u: &BriefingUtterance) -> String {
         "**{}. {:?}**{}{} ({} words{}{})\n\n",
         u.seq,
         u.kind,
-        u.item.as_ref().map(|i| format!(" `{i}`")).unwrap_or_default(),
-        u.earcon.map(|e| format!(" earcon {e:?}")).unwrap_or_default(),
+        u.item
+            .as_ref()
+            .map(|i| format!(" `{i}`"))
+            .unwrap_or_default(),
+        u.earcon
+            .map(|e| format!(" earcon {e:?}"))
+            .unwrap_or_default(),
         u.words,
         if u.polished { ", polished" } else { "" },
-        if u.labels.is_empty() { String::new() } else { format!("; chips: {}", u.labels.join(" / ")) },
+        if u.labels.is_empty() {
+            String::new()
+        } else {
+            format!("; chips: {}", u.labels.join(" / "))
+        },
     );
     for sn in &u.sentences {
         writeln!(s, "- “{}” — refs: {}", sn.text, sn.refs.join(", ")).unwrap();
@@ -509,7 +584,11 @@ fn utterance_md(u: &BriefingUtterance) -> String {
 }
 
 fn text(u: &BriefingUtterance) -> String {
-    u.sentences.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" ")
+    u.sentences
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn brief_state(s: &BriefingState, id: &str) -> ItemBriefState {
@@ -528,14 +607,36 @@ fn current(s: &BriefingStep) -> Option<String> {
 async fn assert_script_invariants(fx: &Fx, state: &BriefingState) {
     let cfg = fx.engine.config();
     let log = fx.engine.log(&fx.id).await.unwrap();
-    assert_eq!(fx.tts.played, state.said, "TTS played exactly what the state says was said");
+    assert_eq!(
+        fx.tts.played, state.said,
+        "TTS played exactly what the state says was said"
+    );
     for u in &state.said {
-        let budget = if u.kind == UtteranceKind::Overview { cfg.overview_words } else { cfg.item_words };
-        assert!(u.words <= budget, "{:?} {} words > {budget}: {}", u.kind, u.words, text(u));
-        assert_eq!(u.words, script::words(&text(u)), "word count of {:?}", u.kind);
+        let budget = if u.kind == UtteranceKind::Overview {
+            cfg.overview_words
+        } else {
+            cfg.item_words
+        };
+        assert!(
+            u.words <= budget,
+            "{:?} {} words > {budget}: {}",
+            u.kind,
+            u.words,
+            text(u)
+        );
+        assert_eq!(
+            u.words,
+            script::words(&text(u)),
+            "word count of {:?}",
+            u.kind
+        );
         if u.kind == UtteranceKind::Confirm {
             // "Allowed." / "Undone." (≤ 3 words) or "Sent to <role>.", always with a tone.
-            assert!(u.words <= 3 || text(u).starts_with("Sent to "), "{}", text(u));
+            assert!(
+                u.words <= 3 || text(u).starts_with("Sent to "),
+                "{}",
+                text(u)
+            );
             assert!(u.earcon.is_some(), "confirm carries an earcon");
         }
         for s in &u.sentences {
@@ -549,7 +650,11 @@ async fn assert_script_invariants(fx: &Fx, state: &BriefingState) {
                     s.text
                 );
             }
-            assert!(!s.text.contains("Marvin"), "an invented name was spoken: {}", s.text);
+            assert!(
+                !s.text.contains("Marvin"),
+                "an invented name was spoken: {}",
+                s.text
+            );
         }
         // Never a word of the secret item beyond the overview's "needs your screen".
         assert!(
@@ -562,9 +667,16 @@ async fn assert_script_invariants(fx: &Fx, state: &BriefingState) {
     let spoken: Vec<(u32, String, Vec<String>)> = state
         .said
         .iter()
-        .flat_map(|u| u.sentences.iter().map(move |s| (u.seq, s.text.clone(), s.refs.clone())))
+        .flat_map(|u| {
+            u.sentences
+                .iter()
+                .map(move |s| (u.seq, s.text.clone(), s.refs.clone()))
+        })
         .collect();
-    let logged: Vec<(u32, String, Vec<String>)> = log.iter().map(|r| (r.seq, r.text.clone(), r.refs.clone())).collect();
+    let logged: Vec<(u32, String, Vec<String>)> = log
+        .iter()
+        .map(|r| (r.seq, r.text.clone(), r.refs.clone()))
+        .collect();
     assert_eq!(spoken, logged);
     // Validator verdicts: approvals' polish accepted, the ask's rejected (invented name) and the
     // template spoken; everything else is template.
@@ -577,7 +689,11 @@ async fn assert_script_invariants(fx: &Fx, state: &BriefingState) {
         };
         for r in rows {
             assert_eq!(r.validator, want, "seq {} {:?} {:?}", u.seq, u.kind, u.item);
-            assert_eq!(r.model.is_some(), u.kind == UtteranceKind::Item, "model recorded for item rows only");
+            assert_eq!(
+                r.model.is_some(),
+                u.kind == UtteranceKind::Item,
+                "model recorded for item rows only"
+            );
         }
         assert_eq!(u.polished, want == "accepted");
     }
@@ -590,7 +706,12 @@ async fn assert_script_invariants(fx: &Fx, state: &BriefingState) {
 async fn scripted_three_item_briefing_in_the_brief_order() {
     let mut fx = Fx::start(
         "Brief me — scripted 3-item briefing (allow, skip, talk to it, undo)",
-        &["allow", "skip", "talk to it: use the release profile", "talk to it: use the release profile"],
+        &[
+            "allow",
+            "skip",
+            "talk to it: use the release profile",
+            "talk to it: use the release profile",
+        ],
     )
     .await;
 
@@ -598,12 +719,25 @@ async fn scripted_three_item_briefing_in_the_brief_order() {
     let ov = &fx.tts.played[0];
     assert_eq!(ov.kind, UtteranceKind::Overview);
     let ovt = text(ov);
-    assert!(ovt.starts_with("Three things have agents stopped on you."), "{ovt}");
-    assert!(ovt.contains("One secret, for Channel setup, needs your screen."), "{ovt}");
+    assert!(
+        ovt.starts_with("Three things have agents stopped on you."),
+        "{ovt}"
+    );
+    assert!(
+        ovt.contains("One secret, for Channel setup, needs your screen."),
+        "{ovt}"
+    );
     assert!(!ovt.contains("token"), "{ovt}");
     let first = &fx.tts.played[1];
-    assert_eq!((first.kind, first.item.as_deref()), (UtteranceKind::Item, Some("approval:1")));
-    assert!(text(first).starts_with("Build fixer, on Vault redesign."), "{}", text(first));
+    assert_eq!(
+        (first.kind, first.item.as_deref()),
+        (UtteranceKind::Item, Some("approval:1"))
+    );
+    assert!(
+        text(first).starts_with("Build fixer, on Vault redesign."),
+        "{}",
+        text(first)
+    );
     assert!(text(first).ends_with("Allow or Deny?"), "{}", text(first));
 
     // Item 1: "allow" — mutating and reversible, so no read-back: held for the undo window.
@@ -616,13 +750,20 @@ async fn scripted_three_item_briefing_in_the_brief_order() {
     assert_eq!(text(&s.say[0]), "Allowed.");
     assert_eq!(s.say[0].earcon, Some(Earcon::Done));
     assert_eq!(current(&s).as_deref(), Some("ask:2"));
-    assert_eq!(fx.world.state_of("approval:1"), "pending", "held, not yet run");
+    assert_eq!(
+        fx.world.state_of("approval:1"),
+        "pending",
+        "held, not yet run"
+    );
     assert!(fx.world.calls().is_empty());
 
     // Item 2: "skip" — the next answer commits the held allow; the ask stays in the Inbox.
     let s = fx.answer().await;
     assert_eq!(s.state.heard.last().unwrap().outcome, AnswerOutcome::Moved);
-    assert_eq!(s.state.heard.last().unwrap().answer.as_ref().unwrap().label, "skip");
+    assert_eq!(
+        s.state.heard.last().unwrap().answer.as_ref().unwrap().label,
+        "skip"
+    );
     assert_eq!(fx.world.state_of("approval:1"), "resolved (allow)");
     assert_eq!(brief_state(&s.state, "ask:2"), ItemBriefState::Skipped);
     assert_eq!(current(&s).as_deref(), Some("approval:3"));
@@ -633,13 +774,22 @@ async fn scripted_three_item_briefing_in_the_brief_order() {
     assert_eq!(h.answer.as_ref().unwrap().label, "talk to the agent");
     assert_eq!(h.outcome, AnswerOutcome::Forwarded { session: S3.into() });
     assert_eq!(text(&s.say[0]), "Sent to Bench runner.");
-    assert_eq!(brief_state(&s.state, "approval:3"), ItemBriefState::Forwarded);
+    assert_eq!(
+        brief_state(&s.state, "approval:3"),
+        ItemBriefState::Forwarded
+    );
     // The secret is never walked: the briefing ends with the recap.
     assert_eq!(s.state.status, BriefingStatus::Done);
     assert_eq!(s.say.last().unwrap().kind, UtteranceKind::Recap);
-    assert!(fx.world.turns_of(S3).is_empty(), "held inside the undo window");
+    assert!(
+        fx.world.turns_of(S3).is_empty(),
+        "held inside the undo window"
+    );
     let until = s.state.undo_until_ms.unwrap();
-    assert!(fx.clock.now_ms() + THINK_MS < until, "the undo lands inside the window");
+    assert!(
+        fx.clock.now_ms() + THINK_MS < until,
+        "the undo lands inside the window"
+    );
 
     // Undo: the forward never reaches the session; item 3 is current again and re-briefed.
     let s = fx.undo_button().await;
@@ -652,32 +802,63 @@ async fn scripted_three_item_briefing_in_the_brief_order() {
     assert_eq!(text(&s.say[0]), "Undone.");
     assert_eq!(s.say[1].item.as_deref(), Some("approval:3"));
     assert_eq!(s.state.status, BriefingStatus::Running);
-    assert!(s.state.recap.is_none(), "the recap is withdrawn until the walk ends again");
+    assert!(
+        s.state.recap.is_none(),
+        "the recap is withdrawn until the walk ends again"
+    );
     assert_eq!(current(&s).as_deref(), Some("approval:3"));
     fx.clock.advance(60_000);
     fx.engine.tick().await;
-    assert!(fx.world.turns_of(S3).is_empty(), "an undone forward is never sent");
+    assert!(
+        fx.world.turns_of(S3).is_empty(),
+        "an undone forward is never sent"
+    );
 
     // The owner says it again; the walk ends with the recap.
     let s = fx.answer().await;
-    assert_eq!(s.state.heard.last().unwrap().outcome, AnswerOutcome::Forwarded { session: S3.into() });
+    assert_eq!(
+        s.state.heard.last().unwrap().outcome,
+        AnswerOutcome::Forwarded { session: S3.into() }
+    );
     assert_eq!(s.state.status, BriefingStatus::Done);
     let recap = s.state.recap.clone().unwrap();
     assert_eq!(
-        (recap.acted, recap.forwarded, recap.later, recap.skipped, recap.needs_screen, recap.answered_elsewhere, recap.failed),
+        (
+            recap.acted,
+            recap.forwarded,
+            recap.later,
+            recap.skipped,
+            recap.needs_screen,
+            recap.answered_elsewhere,
+            recap.failed
+        ),
         (1, 1, 0, 1, 1, 0, 0)
     );
-    assert_eq!(recap.text, "One done, one sent to its agent and one skipped. One needs your screen.");
+    assert_eq!(
+        recap.text,
+        "One done, one sent to its agent and one skipped. One needs your screen."
+    );
     assert_eq!(text(s.say.last().unwrap()), recap.text);
     fx.settle().await;
 
     let (fx, state) = fx.finish("").await;
     // Resulting attention state.
     assert_eq!(fx.world.state_of("approval:1"), "resolved (allow)");
-    assert_eq!(fx.world.state_of("ask:2"), "pending", "skipped stays in the Inbox");
-    assert_eq!(fx.world.state_of("approval:3"), "pending", "talk to it does not resolve the approval");
+    assert_eq!(
+        fx.world.state_of("ask:2"),
+        "pending",
+        "skipped stays in the Inbox"
+    );
+    assert_eq!(
+        fx.world.state_of("approval:3"),
+        "pending",
+        "talk to it does not resolve the approval"
+    );
     assert_eq!(fx.world.state_of("secret:4"), "pending");
-    assert_eq!(fx.world.turns_of(S3), vec!["[briefing reply] use the release profile".to_owned()]);
+    assert_eq!(
+        fx.world.turns_of(S3),
+        vec!["[briefing reply] use the release profile".to_owned()]
+    );
     assert!(fx.world.turns_of(S1).is_empty() && fx.world.turns_of(S2).is_empty());
     assert_eq!(
         fx.world.calls(),
@@ -703,7 +884,10 @@ async fn scripted_three_item_briefing_in_the_brief_order() {
             _ => "other",
         })
         .collect();
-    assert_eq!(outcomes, ["acted", "moved", "forwarded", "undone", "forwarded"]);
+    assert_eq!(
+        outcomes,
+        ["acted", "moved", "forwarded", "undone", "forwarded"]
+    );
     assert_script_invariants(&fx, &state).await;
 }
 
@@ -711,7 +895,11 @@ async fn scripted_three_item_briefing_in_the_brief_order() {
 /// approval path, the approval stays pending, and item 1 is briefed again.
 #[tokio::test]
 async fn said_undo_inside_the_window_leaves_the_approval_unresolved() {
-    let mut fx = Fx::start("Brief me — \"undo\" on the approval inside its window", &["allow", "undo", "skip", "stop"]).await;
+    let mut fx = Fx::start(
+        "Brief me — \"undo\" on the approval inside its window",
+        &["allow", "undo", "skip", "stop"],
+    )
+    .await;
 
     let s = fx.answer().await;
     let AnswerOutcome::Acted { undo_until_ms, .. } = s.state.heard.last().unwrap().outcome else {
@@ -728,11 +916,28 @@ async fn said_undo_inside_the_window_leaves_the_approval_unresolved() {
     let s = fx.answer().await;
     let h = s.state.heard.last().unwrap();
     assert_eq!(h.answer.as_ref().unwrap().label, "undo");
-    assert_eq!(h.outcome, AnswerOutcome::Undone { action: "allow".into() });
-    assert_eq!(current(&s).as_deref(), Some("approval:1"), "the undone item is current again");
-    assert_eq!(brief_state(&s.state, "ask:2"), ItemBriefState::Pending, "the item after it goes back to the queue");
+    assert_eq!(
+        h.outcome,
+        AnswerOutcome::Undone {
+            action: "allow".into()
+        }
+    );
+    assert_eq!(
+        current(&s).as_deref(),
+        Some("approval:1"),
+        "the undone item is current again"
+    );
+    assert_eq!(
+        brief_state(&s.state, "ask:2"),
+        ItemBriefState::Pending,
+        "the item after it goes back to the queue"
+    );
     assert_eq!(s.say[0].earcon, Some(Earcon::Declined));
-    assert_eq!(s.say[1].item.as_deref(), Some("approval:1"), "item 1 is briefed again");
+    assert_eq!(
+        s.say[1].item.as_deref(),
+        Some("approval:1"),
+        "item 1 is briefed again"
+    );
 
     // Long past the window: still nothing ran.
     fx.clock.advance(60_000);

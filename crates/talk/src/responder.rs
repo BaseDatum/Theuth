@@ -148,7 +148,11 @@ pub struct Responder {
 /// Cut the briefing's speech: drop every queued or playing sentence (never heard, so never
 /// `Heard`) — the "cut elsewhere" path of the policy. Used when the briefing moved on or paused
 /// from another surface, and when the talk leaves the briefing.
-pub fn hush(policy: &mut Policy, r: Option<&mut Responder>, now: std::time::Instant) -> Vec<crate::policy::Action> {
+pub fn hush(
+    policy: &mut Policy,
+    r: Option<&mut Responder>,
+    now: std::time::Instant,
+) -> Vec<crate::policy::Action> {
     if let Some(r) = r {
         r.cut();
     }
@@ -184,8 +188,8 @@ impl Responder {
             .iter()
             .skip(self.seen_heard)
             .any(|h| !matches!(h.outcome, briefing::AnswerOutcome::Ignored { .. }));
-        let paused_elsewhere = self.status != BriefingStatus::Paused
-            && matches!(state.status, BriefingStatus::Paused);
+        let paused_elsewhere =
+            self.status != BriefingStatus::Paused && matches!(state.status, BriefingStatus::Paused);
         let say = state
             .said
             .iter()
@@ -381,12 +385,29 @@ mod tests {
     /// (echo, unclear) cuts nothing; a pause elsewhere cuts too.
     #[test]
     fn follow_speaks_what_was_said_elsewhere_once_and_cuts_on_a_screen_answer() {
-        let item = utt(0, &["Build fixer wants to delete the target folder. Allow or deny?"], true);
+        let item = utt(
+            0,
+            &["Build fixer wants to delete the target folder. Allow or deny?"],
+            true,
+        );
         let mut r = Responder::new(BriefingId("brf_1".into()), false);
-        r.seen(&state(BriefingStatus::Running, vec![item.clone()], Vec::new()));
+        r.seen(&state(
+            BriefingStatus::Running,
+            vec![item.clone()],
+            Vec::new(),
+        ));
 
-        let ignored = heard(0, briefing::AnswerOutcome::Ignored { reason: "unclear".into() });
-        let f = r.follow(&state(BriefingStatus::Running, vec![item.clone()], vec![ignored.clone()]));
+        let ignored = heard(
+            0,
+            briefing::AnswerOutcome::Ignored {
+                reason: "unclear".into(),
+            },
+        );
+        let f = r.follow(&state(
+            BriefingStatus::Running,
+            vec![item.clone()],
+            vec![ignored.clone()],
+        ));
         assert_eq!(f, Followed::default(), "nothing new, nothing to cut");
 
         let acted = heard(
@@ -398,13 +419,24 @@ mod tests {
         );
         let after = state(
             BriefingStatus::Running,
-            vec![item.clone(), utt(1, &["Allowed."], false), utt(2, &["Item two?"], true)],
+            vec![
+                item.clone(),
+                utt(1, &["Allowed."], false),
+                utt(2, &["Item two?"], true),
+            ],
             vec![ignored, acted],
         );
         let f = r.follow(&after);
-        assert!(f.hush, "an answer from the screen cuts the item still playing");
+        assert!(
+            f.hush,
+            "an answer from the screen cuts the item still playing"
+        );
         assert_eq!(f.say.iter().map(|u| u.seq).collect::<Vec<_>>(), vec![1, 2]);
-        assert_eq!(r.follow(&after), Followed::default(), "every event of one answer speaks it once");
+        assert_eq!(
+            r.follow(&after),
+            Followed::default(),
+            "every event of one answer speaks it once"
+        );
 
         let mut paused = after.clone();
         paused.status = BriefingStatus::Paused;
@@ -444,7 +476,14 @@ mod tests {
         let t0 = Instant::now();
         let a = r.say(
             &mut p,
-            &[utt(0, &["Build fixer wants to delete the target folder.", "Allow or deny?"], true)],
+            &[utt(
+                0,
+                &[
+                    "Build fixer wants to delete the target folder.",
+                    "Allow or deny?",
+                ],
+                true,
+            )],
             t0,
         );
         let ids = speak_all(&mut p, &a);

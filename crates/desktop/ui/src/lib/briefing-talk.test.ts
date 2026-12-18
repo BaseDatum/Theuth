@@ -1,7 +1,16 @@
 import { describe, expect, test, vi } from 'vitest'
 
-vi.mock('@/store/sessions', () => ({ onTopic: () => () => undefined, on: () => () => undefined, useSessions: { getState: () => ({ sessions: {} }) } }))
-vi.mock('@/lib/talk', () => ({ currentTalk: () => ({ phase: 'off', id: null }), subscribeTalk: () => () => undefined, open: vi.fn(), stop: vi.fn() }))
+vi.mock('@/store/sessions', () => ({
+  onTopic: () => () => undefined,
+  on: () => () => undefined,
+  useSessions: { getState: () => ({ sessions: {} }) },
+}))
+vi.mock('@/lib/talk', () => ({
+  currentTalk: () => ({ phase: 'off', id: null }),
+  subscribeTalk: () => () => undefined,
+  open: vi.fn(),
+  stop: vi.fn(),
+}))
 
 import type { BriefingState, BriefingStep } from './briefing'
 import { currentBriefings, resetBriefings } from './briefing'
@@ -27,7 +36,7 @@ describe('runBriefMe', () => {
     resetBriefings()
     const calls: [string, unknown[]][] = []
     const step: BriefingStep = { state: state({ push_to_talk: false }), say: [], list: [] }
-    const call = async <T,>(method: string, params: unknown[]): Promise<T> => {
+    const call = async <T>(method: string, params: unknown[]): Promise<T> => {
       calls.push([method, params])
       return (method === 'briefing_start' ? step : null) as T
     }
@@ -42,7 +51,7 @@ describe('runBriefMe', () => {
 
   test('no echo cancellation is reported as aec false', async () => {
     const seen: unknown[] = []
-    const call = async <T,>(method: string, params: unknown[]): Promise<T> => {
+    const call = async <T>(method: string, params: unknown[]): Promise<T> => {
       if (method === 'briefing_start') seen.push(params[0])
       return (method === 'briefing_start' ? { state: state(), say: [] } : null) as T
     }
@@ -52,7 +61,7 @@ describe('runBriefMe', () => {
 
   test('the phone (CallKit call) briefs as surface phone with echo cancellation on, whatever the talk reports', async () => {
     const seen: unknown[] = []
-    const call = async <T,>(method: string, params: unknown[]): Promise<T> => {
+    const call = async <T>(method: string, params: unknown[]): Promise<T> => {
       seen.push([method, params])
       return (method === 'briefing_start' ? { state: state({ surface: 'phone' }), say: [] } : null) as T
     }

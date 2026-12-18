@@ -5,7 +5,9 @@
 use crate::BriefingConfig;
 use crate::WalkWhenYouCan;
 use crate::classify::{self, labels_for};
-use crate::ports::{ActionSink, AnswerClassifier, AttentionSource, BriefingStore, Clock, Polisher, SourceItem};
+use crate::ports::{
+    ActionSink, AnswerClassifier, AttentionSource, BriefingStore, Clock, Polisher, SourceItem,
+};
 use crate::script::{self, Draft, Line, lane};
 use crate::wire::*;
 use roster::attention::{AttentionItem, AttentionKind, AttentionLane};
@@ -32,17 +34,34 @@ pub struct Deps {
 
 /// Actions the briefing may take by voice; any other outcome needs the screen.
 const VOICE_ACTIONS: [&str; 9] = [
-    "allow", "deny", "approve", "send_back", "hire", "decline", "lift_limit", "yes", "no",
+    "allow",
+    "deny",
+    "approve",
+    "send_back",
+    "hire",
+    "decline",
+    "lift_limit",
+    "yes",
+    "no",
 ];
 
 /// Tools whose allow cannot be taken back (D9 "irreversible").
 const IRREVERSIBLE_TOOLS: [&str; 9] = [
-    "share_publish", "send_message", "mail_send", "email_send", "telegram_send", "slack_send",
-    "signal_send", "whatsapp_send", "publish",
+    "share_publish",
+    "send_message",
+    "mail_send",
+    "email_send",
+    "telegram_send",
+    "slack_send",
+    "signal_send",
+    "whatsapp_send",
+    "publish",
 ];
 
 /// Words in an approval's ask that make it irreversible (push to a shared branch, spend, delete).
-const IRREVERSIBLE_WORDS: [&str; 8] = ["push", "delete", "rm", "spend", "pay", "purchase", "publish", "drop"];
+const IRREVERSIBLE_WORDS: [&str; 8] = [
+    "push", "delete", "rm", "spend", "pay", "purchase", "publish", "drop",
+];
 
 /// Positive outcome keys (the ones a read-back guards).
 const POSITIVE: [&str; 5] = ["allow", "approve", "hire", "lift_limit", "yes"];
@@ -53,15 +72,27 @@ const KEEP_RUNS: usize = 16;
 #[derive(Clone, Debug, PartialEq)]
 enum Awaiting {
     Nothing,
-    ReadBack { idx: usize, action: String, note: Option<String> },
+    ReadBack {
+        idx: usize,
+        action: String,
+        note: Option<String>,
+    },
     Boundary,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum HeldKind {
-    Act { action: String, note: Option<String> },
-    Snooze { until_ms: u64 },
-    Forward { session: String, text: String },
+    Act {
+        action: String,
+        note: Option<String>,
+    },
+    Snooze {
+        until_ms: u64,
+    },
+    Forward {
+        session: String,
+        text: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,7 +136,11 @@ struct Handled {
 
 impl Handled {
     fn new(answer: Option<MappedAnswer>, outcome: AnswerOutcome, say: Vec<Draft>) -> Self {
-        Self { answer, outcome, say }
+        Self {
+            answer,
+            outcome,
+            say,
+        }
     }
 }
 
@@ -163,7 +198,10 @@ impl Engine {
     /// The earliest held-action deadline, for the actor's timer.
     #[must_use]
     pub fn next_deadline(&self) -> Option<u64> {
-        self.runs.iter().filter_map(|r| r.held.as_ref().map(|h| h.until_ms)).min()
+        self.runs
+            .iter()
+            .filter_map(|r| r.held.as_ref().map(|h| h.until_ms))
+            .min()
     }
 
     /// Start, or resume a paused briefing younger than `briefing.resume_ms`.
@@ -171,12 +209,16 @@ impl Engine {
         let now = self.deps.clock.now_ms();
         let deps = self.deps.clone();
         let cfg = self.cfg.clone();
-        let cx = Cx { cfg: &cfg, deps: &deps };
+        let cx = Cx {
+            cfg: &cfg,
+            deps: &deps,
+        };
         if s.resume
             && let Some(idx) = self.runs.iter().rposition(|r| {
                 r.state.status == BriefingStatus::Running
                     || (r.state.status == BriefingStatus::Paused
-                        && r.paused_ms.is_some_and(|p| now.saturating_sub(p) < cfg.resume_ms))
+                        && r.paused_ms
+                            .is_some_and(|p| now.saturating_sub(p) < cfg.resume_ms))
             })
         {
             let run = &mut self.runs[idx];
@@ -191,7 +233,12 @@ impl Engine {
             let left = run.left();
             say.insert(
                 0,
-                script::notice(None, &format!("Picking up — {} left.", number_word(left)), &["briefing.items"], None),
+                script::notice(
+                    None,
+                    &format!("Picking up — {} left.", number_word(left)),
+                    &["briefing.items"],
+                    None,
+                ),
             );
             if resumed {
                 run.events.push(BriefingEventKind::Resumed);
@@ -204,7 +251,9 @@ impl Engine {
         }
         // A new briefing pauses any running one.
         for r in &mut self.runs {
-            if r.state.status == BriefingStatus::Running || r.state.status == BriefingStatus::AwaitingReadBack {
+            if r.state.status == BriefingStatus::Running
+                || r.state.status == BriefingStatus::AwaitingReadBack
+            {
                 r.state.status = BriefingStatus::Paused;
                 r.paused_ms = Some(now);
                 r.events.push(BriefingEventKind::Paused);
@@ -255,7 +304,10 @@ impl Engine {
         let now = self.deps.clock.now_ms();
         let deps = self.deps.clone();
         let cfg = self.cfg.clone();
-        let cx = Cx { cfg: &cfg, deps: &deps };
+        let cx = Cx {
+            cfg: &cfg,
+            deps: &deps,
+        };
         let run = &mut self.runs[idx];
         if run.state.status == BriefingStatus::Paused {
             return Err("briefing is paused; start with resume to pick up".into());
@@ -283,7 +335,10 @@ impl Engine {
         let now = self.deps.clock.now_ms();
         let deps = self.deps.clone();
         let cfg = self.cfg.clone();
-        let cx = Cx { cfg: &cfg, deps: &deps };
+        let cx = Cx {
+            cfg: &cfg,
+            deps: &deps,
+        };
         let run = &mut self.runs[idx];
         let after_seq = run.last_seq();
         let transcript = tools::secrets::redact(a.transcript.trim()).into_owned();
@@ -309,7 +364,10 @@ impl Engine {
         let now = self.deps.clock.now_ms();
         let deps = self.deps.clone();
         let cfg = self.cfg.clone();
-        let cx = Cx { cfg: &cfg, deps: &deps };
+        let cx = Cx {
+            cfg: &cfg,
+            deps: &deps,
+        };
         let run = &mut self.runs[idx];
         let after_seq = run.last_seq();
         let handled = run.undo(&cx, now).await;
@@ -332,7 +390,10 @@ impl Engine {
         let now = self.deps.clock.now_ms();
         let deps = self.deps.clone();
         let cfg = self.cfg.clone();
-        let cx = Cx { cfg: &cfg, deps: &deps };
+        let cx = Cx {
+            cfg: &cfg,
+            deps: &deps,
+        };
         let run = &mut self.runs[idx];
         run.commit(&cx).await;
         run.pause(now);
@@ -344,7 +405,11 @@ impl Engine {
     #[must_use]
     pub fn state(&self, id: Option<&BriefingId>) -> Option<BriefingState> {
         match id {
-            Some(id) => self.runs.iter().find(|r| &r.state.id == id).map(|r| r.state.clone()),
+            Some(id) => self
+                .runs
+                .iter()
+                .find(|r| &r.state.id == id)
+                .map(|r| r.state.clone()),
             None => self
                 .runs
                 .iter()
@@ -383,7 +448,10 @@ impl Engine {
         let now = self.deps.clock.now_ms();
         let deps = self.deps.clone();
         let cfg = self.cfg.clone();
-        let cx = Cx { cfg: &cfg, deps: &deps };
+        let cx = Cx {
+            cfg: &cfg,
+            deps: &deps,
+        };
         for run in &mut self.runs {
             if run.held.as_ref().is_some_and(|h| h.until_ms <= now) {
                 run.commit(&cx).await;
@@ -395,7 +463,9 @@ impl Engine {
 }
 
 fn number_word(n: usize) -> String {
-    const W: [&str; 11] = ["none", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+    const W: [&str; 11] = [
+        "none", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    ];
     W.get(n).map_or_else(|| n.to_string(), |w| (*w).to_owned())
 }
 
@@ -403,7 +473,10 @@ fn is_irreversible(i: &AttentionItem) -> bool {
     if i.risk == Some(tools::Risk::Destructive) {
         return true;
     }
-    if i.tool.as_deref().is_some_and(|t| IRREVERSIBLE_TOOLS.contains(&t)) {
+    if i.tool
+        .as_deref()
+        .is_some_and(|t| IRREVERSIBLE_TOOLS.contains(&t))
+    {
         return true;
     }
     if i.kind == AttentionKind::Budget {
@@ -484,7 +557,10 @@ impl Run {
     }
 
     fn item(&self, idx: usize) -> Option<&SourceItem> {
-        self.state.items.get(idx).and_then(|b| self.snap.get(&b.item))
+        self.state
+            .items
+            .get(idx)
+            .and_then(|b| self.snap.get(&b.item))
     }
 
     fn cursor(&self) -> usize {
@@ -523,7 +599,11 @@ impl Run {
             .map(|si| {
                 n += 1;
                 let (role, _) = script::who(&si.item);
-                let ask = si.item.ask_line.clone().unwrap_or_else(|| si.item.title.clone());
+                let ask = si
+                    .item
+                    .ask_line
+                    .clone()
+                    .unwrap_or_else(|| si.item.title.clone());
                 BriefingListEntry {
                     n,
                     item: si.item.id.clone(),
@@ -539,7 +619,9 @@ impl Run {
         let mut screen = Vec::new();
         let mut wait = 0;
         for b in &self.state.items {
-            let Some(si) = self.snap.get(&b.item) else { continue };
+            let Some(si) = self.snap.get(&b.item) else {
+                continue;
+            };
             match (b.lane, b.state) {
                 (AttentionLane::Stopped, ItemBriefState::NeedsScreen) => {
                     screen.push((&si.item, screen_reason(si).unwrap_or_default()));
@@ -754,21 +836,31 @@ impl Run {
             .find(|s| s.item.id.starts_with(&prefix) && s.item.at_ms >= since)?;
         let text = si.item.summary.as_deref().unwrap_or(&si.item.title);
         let first = text.split_inclusive(['.', '?', '!']).next().unwrap_or(text);
-        Some(script::notice(Some(&si.item.id), first.trim(), &["summary"], None))
+        Some(script::notice(
+            Some(&si.item.id),
+            first.trim(),
+            &["summary"],
+            None,
+        ))
     }
 
     /// Commit the held action through the existing paths.
     async fn commit(&mut self, cx: &Cx<'_>) {
         let Some(h) = self.held.take() else { return };
         self.state.undo_until_ms = None;
-        let Some(si) = self.item(h.idx).cloned() else { return };
+        let Some(si) = self.item(h.idx).cloned() else {
+            return;
+        };
         let res = match &h.kind {
             HeldKind::Act { action, note } => {
                 let r = cx.deps.sink.act(&si.item, action, note.as_deref()).await;
                 // Answer plus a note: the note goes to the asker the same way as talk to it.
                 match (r, note, si.item.session.as_deref()) {
                     (Ok(()), Some(n), Some(s)) if action != "send_back" => {
-                        cx.deps.sink.forward(s, &format!("[briefing reply] {n}")).await
+                        cx.deps
+                            .sink
+                            .forward(s, &format!("[briefing reply] {n}"))
+                            .await
                     }
                     (r, _, _) => r,
                 }
@@ -795,7 +887,15 @@ impl Run {
         }
     }
 
-    fn hold(&mut self, idx: usize, kind: HeldKind, action: &str, state: ItemBriefState, cfg: &BriefingConfig, now: u64) -> u64 {
+    fn hold(
+        &mut self,
+        idx: usize,
+        kind: HeldKind,
+        action: &str,
+        state: ItemBriefState,
+        cfg: &BriefingConfig,
+        now: u64,
+    ) -> u64 {
         let until = now + cfg.undo_ms;
         self.state.items[idx].state = state;
         self.state.items[idx].action = Some(action.to_owned());
@@ -817,7 +917,12 @@ impl Run {
                 AnswerOutcome::Ignored {
                     reason: "nothing_to_undo".into(),
                 },
-                vec![script::notice(None, "Nothing to undo.", &["briefing.heard"], None)],
+                vec![script::notice(
+                    None,
+                    "Nothing to undo.",
+                    &["briefing.heard"],
+                    None,
+                )],
             );
         };
         self.state.undo_until_ms = None;
@@ -837,22 +942,52 @@ impl Run {
             self.state.status = BriefingStatus::Running;
             self.state.recap = None;
         }
-        self.events.push(BriefingEventKind::Undone { action: h.action.clone() });
+        self.events.push(BriefingEventKind::Undone {
+            action: h.action.clone(),
+        });
         let item_id = self.state.items.get(h.idx).map(|b| b.item.clone());
-        let mut say = vec![script::confirm(item_id.as_deref(), "Undone.", Earcon::Declined)];
+        let mut say = vec![script::confirm(
+            item_id.as_deref(),
+            "Undone.",
+            Earcon::Declined,
+        )];
         say.push(self.item_draft(cx, h.idx).await);
         Handled::new(None, AnswerOutcome::Undone { action: h.action }, say)
     }
 
-    async fn answer(&mut self, cx: &Cx<'_>, a: &BriefingAnswer, transcript: &str, now: u64) -> Handled {
+    async fn answer(
+        &mut self,
+        cx: &Cx<'_>,
+        a: &BriefingAnswer,
+        transcript: &str,
+        now: u64,
+    ) -> Handled {
         if self.state.status == BriefingStatus::Paused {
-            return Handled::new(None, AnswerOutcome::Ignored { reason: "paused".into() }, Vec::new());
+            return Handled::new(
+                None,
+                AnswerOutcome::Ignored {
+                    reason: "paused".into(),
+                },
+                Vec::new(),
+            );
         }
         if a.label.is_none() && transcript.is_empty() {
-            return Handled::new(None, AnswerOutcome::Ignored { reason: "empty".into() }, Vec::new());
+            return Handled::new(
+                None,
+                AnswerOutcome::Ignored {
+                    reason: "empty".into(),
+                },
+                Vec::new(),
+            );
         }
         if a.source == AnswerSource::Voice && script::is_echo(transcript, &self.last_said) {
-            return Handled::new(None, AnswerOutcome::Ignored { reason: "echo".into() }, Vec::new());
+            return Handled::new(
+                None,
+                AnswerOutcome::Ignored {
+                    reason: "echo".into(),
+                },
+                Vec::new(),
+            );
         }
         // Map first: "undo" must not commit what it reverts.
         let target = match &a.item {
@@ -869,7 +1004,12 @@ impl Run {
         let labels = labels_for(&item_labels);
         let context = target
             .and_then(|t| self.item(t))
-            .map(|si| si.item.ask_line.clone().unwrap_or_else(|| si.item.title.clone()))
+            .map(|si| {
+                si.item
+                    .ask_line
+                    .clone()
+                    .unwrap_or_else(|| si.item.title.clone())
+            })
             .unwrap_or_default();
         let mapped = match &a.label {
             Some(l) => labels
@@ -882,7 +1022,12 @@ impl Run {
                     note: None,
                     classifier: "button".into(),
                 }),
-            None => match cx.deps.classifier.classify(transcript, &labels, &context).await {
+            None => match cx
+                .deps
+                .classifier
+                .classify(transcript, &labels, &context)
+                .await
+            {
                 Ok(c) => c.label.map(|label| MappedAnswer {
                     label,
                     action: None,
@@ -908,7 +1053,12 @@ impl Run {
         say.extend(notices);
         if label.as_deref() == Some(classify::STOP) {
             self.pause(now);
-            say.push(script::notice(None, "Paused. Say brief me to pick up.", &["briefing.status"], None));
+            say.push(script::notice(
+                None,
+                "Paused. Say brief me to pick up.",
+                &["briefing.status"],
+                None,
+            ));
             return Handled::new(mapped, AnswerOutcome::Paused, say);
         }
         if self.awaiting == Awaiting::Boundary {
@@ -924,22 +1074,50 @@ impl Run {
                 }
                 _ => {
                     say.push(script::boundary(
-                        self.state.items.iter().filter(|b| b.state == ItemBriefState::Pending).count(),
+                        self.state
+                            .items
+                            .iter()
+                            .filter(|b| b.state == ItemBriefState::Pending)
+                            .count(),
                     ));
-                    Handled::new(mapped, AnswerOutcome::Ignored { reason: "unclear".into() }, say)
+                    Handled::new(
+                        mapped,
+                        AnswerOutcome::Ignored {
+                            reason: "unclear".into(),
+                        },
+                        say,
+                    )
                 }
             };
         }
         let Some(t) = target else {
             say.extend(self.current_or_advance(cx).await);
-            return Handled::new(mapped, AnswerOutcome::Ignored { reason: "no_current_item".into() }, say);
+            return Handled::new(
+                mapped,
+                AnswerOutcome::Ignored {
+                    reason: "no_current_item".into(),
+                },
+                say,
+            );
         };
         if current_gone || self.state.items[t].state == ItemBriefState::AnsweredElsewhere {
             say.extend(self.current_or_advance(cx).await);
-            return Handled::new(mapped, AnswerOutcome::Ignored { reason: "no_current_item".into() }, say);
+            return Handled::new(
+                mapped,
+                AnswerOutcome::Ignored {
+                    reason: "no_current_item".into(),
+                },
+                say,
+            );
         }
         let Some(si) = self.item(t).cloned() else {
-            return Handled::new(mapped, AnswerOutcome::Ignored { reason: "no_current_item".into() }, say);
+            return Handled::new(
+                mapped,
+                AnswerOutcome::Ignored {
+                    reason: "no_current_item".into(),
+                },
+                say,
+            );
         };
         if let Awaiting::ReadBack { idx, action, note } = self.awaiting.clone() {
             self.awaiting = Awaiting::Nothing;
@@ -953,7 +1131,12 @@ impl Run {
                     return Handled { answer: m, ..h };
                 }
                 Some(classify::NO) => {
-                    say.push(script::notice(Some(&si.item.id), "OK, not doing that.", &["outcomes"], None));
+                    say.push(script::notice(
+                        Some(&si.item.id),
+                        "OK, not doing that.",
+                        &["outcomes"],
+                        None,
+                    ));
                     say.push(self.item_draft(cx, idx).await);
                     return Handled::new(mapped, AnswerOutcome::Moved, say);
                 }
@@ -967,7 +1150,11 @@ impl Run {
         self.misses = 0;
         // "Answer plus a note": pick the item label, keep the transcript as the note.
         if norm(&m.label) == classify::NOTE {
-            let only = cx.deps.classifier.classify(transcript, &item_labels, &context).await;
+            let only = cx
+                .deps
+                .classifier
+                .classify(transcript, &item_labels, &context)
+                .await;
             match only.ok().and_then(|c| c.label) {
                 Some(l) => {
                     m.label = l;
@@ -976,11 +1163,18 @@ impl Run {
                 None => return self.miss(cx, t, &si, Some(m), say).await,
             }
         }
-        let outcome = si.item.outcomes.iter().find(|o| norm(&o.label) == norm(&m.label)).cloned();
+        let outcome = si
+            .item
+            .outcomes
+            .iter()
+            .find(|o| norm(&o.label) == norm(&m.label))
+            .cloned();
         if let Some(o) = outcome {
             m.action = Some(o.action.clone());
             // A label inside a longer answer: the rest is a note for the asker.
-            if m.note.is_none() && script::tokens(transcript).len() >= script::tokens(&o.label).len() + 3 {
+            if m.note.is_none()
+                && script::tokens(transcript).len() >= script::tokens(&o.label).len() + 3
+            {
                 m.note = Some(transcript.to_owned());
             }
             if let Some(reason) = never_action(&si, &o.action) {
@@ -999,7 +1193,10 @@ impl Run {
             }
             let note = m.note.clone();
             let h = self.act(cx, t, &si, &o.action, note, now, say).await;
-            return Handled { answer: Some(m), ..h };
+            return Handled {
+                answer: Some(m),
+                ..h
+            };
         }
         match norm(&m.label).as_str() {
             classify::MORE => {
@@ -1027,29 +1224,60 @@ impl Run {
                     (now + 3 * 3_600_000, "snooze:today")
                 };
                 m.action = Some(action.into());
-                let undo = self.hold(t, HeldKind::Snooze { until_ms: until }, action, ItemBriefState::Later, cx.cfg, now);
+                let undo = self.hold(
+                    t,
+                    HeldKind::Snooze { until_ms: until },
+                    action,
+                    ItemBriefState::Later,
+                    cx.cfg,
+                    now,
+                );
                 let (w, e) = script::confirm_words(action);
                 say.push(script::confirm(Some(&si.item.id), w, e));
                 say.extend(self.after(cx, t).await);
-                Handled::new(Some(m), AnswerOutcome::Acted { action: action.into(), undo_until_ms: undo }, say)
+                Handled::new(
+                    Some(m),
+                    AnswerOutcome::Acted {
+                        action: action.into(),
+                        undo_until_ms: undo,
+                    },
+                    say,
+                )
             }
             classify::TALK => {
-                let Some(session) = si.item.session.clone().or_else(|| si.item.asker.as_ref().and_then(|a| a.session.clone())) else {
-                    return self.needs_screen(cx, t, &si, "no_session", Some(m), say).await;
+                let Some(session) = si
+                    .item
+                    .session
+                    .clone()
+                    .or_else(|| si.item.asker.as_ref().and_then(|a| a.session.clone()))
+                else {
+                    return self
+                        .needs_screen(cx, t, &si, "no_session", Some(m), say)
+                        .await;
                 };
                 let text = format!("[briefing reply] {}", strip_talk_prefix(transcript));
                 m.note = Some(transcript.to_owned());
                 self.hold(
                     t,
-                    HeldKind::Forward { session: session.clone(), text },
+                    HeldKind::Forward {
+                        session: session.clone(),
+                        text,
+                    },
                     "forward",
                     ItemBriefState::Forwarded,
                     cx.cfg,
                     now,
                 );
                 let (role, _) = script::who(&si.item);
-                say.push(script::confirm(Some(&si.item.id), &format!("Sent to {role}."), Earcon::Done));
-                if script::tokens(transcript).windows(3).any(|w| w == ["stay", "with", "this"]) {
+                say.push(script::confirm(
+                    Some(&si.item.id),
+                    &format!("Sent to {role}."),
+                    Earcon::Done,
+                ));
+                if script::tokens(transcript)
+                    .windows(3)
+                    .any(|w| w == ["stay", "with", "this"])
+                {
                     self.stay = Some((t, session.clone(), now));
                 } else {
                     say.extend(self.after(cx, t).await);
@@ -1058,16 +1286,36 @@ impl Run {
             }
             classify::DECIDE => {
                 m.action = Some("leave".into());
-                let undo = self.hold(t, HeldKind::Act { action: "leave".into(), note: None }, "leave", ItemBriefState::Acted, cx.cfg, now);
+                let undo = self.hold(
+                    t,
+                    HeldKind::Act {
+                        action: "leave".into(),
+                        note: None,
+                    },
+                    "leave",
+                    ItemBriefState::Acted,
+                    cx.cfg,
+                    now,
+                );
                 let (w, e) = script::confirm_words("leave");
                 say.push(script::confirm(Some(&si.item.id), w, e));
                 say.extend(self.after(cx, t).await);
-                Handled::new(Some(m), AnswerOutcome::Acted { action: "leave".into(), undo_until_ms: undo }, say)
+                Handled::new(
+                    Some(m),
+                    AnswerOutcome::Acted {
+                        action: "leave".into(),
+                        undo_until_ms: undo,
+                    },
+                    say,
+                )
             }
             classify::BACK => {
-                let prev = (0..t)
-                    .rev()
-                    .find(|&i| matches!(self.state.items[i].state, ItemBriefState::Skipped | ItemBriefState::Later));
+                let prev = (0..t).rev().find(|&i| {
+                    matches!(
+                        self.state.items[i].state,
+                        ItemBriefState::Skipped | ItemBriefState::Later
+                    )
+                });
                 match prev {
                     Some(p) => {
                         self.state.items[t].state = ItemBriefState::Pending;
@@ -1075,13 +1323,22 @@ impl Run {
                         self.state.cursor = u32::try_from(p).unwrap_or(0);
                         say.push(self.item_draft(cx, p).await);
                     }
-                    None => say.push(script::notice(Some(&si.item.id), "Nothing before this one.", &["briefing.items"], None)),
+                    None => say.push(script::notice(
+                        Some(&si.item.id),
+                        "Nothing before this one.",
+                        &["briefing.items"],
+                        None,
+                    )),
                 }
                 Handled::new(Some(m), AnswerOutcome::Moved, say)
             }
             classify::YES | classify::NO => {
                 // A bare yes / no to an item with outcomes: read back the matching outcome.
-                let pick = if norm(&m.label) == classify::YES { si.item.outcomes.first() } else { si.item.outcomes.get(1) };
+                let pick = if norm(&m.label) == classify::YES {
+                    si.item.outcomes.first()
+                } else {
+                    si.item.outcomes.get(1)
+                };
                 match pick {
                     Some(o) if never_action(&si, &o.action).is_none() => {
                         self.awaiting = Awaiting::ReadBack {
@@ -1162,10 +1419,23 @@ impl Run {
             None,
         ));
         say.extend(self.after(cx, t).await);
-        Handled::new(m, AnswerOutcome::NeedsScreen { reason: reason.into() }, say)
+        Handled::new(
+            m,
+            AnswerOutcome::NeedsScreen {
+                reason: reason.into(),
+            },
+            say,
+        )
     }
 
-    async fn miss(&mut self, cx: &Cx<'_>, t: usize, si: &SourceItem, m: Option<MappedAnswer>, mut say: Vec<Draft>) -> Handled {
+    async fn miss(
+        &mut self,
+        cx: &Cx<'_>,
+        t: usize,
+        si: &SourceItem,
+        m: Option<MappedAnswer>,
+        mut say: Vec<Draft>,
+    ) -> Handled {
         self.misses += 1;
         if self.misses >= 2 {
             self.misses = 0;
@@ -1183,11 +1453,22 @@ impl Run {
         d.expects_answer = true;
         d.labels = labels;
         say.push(d);
-        Handled::new(m, AnswerOutcome::Ignored { reason: "unclear".into() }, say)
+        Handled::new(
+            m,
+            AnswerOutcome::Ignored {
+                reason: "unclear".into(),
+            },
+            say,
+        )
     }
 
     /// Give drafts their seqs, log rows and events; remember what was said for the echo guard.
-    async fn emit_all(&mut self, cx: &Cx<'_>, drafts: Vec<Draft>, now: u64) -> Vec<BriefingUtterance> {
+    async fn emit_all(
+        &mut self,
+        cx: &Cx<'_>,
+        drafts: Vec<Draft>,
+        now: u64,
+    ) -> Vec<BriefingUtterance> {
         let mut out = Vec::new();
         let mut rows = Vec::new();
         let mut said = Vec::new();
@@ -1223,7 +1504,9 @@ impl Run {
             };
             said.push(d.text());
             self.state.said.push(u.clone());
-            self.events.push(BriefingEventKind::Said { utterance: u.clone() });
+            self.events.push(BriefingEventKind::Said {
+                utterance: u.clone(),
+            });
             out.push(u);
         }
         if !said.is_empty() {
@@ -1256,9 +1539,16 @@ fn or_join(items: &[String]) -> String {
 /// "talk to it: use the release profile" → "use the release profile".
 fn strip_talk_prefix(t: &str) -> &str {
     let lower = t.to_lowercase();
-    for p in ["talk to the agent", "talk to it", "tell the agent", "tell it"] {
+    for p in [
+        "talk to the agent",
+        "talk to it",
+        "tell the agent",
+        "tell it",
+    ] {
         if lower.starts_with(p) {
-            return t[p.len()..].trim_start_matches([':', ',', ' ', '-', '—']).trim();
+            return t[p.len()..]
+                .trim_start_matches([':', ',', ' ', '-', '—'])
+                .trim();
         }
     }
     t

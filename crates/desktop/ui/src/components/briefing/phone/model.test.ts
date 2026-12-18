@@ -6,7 +6,13 @@ const A = 'approval:1'
 const B = 'ask:2'
 const C = 'secret:3'
 
-const u = (seq: number, kind: BriefingUtterance['kind'], item: string | null, texts: string[], extra: Partial<BriefingUtterance> = {}): BriefingUtterance => ({
+const u = (
+  seq: number,
+  kind: BriefingUtterance['kind'],
+  item: string | null,
+  texts: string[],
+  extra: Partial<BriefingUtterance> = {},
+): BriefingUtterance => ({
   seq,
   kind,
   item,
@@ -40,9 +46,15 @@ const state = (over: Partial<BriefingState> = {}): BriefingState => ({
   ],
   said: [
     u(0, 'overview', null, ['Three things have agents stopped on you.']),
-    u(1, 'item', A, ['Build fixer wants to delete target.', 'Allow or deny?'], { expects_answer: true, labels: ['allow', 'deny'] }),
+    u(1, 'item', A, ['Build fixer wants to delete target.', 'Allow or deny?'], {
+      expects_answer: true,
+      labels: ['allow', 'deny'],
+    }),
     u(2, 'confirm', A, ['Allowed.'], { earcon: 'done' }),
-    u(3, 'item', B, ['Migration writer asks: keep v1?', 'Keep, or remove?'], { expects_answer: true, labels: ['keep', 'remove'] }),
+    u(3, 'item', B, ['Migration writer asks: keep v1?', 'Keep, or remove?'], {
+      expects_answer: true,
+      labels: ['keep', 'remove'],
+    }),
   ],
   heard: [heard(1, 'allow', { kind: 'acted', action: 'allow', undo_until_ms: 9_000 })],
   undo_until_ms: 9_000,
@@ -72,7 +84,10 @@ describe('phone briefing model', () => {
 
     const rb = state({
       status: 'awaiting_read_back',
-      said: [...state().said, u(4, 'read_back', B, ['Remove it — remove, right?'], { expects_answer: true, labels: ['yes', 'no'] })],
+      said: [
+        ...state().said,
+        u(4, 'read_back', B, ['Remove it — remove, right?'], { expects_answer: true, labels: ['yes', 'no'] }),
+      ],
       heard: [...state().heard, heard(3, 'yeah get rid of it', { kind: 'read_back' })],
     })
     const c2 = currentCard(rb)
@@ -85,7 +100,16 @@ describe('phone briefing model', () => {
   it('current card is the recap once done', () => {
     const done = state({
       status: 'done',
-      recap: { acted: 1, forwarded: 0, later: 0, skipped: 1, needs_screen: 1, answered_elsewhere: 0, failed: 0, text: 'One allowed, one skipped.' },
+      recap: {
+        acted: 1,
+        forwarded: 0,
+        later: 0,
+        skipped: 1,
+        needs_screen: 1,
+        answered_elsewhere: 0,
+        failed: 0,
+        text: 'One allowed, one skipped.',
+      },
     })
     expect(currentCard(done)).toBeNull()
   })

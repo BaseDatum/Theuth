@@ -45,7 +45,8 @@ impl Stream {
 }
 
 async fn methods(rt: Runtime) -> (jsonrpsee::Methods, rpc_core::RpcPeerGuard) {
-    let mut methods = rpc_compose::methods(rt, |server| rpc_compose::rpc_module(server).module).await;
+    let mut methods =
+        rpc_compose::methods(rt, |server| rpc_compose::rpc_module(server).module).await;
     let (peer, guard) = rpc_core::RpcPeer::open();
     methods.extensions_mut().insert(peer);
     (methods, guard)
@@ -144,12 +145,8 @@ async fn legacy_event_families() {
         "artifact.page-preview-resolved",
     )
     .await;
-    family::<artifact::WebViewCallRequested>(
-        &rt,
-        &mut stream,
-        "artifact.web-view-call-requested",
-    )
-    .await;
+    family::<artifact::WebViewCallRequested>(&rt, &mut stream, "artifact.web-view-call-requested")
+        .await;
     family::<artifact::WebViewCallResolved>(&rt, &mut stream, "artifact.web-view-call-resolved")
         .await;
     family::<artifact::LayoutCommandRequested>(
@@ -158,12 +155,8 @@ async fn legacy_event_families() {
         "artifact.layout-command-requested",
     )
     .await;
-    family::<artifact::LayoutCommandResolved>(
-        &rt,
-        &mut stream,
-        "artifact.layout-command-resolved",
-    )
-    .await;
+    family::<artifact::LayoutCommandResolved>(&rt, &mut stream, "artifact.layout-command-resolved")
+        .await;
     family::<artifact::snapshot::FenceSnapshotRequested>(
         &rt,
         &mut stream,

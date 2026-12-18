@@ -267,8 +267,7 @@ pub struct WhatsAppPlugin {
 }
 
 /// Terminal-mode answer to [`Link`].
-const DAEMON_HINT: &str =
-    "whatsapp runs in the daemon (t --headless); link with t --link-whatsapp";
+const DAEMON_HINT: &str = "whatsapp runs in the daemon (t --headless); link with t --link-whatsapp";
 
 /// How long the terminal-mode `whatsapp_link` tool waits for the first QR payload.
 const FIRST_URL_WAIT: Duration = Duration::from_secs(30);
@@ -318,10 +317,7 @@ fn default_transport(device_name: &str) -> Arc<dyn WhatsAppTransport> {
     {
         Arc::new(wa_rs::WaRsTransport::with_device_name(device_name))
     }
-    #[cfg(all(
-        not(feature = "backend-whatsapp-rust"),
-        feature = "backend-whatsmeow"
-    ))]
+    #[cfg(all(not(feature = "backend-whatsapp-rust"), feature = "backend-whatsmeow"))]
     {
         Arc::new(whatsmeow::WhatsmeowTransport::with_device_name(device_name))
     }
@@ -661,9 +657,7 @@ async fn link_oneshot_with(
                 TransportEvent::LinkStateChanged {
                     state: LinkState::Linked { jid },
                 } => {
-                    let number = jid
-                        .to_e164()
-                        .unwrap_or_else(|| jid.to_bare().to_string());
+                    let number = jid.to_e164().unwrap_or_else(|| jid.to_bare().to_string());
                     let _ = transport.disconnect().await;
                     if !saw_pairing {
                         anyhow::bail!(
@@ -781,12 +775,7 @@ impl Tool for WhatsAppLinkTool {
                 Ok(o) => o,
                 Err(e) => return Ok(ToolOutput::err(e)),
             };
-            runtime::write_config_value(
-                &self.config_path,
-                "whatsapp",
-                "owner",
-                &yaml_str(&owner),
-            )?;
+            runtime::write_config_value(&self.config_path, "whatsapp", "owner", &yaml_str(&owner))?;
         }
         if self.daemon {
             let Ok(Some(actor)) = ActorRef::<WhatsApp>::lookup(WHATSAPP_ACTOR) else {
@@ -996,7 +985,10 @@ mod tests {
         assert!(rendered.contains("device: work-mac\n"), "{rendered}");
         assert!(rendered.contains("number: +15551234567\n"), "{rendered}");
         assert!(rendered.contains("allowed: +15559876543\n"), "{rendered}");
-        assert!(rendered.contains(&format!("  +15551234567 → {sid}")), "{rendered}");
+        assert!(
+            rendered.contains(&format!("  +15551234567 → {sid}")),
+            "{rendered}"
+        );
 
         let blank_device = WhatsAppStatus {
             state: Some(WhatsAppEvent::DaemonOnly),

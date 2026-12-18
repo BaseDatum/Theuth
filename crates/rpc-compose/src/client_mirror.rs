@@ -1,8 +1,8 @@
+use crate::api::PendingPrompts;
 use jsonrpsee::core::client::{Subscription, SubscriptionClientT};
 use jsonrpsee::rpc_params;
 use jsonrpsee::ws_client::WsClient;
 use runtime::Runtime;
-use crate::api::PendingPrompts;
 
 /// `subscribe_events` on `client`, each JSON event decoded back into its bus
 /// type (the same owner-declared serde types, matched by
@@ -108,8 +108,7 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
         // Universal panes: `LayoutCommandResolved { id }` is matched by tag so `{ id }`
         // never collides with another single-field event in `republish!`.
         Some("LayoutCommandResolved") => {
-            if let Ok(ev) =
-                <artifact::LayoutCommandResolved as serde::Deserialize>::deserialize(v)
+            if let Ok(ev) = <artifact::LayoutCommandResolved as serde::Deserialize>::deserialize(v)
             {
                 rt.publish(ev).await;
             }
@@ -242,11 +241,7 @@ mod tests {
     impl Message<ComputerWindowEvent> for Sink {
         type Reply = ();
 
-        async fn handle(
-            &mut self,
-            ev: ComputerWindowEvent,
-            _: &mut Context<Self, ()>,
-        ) {
+        async fn handle(&mut self, ev: ComputerWindowEvent, _: &mut Context<Self, ()>) {
             let _ = self.0.send(ev);
         }
     }

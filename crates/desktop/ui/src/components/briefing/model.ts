@@ -81,7 +81,10 @@ export const undoSeconds = (leftMs: number): number => (leftMs > 0 ? Math.ceil(l
 export const undoFraction = (leftMs: number): number => Math.min(1, Math.max(0, leftMs / UNDO_WINDOW_MS))
 
 /** A chip (or read-back yes/no) press: the `useBriefing().answer` arguments. */
-export const chipAnswer = (label: string): [string, { source: AnswerSource; label: string }] => [label, { source: 'button', label }]
+export const chipAnswer = (label: string): [string, { source: AnswerSource; label: string }] => [
+  label,
+  { source: 'button', label },
+]
 
 /** The answer chips on screen: the newest utterance's labels while it waits for an answer. */
 export function currentChips(st: BriefingState): string[] {

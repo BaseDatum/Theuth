@@ -739,11 +739,7 @@ impl Handle {
 }
 
 /// Spawns the supervisor under `rt.shutdown`; returns immediately.
-pub fn spawn(
-    transport: Arc<dyn WhatsAppTransport>,
-    cfg: WhatsAppConfig,
-    rt: Runtime,
-) -> Handle {
+pub fn spawn(transport: Arc<dyn WhatsAppTransport>, cfg: WhatsAppConfig, rt: Runtime) -> Handle {
     spawn_with(transport, cfg, rt, Arc::new(Actors))
 }
 
@@ -811,9 +807,7 @@ async fn run(chan: Arc<Channel>, mut ctrl: mpsc::UnboundedReceiver<Control>) {
     chan.rt
         .subscribe::<Bus, double::DoublePredicted>(&bus)
         .await;
-    chan.rt
-        .subscribe::<Bus, double::DoubleAnswered>(&bus)
-        .await;
+    chan.rt.subscribe::<Bus, double::DoubleAnswered>(&bus).await;
     chan.rt.subscribe::<Bus, share::ShareChanged>(&bus).await;
 
     let identity = {
@@ -1710,7 +1704,13 @@ impl Channel {
             }
             return Recipient {
                 number,
-                lid: lid.or_else(|| self.lock().ids.by_number.get(&sender_bare.to_e164().unwrap_or_default()).cloned()),
+                lid: lid.or_else(|| {
+                    self.lock()
+                        .ids
+                        .by_number
+                        .get(&sender_bare.to_e164().unwrap_or_default())
+                        .cloned()
+                }),
             };
         }
 
@@ -2148,8 +2148,7 @@ impl Channel {
         let (session, in_flight) = {
             let s = self.lock();
             let session = s.threads.get(&sender.number);
-            let in_flight =
-                session.is_some_and(|id| s.turns.get(&id).is_some_and(|t| t.in_flight));
+            let in_flight = session.is_some_and(|id| s.turns.get(&id).is_some_and(|t| t.in_flight));
             (session, in_flight)
         };
         let origin = ChannelOrigin {
@@ -2237,7 +2236,13 @@ impl Channel {
         )
     }
 
-    async fn tell_agent(&self, sender: &Recipient, target: MessageTarget, who: Named, text: String) {
+    async fn tell_agent(
+        &self,
+        sender: &Recipient,
+        target: MessageTarget,
+        who: Named,
+        text: String,
+    ) {
         let Named {
             name,
             title,
@@ -2431,7 +2436,10 @@ impl Channel {
                 }
             }
         }
-        lines.push(format!("[attachment: {} ({detail})]{suffix}", path.display()));
+        lines.push(format!(
+            "[attachment: {} ({detail})]{suffix}",
+            path.display()
+        ));
         if mime.starts_with("image/")
             || (mime == "application/pdf" && bytes.len() <= 32 * 1024 * 1024)
         {
@@ -2461,9 +2469,11 @@ impl Channel {
                     return;
                 };
                 let to = self.lock().threads.recipient(&entry.number);
-                if let (Some(sent_id), Some(emoji), Some(chat)) =
-                    (entry.sent_id, approvals::reaction_for(&res), to.target_jid())
-                {
+                if let (Some(sent_id), Some(emoji), Some(chat)) = (
+                    entry.sent_id,
+                    approvals::reaction_for(&res),
+                    to.target_jid(),
+                ) {
                     let target = MessageTarget {
                         chat,
                         id: sent_id,
@@ -3127,12 +3137,8 @@ mod tests {
             runtime::subscriber_mailbox(),
         );
         rt.subscribe::<Recorder, WhatsAppEvent>(&rec).await;
-        let transport =
-            MockTransport::new().with_saved_session(Jid::parse(bot_pn).unwrap());
-        transport
-            .connect(&store_path(dir.path()))
-            .await
-            .unwrap();
+        let transport = MockTransport::new().with_saved_session(Jid::parse(bot_pn).unwrap());
+        transport.connect(&store_path(dir.path())).await.unwrap();
         transport.clear_ops();
         let stub = Arc::new(Stub {
             session: SessionId::new(),
@@ -3252,7 +3258,11 @@ mod tests {
         assert_eq!(calls[0], Call::NewRoot(PeerScope::Owner));
         assert_eq!(
             calls[1],
-            Call::SendInput(Some(f.stub.session), "recognized via receipt".into(), vec![])
+            Call::SendInput(
+                Some(f.stub.session),
+                "recognized via receipt".into(),
+                vec![]
+            )
         );
     }
 
@@ -3289,7 +3299,9 @@ mod tests {
             .await;
 
         let ops = f.transport.ops();
-        assert!(matches!(&ops[0], RecordedOp::MarkRead { message_ids, .. } if message_ids == &[MessageId::new("M1")]));
+        assert!(
+            matches!(&ops[0], RecordedOp::MarkRead { message_ids, .. } if message_ids == &[MessageId::new("M1")])
+        );
         assert!(matches!(&ops[1], RecordedOp::SendReaction { emoji, .. } if emoji == "👀"));
         f.transport.clear_ops();
 
@@ -3556,7 +3568,13 @@ mod tests {
             e,
             WhatsAppEvent::Linked { number } if number == BOT
         )));
-        assert!(f.handle.link().await.unwrap_err().contains("already linked"));
+        assert!(
+            f.handle
+                .link()
+                .await
+                .unwrap_err()
+                .contains("already linked")
+        );
 
         f.handle.unlink().await.unwrap();
         f.until(|f| f.events().contains(&WhatsAppEvent::Unlinked))
@@ -4331,11 +4349,16 @@ mod tests {
     async fn whatsapp_brief_me_then_a_voice_reply_answers_each_numbered_item() {
         let f = fixture_linked().await;
         f.speech.enable();
-        f.chan.handle_message(dm("B1", OWNER_PN, None, "brief me")).await;
+        f.chan
+            .handle_message(dm("B1", OWNER_PN, None, "brief me"))
+            .await;
         let ops = f.transport.ops();
         assert_eq!(wa_ptt(&ops), 1, "one PTT voice note: {ops:?}");
         let list = wa_texts(&ops);
-        assert!(list[0].starts_with("1. Build fixer \u{2014} run cargo clean (allow / deny)"), "{list:?}");
+        assert!(
+            list[0].starts_with("1. Build fixer \u{2014} run cargo clean (allow / deny)"),
+            "{list:?}"
+        );
         assert!(list[0].contains("4. Channel setup \u{2014} a secret \u{2014} needs your screen"));
         f.transport.clear_ops();
         let note = b"OggS one allow two later".to_vec();
@@ -4360,14 +4383,33 @@ mod tests {
     async fn whatsapp_read_back_by_number_and_plain_text_reaches_the_agent() {
         let f = fixture_linked().await;
         f.speech.enable();
-        f.chan.handle_message(dm("C1", OWNER_PN, None, "brief me")).await;
-        f.chan.handle_message(dm("C2", OWNER_PN, None, "3 allow")).await;
+        f.chan
+            .handle_message(dm("C1", OWNER_PN, None, "brief me"))
+            .await;
+        f.chan
+            .handle_message(dm("C2", OWNER_PN, None, "3 allow"))
+            .await;
         assert!(f.brief.performed().is_empty());
-        assert!(wa_texts(&f.transport.ops()).iter().any(|t| t.ends_with("Reply \u{201c}3 yes\u{201d} or \u{201c}3 no\u{201d}.")));
-        f.chan.handle_message(dm("C3", OWNER_PN, None, "3 yes")).await;
-        assert_eq!(f.brief.performed(), vec![("approval:3".to_owned(), "allow".to_owned())]);
-        f.chan.handle_message(dm("C4", OWNER_PN, None, "run the checks again")).await;
-        assert!(f.stub.calls().iter().any(|c| matches!(c, Call::SendInput(_, t, _) if t == "run the checks again")));
+        assert!(
+            wa_texts(&f.transport.ops())
+                .iter()
+                .any(|t| t.ends_with("Reply \u{201c}3 yes\u{201d} or \u{201c}3 no\u{201d}."))
+        );
+        f.chan
+            .handle_message(dm("C3", OWNER_PN, None, "3 yes"))
+            .await;
+        assert_eq!(
+            f.brief.performed(),
+            vec![("approval:3".to_owned(), "allow".to_owned())]
+        );
+        f.chan
+            .handle_message(dm("C4", OWNER_PN, None, "run the checks again"))
+            .await;
+        assert!(
+            f.stub
+                .calls()
+                .iter()
+                .any(|c| matches!(c, Call::SendInput(_, t, _) if t == "run the checks again"))
+        );
     }
-
 }

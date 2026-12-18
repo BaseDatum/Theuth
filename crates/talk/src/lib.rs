@@ -1136,8 +1136,7 @@ impl Talk {
                                     .await;
                                 let now = Instant::now();
                                 queue.extend(
-                                    live.policy
-                                        .step(Input::TurnFinished("confirm".into()), now),
+                                    live.policy.step(Input::TurnFinished("confirm".into()), now),
                                 );
                                 queue.extend(live.policy.step(Input::Announce(prompt), now));
                                 continue;
@@ -2464,7 +2463,10 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
 
         // Talk must still be active during the grace window.
-        assert!(!cancel.load(Ordering::Relaxed), "talk must survive during grace");
+        assert!(
+            !cancel.load(Ordering::Relaxed),
+            "talk must survive during grace"
+        );
         let st = actor.ask(TalkStatus).await.unwrap();
         assert_eq!(st.active.as_ref().map(|a| a.id), Some(id));
         assert_eq!(st.active.as_ref().map(|a| a.state), Some(State::Listening));
@@ -2496,7 +2498,10 @@ mod tests {
         );
         let st2 = actor.ask(TalkStatus).await.unwrap();
         assert_eq!(st2.active.as_ref().map(|a| a.id), Some(id));
-        assert!(ev_rx.try_recv().is_err(), "no TalkFinished should have fired");
+        assert!(
+            ev_rx.try_recv().is_err(),
+            "no TalkFinished should have fired"
+        );
     }
 
     #[tokio::test]
@@ -2532,15 +2537,17 @@ mod tests {
 
         // Reattaching after cleanup fails.
         let (peer2, _guard2) = rpc_core::RpcPeer::open_remote();
-        let err = actor.ask(ReattachTalk { id, peer: peer2 }).await.unwrap_err();
+        let err = actor
+            .ask(ReattachTalk { id, peer: peer2 })
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("not talking"), "got: {err}");
     }
 
     #[tokio::test]
     async fn client_reattach_before_old_peer_closes_ignores_stale_close() {
         let grace = Duration::from_millis(80);
-        let (actor, id, _session, cancel, _ev_rx) =
-            spawn_live_for_test(Sink::Client, grace).await;
+        let (actor, id, _session, cancel, _ev_rx) = spawn_live_for_test(Sink::Client, grace).await;
 
         let (peer1, guard1) = rpc_core::RpcPeer::open_remote();
         actor.ask(BindPeer { id, peer: peer1 }).await.unwrap();
@@ -2577,11 +2584,11 @@ mod tests {
 
         // Reattach on a device sink is refused.
         let (peer2, _guard2) = rpc_core::RpcPeer::open();
-        let err = actor.ask(ReattachTalk { id, peer: peer2 }).await.unwrap_err();
-        assert!(
-            err.to_string().contains("not a client talk"),
-            "got: {err}"
-        );
+        let err = actor
+            .ask(ReattachTalk { id, peer: peer2 })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("not a client talk"), "got: {err}");
 
         // Dropping peer1 ends device talk immediately (no 15s grace).
         drop(guard1);
@@ -2626,7 +2633,10 @@ mod tests {
         assert!(cancel.load(Ordering::Relaxed));
 
         let (peer2, _guard2) = rpc_core::RpcPeer::open_remote();
-        let err = actor.ask(ReattachTalk { id, peer: peer2 }).await.unwrap_err();
+        let err = actor
+            .ask(ReattachTalk { id, peer: peer2 })
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("not talking"), "got: {err}");
     }
 
@@ -2668,8 +2678,14 @@ mod tests {
     struct TestHasPendingNeed;
     impl Message<TestHasPendingNeed> for Talk {
         type Reply = bool;
-        async fn handle(&mut self, _: TestHasPendingNeed, _: &mut Context<Self, Self::Reply>) -> bool {
-            self.active.as_ref().is_some_and(|l| l.pending_need.is_some())
+        async fn handle(
+            &mut self,
+            _: TestHasPendingNeed,
+            _: &mut Context<Self, Self::Reply>,
+        ) -> bool {
+            self.active
+                .as_ref()
+                .is_some_and(|l| l.pending_need.is_some())
         }
     }
 
@@ -2711,7 +2727,9 @@ mod tests {
         assert!(!actor.ask(TestHasPendingNeed).await.unwrap());
         let events = drain_events(&mut ev_rx);
         assert!(
-            !events.iter().any(|e| matches!(e, TalkEvent::Announced { .. })),
+            !events
+                .iter()
+                .any(|e| matches!(e, TalkEvent::Announced { .. })),
             "without open_with, call must not speak an opener: {events:?}"
         );
 
@@ -2723,10 +2741,17 @@ mod tests {
     #[tokio::test]
     async fn call_with_open_with_speaks_first_and_routes_ask_and_approval() {
         // Spawn and register real AskUser and Approval actors for this fake-call test.
-        let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir().join(format!("talk-open-with-{}", uuid::Uuid::new_v4())));
-        let ask_actor = tools::AskUser::spawn(tools::AskUser::new(rt.clone(), Duration::from_secs(30)));
-        ask_actor.register(tools::ASK_ACTOR).expect("register ask actor");
-        let approval_actor = tools::Approval::spawn(tools::Approval::new(rt.clone(), Duration::from_secs(30)));
+        let rt = Runtime::new(
+            figment::Figment::new(),
+            std::env::temp_dir().join(format!("talk-open-with-{}", uuid::Uuid::new_v4())),
+        );
+        let ask_actor =
+            tools::AskUser::spawn(tools::AskUser::new(rt.clone(), Duration::from_secs(30)));
+        ask_actor
+            .register(tools::ASK_ACTOR)
+            .expect("register ask actor");
+        let approval_actor =
+            tools::Approval::spawn(tools::Approval::new(rt.clone(), Duration::from_secs(30)));
         approval_actor
             .register(tools::APPROVAL_ACTOR)
             .expect("register approval actor");
@@ -2781,7 +2806,9 @@ mod tests {
             _ => None,
         });
         assert!(
-            announced.is_some_and(|t| t.contains("Which target should I deploy?") && t.contains("Staging")),
+            announced.is_some_and(
+                |t| t.contains("Which target should I deploy?") && t.contains("Staging")
+            ),
             "expected opening question announcement, got: {events:?}"
         );
 
@@ -2860,7 +2887,10 @@ mod tests {
             )),
             "expected repeat-back confirmation prompt: {events:?}"
         );
-        assert!(!app_task.is_finished(), "must not approve before confirmation");
+        assert!(
+            !app_task.is_finished(),
+            "must not approve before confirmation"
+        );
         let st = actor.ask(TalkStatus).await.unwrap();
         assert_eq!(st.active.as_ref().map(|a| a.state), Some(State::Listening));
 
@@ -2907,7 +2937,11 @@ mod tests {
         });
         tokio::time::sleep(Duration::from_millis(20)).await;
         let pending_apps = approval_actor.ask(tools::PendingApprovals).await.unwrap();
-        let app_id = pending_apps.iter().find(|a| a.session == session).unwrap().id;
+        let app_id = pending_apps
+            .iter()
+            .find(|a| a.session == session)
+            .unwrap()
+            .id;
         actor
             .ask(TestOpenWith(TalkOpenWith::NeedsYou {
                 attention: format!("approval:{}", app_id.0),
@@ -3488,7 +3522,11 @@ mod tests {
     /// however many events the answer raised — exactly as if it had been said.
     #[tokio::test]
     async fn a_screen_answer_is_spoken_by_the_attached_talk() {
-        let item = butt(0, "Build fixer wants to delete the target folder. Allow or deny?", true);
+        let item = butt(
+            0,
+            "Build fixer wants to delete the target folder. Allow or deny?",
+            true,
+        );
         let port = FakeBriefing::new(Vec::new());
         *port.state.lock().unwrap() = Some(bstate(BriefingStatus::Running, vec![item.clone()]));
         let (actor, id, _session, _cancel, mut ev_rx) =
@@ -3508,7 +3546,11 @@ mod tests {
             vec![
                 item,
                 butt(1, "Allowed.", false),
-                butt(2, "Release captain wants to push the tag. Allow or deny?", true),
+                butt(
+                    2,
+                    "Release captain wants to push the tag. Allow or deny?",
+                    true,
+                ),
             ],
         );
         after.heard.push(briefing::BriefingHeard {
@@ -3525,7 +3567,9 @@ mod tests {
         for u in &after.said[1..] {
             actor
                 .ask(bevent(
-                    BriefingEventKind::Said { utterance: u.clone() },
+                    BriefingEventKind::Said {
+                        utterance: u.clone(),
+                    },
                     BriefingSurface::Phone,
                 ))
                 .await
@@ -3549,7 +3593,10 @@ mod tests {
                 "Allow or deny?"
             ]
         );
-        assert_eq!(actor.ask(TestResponder).await.unwrap().as_deref(), Some("brf_1"));
+        assert_eq!(
+            actor.ask(TestResponder).await.unwrap().as_deref(),
+            Some("brf_1")
+        );
         actor.ask(StopTalk { id }).await.unwrap();
     }
 
@@ -3558,7 +3605,11 @@ mod tests {
     /// another surface does not.
     #[tokio::test]
     async fn a_screen_pause_leaves_the_briefing_and_a_resume_here_picks_it_up() {
-        let item = butt(0, "Build fixer wants to delete the target folder. Allow or deny?", true);
+        let item = butt(
+            0,
+            "Build fixer wants to delete the target folder. Allow or deny?",
+            true,
+        );
         let port = FakeBriefing::new(Vec::new());
         *port.state.lock().unwrap() = Some(bstate(BriefingStatus::Running, vec![item.clone()]));
         let (actor, id, _session, _cancel, mut ev_rx) =
@@ -3576,7 +3627,11 @@ mod tests {
             .ask(bevent(BriefingEventKind::Paused, BriefingSurface::Desktop))
             .await
             .unwrap();
-        assert_eq!(actor.ask(TestResponder).await.unwrap(), None, "paused: back to the session");
+        assert_eq!(
+            actor.ask(TestResponder).await.unwrap(),
+            None,
+            "paused: back to the session"
+        );
         drain_events(&mut ev_rx);
 
         *port.state.lock().unwrap() = Some(bstate(
@@ -3584,19 +3639,33 @@ mod tests {
             vec![
                 item,
                 butt(1, "Picking up — one left.", false),
-                butt(2, "Build fixer wants to delete the target folder. Allow or deny?", true),
+                butt(
+                    2,
+                    "Build fixer wants to delete the target folder. Allow or deny?",
+                    true,
+                ),
             ],
         ));
         actor
-            .ask(bevent(BriefingEventKind::Resumed, BriefingSurface::Telegram))
+            .ask(bevent(
+                BriefingEventKind::Resumed,
+                BriefingSurface::Telegram,
+            ))
             .await
             .unwrap();
-        assert_eq!(actor.ask(TestResponder).await.unwrap(), None, "resumed on Telegram: not ours");
+        assert_eq!(
+            actor.ask(TestResponder).await.unwrap(),
+            None,
+            "resumed on Telegram: not ours"
+        );
         actor
             .ask(bevent(BriefingEventKind::Resumed, BriefingSurface::Desktop))
             .await
             .unwrap();
-        assert_eq!(actor.ask(TestResponder).await.unwrap().as_deref(), Some("brf_1"));
+        assert_eq!(
+            actor.ask(TestResponder).await.unwrap().as_deref(),
+            Some("brf_1")
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(
             announced(&drain_events(&mut ev_rx)).contains(&"Picking up — one left.".to_owned()),

@@ -56,7 +56,10 @@ impl AttentionSource for LiveSource {
         Ok(items
             .into_iter()
             .map(|item| SourceItem {
-                screen_only: item.approval.and_then(|a| flags.get(&a)).map(|s| (*s).to_owned()),
+                screen_only: item
+                    .approval
+                    .and_then(|a| flags.get(&a))
+                    .map(|s| (*s).to_owned()),
                 item,
             })
             .collect())
@@ -96,9 +99,16 @@ impl Polisher for TitlePolisher {
         self.model.lock().map(|m| m.clone()).unwrap_or_default()
     }
 
-    async fn polish(&self, session: Option<&str>, fields: &str, template: &str) -> Result<String, String> {
+    async fn polish(
+        &self,
+        session: Option<&str>,
+        fields: &str,
+        template: &str,
+    ) -> Result<String, String> {
         let session = session.ok_or("no asking session to run the polish on")?;
-        let id: uuid::Uuid = session.parse().map_err(|e| format!("session {session}: {e}"))?;
+        let id: uuid::Uuid = session
+            .parse()
+            .map_err(|e| format!("session {session}: {e}"))?;
         let call = runtime::SideCall {
             session: runtime::SessionId(id),
             role: runtime::ModelRole::Title,
@@ -128,7 +138,12 @@ fn option_index(action: &str) -> Option<usize> {
 
 #[async_trait::async_trait]
 impl ActionSink for LiveSink {
-    async fn act(&self, item: &AttentionItem, action: &str, note: Option<&str>) -> Result<(), String> {
+    async fn act(
+        &self,
+        item: &AttentionItem,
+        action: &str,
+        note: Option<&str>,
+    ) -> Result<(), String> {
         if action == "leave" {
             // 207: dismiss = left to the agent (an approval is not run, an ask is left to it).
             let out = ask::<roster::attention::Attention, _, _>(
@@ -146,7 +161,9 @@ impl ActionSink for LiveSink {
         }
         match item.kind {
             AttentionKind::Approval => {
-                let id = item.approval.ok_or("approval item without an approval id")?;
+                let id = item
+                    .approval
+                    .ok_or("approval item without an approval id")?;
                 let decision = match action {
                     "allow" => tools::approval::Decision::Allow,
                     "deny" => tools::approval::Decision::Deny,
@@ -157,7 +174,11 @@ impl ActionSink for LiveSink {
                     .ask(tools::approval::Resolve { id, decision })
                     .await
                     .map_err(|e| e.to_string())?;
-                if pending { Ok(()) } else { Err("the approval is no longer pending".into()) }
+                if pending {
+                    Ok(())
+                } else {
+                    Err("the approval is no longer pending".into())
+                }
             }
             AttentionKind::Ask => {
                 let req = item.ask.as_ref().ok_or("ask item without its request")?;
@@ -175,7 +196,10 @@ impl ActionSink for LiveSink {
                     .map_err(|e| e.to_string())
             }
             AttentionKind::Decision => {
-                let decision = item.decision.clone().ok_or("decision item without its decision id")?;
+                let decision = item
+                    .decision
+                    .clone()
+                    .ok_or("decision item without its decision id")?;
                 let answer = item
                     .outcomes
                     .iter()
@@ -257,11 +281,14 @@ impl ActionSink for LiveSink {
                     .cloned()
                     .or_else(|| item.agent.clone())
                     .ok_or("limit item without its agent")?;
-                let limit = a
-                    .params
-                    .get("limit")
-                    .and_then(|l| serde_json::from_value(serde_json::Value::String(l.clone())).ok());
-                ask::<roster::Roster, _, _>(roster::ROSTER_ACTOR, roster::LiftAgentLimits { name, limit }).await
+                let limit = a.params.get("limit").and_then(|l| {
+                    serde_json::from_value(serde_json::Value::String(l.clone())).ok()
+                });
+                ask::<roster::Roster, _, _>(
+                    roster::ROSTER_ACTOR,
+                    roster::LiftAgentLimits { name, limit },
+                )
+                .await
             }
             k => Err(format!("{k:?}: no voice path for {action}")),
         }
@@ -283,7 +310,9 @@ impl ActionSink for LiveSink {
     }
 
     async fn forward(&self, session: &str, text: &str) -> Result<(), String> {
-        let id: uuid::Uuid = session.parse().map_err(|e| format!("session {session}: {e}"))?;
+        let id: uuid::Uuid = session
+            .parse()
+            .map_err(|e| format!("session {session}: {e}"))?;
         let input = agent::SendInput {
             session: Some(runtime::SessionId(id)),
             text: text.to_owned(),
@@ -301,7 +330,9 @@ impl ActionSink for LiveSink {
 
 fn one(out: Vec<roster::attention::AttentionOutcome>) -> Result<(), String> {
     match out.into_iter().next() {
-        Some(o) if o.resolution == roster::attention::AttentionResolution::Failed => Err(o.error.unwrap_or_default()),
+        Some(o) if o.resolution == roster::attention::AttentionResolution::Failed => {
+            Err(o.error.unwrap_or_default())
+        }
         _ => Ok(()),
     }
 }

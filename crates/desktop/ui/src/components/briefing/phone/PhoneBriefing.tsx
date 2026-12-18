@@ -144,10 +144,19 @@ export function PhoneBriefing({
               const tag = queueTag(i.state)
               return (
                 <li key={i.item}>
-                  <button type="button" className="flex w-full items-center gap-2 text-left text-[13px]" onClick={() => onFocusItem?.(i.item)}>
+                  <button
+                    type="button"
+                    className="flex w-full items-center gap-2 text-left text-[13px]"
+                    onClick={() => onFocusItem?.(i.item)}
+                  >
                     <span className="w-4 tabular-nums opacity-60">{n + 1}</span>
                     <span className="min-w-0 flex-1 truncate">{d?.title ?? i.item}</span>
-                    <span className={cn('rounded px-1.5 text-[10px] font-semibold uppercase', tag.tone === 'accent' ? 'bg-[#a78bfa]/30' : 'bg-white/10 opacity-80')}>
+                    <span
+                      className={cn(
+                        'rounded px-1.5 text-[10px] font-semibold uppercase',
+                        tag.tone === 'accent' ? 'bg-[#a78bfa]/30' : 'bg-white/10 opacity-80',
+                      )}
+                    >
                       {tag.text}
                     </span>
                   </button>
@@ -179,7 +188,13 @@ export function PhoneBriefing({
         {shown.map((k) => {
           const key = keys[k]
           return (
-            <button key={k} type="button" className="flex flex-col items-center gap-1.5 text-[12px] opacity-90" onClick={key.on} aria-label={key.label}>
+            <button
+              key={k}
+              type="button"
+              className="flex flex-col items-center gap-1.5 text-[12px] opacity-90"
+              onClick={key.on}
+              aria-label={key.label}
+            >
               <span
                 className={cn(
                   'flex size-16 items-center justify-center rounded-full [&_svg]:size-6',

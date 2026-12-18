@@ -136,7 +136,9 @@ describe('answers', () => {
   })
   test('chips come from the newest utterance that expects an answer, not while a read-back waits', () => {
     expect(currentChips(state())).toEqual(['allow', 'deny'])
-    expect(currentChips(state({ said: [utt(0, null), utt(1, 'x', { expects_answer: false, labels: ['ok'] })] }))).toEqual([])
+    expect(
+      currentChips(state({ said: [utt(0, null), utt(1, 'x', { expects_answer: false, labels: ['ok'] })] })),
+    ).toEqual([])
     expect(currentChips(state({ status: 'awaiting_read_back' }))).toEqual([])
     expect(currentChips(state({ status: 'done' }))).toEqual([])
   })
@@ -150,11 +152,17 @@ describe('answers', () => {
     expect(classifierLabel('button')).toBe('button')
   })
   test('outcome lines', () => {
-    expect(outcomeLine({ kind: 'acted', action: 'allow', undo_until_ms: 1 })).toEqual({ text: 'Acted: allow', tone: 'ok' })
+    expect(outcomeLine({ kind: 'acted', action: 'allow', undo_until_ms: 1 })).toEqual({
+      text: 'Acted: allow',
+      tone: 'ok',
+    })
     expect(outcomeLine({ kind: 'read_back' })).toEqual({ text: 'Read-back', tone: 'warn' })
     expect(outcomeLine({ kind: 'forwarded', session: 's1' })).toEqual({ text: 'Sent to the agent', tone: 'ok' })
     expect(outcomeLine({ kind: 'ignored', reason: 'echo' })).toEqual({ text: 'Ignored (echo)', tone: 'muted' })
-    expect(outcomeLine({ kind: 'needs_screen', reason: 'secret' })).toEqual({ text: 'Needs your screen (secret)', tone: 'warn' })
+    expect(outcomeLine({ kind: 'needs_screen', reason: 'secret' })).toEqual({
+      text: 'Needs your screen (secret)',
+      tone: 'warn',
+    })
     expect(outcomeLine({ kind: 'failed', error: 'boom' })).toEqual({ text: 'Failed: boom', tone: 'danger' })
   })
 })
@@ -170,7 +178,10 @@ describe('queue and log', () => {
   test('validator verdicts', () => {
     expect(validatorVerdict('template')).toEqual({ text: 'template', tone: 'muted' })
     expect(validatorVerdict('accepted')).toEqual({ text: 'polish accepted', tone: 'ok' })
-    expect(validatorVerdict('rejected:unknown name Vault')).toEqual({ text: 'rejected: unknown name Vault', tone: 'danger' })
+    expect(validatorVerdict('rejected:unknown name Vault')).toEqual({
+      text: 'rejected: unknown name Vault',
+      tone: 'danger',
+    })
   })
   test('hover param is seq.sentence', () => {
     expect(parseHover('1.2')).toEqual({ seq: 1, sentence: 2 })
@@ -180,7 +191,8 @@ describe('queue and log', () => {
 })
 
 describe('briefItemInfo', () => {
-  const item = (over: Partial<AttentionItem>) => ({ id: 'approval:1', title: 'ops wants to run rm', agent: 'ops', ...over }) as AttentionItem
+  const item = (over: Partial<AttentionItem>) =>
+    ({ id: 'approval:1', title: 'ops wants to run rm', agent: 'ops', ...over }) as AttentionItem
   test('names an item by its asker, with the ask line and the effort hue', () => {
     expect(
       briefItemInfo(

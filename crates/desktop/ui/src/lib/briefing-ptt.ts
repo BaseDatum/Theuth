@@ -11,14 +11,18 @@ import { on, onTopic } from '@/store/sessions'
 
 /** The talk to hold push-to-talk on: a live push-to-talk briefing on a running talk. */
 export function pttTarget(st: BriefingState | null, talkId: string | null): string | null {
-  return st && talkId && st.push_to_talk && (st.status === 'running' || st.status === 'awaiting_read_back') ? talkId : null
+  return st && talkId && st.push_to_talk && (st.status === 'running' || st.status === 'awaiting_read_back')
+    ? talkId
+    : null
 }
 
 /** `talk_push_to_talk(talkId, down)`: mic input counts only while the key is down. */
 export function pushToTalk(talkId: string, down: boolean): Promise<void> {
   const c = useConnection.getState().client
   if (!c) return Promise.reject(new Error('Not connected'))
-  return makeApi(c).talk_push_to_talk(talkId, down).then(() => undefined)
+  return makeApi(c)
+    .talk_push_to_talk(talkId, down)
+    .then(() => undefined)
 }
 
 let ptt: string | null = null

@@ -1449,7 +1449,9 @@ impl CallController {
     pub(crate) fn on_native_mute_changed(&self, muted: bool) {
         if let Some(active) = self.active.lock().as_ref() {
             active.handle.set_muted(muted);
-            active.handle.briefing_control(BriefingControl::Muted(muted));
+            active
+                .handle
+                .briefing_control(BriefingControl::Muted(muted));
         }
         (self.ui_emit)(
             CALL_EVENT_NAME,
@@ -2896,7 +2898,8 @@ mod tests {
             let reattach_calls = Arc::new(AtomicU32::new(0));
             let audio_frames = Arc::new(Mutex::new(Vec::new()));
             let talk_start_params = Arc::new(Mutex::new(Vec::new()));
-            let other_calls: Arc<Mutex<Vec<(String, serde_json::Value)>>> = Arc::new(Mutex::new(Vec::new()));
+            let other_calls: Arc<Mutex<Vec<(String, serde_json::Value)>>> =
+                Arc::new(Mutex::new(Vec::new()));
             let briefing_status = Arc::new(Mutex::new("paused"));
             let pong_received = Arc::new(AtomicBool::new(false));
             let stop_received = Arc::new(AtomicBool::new(false));
@@ -3573,7 +3576,9 @@ mod tests {
             loop {
                 match ev_rx.recv().await {
                     Some(CallEvent::Connected { talk_id, .. }) => break talk_id,
-                    Some(CallEvent::Ended { reason }) => panic!("ended before connecting: {reason}"),
+                    Some(CallEvent::Ended { reason }) => {
+                        panic!("ended before connecting: {reason}")
+                    }
                     Some(_) => {}
                     None => panic!("event channel closed"),
                 }
@@ -3677,7 +3682,9 @@ mod tests {
             loop {
                 match ev_rx.recv().await {
                     Some(CallEvent::Connected { talk_id, .. }) => break talk_id,
-                    Some(CallEvent::Ended { reason }) => panic!("ended before connecting: {reason}"),
+                    Some(CallEvent::Ended { reason }) => {
+                        panic!("ended before connecting: {reason}")
+                    }
                     Some(_) => {}
                     None => panic!("event channel closed"),
                 }
@@ -3705,7 +3712,13 @@ mod tests {
         // Mute: the running phone briefing pauses (the talk lets go of it).
         handle.briefing_control(BriefingControl::Muted(true));
         let calls = methods(2).await;
-        assert_eq!(calls[1], ("talk_set_responder".to_owned(), serde_json::json!([talk_id, null])));
+        assert_eq!(
+            calls[1],
+            (
+                "talk_set_responder".to_owned(),
+                serde_json::json!([talk_id, null])
+            )
+        );
         *mock.briefing_status.lock() = "paused";
 
         // The link drops and the call reattaches on a new connection.
@@ -3725,7 +3738,10 @@ mod tests {
         handle.briefing_control(BriefingControl::Muted(false));
         let calls = methods(5).await;
         let names: Vec<&str> = calls[2..].iter().map(|(m, _)| m.as_str()).collect();
-        assert_eq!(names, vec!["briefing_state", "briefing_start", "talk_set_responder"]);
+        assert_eq!(
+            names,
+            vec!["briefing_state", "briefing_start", "talk_set_responder"]
+        );
         assert_eq!(calls[3].1[0]["resume"], true);
         assert_eq!(
             calls[4].1,
@@ -3741,7 +3757,12 @@ mod tests {
         use BriefingMove as M;
         let cases = [
             (C::TogglePlayPause, "running", false, Some(M::Pause)),
-            (C::TogglePlayPause, "awaiting_read_back", false, Some(M::Pause)),
+            (
+                C::TogglePlayPause,
+                "awaiting_read_back",
+                false,
+                Some(M::Pause),
+            ),
             (C::TogglePlayPause, "paused", false, Some(M::Resume)),
             (C::TogglePlayPause, "done", false, None),
             (C::Play, "paused", false, Some(M::Resume)),
@@ -3762,7 +3783,8 @@ mod tests {
                 "{control:?} on {status} (paused_by_mute={by_mute})"
             );
         }
-        let desktop = serde_json::json!({ "id": "brf_1", "surface": "desktop", "status": "paused" });
+        let desktop =
+            serde_json::json!({ "id": "brf_1", "surface": "desktop", "status": "paused" });
         assert_eq!(phone_briefing(&desktop), None);
         assert_eq!(phone_briefing(&serde_json::Value::Null), None);
         let phone = serde_json::json!({ "id": "brf_2", "surface": "phone", "status": "running" });
@@ -4682,7 +4704,11 @@ mod tests {
         .await;
 
         let recorded = mock.talk_start_params.lock().clone();
-        assert_eq!(recorded.len(), 2, "expected 2 talk_start calls, got {recorded:?}");
+        assert_eq!(
+            recorded.len(),
+            2,
+            "expected 2 talk_start calls, got {recorded:?}"
+        );
         assert_eq!(
             recorded[0],
             vec![
@@ -4705,4 +4731,3 @@ mod tests {
         mock.shutdown.cancel();
     }
 }
-

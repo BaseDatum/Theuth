@@ -14,7 +14,12 @@ import {
   undoLeftMs,
 } from './briefing'
 
-const utt = (seq: number, text: string, item: string | null = null, extra: Partial<BriefingUtterance> = {}): BriefingUtterance => ({
+const utt = (
+  seq: number,
+  text: string,
+  item: string | null = null,
+  extra: Partial<BriefingUtterance> = {},
+): BriefingUtterance => ({
   seq,
   kind: item ? 'item' : 'overview',
   item,
@@ -83,21 +88,55 @@ describe('briefing store', () => {
     expect(s1.byId.brf_1?.undo_until_ms).toBe(6000)
     expect(undoLeftMs(s1.byId.brf_1!, 2000)).toBe(4000)
     expect(undoLeftMs(s1.byId.brf_1!, 7000)).toBe(0)
-    const s2 = applyEvent(s1, { type: 'BriefingEvent', briefing: 'brf_1', surface: 'desktop', event: { kind: 'undone', action: 'allow' } })
+    const s2 = applyEvent(s1, {
+      type: 'BriefingEvent',
+      briefing: 'brf_1',
+      surface: 'desktop',
+      event: { kind: 'undone', action: 'allow' },
+    })
     expect(s2.byId.brf_1?.undo_until_ms).toBeNull()
-    const recap = { acted: 1, forwarded: 0, later: 0, skipped: 0, needs_screen: 0, answered_elsewhere: 0, failed: 0, text: 'One allowed.' }
-    const s3 = applyEvent(s2, { type: 'BriefingEvent', briefing: 'brf_1', surface: 'desktop', event: { kind: 'ended', recap } })
+    const recap = {
+      acted: 1,
+      forwarded: 0,
+      later: 0,
+      skipped: 0,
+      needs_screen: 0,
+      answered_elsewhere: 0,
+      failed: 0,
+      text: 'One allowed.',
+    }
+    const s3 = applyEvent(s2, {
+      type: 'BriefingEvent',
+      briefing: 'brf_1',
+      surface: 'desktop',
+      event: { kind: 'ended', recap },
+    })
     expect(s3.byId.brf_1?.status).toBe('done')
     expect(s3.byId.brf_1?.recap?.text).toBe('One allowed.')
   })
 
   test('paused / resumed flip the status; events of an unknown briefing are kept for a later fetch', () => {
     const s0 = applyStep(EMPTY, { state: state(), say: [], list: [] })
-    const s1 = applyEvent(s0, { type: 'BriefingEvent', briefing: 'brf_1', surface: 'desktop', event: { kind: 'paused' } })
+    const s1 = applyEvent(s0, {
+      type: 'BriefingEvent',
+      briefing: 'brf_1',
+      surface: 'desktop',
+      event: { kind: 'paused' },
+    })
     expect(s1.byId.brf_1?.status).toBe('paused')
-    const s2 = applyEvent(s1, { type: 'BriefingEvent', briefing: 'brf_1', surface: 'desktop', event: { kind: 'resumed' } })
+    const s2 = applyEvent(s1, {
+      type: 'BriefingEvent',
+      briefing: 'brf_1',
+      surface: 'desktop',
+      event: { kind: 'resumed' },
+    })
     expect(s2.byId.brf_1?.status).toBe('running')
-    const s3 = applyEvent(s2, { type: 'BriefingEvent', briefing: 'brf_2', surface: 'phone', event: { kind: 'started' } })
+    const s3 = applyEvent(s2, {
+      type: 'BriefingEvent',
+      briefing: 'brf_2',
+      surface: 'phone',
+      event: { kind: 'started' },
+    })
     expect(s3.byId.brf_2).toBeUndefined()
     expect(s3.stale).toContain('brf_2')
   })
@@ -106,7 +145,7 @@ describe('briefing store', () => {
 describe('briefing RPCs', () => {
   test('positional params per contract §4', async () => {
     const calls: [string, unknown[]][] = []
-    const api = briefingApi({ call: async <T,>(m: string, p: unknown[]) => (calls.push([m, p]), null as T) })
+    const api = briefingApi({ call: async <T>(m: string, p: unknown[]) => (calls.push([m, p]), null as T) })
     await api.start({ surface: 'desktop', resume: true })
     await api.next('brf_1')
     await api.answer({ briefing: 'brf_1', transcript: 'allow', source: 'button', label: 'allow' })

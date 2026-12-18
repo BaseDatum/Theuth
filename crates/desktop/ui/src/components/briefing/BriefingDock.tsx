@@ -43,7 +43,13 @@ export function BriefMeButton() {
 }
 
 /** The current briefing beside the Inbox list; hidden before any and after Close/End until it runs again. */
-export function BriefingDock({ describe, onFocusItem }: { describe: (item: string) => BriefItemInfo | undefined; onFocusItem: (item: string) => void }) {
+export function BriefingDock({
+  describe,
+  onFocusItem,
+}: {
+  describe: (item: string) => BriefItemInfo | undefined
+  onFocusItem: (item: string) => void
+}) {
   const b = useBriefing()
   const st = b.state
   const client = useConnection((c) => c.client)
@@ -80,7 +86,10 @@ export function BriefingDock({ describe, onFocusItem }: { describe: (item: strin
   // Closed stays closed until that briefing runs again (Brief me resumes it).
   if (!st || (st.id === closed && st.status !== 'running' && st.status !== 'awaiting_read_back')) return null
   return (
-    <aside aria-label="Briefing" className="flex w-[min(46%,560px)] min-w-[360px] shrink-0 flex-col border-l border-border-subtle">
+    <aside
+      aria-label="Briefing"
+      className="flex w-[min(46%,560px)] min-w-[360px] shrink-0 flex-col border-l border-border-subtle"
+    >
       <BriefingPanel
         className="flex-1"
         state={st}

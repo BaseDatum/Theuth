@@ -2,7 +2,15 @@
 // makes sure a talk runs, starts or resumes the briefing on it and hands the talk to it (`talk_set_responder`);
 // `endBriefing` hands it back. Push-to-talk (the voice key) lives in `briefing-ptt.ts`.
 
-import { type BriefingCaller, type BriefingState, type BriefingStep, type BriefingSurface, briefingApi, ingestState, ingestStep } from '@/lib/briefing'
+import {
+  type BriefingCaller,
+  type BriefingState,
+  type BriefingStep,
+  type BriefingSurface,
+  briefingApi,
+  ingestState,
+  ingestStep,
+} from '@/lib/briefing'
 import * as talk from '@/lib/talk'
 import { type Api, makeApi } from '@/rpc/bindings/client'
 import type { TalkResponder } from '@/rpc/bindings/method.talk.input'

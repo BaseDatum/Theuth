@@ -38,7 +38,12 @@ pub trait AttentionSource: Send + Sync {
 pub trait ActionSink: Send + Sync {
     /// Run `action` (an `ItemOutcome.action`, or `leave`) on `item`; `note` rides along where the
     /// path takes one (send back).
-    async fn act(&self, item: &AttentionItem, action: &str, note: Option<&str>) -> Result<(), String>;
+    async fn act(
+        &self,
+        item: &AttentionItem,
+        action: &str,
+        note: Option<&str>,
+    ) -> Result<(), String>;
     /// Hide `item` until `until_ms` (the attention snooze presets).
     async fn snooze(&self, item: &str, until_ms: u64) -> Result<(), String>;
     /// One owner turn on `session` (talk to it / answer plus a note).
@@ -100,7 +105,12 @@ pub trait AnswerClassifier: Send + Sync {
     /// `"decision:<checkpoint>"` | `"keywords"`.
     fn name(&self) -> String;
     /// Pick one of `labels` for `transcript`; `context` is the item as spoken.
-    async fn classify(&self, transcript: &str, labels: &[String], context: &str) -> Result<Classified, String>;
+    async fn classify(
+        &self,
+        transcript: &str,
+        labels: &[String],
+        context: &str,
+    ) -> Result<Classified, String>;
 }
 
 /// The optional small-model polish pass (D8).
@@ -110,7 +120,12 @@ pub trait Polisher: Send + Sync {
     fn model(&self) -> String;
     /// A smoother version of `template` using only `fields`, run for the asking `session` (the
     /// side-model path needs one); `Err` on failure / timeout.
-    async fn polish(&self, session: Option<&str>, fields: &str, template: &str) -> Result<String, String>;
+    async fn polish(
+        &self,
+        session: Option<&str>,
+        fields: &str,
+        template: &str,
+    ) -> Result<String, String>;
 }
 
 /// Where briefings and their script rows are kept.
@@ -156,6 +171,10 @@ impl BriefingStore for MemoryStore {
 
     async fn log(&self, id: &BriefingId) -> Result<Vec<BriefingLogRow>, String> {
         let all = self.rows.lock().map_err(|e| e.to_string())?;
-        Ok(all.iter().filter(|(i, _)| i == id).map(|(_, r)| r.clone()).collect())
+        Ok(all
+            .iter()
+            .filter(|(i, _)| i == id)
+            .map(|(_, r)| r.clone())
+            .collect())
     }
 }

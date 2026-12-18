@@ -39,8 +39,21 @@ pub const KEEP_GOING: &str = "keep going";
 
 /// The fixed labels, in the contract's order.
 pub const FIXED: [&str; 15] = [
-    MORE, REPEAT, SKIP, LATER, LATER_TODAY, TOMORROW, TALK, NOTE, DECIDE, UNDO, BACK, STOP, YES,
-    NO, KEEP_GOING,
+    MORE,
+    REPEAT,
+    SKIP,
+    LATER,
+    LATER_TODAY,
+    TOMORROW,
+    TALK,
+    NOTE,
+    DECIDE,
+    UNDO,
+    BACK,
+    STOP,
+    YES,
+    NO,
+    KEEP_GOING,
 ];
 
 /// Item labels first, then the fixed set; a fixed label equal to an item label is dropped
@@ -60,21 +73,70 @@ pub fn labels_for(item_labels: &[String]) -> Vec<String> {
 /// Phrases that mean a fixed label (lowercase token sequences).
 fn synonyms(label: &str) -> &'static [&'static str] {
     match label {
-        MORE => &["tell me more", "more", "details", "explain", "what is it", "whats that"],
-        REPEAT => &["repeat", "say again", "say that again", "again", "pardon", "come again"],
+        MORE => &[
+            "tell me more",
+            "more",
+            "details",
+            "explain",
+            "what is it",
+            "whats that",
+        ],
+        REPEAT => &[
+            "repeat",
+            "say again",
+            "say that again",
+            "again",
+            "pardon",
+            "come again",
+        ],
         SKIP => &["skip", "next", "pass", "move on"],
         LATER => &["later", "not now"],
-        LATER_TODAY => &["later today", "this afternoon", "this evening", "tonight", "in a few hours"],
+        LATER_TODAY => &[
+            "later today",
+            "this afternoon",
+            "this evening",
+            "tonight",
+            "in a few hours",
+        ],
         TOMORROW => &["tomorrow", "later tomorrow"],
         TALK => &[
-            "talk to the agent", "talk to it", "tell it", "ask it", "tell the agent", "ask the agent",
+            "talk to the agent",
+            "talk to it",
+            "tell it",
+            "ask it",
+            "tell the agent",
+            "ask the agent",
             "talk to the asker",
         ],
-        DECIDE => &["let theuth decide", "you decide", "your call", "let it decide", "leave it to the agent", "let it choose"],
+        DECIDE => &[
+            "let theuth decide",
+            "you decide",
+            "your call",
+            "let it decide",
+            "leave it to the agent",
+            "let it choose",
+        ],
         UNDO => &["undo", "take that back", "scratch that", "revert"],
         BACK => &["go back", "previous", "back"],
-        STOP => &["stop", "pause", "enough", "thats all", "hang on", "end briefing"],
-        YES => &["yes", "yeah", "yep", "right", "correct", "sure", "do it", "confirm", "affirmative"],
+        STOP => &[
+            "stop",
+            "pause",
+            "enough",
+            "thats all",
+            "hang on",
+            "end briefing",
+        ],
+        YES => &[
+            "yes",
+            "yeah",
+            "yep",
+            "right",
+            "correct",
+            "sure",
+            "do it",
+            "confirm",
+            "affirmative",
+        ],
         NO => &["no", "nope", "dont", "negative"],
         KEEP_GOING => &["keep going", "continue", "go on", "carry on", "go ahead"],
         _ => &[],
@@ -150,7 +212,12 @@ impl AnswerClassifier for KeywordClassifier {
         "keywords".into()
     }
 
-    async fn classify(&self, transcript: &str, labels: &[String], _context: &str) -> Result<Classified, String> {
+    async fn classify(
+        &self,
+        transcript: &str,
+        labels: &[String],
+        _context: &str,
+    ) -> Result<Classified, String> {
         Ok(Self::pick(transcript, labels))
     }
 }
@@ -182,7 +249,8 @@ impl DecisionClassifier {
             .into_iter()
             .find(|(name, _)| name == Self::CHECKPOINT)
             .map(|(_, d)| d);
-        let installed = dir.is_some_and(|d| std::fs::read_dir(d).is_ok_and(|mut e| e.next().is_some()));
+        let installed =
+            dir.is_some_and(|d| std::fs::read_dir(d).is_ok_and(|mut e| e.next().is_some()));
         if !installed {
             return None;
         }
@@ -200,7 +268,12 @@ impl AnswerClassifier for DecisionClassifier {
         format!("decision:{}", self.checkpoint)
     }
 
-    async fn classify(&self, transcript: &str, labels: &[String], context: &str) -> Result<Classified, String> {
+    async fn classify(
+        &self,
+        transcript: &str,
+        labels: &[String],
+        context: &str,
+    ) -> Result<Classified, String> {
         let state = format!("Owner said: {transcript}\n\nAbout: {context}");
         let q = decision::tool::Q::Choice {
             instructions: "Which answer did the owner give to the briefing item?".into(),
@@ -211,7 +284,13 @@ impl AnswerClassifier for DecisionClassifier {
         let budget = u64::try_from(self.budget.as_millis()).unwrap_or(1_500);
         let (rows, _) = self
             .decide
-            .run(vec![q], Some(&self.checkpoint), None, Some("briefing"), Some(budget))
+            .run(
+                vec![q],
+                Some(&self.checkpoint),
+                None,
+                Some("briefing"),
+                Some(budget),
+            )
             .await?;
         let row = rows.into_iter().next().ok_or("decision: no row")?;
         if let Some(e) = row.error {
@@ -243,10 +322,17 @@ impl WithFallback {
 #[async_trait::async_trait]
 impl AnswerClassifier for WithFallback {
     fn name(&self) -> String {
-        self.primary.as_ref().map_or_else(|| KeywordClassifier.name(), DecisionClassifier::name)
+        self.primary
+            .as_ref()
+            .map_or_else(|| KeywordClassifier.name(), DecisionClassifier::name)
     }
 
-    async fn classify(&self, transcript: &str, labels: &[String], context: &str) -> Result<Classified, String> {
+    async fn classify(
+        &self,
+        transcript: &str,
+        labels: &[String],
+        context: &str,
+    ) -> Result<Classified, String> {
         // An exact phrase is never worth a model call (and keeps "yes" / "undo" instant).
         let k = KeywordClassifier::pick(transcript, labels);
         if k.confidence >= 1.0 {
@@ -276,16 +362,35 @@ mod tests {
     #[test]
     fn keyword_picks_the_longest_phrase() {
         let l = labels(&["Allow", "Deny"]);
-        assert_eq!(KeywordClassifier::pick("allow", &l).label.as_deref(), Some("Allow"));
-        assert_eq!(KeywordClassifier::pick("later today please", &l).label.as_deref(), Some(LATER_TODAY));
-        assert_eq!(KeywordClassifier::pick("talk to it: use the release profile", &l).label.as_deref(), Some(TALK));
+        assert_eq!(
+            KeywordClassifier::pick("allow", &l).label.as_deref(),
+            Some("Allow")
+        );
+        assert_eq!(
+            KeywordClassifier::pick("later today please", &l)
+                .label
+                .as_deref(),
+            Some(LATER_TODAY)
+        );
+        assert_eq!(
+            KeywordClassifier::pick("talk to it: use the release profile", &l)
+                .label
+                .as_deref(),
+            Some(TALK)
+        );
         assert_eq!(KeywordClassifier::pick("hmm", &l).label, None);
     }
 
     #[test]
     fn item_yes_no_shadow_the_fixed_ones() {
         let l = labels(&["Yes", "No"]);
-        assert_eq!(l.iter().filter(|x| x.eq_ignore_ascii_case("yes")).count(), 1);
-        assert_eq!(KeywordClassifier::pick("yes", &l).label.as_deref(), Some("Yes"));
+        assert_eq!(
+            l.iter().filter(|x| x.eq_ignore_ascii_case("yes")).count(),
+            1
+        );
+        assert_eq!(
+            KeywordClassifier::pick("yes", &l).label.as_deref(),
+            Some("Yes")
+        );
     }
 }
