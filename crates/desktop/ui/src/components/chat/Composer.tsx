@@ -151,8 +151,6 @@ export type DraftCreate = {
   profiles?: string[] | null
   /** Shape A: mesh id for a local chat, `null` for device-only, or `undefined` when unscoped / not yet chosen. */
   meshId?: string | null
-  /** True when the user has >1 paired mesh on the local engine and must pick a mesh (or device-only) before sending. */
-  needsMeshChoice?: boolean
   /** Temporary send blocker with user-facing explanation (e.g. target node still syncing mesh history). */
   waitingReason?: string | null
 }
@@ -1458,8 +1456,6 @@ export function Composer({
         if (!draftHarness && !draftCreate?.private && draftMemory === 'log' && (!liveClient || !supports(liveClient.discovery, logRequirements))) throw new UnsupportedCapability('log mode')
         if (!draftHarness && draftCreate?.private && !usePrivate.getState().acknowledged)
           throw new Error('Acknowledge the private session notice first')
-        if (draftCreate?.needsMeshChoice)
-          throw new Error('Choose a mesh (or "This device only") before sending')
         if (draftCreate?.waitingReason)
           throw new Error(draftCreate.waitingReason)
         // A switch or explicit mode needs `create_session` with the pick in it; `openDraftSession` takes a bare pick there too, else `new_session()`.
@@ -2397,7 +2393,7 @@ export function Composer({
                 <StopButton count={descendants} ring={ring} onStop={stop} />
               </>
             ) : (
-              <SendButton disabled={!filled || busy || readOnly || !!starting} waiting={uploading ?? (draftCreate?.needsMeshChoice ? 'Choose a mesh first' : (draftCreate?.waitingReason ?? null))}
+              <SendButton disabled={!filled || busy || readOnly || !!starting} waiting={uploading ?? draftCreate?.waitingReason ?? null}
                 onSend={() => gesture('press')}
                 onFork={session && !broadcast && !deliver ? () => void sendAsParallelStream() : undefined}
                 showForkOption={Boolean(session && !broadcast && !deliver)}

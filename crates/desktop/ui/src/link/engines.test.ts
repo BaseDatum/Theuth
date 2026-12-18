@@ -87,3 +87,28 @@ test('hydrate: rows persisted before 69 get kind engine; a mesh row keeps its ki
     vi.doUnmock('./idb')
   }
 })
+
+test('lastMesh tracks the last selected paired mesh across switches to LOCAL and clears on remove', async () => {
+  const m = await load(UA.iphone, true, 5)
+  const m1 = { id: 'm1', name: 'Main Hub', kind: 'mesh' as const, meshName: 'Main', relayHost: 'relay.test', secure: true, pairedAt: 1, lastSeen: 1, order: 0 }
+  const m2 = { id: 'm2', name: 'Work Hub', kind: 'mesh' as const, meshName: 'Work', relayHost: 'relay.test', secure: true, pairedAt: 2, lastSeen: 2, order: 1 }
+  const e1 = { id: 'e1', name: 'Studio', kind: 'engine' as const, relayHost: 'relay.test', secure: true, pairedAt: 3, lastSeen: 3, order: 2 }
+  m.useEngines.getState().add(m1)
+  m.useEngines.getState().add(m2)
+  m.useEngines.getState().add(e1)
+
+  expect(m.useEngines.getState().lastMesh).toBeNull()
+  m.useEngines.getState().setActive('m2')
+  expect(m.useEngines.getState().lastMesh).toBe('m2')
+
+  // Switching to LOCAL ("This iPhone") or a plain engine preserves lastMesh.
+  m.useEngines.getState().setActive(m.LOCAL)
+  expect(m.useEngines.getState().active).toBe(m.LOCAL)
+  expect(m.useEngines.getState().lastMesh).toBe('m2')
+  m.useEngines.getState().setActive('e1')
+  expect(m.useEngines.getState().lastMesh).toBe('m2')
+
+  // Removing the remembered mesh clears lastMesh.
+  m.useEngines.getState().remove('m2')
+  expect(m.useEngines.getState().lastMesh).toBeNull()
+})

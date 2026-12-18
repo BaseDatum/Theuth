@@ -1153,33 +1153,71 @@ export const pairedMeshesOf = (engines: readonly Engine[]): Engine[] =>
   engines.filter((e) => e.kind === 'mesh' && e.pairedAt > 0)
 
 /**
- * Shape A multi-mesh scoping: when starting a non-private chat on the local engine (`active === LOCAL`) and the
- * device is paired with more than one mesh, the user must explicitly choose which mesh the chat belongs to (or
- * "This device only", stored as `mesh_id: null`) before sending.
+ * Active paired mesh used to scope on-device (`LOCAL`) chats:
+ * - if `active` itself is a paired mesh, that mesh;
+ * - else if `lastMesh` names a still-paired mesh, that mesh;
+ * - else the first paired mesh in order;
+ * - `null` when no mesh is paired (device-only).
  */
-export function meshChoiceRequired(
-  active: string,
+export function activeMeshIdOf(
   engines: readonly Engine[],
-  priv: boolean,
-  meshId: string | null | undefined,
-): boolean {
-  if (active !== LOCAL || priv) return false
+  active?: string,
+  lastMesh?: string | null,
+): string | null {
   const paired = pairedMeshesOf(engines)
-  if (paired.length <= 1) return false
-  if (meshId === undefined) return true
-  return meshId !== null && !paired.some((m) => m.id === meshId)
+  if (paired.length === 0) return null
+  if (active && paired.some((m) => m.id === active)) return active
+  if (lastMesh && paired.some((m) => m.id === lastMesh)) return lastMesh
+  return paired[0]!.id
 }
 
 /**
- * Shape A multi-mesh picker: shown on `active === LOCAL` only when more than one mesh is paired. Lets the user scope
- * the new on-device chat to a specific paired mesh (`mesh_id: id`) or keep it device-only (`mesh_id: null`).
+ * Shape A multi-mesh scoping for a new-chat draft:
+ * - Remote engine (`active !== LOCAL`) or private session (`priv`): `undefined` (remote engine owns the chat; private stays device-only).
+ * - 0 paired meshes: `null` (device-only, no prompt).
+ * - Explicit draft choice (`null` for "This device only", or a still-paired mesh id): kept as chosen.
+ * - Unset or stale draft choice: silently defaults to the active paired mesh (`activeMeshIdOf`).
  */
-export function MeshBar({ priv, active: activeProp, engines: enginesProp, meshId: meshIdProp }: { priv: boolean; active?: string; engines?: readonly Engine[]; meshId?: string | null }) {
+export function resolveLocalMeshId(
+  active: string,
+  engines: readonly Engine[],
+  priv: boolean,
+  rawMeshId: string | null | undefined,
+  lastMesh?: string | null,
+): string | null | undefined {
+  if (active !== LOCAL || priv) return undefined
+  const paired = pairedMeshesOf(engines)
+  if (paired.length === 0) return null
+  if (rawMeshId === null) return null
+  if (typeof rawMeshId === 'string' && paired.some((m) => m.id === rawMeshId)) return rawMeshId
+  return activeMeshIdOf(engines, active, lastMesh)
+}
+
+/**
+ * Shape A multi-mesh picker: hidden on phones (where on-device chats silently default to the active mesh) and whenever
+ * `active !== LOCAL` or `<= 1` mesh is paired. On wider layouts (iPad/desktop) with 2+ paired meshes, stays preselected
+ * with the active mesh — never an unset "Choose mesh…" prompt — while still allowing an override or "This device only".
+ */
+export function MeshBar({
+  priv,
+  active: activeProp,
+  engines: enginesProp,
+  meshId: meshIdProp,
+  lastMesh: lastMeshProp,
+}: {
+  priv: boolean
+  active?: string
+  engines?: readonly Engine[]
+  meshId?: string | null
+  lastMesh?: string | null
+}) {
   const storeActive = useEngines((s) => s.active)
   const storeEngines = useEngines((s) => s.engines)
+  const storeLastMesh = useEngines((s) => s.lastMesh)
   const storeMeshId = useDrafts((s) => s.settings.create?.mesh_id)
   const active = activeProp ?? storeActive
   const engines = enginesProp ?? storeEngines
+  const lastMesh = lastMeshProp !== undefined ? lastMeshProp : storeLastMesh
   const meshId = meshIdProp !== undefined ? meshIdProp : storeMeshId
   const setCreate = useDrafts((s) => s.setCreate)
   const mobile = useIsMobile()
@@ -1190,10 +1228,10 @@ export function MeshBar({ priv, active: activeProp, engines: enginesProp, meshId
   useEffect(() => {
     if (stale) setCreate({ mesh_id: undefined })
   }, [stale, setCreate])
-  if (active !== LOCAL || paired.length <= 1) return null
-  const chosen = typeof meshId === 'string' ? paired.find((m) => m.id === meshId) : undefined
-  const label = meshId === null ? 'This device only' : chosen ? (chosen.meshName ?? chosen.name) : 'Choose mesh…'
-  const unchosen = !priv && meshId !== null && !chosen
+  if (mobile || active !== LOCAL || paired.length <= 1) return null
+  const effectiveMeshId = priv ? null : resolveLocalMeshId(active, engines, false, meshId, lastMesh)
+  const chosen = typeof effectiveMeshId === 'string' ? paired.find((m) => m.id === effectiveMeshId) : undefined
+  const label = effectiveMeshId === null || !chosen ? 'This device only' : (chosen.meshName ?? chosen.name)
   const triggerBtn = (
     <Button
       id={mid}
@@ -1202,7 +1240,7 @@ export function MeshBar({ priv, active: activeProp, engines: enginesProp, meshId
       disabled={priv}
       title={priv ? 'A private chat stays on this device' : undefined}
       aria-label={`Mesh: ${label}`}
-      className={cn('touch-manipulation pointer-coarse:min-h-10', unchosen && 'border-fg-accent/50 text-foreground')}
+      className="touch-manipulation pointer-coarse:min-h-10"
     >
       {label}
       <ChevronDown className="size-4" aria-hidden="true" />
@@ -1215,14 +1253,14 @@ export function MeshBar({ priv, active: activeProp, engines: enginesProp, meshId
         return (
           <PickerItem key={m.id} onSelect={() => setCreate({ mesh_id: m.id })}>
             <span className="min-w-0 flex-1 truncate">{name}</span>
-            {meshId === m.id && <Check className="size-3.5" aria-hidden="true" />}
+            {effectiveMeshId === m.id && <Check className="size-3.5" aria-hidden="true" />}
           </PickerItem>
         )
       })}
       <PickerSeparator />
       <PickerItem onSelect={() => setCreate({ mesh_id: null })}>
         <span className="min-w-0 flex-1 truncate">This device only</span>
-        {meshId === null && <Check className="size-3.5" aria-hidden="true" />}
+        {effectiveMeshId === null && <Check className="size-3.5" aria-hidden="true" />}
       </PickerItem>
     </>
   )
@@ -1231,18 +1269,12 @@ export function MeshBar({ priv, active: activeProp, engines: enginesProp, meshId
       <Label htmlFor={mid} className="text-fg-secondary">
         Mesh
       </Label>
-      {mobile ? (
-        <PickerBottomSheet open={menu} onOpenChange={setMenu} title="Mesh" description="Choose which mesh this chat belongs to" trigger={triggerBtn}>
-          {items}
-        </PickerBottomSheet>
-      ) : (
-        <DropdownMenu open={menu} onOpenChange={setMenu}>
-          <DropdownMenuTrigger asChild>{triggerBtn}</DropdownMenuTrigger>
-          <DropdownMenuContent side="top" align="center" collisionPadding={8} className="w-[min(18rem,calc(100vw-2rem))] max-w-[calc(100vw-1rem)]">
-            <div className="max-h-[min(20rem,calc(var(--visible-band,100dvh)-10rem))] overflow-y-auto">{items}</div>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
+      <DropdownMenu open={menu} onOpenChange={setMenu}>
+        <DropdownMenuTrigger asChild>{triggerBtn}</DropdownMenuTrigger>
+        <DropdownMenuContent side="top" align="center" collisionPadding={8} className="w-[min(18rem,calc(100vw-2rem))] max-w-[calc(100vw-1rem)]">
+          <div className="max-h-[min(20rem,calc(var(--visible-band,100dvh)-10rem))] overflow-y-auto">{items}</div>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   )
 }
@@ -1279,6 +1311,7 @@ export function NewChat({
   const archivedProjects = useArchivedProjectNames()
   const active = useEngines((s) => s.active)
   const engines = useEngines((s) => s.engines)
+  const lastMesh = useEngines((s) => s.lastMesh)
   const create = useDrafts((s) => s.settings.create)
   const setCreate = useDrafts((s) => s.setCreate)
   const harness = isHarnessSession(create?.harness) ? create!.harness!.trim() : null
@@ -1294,8 +1327,12 @@ export function NewChat({
       : (preset ?? spaceDefaultProject)
   const pairedMeshes = pairedMeshesOf(engines)
   const rawMeshId = create?.mesh_id
-  const meshId = active === LOCAL && !priv && pairedMeshes.length > 1 ? rawMeshId : undefined
-  const needsMeshChoice = meshChoiceRequired(active, engines, priv, rawMeshId)
+  const staleMeshId = typeof rawMeshId === 'string' && !pairedMeshes.some((m) => m.id === rawMeshId)
+  useEffect(() => {
+    if (staleMeshId) setCreate({ mesh_id: undefined })
+  }, [staleMeshId, setCreate])
+  const resolvedMeshId = resolveLocalMeshId(active, engines, priv, rawMeshId, lastMesh)
+  const meshId = pairedMeshes.length > 0 ? resolvedMeshId : undefined
   const { data: mesh } = useMesh()
   const { byPeer } = usePeerSync()
   const targetEngine = useDraftTarget((s) => s.engine)
@@ -1325,7 +1362,6 @@ export function NewChat({
     ...(create?.environments !== undefined ? { environments: create.environments } : {}),
     ...(profiles ? { profiles } : {}),
     ...(meshId !== undefined ? { meshId } : {}),
-    ...(needsMeshChoice ? { needsMeshChoice: true } : {}),
     ...(syncingNote ? { waitingReason: syncingNote } : {}),
   }
   return (

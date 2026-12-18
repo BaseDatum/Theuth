@@ -16,7 +16,7 @@ import type { PeerSync } from '@/rpc/bindings/method.sessionsync.receiver'
 import { peerSyncById } from '@/lib/peer-sync'
 import { keys as taskKeys } from '@/components/tasks/queries'
 import { PLAIN_DRAFT, createOptions } from './Composer'
-import { CreateOptions, HarnessBar, MachineBar, MeshBar, harnessRows, machineRows, meshChoiceRequired, pairedMeshesOf, pickHarness, pickMachine, profileChipLabel, syncingTargetNote, toggleProfileSelection, vanishedTarget } from './NewChatPane'
+import { CreateOptions, HarnessBar, MachineBar, MeshBar, activeMeshIdOf, harnessRows, machineRows, pairedMeshesOf, pickHarness, pickMachine, profileChipLabel, resolveLocalMeshId, syncingTargetNote, toggleProfileSelection, vanishedTarget } from './NewChatPane'
 import { type Engine, LOCAL, useEngines } from '@/link/engines'
 
 vi.mock('@/lib/rpc', async (original) => ({
@@ -189,7 +189,23 @@ const meshRow = (id: string, name: string, meshName?: string, pairedAt = 1): Eng
   order: 0,
 })
 
-test('Shape A multi-mesh picker: hidden for 0 or 1 paired meshes; shown and required for >1 paired meshes on LOCAL', () => {
+function withViewport(mobile: boolean, fn: () => void): void {
+  const prevWindow = globalThis.window
+  const matchMedia = () => ({
+    matches: mobile,
+    media: '(max-width: 767px)',
+    addEventListener() {},
+    removeEventListener() {},
+  })
+  vi.stubGlobal('window', { ...(prevWindow ?? {}), matchMedia })
+  try {
+    fn()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+}
+
+test('Shape A multi-mesh on LOCAL: phone hides MeshBar and defaults silently to active mesh; 0 meshes is device-only; desktop/iPad is preselected and never unset', () => {
   const m1 = meshRow('m1', 'Work Hub', 'Work')
   const m2 = meshRow('m2', 'Home Hub', 'Home')
   const unpaired = meshRow('m3', 'Pending', 'Pending', 0)
@@ -197,47 +213,99 @@ test('Shape A multi-mesh picker: hidden for 0 or 1 paired meshes; shown and requ
 
   expect(pairedMeshesOf([m1, unpaired, singleEngine])).toEqual([m1])
 
-  // 0 or 1 paired mesh: no choice required, picker stays hidden.
-  expect(meshChoiceRequired(LOCAL, [], false, undefined)).toBe(false)
-  expect(meshChoiceRequired(LOCAL, [m1], false, undefined)).toBe(false)
+  // 0 paired meshes: device-only (null), no MeshBar row on phone or desktop/iPad.
+  expect(activeMeshIdOf([], LOCAL, null)).toBeNull()
+  expect(resolveLocalMeshId(LOCAL, [], false, undefined, null)).toBeNull()
   useEngines.setState({ active: LOCAL, engines: [] })
   useDrafts.getState().spend()
-  expect(render({ target: createElement(MeshBar, { priv: false }) })).not.toContain('Mesh:')
+  withViewport(true, () => {
+    expect(render({ target: createElement(MeshBar, { priv: false }) })).not.toContain('Mesh:')
+  })
+  withViewport(false, () => {
+    expect(render({ target: createElement(MeshBar, { priv: false }) })).not.toContain('Mesh:')
+  })
+
+  // 1 paired mesh: silently defaults to it, no MeshBar row on phone or desktop/iPad.
+  expect(resolveLocalMeshId(LOCAL, [m1], false, undefined, null)).toBe('m1')
   useEngines.setState({ active: LOCAL, engines: [m1] })
-  expect(render({ target: createElement(MeshBar, { priv: false }) })).not.toContain('Mesh:')
+  withViewport(true, () => {
+    expect(render({ target: createElement(MeshBar, { priv: false }) })).not.toContain('Mesh:')
+  })
+  withViewport(false, () => {
+    expect(render({ target: createElement(MeshBar, { priv: false }) })).not.toContain('Mesh:')
+  })
 
-  // >1 paired meshes on LOCAL: choice required until a mesh or "This device only" (null) is picked.
-  expect(meshChoiceRequired(LOCAL, [m1, m2], false, undefined)).toBe(true)
-  expect(meshChoiceRequired(LOCAL, [m1, m2], false, 'm1')).toBe(false)
-  expect(meshChoiceRequired(LOCAL, [m1, m2], false, null)).toBe(false)
-  expect(meshChoiceRequired(LOCAL, [m1, m2], false, 'removed')).toBe(true)
-  // Private chats or non-LOCAL active engines never demand a mesh choice.
-  expect(meshChoiceRequired(LOCAL, [m1, m2], true, undefined)).toBe(false)
-  expect(meshChoiceRequired('m1', [m1, m2], false, undefined)).toBe(false)
+  // 2+ paired meshes on LOCAL: resolves to last active mesh (or first paired mesh), never unset.
+  expect(activeMeshIdOf([m1, m2], LOCAL, 'm2')).toBe('m2')
+  expect(activeMeshIdOf([m1, m2], LOCAL, null)).toBe('m1')
+  expect(activeMeshIdOf([m1, m2], LOCAL, 'removed')).toBe('m1')
+  expect(resolveLocalMeshId(LOCAL, [m1, m2], false, undefined, 'm2')).toBe('m2')
+  expect(resolveLocalMeshId(LOCAL, [m1, m2], false, undefined, null)).toBe('m1')
+  expect(resolveLocalMeshId(LOCAL, [m1, m2], false, 'removed', 'm2')).toBe('m2')
+  expect(resolveLocalMeshId(LOCAL, [m1, m2], false, 'm1', 'm2')).toBe('m1')
+  expect(resolveLocalMeshId(LOCAL, [m1, m2], false, null, 'm2')).toBeNull()
+  // Private chats or remote active engines stay unscoped (remote engine behavior unchanged).
+  expect(resolveLocalMeshId(LOCAL, [m1, m2], true, undefined, 'm2')).toBeUndefined()
+  expect(resolveLocalMeshId('m1', [m1, m2], false, undefined, 'm1')).toBeUndefined()
 
-  expect(render({ target: createElement(MeshBar, { priv: false, active: LOCAL, engines: [m1, m2] }) })).toContain('aria-label="Mesh: Choose mesh…"')
-  expect(render({ target: createElement(MeshBar, { priv: false, active: LOCAL, engines: [m1, m2], meshId: 'm1' }) })).toContain('aria-label="Mesh: Work"')
-  expect(render({ target: createElement(MeshBar, { priv: false, active: LOCAL, engines: [m1, m2], meshId: null }) })).toContain('aria-label="Mesh: This device only"')
+  // Phone layout (390px / mobile): no "Choose mesh" UI and no MeshBar row even with 2+ paired meshes.
+  withViewport(true, () => {
+    const phoneHtml = render({ target: createElement(MeshBar, { priv: false, active: LOCAL, engines: [m1, m2], lastMesh: 'm2' }) })
+    expect(phoneHtml).not.toContain('Choose mesh')
+    expect(phoneHtml).not.toContain('Mesh:')
+  })
+
+  // Desktop / iPad layout: MeshBar is preselected with the active mesh, never blank or "Choose mesh…".
+  withViewport(false, () => {
+    const defaultHtml = render({ target: createElement(MeshBar, { priv: false, active: LOCAL, engines: [m1, m2] }) })
+    expect(defaultHtml).not.toContain('Choose mesh')
+    expect(defaultHtml).toContain('aria-label="Mesh: Work"')
+
+    const lastMeshHtml = render({ target: createElement(MeshBar, { priv: false, active: LOCAL, engines: [m1, m2], lastMesh: 'm2' }) })
+    expect(lastMeshHtml).not.toContain('Choose mesh')
+    expect(lastMeshHtml).toContain('aria-label="Mesh: Home"')
+
+    const staleHtml = render({ target: createElement(MeshBar, { priv: false, active: LOCAL, engines: [m1, m2], meshId: 'removed', lastMesh: 'm2' }) })
+    expect(staleHtml).not.toContain('Choose mesh')
+    expect(staleHtml).toContain('aria-label="Mesh: Home"')
+
+    expect(render({ target: createElement(MeshBar, { priv: false, active: LOCAL, engines: [m1, m2], meshId: 'm1' }) })).toContain('aria-label="Mesh: Work"')
+    expect(render({ target: createElement(MeshBar, { priv: false, active: LOCAL, engines: [m1, m2], meshId: null }) })).toContain('aria-label="Mesh: This device only"')
+    expect(render({ target: createElement(MeshBar, { priv: true, active: LOCAL, engines: [m1, m2], lastMesh: 'm2' }) })).toContain('aria-label="Mesh: This device only"')
+    expect(render({ target: createElement(MeshBar, { priv: false, active: 'm1', engines: [m1, m2] }) })).not.toContain('Mesh:')
+  })
 })
 
-test('Shape A: chosen mesh_id (or null for device-only) rides through createOptions and openDraftSession into create_session', async () => {
+test('Shape A: default active mesh_id (and device-only null when 0 meshes or explicit) rides through createOptions and openDraftSession into create_session', async () => {
+  useDraftTarget.setState({ engine: null, cwd: null, reuse: null })
+  useDrafts.getState().spend()
+  const m1 = meshRow('m1', 'Work Hub', 'Work')
+  const m2 = meshRow('m2', 'Home Hub', 'Home')
   const calls: CreateSessionOptions[] = []
   const api = { create_session: async (o: CreateSessionOptions) => (calls.push(o), { session: 's-mesh' }), new_session: async () => 'plain' } as unknown as Api
 
-  // Unscoped draft omits mesh_id.
+  // 0 paired meshes: device-only, plain draft keeps using new_session() (no mesh_id).
+  expect(resolveLocalMeshId(LOCAL, [], false, undefined, null)).toBeNull()
   expect('mesh_id' in createOptions(PLAIN_DRAFT)).toBe(false)
+  expect((await openDraftSession(api)).id).toBe('plain')
 
-  // Scoped to a paired mesh.
+  // 2+ paired meshes on LOCAL with no explicit draft override: carries active mesh_id automatically.
+  const autoMeshId = resolveLocalMeshId(LOCAL, [m1, m2], false, undefined, 'm2')
+  expect(autoMeshId).toBe('m2')
+  await openDraftSession(api, createOptions({ ...PLAIN_DRAFT, meshId: autoMeshId }))
+  expect(calls[0]).toMatchObject({ mesh_id: 'm2' })
+
+  // Explicitly scoped to another paired mesh.
   expect(createOptions({ ...PLAIN_DRAFT, meshId: 'm1' })).toMatchObject({ mesh_id: 'm1' })
   useDrafts.getState().setCreate({ mesh_id: 'm1' })
   await openDraftSession(api, createOptions({ ...PLAIN_DRAFT, meshId: 'm1' }))
-  expect(calls[0]).toMatchObject({ mesh_id: 'm1' })
+  expect(calls[1]).toMatchObject({ mesh_id: 'm1' })
   expect(useDrafts.getState().settings.create?.mesh_id).toBeUndefined()
 
   // Explicitly scoped to "This device only" (`mesh_id: null`).
   useDrafts.getState().setCreate({ mesh_id: null })
   await openDraftSession(api, createOptions({ ...PLAIN_DRAFT, meshId: null }))
-  expect(calls[1]).toMatchObject({ mesh_id: null })
+  expect(calls[2]).toMatchObject({ mesh_id: null })
 })
 
 const syncRow = (peer: string, over: Partial<PeerSync> = {}): PeerSync => ({
