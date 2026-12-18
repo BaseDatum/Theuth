@@ -10,21 +10,21 @@ use web::{Category, FeatureKind, Provider, ProviderError, Query, Recency};
 use wiremock::matchers::{body_string_contains, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const DDG_HTML: &str = include_str!("fixtures/ddg_html.html");
-const DDG_IA: &str = include_str!("fixtures/ddg_instant_answer.json");
-const WIKI_SEARCH: &str = include_str!("fixtures/wikipedia_search.json");
-const WIKI_SUMMARY: &str = include_str!("fixtures/wikipedia_summary.json");
-const ARXIV: &str = include_str!("fixtures/arxiv_atom.xml");
-const GITHUB: &str = include_str!("fixtures/github_repos.json");
+const DDG_HTML: &str = include_str!("../fixtures/ddg_html.html");
+const DDG_IA: &str = include_str!("../fixtures/ddg_instant_answer.json");
+const WIKI_SEARCH: &str = include_str!("../fixtures/wikipedia_search.json");
+const WIKI_SUMMARY: &str = include_str!("../fixtures/wikipedia_summary.json");
+const ARXIV: &str = include_str!("../fixtures/arxiv_atom.xml");
+const GITHUB: &str = include_str!("../fixtures/github_repos.json");
 
 /// Live captures (16 §4.1), dated in their leading comment / sibling `.txt`.
 /// Google and Qwant answered this network with their bot walls and Bing with
 /// a decoy SERP, so those three fixtures drive the `Blocked` paths and their
 /// happy paths stay inline; Brave is the one real organic capture.
-const BING_DECOY: &str = include_str!("fixtures/bing_search-decoy-2026-09-17.html");
-const BRAVE_SERP: &str = include_str!("fixtures/brave_search-2026-09-17.html");
-const GOOGLE_SORRY: &str = include_str!("fixtures/google_wml-blocked-2026-09-17.html");
-const QWANT_CAPTCHA: &str = include_str!("fixtures/qwant_web-blocked-2026-09-17.json");
+const BING_DECOY: &str = include_str!("../fixtures/bing_search-decoy-2026-09-17.html");
+const BRAVE_SERP: &str = include_str!("../fixtures/brave_search-2026-09-17.html");
+const GOOGLE_SORRY: &str = include_str!("../fixtures/google_wml-blocked-2026-09-17.html");
+const QWANT_CAPTCHA: &str = include_str!("../fixtures/qwant_web-blocked-2026-09-17.json");
 
 fn query(text: &str) -> Query {
     Query {

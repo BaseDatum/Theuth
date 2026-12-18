@@ -14,8 +14,8 @@ use web::fetch::{ACCEPT, FetchError, FetchFormat, Fetcher, PageOptions};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
-const HTML: &str = include_str!("fixtures/fetch_sample.html");
-const PDF: &[u8] = include_bytes!("fixtures/pdf-as-octet-stream.bin");
+const HTML: &str = include_str!("../fixtures/fetch_sample.html");
+const PDF: &[u8] = include_bytes!("../fixtures/pdf-as-octet-stream.bin");
 
 fn fetcher(server: &MockServer) -> Fetcher {
     Fetcher::new("theuth-test", 2_097_152, 5)

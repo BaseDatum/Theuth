@@ -6,7 +6,7 @@ use web::fetch::{FetchFormat, Fetcher};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const SHIFT_JIS_PAGE: &[u8] = include_bytes!("fixtures/shift-jis-page.bytes");
+const SHIFT_JIS_PAGE: &[u8] = include_bytes!("../fixtures/shift-jis-page.bytes");
 
 #[test]
 fn charset_parameter_decodes_shift_jis() {

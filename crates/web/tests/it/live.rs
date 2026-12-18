@@ -2,8 +2,8 @@
 //! default; runs when `THEUTH_LIVE=1`:
 //!
 //! ```sh
-//! THEUTH_LIVE=1 THEUTH_LIVE_IMPERSONATE=always cargo test -p web --test live -- --ignored --nocapture
-//! THEUTH_LIVE=1 THEUTH_LIVE_IMPERSONATE=never  cargo test -p web --test live -- --ignored --nocapture
+//! THEUTH_LIVE=1 THEUTH_LIVE_IMPERSONATE=always cargo test -p web --test it -- live:: --ignored --nocapture
+//! THEUTH_LIVE=1 THEUTH_LIVE_IMPERSONATE=never  cargo test -p web --test it -- live:: --ignored --nocapture
 //! ```
 //!
 //! `THEUTH_LIVE_IMPERSONATE` (`always` | `on_challenge` | `never`, default

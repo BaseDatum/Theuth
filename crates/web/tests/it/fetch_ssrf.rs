@@ -7,7 +7,7 @@ use web::fetch::{FetchError, FetchFormat, Fetcher, check_url, is_blocked_hostnam
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const HTML: &str = include_str!("fixtures/fetch_sample.html");
+const HTML: &str = include_str!("../fixtures/fetch_sample.html");
 
 fn fetcher(server: &MockServer) -> Fetcher {
     Fetcher::new("theuth-test", 2_097_152, 5)

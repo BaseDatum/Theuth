@@ -19,9 +19,9 @@ type Conn = tokio_rustls::server::TlsStream<TcpStream>;
 /// A URL or path, and the refusal it must produce.
 type Case = (&'static str, fn(&DownloadError) -> bool);
 
-const CA: &[u8] = include_bytes!("fixtures/tls/ca.pem");
-const CERT: &[u8] = include_bytes!("fixtures/tls/server.pem");
-const KEY: &[u8] = include_bytes!("fixtures/tls/server.key");
+const CA: &[u8] = include_bytes!("../fixtures/tls/ca.pem");
+const CERT: &[u8] = include_bytes!("../fixtures/tls/server.pem");
+const KEY: &[u8] = include_bytes!("../fixtures/tls/server.key");
 
 /// HTTPS on `127.0.0.1:0`; `handler(path, own address, connection)` answers each request.
 async fn serve<F, Fut>(handler: F) -> SocketAddr

@@ -4,7 +4,8 @@
 
 use web::fetch::{Cut, MAX_OMITTED_HEADINGS, cut};
 
-const DOCS_PAGE: &str = include_str!("../../firecrawl-native/tests/fixtures/docs-page.expected.md");
+const DOCS_PAGE: &str =
+    include_str!("../../../firecrawl-native/tests/fixtures/docs-page.expected.md");
 
 #[test]
 fn fits_without_a_cut() {
