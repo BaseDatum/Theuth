@@ -55,7 +55,7 @@ impl Enrich for NullEnrich {
 /// client's connection pool belongs to the runtime it was used on).
 pub(crate) fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
-        .user_agent(concat!("theuth-netmon/", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("theuth-netmon/{}", platform::version::get()))
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(300))
         .build()

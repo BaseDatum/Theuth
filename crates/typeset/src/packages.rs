@@ -71,7 +71,7 @@ impl Ureq {
     fn new() -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(60)))
-            .user_agent(concat!("theuth-typeset/", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("theuth-typeset/{}", platform::version::get()))
             .build();
         Self(config.into())
     }

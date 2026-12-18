@@ -1,12 +1,13 @@
 [package]
 name = "m365"
-version.workspace = true
+version = "2.49.2"  # frozen: only the binaries carry the product version (platform::version)
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
 description = "Microsoft 365 read-only agent tools (Graph / Outlook REST) on tokens captured from Outlook on the web by the desktop app"
 
 [dependencies]
+platform = { workspace = true }  # `platform::version::get()`: the product version in the user agent (253 0.1)
 runtime = { workspace = true }
 tools = { workspace = true }
 roster = { workspace = true }  # the sign-in Attention item (roster::attention::Source)

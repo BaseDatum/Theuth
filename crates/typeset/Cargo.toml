@@ -7,6 +7,7 @@ license.workspace = true
 description = "Typst display surfaces (design doc 250): compile to SVG pages with a theme, live document sessions, export, Universe package cache"
 
 [dependencies]
+platform = { workspace = true }  # `platform::version::get()`: the product version in the user agent (253 0.1)
 typst = { workspace = true }
 typst-layout = { workspace = true }
 typst-svg = { workspace = true }

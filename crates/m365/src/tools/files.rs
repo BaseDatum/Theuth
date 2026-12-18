@@ -809,7 +809,7 @@ static PLAIN_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .timeout(Duration::from_secs(600))
         .connect_timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::limited(5))
-        .user_agent(concat!("theuth-m365/", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("theuth-m365/{}", platform::version::get()))
         .build()
         .expect("reqwest client")
 });

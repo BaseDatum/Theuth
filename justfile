@@ -20,8 +20,12 @@ setup:
 build *ARGS:
     cargo build {{ARGS}}
 
-check *ARGS: apps-bundle-check documents-bundle-check
+check *ARGS: check-frozen-versions apps-bundle-check documents-bundle-check
     CARGO_INCREMENTAL={{incremental}} cargo check --workspace --all-targets {{ARGS}}
+
+# Fail if a library crate takes the workspace (product) version (design 253, row 0.1).
+check-frozen-versions:
+    bash scripts/check-frozen-versions.sh
 
 # Compile-check the iOS library target (matches scripts/package-ios.sh and release.yml build-ios).
 check-ios *ARGS:

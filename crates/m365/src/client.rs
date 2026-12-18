@@ -197,7 +197,7 @@ impl GraphClient {
         let http = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
             .connect_timeout(Duration::from_secs(15))
-            .user_agent(concat!("theuth-m365/", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("theuth-m365/{}", platform::version::get()))
             .build()
             .expect("reqwest client");
         Self {
