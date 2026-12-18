@@ -16,7 +16,8 @@ import { PeekPane } from '@/components/attention/PeekPane'
 import { ATTENTION_KEY, dropFromList, useAttention } from '@/components/hud/queries'
 import { design248Fixture } from '@/components/settings/attention-fixtures'
 import { ATTENTION_SIM, simFlag } from '@/components/settings/sandbox-queries'
-import { SidebarProvider } from '@/components/ui/sidebar'
+import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
+import { safeChromeClass } from '@/components/ui/safe-chrome'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { cn } from '@/lib/utils'
@@ -27,6 +28,15 @@ import { active } from '@/store/engine-scope'
 
 const query = new URLSearchParams(location.search)
 document.documentElement.classList.toggle('dark', query.get('theme') === 'dark')
+const iosPreview = query.get('ios') === '1'
+if (iosPreview) {
+  const rootEl = document.documentElement
+  rootEl.dataset.container = 'ios'
+  rootEl.style.setProperty('--safe-top', `${Number(query.get('safeTop') ?? 47)}px`)
+  rootEl.style.setProperty('--safe-bottom', `${Number(query.get('safeBottom') ?? 34)}px`)
+  rootEl.style.setProperty('--safe-left', '0px')
+  rootEl.style.setProperty('--safe-right', '0px')
+}
 if (!query.get('mock') && !query.get('sim')) {
   query.set('mock', '248')
   history.replaceState(null, '', `${location.pathname}?${query}`)
@@ -175,11 +185,23 @@ const root = createRootRoute({
       <SidebarProvider className={cn('min-h-0 overflow-x-hidden', phonePreview ? 'w-[390px] max-w-[390px]' : 'w-full max-w-full')}>
         <div className={cn('flex h-dvh min-w-0 flex-1 overflow-x-hidden bg-background', phonePreview ? 'w-[390px] max-w-[390px]' : 'w-full max-w-full')}>
           <FixtureSidebar />
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
-            <Outlet />
-          </div>
+          <SidebarInset className={`min-h-0 overflow-hidden ${safeChromeClass(['top', 'right', 'left'])}`}>
+            <div className="relative flex min-h-0 flex-1 flex-col">
+              <Outlet />
+            </div>
+          </SidebarInset>
         </div>
       </SidebarProvider>
+      {iosPreview && (
+        <div
+          aria-hidden
+          className="pointer-events-none fixed inset-x-0 top-0 z-50 flex h-[var(--safe-top)] items-end justify-between border-b border-dashed border-border-default/60 px-6 pb-2 text-[12px] font-semibold text-fg-tertiary"
+        >
+          <span>9:41</span>
+          <span className="text-[10px] tracking-wide uppercase">safe-area-inset-top: 47px</span>
+          <span>100%</span>
+        </div>
+      )}
     </TooltipProvider>
   ),
 })
