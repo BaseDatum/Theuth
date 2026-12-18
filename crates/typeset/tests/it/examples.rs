@@ -3,7 +3,7 @@
 //! missing `data.json` is a located error, not a blank page. Every example in the `typst` skill
 //! compiles too.
 //!
-//! `TYPST_PROOF_DIR=/tmp cargo test -p typeset --test examples` also writes page 1 of each as
+//! `TYPST_PROOF_DIR=/tmp cargo test -p typeset --test it -- examples::` also writes page 1 of each as
 //! `typst-proof-template-<name>.png` into that directory.
 
 use std::collections::BTreeMap;

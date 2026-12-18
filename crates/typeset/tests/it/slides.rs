@@ -3,7 +3,7 @@
 
 use typeset::{CompileOutput, CompileRequest, Layout, Note, Theme, compile};
 
-const DEMO: &str = include_str!("../packages/slides/0.1.0/demo.typ");
+const DEMO: &str = include_str!("../../packages/slides/0.1.0/demo.typ");
 
 fn deck(theme: Option<Theme>) -> CompileOutput {
     let out = compile(&CompileRequest {
