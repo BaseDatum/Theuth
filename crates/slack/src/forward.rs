@@ -94,11 +94,16 @@ fn shared(a: &SlackMessageAttachment) -> String {
     if let Some(t) = ts {
         source.push(format!("ts {t}"));
     }
-    if let Some(t) = a.from_url.as_ref().and_then(|u| u.to_url().ok()).and_then(|u| {
-        u.query_pairs()
-            .find(|(k, _)| k == "thread_ts")
-            .map(|(_, v)| v.into_owned())
-    }) {
+    if let Some(t) = a
+        .from_url
+        .as_ref()
+        .and_then(|u| u.to_url().ok())
+        .and_then(|u| {
+            u.query_pairs()
+                .find(|(k, _)| k == "thread_ts")
+                .map(|(_, v)| v.into_owned())
+        })
+    {
         source.push(format!("thread_ts {t}"));
     }
     if !source.is_empty() {
@@ -126,7 +131,11 @@ fn other(a: &SlackMessageAttachment) -> String {
         out.push(' ');
         out.push_str(&clip(b.trim(), OTHER_MAX));
     }
-    let relaxed = |u: &Option<SlackRelaxedUrl>| u.as_ref().map(|u| u.0.clone()).filter(|s| !s.trim().is_empty());
+    let relaxed = |u: &Option<SlackRelaxedUrl>| {
+        u.as_ref()
+            .map(|u| u.0.clone())
+            .filter(|s| !s.trim().is_empty())
+    };
     if let Some(url) = relaxed(&a.original_url).or_else(|| relaxed(&a.title_link)) {
         out.push_str(&format!(" ({url})"));
     }

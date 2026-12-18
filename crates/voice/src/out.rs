@@ -464,9 +464,7 @@ fn pick(dev: &cpal::Device) -> anyhow::Result<cpal::StreamConfig> {
         .collect();
     // Prefer the default channel count so the OS mixer path stays the plain one.
     ranges.sort_by_key(|r| r.channels() != default.channels());
-    let at_rate = ranges
-        .iter()
-        .find_map(|r| r.try_with_sample_rate(RATE));
+    let at_rate = ranges.iter().find_map(|r| r.try_with_sample_rate(RATE));
     let cfg = match at_rate {
         Some(c) => c,
         None if default.sample_format() == cpal::SampleFormat::F32 => default,
@@ -495,7 +493,11 @@ fn run(
         *cfg,
         move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
             let ts = info.timestamp();
-            ring.fill(out, channels, ts.playback.checked_duration_since(ts.callback));
+            ring.fill(
+                out,
+                channels,
+                ts.playback.checked_duration_since(ts.callback),
+            );
         },
         // cpal 0.18 reports every xrun here (0.16 reported none); the stream keeps playing.
         |e: cpal::Error| match e.kind() {

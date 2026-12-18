@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
-pub use tokenizers::Tokenizer;
 use tokenizers::EncodeOptions;
+pub use tokenizers::Tokenizer;
 
 /// The `tokenizer.json` at `path`.
 pub fn load(path: impl AsRef<Path>) -> tokenizers::Result<Tokenizer> {

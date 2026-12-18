@@ -11,8 +11,8 @@
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
 use crate::tokenize::{self, Tokenizer};
+use serde::Deserialize;
 
 use crate::engine::{Row, Scores};
 use crate::question::Question;

@@ -102,8 +102,9 @@ impl Microsandbox {
         {
             let mut slot = CONTEXT.lock();
             if slot.is_none() {
-                let c = local_context(&cfg.home)
-                    .map_err(|e| anyhow!("microsandbox context for {}: {e}", sdk.home().display()))?;
+                let c = local_context(&cfg.home).map_err(|e| {
+                    anyhow!("microsandbox context for {}: {e}", sdk.home().display())
+                })?;
                 *slot = Some(c);
                 *HOME.lock() = cfg.home.clone();
             }
@@ -444,9 +445,7 @@ async fn is_systemd(sb: &Sandbox) -> bool {
 }
 
 async fn status_of(sb: &Sandbox) -> anyhow::Result<SandboxStatus> {
-    sb.status()
-        .await
-        .with_context(|| ctx(sb.name(), "status"))
+    sb.status().await.with_context(|| ctx(sb.name(), "status"))
 }
 
 /// `nproc` and `MemTotal` (MiB) as the guest sees them.
@@ -1097,25 +1096,23 @@ impl VmRuntime for Microsandbox {
             .set_head(member)
             .await
             .with_context(|| format!("{}: move head to {}", stage(), other.id.0))?;
-        checkpoints()
-            .remove(&id.0, true)
-            .await
-            .with_context(stage)
+        checkpoints().remove(&id.0, true).await.with_context(stage)
     }
 
     async fn list(&self) -> anyhow::Result<Vec<VmHandle>> {
         let mut out = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
-            let page = sandboxes().list_with(|l| {
-                let l = l.limit(LIST_PAGE);
-                match &cursor {
-                    Some(c) => l.cursor(c),
-                    None => l,
-                }
-            })
-            .await
-            .context("sandbox list")?;
+            let page = sandboxes()
+                .list_with(|l| {
+                    let l = l.limit(LIST_PAGE);
+                    match &cursor {
+                        Some(c) => l.cursor(c),
+                        None => l,
+                    }
+                })
+                .await
+                .context("sandbox list")?;
             for sh in page.sandboxes {
                 let ours = sh
                     .config()

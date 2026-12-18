@@ -5,9 +5,9 @@
 
 use std::path::Path;
 
+use crate::tokenize::{self, Tokenizer};
 use candle_core::{DType, Device, IndexOp, Tensor};
 use candle_nn::VarBuilder;
-use crate::tokenize::{self, Tokenizer};
 
 use super::Gpu;
 use super::config::EncoderConfig;
@@ -43,8 +43,7 @@ pub fn config(dir: &Path) -> anyhow::Result<EncoderConfig> {
 
 /// `tokenizer.json` of `dir`.
 pub fn tokenizer(dir: &Path) -> anyhow::Result<Tokenizer> {
-    tokenize::load(dir.join("tokenizer.json"))
-        .map_err(|e| anyhow::anyhow!("tokenizer.json: {e}"))
+    tokenize::load(dir.join("tokenizer.json")).map_err(|e| anyhow::anyhow!("tokenizer.json: {e}"))
 }
 
 /// Tokens of `text` as the model sees it (specials included), capped at [`MAX_TOKENS`].

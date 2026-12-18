@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use candle_core::DType;
 use decision::candle::{Gpu, Loaded};
 use decision::laya::{self, Sequence};
-use decision::{Candidate, Question};
 use decision::tokenize::{self, Tokenizer};
+use decision::{Candidate, Question};
 
 /// Peak resident set (`ru_maxrss`); `NaN` where `getrusage` does not exist.
 fn rss_mib() -> f64 {

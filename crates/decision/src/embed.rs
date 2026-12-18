@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::tokenize::Tokenizer;
 use kameo::actor::ActorRef;
 use kameo::message::{Context, Message};
 use serde::{Deserialize, Serialize};
-use crate::tokenize::Tokenizer;
 
 use crate::IDLE_UNLOAD;
 use crate::candle::Gpu;

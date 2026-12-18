@@ -15,11 +15,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::tokenize::{self, Tokenizer};
 use candle_core::{DType, Device, Module, Tensor};
 use candle_nn::VarBuilder;
 use candle_transformers::models::debertav2::{Config, DebertaV2Model};
 use parking_lot::Mutex;
-use crate::tokenize::{self, Tokenizer};
 
 use super::prompt::{GlinerConfig, GlinerRow, GlinerSpecial, build_row};
 use super::{collate, downcast, scores};

@@ -13,8 +13,8 @@ use std::time::Instant;
 
 use decision::engine::Scores;
 use decision::gliner::prompt::GlinerRow;
-use decision::{Candidate, Question};
 use decision::tokenize::{self, Tokenizer};
+use decision::{Candidate, Question};
 
 /// Peak resident set (`ru_maxrss`, bytes on macOS, KiB on Linux) in MiB.
 fn peak_rss_mib() -> f64 {

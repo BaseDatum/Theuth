@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+use manifold_csg::{Manifold, MeshGL64, OpType};
 use sculta_core::Scene;
 use sculta_core::boolean::{
     BoolOp, OverlapCheck, SELF_INTERSECTION_BUDGET, check_overlapping_components,
@@ -19,7 +20,6 @@ use sculta_core::invariants::MeshInvariants;
 use sculta_core::math::Vec3;
 use sculta_core::mesh::PolyMesh;
 use sculta_lang::Dialect as FormaDialect;
-use manifold_csg::{Manifold, MeshGL64, OpType};
 
 use crate::backend::{Dialect, EvalOpts, KernelError};
 

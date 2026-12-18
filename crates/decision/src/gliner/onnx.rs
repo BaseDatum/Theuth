@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::tokenize::{self, Tokenizer};
 use ort::session::Session;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::value::Tensor;
 use parking_lot::Mutex;
-use crate::tokenize::{self, Tokenizer};
 
 use super::prompt::{GlinerConfig, GlinerRow, GlinerSpecial, build_row};
 use super::{collate, downcast, scores};

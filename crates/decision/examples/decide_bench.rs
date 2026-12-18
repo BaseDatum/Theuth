@@ -13,12 +13,12 @@ use std::time::{Duration, Instant};
 
 use decision::engine::AskMany;
 use decision::log::Log;
+use decision::tokenize::{self, Tokenizer};
 use decision::{
     Ask, Candidate, Checkpoint, DecisionConfig, Disposition, Engine, FamilyGate, Kind, Question,
     Release, TOOL_FAMILY,
 };
 use kameo::actor::Spawn;
-use decision::tokenize::{self, Tokenizer};
 
 const LABELS: [&str; 5] = [
     "invoices and receipts",

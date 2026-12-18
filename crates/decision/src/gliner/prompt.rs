@@ -21,8 +21,8 @@
 
 use std::sync::LazyLock;
 
-use regex::Regex;
 use crate::tokenize::{self, Tokenizer};
+use regex::Regex;
 
 use crate::question::Question;
 

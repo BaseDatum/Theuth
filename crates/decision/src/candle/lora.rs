@@ -24,11 +24,11 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::tokenize::{self, Tokenizer};
 use candle_core::backprop::GradStore;
 use candle_core::{D, DType, Device, Error, Result, Shape, Tensor, Var};
 use candle_nn::var_builder::SimpleBackend;
 use candle_nn::{Init, VarBuilder, VarMap};
-use crate::tokenize::{self, Tokenizer};
 
 use super::config::{AgentConfig, EncoderConfig, FULL_ATTENTION, SLIDING_ATTENTION};
 use super::model::DecisionModel;
