@@ -4,7 +4,7 @@
 //! on a keyed SQLCipher file? Write-up: `docs/design/67-replica-spike.md`.
 //!
 //! Run once by hand with `--nocapture` to see the numbers:
-//! `cargo test -p replica --test spike_session_ext -- --nocapture`.
+//! `cargo test -p replica --test it -- spike_session_ext:: --nocapture`.
 
 use std::time::{Duration, Instant};
 
