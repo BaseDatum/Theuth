@@ -1,0 +1,491 @@
+# Nightly cache warming (design 253 row 1.3).
+#
+# Compiles what a release compiles — `cargo build --release -p theuth` and, where lite ships (macOS, Linux),
+# the lite `t` from the same target dir — on main every night, with the same runners, toolchain, env and
+# sccache-on-Wasabi settings as release.yml's build jobs. A tag then pays only for the commits since the
+# last night: sccache serves the rest, and the pruned target/ cache it saves is what the release jobs restore.
+#
+# No packaging, no signing, no notarization, no publishing, and no secrets beyond the Wasabi cache keys.
+# Keep the env, the cargo commands and the per-platform setup in step with release.yml: any difference in
+# RUSTFLAGS, profile env, features or toolchain gives the release different cache keys and this run is wasted.
+# iOS is not warmed (its release build goes through Xcode and `cargo tauri ios build`).
+
+name: Warm build cache
+
+on:
+  schedule:
+    # 03:17 UTC nightly (off the hour, when the hosted runners are less contended).
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: warm-cache-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  SCCACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
+  SCCACHE_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
+  SCCACHE_ENDPOINT: ${{ vars.WASABI_S3_ENDPOINT || 'https://s3.us-central-1.wasabisys.com' }}
+  SCCACHE_S3_USE_SSL: 'true'
+  SCCACHE_S3_KEY_PREFIX: sccache/
+  SCCACHE_IDLE_TIMEOUT: '0'
+
+jobs:
+  warm-macos-arm64:
+    name: Warm macOS (aarch64)
+    runs-on: macos-26
+    timeout-minutes: 340
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Select latest Xcode
+        run: |
+          set -euo pipefail
+          LATEST_XCODE="$(printf '%s\n' /Applications/Xcode*.app | sort -V | tail -n1)"
+          sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          xcode-select -p
+          xcodebuild -version
+
+
+      - name: Free disk space on macOS runner
+        run: |
+          set -uo pipefail
+          df -h /
+          SELECTED="$(cd "$(xcode-select -p)/../.." && pwd -P)"
+          echo "keeping selected Xcode: $SELECTED"
+          for app in /Applications/Xcode*.app; do
+            [[ -L "$app" ]] && continue
+            [[ "$(cd "$app" && pwd -P)" == "$SELECTED" ]] && continue
+            echo "removing $app"
+            sudo rm -rf "$app" &
+          done
+          sudo rm -rf "$HOME/Library/Android" /usr/local/share/dotnet "$HOME/.dotnet" \
+            /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go /opt/hostedtoolcache/PyPy \
+            "$HOME/hostedtoolcache/CodeQL" "$HOME/hostedtoolcache/go" "$HOME/hostedtoolcache/PyPy" &
+          wait
+          xcode-select -p
+          df -h /
+
+      - name: Setup Rust toolchain
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install sccache
+        uses: taiki-e/install-action@v2
+        with:
+          tool: sccache@0.21.0
+
+      - name: Install Homebrew build tools
+        run: |
+          set -euo pipefail
+          brew install llvm cmake protobuf jq awscli zstd
+          echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"
+          echo "LIBCLANG_PATH=/opt/homebrew/opt/llvm/lib" >> "$GITHUB_ENV"
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-macos-aarch64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-macos-aarch64-
+
+      - name: Restore pruned target/ cache (Wasabi S3)
+        env:
+          WASABI_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
+          WASABI_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
+          WASABI_S3_ENDPOINT: ${{ vars.WASABI_S3_ENDPOINT || 'https://s3.us-central-1.wasabisys.com' }}
+          WASABI_S3_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
+          WASABI_CACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
+        run: ./scripts/ci-target-cache.sh restore macos-aarch64 target/release
+
+      - name: Start sccache (Wasabi S3)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$AWS_ACCESS_KEY_ID" || -z "$AWS_SECRET_ACCESS_KEY" ]]; then
+            echo "::warning::WASABI_ACCESS_KEY_ID / WASABI_SECRET_ACCESS_KEY not set; building without sccache"
+            exit 0
+          fi
+          if sccache --start-server; then
+            SCCACHE_BIN="$(command -v sccache)"
+            {
+              echo "RUSTC_WRAPPER=$SCCACHE_BIN"
+              echo "CMAKE_C_COMPILER_LAUNCHER=$SCCACHE_BIN"
+              echo "CMAKE_CXX_COMPILER_LAUNCHER=$SCCACHE_BIN"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::warning::sccache failed to connect to Wasabi S3; continuing without sccache"
+          fi
+
+      # As scripts/package-macos.sh step 1 (mlx-sys writes mlx.metallib where MLX_RS_METAL_PATH points).
+      - name: cargo build --release -p theuth
+        run: MLX_RS_METAL_PATH="$GITHUB_WORKSPACE/target/release/mlx-metal" cargo build --release -p theuth
+
+      # The lite `t` exactly as scripts/package-lite.sh compiles it (no strip: nothing ships from this run).
+      - name: cargo build --release --no-default-features --features lite -p theuth
+        run: cargo build --locked --release --no-default-features --features lite -p theuth
+
+      - name: Save pruned target/ cache (Wasabi S3)
+        if: always()
+        env:
+          WASABI_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
+          WASABI_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
+          WASABI_S3_ENDPOINT: ${{ vars.WASABI_S3_ENDPOINT || 'https://s3.us-central-1.wasabisys.com' }}
+          WASABI_S3_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
+          WASABI_CACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
+        run: ./scripts/ci-target-cache.sh save macos-aarch64 target/release
+
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats || true
+
+      - name: Warn on a cold sccache (Rust hit rate under 80%)
+        if: always()
+        run: ./scripts/ci-sccache-report.sh
+
+  warm-linux:
+    name: Warm Linux (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Free disk space on Linux runner
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf             /usr/share/dotnet             /usr/local/lib/android             /opt/ghc             /opt/hostedtoolcache/CodeQL             /usr/share/swift             /usr/local/share/boost             /usr/local/share/chromium             /usr/local/graalvm             /usr/local/.ghcup || true
+          df -h /
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Linux packaging dependencies
+        run: |
+          set -euo pipefail
+          PKGS=(
+            curl ca-certificates git build-essential clang cmake llvm libclang-dev pkg-config perl unzip
+            protobuf-compiler
+            libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev
+            libx11-dev libxtst-dev libxdo-dev libxkbcommon-dev
+            libdbus-1-dev
+            libpipewire-0.3-dev libspa-0.2-dev libdrm-dev libgbm-dev libwayland-dev libegl1-mesa-dev libgl-dev
+            libasound2-dev libpulse-dev libudev-dev
+            libssl-dev
+            libcap-ng-dev
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev   # winstream linux-gst (desktop window panes, design 240)
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+            xdg-utils file zstd
+          )
+          if [[ "$(uname -m)" == "x86_64" ]]; then
+            PKGS+=(nasm)
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends "${PKGS[@]}"
+
+      - name: Setup Rust toolchain
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install sccache
+        uses: taiki-e/install-action@v2
+        with:
+          tool: sccache@0.21.0
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-linux-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-linux-${{ matrix.arch }}-
+
+      - name: Restore pruned target/ cache (Wasabi S3)
+        env:
+          WASABI_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
+          WASABI_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
+          WASABI_S3_ENDPOINT: ${{ vars.WASABI_S3_ENDPOINT || 'https://s3.us-central-1.wasabisys.com' }}
+          WASABI_S3_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
+          WASABI_CACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
+        run: ./scripts/ci-target-cache.sh restore "linux-${{ matrix.arch }}" target/release
+
+      - name: Start sccache (Wasabi S3)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$AWS_ACCESS_KEY_ID" || -z "$AWS_SECRET_ACCESS_KEY" ]]; then
+            echo "::warning::WASABI_ACCESS_KEY_ID / WASABI_SECRET_ACCESS_KEY not set; building without sccache"
+            exit 0
+          fi
+          if sccache --start-server; then
+            SCCACHE_BIN="$(command -v sccache)"
+            {
+              echo "RUSTC_WRAPPER=$SCCACHE_BIN"
+              echo "CMAKE_C_COMPILER_LAUNCHER=$SCCACHE_BIN"
+              echo "CMAKE_CXX_COMPILER_LAUNCHER=$SCCACHE_BIN"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::warning::sccache failed to connect to Wasabi S3; continuing without sccache"
+          fi
+
+      - name: cargo build --release -p theuth
+        run: cargo build --release -p theuth
+
+      # The lite `t` exactly as scripts/package-lite.sh compiles it (no strip: nothing ships from this run).
+      - name: cargo build --release --no-default-features --features lite -p theuth
+        run: cargo build --locked --release --no-default-features --features lite -p theuth
+
+      - name: Save pruned target/ cache (Wasabi S3)
+        if: always()
+        env:
+          WASABI_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
+          WASABI_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
+          WASABI_S3_ENDPOINT: ${{ vars.WASABI_S3_ENDPOINT || 'https://s3.us-central-1.wasabisys.com' }}
+          WASABI_S3_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
+          WASABI_CACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
+        run: ./scripts/ci-target-cache.sh save "linux-${{ matrix.arch }}" target/release
+
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats || true
+
+      - name: Warn on a cold sccache (Rust hit rate under 80%)
+        if: always()
+        run: ./scripts/ci-sccache-report.sh
+
+  warm-windows:
+    name: Warm Windows (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+          - arch: aarch64
+            runner: windows-11-arm
+            rust_target: aarch64-pc-windows-msvc
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: ./.github/actions/rust-toolchain
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Install sccache
+        uses: taiki-e/install-action@v2
+        with:
+          tool: sccache@0.21.0
+
+      - name: Ensure Windows native build tools (LLVM, protoc, cmake, perl, nasm)
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          function Add-PathIfPresent([string]$Dir) {
+            if (Test-Path $Dir) {
+              if (-not ($env:PATH.Split(';') -contains $Dir)) {
+                $env:PATH = "$Dir;$env:PATH"
+              }
+              $Dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              return $true
+            }
+            return $false
+          }
+
+          function Install-WingetOrChoco([string]$WingetId, [string]$ChocoPkg) {
+            if (Get-Command choco -ErrorAction SilentlyContinue) {
+              & choco install $ChocoPkg -y --no-progress
+              if ($LASTEXITCODE -eq 0) { return }
+            }
+            if (Get-Command winget -ErrorAction SilentlyContinue) {
+              & winget install --id $WingetId --exact --silent --accept-package-agreements --accept-source-agreements
+              if ($LASTEXITCODE -eq 0) { return }
+            }
+            throw "Failed to install $WingetId / $ChocoPkg"
+          }
+
+          # Probe common preinstalled directories first.
+          @(
+            'C:\Program Files\LLVM\bin',
+            'C:\Program Files\CMake\bin',
+            'C:\Strawberry\perl\bin',
+            'C:\Program Files\NASM',
+            'C:\Program Files\Amazon\AWSCLIV2',
+            'C:\Program Files\zstd',
+            'C:\ProgramData\chocolatey\bin'
+          ) | ForEach-Object { [void](Add-PathIfPresent $_) }
+
+          # LLVM (llvm-nm, llvm-objcopy, libclang.dll)
+          if (-not (Get-Command llvm-nm -ErrorAction SilentlyContinue) -or -not (Get-Command llvm-objcopy -ErrorAction SilentlyContinue)) {
+            Install-WingetOrChoco 'LLVM.LLVM' 'llvm'
+            [void](Add-PathIfPresent 'C:\Program Files\LLVM\bin')
+          }
+          $llvmBin = Split-Path (Get-Command llvm-nm).Source -Parent
+          "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $env:LIBCLANG_PATH = $llvmBin
+
+          # protoc (signal's spqr / prost-build)
+          if (-not (Get-Command protoc -ErrorAction SilentlyContinue)) {
+            $protocDir = Join-Path $env:RUNNER_TEMP 'protoc'
+            $protocZip = Join-Path $env:RUNNER_TEMP 'protoc.zip'
+            $protocUrl = 'https://github.com/protocolbuffers/protobuf/releases/download/v29.3/protoc-29.3-win64.zip'
+            Invoke-WebRequest -Uri $protocUrl -OutFile $protocZip
+            Expand-Archive -Path $protocZip -DestinationPath $protocDir -Force
+            Remove-Item $protocZip -Force -ErrorAction SilentlyContinue
+            [void](Add-PathIfPresent (Join-Path $protocDir 'bin'))
+          }
+
+          # cmake
+          if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+            Install-WingetOrChoco 'Kitware.CMake' 'cmake'
+            [void](Add-PathIfPresent 'C:\Program Files\CMake\bin')
+          }
+
+          # perl (OpenSSL / aws-lc-sys)
+          if (-not (Get-Command perl -ErrorAction SilentlyContinue)) {
+            Install-WingetOrChoco 'StrawberryPerl.StrawberryPerl' 'strawberryperl'
+            [void](Add-PathIfPresent 'C:\Strawberry\perl\bin')
+          }
+
+          # nasm (x86_64 assembly only)
+          if ($env:ARCH -eq 'x86_64' -and -not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            Install-WingetOrChoco 'NASM.NASM' 'nasm'
+            [void](Add-PathIfPresent 'C:\Program Files\NASM')
+          }
+
+          # Optional target/ cache tools (non-fatal: cache script falls back to gzip or skips).
+          if (-not (Get-Command zstd -ErrorAction SilentlyContinue)) {
+            try {
+              Install-WingetOrChoco 'Meta.Zstandard' 'zstandard'
+              [void](Add-PathIfPresent 'C:\Program Files\zstd')
+              [void](Add-PathIfPresent 'C:\ProgramData\chocolatey\bin')
+            } catch {
+              Write-Host "::warning::Could not install zstd ($($_.Exception.Message)); target/ cache will fall back to gzip"
+            }
+          }
+          if (-not (Get-Command aws -ErrorAction SilentlyContinue)) {
+            try {
+              Install-WingetOrChoco 'Amazon.AWSCLI' 'awscli'
+              [void](Add-PathIfPresent 'C:\Program Files\Amazon\AWSCLIV2')
+            } catch {
+              Write-Host "::warning::Could not install aws CLI ($($_.Exception.Message)); Wasabi target/ cache will be skipped"
+            }
+          }
+
+          # Verify every required tool is present before compiling.
+          Write-Host "LIBCLANG_PATH=$env:LIBCLANG_PATH"
+          if (-not (Test-Path (Join-Path $env:LIBCLANG_PATH 'libclang.dll'))) {
+            throw "libclang.dll not found under $env:LIBCLANG_PATH"
+          }
+          & llvm-nm --version | Select-Object -First 1
+          & llvm-objcopy --version | Select-Object -First 1
+          & protoc --version
+          & cmake --version | Select-Object -First 1
+          & perl --version | Select-String 'This is perl' | Select-Object -First 1
+          if ($env:ARCH -eq 'x86_64') { & nasm -v }
+          if (Get-Command zstd -ErrorAction SilentlyContinue) { & zstd --version }
+          if (Get-Command aws -ErrorAction SilentlyContinue) { & aws --version }
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-windows-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-windows-${{ matrix.arch }}-
+
+      - name: Restore pruned target/ cache (Wasabi S3)
+        shell: pwsh
+        env:
+          WASABI_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
+          WASABI_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
+          WASABI_S3_ENDPOINT: ${{ vars.WASABI_S3_ENDPOINT || 'https://s3.us-central-1.wasabisys.com' }}
+          WASABI_S3_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
+          WASABI_CACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
+        run: pwsh -NoProfile -File scripts/ci-target-cache.ps1 restore "windows-${{ matrix.arch }}" target/release
+
+      - name: Start sccache (Wasabi S3)
+        shell: pwsh
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
+        run: |
+          if ([string]::IsNullOrEmpty($env:AWS_ACCESS_KEY_ID) -or [string]::IsNullOrEmpty($env:AWS_SECRET_ACCESS_KEY)) {
+            Write-Host "::warning::WASABI_ACCESS_KEY_ID / WASABI_SECRET_ACCESS_KEY not set; building without sccache"
+            exit 0
+          }
+          & sccache --start-server
+          if ($LASTEXITCODE -eq 0) {
+            $sccacheBin = (Get-Command sccache).Source
+            $sccacheCmake = $sccacheBin -replace '\\', '/'
+            @(
+              "RUSTC_WRAPPER=$sccacheBin"
+              "CMAKE_C_COMPILER_LAUNCHER=$sccacheCmake"
+              "CMAKE_CXX_COMPILER_LAUNCHER=$sccacheCmake"
+            ) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          } else {
+            Write-Host "::warning::sccache failed to connect to Wasabi S3; continuing without sccache"
+          }
+
+      - name: Configure BoringSSL CMake toolchain for Windows ARM64
+        if: matrix.arch == 'aarch64'
+        shell: pwsh
+        run: |
+          $tc = Join-Path $env:RUNNER_TEMP 'win-arm64-toolchain.cmake'
+          Set-Content -Path $tc -Value 'set(OPENSSL_NO_ASM ON CACHE BOOL "Disable GAS ASM under MSVC ARM64" FORCE)' -Encoding ascii
+          "CMAKE_TOOLCHAIN_FILE_aarch64-pc-windows-msvc=$tc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # As scripts/package-windows.ps1 step 1.
+      - name: cargo build --release -p theuth
+        shell: pwsh
+        run: cargo build --release -p theuth
+
+      - name: Show sccache stats
+        if: always()
+        shell: pwsh
+        run: |
+          if (Get-Command sccache -ErrorAction SilentlyContinue) {
+            & sccache --show-stats
+          }
+
+      - name: Warn on a cold sccache (Rust hit rate under 80%)
+        if: always()
+        shell: bash
+        run: ./scripts/ci-sccache-report.sh
+
+      - name: Save pruned target/ cache (Wasabi S3)
+        if: always()
+        shell: pwsh
+        env:
+          WASABI_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
+          WASABI_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
+          WASABI_S3_ENDPOINT: ${{ vars.WASABI_S3_ENDPOINT || 'https://s3.us-central-1.wasabisys.com' }}
+          WASABI_S3_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
+          WASABI_CACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
+        run: pwsh -NoProfile -File scripts/ci-target-cache.ps1 save "windows-${{ matrix.arch }}" target/release
