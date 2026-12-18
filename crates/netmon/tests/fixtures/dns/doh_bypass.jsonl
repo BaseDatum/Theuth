@@ -1,0 +1,3 @@
+{"ts":1797555481000,"process":{"pid":3100,"name":"sketchy-agent"},"qtype":"A","rcode":"noerror","answers":["8.8.8.8","8.8.4.4"],"transport":"udp","source":"fixture","name":"dns.google","ttl":300}
+{"ts":1797555481100,"process":{"pid":3200,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["104.16.248.249"],"transport":"udp","source":"fixture","name":"mozilla.cloudflare-dns.com","ttl":300}
+{"ts":1797555481200,"process":{"pid":3300,"name":"Python"},"qtype":"A","rcode":"noerror","answers":["redacted:BBabcdef"],"transport":"udp","source":"mdns_log","name_hash":"4bcda0ea"}

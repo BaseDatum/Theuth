@@ -858,7 +858,7 @@ function ChatStreamsView({ session, autoOpenS1 }: { session: string; autoOpenS1:
   useEffect(() => {
     if (!FOCUS_TIP) return
     const focusWrap = () => {
-      const el = document.querySelector<HTMLElement>('[data-parallel-stream-wrap]')
+      const el = document.querySelector<HTMLElement>('[data-send-gesture]')
       el?.focus()
     }
     const t = setTimeout(focusWrap, 250)

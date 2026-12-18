@@ -206,6 +206,7 @@ pub const PLUGIN_PROMPT_GROUPS: &[(&str, &[&str])] = &[
     ("m365", &["m365"]),
     ("mail", &["mail"]),
     ("meeting", &["meetings"]),
+    ("netmon", &["network"]),
     ("plugins", &["plugins"]),
     ("roster", &["roster"]),
     ("routes", &["web"]),
@@ -335,6 +336,10 @@ pub fn plugin_meta(plugin: &str) -> (String, String) {
         "meeting" => (
             "Meetings and briefs",
             "Live meeting transcripts, cached briefs, and post-meeting transcript queries.",
+        ),
+        "netmon" => (
+            "Network monitoring",
+            "Answering network questions (connections, bandwidth, DNS, lookups, captures, watchers) with the net_* tools.",
         ),
         "plugins" => (
             "External plugins",
