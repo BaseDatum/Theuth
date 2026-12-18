@@ -10,3 +10,15 @@ crates/desktop/ui/.link-smoke-identity.json
 deploy/relay/.iroh-relay/
 deploy/relay/k8s/rwx-dev/secret.yaml
 crates/desktop/gen/android/app/google-services.json
+# in-repo cargo target dirs
+/_integration-target/
+/*-target/
+# test scratch mocks
+.mocks/
+# stray pnpm files (UI uses bun)
+pnpm-lock.yaml
+pnpm-workspace.yaml
+# local product-film project
+/video/
+# foreign skill dirs
+/skills/system/run-workflow/
