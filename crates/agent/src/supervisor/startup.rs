@@ -38,9 +38,16 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             None
         }
     };
-    let store = Store::open(&rt.data_dir.join("sessions.sqlite"), engine).await?;
+    // 254 P7: each step below is a `startup.json` phase, so a slow `agent` start names its step.
+    let store = {
+        let _s = platform::startup::scope("agent:sessions-open", "Opening sessions");
+        Store::open(&rt.data_dir.join("sessions.sqlite"), engine).await?
+    };
     // 51 §6.4: calls a previous process left open can never settle.
-    match store.unresolve_open_calls().await {
+    let unresolve = platform::startup::scope("agent:unresolve", "Settling open calls");
+    let unresolved = store.unresolve_open_calls().await;
+    drop(unresolve);
+    match unresolved {
         Ok(n) if n > 0 => tracing::info!("accounting: {n} open call(s) marked unresolved"),
         Ok(_) => {}
         Err(e) => tracing::error!("accounting restart: {e:#}"),
@@ -217,11 +224,17 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         }
     };
     let communication = SharedPolicy::new(Policy::new(enabled, source));
-    load_topology(&store, &communication).await;
+    {
+        let _s = platform::startup::scope("agent:topology", "Loading the session tree");
+        load_topology(&store, &communication).await;
+    }
     // 179 D8: paused agents' trees are held from the start — before the
     // reminders re-arm and spared results go — and what was sent to them
     // stays `accepted` for the un-pause (the restart accounting spares it).
-    let boot_paused = pause::boot_accounting_with_peers(&store, &rt.data_dir, has_peers).await;
+    let boot_paused = {
+        let _s = platform::startup::scope("agent:accounting", "Restart accounting");
+        pause::boot_accounting_with_peers(&store, &rt.data_dir, has_peers).await
+    };
     // 199: this engine's file service, after the restart accounting (its first pass fails
     // the files of the exchanges that failed there); it registers the offers the a2a file
     // route serves through.
@@ -306,13 +319,15 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
     // Always open one `LogIndex` at startup (even when `cfg.log.index` is false — it
     // stays `Off` without creating `log.sqlite`) and attach its single sink once so
     // live toggles via `SetLogSettings` never spawn a second writer or orphan the sink.
-    let log_index = match LogIndex::open(
+    let log_scope = platform::startup::scope("agent:log-index", "Opening the log index");
+    let log_opened = LogIndex::open(
         rt.data_dir.join("log.sqlite"),
         rt.data_dir.join("sessions.sqlite"),
         cfg.log.clone(),
     )
-    .await
-    {
+    .await;
+    drop(log_scope);
+    let log_index = match log_opened {
         Ok(idx) => {
             store.set_log_sink(idx.sink());
             idx
@@ -577,14 +592,17 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             }
         });
     }
-    crate::advisor::Advisors::start_async(
-        advisor_store,
-        rt.clone(),
-        cfg.advisor.clone(),
-        cfg.compact_at,
-        redact,
-    )
-    .await?;
+    {
+        let _s = platform::startup::scope("agent:advisors", "Starting advisors");
+        crate::advisor::Advisors::start_async(
+            advisor_store,
+            rt.clone(),
+            cfg.advisor.clone(),
+            cfg.compact_at,
+            redact,
+        )
+        .await?;
+    }
     UserChannels::spawn(UserChannels::default()).register(USER_ACTOR)?;
     rt.subscribe::<Agents, AgentEvent>(&agents).await;
     // 183 §6.1: the absent-`agent.communication` default follows the paired set.
