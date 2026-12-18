@@ -2,7 +2,7 @@
 //! (search/query driveItem hits, drive: recent / sharedWithMe with `remoteItem`, driveItem with
 //! `@microsoft.graph.downloadUrl`).
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

@@ -1,7 +1,7 @@
 //! The Teams family (meetings, transcripts, recordings, attendance, chats) against a wiremock
 //! Microsoft Graph, with response shapes from the Graph v1.0 reference.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

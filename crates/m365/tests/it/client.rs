@@ -1,7 +1,7 @@
 //! `GraphClient` against wiremock: auth header, 401 retry, throttling, paging and origin
 //! pinning, `ConsistencyLevel`, error mapping.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

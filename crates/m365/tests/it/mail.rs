@@ -1,6 +1,6 @@
 //! The mail family against a wiremock Outlook REST API (`/api/v2.0` shapes).
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

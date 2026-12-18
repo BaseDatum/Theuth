@@ -1,7 +1,7 @@
 //! The people family against a wiremock Microsoft Graph, Teams presence and Outlook search, with
 //! response shapes from the Microsoft Graph docs (user, person, presence, directReports).
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 
