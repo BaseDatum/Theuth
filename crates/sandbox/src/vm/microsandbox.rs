@@ -270,11 +270,17 @@ impl Microsandbox {
                 .await
                 .with_context(|| ctx(&name, "stop before reconfigure"))?;
         }
-        let label = format!("auto-reconfigure-{}", now_ms() / 1000);
-        capture(h, &label, false, None)
+        let ts = now_ms() / 1000;
+        let label = format!("auto-reconfigure-{ts}");
+        // microsandbox 0.8 binds each snapshot group permanently to one sandbox instance id.
+        // Put the pre-recreate helper checkpoint in its own group so recreating `name` does
+        // not lock the primary group `name` to the removed instance.
+        let reconf_group = format!("{name}.reconf-{ts}");
+        capture_in_group(h, &reconf_group, &label, false, None)
             .await
             .with_context(|| ctx(&name, "snapshot before reconfigure"))?;
-        out.say("start", format!("disk snapshot {name}:{label}"));
+        let snap_ref = format!("{reconf_group}:{label}");
+        out.say("start", format!("disk snapshot {snap_ref}"));
         sandboxes()
             .remove(&name)
             .await
@@ -296,7 +302,7 @@ impl Microsandbox {
         let mut b = sandboxes()
             .builder(&name)
             .overlay(SandboxConfigPatch::new().spec(SandboxSpecPatch::from(spec)))
-            .override_snapshot(format!("{name}:{label}"));
+            .override_snapshot(&snap_ref);
         if let Some(m) = &mounts {
             b = with_mounts(b, m)?;
         }
@@ -308,17 +314,17 @@ impl Microsandbox {
     }
 }
 
-/// Capture checkpoint `label` of `sb` into the snapshot group named after the sandbox, which
-/// microsandbox 0.7 created implicitly; 0.8 creates a group only on request.
-async fn capture(
+/// Capture checkpoint `label` of `sb` into `group`, creating the group if needed.
+async fn capture_in_group(
     sb: &Sandbox,
+    group: &str,
     label: &str,
     full: bool,
     flush: Option<GuestFlush>,
 ) -> microsandbox::MicrosandboxResult<microsandbox::Checkpoint> {
     let vm = sb.name();
-    if context().snapshots().get(vm).await.is_ok() {
-        let mut b = checkpoints().builder(label).group(vm).from_sandbox(vm);
+    if context().snapshots().get(group).await.is_ok() {
+        let mut b = checkpoints().builder(label).group(group).from_sandbox(vm);
         if full {
             b = b.full();
         }
@@ -327,7 +333,7 @@ async fn capture(
         }
         return b.create().await;
     }
-    sb.snapshot_with(vm, |o| {
+    sb.snapshot_with(group, |o| {
         let mut o = o.initial_checkpoint(label);
         if full {
             o = o.full();
@@ -339,6 +345,64 @@ async fn capture(
     })
     .await
     .map(|r| r.checkpoint)
+}
+
+/// Remove `group` if no checkpoints remain in it so empty history directories left behind by
+/// microsandbox 0.8 do not stay bound to removed sandbox instances.
+async fn remove_empty_group(group: &str) {
+    let prefix = format!("{group}:");
+    let has_members = checkpoints().list().await.is_ok_and(|all| {
+        all.iter()
+            .any(|s| s.group() == Some(group) || s.name().is_some_and(|n| n.starts_with(&prefix)))
+    });
+    if !has_members && let Ok(g) = context().snapshots().get(group).await {
+        let _ = g.remove().await;
+    }
+}
+
+/// Capture checkpoint `label` of `sb` into the snapshot group named after the sandbox, falling
+/// back to a per-instance group when microsandbox 0.8 reports that the primary group is bound
+/// to an older recreated instance. Returns `(group_name, checkpoint)`.
+async fn capture(
+    sb: &Sandbox,
+    label: &str,
+    full: bool,
+    flush: Option<GuestFlush>,
+) -> microsandbox::MicrosandboxResult<(String, microsandbox::Checkpoint)> {
+    let vm = sb.name();
+    match capture_in_group(sb, vm, label, full, flush).await {
+        Ok(cp) => Ok((vm.to_owned(), cp)),
+        Err(e) if e.to_string().contains("bound to another sandbox instance") => {
+            remove_empty_group(vm).await;
+            if context().snapshots().get(vm).await.is_err() {
+                let cp = capture_in_group(sb, vm, label, full, flush).await?;
+                return Ok((vm.to_owned(), cp));
+            }
+            let id_slug: String = sb
+                .id()
+                .to_string()
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                        c
+                    } else {
+                        '-'
+                    }
+                })
+                .collect();
+            let group = format!("{vm}.i{}", id_slug.trim_end_matches('.'));
+            let cp = capture_in_group(sb, &group, label, full, flush).await?;
+            Ok((group, cp))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn is_vm_snapshot_group(vm: &str, group: &str) -> bool {
+    group == vm
+        || group
+            .strip_prefix(vm)
+            .is_some_and(|rest| rest.starts_with(".reconf-") || rest.starts_with(".i"))
 }
 
 fn ctx(name: &str, stage: &str) -> String {
@@ -801,19 +865,11 @@ impl VmRuntime for Microsandbox {
         }
         let mut status = ResizeStatus::Applied;
         if live != ResourceChange::default() {
-            with(sh.modify(), &live)
+            let applied = with(sh.modify(), &live)
                 .apply()
                 .await
                 .with_context(|| ctx(&h.name, "resize apply"))?;
-            // 0.8 reports convergence through the sandbox, not the applied plan.
-            let resized = match sh.resize_status().await {
-                Ok(r) => r,
-                Err(e) => {
-                    tracing::warn!("sandbox {}: resize status: {e}", h.name);
-                    Vec::new()
-                }
-            };
-            for r in &resized {
+            for r in &applied.resize_status {
                 match r.state {
                     ResourceConvergenceState::GuestRefused | ResourceConvergenceState::Failed => {
                         status = ResizeStatus::GuestRefused {
@@ -978,20 +1034,20 @@ impl VmRuntime for Microsandbox {
             flush = Some(GuestFlush::Skip);
         }
         let t = Instant::now();
-        let snap = capture(&sh, name, full, flush)
+        let (group, snap) = capture(&sh, name, full, flush)
             .await
             .with_context(|| ctx(&h.name, &format!("snapshot {name}")))?;
+        let id = SnapshotId(format!("{group}:{name}"));
         out.say(
             "snapshot",
             format!(
-                "{}:{name} ({}, virtual {} MiB) in {} ms",
-                h.name,
+                "{} ({}, virtual {} MiB) in {} ms",
+                id.0,
                 if full { "full" } else { "disk" },
                 snap.size_bytes().unwrap_or(0) / (1024 * 1024),
                 t.elapsed().as_millis()
             ),
         );
-        let id = SnapshotId(format!("{}:{name}", h.name));
         // The SDK indexes on create but only warns when that write fails (smoke bug 2: `msb
         // snapshot ls` empty until `reindex`); fall back to its reindex when the id is missing.
         if !self
@@ -1045,13 +1101,16 @@ impl VmRuntime for Microsandbox {
             .into_iter()
             .filter_map(|s| {
                 let name = s.name()?;
-                let label = match (s.group(), name.strip_prefix(&prefix)) {
-                    (_, Some(l)) => l,
-                    (Some(g), None) if g == h.name => name,
+                let (id, label) = match (s.group(), name.strip_prefix(&prefix)) {
+                    (Some(g), _) if is_vm_snapshot_group(&h.name, g) => {
+                        let label = name.strip_prefix(&format!("{g}:")).unwrap_or(name);
+                        (SnapshotId(format!("{g}:{label}")), label)
+                    }
+                    (_, Some(l)) => (SnapshotId(format!("{prefix}{l}")), l),
                     _ => return None,
                 };
                 Some(VmSnapshotInfo {
-                    id: SnapshotId(format!("{prefix}{label}")),
+                    id,
                     label: label.to_owned(),
                     full: s.scope() == microsandbox::SnapshotScope::Full,
                     at_ms: s.created_at().and_utc().timestamp_millis().max(0) as u64,
@@ -1066,33 +1125,41 @@ impl VmRuntime for Microsandbox {
     /// another member of the same VM first, then retry.
     async fn delete_snapshot(&self, id: &SnapshotId) -> anyhow::Result<()> {
         let stage = || format!("snapshot {}: delete", id.0);
+        let (group, _) = id.0.split_once(':').unwrap_or((&id.0, ""));
         match checkpoints().remove(&id.0, true).await {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                remove_empty_group(group).await;
+                return Ok(());
+            }
             Err(e) if e.to_string().contains("cannot remove current head") => {}
             Err(e) => return Err(anyhow!(e)).with_context(stage),
         }
-        let (vm, _) = id.0.split_once(':').unwrap_or((&id.0, ""));
+        let vm = group
+            .split_once(".reconf-")
+            .or_else(|| group.split_once(".i"))
+            .map_or(group, |(base, _)| base);
         let h = VmHandle {
             name: vm.into(),
             runtime_id: None,
         };
+        let group_prefix = format!("{group}:");
         let other = self
             .snapshots(&h)
             .await?
             .into_iter()
-            .find(|s| s.id != *id)
+            .find(|s| s.id != *id && s.id.0.starts_with(&group_prefix))
             .ok_or_else(|| {
                 anyhow!(
                     "{}: it is the group head and no other member was found",
                     stage()
                 )
             })?;
-        let (group, member) = other.id.0.split_once(':').unwrap_or((vm, &other.id.0));
+        let (other_group, member) = other.id.0.split_once(':').unwrap_or((group, &other.id.0));
         context()
             .snapshots()
-            .get(group)
+            .get(other_group)
             .await
-            .with_context(|| format!("{}: open group {group}", stage()))?
+            .with_context(|| format!("{}: open group {other_group}", stage()))?
             .set_head(member)
             .await
             .with_context(|| format!("{}: move head to {}", stage(), other.id.0))?;
