@@ -193,7 +193,7 @@ checksum = "415ed64958754dbe991900f3940677e6a7eefb4d7367afd70d642677b0c7d19d"
 
 [[package]]
 name = "access-rules"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "dirs 7.0.0",
  "globset",
@@ -4347,7 +4347,7 @@ checksum = "26cf465651fa6ad902a2d327ba60c3a6bc61c6a2f4ad70d091cf20dfda0074ef"
 
 [[package]]
 name = "cad"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7490,7 +7490,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "agent",
  "anstream",
@@ -8629,7 +8629,7 @@ dependencies = [
 
 [[package]]
 name = "environments"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "access-rules",
  "agent",
@@ -9588,7 +9588,7 @@ dependencies = [
 
 [[package]]
 name = "formats"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "csv",
  "png",
@@ -9601,7 +9601,7 @@ dependencies = [
 
 [[package]]
 name = "formats-archive"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "anyhow",
  "archives",
@@ -9662,7 +9662,7 @@ dependencies = [
 
 [[package]]
 name = "formats-codecs"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "formats",
  "image",
@@ -9714,7 +9714,7 @@ dependencies = [
 
 [[package]]
 name = "formats-diagram"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "d2-rs-core",
  "d2-rs-language",
@@ -9747,7 +9747,7 @@ dependencies = [
 
 [[package]]
 name = "formats-eda"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "formats",
  "roxmltree 0.21.3",
@@ -9782,7 +9782,7 @@ dependencies = [
 
 [[package]]
 name = "formats-gis"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "base64 0.23.1",
  "dbase",
@@ -9815,7 +9815,7 @@ dependencies = [
 
 [[package]]
 name = "formats-image"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "formats",
  "ico",
@@ -9826,7 +9826,7 @@ dependencies = [
 
 [[package]]
 name = "formats-mech"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "base64 0.23.1",
  "dae-parser",
@@ -9864,7 +9864,7 @@ dependencies = [
 
 [[package]]
 name = "formats-misc"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "apache-avro",
  "bson",
@@ -9880,7 +9880,7 @@ dependencies = [
 
 [[package]]
 name = "formats-ml"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "formats",
  "half",
@@ -9892,7 +9892,7 @@ dependencies = [
 
 [[package]]
 name = "formats-msmisc"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "emf-core",
  "flate2",
@@ -9917,7 +9917,7 @@ dependencies = [
 
 [[package]]
 name = "formats-office"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "base64 0.23.1",
  "calamine",
@@ -9937,7 +9937,7 @@ dependencies = [
 
 [[package]]
 name = "formats-pcf"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "formats",
  "png",
@@ -9946,7 +9946,7 @@ dependencies = [
 
 [[package]]
 name = "formats-photo"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "formats",
  "image",
@@ -9983,7 +9983,7 @@ dependencies = [
 
 [[package]]
 name = "formats-pointcloud"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "e57",
  "formats",
@@ -10008,7 +10008,7 @@ dependencies = [
 
 [[package]]
 name = "formats-sched"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "chrono",
  "formats",
@@ -10070,7 +10070,7 @@ dependencies = [
 
 [[package]]
 name = "formats-tools"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -12436,7 +12436,7 @@ dependencies = [
 
 [[package]]
 name = "guard"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "access-rules",
  "anyhow",
@@ -14165,7 +14165,7 @@ dependencies = [
 
 [[package]]
 name = "imagecodecs"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "exr",
  "flate2",
@@ -14180,7 +14180,7 @@ dependencies = [
 
 [[package]]
 name = "imagecodecs-modern"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "avif-decode",
  "avif-parse",
@@ -17428,7 +17428,7 @@ checksum = "c17f346186eccb574ba5581acefc514f0c70a642db4f96e245034a0a158a7168"
 
 [[package]]
 name = "m365"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -17527,7 +17527,7 @@ checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 
 [[package]]
 name = "mail"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "agent",
  "anyhow",
@@ -20231,7 +20231,7 @@ dependencies = [
 
 [[package]]
 name = "netcap-proto"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -20333,7 +20333,7 @@ dependencies = [
 
 [[package]]
 name = "netmon"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "agent",
  "anyhow",
@@ -21652,7 +21652,7 @@ dependencies = [
 
 [[package]]
 name = "office-export"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "docx-rs",
  "image",
@@ -23105,7 +23105,7 @@ dependencies = [
 
 [[package]]
 name = "photocodecs"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "flashraw",
  "heifer",
@@ -25213,7 +25213,7 @@ dependencies = [
 
 [[package]]
 name = "relay"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -29963,7 +29963,7 @@ dependencies = [
 
 [[package]]
 name = "svg-toolkit"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "anyhow",
  "artifact",
@@ -30820,7 +30820,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-call"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -30922,7 +30922,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-ink"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -30974,7 +30974,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-push"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "block2",
  "hex",
@@ -31379,7 +31379,7 @@ dependencies = [
 
 [[package]]
 name = "theuth"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "a2a",
  "agent",
@@ -31477,7 +31477,7 @@ dependencies = [
 
 [[package]]
 name = "theuth-3d"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "anyhow",
  "artifact",
@@ -31511,7 +31511,7 @@ dependencies = [
 
 [[package]]
 name = "theuth-3d-spec"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -31521,7 +31521,7 @@ dependencies = [
 
 [[package]]
 name = "theuth-netcapd"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "netcap-proto",
  "serde_json",
@@ -35225,7 +35225,7 @@ dependencies = [
 
 [[package]]
 name = "webhooks"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "agent",
  "anyhow",
@@ -35628,7 +35628,7 @@ dependencies = [
 
 [[package]]
 name = "whatsapp"
-version = "2.49.1"
+version = "2.50.0"
 dependencies = [
  "a2a",
  "agent",
