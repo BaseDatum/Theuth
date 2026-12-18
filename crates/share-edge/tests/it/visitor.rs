@@ -2,7 +2,7 @@
 //! route; a TCP visitor's ClientHello then arrives on a bi-stream of the engine's connection behind a PROXY v2
 //! preamble, byte for byte.
 
-mod common;
+use crate::common;
 
 use std::net::SocketAddr;
 use std::sync::Arc;

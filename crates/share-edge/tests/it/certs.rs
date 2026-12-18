@@ -1,7 +1,7 @@
 //! The certificate path against a fake zone and a fake CA (210 §6): issuance, renewal, revocation, orphan
 //! reconciliation, the CSR rule, panic containment and the new-certificate bucket.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

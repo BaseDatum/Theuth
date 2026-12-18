@@ -2,7 +2,7 @@
 //! online transfer, several engines under one name, Stop all with `published_ms`, revoke, rekey with its chain
 //! and conflict rules, and the P0-6 races (§5.7, §10 M2 exit) whose edge side can be driven here.
 
-mod common;
+use crate::common;
 
 use std::net::SocketAddr;
 use std::time::Duration;

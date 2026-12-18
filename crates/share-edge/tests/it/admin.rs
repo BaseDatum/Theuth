@@ -2,7 +2,7 @@
 //! queue, mesh, release, recover, evict, revoke-cert, caa-check, reload, the brake with injected time, the
 //! standby key and retire, drain.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 
