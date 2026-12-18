@@ -1,0 +1,30 @@
+{
+  "title": "Service Status",
+  "organisation": "Northwind Analytics",
+  "generated": "2026-12-17T09:00",
+  "window": "7 days ending 17 December 2026",
+  "services": [
+    { "name": "Checkout API", "owner": "Payments", "status": "operational", "latency": { "p50": 42, "p99": 168 }, "sloMs": 250, "uptime": 99.99, "incidents": [] },
+    {
+      "name": "Search", "owner": "Discovery", "status": "degraded", "latency": { "p50": 88, "p99": 412 }, "sloMs": 300, "uptime": 99.71,
+      "incidents": [
+        { "id": "INC-2291", "severity": "major", "title": "Elevated search latency in eu-west", "started": "2026-12-16T14:20", "summary": "An index rebuild saturated two shards; traffic is shifted while the rebuild finishes." }
+      ]
+    },
+    { "name": "Identity", "owner": "Platform", "status": "operational", "latency": { "p50": 31, "p99": 120 }, "sloMs": 200, "uptime": 100.0, "incidents": [] },
+    {
+      "name": "Notifications", "owner": "Messaging", "status": "outage", "latency": { "p50": 0, "p99": 0 }, "sloMs": 500, "uptime": 98.42,
+      "incidents": [
+        { "id": "INC-2294", "severity": "critical", "title": "Push delivery stopped", "started": "2026-12-17T07:45", "summary": "The upstream push provider rejects our certificate after its rotation. Email and in-app delivery are unaffected." },
+        { "id": "INC-2270", "severity": "minor", "title": "Delayed digest emails", "started": "2026-12-12T06:00", "resolved": "2026-12-12T07:10", "summary": "A queue consumer restarted in a loop after a configuration change." }
+      ]
+    },
+    { "name": "Analytics ingest", "owner": "Data", "status": "maintenance", "latency": { "p50": 120, "p99": 640 }, "sloMs": 1000, "uptime": 99.95, "incidents": [] },
+    {
+      "name": "File storage", "owner": "Platform", "status": "operational", "latency": { "p50": 55, "p99": 290 }, "sloMs": 400, "uptime": 99.97,
+      "incidents": [
+        { "id": "INC-2263", "severity": "minor", "title": "Slow uploads from Asia Pacific", "started": "2026-12-11T02:15", "resolved": "2026-12-11T03:40", "summary": "A CDN edge node was misrouting traffic; the provider withdrew it." }
+      ]
+    }
+  ]
+}

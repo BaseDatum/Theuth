@@ -24,11 +24,17 @@ import {
   agyBucketOfModel,
   formatLimitGlance,
   formatLimitTitle,
+  formatPaceElapsed,
+  formatPaceTooltip,
   isAgyHarness,
   limitTone,
+  paceTone,
   pickRelevantWindow,
   resolveSubscriptionLimit,
+  resolveWindowPace,
+  resolveWindowSecs,
   subscriptionLimitRowId,
+  windowElapsedFraction,
 } from './subscription-limit'
 
 const navSpy = vi.fn()
@@ -241,7 +247,7 @@ describe('formatLimitGlance and states', () => {
     expect(formatLimitGlance(w30, NOW, 'ok')).toBe('30d 30%')
   })
 
-  test('tooltip lists all row windows with % and reset, plus estimated session cost', () => {
+  test('tooltip lists all row windows with pace info and reset, plus estimated session cost', () => {
     const r = row('anthropic:oauth', 'anthropic', 'oauth', {
       windows: [
         win('five_hour', '5-hour', 0.42, AT_1420, 18_000),
@@ -251,11 +257,129 @@ describe('formatLimitGlance and states', () => {
     const tip = formatLimitTitle(r, NOW, { exact: '~$44.09' })
     expect(tip).toBe(
       [
-        `5-hour: 42% · resets ${when(AT_1420, NOW)}`,
-        `Weekly: 71% · resets ${when(AT_THU_0900, NOW)}`,
+        `5-hour limit · 42% used · 40m of 5h · resets ${when(AT_1420, NOW)}`,
+        `Weekly limit · 71% used · day 5 of 7 · resets ${when(AT_THU_0900, NOW)}`,
         'Estimated cost: ~$44.09',
       ].join('\n'),
     )
+  })
+})
+
+describe('usage pace pure helpers', () => {
+  const H = 3_600_000
+  const D = 86_400_000
+  const MON_0900 = new Date(2026, 10, 9, 9, 0, 0).getTime() // Mon 09:00
+
+  test('resolveWindowSecs reads wire window_secs and derives from kind/label without inventing unknown periods', () => {
+    expect(resolveWindowSecs(win('primary', 'Window', 0.5, AT_1420, 18_000))).toBe(18_000)
+    expect(resolveWindowSecs(win('five_hour', '5-hour', 0.5, AT_1420, null))).toBe(18_000)
+    expect(resolveWindowSecs(win('seven_day', 'Weekly', 0.5, AT_THU_0900, null))).toBe(604_800)
+    expect(resolveWindowSecs(win('gemini:weekly', 'Gemini · Weekly', 0.5, AT_THU_0900, null))).toBe(604_800)
+    expect(resolveWindowSecs(win('monthly', 'Monthly', 0.5, AT_NEXT_MONTH, null))).toBe(30 * 86_400)
+    expect(resolveWindowSecs(win('free_daily', 'Free requests · daily', 0.5, AT_1420, null))).toBe(86_400)
+    expect(resolveWindowSecs(win('custom', 'Burst quota', 0.5, AT_1420, null))).toBeNull()
+    expect(resolveWindowSecs(win('primary', 'Window', 0.5, AT_1420, null))).toBeNull()
+  })
+
+  test('windowElapsedFraction computes elapsed fraction for 7-day day 4, 5h window, unknown length, and past reset', () => {
+    // 7-day window on day 4: 3.5 days remaining -> 3.5 days elapsed -> 0.5
+    const now7 = MON_0900 - 3.5 * D
+    const w7 = win('seven_day', 'Weekly', 0.6, MON_0900, 604_800)
+    expect(windowElapsedFraction(w7, now7)).toBeCloseTo(0.5, 6)
+
+    // 5-hour window at 3h 10m elapsed (1h 50m left until 14:20)
+    const now5 = AT_1420 - (1 * H + 50 * 60_000)
+    const w5 = win('five_hour', '5-hour', 0.42, AT_1420, 18_000)
+    expect(windowElapsedFraction(w5, now5)).toBeCloseTo(190 / 300, 6)
+
+    // Unknown window length -> null (no tick)
+    const wUnknown = win('custom', 'Burst quota', 0.5, AT_1420, null)
+    expect(windowElapsedFraction(wUnknown, NOW)).toBeNull()
+
+    // Missing reset timestamp -> null (no tick)
+    const wNoReset = win('five_hour', '5-hour', 0.5, null, 18_000)
+    expect(windowElapsedFraction(wNoReset, NOW)).toBeNull()
+
+    // Reset in the past -> null (no stale tick)
+    const wPast = win('five_hour', '5-hour', 0.8, NOW - 60_000, 18_000)
+    expect(windowElapsedFraction(wPast, NOW)).toBeNull()
+
+    // Reset slightly farther than window length (clock skew) -> clamps to 0
+    const wSkew = win('five_hour', '5-hour', 0.0, NOW + 6 * H, 18_000)
+    expect(windowElapsedFraction(wSkew, NOW)).toBe(0)
+  })
+
+  test('paceTone returns muted at/behind pace, amber ahead, red well ahead (> +0.15) or at 100%', () => {
+    // Usage at 0%: always muted
+    expect(paceTone(0, 0)).toBe('muted')
+    expect(paceTone(0, 0.5)).toBe('muted')
+    // Behind or on pace: muted
+    expect(paceTone(0.3, 0.5)).toBe('muted')
+    expect(paceTone(0.5, 0.5)).toBe('muted')
+    // Ahead of pace (<= +0.15): amber (including float boundary 0.3 + 0.15)
+    expect(paceTone(0.51, 0.5)).toBe('amber')
+    expect(paceTone(0.6, 0.5)).toBe('amber')
+    expect(paceTone(0.45, 0.3)).toBe('amber')
+    // Well ahead (> +0.15): red
+    expect(paceTone(0.66, 0.5)).toBe('red')
+    expect(paceTone(0.85, 0.2)).toBe('red')
+    // Usage at 100% or limited status: red
+    expect(paceTone(1.0, 0.5)).toBe('red')
+    expect(paceTone(1.0, 0.95)).toBe('red')
+    expect(paceTone(0.4, 0.5, 'limited')).toBe('red')
+  })
+
+  test('formatPaceElapsed and formatPaceTooltip format 7-day, 5-hour, unknown, past reset, 0% and 100%', () => {
+    // 7-day window on day 4 (3.5 days elapsed -> day 4 of 7)
+    const now7 = MON_0900 - 3.5 * D
+    const w7 = win('seven_day', 'Weekly', 0.6, MON_0900, 604_800)
+    expect(formatPaceElapsed(0.5, 604_800)).toBe('day 4 of 7')
+    expect(formatPaceTooltip(w7, now7)).toBe(`Weekly limit · 60% used · day 4 of 7 · resets ${when(MON_0900, now7)}`)
+
+    // 5-hour window at 3h 10m elapsed (1h 50m left until 14:20)
+    const now5 = AT_1420 - (1 * H + 50 * 60_000)
+    const w5 = win('five_hour', '5-hour', 0.42, AT_1420, 18_000)
+    expect(formatPaceElapsed(190 / 300, 18_000)).toBe('3h 10m of 5h')
+    expect(formatPaceTooltip(w5, now5)).toBe(`5-hour limit · 42% used · 3h 10m of 5h · resets ${when(AT_1420, now5)}`)
+
+    // Usage at 0% and at 100%
+    expect(formatPaceTooltip(win('five_hour', '5-hour', 0, AT_1420, 18_000), now5)).toBe(
+      `5-hour limit · 0% used · 3h 10m of 5h · resets ${when(AT_1420, now5)}`,
+    )
+    expect(formatPaceTooltip(win('five_hour', '5-hour', 1, AT_1420, 18_000), now5)).toBe(
+      `5-hour limit · 100% used · 3h 10m of 5h · resets ${when(AT_1420, now5)}`,
+    )
+
+    // Unknown window length: no elapsed segment
+    const wUnknown = win('custom', 'Burst quota', 0.42, AT_1420, null)
+    expect(formatPaceTooltip(wUnknown, now5)).toBe(`Burst quota limit · 42% used · resets ${when(AT_1420, now5)}`)
+
+    // Reset in the past: effective usage 0%, no elapsed segment, no past reset time
+    const wPast = win('five_hour', '5-hour', 0.9, NOW - 60_000, 18_000)
+    expect(formatPaceTooltip(wPast, NOW)).toBe('5-hour limit · 0% used')
+  })
+
+  test('resolveWindowPace returns null when period cannot be known or reset passed, and LimitPace otherwise', () => {
+    const w5 = win('five_hour', '5-hour', 0.42, AT_1420, 18_000)
+    const now5 = AT_1420 - (1 * H + 50 * 60_000)
+    expect(resolveWindowPace(w5, now5)).toEqual({
+      used: 0.42,
+      elapsed: 190 / 300,
+      tone: 'muted',
+      pctText: '42%',
+    })
+    expect(resolveWindowPace(win('custom', 'Burst', 0.5, AT_1420, null), NOW)).toBeNull()
+    expect(resolveWindowPace(win('five_hour', '5-hour', 0.9, NOW - 1_000, 18_000), NOW)).toBeNull()
+    expect(resolveWindowPace(win('five_hour', '5-hour', 0, AT_1420, 18_000), now5)).toMatchObject({
+      used: 0,
+      tone: 'muted',
+      pctText: '0%',
+    })
+    expect(resolveWindowPace(win('five_hour', '5-hour', 1, AT_1420, 18_000), now5)).toMatchObject({
+      used: 1,
+      tone: 'red',
+      pctText: '100%',
+    })
   })
 })
 
@@ -476,11 +600,14 @@ describe('useComposerMeta and ComposerMeta integration', () => {
 
     const btn = () => host!.querySelector<HTMLButtonElement>('[data-meta="limit"]')
     await vi.waitFor(() => expect(btn()).not.toBeNull())
-    expect(btn()!.textContent).toBe(`5h 84% · ${when(AT_1420, NOW)}`)
+    expect(btn()!.textContent).toBe('84%')
+    expect(btn()!.querySelector('[data-pace-bar]')).not.toBeNull()
+    expect(btn()!.querySelector('[data-pace-tick]')).not.toBeNull()
     expect(btn()!.dataset.limitTone).toBe('warn')
-    expect(btn()!.className).toContain('text-warning')
-    expect(btn()!.title).toContain('5-hour: 84%')
-    expect(btn()!.title).toContain('Weekly: 45%')
+    expect(btn()!.dataset.paceTone).toBe('red')
+    expect(btn()!.className).toContain('text-danger')
+    expect(btn()!.title).toContain('5-hour limit · 84% used')
+    expect(btn()!.title).toContain('Weekly limit · 45% used')
     expect(btn()!.title).toContain('Estimated cost: ~$44.09')
 
     const openCostSpy = vi.fn()
@@ -491,7 +618,7 @@ describe('useComposerMeta and ComposerMeta integration', () => {
     expect(navSpy).toHaveBeenCalledWith({ to: '/costs' })
   })
 
-  test('limited state styles text-danger font-medium and renders "5h limited · <time>"', async () => {
+  test('limited state styles text-danger font-medium and renders pace bar at 100%', async () => {
     const limits: UsageLimits = {
       generated_at_ms: NOW,
       budgets: [],
@@ -513,13 +640,15 @@ describe('useComposerMeta and ComposerMeta integration', () => {
 
     const btn = () => host!.querySelector<HTMLButtonElement>('[data-meta="limit"]')
     await vi.waitFor(() => expect(btn()).not.toBeNull())
-    expect(btn()!.textContent).toBe(`5h limited · ${when(AT_1420, NOW)}`)
+    expect(btn()!.textContent).toBe('100%')
+    expect(btn()!.querySelector('[data-pace-bar]')).not.toBeNull()
     expect(btn()!.dataset.limitTone).toBe('limited')
+    expect(btn()!.dataset.paceTone).toBe('red')
     expect(btn()!.className).toContain('text-danger')
     expect(btn()!.className).toContain('font-medium')
   })
 
-  test('OpenCode Go routes to opencode-go:api_key and shows its window', async () => {
+  test('OpenCode Go routes to opencode-go:api_key and shows its pace bar', async () => {
     const limits: UsageLimits = {
       generated_at_ms: NOW,
       budgets: [],
@@ -541,10 +670,9 @@ describe('useComposerMeta and ComposerMeta integration', () => {
 
     const btn = () => host!.querySelector<HTMLButtonElement>('[data-meta="limit"]')
     await vi.waitFor(() => expect(btn()).not.toBeNull())
-    expect(btn()!.textContent).toBe(`5h 31% · ${when(AT_1420, NOW)}`)
+    expect(btn()!.textContent).toBe('31%')
+    expect(btn()!.querySelector('[data-pace-bar]')).not.toBeNull()
     expect(btn()!.dataset.limitTone).toBe('ok')
-    expect(btn()!.className).not.toContain('text-warning')
-    expect(btn()!.className).not.toContain('text-danger')
   })
 
   test('API-key session still shows the price and preserves theuth:open-cost click', async () => {
@@ -626,7 +754,8 @@ describe('useComposerMeta and ComposerMeta integration', () => {
 
     const btn = () => host!.querySelector<HTMLButtonElement>('[data-meta="limit"]')
     await vi.waitFor(() => expect(btn()).not.toBeNull())
-    expect(btn()!.textContent).toBe(`5h 48% · ${when(AT_1420, NOW)}`)
+    expect(btn()!.textContent).toBe('48%')
+    expect(btn()!.querySelector('[data-pace-bar]')).not.toBeNull()
     expect(fakeApi.engine_call).toHaveBeenCalledWith('eng-remote', 'usage_limits', {})
 
     // Now mount a remote session whose remote engine lacks `usage_limits` -> falls back to price.
@@ -692,7 +821,8 @@ describe('useComposerMeta and ComposerMeta integration', () => {
 
     const btn = () => host!.querySelector<HTMLButtonElement>('[data-meta="limit"]')
     await vi.waitFor(() => expect(btn()).not.toBeNull())
-    expect(btn()!.textContent).toBe(`7d 55% · ${when(AT_THU_0900, NOW)}`)
+    expect(btn()!.textContent).toBe('55%')
+    expect(btn()!.querySelector('[data-pace-bar]')).not.toBeNull()
     expect(btn()!.dataset.limitTone).toBe('ok')
   })
 
@@ -737,11 +867,11 @@ describe('useComposerMeta and ComposerMeta integration', () => {
       windowId: 'gemini:weekly',
       rowId: 'agy:cli',
     })
-    expect(gem!.title).toContain('Gemini · Weekly: 77% left')
-    expect(gem!.title).toContain('Claude & GPT · Weekly: 100% left · unused')
+    expect(gem!.title).toContain('Gemini · Weekly limit · 23% used')
+    expect(gem!.title).toContain('Claude & GPT · Weekly limit · 0% used · unused')
     expect(gem!.title).toContain('Updated 2 min ago')
 
-    // 2. Claude model picks Claude & GPT bucket (untouched -> 100% left, no reset, ok tone).
+    // 2. Claude model picks Claude & GPT bucket (untouched -> no reset -> fallback text, no pace bar).
     const claude = resolveSubscriptionLimit({
       agent: 'agy',
       modelId: 'claude-opus-5-5',
@@ -756,9 +886,10 @@ describe('useComposerMeta and ComposerMeta integration', () => {
       tone: 'ok',
       windowId: 'claude_gpt:five_hour',
       rowId: 'agy:cli',
+      pace: null,
     })
 
-    // 3. Local agy session in useComposerMeta shows the binding Gemini quota and kicks agy refresh.
+    // 3. Local agy session in useComposerMeta shows the binding Gemini pace bar and kicks agy refresh.
     const { fakeApi } = await mountSession({
       modelId: 'agy',
       agent: 'agy',
@@ -770,7 +901,8 @@ describe('useComposerMeta and ComposerMeta integration', () => {
     })
     const btn = () => host!.querySelector<HTMLButtonElement>('[data-meta="limit"]')
     await vi.waitFor(() => expect(btn()).not.toBeNull())
-    expect(btn()!.textContent).toBe(`7d 77% left · ${when(AT_THU_0900, NOW)}`)
+    expect(btn()!.textContent).toBe('23%')
+    expect(btn()!.querySelector('[data-pace-bar]')).not.toBeNull()
     expect(fakeApi.usage_limits).toHaveBeenCalled()
     expect(fakeApi.usage_limits_refresh).toHaveBeenCalledWith('agy')
 
@@ -804,8 +936,36 @@ describe('useComposerMeta and ComposerMeta integration', () => {
       remoteLimits: p50Limits,
     })
     await vi.waitFor(() => expect(btn()).not.toBeNull())
-    expect(btn()!.textContent).toBe(`5h 60% left · ${when(AT_1420, NOW)}`)
+    expect(btn()!.textContent).toBe('40%')
+    expect(btn()!.querySelector('[data-pace-bar]')).not.toBeNull()
     expect(remoteApi.engine_call).toHaveBeenCalledWith('eng-p50', 'usage_limits', {})
     expect(remoteApi.engine_call).toHaveBeenCalledWith('eng-p50', 'usage_limits_refresh', { provider: 'agy' })
+  })
+
+  test('unknown window length renders fallback text with no pace bar or tick', async () => {
+    const limits: UsageLimits = {
+      generated_at_ms: NOW,
+      budgets: [],
+      providers: [
+        row('openai:oauth', 'openai', 'oauth', {
+          label: 'ChatGPT · Codex',
+          status: 'ok',
+          windows: [win('primary', 'Window', 0.42, AT_1420, null)],
+        }),
+      ],
+    }
+    await mountSession({
+      modelId: 'openai/gpt-5.4',
+      models: [model('openai', 'openai/gpt-5.4')],
+      logins: [login('openai')],
+      providers: [providerInfo('openai', false)],
+      limits,
+    })
+
+    const btn = () => host!.querySelector<HTMLButtonElement>('[data-meta="limit"]')
+    await vi.waitFor(() => expect(btn()).not.toBeNull())
+    expect(btn()!.textContent).toBe(`Window 42% · ${when(AT_1420, NOW)}`)
+    expect(btn()!.querySelector('[data-pace-bar]')).toBeNull()
+    expect(btn()!.querySelector('[data-pace-tick]')).toBeNull()
   })
 })

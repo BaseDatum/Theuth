@@ -34,6 +34,7 @@ real path. Everything below is relative to it.
 | `artifacts/` | files shown with `show` and apps published with `app` (`.openui`): content-addressed blobs (design docs 35, 46) | live |
 | `artifacts.sqlite` | the artifact index plus one row per app invocation (view, binding, status, result). Deleting it rebuilds nothing — the blobs it named are orphaned and swept at the next start | live |
 | `artifacts.owners/` | one OS-locked file per running harness on this data dir; an invocation row belongs to the owner that dispatched it, and only rows of a provably dead owner are recovered (as `unknown`, never retried) at the next open | live |
+| `typst/templates/` | saved Typst templates (`<name>.typ` + sibling assets) for `typst_render{template: "<name>"}`; `report`, `invoice` and `status` (each with a sample `<name>.json`) are written on first run and never overwritten (design doc 250) | every render |
 | `logs/theuth.log.<YYYY-MM-DD>` | the process log; `RUST_LOG=debug` for more | live |
 | `logs/secrets-external.log` | audit of external secrets (design 221 §11): reveals, writes, deletes, Sends, by connection and reference; never a value | live |
 | `token` | bearer for the JSON-RPC server | startup |
@@ -190,7 +191,9 @@ system prompt lists them; `load_skill` fetches a body; `add_skill` /
 `remove_skill` write local ones; `add_skill_repo` / `sync_skills` manage
 cloned repos (read-only). This file, `visualize` (drawing in replies,
 design doc 30), `pdf` (front matter, page breaks and Typst for `show`'s
-`.pdf` names, design doc 35), `loops`, `apps` (OpenUI Lang, the component
+`.pdf` names, design doc 35), `typst` (inline ```` ```typst ```` blocks,
+live `.typ` documents, `@theuth/slides` decks and `typst_render` data
+templates, design doc 250), `loops`, `apps` (OpenUI Lang, the component
 catalog and examples for `app`, design doc 46), and `decks` (collaborative
 live Decks with `json_render`/`openui`/`note`/strict-CSP `html`, sustained
 triggers, per-source mesh triggers, and per-Deck trust, design doc 229) are
@@ -229,13 +232,20 @@ binary-owned; all of them are rewritten on every start.
 - `show{path | content+name, title?, source?}` puts a file in front of the
   user as a card *in this chat* — rendered, openable, savable; a `.pdf` name
   compiles the markdown (or `source: typst`) in `content` and the result
-  includes a picture of page 1. Same name again is a new version. *show* =
-  in this chat; *message_user* = wherever the user is.
+  includes a picture of page 1; a `.typ` name is a live Typst document
+  (paged preview, PDF/PNG export; `@theuth/slides` makes it a deck). Same
+  name again is a new version. *show* = in this chat; *message_user* =
+  wherever the user is.
+- `typst_render{template, data?, dataFiles?, inputs?, out, name?}` renders a
+  Typst template (inline source, a `.typ` artifact, or a saved
+  `typst/templates/<name>.typ`) with `data` as `data.json` into a PDF/PNG/SVG
+  artifact — reports, invoices, status pages; routines call it on a schedule.
 - `render_visual{kind, source | source_path, format?, width?, scale?, appearance?, name?}`
-  renders `json-render`, `mermaid`, `openui`, `html`, or raw `svg` into PNG
-  and/or SVG files under this session's artifacts directory (`kind: "svg"` runs
-  headlessly; other kinds use the connected app) so you can attach `png_path`
-  via `message_user(files=[...])` or `show{path}`.
+  renders `json-render`, `mermaid`, `openui`, `typst`, `html`, or raw `svg`
+  into PNG and/or SVG files under this session's artifacts directory
+  (`kind: "svg"` and `"typst"` run headlessly; other kinds use the connected
+  app) so you can attach `png_path` via `message_user(files=[...])` or
+  `show{path}`.
 - SVG & image toolkit (Python runtime functions, `load_skill("svg-craft")`):
   `svg_build{spec, name?, optimize?}` builds clean SVGs from structured JSON
   (shapes, booleans, stroke-to-outline, outlined text, gradients, clips, OKLCH

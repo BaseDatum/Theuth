@@ -93,12 +93,14 @@ export type CodeKind =
   | { kind: 'surface'; code: string; lang?: 'model3d' } // any other catalog root or `model3d` fence: prose width
   | { kind: 'invalid'; code: string; error: string }
   | { kind: 'mermaid'; code: string }
+  | { kind: 'typst'; code: string } // 250 §4: typeset by the engine, prose width
   | { kind: 'code'; lang: string; text: string }
 
 export function classifyCode(block: Extract<DocBlock, { type: 'codeBlock' }>): CodeKind {
   const text = plainText(block.content)
   const lang = block.props.language
   if (lang === 'mermaid' || lang === 'mmd') return { kind: 'mermaid', code: text }
+  if (lang === 'typst' || lang === 'typ') return { kind: 'typst', code: text }
   if (lang === 'model3d') {
     const parsed = parseScene3dJson(text)
     if (!parsed.ok) {

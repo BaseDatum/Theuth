@@ -22,6 +22,7 @@ tools = { workspace = true }
 oauth = { workspace = true }
 secrets = { workspace = true }
 surface = { workspace = true }
+typeset = { workspace = true }  # 250 §4: ```typst fences validated natively in `check_fences`
 cursor = { workspace = true }
 tokio = { workspace = true, features = ["net"] }
 tokio-util = { workspace = true }

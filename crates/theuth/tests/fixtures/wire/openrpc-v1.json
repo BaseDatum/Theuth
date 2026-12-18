@@ -14531,6 +14531,11 @@
             "type": "string"
           },
           {
+            "const": "typst",
+            "description": "`typ`: a Typst document, compiled to SVG pages in the app (design doc 250 §3).",
+            "type": "string"
+          },
+          {
             "const": "file",
             "description": "Anything else: download only.",
             "type": "string"
@@ -14999,6 +15004,11 @@
           {
             "const": "scene",
             "description": "`scene3d`: a 3D data visualization scene spec (design doc 236 §8.1).",
+            "type": "string"
+          },
+          {
+            "const": "typst",
+            "description": "`typ`: a Typst document, compiled to SVG pages in the app (design doc 250 §3).",
             "type": "string"
           },
           {
@@ -87924,6 +87934,11 @@
             "type": "string"
           },
           {
+            "const": "typst",
+            "description": "`typ`: a Typst document, compiled to SVG pages in the app (design doc 250 §3).",
+            "type": "string"
+          },
+          {
             "const": "file",
             "description": "Anything else: download only.",
             "type": "string"
@@ -88616,6 +88631,11 @@
           {
             "const": "scene",
             "description": "`scene3d`: a 3D data visualization scene spec (design doc 236 §8.1).",
+            "type": "string"
+          },
+          {
+            "const": "typst",
+            "description": "`typ`: a Typst document, compiled to SVG pages in the app (design doc 250 §3).",
             "type": "string"
           },
           {
@@ -90498,6 +90518,11 @@
             "type": "string"
           },
           {
+            "const": "typst",
+            "description": "`typ`: a Typst document, compiled to SVG pages in the app (design doc 250 §3).",
+            "type": "string"
+          },
+          {
             "const": "file",
             "description": "Anything else: download only.",
             "type": "string"
@@ -91644,6 +91669,11 @@
           {
             "const": "scene",
             "description": "`scene3d`: a 3D data visualization scene spec (design doc 236 §8.1).",
+            "type": "string"
+          },
+          {
+            "const": "typst",
+            "description": "`typ`: a Typst document, compiled to SVG pages in the app (design doc 250 §3).",
             "type": "string"
           },
           {
@@ -148234,6 +148264,66 @@
         ],
         "type": "object"
       },
+      "method.netmon.output.ToolOutput": {
+        "description": "Result returned to the model. Errors are content, not `Err`: the model\nmust see them.",
+        "properties": {
+          "content": {
+            "description": "Text handed back to the model.",
+            "type": "string"
+          },
+          "files": {
+            "default": [],
+            "description": "Files handed to the model as image parts of the tool result (23 §5):\npaths, not bytes, like `files` on inputs (17 §2). Empty for most tools.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "is_error": {
+            "description": "Marks the output as a failure for providers that distinguish.",
+            "type": "boolean"
+          },
+          "structured": {
+            "description": "Machine-readable result (MCP `structuredContent`); `None` for text-only tools."
+          }
+        },
+        "required": [
+          "content",
+          "is_error",
+          "structured",
+          "files"
+        ],
+        "type": "object"
+      },
+      "method.netmon.receiver.ToolOutput": {
+        "description": "Result returned to the model. Errors are content, not `Err`: the model\nmust see them.",
+        "properties": {
+          "content": {
+            "description": "Text handed back to the model.",
+            "type": "string"
+          },
+          "files": {
+            "default": [],
+            "description": "Files handed to the model as image parts of the tool result (23 §5):\npaths, not bytes, like `files` on inputs (17 §2). Empty for most tools.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "is_error": {
+            "description": "Marks the output as a failure for providers that distinguish.",
+            "type": "boolean"
+          },
+          "structured": {
+            "description": "Machine-readable result (MCP `structuredContent`); `None` for text-only tools."
+          }
+        },
+        "required": [
+          "content",
+          "is_error"
+        ],
+        "type": "object"
+      },
       "method.nodes.input.EngineClass": {
         "description": "What kind of machine an engine runs on; feeds the stability score.",
         "oneOf": [
@@ -164521,6 +164611,11 @@
             "type": "string"
           },
           {
+            "const": "typst",
+            "description": "`typ`: a Typst document, compiled to SVG pages in the app (design doc 250 §3).",
+            "type": "string"
+          },
+          {
             "const": "file",
             "description": "Anything else: download only.",
             "type": "string"
@@ -167751,6 +167846,11 @@
           {
             "const": "scene",
             "description": "`scene3d`: a 3D data visualization scene spec (design doc 236 §8.1).",
+            "type": "string"
+          },
+          {
+            "const": "typst",
+            "description": "`typ`: a Typst document, compiled to SVG pages in the app (design doc 250 §3).",
             "type": "string"
           },
           {
@@ -191940,6 +192040,793 @@
           "risk",
           "direct",
           "returns"
+        ],
+        "type": "object"
+      },
+      "method.typst.input.Appearance": {
+        "description": "Light or dark UI.",
+        "oneOf": [
+          {
+            "const": "light",
+            "description": "Light UI.",
+            "type": "string"
+          },
+          {
+            "const": "dark",
+            "description": "Dark UI.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.typst.input.ExportFormat": {
+        "description": "Export target.",
+        "oneOf": [
+          {
+            "const": "pdf",
+            "description": "One PDF.",
+            "type": "string"
+          },
+          {
+            "const": "png",
+            "description": "One PNG per page.",
+            "type": "string"
+          },
+          {
+            "const": "svg",
+            "description": "One SVG per page.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.typst.input.Layout": {
+        "description": "Page geometry.",
+        "oneOf": [
+          {
+            "const": "inline",
+            "description": "Page sized to the content, 4pt margin, transparent: for chat fences.",
+            "type": "string"
+          },
+          {
+            "const": "paged",
+            "description": "Typst's default pages (A4) unless the source sets its own.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.typst.input.Theme": {
+        "description": "Colours and fonts injected as a preamble and as `@theuth/theme:0.1.0`.",
+        "properties": {
+          "accent": {
+            "description": "Links.",
+            "type": "string"
+          },
+          "appearance": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.typst.input.Appearance"
+              }
+            ],
+            "description": "Picks `@theuth/theme`'s `appearance`."
+          },
+          "bg": {
+            "description": "Page fill (paged layout; inline pages stay transparent).",
+            "type": "string"
+          },
+          "fg": {
+            "description": "Text colour, `#rrggbb`; anything that is not a hex colour renders black.",
+            "type": "string"
+          },
+          "font": {
+            "description": "Body font families, a CSS-style comma list (`Inter, \"Helvetica Neue\"`); falls back to Libertinus Serif.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "monoFont": {
+            "description": "`raw` font families, a comma list like `font`; falls back to DejaVu Sans Mono.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "muted": {
+            "description": "Table strokes and secondary text.",
+            "type": "string"
+          },
+          "sizePt": {
+            "description": "Body size in pt; Typst's default (11) when absent.",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "appearance",
+          "fg",
+          "bg",
+          "accent",
+          "muted"
+        ],
+        "type": "object"
+      },
+      "method.typst.input.VirtualFile": {
+        "description": "An extra file visible to the source at `path` (e.g. `data.json`); `text` wins over `base64`.",
+        "properties": {
+          "base64": {
+            "description": "Binary content, standard base64.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Project path, `data.json` or `/data.json`.",
+            "type": "string"
+          },
+          "text": {
+            "description": "UTF-8 content.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "method.typst.output.CompileOutput": {
+        "description": "The result of a compile.",
+        "properties": {
+          "cached": {
+            "description": "Served from the LRU cache.",
+            "type": "boolean"
+          },
+          "diagnostics": {
+            "description": "Errors (when `!ok`) and warnings.",
+            "items": {
+              "$ref": "#/components/schemas/method.typst.output.Diag"
+            },
+            "type": "array"
+          },
+          "key": {
+            "description": "`sha256(source|layout|theme|inputs|files|root)`, hex.",
+            "type": "string"
+          },
+          "millis": {
+            "description": "Compile (or cache lookup) time.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notes": {
+            "description": "Presenter notes in document order.",
+            "items": {
+              "$ref": "#/components/schemas/method.typst.output.Note"
+            },
+            "type": "array"
+          },
+          "ok": {
+            "description": "The document compiled; `pages` is empty otherwise.",
+            "type": "boolean"
+          },
+          "pages": {
+            "description": "Rendered pages in order.",
+            "items": {
+              "$ref": "#/components/schemas/method.typst.output.Page"
+            },
+            "type": "array"
+          },
+          "slides": {
+            "description": "The document is a deck (`<theuth-slides>` metadata, emitted by `@theuth/slides`).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "ok",
+          "pages",
+          "diagnostics",
+          "notes",
+          "slides",
+          "cached",
+          "millis"
+        ],
+        "type": "object"
+      },
+      "method.typst.output.Diag": {
+        "description": "A compile error or warning.",
+        "properties": {
+          "col": {
+            "description": "1-based column (characters) of the start.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "endCol": {
+            "description": "1-based column of the end.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "endLine": {
+            "description": "1-based line of the end.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "file": {
+            "description": "`None` = the main source; else a project path (`chapter.typ`), `@ns/name:ver/path` for a\npackage, or `theme preamble`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hints": {
+            "description": "Typst's hints (`did you mean …`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "line": {
+            "description": "1-based, in `file`'s text; 0 when the error has no location.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "message": {
+            "description": "Typst's message.",
+            "type": "string"
+          },
+          "severity": {
+            "description": "`\"error\"` | `\"warning\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "severity",
+          "message",
+          "hints",
+          "file",
+          "line",
+          "col",
+          "endLine",
+          "endCol"
+        ],
+        "type": "object"
+      },
+      "method.typst.output.Note": {
+        "description": "A presenter note (`#note[…]` in `@theuth/slides`).",
+        "properties": {
+          "page": {
+            "description": "0-based page index.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "Plain text of the note.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "page",
+          "text"
+        ],
+        "type": "object"
+      },
+      "method.typst.output.Page": {
+        "description": "A rendered page.",
+        "properties": {
+          "hash": {
+            "description": "Content hash of the laid-out page: equal hash = identical SVG.",
+            "type": "string"
+          },
+          "heightPt": {
+            "description": "Page height in pt.",
+            "format": "double",
+            "type": "number"
+          },
+          "index": {
+            "description": "0-based.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "svg": {
+            "description": "Standalone SVG; `\"\"` when a session update knows the client already has this hash.",
+            "type": "string"
+          },
+          "widthPt": {
+            "description": "Page width in pt.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "index",
+          "hash",
+          "widthPt",
+          "heightPt",
+          "svg"
+        ],
+        "type": "object"
+      },
+      "method.typst.output.TypstDocOpened": {
+        "description": "`typst_doc_open` result.",
+        "properties": {
+          "artifact": {
+            "description": "The artifact id opened (the latest version of its name).",
+            "type": "string"
+          },
+          "name": {
+            "description": "Artifact name (`report.typ`).",
+            "type": "string"
+          },
+          "output": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.typst.output.CompileOutput"
+              }
+            ],
+            "description": "First compile, full SVGs."
+          },
+          "session": {
+            "description": "Session id for update/save/jump/export/close.",
+            "type": "string"
+          },
+          "source": {
+            "description": "The Typst source.",
+            "type": "string"
+          },
+          "version": {
+            "description": "That artifact's version.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session",
+          "artifact",
+          "version",
+          "name",
+          "source",
+          "output"
+        ],
+        "type": "object"
+      },
+      "method.typst.output.TypstDocSaved": {
+        "description": "`typst_doc_save` result: the new artifact version.",
+        "properties": {
+          "artifact": {
+            "description": "New artifact id.",
+            "type": "string"
+          },
+          "version": {
+            "description": "New version number.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "artifact",
+          "version"
+        ],
+        "type": "object"
+      },
+      "method.typst.output.TypstExported": {
+        "description": "`typst_export` result.",
+        "properties": {
+          "artifact": {
+            "description": "The first stored artifact's id (PNG/SVG store one artifact per page).",
+            "type": "string"
+          },
+          "name": {
+            "description": "Its name.",
+            "type": "string"
+          },
+          "paths": {
+            "description": "Engine-local files, one per stored artifact.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "artifact",
+          "name",
+          "paths"
+        ],
+        "type": "object"
+      },
+      "method.typst.output.TypstJump": {
+        "description": "`typst_doc_jump` result: 1-based position in the source.",
+        "properties": {
+          "col": {
+            "description": "1-based column.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "line": {
+            "description": "1-based line.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "line",
+          "col"
+        ],
+        "type": "object"
+      },
+      "method.typst.output.TypstRendered": {
+        "description": "`typst_render` result.",
+        "properties": {
+          "artifact": {
+            "description": "The first stored artifact's id; empty when the template did not compile.",
+            "type": "string"
+          },
+          "diagnostics": {
+            "description": "Compile errors and warnings, located in the template.",
+            "items": {
+              "$ref": "#/components/schemas/method.typst.output.Diag"
+            },
+            "type": "array"
+          },
+          "pages": {
+            "description": "Page count.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "paths": {
+            "description": "Engine-local files of the output.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "artifact",
+          "paths",
+          "pages",
+          "diagnostics"
+        ],
+        "type": "object"
+      },
+      "method.typst.receiver.CompileOutput": {
+        "description": "The result of a compile.",
+        "properties": {
+          "cached": {
+            "description": "Served from the LRU cache.",
+            "type": "boolean"
+          },
+          "diagnostics": {
+            "description": "Errors (when `!ok`) and warnings.",
+            "items": {
+              "$ref": "#/components/schemas/method.typst.receiver.Diag"
+            },
+            "type": "array"
+          },
+          "key": {
+            "description": "`sha256(source|layout|theme|inputs|files|root)`, hex.",
+            "type": "string"
+          },
+          "millis": {
+            "description": "Compile (or cache lookup) time.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notes": {
+            "description": "Presenter notes in document order.",
+            "items": {
+              "$ref": "#/components/schemas/method.typst.receiver.Note"
+            },
+            "type": "array"
+          },
+          "ok": {
+            "description": "The document compiled; `pages` is empty otherwise.",
+            "type": "boolean"
+          },
+          "pages": {
+            "description": "Rendered pages in order.",
+            "items": {
+              "$ref": "#/components/schemas/method.typst.receiver.Page"
+            },
+            "type": "array"
+          },
+          "slides": {
+            "description": "The document is a deck (`<theuth-slides>` metadata, emitted by `@theuth/slides`).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "ok",
+          "pages",
+          "diagnostics",
+          "notes",
+          "slides",
+          "cached",
+          "millis"
+        ],
+        "type": "object"
+      },
+      "method.typst.receiver.Diag": {
+        "description": "A compile error or warning.",
+        "properties": {
+          "col": {
+            "description": "1-based column (characters) of the start.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "endCol": {
+            "description": "1-based column of the end.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "endLine": {
+            "description": "1-based line of the end.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "file": {
+            "description": "`None` = the main source; else a project path (`chapter.typ`), `@ns/name:ver/path` for a\npackage, or `theme preamble`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hints": {
+            "description": "Typst's hints (`did you mean …`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "line": {
+            "description": "1-based, in `file`'s text; 0 when the error has no location.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "message": {
+            "description": "Typst's message.",
+            "type": "string"
+          },
+          "severity": {
+            "description": "`\"error\"` | `\"warning\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "severity",
+          "message",
+          "hints",
+          "line",
+          "col",
+          "endLine",
+          "endCol"
+        ],
+        "type": "object"
+      },
+      "method.typst.receiver.Note": {
+        "description": "A presenter note (`#note[…]` in `@theuth/slides`).",
+        "properties": {
+          "page": {
+            "description": "0-based page index.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "Plain text of the note.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "page",
+          "text"
+        ],
+        "type": "object"
+      },
+      "method.typst.receiver.Page": {
+        "description": "A rendered page.",
+        "properties": {
+          "hash": {
+            "description": "Content hash of the laid-out page: equal hash = identical SVG.",
+            "type": "string"
+          },
+          "heightPt": {
+            "description": "Page height in pt.",
+            "format": "double",
+            "type": "number"
+          },
+          "index": {
+            "description": "0-based.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "svg": {
+            "description": "Standalone SVG; `\"\"` when a session update knows the client already has this hash.",
+            "type": "string"
+          },
+          "widthPt": {
+            "description": "Page width in pt.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "index",
+          "hash",
+          "widthPt",
+          "heightPt",
+          "svg"
+        ],
+        "type": "object"
+      },
+      "method.typst.receiver.TypstDocOpened": {
+        "description": "`typst_doc_open` result.",
+        "properties": {
+          "artifact": {
+            "description": "The artifact id opened (the latest version of its name).",
+            "type": "string"
+          },
+          "name": {
+            "description": "Artifact name (`report.typ`).",
+            "type": "string"
+          },
+          "output": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.typst.receiver.CompileOutput"
+              }
+            ],
+            "description": "First compile, full SVGs."
+          },
+          "session": {
+            "description": "Session id for update/save/jump/export/close.",
+            "type": "string"
+          },
+          "source": {
+            "description": "The Typst source.",
+            "type": "string"
+          },
+          "version": {
+            "description": "That artifact's version.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session",
+          "artifact",
+          "version",
+          "name",
+          "source",
+          "output"
+        ],
+        "type": "object"
+      },
+      "method.typst.receiver.TypstDocSaved": {
+        "description": "`typst_doc_save` result: the new artifact version.",
+        "properties": {
+          "artifact": {
+            "description": "New artifact id.",
+            "type": "string"
+          },
+          "version": {
+            "description": "New version number.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "artifact",
+          "version"
+        ],
+        "type": "object"
+      },
+      "method.typst.receiver.TypstExported": {
+        "description": "`typst_export` result.",
+        "properties": {
+          "artifact": {
+            "description": "The first stored artifact's id (PNG/SVG store one artifact per page).",
+            "type": "string"
+          },
+          "name": {
+            "description": "Its name.",
+            "type": "string"
+          },
+          "paths": {
+            "description": "Engine-local files, one per stored artifact.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "artifact",
+          "name",
+          "paths"
+        ],
+        "type": "object"
+      },
+      "method.typst.receiver.TypstJump": {
+        "description": "`typst_doc_jump` result: 1-based position in the source.",
+        "properties": {
+          "col": {
+            "description": "1-based column.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "line": {
+            "description": "1-based line.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "line",
+          "col"
+        ],
+        "type": "object"
+      },
+      "method.typst.receiver.TypstRendered": {
+        "description": "`typst_render` result.",
+        "properties": {
+          "artifact": {
+            "description": "The first stored artifact's id; empty when the template did not compile.",
+            "type": "string"
+          },
+          "diagnostics": {
+            "description": "Compile errors and warnings, located in the template.",
+            "items": {
+              "$ref": "#/components/schemas/method.typst.receiver.Diag"
+            },
+            "type": "array"
+          },
+          "pages": {
+            "description": "Page count.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "paths": {
+            "description": "Engine-local files of the output.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "artifact",
+          "paths",
+          "pages",
+          "diagnostics"
         ],
         "type": "object"
       },
@@ -216428,6 +217315,38 @@
       "x-theuth-owner": "document"
     },
     {
+      "name": "netmon_call",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "tool",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "args",
+          "required": true,
+          "schema": true,
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.netmon.output.ToolOutput"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.netmon.receiver.ToolOutput"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "netmon"
+    },
+    {
       "name": "new_item_defaults",
       "paramStructure": "by-position",
       "params": [
@@ -229533,6 +230452,436 @@
       "x-theuth-owner": "talk"
     },
     {
+      "name": "typst_compile",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "source",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "layout",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.typst.input.Layout"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "theme",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.typst.input.Theme"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "inputs",
+          "required": false,
+          "schema": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "files",
+          "required": false,
+          "schema": {
+            "items": {
+              "$ref": "#/components/schemas/method.typst.input.VirtualFile"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.typst.output.CompileOutput"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.typst.receiver.CompileOutput"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "typst"
+    },
+    {
+      "name": "typst_doc_close",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "typst"
+    },
+    {
+      "name": "typst_doc_jump",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "page",
+          "required": true,
+          "schema": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "xPt",
+          "required": true,
+          "schema": {
+            "format": "double",
+            "type": "number"
+          },
+          "x-theuth-aliases": [
+            "x_pt"
+          ]
+        },
+        {
+          "name": "yPt",
+          "required": true,
+          "schema": {
+            "format": "double",
+            "type": "number"
+          },
+          "x-theuth-aliases": [
+            "y_pt"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/method.typst.output.TypstJump"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "x-theuth-receiverSchema": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/method.typst.receiver.TypstJump"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "typst"
+    },
+    {
+      "name": "typst_doc_open",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "artifact",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "theme",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.typst.input.Theme"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.typst.output.TypstDocOpened"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.typst.receiver.TypstDocOpened"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "typst"
+    },
+    {
+      "name": "typst_doc_save",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.typst.output.TypstDocSaved"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.typst.receiver.TypstDocSaved"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "typst"
+    },
+    {
+      "name": "typst_doc_update",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "source",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.typst.output.CompileOutput"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.typst.receiver.CompileOutput"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "typst"
+    },
+    {
+      "name": "typst_export",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "source",
+          "required": true,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "format",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.typst.input.ExportFormat"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "page",
+          "required": false,
+          "schema": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "scale",
+          "required": false,
+          "schema": {
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.typst.output.TypstExported"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.typst.receiver.TypstExported"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "typst"
+    },
+    {
+      "name": "typst_render",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "template",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "data",
+          "required": true,
+          "schema": true,
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "dataFiles",
+          "required": true,
+          "schema": {
+            "items": {
+              "$ref": "#/components/schemas/method.typst.input.VirtualFile"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "data_files"
+          ]
+        },
+        {
+          "name": "inputs",
+          "required": true,
+          "schema": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "out",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.typst.input.ExportFormat"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "name",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.typst.output.TypstRendered"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.typst.receiver.TypstRendered"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "typst"
+    },
+    {
       "name": "unarchive_environment",
       "paramStructure": "by-position",
       "params": [
@@ -233813,6 +235162,7 @@
       "mail",
       "meeting",
       "mesh",
+      "netmon",
       "nodes",
       "plugins",
       "replica",

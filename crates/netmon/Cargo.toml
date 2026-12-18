@@ -1,0 +1,68 @@
+[package]
+name = "netmon"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Engine plugin (design 251): network monitoring as native tools — net_status, net_connections, net_usage, net_dns, net_lookup, net_new, net_lists, net_capture, net_flows, net_watch"
+
+# Lanes add third-party dependencies here only, with an exact `=x.y.z` pin (251 A3).
+[dependencies]
+runtime = { workspace = true }
+tools = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+# lane core: store, time, `engine` forwarding (251 C5) over the mesh like `engine_logs`.
+agent = { workspace = true }
+chrono = { workspace = true }
+jsonrpsee = { workspace = true }
+platform = { workspace = true }
+rpc-core = { workspace = true }
+rpc-core-macros = { workspace = true }
+rusqlite = "=0.38.0"
+tokio-util = { workspace = true }
+# Lane enrich (251 L3): HTTP for DB-IP / list downloads, mmdb reader, CIDR parsing, OS resolver.
+dns-lookup = "=4.0.2"
+flate2 = { workspace = true }
+hex = { workspace = true }
+ipnet = "=2.12.2"
+maxminddb = { version = "=0.34.0", features = ["mmap"] }
+reqwest = { workspace = true }
+sha2 = { workspace = true }
+# The helper wire protocol (251 C4): the Windows DNS-Client parser reads its `kind 3` Records.
+netcap-proto = { workspace = true }
+# Public Suffix List for registrable domains (lane dns); crate MIT OR Apache-2.0, list data MPL-2.0.
+psl = "=2.1.246"
+
+# Lane observe: libproc / sysctl (macOS) and /proc + sock_diag netlink (Linux) syscalls.
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+# Lane `win`: connection table, interface counters, process names, DNS-Client event log (windows-sys, the
+# workspace's version) and the DNS client cache through WMI (`wmi`, already in the lockfile via netwatch).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_EventLog",
+    "Win32_System_Threading",
+] }
+wmi = { version = "=0.18.4", default-features = false }
+
+[dev-dependencies]
+figment = { workspace = true }
+surface = { workspace = true }
+tempfile = "3"
+replica = { workspace = true }
+
+[lints]
+workspace = true

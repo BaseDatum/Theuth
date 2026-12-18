@@ -2,11 +2,11 @@
 // fence index the engine issues names the fence the transcript draws. A fence opens on a line that starts (no indent)
 // with three or more backticks or tildes immediately followed by its info string (a backtick opener's info holds no
 // backtick). It closes at the next line made of the same character, at least as many, then only whitespace; an unclosed
-// fence runs to the end of the text. Only info strings exactly `json-render`, `openui` or `mermaid` (trailing whitespace
-// aside) are surface fences and counted. Every other fence (```rust, a bare ```) is skipped whole: a surface-looking
-// line inside it is content. `\r\n` line ends are accepted.
+// fence runs to the end of the text. Only info strings exactly `json-render`, `openui`, `mermaid` or `typst` (trailing
+// whitespace aside) are surface fences and counted. Every other fence (```rust, a bare ```) is skipped whole: a
+// surface-looking line inside it is content. `\r\n` line ends are accepted.
 
-export type SurfaceLanguage = 'json-render' | 'openui' | 'mermaid'
+export type SurfaceLanguage = 'json-render' | 'openui' | 'mermaid' | 'typst'
 
 /** One surface fence: its language and its body (the text between the fence lines, as the engine slices it). */
 export type SurfaceFence = { language: SurfaceLanguage; body: string }
@@ -14,12 +14,13 @@ export type SurfaceFence = { language: SurfaceLanguage; body: string }
 /** One surface fence with its span in the source text (`start` = opening fence line start, `end` = after closing fence line or `text.length`). */
 export type SurfaceFenceSpan = SurfaceFence & { start: number; end: number; closed: boolean }
 
-const SURFACE: readonly SurfaceLanguage[] = ['json-render', 'openui', 'mermaid']
+const SURFACE: readonly SurfaceLanguage[] = ['json-render', 'openui', 'mermaid', 'typst']
 
 const PLACEHOLDER: Record<SurfaceLanguage, string> = {
   'json-render': '◌ diagram omitted',
   mermaid: '◌ diagram omitted',
   openui: '◌ interactive view omitted',
+  typst: '◌ typeset block omitted',
 }
 
 const isSurface = (info: string): info is SurfaceLanguage => (SURFACE as readonly string[]).includes(info)
@@ -95,7 +96,7 @@ export function surfaceFences(text: string): SurfaceFence[] {
 }
 
 /**
- * Replace each surface fence (`json-render`, `mermaid`, `openui`) with a short single-line placeholder,
+ * Replace each surface fence (`json-render`, `mermaid`, `openui`, `typst`) with a short single-line placeholder,
  * collapse 3+ consecutive newlines around replacements to a blank line, drop a trailing incomplete surface
  * fence opener at EOF (with no newline after it), and trim the result. Non-surface fences stay untouched.
  */

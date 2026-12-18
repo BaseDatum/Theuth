@@ -500,6 +500,9 @@ async fn boot_engine(
         // 224 §16.12: cloud nodes from the phone (no mesh here: they form their own mesh and the
         // app pairs with them over the relay). Kubernetes is compiled out (no kubectl on iOS).
         Box::new(cloudnodes::CloudPlugin),
+        // 251: net_* tools answer `ios_unavailable` here (no socket tables or resolver logs on iOS); the model
+        // asks a Mac/Windows/Linux engine through their `engine` argument instead.
+        Box::new(netmon::NetmonPlugin),
         // 247: Apple on-device SpeechAnalyzer STT (default on iOS, zero downloaded speech models).
         Box::new(crate::ios_voice::IosVoicePlugin),
         Box::new(IosSearchToolsPlugin),

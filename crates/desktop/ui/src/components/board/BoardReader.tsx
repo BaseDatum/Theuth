@@ -12,6 +12,7 @@ import { useStore } from 'zustand'
 import { CitationLink } from '@/components/chat/Citations'
 import { TaskKeyText } from '@/components/chat/TaskKeyText'
 import { MermaidFence } from '@/components/chat/Mermaid'
+import { TypstFence } from '@/components/chat/TypstBlock'
 import { Model3dFence } from '@/components/chat/Model3dFence'
 import { Excerpt, type ExcerptProps } from '@/components/chat/surface/Excerpt'
 import { FenceFallback, LazyJsonRenderFence as JsonRenderFence } from '@/components/chat/surface/FenceContext'
@@ -385,6 +386,12 @@ function CodeBlock({ block }: { block: Extract<DocBlock, { type: 'codeBlock' }> 
       return (
         <div className="board-block board-wide" data-block={block.id} {...rise}>
           <MermaidFence code={c.code} isIncomplete={false} language="mermaid" />
+        </div>
+      )
+    case 'typst':
+      return (
+        <div className="board-block" data-block={block.id} {...rise}>
+          <TypstFence code={c.code} isIncomplete={false} language="typst" />
         </div>
       )
     case 'code':

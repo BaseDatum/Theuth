@@ -1,0 +1,272 @@
+[
+    {
+        "Entry":  "example.com",
+        "Name":  "example.com",
+        "Type":  16,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  235,
+        "DataLength":  16,
+        "Data":  ""
+    },
+    {
+        "Entry":  "example.com",
+        "Name":  "example.com",
+        "Type":  16,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  235,
+        "DataLength":  16,
+        "Data":  ""
+    },
+    {
+        "Entry":  "example.com",
+        "Name":  "example.com",
+        "Type":  1,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  76,
+        "DataLength":  4,
+        "Data":  "172.66.147.243"
+    },
+    {
+        "Entry":  "example.com",
+        "Name":  "example.com",
+        "Type":  1,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  76,
+        "DataLength":  4,
+        "Data":  "104.20.23.154"
+    },
+    {
+        "Entry":  "example.com",
+        "Name":  "example.com",
+        "Type":  28,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  76,
+        "DataLength":  16,
+        "Data":  "2606:4700:10::ac42:93f3"
+    },
+    {
+        "Entry":  "example.com",
+        "Name":  "example.com",
+        "Type":  28,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  76,
+        "DataLength":  16,
+        "Data":  "2606:4700:10::6814:179a"
+    },
+    {
+        "Entry":  "release-assets.githubusercontent.com",
+        "Name":  "release-assets.githubusercontent.com",
+        "Type":  1,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  3551,
+        "DataLength":  4,
+        "Data":  "185.199.109.133"
+    },
+    {
+        "Entry":  "release-assets.githubusercontent.com",
+        "Name":  "release-assets.githubusercontent.com",
+        "Type":  1,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  3551,
+        "DataLength":  4,
+        "Data":  "185.199.110.133"
+    },
+    {
+        "Entry":  "release-assets.githubusercontent.com",
+        "Name":  "release-assets.githubusercontent.com",
+        "Type":  1,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  3551,
+        "DataLength":  4,
+        "Data":  "185.199.111.133"
+    },
+    {
+        "Entry":  "release-assets.githubusercontent.com",
+        "Name":  "release-assets.githubusercontent.com",
+        "Type":  1,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  3551,
+        "DataLength":  4,
+        "Data":  "185.199.108.133"
+    },
+    {
+        "Entry":  "P50.mshome.net",
+        "Name":  "P50.mshome.net",
+        "Type":  28,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  390021,
+        "DataLength":  16,
+        "Data":  "::"
+    },
+    {
+        "Entry":  "P50.mshome.net",
+        "Name":  "P50.mshome.net",
+        "Type":  1,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  390021,
+        "DataLength":  4,
+        "Data":  "172.18.208.1"
+    },
+    {
+        "Entry":  "github.com",
+        "Name":  "github.com",
+        "Type":  28,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  4,
+        "DataLength":  16,
+        "Data":  "::"
+    },
+    {
+        "Entry":  "github.com",
+        "Name":  "github.com",
+        "Type":  15,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  278,
+        "DataLength":  16,
+        "Data":  "github-com.mail.protection.outlook.com 0"
+    },
+    {
+        "Entry":  "example.org",
+        "Name":  "example.org",
+        "Type":  28,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  150,
+        "DataLength":  16,
+        "Data":  "2606:4700:10::6814:1a88"
+    },
+    {
+        "Entry":  "example.org",
+        "Name":  "example.org",
+        "Type":  28,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  150,
+        "DataLength":  16,
+        "Data":  "2606:4700:10::ac42:9ded"
+    },
+    {
+        "Entry":  "1.208.18.172.in-addr.arpa.",
+        "Name":  "1.208.18.172.in-addr.arpa.",
+        "Type":  12,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  390021,
+        "DataLength":  8,
+        "Data":  "P50.mshome.net"
+    },
+    {
+        "Entry":  "daily-cloudcode-pa.googleapis.com",
+        "Name":  "daily-cloudcode-pa.googleapis.com",
+        "Type":  1,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  8,
+        "DataLength":  4,
+        "Data":  "172.217.118.4"
+    },
+    {
+        "Entry":  "daily-cloudcode-pa.googleapis.com",
+        "Name":  "daily-cloudcode-pa.googleapis.com",
+        "Type":  1,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  8,
+        "DataLength":  4,
+        "Data":  "172.217.116.4"
+    },
+    {
+        "Entry":  "daily-cloudcode-pa.googleapis.com",
+        "Name":  "daily-cloudcode-pa.googleapis.com",
+        "Type":  1,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  8,
+        "DataLength":  4,
+        "Data":  "172.217.114.4"
+    },
+    {
+        "Entry":  "daily-cloudcode-pa.googleapis.com",
+        "Name":  "daily-cloudcode-pa.googleapis.com",
+        "Type":  1,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  8,
+        "DataLength":  4,
+        "Data":  "172.217.112.4"
+    },
+    {
+        "Entry":  "daily-cloudcode-pa.googleapis.com",
+        "Name":  "daily-cloudcode-pa.googleapis.com",
+        "Type":  1,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  8,
+        "DataLength":  4,
+        "Data":  "172.217.113.4"
+    },
+    {
+        "Entry":  "daily-cloudcode-pa.googleapis.com",
+        "Name":  "daily-cloudcode-pa.googleapis.com",
+        "Type":  1,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  8,
+        "DataLength":  4,
+        "Data":  "172.217.117.4"
+    },
+    {
+        "Entry":  "daily-cloudcode-pa.googleapis.com",
+        "Name":  "daily-cloudcode-pa.googleapis.com",
+        "Type":  1,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  8,
+        "DataLength":  4,
+        "Data":  "172.217.119.4"
+    },
+    {
+        "Entry":  "daily-cloudcode-pa.googleapis.com",
+        "Name":  "daily-cloudcode-pa.googleapis.com",
+        "Type":  1,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  8,
+        "DataLength":  4,
+        "Data":  "172.217.115.4"
+    },
+    {
+        "Entry":  "ipv4only.arpa",
+        "Name":  "ipv4only.arpa",
+        "Type":  28,
+        "Status":  0,
+        "Section":  1,
+        "TimeToLive":  4,
+        "DataLength":  16,
+        "Data":  "::"
+    },
+    {
+        "Entry":  "ipv4only.arpa",
+        "Name":  "ipv4only.arpa",
+        "Type":  6,
+        "Status":  0,
+        "Section":  2,
+        "TimeToLive":  4,
+        "DataLength":  40,
+        "Data":  "sns.dns.icann.org noc.dns.icann.org 2026120300 7200 3600 604800 3600"
+    }
+]

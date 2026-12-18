@@ -55,11 +55,13 @@ export const LOCAL_NAME =
 const LOCAL_ROW: Engine = { id: LOCAL, name: LOCAL_NAME, relayHost: '', secure: false, pairedAt: 0, lastSeen: 0, order: -1, kind: 'engine' }
 
 /** The on-disk record in IndexedDB store `harnesses`, key `state`: the field keeps its pre-rename name so existing installs hydrate. */
-type Persisted = { harnesses: Engine[]; active: string }
+type Persisted = { harnesses: Engine[]; active: string; lastMesh?: string | null }
 
 type EnginesStore = {
   engines: Engine[]
   active: string
+  /** Last paired mesh selected as `active`; preserved when switching to `LOCAL` so on-device chats keep its mesh context. */
+  lastMesh: string | null
   presence: Record<string, Presence>
   /** Per link engine, what its socket last saw (`lib/link-status`); the UI names the failure from it. */
   link: Record<string, LinkState>
@@ -114,6 +116,7 @@ const byOrder = (hs: Engine[]) => engineTree(hs).map((r) => r.engine)
 export const useEngines = create<EnginesStore>()((set) => ({
   engines: [],
   active: LOCAL,
+  lastMesh: null,
   presence: {},
   link: {},
   pairError: {},
@@ -128,7 +131,8 @@ export const useEngines = create<EnginesStore>()((set) => ({
       const { [id]: __, ...pairError } = s.pairError
       const { [id]: ___, ...link } = s.link
       const active = s.active === id ? (hasLocal() ? LOCAL : (engines[0]?.id ?? LOCAL)) : s.active
-      return { engines, presence, pairError, link, active }
+      const lastMesh = s.lastMesh === id ? null : s.lastMesh
+      return { engines, presence, pairError, link, active, lastMesh }
     }),
   rename: (id, name) => set((s) => ({ engines: s.engines.map((x) => (x.id === id ? { ...x, name } : x)) })),
   setParent: (id, parent) =>
@@ -137,7 +141,11 @@ export const useEngines = create<EnginesStore>()((set) => ({
         ? { engines: byOrder(s.engines.map((x) => (x.id === id ? { ...x, parent } : x))) }
         : s,
     ),
-  setActive: (active) => set({ active }),
+  setActive: (active) =>
+    set((s) => {
+      const isPairedMesh = s.engines.some((h) => h.id === active && h.kind === 'mesh' && h.pairedAt > 0)
+      return isPairedMesh ? { active, lastMesh: active } : { active }
+    }),
   reorder: (ids) =>
     set((s) => ({ engines: byOrder(s.engines.map((x) => ({ ...x, order: ids.indexOf(x.id) < 0 ? ids.length : ids.indexOf(x.id) }))) })),
   setPresence: (id, p) => set((s) => (s.presence[id] === p ? s : { presence: { ...s.presence, [id]: p } })),
@@ -187,10 +195,17 @@ export function hydrateEngines(): Promise<void> {
     if ((active === LOCAL && !hasLocal()) || (active !== LOCAL && !engines.some((h) => h.id === active))) {
       active = hasLocal() ? LOCAL : (engines[0]?.id ?? LOCAL)
     }
-    useEngines.setState({ engines, active, hydrated: true })
+    const storedLastMesh = stored?.lastMesh ?? null
+    const lastMesh =
+      storedLastMesh && engines.some((h) => h.id === storedLastMesh && h.kind === 'mesh' && h.pairedAt > 0)
+        ? storedLastMesh
+        : engines.some((h) => h.id === active && h.kind === 'mesh' && h.pairedAt > 0)
+          ? active
+          : null
+    useEngines.setState({ engines, active, lastMesh, hydrated: true })
     useEngines.subscribe((s, prev) => {
-      if (s.engines !== prev.engines || s.active !== prev.active) {
-        void idbPut('harnesses', 'state', { harnesses: s.engines, active: s.active } satisfies Persisted)
+      if (s.engines !== prev.engines || s.active !== prev.active || s.lastMesh !== prev.lastMesh) {
+        void idbPut('harnesses', 'state', { harnesses: s.engines, active: s.active, lastMesh: s.lastMesh } satisfies Persisted)
       }
     })
   })()

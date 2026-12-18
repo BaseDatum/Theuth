@@ -1,0 +1,36 @@
+{
+  "number": "INV-2026-0142",
+  "issued": "2026-12-01",
+  "due": "2026-12-31",
+  "currency": "EUR",
+  "symbol": "€",
+  "seller": {
+    "name": "Lumen Studio GmbH",
+    "address": ["Torstraße 112", "10119 Berlin", "Germany"],
+    "email": "billing@lumen.studio",
+    "taxId": "DE 312 456 789"
+  },
+  "buyer": {
+    "name": "Northwind Analytics Ltd",
+    "attention": "Accounts Payable",
+    "address": ["14 Harbour Street", "Dublin D02 X285", "Ireland"],
+    "taxId": "IE 9876543 W"
+  },
+  "taxRate": 0.19,
+  "items": [
+    { "description": "Product design sprint", "detail": "Discovery workshop, flows and prototype (5 days)", "quantity": 5, "unit": "day", "price": 1150 },
+    { "description": "Design system audit", "detail": "Component inventory and accessibility review", "quantity": 1, "unit": "fixed", "price": 2400 },
+    { "description": "Front-end implementation", "quantity": 38.5, "unit": "h", "price": 95 },
+    { "description": "Usability testing sessions", "detail": "Recruiting and moderation, 6 participants", "quantity": 6, "unit": "session", "price": 180 },
+    { "description": "Licensed typefaces", "detail": "Pass-through at cost, not taxed", "quantity": 1, "unit": "licence", "price": 640, "taxRate": 0 }
+  ],
+  "discount": { "label": "Returning client discount", "rate": 0.05 },
+  "payment": {
+    "terms": "Payable within 30 days of the invoice date.",
+    "bank": "Berliner Volksbank",
+    "iban": "DE89 3704 0044 0532 0130 00",
+    "bic": "BEVODEBB",
+    "reference": "INV-2026-0142"
+  },
+  "notes": "Thank you for working with us. Questions about this invoice: billing@lumen.studio."
+}

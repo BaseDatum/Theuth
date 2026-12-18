@@ -1680,8 +1680,9 @@ const HARNESS_SKILL: &str = include_str!("../harness.md");
 /// `skills/pdf.md`, `skills/loops.md`, `skills/routines.md`, `skills/apps.md`,
 /// `skills/notes.md`, `skills/board.md`, `skills/whiteboard.md`, `skills/decks.md`,
 /// `skills/environments.md`, `skills/decide.md`,
-/// `skills/double.md`, `skills/native-apps.md`, `skills/cells.md` and `skills/forma.md`, which the binary owns and rewrites so
-/// they always describe the running version. 136: `skills/dreaming.md`,
+/// `skills/double.md`, `skills/native-apps.md`, `skills/cells.md`, `skills/typst.md` and `skills/forma.md`, which the binary owns and rewrites so
+/// they always describe the running version. The starter `typst/templates/*` are written once
+/// and never overwritten. 136: `skills/dreaming.md`,
 /// `sensors/dreaming.py` (binary-owned) and `schedules/dreaming.md` (once)
 /// are written by `dreaming::DreamingPlugin::start`, which reads
 /// `dreaming.enabled` — this runs before the config is loaded.
@@ -1713,6 +1714,7 @@ fn first_run(data_dir: &Path, config_path: &Path) -> std::io::Result<()> {
         #[cfg(feature = "computer")]
         ("native-apps.md", computer::NATIVE_APPS_SKILL.to_owned()),
         ("cells.md", cells::prompt::SKILL.to_owned()), // 171:A1
+        ("typst.md", typeset::skill()),                // 250
         #[cfg(feature = "3d")]
         ("forma.md", theuth_3d::FORMA_SKILL.to_owned()), // 236
         #[cfg(feature = "svg")]
@@ -1721,6 +1723,17 @@ fn first_run(data_dir: &Path, config_path: &Path) -> std::io::Result<()> {
         let path = skills.join(name);
         if std::fs::read_to_string(&path).ok().as_deref() != Some(body.as_str()) {
             std::fs::write(path, body)?;
+        }
+    }
+    // 250 §6: starter templates for `typst_render{template}`; the user's copy wins.
+    let templates = data_dir.join("typst").join("templates");
+    std::fs::create_dir_all(&templates)?;
+    for t in typeset::TEMPLATES {
+        for (ext, body) in [("typ", t.source), ("json", t.sample)] {
+            let path = templates.join(format!("{}.{ext}", t.name));
+            if !path.exists() {
+                std::fs::write(path, body)?;
+            }
         }
     }
     let agents = data_dir.join("acp").join("agents.yaml");
@@ -2378,6 +2391,8 @@ async fn run() -> anyhow::Result<()> {
             Box::new(mail::MailPlugin),
             #[cfg(feature = "formats")]
             Box::new(formats_tools::FormatsPlugin),
+            #[cfg(feature = "netmon")]
+            Box::new(netmon::NetmonPlugin),
             #[cfg(feature = "m365")]
             Box::new(m365::M365Plugin),
             Box::new(app::AppPlugin),
@@ -2580,6 +2595,8 @@ fn rpc_composition(
         chatshare::rpc_module(server.clone()),
         webhooks::rpc_module(server.clone()),
         cloudnodes::rpc_module(server.clone()),
+        #[cfg(feature = "netmon")]
+        netmon::rpc_module(server.clone()),
         sandbox::rpc_module(server),
     ])
     .expect("production RPC descriptors");
@@ -2774,6 +2791,8 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         Box::new(mail::MailPlugin),
         #[cfg(feature = "formats")]
         Box::new(formats_tools::FormatsPlugin),
+        #[cfg(feature = "netmon")]
+        Box::new(netmon::NetmonPlugin),
         #[cfg(feature = "m365")]
         Box::new(m365::M365Plugin),
         Box::new(app::AppPlugin),
@@ -3261,6 +3280,40 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 250 §6: the `typst` skill is binary-owned like the others; the starter templates land
+    /// in `typst/templates/` once and a user's edit to one survives the next start.
+    #[test]
+    fn first_run_installs_typst_skill_and_keeps_edited_templates() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.yaml");
+        first_run(dir.path(), &cfg).expect("first_run installs built-in skills");
+
+        let skills_dir = agent::skills::dir(dir.path());
+        let meta = agent::skills::index(&skills_dir)
+            .into_iter()
+            .find(|s| s.name == "typst")
+            .expect("typst skill must be discoverable in agent::skills::index");
+        assert!(!meta.description.trim().is_empty());
+        let loaded = agent::skills::body(&skills_dir, &meta).expect("load typst skill body");
+        assert!(loaded.body.contains("@theuth/slides:0.1.0"));
+        assert!(loaded.body.contains("typst_render"));
+
+        let templates = dir.path().join("typst/templates");
+        for t in typeset::TEMPLATES {
+            let typ = std::fs::read_to_string(templates.join(format!("{}.typ", t.name))).unwrap();
+            assert_eq!(typ, t.source, "{}", t.name);
+            let json = std::fs::read_to_string(templates.join(format!("{}.json", t.name))).unwrap();
+            assert_eq!(json, t.sample, "{}", t.name);
+        }
+        let invoice = templates.join("invoice.typ");
+        std::fs::write(&invoice, "// my invoice\n").unwrap();
+        first_run(dir.path(), &cfg).expect("second first_run");
+        assert_eq!(
+            std::fs::read_to_string(&invoice).unwrap(),
+            "// my invoice\n"
+        );
     }
 
     #[cfg(feature = "3d")]

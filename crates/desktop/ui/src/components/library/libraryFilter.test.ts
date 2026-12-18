@@ -210,7 +210,7 @@ describe('registry derivation and multi-source type merging', () => {
 
 describe('artifact sub-types', () => {
   // Wire spellings of `Kind` in crates/artifact/src/lib.rs (`Kind::as_str`).
-  const KINDS = ['markdown', 'text', 'csv', 'image', 'video', 'audio', 'svg', 'pdf', 'html', 'app', 'archive', 'mermaid', 'model', 'scene', 'file']
+  const KINDS = ['markdown', 'text', 'csv', 'image', 'video', 'audio', 'svg', 'pdf', 'typst', 'html', 'app', 'archive', 'mermaid', 'model', 'scene', 'file']
 
   test('artifactsSource declares one labelled sub-type per artifact kind, values unique', () => {
     const subs = artifactsSource.subTypes ?? []

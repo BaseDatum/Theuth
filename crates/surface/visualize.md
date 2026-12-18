@@ -1,6 +1,6 @@
 ---
 name: visualize
-description: When and how to draw in a reply — the 44-type routing table onto the json-render diagram grammars, behavioural triggers, budgets, the taste gate, which fence (json-render / openui / app / board), the catalog with full prop schemas, worked examples, what not to draw. Load before a reply that explains structure, flow, a lifecycle, a schema, a plan or a quantity.
+description: When and how to draw in a reply — the 44-type routing table onto the json-render diagram grammars, behavioural triggers, budgets, the taste gate, which fence (json-render / openui / typst / app / board), the catalog with full prop schemas, worked examples, what not to draw. Load before a reply that explains structure, flow, a lifecycle, a schema, a plan or a quantity.
 ---
 
 # Visualize: show first, then tell
@@ -9,7 +9,7 @@ A picture is read in one glance; the same content as prose is read in ten.
 When the thing you are explaining has a shape, give it the shape. Default to
 showing: most substantive replies carry at least one rendered block, and a
 reply of only paragraphs is the exception. Words are for what a picture cannot
-carry. All three fence kinds (`json-render`, `openui`, `mermaid`) render inline
+carry. All four fence kinds (`json-render`, `openui`, `mermaid`, `typst`) render inline
 in the reply, merged with the prose; an `openui` fence is not an app card.
 
 ## Choose the block
@@ -39,6 +39,8 @@ in the reply, merged with the prose; an `openui` fence is not an app card.
 | an aside: a tip, a note, a question, a must-know | `json-render` `Callout` (variant) or `openui` `Callout` | a parenthesis |
 | facts about one thing (a config, a host, a PR) | `json-render` `KeyValueList` | a colon-separated list |
 | terms and their meanings | `Glossary` | "X means…; Y means…" |
+| a formula, an equation, a typeset table (merged cells, aligned decimals) | a ```typst block (the typst skill) | LaTeX in a `Code` block, `x^2` in prose, a json-render `Table` bent into layout |
+| a document the user will read, revise and export; slides | a `.typ` document — show{content, name: "x.typ"}; a deck imports `@theuth/slides:0.1.0` (the typst skill) | a long reply, or an HTML slideshow |
 | a snippet to read, not run | `Code` (copy button); commands the user runs in their own terminal stay a plain code block; commands the user asked to run here are user cells (`cells` skill) | inline backticks for six lines |
 | a passage of real code with its location | `Excerpt` (`path`, 1-based `start`, `mark` the rows that carry the claim, `symbol`); text from `read_file`, never retyped | a `Code` block with the path in `title` |
 | files, directories, a repository layout | `FileList` (flat) or `Tree` (nested by `depth`) | a bullet list of paths |
@@ -164,6 +166,7 @@ Before the block leaves the draft:
 
 - **`json-render`** — a static picture: every diagram above. Draws on every surface (SVG on desktop, text on the TUI, Slack, Signal); a board or app can highlight its units.
 - **`openui` fence** — rich card blocks (`OverviewCardBlock`, `SnippetCardBlock`, `CompositeCardBlock`, `ContextCardBlock`), `Modal`, `EntityList`, `PieChart`/`AreaChart`, interactive click-to-select diagrams (`highlight` + `onSelect`), or local `Tabs`/`Steps`/`OptionCards` with `$state` and `@Set`/`@Reset`/`@OpenUrl`/`@CopyToClipboard` (`Query`/`Mutation`/`@ToAssistant` are inert there). It starts `root = Card([...])` (`Stack` only inside it, for rows); one action is a bare step, `Button("Next", @Set($step, 1))`, several go in `Action([...])`.
+- **`typst`** — math, typeset tables and print-quality snippets, typeset by theuth with the chat theme already applied (do not set page size or colours); static, a picture in the app and on channels (a PNG), its source in the terminal. Whole documents are `.typ` files (`show{content, name: "x.typ"}`: live paged preview, PDF/PNG export), decks import `@theuth/slides:0.1.0`, layouts re-rendered from data are templates run with `typst_render`. Grammar, slides API and the mistakes that fail a compile: the typst skill.
 - **`app`** — live data feeds the props (`Query`), a press must do something (`Action`), or the reader steps through states (`$step` → `highlight`). Recipes: the apps skill.
 - **a board** — three or more parts about code in this repository, `ref` on every unit (board.md).
 

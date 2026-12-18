@@ -12,6 +12,18 @@ import { subscriptionProviders } from '@/lib/onboarding/subscription-value'
 
 export type LimitTone = 'ok' | 'warn' | 'limited'
 export type LimitDisplayMode = 'used' | 'remaining'
+export type PaceTone = 'muted' | 'amber' | 'red'
+
+export type LimitPace = {
+  /** Clamped used fraction, 0..1. */
+  used: number
+  /** Clamped elapsed fraction of the reset window, 0..1. */
+  elapsed: number
+  /** Colour tone derived from usage vs elapsed pace. */
+  tone: PaceTone
+  /** Compact percentage label shown beside the bar, e.g. `60%`. */
+  pctText: string
+}
 
 export type LimitGlance = {
   text: string
@@ -20,6 +32,8 @@ export type LimitGlance = {
   ariaLabel: string
   windowId: string
   rowId: string
+  /** Present when the binding window has a known duration and future reset time; renders the pace bar. */
+  pace: LimitPace | null
 }
 
 export type AgyBucket = 'gemini' | 'claude_gpt'
@@ -159,6 +173,144 @@ export function pickRelevantWindow(
   })
 }
 
+/** Resolve window duration in seconds from wire `window_secs`, else derive from kind/label. Returns `null` when unknown. */
+export function resolveWindowSecs(w: Pick<UsageWindow, 'window_secs' | 'id' | 'label'>): number | null {
+  if (w.window_secs != null && Number.isFinite(w.window_secs) && w.window_secs > 0) {
+    return w.window_secs
+  }
+  const tag = `${w.id} ${w.label}`.toLowerCase()
+  const dayMatch = tag.match(/(?:^|[^a-z0-9])(\d+)\s*-?\s*(?:days?|d)(?=$|[^a-z0-9])/)
+  if (dayMatch) {
+    const n = Number(dayMatch[1])
+    if (n > 0) return n * 86_400
+  }
+  const hourMatch = tag.match(/(?:^|[^a-z0-9])(\d+)\s*-?\s*(?:hours?|hrs?|h)(?=$|[^a-z0-9])/)
+  if (hourMatch) {
+    const n = Number(hourMatch[1])
+    if (n > 0) return n * 3_600
+  }
+  const minMatch = tag.match(/(?:^|[^a-z0-9])(\d+)\s*-?\s*(?:minutes?|mins?|m)(?=$|[^a-z0-9])/)
+  if (minMatch) {
+    const n = Number(minMatch[1])
+    if (n > 0) return n * 60
+  }
+  if (tag.includes('five_hour') || tag.includes('five-hour') || tag.includes('five hour')) return 18_000
+  if (
+    tag.includes('seven_day') ||
+    tag.includes('seven-day') ||
+    tag.includes('seven day') ||
+    /(?:^|[^a-z0-9])week(?:ly)?(?=$|[^a-z0-9])/.test(tag)
+  ) {
+    return 604_800
+  }
+  if (/(?:^|[^a-z0-9])daily(?=$|[^a-z0-9])/.test(tag)) return 86_400
+  if (
+    tag.includes('thirty_day') ||
+    tag.includes('thirty-day') ||
+    /(?:^|[^a-z0-9])month(?:ly)?(?=$|[^a-z0-9])/.test(tag)
+  ) {
+    return 30 * 86_400
+  }
+  return null
+}
+
+/**
+ * Elapsed fraction of `w` at `now`: `1 - (resets_at_ms - now) / window_length`, clamped to `[0, 1]`.
+ * Returns `null` when the window length cannot be determined, `resets_at_ms` is absent, or the reset is in the past.
+ */
+export function windowElapsedFraction(
+  w: Pick<UsageWindow, 'window_secs' | 'resets_at_ms' | 'id' | 'label'>,
+  now: number,
+): number | null {
+  const windowSecs = resolveWindowSecs(w)
+  if (windowSecs == null || windowSecs <= 0) return null
+  if (w.resets_at_ms == null || !Number.isFinite(w.resets_at_ms) || w.resets_at_ms <= now) return null
+  const raw = 1 - (w.resets_at_ms - now) / (windowSecs * 1000)
+  return Math.min(1, Math.max(0, raw))
+}
+
+const PACE_EPS = 1e-9
+
+/**
+ * Pace colour for usage vs elapsed fraction:
+ * - `muted` when usage is at or behind pace (`used <= elapsed`);
+ * - `amber` when ahead of pace (`elapsed < used <= elapsed + 0.15`);
+ * - `red` when well ahead (`used > elapsed + 0.15`), exhausted (`used >= 1`), or status is `limited`.
+ */
+export function paceTone(usedFraction: number, elapsedFraction: number, status?: LimitStatus): PaceTone {
+  if (usedFraction >= 1 || status === 'limited') return 'red'
+  if (usedFraction > elapsedFraction + 0.15 + PACE_EPS) return 'red'
+  if (usedFraction > elapsedFraction + PACE_EPS) return 'amber'
+  return 'muted'
+}
+
+/** Human-friendly elapsed position inside a window: `day 4 of 7`, `3h 10m of 5h`, `20m of 45m`. */
+export function formatPaceElapsed(elapsedFraction: number, windowSecs: number): string {
+  const clamped = Math.min(1, Math.max(0, elapsedFraction))
+  if (windowSecs >= 2 * 86_400) {
+    const totalDays = Math.round(windowSecs / 86_400)
+    const day = Math.min(totalDays, Math.max(1, Math.floor(clamped * totalDays) + 1))
+    return `day ${day} of ${totalDays}`
+  }
+  if (windowSecs >= 3_600) {
+    const totalMins = Math.round(windowSecs / 60)
+    const elapsedMins = Math.min(totalMins, Math.max(0, Math.round(clamped * totalMins)))
+    const eh = Math.floor(elapsedMins / 60)
+    const em = elapsedMins % 60
+    const elapsedStr = eh > 0 ? (em > 0 ? `${eh}h ${em}m` : `${eh}h`) : `${em}m`
+    const th = Math.floor(totalMins / 60)
+    const tm = totalMins % 60
+    const totalStr = tm > 0 ? `${th}h ${tm}m` : `${th}h`
+    return `${elapsedStr} of ${totalStr}`
+  }
+  const totalMins = Math.max(1, Math.round(windowSecs / 60))
+  const elapsedMins = Math.min(totalMins, Math.max(0, Math.round(clamped * totalMins)))
+  return `${elapsedMins}m of ${totalMins}m`
+}
+
+/** Single-window tooltip line: e.g. `Weekly limit · 60% used · day 4 of 7 · resets Mon 09:00`. */
+export function formatPaceTooltip(
+  w: UsageWindow,
+  now: number,
+  mode: LimitDisplayMode = 'used',
+): string {
+  const eff = effectiveWindow(w, now)
+  const rawLabel = eff.label.trim() || windowShortLabel(eff)
+  const name = /\blimit$/i.test(rawLabel) ? rawLabel : `${rawLabel} limit`
+  const pct = Math.round(Math.max(0, eff.used_fraction) * 100)
+  const parts = [name, `${pct}% used`]
+  const windowSecs = resolveWindowSecs(eff)
+  const elapsed = windowElapsedFraction(eff, now)
+  if (elapsed !== null && windowSecs !== null) {
+    parts.push(formatPaceElapsed(elapsed, windowSecs))
+  }
+  if (eff.resets_at_ms != null && eff.resets_at_ms > now) {
+    parts.push(`resets ${when(eff.resets_at_ms, now)}`)
+  } else if (mode === 'remaining' && eff.used_fraction === 0) {
+    parts.push('unused')
+  }
+  return parts.join(' · ')
+}
+
+/** Compute pace bar reading for `w` at `now`, or `null` when the period or future reset is unknown. */
+export function resolveWindowPace(
+  w: UsageWindow,
+  now: number,
+  status?: LimitStatus,
+): LimitPace | null {
+  const eff = effectiveWindow(w, now)
+  const elapsed = windowElapsedFraction(eff, now)
+  if (elapsed === null) return null
+  const used = Math.min(1, Math.max(0, eff.used_fraction))
+  const pct = Math.round(Math.max(0, eff.used_fraction) * 100)
+  return {
+    used,
+    elapsed,
+    tone: paceTone(eff.used_fraction, elapsed, status),
+    pctText: `${pct}%`,
+  }
+}
+
 /** Compact span label derived from `window_secs` (`5h`, `7d`, `30d`), with fallback for null `window_secs`. */
 export function windowShortLabel(w: Pick<UsageWindow, 'window_secs' | 'id' | 'label'>): string {
   const secs = w.window_secs
@@ -206,29 +358,21 @@ export function formatLimitGlance(
   return reset ? `${head} · ${reset}` : head
 }
 
-/** Tooltip listing every window of `row` with % and reset time, plus cached age (in `remaining` mode) and estimated cost. */
+/** Tooltip listing every window of `row` with pace info and reset time, plus cached age (in `remaining` mode) and estimated cost. */
 export function formatLimitTitle(
   row: Pick<ProviderLimits, 'windows'> & { observed_at_ms?: number | null },
   now: number,
   cost?: { exact: string } | null,
   mode: LimitDisplayMode = 'used',
+  primaryWindowId?: string,
 ): string {
-  const lines = row.windows.map((raw) => {
-    const w = effectiveWindow(raw, now)
-    if (mode === 'remaining') {
-      const left = Math.round(Math.min(100, Math.max(0, (1 - w.used_fraction) * 100)))
-      const suffix =
-        w.resets_at_ms != null && w.resets_at_ms > now
-          ? ` · resets ${when(w.resets_at_ms, now)}`
-          : w.used_fraction === 0
-            ? ' · unused'
-            : ''
-      return `${w.label}: ${left}% left${suffix}`
-    }
-    const pct = Math.round(Math.max(0, w.used_fraction) * 100)
-    const reset = w.resets_at_ms != null && w.resets_at_ms > now ? ` · resets ${when(w.resets_at_ms, now)}` : ''
-    return `${w.label}: ${pct}%${reset}`
-  })
+  const ordered = primaryWindowId
+    ? [
+        ...row.windows.filter((w) => w.id === primaryWindowId),
+        ...row.windows.filter((w) => w.id !== primaryWindowId),
+      ]
+    : row.windows
+  const lines = ordered.map((raw) => formatPaceTooltip(raw, now, mode))
   if (mode === 'remaining' && row.observed_at_ms != null) {
     lines.push(`Updated ${ago(row.observed_at_ms, now)}`)
   }
@@ -281,16 +425,22 @@ export function resolveSubscriptionLimit(args: {
     // Independent quota pools (Gemini vs Claude & GPT): derive tone from the matching bucket's window alone.
     const tone = limitTone(win)
     const text = formatLimitGlance(win, args.now, undefined, 'remaining')
-    const title = formatLimitTitle(row, args.now, args.cost, 'remaining')
+    const pace = resolveWindowPace(win, args.now)
+    const title = formatLimitTitle(row, args.now, args.cost, 'remaining', win.id)
     const bucket = agyBucketOfWindow(win)
     const bucketLabel = bucket === 'gemini' ? 'Gemini' : bucket === 'claude_gpt' ? 'Claude & GPT' : null
     return {
       text,
       tone,
       title,
-      ariaLabel: bucketLabel ? `${row.label} · ${bucketLabel} usage limit ${text}` : `${row.label} usage limit ${text}`,
+      ariaLabel: pace
+        ? `${row.label} · ${formatPaceTooltip(win, args.now, 'remaining')}`
+        : bucketLabel
+          ? `${row.label} · ${bucketLabel} usage limit ${text}`
+          : `${row.label} usage limit ${text}`,
       windowId: win.id,
       rowId: row.id,
+      pace,
     }
   }
   const provider = resolveModelProvider(args.modelId, args.models)
@@ -302,13 +452,15 @@ export function resolveSubscriptionLimit(args: {
   if (!win) return null
   const tone = limitTone(win, row.status)
   const text = formatLimitGlance(win, args.now, row.status)
-  const title = formatLimitTitle(row, args.now, args.cost)
+  const pace = resolveWindowPace(win, args.now, row.status)
+  const title = formatLimitTitle(row, args.now, args.cost, 'used', win.id)
   return {
     text,
     tone,
     title,
-    ariaLabel: `${row.label} usage limit ${text}`,
+    ariaLabel: pace ? `${row.label} · ${formatPaceTooltip(win, args.now)}` : `${row.label} usage limit ${text}`,
     windowId: win.id,
     rowId: row.id,
+    pace,
   }
 }
