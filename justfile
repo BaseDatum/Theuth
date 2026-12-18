@@ -3,14 +3,60 @@
 toolchain_bin := `dirname "$(rustup which cargo)"`
 export PATH := toolchain_bin + ":" + env("PATH")
 
-# Gates (check/test/clippy/durability) build without incremental caches: they add ~1 GB per crate
-# per session to target/ and only pay off for the second build of an edited crate. Editing and
-# running tests in a loop? `CARGO_INCREMENTAL=1 just test -p agent`.
+# Local compilation cache (design 253 row 0.6; docs/build-cache.md). Every recipe's cargo runs through
+# sccache with one cache shared by all checkouts and worktrees of this repo on the machine. The PATH
+# line above puts the rustup cargo ahead of the mbx shim, so recipes never run through mbx; and when
+# RUSTC_WRAPPER is set, mbx itself defers to it ("RUSTC_WRAPPER is already set to sccache; deferring
+# to it"), so the two never double-wrap. Off when: sccache is not installed, CI is set (the workflows
+# start their own Wasabi-backed server and set RUSTC_WRAPPER themselves), THEUTH_SCCACHE=0, or
+# RUSTC_WRAPPER is already in the environment (`RUSTC_WRAPPER= just build` = no wrapper). Each value
+# below yields to the same variable from the environment.
+sccache_bin := if env("THEUTH_SCCACHE", "1") == "0" { "" } else if env("CI", "") != "" { "" } else { `command -v sccache 2>/dev/null || true` }
+export RUSTC_WRAPPER := env("RUSTC_WRAPPER", sccache_bin)
+export CMAKE_C_COMPILER_LAUNCHER := env("CMAKE_C_COMPILER_LAUNCHER", sccache_bin)
+export CMAKE_CXX_COMPILER_LAUNCHER := env("CMAKE_CXX_COMPILER_LAUNCHER", sccache_bin)
+# Read when the server starts. A dedicated port keeps theuth's builds on a server started with this
+# directory and size, not on a default sccache server another project started (default 4226, 10 GiB).
+export SCCACHE_DIR := env("SCCACHE_DIR", cache_directory() / "theuth-sccache")
+export SCCACHE_CACHE_SIZE := env("SCCACHE_CACHE_SIZE", if sccache_bin == "" { "" } else { "80G" })
+export SCCACHE_SERVER_PORT := env("SCCACHE_SERVER_PORT", if sccache_bin == "" { "" } else { "4227" })
+# Read per compile: paths under this checkout are hashed relative to it, so another worktree at the
+# same commit hits (a parent such as ~/Develop/skymoore would not: worktree names stay in the path).
+# Crates that bake env!("CARGO_MANIFEST_DIR") into their output stay per checkout. Empty = off.
+export SCCACHE_BASEDIRS := env("SCCACHE_BASEDIRS", if sccache_bin == "" { "" } else { justfile_directory() })
+export SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS := env("SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS", if sccache_bin == "" { "" } else { "CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH" })
+
+# Recipes build without incremental caches: they add ~1 GB per crate per session to target/, only
+# pay off for the second build of an edited crate, and sccache cannot cache an incremental unit (so
+# with them on, our own crates never hit). Editing and running in a loop? `CARGO_INCREMENTAL=1 just
+# test -p agent`.
 incremental := env("CARGO_INCREMENTAL", "0")
+export CARGO_INCREMENTAL := incremental
 
 # Print the toolchain bin dir; `export PATH="$(just toolchain):$PATH"` in any shell.
 toolchain:
     @echo {{toolchain_bin}}
+
+# The cargo environment recipes use (toolchain PATH, sccache), for a shell or an agent that runs cargo
+# itself: `eval "$(just build-env)"`. Use this rather than setting your own RUSTC_WRAPPER.
+build-env:
+    @echo 'export PATH="{{toolchain_bin}}:$PATH"'
+    @echo 'export CARGO_INCREMENTAL="{{CARGO_INCREMENTAL}}"'
+    @echo 'export RUSTC_WRAPPER="{{RUSTC_WRAPPER}}"'
+    @echo 'export CMAKE_C_COMPILER_LAUNCHER="{{CMAKE_C_COMPILER_LAUNCHER}}"'
+    @echo 'export CMAKE_CXX_COMPILER_LAUNCHER="{{CMAKE_CXX_COMPILER_LAUNCHER}}"'
+    @echo 'export SCCACHE_DIR="{{SCCACHE_DIR}}"'
+    @echo 'export SCCACHE_CACHE_SIZE="{{SCCACHE_CACHE_SIZE}}"'
+    @echo 'export SCCACHE_SERVER_PORT="{{SCCACHE_SERVER_PORT}}"'
+    @echo 'export SCCACHE_BASEDIRS="{{SCCACHE_BASEDIRS}}"'
+    @echo 'export SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS="{{SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS}}"'
+
+# Hits, misses and size of the local compilation cache (`just sccache-stats --zero` resets the counters).
+sccache-stats *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -z "${RUSTC_WRAPPER:-}" ]; then echo "sccache is off for recipes (not installed, CI, or THEUTH_SCCACHE=0)"; exit 0; fi
+    if [ "${1:-}" = "--zero" ]; then sccache --zero-stats; else sccache --show-stats; fi
 
 # Ensure the pinned toolchain from rust-toolchain.toml (channel, components, targets) is installed.
 setup:
