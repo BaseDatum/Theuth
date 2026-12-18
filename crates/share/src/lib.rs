@@ -112,7 +112,8 @@ impl runtime::Plugin for SharePlugin {
         }
         let cfg: ShareConfig = rt.section("share").unwrap_or_default();
         let store = store::Store::open(&rt.data_dir.join("share.sqlite")).await?;
-        let replica = match replica::attach(store.pool(), &store::REPLICATED).await {
+        // 254 P5: the start does not wait for the reconciliation; remote changes park until it is done.
+        let replica = match replica::attach_deferred(store.pool(), &store::REPLICATED).await {
             Ok(h) => Some(h),
             Err(e) => {
                 tracing::warn!("share: replicated tables not attached: {e:#}");

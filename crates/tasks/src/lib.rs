@@ -3118,7 +3118,9 @@ impl runtime::Plugin for TasksPlugin {
         {
             tracing::debug!("tasks: next_num merge policy not registered ({e})");
         }
-        let replica_handle = match replica::attach(store.pool(), REPLICATED_TABLES).await {
+        // 254 P5: the start does not wait for the tables' reconciliation (parked changes, col_clock
+        // backfill — up to a minute on a large board); remote changes park until it is done.
+        let replica_handle = match replica::attach_deferred(store.pool(), REPLICATED_TABLES).await {
             Ok(handle) => {
                 tracing::info!(
                     "tasks: tasks, wakes, answered, packets, task_events, items, item_events, graph_versions, project_keys and key_aliases replicate"

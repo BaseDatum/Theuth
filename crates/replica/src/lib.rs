@@ -104,6 +104,15 @@ pub struct Attach {
     pub tables: Vec<String>,
 }
 
+/// `ask` → [`ReplicaHandle`]: [`Attach`], returning before the reconciliation (254 P5,
+/// [`Engine::attach_deferred`]).
+pub struct AttachDeferred {
+    /// The plugin's pool.
+    pub pool: SqlitePool,
+    /// Tables of that file to replicate.
+    pub tables: Vec<String>,
+}
+
 /// `ask` → `()`: register a custom [`ColumnMerge`] policy on the actor's engine.
 pub struct RegisterColumnMerge {
     /// Replicated table name.
@@ -153,6 +162,24 @@ pub async fn attach(pool: &SqlitePool, tables: &[&str]) -> anyhow::Result<Replic
     let actor = actor().ok_or_else(|| anyhow::anyhow!("replica plugin is not running"))?;
     actor
         .ask(Attach {
+            pool: pool.clone(),
+            tables: tables.iter().map(|t| (*t).to_owned()).collect(),
+        })
+        .await
+        .map_err(|e| match e {
+            kameo::error::SendError::HandlerError(msg) => anyhow::anyhow!(msg),
+            other => anyhow::anyhow!("replica actor: {other}"),
+        })
+}
+
+/// [`attach`], returning as soon as the tables are registered (254 P5): the parked-change retry,
+/// stash replay, skew retry, orphan prune and col_clock backfill run in the background, and until
+/// they finish the tables' remote changes park as for an unattached table. For plugins whose
+/// start should not wait for a large table's reconciliation.
+pub async fn attach_deferred(pool: &SqlitePool, tables: &[&str]) -> anyhow::Result<ReplicaHandle> {
+    let actor = actor().ok_or_else(|| anyhow::anyhow!("replica plugin is not running"))?;
+    actor
+        .ask(AttachDeferred {
             pool: pool.clone(),
             tables: tables.iter().map(|t| (*t).to_owned()).collect(),
         })
@@ -216,6 +243,22 @@ impl Message<Attach> for Replica {
         let tables: Vec<&str> = m.tables.iter().map(String::as_str).collect();
         self.engine
             .attach(&m.pool, &tables)
+            .await
+            .map_err(|e| format!("{e:#}"))
+    }
+}
+
+impl Message<AttachDeferred> for Replica {
+    type Reply = Result<ReplicaHandle, String>;
+
+    async fn handle(
+        &mut self,
+        m: AttachDeferred,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let tables: Vec<&str> = m.tables.iter().map(String::as_str).collect();
+        self.engine
+            .attach_deferred(&m.pool, &tables)
             .await
             .map_err(|e| format!("{e:#}"))
     }

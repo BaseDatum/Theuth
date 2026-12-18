@@ -1568,3 +1568,96 @@ async fn stash_keeps_highest_hlc_and_enforces_bounds() {
     drop(conn);
     assert_eq!(stash_count(&b).await, 2);
 }
+
+/// 254 P5: `attach_deferred` returns before the reconciliation; until it is
+/// done a batch for the table parks exactly as for an unattached one, and the
+/// reconciliation then applies both the parks from before the attach and the
+/// ones made while it waited (182's order: the insert lands before its update).
+#[tokio::test]
+async fn a_deferred_attach_parks_until_settled_then_applies_in_order() {
+    const TABLES: &str = "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT, n INTEGER, hlc TEXT); \
+         CREATE TABLE wakes (id TEXT PRIMARY KEY, task TEXT, hlc TEXT)";
+    let a = side_with(TABLES, &["tasks", "wakes"]).await;
+    let b = side_with(
+        &format!("{TABLES}; CREATE TABLE agents (id TEXT PRIMARY KEY, n INTEGER, hlc TEXT)"),
+        &["agents"],
+    )
+    .await;
+    // Before the attach: the insert parks (unattached).
+    exec(
+        &a.pool,
+        "INSERT INTO tasks (id, title, state) VALUES ('t1', 'x', 'todo')",
+    )
+    .await;
+    pump(&a, &b).await;
+    assert!(parked_count(&b).await >= 1, "parked before the attach");
+
+    // The reconciliation cannot start while the test holds `write_lock`.
+    let guard = b.engine.write_lock.lock().await;
+    let handle = b
+        .engine
+        .attach_deferred(&b.pool, &["tasks", "wakes"])
+        .await
+        .unwrap();
+    assert!(b.engine.tables.lock().contains_key("tasks"), "registered");
+    assert!(b.engine.settled("tasks").is_none(), "not settled yet");
+
+    // While it waits, a partial update arrives: it must park, not apply (it
+    // would land ahead of its row's insert and fail NOT NULL).
+    exec(&a.pool, "UPDATE tasks SET state = 'doing' WHERE id = 't1'").await;
+    let update = a.handle.flush().await.unwrap().expect("the update's batch");
+    b.engine.apply_locked(&update).await.unwrap();
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tasks")
+        .fetch_one(&b.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "nothing applies to a settling table");
+    drop(guard);
+
+    // The background reconciliation settles the table and applies both parks.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while b.engine.settled("tasks").is_none() {
+        assert!(std::time::Instant::now() < deadline, "never settled");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let state: Option<String> = sqlx::query_scalar("SELECT state FROM tasks WHERE id = 't1'")
+        .fetch_one(&b.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        state.as_deref(),
+        Some("doing"),
+        "the insert, then its update"
+    );
+    assert_eq!(parked_count(&b).await, 0, "every park applied");
+
+    // Settled: later batches apply directly, and local writes are captured.
+    exec(&a.pool, "UPDATE tasks SET n = 7 WHERE id = 't1'").await;
+    pump(&a, &b).await;
+    let n: Option<i64> = sqlx::query_scalar("SELECT n FROM tasks WHERE id = 't1'")
+        .fetch_one(&b.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, Some(7));
+    exec(&b.pool, "INSERT INTO wakes (id, task) VALUES ('w9', 't1')").await;
+    assert!(
+        handle.flush().await.unwrap().is_some(),
+        "local writes captured"
+    );
+}
+
+/// 254 P5: a second deferred attach of a table already attached fails, as `attach` does.
+#[tokio::test]
+async fn a_deferred_attach_of_an_attached_table_fails() {
+    let a = side_with(
+        "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT, hlc TEXT)",
+        &["tasks"],
+    )
+    .await;
+    let err = a
+        .engine
+        .attach_deferred(&a.pool, &["tasks"])
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("already attached"), "{err:#}");
+}

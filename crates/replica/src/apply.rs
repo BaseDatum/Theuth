@@ -47,7 +47,7 @@ const ORPHAN_CLOCK_BATCH: usize = 500;
 
 /// Result of applying a batch or repair chunk under `write_lock`.
 #[derive(Clone, Copy, Debug, Default)]
-struct ApplyOutcome {
+pub(crate) struct ApplyOutcome {
     applied: bool,
     /// `true` when at least one partial-row `INSERT` failed (`updated == 0`
     /// path in `apply_row`), signaling the caller to trigger a rate-limited
@@ -93,7 +93,7 @@ impl Engine {
     }
 
     /// Core apply body; caller holds `write_lock` and has verified `batch.origin != self.origin`.
-    async fn apply_locked(&self, batch: &ChangeBatch) -> anyhow::Result<ApplyOutcome> {
+    pub(crate) async fn apply_locked(&self, batch: &ChangeBatch) -> anyhow::Result<ApplyOutcome> {
         if self.store.has_batch(&batch.origin, batch.seq).await? {
             return Ok(ApplyOutcome::default());
         }
@@ -140,7 +140,8 @@ impl Engine {
         let mut skipped_insert = false;
         let mut book = self.store.pool().begin_with("BEGIN IMMEDIATE").await?;
         for (table, rows) in &by_table {
-            let attached = self.tables.lock().get(*table).cloned();
+            // 254 P5: a table still settling (`attach_deferred`) parks like an unattached one.
+            let attached = self.settled(table);
             let Some(attached) = attached else {
                 // 182: a table whose plugin attaches later in the boot (tasks after
                 // replica) parks the batch's changes; `attach` retries them. Skipping
@@ -1701,7 +1702,8 @@ impl Engine {
         let mut skipped_insert = false;
         let mut book = self.store.pool().begin_with("BEGIN IMMEDIATE").await?;
         for (table, rows) in &by_table {
-            let attached = self.tables.lock().get(*table).cloned();
+            // 254 P5: a table still settling (`attach_deferred`) parks like an unattached one.
+            let attached = self.settled(table);
             let Some(attached) = attached else {
                 let tbl_changes: Vec<&Change> = rows.values().flatten().copied().collect();
                 let synthetic = ChangeBatch {

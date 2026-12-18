@@ -148,7 +148,14 @@ pub(crate) async fn build_state(engine: &Engine) -> anyhow::Result<ReconcileStat
     // so missing rows are detected and repaired by the peer.
     engine.prune_orphan_col_clocks_for_attached().await?;
 
-    let attached_names: HashSet<String> = engine.tables.lock().keys().cloned().collect();
+    // 254 P5: a table still settling (`attach_deferred`) is left out like an unattached one.
+    let attached_names: HashSet<String> = engine
+        .tables
+        .lock()
+        .iter()
+        .filter(|(_, a)| a.settled.load(std::sync::atomic::Ordering::Relaxed))
+        .map(|(t, _)| t.clone())
+        .collect();
 
     let mut tx = engine.store.pool().begin().await?;
     let col_rows = store::all_col_clocks(&mut tx).await?;

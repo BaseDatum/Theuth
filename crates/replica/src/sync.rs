@@ -122,7 +122,25 @@ static CAUGHT_UP: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashS
 /// change it received waits parked for a table whose plugin has not attached
 /// yet (those land at `attach`).
 pub fn caught_up_with(peer: &str) -> bool {
-    CAUGHT_UP.lock().contains(peer) && AWAITING.lock().is_empty()
+    CAUGHT_UP.lock().contains(peer) && AWAITING.lock().is_empty() && SETTLING.lock().is_empty()
+}
+
+/// 254 P5: tables attached with [`crate::Engine::attach_deferred`] whose reconciliation has not
+/// finished: their remote changes still park. Unlike [`AWAITING`], not drained by [`plugins_started`].
+static SETTLING: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// `tables` are attached and their reconciliation runs in the background.
+pub(crate) fn settling(tables: &[String]) {
+    SETTLING.lock().extend(tables.iter().cloned());
+}
+
+/// A deferred attach of `tables` failed before it registered them.
+pub(crate) fn settle_failed(tables: &[String]) {
+    let mut settling = SETTLING.lock();
+    for t in tables {
+        settling.remove(t);
+    }
 }
 
 /// 182: tables with changes parked before their plugin attached; emptied by
@@ -143,8 +161,10 @@ pub(crate) fn await_attach(table: &str) {
 /// `tables` attached; their parked changes were retried.
 pub(crate) fn attached(tables: &[&str]) {
     let mut awaiting = AWAITING.lock();
+    let mut settling = SETTLING.lock();
     for t in tables {
         awaiting.remove(*t);
+        settling.remove(*t);
     }
 }
 

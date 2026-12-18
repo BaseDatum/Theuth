@@ -7402,7 +7402,8 @@ impl runtime::Plugin for RosterPlugin {
         };
         // 67 §5.1: `agents` and `budget` replicate, 79 §6.6: `handoffs` too,
         // 182 D8: `engine_agents` (every engine's roster); local only without the plugin.
-        let replica_handle = match replica::attach(
+        // 254 P5: the start does not wait for the reconciliation; remote changes park until it is done.
+        let replica_handle = match replica::attach_deferred(
             store.pool(),
             &["agents", "budget", "handoffs", "engine_agents"],
         )
