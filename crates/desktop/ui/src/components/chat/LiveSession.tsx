@@ -1,4 +1,5 @@
 import { useQuerySupport } from '@/rpc/capabilities'
+import { rememberPage } from '@/lib/boot-snapshot'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { FoldHorizontal, HatGlasses, UnfoldHorizontal } from 'lucide-react'
@@ -392,6 +393,8 @@ export function useSessionLoad(session: string): void {
       if (signal.aborted) return
       const { loadHistory, setChildren } = store.getState()
       loadHistory(session, page, 'replace', fresh)
+      // 254 P3: the newest page of this session, for the next boot snapshot.
+      rememberPage(session, page)
       setChildren(session, agents)
       const s = store.getState().sessions[session]
       if (!s?.todos || s.todosStale) refreshTodos(signal)

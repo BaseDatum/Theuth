@@ -50,6 +50,7 @@ import { onOwnerChanged, onPeerChange, remoteAmong, settleAfterFollowLoss, withd
 import { usePrivateOwner } from '@/lib/private'
 import { forgetLastRoute, hasLastRoute, loadLastRoute, saveLastRoute } from '@/lib/last-route'
 import { markStartup } from '@/lib/startup-marks'
+import { type BootSnapshot, bootSnapshot, buildSnapshot, clearBootSnapshot, markLive, setBootSnapshot, useSnapshotStale, writeBootSnapshot } from '@/lib/boot-snapshot'
 import { queueing } from '@/lib/outbox'
 import { queryKeys, useInvalidateOn } from '@/lib/rpc'
 import { useSuffixSync } from '@/lib/suffix-sync'
@@ -186,8 +187,11 @@ function loadInfo(st: Stores, api: Api): Promise<void> {
   return api.info().then((info) => {
     if (client !== st.connection.getState().client || generation !== client?.generation || !client || !ready(client.discovery)) return
     st.connection.getState().setInfo(info)
-    // 254 §7: the engine answered; live data replaces whatever the first frame showed.
-    if (!AUX) markStartup('live')
+    // 254 §7/P3: the engine answered; live data replaces whatever the first frame showed (the boot snapshot).
+    if (!AUX) {
+      if (st.id === LOCAL) markLive(info.data_dir)
+      markStartup('live')
+    }
     const kind = POPOUT?.kind
     if (!kind) void autoPair(st.id, api)
     if (useEngines.getState().engines.find((h) => h.id === st.id)?.kind === 'mesh') void api.mesh_status().then((s) => applyMeshStatus(st.id, s)).catch(() => undefined)
@@ -796,7 +800,9 @@ function useEventFocus(st: Stores): void {
  */
 function Shell({ engine, onRelaunch, onRetry }: { engine: string; onRelaunch(how?: RelaunchHow): void; onRetry(): void }) {
   const refused = useEngines((s) => s.presence[engine] === 'refused')
-  const paired = useEngines((s) => canMountBeforeInfo(engine, s.engines, hasLastRoute(engine), isIos()))
+  // 254 P3: the desktop's own engine mounts before `info` too when the shell kept a snapshot of the last session.
+  const snapshot = !AUX && isDesktop() && engine === LOCAL && bootSnapshot() !== null
+  const paired = useEngines((s) => canMountBeforeInfo(engine, s.engines, hasLastRoute(engine), isIos(), snapshot))
   const ready = useConnection((s) =>
     routerMounted(s, refused, POPOUT !== null, paired && (engine !== LOCAL || s.client !== null || !s.error)),
   )
@@ -822,16 +828,90 @@ function Shell({ engine, onRelaunch, onRetry }: { engine: string; onRelaunch(how
   useEventFocus(scope(engine))
   useForegroundReseed(scope(engine))
   useNodeTerminalPopoutCleanup(!AUX && isDesktop(), scope(engine).connection)
+  useBootSnapshotWriter(engine, ready)
   return ready ? (
     <>
       <RouterProvider router={router} />
       <UnlockHost />
+      {engine === LOCAL && !AUX ? <StaleBadge /> : null}
     </>
   ) : POPOUT ? (
     <PopoutConnectScreen engine={engine} target={POPOUT} onRetry={onRetry} />
   ) : (
     <StartupScreen onRelaunch={onRelaunch} onQuit={() => void quit()} />
   )
+}
+
+/** 254 P3: while the view is the boot snapshot, say so; gone at the engine's first live answer. */
+function StaleBadge() {
+  const stale = useSnapshotStale()
+  if (!stale) return null
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      data-testid="boot-snapshot-stale"
+      className="pointer-events-none fixed top-2 left-1/2 z-50 -translate-x-1/2 rounded-full border border-border bg-bg-secondary/90 px-3 py-1 text-xs text-fg-secondary shadow-sm"
+    >
+      Last session · connecting…
+    </div>
+  )
+}
+
+/** 254 P3: the desktop's engine, live: keep the shell's boot snapshot (route, sidebar, the open session's last page)
+ * current, a moment after the route or the session list changes. */
+function useBootSnapshotWriter(engine: string, ready: boolean): void {
+  useEffect(() => {
+    if (AUX || !ready || engine !== LOCAL || !isDesktop()) return
+    const st = scope(engine)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const save = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        const s = st.connection.getState()
+        if (!s.info) return
+        const snap = buildSnapshot({
+          engine,
+          engineId: s.info.data_dir,
+          href: router.state.location.href,
+          sessions: st.qc.getQueryData<unknown[]>(queryKeys.sessions),
+        })
+        if (snap) void writeBootSnapshot(snap)
+      }, 1500)
+    }
+    const offRoute = router.subscribe('onResolved', save)
+    const offQueries = st.qc.getQueryCache().subscribe((e) => {
+      if (e.query.queryKey[0] === queryKeys.sessions[0] || e.query.queryKey[0] === 'session') save()
+    })
+    const offConn = st.connection.subscribe((s, prev) => {
+      if (s.info && !prev.info) save()
+    })
+    save()
+    return () => {
+      clearTimeout(timer)
+      offRoute()
+      offQueries()
+      offConn()
+    }
+  }, [engine, ready])
+}
+
+/** 254 P3: seed the local engine's stores from the boot snapshot before the first render (sidebar and transcript). */
+function seedFromSnapshot(snap: BootSnapshot): void {
+  const st = scope(LOCAL)
+  if (snap.sessions.length > 0 && st.qc.getQueryData(queryKeys.sessions) === undefined) {
+    // `updatedAt: 1`: older than anything, so the first live read replaces it.
+    st.qc.setQueryData(queryKeys.sessions, snap.sessions as SessionSummary[], { updatedAt: 1 })
+  }
+  if (snap.session && snap.page) {
+    try {
+      st.sessions.getState().loadHistory(snap.session, snap.page as Parameters<ReturnType<typeof st.sessions.getState>['loadHistory']>[1], 'replace')
+      // Shown, never trusted: the live view re-settles the moment the engine answers.
+      st.sessions.getState().markStale(snap.session)
+    } catch (e) {
+      console.warn('[boot-snapshot] transcript not seeded', e)
+    }
+  }
 }
 
 /** Link clients by engine id; `AbortController` closes one when the engine is removed. */
@@ -852,7 +932,16 @@ const switcher = new EngineSwitch((href, opts) => {
 })
 
 /** 96 §5.3: an overlay webview is a canvas and three listeners — no engines, no stores, no status bar. */
-export function App({ initialConnection }: { initialConnection?: Promise<Connection> } = {}) {
+export function App({ initialConnection, snapshot = null }: { initialConnection?: Promise<Connection>; snapshot?: BootSnapshot | null } = {}) {
+  // 254 P3: once, before the first render: the stores show the last session while the engine starts.
+  const seeded = useRef(false)
+  if (!seeded.current) {
+    seeded.current = true
+    if (snapshot && !AUX) {
+      setBootSnapshot(snapshot)
+      seedFromSnapshot(snapshot)
+    }
+  }
   return OVERLAY ? <RouterProvider router={router} /> : <Main initialConnection={initialConnection} />
 }
 
@@ -1041,6 +1130,7 @@ function Main({ initialConnection }: { initialConnection?: Promise<Connection> }
       links.delete(id)
       dropScope(id)
       forgetLastRoute(id)
+      void clearBootSnapshot(id)
     }
   }, [hydrated, engines, active, remoteRetry])
 
@@ -1074,7 +1164,7 @@ function Main({ initialConnection }: { initialConnection?: Promise<Connection> }
     const { pathname, href } = router.state.location
     const initialHref =
       !AUX && switcher.shown === null && (pathname === '/' || pathname === '/new')
-        ? (loadLastRoute(active) ?? undefined)
+        ? (loadLastRoute(active) ?? (active === LOCAL ? bootSnapshot()?.href : null) ?? undefined)
         : undefined
     void switcher.activate(active, { pathname, href }, initialHref)
   }, [hydrated, active])

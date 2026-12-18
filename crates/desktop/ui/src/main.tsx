@@ -19,6 +19,7 @@ import { initLiquidGlass } from '@/lib/liquid-glass'
 import { initTheme } from '@/lib/theme'
 import { installTrace } from '@/lib/trace'
 import { markStartup } from '@/lib/startup-marks'
+import { readBootSnapshot } from '@/lib/boot-snapshot'
 import { trackViewport } from '@/lib/viewport'
 
 initTheme()
@@ -88,5 +89,11 @@ if (isGuest()) {
     isTauri() && !isOverlay() && (isDesktop() || isIos()) ? connection() : undefined
   // Prevent unhandled-rejection noise if the App import itself fails before consuming the promise.
   void initialConnection?.catch(() => undefined)
-  void import('@/App').then(({ App }) => mount(<App initialConnection={initialConnection} />), handleBootError)
+  // 254 P3: the desktop's boot snapshot (the last session) is read beside the App chunk's import, so the first frame
+  // can show it without a read of its own; `null` elsewhere and when there is none.
+  const snapshot = isTauri() && !isOverlay() && isDesktop() ? readBootSnapshot('local') : Promise.resolve(null)
+  void Promise.all([import('@/App'), snapshot]).then(
+    ([{ App }, snap]) => mount(<App initialConnection={initialConnection} snapshot={snap} />),
+    handleBootError,
+  )
 }

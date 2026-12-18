@@ -58,15 +58,19 @@ export const connectionOfApi = new WeakMap<Api, ConnectionApi>()
  * while connecting instead of blocking behind `StartupScreen`:
  * - Any paired remote or mesh engine (`pairedAt > 0`): always renders immediately (StartupScreen only if refused or discovery fails).
  * - Local engine on iOS: renders immediately once previously booted (persisted last route) or paired; first-ever launch still gets StartupScreen.
- * - Desktop local daemon: keeps `LocalStartup` (migrations/launch log) until first `info()`, then stays mounted through any drop.
+ * - Desktop local daemon: 254 P3 — renders immediately when the shell kept a boot snapshot of the last session
+ *   (`desktopSnapshot`), marked stale until live; else keeps `LocalStartup` (migrations/launch log) until first `info()`.
+ *   Either way it stays mounted through any drop.
  */
 export function canMountBeforeInfo(
   engine: string,
   engines: readonly Pick<Engine, 'id' | 'pairedAt'>[],
   hasSavedRoute: boolean,
   ios: boolean,
+  desktopSnapshot = false,
 ): boolean {
   if (engine !== LOCAL) return engines.some((h) => h.id === engine && h.pairedAt > 0)
+  if (desktopSnapshot) return true
   return ios && (hasSavedRoute || engines.some((h) => h.pairedAt > 0))
 }
 

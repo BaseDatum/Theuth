@@ -192,6 +192,71 @@ pub fn startup_mark(name: String, epoch_ms: u64, detail: Option<String>) {
     crate::startup_trace::mark(&name, epoch_ms, detail.as_deref());
 }
 
+/// 254 P3: `<data_dir>/ui-snapshot/<engine>.json`, the last session the main window showed for `engine`.
+#[cfg(desktop)]
+fn ui_snapshot_path(engine: &str) -> Result<std::path::PathBuf, String> {
+    let ok = !engine.is_empty()
+        && engine.len() <= 64
+        && engine
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !ok {
+        return Err(format!("not an engine key: {engine:?}"));
+    }
+    Ok(crate::launch::data_dir()
+        .join("ui-snapshot")
+        .join(format!("{engine}.json")))
+}
+
+/// 254 P3: the largest snapshot kept (the UI keeps under it too).
+#[cfg(desktop)]
+const UI_SNAPSHOT_MAX: usize = 2 * 1024 * 1024;
+
+/// 254 P3: the boot snapshot for `engine`, read at boot beside the App chunk's import; main window only (it holds a
+/// transcript tail: never handed to a tile, a pop-out sign-in page or an overlay).
+#[cfg(desktop)]
+#[tauri::command]
+pub fn ui_snapshot_get(window: tauri::Window, engine: String) -> Result<Option<String>, String> {
+    if window.label() != "main" {
+        return Ok(None);
+    }
+    let path = ui_snapshot_path(&engine)?;
+    match std::fs::metadata(&path) {
+        Ok(m) if m.len() as usize > UI_SNAPSHOT_MAX => Ok(None),
+        Ok(_) => Ok(std::fs::read_to_string(&path).ok()),
+        Err(_) => Ok(None),
+    }
+}
+
+/// 254 P3: keep `body` as `engine`'s boot snapshot (owner-only file in the data dir, written atomically).
+#[cfg(desktop)]
+#[tauri::command]
+pub fn ui_snapshot_put(window: tauri::Window, engine: String, body: String) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("only the main window keeps a boot snapshot".into());
+    }
+    if body.len() > UI_SNAPSHOT_MAX {
+        return Err("snapshot too large".into());
+    }
+    serde_json::from_str::<serde_json::Value>(&body).map_err(|e| format!("not JSON: {e}"))?;
+    let path = ui_snapshot_path(&engine)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    platform::files::write_private(&path, body.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// 254 P3: forget `engine`'s boot snapshot.
+#[cfg(desktop)]
+#[tauri::command]
+pub fn ui_snapshot_clear(engine: String) -> Result<(), String> {
+    let path = ui_snapshot_path(&engine)?;
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
 /// Connect to the in-process embedded iOS engine (starting it lazily if needed) and return its
 /// loopback WebSocket URL, token, and data directory.
 #[cfg(target_os = "ios")]
