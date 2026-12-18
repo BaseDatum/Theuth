@@ -1,5 +1,17 @@
 [tools]
-# Matches rust-toolchain.toml (channel = "stable"); mr_boxington makes mise run
-# Cargo through mbx. Remove the file to undo the mbx setup for this project.
-rust = { version = "stable", mr_boxington = true }
+# Mirrors rust-toolchain.toml (design 253 row 0.2): mise sets RUSTUP_TOOLCHAIN, which rustup ranks
+# above rust-toolchain.toml, so inside mise this entry is what Cargo uses. Keep the version exact,
+# never `stable` (`mise install` with `stable` updates the shared rustup `stable` in place), and
+# keep version, components and targets equal to rust-toolchain.toml; bump both files together.
+# mr_boxington makes mise run Cargo through mbx. Remove the file to undo the mbx setup for this
+# project.
+rust = { version = "1.100.1", profile = "minimal", components = ["rustfmt", "clippy"], targets = [
+  "aarch64-apple-darwin",
+  "aarch64-apple-ios",
+  "aarch64-apple-ios-sim",
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-pc-windows-msvc",
+  "aarch64-pc-windows-msvc",
+], mr_boxington = true }
 mr-boxington = "latest"

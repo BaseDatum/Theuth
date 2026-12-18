@@ -12,9 +12,9 @@ incremental := env("CARGO_INCREMENTAL", "0")
 toolchain:
     @echo {{toolchain_bin}}
 
-# Ensure the stable toolchain from rust-toolchain.toml is installed.
+# Ensure the pinned toolchain from rust-toolchain.toml (channel, components, targets) is installed.
 setup:
-    rustup show active-toolchain || rustup toolchain install stable
+    rustup toolchain install
     @echo "cargo: $(rustup which cargo)"
 
 build *ARGS:
