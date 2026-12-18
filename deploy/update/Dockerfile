@@ -19,8 +19,8 @@
 #   (arm64 Mac with Docker Desktop → linux-aarch64, x86_64 Linux → linux-x86_64).
 #   `scripts/stage-linux.sh` uploads the result to staging/<ver>/ for release-s3.sh.
 
-# ── build ─────────────────────────────────────────────────────────────────────
-FROM ubuntu:24.04 AS build
+# ── toolchain ─────────────────────────────────────────────────────────────────
+FROM ubuntu:24.04 AS toolchain
 ARG TARGETARCH
 ARG DEBIAN_FRONTEND=noninteractive
 # Toolchain: obscura/btls/boringssl/aws-lc need clang+cmake+perl; libspa-sys runs bindgen (libclang).
@@ -62,13 +62,43 @@ WORKDIR /src
 COPY rust-toolchain.toml ./
 RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none \
  && rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+# cargo-chef (design doc 253 §6 row 1.7) from crates.io, pinned and --locked; rebuilt only with the toolchain.
+RUN --mount=type=cache,id=theuth-update-cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry \
+    cargo install --locked cargo-chef --version 0.1.78
 
+# ── dependency layer ──────────────────────────────────────────────────────────
+# planner → cook → build, as deploy/relay/Dockerfile. `cook` compiles only the dependencies (the
+# crates.io and git crates, and the vendor/ patches) from a recipe of the workspace manifests,
+# Cargo.lock and .cargo/config.toml, so its layer is reused until a manifest, the lock, vendor/ or the
+# toolchain changes; a source-only change recompiles just the workspace crates. The target dir lives
+# in the layers (a cache mount on target/ would hide the cooked one); registry and git stay cache mounts.
+FROM toolchain AS planner
+ARG TARGETARCH
 COPY . /src
-# Cache ids are per-arch (deploy/relay/Dockerfile:32-35). Cache mounts are not part of the
-# layer, so the binary is copied out before the mount goes away.
+# `prepare` reads metadata without resolving (--no-deps); the mounts only keep any fetch warm.
 RUN --mount=type=cache,id=theuth-update-cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry \
     --mount=type=cache,id=theuth-update-cargo-git-${TARGETARCH},target=/usr/local/cargo/git \
-    --mount=type=cache,id=theuth-update-cargo-target-${TARGETARCH},target=/src/target \
+    cargo chef prepare --recipe-path /recipe.json
+
+FROM toolchain AS cook
+ARG TARGETARCH
+COPY --from=planner /recipe.json /recipe.json
+# Not in the recipe: the [patch.crates-io] path crates, and the aarch64 linker wrapper that the
+# recipe's .cargo/config.toml names (scripts/aarch64-linux-lld-cc.sh, relative to the repo root).
+COPY vendor ./vendor
+COPY scripts/aarch64-linux-lld-cc.sh ./scripts/aarch64-linux-lld-cc.sh
+RUN --mount=type=cache,id=theuth-update-cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry \
+    --mount=type=cache,id=theuth-update-cargo-git-${TARGETARCH},target=/usr/local/cargo/git \
+    cargo chef cook --release -p theuth -p app-parser-stub --recipe-path /recipe.json
+
+# ── build ─────────────────────────────────────────────────────────────────────
+FROM cook AS build
+ARG TARGETARCH
+COPY . /src
+# Cache ids are per-arch: builds of two arches in parallel race on a shared registry cache
+# (`.cargo-ok`: File exists).
+RUN --mount=type=cache,id=theuth-update-cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry \
+    --mount=type=cache,id=theuth-update-cargo-git-${TARGETARCH},target=/usr/local/cargo/git \
     cargo build --release -p theuth -p app-parser-stub \
  && cp target/release/t /t \
  && /t --version \
