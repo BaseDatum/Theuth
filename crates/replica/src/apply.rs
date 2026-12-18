@@ -22,6 +22,9 @@ use crate::store;
 use crate::types::{Change, ChangeBatch, ColumnMerge, ColumnMergeContext, Hlc};
 use crate::value::Val;
 
+/// One `parked` row: `(origin, seq, postcard-encoded changes)`.
+type ParkedEntry = (String, i64, Vec<u8>);
+
 /// 180: parked change sets kept per `(origin, table)`; the oldest go first.
 const PARKED_MAX: i64 = 256;
 /// 182: the same bound for a table no plugin has attached yet — generous: a
@@ -720,14 +723,14 @@ impl Engine {
         // opens: a pool read while `book` holds the write lock may need a new
         // connection, whose setup pragmas then wait out the busy timeout
         // behind `book` ("database is locked").
-        let mut pending: Vec<(Attached, &str, Vec<(String, i64, Vec<u8>)>)> = Vec::new();
+        let mut pending: Vec<(Attached, &str, Vec<ParkedEntry>)> = Vec::new();
         for &table in tables {
             let attached = self.tables.lock().get(table).cloned();
             let Some(attached) = attached else { continue };
             // Arrival order (`parked` keeps its rowid; INSERT OR IGNORE never
             // moves an entry), so a change relayed from one origin lands before
             // a later one from another that builds on it.
-            let parked: Vec<(String, i64, Vec<u8>)> = sqlx::query_as(
+            let parked: Vec<ParkedEntry> = sqlx::query_as(
                 "SELECT origin, seq, changes FROM parked WHERE tbl = ? ORDER BY rowid",
             )
             .bind(table)

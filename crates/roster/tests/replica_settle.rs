@@ -97,7 +97,7 @@ async fn roster_starts_before_its_tables_settle_and_lands_a_peers_parked_changes
     .await
     .unwrap();
     peer_store
-        .put_engine_agents("peer-engine", &[hans.clone()])
+        .put_engine_agents("peer-engine", std::slice::from_ref(&hans))
         .await
         .unwrap();
     let mut peer_batches = Vec::new();
