@@ -4788,7 +4788,6 @@ dependencies = [
  "globset",
  "jsonrpsee",
  "kameo",
- "link",
  "mesh",
  "monty-pool",
  "monty-types",
