@@ -401,11 +401,24 @@ if ($Companion) { $resources['../../target/release/companion-windows/'] = 'compa
     resources   = $resources
 } } | ConvertTo-Json -Depth 4 | Set-Content -Path $BundleConf -Encoding utf8
 if (Test-Path $BundleDir) { Remove-Item $BundleDir -Recurse -Force }
+# x86_64: per-file (non-solid) LZMA, set through makensis's own config file because Tauri's template
+# hard-codes `SetCompressor /SOLID` and locks the compressor before installerHooks are read. A solid
+# installer stages the whole uncompressed payload in one signed-32-bit datablock; t.exe outgrew it in
+# v2.50.0 (makensis: "error mmapping file (243187243, 33554432) is out of range"). See
+# crates/desktop/nsis/nonsolid/nsisconf.nsh. aarch64 (1.91 GB payload in v2.50.1) still fits and stays solid.
+$SavedNsisConfDir = $env:NSISCONFDIR
+if ($Arch -eq 'x86_64') {
+    $env:NSISCONFDIR = Join-Path $Desktop 'nsis\nonsolid'
+    if (-not (Test-Path (Join-Path $env:NSISCONFDIR 'nsisconf.nsh'))) { Fail "missing $env:NSISCONFDIR\nsisconf.nsh" }
+}
 Push-Location $Desktop
 try {
     $env:TAURI_FRONTEND_PATH = 'ui'
     Exec 'cargo tauri build' { cargo tauri build --config $BundleConf }
-} finally { Pop-Location }
+} finally {
+    Pop-Location
+    $env:NSISCONFDIR = $SavedNsisConfDir
+}
 $built = @(Get-ChildItem $BundleDir -Filter '*-setup.exe' -File -ErrorAction SilentlyContinue)
 if ($built.Count -ne 1) { Fail "expected one *-setup.exe in $BundleDir, got: $($built.Name -join ', ')" }
 if ($built[0].Name -notlike "*_${Version}_*-setup.exe") {
