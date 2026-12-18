@@ -1,0 +1,42 @@
+# Install the Rust toolchain pinned in rust-toolchain.toml (design 253 row 0.2).
+#
+# Every workflow uses this instead of `dtolnay/rust-toolchain@stable`, so CI compiles with exactly the
+# channel the repository names and a new stable release never silently empties the sccache (a new rustc
+# is a new cache key for every crate). Bump the toolchain on purpose, in its own commit, by editing
+# rust-toolchain.toml; nothing in .github/ names a version.
+name: Rust toolchain from rust-toolchain.toml
+description: Read `channel` from rust-toolchain.toml and install it with dtolnay/rust-toolchain.
+inputs:
+  targets:
+    description: Comma-separated extra targets to install.
+    required: false
+    default: ''
+  components:
+    description: Comma-separated extra components to install.
+    required: false
+    default: ''
+outputs:
+  channel:
+    description: The channel read from rust-toolchain.toml.
+    value: ${{ steps.read.outputs.channel }}
+runs:
+  using: composite
+  steps:
+    - name: Read channel from rust-toolchain.toml
+      id: read
+      shell: bash
+      run: |
+        set -euo pipefail
+        FILE="${GITHUB_WORKSPACE}/rust-toolchain.toml"
+        [[ -f "$FILE" ]] || { echo "::error::$FILE not found"; exit 1; }
+        CHANNEL="$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*$/\1/p' "$FILE" | head -n1 | tr -d '\r')"
+        [[ -n "$CHANNEL" ]] || { echo "::error::no channel = \"...\" in $FILE"; exit 1; }
+        echo "Rust toolchain from rust-toolchain.toml: $CHANNEL"
+        echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+
+    - name: Install Rust ${{ steps.read.outputs.channel }}
+      uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: ${{ steps.read.outputs.channel }}
+        targets: ${{ inputs.targets }}
+        components: ${{ inputs.components }}
