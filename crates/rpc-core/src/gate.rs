@@ -6,6 +6,7 @@
 //! is never repeated: only the not-running replies (the actor was not found, nothing ran) are. Once every plugin has
 //! started, the wrapper is a flag check and the call itself.
 
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use jsonrpsee::core::server::{MethodCallback, MethodResponse, Methods};
@@ -41,9 +42,22 @@ pub fn not_running(resp: &MethodResponse) -> bool {
     }
 }
 
+/// Where the phase in progress comes from (`platform::startup::starting_label` in the engine). rpc-core is the wire
+/// layer and must not depend on `platform` (its dependency ratchet), so the composer installs it with
+/// [`set_starting_label`].
+static STARTING_LABEL: OnceLock<fn() -> Option<String>> = OnceLock::new();
+
+/// Install the source of the phase label a [`STARTING`] reply names; the first call wins.
+pub fn set_starting_label(label: fn() -> Option<String>) {
+    let _ = STARTING_LABEL.set(label);
+}
+
 /// The [`STARTING`] error for the phase in progress.
 pub fn starting_error() -> ErrorObjectOwned {
-    let phase = platform::startup::starting_label().unwrap_or_else(|| "engine start".to_owned());
+    let phase = STARTING_LABEL
+        .get()
+        .and_then(|label| label())
+        .unwrap_or_else(|| "engine start".to_owned());
     ErrorObjectOwned::owned(
         STARTING,
         format!("starting: {phase}"),

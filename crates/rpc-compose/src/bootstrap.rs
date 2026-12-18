@@ -474,6 +474,7 @@ pub async fn methods(rt: Runtime, module: ModuleFactory) -> jsonrpsee::Methods {
     let methods: jsonrpsee::Methods = module(new_server(rt.clone())).into();
     // 254 P2: the port opens before the plugins finish; an early call waits for its area or says `starting: <phase>`.
     // Every transport (socket, link, local client, `engine_call`) dispatches into these same wrapped methods.
+    rpc_core::gate::set_starting_label(platform::startup::starting_label);
     let methods = rpc_core::gate::gate(&rt, methods);
     // 227: `engine_call` for this engine dispatches into this same API.
     agent::rpc_machines::install_local_api(&rt, &methods);

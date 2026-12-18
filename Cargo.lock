@@ -25866,7 +25866,6 @@ dependencies = [
  "kameo",
  "parking_lot 0.13.0",
  "percent-encoding",
- "platform",
  "rand 0.10.5",
  "rpc-core-macros",
  "runtime",

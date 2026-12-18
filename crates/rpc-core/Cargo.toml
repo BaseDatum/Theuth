@@ -23,7 +23,6 @@ hex = { workspace = true }
 percent-encoding = "2"
 rand = { workspace = true }
 anyhow = { workspace = true }
-platform = { workspace = true }  # 254 P2 `gate`: the phase in progress for `starting: <phase>`
 tracing = { workspace = true }
 
 [dev-dependencies]
