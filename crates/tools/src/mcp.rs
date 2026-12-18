@@ -3550,6 +3550,8 @@ async fn connect_with_cache(
     auth_dir: &Path,
     app_cache: Option<Arc<apps::McpAppResourceCache>>,
 ) -> anyhow::Result<Service> {
+    // 254 P1: the server, its `$VAR`s and `$(cmd)`s run in the user's login environment: wait for it.
+    platform::env::login_env_ready().await;
     let handler = client::McpClientHandler::with_app_cache(name.to_owned(), app_cache);
     let service = match &spec.transport {
         #[cfg(not(target_os = "ios"))]
@@ -3647,6 +3649,8 @@ async fn connect_with_overlay(
     overlay: &crate::spawn_wrap::SessionOverlay,
     session: runtime::SessionId,
 ) -> anyhow::Result<(Service, Option<PathBuf>)> {
+    // 254 P1: the server, its `$VAR`s and `$(cmd)`s run in the user's login environment: wait for it.
+    platform::env::login_env_ready().await;
     // 232 (owner decision 2026-12-04): inject ONLY the credentials of environment(s) that list
     // this MCP server, plus their per-server `mcp.env` overrides.
     let overlay_env = overlay.resolve_env_for_mcp_server(name);

@@ -115,6 +115,40 @@ pub struct Launch {
     inner: Mutex<Inner>,
     log: Arc<Mutex<Vec<u8>>>,
     progress: Mutex<Shown>,
+    /// 254 P1: rung by the drain thread when the engine prints [`LISTENING_MARK`], so the wait checks the port at once
+    /// instead of at its next [`TICK`] (the poll stays, as the fallback for engines that print nothing).
+    listening: Arc<Bell>,
+}
+
+/// 254 P1: the line the engine prints on its terminal once its RPC port accepts connections.
+const LISTENING_MARK: &[u8] = b"theuth-listening";
+
+/// A wake-up the drain thread rings and the wait sleeps on.
+#[derive(Default)]
+struct Bell {
+    rung: Mutex<u64>,
+    cv: Condvar,
+}
+
+impl Bell {
+    fn ring(&self) {
+        *lock(&self.rung) += 1;
+        self.cv.notify_all();
+    }
+
+    /// How often it has rung: take it before looking, then [`Bell::wait_since`] it.
+    fn count(&self) -> u64 {
+        *lock(&self.rung)
+    }
+
+    /// Sleep up to `d`, or less when the bell rang since `seen` (at once if it already did).
+    fn wait_since(&self, seen: u64, d: Duration) {
+        let g = lock(&self.rung);
+        let _ = self
+            .cv
+            .wait_timeout_while(g, d, |n| *n == seen)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
 }
 
 /// Meaningful fields of [`StartupProgress`] used to deduplicate `startup-progress` IPC events
@@ -403,8 +437,9 @@ impl Launch {
         for reader in readers {
             std::thread::spawn({
                 let log = Arc::clone(&self.log);
+                let bell = Arc::clone(&self.listening);
                 let app = app.clone();
-                move || drain(reader, &log, &app)
+                move || drain(reader, &log, &bell, &app)
             });
         }
         match self.watch(generation, addr, pid, &data_dir, app) {
@@ -443,6 +478,7 @@ impl Launch {
         let mut tracker = Tracker::new(started);
         loop {
             let tick = Instant::now();
+            let rung = self.listening.count();
             if TcpStream::connect_timeout(&addr, POLL).is_ok() {
                 let now = Instant::now();
                 tracker.observe(read_status(data_dir, pid), now);
@@ -503,7 +539,9 @@ impl Launch {
                 ),
                 Verdict::TimedOut => bail!(self.timeout_message(addr)),
             }
-            std::thread::sleep(TICK.saturating_sub(tick.elapsed()));
+            // 254 P1: the engine's `theuth-listening` line ends the sleep early; the tick is the fallback.
+            self.listening
+                .wait_since(rung, TICK.saturating_sub(tick.elapsed()));
         }
     }
 
@@ -786,9 +824,14 @@ fn spawn(data_dir: &Path, port: u16, log: &Mutex<Vec<u8>>) -> anyhow::Result<(Da
         pixel_height: 0,
     })?;
     let (program, args) = daemon_command(data_dir, log);
+    let mut cmd = command(&program, &args, port);
+    if program == cli_bin() {
+        // 254 P1: started without the login shell — the engine reads it itself, in the background.
+        cmd.env(platform::env::CAPTURE_VAR, "capture");
+    }
     let child = pair
         .slave
-        .spawn_command(command(&program, &args, port))
+        .spawn_command(cmd)
         .with_context(|| format!("spawn {}", program.display()))?;
     drop(pair.slave);
     let reader = pair.master.try_clone_reader()?;
@@ -843,13 +886,64 @@ fn spawn(data_dir: &Path, port: u16, log: &Mutex<Vec<u8>>) -> anyhow::Result<(Da
     Ok((Daemon { tree, child }, readers))
 }
 
-/// The daemon's command line (18 §2 step 2): on Unix the user's login,
-/// interactive shell running `exec t --headless …` so the daemon inherits a
-/// terminal tab's environment; on Windows, which has no login-shell
-/// environment, `t.exe --headless …` itself (58 §0.3).
+/// 254 P1: after a start whose login-shell capture failed (or whose start-up files set `THEUTH_*` variables the
+/// engine reads before the capture), the desktop starts the engine through the login shell again, for this long,
+/// then tries the direct start once more.
+const LOGIN_SHELL_RETRY_AFTER: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// How the next engine starts (254 P1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartMode {
+    /// `t --headless …` itself; the engine captures the login environment in the background (`THEUTH_LOGIN_ENV`).
+    Direct,
+    /// `$SHELL -l -i -c 'exec t --headless …'`: the engine inherits it (18 §2, as before 254).
+    LoginShell,
+}
+
+/// Direct on macOS, unless `THEUTH_START_LOGIN_SHELL` is set or the last capture (`<data_dir>/login-env.json`) said
+/// the direct start cannot give the same environment (within [`LOGIN_SHELL_RETRY_AFTER`]). Elsewhere on Unix the
+/// login shell, as before: the engine exports the captured environment into its own only where libc serialises it.
+fn start_mode(data_dir: &Path) -> StartMode {
+    if !cfg!(target_os = "macos")
+        || std::env::var_os("THEUTH_START_LOGIN_SHELL").is_some_and(|v| !v.is_empty())
+    {
+        return StartMode::LoginShell;
+    }
+    let path = data_dir.join(platform::env::STATUS_FILE);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return StartMode::Direct;
+    };
+    let ok = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|v| v.get("ok").and_then(serde_json::Value::as_bool))
+        .unwrap_or(true);
+    let recent = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < LOGIN_SHELL_RETRY_AFTER);
+    if !ok && recent {
+        StartMode::LoginShell
+    } else {
+        StartMode::Direct
+    }
+}
+
+/// The daemon's command line (18 §2 step 2). 254 P1: on macOS `t --headless …` itself, which reads the user's login
+/// environment in the background ([`StartMode::Direct`]); otherwise on Unix the user's login, interactive shell
+/// running `exec t --headless …` so the daemon inherits a terminal tab's environment; on Windows, which has no
+/// login-shell environment, `t.exe --headless …` itself (58 §0.3).
 fn daemon_command(data_dir: &Path, log: &Mutex<Vec<u8>>) -> (PathBuf, Vec<String>) {
     let bin = cli_bin();
     if cfg!(windows) {
+        let args = ["--headless", "--data-dir", &data_dir.to_string_lossy()].map(str::to_owned);
+        return (bin, args.to_vec());
+    }
+    if start_mode(data_dir) == StartMode::Direct {
+        append(
+            log,
+            b"starting the engine directly; it reads your login shell's environment in the background\r\n",
+        );
         let args = ["--headless", "--data-dir", &data_dir.to_string_lossy()].map(str::to_owned);
         return (bin, args.to_vec());
     }
@@ -936,7 +1030,7 @@ fn flush_log_batch(pending: &Mutex<Vec<u8>>, app: &AppHandle) {
 
 /// Master → ring + batched `launch-log` events (at most every [`LOG_FLUSH_INTERVAL`] or
 /// [`LOG_FLUSH_BYTES`], targeted to `"main"`) until EOF/EIO (the daemon exited).
-fn drain(mut reader: Box<dyn Read + Send>, log: &Mutex<Vec<u8>>, app: &AppHandle) {
+fn drain(mut reader: Box<dyn Read + Send>, log: &Mutex<Vec<u8>>, bell: &Bell, app: &AppHandle) {
     let pending = Arc::new(Mutex::new(Vec::<u8>::new()));
     let notify = Arc::new(tokio::sync::Notify::new());
     let closed = Arc::new(AtomicBool::new(false));
@@ -988,6 +1082,9 @@ fn drain(mut reader: Box<dyn Read + Send>, log: &Mutex<Vec<u8>>, app: &AppHandle
             Ok(0) => break,
             Ok(n) => {
                 append(log, &buf[..n]);
+                if listening_in(&lock(log)) {
+                    bell.ring();
+                }
                 let wake = {
                     let mut p = lock(&pending);
                     let was_empty = p.is_empty();
@@ -1004,6 +1101,13 @@ fn drain(mut reader: Box<dyn Read + Send>, log: &Mutex<Vec<u8>>, app: &AppHandle
     }
     closed.store(true, Ordering::Release);
     notify.notify_one();
+}
+
+/// The engine's [`LISTENING_MARK`] in the transcript's tail (the tail, so a mark split across two reads is seen).
+fn listening_in(log: &[u8]) -> bool {
+    let tail = &log[log.len().saturating_sub(4096)..];
+    tail.windows(LISTENING_MARK.len())
+        .any(|w| w == LISTENING_MARK)
 }
 
 fn append(log: &Mutex<Vec<u8>>, chunk: &[u8]) {
@@ -1478,5 +1582,69 @@ mod tests {
             t0 + Duration::from_millis(50),
             true
         ));
+    }
+
+    /// 254 P1: the direct start on macOS, the login shell after a capture that could not give the same environment,
+    /// and the login shell again everywhere else.
+    #[test]
+    fn start_mode_follows_the_last_capture() {
+        let dir = std::env::temp_dir().join(format!("launch-start-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let direct = if cfg!(target_os = "macos") {
+            StartMode::Direct
+        } else {
+            StartMode::LoginShell
+        };
+        assert_eq!(start_mode(&dir), direct, "no record yet");
+        std::fs::write(dir.join(platform::env::STATUS_FILE), r#"{"ok":true}"#).unwrap();
+        assert_eq!(start_mode(&dir), direct);
+        std::fs::write(
+            dir.join(platform::env::STATUS_FILE),
+            r#"{"ok":false,"error":"timed out"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            start_mode(&dir),
+            StartMode::LoginShell,
+            "a failed capture starts the next engine through the shell"
+        );
+        std::fs::write(dir.join(platform::env::STATUS_FILE), "not json").unwrap();
+        assert_eq!(
+            start_mode(&dir),
+            direct,
+            "an unreadable record does not pin the old start"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn listening_mark_is_found_across_reads_and_rings_the_wait() {
+        assert!(!listening_in(b"booting\r\n"));
+        let mut log = b"booting\r\ntheuth-list".to_vec();
+        assert!(!listening_in(&log));
+        log.extend_from_slice(b"ening 127.0.0.1:7801\r\n");
+        assert!(listening_in(&log));
+
+        let bell = Arc::new(Bell::default());
+        let seen = bell.count();
+        let t0 = Instant::now();
+        let ringer = std::thread::spawn({
+            let bell = Arc::clone(&bell);
+            move || {
+                std::thread::sleep(Duration::from_millis(20));
+                bell.ring();
+            }
+        });
+        bell.wait_since(seen, Duration::from_secs(30));
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "the ring ends the wait, not the timeout"
+        );
+        ringer.join().unwrap();
+        // Already rung since `seen`: returns at once.
+        let t1 = Instant::now();
+        bell.wait_since(seen, Duration::from_secs(30));
+        assert!(t1.elapsed() < Duration::from_secs(10));
     }
 }

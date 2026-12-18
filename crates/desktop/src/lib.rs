@@ -1006,6 +1006,19 @@ mod desktop {
         update::start(app);
         update::start_host(app);
         models::start(app);
+        // 254 P1: find or start the engine now, beside the webview's boot, not on the UI's first `connection` call
+        // (which joins this start: `Launch::connection` never starts a second one).
+        std::thread::Builder::new()
+            .name("engine-early".into())
+            .spawn({
+                let app = app.clone();
+                move || {
+                    if let Err(e) = app.state::<launch::Launch>().connection(&app) {
+                        tracing::warn!(error = %e, "early engine start");
+                    }
+                }
+            })
+            .context("early engine start thread")?;
         crate::startup_trace::shell_ready();
         Ok(())
     }

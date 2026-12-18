@@ -6856,6 +6856,10 @@ async fn invoke(
         crate::egress::scope(
             effective_lan,
             crate::approval::approved_call_scope(approved, approved_call_meta, async move {
+                // 254 P1: a tool may spawn (shell, start, git, ssh, an MCP server …): it runs in the user's
+                // login environment, so a call in the first moments of an engine the desktop started without
+                // the login shell waits for the background capture. Open at once otherwise.
+                platform::env::login_env_ready().await;
                 tool.call(call.args, cx).await
             }),
         ),

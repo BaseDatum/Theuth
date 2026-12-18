@@ -224,6 +224,8 @@ impl SshSandbox {
     }
 
     async fn exec_system(&self, cmd: Cmd) -> anyhow::Result<ExecOutput> {
+        // 254 P1: ssh needs the user's agent (SSH_AUTH_SOCK) and PATH from the login environment.
+        platform::env::login_env_ready().await;
         let argv = system_ssh_argv(
             &self.target,
             self.identity_file.as_deref(),

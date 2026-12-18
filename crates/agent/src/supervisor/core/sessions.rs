@@ -120,7 +120,8 @@ impl Agents {
                         (model, effort)
                     }
                     None => {
-                        let model = self.resolve_model(pick.0.unwrap_or(self.default_model.as_str()));
+                        let model =
+                            self.resolve_model(pick.0.unwrap_or(self.default_model.as_str()));
                         let effort = pick
                             .1
                             .map(str::to_owned)
@@ -172,7 +173,8 @@ impl Agents {
                 }
                 // 01a25fc9-e3ef #4: a spawned child with an explicit `model:` keeps
                 // its explicit marker across restarts.
-                if parent.is_some() && pick.0.is_some()
+                if parent.is_some()
+                    && pick.0.is_some()
                     && let Err(e) = store.set_model_explicit(id, true).await
                 {
                     tracing::warn!(session = %id, "set_model_explicit: {e:#}");
@@ -336,7 +338,6 @@ impl Agents {
         }
         Ok((id, actor))
     }
-
 }
 
 impl Agents {
@@ -768,6 +769,9 @@ impl Agents {
             let transport = match pending_transport {
                 PendingTransport::Dial(dialer) => acp::Transport::Dial(dialer),
                 PendingTransport::Process(mut entry_cfg) => {
+                    // 254 P1: an external harness runs in the user's login environment (its PATH, its SSH
+                    // agent): a child started while the engine still reads it waits for it.
+                    platform::env::login_env_ready().await;
                     if let Some(ov) = tools::spawn_wrap::fetch_session_overlay(id).await? {
                         let overlay_env = tools::spawn_wrap::resolved_overlay_env(&ov);
                         for (k, v) in overlay_env {
@@ -937,7 +941,6 @@ impl Agents {
         );
         Ok(actor)
     }
-
 }
 
 impl Agents {
@@ -955,7 +958,6 @@ impl Agents {
         restore_session_environments_with(self.store_for(id), id, parent, reg, overlay.as_deref())
             .await;
     }
-
 }
 
 impl Agents {
@@ -1372,4 +1374,3 @@ impl Agents {
 /// `Agents::session`'s `acp` argument: `(harness, cwd, cap, skills)` of a new
 /// child on an external harness (06 §3.2, 75 §4).
 type AcpSpawn = (String, Option<PathBuf>, Option<Risk>, Vec<String>);
-

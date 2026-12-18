@@ -574,6 +574,8 @@ impl Cells {
         if let Some(e) = &*g {
             return e.clone();
         }
+        // 254 P1: the cells' own capture runs from the engine's environment: the login one, once it is known.
+        platform::env::login_env_ready().await;
         let e = capture_env(self.inner.config.login_env_timeout_secs).await;
         *g = Some(e.clone());
         e

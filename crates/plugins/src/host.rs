@@ -328,6 +328,8 @@ pub(crate) async fn supervise(l: Launch) {
         ran_for: ran,
     };
     let cwd = l.dir.join(&l.manifest.cwd);
+    // 254 P1: a plugin's environment derives from the user's login environment: wait for it.
+    platform::env::login_env_ready().await;
     let env = match plugin_env(&l).await {
         Ok(e) => e,
         Err(e) => {

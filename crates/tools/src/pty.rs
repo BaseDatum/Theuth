@@ -2428,6 +2428,9 @@ impl Message<Launch<LaunchPty>> for Jobs {
         l: Launch<LaunchPty>,
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
+        // 254 P1: a terminal is a login shell in the user's login environment: wait for it (open at once unless
+        // the engine is still reading it in the background).
+        platform::env::login_env_ready().await;
         let Launch {
             m:
                 LaunchPty {
@@ -2892,6 +2895,9 @@ impl Message<OpenOwnerTerminal> for Jobs {
         m: OpenOwnerTerminal,
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
+        // 254 P1: a terminal is a login shell in the user's login environment: wait for it (open at once unless
+        // the engine is still reading it in the background).
+        platform::env::login_env_ready().await;
         self.register_actor_id(ctx.actor_ref().id());
         let id =
             m.id.unwrap_or_else(|| crate::shell_registry::DEFAULT_SHELL_ID.to_owned());

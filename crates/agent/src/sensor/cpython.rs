@@ -31,6 +31,8 @@ pub(super) async fn run(python: &Path, shim: &Path, call: &Call<'_>) -> Result<V
         "state": state.cloned().unwrap_or(Value::Null),
         "args": args,
     });
+    // 254 P1: a sensor is the user's Python on the user's PATH: run it in the login environment.
+    platform::env::login_env_ready().await;
     // ponytail: `nice(1)` in front instead of `setpriority` — no libc here;
     // it execs python in place, so pid, group and session are unchanged.
     let mut cmd = if cfg!(unix) {

@@ -1798,6 +1798,10 @@ fn upgrade_communication_line(config_path: &Path) -> std::io::Result<bool> {
 /// Floor on Tokio runtime worker threads so small 1-2 vCPU cloud nodes do not
 /// starve QUIC polling and desktop tunnels behind CPU-heavy tasks.
 const MIN_WORKER_THREADS: usize = 4;
+/// 254 P1: how long the background login-shell capture may take before the engine falls back (and the desktop starts
+/// the next engine through the login shell again). A cap on a user's start-up files, not a target: generous on purpose.
+/// `startup.login_env_timeout_secs` overrides it.
+const LOGIN_ENV_TIMEOUT_SECS: u64 = 120;
 
 fn resolve_worker_threads(override_raw: Option<&str>, available: usize) -> usize {
     if let Some(n) = override_raw
@@ -2279,28 +2283,50 @@ async fn run() -> anyhow::Result<()> {
         default_hook(info);
     }));
 
-    platform::startup::phase("runtime-init", "Initialising the runtime", None);
-    // V8's one-time setup must happen on the main thread before any plugin
-    // thread builds an isolate, and the env knobs are exported while the
-    // process is still effectively single-threaded (23 §3.1). The warmup must stay
-    // FIRST: its obscura isolate lives for the whole process and so fixes V8's shared
-    // read-only heap to obscura's snapshot, which js-runtime's isolates (V8's built-in
-    // snapshot) can share but not the other way round (see `browser::warmup`).
+    // 254 P1: started by the desktop without the login shell (macOS), the engine reads the user's login environment
+    // itself, once, in the background (phase `login-env`); every spawn that needs it waits on `platform::env`'s latch,
+    // nothing else does. Marked pending here, before any plugin exists that could spawn.
+    if attached.is_none() && platform::env::capture_requested() {
+        platform::env::mark_login_env_pending();
+        let dir = data_dir.clone();
+        let timeout = std::time::Duration::from_secs(
+            config
+                .find_value("startup.login_env_timeout_secs")
+                .ok()
+                .and_then(|v| v.to_u128())
+                .and_then(|v| u64::try_from(v).ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(LOGIN_ENV_TIMEOUT_SECS),
+        );
+        tokio::spawn(async move {
+            let _scope =
+                platform::startup::scope("login-env", "Reading your login shell's environment");
+            platform::env::capture_login_env(&platform::env::login_shell(), timeout, &dir).await;
+        });
+    }
+
+    // The env knobs are exported while the process is still effectively single-threaded (23 §3.1).
     // The lite `t` has no embedded browser and so no eager warmup (design 226 §6).
     #[cfg(feature = "browser")]
-    {
-        let browser_cfg = config
-            .extract_inner::<browser::BrowserConfig>("browser")
-            .unwrap_or_default();
-        browser::warmup(&browser_cfg);
-    }
-    // The documents helper and the app parsers run in-process (crate js-runtime), each bundle on its own
-    // thread: initialise V8 and build the first isolate here, on the main thread, also when the browser
-    // (and so its warmup) is disabled. Here = synchronously in this future, which `main`'s `block_on`
-    // drives on the main thread, before `Runtime::new` starts any plugin; a spawned task would race the
-    // plugins. Idempotent; the isolate is built under the current tokio handle (nothing is dropped
-    // inside this async context that may not be).
-    js_runtime::init_platform();
+    let browser_cfg = config
+        .extract_inner::<browser::BrowserConfig>("browser")
+        .unwrap_or_default();
+    #[cfg(feature = "browser")]
+    browser::warmup_env(&browser_cfg);
+    // V8's one-time setup must happen on the main thread before any plugin thread builds an isolate, and
+    // the browser's warm isolate must be the FIRST: it lives for the whole process and so fixes V8's shared
+    // read-only heap to obscura's snapshot, which js-runtime's isolates (V8's built-in snapshot) can share
+    // but not the other way round (see `browser::warmup`). Then the documents helper and the app parsers'
+    // first isolate (crate js-runtime), also when the browser is disabled. 254 P6: deferred, and run on
+    // this thread beside the plugin starts (`run_deferred_platform`, next to `startup_dag::start`); every
+    // isolate builder waits for it (`js_runtime::wait_platform`), the other plugins do not. Built under the
+    // current tokio handle: nothing is dropped inside this async context that may not be.
+    js_runtime::defer_platform(move || {
+        let _scope = platform::startup::scope("runtime-init", "Initialising the runtime");
+        #[cfg(feature = "browser")]
+        browser::warmup_isolate(&browser_cfg);
+        js_runtime::init_platform();
+    });
 
     let rt = Runtime::new(config, data_dir);
     if attached.is_none() {
@@ -2512,8 +2538,9 @@ async fn run() -> anyhow::Result<()> {
         )
         .await;
     }
-    // 222: a run without an RPC plugin (`--link-signal`) is ready once its plugins are up;
-    // otherwise the RPC plugin said so when it bound.
+    // 222/254: `ready` = everything started: every plugin, and the login environment (P1) when it is being read.
+    // Accepting connections is reported earlier, as `serving`, by the RPC plugin.
+    platform::env::login_env_ready().await;
     platform::startup::ready();
 
     // 79 smoke bug 7: every normal exit names its origin (an rpc `shutdown` logs its peer in `api.rs`).
