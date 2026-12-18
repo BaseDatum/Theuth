@@ -122,6 +122,7 @@ vi.mock('@/components/chat/TerminalViewer', () => ({
   usePoppedElsewhere: () => false,
   useTerminals: () => [{ session: 's1', id: 'j1' }],
 }))
+vi.mock('@/components/webarchive/WebArchiveViewer', () => ({ WebArchiveViewer: Stub }))
 vi.mock('@/components/whiteboard/WhiteboardView', () => ({ WhiteboardView: Stub }))
 vi.mock('@/components/window/WindowViewer', () => ({ WindowViewer: Stub }))
 
@@ -130,6 +131,7 @@ const { popoutTarget, popoutUrl, stashTileProps } = await import('@/lib/popout')
 
 /** A sample payload per kind, as its opener (`open.ts`) builds it. */
 const SAMPLES: Record<string, unknown> = {
+  archive: { archiveId: 'wa_1', title: 'Saved article' },
   artifact: { callId: 'c1' },
   browser: {},
   codemap: { root: '/repo' },

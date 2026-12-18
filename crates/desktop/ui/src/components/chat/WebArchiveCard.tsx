@@ -24,6 +24,7 @@ import {
   type WebArchiveCaptureSummary,
 } from '@/components/webarchive/types'
 import { ToolSpinner } from './Indicators'
+import { useScopedDisclosure } from './disclosure'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
 
@@ -504,7 +505,7 @@ export function WebArchiveBatchCard({
   items: WebArchiveCardData[]
   onOpenItem?: (item: WebArchiveCardData) => void
 }) {
-  const [expanded, setExpanded] = useState(true)
+  const [expanded, setExpanded] = useScopedDisclosure('webarchive-batch', true)
   const okCount = items.filter(
     (i) =>
       i.status === 'ok' ||
@@ -522,7 +523,7 @@ export function WebArchiveBatchCard({
     >
       <button
         type="button"
-        onClick={() => setExpanded((e) => !e)}
+        onClick={() => setExpanded(!expanded)}
         className="flex w-full items-center gap-2 px-3 py-2.5 text-left hover:bg-layer-2/40"
       >
         {expanded ? (

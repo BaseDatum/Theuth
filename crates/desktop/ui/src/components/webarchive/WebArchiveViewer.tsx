@@ -821,7 +821,7 @@ export function WebArchiveViewer({
         {railOpen && isMobile && (
           <div
             data-webarchive-rail-sheet
-            className="fixed inset-x-0 bottom-0 z-40 max-h-[70vh] overflow-y-auto rounded-t-2xl border-t border-border-strong bg-layer-1 p-4 shadow-xl"
+            className="absolute inset-x-0 bottom-0 z-40 max-h-[70%] overflow-y-auto rounded-t-2xl border-t border-border-strong bg-layer-1 p-4 shadow-xl"
           >
             <div className="mb-3 flex items-center justify-between">
               <span className="text-xs font-semibold tracking-wider text-fg-tertiary uppercase">
