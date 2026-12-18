@@ -376,7 +376,7 @@ mod tests {
         }
     }
 
-    /// TODO(int) a: an answer Talk did not send (a chip on the panel, the phone's skip) makes Talk
+    /// An answer Talk did not send (a chip on the panel, the phone's skip) makes Talk
     /// speak what the briefing said since, once, after cutting the stale item; an ignored one
     /// (echo, unclear) cuts nothing; a pause elsewhere cuts too.
     #[test]
@@ -435,7 +435,7 @@ mod tests {
         assert_eq!(r.follow(&step), Followed::default());
     }
 
-    /// TODO(int) b: cutting drops the sentence playing and the ones queued; none of it is heard.
+    /// Cutting drops the sentence playing and the ones queued; none of it is heard.
     #[test]
     fn hush_stops_what_plays_and_it_is_never_heard() {
         let mut p = Policy::new(TalkConfig::default(), Sink::Device);

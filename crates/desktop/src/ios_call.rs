@@ -3633,7 +3633,7 @@ mod tests {
         mock.shutdown.cancel();
     }
 
-    /// TODO(int) c: an AirPods press mutes the call and pauses the phone briefing; the link drops
+    /// An AirPods press mutes the call and pauses the phone briefing; the link drops
     /// (Wi-Fi → 5G) and reattaches; the next press unmutes and resumes it — the reason for the pause
     /// outlives the connection it was made on.
     #[tokio::test]

@@ -3483,7 +3483,7 @@ mod tests {
         }
     }
 
-    /// TODO(int) a: an answer from a screen (the panel's chip, the phone's skip / yes / no) goes
+    /// An answer from a screen (the panel's chip, the phone's skip / yes / no) goes
     /// straight to the engine; the attached talk follows its events and speaks the reply — once,
     /// however many events the answer raised — exactly as if it had been said.
     #[tokio::test]
@@ -3553,7 +3553,7 @@ mod tests {
         actor.ask(StopTalk { id }).await.unwrap();
     }
 
-    /// TODO(int) b: pausing on a screen takes the talk off the briefing (what played is cut);
+    /// Pausing on a screen takes the talk off the briefing (what played is cut);
     /// resuming it on this talk's surface re-attaches it and Talk says "Picking up"; a resume on
     /// another surface does not.
     #[tokio::test]
