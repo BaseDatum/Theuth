@@ -12,6 +12,7 @@ rpc-core = { workspace = true }
 rpc-core-macros = { workspace = true }
 jsonrpsee = { workspace = true }
 wire = { workspace = true }
+talk-types = { workspace = true }  # 76 §4.9 `TalkEvent` and its types (re-exported; 253 row 1.4)
 tools = { workspace = true }     # `RegisterPrompt` (76 §0.11)
 agent = { workspace = true }     # `SendInput` / `Cancel{keep}` (76 §0.7; used by the actor, TALK-CORE)
 voice = { workspace = true }     # `SpeechId`, `ModelState`, the `Dictation` lease (76 §4.1)
@@ -32,7 +33,7 @@ tracing = { workspace = true }
 ts-rs = { workspace = true, optional = true }
 
 [features]
-ts = ["dep:ts-rs", "runtime/ts", "voice/ts", "briefing/ts"]
+ts = ["dep:ts-rs", "runtime/ts", "voice/ts", "briefing/ts", "talk-types/ts"]
 
 [dev-dependencies]
 figment = { workspace = true }

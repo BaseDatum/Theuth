@@ -1,0 +1,22 @@
+[package]
+name = "talk-types"
+version = "2.49.2"  # frozen: only the binaries carry the product version (platform::version)
+edition.workspace = true
+publish = false
+license.workspace = true
+description = "The talk's bus contract (`TalkEvent` and the types it carries; design doc 76 §4.9), split out of `talk` so listeners do not wait on the talk body (design doc 253 row 1.4)"
+
+[dependencies]
+runtime = { workspace = true }
+wire = { workspace = true }
+voice = { workspace = true }  # `Sink`, `Aec`, `SpeechId`
+serde = { workspace = true }
+schemars = { workspace = true }
+uuid = { workspace = true }
+ts-rs = { workspace = true, optional = true }
+
+[features]
+ts = ["dep:ts-rs", "runtime/ts", "voice/ts"]
+
+[lints]
+workspace = true

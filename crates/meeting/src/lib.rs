@@ -4839,7 +4839,7 @@ impl runtime::Plugin for MeetingPlugin {
             .await;
         // 158 §4.6: theuth's own dictation and talk quiet the detector; §4.2: the sensor loop.
         rt.subscribe::<Meeting, voice::VoiceEvent>(&actor).await;
-        rt.subscribe::<Meeting, talk::TalkEvent>(&actor).await;
+        rt.subscribe::<Meeting, talk_types::TalkEvent>(&actor).await;
         let _ = actor.tell(detect::Configure(detect_cfg)).await;
         // Scan manifests and finalise/resume interrupted meetings off synchronous startup
         // now that the actor is registered and subscribed to agent events.

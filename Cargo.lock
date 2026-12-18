@@ -18043,7 +18043,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
- "talk",
+ "talk-types",
  "tempfile",
  "tokio",
  "tools",
@@ -30528,9 +30528,23 @@ dependencies = [
  "serde",
  "serde_json",
  "strsim",
+ "talk-types",
  "tokio",
  "tools",
  "tracing",
+ "ts-rs",
+ "uuid",
+ "voice",
+ "wire",
+]
+
+[[package]]
+name = "talk-types"
+version = "2.49.2"
+dependencies = [
+ "runtime",
+ "schemars 1.2.3",
+ "serde",
  "ts-rs",
  "uuid",
  "voice",

@@ -413,13 +413,13 @@ impl Message<voice::VoiceEvent> for Meeting {
 }
 
 /// §4.6: a talk holds the engine's mic.
-impl Message<talk::TalkEvent> for Meeting {
+impl Message<talk_types::TalkEvent> for Meeting {
     type Reply = ();
 
-    async fn handle(&mut self, ev: talk::TalkEvent, _: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, ev: talk_types::TalkEvent, _: &mut Context<Self, Self::Reply>) {
         match ev {
-            talk::TalkEvent::TalkStarted { .. } => self.detect.talking = true,
-            talk::TalkEvent::TalkFinished { .. } => self.detect.talking = false,
+            talk_types::TalkEvent::TalkStarted { .. } => self.detect.talking = true,
+            talk_types::TalkEvent::TalkFinished { .. } => self.detect.talking = false,
             _ => {}
         }
     }
