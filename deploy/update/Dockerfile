@@ -30,7 +30,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 # asound/pulse/udev: meeting capture off macOS (flexaudio: cpal/ALSA mic, PipeWire + Pulse loopback; 58 step 10).
 RUN apt-get update && apt-get install -y --no-install-recommends \
       curl ca-certificates git build-essential clang cmake llvm libclang-dev pkg-config perl unzip \
-      protobuf-compiler nasm \
+      protobuf-compiler libprotobuf-dev nasm \
       libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev \
       libx11-dev libxtst-dev libxdo-dev libxkbcommon-dev \
       libdbus-1-dev \
