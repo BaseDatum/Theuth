@@ -9,7 +9,7 @@ use std::sync::Arc;
 use codeindex::locate::{locate, text_sha};
 use codeindex::{Codeindex, CodeindexConfig, Locate, LocateAnchor, LocateStatus};
 
-mod common;
+use crate::common;
 use common::tempdir;
 
 fn git(dir: &Path, args: &[&str]) {

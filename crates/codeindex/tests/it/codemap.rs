@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 use runtime::Runtime;
 use tools::Tool;
 
-mod common;
+use crate::common;
 use common::tempdir;
 
 fn copy_dir(from: &Path, to: &Path) {
