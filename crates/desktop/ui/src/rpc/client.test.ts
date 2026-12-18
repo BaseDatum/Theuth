@@ -460,4 +460,35 @@ test('a discovery response that fails hash verification is never cached', async 
   cRetry.close()
 })
 
+test('254 P2: a `starting` reply is retried on the same socket until the engine answers', async () => {
+  const t = new Fake()
+  const c = new RpcClient(t)
+  t.state('open')
+  await vi.advanceTimersByTimeAsync(1)
+  const call = c.call('list_sessions', [])
+  await Promise.resolve()
+  const first = requests(t).filter((r) => r.method === 'list_sessions')
+  expect(first).toHaveLength(1)
+  reply(t, { id: first[0]?.id, error: { code: -32003, message: 'starting: Starting agent', data: { phase: 'Starting agent' } } })
+  await vi.advanceTimersByTimeAsync(300)
+  const second = requests(t).filter((r) => r.method === 'list_sessions')
+  expect(second).toHaveLength(2)
+  reply(t, { id: second[1]?.id, result: [] })
+  await expect(call).resolves.toEqual([])
+})
 
+test('254 P2: nothing is retried across a dropped socket (a failed start)', async () => {
+  const t = new Fake()
+  const c = new RpcClient(t)
+  t.state('open')
+  await vi.advanceTimersByTimeAsync(1)
+  // The `starting` reply comes back, then the socket drops before the retry: the call fails with what it got.
+  const call = expect(c.call('list_sessions', [])).rejects.toHaveProperty('code')
+  await Promise.resolve()
+  const first = requests(t).filter((r) => r.method === 'list_sessions')
+  reply(t, { id: first[0]?.id, error: { code: -32003, message: 'starting: Starting agent' } })
+  t.state('reconnecting')
+  await vi.advanceTimersByTimeAsync(3_000)
+  await call
+  expect(requests(t).filter((r) => r.method === 'list_sessions')).toHaveLength(1)
+})

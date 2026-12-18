@@ -26,6 +26,11 @@ export class RpcError extends Error {
 const TRANSPORT = -32300
 /** A call the socket never carried (`not connected`, `connection closed`): worth retrying once the client is `open` again. */
 export const isTransportError = (e: unknown): e is RpcError => e instanceof RpcError && e.code === TRANSPORT
+/** 254 P2: the engine is still starting the area this call needs (`starting: <phase>`); the call is retried. */
+export const STARTING = -32003
+export const isStarting = (e: unknown): e is RpcError => e instanceof RpcError && e.code === STARTING
+/** Delay before retrying a `starting` reply: 250 ms doubling to 2 s (the engine already held the call while it could). */
+export const startingDelay = (attempt: number): number => Math.min(2_000, 250 * 2 ** attempt)
 /** Redial delay after `attempt` failed sockets in a row: 500 ms doubling to 10 s. `link-status` shows it. */
 export const backoff = (attempt: number): number => Math.min(10_000, 500 * 2 ** attempt)
 /** A probe that saw no inbound frame for this long means the socket died while the phone slept. */
@@ -169,9 +174,19 @@ export class RpcClient {
     await this.#barrier.promise
     if (generation !== this.#generation) throw new RpcError(TRANSPORT, 'connection changed')
     if (this.#discovery.phase === 'ready' && !supports(this.#discovery, { methods: [method as keyof MethodMap] })) throw new UnsupportedCapability(method)
-    const value = await this.#request<T>(method, params)
-    if (generation !== this.#generation) throw new RpcError(TRANSPORT, 'connection changed')
-    return value
+    // 254 P2: an engine that is still starting holds an early call for its area, then answers `starting: <phase>`;
+    // retry on this same connection while it is open (a failed start closes it, and nothing is carried across).
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const value = await this.#request<T>(method, params)
+        if (generation !== this.#generation) throw new RpcError(TRANSPORT, 'connection changed')
+        return value
+      } catch (e) {
+        if (!isStarting(e) || generation !== this.#generation || this.#state !== 'open') throw e
+        await new Promise((r) => setTimeout(r, startingDelay(attempt)))
+        if (generation !== this.#generation || this.#state !== 'open') throw new RpcError(TRANSPORT, 'connection changed')
+      }
+    }
   }
 
   /** Versioned topic feed; legacy uses only unambiguous old-ABI tags from the same generated owners. */

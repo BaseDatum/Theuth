@@ -17,8 +17,9 @@ use tokio::task::JoinSet;
 /// at `t = 0`.
 ///
 /// Barrier plugins handled specially by [`start_with`]:
-/// - `"rpc"` starts only after every non-frontend plugin finishes, so the RPC
-///   listener only advertises ready once every engine actor is up.
+/// - `"rpc"` has no prerequisite (254 P2, "listen first"): the listener opens at `t = 0` beside the other plugins,
+///   and a call into an area that is not up yet waits for it or answers `starting: <phase>`
+///   (`rpc_core::gate`), never "not running".
 /// - `"tui"` and `"acp"` start after `"rpc"` (and all engine plugins) so
 ///   interactive/stdio frontends see the complete engine.
 pub const DEPS: &[(&str, &[&str])] = &[
@@ -64,12 +65,7 @@ fn build_graph(
     for (i, &name) in names.iter().enumerate() {
         let mut prereqs: HashSet<usize> = HashSet::new();
         if name == "rpc" {
-            // RPC waits for every non-frontend plugin in the active set.
-            for (j, &other) in names.iter().enumerate() {
-                if j != i && other != "rpc" && !FRONTENDS.contains(&other) {
-                    prereqs.insert(j);
-                }
-            }
+            // 254 P2: listen first — RPC waits for nothing.
         } else if FRONTENDS.contains(&name) {
             // Frontends wait for RPC and every non-frontend plugin.
             for (j, &other) in names.iter().enumerate() {
@@ -180,6 +176,8 @@ pub async fn start_with(
         match joined {
             Ok(Ok((done_idx, _name))) => {
                 completed += 1;
+                // 254 P2: an early RPC call parked on a not-yet-running area retries now.
+                rt.mark_plugin_started();
                 platform::startup::phase_step(completed, total);
                 for &next in &dependents[done_idx] {
                     remaining_deps[next] -= 1;
@@ -377,29 +375,16 @@ mod tests {
         assert!(pos("tools", "end") < pos("decks", "start"));
         assert!(pos("mesh", "end") < pos("decks", "start"));
 
-        // RPC starts only after every non-frontend plugin has ended.
+        // 254 P2: listen first — RPC starts at t = 0, before the slow plugins end.
         let rpc_start = pos("rpc", "start");
-        for name in [
-            "secrets",
-            "replica",
-            "tools",
-            "guard",
-            "mesh",
-            "environments",
-            "document",
-            "agent",
-            "schedule",
-            "sessions",
-            "roster",
-            "decks",
-        ] {
-            assert!(
-                pos(name, "end") < rpc_start,
-                "{name} must finish before rpc starts"
-            );
+        for name in ["agent", "schedule", "sessions", "roster", "decks"] {
+            assert!(rpc_start < pos(name, "end"), "rpc must not wait for {name}");
         }
-        // TUI starts after RPC ends.
+        // TUI starts after RPC and every engine plugin ends.
         assert!(pos("rpc", "end") < pos("tui", "start"));
+        for name in ["agent", "roster", "decks", "schedule"] {
+            assert!(pos(name, "end") < pos("tui", "start"));
+        }
     }
 
     #[tokio::test]
@@ -429,8 +414,9 @@ mod tests {
                 .position(|(n, k)| n == name && *k == kind)
                 .unwrap()
         };
-        assert!(pos("decks", "end") < pos("rpc", "start"));
-        assert!(pos("roster", "end") < pos("rpc", "start"));
+        // 254 P2: rpc does not wait for them either.
+        assert!(pos("rpc", "start") < pos("decks", "end"));
+        assert!(pos("rpc", "start") < pos("roster", "end"));
     }
 
     #[tokio::test]

@@ -51,9 +51,23 @@ pub fn init(data_dir: &Path, since: Instant) {
     }
 }
 
-/// Whether [`init`] ran and startup is still in progress.
+/// Whether [`init`] ran and startup is still in progress (`running` or `serving`).
 pub fn active() -> bool {
     REPORTER.get().is_some_and(Reporter::running)
+}
+
+/// 254 P2: what is starting now, for a call that arrives early (`starting: <label>`): the shown phase's label, else
+/// its id. `None` once startup is over or when nothing reports.
+pub fn starting_label() -> Option<String> {
+    REPORTER.get().and_then(Reporter::starting_label)
+}
+
+/// 254 P2: the RPC listener is bound and accepting connections: state `serving`. Phases and the heartbeat go on until
+/// [`ready`]; a reader that only knows `running` and `ready` keeps waiting, which is what it did before.
+pub fn serving() {
+    if let Some(r) = REPORTER.get() {
+        r.serving();
+    }
 }
 
 /// Finish the current phase (into `done`) and start `id`.
@@ -115,6 +129,8 @@ pub fn failed(error: &str) {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum State {
     Running,
+    /// 254 P2: accepting connections; plugins still starting.
+    Serving,
     Ready,
     Failed,
 }
@@ -123,9 +139,15 @@ impl State {
     fn as_str(self) -> &'static str {
         match self {
             State::Running => "running",
+            State::Serving => "serving",
             State::Ready => "ready",
             State::Failed => "failed",
         }
+    }
+
+    /// Still starting: phases, steps and the heartbeat are written.
+    fn starting(self) -> bool {
+        matches!(self, State::Running | State::Serving)
     }
 }
 
@@ -257,12 +279,12 @@ impl Reporter {
     }
 
     fn running(&self) -> bool {
-        self.lock().state == State::Running
+        self.lock().state.starting()
     }
 
     fn phase(&self, id: &str, label: &str, step: Option<(u64, u64)>) {
         let mut g = self.lock();
-        if g.state != State::Running {
+        if !g.state.starting() {
             return;
         }
         g.finish_scopes();
@@ -274,7 +296,7 @@ impl Reporter {
 
     fn step(&self, n: u64, of: u64) {
         let mut g = self.lock();
-        if g.state != State::Running {
+        if !g.state.starting() {
             return;
         }
         let target = match g.scopes.last_mut() {
@@ -291,7 +313,7 @@ impl Reporter {
 
     fn phase_step(&self, n: u64, of: u64) {
         let mut g = self.lock();
-        if g.state != State::Running || g.active.step == Some((n, of)) {
+        if !g.state.starting() || g.active.step == Some((n, of)) {
             return;
         }
         g.active.step = Some((n, of));
@@ -301,7 +323,7 @@ impl Reporter {
 
     fn scope(&self, id: &str, label: &str) -> Scope<'_> {
         let mut g = self.lock();
-        if g.state != State::Running {
+        if !g.state.starting() {
             return Scope::none();
         }
         let token = g.next_scope;
@@ -321,7 +343,7 @@ impl Reporter {
 
     fn end_scope(&self, token: u64) {
         let mut g = self.lock();
-        if g.state != State::Running {
+        if !g.state.starting() {
             return;
         }
         let Some(pos) = g.scopes.iter().position(|s| s.token == token) else {
@@ -336,16 +358,39 @@ impl Reporter {
     /// Rewrite with a fresh `hb_ms`; `false` once startup is over.
     fn heartbeat(&self) -> bool {
         let g = self.lock();
-        if g.state != State::Running {
+        if !g.state.starting() {
             return false;
         }
         g.write();
         true
     }
 
-    fn ready(&self) {
+    fn starting_label(&self) -> Option<String> {
+        let g = self.lock();
+        if !g.state.starting() {
+            return None;
+        }
+        let shown = g.scopes.last().map_or(&g.active, |s| &s.active);
+        Some(if shown.label.trim().is_empty() {
+            shown.id.clone()
+        } else {
+            shown.label.clone()
+        })
+    }
+
+    fn serving(&self) {
         let mut g = self.lock();
         if g.state != State::Running {
+            return;
+        }
+        g.state = State::Serving;
+        g.seq += 1;
+        g.write();
+    }
+
+    fn ready(&self) {
+        let mut g = self.lock();
+        if !g.state.starting() {
             return;
         }
         g.finish_scopes();
@@ -358,7 +403,7 @@ impl Reporter {
 
     fn failed(&self, error: &str) {
         let mut g = self.lock();
-        if g.state != State::Running {
+        if !g.state.starting() {
             return;
         }
         g.state = State::Failed;
@@ -898,6 +943,34 @@ mod tests {
         let after = read(&d);
         assert_eq!(after["seq"], v["seq"]);
         assert_eq!(after["state"], "ready");
+        assert!(!r.heartbeat());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 254 P2: `serving` sits between `running` and `ready`: phases, steps and the heartbeat go on; `ready` ends it.
+    #[test]
+    fn serving_keeps_reporting_until_ready() {
+        let d = dir();
+        let r = Reporter::new(&d, Instant::now(), "lock", "Lock");
+        r.phase("plugins", "Starting plugins", None);
+        let _agent = r.scope("plugin:agent", "Starting agent");
+        r.serving();
+        let v = read(&d);
+        assert_eq!(v["state"], "serving");
+        assert_eq!(r.starting_label().as_deref(), Some("Starting agent"));
+        assert!(r.heartbeat(), "the heartbeat goes on while serving");
+        r.phase("plugins-late", "Late", None);
+        assert_eq!(
+            read(&d)["phase"],
+            "plugins-late",
+            "phases still move while serving"
+        );
+        r.serving();
+        assert_eq!(read(&d)["seq"], read(&d)["seq"], "serving twice is a no-op");
+        r.ready();
+        let v = read(&d);
+        assert_eq!(v["state"], "ready");
+        assert!(r.starting_label().is_none());
         assert!(!r.heartbeat());
         let _ = std::fs::remove_dir_all(d);
     }

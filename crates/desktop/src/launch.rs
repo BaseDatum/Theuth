@@ -507,7 +507,10 @@ impl Launch {
             let verdict = decide(&tracker.tick(started, now, exit.is_none()));
             let stalled = matches!(verdict, Verdict::Wait { stalled: true });
             let busy = match (&verdict, tracker.status()) {
-                (Verdict::Wait { stalled: false }, Some(s)) if s.state == "running" => {
+                // 254 P2: `serving` is still starting (plugins), as `running` is.
+                (Verdict::Wait { stalled: false }, Some(s))
+                    if s.state == "running" || s.state == "serving" =>
+                {
                     Some(s.describe())
                 }
                 _ => None,
@@ -603,7 +606,7 @@ struct StartupStatus {
     pid: u32,
     seq: u64,
     hb_ms: u64,
-    /// `running` | `ready` | `failed`.
+    /// `running` | `serving` (254 P2: accepting connections, plugins still starting) | `ready` | `failed`.
     state: String,
     phase: String,
     label: String,

@@ -42,6 +42,9 @@ pub struct Runtime {
     /// finished starting, so [`Runtime::lookup_when`] stops polling for absent
     /// actors.
     plugins_started: std::sync::Arc<tokio::sync::watch::Sender<bool>>,
+    /// 254 P2: bumped by [`Runtime::mark_plugin_started`] each time one plugin finishes starting, so a call that came
+    /// before its area was up (the RPC port opens first) can wait for the next one instead of failing.
+    plugin_progress: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
     /// Per-engine master kill switch (`pause_all`) gate, loaded from `<data_dir>/pause_all.json`.
     pause_all: PauseAllGate,
 }
@@ -57,6 +60,7 @@ impl Runtime {
             subscriber_mailbox(),
         );
         let (plugins_started, _) = tokio::sync::watch::channel(false);
+        let (plugin_progress, _) = tokio::sync::watch::channel(0u64);
         let pause_all = PauseAllGate::load(&data_dir);
         Self {
             bus,
@@ -66,6 +70,7 @@ impl Runtime {
             scope: None,
             extensions: Default::default(),
             plugins_started: std::sync::Arc::new(plugins_started),
+            plugin_progress: std::sync::Arc::new(plugin_progress),
             pause_all,
         }
     }
@@ -115,6 +120,33 @@ impl Runtime {
                 true
             }
         });
+    }
+
+    /// 254 P2: one more plugin finished its `start` (the boot DAG calls this per plugin).
+    pub fn mark_plugin_started(&self) {
+        self.plugin_progress.send_modify(|n| *n += 1);
+    }
+
+    /// 254 P2: whether every plugin has started ([`Runtime::mark_plugins_started`]).
+    #[must_use]
+    pub fn all_plugins_started(&self) -> bool {
+        *self.plugins_started.borrow()
+    }
+
+    /// 254 P2: wait until another plugin finishes starting, every plugin has, or `shutdown` fires; `false` when
+    /// nothing more will come (all started, or shutting down).
+    pub async fn plugin_progress(&self) -> bool {
+        let mut progress = self.plugin_progress.subscribe();
+        let mut started = self.plugins_started.subscribe();
+        if *started.borrow_and_update() {
+            return false;
+        }
+        progress.borrow_and_update();
+        tokio::select! {
+            _ = self.shutdown.cancelled() => false,
+            r = progress.changed() => r.is_ok() && !*self.plugins_started.borrow(),
+            _ = started.changed() => false,
+        }
     }
 
     /// A clone whose `shutdown` is a child of this one's: [`Scope::stop`] ends what a plugin

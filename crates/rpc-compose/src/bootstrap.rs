@@ -115,10 +115,25 @@ impl runtime::Plugin for RpcPlugin {
             r => r?,
         };
         engine::set_listen(addr.to_string());
-        // 222: the desktop's wait ends on this port; startup.json says so too.
-        platform::startup::ready();
-        // Stage reporter: RPC is now bound and serving; post `ready` best-effort.
-        update::stage::report_lifecycle(rt, update::stage::Stage::Ready);
+        // 254 P2: accepting connections; the plugins go on starting (`ready` once they and the login environment are up).
+        platform::startup::serving();
+        // 254 P1: the desktop's daemon (`THEUTH_LAUNCH`) hears this on its pty and checks the port at once
+        // instead of at its next poll.
+        if std::env::var_os("THEUTH_LAUNCH").is_some() {
+            println!("theuth-listening {addr}");
+        }
+        // 222/254: the desktop's wait ends on this port. `ready` (everything started, the login environment too) is
+        // written by the engine's main once the rest is up.
+        // Stage reporter: post `ready` best-effort once the whole engine is up (254 P2: the port opens first now).
+        tokio::spawn({
+            let rt = rt.clone();
+            async move {
+                while rt.plugin_progress().await {}
+                if !rt.shutdown.is_cancelled() {
+                    update::stage::report_lifecycle(&rt, update::stage::Stage::Ready);
+                }
+            }
+        });
         // The link plugin dispatches decrypted device requests into our
         // methods and serves ACP over mode-1 conns (32 §4.3); it registers
         // in its own start, so hand it the dispatch once it is there.
@@ -457,6 +472,9 @@ pub async fn methods(rt: Runtime, module: ModuleFactory) -> jsonrpsee::Methods {
         .await
         .expect("rpc.stream contract");
     let methods: jsonrpsee::Methods = module(new_server(rt.clone())).into();
+    // 254 P2: the port opens before the plugins finish; an early call waits for its area or says `starting: <phase>`.
+    // Every transport (socket, link, local client, `engine_call`) dispatches into these same wrapped methods.
+    let methods = rpc_core::gate::gate(&rt, methods);
     // 227: `engine_call` for this engine dispatches into this same API.
     agent::rpc_machines::install_local_api(&rt, &methods);
     methods

@@ -17,6 +17,7 @@ pub use discovery::{
 pub use discovery_client::{DiscoveryCache, NegotiatedDiscovery};
 pub use rpc_core_macros::rpc_descriptors;
 mod follow;
+pub mod gate;
 mod helpers;
 mod peer;
 mod state;
