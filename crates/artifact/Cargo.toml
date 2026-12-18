@@ -55,7 +55,6 @@ archives = { workspace = true }  # tern lane 4: archive detection and listings
 webarchive = { workspace = true }  # 252: offline web page archiving pipeline
 web = { workspace = true }  # 252: URL canonicalisation and HTTP asset fetcher
 webprofile = { workspace = true }  # 252: shared browser cookies scoped to eTLD+1
-scrape = { workspace = true }  # 252: DOM-producing fetch/obscura ladder
 typst-as-lib = { workspace = true }
 typst = { workspace = true }
 typst-layout = { workspace = true }

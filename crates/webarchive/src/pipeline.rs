@@ -272,6 +272,48 @@ fn header_ci<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str>
         .map(|(_, v)| v.as_str())
 }
 
+fn detect_paywall(html: &str) -> Option<String> {
+    use std::sync::LazyLock;
+    static JSON_LD_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(?is)<script[^>]*type\s*=\s*["']application/ld\+json["'][^>]*>(.*?)</script>"#)
+            .expect("valid json-ld regex")
+    });
+    static PAYWALL_ATTR_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)(?:class|id)\s*=\s*["'][^"']*(?:paywall|meter-wall|subscriber-only|regwall)[^"']*["']"#)
+            .expect("valid paywall regex")
+    });
+    fn json_ld_paywalled(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Object(map) => {
+                if let Some(acc) = map.get("isAccessibleForFree") {
+                    if acc == &serde_json::Value::Bool(false)
+                        || acc.as_str().is_some_and(|s| s.eq_ignore_ascii_case("false"))
+                    {
+                        return true;
+                    }
+                }
+                map.values().any(json_ld_paywalled)
+            }
+            serde_json::Value::Array(arr) => arr.iter().any(json_ld_paywalled),
+            _ => false,
+        }
+    }
+    if html.is_empty() {
+        return None;
+    }
+    for cap in JSON_LD_RE.captures_iter(html) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(cap[1].trim())
+            && json_ld_paywalled(&val)
+        {
+            return Some("paywall: isAccessibleForFree=false".to_owned());
+        }
+    }
+    if PAYWALL_ATTR_RE.is_match(html) {
+        return Some("paywall: paywall container detected".to_owned());
+    }
+    None
+}
+
 fn is_pdf_content(content_type: &str, url: &str, bytes: &[u8]) -> bool {
     let ct = content_type.to_ascii_lowercase();
     ct.contains("application/pdf")
@@ -672,7 +714,7 @@ async fn capture_url(
     let parsed_final = Url::parse(&final_url).unwrap_or(parsed_url);
     let mut wall_why: Option<String> = None;
     let mut is_login_wall = false;
-    if let Some(pw) = scrape::detect_paywall(&html_with_lazy) {
+    if let Some(pw) = detect_paywall(&html_with_lazy) {
         wall_why = Some(pw);
     }
 

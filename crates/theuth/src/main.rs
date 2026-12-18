@@ -2388,7 +2388,38 @@ async fn run() -> anyhow::Result<()> {
             #[cfg(feature = "browser")]
             Box::new(browser::BrowserPlugin),
             Box::new(scrape::ScrapePlugin),
-            Box::new(codeindex::CodeindexPlugin),
+            // 252: Wire `scrape::Scrape::fetch_dom` into `artifact::webarchive` without a crate cycle.
+            {
+                artifact::webarchive::store::set_dom_fetcher(std::sync::Arc::new(|rt, url| {
+                    Box::pin(async move {
+                        let web_cfg: web::settings::WebConfig = rt
+                            .section("web")
+                            .unwrap_or_else(|_| web::settings::WebConfig::default());
+                        let scrape_cfg: scrape::ScrapeConfig = rt
+                            .section("scrape")
+                            .unwrap_or_else(|_| scrape::ScrapeConfig::default());
+                        let eng = scrape::Scrape::new(
+                            web::fetch::Fetcher::from_config(&web_cfg),
+                            scrape_cfg,
+                        )
+                        .with_runtime(rt);
+                        let dom = eng.fetch_dom(&url, false).await.ok()?;
+                        let via = if dom.tier == "render" {
+                            artifact::webarchive::store::WebArchiveCaptureVia::Obscura
+                        } else {
+                            artifact::webarchive::store::WebArchiveCaptureVia::Fetch
+                        };
+                        Some(artifact::webarchive::store::WebArchivePrefetchedHtml {
+                            final_url: dom.url,
+                            html: dom.html,
+                            via,
+                            status: 200,
+                            content_type: "text/html; charset=utf-8".to_owned(),
+                        })
+                    })
+                }));
+                Box::new(codeindex::CodeindexPlugin)
+            },
             #[cfg(feature = "browser")]
             Box::new(routes::RoutesPlugin),
             #[cfg(feature = "computer")]

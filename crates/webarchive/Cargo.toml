@@ -10,7 +10,7 @@ description = "Offline web page archiving: reader extraction, single-file HTML v
 web = { workspace = true }
 webprofile = { workspace = true }
 firecrawl-native = { workspace = true }
-scrape = { workspace = true }
+reqwest = { workspace = true }
 monolith = { workspace = true }
 dom_smoothie = { workspace = true }
 lol_html = { workspace = true }

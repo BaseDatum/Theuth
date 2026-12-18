@@ -518,17 +518,26 @@ pub fn web_fetcher_for(state: &State) -> Arc<WebFetcher> {
     Arc::new(WebFetcher::from_config(&cfg))
 }
 
-/// Build a `scrape::Scrape` using the engine's `[web]` and `[scrape]` config sections.
-fn scrape_engine_for(state: &State) -> scrape::Scrape {
-    let web_cfg: web::settings::WebConfig = state
-        .rt
-        .section("web")
-        .unwrap_or_else(|_| web::settings::WebConfig::default());
-    let scrape_cfg: scrape::ScrapeConfig = state
-        .rt
-        .section("scrape")
-        .unwrap_or_else(|_| scrape::ScrapeConfig::default());
-    scrape::Scrape::new(WebFetcher::from_config(&web_cfg), scrape_cfg).with_runtime(state.rt.clone())
+/// Re-exported for the binary's DOM renderer hook.
+pub use webarchive::{CaptureVia as WebArchiveCaptureVia, PrefetchedHtml as WebArchivePrefetchedHtml};
+
+/// Pluggable DOM renderer hook (registered by `theuth` binary using `scrape::Scrape::fetch_dom`
+/// so `artifact` stays free of a compile-time dependency cycle with `scrape` -> `browser` -> `artifact`).
+pub type DomFetcherFn = Arc<
+    dyn Fn(
+            runtime::Runtime,
+            Url,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<PrefetchedHtml>> + Send>>
+        + Send
+        + Sync,
+>;
+
+static DOM_FETCHER: std::sync::OnceLock<DomFetcherFn> = std::sync::OnceLock::new();
+
+/// Register the process-wide DOM renderer hook (e.g. backed by `scrape::Scrape::fetch_dom`).
+pub fn set_dom_fetcher(f: DomFetcherFn) {
+    let _ = DOM_FETCHER.set(f);
 }
 
 /// Capture a URL (or tile DOM) and persist blobs, manifest artifact, replicated index rows,
@@ -631,7 +640,7 @@ async fn run_capture_leader(
     }
 
     // For URL captures without prefetched HTML and without an explicit test fetcher,
-    // use `scrape::Scrape::fetch_dom` on HTML pages when thin/JS so SPAs render via obscura.
+    // use the registered DOM renderer (backed by `scrape::Scrape::fetch_dom`) so SPAs render via obscura.
     if let CaptureInput::Url {
         url,
         prefetched: None,
@@ -643,28 +652,16 @@ async fn run_capture_leader(
         let likely_binary = [".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp"]
             .iter()
             .any(|e| lower_path.ends_with(e));
-        if !likely_binary && !params.restricted && state.rt.section::<scrape::ScrapeConfig>("scrape").is_ok()
+        if !likely_binary
+            && !params.restricted
+            && let Some(dom_fn) = DOM_FETCHER.get()
+            && let Some(dom) = dom_fn(state.rt.clone(), parsed).await
+            && !dom.html.trim().is_empty()
         {
-            let scrape_eng = scrape_engine_for(state);
-            if let Ok(dom) = scrape_eng.fetch_dom(&parsed, false).await
-                && !dom.html.trim().is_empty()
-            {
-                let via = if dom.tier == "render" {
-                    CaptureVia::Obscura
-                } else {
-                    CaptureVia::Fetch
-                };
-                input = CaptureInput::Url {
-                    url: url.clone(),
-                    prefetched: Some(PrefetchedHtml {
-                        final_url: dom.url,
-                        html: dom.html,
-                        via,
-                        status: 200,
-                        content_type: "text/html; charset=utf-8".to_owned(),
-                    }),
-                };
-            }
+            input = CaptureInput::Url {
+                url: url.clone(),
+                prefetched: Some(dom),
+            };
         }
     }
 
