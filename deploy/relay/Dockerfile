@@ -44,23 +44,51 @@ RUN bun run build
 # never uses; resolving them under buildx is what broke the amd64 build. Both
 # `platform` and `pqsig` use only crates.io deps and have no further path deps,
 # so neither reintroduces those forks.
-FROM rust:1-alpine AS build
-ARG TARGETPLATFORM
+#
+# Dependency layer (design doc 253 §6 row 1.7): cargo-chef splits the build into
+# planner → cook → build. `cook` compiles only the crates.io dependencies from a
+# recipe of the manifests and Cargo.lock, so its layer is reused (locally, and in
+# CI through the buildx cache that release.yml exports with mode=max) until a
+# manifest or the lock changes; a source-only change recompiles just relay,
+# platform and pqsig. The registry lives in the cook layer rather than a cache
+# mount: cache mounts are never exported to the buildx cache, so on a fresh CI
+# runner they are empty, and the final build must not depend on them.
+FROM rust:1-alpine AS chef
 # build-base/cmake/perl/linux-headers: aws-lc-sys (rustls' provider) compiles C.
 RUN apk add --no-cache build-base cmake perl linux-headers ca-certificates
+# cargo-chef from crates.io, pinned and --locked. A debug build: it only reads
+# manifests and runs cargo, and this layer runs under QEMU for the foreign arch.
+# It is rebuilt only when the base image changes.
+RUN cargo install --locked --debug cargo-chef --version 0.1.78 \
+ && rm -rf /usr/local/cargo/registry
 WORKDIR /src
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+# Install the repo's toolchain once here, so planner and build do not each fetch it.
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install \
+ && rustc -vV
+ENV RUSTFLAGS="-C target-feature=+crt-static"
+
+# The narrowed workspace: only what -p relay needs (crates/relay/tests/dockerfile_copies.rs
+# checks these COPY lines and the members list).
+FROM chef AS source
+COPY Cargo.toml Cargo.lock ./
 COPY crates/relay ./crates/relay
 COPY crates/platform ./crates/platform
 COPY crates/pqsig ./crates/pqsig
 RUN sed -i 's|members = \["crates/\*"\]|members = ["crates/relay", "crates/platform", "crates/pqsig"]|' Cargo.toml \
  && sed -i '/^\[patch\.crates-io\]/,$d' Cargo.toml
-ENV RUSTFLAGS="-C target-feature=+crt-static"
-# Cache ids are per-platform: buildx runs amd64+arm64 in parallel and a shared
-# registry cache races on `.cargo-ok` (`File exists`).
-RUN --mount=type=cache,id=theuth-relay-cargo-registry-${TARGETPLATFORM},target=/usr/local/cargo/registry \
-    --mount=type=cache,id=theuth-relay-cargo-target-${TARGETPLATFORM},target=/src/target \
-    target="$(rustc -vV | sed -n 's/^host: //p')" \
+
+FROM chef AS planner
+COPY --from=source /src ./
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS build
+COPY --from=planner /src/recipe.json recipe.json
+# The cacheable layer: dependencies only, same profile, target and RUSTFLAGS as the build below.
+RUN target="$(rustc -vV | sed -n 's/^host: //p')" \
+ && cargo chef cook --release -p relay --target "$target" --recipe-path recipe.json
+COPY --from=source /src ./
+RUN target="$(rustc -vV | sed -n 's/^host: //p')" \
  && cargo build --release -p relay --target "$target" \
  && cp "target/$target/release/theuth-relay" /theuth-relay
 
