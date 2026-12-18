@@ -7429,6 +7429,7 @@ dependencies = [
  "libc",
  "link",
  "models",
+ "netmon",
  "oauth",
  "objc2",
  "objc2-app-kit",
@@ -7722,6 +7723,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "442039f5147480ba31067cb00ada1adae6892028e40e45fc5de7b7df6dcc1b5f"
 dependencies = [
  "const-random",
+]
+
+[[package]]
+name = "dns-lookup"
+version = "4.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "263c0ccfc6b3b6a93e959edad4f985779e76c0b36dbb2e13e3d27c690974adf1"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "socket2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -14408,9 +14421,9 @@ dependencies = [
 
 [[package]]
 name = "ipnet"
-version = "2.12.3"
+version = "2.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
+checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
 dependencies = [
  "serde",
 ]
@@ -17722,6 +17735,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "522194b06f9d60b4cd3fefc3fd9befec7a8871c40afd51a15a4d6d1ab64baab6"
 
 [[package]]
+name = "maxminddb"
+version = "0.34.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c9e49a0173dbb414d493b4120723a2a833829d7f8bf71fd80b0466fdcd17a16"
+dependencies = [
+ "ipnetwork",
+ "memchr 2.8.4",
+ "memmap2",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "maybe-async"
 version = "0.2.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -20056,6 +20082,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "netcap-proto"
+version = "2.49.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "netcdf-core"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -20147,6 +20181,45 @@ dependencies = [
  "libc",
  "log",
  "tokio",
+]
+
+[[package]]
+name = "netmon"
+version = "2.49.1"
+dependencies = [
+ "agent",
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "dns-lookup",
+ "figment",
+ "flate2",
+ "hex",
+ "ipnet",
+ "jsonrpsee",
+ "libc",
+ "maxminddb",
+ "netcap-proto",
+ "platform",
+ "psl",
+ "replica",
+ "reqwest 0.13.5",
+ "rpc-core",
+ "rpc-core-macros",
+ "runtime",
+ "rusqlite",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "surface",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tools",
+ "tracing",
+ "windows-sys 0.61.2",
+ "wmi",
 ]
 
 [[package]]
@@ -31185,6 +31258,7 @@ dependencies = [
  "monty-alloc",
  "monty-proto",
  "monty-types",
+ "netmon",
  "nodes",
  "platform",
  "plugins",
@@ -31279,6 +31353,14 @@ dependencies = [
  "serde",
  "serde_json",
  "ts-rs",
+]
+
+[[package]]
+name = "theuth-netcapd"
+version = "2.49.1"
+dependencies = [
+ "netcap-proto",
+ "serde_json",
 ]
 
 [[package]]

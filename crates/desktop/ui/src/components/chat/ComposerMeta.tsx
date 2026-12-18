@@ -42,7 +42,9 @@ import {
   formatLimitGlance,
   isAgyHarness,
   type LimitGlance,
+  type LimitPace,
   type LimitTone,
+  type PaceTone,
   pickRelevantWindow,
   resolveModelProvider,
   resolveSubscriptionLimit,
@@ -212,10 +214,61 @@ const LIMIT_TONE: Record<LimitTone, string> = {
   limited: 'text-danger font-medium hover:text-danger/85',
 }
 
+export const PACE_BAR_WIDTH_PX = 46
+export const PACE_BAR_HEIGHT_PX = 5
+export const PACE_TICK_WIDTH_PX = 1.5
+export const PACE_TICK_HEIGHT_PX = 5
+
+const PACE_FILL: Record<PaceTone, string> = {
+  muted: 'bg-fg-tertiary',
+  amber: 'bg-[var(--share-amber)]',
+  red: 'bg-danger',
+}
+
+const PACE_TEXT: Record<PaceTone, string> = {
+  muted: 'text-fg-tertiary hover:text-fg-secondary',
+  amber: 'text-[var(--share-amber)] hover:opacity-85',
+  red: 'text-danger font-medium hover:text-danger/85',
+}
+
 /**
- * The thin row inside the top of the composer box, above the text: the binding subscription usage limit (`5h 42% · 14:20`)
- * or `~$44`, right-aligned, subdued, borderless (the model picker is on the bar, left of talk/mic/send; the context
- * reading is the bar's context button). Clicking a limit opens the Costs view; clicking a price opens `CostDialog`.
+ * Compact pace bar (~46x5 px) for subscription usage: filled to `pace.used`, with an internal vertical tick
+ * (never taller than the bar) at `pace.elapsed`.
+ */
+export function UsagePaceBar({ pace }: { pace: LimitPace }) {
+  const fillPct = Math.round(Math.min(1, Math.max(0, pace.used)) * 1000) / 10
+  const tickLeftPx = +(Math.min(1, Math.max(0, pace.elapsed)) * (PACE_BAR_WIDTH_PX - PACE_TICK_WIDTH_PX)).toFixed(2)
+  return (
+    <span
+      data-pace-bar=""
+      aria-hidden="true"
+      className="relative inline-block shrink-0 overflow-hidden rounded-full bg-foreground/15"
+      style={{ width: `${PACE_BAR_WIDTH_PX}px`, height: `${PACE_BAR_HEIGHT_PX}px` }}
+    >
+      <span
+        data-pace-fill=""
+        className={cn('block h-full rounded-full', PACE_FILL[pace.tone])}
+        style={{ width: `${fillPct}%` }}
+      />
+      <span
+        data-pace-tick=""
+        className="pointer-events-none absolute top-0 bg-foreground/80"
+        style={{
+          left: `${tickLeftPx}px`,
+          width: `${PACE_TICK_WIDTH_PX}px`,
+          height: `${PACE_TICK_HEIGHT_PX}px`,
+          boxShadow: '-1px 0 0 0 var(--bg-elevated), 1px 0 0 0 var(--bg-elevated)',
+        }}
+      />
+    </span>
+  )
+}
+
+/**
+ * The thin row inside the top of the composer box, above the text: the binding subscription usage limit (pace bar + `%`
+ * when the window period is known, else compact text fallback) or `~$44`, right-aligned, subdued, borderless (the model
+ * picker is on the bar, left of talk/mic/send; the context reading is the bar's context button). Clicking a limit opens
+ * the Costs view; clicking a price opens `CostDialog`.
  * `hidden` (a voice note recording): the row keeps its height, empty, so the box does not jump.
  */
 export function ComposerMeta({ session, meta, hidden = false }: { session: string; meta: MetaData; hidden?: boolean }) {
@@ -228,18 +281,38 @@ export function ComposerMeta({ session, meta, hidden = false }: { session: strin
   return (
     <div data-composer-meta="" aria-hidden={hidden || undefined} className={cn('flex h-3 items-center justify-end gap-2 px-1 text-[11px] leading-3 text-fg-tertiary tabular-nums', hidden && 'invisible')}>
       {meta.limit ? (
-        <button
-          type="button"
-          data-meta="limit"
-          data-limit-tone={meta.limit.tone}
-          tabIndex={hidden ? -1 : undefined}
-          className={cn('rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50', LIMIT_TONE[meta.limit.tone])}
-          title={meta.limit.title}
-          aria-label={meta.limit.ariaLabel}
-          onClick={openCosts}
-        >
-          {meta.limit.text}
-        </button>
+        meta.limit.pace ? (
+          <button
+            type="button"
+            data-meta="limit"
+            data-limit-tone={meta.limit.tone}
+            data-pace-tone={meta.limit.pace.tone}
+            tabIndex={hidden ? -1 : undefined}
+            className={cn(
+              'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+              PACE_TEXT[meta.limit.pace.tone],
+            )}
+            title={meta.limit.title}
+            aria-label={meta.limit.ariaLabel}
+            onClick={openCosts}
+          >
+            <UsagePaceBar pace={meta.limit.pace} />
+            <span data-pace-pct="">{meta.limit.pace.pctText}</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            data-meta="limit"
+            data-limit-tone={meta.limit.tone}
+            tabIndex={hidden ? -1 : undefined}
+            className={cn('rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50', LIMIT_TONE[meta.limit.tone])}
+            title={meta.limit.title}
+            aria-label={meta.limit.ariaLabel}
+            onClick={openCosts}
+          >
+            {meta.limit.text}
+          </button>
+        )
       ) : (
         <button
           type="button"

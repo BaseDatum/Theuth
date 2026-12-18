@@ -558,6 +558,9 @@ formats-drawio = { path = "crates/formats-drawio" }
 formats-data = { path = "crates/formats-data" }
 formats-firmware = { path = "crates/formats-firmware" }
 formats-netcap = { path = "crates/formats-netcap" }
+# 251 netmon: network monitoring tools (`net_*`) and the privileged capture helper protocol.
+netmon = { path = "crates/netmon" }
+netcap-proto = { path = "crates/netcap-proto" }
 formats-photo = { path = "crates/formats-photo" }
 formats-can = { path = "crates/formats-can" }
 formats-codecs = { path = "crates/formats-codecs" }

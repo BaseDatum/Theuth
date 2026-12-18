@@ -146624,6 +146624,66 @@
         ],
         "type": "object"
       },
+      "method.netmon.output.ToolOutput": {
+        "description": "Result returned to the model. Errors are content, not `Err`: the model\nmust see them.",
+        "properties": {
+          "content": {
+            "description": "Text handed back to the model.",
+            "type": "string"
+          },
+          "files": {
+            "default": [],
+            "description": "Files handed to the model as image parts of the tool result (23 §5):\npaths, not bytes, like `files` on inputs (17 §2). Empty for most tools.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "is_error": {
+            "description": "Marks the output as a failure for providers that distinguish.",
+            "type": "boolean"
+          },
+          "structured": {
+            "description": "Machine-readable result (MCP `structuredContent`); `None` for text-only tools."
+          }
+        },
+        "required": [
+          "content",
+          "is_error",
+          "structured",
+          "files"
+        ],
+        "type": "object"
+      },
+      "method.netmon.receiver.ToolOutput": {
+        "description": "Result returned to the model. Errors are content, not `Err`: the model\nmust see them.",
+        "properties": {
+          "content": {
+            "description": "Text handed back to the model.",
+            "type": "string"
+          },
+          "files": {
+            "default": [],
+            "description": "Files handed to the model as image parts of the tool result (23 §5):\npaths, not bytes, like `files` on inputs (17 §2). Empty for most tools.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "is_error": {
+            "description": "Marks the output as a failure for providers that distinguish.",
+            "type": "boolean"
+          },
+          "structured": {
+            "description": "Machine-readable result (MCP `structuredContent`); `None` for text-only tools."
+          }
+        },
+        "required": [
+          "content",
+          "is_error"
+        ],
+        "type": "object"
+      },
       "method.nodes.input.EngineClass": {
         "description": "What kind of machine an engine runs on; feeds the stability score.",
         "oneOf": [
@@ -215321,6 +215381,38 @@
       "x-theuth-owner": "document"
     },
     {
+      "name": "netmon_call",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "tool",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "args",
+          "required": true,
+          "schema": true,
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.netmon.output.ToolOutput"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.netmon.receiver.ToolOutput"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "netmon"
+    },
+    {
       "name": "new_item_defaults",
       "paramStructure": "by-position",
       "params": [
@@ -233113,6 +233205,7 @@
       "mail",
       "meeting",
       "mesh",
+      "netmon",
       "nodes",
       "plugins",
       "replica",

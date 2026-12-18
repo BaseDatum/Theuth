@@ -1,0 +1,5 @@
+{"ts":1797555481000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["192.168.1.1"],"transport":"udp","source":"fixture","name":"attacker-rebind.com","ttl":1}
+{"ts":1797555481500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["192.168.1.1"],"transport":"udp","source":"fixture","name":"router.lan","ttl":60}
+{"ts":1797555481900,"process":{"pid":901,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["10.0.0.7"],"transport":"udp","source":"fixture","name":"printer.local","ttl":60}
+{"ts":1797555482000,"process":{"pid":902,"name":"svchost"},"qtype":"A","rcode":"noerror","answers":["172.18.208.1"],"transport":"udp","source":"fixture","name":"p50.mshome.net","ttl":60}
+{"ts":1797555482100,"process":{"pid":903,"name":"tailscaled"},"qtype":"A","rcode":"noerror","answers":["100.99.72.212"],"transport":"udp","source":"fixture","name":"api.example.com","ttl":60}

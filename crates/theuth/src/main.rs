@@ -2391,6 +2391,8 @@ async fn run() -> anyhow::Result<()> {
             Box::new(mail::MailPlugin),
             #[cfg(feature = "formats")]
             Box::new(formats_tools::FormatsPlugin),
+            #[cfg(feature = "netmon")]
+            Box::new(netmon::NetmonPlugin),
             #[cfg(feature = "m365")]
             Box::new(m365::M365Plugin),
             Box::new(app::AppPlugin),
@@ -2592,6 +2594,8 @@ fn rpc_composition(
         share::rpc_module(server.clone()),
         webhooks::rpc_module(server.clone()),
         cloudnodes::rpc_module(server.clone()),
+        #[cfg(feature = "netmon")]
+        netmon::rpc_module(server.clone()),
         sandbox::rpc_module(server),
     ])
     .expect("production RPC descriptors");
@@ -2786,6 +2790,8 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         Box::new(mail::MailPlugin),
         #[cfg(feature = "formats")]
         Box::new(formats_tools::FormatsPlugin),
+        #[cfg(feature = "netmon")]
+        Box::new(netmon::NetmonPlugin),
         #[cfg(feature = "m365")]
         Box::new(m365::M365Plugin),
         Box::new(app::AppPlugin),

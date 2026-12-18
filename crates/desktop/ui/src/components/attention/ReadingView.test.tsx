@@ -13,7 +13,9 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { ATTENTION_FIXTURE_NOW as NOW, design248Fixture } from '@/components/settings/attention-fixtures'
 import { flush } from '@/components/settings/link-test-kit'
 import { ATTENTION_SIM, PACKET_SIM } from '@/components/settings/sandbox-queries'
-import { SidebarProvider } from '@/components/ui/sidebar'
+import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
+import { safeChromeClass } from '@/components/ui/safe-chrome'
+import { clearancePx, PHONE_PORTRAIT, setInsets } from '@/components/ui/safe-chrome-contract'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type * as Rpc from '@/lib/rpc'
 import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
@@ -104,7 +106,18 @@ afterEach(async () => {
 async function mountApp(items: AttentionItem[], initialPath = '/attention') {
   api.attention_list.mockResolvedValue(items)
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const top = createRootRoute({ component: () => h(TooltipProvider, null, h(SidebarProvider, null, h(Outlet))) })
+  const top = createRootRoute({
+    component: () =>
+      h(
+        TooltipProvider,
+        null,
+        h(
+          SidebarProvider,
+          null,
+          h(SidebarInset, { className: `min-h-0 overflow-hidden ${safeChromeClass(['top', 'right', 'left'])}` }, h(Outlet)),
+        ),
+      ),
+  })
   const attention = createRoute({ getParentRoute: () => top, path: '/attention', component: Page })
   const index = createRoute({ getParentRoute: () => attention, path: '/', component: () => null })
   const detail = createRoute({
@@ -159,16 +172,28 @@ test('opening an item works identically across desktop/iPad (no 768–1023px dea
   await act(async () => root?.unmount())
   host.remove()
 
-  mobileMock.value = true
-  router = await mountApp(items, '/attention')
-  const phoneRow = host.querySelector<HTMLElement>('[data-entry-key="approval:248-build-fixer"] > div')!
-  await act(async () => phoneRow.click())
-  await flush()
+  const prevContainer = document.documentElement.dataset.container
+  document.documentElement.dataset.container = 'ios'
+  const restore = setInsets(PHONE_PORTRAIT)
+  try {
+    mobileMock.value = true
+    router = await mountApp(items, '/attention')
+    const phoneRow = host.querySelector<HTMLElement>('[data-entry-key="approval:248-build-fixer"] > div')!
+    await act(async () => phoneRow.click())
+    await flush()
 
-  expect(router.state.location.pathname).toBe('/attention/approval%3A248-build-fixer')
-  expect(host.querySelector('[role="dialog"]')).toBeNull()
-  expect(host.querySelector('[data-safe-chrome]')).not.toBeNull()
-  expect(host.querySelector('[data-testid="attention-reading-view"]')).not.toBeNull()
+    expect(router.state.location.pathname).toBe('/attention/approval%3A248-build-fixer')
+    expect(host.querySelector('[role="dialog"]')).toBeNull()
+    const phoneReading = host.querySelector('[data-testid="attention-reading-view"]')!
+    expect(phoneReading).not.toBeNull()
+    // Reading view sits inside MainShell's SidebarInset, so top inset is applied once, never doubled.
+    expect(clearancePx(phoneReading.querySelector('header')!, 'top')).toBe(PHONE_PORTRAIT.top)
+    expect(clearancePx(phoneReading.querySelector('header')!, 'bottom')).toBe(0)
+  } finally {
+    restore()
+    if (prevContainer === undefined) delete document.documentElement.dataset.container
+    else document.documentElement.dataset.container = prevContainer
+  }
 })
 
 test('phone body never collapses: uses container-type inline-size (not size) and renders full screen content', async () => {

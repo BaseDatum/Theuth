@@ -520,6 +520,27 @@ fn check_denied_guarded_tools(tool: &str, overlay: &SessionOverlay) -> Result<()
     Ok(())
 }
 
+/// `net_*` tools forward to another mesh engine when `engine` names one (netmon `netmon_call`); a guarded
+/// session's fence does not reach that engine, so forwarding is denied (`engine` empty or `local` runs here).
+fn check_net_engine(tool: &str, args: &Value, overlay: &SessionOverlay) -> Result<(), String> {
+    if !tool.starts_with("net_") {
+        return Ok(());
+    }
+    let engine = args
+        .as_object()
+        .and_then(|o| o.get("engine"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|e| !e.is_empty() && !e.eq_ignore_ascii_case("local"));
+    if let Some(engine) = engine {
+        return Err(deny_msg(
+            overlay,
+            &format!("{tool} on another engine (`{engine}`) is denied in guarded sessions"),
+        ));
+    }
+    Ok(())
+}
+
 /// Enforce MCP server allowlist for `source_add` when `mcp` is provided (regardless of fence).
 fn check_source_add_mcp(tool: &str, args: &Value, overlay: &SessionOverlay) -> Result<(), String> {
     if tool != "source_add" {
@@ -1519,6 +1540,7 @@ pub fn check_call(
         return Ok(());
     }
     check_denied_guarded_tools(tool, overlay)?;
+    check_net_engine(tool, args, overlay)?;
     check_source_add_mcp(tool, args, overlay)?;
     check_wb_source(session, tool, args, overlay, data_dir)?;
     check_host_automation(session, tool, args, overlay, data_dir)?;
@@ -2268,6 +2290,25 @@ mod tests {
             mcp_servers: vec!["kubernetes".to_owned()],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn net_tools_cannot_forward_to_another_engine_in_guarded_sessions() {
+        let session = SessionId::new();
+        let ov = SessionOverlay {
+            guarded: true,
+            fence: "open".to_owned(),
+            allow_host_automation: true,
+            ..Default::default()
+        };
+        let err = check_call(session, "net_connections", &json!({"engine": "p50"}), &ov, None).unwrap_err();
+        assert!(err.contains("another engine"), "{err}");
+        for args in [json!({}), json!({"engine": ""}), json!({"engine": "local"}), json!({"process": "x"})] {
+            check_call(session, "net_connections", &args, &ov, None).unwrap();
+        }
+        // Unguarded sessions forward freely.
+        let open = SessionOverlay::default();
+        check_call(session, "net_dns", &json!({"engine": "p50"}), &open, None).unwrap();
     }
 
     #[test]
