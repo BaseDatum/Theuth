@@ -385,10 +385,16 @@ fn assert_anthropic_wire_tool_pairs(label: &str, req: &Value) -> Vec<Vec<String>
             }
         }
         if !pending.is_empty() {
-            assert_eq!(role, "user", "{label}: expected user tool_result at msg[{i}]");
+            assert_eq!(
+                role, "user",
+                "{label}: expected user tool_result at msg[{i}]"
+            );
             let want: BTreeSet<String> = pending.drain(..).collect();
             let got: BTreeSet<String> = results.into_iter().collect();
-            assert_eq!(got, want, "{label}: tool_use/tool_result mismatch at msg[{i}]");
+            assert_eq!(
+                got, want,
+                "{label}: tool_use/tool_result mismatch at msg[{i}]"
+            );
         } else {
             assert!(
                 results.is_empty(),
@@ -396,7 +402,10 @@ fn assert_anthropic_wire_tool_pairs(label: &str, req: &Value) -> Vec<Vec<String>
             );
         }
         if !uses.is_empty() {
-            assert_eq!(role, "assistant", "{label}: tool_use on non-assistant msg[{i}]");
+            assert_eq!(
+                role, "assistant",
+                "{label}: tool_use on non-assistant msg[{i}]"
+            );
             batches.push(uses.clone());
             pending = uses;
         }
@@ -408,7 +417,10 @@ fn assert_anthropic_wire_tool_pairs(label: &str, req: &Value) -> Vec<Vec<String>
     batches
 }
 
-async fn all_tool_calls(store: &Store, session: SessionId) -> Vec<(String, String, String, Option<String>)> {
+async fn all_tool_calls(
+    store: &Store,
+    session: SessionId,
+) -> Vec<(String, String, String, Option<String>)> {
     sqlx::query_as(
         "SELECT call_id, name, state, output FROM tool_calls WHERE session_id = ? ORDER BY at_seq, rowid",
     )
@@ -452,9 +464,17 @@ fn store_preexisting_tool_call_collision_without_history_test() {
 async fn same_call_id_across_two_turns_openai() {
     let dup = "chatcmpl-tool-00000310";
     let (fake, bodies) = ScriptedOpenAi::new(vec![
-        OpenAiReply::ToolCalls(vec![(Some(dup.into()), PROBE.into(), json!({"tag": "turn1"}))]),
+        OpenAiReply::ToolCalls(vec![(
+            Some(dup.into()),
+            PROBE.into(),
+            json!({"tag": "turn1"}),
+        )]),
         OpenAiReply::Text("done turn 1".into()),
-        OpenAiReply::ToolCalls(vec![(Some(dup.into()), PROBE.into(), json!({"tag": "turn2"}))]),
+        OpenAiReply::ToolCalls(vec![(
+            Some(dup.into()),
+            PROBE.into(),
+            json!({"tag": "turn2"}),
+        )]),
         OpenAiReply::Text("done turn 2".into()),
         OpenAiReply::Text("done turn 3".into()),
     ]);
@@ -487,11 +507,18 @@ async fn same_call_id_across_two_turns_openai() {
     // Both calls persisted in tool_calls with distinct IDs and their own outputs.
     let rows = all_tool_calls(&h.store, h.id).await;
     assert_eq!(rows.len(), 2, "expected 2 tool_calls rows, got {rows:?}");
-    assert_eq!(rows[0].0, dup, "first turn should preserve non-colliding provider id");
+    assert_eq!(
+        rows[0].0, dup,
+        "first turn should preserve non-colliding provider id"
+    );
     assert_eq!(rows[0].2, CallState::Finished.as_str());
     assert_eq!(rows[0].3.as_deref(), Some("ok:turn1"));
     assert_ne!(rows[1].0, dup, "second turn colliding id must be rewritten");
-    assert!(is_provider_safe_id(&rows[1].0), "rewritten id must be provider-safe: {}", rows[1].0);
+    assert!(
+        is_provider_safe_id(&rows[1].0),
+        "rewritten id must be provider-safe: {}",
+        rows[1].0
+    );
     assert_eq!(rows[1].2, CallState::Finished.as_str());
     assert_eq!(rows[1].3.as_deref(), Some("ok:turn2"));
 
@@ -518,19 +545,41 @@ async fn same_call_id_across_two_turns_openai() {
             _ => None,
         })
         .collect();
-    assert_eq!(pending_ids, vec![t2_id.as_str()], "ToolCallPending must match rewritten id");
-    assert_eq!(started_ids, vec![t2_id.as_str()], "ToolCallStarted must match rewritten id");
-    assert_eq!(finished_ids, vec![t2_id.as_str()], "ToolCallFinished must match rewritten id");
+    assert_eq!(
+        pending_ids,
+        vec![t2_id.as_str()],
+        "ToolCallPending must match rewritten id"
+    );
+    assert_eq!(
+        started_ids,
+        vec![t2_id.as_str()],
+        "ToolCallStarted must match rewritten id"
+    );
+    assert_eq!(
+        finished_ids,
+        vec![t2_id.as_str()],
+        "ToolCallFinished must match rewritten id"
+    );
 
     // Store messages must retain BOTH Assistant ToolCall rows paired with their ToolResponse rows.
     let msgs = h.store.messages(h.id).await.unwrap();
     let asst_ids: Vec<String> = msgs
         .iter()
-        .flat_map(|(_, m)| m.content.tool_calls().into_iter().map(|c| c.call_id.clone()))
+        .flat_map(|(_, m)| {
+            m.content
+                .tool_calls()
+                .into_iter()
+                .map(|c| c.call_id.clone())
+        })
         .collect();
     let resp_ids: Vec<String> = msgs
         .iter()
-        .flat_map(|(_, m)| m.content.tool_responses().into_iter().map(|r| r.call_id.clone()))
+        .flat_map(|(_, m)| {
+            m.content
+                .tool_responses()
+                .into_iter()
+                .map(|r| r.call_id.clone())
+        })
         .collect();
     assert_eq!(asst_ids, vec![dup.to_owned(), t2_id.clone()]);
     assert_eq!(resp_ids, vec![dup.to_owned(), t2_id.clone()]);
@@ -548,7 +597,11 @@ async fn parallel_duplicate_call_ids_in_one_turn_openai() {
     let (fake, bodies) = ScriptedOpenAi::new(vec![
         OpenAiReply::ToolCalls(vec![
             (Some("call_0".into()), PROBE.into(), json!({"tag": "first"})),
-            (Some("call_0".into()), PROBE.into(), json!({"tag": "second"})),
+            (
+                Some("call_0".into()),
+                PROBE.into(),
+                json!({"tag": "second"}),
+            ),
         ]),
         OpenAiReply::Text("both done".into()),
     ]);
@@ -657,7 +710,11 @@ async fn anthropic_round_trip_cross_turn_parallel_and_empty() {
 
     let (fake, bodies) = ScriptedAnthropic::new(vec![
         // Turn 1: single tool_use with id "toolu_dup"
-        AnthropicReply::ToolUses(vec![("toolu_dup".into(), PROBE.into(), json!({"tag": "a1"}))]),
+        AnthropicReply::ToolUses(vec![(
+            "toolu_dup".into(),
+            PROBE.into(),
+            json!({"tag": "a1"}),
+        )]),
         AnthropicReply::Text("a1 done".into()),
         // Turn 2: two parallel tool_uses BOTH with id "toolu_dup"
         AnthropicReply::ToolUses(vec![
@@ -706,7 +763,9 @@ async fn anthropic_round_trip_cross_turn_parallel_and_empty() {
     let catalog = Arc::new(models::Catalog::load(&dir));
     let _reg = start_registry(&dir, &store).await;
 
-    let model = catalog.resolve("anthropic/claude-sonnet-4-5", &|_| true).unwrap();
+    let model = catalog
+        .resolve("anthropic/claude-sonnet-4-5", &|_| true)
+        .unwrap();
 
     for prompt in ["turn 1", "turn 2", "turn 3", "turn 4"] {
         let (epoch, head, history) = store.frame(session_id).await.unwrap();
@@ -772,10 +831,21 @@ async fn anthropic_round_trip_cross_turn_parallel_and_empty() {
     assert!(store.errors(session_id).await.unwrap().is_empty());
 
     let rows = all_tool_calls(&store, session_id).await;
-    assert_eq!(rows.len(), 4, "expected 4 Anthropic tool_calls, got {rows:?}");
-    assert_eq!(rows[0].0, "toolu_dup", "first Anthropic turn preserves original provider id");
+    assert_eq!(
+        rows.len(),
+        4,
+        "expected 4 Anthropic tool_calls, got {rows:?}"
+    );
+    assert_eq!(
+        rows[0].0, "toolu_dup",
+        "first Anthropic turn preserves original provider id"
+    );
     let unique: HashSet<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-    assert_eq!(unique.len(), 4, "all 4 Anthropic call_ids must be distinct: {rows:?}");
+    assert_eq!(
+        unique.len(),
+        4,
+        "all 4 Anthropic call_ids must be distinct: {rows:?}"
+    );
     let outputs: Vec<Option<&str>> = rows.iter().map(|r| r.3.as_deref()).collect();
     assert_eq!(
         outputs,
@@ -808,7 +878,11 @@ async fn anthropic_round_trip_cross_turn_parallel_and_empty() {
 async fn store_preexisting_tool_call_collision_without_history() {
     let dup = "chatcmpl-tool-000002fe";
     let (fake, bodies) = ScriptedOpenAi::new(vec![
-        OpenAiReply::ToolCalls(vec![(Some(dup.into()), PROBE.into(), json!({"tag": "after_restart"}))]),
+        OpenAiReply::ToolCalls(vec![(
+            Some(dup.into()),
+            PROBE.into(),
+            json!({"tag": "after_restart"}),
+        )]),
         OpenAiReply::Text("done after restart".into()),
     ]);
     let mut h = Harness::new(fake).await;
@@ -836,7 +910,11 @@ async fn store_preexisting_tool_call_collision_without_history() {
     assert!(h.store.errors(h.id).await.unwrap().is_empty());
 
     let rows = all_tool_calls(&h.store, h.id).await;
-    assert_eq!(rows.len(), 2, "expected old + new tool_calls rows, got {rows:?}");
+    assert_eq!(
+        rows.len(),
+        2,
+        "expected old + new tool_calls rows, got {rows:?}"
+    );
     assert_eq!(rows[0].0, dup);
     assert_eq!(
         rows[0].3.as_deref(),

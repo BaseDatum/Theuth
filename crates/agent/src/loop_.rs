@@ -16314,11 +16314,7 @@ impl Turn {
     }
 
     fn snapshot_used_call_ids(&self) -> HashSet<String> {
-        self.shared
-            .used_call_ids
-            .lock()
-            .clone()
-            .unwrap_or_default()
+        self.shared.used_call_ids.lock().clone().unwrap_or_default()
     }
 
     fn commit_used_call_ids(&self, ids: impl IntoIterator<Item = String>) {
