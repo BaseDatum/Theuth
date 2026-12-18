@@ -14536,6 +14536,11 @@
             "type": "string"
           },
           {
+            "const": "webarchive",
+            "description": "An offline web archive manifest (`<site>-<slug>.webarchive.json`, design doc 252 §6.1).\nNever derived from an extension: only the webarchive pipeline creates one.",
+            "type": "string"
+          },
+          {
             "const": "file",
             "description": "Anything else: download only.",
             "type": "string"
@@ -15009,6 +15014,11 @@
           {
             "const": "typst",
             "description": "`typ`: a Typst document, compiled to SVG pages in the app (design doc 250 §3).",
+            "type": "string"
+          },
+          {
+            "const": "webarchive",
+            "description": "An offline web archive manifest (`<site>-<slug>.webarchive.json`, design doc 252 §6.1).\nNever derived from an extension: only the webarchive pipeline creates one.",
             "type": "string"
           },
           {
@@ -89329,6 +89339,11 @@
             "type": "string"
           },
           {
+            "const": "webarchive",
+            "description": "An offline web archive manifest (`<site>-<slug>.webarchive.json`, design doc 252 §6.1).\nNever derived from an extension: only the webarchive pipeline creates one.",
+            "type": "string"
+          },
+          {
             "const": "file",
             "description": "Anything else: download only.",
             "type": "string"
@@ -90026,6 +90041,11 @@
           {
             "const": "typst",
             "description": "`typ`: a Typst document, compiled to SVG pages in the app (design doc 250 §3).",
+            "type": "string"
+          },
+          {
+            "const": "webarchive",
+            "description": "An offline web archive manifest (`<site>-<slug>.webarchive.json`, design doc 252 §6.1).\nNever derived from an extension: only the webarchive pipeline creates one.",
             "type": "string"
           },
           {
@@ -91532,6 +91552,160 @@
         ],
         "type": "object"
       },
+      "method.artifact.output.CaptureSource": {
+        "description": "Origin of a capture request (252 §6.2).",
+        "oneOf": [
+          {
+            "const": "url",
+            "description": "Captured from a URL in chat or Library.",
+            "type": "string"
+          },
+          {
+            "const": "tile",
+            "description": "Captured from the user's open web view tile.",
+            "type": "string"
+          },
+          {
+            "const": "share",
+            "description": "Captured from a share sheet.",
+            "type": "string"
+          },
+          {
+            "const": "batch",
+            "description": "Captured as part of a URL batch.",
+            "type": "string"
+          },
+          {
+            "const": "import",
+            "description": "Imported from an external archive file.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.artifact.output.CaptureSummary": {
+        "description": "Summary returned by [`capture_and_store`] and `web_archive_capture` / `archive_page`.",
+        "properties": {
+          "archive": {
+            "description": "Archive id (`arc_…`).",
+            "type": "string"
+          },
+          "bytes": {
+            "description": "Total format bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "call_id": {
+            "description": "Artifact `call_id`.",
+            "type": "string"
+          },
+          "captured_at": {
+            "description": "RFC 3339 capture timestamp.",
+            "type": "string"
+          },
+          "credentialed": {
+            "description": "Whether sign-in cookies or a signed-in tile were used.",
+            "type": "boolean"
+          },
+          "excerpt": {
+            "description": "First ~400 chars of reader text.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "formats": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Compact format status map (`reader`, `page`, `shot`, `pdf`).",
+            "type": "object"
+          },
+          "later": {
+            "description": "Saved for later flag.",
+            "type": "boolean"
+          },
+          "site": {
+            "description": "Site host.",
+            "type": "string"
+          },
+          "snapshot": {
+            "description": "Snapshot manifest id (`<sha16>`).",
+            "type": "string"
+          },
+          "status": {
+            "description": "`\"ok\" | \"partial\" | \"unchanged\" | \"pending\" | \"failed\"`.",
+            "type": "string"
+          },
+          "title": {
+            "description": "Page title.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Canonical or final URL.",
+            "type": "string"
+          },
+          "why": {
+            "description": "Reason for `partial`, `failed`, or `unchanged`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "words": {
+            "description": "Reader word count.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "archive",
+          "snapshot",
+          "call_id",
+          "url",
+          "title",
+          "site",
+          "captured_at",
+          "formats",
+          "words",
+          "bytes",
+          "credentialed",
+          "later"
+        ],
+        "type": "object"
+      },
+      "method.artifact.output.CaptureVia": {
+        "description": "Mechanism that produced the DOM or bytes for a capture (252 §6.2).",
+        "oneOf": [
+          {
+            "const": "fetch",
+            "description": "Plain HTTP fetch.",
+            "type": "string"
+          },
+          {
+            "const": "obscura",
+            "description": "Headless obscura render.",
+            "type": "string"
+          },
+          {
+            "const": "tile_dom",
+            "description": "Live DOM from the user's web view tile via `SNAPSHOT_SCRIPT`.",
+            "type": "string"
+          },
+          {
+            "const": "safari_dom",
+            "description": "Live DOM from Safari Share Extension preprocessing.",
+            "type": "string"
+          },
+          {
+            "const": "upload",
+            "description": "Direct upload / import.",
+            "type": "string"
+          }
+        ]
+      },
       "method.artifact.output.ContentCoverage": {
         "description": "Whether a record's saved content was searched or only its metadata.",
         "oneOf": [
@@ -91834,6 +92008,207 @@
         ],
         "type": "object"
       },
+      "method.artifact.output.FormatEntry": {
+        "description": "One captured format entry inside [`Formats`].",
+        "properties": {
+          "blob": {
+            "description": "Content-addressed blob filename under `<data_dir>/artifacts/` (e.g. `a1b2….html`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bytes": {
+            "description": "Blob byte size.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "h": {
+            "description": "Pixel height (screenshots / thumbnails).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reason": {
+            "description": "Optional human-readable detail for partial/failed/skipped formats.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "renderer": {
+            "description": "Renderer label (e.g. `tile`, `wkwebview`, `obscura (approximate)`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256": {
+            "description": "Full SHA-256 hex digest of the blob bytes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "skipped_assets": {
+            "description": "Number of subresources skipped when building `page_html` or `reader_html`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.FormatStatus"
+              }
+            ],
+            "description": "Format status (`ok`, `partial`, `pending`, `skipped:<why>`, `failed:<why>`, `off`)."
+          },
+          "truncated": {
+            "description": "True if a full-page screenshot was truncated at 16 384 px.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "w": {
+            "description": "Pixel width (screenshots / thumbnails).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "method.artifact.output.FormatStatus": {
+        "description": "Per-format status string (`ok`, `partial`, `pending`, `skipped:<why>`, `failed:<why>`, `off`).",
+        "type": "string"
+      },
+      "method.artifact.output.Formats": {
+        "description": "Every format slot in a snapshot manifest (252 §6.2).",
+        "properties": {
+          "image": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.FormatEntry"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Direct image capture when the URL itself is an image."
+          },
+          "page_html": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.FormatEntry"
+              }
+            ],
+            "description": "Single-file HTML produced by monolith (`page.html`)."
+          },
+          "pdf": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.FormatEntry"
+              }
+            ],
+            "default": {
+              "status": "off"
+            },
+            "description": "PDF (on-demand, or direct PDF URL capture)."
+          },
+          "reader_html": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.FormatEntry"
+              }
+            ],
+            "description": "Reader HTML with downscaled inlined images (`reader.html`)."
+          },
+          "reader_md": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.FormatEntry"
+              }
+            ],
+            "description": "Reader markdown (`reader.md`)."
+          },
+          "shot": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.FormatEntry"
+              }
+            ],
+            "description": "Full-page screenshot (`shot.jpg`)."
+          },
+          "thumb": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.FormatEntry"
+              }
+            ],
+            "description": "Thumbnail (`thumb.jpg`)."
+          },
+          "warc": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.FormatEntry"
+              }
+            ],
+            "default": {
+              "status": "off"
+            },
+            "description": "WARC archive (phase 3)."
+          }
+        },
+        "required": [
+          "reader_md",
+          "reader_html",
+          "page_html",
+          "shot",
+          "thumb",
+          "pdf",
+          "warc"
+        ],
+        "type": "object"
+      },
+      "method.artifact.output.HttpMeta": {
+        "description": "HTTP response summary stored in the manifest.",
+        "properties": {
+          "content_type": {
+            "description": "Raw `Content-Type` header value.",
+            "type": "string"
+          },
+          "status": {
+            "description": "HTTP status code (e.g. `200`).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "content_type"
+        ],
+        "type": "object"
+      },
       "method.artifact.output.Kind": {
         "description": "How an artifact renders; derived from the extension at show time (35 §3.2).",
         "oneOf": [
@@ -91913,11 +92288,222 @@
             "type": "string"
           },
           {
+            "const": "webarchive",
+            "description": "An offline web archive manifest (`<site>-<slug>.webarchive.json`, design doc 252 §6.1).\nNever derived from an extension: only the webarchive pipeline creates one.",
+            "type": "string"
+          },
+          {
             "const": "file",
             "description": "Anything else: download only.",
             "type": "string"
           }
         ]
+      },
+      "method.artifact.output.Manifest": {
+        "description": "The `v: 1` manifest stored as the `Kind::WebArchive` artifact's own JSON blob (252 §6.2).",
+        "properties": {
+          "byline": {
+            "description": "Author / byline if detected.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "canonical": {
+            "description": "Canonical URL (`<link rel=\"canonical\">` if valid, else `final_url`).",
+            "type": "string"
+          },
+          "captured_at": {
+            "description": "RFC 3339 capture timestamp.",
+            "type": "string"
+          },
+          "credentialed": {
+            "default": false,
+            "description": "Whether the shared browser profile's cookies or a signed-in tile session were used.",
+            "type": "boolean"
+          },
+          "engine": {
+            "description": "Capturing engine id.",
+            "type": "string"
+          },
+          "excerpt": {
+            "description": "Excerpt (≤ 400 chars).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "final_url": {
+            "description": "Final URL after redirects.",
+            "type": "string"
+          },
+          "formats": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.Formats"
+              }
+            ],
+            "description": "Per-format status and blob references."
+          },
+          "http": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.HttpMeta"
+              }
+            ],
+            "description": "HTTP metadata from the fetch."
+          },
+          "lang": {
+            "description": "BCP 47 language code if detected.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "links": {
+            "description": "Outbound links extracted from the page for the side rail.",
+            "items": {
+              "$ref": "#/components/schemas/method.artifact.output.OutboundLink"
+            },
+            "type": "array"
+          },
+          "modified": {
+            "description": "Modified timestamp if detected.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "description": "Optional user note from chat or the share sheet.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prev": {
+            "description": "Previous snapshot's manifest artifact id for this `url_key`, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "published": {
+            "description": "Published timestamp (ISO-8601 / RFC 3339) if detected.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reading_min": {
+            "default": 0,
+            "description": "Estimated reading time in minutes (at 230 wpm, min 1 when `words > 0`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "description": "Owning session id (when captured in a chat).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "site": {
+            "description": "Display site / host (e.g. `lwn.net`).",
+            "type": "string"
+          },
+          "skipped": {
+            "description": "Subresources skipped during capture.",
+            "items": {
+              "$ref": "#/components/schemas/method.artifact.output.SkippedAsset"
+            },
+            "type": "array"
+          },
+          "skipped_truncated": {
+            "description": "Number of additional skipped assets truncated to stay inside the 64 KB manifest cap.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "source": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.CaptureSource"
+              }
+            ],
+            "description": "Capture source (`url`, `tile`, `share`, `batch`, `import`)."
+          },
+          "text_sha256": {
+            "description": "SHA-256 hex digest of whitespace-normalised `reader.md` for change detection.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "Page / article title.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Requested URL.",
+            "type": "string"
+          },
+          "url_key": {
+            "description": "Canonical URL identity key (`web::url::canonicalize`).",
+            "type": "string"
+          },
+          "v": {
+            "description": "Schema version (`1`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "via": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.CaptureVia"
+              }
+            ],
+            "description": "Capture mechanism (`fetch`, `obscura`, `tile_dom`, `safari_dom`, `upload`)."
+          },
+          "why": {
+            "description": "Optional wall/failure diagnosis surfaced to the UI and agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "words": {
+            "default": 0,
+            "description": "Word count of reader text.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "url",
+          "final_url",
+          "canonical",
+          "url_key",
+          "title",
+          "site",
+          "words",
+          "reading_min",
+          "http",
+          "captured_at",
+          "engine",
+          "source",
+          "via",
+          "credentialed",
+          "formats"
+        ],
+        "type": "object"
       },
       "method.artifact.output.MatchRange": {
         "description": "`[start, end)` in Unicode scalar values of the string it accompanies —\nwhat JS `Array.from(text)` indexes, not UTF-8 bytes or UTF-16 units.",
@@ -92277,10 +92863,60 @@
         ],
         "type": "object"
       },
+      "method.artifact.output.OutboundLink": {
+        "description": "An outbound link extracted at capture time for the viewer side rail (252 §10.1).",
+        "properties": {
+          "text": {
+            "description": "Anchor text (trimmed, capped).",
+            "type": "string"
+          },
+          "url": {
+            "description": "Absolute `http(s)` URL (token query parameters stripped on credentialed captures).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "url"
+        ],
+        "type": "object"
+      },
       "method.artifact.output.SessionId": {
         "description": "Identifies a conversation; every event carries one.",
         "format": "uuid",
         "type": "string"
+      },
+      "method.artifact.output.SkippedAsset": {
+        "description": "One asset skipped during single-file or reader capture.",
+        "properties": {
+          "bytes": {
+            "description": "Reported byte size if known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "Coarse kind (`image`, `font`, `media`, `style`, `other`).",
+            "type": "string"
+          },
+          "url": {
+            "description": "Asset URL.",
+            "type": "string"
+          },
+          "why": {
+            "description": "Reason (`max_asset_size`, `max_total_size`, `font_cap`, `blocked`, `timeout`, `inflate_limit`, etc.).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "kind",
+          "why"
+        ],
+        "type": "object"
       },
       "method.artifact.output.TextMatch": {
         "description": "Which candidate matched, and where.",
@@ -92305,6 +92941,501 @@
           "field",
           "snippet",
           "ranges"
+        ],
+        "type": "object"
+      },
+      "method.artifact.output.WebArchiveCounts": {
+        "description": "Filter chip counts for the Library `type:archive` view.",
+        "properties": {
+          "all": {
+            "description": "Total non-deleted archives.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed": {
+            "description": "Archives whose latest snapshot status is `failed`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "later": {
+            "description": "Archives flagged \"Saved for later\".",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "partial": {
+            "description": "Archives whose latest snapshot status is `partial`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "preserved": {
+            "description": "Archives whose latest snapshot status is `ok`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unread": {
+            "description": "Unread archives (`read_at IS NULL`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "all",
+          "later",
+          "unread",
+          "preserved",
+          "partial",
+          "failed"
+        ],
+        "type": "object"
+      },
+      "method.artifact.output.WebArchiveDetail": {
+        "description": "Full detail returned by `web_archive_get`.",
+        "properties": {
+          "item": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.WebArchiveListItem"
+              }
+            ],
+            "description": "Summary item."
+          },
+          "manifest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.Manifest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Parsed manifest of the selected (or latest) snapshot, if readable locally/over mesh."
+          },
+          "snapshots": {
+            "description": "Every non-deleted snapshot of this archive, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/method.artifact.output.WebArchiveSnapshotRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "item",
+          "snapshots"
+        ],
+        "type": "object"
+      },
+      "method.artifact.output.WebArchiveFormatPayload": {
+        "description": "Format payload returned by `web_archive_read_format`.",
+        "properties": {
+          "bytes": {
+            "description": "Unencoded byte length.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "csp": {
+            "description": "Authoritative strict CSP for `page_html` (252 §10.1).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "data": {
+            "description": "Payload text or standard base64 string.",
+            "type": "string"
+          },
+          "encoding": {
+            "description": "`\"utf8\"` for text/HTML/markdown, `\"base64\"` for binary formats.",
+            "type": "string"
+          },
+          "format": {
+            "description": "Format key (`reader_md`, `reader_html`, `page_html`, `shot`, `thumb`, `pdf`, `image`).",
+            "type": "string"
+          },
+          "h": {
+            "description": "Pixel height (images/screenshots).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mime": {
+            "description": "MIME type (`text/markdown`, `text/html`, `image/jpeg`, `application/pdf`, …).",
+            "type": "string"
+          },
+          "truncated": {
+            "description": "True if a screenshot was truncated at 16 384 px.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "w": {
+            "description": "Pixel width (images/screenshots).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "format",
+          "mime",
+          "encoding",
+          "data",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "method.artifact.output.WebArchiveListItem": {
+        "description": "One item in `web_archive_list` / `archive_list` (252 §6.4, §7.2, §8.3).",
+        "properties": {
+          "bytes": {
+            "description": "Latest snapshot total bytes across formats.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "captured_at": {
+            "description": "Unix seconds of the latest capture.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "credentialed": {
+            "description": "Whether the latest snapshot used sign-in cookies or a signed-in tile.",
+            "type": "boolean"
+          },
+          "engine": {
+            "description": "Capturing engine id of the latest snapshot.",
+            "type": "string"
+          },
+          "excerpt": {
+            "description": "Short excerpt.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "formats": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.Formats"
+              }
+            ],
+            "description": "Format statuses and sizes of the latest snapshot."
+          },
+          "id": {
+            "description": "Archive id (`arc_<uuidv7>`).",
+            "type": "string"
+          },
+          "lang": {
+            "description": "BCP 47 language code.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "later": {
+            "description": "Saved for later flag.",
+            "type": "boolean"
+          },
+          "latest_call_id": {
+            "description": "Latest snapshot's artifact `call_id`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latest_snapshot": {
+            "description": "Latest snapshot manifest id (`<sha16>`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "description": "User note.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "offline_here": {
+            "description": "True when the latest snapshot's primary blobs exist locally on this engine.",
+            "type": "boolean"
+          },
+          "offline_pin": {
+            "description": "Keep offline on every device.",
+            "type": "boolean"
+          },
+          "project": {
+            "description": "Project label.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "read_at": {
+            "description": "Unix seconds when marked read; `None` if unread.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "site": {
+            "description": "Display site (`lwn.net`).",
+            "type": "string"
+          },
+          "snapshots": {
+            "description": "Number of non-deleted snapshots.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "snippet": {
+            "description": "FTS match snippet when a free-text `query` was supplied.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "Latest snapshot status (`ok`, `partial`, `pending`, `failed`).",
+            "type": "string"
+          },
+          "tags": {
+            "description": "Lower-case tags (no `#`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "thumb_blob": {
+            "description": "Latest snapshot thumbnail blob filename (`<sha16>.jpg`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "Display title.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Original / canonical URL.",
+            "type": "string"
+          },
+          "url_key": {
+            "description": "Canonical URL identity key.",
+            "type": "string"
+          },
+          "why": {
+            "description": "Failure / partial reason, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "url",
+          "url_key",
+          "title",
+          "site",
+          "snapshots",
+          "bytes",
+          "later",
+          "offline_pin",
+          "tags",
+          "status",
+          "credentialed",
+          "captured_at",
+          "engine",
+          "formats",
+          "offline_here"
+        ],
+        "type": "object"
+      },
+      "method.artifact.output.WebArchiveListResult": {
+        "description": "Paginated reply of `web_archive_list`.",
+        "properties": {
+          "counts": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.WebArchiveCounts"
+              }
+            ],
+            "description": "Chip counts across all non-deleted archives."
+          },
+          "items": {
+            "description": "Matching items.",
+            "items": {
+              "$ref": "#/components/schemas/method.artifact.output.WebArchiveListItem"
+            },
+            "type": "array"
+          },
+          "next_offset": {
+            "description": "Next offset when more rows remain.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tags": {
+            "description": "Tag counts across all non-deleted archives.",
+            "items": {
+              "$ref": "#/components/schemas/method.artifact.output.WebArchiveTagCount"
+            },
+            "type": "array"
+          },
+          "total": {
+            "description": "Total matching items before `limit`/`offset`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "counts",
+          "tags"
+        ],
+        "type": "object"
+      },
+      "method.artifact.output.WebArchiveSnapshotRow": {
+        "description": "One snapshot row in [`WebArchiveDetail`].",
+        "properties": {
+          "archive_id": {
+            "description": "Archive id (`arc_…`).",
+            "type": "string"
+          },
+          "bytes": {
+            "description": "Total blob bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "call_id": {
+            "description": "Artifact `call_id` that produced this snapshot.",
+            "type": "string"
+          },
+          "captured_at": {
+            "description": "Unix seconds when captured.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "checked_at": {
+            "description": "Unix seconds when last re-checked unchanged.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "credentialed": {
+            "description": "Whether sign-in cookies or a signed-in tile were used.",
+            "type": "boolean"
+          },
+          "engine": {
+            "description": "Engine id that captured this snapshot.",
+            "type": "string"
+          },
+          "formats": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.output.Formats"
+              }
+            ],
+            "description": "Per-format entries."
+          },
+          "id": {
+            "description": "Manifest artifact id (`<sha16>`).",
+            "type": "string"
+          },
+          "offline_here": {
+            "description": "True when this snapshot's primary blobs exist on this engine.",
+            "type": "boolean"
+          },
+          "session": {
+            "description": "Owning session id, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "Capture source (`url`, `tile`, `batch`, `share`, `import`).",
+            "type": "string"
+          },
+          "status": {
+            "description": "Derived status (`ok`, `partial`, `pending`, `failed`).",
+            "type": "string"
+          },
+          "word_delta": {
+            "description": "Word count delta vs the previous snapshot (`+N` / `-N`), if any.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "words": {
+            "description": "Reader word count.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "archive_id",
+          "call_id",
+          "engine",
+          "captured_at",
+          "source",
+          "credentialed",
+          "status",
+          "formats",
+          "bytes",
+          "offline_here"
+        ],
+        "type": "object"
+      },
+      "method.artifact.output.WebArchiveTagCount": {
+        "description": "Tag count returned alongside [`WebArchiveListResult`] for Library chips.",
+        "properties": {
+          "count": {
+            "description": "Number of non-deleted archives carrying this tag.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tag": {
+            "description": "Lower-case tag name (no `#`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tag",
+          "count"
         ],
         "type": "object"
       },
@@ -92695,6 +93826,160 @@
         ],
         "type": "object"
       },
+      "method.artifact.receiver.CaptureSource": {
+        "description": "Origin of a capture request (252 §6.2).",
+        "oneOf": [
+          {
+            "const": "url",
+            "description": "Captured from a URL in chat or Library.",
+            "type": "string"
+          },
+          {
+            "const": "tile",
+            "description": "Captured from the user's open web view tile.",
+            "type": "string"
+          },
+          {
+            "const": "share",
+            "description": "Captured from a share sheet.",
+            "type": "string"
+          },
+          {
+            "const": "batch",
+            "description": "Captured as part of a URL batch.",
+            "type": "string"
+          },
+          {
+            "const": "import",
+            "description": "Imported from an external archive file.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.artifact.receiver.CaptureSummary": {
+        "description": "Summary returned by [`capture_and_store`] and `web_archive_capture` / `archive_page`.",
+        "properties": {
+          "archive": {
+            "description": "Archive id (`arc_…`).",
+            "type": "string"
+          },
+          "bytes": {
+            "description": "Total format bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "call_id": {
+            "description": "Artifact `call_id`.",
+            "type": "string"
+          },
+          "captured_at": {
+            "description": "RFC 3339 capture timestamp.",
+            "type": "string"
+          },
+          "credentialed": {
+            "description": "Whether sign-in cookies or a signed-in tile were used.",
+            "type": "boolean"
+          },
+          "excerpt": {
+            "description": "First ~400 chars of reader text.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "formats": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Compact format status map (`reader`, `page`, `shot`, `pdf`).",
+            "type": "object"
+          },
+          "later": {
+            "description": "Saved for later flag.",
+            "type": "boolean"
+          },
+          "site": {
+            "description": "Site host.",
+            "type": "string"
+          },
+          "snapshot": {
+            "description": "Snapshot manifest id (`<sha16>`).",
+            "type": "string"
+          },
+          "status": {
+            "description": "`\"ok\" | \"partial\" | \"unchanged\" | \"pending\" | \"failed\"`.",
+            "type": "string"
+          },
+          "title": {
+            "description": "Page title.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Canonical or final URL.",
+            "type": "string"
+          },
+          "why": {
+            "description": "Reason for `partial`, `failed`, or `unchanged`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "words": {
+            "description": "Reader word count.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "archive",
+          "snapshot",
+          "call_id",
+          "url",
+          "title",
+          "site",
+          "captured_at",
+          "formats",
+          "words",
+          "bytes",
+          "credentialed",
+          "later"
+        ],
+        "type": "object"
+      },
+      "method.artifact.receiver.CaptureVia": {
+        "description": "Mechanism that produced the DOM or bytes for a capture (252 §6.2).",
+        "oneOf": [
+          {
+            "const": "fetch",
+            "description": "Plain HTTP fetch.",
+            "type": "string"
+          },
+          {
+            "const": "obscura",
+            "description": "Headless obscura render.",
+            "type": "string"
+          },
+          {
+            "const": "tile_dom",
+            "description": "Live DOM from the user's web view tile via `SNAPSHOT_SCRIPT`.",
+            "type": "string"
+          },
+          {
+            "const": "safari_dom",
+            "description": "Live DOM from Safari Share Extension preprocessing.",
+            "type": "string"
+          },
+          {
+            "const": "upload",
+            "description": "Direct upload / import.",
+            "type": "string"
+          }
+        ]
+      },
       "method.artifact.receiver.ContentCoverage": {
         "description": "Whether a record's saved content was searched or only its metadata.",
         "oneOf": [
@@ -92988,6 +94273,205 @@
         ],
         "type": "object"
       },
+      "method.artifact.receiver.FormatEntry": {
+        "description": "One captured format entry inside [`Formats`].",
+        "properties": {
+          "blob": {
+            "description": "Content-addressed blob filename under `<data_dir>/artifacts/` (e.g. `a1b2….html`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bytes": {
+            "description": "Blob byte size.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "h": {
+            "description": "Pixel height (screenshots / thumbnails).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reason": {
+            "description": "Optional human-readable detail for partial/failed/skipped formats.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "renderer": {
+            "description": "Renderer label (e.g. `tile`, `wkwebview`, `obscura (approximate)`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256": {
+            "description": "Full SHA-256 hex digest of the blob bytes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "skipped_assets": {
+            "description": "Number of subresources skipped when building `page_html` or `reader_html`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.FormatStatus"
+              }
+            ],
+            "description": "Format status (`ok`, `partial`, `pending`, `skipped:<why>`, `failed:<why>`, `off`)."
+          },
+          "truncated": {
+            "description": "True if a full-page screenshot was truncated at 16 384 px.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "w": {
+            "description": "Pixel width (screenshots / thumbnails).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "method.artifact.receiver.FormatStatus": {
+        "description": "Per-format status string (`ok`, `partial`, `pending`, `skipped:<why>`, `failed:<why>`, `off`).",
+        "type": "string"
+      },
+      "method.artifact.receiver.Formats": {
+        "description": "Every format slot in a snapshot manifest (252 §6.2).",
+        "properties": {
+          "image": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.FormatEntry"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Direct image capture when the URL itself is an image."
+          },
+          "page_html": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.FormatEntry"
+              }
+            ],
+            "description": "Single-file HTML produced by monolith (`page.html`)."
+          },
+          "pdf": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.FormatEntry"
+              }
+            ],
+            "default": {
+              "status": "off"
+            },
+            "description": "PDF (on-demand, or direct PDF URL capture)."
+          },
+          "reader_html": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.FormatEntry"
+              }
+            ],
+            "description": "Reader HTML with downscaled inlined images (`reader.html`)."
+          },
+          "reader_md": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.FormatEntry"
+              }
+            ],
+            "description": "Reader markdown (`reader.md`)."
+          },
+          "shot": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.FormatEntry"
+              }
+            ],
+            "description": "Full-page screenshot (`shot.jpg`)."
+          },
+          "thumb": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.FormatEntry"
+              }
+            ],
+            "description": "Thumbnail (`thumb.jpg`)."
+          },
+          "warc": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.FormatEntry"
+              }
+            ],
+            "default": {
+              "status": "off"
+            },
+            "description": "WARC archive (phase 3)."
+          }
+        },
+        "required": [
+          "reader_md",
+          "reader_html",
+          "page_html",
+          "shot",
+          "thumb"
+        ],
+        "type": "object"
+      },
+      "method.artifact.receiver.HttpMeta": {
+        "description": "HTTP response summary stored in the manifest.",
+        "properties": {
+          "content_type": {
+            "description": "Raw `Content-Type` header value.",
+            "type": "string"
+          },
+          "status": {
+            "description": "HTTP status code (e.g. `200`).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "content_type"
+        ],
+        "type": "object"
+      },
       "method.artifact.receiver.Kind": {
         "description": "How an artifact renders; derived from the extension at show time (35 §3.2).",
         "oneOf": [
@@ -93067,11 +94551,219 @@
             "type": "string"
           },
           {
+            "const": "webarchive",
+            "description": "An offline web archive manifest (`<site>-<slug>.webarchive.json`, design doc 252 §6.1).\nNever derived from an extension: only the webarchive pipeline creates one.",
+            "type": "string"
+          },
+          {
             "const": "file",
             "description": "Anything else: download only.",
             "type": "string"
           }
         ]
+      },
+      "method.artifact.receiver.Manifest": {
+        "description": "The `v: 1` manifest stored as the `Kind::WebArchive` artifact's own JSON blob (252 §6.2).",
+        "properties": {
+          "byline": {
+            "description": "Author / byline if detected.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "canonical": {
+            "description": "Canonical URL (`<link rel=\"canonical\">` if valid, else `final_url`).",
+            "type": "string"
+          },
+          "captured_at": {
+            "description": "RFC 3339 capture timestamp.",
+            "type": "string"
+          },
+          "credentialed": {
+            "default": false,
+            "description": "Whether the shared browser profile's cookies or a signed-in tile session were used.",
+            "type": "boolean"
+          },
+          "engine": {
+            "description": "Capturing engine id.",
+            "type": "string"
+          },
+          "excerpt": {
+            "description": "Excerpt (≤ 400 chars).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "final_url": {
+            "description": "Final URL after redirects.",
+            "type": "string"
+          },
+          "formats": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.Formats"
+              }
+            ],
+            "description": "Per-format status and blob references."
+          },
+          "http": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.HttpMeta"
+              }
+            ],
+            "description": "HTTP metadata from the fetch."
+          },
+          "lang": {
+            "description": "BCP 47 language code if detected.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "links": {
+            "description": "Outbound links extracted from the page for the side rail.",
+            "items": {
+              "$ref": "#/components/schemas/method.artifact.receiver.OutboundLink"
+            },
+            "type": "array"
+          },
+          "modified": {
+            "description": "Modified timestamp if detected.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "description": "Optional user note from chat or the share sheet.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prev": {
+            "description": "Previous snapshot's manifest artifact id for this `url_key`, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "published": {
+            "description": "Published timestamp (ISO-8601 / RFC 3339) if detected.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reading_min": {
+            "default": 0,
+            "description": "Estimated reading time in minutes (at 230 wpm, min 1 when `words > 0`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "description": "Owning session id (when captured in a chat).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "site": {
+            "description": "Display site / host (e.g. `lwn.net`).",
+            "type": "string"
+          },
+          "skipped": {
+            "description": "Subresources skipped during capture.",
+            "items": {
+              "$ref": "#/components/schemas/method.artifact.receiver.SkippedAsset"
+            },
+            "type": "array"
+          },
+          "skipped_truncated": {
+            "description": "Number of additional skipped assets truncated to stay inside the 64 KB manifest cap.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "source": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.CaptureSource"
+              }
+            ],
+            "description": "Capture source (`url`, `tile`, `share`, `batch`, `import`)."
+          },
+          "text_sha256": {
+            "description": "SHA-256 hex digest of whitespace-normalised `reader.md` for change detection.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "Page / article title.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Requested URL.",
+            "type": "string"
+          },
+          "url_key": {
+            "description": "Canonical URL identity key (`web::url::canonicalize`).",
+            "type": "string"
+          },
+          "v": {
+            "description": "Schema version (`1`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "via": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.CaptureVia"
+              }
+            ],
+            "description": "Capture mechanism (`fetch`, `obscura`, `tile_dom`, `safari_dom`, `upload`)."
+          },
+          "why": {
+            "description": "Optional wall/failure diagnosis surfaced to the UI and agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "words": {
+            "default": 0,
+            "description": "Word count of reader text.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "url",
+          "final_url",
+          "canonical",
+          "url_key",
+          "title",
+          "site",
+          "http",
+          "captured_at",
+          "engine",
+          "source",
+          "via",
+          "formats"
+        ],
+        "type": "object"
       },
       "method.artifact.receiver.MatchRange": {
         "description": "`[start, end)` in Unicode scalar values of the string it accompanies —\nwhat JS `Array.from(text)` indexes, not UTF-8 bytes or UTF-16 units.",
@@ -93431,10 +95123,60 @@
         ],
         "type": "object"
       },
+      "method.artifact.receiver.OutboundLink": {
+        "description": "An outbound link extracted at capture time for the viewer side rail (252 §10.1).",
+        "properties": {
+          "text": {
+            "description": "Anchor text (trimmed, capped).",
+            "type": "string"
+          },
+          "url": {
+            "description": "Absolute `http(s)` URL (token query parameters stripped on credentialed captures).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "url"
+        ],
+        "type": "object"
+      },
       "method.artifact.receiver.SessionId": {
         "description": "Identifies a conversation; every event carries one.",
         "format": "uuid",
         "type": "string"
+      },
+      "method.artifact.receiver.SkippedAsset": {
+        "description": "One asset skipped during single-file or reader capture.",
+        "properties": {
+          "bytes": {
+            "description": "Reported byte size if known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "Coarse kind (`image`, `font`, `media`, `style`, `other`).",
+            "type": "string"
+          },
+          "url": {
+            "description": "Asset URL.",
+            "type": "string"
+          },
+          "why": {
+            "description": "Reason (`max_asset_size`, `max_total_size`, `font_cap`, `blocked`, `timeout`, `inflate_limit`, etc.).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "kind",
+          "why"
+        ],
+        "type": "object"
       },
       "method.artifact.receiver.TextMatch": {
         "description": "Which candidate matched, and where.",
@@ -93459,6 +95201,501 @@
           "field",
           "snippet",
           "ranges"
+        ],
+        "type": "object"
+      },
+      "method.artifact.receiver.WebArchiveCounts": {
+        "description": "Filter chip counts for the Library `type:archive` view.",
+        "properties": {
+          "all": {
+            "description": "Total non-deleted archives.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed": {
+            "description": "Archives whose latest snapshot status is `failed`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "later": {
+            "description": "Archives flagged \"Saved for later\".",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "partial": {
+            "description": "Archives whose latest snapshot status is `partial`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "preserved": {
+            "description": "Archives whose latest snapshot status is `ok`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unread": {
+            "description": "Unread archives (`read_at IS NULL`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "all",
+          "later",
+          "unread",
+          "preserved",
+          "partial",
+          "failed"
+        ],
+        "type": "object"
+      },
+      "method.artifact.receiver.WebArchiveDetail": {
+        "description": "Full detail returned by `web_archive_get`.",
+        "properties": {
+          "item": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.WebArchiveListItem"
+              }
+            ],
+            "description": "Summary item."
+          },
+          "manifest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.Manifest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Parsed manifest of the selected (or latest) snapshot, if readable locally/over mesh."
+          },
+          "snapshots": {
+            "description": "Every non-deleted snapshot of this archive, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/method.artifact.receiver.WebArchiveSnapshotRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "item",
+          "snapshots"
+        ],
+        "type": "object"
+      },
+      "method.artifact.receiver.WebArchiveFormatPayload": {
+        "description": "Format payload returned by `web_archive_read_format`.",
+        "properties": {
+          "bytes": {
+            "description": "Unencoded byte length.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "csp": {
+            "description": "Authoritative strict CSP for `page_html` (252 §10.1).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "data": {
+            "description": "Payload text or standard base64 string.",
+            "type": "string"
+          },
+          "encoding": {
+            "description": "`\"utf8\"` for text/HTML/markdown, `\"base64\"` for binary formats.",
+            "type": "string"
+          },
+          "format": {
+            "description": "Format key (`reader_md`, `reader_html`, `page_html`, `shot`, `thumb`, `pdf`, `image`).",
+            "type": "string"
+          },
+          "h": {
+            "description": "Pixel height (images/screenshots).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mime": {
+            "description": "MIME type (`text/markdown`, `text/html`, `image/jpeg`, `application/pdf`, …).",
+            "type": "string"
+          },
+          "truncated": {
+            "description": "True if a screenshot was truncated at 16 384 px.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "w": {
+            "description": "Pixel width (images/screenshots).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "format",
+          "mime",
+          "encoding",
+          "data",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "method.artifact.receiver.WebArchiveListItem": {
+        "description": "One item in `web_archive_list` / `archive_list` (252 §6.4, §7.2, §8.3).",
+        "properties": {
+          "bytes": {
+            "description": "Latest snapshot total bytes across formats.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "captured_at": {
+            "description": "Unix seconds of the latest capture.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "credentialed": {
+            "description": "Whether the latest snapshot used sign-in cookies or a signed-in tile.",
+            "type": "boolean"
+          },
+          "engine": {
+            "description": "Capturing engine id of the latest snapshot.",
+            "type": "string"
+          },
+          "excerpt": {
+            "description": "Short excerpt.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "formats": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.Formats"
+              }
+            ],
+            "description": "Format statuses and sizes of the latest snapshot."
+          },
+          "id": {
+            "description": "Archive id (`arc_<uuidv7>`).",
+            "type": "string"
+          },
+          "lang": {
+            "description": "BCP 47 language code.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "later": {
+            "description": "Saved for later flag.",
+            "type": "boolean"
+          },
+          "latest_call_id": {
+            "description": "Latest snapshot's artifact `call_id`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latest_snapshot": {
+            "description": "Latest snapshot manifest id (`<sha16>`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "description": "User note.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "offline_here": {
+            "description": "True when the latest snapshot's primary blobs exist locally on this engine.",
+            "type": "boolean"
+          },
+          "offline_pin": {
+            "description": "Keep offline on every device.",
+            "type": "boolean"
+          },
+          "project": {
+            "description": "Project label.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "read_at": {
+            "description": "Unix seconds when marked read; `None` if unread.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "site": {
+            "description": "Display site (`lwn.net`).",
+            "type": "string"
+          },
+          "snapshots": {
+            "description": "Number of non-deleted snapshots.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "snippet": {
+            "description": "FTS match snippet when a free-text `query` was supplied.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "Latest snapshot status (`ok`, `partial`, `pending`, `failed`).",
+            "type": "string"
+          },
+          "tags": {
+            "description": "Lower-case tags (no `#`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "thumb_blob": {
+            "description": "Latest snapshot thumbnail blob filename (`<sha16>.jpg`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "Display title.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Original / canonical URL.",
+            "type": "string"
+          },
+          "url_key": {
+            "description": "Canonical URL identity key.",
+            "type": "string"
+          },
+          "why": {
+            "description": "Failure / partial reason, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "url",
+          "url_key",
+          "title",
+          "site",
+          "snapshots",
+          "bytes",
+          "later",
+          "offline_pin",
+          "tags",
+          "status",
+          "credentialed",
+          "captured_at",
+          "engine",
+          "formats",
+          "offline_here"
+        ],
+        "type": "object"
+      },
+      "method.artifact.receiver.WebArchiveListResult": {
+        "description": "Paginated reply of `web_archive_list`.",
+        "properties": {
+          "counts": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.WebArchiveCounts"
+              }
+            ],
+            "description": "Chip counts across all non-deleted archives."
+          },
+          "items": {
+            "description": "Matching items.",
+            "items": {
+              "$ref": "#/components/schemas/method.artifact.receiver.WebArchiveListItem"
+            },
+            "type": "array"
+          },
+          "next_offset": {
+            "description": "Next offset when more rows remain.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tags": {
+            "description": "Tag counts across all non-deleted archives.",
+            "items": {
+              "$ref": "#/components/schemas/method.artifact.receiver.WebArchiveTagCount"
+            },
+            "type": "array"
+          },
+          "total": {
+            "description": "Total matching items before `limit`/`offset`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "counts",
+          "tags"
+        ],
+        "type": "object"
+      },
+      "method.artifact.receiver.WebArchiveSnapshotRow": {
+        "description": "One snapshot row in [`WebArchiveDetail`].",
+        "properties": {
+          "archive_id": {
+            "description": "Archive id (`arc_…`).",
+            "type": "string"
+          },
+          "bytes": {
+            "description": "Total blob bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "call_id": {
+            "description": "Artifact `call_id` that produced this snapshot.",
+            "type": "string"
+          },
+          "captured_at": {
+            "description": "Unix seconds when captured.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "checked_at": {
+            "description": "Unix seconds when last re-checked unchanged.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "credentialed": {
+            "description": "Whether sign-in cookies or a signed-in tile were used.",
+            "type": "boolean"
+          },
+          "engine": {
+            "description": "Engine id that captured this snapshot.",
+            "type": "string"
+          },
+          "formats": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.artifact.receiver.Formats"
+              }
+            ],
+            "description": "Per-format entries."
+          },
+          "id": {
+            "description": "Manifest artifact id (`<sha16>`).",
+            "type": "string"
+          },
+          "offline_here": {
+            "description": "True when this snapshot's primary blobs exist on this engine.",
+            "type": "boolean"
+          },
+          "session": {
+            "description": "Owning session id, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "Capture source (`url`, `tile`, `batch`, `share`, `import`).",
+            "type": "string"
+          },
+          "status": {
+            "description": "Derived status (`ok`, `partial`, `pending`, `failed`).",
+            "type": "string"
+          },
+          "word_delta": {
+            "description": "Word count delta vs the previous snapshot (`+N` / `-N`), if any.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "words": {
+            "description": "Reader word count.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "archive_id",
+          "call_id",
+          "engine",
+          "captured_at",
+          "source",
+          "credentialed",
+          "status",
+          "formats",
+          "bytes",
+          "offline_here"
+        ],
+        "type": "object"
+      },
+      "method.artifact.receiver.WebArchiveTagCount": {
+        "description": "Tag count returned alongside [`WebArchiveListResult`] for Library chips.",
+        "properties": {
+          "count": {
+            "description": "Number of non-deleted archives carrying this tag.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tag": {
+            "description": "Lower-case tag name (no `#`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tag",
+          "count"
         ],
         "type": "object"
       },
@@ -167931,6 +170168,11 @@
             "type": "string"
           },
           {
+            "const": "webarchive",
+            "description": "An offline web archive manifest (`<site>-<slug>.webarchive.json`, design doc 252 §6.1).\nNever derived from an extension: only the webarchive pipeline creates one.",
+            "type": "string"
+          },
+          {
             "const": "file",
             "description": "Anything else: download only.",
             "type": "string"
@@ -171166,6 +173408,11 @@
           {
             "const": "typst",
             "description": "`typ`: a Typst document, compiled to SVG pages in the app (design doc 250 §3).",
+            "type": "string"
+          },
+          {
+            "const": "webarchive",
+            "description": "An offline web archive manifest (`<site>-<slug>.webarchive.json`, design doc 252 §6.1).\nNever derived from an extension: only the webarchive pipeline creates one.",
             "type": "string"
           },
           {
@@ -235907,6 +238154,467 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "document"
+    },
+    {
+      "name": "web_archive_capture",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "url",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "later",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "tags",
+          "required": false,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "note",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "force",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "formats",
+          "required": false,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.artifact.output.CaptureSummary"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.artifact.receiver.CaptureSummary"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "artifact"
+    },
+    {
+      "name": "web_archive_delete",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "archive_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "archiveId"
+          ]
+        },
+        {
+          "name": "snapshot_id",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "snapshotId"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "boolean"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "artifact"
+    },
+    {
+      "name": "web_archive_get",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "archive_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "archiveId"
+          ]
+        },
+        {
+          "name": "snapshot_id",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "snapshotId"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.artifact.output.WebArchiveDetail"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.artifact.receiver.WebArchiveDetail"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "artifact"
+    },
+    {
+      "name": "web_archive_list",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "query",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "tags",
+          "required": false,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "site",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "later",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "unread",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "status",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "project",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "offline_only",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "offlineOnly"
+          ]
+        },
+        {
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "offset",
+          "required": false,
+          "schema": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.artifact.output.WebArchiveListResult"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.artifact.receiver.WebArchiveListResult"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "artifact"
+    },
+    {
+      "name": "web_archive_read_format",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "archive_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "archiveId"
+          ]
+        },
+        {
+          "name": "format",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "snapshot_id",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "snapshotId"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.artifact.output.WebArchiveFormatPayload"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.artifact.receiver.WebArchiveFormatPayload"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "artifact"
+    },
+    {
+      "name": "web_archive_update",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "archive_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "archiveId"
+          ]
+        },
+        {
+          "name": "later",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "read",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "tags_add",
+          "required": false,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "tagsAdd"
+          ]
+        },
+        {
+          "name": "tags_remove",
+          "required": false,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "tagsRemove"
+          ]
+        },
+        {
+          "name": "note",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "offline_pin",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "offlinePin"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.artifact.output.WebArchiveListItem"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.artifact.receiver.WebArchiveListItem"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "artifact"
     },
     {
       "name": "web_profile_clear",

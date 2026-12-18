@@ -103,7 +103,7 @@ export const webArchivesSource: LibrarySource = {
     { value: 'credentialed', label: 'Signed-in' },
   ],
   useRows(ctx: LibrarySourceContext): LibrarySourceResult {
-    const hasRpc = useQuerySupport(['web_archive_list' as never])
+    const hasRpc = useQuerySupport(['web_archive_list'])
     const rpc = useMemo(() => webArchiveRpc(ctx.api), [ctx.api])
 
     const listQ = useQuery({

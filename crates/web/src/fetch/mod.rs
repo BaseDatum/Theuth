@@ -451,9 +451,9 @@ impl Fetcher {
     /// # Errors
     /// When the underlying HTTP clients cannot be constructed.
     pub fn from_config(cfg: &crate::WebConfig) -> anyhow::Result<Self> {
-        Ok(Self::new(&cfg.user_agent, cfg.max_fetch_bytes, cfg.max_redirects)?
+        Self::new(&cfg.user_agent, cfg.max_fetch_bytes, cfg.max_redirects)?
             .with_policy(cfg.impersonate, cfg.header_ladder, Some(&cfg.accept_language))
-            .with_private_network(cfg.allow_private_network)?)
+            .with_private_network(cfg.allow_private_network)
     }
 
     /// `web.allow_private_network` (16 §5, amended 2026-11-11): `true` builds
