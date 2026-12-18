@@ -763,8 +763,19 @@ debug = "line-tables-only"
 [profile.dev.package.voice-apple]
 debug = false
 
+# Dependencies (every non-workspace package: registry, git, vendored patches) carry no debuginfo in dev
+# (design 253, row 0.7): smaller `t`, test binaries and target dirs, and a panic's file:line is in our
+# crates, which keep the line tables above. A backtrace frame inside a dependency shows its
+# function name without file:line. Profiles that inherit `dev` (test, dev-full) inherit this too.
+[profile.dev.package."*"]
+debug = false
+
 [profile.dev-full]
 inherits = "dev"
+debug = true
+
+# A real debugger session wants dependency frames too: undo the dev override above.
+[profile.dev-full.package."*"]
 debug = true
 
 # The microsandbox SDK embeds its 28.5 MB runtime archive as a `const` (`include_bytes!`), which
