@@ -8,6 +8,7 @@ description = "Wire types of user cells (design doc 171 §15), split out of `cel
 
 [dependencies]
 runtime = { workspace = true }
+wire = { workspace = true }  # `impl wire::WireEvent for CellEvent`
 tools = { workspace = true }  # `tools::pty::{Mark, MarkKind, PtyChunk}` re-exported
 surface = { workspace = true }  # 171 §3 the grammar: `surface::cell`
 document = { workspace = true }  # `CellLatest`, `DocId`, `NoteKey`, `Principal` re-exported

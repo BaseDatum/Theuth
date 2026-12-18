@@ -4846,6 +4846,7 @@ dependencies = [
  "tools",
  "ts-rs",
  "uuid",
+ "wire",
 ]
 
 [[package]]
