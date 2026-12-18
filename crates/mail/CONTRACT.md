@@ -202,7 +202,7 @@ provisioned by `tests/live/stalwart-provision.py`. Plain text on loopback, so IM
 use `tls: none`. The JMAP live test is `cargo test -p mail -- --ignored jmap_live`; Stalwart
 advertises `https://mail.example.test/jmap/` as its API URL, so that test goes through a small
 rewriting proxy (see `tests/jmap_live.rs`). The IMAP/SMTP live test is
-`cargo test -p mail --test imap_live -- --ignored imap_live` with the `MAIL_LIVE_*` variables in
+`cargo test -p mail --test it -- --ignored imap_live::` with the `MAIL_LIVE_*` variables in
 its header; provider settings (Gmail, iCloud, Outlook.com, Proton Bridge) are in `IMAP.md`.
 
 ## 9. JMAP backend notes (`src/jmap/`)

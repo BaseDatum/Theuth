@@ -1,6 +1,6 @@
 //! `JmapBackend` and the `mail_*` tool operations against an in-memory JMAP server (wiremock).
 
-mod common;
+use crate::common;
 
 use mail::tools::{
     self, ComposeArgs, DeleteArgs, FlagArgs, ForwardArgs, ListArgs, MoveArgs, ReadArgs, ReplyArgs,

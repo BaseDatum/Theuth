@@ -4,7 +4,7 @@
 //! ```sh
 //! MAIL_LIVE_HOST=127.0.0.1 MAIL_LIVE_IMAP_PORT=143 MAIL_LIVE_SMTP_PORT=587 MAIL_LIVE_TLS=starttls \
 //! MAIL_LIVE_A=a@example.org MAIL_LIVE_A_PASSWORD=... MAIL_LIVE_B=b@example.org MAIL_LIVE_B_PASSWORD=... \
-//! cargo test -p mail --test imap_live -- --ignored imap_live
+//! cargo test -p mail --test it -- --ignored imap_live::
 //! ```
 //!
 //! `MAIL_LIVE_TLS` is `tls`, `starttls` or `none` (default `starttls`); self-signed certificates
