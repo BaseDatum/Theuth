@@ -1,4 +1,4 @@
-import { getBlockInfoAtNearest, getNodeId } from '@blocknote/core'
+import { getBlockInfoNearPos, getNodeId } from '@blocknote/core'
 import { normalizeFileAttachId } from '@/lib/attach'
 import { extOf, putAttachment, resolveFile, seedFile } from '@/lib/files'
 import { notify } from '@/lib/notify'
@@ -110,7 +110,7 @@ export type InsertableEditor = RemovableEditor & {
   prosemirrorView?: {
     posAtCoords(coords: { left: number; top: number }): { pos: number } | null
   }
-  transact?<T>(fn: (tr: Parameters<typeof getBlockInfoAtNearest>[0]) => T): T
+  transact?<T>(fn: (tr: Parameters<typeof getBlockInfoNearPos>[0]) => T): T
 }
 
 /**
@@ -456,8 +456,8 @@ function resolveDropTarget(
   const pos = editor.prosemirrorView.posAtCoords({ left: clientX, top: clientY })
   if (!pos) return undefined
   return editor.transact((tr) => {
-    const info = getBlockInfoAtNearest(tr, pos.pos)
-    const id = getNodeId(info.bnBlock.node, tr.doc)
+    const info = getBlockInfoNearPos(tr, pos.pos)
+    const id = getNodeId(info.block.node, tr.doc)
     const existing = editor.getBlock(id)
     if (!existing) return undefined
     const el = editor.domElement?.querySelector(`[data-id="${id}"]`)

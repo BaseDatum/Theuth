@@ -61,11 +61,22 @@ test('surfaceFenceSpans reports exact start/end indices and closed status', () =
   ])
 })
 
+test('typst fences count (250 §4); `typ` and `typst-x` do not', () => {
+  const reply = 'Formula:\n```typst\n$ x = (-b plus.minus sqrt(b^2 - 4 a c)) / (2 a) $\n```\nand a chart:\n```mermaid\ngraph TD\n```\n```typ\nx\n```\n```typst-x\ny\n```\n~~~typst\n#table(columns: 2)[a][b]\n'
+  expect(surfaceFences(reply)).toEqual([
+    { language: 'typst', body: '$ x = (-b plus.minus sqrt(b^2 - 4 a c)) / (2 a) $\n' },
+    { language: 'mermaid', body: 'graph TD\n' },
+    { language: 'typst', body: '#table(columns: 2)[a][b]\n' },
+  ])
+  expect(surfaceFenceSpans(reply).map((s) => s.closed)).toEqual([true, true, false])
+})
+
 test('omitSurfaceFences replaces closed backtick and tilde surface fences with placeholders', () => {
   expect(omitSurfaceFences('```json-render\n{"root":"a","elements":{}}\n```')).toBe('◌ diagram omitted')
   expect(omitSurfaceFences('~~~mermaid\ngraph TD\n  A-->B\n~~~')).toBe('◌ diagram omitted')
   expect(omitSurfaceFences('```openui\nroot = Stack()\n```')).toBe('◌ interactive view omitted')
   expect(omitSurfaceFences('~~~~openui\nroot = Stack()\n~~~~')).toBe('◌ interactive view omitted')
+  expect(omitSurfaceFences('```typst\n$ x^2 $\n```')).toBe('◌ typeset block omitted')
 })
 
 test('omitSurfaceFences handles unclosed surface fences to EOF', () => {

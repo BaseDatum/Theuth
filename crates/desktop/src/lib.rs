@@ -216,6 +216,7 @@ pub(crate) fn deep_link_route(url: &tauri::Url) -> Option<String> {
         secs.checked_mul(1000)
     };
 
+    let mut item_alias: Option<&str> = None;
     let base: String = match (host, segs.as_slice()) {
         // Chat sessions (+ aliases): preserve validated `?cell=<slug|ordinal>` query, drop turn `#<digits>`.
         ("c" | "sessions" | "session", [id]) => {
@@ -241,8 +242,11 @@ pub(crate) fn deep_link_route(url: &tauri::Url) -> Option<String> {
                 None => route,
             });
         }
-        // Citation item key alias.
-        ("items", [id]) => return Some(format!("/tasks?view=items&q={id}")),
+        // Citation item key alias (`theuth://items/<id>[?...]`).
+        ("items", [id]) => {
+            item_alias = Some(id);
+            "/tasks".into()
+        }
         // Exact bare routes (including `new` which rejects extra path segments).
         (
             "new" | "attention" | "activity" | "agents" | "projects" | "tasks" | "routines"
@@ -293,17 +297,43 @@ pub(crate) fn deep_link_route(url: &tauri::Url) -> Option<String> {
         _ => return None,
     };
 
-    // Preserve safe, known query keys on non-session routes (`?project=`, `?section=`, `?snapshot=`, `?nb=`, `?view=`, `?q=`, `?tab=`, `?range=`, `?type=`).
+    // Preserve safe, known query keys on non-session routes.
     const ALLOWED_QUERY_KEYS: &[&str] = &[
-        "project", "section", "snapshot", "nb", "view", "q", "tab", "range", "type",
+        "project",
+        "section",
+        "snapshot",
+        "nb",
+        "view",
+        "q",
+        "tab",
+        "range",
+        "type",
+        "item",
+        "state",
+        "owner",
+        "blocked",
+        "include-done",
+        "include-cancelled",
     ];
-    let mut query_parts = Vec::new();
-    for (k, v) in url.query_pairs() {
-        if ALLOWED_QUERY_KEYS.contains(&k.as_ref())
-            && !v.is_empty()
+    let safe_query_val = |v: &str| {
+        !v.is_empty()
             && v.len() <= 128
             && !v.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
+    };
+    let mut query_parts = Vec::new();
+    if let Some(id) = item_alias {
+        let view = url
+            .query_pairs()
+            .find(|(k, v)| k == "view" && safe_query_val(v))
+            .map(|(_, v)| v);
+        query_parts.push(format!("view={}", view.as_deref().unwrap_or("items")));
+        query_parts.push(format!("item={id}"));
+    }
+    for (k, v) in url.query_pairs() {
+        if item_alias.is_some() && (k == "view" || k == "item") {
+            continue;
+        }
+        if ALLOWED_QUERY_KEYS.contains(&k.as_ref()) && safe_query_val(&v) {
             query_parts.push(format!("{k}={v}"));
         }
     }
@@ -1394,6 +1424,38 @@ mod desktop {
             assert_eq!(route("theuth://tasks/a/b/c"), None);
             assert_eq!(route("theuth://tasks/foo..bar"), None);
             assert_eq!(route("https://attention/x"), None);
+        }
+
+        #[test]
+        fn deep_link_items_and_task_filters() {
+            let route = |s: &str| deep_link_route(&tauri::Url::parse(s).unwrap());
+            assert_eq!(
+                route("theuth://items/I-42").as_deref(),
+                Some("/tasks?view=items&item=I-42")
+            );
+            assert_eq!(
+                route("theuth://items/I-42?project=alpha&state=doing&state=blocked&evil=1")
+                    .as_deref(),
+                Some("/tasks?view=items&item=I-42&project=alpha&state=doing&state=blocked")
+            );
+            assert_eq!(
+                route("theuth://items/I-42?view=items&item=other&project=alpha").as_deref(),
+                Some("/tasks?view=items&item=I-42&project=alpha")
+            );
+            assert_eq!(
+                route("theuth://tasks?project=X&state=doing&state=blocked&owner=frontend&include-done=true")
+                    .as_deref(),
+                Some("/tasks?project=X&state=doing&state=blocked&owner=frontend&include-done=true")
+            );
+            assert_eq!(
+                route("theuth://tasks?project=X&view=items&item=I-9&state=doing&state=blocked&owner=frontend&owner=backend&blocked=true&include-done=true&include-cancelled=true&q=needle&unknown=drop")
+                    .as_deref(),
+                Some("/tasks?project=X&view=items&item=I-9&state=doing&state=blocked&owner=frontend&owner=backend&blocked=true&include-done=true&include-cancelled=true&q=needle")
+            );
+            assert_eq!(
+                route("theuth://tasks?evil=1&foo=bar").as_deref(),
+                Some("/tasks")
+            );
         }
 
         #[test]

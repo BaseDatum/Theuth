@@ -1,22 +1,19 @@
-diff --git a/node_modules/@openuidev/react-lang/.bun-tag-2327e9cfa6805a54 b/.bun-tag-2327e9cfa6805a54
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/dist/index.d.mts b/dist/index.d.mts
-index 1ae3b976017c167a58f72cd7acf09a5a9d259519..a9b5032ae6ed5ab4b2c2380cfe34031cd49f922f 100644
+index 46b9b48cc252d8a5f8bb0667943d8c6fb8cbdfea..6a5578a21715503db9c215bf1c8b1058c9dbaf7c 100644
 --- a/dist/index.d.mts
 +++ b/dist/index.d.mts
 @@ -1,8 +1,9 @@
--import { ACTION_STEPS, ActionEvent, ActionPlan, ActionPlan as ActionPlan$1, ActionRef, ActionStep, BuildMessageInput, BuiltinActionType, ComponentGroup, ComponentPromptSpec, ComponentRenderProps as ComponentRenderProps$1, DefinedAction, DefinedAction as DefinedAction$1, DefinedComponent as DefinedComponent$1, DefinedFunction, ElementNode, EvaluationContext, InferStateFieldValue, Library as Library$1, LibraryActionEvent, LibraryActionEvent as LibraryActionEvent$1, LibraryDefinition as LibraryDefinition$1, LibraryExtension as LibraryExtension$1, McpClientLike, McpClientLike as McpClientLike$1, OpenUIError, OpenUIError as OpenUIError$1, ParseMessageOptions, ParseResult, ParseResult as ParseResult$1, ParsedMessage, ParsedRule, ParsedRule as ParsedRule$1, PromptOptions, PromptSpec, ReactiveAssign, StateField, StateField as StateField$1, SubComponentOf, SystemPromptOptions, SystemPromptSpec, ToolDescriptor, ToolNotFoundError, ToolProvider, ToolSpec, ValidatorFn, action, buildMessage, builtInValidators, createParser, createStreamingParser, defineAction, defineFunction, extractToolResult, generatePrompt, generateSystemPrompt, isReactiveAssign, mergeStatements, parseMessage, parseRules, parseStructuredRules, steps, tagSchemaId, validate } from "@openuidev/lang-core";
-+import { ACTION_STEPS, ActionEvent, ActionPlan, ActionPlan as ActionPlan$1, ActionRef, ActionStep, BuildMessageInput, BuiltinActionType, ComponentGroup, ComponentPromptSpec, ComponentRenderProps as ComponentRenderProps$1, DefinedAction, DefinedAction as DefinedAction$1, DefinedComponent as DefinedComponent$1, DefinedFunction, ElementNode, EvaluationContext, InferStateFieldValue, Library as Library$1, LibraryActionEvent, LibraryActionEvent as LibraryActionEvent$1, LibraryDefinition as LibraryDefinition$1, LibraryExtension as LibraryExtension$1, McpClientLike, McpClientLike as McpClientLike$1, MutationResult, OpenUIError, OpenUIError as OpenUIError$1, ParseMessageOptions, ParseResult, ParseResult as ParseResult$1, ParsedMessage, ParsedRule, ParsedRule as ParsedRule$1, PromptOptions, PromptSpec, ReactiveAssign, StateField, StateField as StateField$1, SubComponentOf, SystemPromptOptions, SystemPromptSpec, ToolDescriptor, ToolNotFoundError, ToolProvider, ToolSpec, ValidatorFn, action, buildMessage, builtInValidators, createParser, createStreamingParser, defineAction, defineFunction, extractToolResult, generatePrompt, generateSystemPrompt, isReactiveAssign, mergeStatements, parseMessage, parseRules, parseStructuredRules, steps, tagSchemaId, validate } from "@openuidev/lang-core";
+-import { ACTION_STEPS, ActionEvent, ActionPlan, ActionPlan as ActionPlan$1, ActionRef, ActionStep, BuildMessageInput, BuiltinActionType, ComponentGroup, ComponentPromptSpec, ComponentRenderProps as ComponentRenderProps$1, DefinedAction, DefinedAction as DefinedAction$1, DefinedComponent as DefinedComponent$1, DefinedFunction, ElementNode, EvaluationContext, InferStateFieldValue, Library as Library$1, LibraryActionEvent, LibraryActionEvent as LibraryActionEvent$1, LibraryDefinition as LibraryDefinition$1, LibraryExtension as LibraryExtension$1, McpClientLike, McpClientLike as McpClientLike$1, OpenUIError, OpenUIError as OpenUIError$1, ParseMessageOptions, ParseResult, ParseResult as ParseResult$1, ParsedMessage, ParsedRule, ParsedRule as ParsedRule$1, ProgramSources, PromptOptions, PromptSpec, ReactiveAssign, StateField, StateField as StateField$1, SubComponentOf, SystemPromptOptions, SystemPromptSpec, ToolDescriptor, ToolNotFoundError, ToolProvider, ToolSpec, ValidatorFn, action, buildMessage, builtInValidators, createParser, createStreamingParser, defineAction, defineFunction, extractToolResult, generatePrompt, generateSystemPrompt, isReactiveAssign, mergeStatements, parseMessage, parseRules, parseStructuredRules, steps, tagSchemaId, validate } from "@openuidev/lang-core";
++import { ACTION_STEPS, ActionEvent, ActionPlan, ActionPlan as ActionPlan$1, ActionRef, ActionStep, BuildMessageInput, BuiltinActionType, ComponentGroup, ComponentPromptSpec, ComponentRenderProps as ComponentRenderProps$1, DefinedAction, DefinedAction as DefinedAction$1, DefinedComponent as DefinedComponent$1, DefinedFunction, ElementNode, EvaluationContext, InferStateFieldValue, Library as Library$1, LibraryActionEvent, LibraryActionEvent as LibraryActionEvent$1, LibraryDefinition as LibraryDefinition$1, LibraryExtension as LibraryExtension$1, McpClientLike, McpClientLike as McpClientLike$1, MutationResult, OpenUIError, OpenUIError as OpenUIError$1, ParseMessageOptions, ParseResult, ParseResult as ParseResult$1, ParsedMessage, ParsedRule, ParsedRule as ParsedRule$1, ProgramSources, PromptOptions, PromptSpec, ReactiveAssign, StateField, StateField as StateField$1, SubComponentOf, SystemPromptOptions, SystemPromptSpec, ToolDescriptor, ToolNotFoundError, ToolProvider, ToolSpec, ValidatorFn, action, buildMessage, builtInValidators, createParser, createStreamingParser, defineAction, defineFunction, extractToolResult, generatePrompt, generateSystemPrompt, isReactiveAssign, mergeStatements, parseMessage, parseRules, parseStructuredRules, steps, tagSchemaId, validate } from "@openuidev/lang-core";
  import * as _$react from "react";
  import React$1, { ComponentPropsWithRef, ReactNode } from "react";
  import { z } from "zod/v4";
  import { $ZodObject } from "zod/v4/core";
 +import { ActionEndEvent, ActionStartEvent, QueryStatus, ToolCallMeta } from "./theuth-runtime.mjs";
  
- //#region src/library.d.ts
- interface ComponentRenderProps<P = Record<string, unknown>> extends ComponentRenderProps$1<P, ReactNode> {}
-@@ -35,6 +36,22 @@ interface RendererQueryState {
+ //#region src/provenance.d.ts
+ /** Data attributes that mark an element as showing a component, or one of its props. */
+@@ -72,6 +73,22 @@ interface RendererQueryState {
    retry: () => void;
    isRetrying: boolean;
  }
@@ -39,7 +36,7 @@ index 1ae3b976017c167a58f72cd7acf09a5a9d259519..a9b5032ae6ed5ab4b2c2380cfe34031c
  interface RendererProps<L extends Library = Library> {
    /** Raw response: openui-lang code, or a stored message with protocol markers (see buildMessage). */
    response: string | null;
-@@ -42,8 +59,10 @@ interface RendererProps<L extends Library = Library> {
+@@ -79,8 +96,10 @@ interface RendererProps<L extends Library = Library> {
    library: L;
    /** Whether the LLM is still streaming (form interactions disabled during streaming). */
    isStreaming?: boolean;
@@ -52,7 +49,7 @@ index 1ae3b976017c167a58f72cd7acf09a5a9d259519..a9b5032ae6ed5ab4b2c2380cfe34031c
    /**
     * Called whenever a form field value changes. Receives the raw form state map.
     * The consumer decides how to persist this (e.g. embed in message, store separately).
-@@ -59,10 +78,11 @@ interface RendererProps<L extends Library = Library> {
+@@ -96,10 +115,11 @@ interface RendererProps<L extends Library = Library> {
    onParseResult?: (result: ParseResult$1 | null) => void;
    /**
     * Tool provider for Query()/Mutation() calls.
@@ -67,7 +64,7 @@ index 1ae3b976017c167a58f72cd7acf09a5a9d259519..a9b5032ae6ed5ab4b2c2380cfe34031c
    /** Custom loading indicator. Defaults to a spinner. */
    queryLoader?: React$1.ReactNode;
    /** Custom slot composition. Omit to keep content visible with a loading indicator. */
-@@ -77,6 +97,15 @@ interface RendererProps<L extends Library = Library> {
+@@ -114,6 +134,15 @@ interface RendererProps<L extends Library = Library> {
     */
    onError?: (errors: OpenUIError$1[]) => void;
    publishObservability?: boolean;
@@ -83,7 +80,7 @@ index 1ae3b976017c167a58f72cd7acf09a5a9d259519..a9b5032ae6ed5ab4b2c2380cfe34031c
  }
  declare function RendererRoot<L extends Library = Library>({
    response,
-@@ -90,7 +119,12 @@ declare function RendererRoot<L extends Library = Library>({
+@@ -127,7 +156,12 @@ declare function RendererRoot<L extends Library = Library>({
    queryLoader,
    children,
    onError,
@@ -97,26 +94,26 @@ index 1ae3b976017c167a58f72cd7acf09a5a9d259519..a9b5032ae6ed5ab4b2c2380cfe34031c
  }: RendererProps<L>): React$1.JSX.Element;
  /** Access query loading, failures, and retry within the nearest Renderer root. */
  declare function useRendererQuery(): RendererQueryState;
-@@ -298,5 +332,5 @@ declare const WithPreviewRenderer: typeof DefaultWithPreviewRenderer & {
+@@ -362,5 +396,5 @@ declare const WithPreviewRenderer: typeof DefaultWithPreviewRenderer & {
    Close: typeof PreviewClose;
  };
  //#endregion
--export { ACTION_STEPS, type ActionEvent, type ActionPlan, type ActionRef, type ActionStep, type BuildMessageInput, BuiltinActionType, type ComponentGroup, type ComponentPromptSpec, type ComponentRenderProps, type ComponentRenderer, type DefinedAction, type DefinedComponent, type DefinedFunction, type ElementNode, type EvaluationContext, FormNameContext, FormValidationContext, type FormValidationContextValue, type Library, type LibraryActionEvent, type LibraryDefinition, type LibraryExtension, type McpClientLike, type OpenUIError, type ParseMessageOptions, type ParseResult, type ParsedMessage, type ParsedRule, type PreviewButtonProps, type PreviewContentProps, type PromptOptions, type PromptSpec, type ReactiveAssign, Renderer, type RendererContentSlotProps, type RendererPreviewState, type RendererProps, type RendererQueryState, type RendererRetryProps, type RendererSlotProps, type ResponseMetadata, type StateField, type SubComponentOf, type SystemPromptOptions, type SystemPromptSpec, type ToolDescriptor, ToolNotFoundError, type ToolProvider, type ToolSpec, type ValidatorFn, WithPreviewRenderer, type WithPreviewRendererProps, action, buildMessage, builtInValidators, createLibrary, createParser, createStreamingParser, defineAction, defineComponent, defineFunction, extractToolResult, generatePrompt, generateSystemPrompt, isReactiveAssign, mergeStatements, parseMessage, parseRules, parseStructuredRules, reactive, steps, tagSchemaId, useCreateFormValidation, useFormName, useFormValidation, useGetFieldValue, useIsQueryLoading, useIsStreaming, useRenderNode, useRendererPreview, useRendererQuery, useSetDefaultValue, useSetFieldValue, useStateField, useTriggerAction, validate };
-+export { ACTION_STEPS, type ActionEvent, type ActionPlan, type ActionRef, type ActionStep, type BuildMessageInput, BuiltinActionType, type ComponentGroup, type ComponentPromptSpec, type ComponentRenderProps, type ComponentRenderer, type DefinedAction, type DefinedComponent, type DefinedFunction, type ElementNode, type EvaluationContext, FormNameContext, FormValidationContext, type FormValidationContextValue, type Library, type LibraryActionEvent, type LibraryDefinition, type LibraryExtension, type McpClientLike, type MetaToolProviderFn, type OpenUIRuntime, type OpenUIError, type ParseMessageOptions, type ParseResult, type ParsedMessage, type ParsedRule, type PreviewButtonProps, type PreviewContentProps, type PromptOptions, type PromptSpec, type ReactiveAssign, Renderer, type RendererContentSlotProps, type RendererPreviewState, type RendererProps, type RendererQueryState, type RendererRetryProps, type RendererSlotProps, type ResponseMetadata, type StateField, type SubComponentOf, type SystemPromptOptions, type SystemPromptSpec, type ToolDescriptor, ToolNotFoundError, type ToolProvider, type ToolSpec, type ValidatorFn, WithPreviewRenderer, type WithPreviewRendererProps, action, buildMessage, builtInValidators, createLibrary, createParser, createStreamingParser, defineAction, defineComponent, defineFunction, extractToolResult, generatePrompt, generateSystemPrompt, isReactiveAssign, mergeStatements, parseMessage, parseRules, parseStructuredRules, reactive, steps, tagSchemaId, useCreateFormValidation, useFormName, useFormValidation, useGetFieldValue, useIsQueryLoading, useIsStreaming, useRenderNode, useRendererPreview, useRendererQuery, useSetDefaultValue, useSetFieldValue, useStateField, useTriggerAction, validate };
+-export { ACTION_STEPS, type ActionEvent, type ActionPlan, type ActionRef, type ActionStep, type BindSource, type BuildMessageInput, BuiltinActionType, type ComponentGroup, type ComponentPromptSpec, type ComponentRenderProps, type ComponentRenderer, type DataSourceQuery, type DataSources, type DefinedAction, type DefinedComponent, type DefinedFunction, type ElementNode, type EvaluationContext, FormNameContext, FormValidationContext, type FormValidationContextValue, type Library, type LibraryActionEvent, type LibraryDefinition, type LibraryExtension, type McpClientLike, type OpenUIError, type ParseMessageOptions, type ParseResult, type ParsedMessage, type ParsedRule, type PreviewButtonProps, type PreviewContentProps, type PromptOptions, type PromptSpec, type ReactiveAssign, Renderer, type RendererContentSlotProps, type RendererPreviewState, type RendererProps, type RendererQueryState, type RendererRetryProps, type RendererSlotProps, type ResponseMetadata, type SourceBinding, type SourceTarget, type StateField, type SubComponentOf, type SystemPromptOptions, type SystemPromptSpec, type ToolDescriptor, ToolNotFoundError, type ToolProvider, type ToolSpec, type ValidatorFn, WithPreviewRenderer, type WithPreviewRendererProps, action, buildMessage, builtInValidators, createLibrary, createParser, createStreamingParser, defineAction, defineComponent, defineFunction, extractToolResult, generatePrompt, generateSystemPrompt, isReactiveAssign, mergeStatements, parseMessage, parseRules, parseStructuredRules, reactive, readSourceTarget, steps, tagSchemaId, useCreateFormValidation, useDataSources, useFormName, useFormValidation, useGetFieldValue, useIsQueryLoading, useIsStreaming, useRenderNode, useRendererPreview, useRendererQuery, useSetDefaultValue, useSetFieldValue, useStateField, useTriggerAction, validate };
++export { ACTION_STEPS, type ActionEvent, type ActionPlan, type ActionRef, type ActionStep, type BindSource, type BuildMessageInput, BuiltinActionType, type ComponentGroup, type ComponentPromptSpec, type ComponentRenderProps, type ComponentRenderer, type DataSourceQuery, type DataSources, type DefinedAction, type DefinedComponent, type DefinedFunction, type ElementNode, type EvaluationContext, FormNameContext, FormValidationContext, type FormValidationContextValue, type Library, type LibraryActionEvent, type LibraryDefinition, type LibraryExtension, type McpClientLike, type MetaToolProviderFn, type OpenUIRuntime, type OpenUIError, type ParseMessageOptions, type ParseResult, type ParsedMessage, type ParsedRule, type PreviewButtonProps, type PreviewContentProps, type PromptOptions, type PromptSpec, type ReactiveAssign, Renderer, type RendererContentSlotProps, type RendererPreviewState, type RendererProps, type RendererQueryState, type RendererRetryProps, type RendererSlotProps, type ResponseMetadata, type SourceBinding, type SourceTarget, type StateField, type SubComponentOf, type SystemPromptOptions, type SystemPromptSpec, type ToolDescriptor, ToolNotFoundError, type ToolProvider, type ToolSpec, type ValidatorFn, WithPreviewRenderer, type WithPreviewRendererProps, action, buildMessage, builtInValidators, createLibrary, createParser, createStreamingParser, defineAction, defineComponent, defineFunction, extractToolResult, generatePrompt, generateSystemPrompt, isReactiveAssign, mergeStatements, parseMessage, parseRules, parseStructuredRules, reactive, readSourceTarget, steps, tagSchemaId, useCreateFormValidation, useDataSources, useFormName, useFormValidation, useGetFieldValue, useIsQueryLoading, useIsStreaming, useRenderNode, useRendererPreview, useRendererQuery, useSetDefaultValue, useSetFieldValue, useStateField, useTriggerAction, validate };
  //# sourceMappingURL=index.d.mts.map
 \ No newline at end of file
 diff --git a/dist/index.mjs b/dist/index.mjs
-index ab6f93c7cc4e60bd949ef455107b902691ec7eab..52b53d93c70a9b350466c01b001cd8cf4348a13d 100644
+index b1fbd7d97a3066539b84bdc9839013dd6e16c82e..1764e4b2da0c423c5d23f836000e45faae0dd4d7 100644
 --- a/dist/index.mjs
 +++ b/dist/index.mjs
 @@ -1,4 +1,5 @@
--import { ACTION_STEPS, ACTION_STEPS as ACTION_STEPS$1, BuiltinActionType, BuiltinActionType as BuiltinActionType$1, ToolNotFoundError, ToolNotFoundError as ToolNotFoundError$1, action, buildMessage, builtInValidators, createLibrary as createLibrary$1, createParser, createQueryManager, createStore, createStreamingParser, createStreamingParser as createStreamingParser$1, defineAction, defineComponent as defineComponent$1, defineFunction, enrichErrors, evaluate, evaluateRoot, extractToolResult, extractToolResult as extractToolResult$1, generatePrompt, generateSystemPrompt, isElementNode, isReactiveAssign, markReactive, mergeStatements, parseMessage, parseMessage as parseMessage$1, parseRules, parseStructuredRules, resolveStateField, steps, tagSchemaId, validate, validate as validate$1 } from "@openuidev/lang-core";
-+import { ACTION_STEPS, ACTION_STEPS as ACTION_STEPS$1, BuiltinActionType, BuiltinActionType as BuiltinActionType$1, ToolNotFoundError, ToolNotFoundError as ToolNotFoundError$1, action, buildMessage, builtInValidators, createLibrary as createLibrary$1, createParser, createStore, createStreamingParser, createStreamingParser as createStreamingParser$1, defineAction, defineComponent as defineComponent$1, defineFunction, enrichErrors, evaluate, evaluateRoot, extractToolResult, extractToolResult as extractToolResult$1, generatePrompt, generateSystemPrompt, isElementNode, isReactiveAssign, markReactive, mergeStatements, parseMessage, parseMessage as parseMessage$1, parseRules, parseStructuredRules, resolveStateField, steps, tagSchemaId, validate, validate as validate$1 } from "@openuidev/lang-core";
+-import { ACTION_STEPS, ACTION_STEPS as ACTION_STEPS$1, BuiltinActionType, BuiltinActionType as BuiltinActionType$1, ToolNotFoundError, ToolNotFoundError as ToolNotFoundError$1, action, buildMessage, builtInValidators, createLibrary as createLibrary$1, createParser, createQueryManager, createStore, createStreamingParser, createStreamingParser as createStreamingParser$1, dataSources, defineAction, defineComponent as defineComponent$1, defineFunction, enrichErrors, evaluate, evaluateRoot, extractToolResult, extractToolResult as extractToolResult$1, generatePrompt, generateSystemPrompt, isElementNode, isReactiveAssign, markReactive, mergeStatements, parseMessage, parseMessage as parseMessage$1, parseRules, parseStructuredRules, resolveStateField, steps, tagSchemaId, validate, validate as validate$1 } from "@openuidev/lang-core";
++import { ACTION_STEPS, ACTION_STEPS as ACTION_STEPS$1, BuiltinActionType, BuiltinActionType as BuiltinActionType$1, ToolNotFoundError, ToolNotFoundError as ToolNotFoundError$1, action, buildMessage, builtInValidators, createLibrary as createLibrary$1, createParser, createStore, createStreamingParser, createStreamingParser as createStreamingParser$1, dataSources, defineAction, defineComponent as defineComponent$1, defineFunction, enrichErrors, evaluate, evaluateRoot, extractToolResult, extractToolResult as extractToolResult$1, generatePrompt, generateSystemPrompt, isElementNode, isReactiveAssign, markReactive, mergeStatements, parseMessage, parseMessage as parseMessage$1, parseRules, parseStructuredRules, resolveStateField, steps, tagSchemaId, validate, validate as validate$1 } from "@openuidev/lang-core";
 +import { createActionId, createQueryManager, runActionPlan } from "./theuth-runtime.mjs";
  import { observability } from "@openuidev/observability";
  import React, { Component, Fragment, createContext, useCallback, useContext, useEffect, useId, useInsertionEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
  import { Fragment as Fragment$1, jsx, jsxs } from "react/jsx-runtime";
-@@ -588,7 +589,7 @@ function unwrapFieldValue(v) {
+@@ -686,7 +687,7 @@ function unwrapFieldValue(v) {
  * Store holds everything: $bindings as top-level keys, form fields nested
  * under formName as plain values.
  */
@@ -125,7 +122,7 @@ index ab6f93c7cc4e60bd949ef455107b902691ec7eab..52b53d93c70a9b350466c01b001cd8cf
  	const bundle = useMemo(() => parseResponseBundle(raw, isStreaming), [raw, isStreaming]);
  	const blocked = isStreaming || !bundle.complete || !!bundle.error;
  	const bundleBlocked = bundle.isBundle && blocked;
-@@ -637,28 +638,45 @@ function useOpenUIState({ response: raw, library, isStreaming, onAction, onState
+@@ -735,28 +736,45 @@ function useOpenUIState({ response: raw, library, isStreaming, onAction, onState
  		isStreaming
  	]);
  	const store = useMemo(() => createStore(), []);
@@ -177,7 +174,7 @@ index ab6f93c7cc4e60bd949ef455107b902691ec7eab..52b53d93c70a9b350466c01b001cd8cf
  	]);
  	const storeSnapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
  	const querySnapshot = useSyncExternalStore(queryManager.subscribe, queryManager.getSnapshot, queryManager.getSnapshot);
-@@ -704,11 +722,15 @@ function useOpenUIState({ response: raw, library, isStreaming, onAction, onState
+@@ -802,11 +820,15 @@ function useOpenUIState({ response: raw, library, isStreaming, onAction, onState
  	]);
  	const propsRef = useRef({
  		onAction,
@@ -195,7 +192,7 @@ index ab6f93c7cc4e60bd949ef455107b902691ec7eab..52b53d93c70a9b350466c01b001cd8cf
  	};
  	const resultRef = useRef(result);
  	resultRef.current = result;
-@@ -751,9 +773,14 @@ function useOpenUIState({ response: raw, library, isStreaming, onAction, onState
+@@ -850,9 +872,14 @@ function useOpenUIState({ response: raw, library, isStreaming, onAction, onState
  		}
  		return store.getSnapshot();
  	}, [store]);
@@ -211,7 +208,7 @@ index ab6f93c7cc4e60bd949ef455107b902691ec7eab..52b53d93c70a9b350466c01b001cd8cf
  		if (action && !("steps" in action)) {
  			const formPayload = getFormPayload(formName);
  			const actionType = action.type || BuiltinActionType$1.ContinueConversation;
-@@ -766,70 +793,31 @@ function useOpenUIState({ response: raw, library, isStreaming, onAction, onState
+@@ -865,70 +892,31 @@ function useOpenUIState({ response: raw, library, isStreaming, onAction, onState
  				params,
  				humanFriendlyMessage: userMessage,
  				formState: formPayload,
@@ -299,7 +296,7 @@ index ab6f93c7cc4e60bd949ef455107b902691ec7eab..52b53d93c70a9b350466c01b001cd8cf
  		});
  	}, [
  		bundleBlocked,
-@@ -856,7 +844,13 @@ function useOpenUIState({ response: raw, library, isStreaming, onAction, onState
+@@ -955,7 +943,13 @@ function useOpenUIState({ response: raw, library, isStreaming, onAction, onState
  		queryManager,
  		queryErrors
  	]);
@@ -314,7 +311,7 @@ index ab6f93c7cc4e60bd949ef455107b902691ec7eab..52b53d93c70a9b350466c01b001cd8cf
  	const evaluatedResult = useMemo(() => {
  		if (!result?.root && !result?.rootExpression) return result;
  		const errors = [];
-@@ -869,19 +863,24 @@ function useOpenUIState({ response: raw, library, isStreaming, onAction, onState
+@@ -968,19 +962,24 @@ function useOpenUIState({ response: raw, library, isStreaming, onAction, onState
  		try {
  			const evaluatedRoot = evaluateRoot(result, evalCtx);
  			runtimeErrorsRef.current = errors;
@@ -343,7 +340,7 @@ index ab6f93c7cc4e60bd949ef455107b902691ec7eab..52b53d93c70a9b350466c01b001cd8cf
  		}
  	}, [
  		result,
-@@ -943,7 +942,8 @@ function useOpenUIState({ response: raw, library, isStreaming, onAction, onState
+@@ -1046,7 +1045,8 @@ function useOpenUIState({ response: raw, library, isStreaming, onAction, onState
  		contextValue,
  		isQueryLoading,
  		queryErrors,
@@ -353,10 +350,10 @@ index ab6f93c7cc4e60bd949ef455107b902691ec7eab..52b53d93c70a9b350466c01b001cd8cf
  	};
  }
  //#endregion
-@@ -1058,14 +1058,31 @@ function RenderNodeInner({ el, Comp }) {
- 		statementId: el.statementId
+@@ -1165,14 +1165,31 @@ function RenderNodeInner({ el, Comp }) {
  	});
  }
+ renderNodeTypes.add(RenderNodeInner);
 -function RendererRoot({ response, library, isStreaming = false, onAction, onStateUpdate, initialState, onParseResult, toolProvider, queryLoader, children, onError, publishObservability }) {
 +/**
 +* Patched RendererRoot. `toolProvider` also accepts a function `(toolName, args, meta) => Promise`
@@ -387,24 +384,25 @@ index ab6f93c7cc4e60bd949ef455107b902691ec7eab..52b53d93c70a9b350466c01b001cd8cf
  		if (typeof current.callTool === "function") return extractToolResult$1(await current.callTool({
  			name: toolName,
  			arguments: args
-@@ -1073,22 +1090,60 @@ function RendererRoot({ response, library, isStreaming = false, onAction, onStat
+@@ -1180,11 +1197,11 @@ function RendererRoot({ response, library, isStreaming = false, onAction, onStat
  		const map = current;
  		const fn = map[toolName];
  		if (!fn) throw new ToolNotFoundError$1(toolName, Object.keys(map));
 -		return fn(args);
 -	} });
--	const { result, parseResult, contextValue, isQueryLoading, queryErrors, retryQueries } = useOpenUIState({
+-	const resolvedToolProvider = toolProvider != null ? stableToolProvider.current : null;
 +		return fn(args, meta);
 +	} }), [generation]);
++	const resolvedToolProvider = toolProvider != null ? stableToolProvider : null;
+ 	const renderNode = useCallback(renderDeep, []);
+-	const { result, parseResult, contextValue, isQueryLoading, queryErrors, retryQueries } = useOpenUIState({
 +	const { result, parseResult, contextValue, isQueryLoading, queryErrors, retryQueries, queryManager } = useOpenUIState({
  		response,
  		library,
  		isStreaming,
- 		onAction,
- 		onStateUpdate,
+@@ -1193,11 +1210,49 @@ function RendererRoot({ response, library, isStreaming = false, onAction, onStat
  		initialState,
--		toolProvider: toolProvider != null ? stableToolProvider.current : null,
-+		toolProvider: toolProvider != null ? stableToolProvider : null,
+ 		toolProvider: resolvedToolProvider,
  		onError,
 -		publishObservability
 +		publishObservability,
@@ -412,7 +410,7 @@ index ab6f93c7cc4e60bd949ef455107b902691ec7eab..52b53d93c70a9b350466c01b001cd8cf
 +		onActionEnd,
 +		generation,
 +		paused
- 	}, renderDeep);
+ 	}, renderNode);
  	useEffect(() => {
  		onParseResultRef.current?.(parseResult);
  	}, [parseResult]);
@@ -455,10 +453,10 @@ index ab6f93c7cc4e60bd949ef455107b902691ec7eab..52b53d93c70a9b350466c01b001cd8cf
  		errors: queryErrors,
 diff --git a/node_modules/@openuidev/react-lang/dist/theuth-runtime.d.mts b/dist/theuth-runtime.d.mts
 new file mode 100644
-index 0000000000000000000000000000000000000000..09d72a32d551eedd812c1a18977fd4e1618c1db7
+index 0000000000000000000000000000000000000000..802cda046658fcfd3a5c1167e174fd3c161e872a
 --- /dev/null
 +++ b/dist/theuth-runtime.d.mts
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,106 @@
 +import { ActionEvent, ActionPlan, EvaluationContext, MutationNode, MutationResult, OpenUIError, ParseResult, QueryNode, QuerySnapshot, QueryStatementInfo, Store } from "@openuidev/lang-core";
 +
 +//#region theuth/runtime.d.ts (patch)
@@ -502,6 +500,11 @@ index 0000000000000000000000000000000000000000..09d72a32d551eedd812c1a18977fd4e1
 +  /** Run already evaluated queries. They do not wait for each other; see `evaluateStatements`. */
 +  evaluateQueries(queryNodes: QueryNode[]): void;
 +  getResult(statementId: string): unknown;
++  /** The tool name and arguments a query was last evaluated with. Null for an unknown query. */
++  getCall(statementId: string): {
++    toolName: string;
++    args: unknown;
++  } | null;
 +  isLoading(statementId: string): boolean;
 +  isAnyLoading(): boolean;
 +  getQueryStatus(statementId: string): QueryStatus | null;
@@ -562,10 +565,10 @@ index 0000000000000000000000000000000000000000..09d72a32d551eedd812c1a18977fd4e1
 +export { type ActionEndEvent, type ActionStartEvent, MIN_REFRESH_INTERVAL_S, type MetaToolProvider, type QueryManager, type QueryManagerOptions, type QueryStatus, type RunActionPlanInput, STATE_CHANGE_DEBOUNCE_MS, type ScopedActionEvent, type ToolCallMeta, type ToolCallTrigger, createActionId, createQueryManager, runActionPlan };
 diff --git a/node_modules/@openuidev/react-lang/dist/theuth-runtime.mjs b/dist/theuth-runtime.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..78c35cefcbdd61abde14ba77704a729262204f72
+index 0000000000000000000000000000000000000000..6586d5d98c7885209d5eb2bdc61a6b4a8e78e69a
 --- /dev/null
 +++ b/dist/theuth-runtime.mjs
-@@ -0,0 +1,669 @@
+@@ -0,0 +1,679 @@
 +import { ACTION_STEPS, BuiltinActionType, McpToolError, ToolNotFoundError, evaluate } from "@openuidev/lang-core";
 +//#region theuth/runtime.ts (patch)
 +/**
@@ -575,8 +578,9 @@ index 0000000000000000000000000000000000000000..78c35cefcbdd61abde14ba77704a7292
 +* (timer), state_change (arguments changed), press (real activation: mutation, pressed
 +* @Run(query) refetch or host retry). An action id exists only for the duration of one
 +* triggerAction()/press call chain; timers never inherit it.
-+* Kept from upstream 1.1.1: evaluateStatements() with query→query `waitFor` ordering and
-+* reader re-evaluation; the trigger/debounce/pause/provenance model is the theuth one.
++* Kept from upstream 1.3.1: evaluateStatements() with query→query `waitFor` ordering and
++* reader re-evaluation, getCall() (read by useDataSources); the trigger/debounce/pause/provenance
++* model is the theuth one.
 +*/
 +/** JSON.stringify with stable key ordering at all nesting levels. */
 +function stableStringify(value) {
@@ -620,7 +624,7 @@ index 0000000000000000000000000000000000000000..78c35cefcbdd61abde14ba77704a7292
 +	if (err instanceof McpToolError) return toolError(source, component, "mcp-error", `${component} "${toolName}" returned an error: ${err.toolErrorText}`, statementId, toolName);
 +	return toolError(source, component, "tool-error", `${component} "${toolName}" ${verb}: ${err instanceof Error ? err.message : String(err)}`, statementId, toolName);
 +}
-+/** Evaluate one statement's fields (upstream 1.1.1 `toQueryNode`). */
++/** Evaluate one statement's fields (upstream 1.3.1 `toQueryNode`). */
 +function toQueryNode(statement, context, extraDeps) {
 +	const toolName = statement.toolAST ? evaluate(statement.toolAST, context) : "";
 +	const deps = {};
@@ -945,6 +949,14 @@ index 0000000000000000000000000000000000000000..78c35cefcbdd61abde14ba77704a7292
 +	function isLoading(statementId) {
 +		return queries.get(statementId)?.loading ?? false;
 +	}
++	/** The tool name and arguments a query was last evaluated with (upstream 1.3.1 `getCall`). */
++	function getCall(statementId) {
++		const q = queries.get(statementId);
++		return q ? {
++			toolName: q.toolName,
++			args: q.args
++		} : null;
++	}
 +	function isAnyLoading() {
 +		for (const q of queries.values()) if (q.loading || q.waiting) return true;
 +		return false;
@@ -1120,6 +1132,7 @@ index 0000000000000000000000000000000000000000..78c35cefcbdd61abde14ba77704a7292
 +		evaluateQueries,
 +		evaluateStatements,
 +		getResult,
++		getCall,
 +		isLoading,
 +		isAnyLoading,
 +		getQueryStatus,
@@ -1236,7 +1249,7 @@ index 0000000000000000000000000000000000000000..78c35cefcbdd61abde14ba77704a7292
 +//#endregion
 +export { MIN_REFRESH_INTERVAL_S, STATE_CHANGE_DEBOUNCE_MS, createActionId, createQueryManager, runActionPlan };
 diff --git a/package.json b/package.json
-index ff0b9da92dfd4fdfaa134d14bc14f65d1ca281b2..982e7eda3361946fd3f8f346ff1a9589309fa874 100644
+index be04fca6b4250069a9126b072e0ab130576138ab..42ab375e0ec0fd69a71618b23ac96498b6278bf7 100644
 --- a/package.json
 +++ b/package.json
 @@ -37,6 +37,16 @@

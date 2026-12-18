@@ -7,6 +7,10 @@ const { window } = new JSDOM('<!doctype html><body></body>', { pretendToBeVisual
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })
 Object.assign(globalThis, { window, self: window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } })
 window.HTMLCanvasElement.prototype.getContext = () => null
+// jsdom 31 implements pointer capture and throws NotFoundError on synthetic MouseEvent/PointerEvent ids.
+window.Element.prototype.setPointerCapture = () => {}
+window.Element.prototype.releasePointerCapture = () => {}
+window.Element.prototype.hasPointerCapture = () => false
 // Every global a browser has (own and inherited: `addEventListener` lives on the prototype chain), bound to the window;
 // Node's own events give way to jsdom's, whose `dispatchEvent` accepts only those. Writable, so fake timers can replace them.
 const events = ['Event', 'CustomEvent', 'UIEvent', 'KeyboardEvent', 'MouseEvent', 'PointerEvent', 'FocusEvent', 'InputEvent']

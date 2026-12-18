@@ -1,13 +1,16 @@
 import { type QueryClient, useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
-import type { Api } from '@/rpc/bindings/client'
+import { type Api, makeApi } from '@/rpc/bindings/client'
 import type { PairCeremony } from "@/rpc/bindings/method.a2a.output"
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
 import type { SessionMemory } from "@/rpc/bindings/method.agent.output"
 import type { EndlessProgress } from "@/rpc/bindings/event.agent_2eendless_2dprogress.output"
 import type { TerminalHistoryReadReq, TerminalListFilter } from '@/rpc/bindings/method.agent.input'
 import type { SearchCategory } from '@/rpc/bindings/method.rpc_2dcompose.input'
-import { useConnection } from '@/store/connection'
+import { queueing } from '@/lib/outbox'
+import { RpcError } from '@/rpc/client'
+import { type ConnectionApi, useConnection } from '@/store/connection'
+import { useScope } from '@/store/engine-scope'
 import { on, onTopic } from '@/store/sessions'
 import { isPopout, openPopout } from '@/lib/popout'
 import { isIos } from '@/lib/platform'
@@ -22,10 +25,34 @@ import { localFixture } from '@/dev/local-fixture'
 export const putPair = (qc: QueryClient, c: PairCeremony, key: readonly string[] = queryKeys.meshPair) =>
   qc.setQueryData<Record<string, PairCeremony>>(key, (m) => ({ ...m, [c.id]: c }))
 
-/** The connected `Api`. Routes render only once connected, so a missing client is a bug. In dev the 137 and 177 fixtures may answer the endless and local-server methods (`dev/endless-fixture.ts`, `dev/local-fixture.ts`). */
+const deferredApis = new WeakMap<ConnectionApi, Api>()
+
+/**
+ * Stable `Api` wrapper for the window between router mount on cold launch and `boot()` wiring `client`/`api`:
+ * queued additive writes (`lib/outbox`) hold until the socket opens and then dispatch through the live `client`;
+ * reads fail with the standard transport error (and React Query queries stay paused via `followConnection`).
+ */
+function deferredApi(conn: ConnectionApi): Api {
+  let api = deferredApis.get(conn)
+  if (!api) {
+    api = makeApi(
+      queueing(conn, {
+        call: async <T>(method: string, params: unknown[]): Promise<T> => {
+          const client = conn.getState().client
+          if (!client) throw new RpcError(-32300, 'not connected')
+          return client.call<T>(method, params)
+        },
+      }),
+    )
+    deferredApis.set(conn, api)
+  }
+  return api
+}
+
+/** The active engine's `Api`. Falls back to a deferred queueing wrapper while the engine is still connecting on cold launch. In dev the 137 and 177 fixtures may answer the endless and local-server methods (`dev/endless-fixture.ts`, `dev/local-fixture.ts`). */
 export function useApi(): Api {
-  const api = useConnection((s) => s.api)
-  if (!api) throw new Error('useApi before the connection opened')
+  const { connection } = useScope()
+  const api = useConnection((s) => s.api) ?? deferredApi(connection)
   return import.meta.env.DEV ? localFixture(endlessFixture(api)) : api
 }
 

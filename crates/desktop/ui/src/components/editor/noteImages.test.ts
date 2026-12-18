@@ -753,7 +753,6 @@ describe('imageBlock LRU pinning', () => {
         name: 'shot.png',
         url,
         caption: '',
-        showPreview: true,
         previewWidth: 320,
       },
       content: undefined,
@@ -764,10 +763,11 @@ describe('imageBlock LRU pinning', () => {
       resolveFileUrl: vi.fn(async () => 'blob:http://localhost/pinned'),
       isEditable: true,
       onUploadStart: () => () => {},
+      onUploadEnd: () => () => {},
       dictionary: { file_blocks: { image: { add_button_text: 'Add image' } } },
-    } as unknown as Parameters<typeof imageBlock.implementation.render>[1]
+    } as unknown as Parameters<NonNullable<typeof imageBlock.implementation.render>>[1]
 
-    const view = imageBlock.implementation.render.call(
+    const view = imageBlock.implementation.render!.call(
       { blockContentDOMAttributes: {}, renderType: 'dom', propSchema: imageBlock.config.propSchema } as never,
       makeBlock('attachments/abc123.png'),
       ownerEditor,
@@ -781,7 +781,7 @@ describe('imageBlock LRU pinning', () => {
     unpinMock.mockReset()
 
     // External URL: never pinned.
-    const httpView = imageBlock.implementation.render.call(
+    const httpView = imageBlock.implementation.render!.call(
       { blockContentDOMAttributes: {}, renderType: 'dom', propSchema: imageBlock.config.propSchema } as never,
       makeBlock('https://example.com/x.png'),
       ownerEditor,
@@ -791,8 +791,8 @@ describe('imageBlock LRU pinning', () => {
     expect(unpinMock).not.toHaveBeenCalled()
 
     // Guest editor (no resolveFileUrl): never pinned.
-    const guestEditor = { ...ownerEditor, resolveFileUrl: undefined } as unknown as Parameters<typeof imageBlock.implementation.render>[1]
-    const guestView = imageBlock.implementation.render.call(
+    const guestEditor = { ...ownerEditor, resolveFileUrl: undefined } as unknown as Parameters<NonNullable<typeof imageBlock.implementation.render>>[1]
+    const guestView = imageBlock.implementation.render!.call(
       { blockContentDOMAttributes: {}, renderType: 'dom', propSchema: imageBlock.config.propSchema } as never,
       makeBlock('attachments/abc123.png'),
       guestEditor,
@@ -824,10 +824,11 @@ describe('fileBlock LRU pinning, size display, and click download', () => {
       resolveFileUrl,
       isEditable: true,
       onUploadStart: () => () => {},
+      onUploadEnd: () => () => {},
       dictionary: { file_blocks: { file: { add_button_text: 'Add file' } } },
-    } as unknown as Parameters<typeof fileBlock.implementation.render>[1]
+    } as unknown as Parameters<NonNullable<typeof fileBlock.implementation.render>>[1]
 
-    const view = fileBlock.implementation.render.call(
+    const view = fileBlock.implementation.render!.call(
       { blockContentDOMAttributes: {}, renderType: 'dom', propSchema: fileBlock.config.propSchema } as never,
       makeBlock('attachments/abc123.pdf'),
       ownerEditor,
@@ -852,7 +853,7 @@ describe('fileBlock LRU pinning, size display, and click download', () => {
     triggerDownloadMock.mockReset()
 
     // External URL: never pinned, opens in the system browser (openLink forceSystem) on click.
-    const httpView = fileBlock.implementation.render.call(
+    const httpView = fileBlock.implementation.render!.call(
       { blockContentDOMAttributes: {}, renderType: 'dom', propSchema: fileBlock.config.propSchema } as never,
       makeBlock('https://example.com/spec.pdf', 'spec.pdf'),
       ownerEditor,
@@ -864,8 +865,8 @@ describe('fileBlock LRU pinning, size display, and click download', () => {
     expect(unpinMock).not.toHaveBeenCalled()
 
     // Guest editor (no resolveFileUrl): never pinned and click does not trigger download.
-    const guestEditor = { ...ownerEditor, resolveFileUrl: undefined } as unknown as Parameters<typeof fileBlock.implementation.render>[1]
-    const guestView = fileBlock.implementation.render.call(
+    const guestEditor = { ...ownerEditor, resolveFileUrl: undefined } as unknown as Parameters<NonNullable<typeof fileBlock.implementation.render>>[1]
+    const guestView = fileBlock.implementation.render!.call(
       { blockContentDOMAttributes: {}, renderType: 'dom', propSchema: fileBlock.config.propSchema } as never,
       makeBlock('attachments/abc123.pdf'),
       guestEditor,

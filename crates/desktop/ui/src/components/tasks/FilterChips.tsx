@@ -23,11 +23,13 @@ const prioLabel = (p: readonly string[]): string => (p.length === 2 && p[0] === 
 export const ownerName = (o: string): string => (o === 'user' ? 'you' : o)
 
 /** The active filters as chips, in the order the filter bar lists them. Pure, so the wording is tested. */
-export function chipsOf(s: BoardSearch): Chip[] {
+export function chipsOf(s: BoardSearch, itemLabel?: string): Chip[] {
   return [
     ...(s.states ? [{ key: 'states', label: `state: ${s.states.join(', ')}`, clear: { states: undefined } }] : []),
     ...(s.owners ? [{ key: 'owners', label: `owner: ${s.owners.map(ownerName).join(', ')}`, clear: { owners: undefined } }] : []),
     ...(s.projects ? [{ key: 'projects', label: `project: ${s.projects.join(', ')}`, clear: { projects: undefined } }] : []),
+    ...(s.item ? [{ key: 'item', label: `item: ${itemLabel ?? s.item}`, clear: { item: undefined } }] : []),
+    ...(s.blocked ? [{ key: 'blocked', label: 'blocked', clear: { blocked: undefined } }] : []),
     ...(s.unblocked ? [{ key: 'unblocked', label: 'no open blockers', clear: { unblocked: undefined } }] : []),
     ...(s.needsYou ? [{ key: 'needsYou', label: 'needs you', clear: { needsYou: undefined } }] : []),
     ...(s.prio ? [{ key: 'prio', label: prioLabel(s.prio), clear: { prio: undefined } }] : []),
@@ -50,6 +52,7 @@ export function FilterChips({
   shown,
   total,
   onChange,
+  itemLabel,
   className,
   phone = false,
 }: {
@@ -57,6 +60,8 @@ export function FilterChips({
   shown: number
   total: number
   onChange(patch: Partial<BoardSearch>): void
+  /** Human-readable name/key for `search.item` when resolved. */
+  itemLabel?: string
   className?: string
   /**
    * 882: one horizontally scrolling row of 44 px targets: `Clear (n)` FIRST, then the chips that are on, then the count; the presets are
@@ -66,10 +71,21 @@ export function FilterChips({
   phone?: boolean
 }) {
   const preset = activePreset(search)
-  const chips = chipsOf(search)
+  const chips = chipsOf(search, itemLabel)
+  const clearAllPatch = (): Partial<BoardSearch> => ({
+    ...CLEARED,
+    ...(search.item ? { item: undefined } : {}),
+    ...(search.blocked ? { blocked: undefined } : {}),
+  })
   const pick = (id: PresetId) => {
     const next = id === preset ? { ...search, ...CLEARED, q: search.q } : applyPreset(search, id)
-    onChange({ states: next.states, unblocked: next.unblocked, prio: next.prio, needsYou: next.needsYou })
+    onChange({
+      states: next.states,
+      ...(search.blocked ? { blocked: undefined } : {}),
+      unblocked: next.unblocked,
+      prio: next.prio,
+      needsYou: next.needsYou,
+    })
   }
   const n = filterCount(search)
   const c = phone ? phoneChip : ''
@@ -83,7 +99,7 @@ export function FilterChips({
         <button
           type="button"
           aria-label={`Clear all ${n} filters`}
-          onClick={() => onChange(CLEARED)}
+          onClick={() => onChange(clearAllPatch())}
           className={cn(chip, c, 'sticky left-0 z-10 border-primary/40 bg-background font-medium text-primary')}
         >
           Clear ({n})
@@ -120,7 +136,7 @@ export function FilterChips({
         </button>
       ))}
       {!phone && n > 0 && (
-        <button type="button" onClick={() => onChange(CLEARED)} className="rounded px-1 text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50">
+        <button type="button" onClick={() => onChange(clearAllPatch())} className="rounded px-1 text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50">
           Clear all
         </button>
       )}

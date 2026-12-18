@@ -5,7 +5,8 @@
 // entry, so `MessageAssistant`, streamdown, `JsonRenderFence`, `FenceFallback`, mermaid and openui all run as in the
 // app), against no engine. A rAF sampler records every frame's skeletons, code cards, Suspense fallbacks, surfaces and
 // raw fence text with their row and box into `window.__fx.timeline`; `window.__fx.done` resolves when the scene ends.
-// Scenes: s1, s2, s3-<prose|nl|bare>-<none|reason|engine|tool>, s4, s5, all.
+// Scenes: s1, s2, s3-<prose|nl|bare>-<none|reason|engine|tool>, s4, s5, all; `typst` (250 §4: ```typst fences, compiled by
+// the server at `&typst=<url>`, which answers `POST <url>/compile` `{source, layout, theme}` with a `CompileOutput`).
 import '@/openui-devtools-off'
 import '@/styles.css'
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -100,6 +101,33 @@ const S5_REPLY = [
   '',
   'Those two are the only ones left to fix.',
 ].join('\n')
+// 250 §4: the inline typst proofs — display math, a table of formulas, and a source that does not compile.
+const TYPST_FORMULA = '$ x = (-b plus.minus sqrt(b^2 - 4 a c)) / (2 a) $'
+const TYPST_MAXWELL = `#table(
+  columns: 2,
+  align: (left + horizon, center + horizon),
+  table.header([*Law*], [*Differential form*]),
+  [Gauss], $nabla dot bold(E) = rho / epsilon_0$,
+  [Gauss for magnetism], $nabla dot bold(B) = 0$,
+  [Faraday], $nabla times bold(E) = -(partial bold(B)) / (partial t)$,
+  [Ampère–Maxwell], $nabla times bold(B) = mu_0 bold(J) + mu_0 epsilon_0 (partial bold(E)) / (partial t)$,
+)`
+const TYPST_BROKEN = 'The orbit:\n$ T^2 = (4 pi^2) / (G M) a^3 $\n#circle(radius: 1cm, fill: blu)'
+const TYPST_REPLY = [
+  'The roots of a quadratic:',
+  '',
+  fence('typst', TYPST_FORMULA),
+  '',
+  "Maxwell's equations in differential form:",
+  '',
+  fence('typst', TYPST_MAXWELL),
+  '',
+  'And a block with a typo:',
+  '',
+  fence('typst', TYPST_BROKEN),
+  '',
+  'That is all.',
+].join('\n')
 
 // ------------------------------------------------------------------------------------------------ the script
 type Step = { dt: number; label: string; events?: UiEvent[]; settle?: HistoryEntry[]; reset?: Entry[] }
@@ -170,6 +198,16 @@ function scene(name: string): Step[] {
       settle([user('Draw it', 1), reply(S5_REPLY, 1)]),
     ]
   }
+  if (name === 'typst') {
+    return [
+      reset([]),
+      started(1, 'Typeset it'),
+      ...text(TYPST_REPLY, 13, 'reply'),
+      roundEnd(),
+      finished(),
+      settle([user('Typeset it', 1), reply(TYPST_REPLY, 1)]),
+    ]
+  }
   const m = /^s3-(prose|nl|bare)-(none|reason|engine|tool)$/.exec(name)
   if (m) {
     const a = m[1] === 'prose' ? A_PROSE : m[1] === 'nl' ? A_NL : A_BARE
@@ -213,7 +251,13 @@ function scene(name: string): Step[] {
 const ALL = ['s1', 's2', 's3-prose-none', 's3-prose-reason', 's3-prose-engine', 's3-prose-tool', 's3-nl-none', 's3-bare-none', 's4', 's5']
 
 // ----------------------------------------------------------------------------------------------- the engine
-const api = new Proxy({} as Api, { get: () => async () => Promise.reject(new Error('fixture: no engine')) })
+const TYPST = query.get('typst')
+const typstCompile = async (source: string, layout: string, theme: unknown) => {
+  if (!TYPST) throw new Error('fixture: no engine (pass &typst=<compile server>)')
+  const r = await fetch(`${TYPST}/compile`, { method: 'POST', body: JSON.stringify({ source, layout, theme }) })
+  return r.json()
+}
+const api = new Proxy({} as Api, { get: (_, k) => (k === 'typst_compile' ? typstCompile : async () => Promise.reject(new Error('fixture: no engine'))) })
 active().connection.setState({ api, client: {} as RpcClient, state: 'open' } as never)
 const sessions = active().sessions
 const setEntries = (entries: Entry[], extra: Record<string, unknown> = {}) =>

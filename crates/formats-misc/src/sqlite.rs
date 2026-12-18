@@ -9,7 +9,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output};
+use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output, TextUnit};
 use rusqlite::config::DbConfig;
 use rusqlite::limits::Limit;
 use rusqlite::types::ValueRef;
@@ -127,6 +127,65 @@ impl Format for Sqlite {
             summary["notes"] = json!(notes);
         }
         Ok(OpResult { summary, outputs: Vec::new(), truncated })
+    }
+
+    fn has_text(&self) -> bool {
+        true
+    }
+
+    fn text(&self, ctx: &Ctx, path: &Path) -> Result<Vec<TextUnit>, FmtError> {
+        let conn = open(ctx, path)?;
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name")
+            .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
+            .map_err(|e| sql_err(ctx, e))?;
+        let mut units = Vec::new();
+        let mut total = 0usize;
+        for table in &tables {
+            ctx.check_deadline()?;
+            let t = ident(table);
+            // Rowid order where the table has one (WITHOUT ROWID and some virtual tables do not).
+            let stmt = conn.prepare(&format!("SELECT * FROM {t} ORDER BY rowid")).or_else(|_| conn.prepare(&format!("SELECT * FROM {t}")));
+            let Ok(mut stmt) = stmt else { continue };
+            let names: Vec<String> = stmt.column_names().into_iter().map(String::from).collect();
+            let mut rows = stmt.query([]).map_err(|e| sql_err(ctx, e))?;
+            let mut n = 0usize;
+            loop {
+                let row = match rows.next() {
+                    Ok(Some(r)) => r,
+                    Ok(None) => break,
+                    Err(e) => return Err(sql_err(ctx, e)),
+                };
+                n += 1;
+                if n.is_multiple_of(256) {
+                    ctx.check_deadline()?;
+                }
+                if total > ctx.max_text {
+                    return Ok(units);
+                }
+                let mut text = String::new();
+                for (i, name) in names.iter().enumerate() {
+                    let v = match row.get_ref(i).map_err(|e| sql_err(ctx, e))? {
+                        ValueRef::Null | ValueRef::Blob(_) => continue,
+                        ValueRef::Integer(i) => i.to_string(),
+                        ValueRef::Real(f) => f.to_string(),
+                        ValueRef::Text(b) => String::from_utf8_lossy(b).into_owned(),
+                    };
+                    if !text.is_empty() {
+                        text.push_str(" | ");
+                    }
+                    text.push_str(name);
+                    text.push('=');
+                    text.push_str(&v);
+                }
+                if text.is_empty() {
+                    continue;
+                }
+                total += text.len();
+                units.push(TextUnit::at(format!("table {table}, row {n}"), text));
+            }
+        }
+        Ok(units)
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -444,5 +503,25 @@ mod tests {
         let r = Sqlite.convert(&ctx(d.path()), &p, "csv", &json!({"table": "tracks"})).unwrap();
         let text = std::fs::read_to_string(&r.outputs[0].path).unwrap();
         assert!(text.starts_with("id,title,secs,art\n1,One,180.5,<blob 4 bytes>\n"), "{text}");
+    }
+
+    #[test]
+    fn text_units_per_row() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("notes.db");
+        let c = Connection::open(&p).unwrap();
+        c.execute_batch(
+            "CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT, img BLOB);
+             INSERT INTO notes(body) VALUES ('first');
+             INSERT INTO notes(body, img) VALUES ('flamingo', x'00ff');",
+        )
+        .unwrap();
+        drop(c);
+        let u = Sqlite.text(&ctx(d.path()), &p).unwrap();
+        let hit = u.iter().find(|u| u.text.contains("flamingo")).unwrap();
+        assert_eq!(hit.loc.as_deref(), Some("table notes, row 2"));
+        assert_eq!(hit.text, "id=2 | body=flamingo");
+        assert!(!hit.numbered);
+        assert_eq!(u.len(), 2);
     }
 }

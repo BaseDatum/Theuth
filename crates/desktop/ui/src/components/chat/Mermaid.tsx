@@ -17,12 +17,16 @@ import { DiagramFrame } from './DiagramFrame'
 import { FenceScope } from './disclosure'
 import { ErrorCard, FenceContext } from './surface/FenceContext'
 
-/** 65 §4.2. `layout` unset: ELK is 12's default; a diagram's frontmatter may still say `layout: dagre`. */
+/**
+ * 65 §4.2. ELK (12's default) via `@mermaid-js/layout-elk`, which 13 ships separately with `layered` as its default; a
+ * diagram's frontmatter may still say `layout: dagre` (13 maps it to `layered`). Labels are SVG text: 13 draws HTML
+ * labels only with `@mermaid-js/plugin-html-labels` registered, so 12's `htmlLabels: false` is the default.
+ */
 function config(t: DiagramTokens = diagramTokens()): MermaidConfig {
   return {
     startOnLoad: false,
     securityLevel: 'strict',
-    htmlLabels: false,
+    layout: 'elk',
     suppressErrorRendering: true,
     maxEdges: 1000,
     theme: 'base',
@@ -59,7 +63,8 @@ const subscribeEpoch = (cb: () => void) => {
 
 /** The one mermaid instance: fetched and initialised on first use, after the fonts so ELK measures the real font. */
 export function loadMermaid(): Promise<Mermaid> {
-  return (loading ??= Promise.all([import('mermaid'), document.fonts.ready]).then(([m]) => {
+  return (loading ??= Promise.all([import('mermaid'), import('@mermaid-js/layout-elk'), document.fonts.ready]).then(([m, elk]) => {
+    m.default.registerLayoutLoaders(elk.default)
     const initial = diagramTokens()
     epochBg = initial.background
     m.default.initialize(config(initial))

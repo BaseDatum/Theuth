@@ -9,7 +9,6 @@ import {
   ChevronRight,
   CircleAlert,
   FileUp,
-  GitFork,
   Keyboard,
   Loader2,
   MessageSquarePlus,
@@ -26,7 +25,6 @@ import {
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
-  type SyntheticEvent,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -107,6 +105,7 @@ import { useNextPick } from './NextSteps'
 import { requestFollowBottom } from './follow'
 import { ContextPicker } from './ContextPicker'
 import { MicButton } from './MicButton'
+import { SendGestureButton, type SendGestureChords } from './SendGestureButton'
 import { useNoteRecorder } from './use-note-recorder'
 import { StopButton } from './StopButton'
 import { StopHoldMenu } from './StopHoldMenu'
@@ -302,34 +301,6 @@ const BOX =
  */
 export const BAR_TIGHT_PX = 300
 export const barFit = (tight: boolean): string => cn(tight && 'gap-0.5 [&_button.size-9]:size-8')
-/** A press held this long on Send/Steer is the interrupt gesture (items 7/8): fingers have no ⌘↩. */
-const LONG_PRESS = 500
-
-/** Tap → `onPress`; held ≥ `LONG_PRESS` → `onLong`, and the click that follows the release is swallowed. */
-function useLongPress(onPress: () => void, onLong: () => void) {
-  const timer = useRef<number | undefined>(undefined)
-  const fired = useRef(false)
-  const clear = () => clearTimeout(timer.current)
-  return {
-    onPointerDown: () => {
-      fired.current = false
-      clear()
-      timer.current = window.setTimeout(() => {
-        fired.current = true
-        onLong()
-      }, LONG_PRESS)
-    },
-    onPointerUp: clear,
-    onPointerLeave: clear,
-    onPointerCancel: clear,
-    onClick: () => {
-      if (fired.current) fired.current = false
-      else onPress()
-    },
-    // No callout / context menu under a held finger.
-    onContextMenu: (e: SyntheticEvent) => e.preventDefault(),
-  }
-}
 
 /** The slash popup: commands matching the typed word, one highlighted. D15: in an ACP session each row names its source (theuth / the harness). */
 function SlashList({
@@ -1481,9 +1452,10 @@ export function Composer({
             ? 'epochs'
             : draftCreate.memory
           : useDrafts.getState().settings.create?.memory
-        if (!draftHarness && draftCreate?.private && (!client || !supports(client.discovery, privateRequirements))) throw new UnsupportedCapability('private sessions')
-        if (!draftHarness && draftMemory === 'endless' && (!client || !supports(client.discovery, endlessRequirements))) throw new UnsupportedCapability('fractal context')
-        if (!draftHarness && !draftCreate?.private && draftMemory === 'log' && (!client || !supports(client.discovery, logRequirements))) throw new UnsupportedCapability('log mode')
+        const liveClient = client ?? connection.getState().client
+        if (!draftHarness && draftCreate?.private && (!liveClient || !supports(liveClient.discovery, privateRequirements))) throw new UnsupportedCapability('private sessions')
+        if (!draftHarness && draftMemory === 'endless' && (!liveClient || !supports(liveClient.discovery, endlessRequirements))) throw new UnsupportedCapability('fractal context')
+        if (!draftHarness && !draftCreate?.private && draftMemory === 'log' && (!liveClient || !supports(liveClient.discovery, logRequirements))) throw new UnsupportedCapability('log mode')
         if (!draftHarness && draftCreate?.private && !usePrivate.getState().acknowledged)
           throw new Error('Acknowledge the private session notice first')
         if (draftCreate?.needsMeshChoice)
@@ -1653,10 +1625,10 @@ export function Composer({
       })
     : null
 
-  /** Fork a parallel stream (`SessionKind::Stream`) from this busy Log-mode session and send the box there without
-   * interrupting or steering the running turn. */
+  /** Fork a parallel stream (`SessionKind::Stream`) from this Log-mode session and send the box there without
+   * interrupting or steering a running turn. */
   const sendAsParallelStream = async () => {
-    if (!session || !running || broadcast || deliver || busy || starting || uploading) return
+    if (!session || broadcast || deliver || busy || starting || uploading) return
     if (streamRefusal !== null) {
       toast.warning(streamRefusal)
       return
@@ -1711,10 +1683,6 @@ export function Composer({
     if (a === 'flush') void flush()
     else if (a) void submit(undefined, a === 'interject')
   }
-  const steerPress = useLongPress(
-    () => gesture('press'),
-    () => gesture('interrupt'),
-  )
 
   // 133 §4: a stop is scoped. Tap / Esc → the root turn; the button held and slid up, Esc held 700 ms, or
   // Esc ×3 → the root and every running descendant. N comes from the session tree the store already holds.
@@ -1905,7 +1873,7 @@ export function Composer({
     }
     // Fingers: Enter breaks a line and only the send button sends (31 §8.1).
     if (touch()) return
-    if (session && running && !broadcast && !deliver && chord(keys['fork-stream'], k)) {
+    if (session && !broadcast && !deliver && chord(keys['fork-stream'], k)) {
       e.preventDefault()
       if (streamRefusal !== null) toast.warning(streamRefusal)
       else if (filled) void sendAsParallelStream()
@@ -2403,74 +2371,27 @@ export function Composer({
           {!talkColumn && stage === 'idle' &&
             (stopping ? (
               <>
-                {/* Parallel stream fork: explicit alternative to Steer while a turn runs. Enabled on non-private
-                    Log-mode chats; disabled with the `fork_stream_before` refusal reason tooltip otherwise. */}
-                {session && !broadcast && !deliver && (() => {
-                  const streamDisabled = streamRefusal !== null || !filled || busy || readOnly || !!uploading
-                  const streamTip =
-                    streamRefusal !== null
-                      ? streamRefusal
-                      : uploading ??
-                        (touch()
-                          ? filled
-                            ? 'Send as parallel stream'
-                            : 'Send as parallel stream — type a message first'
-                          : filled
-                            ? `Send as parallel stream (${chordLabel(keys['fork-stream'])})`
-                            : `Send as parallel stream (${chordLabel(keys['fork-stream'])}) — type a message first`)
-                  return (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <span
-                          data-parallel-stream-wrap=""
-                          data-refusal={streamRefusal ?? undefined}
-                          tabIndex={streamDisabled ? 0 : undefined}
-                          aria-label={streamDisabled ? streamTip : undefined}
-                          className="inline-flex shrink-0 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                        >
-                          <Button
-                            variant="ghost"
-                            data-parallel-stream-send=""
-                            data-refusal={streamRefusal ?? undefined}
-                            className={cn(
-                              'size-9 shrink-0 rounded-full',
-                              streamRefusal === null && !streamDisabled
-                                ? 'text-fg-accent hover:bg-fg-accent/12 hover:text-fg-accent'
-                                : 'text-fg-secondary',
-                            )}
-                            aria-label="Send as parallel stream"
-                            disabled={streamDisabled}
-                            onClick={() => void sendAsParallelStream()}
-                          >
-                            <GitFork className={COMPOSER_ICON} strokeWidth={COMPOSER_ICON_STROKE} aria-hidden="true" />
-                          </Button>
-                        </span>
-                      </TooltipTrigger>
-                      <TooltipContent>{streamTip}</TooltipContent>
-                    </Tooltip>
-                  )
-                })()}
-                {/* Item 7: a finger's steer. Tap queues the box into the running turn; hold interrupts (with the box,
-                    or the queued steers when it is empty). Not `disabled`: an empty box still takes the hold. */}
+                {/* Unified send gesture while a turn runs: tap queues, hold interrupts, hold + drag up forks a new stream. */}
                 {(filled || at === 'queued') && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        className={cn(
-                          'size-9 shrink-0 rounded-full bg-transparent p-0 text-fg-primary hover:bg-transparent hover:opacity-80 select-none touch-none',
-                          (!filled || busy || readOnly || uploading) && 'opacity-50',
-                        )}
-                        aria-label="Steer"
-                        aria-disabled={!filled || busy || readOnly || !!uploading}
-                        {...steerPress}
-                      >
-                        <SendMark pulse={sent} className="size-8" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {uploading ?? (touch() ? 'Steer · hold to interrupt' : `Steer (${chordLabel(keys.send)}) · hold or ${chordLabel(keys.interject)} to interrupt`)}
-                    </TooltipContent>
-                  </Tooltip>
+                  <SendGestureButton
+                    running
+                    filled={filled}
+                    hasQueued={at === 'queued'}
+                    blocked={busy || readOnly || !!starting}
+                    waiting={uploading}
+                    showForkOption={Boolean(session && !broadcast && !deliver)}
+                    streamRefusal={streamRefusal}
+                    chords={{
+                      send: chordLabel(keys.send),
+                      interject: chordLabel(keys.interject),
+                      fork: chordLabel(keys['fork-stream']),
+                    }}
+                    onSend={() => gesture('press')}
+                    onQueue={() => gesture('press')}
+                    onInterrupt={() => gesture('interrupt')}
+                    onFork={() => void sendAsParallelStream()}
+                    sent={sent}
+                  />
                 )}
                 {at === 'queued' && <StopHoldMenu onHold={stopAndHold} />}
                 <StopButton count={descendants} ring={ring} onStop={stop} />
@@ -2478,6 +2399,14 @@ export function Composer({
             ) : (
               <SendButton disabled={!filled || busy || readOnly || !!starting} waiting={uploading ?? (draftCreate?.needsMeshChoice ? 'Choose a mesh first' : (draftCreate?.waitingReason ?? null))}
                 onSend={() => gesture('press')}
+                onFork={session && !broadcast && !deliver ? () => void sendAsParallelStream() : undefined}
+                showForkOption={Boolean(session && !broadcast && !deliver)}
+                streamRefusal={streamRefusal}
+                chords={{
+                  send: chordLabel(keys.send),
+                  interject: chordLabel(keys.interject),
+                  fork: chordLabel(keys['fork-stream']),
+                }}
                 sent={sent}
                 playing={playing}
                 arrive={arrive}
@@ -2531,11 +2460,48 @@ export function SendButton({
   disabled,
   waiting,
   onSend,
+  onFork,
+  showForkOption = false,
+  streamRefusal = null,
+  chords,
   sent = 0,
   playing = false,
   arrive = false,
   onArrived,
-}: { disabled: boolean; waiting: string | null; onSend(): void; sent?: number; playing?: boolean; arrive?: boolean; onArrived?(): void }) {
+}: {
+  disabled: boolean
+  waiting: string | null
+  onSend(): void
+  onFork?: () => void
+  showForkOption?: boolean
+  streamRefusal?: string | null
+  chords?: SendGestureChords
+  sent?: number
+  playing?: boolean
+  arrive?: boolean
+  onArrived?(): void
+}) {
+  if (chords) {
+    return (
+      <SendGestureButton
+        running={false}
+        filled={!disabled}
+        blocked={false}
+        waiting={waiting}
+        showForkOption={showForkOption}
+        streamRefusal={streamRefusal}
+        chords={chords}
+        onSend={onSend}
+        onQueue={onSend}
+        onInterrupt={onSend}
+        onFork={onFork ?? (() => {})}
+        sent={sent}
+        playing={playing}
+        arrive={arrive}
+        onArrived={onArrived}
+      />
+    )
+  }
   const button = (
     <span
       className="relative inline-flex shrink-0 rounded-full"
@@ -2547,6 +2513,7 @@ export function SendButton({
         </span>
       )}
       <Button
+        data-send-gesture=""
         className={cn('relative size-9 shrink-0 rounded-full bg-transparent p-0 text-fg-primary hover:bg-transparent hover:opacity-80', playing && 'disabled:opacity-100')}
         aria-label="Send"
         disabled={disabled || waiting !== null}

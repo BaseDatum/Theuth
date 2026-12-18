@@ -1,5 +1,5 @@
 import { code } from '@streamdown/code'
-import { ExternalLink, Link2, MessageSquare } from 'lucide-react'
+import { ExternalLink, Link2, Lock, MessageSquare } from 'lucide-react'
 import {
   type ComponentProps,
   type DragEvent,
@@ -16,6 +16,7 @@ import {
 import { type Components, type PluginConfig, Streamdown, defaultRehypePlugins } from 'streamdown'
 import type { PluggableList } from 'unified'
 import { MermaidFence } from '@/components/chat/Mermaid'
+import { TypstFence } from '@/components/chat/TypstBlock'
 import { rehypePlugins } from '@/components/chat/MessageAssistant'
 import { JsonRenderFence } from '@/components/chat/surface/JsonRenderFence'
 import { MarkdownTd } from '@/components/chat/surface/registry'
@@ -616,8 +617,8 @@ function FrontpageSourceChip({
         </span>
         <span>{children}</span>
         {itemMeta?.summaryOnly && (
-          <span title="summary only" aria-label="summary only" className="text-[10px]">
-            🔒
+          <span title="summary only" aria-label="summary only" className="inline-flex items-center">
+            <Lock className="size-2.5 shrink-0 text-fg-tertiary" aria-hidden="true" />
           </span>
         )}
       </a>
@@ -812,13 +813,14 @@ export const deckMarkdownComponents: Components = {
 
 /**
  * Module-scoped Streamdown plugins for Deck notes: renders fenced `json-render` and `mermaid`
- * blocks as diagrams (after `{{a.b}}` interpolation has been applied).
+ * blocks as diagrams and `typst` blocks typeset by the engine (after `{{a.b}}` interpolation has been applied).
  */
 export const deckMarkdownPlugins: PluginConfig = {
   code,
   renderers: [
     { language: 'json-render', component: JsonRenderFence },
     { language: 'mermaid', component: MermaidFence },
+    { language: 'typst', component: TypstFence },
   ],
 }
 

@@ -4,7 +4,7 @@ import { CODE_BLOCK_OPTIONS, diagramOf } from './codeLanguages'
 test('language table: default text; the usual languages, mermaid (mmd) and json-render (jsonrender) present', () => {
   const langs = CODE_BLOCK_OPTIONS.supportedLanguages
   expect(CODE_BLOCK_OPTIONS.defaultLanguage).toBe('text')
-  for (const id of ['text', 'typescript', 'rust', 'python', 'json', 'yaml', 'shellscript', 'mermaid', 'json-render']) expect(langs).toHaveProperty(id)
+  for (const id of ['text', 'typescript', 'rust', 'python', 'json', 'yaml', 'shellscript', 'mermaid', 'json-render', 'typst']) expect(langs).toHaveProperty(id)
   expect(langs.mermaid.aliases).toContain('mmd')
   expect(langs['json-render'].aliases).toContain('jsonrender')
 })
@@ -14,6 +14,8 @@ test('diagramOf: ids and aliases, any case; code languages and the default are n
   expect(diagramOf(' MMD ')).toBe('mermaid')
   expect(diagramOf('json-render')).toBe('json-render')
   expect(diagramOf('jsonrender')).toBe('json-render')
+  expect(diagramOf('Typst')).toBe('typst')
+  expect(diagramOf('typ')).toBe('typst')
   for (const l of ['text', 'json', 'rust', '', 'mermaidx']) expect(diagramOf(l)).toBeNull()
 })
 

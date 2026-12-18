@@ -23,6 +23,7 @@ const navigate = vi.fn()
 const mockEnv = vi.hoisted(() => ({
   pathname: '/c/root',
   supports: ((_required?: unknown) => true) as (required?: unknown) => boolean,
+  peers: false,
 }))
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => navigate,
@@ -42,7 +43,11 @@ vi.mock('@/rpc/capabilities', () => ({
 vi.mock('@/components/link/EngineSwitcher', () => ({ EngineSwitcher: () => null }))
 vi.mock('@/components/hud/AttentionBadge', () => ({ AttentionBadge: () => null }))
 vi.mock('@/components/chat/BroadcastDialog', () => ({ BroadcastDialog: () => null, openBroadcastDialog: vi.fn() }))
-vi.mock('@/components/chat/NewChatPane', () => ({ NewChatOnMenu: () => null, machineRows: () => [], openNewChat: vi.fn() }))
+vi.mock('@/components/chat/NewChatPane', () => ({
+  NewChatOnMenu: () => null,
+  machineRows: () => (mockEnv.peers ? [{ id: null, name: 'This machine' }] : []),
+  openNewChat: vi.fn(),
+}))
 vi.mock('./SearchTrigger', () => ({ SearchTrigger: () => null }))
 vi.mock('./SessionList', () => ({ SessionList: () => null }))
 vi.mock('./Desks', () => ({ Desks: () => createElement('li', { 'data-desks-section': '' }) }))
@@ -65,6 +70,7 @@ beforeEach(() => {
   vi.mocked(canPopout).mockReturnValue(true)
   mockEnv.pathname = '/c/root'
   mockEnv.supports = () => true
+  mockEnv.peers = false
 })
 afterEach(async () => {
   await unmount()
@@ -880,7 +886,7 @@ test('on phone (isMobile): SidebarRowActions and Chat shortcut hint are hidden, 
   }
 })
 
-test('on iPad (>=768px, coarse pointer): SidebarRowActions pane buttons remain rendered', async () => {
+test('on iPad (>=768px, coarse pointer): SidebarRowActions pane buttons remain rendered and Chat shortcut hint is hidden', async () => {
   vi.mocked(canPopout).mockReturnValue(false)
   const restoreMedia = stubMatchMedia((q) => q.includes('pointer: coarse'))
   try {
@@ -889,11 +895,63 @@ test('on iPad (>=768px, coarse pointer): SidebarRowActions pane buttons remain r
       expect(row(name).paneButton, `iPad ${name} pane button`).not.toBeNull()
       expect(row(name).button, `iPad ${name} window button`).toBeNull()
     }
+    expect(row('Chat').item.querySelector('[data-shortcut-hint]')).toBeNull()
+    expect(row('Chat').item.textContent?.trim()).toBe('Chat')
     expect(document.querySelector('a[href="/activity"]')).toBeNull()
     expect(document.querySelector('a[href="/costs"]')).toBeNull()
   } finally {
     restoreMedia()
   }
+})
+
+test('Chat shortcut hint hides on iOS/iPadOS even with a fine pointer, stays visible on desktop, and clears SidebarRowActions with peers', async () => {
+  const win = window as unknown as Record<string, unknown>
+  const hadTauri = '__TAURI_INTERNALS__' in win
+  const prevTauri = win.__TAURI_INTERNALS__
+  try {
+    // iPad Tauri shell with fine pointer (e.g. trackpad/keyboard attached): still hides shortcut hint.
+    win.__TAURI_INTERNALS__ = { metadata: { currentWindow: { label: 'main' } } }
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_4 like Mac OS X) AppleWebKit/605.1.15',
+      maxTouchPoints: 5,
+    })
+    await mount()
+    expect(row('Chat').item.querySelector('[data-shortcut-hint]')).toBeNull()
+    expect(row('Chat').item.textContent?.trim()).toBe('Chat')
+    await unmount()
+
+    // Desktop with paired peers: shortcut hint renders, carries pointer-coarse:hidden, and Chat button overrides
+    // `group-has-data-[sidebar=menu-action]/menu-item:pr-8` so hint never overlaps SidebarRowActions at `right-7`.
+    vi.unstubAllGlobals()
+    if (hadTauri) win.__TAURI_INTERNALS__ = prevTauri
+    else delete win.__TAURI_INTERNALS__
+    mockEnv.peers = true
+    await mount()
+    const chatRow = row('Chat').item
+    const hint = chatRow.querySelector<HTMLElement>('[data-shortcut-hint]')
+    expect(hint).not.toBeNull()
+    expect(hint!.className.split(/\s+/)).toContain('pointer-coarse:hidden')
+    const chatBtnClasses = chatRow.querySelector<HTMLElement>('[data-sidebar="menu-button"]')!.className.split(/\s+/)
+    expect(chatBtnClasses).toContain('pr-21')
+    expect(chatBtnClasses).toContain('group-has-data-[sidebar=menu-action]/menu-item:pr-21')
+    expect(chatBtnClasses).not.toContain('group-has-data-[sidebar=menu-action]/menu-item:pr-8')
+  } finally {
+    vi.unstubAllGlobals()
+    if (hadTauri) win.__TAURI_INTERNALS__ = prevTauri
+    else delete win.__TAURI_INTERNALS__
+  }
+})
+
+test('expanded sidebar scroll container and inner wrapper constrain horizontal overflow (no sideways scroll)', async () => {
+  await mount()
+  const contentClasses = document.querySelector<HTMLElement>('[data-slot="sidebar-content"]')!.className.split(/\s+/)
+  expect(contentClasses).toContain('overflow-x-hidden')
+  expect(contentClasses).toContain('overflow-y-auto')
+  expect(contentClasses).toContain('min-w-0')
+  expect(contentClasses).not.toContain('overflow-auto')
+  const innerClasses = document.querySelector<HTMLElement>('[data-slot="sidebar-inner"]')!.className.split(/\s+/)
+  expect(innerClasses).toContain('overflow-x-hidden')
+  expect(innerClasses).toContain('min-w-0')
 })
 
 const pinnedDeck = (id: string, title: string, pin: DeckSummary['pin'], state: DeckSummary['state'] = 'stopped'): DeckSummary => ({

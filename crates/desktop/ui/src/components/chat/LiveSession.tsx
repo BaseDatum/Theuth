@@ -36,6 +36,8 @@ import { ownedElsewhere } from '@/lib/owner'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { type SearchDestination, isSearchDestination, useSearchOrigin } from '@/lib/search'
 import { TRANSCRIPT_MAX_WIDTH, useTranscriptWidth } from '@/lib/transcript-width'
+import { isTransportError } from '@/rpc/client'
+import { connectionLost, useConnection } from '@/store/connection'
 import { useScope } from '@/store/engine-scope'
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
 import { freshness, on, useSessionField, useSessions } from '@/store/sessions'
@@ -333,11 +335,13 @@ export function useSessionLoad(session: string): void {
   const canTerminals = useQuerySupport(['list_terminals'])
   const navigate = useNavigate()
   // The engine this route mounted under: an RPC landing after a switch writes to its own stores, never the new engine's (48 §5).
-  const { sessions: store } = useScope()
+  const { sessions: store, connection } = useScope()
+  const connDown = useConnection((s) => connectionLost(s))
   const tries = useRef(0)
   const report = useCallback(
     (e: unknown, signal: AbortSignal) => {
       if (signal.aborted) return
+      if (isTransportError(e) && connectionLost(connection.getState())) return
       reportLoadError(e, session, tries, {
         home: () => void navigate({ to: '/', replace: true }),
         toast: (message) => toast.error(message),
@@ -347,7 +351,7 @@ export function useSessionLoad(session: string): void {
           }, ms),
       })
     },
-    [navigate, session],
+    [connection, navigate, session],
   )
 
   const refreshBackground = useCallback((signal: AbortSignal) => {
@@ -479,6 +483,7 @@ export function useSessionLoad(session: string): void {
     const ctl = new AbortController()
     const st = store.getState()
     st.ensure(session)
+    if (connDown) return () => ctl.abort()
     const s = st.sessions[session]
     if (!s?.loaded) {
       load(ctl.signal).catch((e: unknown) => report(e, ctl.signal))
@@ -496,7 +501,7 @@ export function useSessionLoad(session: string): void {
       if (!s.todos || s.todosStale) refreshTodos(ctl.signal)
     }
     return () => ctl.abort()
-  }, [api, session, load, settle, store, refreshTodos, refreshBackground, report])
+  }, [api, session, connDown, load, settle, store, refreshTodos, refreshBackground, report])
 
   // Reconnect (bare event): everything between is lost, so the visible session is re-fetched in full. A context
   // edit (`ContextChanged`, or the picker's `settled` event) and 129's `Lagged` resync go through the settled path instead.

@@ -54,12 +54,14 @@ const task = (t: Partial<Task>): Task =>
   })
 
 // jsdom has no layout, and the list view's rows are virtual: the vertical pane is 800 px tall, every row 32 px.
-Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', {
-  configurable: true,
-  get(this: HTMLElement) {
-    return this.className.includes('overflow-y-auto') ? 800 : 32
-  },
-})
+for (const prop of ['offsetHeight', 'clientHeight']) {
+  Object.defineProperty(window.HTMLElement.prototype, prop, {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.className.includes('overflow-y-auto') ? 800 : 32
+    },
+  })
+}
 
 const BLOCKER = '00000000-0000-4000-8000-0000000000b1'
 const writer = { type: 'agent', name: 'writer' } as const

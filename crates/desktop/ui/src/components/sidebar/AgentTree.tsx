@@ -132,7 +132,7 @@ export const SubagentRow = memo(function SubagentRow({
         : row.state.state
   const look = {
     className: cn(
-      'flex h-7 items-center gap-1.5 rounded-md pr-2 text-xs text-fg-secondary hover:bg-sidebar-accent',
+      'flex h-7 min-w-0 items-center gap-1.5 overflow-hidden rounded-md pr-2 text-xs text-fg-secondary hover:bg-sidebar-accent',
       active && 'bg-sidebar-accent font-medium text-foreground',
       resting && 'opacity-60',
       streamDone && 'opacity-65',
@@ -248,7 +248,7 @@ export const SubagentRow = memo(function SubagentRow({
     </Link>
   )
   return popout ? (
-    <div className="group/popout-row relative">
+    <div className="group/popout-row relative min-w-0">
       {content}
       <SidebarPopoutButton target={{ kind: 'chat', session: opens }} className="top-1 right-1" />
     </div>
@@ -415,7 +415,7 @@ export function AgentTree({ session, active, liveOnly = false, tick }: { session
   })
   if (!some) return null
   return (
-    <div className="mx-1 mb-1 flex flex-col">
+    <div className="mx-1 mb-1 flex min-w-0 flex-col">
       <Branch
         parent={session}
         byParent={byParent}
@@ -423,7 +423,7 @@ export function AgentTree({ session, active, liveOnly = false, tick }: { session
         keep={keep}
         unit={12}
         remember={!tick}
-        moreClass="flex h-7 items-center gap-1.5 rounded-md pr-2 text-xs text-fg-tertiary hover:bg-sidebar-accent"
+        moreClass="flex h-7 min-w-0 items-center gap-1.5 overflow-hidden rounded-md pr-2 text-xs text-fg-tertiary hover:bg-sidebar-accent"
         render={(r, sub) => {
           const opens = mirrors.opens.get(r.id) ?? r.id
           return (

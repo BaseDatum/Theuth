@@ -1,4 +1,4 @@
-// Settings › Network › Mesh › Updates: what one node's row says. Pure: the node's `NodeUpdateStatus`, the update window this
+// Settings › Compute › Updates: what one node's row says. Pure: the node's `NodeUpdateStatus`, the update window this
 // device opened for it, the stage the node reported through the relay and who is looking go in; the row goes out.
 //
 // Rules the row keeps:
@@ -62,6 +62,8 @@ export type RowInput = {
   owner: boolean
   /** The text after a failed `update_apply` call that never started an update. */
   startError?: string | null
+  /** The latest release anywhere in the mesh (the newest `latest_version` any node's updater saw); a node behind it is not up to date. */
+  latest?: string | null
   /** `hh:mm` for a Unix ms; injectable so tests do not depend on the zone. */
   fmtTime?: (ms: number) => string
 }
@@ -143,7 +145,10 @@ export function deriveRow(i: RowInput): RowModel {
     ownerOnly: false,
     live: false,
   }
-  const latest = vee(status.latest_version)
+  // The newer of the node's own check and the mesh's latest release: a node whose own check is stale or off is not green.
+  const newest = newestVersion([status.latest_version, i.latest])
+  const latest = vee(newest)
+  const behind = !!newest && !!status.current_version && compareVersions(newest, status.current_version) > 0
   const gate = (actions: RowAction[]): Pick<RowModel, 'actions' | 'ownerOnly'> =>
     i.owner ? { actions, ownerOnly: false } : { actions: [], ownerOnly: actions.length > 0 }
 
@@ -214,7 +219,7 @@ export function deriveRow(i: RowInput): RowModel {
     return {
       ...base,
       kind: 'blocked',
-      chip: latest && status.state !== 'up_to_date' ? { text: `${latest} available`, tone: 'info' } : status.state === 'up_to_date' ? { text: 'Up to date', tone: 'ok' } : null,
+      chip: behind ? { text: `${latest} available`, tone: 'info' } : status.state === 'up_to_date' || status.current_version ? { text: 'Up to date', tone: 'ok' } : null,
       note: status.reason?.trim() || "This node can't be updated remotely.",
     }
   }
@@ -222,15 +227,18 @@ export function deriveRow(i: RowInput): RowModel {
     return { ...base, kind: 'updating', chip: { text: 'Updating', tone: 'info' }, step: 'installing', live: true }
   }
   if (status.state === 'applied') {
+    const ready = vee(status.latest_version) ?? latest
     return {
       ...base,
       kind: 'applied',
-      chip: { text: `${latest ?? 'New version'} ready`, tone: 'info' },
-      helper: `${latest ?? 'The new version'} is installed; restarting the node finishes the update.`,
+      chip: { text: `${ready ?? 'New version'} ready`, tone: 'info' },
+      helper: `${ready ?? 'The new version'} is installed; restarting the node finishes the update.`,
       ...gate(['restart']),
     }
   }
-  if (status.state === 'available') {
+  // `available` by the node's own check, or behind the mesh's latest release when its own check has not seen it yet:
+  // `update_apply` installs the latest release either way.
+  if (status.state === 'available' || behind) {
     return {
       ...base,
       kind: 'available',
@@ -240,6 +248,54 @@ export function deriveRow(i: RowInput): RowModel {
     }
   }
   return { ...base, chip: { text: 'Up to date', tone: 'ok' } }
+}
+
+/** `-1`, `0` or `1` for two release versions (`v` optional): numeric core first, then a pre-release sorts before its release. */
+export function compareVersions(a: string, b: string): number {
+  const split = (v: string) => {
+    const [core = '', pre] = stripV(v).split('+')[0]!.split(/-(.*)/s)
+    return { core: core.split('.').map((n) => Number.parseInt(n, 10) || 0), pre: pre ?? null }
+  }
+  const x = split(a)
+  const y = split(b)
+  for (let n = 0; n < Math.max(x.core.length, y.core.length); n++) {
+    const d = (x.core[n] ?? 0) - (y.core[n] ?? 0)
+    if (d !== 0) return Math.sign(d)
+  }
+  if (x.pre === y.pre) return 0
+  if (x.pre === null) return 1
+  if (y.pre === null) return -1
+  return Math.sign(x.pre.localeCompare(y.pre, undefined, { numeric: true }))
+}
+
+/** The newest of `versions` (blanks skipped), or `null`. */
+export function newestVersion(versions: readonly (string | null | undefined)[]): string | null {
+  let best: string | null = null
+  for (const v of versions) if (v?.trim() && (best === null || compareVersions(v, best) > 0)) best = v.trim()
+  return best
+}
+
+/** The engine image every published container runs (`crates/cloudnodes/src/providers/catalog.rs` `ENGINE_IMAGE`, `crates/sandbox/src/k8s.rs`). */
+export const ENGINE_IMAGE = 'ghcr.io/basedatum/theuth/engine'
+
+/** What a container node's owner runs to fetch `version`; recreating the container from it is theirs (its run options are not known here). */
+export const pullCommand = (version: string): string => `docker pull ${ENGINE_IMAGE}:${stripV(version)}`
+
+/** The desktop app owns this engine's updates (`detect.rs`: "update_apply is disabled in the desktop app bundle (Tauri owns updates)"). */
+export const appOwnsUpdates = (s: Pick<NodeUpdateStatus, 'reason'>): boolean => /Tauri owns updates/i.test(s.reason ?? '')
+
+export type HowKind = 'remote' | 'app-here' | 'app-there' | 'container' | 'offline' | 'store' | 'manual'
+
+/** "How it updates", in plain words, for the Updates table; `detail` is the engine's own reason when it says more. */
+export function howItUpdates(s: NodeUpdateStatus, o: { isSelf: boolean; ios: boolean }): { kind: HowKind; text: string; detail: string | null } {
+  const name = s.name || 'that machine'
+  const reason = s.reason?.trim() || null
+  if (s.state === 'unreachable') return { kind: 'offline', text: "Checks when it's back", detail: reason }
+  if (o.ios) return { kind: 'store', text: STORE_TEXT, detail: null }
+  if (s.can_update) return { kind: 'remote', text: 'Updates from here, then restarts', detail: null }
+  if (appOwnsUpdates(s)) return o.isSelf ? { kind: 'app-here', text: 'In-app updater', detail: reason } : { kind: 'app-there', text: `The desktop app updates itself on ${name}`, detail: reason }
+  if (s.install_kind === 'container') return { kind: 'container', text: 'Container image: redeploy it', detail: reason }
+  return { kind: 'manual', text: reason ?? "Can't be updated from here", detail: reason }
 }
 
 /** The chat-banner line while this device's only node updates. */

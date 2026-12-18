@@ -48,6 +48,7 @@ import { POPOUT, closePopout, popoutMeeting, popoutSession } from '@/lib/popout'
 import { hydratePushPrefs, installPushForegroundWatcher, primePush, registerPushActionHandler, syncEnginePush, usePush } from '@/lib/push'
 import { onOwnerChanged, onPeerChange, remoteAmong, settleAfterFollowLoss, withdrawRelayed } from '@/lib/owner'
 import { usePrivateOwner } from '@/lib/private'
+import { forgetLastRoute, hasLastRoute, loadLastRoute, saveLastRoute } from '@/lib/last-route'
 import { queueing } from '@/lib/outbox'
 import { queryKeys, useInvalidateOn } from '@/lib/rpc'
 import { useSuffixSync } from '@/lib/suffix-sync'
@@ -87,7 +88,7 @@ import type { TopicEvent } from '@/rpc/bindings/client'
 import { disconnected, ready, supports } from '@/rpc/discovery'
 import { routeTree } from '@/routeTree.gen'
 import { useRelaunch } from '@/store/relaunch'
-import { followConnection, mirror, routerMounted, useConnection, watchDrops } from '@/store/connection'
+import { canMountBeforeInfo, followConnection, mirror, routerMounted, useConnection, watchDrops } from '@/store/connection'
 import { useEventRate } from '@/store/event-rate'
 import { EngineProvider, type Stores, dropScope, scope } from '@/store/engine-scope'
 import { hydrateMeeting, installMeetingListeners } from '@/store/meeting'
@@ -790,9 +791,21 @@ function useEventFocus(st: Stores): void {
  */
 function Shell({ engine, onRelaunch, onRetry }: { engine: string; onRelaunch(how?: RelaunchHow): void; onRetry(): void }) {
   const refused = useEngines((s) => s.presence[engine] === 'refused')
-  const ready = useConnection((s) => routerMounted(s, refused, POPOUT !== null))
+  const paired = useEngines((s) => canMountBeforeInfo(engine, s.engines, hasLastRoute(engine), isIos()))
+  const ready = useConnection((s) =>
+    routerMounted(s, refused, POPOUT !== null, paired && (engine !== LOCAL || s.client !== null || !s.error)),
+  )
   useInvalidateOn()
   useEffect(() => followConnection(scope(engine).connection), [engine])
+  useEffect(() => {
+    if (AUX || !ready) return
+    const record = () => {
+      const { pathname, href } = router.state.location
+      saveLastRoute(engine, pathname, href)
+    }
+    record()
+    return router.subscribe('onResolved', record)
+  }, [engine, ready])
   // "Open links in theuth's browser" is the engine's value (`lib/link-settings.ts`); this window reads it when the engine is usable.
   useEffect(() => (ISLAND || OVERLAY ? undefined : bindLinkSettings(scope(engine).connection)), [engine])
   // "Sign-ins open in theuth's browser" (`lib/oauth-tile-settings.ts`) and OAuth tile RPC bindings (`lib/oauth-tile.ts`).
@@ -823,13 +836,13 @@ const links = new Map<string, AbortController>()
  * The switch gate (`lib/engine-switch`): resolves once the router holds the destination (`onLoad` fires after the
  * matches commit), not on `navigate()`'s own promise, which waits for a render that the gate itself is holding back.
  */
-const switcher = new EngineSwitch((href) => {
+const switcher = new EngineSwitch((href, opts) => {
   const { promise, resolve } = Promise.withResolvers<void>()
   const off = router.subscribe('onLoad', () => {
     off()
     resolve()
   })
-  void router.navigate({ href }).catch(resolve)
+  void router.navigate({ href, replace: opts?.replace }).catch(resolve)
   return promise
 })
 
@@ -1019,6 +1032,7 @@ function Main({ initialConnection }: { initialConnection?: Promise<Connection> }
       ctl.abort()
       links.delete(id)
       dropScope(id)
+      forgetLastRoute(id)
     }
   }, [hydrated, engines, active, remoteRetry])
 
@@ -1050,9 +1064,13 @@ function Main({ initialConnection }: { initialConnection?: Promise<Connection> }
       closeAllTiles()
     }
     const { pathname, href } = router.state.location
-    void switcher.activate(active, { pathname, href })
+    const initialHref =
+      !AUX && switcher.shown === null && (pathname === '/' || pathname === '/new')
+        ? (loadLastRoute(active) ?? undefined)
+        : undefined
+    void switcher.activate(active, { pathname, href }, initialHref)
   }, [hydrated, active])
-  const engine = switcher.visible(active)
+  const engine = hydrated && switcher.shown === active ? active : null
 
   useTauri()
   useMeetingHotkeys()
@@ -1076,7 +1094,7 @@ function Main({ initialConnection }: { initialConnection?: Promise<Connection> }
     <>
       {needsPairing ? (
         <PairScreen />
-      ) : engine === null || (POPOUT !== null && !hydrated && !hasLocal()) ? (
+      ) : engine === null ? (
         POPOUT ? <PopoutBootPlaceholder target={POPOUT} /> : null
       ) : (
         <EngineProvider key={engine} engine={engine}>

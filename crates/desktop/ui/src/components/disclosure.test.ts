@@ -54,6 +54,7 @@ const CHROME: Record<string, true> = {
   'chat/ModelCombobox.tsx': true,
   'chat/ModelMenu.tsx': true,
   'chat/OrphansBanner.tsx': true,
+  'chat/SendGestureButton.tsx': true,
   'chat/SessionMenu.tsx': true,
   'chat/floating/ReplyBubble.tsx': true,
   'chat/floating/SessionChip.tsx': true,

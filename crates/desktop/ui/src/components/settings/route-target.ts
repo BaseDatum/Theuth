@@ -14,6 +14,9 @@ export type RouteTarget =
 
 const toTab = (tab: string, focus: string | undefined): RouteTarget => ({ kind: 'tab', tab, search: focus ? { focus } : {} })
 
+/** `/settings/mesh?focus=<section>` of a section that left the Mesh tab: the tab that holds it now. */
+const MESH_SECTIONS: Readonly<Record<string, string>> = { updates: 'updates', machines: 'nodes', nodes: 'nodes' }
+
 /** 188 S5: where `/settings/<tab>` lands. `beforeLoad` acts on it; every redirect replaces, so Back skips the old URL. */
 export function routeTarget(tab: string, search: SettingsSearch): RouteTarget {
   // Skills and Secrets became Library pages, and Schedules became Routines; old links and bookmarks follow.
@@ -25,6 +28,10 @@ export function routeTarget(tab: string, search: SettingsSearch): RouteTarget {
   if ((tab === 'mesh' || tab === 'machines') && search.progress) {
     return { kind: 'tab', tab: shownTabMeta('cloud-nodes'), search: { progress: search.progress } }
   }
+  // Network › Mesh's machine list and its Updates section moved to Compute › Nodes and Updates (2026-12-17): an old link
+  // aimed at either section (`?focus=updates`, `?focus=machines`) lands on its tab.
+  const section = tab === 'mesh' && search.focus && Object.hasOwn(MESH_SECTIONS, search.focus) ? MESH_SECTIONS[search.focus] : undefined
+  if (section) return toTab(shownTabMeta(section), undefined)
   // Tabs of the old modal that were renamed or split (and 183's `mesh`); `hasOwn`, so `constructor` is no old tab.
   const renamed = Object.hasOwn(MOVED_TABS, tab) ? MOVED_TABS[tab] : undefined
   if (renamed) return toTab(shownTabMeta(renamed), search.focus)

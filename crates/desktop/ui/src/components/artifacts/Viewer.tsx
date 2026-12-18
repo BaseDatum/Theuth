@@ -22,6 +22,8 @@ const LazyBinaryBody = lazy(() => import('@/components/disasm/BinaryBody').then(
 const LazyImageMediaCard = lazy(() =>
   import('@/components/media/image/ImageMediaCard').then((m) => ({ default: m.ImageMediaCard })),
 )
+const LazyTypstDocPane = lazy(() => import('@/components/typst/TypstDocPane'))
+import { PresentButton } from '@/components/typst/PresentButton'
 import { ArtifactMenu, PopoutButton, RevealButton, TEXT_KINDS, metaLine, saveAs, useText } from '@/components/chat/ArtifactCard'
 import { Img, useDocumentUrl, useFileUrl } from '@/components/chat/Attachments'
 import { HtmlPage } from '@/components/chat/HtmlPage'
@@ -565,6 +567,18 @@ function Body({ a, fill, popped }: { a: Artifact; fill: boolean; popped: boolean
   const text = useText(TEXT_KINDS[a.kind] && a.kind !== 'app' ? a.path : null, owner, textRetry)
   // The explorer addresses one version: the view is pinned to it (46 §3.3), unlike the chat panel's latest mode.
   if (a.kind === 'app') return <AppView session={a.session} artifact={a} className="h-full" />
+  // 250 §7: the live document (editor + paged preview); it opens its own engine session for the source.
+  if (a.kind === 'typst') {
+    return (
+      <Suspense fallback={<div className="m-6 h-64 animate-pulse rounded-xl bg-layer-2" />}>
+        <LazyTypstDocPane
+          artifact={a}
+          fill={fill}
+          toolbarExtra={({ view, current }) => <PresentButton output={view} artifact={view.name} start={current} />}
+        />
+      </Suspense>
+    )
+  }
   if (a.kind === 'image') {
     return (
       <Suspense fallback={<div className="m-6 h-64 animate-pulse rounded-xl bg-layer-2" />}>
