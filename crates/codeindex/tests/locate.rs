@@ -154,14 +154,19 @@ async fn locate_states_and_rejections() {
     // even beside a good anchor, and even when the file does not exist.
     let outside = tempdir();
     std::fs::write(outside.path().join("secret.rs"), "fn s() {}\n").unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(outside.path(), root.join("src/link")).unwrap();
     let good = || anchor("src/util.rs", 1, 3, None, None);
-    for bad in [
+    #[cfg(unix)]
+    let bad_paths: &[&str] = &[
         "../secret.rs",
         "/etc/hosts",
         "../../nope.rs",
         "src/link/secret.rs",
-    ] {
+    ];
+    #[cfg(not(unix))]
+    let bad_paths: &[&str] = &["../secret.rs", "/etc/hosts", "../../nope.rs"];
+    for bad in bad_paths.iter().copied() {
         let err = run(vec![good(), anchor(bad, 1, 1, None, None)])
             .await
             .unwrap_err()

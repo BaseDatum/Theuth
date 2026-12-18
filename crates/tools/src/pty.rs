@@ -6936,6 +6936,7 @@ mod tests {
     }
 
     /// The `why` of every `Idle` on the bus (155 §6.5).
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn whys(fx: &Fx) -> Vec<String> {
         lock(&fx.events)
             .iter()

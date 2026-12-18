@@ -343,6 +343,7 @@ fn apply_landlock_caps(caps: &nono::CapabilitySet, require_network: bool) -> any
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg_attr(not(unix), allow(unused_imports))]
     use std::collections::BTreeMap;
 
     #[test]

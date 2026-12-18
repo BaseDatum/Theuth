@@ -2316,13 +2316,19 @@ mod tests {
             r.err()
                 .is_some_and(|e| e.to_string().contains(crate::seat::CELL_RECORD))
         };
-        let mut blocked = vec![
+        #[cfg(unix)]
+        let blocked = [
+            run.join("out.txt"),
+            data.join("briefs/../cells/runs/r_1/out.txt"),
+            jobs.join("j1.cell.log"),
+            data.join("briefs/link.txt"),
+        ];
+        #[cfg(not(unix))]
+        let blocked = [
             run.join("out.txt"),
             data.join("briefs/../cells/runs/r_1/out.txt"),
             jobs.join("j1.cell.log"),
         ];
-        #[cfg(unix)]
-        blocked.push(data.join("briefs/link.txt"));
         for p in blocked {
             let r = Tool::call(&ReadFile, args(&p, None, None), cx.clone()).await;
             assert!(refused(r), "{}", p.display());

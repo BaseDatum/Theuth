@@ -130,6 +130,7 @@ impl Message<Notice> for Recorder {
 
 /// Mock [`TerminalMesh`] bridging two in-process [`Jobs`] actors (`local` ↔
 /// `remote`) to test remote routing and remote wake-up delivery end-to-end.
+#[cfg_attr(not(unix), allow(dead_code))]
 struct MockMesh {
     local_name: String,
     remote_name: String,

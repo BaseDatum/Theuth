@@ -17,6 +17,7 @@ use decision::tokenize::{self, Tokenizer};
 use decision::{Candidate, Question};
 
 /// Peak resident set (`ru_maxrss`, bytes on macOS, KiB on Linux) in MiB.
+#[cfg(unix)]
 fn peak_rss_mib() -> f64 {
     let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
@@ -26,6 +27,11 @@ fn peak_rss_mib() -> f64 {
         ru.ru_maxrss as f64 * 1024.0
     };
     bytes / (1024.0 * 1024.0)
+}
+
+#[cfg(not(unix))]
+fn peak_rss_mib() -> f64 {
+    0.0
 }
 
 fn footprint_mib() -> f64 {
