@@ -440,6 +440,8 @@ impl Engine {
         let mut book: Option<sqlx::Transaction<'_, sqlx::Sqlite>> = None;
         let mut replayed = 0usize;
         let mut expired_total = 0u64;
+        // 254 P5 F3: published once committed.
+        let mut landed: Vec<(String, Vec<Change>)> = Vec::new();
         for &table in tables {
             let attached = self.tables.lock().get(table).cloned();
             let Some(attached) = attached else { continue };
@@ -524,6 +526,7 @@ impl Engine {
                     for (pk, col) in &to_delete {
                         store::stash_delete(tx, table, pk, col).await?;
                     }
+                    landed.push((origin.0.clone(), changes.clone()));
                     replayed += to_delete.len();
                     tracing::info!(
                         "replica: replayed {} stashed column value(s) into {table}",
@@ -537,6 +540,9 @@ impl Engine {
         }
         if let Some(book) = book {
             book.commit().await?;
+        }
+        for (origin, changes) in landed {
+            self.publish_landed(&origin, changes);
         }
         if expired_total > 0 {
             tracing::warn!(
@@ -707,11 +713,17 @@ impl Engine {
         let mut reannounce = Vec::new();
         let mut skipped_insert = false;
         let mut book: Option<sqlx::Transaction<'_, sqlx::Sqlite>> = None;
+        // 254 P5 F3: what lands here was published on the feed when it parked,
+        // before it was written; it is published again once it is.
+        let mut landed: Vec<(String, Vec<Change>)> = Vec::new();
         for &table in tables {
             let attached = self.tables.lock().get(table).cloned();
             let Some(attached) = attached else { continue };
+            // Arrival order (`parked` keeps its rowid; INSERT OR IGNORE never
+            // moves an entry), so a change relayed from one origin lands before
+            // a later one from another that builds on it.
             let parked: Vec<(String, i64, Vec<u8>)> = sqlx::query_as(
-                "SELECT origin, seq, changes FROM parked WHERE tbl = ? ORDER BY origin, seq",
+                "SELECT origin, seq, changes FROM parked WHERE tbl = ? ORDER BY rowid",
             )
             .bind(table)
             .fetch_all(self.store.pool())
@@ -759,6 +771,8 @@ impl Engine {
                                     lost.into_iter()
                                         .map(|pk| (attached.clone(), table.to_owned(), pk)),
                                 );
+                                drop(rows);
+                                landed.push((origin.clone(), changes));
                                 true
                             }
                             Err(e) => {
@@ -784,7 +798,34 @@ impl Engine {
         if let Some(book) = book {
             book.commit().await?;
         }
+        for (origin, changes) in landed {
+            self.publish_landed(&origin, changes);
+        }
         Ok((reannounce, skipped_insert))
+    }
+
+    /// 254 P5 F3: `changes` that landed late (a parked entry, a stash replay)
+    /// on the feed, as `apply_repair_locked` publishes repairs: `seq` 0, which
+    /// live sync streams do not relay. `origin` is the parked entry's; a
+    /// repair's synthetic origin is replaced by the writer's.
+    pub(crate) fn publish_landed(&self, origin: &str, changes: Vec<Change>) {
+        if changes.is_empty() {
+            return;
+        }
+        let origin = if origin == REPAIR_ORIGIN {
+            changes
+                .first()
+                .map(|c| c.hlc.origin.clone())
+                .filter(|o| *o != self.origin)
+                .unwrap_or_else(|| crate::PeerId(REPAIR_ORIGIN.into()))
+        } else {
+            crate::PeerId(origin.to_owned())
+        };
+        let _ = self.feed.send(ChangeBatch {
+            origin,
+            seq: 0,
+            changes,
+        });
     }
 
     /// The row as it stands, one change per column with the clock it holds;
@@ -968,132 +1009,150 @@ impl Engine {
         for &table in tables {
             let attached = self.tables.lock().get(table).cloned();
             let Some(attached) = attached else { continue };
-            let pk_col = quote(&attached.info.pk);
-            let tbl = quote(table);
             let mut cursor: Option<String> = None;
-
             loop {
-                let pks: Vec<(String,)> = match &cursor {
-                    None => {
-                        sqlx::query_as(
-                            "SELECT DISTINCT c.pk FROM col_clock c \
-                             WHERE c.table_name = ?1 \
-                               AND NOT EXISTS ( \
-                                   SELECT 1 FROM tombstone t \
-                                   WHERE t.table_name = c.table_name AND t.pk = c.pk \
-                               ) \
-                             ORDER BY c.pk \
-                             LIMIT ?2",
-                        )
-                        .bind(table)
-                        .bind(ORPHAN_CLOCK_BATCH as i64)
-                        .fetch_all(self.store.pool())
-                        .await?
-                    }
-                    Some(after) => {
-                        sqlx::query_as(
-                            "SELECT DISTINCT c.pk FROM col_clock c \
-                             WHERE c.table_name = ?1 \
-                               AND c.pk > ?2 \
-                               AND NOT EXISTS ( \
-                                   SELECT 1 FROM tombstone t \
-                                   WHERE t.table_name = c.table_name AND t.pk = c.pk \
-                               ) \
-                             ORDER BY c.pk \
-                             LIMIT ?3",
-                        )
-                        .bind(table)
-                        .bind(after)
-                        .bind(ORPHAN_CLOCK_BATCH as i64)
-                        .fetch_all(self.store.pool())
-                        .await?
-                    }
-                };
-                if pks.is_empty() {
-                    break;
-                }
-                let batch_len = pks.len();
-                cursor = pks.last().map(|(pk,)| pk.clone());
-
-                let marks = vec!["?"; batch_len].join(", ");
-                let live_sql =
-                    format!("SELECT CAST({pk_col} AS TEXT) FROM {tbl} WHERE {pk_col} IN ({marks})");
-                let mut live_q = sqlx::query_as::<_, (String,)>(sqlx::AssertSqlSafe(live_sql));
-                for (pk,) in &pks {
-                    live_q = live_q.bind(pk);
-                }
-                let live: HashSet<String> = live_q
-                    .fetch_all(&attached.pool)
-                    .await?
-                    .into_iter()
-                    .map(|(pk,)| pk)
-                    .collect();
-
-                let mut orphans: Vec<&str> = pks
-                    .iter()
-                    .map(|(pk,)| pk.as_str())
-                    .filter(|pk| !live.contains(*pk))
-                    .collect();
-
-                if !orphans.is_empty() {
-                    // Skip PKs with pending local writes/deletes in `_replica_log`
-                    // so an uncaptured local delete still becomes a tombstone on
-                    // capture rather than having its clock silently dropped here.
-                    let orphan_marks = vec!["?"; orphans.len()].join(", ");
-                    let pending_sql = format!(
-                        "SELECT DISTINCT pk FROM _replica_log WHERE tbl = ? AND pk IN ({orphan_marks})"
-                    );
-                    let mut pending_q =
-                        sqlx::query_as::<_, (String,)>(sqlx::AssertSqlSafe(pending_sql))
-                            .bind(table);
-                    for pk in &orphans {
-                        pending_q = pending_q.bind(*pk);
-                    }
-                    let pending: HashSet<String> = pending_q
-                        .fetch_all(&attached.pool)
-                        .await?
-                        .into_iter()
-                        .map(|(pk,)| pk)
-                        .collect();
-                    if !pending.is_empty() {
-                        orphans.retain(|pk| !pending.contains(*pk));
-                    }
-                }
-
-                if !orphans.is_empty() {
-                    let del_marks = vec!["?"; orphans.len()].join(", ");
-                    let del_sql = format!(
-                        "DELETE FROM col_clock \
-                         WHERE table_name = ? \
-                           AND pk IN ({del_marks}) \
-                           AND NOT EXISTS ( \
-                               SELECT 1 FROM tombstone t \
-                               WHERE t.table_name = col_clock.table_name AND t.pk = col_clock.pk \
-                           )"
-                    );
-                    let mut tx = self.store.pool().begin_with("BEGIN IMMEDIATE").await?;
-                    let mut del_q = sqlx::query(sqlx::AssertSqlSafe(del_sql)).bind(table);
-                    for pk in &orphans {
-                        del_q = del_q.bind(*pk);
-                    }
-                    let deleted = del_q.execute(&mut *tx).await?.rows_affected();
-                    tx.commit().await?;
-                    pruned_total += deleted;
-                    if deleted > 0 {
-                        tracing::info!(
-                            "replica: pruned {deleted} orphaned col_clock row(s) for {table} ({} missing pk(s))",
-                            orphans.len()
-                        );
-                    }
-                }
-
-                if batch_len < ORPHAN_CLOCK_BATCH {
-                    break;
-                }
+                let (pruned, next) = self
+                    .prune_orphan_chunk_locked(&attached, table, cursor.as_deref())
+                    .await?;
+                pruned_total += pruned;
+                let Some(next) = next else { break };
+                cursor = Some(next);
                 tokio::task::yield_now().await;
             }
         }
         Ok(pruned_total)
+    }
+
+    /// One batch of [`Self::prune_orphan_col_clocks_locked`]: the next
+    /// [`ORPHAN_CLOCK_BATCH`] clocked pks of `table` after `after`, rechecked
+    /// against the live table and `_replica_log` now. Returns the rows deleted
+    /// and the cursor of the next batch (`None` = done). Caller holds `write_lock`.
+    pub(crate) async fn prune_orphan_chunk_locked(
+        &self,
+        attached: &Attached,
+        table: &str,
+        after: Option<&str>,
+    ) -> anyhow::Result<(u64, Option<String>)> {
+        let pk_col = quote(&attached.info.pk);
+        let tbl = quote(table);
+        let pks: Vec<(String,)> = match after {
+            None => {
+                sqlx::query_as(
+                    "SELECT DISTINCT c.pk FROM col_clock c \
+                     WHERE c.table_name = ?1 \
+                       AND NOT EXISTS ( \
+                           SELECT 1 FROM tombstone t \
+                           WHERE t.table_name = c.table_name AND t.pk = c.pk \
+                       ) \
+                     ORDER BY c.pk \
+                     LIMIT ?2",
+                )
+                .bind(table)
+                .bind(ORPHAN_CLOCK_BATCH as i64)
+                .fetch_all(self.store.pool())
+                .await?
+            }
+            Some(after) => {
+                sqlx::query_as(
+                    "SELECT DISTINCT c.pk FROM col_clock c \
+                     WHERE c.table_name = ?1 \
+                       AND c.pk > ?2 \
+                       AND NOT EXISTS ( \
+                           SELECT 1 FROM tombstone t \
+                           WHERE t.table_name = c.table_name AND t.pk = c.pk \
+                       ) \
+                     ORDER BY c.pk \
+                     LIMIT ?3",
+                )
+                .bind(table)
+                .bind(after)
+                .bind(ORPHAN_CLOCK_BATCH as i64)
+                .fetch_all(self.store.pool())
+                .await?
+            }
+        };
+        if pks.is_empty() {
+            return Ok((0, None));
+        }
+        let batch_len = pks.len();
+        let next = pks.last().map(|(pk,)| pk.clone());
+
+        let marks = vec!["?"; batch_len].join(", ");
+        let live_sql =
+            format!("SELECT CAST({pk_col} AS TEXT) FROM {tbl} WHERE {pk_col} IN ({marks})");
+        let mut live_q = sqlx::query_as::<_, (String,)>(sqlx::AssertSqlSafe(live_sql));
+        for (pk,) in &pks {
+            live_q = live_q.bind(pk);
+        }
+        let live: HashSet<String> = live_q
+            .fetch_all(&attached.pool)
+            .await?
+            .into_iter()
+            .map(|(pk,)| pk)
+            .collect();
+
+        let mut orphans: Vec<&str> = pks
+            .iter()
+            .map(|(pk,)| pk.as_str())
+            .filter(|pk| !live.contains(*pk))
+            .collect();
+
+        if !orphans.is_empty() {
+            // Skip PKs with pending local writes/deletes in `_replica_log`
+            // so an uncaptured local delete still becomes a tombstone on
+            // capture rather than having its clock silently dropped here.
+            let orphan_marks = vec!["?"; orphans.len()].join(", ");
+            let pending_sql = format!(
+                "SELECT DISTINCT pk FROM _replica_log WHERE tbl = ? AND pk IN ({orphan_marks})"
+            );
+            let mut pending_q =
+                sqlx::query_as::<_, (String,)>(sqlx::AssertSqlSafe(pending_sql)).bind(table);
+            for pk in &orphans {
+                pending_q = pending_q.bind(*pk);
+            }
+            let pending: HashSet<String> = pending_q
+                .fetch_all(&attached.pool)
+                .await?
+                .into_iter()
+                .map(|(pk,)| pk)
+                .collect();
+            if !pending.is_empty() {
+                orphans.retain(|pk| !pending.contains(*pk));
+            }
+        }
+
+        let mut deleted = 0;
+        if !orphans.is_empty() {
+            let del_marks = vec!["?"; orphans.len()].join(", ");
+            let del_sql = format!(
+                "DELETE FROM col_clock \
+                 WHERE table_name = ? \
+                   AND pk IN ({del_marks}) \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM tombstone t \
+                       WHERE t.table_name = col_clock.table_name AND t.pk = col_clock.pk \
+                   )"
+            );
+            let mut tx = self.store.pool().begin_with("BEGIN IMMEDIATE").await?;
+            let mut del_q = sqlx::query(sqlx::AssertSqlSafe(del_sql)).bind(table);
+            for pk in &orphans {
+                del_q = del_q.bind(*pk);
+            }
+            deleted = del_q.execute(&mut *tx).await?.rows_affected();
+            tx.commit().await?;
+            if deleted > 0 {
+                tracing::info!(
+                    "replica: pruned {deleted} orphaned col_clock row(s) for {table} ({} missing pk(s))",
+                    orphans.len()
+                );
+            }
+        }
+        let next = if batch_len < ORPHAN_CLOCK_BATCH {
+            None
+        } else {
+            next
+        };
+        Ok((deleted, next))
     }
 
     /// Prune orphaned `col_clock` rows across every currently attached table.
@@ -1113,51 +1172,86 @@ impl Engine {
     /// participate in `theuth/records/2` Negentropy reconciliation.
     /// Caller holds `write_lock`.
     pub(crate) async fn backfill_col_clocks_locked(&self, tables: &[&str]) -> anyhow::Result<u64> {
-        let stand_in = Hlc::stand_in().to_text();
-        let mut book: Option<sqlx::Transaction<'_, sqlx::Sqlite>> = None;
         let mut inserted = 0u64;
         for &table in tables {
             let attached = self.tables.lock().get(table).cloned();
             let Some(attached) = attached else { continue };
-            if attached.info.columns.is_empty() {
-                continue;
-            }
-            let pk_col = quote(&attached.info.pk);
-            let tbl = quote(table);
-            let pks: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT CAST({pk_col} AS TEXT) FROM {tbl}"
-            )))
-            .fetch_all(&attached.pool)
-            .await?;
-            if pks.is_empty() {
-                continue;
-            }
-            if book.is_none() {
-                book = Some(self.store.pool().begin_with("BEGIN IMMEDIATE").await?);
-            }
-            let tx = book.as_mut().expect("opened above");
-            for (pk,) in &pks {
-                for col in &attached.info.columns {
-                    inserted += sqlx::query(
-                        "INSERT OR IGNORE INTO col_clock (table_name, pk, column_name, hlc) \
-                         SELECT ?1, ?2, ?3, ?4 \
-                         WHERE NOT EXISTS ( \
-                             SELECT 1 FROM tombstone WHERE table_name = ?1 AND pk = ?2 \
-                         )",
-                    )
-                    .bind(table)
-                    .bind(pk)
-                    .bind(col)
-                    .bind(&stand_in)
-                    .execute(&mut **tx)
-                    .await?
-                    .rows_affected();
-                }
+            let pks = self.backfill_candidates(&attached, table).await?;
+            for chunk in pks.chunks(crate::engine::SETTLE_CHUNK) {
+                inserted += self.backfill_pks_locked(&attached, table, chunk).await?;
             }
         }
-        if let Some(book) = book {
-            book.commit().await?;
+        Ok(inserted)
+    }
+
+    /// The pks of `table` a backfill visits (every live row; none for a
+    /// table without data columns). No lock needed: each chunk rechecks.
+    pub(crate) async fn backfill_candidates(
+        &self,
+        attached: &Attached,
+        table: &str,
+    ) -> anyhow::Result<Vec<String>> {
+        if attached.info.columns.is_empty() {
+            return Ok(Vec::new());
         }
+        let pks: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT CAST({} AS TEXT) FROM {}",
+            quote(&attached.info.pk),
+            quote(table)
+        )))
+        .fetch_all(&attached.pool)
+        .await?;
+        Ok(pks.into_iter().map(|(pk,)| pk).collect())
+    }
+
+    /// Backfill the stand-in clocks of `pks` of `table` still live now, in
+    /// one transaction: `INSERT OR IGNORE`, never over a clock, never for a
+    /// tombstoned pk. Caller holds `write_lock`.
+    pub(crate) async fn backfill_pks_locked(
+        &self,
+        attached: &Attached,
+        table: &str,
+        pks: &[String],
+    ) -> anyhow::Result<u64> {
+        if pks.is_empty() || attached.info.columns.is_empty() {
+            return Ok(0);
+        }
+        let pk_col = quote(&attached.info.pk);
+        let marks = vec!["?"; pks.len()].join(", ");
+        let live_sql = format!(
+            "SELECT CAST({pk_col} AS TEXT) FROM {} WHERE {pk_col} IN ({marks})",
+            quote(table)
+        );
+        let mut live_q = sqlx::query_as::<_, (String,)>(sqlx::AssertSqlSafe(live_sql));
+        for pk in pks {
+            live_q = live_q.bind(pk);
+        }
+        let live: Vec<(String,)> = live_q.fetch_all(&attached.pool).await?;
+        if live.is_empty() {
+            return Ok(0);
+        }
+        let stand_in = Hlc::stand_in().to_text();
+        let mut inserted = 0u64;
+        let mut tx = self.store.pool().begin_with("BEGIN IMMEDIATE").await?;
+        for (pk,) in &live {
+            for col in &attached.info.columns {
+                inserted += sqlx::query(
+                    "INSERT OR IGNORE INTO col_clock (table_name, pk, column_name, hlc) \
+                     SELECT ?1, ?2, ?3, ?4 \
+                     WHERE NOT EXISTS ( \
+                         SELECT 1 FROM tombstone WHERE table_name = ?1 AND pk = ?2 \
+                     )",
+                )
+                .bind(table)
+                .bind(pk)
+                .bind(col)
+                .bind(&stand_in)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+            }
+        }
+        tx.commit().await?;
         Ok(inserted)
     }
 }

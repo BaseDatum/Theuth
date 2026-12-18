@@ -1661,3 +1661,259 @@ async fn a_deferred_attach_of_an_attached_table_fails() {
         .unwrap_err();
     assert!(err.to_string().contains("already attached"), "{err:#}");
 }
+
+/// Two sides for the settle tests: `a` replicates `tasks`; `b` has the same
+/// table unattached (it attaches it deferred in the test) and replicates `agents`.
+async fn settle_sides() -> (Side, Side) {
+    const T: &str =
+        "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT, state TEXT, n INTEGER, hlc TEXT)";
+    let a = side_with(T, &["tasks"]).await;
+    let b = side_with(
+        &format!("{T}; CREATE TABLE agents (id TEXT PRIMARY KEY, n INTEGER, hlc TEXT)"),
+        &["agents"],
+    )
+    .await;
+    (a, b)
+}
+
+/// Wait (at most 10 s) for a deferred attach's reconciliation.
+async fn wait_settled(h: &ReplicaHandle) {
+    tokio::time::timeout(Duration::from_secs(10), h.settled())
+        .await
+        .expect("never settled");
+}
+
+/// Everything `h` has pending, captured, then both ways.
+async fn converge(a: &Side, b: &Side, hb: &ReplicaHandle) {
+    while hb.flush().await.unwrap().is_some() {}
+    exchange(a, b).await;
+    exchange(a, b).await;
+}
+
+async fn clock_of(side: &Side, table: &str, pk: &str, col: &str) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT hlc FROM col_clock WHERE table_name = ? AND pk = ? AND column_name = ?",
+    )
+    .bind(table)
+    .bind(pk)
+    .bind(col)
+    .fetch_optional(side.engine.store.pool())
+    .await
+    .unwrap()
+}
+
+/// 254 P5 F1: a local write logged while the table settled (a plugin's start
+/// writing its rows) is captured before the parked changes are retried. Else a
+/// stale shadow clock let an older parked change win, and the old log row,
+/// captured after, shipped a value this replica no longer held: the two
+/// replicas diverged for good.
+#[tokio::test]
+async fn settle_captures_local_writes_before_retrying_parks() {
+    let (a, b) = settle_sides().await;
+    // `b` holds the row from before replication: no shadow clocks.
+    exec(
+        &b.pool,
+        "INSERT INTO tasks (id, title, state) VALUES ('t1', 'x', 'b0')",
+    )
+    .await;
+    exec(
+        &a.pool,
+        "INSERT INTO tasks (id, title, state) VALUES ('t1', 'x', 'a1')",
+    )
+    .await;
+    pump(&a, &b).await;
+    assert!(parked_count(&b).await >= 1, "parked before the attach");
+
+    let guard = b.engine.write_lock.lock().await;
+    let hb = b.engine.attach_deferred(&b.pool, &["tasks"]).await.unwrap();
+    // Written after `a`'s change, while the table settles: logged, not yet captured.
+    exec(&b.pool, "UPDATE tasks SET state = 'b2' WHERE id = 't1'").await;
+    drop(guard);
+    wait_settled(&hb).await;
+
+    converge(&a, &b, &hb).await;
+    assert_eq!(rows(&a.pool).await, rows(&b.pool).await, "converged");
+    assert_eq!(
+        rows(&b.pool).await[0].2.as_deref(),
+        Some("b2"),
+        "the newer local write wins"
+    );
+    assert_eq!(
+        clock_of(&a, "tasks", "t1", "state").await,
+        clock_of(&b, "tasks", "t1", "state").await,
+        "same clock both sides"
+    );
+}
+
+/// 254 P5 F2: a skewed batch for a settling table that becomes ready is
+/// applied by the settle (the table is settled before the skew retry), not
+/// parked again where nothing retries it until another batch touches the table.
+#[tokio::test]
+async fn a_skewed_change_for_a_settling_table_lands_in_its_settle() {
+    let (a, b) = settle_sides().await;
+    a.engine.advance_now(Duration::from_secs(10 * 60));
+    let guard = b.engine.write_lock.lock().await;
+    let hb = b.engine.attach_deferred(&b.pool, &["tasks"]).await.unwrap();
+    exec(
+        &a.pool,
+        "INSERT INTO tasks (id, title, state) VALUES ('t1', 'x', 'todo')",
+    )
+    .await;
+    let batch = a.handle.flush().await.unwrap().expect("a's batch");
+    b.engine.apply_locked(&batch).await.unwrap();
+    assert_eq!(skewed_count(&b).await, 1, "parked as skewed");
+    // `b`'s clock catches up: the batch is ready when the settle retries it.
+    b.engine.advance_now(Duration::from_secs(10 * 60));
+    drop(guard);
+    wait_settled(&hb).await;
+    assert_eq!(skewed_count(&b).await, 0);
+    assert_eq!(parked_count(&b).await, 0, "not parked again");
+    assert_eq!(rows(&b.pool).await.len(), 1, "the row landed");
+}
+
+/// 254 P5 F3: what a settle applies reaches the feed (`seq` 0, the parked
+/// entry's origin) before [`ReplicaHandle::settled`] returns, so start-time
+/// readers that waited for it, and feed watchers, see it.
+#[tokio::test]
+async fn settle_publishes_what_it_applied() {
+    let (a, b) = settle_sides().await;
+    exec(
+        &a.pool,
+        "INSERT INTO tasks (id, title, state) VALUES ('t1', 'x', 'todo')",
+    )
+    .await;
+    pump(&a, &b).await;
+    assert!(parked_count(&b).await >= 1);
+    let mut rx = b.engine.subscribe();
+    let hb = b.engine.attach_deferred(&b.pool, &["tasks"]).await.unwrap();
+    wait_settled(&hb).await;
+    assert!(hb.is_settled());
+    let mut found = false;
+    while let Ok(batch) = rx.try_recv() {
+        if batch.seq == 0
+            && batch.origin == *a.engine.origin()
+            && batch
+                .changes
+                .iter()
+                .any(|c| c.table == "tasks" && c.pk == "t1")
+        {
+            found = true;
+        }
+    }
+    assert!(found, "the parked insert was published once it landed");
+}
+
+/// 254 P5 F4: a settle that panics still settles its tables (they no longer
+/// park), leaves nothing settling, and wakes `settled()` waiters.
+#[tokio::test]
+async fn a_panicking_settle_still_settles() {
+    let (_a, b) = settle_sides().await;
+    b.engine
+        .settle_panics
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let hb = b.engine.attach_deferred(&b.pool, &["tasks"]).await.unwrap();
+    wait_settled(&hb).await;
+    assert!(b.engine.settled("tasks").is_some(), "settled");
+    assert!(b.engine.settling_tables().is_empty(), "nothing settling");
+    let stats = b.engine.stats().await.unwrap();
+    assert_eq!((stats.settling_tables, stats.settling_ms), (0, 0));
+    // The write lock was released by the unwind: a capture goes through.
+    exec(
+        &b.pool,
+        "INSERT INTO tasks (id, title, state) VALUES ('t2', 'y', 'todo')",
+    )
+    .await;
+    assert!(hb.flush().await.unwrap().is_some());
+}
+
+/// 254 P5 F7: a duplicate deferred attach fails without touching the first
+/// one's settling state; stats report the settling tables meanwhile.
+#[tokio::test]
+async fn a_failed_duplicate_deferred_attach_keeps_the_settling_state() {
+    let (_a, b) = settle_sides().await;
+    let guard = b.engine.write_lock.lock().await;
+    let hb = b.engine.attach_deferred(&b.pool, &["tasks"]).await.unwrap();
+    let err = b
+        .engine
+        .attach_deferred(&b.pool, &["tasks"])
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("already attached"), "{err:#}");
+    assert!(b.engine.is_settling("tasks"), "still settling");
+    assert_eq!(
+        b.engine
+            .settling_tables()
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect::<Vec<_>>(),
+        ["tasks"]
+    );
+    assert_eq!(b.engine.stats().await.unwrap().settling_tables, 1);
+    assert!(!hb.is_settled());
+    drop(guard);
+    wait_settled(&hb).await;
+    assert!(!b.engine.is_settling("tasks"));
+}
+
+/// 254 P5 F6: the replica actor answers a deferred attach while a plain
+/// attach waits for `write_lock` (held here as a settle would): attaches run
+/// off the mailbox.
+#[tokio::test]
+async fn the_actor_answers_a_deferred_attach_while_write_lock_is_held() {
+    use kameo::actor::Spawn as _;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(&dir.path().join("replica.sqlite"))
+        .await
+        .unwrap();
+    let rt = runtime::Runtime::new(Default::default(), dir.path().to_path_buf());
+    let actor = crate::Replica::spawn(crate::Replica {
+        rt,
+        engine: engine.clone(),
+        transport: None,
+    });
+    let p1 = open_pool(&dir.path().join("one.sqlite")).await;
+    exec(
+        &p1,
+        "CREATE TABLE xs (id TEXT PRIMARY KEY, v TEXT, hlc TEXT)",
+    )
+    .await;
+    let p2 = open_pool(&dir.path().join("two.sqlite")).await;
+    exec(
+        &p2,
+        "CREATE TABLE ys (id TEXT PRIMARY KEY, v TEXT, hlc TEXT)",
+    )
+    .await;
+
+    let guard = engine.write_lock.lock().await;
+    let plain = {
+        let actor = actor.clone();
+        tokio::spawn(async move {
+            actor
+                .ask(crate::Attach {
+                    pool: p1,
+                    tables: vec!["xs".into()],
+                })
+                .await
+                .is_ok()
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let started = std::time::Instant::now();
+    let deferred = tokio::time::timeout(
+        Duration::from_secs(1),
+        actor.ask(crate::AttachDeferred {
+            pool: p2,
+            tables: vec!["ys".into()],
+        }),
+    )
+    .await
+    .expect("the actor is blocked behind the plain attach");
+    assert!(deferred.is_ok(), "deferred attach failed");
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(
+        !plain.is_finished(),
+        "the plain attach still waits for the lock"
+    );
+    drop(guard);
+    assert!(plain.await.unwrap(), "the plain attach completes");
+}

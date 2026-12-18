@@ -152,9 +152,9 @@ pub(crate) async fn build_state(engine: &Engine) -> anyhow::Result<ReconcileStat
     let attached_names: HashSet<String> = engine
         .tables
         .lock()
-        .iter()
-        .filter(|(_, a)| a.settled.load(std::sync::atomic::Ordering::Relaxed))
-        .map(|(t, _)| t.clone())
+        .keys()
+        .filter(|t| !engine.is_settling(t))
+        .cloned()
         .collect();
 
     let mut tx = engine.store.pool().begin().await?;

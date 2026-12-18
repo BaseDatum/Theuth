@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 use kameo::actor::{ActorRef, Spawn};
 use kameo::message::{Context, Message};
+use kameo::reply::DelegatedReply;
 use runtime::Runtime;
 use sqlx::SqlitePool;
 
@@ -236,43 +237,90 @@ impl Message<RegisterColumnMerge> for Replica {
     }
 }
 
-impl Message<Attach> for Replica {
-    type Reply = Result<ReplicaHandle, String>;
+// 254 P5 F6: attaches run off the mailbox. `attach` (and `mirror`) wait for
+// `write_lock`, which a deferred attach's reconciliation holds at times; awaited
+// in the handler, one plain attach queued behind it blocked every later
+// message — another plugin's `AttachDeferred` included — for its whole run.
 
-    async fn handle(&mut self, m: Attach, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        let tables: Vec<&str> = m.tables.iter().map(String::as_str).collect();
-        self.engine
-            .attach(&m.pool, &tables)
-            .await
-            .map_err(|e| format!("{e:#}"))
+impl Message<Attach> for Replica {
+    type Reply = DelegatedReply<Result<ReplicaHandle, String>>;
+
+    async fn handle(&mut self, m: Attach, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let engine = self.engine.clone();
+        tokio::spawn(async move {
+            let tables: Vec<&str> = m.tables.iter().map(String::as_str).collect();
+            tx.send(
+                engine
+                    .attach(&m.pool, &tables)
+                    .await
+                    .map_err(|e| format!("{e:#}")),
+            );
+        });
+        reply
     }
 }
 
 impl Message<AttachDeferred> for Replica {
-    type Reply = Result<ReplicaHandle, String>;
+    type Reply = DelegatedReply<Result<ReplicaHandle, String>>;
 
     async fn handle(
         &mut self,
         m: AttachDeferred,
-        _: &mut Context<Self, Self::Reply>,
+        ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        let tables: Vec<&str> = m.tables.iter().map(String::as_str).collect();
-        self.engine
-            .attach_deferred(&m.pool, &tables)
-            .await
-            .map_err(|e| format!("{e:#}"))
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let engine = self.engine.clone();
+        tokio::spawn(async move {
+            let tables: Vec<&str> = m.tables.iter().map(String::as_str).collect();
+            tx.send(
+                engine
+                    .attach_deferred(&m.pool, &tables)
+                    .await
+                    .map_err(|e| format!("{e:#}")),
+            );
+        });
+        reply
     }
 }
 
 impl Message<Mirror> for Replica {
-    type Reply = Result<ReplicaHandle, String>;
+    type Reply = DelegatedReply<Result<ReplicaHandle, String>>;
 
-    async fn handle(&mut self, m: Mirror, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.engine
-            .mirror(&m.pool, &m.dir, &m.table, m.policy)
-            .await
-            .map_err(|e| format!("{e:#}"))
+    async fn handle(&mut self, m: Mirror, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let engine = self.engine.clone();
+        tokio::spawn(async move {
+            tx.send(
+                engine
+                    .mirror(&m.pool, &m.dir, &m.table, m.policy)
+                    .await
+                    .map_err(|e| format!("{e:#}")),
+            );
+        });
+        reply
     }
+}
+
+/// `ask` → the actor's [`Engine`] (tests and diagnostics: hold its `write_lock`, read
+/// [`Engine::settling_tables`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GetEngine;
+
+impl Message<GetEngine> for Replica {
+    type Reply = Arc<Engine>;
+
+    async fn handle(&mut self, _: GetEngine, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.engine.clone()
+    }
+}
+
+/// The running replica plugin's engine; `None` before it started.
+pub async fn engine() -> Option<Arc<Engine>> {
+    actor()?.ask(GetEngine).await.ok()
 }
 
 /// The plugin: opens `replica.sqlite`, spawns [`Replica`] as [`REPLICA_ACTOR`].

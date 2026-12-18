@@ -61,6 +61,10 @@ pub(crate) const RECORDS2_OUTBOX_MAX_ROWS_PER_ORIGIN: u64 = 512;
 pub(crate) const RECORDS2_OUTBOX_MAX_BYTES_PER_ORIGIN: u64 = 2 * 1024 * 1024;
 /// Minimum interval between triggered `theuth/records/2` resyncs per peer.
 pub(crate) const RESYNC_MIN_INTERVAL: Duration = Duration::from_secs(30);
+/// 254 P5: primary keys per `write_lock` hold in a deferred attach's orphan prune and backfill.
+pub(crate) const SETTLE_CHUNK: usize = 500;
+/// 254 P5: a deferred attach's reconciliation still running after this is warned about.
+const SETTLE_WARN_AFTER: Duration = Duration::from_secs(120);
 
 /// Replication counters (69 audit): every path that could echo or storm has a
 /// number that would show it; `mesh_status.replica` reports them. All but
@@ -106,6 +110,14 @@ pub struct Stats {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub reconciled_received: u64,
+    /// 254 P5: tables whose deferred attach is still reconciling in the background.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub settling_tables: u64,
+    /// 254 P5: how long the oldest of [`Self::settling_tables`] has been reconciling (ms; 0 = none).
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub settling_ms: u64,
 }
 
 #[derive(Default)]
@@ -132,6 +144,43 @@ struct Recent {
 /// The engine that syncs over the mesh ([`Engine::register_transport`] sets
 /// it): what the process-wide [`stats`] reads.
 static MESH_ENGINE: Mutex<Option<Weak<Engine>>> = Mutex::new(None);
+
+/// 254 P5: the mesh's engine has tables whose deferred attach is still
+/// reconciling ([`crate::sync::caught_up_with`]). `false` without a mesh engine:
+/// no stream runs before the mesh registers its transport.
+pub(crate) fn mesh_engine_settling() -> bool {
+    MESH_ENGINE
+        .lock()
+        .as_ref()
+        .and_then(Weak::upgrade)
+        .is_some_and(|e| !e.settling.lock().is_empty())
+}
+
+/// F4: settles a deferred attach's tables when its background task ends
+/// without finishing — a panic or a cancelled task — so they do not park
+/// their remote changes for good.
+struct SettleGuard {
+    engine: Arc<Engine>,
+    tables: Arc<[String]>,
+    started: std::time::Instant,
+    finished: bool,
+    /// The 120 s "still settling" warning, cancelled when the run ends.
+    watchdog: tokio::task::AbortHandle,
+}
+
+impl Drop for SettleGuard {
+    fn drop(&mut self) {
+        self.watchdog.abort();
+        if !self.finished {
+            tracing::error!(
+                ms = self.started.elapsed().as_millis() as u64,
+                "replica: settling {:?} ended early (panicked or cancelled); marking them settled",
+                self.tables
+            );
+        }
+        self.engine.finish_settle(&self.tables);
+    }
+}
 
 /// Counters of the engine on the mesh; `None` before the replica plugin is
 /// up and the mesh has registered its transport.
@@ -304,6 +353,14 @@ pub struct Engine {
     pub(crate) resync_last_ms: Mutex<HashMap<PeerId, u64>>,
     /// Per-`(table, column)` custom merge policies overriding default LWW.
     pub(crate) column_merges: Mutex<HashMap<(String, String), Arc<dyn ColumnMerge>>>,
+    /// 254 P5: tables of [`Engine::attach_deferred`] whose background
+    /// reconciliation has not finished, with when it started. Per engine (F8).
+    pub(crate) settling: Mutex<HashMap<String, std::time::Instant>>,
+    /// Bumped each time tables finish settling; [`ReplicaHandle::settled`] waits on it.
+    settle_gen: tokio::sync::watch::Sender<u64>,
+    /// Test hook: the next deferred settle panics (F4).
+    #[cfg(test)]
+    pub(crate) settle_panics: AtomicBool,
 }
 
 impl Engine {
@@ -365,6 +422,10 @@ impl Engine {
             repair_park_seq: AtomicU64::new(repair_park_seq),
             resync_last_ms: Mutex::new(HashMap::new()),
             column_merges: Mutex::new(HashMap::new()),
+            settling: Mutex::new(HashMap::new()),
+            settle_gen: tokio::sync::watch::channel(0).0,
+            #[cfg(test)]
+            settle_panics: AtomicBool::new(false),
         }))
     }
 
@@ -474,7 +535,14 @@ impl Engine {
         let guard = self.write_lock.lock().await;
         self.register(pool, &infos, true)?;
         let names: Vec<&str> = infos.iter().map(|(t, _)| t.as_str()).collect();
-        self.settle_locked(&names).await?;
+        self.settle_parked_locked(&names).await;
+        self.settle_stash_and_skew_locked(&names).await;
+        if let Err(e) = self.prune_orphan_col_clocks_locked(&names).await {
+            tracing::warn!("replica: prune orphan col_clock {names:?}: {e:#}");
+        }
+        if let Err(e) = self.backfill_col_clocks_locked(&names).await {
+            tracing::warn!("replica: backfill col_clock {names:?}: {e:#}");
+        }
         crate::sync::attached(&names);
         drop(guard);
         let names: Arc<[String]> = infos.into_iter().map(|(t, _)| t).collect();
@@ -486,40 +554,63 @@ impl Engine {
     /// shape check, the capture triggers and the registration happen here (a
     /// few ms per table); the parked-change retry, stash replay, skew retry,
     /// orphan prune and col_clock backfill — seconds to a minute on a large
-    /// data dir — run in a background task under `write_lock`.
+    /// data dir — run in a background task.
     ///
     /// 182's ordering holds through a per-table settle flag rather than the
     /// lock: until the task has retried the tables' parked changes, a batch or
     /// repair touching them is parked exactly as for an unattached table
-    /// ([`Self::settled`]), and the task retries those parks too, under the same
-    /// `write_lock` that then marks the tables settled. `records/2` state leaves
-    /// unsettled tables out, and [`crate::sync::caught_up_with`] stays `false`
-    /// until they settle. Local writes are captured from the start.
+    /// ([`Self::settled`]). The task captures the tables' pending local writes,
+    /// retries those parks and marks the tables settled under one `write_lock`
+    /// hold; the stash replay and the skew retry each take it again (they apply
+    /// to the now settled tables), and the orphan prune and the backfill take it
+    /// per chunk of [`SETTLE_CHUNK`] pks, so other writers interleave.
+    /// Until the whole run ends the tables count as settling
+    /// ([`Self::settling_tables`]): `records/2` state leaves them out,
+    /// [`crate::sync::caught_up_with`] stays `false` and
+    /// [`ReplicaHandle::settled`] waits. Local writes are captured from the start.
     pub async fn attach_deferred(
         self: &Arc<Self>,
         pool: &SqlitePool,
         tables: &[&str],
     ) -> anyhow::Result<ReplicaHandle> {
         let infos = self.prepare_attach(pool, tables).await?;
+        // F7: settling is recorded by `register`, after it succeeded — a
+        // failed duplicate attach leaves another attach's settling state alone.
+        self.register(pool, &infos, false)?;
         let names: Arc<[String]> = infos.iter().map(|(t, _)| t.clone()).collect();
-        crate::sync::settling(&names);
-        if let Err(e) = self.register(pool, &infos, false) {
-            crate::sync::settle_failed(&names);
-            return Err(e);
-        }
         let this = self.clone();
         let task_names = names.clone();
         tokio::spawn(async move {
             let started = std::time::Instant::now();
-            {
-                let _guard = this.write_lock.lock().await;
-                let refs: Vec<&str> = task_names.iter().map(String::as_str).collect();
-                if let Err(e) = this.settle_locked(&refs).await {
-                    tracing::warn!("replica: settle {task_names:?}: {e:#}");
-                }
-                this.mark_settled(&task_names);
-                crate::sync::attached(&refs);
-            }
+            let _phase = platform::startup::scope(
+                &format!(
+                    "replica:settle:{}",
+                    task_names.first().map_or("", String::as_str)
+                ),
+                "Settling replicated tables",
+            );
+            let watchdog = {
+                let names = task_names.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(SETTLE_WARN_AFTER).await;
+                    tracing::warn!(
+                        "replica: {names:?} still settling after {} s",
+                        SETTLE_WARN_AFTER.as_secs()
+                    );
+                })
+            };
+            // F4: a panic (or a cancelled task) must not leave the tables
+            // parking their remote changes for good: the guard settles them.
+            let mut guard = SettleGuard {
+                engine: this.clone(),
+                tables: task_names.clone(),
+                started,
+                finished: false,
+                watchdog: watchdog.abort_handle(),
+            };
+            this.settle_deferred(&task_names).await;
+            guard.finished = true;
+            drop(guard);
             tracing::info!(
                 ms = started.elapsed().as_millis() as u64,
                 "replica: {task_names:?} settled"
@@ -527,6 +618,139 @@ impl Engine {
             this.after_attach(&task_names).await;
         });
         Ok(self.start_polling(pool, names))
+    }
+
+    /// The background half of [`Self::attach_deferred`].
+    async fn settle_deferred(&self, names: &[String]) {
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        {
+            let _guard = self.write_lock.lock().await;
+            #[cfg(test)]
+            if self.settle_panics.load(Relaxed) {
+                panic!("replica test: settle panics");
+            }
+            self.settle_parked_locked(&refs).await;
+            // F2: settled before the stash replay and the skew retry, so what
+            // they apply to these tables lands instead of parking again.
+            self.mark_settled(names);
+        }
+        {
+            let _guard = self.write_lock.lock().await;
+            self.settle_stash_and_skew_locked(&refs).await;
+        }
+        for &table in &refs {
+            self.prune_orphans_chunked(table).await;
+            self.backfill_chunked(table).await;
+        }
+        self.finish_settle(names);
+    }
+
+    /// F1, 180 D1b: capture the tables' pending local writes, then retry
+    /// their parked changes (a migration may have fixed what broke them) and
+    /// re-announce the rows whose delete lost. Problems are logged, never
+    /// returned: the rest of the reconciliation runs regardless (F5). Caller
+    /// holds `write_lock`.
+    async fn settle_parked_locked(&self, tables: &[&str]) {
+        // Local writes logged while the table was unsettled (a plugin's start
+        // writing its rows) happened before the parked changes are applied
+        // here: stamp them first, as `apply_locked` does, so a stale shadow
+        // clock does not let an older parked change win and the old log row's
+        // capture then ship a value this replica no longer holds.
+        for &table in tables {
+            let attached = self.tables.lock().get(table).cloned();
+            let Some(attached) = attached else { continue };
+            loop {
+                match self
+                    .capture_locked(&attached.pool, &[table.to_owned()])
+                    .await
+                {
+                    Ok(Some(_)) => {}
+                    Ok(None) => break,
+                    Err(e) => {
+                        tracing::warn!("replica: capture before settling {table}: {e:#}");
+                        break;
+                    }
+                }
+            }
+        }
+        match self.retry_parked_locked(tables).await {
+            Ok((again, _)) => {
+                for (attached, table, pk) in again {
+                    match self
+                        .row_as_changes(&attached, &table, &pk, &crate::Hlc::stand_in())
+                        .await
+                    {
+                        Ok(changes) if !changes.is_empty() => {
+                            if let Err(e) = self.emit_locked(changes).await {
+                                tracing::warn!("replica: re-announce {table} pk {pk}: {e:#}");
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!("replica: re-announce {table} pk {pk}: {e:#}"),
+                    }
+                }
+            }
+            Err(e) => tracing::warn!("replica: retry parked {tables:?}: {e:#}"),
+        }
+    }
+
+    /// The stash replay and the skew retry of an attach. Caller holds `write_lock`.
+    async fn settle_stash_and_skew_locked(&self, tables: &[&str]) {
+        if let Err(e) = self.replay_stash_locked(tables).await {
+            tracing::warn!("replica: replay stash {tables:?}: {e:#}");
+        }
+        if let Err(e) = self.retry_skewed_locked().await {
+            tracing::warn!("replica: retry skewed: {e:#}");
+        }
+    }
+
+    /// The orphan `col_clock` prune of `table`, taking `write_lock` per batch.
+    async fn prune_orphans_chunked(&self, table: &str) {
+        let mut cursor: Option<String> = None;
+        loop {
+            let step = {
+                let _guard = self.write_lock.lock().await;
+                let attached = self.tables.lock().get(table).cloned();
+                let Some(attached) = attached else { return };
+                self.prune_orphan_chunk_locked(&attached, table, cursor.as_deref())
+                    .await
+            };
+            match step {
+                Ok((_, Some(next))) => cursor = Some(next),
+                Ok((_, None)) => return,
+                Err(e) => {
+                    tracing::warn!("replica: prune orphan col_clock {table}: {e:#}");
+                    return;
+                }
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// The `col_clock` backfill of `table`, taking `write_lock` per chunk of
+    /// [`SETTLE_CHUNK`] pks (`INSERT OR IGNORE`: a clock written between two
+    /// chunks is never overwritten).
+    async fn backfill_chunked(&self, table: &str) {
+        let attached = self.tables.lock().get(table).cloned();
+        let Some(attached) = attached else { return };
+        let pks = match self.backfill_candidates(&attached, table).await {
+            Ok(pks) => pks,
+            Err(e) => {
+                tracing::warn!("replica: backfill col_clock {table}: {e:#}");
+                return;
+            }
+        };
+        for chunk in pks.chunks(SETTLE_CHUNK) {
+            let r = {
+                let _guard = self.write_lock.lock().await;
+                self.backfill_pks_locked(&attached, table, chunk).await
+            };
+            if let Err(e) = r {
+                tracing::warn!("replica: backfill col_clock {table}: {e:#}");
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
     }
 
     /// Shape check and capture triggers of `tables` (no lock held).
@@ -548,7 +772,8 @@ impl Engine {
         Ok(infos)
     }
 
-    /// Insert `infos` into the attached map, all or none.
+    /// Insert `infos` into the attached map, all or none; unsettled ones are
+    /// recorded as settling (254 P5) under the same map lock.
     fn register(
         &self,
         pool: &SqlitePool,
@@ -558,6 +783,13 @@ impl Engine {
         let mut map = self.tables.lock();
         for (t, _) in infos {
             anyhow::ensure!(!map.contains_key(t), "table {t}: already attached");
+        }
+        if !settled {
+            let now = std::time::Instant::now();
+            let mut settling = self.settling.lock();
+            for (t, _) in infos {
+                settling.insert(t.clone(), now);
+            }
         }
         for (t, info) in infos {
             map.insert(
@@ -582,7 +814,7 @@ impl Engine {
             .cloned()
     }
 
-    /// Mark `tables` settled. Caller holds `write_lock`, after their parks were retried.
+    /// Mark `tables` settled: remote changes apply to them from now on.
     fn mark_settled(&self, tables: &[String]) {
         let map = self.tables.lock();
         for t in tables {
@@ -592,37 +824,38 @@ impl Engine {
         }
     }
 
-    /// 180 D1b and the rest of attach's reconciliation for `tables`. Caller
-    /// holds `write_lock`.
-    async fn settle_locked(&self, tables: &[&str]) -> anyhow::Result<()> {
-        // 180 D1b: changes parked before a restart (a migration may have
-        // fixed what broke them) get their retry as the table comes back.
-        match self.retry_parked_locked(tables).await {
-            Ok((again, _)) => {
-                for (attached, table, pk) in again {
-                    let changes = self
-                        .row_as_changes(&attached, &table, &pk, &crate::Hlc::stand_in())
-                        .await?;
-                    if !changes.is_empty() {
-                        self.emit_locked(changes).await?;
-                    }
-                }
+    /// The background reconciliation of `tables` is over (or died): settled,
+    /// no longer settling, [`ReplicaHandle::settled`] waiters woken. Idempotent.
+    fn finish_settle(&self, tables: &[String]) {
+        self.mark_settled(tables);
+        let refs: Vec<&str> = tables.iter().map(String::as_str).collect();
+        crate::sync::attached(&refs);
+        {
+            let mut settling = self.settling.lock();
+            for t in tables {
+                settling.remove(t);
             }
-            Err(e) => tracing::warn!("replica: retry parked {tables:?}: {e:#}"),
         }
-        if let Err(e) = self.replay_stash_locked(tables).await {
-            tracing::warn!("replica: replay stash {tables:?}: {e:#}");
-        }
-        if let Err(e) = self.retry_skewed_locked().await {
-            tracing::warn!("replica: retry skewed: {e:#}");
-        }
-        if let Err(e) = self.prune_orphan_col_clocks_locked(tables).await {
-            tracing::warn!("replica: prune orphan col_clock {tables:?}: {e:#}");
-        }
-        if let Err(e) = self.backfill_col_clocks_locked(tables).await {
-            tracing::warn!("replica: backfill col_clock {tables:?}: {e:#}");
-        }
-        Ok(())
+        self.settle_gen.send_modify(|g| *g += 1);
+    }
+
+    /// `table` was attached with [`Self::attach_deferred`] and its background
+    /// reconciliation has not finished.
+    pub(crate) fn is_settling(&self, table: &str) -> bool {
+        self.settling.lock().contains_key(table)
+    }
+
+    /// 254 P5: tables whose deferred reconciliation runs now, with how long it
+    /// has run (ms), by name.
+    pub fn settling_tables(&self) -> Vec<(String, u64)> {
+        let mut v: Vec<(String, u64)> = self
+            .settling
+            .lock()
+            .iter()
+            .map(|(t, since)| (t.clone(), since.elapsed().as_millis() as u64))
+            .collect();
+        v.sort();
+        v
     }
 
     /// After the reconciliation, without `write_lock`: a late attach with
@@ -748,6 +981,7 @@ impl Engine {
 
     /// Counters plus the outbox size.
     pub async fn stats(&self) -> anyhow::Result<Stats> {
+        let settling = self.settling_tables();
         let outbox_rows: i64 = sqlx::query("SELECT COUNT(*) FROM outbox")
             .fetch_one(self.store.pool())
             .await?
@@ -761,6 +995,8 @@ impl Engine {
             skewed: self.counters.skewed.load(Relaxed),
             reconciled_sent: self.counters.reconciled_sent.load(Relaxed),
             reconciled_received: self.counters.reconciled_received.load(Relaxed),
+            settling_tables: settling.len() as u64,
+            settling_ms: settling.iter().map(|(_, ms)| *ms).max().unwrap_or(0),
         })
     }
 
@@ -1415,6 +1651,28 @@ impl ReplicaHandle {
     /// This replica's origin id (the `origin` of batches written here).
     pub fn origin(&self) -> &PeerId {
         &self.engine.origin
+    }
+
+    /// 254 P5: wait until these tables' reconciliation is over — at once for
+    /// [`Engine::attach`], when the background task of
+    /// [`Engine::attach_deferred`] ends otherwise (its parked changes applied
+    /// and published on the feed). For start-time one-shot readers that must
+    /// see what peers wrote while this engine was down.
+    pub async fn settled(&self) {
+        let mut rx = self.engine.settle_gen.subscribe();
+        loop {
+            if !self.tables.iter().any(|t| self.engine.is_settling(t)) {
+                return;
+            }
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Whether these tables' reconciliation is over ([`Self::settled`] would return at once).
+    pub fn is_settled(&self) -> bool {
+        !self.tables.iter().any(|t| self.engine.is_settling(t))
     }
 
     /// A fresh HLC at least `wall_ms`, in text form for an `hlc` column.
