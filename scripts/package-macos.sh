@@ -20,7 +20,13 @@
 #
 # Arm64-only: built on/for the host. Universal binaries are out of scope.
 #
+# Stages (THEUTH_PACKAGE_STAGE; design 253 row 1.6 — CI compiles in one job and signs/notarizes in another):
+#   all    (default) steps 1-5, as `just package-macos` always did
+#   build  steps 1-3 only: compile, stage the sidecar, tauri build, assemble theuth.app — unsigned, no DMG
+#   sign   steps 4-5 only: sign an already assembled $APP and build the DMG (no cargo, no bun)
+#
 # Env:
+#   THEUTH_PACKAGE_STAGE        all | build | sign (default all)
 #   THEUTH_SIGN_IDENTITY        codesign identity (default: "-" ad-hoc)
 #   THEUTH_SKIP_BUN_INSTALL=1   skip `bun install` (desktop UI)
 #   THEUTH_SKIP_TS_BINDINGS=1   skip `just ts-desktop` (bindings pre-populated in crates/desktop/ui/src/rpc/bindings)
@@ -70,6 +76,22 @@ check_sidecar() {
   out="$("$1" --version 2>&1)" || { echo "error: $1 --version failed: $out" >&2; exit 1; }
   [[ "$out" == t\ * ]] || { echo "error: $1 --version printed '$out', expected 't <version>'" >&2; exit 1; }
 }
+
+STAGE="${THEUTH_PACKAGE_STAGE:-all}"
+case "$STAGE" in
+  all | build | sign) ;;
+  *) echo "error: THEUTH_PACKAGE_STAGE must be all, build or sign (got '$STAGE')" >&2; exit 1 ;;
+esac
+
+# Steps 1-3 (compile and assemble) run in the `all` and `build` stages; `sign` starts from an assembled $APP.
+if [[ "$STAGE" == "sign" ]]; then
+  echo "==> [1-3/5] skipped (THEUTH_PACKAGE_STAGE=sign): signing the assembled $APP"
+  [[ -d "$APP" ]] || { echo "error: THEUTH_PACKAGE_STAGE=sign but $APP does not exist" >&2; exit 1; }
+  [[ -x "$APP/Contents/MacOS/t" ]] || { echo "error: sidecar missing at $APP/Contents/MacOS/t" >&2; exit 1; }
+  [[ -x "$APP/Contents/MacOS/theuth-desktop" ]] || { echo "error: app binary missing at $APP/Contents/MacOS/theuth-desktop" >&2; exit 1; }
+  [[ -x "$APP/Contents/MacOS/$HELPER" ]] || { echo "error: $HELPER missing in $APP/Contents/MacOS" >&2; exit 1; }
+  [[ -f "$APP/Contents/Frameworks/libonnxruntime.dylib" ]] || { echo "error: libonnxruntime.dylib missing in $APP/Contents/Frameworks" >&2; exit 1; }
+else
 
 if [[ "${THEUTH_SKIP_TS_BINDINGS:-0}" == "1" ]]; then
   echo "==> [1/5] TypeScript bindings (skipped: THEUTH_SKIP_TS_BINDINGS=1)"
@@ -149,6 +171,14 @@ if [[ -d "$COMPANION_SRC" ]]; then
   ditto "$COMPANION_SRC" "$COMPANION_DST"
 else
   echo "==> [3/5] no $COMPANION_SRC; packaging without the companion"
+fi
+
+fi # end of steps 1-3 (STAGE != sign)
+
+if [[ "$STAGE" == "build" ]]; then
+  echo
+  echo "done (THEUTH_PACKAGE_STAGE=build): $APP assembled, not signed; THEUTH_PACKAGE_STAGE=sign signs it and builds the DMG"
+  exit 0
 fi
 
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
