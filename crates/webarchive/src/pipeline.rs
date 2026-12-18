@@ -188,7 +188,7 @@ impl CaptureBlobs {
     #[must_use]
     pub fn all_files(&self) -> Vec<(&str, &[u8])> {
         let mut out = Vec::new();
-        for slot in [
+        for (name, bytes, _) in [
             &self.reader_md,
             &self.reader_html,
             &self.page_html,
@@ -196,10 +196,11 @@ impl CaptureBlobs {
             &self.thumb,
             &self.pdf,
             &self.image,
-        ] {
-            if let Some((name, bytes, _)) = slot {
-                out.push((name.as_str(), bytes.as_slice()));
-            }
+        ]
+        .into_iter()
+        .flatten()
+        {
+            out.push((name.as_str(), bytes.as_slice()));
         }
         out
     }
@@ -285,12 +286,11 @@ fn detect_paywall(html: &str) -> Option<String> {
     fn json_ld_paywalled(v: &serde_json::Value) -> bool {
         match v {
             serde_json::Value::Object(map) => {
-                if let Some(acc) = map.get("isAccessibleForFree") {
-                    if acc == &serde_json::Value::Bool(false)
-                        || acc.as_str().is_some_and(|s| s.eq_ignore_ascii_case("false"))
-                    {
-                        return true;
-                    }
+                if let Some(acc) = map.get("isAccessibleForFree")
+                    && (acc == &serde_json::Value::Bool(false)
+                        || acc.as_str().is_some_and(|s| s.eq_ignore_ascii_case("false")))
+                {
+                    return true;
                 }
                 map.values().any(json_ld_paywalled)
             }

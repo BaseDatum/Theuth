@@ -40,10 +40,11 @@ static CAPTURE_SEMAPHORE: LazyLock<Arc<Semaphore>> =
 static HOST_LOCKS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+type InFlightSender = broadcast::Sender<Result<CaptureSummary, String>>;
+type InFlightMap = HashMap<String, InFlightSender>;
+
 /// In-flight captures keyed by `url_key` so concurrent captures of the same URL join one job (252 §6.3).
-static IN_FLIGHT: LazyLock<
-    Mutex<HashMap<String, broadcast::Sender<Result<CaptureSummary, String>>>>,
-> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static IN_FLIGHT: LazyLock<Mutex<InFlightMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn host_lock(host: &str) -> Arc<tokio::sync::Mutex<()>> {
     HOST_LOCKS
@@ -716,8 +717,8 @@ async fn run_capture_leader(
     {
         opts.credentialed = true;
         opts.cookie_policy = AssetCookiePolicy::for_site(site, header);
-        if let CaptureInput::Url { url, .. } = input {
-            if let Ok(Ok(retried)) = tokio::time::timeout(
+        if let CaptureInput::Url { url, .. } = input
+            && let Ok(Ok(retried)) = tokio::time::timeout(
                 Duration::from_secs(60),
                 capture_page(
                     CaptureInput::Url {
@@ -729,9 +730,8 @@ async fn run_capture_leader(
                 ),
             )
             .await
-            {
-                output = retried;
-            }
+        {
+            output = retried;
         }
     }
 
@@ -2016,20 +2016,22 @@ mod tests {
         let page_blob = format!("{}.html", &page_sha[..16]);
         blobs.page_html = Some((page_blob.clone(), page_bytes.clone(), page_sha.clone()));
 
-        let mut formats = Formats::default();
-        formats.reader_md = webarchive::FormatEntry {
-            status: FormatStatus::ok(),
-            blob: Some(md_blob),
-            bytes: Some(md_bytes.len() as u64),
-            sha256: Some(md_sha),
-            ..Default::default()
-        };
-        formats.page_html = webarchive::FormatEntry {
-            status: FormatStatus::ok(),
-            blob: Some(page_blob),
-            bytes: Some(page_bytes.len() as u64),
-            sha256: Some(page_sha),
-            ..Default::default()
+        let formats = Formats {
+            reader_md: webarchive::FormatEntry {
+                status: FormatStatus::ok(),
+                blob: Some(md_blob),
+                bytes: Some(md_bytes.len() as u64),
+                sha256: Some(md_sha),
+                ..Default::default()
+            },
+            page_html: webarchive::FormatEntry {
+                status: FormatStatus::ok(),
+                blob: Some(page_blob),
+                bytes: Some(page_bytes.len() as u64),
+                sha256: Some(page_sha),
+                ..Default::default()
+            },
+            ..Formats::default()
         };
 
         let mut manifest = Manifest {

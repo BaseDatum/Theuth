@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::response::{Html, Response};
 use axum::routing::get;
 use flate2::Compression;
@@ -206,8 +206,10 @@ async fn start_fixture_server() -> (SocketAddr, tokio::task::JoinHandle<()>) {
 }
 
 fn local_fetcher(addr: SocketAddr) -> Arc<WebFetcher> {
-    let mut cfg = web::WebConfig::default();
-    cfg.allow_private_network = true;
+    let cfg = web::WebConfig {
+        allow_private_network: true,
+        ..Default::default()
+    };
     Arc::new(
         WebFetcher::from_config(&cfg)
             .expect("local test fetcher")

@@ -625,9 +625,11 @@ mod tests {
 
     #[test]
     fn archive_page_is_read_only_and_never_gates_on_credentials() {
+        const {
+            assert!(!ArchivePageTool::CREDENTIALED);
+            assert!(ArchivePageTool::DIRECT);
+        }
         assert_eq!(ArchivePageTool::RISK, Risk::ReadOnly);
-        assert!(!ArchivePageTool::CREDENTIALED);
-        assert!(ArchivePageTool::DIRECT);
         assert_eq!(ArchiveListTool::RISK, Risk::ReadOnly);
         assert_eq!(ArchiveReadTool::RISK, Risk::ReadOnly);
     }

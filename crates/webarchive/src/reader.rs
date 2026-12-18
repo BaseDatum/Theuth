@@ -227,14 +227,13 @@ fn extract_meta_image(html: &str, base_url: &str) -> Option<String> {
                     .get_attribute("property")
                     .or_else(|| el.get_attribute("name"))
                     .unwrap_or_default();
-                if prop.eq_ignore_ascii_case("og:image")
-                    || prop.eq_ignore_ascii_case("twitter:image")
+                if (prop.eq_ignore_ascii_case("og:image")
+                    || prop.eq_ignore_ascii_case("twitter:image"))
+                    && let Some(content) = el.get_attribute("content")
                 {
-                    if let Some(content) = el.get_attribute("content") {
-                        let c = content.trim();
-                        if !c.is_empty() {
-                            *slot.borrow_mut() = Some(c.to_owned());
-                        }
+                    let c = content.trim();
+                    if !c.is_empty() {
+                        *slot.borrow_mut() = Some(c.to_owned());
                     }
                 }
                 Ok(())
@@ -336,7 +335,7 @@ pub fn stitch_tile_screenshots(frames: &[Vec<u8>]) -> Option<(Vec<u8>, u32, u32,
     }
 
     // Normalise all frames to the first frame's width (capped at SHOT_WIDTH).
-    let target_w = decoded[0].width().min(SHOT_WIDTH).max(1);
+    let target_w = decoded[0].width().clamp(1, SHOT_WIDTH);
     let mut scaled: Vec<RgbaImage> = Vec::with_capacity(decoded.len());
     let mut total_h: u64 = 0;
     let mut truncated = false;
@@ -558,8 +557,7 @@ fn collect_img_srcs(html: &str, base_url: &str) -> Vec<(String, String)> {
             ..RewriteStrSettings::new()
         },
     );
-    let out = found.borrow().clone();
-    out
+    found.borrow().clone()
 }
 
 fn apply_inlined_images(html: &str, inlined: &HashMap<String, String>) -> String {

@@ -429,11 +429,12 @@ pub fn extract_outbound_links(
                     let ct_end = ct_el.clone();
                     let seen_end = seen_el.clone();
                     let links_end = links_el.clone();
-                    let cb: Box<
+                    type EndTagCb = Box<
                         dyn FnOnce(
                                 &mut lol_html::html_content::EndTag<'_>,
                             ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>,
-                    > = Box::new(move |_| {
+                    >;
+                    let cb: EndTagCb = Box::new(move |_| {
                         if let Some(url) = ch_end.borrow_mut().take() {
                             let text = ct_end
                                 .borrow()
@@ -468,8 +469,7 @@ pub fn extract_outbound_links(
         },
     );
 
-    let out = links.borrow().clone();
-    out
+    links.borrow().clone()
 }
 
 #[cfg(test)]
