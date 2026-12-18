@@ -88,6 +88,9 @@ sweep days="3":
 fmt:
     cargo fmt --all
 
+fmt-check:
+    cargo fmt --all --check
+
 run *ARGS:
     cargo run -p theuth -- {{ARGS}}
 

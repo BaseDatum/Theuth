@@ -39,12 +39,16 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
+          components: rustfmt
           targets: aarch64-apple-ios
 
       - name: Install just
         uses: taiki-e/install-action@v2
         with:
           tool: just
+
+      - name: Check Rust formatting
+        run: just fmt-check
 
       - name: Compute toolchain fingerprint
         id: rustc
