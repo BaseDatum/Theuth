@@ -6,6 +6,7 @@
 
 import { type RefObject, useEffect, useRef, useSyncExternalStore } from 'react'
 import { notify as toast } from '@/lib/notify'
+import { onAudioStop } from '@/lib/ios-live-activity'
 import { closeTap, openTap, type Tap, wireTap } from '@/lib/mic-tap'
 import { touch } from '@/lib/platform'
 import * as speech from '@/lib/speech'
@@ -16,6 +17,7 @@ import type { EndCommand } from "@/rpc/bindings/event.voice_2eevents.output"
 import type { ModelState } from "@/rpc/bindings/method.talk.output"
 import type { Surface } from "@/rpc/bindings/method.talk.output"
 import type { VoiceEvent } from "@/rpc/bindings/event.voice_2eevents.output"
+import { useConnection } from '@/store/connection'
 import { on } from '@/store/sessions'
 
 /**
@@ -339,6 +341,11 @@ export function installDictationListeners(): () => void {
     on("voice.events@1", 'DictationDevice', handle),
     on("voice.events@1", 'DictionarySuggestion', handle),
     on("voice.events@1", 'DictationFinished', handle),
+    // The audio Live Activity's Stop button (iOS): stop and keep, as the mic button does.
+    onAudioStop(() => {
+      const api = useConnection.getState().api
+      if (api && state.active) void stop(api)
+    }),
   ]
   return () => {
     for (const off of offs) off()

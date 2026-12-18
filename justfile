@@ -37,6 +37,23 @@ check-ios *ARGS:
     export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-17.4}"
     export CARGO_INCREMENTAL={{incremental}}
     cargo check -p desktop --lib --target aarch64-apple-ios --features tauri/custom-protocol {{ARGS}}
+    # Swift the Rust check never sees: the app's ObjC bridges (otherwise compiled only by the release
+    # archive) and WidgetExtension with the audio Live Activity. Typecheck only: no signing, no project.
+    APPLE=crates/desktop/gen/apple
+    SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+    TARGET="arm64-apple-ios${IPHONEOS_DEPLOYMENT_TARGET}"
+    xcrun --sdk iphoneos swiftc -typecheck -target "$TARGET" -sdk "$SDK" -module-name theuth -parse-as-library \
+        "$APPLE"/Sources/desktop/*.swift \
+        "$APPLE"/WidgetExtension/WidgetSharedOpenIntent.swift \
+        "$APPLE"/WidgetExtension/LiveAudioActivityModel.swift \
+        "$APPLE"/WidgetExtension/LiveAudioActivityShared.swift
+    xcrun --sdk iphoneos swiftc -typecheck -target "$TARGET" -sdk "$SDK" -module-name WidgetExtension -parse-as-library \
+        "$APPLE"/WidgetExtension/*.swift
+    # The Live Activity's start/update/end state machine, on the host.
+    TESTS="$(mktemp -d)/live-audio-activity-tests"
+    xcrun --sdk macosx swiftc "$APPLE"/WidgetExtension/LiveAudioActivityModel.swift \
+        "$APPLE"/WidgetExtensionTests/LiveAudioActivityModelTests.swift -o "$TESTS"
+    "$TESTS"
 
 test *ARGS:
     CARGO_INCREMENTAL={{incremental}} cargo test --workspace {{ARGS}}

@@ -18,6 +18,14 @@ import type { ModelState } from "@/rpc/bindings/method.talk.output"
 import { useConnection } from '@/store/connection'
 import { on, useSessions } from '@/store/sessions'
 import { createFrameRelay } from '@/lib/audio/frame-source'
+import {
+  type ActivityMode,
+  buildReport,
+  installLiveActivityListener,
+  onAudioStop,
+  send as sendActivity,
+} from '@/lib/ios-live-activity'
+import { isPrivate } from '@/lib/private'
 import type { VisualFrame } from '@/lib/audio/types'
 import { type VisualSource, analyserNodeSource } from '@/lib/visual-source'
 import { decode } from './base64'
@@ -123,6 +131,25 @@ let resuming: Promise<void> | null = null
 /** Who holds the audio session: read-aloud, a dictation's mic tap (54 §4.5), a voice-note recording (45 §7.2), a talk's mic tap (76 §5.3). */
 export type Use = 'speak' | 'dictate' | 'record' | 'talk'
 const uses = new Set<Use>()
+/** The chat a holder named as its owner (`talk`, `speak`); the others belong to the chat on screen. */
+const owners = new Map<ActivityMode, string>()
+
+/**
+ * iOS: the audio Live Activity (theuth's icon in the Dynamic Island) follows the holders. Every change of
+ * `uses`, the native call or an owner lands here; `ios-live-activity.ts` drops repeats and is a no-op elsewhere.
+ */
+function activity(): void {
+  sendActivity(
+    buildReport({
+      uses,
+      nativeCall: nativeCallActive,
+      owners,
+      pathname: globalThis.location?.pathname ?? '',
+      title: (s) => useSessions.getState().sessions[s]?.title,
+      isPrivate,
+    }),
+  )
+}
 
 /**
  * True while a native iOS CallKit call owns the process-wide `AVAudioSession` and `CallAudioEngine`.
@@ -134,6 +161,7 @@ let nativeCallActive = false
 /** Inform `speech.ts` whether a native iOS CallKit call currently owns the audio session. */
 export function setNativeCallActive(active: boolean): void {
   nativeCallActive = active
+  activity()
   if (active && playing.length > 0) {
     cut()
     clearTail()
@@ -149,6 +177,7 @@ export function setNativeCallActive(active: boolean): void {
  * owns the native iOS audio session.
  */
 function session(): void {
+  activity()
   if (nativeCallActive) return
   const nav = navigator as Navigator & { audioSession?: { type: string } }
   if (!nav.audioSession) return
@@ -201,6 +230,7 @@ export function unlock(use: Use): AudioContext {
 export async function release(use: Use): Promise<void> {
   if (use === 'speak') clearTail()
   uses.delete(use)
+  owners.delete(use)
   if (uses.size === 0) {
     cut()
     await ctx?.suspend()
@@ -482,6 +512,9 @@ let talkSession: string | null = null
 export function setTalk(session: string | null, heard?: (speech: string | null, cut?: boolean) => void): void {
   talkSession = session
   onHeard = heard ?? null
+  if (session === null) owners.delete('talk')
+  else owners.set('talk', session)
+  activity()
   if (session === null) stop()
 }
 
@@ -491,6 +524,10 @@ export async function speak(api: Api, session: string, entry: string, text: stri
   try {
     const sid = await api.speak(session, text)
     mine.add(sid)
+    if (uses.has('speak')) {
+      owners.set('speak', session)
+      activity()
+    }
     setSpeaking({ id: sid, entry })
     if (held?.id === sid) {
       start(sid, held.sampleRate)
@@ -613,6 +650,11 @@ export function installSpeechListeners(): () => void {
     }),
     on("agent.events@1", 'ToolCallPending', (e) => speakBlock(e.session)),
     on("agent.events@1", 'TurnFinished', (e) => speakBlock(e.session)),
+    // The Live Activity's Stop button (iOS): read-aloud stops here, the mic holders in their own modules.
+    installLiveActivityListener(),
+    onAudioStop(() => {
+      if (uses.has('speak')) stop()
+    }),
   ]
   // Belt and braces: backgrounded with nothing held, make sure the session is idle (a missed release would
   // otherwise keep the island up until the next tap). Never touch `AVAudioSession` while CallKit owns it.

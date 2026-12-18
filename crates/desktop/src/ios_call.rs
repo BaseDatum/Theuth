@@ -1557,7 +1557,7 @@ mod ios_bridge {
     use tauri_plugin_call::models::{NativeCallAction, RemoteCommand};
     use tauri_plugin_call::native;
 
-    use super::{BriefingControl, CallAudioBridge, CallController};
+    use super::{BriefingControl, CALL_EVENT_NAME, CallAudioBridge, CallController};
 
     struct IosCallBridge;
 
@@ -1674,6 +1674,18 @@ mod ios_bridge {
             CallController::new(
                 Arc::new(IosCallBridge),
                 Arc::new(move |event_name, payload| {
+                    // Every end path of the call (user, remote, failure, app) reports here: the
+                    // audio Live Activity follows the CallKit audio session from this one place.
+                    if event_name == CALL_EVENT_NAME {
+                        match payload.get("kind").and_then(|k| k.as_str()) {
+                            Some("audio_activated") => crate::ios_live_activity::resume_call(),
+                            Some("audio_deactivated") => {
+                                crate::ios_live_activity::release_call(false)
+                            }
+                            Some("ended") => crate::ios_live_activity::release_call(true),
+                            _ => {}
+                        }
+                    }
                     // Best-effort mirror to WKWebView when foregrounded; never blocks or fails the call.
                     let _ = app_emit.emit(event_name, payload);
                 }),
@@ -1715,7 +1727,13 @@ pub use ios_bridge::{init, is_call_active, shutdown};
 #[cfg(target_os = "ios")]
 #[tauri::command]
 pub fn call_start(config: CallLinkConfig) -> Result<CallSnapshot, String> {
-    ios_bridge::controller()?.start(config)
+    // Claim first: a CallKit failure can report `ended` before `start` returns.
+    crate::ios_live_activity::claim_call(&config.session_id);
+    let started = ios_bridge::controller().and_then(|ctrl| ctrl.start(config));
+    if started.is_err() {
+        crate::ios_live_activity::release_call(true);
+    }
+    started
 }
 
 #[cfg(target_os = "ios")]
@@ -1724,6 +1742,7 @@ pub fn call_stop() -> Result<(), String> {
     if let Ok(ctrl) = ios_bridge::controller() {
         ctrl.stop_from_app();
     }
+    crate::ios_live_activity::release_call(true);
     Ok(())
 }
 

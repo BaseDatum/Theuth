@@ -250,5 +250,6 @@ public struct TheuthWidgetBundle: WidgetBundle {
 
     public var body: some Widget {
         TheuthAgentWidget()
+        TheuthAudioLiveActivity()
     }
 }

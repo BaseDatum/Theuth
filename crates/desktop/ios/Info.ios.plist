@@ -13,6 +13,10 @@
     <string>audio</string>
     <string>voip</string>
   </array>
+  <!-- The audio Live Activity (Dynamic Island / Lock Screen while dictating, talking, recording or reading aloud);
+       drawn by WidgetExtension, started by Sources/desktop/LiveAudioActivityBridge.swift. -->
+  <key>NSSupportsLiveActivities</key>
+  <true/>
   <!-- Skip the App Store Connect encryption questionnaire on every upload. -->
   <key>ITSAppUsesNonExemptEncryption</key>
   <false/>

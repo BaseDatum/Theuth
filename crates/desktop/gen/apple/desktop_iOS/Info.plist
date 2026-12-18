@@ -48,6 +48,8 @@
 	<string>theuth uses the microphone for live Talk voice calls and voice notes with your harness.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>theuth transcribes your voice input on-device using Apple speech recognition.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
