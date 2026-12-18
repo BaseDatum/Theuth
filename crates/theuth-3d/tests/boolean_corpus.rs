@@ -22,11 +22,12 @@ use theuth_3d::backend::KernelError;
 use theuth_3d::backend::{Dialect, EvalOpts, FormaKernel, Kernel};
 use theuth_3d::scene::Model;
 
-/// Known failures on forma 0.4.6 (measured in STEP 1 without Manifold fallback).
-///
-/// With the `manifold` feature enabled (default on non-iOS targets), every case here is
-/// rescued by the Manifold fallback and asserted watertight with analytic volume.
-const KNOWN_FORMA_FAIL: &[&str] = &[
+/// Known failures on sculta 0.4.7 (none: all 33 corpus cases now pass natively).
+const KNOWN_FORMA_FAIL: &[&str] = &[];
+
+/// Former forma 0.4.6 failure cases retained to exercise the Manifold fallback path directly.
+#[cfg(all(feature = "manifold", not(target_os = "ios")))]
+const FORMER_FORMA_FAIL: &[&str] = &[
     "04_touching_vertex_union",
     "06_near_coincident_faces_5e6_diff",
     "10_sphere_tangent_box_union",
@@ -599,27 +600,33 @@ fn boolean_robustness_corpus() {
 fn manifold_fallback_rescues_known_forma_failures() {
     let kernel = FormaKernel::new();
     let cases = corpus_cases();
-    for &fail_id in KNOWN_FORMA_FAIL {
+    let opts = EvalOpts {
+        strict_manifold: true,
+        ..EvalOpts::default()
+    };
+    for &fail_id in FORMER_FORMA_FAIL {
         let case = cases
             .iter()
             .find(|c| c.id == fail_id)
             .unwrap_or_else(|| panic!("missing corpus case {fail_id}"));
-        let r = eval_case(&kernel, case);
+        let out = kernel
+            .eval_observed_force_manifold_fallback(case.script, Dialect::Pipe, &opts)
+            .unwrap_or_else(|e| panic!("fallback failed on `{fail_id}`: {e}"));
+        let obs = out.observation.as_deref().unwrap_or("");
         assert!(
-            r.ok && r.manifold && r.vol_ok,
-            "KNOWN_FORMA_FAIL case `{}` ({}) must pass watertight with analytic volume via fallback: status={}, manifold={} ({}), vol={:?}, expected={:.6}",
-            r.id,
-            r.op,
-            r.status_text,
-            r.manifold,
-            r.manifold_detail,
-            r.volume,
-            r.expected_vol
+            obs.contains("WT=ok") && obs.contains("NM=0") && obs.contains("B=0"),
+            "case `{fail_id}` must be watertight via fallback: {obs}"
+        );
+        let vol = model_signed_volume(&out.model);
+        assert!(
+            (vol - case.expected_vol).abs() <= case.vol_tol,
+            "case `{fail_id}` volume={vol:.6} expected={:.6} (tol={:.6})",
+            case.expected_vol,
+            case.vol_tol
         );
         assert!(
-            r.used_fallback,
-            "KNOWN_FORMA_FAIL case `{}` must report `{FALLBACK_NOTE}`",
-            r.id
+            out.warnings.iter().any(|w| w.contains(FALLBACK_NOTE)),
+            "case `{fail_id}` must report `{FALLBACK_NOTE}`"
         );
     }
 }
@@ -633,7 +640,7 @@ fn manifold_fallback_rescues_non_strict_invalid_boolean() {
         ..EvalOpts::default()
     };
     let out = kernel
-        .eval_observed(
+        .eval_observed_force_manifold_fallback(
             "res = box(2, 2, 2) | cut(box(2, 2, 2, at=(1, 0, 0.00001)))",
             Dialect::Pipe,
             &lax_opts,
@@ -693,7 +700,7 @@ fn manifold_fallback_works_in_compact_dialect() {
     };
     let script = "new res box 2 2 2\nadd res box 2 2 2 @ 2 2 2\n";
     let out = kernel
-        .eval_observed(script, Dialect::Compact, &strict_opts)
+        .eval_observed_force_manifold_fallback(script, Dialect::Compact, &strict_opts)
         .expect("compact touching-vertex union must pass via manifold fallback");
     let obs = out.observation.as_deref().unwrap_or("");
     assert!(
@@ -720,12 +727,12 @@ fn manifold_fallback_utf8_pipe_dialect() {
     // Pipe dialect identifiers are ASCII-only in sculta-lang, so exercise non-ASCII in both
     // comments and a material string literal carried through a local-alias rewrite into output.
     let script = "\
-// 2×2 — größe
+# 2×2 — größe
 _base = box(2, 2, 2)
 res = _base | add(box(2, 2, 2, at=(2, 2, 2))) | material(\"größe — 2×2\")
 ";
     let out = kernel
-        .eval_observed(script, Dialect::Pipe, &strict_opts)
+        .eval_observed_force_manifold_fallback(script, Dialect::Pipe, &strict_opts)
         .expect("pipe touching-vertex union with UTF-8 comment & material must succeed");
     let obs = out.observation.as_deref().unwrap_or("");
     assert!(
@@ -768,7 +775,7 @@ new klötz box 2 2 2 @ 2 2 2
 add größe klötz # 2×2 — größe
 ";
     let out = kernel
-        .eval_observed(script, Dialect::Compact, &strict_opts)
+        .eval_observed_force_manifold_fallback(script, Dialect::Compact, &strict_opts)
         .expect("compact touching-vertex union with UTF-8 comment & part name must succeed");
     let obs = out.observation.as_deref().unwrap_or("");
     assert!(
@@ -804,7 +811,7 @@ fn manifold_fallback_compact_target_prefix_of_command() {
     // Target `a` is a substring of the `add` command keyword; splitting must search after `add`.
     let script = "new a box 2 2 2\nadd a box 2 2 2 @ 2 2 2\n";
     let out = kernel
-        .eval_observed(script, Dialect::Compact, &strict_opts)
+        .eval_observed_force_manifold_fallback(script, Dialect::Compact, &strict_opts)
         .expect("compact boolean with target `a` inside `add` must succeed via manifold fallback");
     let obs = out.observation.as_deref().unwrap_or("");
     assert!(
@@ -841,7 +848,7 @@ fn manifold_fallback_refuses_combined_tool_face_cap() {
         (2, 2, 2), (2, 2, 2), (2, 2, 2), (2, 2, 2), (2, 2, 2),\
         (2, 2, 2), (2, 2, 2), (2, 2, 2), (2, 2, 2), (2, 2, 2)])";
     let err = kernel
-        .eval_observed(script, Dialect::Pipe, &opts)
+        .eval_observed_force_manifold_fallback(script, Dialect::Pipe, &opts)
         .expect_err("combined tool faces (120 > 80) must be refused before batch_boolean");
     match err {
         KernelError::Refused(msg) => {
@@ -865,7 +872,7 @@ fn manifold_fallback_honors_eval_deadline() {
     };
     let script = "res = box(2, 2, 2) | add(box(2, 2, 2, at=(2, 2, 2)))";
     let err = kernel
-        .eval_observed(script, Dialect::Pipe, &opts)
+        .eval_observed_force_manifold_fallback(script, Dialect::Pipe, &opts)
         .expect_err("expired deadline must abort fallback replay");
     assert_eq!(err, KernelError::Abandoned);
 }

@@ -233,7 +233,9 @@ async-trait = "0.1"
 anyhow = "1"
 thiserror = "2"
 # Streaming markdown: committed blocks + pending tail (design doc 03).
-mdstream = "0.4"
+# Held at 0.3: 0.4 withholds root stabilization until the successor block finishes a line (`\n`),
+# breaking streaming block-commit semantics in markdown/slack/telegram/talk.
+mdstream = { version = "0.3", features = ["sync"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 unicode-width = "0.2"
 # json-render fences (design doc 30 §4): repair model-authored JSON before serde; same algorithm as the desktop's `jsonrepair`.

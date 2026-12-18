@@ -84,7 +84,7 @@ async fn auth_hash(
 
 /// The sdk-internal commit [`BW_CLIENT_VERSION`] belongs to: the workspace `Cargo.toml`'s `rev` of
 /// every `bitwarden-*` crate (a test checks they agree).
-pub const BW_SDK_REV: &str = "2b06afa3b3579af116cd60f83d65b9e411fd2a56";
+pub const BW_SDK_REV: &str = "4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c";
 
 /// The Bitwarden client release whose data model the pinned SDK ([`BW_SDK_REV`]) speaks, sent as
 /// `Bitwarden-Client-Version` on every request (the SDK client's default headers, [`client_settings`]).
@@ -97,11 +97,10 @@ pub const BW_SDK_REV: &str = "2b06afa3b3579af116cd60f83d65b9e411fd2a56";
 /// L58-71 of the validator: `invalid_client_version`). Feature gates on the same header live in
 /// `src/Core/Constants.cs` (L34-40).
 ///
-/// Derivation: `2b06afa` is npm `@bitwarden/sdk-internal@0.2.0-main.1259` (its `gitHead`), published
-/// 2026-11-24. bitwarden/clients' latest release, `cli-v2026.11.1` (2026-11-23), ships
-/// `0.2.0-main.1214`; clients `main` on 2026-11-24..26 is still `apps/cli` 2026.11.1 with
-/// `0.2.0-main.1258`. So the pin is the 2026.11.1 line; no later client release exists.
-pub const BW_CLIENT_VERSION: &str = "2026.11.1";
+/// Derivation: `4dc0f9cf` is sdk-internal `main` on 2026-12-17. bitwarden/clients' latest CLI
+/// release is `cli-v2026.11.2` (2026-12-10), and `apps/cli/package.json` on `main` is `2026.11.2`.
+/// So the pin is the 2026.11.2 line; no later client release exists.
+pub const BW_CLIENT_VERSION: &str = "2026.11.2";
 
 /// The SDK settings of every client: its default headers go on SDK and raw requests alike, as
 /// Bitwarden's clients send them (bitwarden/clients `libs/common/src/services/api.service.ts`

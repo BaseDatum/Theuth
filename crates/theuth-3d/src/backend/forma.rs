@@ -42,6 +42,90 @@ impl FormaKernel {
     pub const fn new() -> Self {
         Self
     }
+
+    /// Test hook: replay `src` directly through the Manifold CSG fallback path so fallback
+    /// semantics remain exercised even after `sculta` solves former fallback cases natively.
+    #[cfg(all(feature = "manifold", not(target_os = "ios")))]
+    #[doc(hidden)]
+    pub fn eval_observed_force_manifold_fallback(
+        &self,
+        src: &str,
+        dialect: Dialect,
+        opts: &EvalOpts,
+    ) -> Result<EvalOutput, KernelError> {
+        let eval_deadline = opts
+            .deadline
+            .unwrap_or_else(|| Instant::now() + Duration::from_millis(DEFAULT_EVAL_MS));
+        let (fb_scene, _) = init_eval_scene(opts)?;
+        let fb = super::manifold_fallback::eval_with_manifold_fallback_forced(
+            src,
+            dialect,
+            opts,
+            fb_scene,
+            eval_deadline,
+        )?
+        .ok_or_else(|| KernelError::Failed("forced manifold fallback did not trigger".into()))?;
+        finish_eval_output(&fb.scene, src, opts, Some(fb.observation), fb.warnings)
+    }
+}
+
+fn finish_eval_output(
+    scene: &Scene,
+    src: &str,
+    opts: &EvalOpts,
+    observation: Option<String>,
+    warnings: Vec<String>,
+) -> Result<EvalOutput, KernelError> {
+    let names = scene.part_names();
+    if names.is_empty() {
+        return Err(KernelError::Failed(
+            "script evaluated cleanly but produced no named parts".into(),
+        ));
+    }
+
+    let mut parts = Vec::with_capacity(names.len());
+    let mut bbox = BBox::EMPTY;
+    for name in names {
+        let mesh = scene
+            .get_part(&name)
+            .map_err(|e| KernelError::Failed(format!("read part '{name}': {e}")))?;
+
+        let part = polymesh_to_part(name, mesh);
+        let tri_count = part.indices.len() / 3;
+        if opts.max_faces_per_part > 0
+            && (mesh.faces.len() > opts.max_faces_per_part || tri_count > opts.max_faces_per_part)
+        {
+            let faces = mesh.faces.len().max(tri_count);
+            return Err(KernelError::Refused(format!(
+                "part `{}` has {faces} faces; max_faces_per_part is {} — simplify the geometry or raise agent.three_d.max_faces_per_part",
+                part.name, opts.max_faces_per_part
+            )));
+        }
+        for &v in &part.verts {
+            bbox.include(v);
+        }
+        parts.push(part);
+    }
+
+    if bbox.is_empty() {
+        bbox = BBox {
+            min: [0.0; 3],
+            max: [0.0; 3],
+        };
+    }
+
+    let model = Model {
+        parts,
+        unit: from_forma_unit(scene.unit),
+        bbox,
+        source: (!src.trim().is_empty()).then(|| src.to_owned()),
+    };
+
+    Ok(EvalOutput {
+        model,
+        observation,
+        warnings,
+    })
 }
 
 impl Kernel for FormaKernel {
@@ -135,57 +219,7 @@ impl Kernel for FormaKernel {
             }
         };
 
-        let names = scene.part_names();
-        if names.is_empty() {
-            return Err(KernelError::Failed(
-                "script evaluated cleanly but produced no named parts".into(),
-            ));
-        }
-
-        let mut parts = Vec::with_capacity(names.len());
-        let mut bbox = BBox::EMPTY;
-        for name in names {
-            let mesh = scene
-                .get_part(&name)
-                .map_err(|e| KernelError::Failed(format!("read part '{name}': {e}")))?;
-
-            let part = polymesh_to_part(name, mesh);
-            let tri_count = part.indices.len() / 3;
-            if opts.max_faces_per_part > 0
-                && (mesh.faces.len() > opts.max_faces_per_part
-                    || tri_count > opts.max_faces_per_part)
-            {
-                let faces = mesh.faces.len().max(tri_count);
-                return Err(KernelError::Refused(format!(
-                    "part `{}` has {faces} faces; max_faces_per_part is {} — simplify the geometry or raise agent.three_d.max_faces_per_part",
-                    part.name, opts.max_faces_per_part
-                )));
-            }
-            for &v in &part.verts {
-                bbox.include(v);
-            }
-            parts.push(part);
-        }
-
-        if bbox.is_empty() {
-            bbox = BBox {
-                min: [0.0; 3],
-                max: [0.0; 3],
-            };
-        }
-
-        let model = Model {
-            parts,
-            unit: from_forma_unit(scene.unit),
-            bbox,
-            source: (!src.trim().is_empty()).then(|| src.to_owned()),
-        };
-
-        Ok(EvalOutput {
-            model,
-            observation,
-            warnings,
-        })
+        finish_eval_output(&scene, src, opts, observation, warnings)
     }
 
     fn export(&self, model: &Model, format: Format) -> Result<Vec<u8>, KernelError> {

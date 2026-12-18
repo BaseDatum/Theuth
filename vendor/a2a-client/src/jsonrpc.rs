@@ -1898,17 +1898,26 @@ mod tests {
     /// one exactly at the cap is decoded.
     #[tokio::test]
     async fn test_unary_response_body_is_bounded() {
-        fn envelope(padding: usize) -> String {
-            let head = r#"{"jsonrpc":"2.0","id":"1","result":{"id":"t","contextId":"c","status":{"state":"TASK_STATE_COMPLETED"},"metadata":{"p":""#;
+        fn envelope(padding: usize, request_id: &Value) -> String {
+            let head = format!(
+                r#"{{"jsonrpc":"2.0","id":{request_id},"result":{{"id":"t","contextId":"c","status":{{"state":"TASK_STATE_COMPLETED"}},"metadata":{{"p":""#
+            );
             let tail = r#""}}}"#;
-            format!("{head}{}{tail}", "x".repeat(padding - head.len() - tail.len()))
+            format!(
+                "{head}{}{tail}",
+                "x".repeat(padding - head.len() - tail.len())
+            )
         }
-        async fn spawn(body: String, declare_length: bool) -> String {
+        async fn spawn(padding: usize, declare_length: bool) -> String {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let _ = read_http_request(&mut socket).await;
+                let request = read_http_request(&mut socket).await;
+                let request_body = request.split_once("\r\n\r\n").unwrap().1;
+                let request_id =
+                    serde_json::from_str::<Value>(request_body).unwrap()["id"].clone();
+                let body = envelope(padding, &request_id);
                 let length = if declare_length {
                     format!("content-length: {}\r\n", body.len())
                 } else {
@@ -1928,7 +1937,7 @@ mod tests {
         };
 
         for declare_length in [true, false] {
-            let endpoint = spawn(envelope(MAX_RESPONSE_BYTES + 1), declare_length).await;
+            let endpoint = spawn(MAX_RESPONSE_BYTES + 1, declare_length).await;
             let transport =
                 JsonRpcTransport::new(crate::default_reqwest_client(None).unwrap(), endpoint);
             let error = transport.get_task(&ServiceParams::new(), &req).await.unwrap_err();
@@ -1940,7 +1949,7 @@ mod tests {
             );
         }
 
-        let endpoint = spawn(envelope(MAX_RESPONSE_BYTES), false).await;
+        let endpoint = spawn(MAX_RESPONSE_BYTES, false).await;
         let transport = JsonRpcTransport::new(crate::default_reqwest_client(None).unwrap(), endpoint);
         let task = transport.get_task(&ServiceParams::new(), &req).await.unwrap();
         assert_eq!(task.id, "t");

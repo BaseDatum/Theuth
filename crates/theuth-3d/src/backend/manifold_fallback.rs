@@ -280,6 +280,27 @@ pub(crate) fn eval_with_manifold_fallback(
     scene: Scene,
     deadline: Instant,
 ) -> Result<Option<FallbackOutcome>, KernelError> {
+    eval_with_manifold_fallback_inner(src, dialect, opts, scene, deadline, false)
+}
+
+pub(crate) fn eval_with_manifold_fallback_forced(
+    src: &str,
+    dialect: Dialect,
+    opts: &EvalOpts,
+    scene: Scene,
+    deadline: Instant,
+) -> Result<Option<FallbackOutcome>, KernelError> {
+    eval_with_manifold_fallback_inner(src, dialect, opts, scene, deadline, true)
+}
+
+fn eval_with_manifold_fallback_inner(
+    src: &str,
+    dialect: Dialect,
+    opts: &EvalOpts,
+    scene: Scene,
+    deadline: Instant,
+    force_manifold: bool,
+) -> Result<Option<FallbackOutcome>, KernelError> {
     let t0 = Instant::now();
     let mut ctx = ReplayCtx {
         scene,
@@ -290,6 +311,7 @@ pub(crate) fn eval_with_manifold_fallback(
         temp_parts: HashSet::new(),
         next_temp_id: 0,
         used_fallback: false,
+        force_manifold,
     };
 
     let ok = match dialect {
@@ -335,6 +357,7 @@ struct ReplayCtx<'a> {
     temp_parts: HashSet<String>,
     next_temp_id: usize,
     used_fallback: bool,
+    force_manifold: bool,
 }
 
 fn mesh_face_count(mesh: &PolyMesh) -> usize {
@@ -512,7 +535,12 @@ impl<'a> ReplayCtx<'a> {
                 let full_stmt = format!("{target_name} = {rhs_rewritten}");
                 let code = self.with_defs(&full_stmt);
 
-                // Primary attempt via forma.
+                // Primary attempt via forma (skipped when forcing the manifold fallback path).
+                if self.force_manifold
+                    && self.eval_pipe_assignment_with_fallback(&target_name, &rhs_rewritten)?
+                {
+                    continue;
+                }
                 match self.try_forma_stmt(FormaDialect::Pipe, &code) {
                     Ok(true) => continue,
                     Err(ref e) if is_refused_error(e) => {
@@ -567,7 +595,12 @@ impl<'a> ReplayCtx<'a> {
         // Evaluate stage 0 into `acc_name`.
         if let Some(fb) = stage0_func {
             let code0 = self.with_defs(&format!("{acc_name} = {}", stages[0]));
-            match self.try_forma_stmt(FormaDialect::Pipe, &code0) {
+            let forma_res = if self.force_manifold {
+                Ok(false)
+            } else {
+                self.try_forma_stmt(FormaDialect::Pipe, &code0)
+            };
+            match forma_res {
                 Ok(true) => {}
                 Err(ref e) if is_refused_error(e) => return Err(KernelError::Refused(e.clone())),
                 Ok(false) | Err(_) => {
@@ -607,7 +640,12 @@ impl<'a> ReplayCtx<'a> {
         for stage in &stages[1..] {
             self.check_deadline()?;
             let step_code = self.with_defs(&format!("{acc_name} = {acc_name} | {stage}"));
-            match self.try_forma_stmt(FormaDialect::Pipe, &step_code) {
+            let forma_res = if self.force_manifold && parse_pipe_boolean_stage(stage).is_some() {
+                Ok(false)
+            } else {
+                self.try_forma_stmt(FormaDialect::Pipe, &step_code)
+            };
+            match forma_res {
                 Ok(true) => continue,
                 Err(ref e) if is_refused_error(e) => return Err(KernelError::Refused(e.clone())),
                 Ok(false) | Err(_) => {
@@ -759,6 +797,9 @@ impl<'a> ReplayCtx<'a> {
             self.check_deadline()?;
             let line = raw_line.split('#').next().unwrap_or("").trim();
             if line.is_empty() || line.starts_with("//") {
+                continue;
+            }
+            if self.force_manifold && self.eval_compact_bool_fallback(line)? {
                 continue;
             }
             match self.try_forma_stmt(FormaDialect::Compact, line) {

@@ -1413,6 +1413,7 @@ mod tests {
                 "can_join_groups": true, "can_read_all_group_messages": false, "supports_inline_queries": false,
                 "has_topics_enabled": true, "allows_users_to_create_topics": false,
                 "can_connect_to_business": false, "can_manage_bots": false, "has_main_web_app": false,
+                "has_topic_sidebar": false, "needs_inline_query_location": false,
                 "supports_guest_queries": false, "supports_join_request_queries": false
             })))
             .mount(&s)

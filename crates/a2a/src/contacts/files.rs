@@ -1146,16 +1146,24 @@ mod tests {
             (&got.content, &got.filename, &got.media_type),
             (&part.content, &part.filename, &part.media_type)
         );
-        // The metadata `Struct` brings `size` back as a double; `FileMeta` takes it whole.
+        // ProtoJSON `Struct` numbers may arrive as whole integers (a2a-pb 0.4+) or doubles
+        // from peers using protobuf `Struct`; `FileMeta` takes either whole representation.
         assert_eq!(
             got.metadata.as_ref().unwrap()[super::super::EXT_FILES]["size"],
-            serde_json::json!(2_516_582.0)
+            serde_json::json!(2_516_582)
         );
         let got: FileMeta = serde_json::from_value(
             back.message.parts[1].metadata.as_ref().unwrap()[super::super::EXT_FILES].clone(),
         )
         .unwrap();
         assert_eq!(got, meta);
+        let from_double: FileMeta = serde_json::from_value(serde_json::json!({
+            "size": 2_516_582.0,
+            "blake3": meta.blake3,
+            "expires": meta.expires,
+        }))
+        .unwrap();
+        assert_eq!(from_double, meta);
         // Declared values admission refuses.
         assert!(
             FileMeta {

@@ -302,7 +302,7 @@ async fn a_truncated_unary_body_is_reported_as_a_read_failure() {
         .expect_err("the body ends before Content-Length");
 
     assert!(
-        error.message.contains("failed to parse JSON-RPC response"),
+        error.message.contains("failed to read response body"),
         "unexpected error: {error}"
     );
 }
@@ -321,7 +321,7 @@ async fn a_truncated_streaming_body_is_reported_as_a_read_failure() {
         .expect("the body ends before Content-Length");
 
     assert!(
-        error.message.contains("failed to parse JSON-RPC response"),
+        error.message.contains("failed to read response body"),
         "unexpected error: {error}"
     );
 }
@@ -346,7 +346,7 @@ async fn a_truncated_delete_body_is_reported_as_a_read_failure() {
         .expect_err("the body ends before Content-Length");
 
     assert!(
-        error.message.contains("failed to parse JSON-RPC response"),
+        error.message.contains("failed to read response body"),
         "unexpected error: {error}"
     );
 }

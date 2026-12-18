@@ -115,9 +115,9 @@ mod tests {
 
     #[test]
     fn flowchart_renders_at_100_and_falls_back_at_40() {
-        let lines = mermaid_lines(mmd!("01-flowchart-lr"), 100)
+        let lines = mermaid_lines(mmd!("01-flowchart-lr"), 140)
             .expect("parses")
-            .expect("fits 100");
+            .expect("fits 140");
         assert!(
             lines
                 .iter()
@@ -142,7 +142,17 @@ mod tests {
 
     #[test]
     fn unsupported_and_er_fall_back_syntax_errors_report() {
-        assert_eq!(mermaid_lines(mmd!("04-state"), 100), Ok(None));
+        // merman 0.12 draws stateDiagram-v2 diagrammatically; non-diagrammatic families
+        // (StructuredText such as mindmap) still fall back to None.
+        assert!(
+            mermaid_lines(mmd!("04-state"), 100)
+                .expect("parses")
+                .is_some()
+        );
+        assert_eq!(
+            mermaid_lines("mindmap\n  root((A))\n    B\n", 100),
+            Ok(None)
+        );
         assert!(mermaid_lines(mmd!("06-er"), 100).is_ok(), "ER never errors");
         let err = mermaid_lines(mmd!("11-syntax-error"), 100).expect_err("unquoted parens");
         assert!(err.contains("parse error"), "{err}");

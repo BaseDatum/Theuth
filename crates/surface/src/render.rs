@@ -1714,7 +1714,7 @@ mod tests {
         assert!(plain_text(&ok).starts_with("╭─ Release readiness "));
         let err = fence("mermaid", "flowchart LR\n  A[f(x)] --> B\n", 80).expect("shown");
         assert_eq!(plain_text(&err), "◌ diagram omitted");
-        assert_eq!(fence("mermaid", "stateDiagram-v2\n  [*] --> A\n", 80), None);
+        assert_eq!(fence("mermaid", "mindmap\n  root((A))\n    B\n", 80), None);
     }
 
     #[test]

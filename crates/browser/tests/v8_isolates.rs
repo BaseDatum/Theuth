@@ -56,8 +56,8 @@ fn exercise_js(js: &mut JsRuntime, golden: &Golden) {
 }
 
 /// Every bundle's golden transcript, each in a fresh js-runtime isolate: [`APPS`] via [`exercise_js`],
-/// [`DOCUMENTS`] via js-runtime's own driver, [`MERMAID`] (148 diagrams) exact but for the one case whose
-/// message is the JS engine's own wording.
+/// [`DOCUMENTS`] via js-runtime's own driver, [`MERMAID`] (148 diagrams) exact for every case
+/// (since mermaid 13 no corpus reply carries the JS engine's own wording).
 fn all_goldens(apps: &Golden) {
     exercise_js(
         &mut JsRuntime::new(&APPS, Limits::default()).expect("apps"),
@@ -92,17 +92,10 @@ fn all_goldens(apps: &Golden) {
         let mut got: Value =
             serde_json::from_str(lines.last().expect("reply")).expect("reply JSON");
         got.as_object_mut().expect("object").remove("id");
-        if got == case["reply"] {
-            exact += 1;
-        } else {
-            assert_eq!(
-                name, "edge/timeline-typeerror",
-                "got {got} want {}",
-                case["reply"]
-            );
-        }
+        assert_eq!(got, case["reply"], "{name}");
+        exact += 1;
     }
-    assert_eq!(exact, 147);
+    assert_eq!(exact, 148);
 }
 
 fn exercise_page(page: &mut ObscuraJsRuntime) {

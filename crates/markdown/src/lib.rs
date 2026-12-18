@@ -10,7 +10,7 @@
 
 use std::fmt;
 
-use mdstream::{Limits, MdStream, Update};
+use mdstream::{FootnotesMode, MdStream, Options as StreamOptions};
 pub use pulldown_cmark::Alignment;
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use unicode_width::UnicodeWidthStr;
@@ -297,10 +297,6 @@ struct Block {
 /// into markdown.
 pub struct Text {
     stream: MdStream,
-    /// Everything received, once `stream` rejected a delta (a [`Limits`]
-    /// bound): no further block commits until [`Text::finish`] renders the
-    /// tail as one block.
-    overflow: Option<String>,
     opts: Options,
     blocks: Vec<Block>,
     /// Byte offset in the raw buffer up to which committed blocks are mapped.
@@ -347,22 +343,12 @@ impl Text {
 
     /// Empty, streaming, nothing revealed; committed blocks render with `opts`.
     pub fn with(opts: Options) -> Self {
-        // mdstream bounds source, nodes and definitions by default; a reply
-        // has no such cap (`max_depth` stays as the stack guard).
-        let limits = Limits {
-            max_source_bytes: usize::MAX,
-            max_nodes: usize::MAX,
-            max_definitions: usize::MAX,
-            max_definition_edges: usize::MAX,
-            max_metadata_bytes: usize::MAX,
-            ..Limits::default()
-        };
         Self {
-            stream: MdStream::builder()
-                .limits(limits)
-                .build()
-                .expect("no custom blocks to validate"),
-            overflow: None,
+            stream: MdStream::new(StreamOptions {
+                // A live UI cannot retract an already-rendered block.
+                footnotes: FootnotesMode::Invalidate,
+                ..StreamOptions::default()
+            }),
             opts,
             blocks: Vec::new(),
             mapped: 0,
@@ -382,18 +368,8 @@ impl Text {
 
     /// Append a delta; newly completed blocks are rendered now (shown later).
     pub fn push(&mut self, delta: &str) {
-        if let Some(raw) = &mut self.overflow {
-            push_normalized(raw, delta);
-            return;
-        }
-        match self.stream.push(delta) {
-            Ok(update) => self.apply(&update),
-            Err(_) => {
-                let mut raw = self.stream.document().source().to_owned();
-                push_normalized(&mut raw, delta);
-                self.overflow = Some(raw);
-            }
-        }
+        let update = self.stream.append(delta);
+        self.apply(update);
     }
 
     /// No more deltas: the tail becomes a committed block.
@@ -402,33 +378,26 @@ impl Text {
             return;
         }
         self.done = true;
-        if self.overflow.is_none() {
-            match self.stream.finish() {
-                Ok(update) => return self.apply(&update),
-                Err(_) => self.overflow = Some(self.stream.document().source().to_owned()),
-            }
-        }
-        let raw = self.overflow.as_deref().unwrap_or_default();
-        let tail = &raw[self.mapped..];
-        if !tail.trim().is_empty() {
-            self.blocks.push(Block {
-                lines: render_with(tail, &self.opts),
-                end: raw.len(),
-            });
-        }
-        self.mapped = raw.len();
+        let update = self.stream.finalize();
+        self.apply(update);
     }
 
-    fn apply(&mut self, update: &Update) {
-        // Stable roots never change structure again and arrive in document
-        // order, each a contiguous slice of the (`\r`-normalised) source.
-        let doc = self.stream.document();
-        for &id in &update.newly_stabilized_roots {
-            let Some(node) = doc.node(id) else { continue };
-            let end = node.source.end;
-            self.mapped = self.mapped.max(end);
+    fn apply(&mut self, update: mdstream::Update) {
+        if update.reset {
+            self.blocks.clear();
+            self.mapped = 0;
+        }
+        let raw = self.stream.buffer();
+        for b in &update.committed {
+            // Blocks are contiguous slices of the buffer (mdstream only
+            // rewrites `\r`), so the search succeeds at or just after `mapped`.
+            // Fail closed: an unmapped block shows once everything so far has.
+            let end = raw[self.mapped..]
+                .find(&b.raw)
+                .map_or(raw.len(), |i| self.mapped + i + b.raw.len());
+            self.mapped = end;
             self.blocks.push(Block {
-                lines: render_with(&doc.source()[node.source.clone()], &self.opts),
+                lines: render_with(&b.raw, &self.opts),
                 end,
             });
         }
@@ -437,7 +406,7 @@ impl Text {
     /// Advance the cursor by up to `chars` characters. `false` when there was
     /// nothing left to reveal.
     pub fn reveal(&mut self, chars: usize) -> bool {
-        let rest = &self.raw()[self.revealed..];
+        let rest = &self.stream.buffer()[self.revealed..];
         if rest.is_empty() {
             return false;
         }
@@ -447,12 +416,12 @@ impl Text {
 
     /// Show everything received so far.
     pub fn reveal_all(&mut self) {
-        self.revealed = self.raw().len();
+        self.revealed = self.stream.buffer().len();
     }
 
     /// Bytes received but not yet revealed.
     pub fn unrevealed(&self) -> usize {
-        self.raw().len() - self.revealed
+        self.stream.buffer().len() - self.revealed
     }
 
     /// Blocks the cursor has passed, then the revealed remainder as plain text.
@@ -461,16 +430,13 @@ impl Text {
         let from = self.blocks[..shown].last().map_or(0, |b| b.end);
         View {
             blocks: &self.blocks[..shown],
-            plain: self.raw()[from..self.revealed].trim_start_matches('\n'),
+            plain: self.stream.buffer()[from..self.revealed].trim_start_matches('\n'),
         }
     }
 
     /// Everything received so far, verbatim.
     pub fn raw(&self) -> &str {
-        match &self.overflow {
-            Some(raw) => raw,
-            None => self.stream.document().source(),
-        }
+        self.stream.buffer()
     }
 
     /// Byte offset in [`Text::raw`] up to which blocks are committed (will
@@ -490,16 +456,10 @@ impl fmt::Debug for Text {
         f.debug_struct("Text")
             .field("blocks", &self.blocks.len())
             .field("revealed", &self.revealed)
-            .field("len", &self.raw().len())
+            .field("len", &self.stream.buffer().len())
             .field("done", &self.done)
             .finish()
     }
-}
-
-/// Append `delta` with mdstream's newline normalisation (`\r\n` and lone `\r`
-/// become `\n`), so [`Text::raw`] reads the same after an overflow.
-fn push_normalized(raw: &mut String, delta: &str) {
-    raw.push_str(&delta.replace("\r\n", "\n").replace('\r', "\n"));
 }
 
 /// Left margin of the current line: quote bars and list indents. `once`
