@@ -183,6 +183,7 @@ show_layout() {
   for raw in "$@"; do
     pdir="${raw%/}"
     if [[ -d "$pdir" ]]; then
+      # shellcheck disable=SC2012 # display only
       echo "target layout: ls ${pdir}: $(ls -A "$pdir" 2>/dev/null | tr '\n' ' ')"
     else
       echo "target layout: ${pdir} does not exist"

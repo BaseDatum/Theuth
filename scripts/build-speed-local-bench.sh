@@ -135,6 +135,7 @@ if [ -n "$SCCACHE" ]; then
     run "sccache A cold" "$WT_A" "$ROOT/t-sccache-a" sccache
     run "sccache B warm" "$WT_B" "$ROOT/t-sccache-b" sccache
     lib="$WT_B/crates/$CRATE/src/lib.rs"
+    # shellcheck disable=SC2012 # a crate dir of plain .rs names
     [ -f "$lib" ] || lib="$(ls "$WT_B/crates/$CRATE/src/"*.rs | head -1)"
     touch "$lib"
     run "sccache B edit" "$WT_B" "$ROOT/t-sccache-b" sccache
