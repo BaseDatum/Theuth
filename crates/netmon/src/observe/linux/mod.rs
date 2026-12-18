@@ -53,8 +53,11 @@ fn tcp_counters() -> std::io::Result<HashMap<u64, (u64, u64)>> {
         .collect())
 }
 
+/// A `/proc/net` row with its `(bytes_received, bytes_acked)` (TCP only).
+type DiagRow = (procnet::RawSock, Option<(u64, u64)>);
+
 /// A sock_diag dump as `/proc/net` rows plus `(bytes_received, bytes_acked)` per inode (TCP only).
-fn diag_table(family: i32, proto: Proto) -> std::io::Result<Vec<(procnet::RawSock, Option<(u64, u64)>)>> {
+fn diag_table(family: i32, proto: Proto) -> std::io::Result<Vec<DiagRow>> {
     let p = if proto == Proto::Tcp { libc::IPPROTO_TCP } else { libc::IPPROTO_UDP };
     Ok(diag::dump(family as u8, p as u8)?
         .into_iter()
