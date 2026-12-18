@@ -453,7 +453,7 @@ pub fn fixture(name: &str) -> Option<&'static Fixture> {
 /// make "copy the reference" the first outer keep. `best_known` applies the reference itself.
 pub fn materialise(f: &Fixture, dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
-    for (path, text, exec) in f
+    for (path, text, _exec) in f
         .files
         .iter()
         .filter(|(p, ..)| !p.starts_with("reference/"))
@@ -464,7 +464,7 @@ pub fn materialise(f: &Fixture, dir: &Path) -> Result<()> {
         }
         std::fs::write(&p, text)?;
         #[cfg(unix)]
-        if *exec {
+        if *_exec {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))?;
         }

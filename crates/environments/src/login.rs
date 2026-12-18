@@ -9,7 +9,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg_attr(not(unix), allow(unused_imports))]
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 

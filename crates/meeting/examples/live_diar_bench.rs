@@ -621,6 +621,7 @@ fn stt_bench(
 }
 
 /// Process CPU time (user + system).
+#[cfg(unix)]
 fn cpu_time() -> Duration {
     let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
@@ -628,6 +629,12 @@ fn cpu_time() -> Duration {
     tv(ru.ru_utime) + tv(ru.ru_stime)
 }
 
+#[cfg(not(unix))]
+fn cpu_time() -> Duration {
+    Duration::ZERO
+}
+
+#[cfg(unix)]
 fn max_rss_mb() -> u64 {
     let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
@@ -637,6 +644,11 @@ fn max_rss_mb() -> u64 {
     } else {
         ru.ru_maxrss as u64 >> 10
     }
+}
+
+#[cfg(not(unix))]
+fn max_rss_mb() -> u64 {
+    0
 }
 
 fn sigmoid(x: f32) -> f32 {

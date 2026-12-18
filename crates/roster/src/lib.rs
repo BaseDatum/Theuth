@@ -8425,7 +8425,6 @@ pub(crate) mod tests {
             let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
             let data = tmp("theuth-effort-closed");
             std::fs::write(data.join("models.json"), EFFORT_MODELS).unwrap();
-            let yaml = data.join("config.yaml");
             let rt = Runtime::new(figment::Figment::new(), data.clone());
             // A fresh engine and roster, `roster.theuth_effort` as the last run left it.
             let boot = async |effort: Option<&str>| {
@@ -8454,21 +8453,25 @@ pub(crate) mod tests {
             // Run 2: the desk is not open yet. A failed write is refused, nothing moves.
             let (agents, mut r) = boot(Some("high")).await;
             assert!(!r.desks.contains_key("theuth"), "theuth opens lazily");
-            let before = std::fs::read_to_string(&yaml).unwrap();
-            let mode = |m| {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&yaml, std::fs::Permissions::from_mode(m)).unwrap();
-            };
-            mode(0o444);
-            let err = r.put_theuth_effort(None).await.unwrap_err();
-            assert!(err.contains("config.yaml"), "{err}");
-            assert!(
-                r.put_theuth_effort(Some("low".into())).await.is_err(),
-                "a set too"
-            );
-            mode(0o644);
-            assert_eq!(r.cfg.theuth_effort.as_deref(), Some("high"));
-            assert_eq!(std::fs::read_to_string(&yaml).unwrap(), before);
+            #[cfg(unix)]
+            {
+                let yaml = data.join("config.yaml");
+                let before = std::fs::read_to_string(&yaml).unwrap();
+                let mode = |m| {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&yaml, std::fs::Permissions::from_mode(m)).unwrap();
+                };
+                mode(0o444);
+                let err = r.put_theuth_effort(None).await.unwrap_err();
+                assert!(err.contains("config.yaml"), "{err}");
+                assert!(
+                    r.put_theuth_effort(Some("low".into())).await.is_err(),
+                    "a set too"
+                );
+                mode(0o644);
+                assert_eq!(r.cfg.theuth_effort.as_deref(), Some("high"));
+                assert_eq!(std::fs::read_to_string(&yaml).unwrap(), before);
+            }
             assert_eq!(session_effort(&agents, desk).await.as_deref(), Some("high"));
             // The clear reaches the closed desk's row, and the reopen starts on Default.
             r.put_theuth_effort(None).await.unwrap();
