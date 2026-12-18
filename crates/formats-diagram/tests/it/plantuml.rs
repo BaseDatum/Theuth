@@ -1,7 +1,7 @@
 //! Integration tests over real example files.
 #![cfg(feature = "plantuml")]
 
-mod common;
+use crate::common;
 
 use common::*;
 use serde_json::json;
