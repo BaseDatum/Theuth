@@ -6,6 +6,7 @@
 //! of an open turn into the [`ResumePlan`] §4.2 acts on. 139 §5.1: every
 //! reader of open turns / jobs / child waits takes an explicit [`Scope`].
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
@@ -1297,17 +1298,37 @@ impl Store {
         Ok(())
     }
 
+    /// Every tool call id already claimed in this session's durable tables
+    /// (`tool_calls`, `inner_calls.parent_id`, `mcp_app_views`, `waits`), so
+    /// the agent loop can rewrite colliding or missing provider-issued ids
+    /// before streaming events or inserting into `tool_calls`.
+    pub async fn used_call_ids(&self, session: SessionId) -> anyhow::Result<HashSet<String>> {
+        let sid = session.to_string();
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT call_id FROM tool_calls WHERE session_id = ?1 \
+             UNION SELECT DISTINCT parent_id FROM inner_calls WHERE session_id = ?1 \
+             UNION SELECT call_id FROM mcp_app_views WHERE session_id = ?1 \
+             UNION SELECT tool_call_id FROM waits WHERE session_id = ?1",
+        )
+        .bind(&sid)
+        .fetch_all(&self.read)
+        .await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
     /// §3.3 step 8: the batch's one tool message, the plan it changed (47
     /// §5.1, when `todos` is set), the rows' spill-capped `output` (step 7)
     /// and the `skipped` rows of a cancel / landing (step 9), one transaction.
     pub async fn append_batch(
         &self,
         session: SessionId,
+        turn: TurnId,
         message: &ChatMessage,
         todos: Option<(TodoSource, &[Todo])>,
         rows: &[BatchRow<'_>],
     ) -> anyhow::Result<(i64, Option<TodoSnapshot>)> {
         let sid = session.to_string();
+        let tid = turn.to_string();
         let mut tx = self.begin_write().await?;
         let seq = insert_in(&mut tx, &sid, message, None, None).await?;
         let snapshot = match todos {
@@ -1320,22 +1341,25 @@ impl Store {
                 true => {
                     sqlx::query(
                         "UPDATE tool_calls SET state = 'skipped', finished_at = ?, output = ?, is_error = ? \
-                         WHERE session_id = ? AND call_id = ? AND state IN ('planned', 'started')",
+                         WHERE session_id = ? AND turn_id = ? AND call_id = ? AND state IN ('planned', 'started')",
                     )
                     .bind(&ts)
                     .bind(r.output)
                     .bind(i64::from(r.is_error))
                     .bind(&sid)
+                    .bind(&tid)
                     .bind(r.call_id)
                     .execute(&mut *tx)
                     .await?;
                 }
                 false => {
                     sqlx::query(
-                        "UPDATE tool_calls SET output = ? WHERE session_id = ? AND call_id = ? AND output IS NOT ?",
+                        "UPDATE tool_calls SET output = ? \
+                         WHERE session_id = ? AND turn_id = ? AND call_id = ? AND output IS NOT ?",
                     )
                     .bind(r.output)
                     .bind(&sid)
+                    .bind(&tid)
                     .bind(r.call_id)
                     .bind(r.output)
                     .execute(&mut *tx)

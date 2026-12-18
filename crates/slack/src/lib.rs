@@ -26,15 +26,14 @@ pub mod rpc_messaging;
 
 /// Assemble this plugin's RPC methods.
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
-    rpc_core::merge_described([
-        rpc_messaging::rpc_module(server),
-    ]).expect("slack RPC composition")
+    rpc_core::merge_described([rpc_messaging::rpc_module(server)]).expect("slack RPC composition")
 }
 
 pub mod api;
 pub mod approvals;
 pub mod asks;
 pub mod board;
+pub mod brief;
 pub mod bubble;
 pub mod channel;
 pub mod commands;

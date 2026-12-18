@@ -330,9 +330,104 @@ impl Default for CallTiming {
 /// Live handle to a running native [`CallSession`].
 pub struct CallSessionHandle {
     audio_tx: mpsc::Sender<AudioFrame>,
+    control_tx: mpsc::UnboundedSender<BriefingControl>,
     net_notify: Arc<Notify>,
     stop: CancellationToken,
     snapshot: Arc<Mutex<CallSnapshot>>,
+}
+
+/// 248 Brief me: a headset / AirPods / CallKit control the call forwards to a phone briefing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BriefingControl {
+    /// Single press (`MPRemoteCommandCenter.togglePlayPauseCommand`).
+    TogglePlayPause,
+    /// Explicit play.
+    Play,
+    /// Explicit pause.
+    Pause,
+    /// Double press (`nextTrackCommand`).
+    Next,
+    /// CallKit mute toggled (AirPods press during a call on recent iOS).
+    Muted(bool),
+}
+
+/// What a [`BriefingControl`] does to the phone briefing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BriefingMove {
+    /// Hand the talk back (`talk_set_responder(talk, null)` pauses the briefing, cursor kept).
+    Pause,
+    /// `briefing_start{resume: true}` then re-attach the talk (it speaks "Picking up — …").
+    Resume,
+    /// A `skip` button answer; the re-attached talk speaks the confirmation and the next item.
+    Skip,
+}
+
+/// The move for `control` on a phone briefing in `status` (`BriefingStatus` wire string); `None` = ignore.
+/// Unmuting resumes only a briefing that muting paused (`paused_by_mute`), never one paused by voice.
+pub(crate) fn briefing_move(
+    control: BriefingControl,
+    status: &str,
+    paused_by_mute: bool,
+) -> Option<BriefingMove> {
+    let live = matches!(status, "running" | "awaiting_read_back");
+    let paused = status == "paused";
+    match control {
+        BriefingControl::TogglePlayPause if live => Some(BriefingMove::Pause),
+        BriefingControl::TogglePlayPause | BriefingControl::Play if paused => {
+            Some(BriefingMove::Resume)
+        }
+        BriefingControl::Pause | BriefingControl::Muted(true) if live => Some(BriefingMove::Pause),
+        BriefingControl::Next if live || paused => Some(BriefingMove::Skip),
+        BriefingControl::Muted(false) if paused && paused_by_mute => Some(BriefingMove::Resume),
+        _ => None,
+    }
+}
+
+/// The phone briefing `briefing_state(null)` returned: `(id, status)`; `None` when there is none or it belongs
+/// to another surface (a paused desktop briefing is not the headset's to resume).
+pub(crate) fn phone_briefing(state: &serde_json::Value) -> Option<(String, String)> {
+    if state.get("surface").and_then(|v| v.as_str()) != Some("phone") {
+        return None;
+    }
+    let id = state.get("id").and_then(|v| v.as_str())?;
+    let status = state.get("status").and_then(|v| v.as_str())?;
+    Some((id.to_owned(), status.to_owned()))
+}
+
+/// The JSON-RPC calls (method, positional params) that perform `mv` on briefing `id` driven by `talk_id`,
+/// in order. Pause/skip go through Talk (contract §7) so the talk stops answering for the briefing.
+pub(crate) fn briefing_calls(
+    mv: BriefingMove,
+    talk_id: &str,
+    id: &str,
+) -> Vec<(&'static str, serde_json::Value)> {
+    let detach = ("talk_set_responder", serde_json::json!([talk_id, null]));
+    let resume = (
+        "briefing_start",
+        serde_json::json!([{ "surface": "phone", "resume": true, "aec": true, "talk": talk_id }]),
+    );
+    let attach = (
+        "talk_set_responder",
+        serde_json::json!([talk_id, { "kind": "briefing", "id": id }]),
+    );
+    match mv {
+        BriefingMove::Pause => vec![detach],
+        BriefingMove::Resume => vec![resume, attach],
+        BriefingMove::Skip => vec![
+            detach,
+            resume,
+            (
+                "briefing_answer",
+                serde_json::json!([{
+                    "briefing": id,
+                    "transcript": "skip",
+                    "source": "button",
+                    "label": "skip",
+                }]),
+            ),
+            attach,
+        ],
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1354,6 +1449,9 @@ impl CallController {
     pub(crate) fn on_native_mute_changed(&self, muted: bool) {
         if let Some(active) = self.active.lock().as_ref() {
             active.handle.set_muted(muted);
+            active
+                .handle
+                .briefing_control(BriefingControl::Muted(muted));
         }
         (self.ui_emit)(
             CALL_EVENT_NAME,
@@ -1362,6 +1460,13 @@ impl CallController {
                 "muted": muted,
             }),
         );
+    }
+
+    /// Headset / AirPods remote command (248): forwarded to the session, which maps it onto a phone briefing.
+    pub(crate) fn on_native_remote(&self, control: BriefingControl) {
+        if let Some(active) = self.active.lock().as_ref() {
+            active.handle.briefing_control(control);
+        }
     }
 
     pub(crate) fn on_native_hold_changed(&self, held: bool) {
@@ -1449,10 +1554,10 @@ mod ios_bridge {
     use std::sync::{Arc, OnceLock};
 
     use tauri::{AppHandle, Emitter};
-    use tauri_plugin_call::models::NativeCallAction;
+    use tauri_plugin_call::models::{NativeCallAction, RemoteCommand};
     use tauri_plugin_call::native;
 
-    use super::{CallAudioBridge, CallController};
+    use super::{BriefingControl, CallAudioBridge, CallController};
 
     struct IosCallBridge;
 
@@ -1522,6 +1627,16 @@ mod ios_bridge {
         };
         match native::decode_action(action) {
             Some(NativeCallAction::UserEnded) => ctrl.on_native_user_ended(),
+            Some(NativeCallAction::RemoteCommand) => {
+                let control = match RemoteCommand::from_raw(arg) {
+                    Some(RemoteCommand::TogglePlayPause) => BriefingControl::TogglePlayPause,
+                    Some(RemoteCommand::Play) => BriefingControl::Play,
+                    Some(RemoteCommand::Pause) => BriefingControl::Pause,
+                    Some(RemoteCommand::NextTrack) => BriefingControl::Next,
+                    None => return,
+                };
+                ctrl.on_native_remote(control);
+            }
             Some(NativeCallAction::MuteChanged) => ctrl.on_native_mute_changed(arg != 0),
             Some(NativeCallAction::HoldChanged) => ctrl.on_native_hold_changed(arg != 0),
             Some(NativeCallAction::CallFailed) => ctrl.on_native_call_failed(),
@@ -1635,6 +1750,11 @@ impl CallSessionHandle {
         self.audio_tx.try_send(frame).is_ok()
     }
 
+    /// Forward a headset / CallKit control to the session (248 Brief me).
+    pub fn briefing_control(&self, control: BriefingControl) {
+        let _ = self.control_tx.send(control);
+    }
+
     /// Signal a network path change (`NWPathMonitor`): probes the active socket or
     /// immediately wakes a backoff sleep.
     pub fn notify_network_change(&self) {
@@ -1666,11 +1786,22 @@ impl CallSessionHandle {
 struct PreparedSession {
     parsed: ParsedLink,
     timing: CallTiming,
-    audio_rx: mpsc::Receiver<AudioFrame>,
+    inputs: CallInputs,
     net_notify: Arc<Notify>,
     stop: CancellationToken,
     snapshot: Arc<Mutex<CallSnapshot>>,
     on_event: Arc<dyn Fn(CallEvent) + Send + Sync>,
+}
+
+/// What the call session receives from the device for the whole call (every connection of it).
+struct CallInputs {
+    /// Captured audio.
+    audio_rx: mpsc::Receiver<AudioFrame>,
+    /// 248: headset / AirPods / CallKit controls for a phone briefing.
+    control_rx: mpsc::UnboundedReceiver<BriefingControl>,
+    /// 248: whether CallKit mute paused the phone briefing, so unmute resumes only that pause. Lives for the
+    /// call, not one connection: a mute made before a Wi-Fi → 5G reconnect still resumes on the unmute after it.
+    paused_by_mute: bool,
 }
 
 impl PreparedSession {
@@ -1679,7 +1810,7 @@ impl PreparedSession {
             run_session(
                 self.parsed,
                 self.timing,
-                self.audio_rx,
+                self.inputs,
                 self.net_notify,
                 self.stop,
                 self.snapshot,
@@ -1702,6 +1833,7 @@ impl CallSession {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let parsed = config.parse()?;
         let (audio_tx, audio_rx) = mpsc::channel(64);
+        let (control_tx, control_rx) = mpsc::unbounded_channel();
         let net_notify = Arc::new(Notify::new());
         let stop = CancellationToken::new();
         let snapshot = Arc::new(Mutex::new(CallSnapshot {
@@ -1718,6 +1850,7 @@ impl CallSession {
 
         let handle = CallSessionHandle {
             audio_tx,
+            control_tx,
             net_notify: net_notify.clone(),
             stop: stop.clone(),
             snapshot: snapshot.clone(),
@@ -1725,7 +1858,11 @@ impl CallSession {
         let prepared = PreparedSession {
             parsed,
             timing,
-            audio_rx,
+            inputs: CallInputs {
+                audio_rx,
+                control_rx,
+                paused_by_mute: false,
+            },
             net_notify,
             stop,
             snapshot,
@@ -2262,7 +2399,7 @@ async fn pump_connection(
     mut conn: EncryptedConn,
     talk_id: &str,
     timing: CallTiming,
-    audio_rx: &mut mpsc::Receiver<AudioFrame>,
+    inputs: &mut CallInputs,
     net_notify: &Arc<Notify>,
     stop: &CancellationToken,
     ctx: &mut EventDispatch<'_>,
@@ -2285,6 +2422,15 @@ async fn pump_connection(
 
         tokio::select! {
             _ = stop.cancelled() => {
+                // Hanging up pauses a briefing riding this talk (248 §5.6); a no-op without one.
+                let _ = conn
+                    .call_rpc(
+                        "talk_set_responder",
+                        serde_json::json!([talk_id, null]),
+                        Duration::from_secs(2),
+                        ctx,
+                    )
+                    .await;
                 // Best-effort `talk_stop` so the engine immediately frees the talk slot.
                 let _ = conn
                     .call_rpc(
@@ -2297,7 +2443,12 @@ async fn pump_connection(
                 let _ = conn.ws.close(None).await;
                 return PumpOutcome::Stopped;
             }
-            Some(frame) = audio_rx.recv() => {
+            Some(control) = inputs.control_rx.recv() => {
+                if let Err(e) = apply_briefing_control(&mut conn, talk_id, control, &mut inputs.paused_by_mute, ctx).await {
+                    return PumpOutcome::Disconnected(e);
+                }
+            }
+            Some(frame) = inputs.audio_rx.recv() => {
                 let id = conn.next_id;
                 conn.next_id += 1;
                 if !logged_first_audio {
@@ -2391,6 +2542,43 @@ async fn pump_connection(
     }
 }
 
+/// 248 Brief me: map a headset / CallKit control onto the phone briefing (if one runs or is paused) and perform
+/// it over this connection. `Err` only on a transport failure; RPC errors (old engine, no briefing) are logged.
+async fn apply_briefing_control(
+    conn: &mut EncryptedConn,
+    talk_id: &str,
+    control: BriefingControl,
+    paused_by_mute: &mut bool,
+    ctx: &mut EventDispatch<'_>,
+) -> Result<(), String> {
+    let timeout = Duration::from_secs(4);
+    let state = match conn
+        .call_rpc("briefing_state", serde_json::json!([null]), timeout, ctx)
+        .await?
+    {
+        Ok(state) => state,
+        Err((_, msg)) => {
+            tracing::debug!(%talk_id, "ios_call: briefing_state: {msg}");
+            return Ok(());
+        }
+    };
+    let Some((id, status)) = phone_briefing(&state) else {
+        return Ok(());
+    };
+    let Some(mv) = briefing_move(control, &status, *paused_by_mute) else {
+        return Ok(());
+    };
+    tracing::info!(%talk_id, briefing = %id, ?control, ?mv, "ios_call: headset control");
+    *paused_by_mute = mv == BriefingMove::Pause && control == BriefingControl::Muted(true);
+    for (method, params) in briefing_calls(mv, talk_id, &id) {
+        if let Err((_, msg)) = conn.call_rpc(method, params, timeout, ctx).await? {
+            tracing::warn!(%talk_id, briefing = %id, "ios_call: {method}: {msg}");
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// Build JSON-RPC positional parameters for `talk_start`.
 ///
 /// When `open_with` is `None`, emits the exact legacy 3-element array `[session, "client", rate]`
@@ -2409,7 +2597,7 @@ pub(crate) fn build_talk_start_params(
 async fn run_session(
     parsed: ParsedLink,
     timing: CallTiming,
-    mut audio_rx: mpsc::Receiver<AudioFrame>,
+    mut inputs: CallInputs,
     net_notify: Arc<Notify>,
     stop: CancellationToken,
     snapshot: Arc<Mutex<CallSnapshot>>,
@@ -2508,7 +2696,7 @@ async fn run_session(
                 c,
                 &talk_id,
                 timing,
-                &mut audio_rx,
+                &mut inputs,
                 &net_notify,
                 &stop,
                 &mut ctx,
@@ -2670,6 +2858,10 @@ mod tests {
         reattach_calls: Arc<AtomicU32>,
         audio_frames: Arc<Mutex<Vec<RecordedAudioFrame>>>,
         talk_start_params: Arc<Mutex<Vec<Vec<serde_json::Value>>>>,
+        /// 248: every other method (briefing_*, talk_set_responder) with its params, in arrival order.
+        other_calls: Arc<Mutex<Vec<(String, serde_json::Value)>>>,
+        /// 248: the status `briefing_state` reports for the phone briefing `brf_1` (default `paused`).
+        briefing_status: Arc<Mutex<&'static str>>,
         pong_received: Arc<AtomicBool>,
         stop_received: Arc<AtomicBool>,
         drop_first_conn: Arc<Notify>,
@@ -2706,6 +2898,9 @@ mod tests {
             let reattach_calls = Arc::new(AtomicU32::new(0));
             let audio_frames = Arc::new(Mutex::new(Vec::new()));
             let talk_start_params = Arc::new(Mutex::new(Vec::new()));
+            let other_calls: Arc<Mutex<Vec<(String, serde_json::Value)>>> =
+                Arc::new(Mutex::new(Vec::new()));
+            let briefing_status = Arc::new(Mutex::new("paused"));
             let pong_received = Arc::new(AtomicBool::new(false));
             let stop_received = Arc::new(AtomicBool::new(false));
             let drop_first_conn = Arc::new(Notify::new());
@@ -2718,12 +2913,14 @@ mod tests {
             let s_reattach = reattach_calls.clone();
             let s_audio = audio_frames.clone();
             let s_talk_start_params = talk_start_params.clone();
+            let s_other = other_calls.clone();
             let s_pong = pong_received.clone();
             let s_stop = stop_received.clone();
             let s_drop = drop_first_conn.clone();
             let s_expire = expire_on_drop.clone();
             let s_shutdown = shutdown.clone();
             let s_talk = active_talk_id.clone();
+            let s_briefing_status = briefing_status.clone();
 
             tokio::spawn(async move {
                 loop {
@@ -2739,11 +2936,13 @@ mod tests {
                     let reattach = s_reattach.clone();
                     let audio = s_audio.clone();
                     let talk_start_params = s_talk_start_params.clone();
+                    let other_calls = s_other.clone();
                     let pong = s_pong.clone();
                     let stop = s_stop.clone();
                     let drop_notify = s_drop.clone();
                     let expire = s_expire.clone();
                     let talk_slot = s_talk.clone();
+                    let briefing_status = s_briefing_status.clone();
 
                     tokio::spawn(async move {
                         #[allow(clippy::result_large_err)]
@@ -3065,7 +3264,28 @@ mod tests {
                                                 }));
                                             }
                                         }
-                                        _ => {}
+                                        other => {
+                                            other_calls.lock().push((
+                                                other.to_owned(),
+                                                serde_json::Value::Array(params.clone()),
+                                            ));
+                                            // A phone briefing (paused unless the test says otherwise), so
+                                            // headset controls have work to do.
+                                            let result = if other == "briefing_state" {
+                                                serde_json::json!({
+                                                    "id": "brf_1",
+                                                    "surface": "phone",
+                                                    "status": *briefing_status.lock(),
+                                                })
+                                            } else {
+                                                serde_json::Value::Null
+                                            };
+                                            replies.push(serde_json::json!({
+                                                "jsonrpc": "2.0",
+                                                "id": rpc_id,
+                                                "result": result
+                                            }));
+                                        }
                                     }
 
                                     for r in replies {
@@ -3093,6 +3313,8 @@ mod tests {
                 reattach_calls,
                 audio_frames,
                 talk_start_params,
+                other_calls,
+                briefing_status,
                 pong_received,
                 stop_received,
                 drop_first_conn,
@@ -3317,6 +3539,264 @@ mod tests {
         assert!(reason.contains("not talking"), "got: {reason}");
         assert!(!handle.status().active);
         mock.shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn headset_next_skips_the_paused_phone_briefing_and_hang_up_detaches_it() {
+        let mut dev_priv = [0u8; 32];
+        rand::fill(&mut dev_priv);
+        let dev_id = Identity::from_private(dev_priv);
+        let mock = MockEngine::spawn(dev_id.public, false).await;
+        let cfg = CallLinkConfig {
+            relay_url: mock.relay_url.clone(),
+            engine_id: mock.engine_id.clone(),
+            engine_name: "mock-v1".into(),
+            session_id: uuid::Uuid::now_v7().to_string(),
+            sample_rate: 16_000,
+            device_private_b64: b64(&dev_priv),
+            device_mlkem_seed_b64: None,
+            device_mldsa_seed_b64: None,
+            engine_mlkem_pub_b64: None,
+            engine_mldsa_pub_b64: None,
+            cue_mode: CallCueMode::Full,
+            cue_volume_db: 0.0,
+            open_with: None,
+        };
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+        let handle = CallSession::start_on(
+            &tokio::runtime::Handle::current(),
+            cfg,
+            CallTiming::default(),
+            Arc::new(move |ev| {
+                let _ = ev_tx.send(ev);
+            }),
+        )
+        .unwrap();
+        let talk_id = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match ev_rx.recv().await {
+                    Some(CallEvent::Connected { talk_id, .. }) => break talk_id,
+                    Some(CallEvent::Ended { reason }) => {
+                        panic!("ended before connecting: {reason}")
+                    }
+                    Some(_) => {}
+                    None => panic!("event channel closed"),
+                }
+            }
+        })
+        .await
+        .expect("connected");
+
+        let methods = |n: usize| {
+            let other = mock.other_calls.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    loop {
+                        let calls = other.lock().clone();
+                        if calls.len() >= n {
+                            break calls;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("briefing calls")
+            }
+        };
+
+        // Unmuting never resumes a briefing that muting did not pause: only the state probe goes out.
+        handle.briefing_control(BriefingControl::Muted(false));
+        handle.briefing_control(BriefingControl::Next);
+        let calls = methods(6).await;
+        let names: Vec<&str> = calls.iter().map(|(m, _)| m.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "briefing_state",
+                "briefing_state",
+                "talk_set_responder",
+                "briefing_start",
+                "briefing_answer",
+                "talk_set_responder",
+            ]
+        );
+        assert_eq!(calls[0].1, serde_json::json!([null]));
+        assert_eq!(calls[3].1[0]["surface"], "phone");
+        assert_eq!(calls[3].1[0]["resume"], true);
+        assert_eq!(calls[4].1[0]["label"], "skip");
+        assert_eq!(calls[4].1[0]["source"], "button");
+        assert_eq!(
+            calls[5].1,
+            serde_json::json!([talk_id, { "kind": "briefing", "id": "brf_1" }])
+        );
+
+        // Hanging up hands the talk back first (pausing a running briefing), then stops it.
+        handle.stop();
+        let calls = methods(7).await;
+        assert_eq!(calls[6].0, "talk_set_responder");
+        assert_eq!(calls[6].1, serde_json::json!([talk_id, null]));
+        mock.shutdown.cancel();
+    }
+
+    /// An AirPods press mutes the call and pauses the phone briefing; the link drops
+    /// (Wi-Fi → 5G) and reattaches; the next press unmutes and resumes it — the reason for the pause
+    /// outlives the connection it was made on.
+    #[tokio::test]
+    async fn a_mute_pause_resumes_on_unmute_after_a_reconnect() {
+        let mut dev_priv = [0u8; 32];
+        rand::fill(&mut dev_priv);
+        let dev_id = Identity::from_private(dev_priv);
+        let mock = MockEngine::spawn(dev_id.public, false).await;
+        *mock.briefing_status.lock() = "running";
+        let cfg = CallLinkConfig {
+            relay_url: mock.relay_url.clone(),
+            engine_id: mock.engine_id.clone(),
+            engine_name: "mock-v1".into(),
+            session_id: uuid::Uuid::now_v7().to_string(),
+            sample_rate: 16_000,
+            device_private_b64: b64(&dev_priv),
+            device_mlkem_seed_b64: None,
+            device_mldsa_seed_b64: None,
+            engine_mlkem_pub_b64: None,
+            engine_mldsa_pub_b64: None,
+            cue_mode: CallCueMode::Full,
+            cue_volume_db: 0.0,
+            open_with: None,
+        };
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+        let handle = CallSession::start_on(
+            &tokio::runtime::Handle::current(),
+            cfg,
+            CallTiming {
+                initial_backoff: Duration::from_millis(20),
+                max_backoff: Duration::from_millis(100),
+                reconnect_budget: Duration::from_secs(5),
+                ..CallTiming::default()
+            },
+            Arc::new(move |ev| {
+                let _ = ev_tx.send(ev);
+            }),
+        )
+        .unwrap();
+        let talk_id = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match ev_rx.recv().await {
+                    Some(CallEvent::Connected { talk_id, .. }) => break talk_id,
+                    Some(CallEvent::Ended { reason }) => {
+                        panic!("ended before connecting: {reason}")
+                    }
+                    Some(_) => {}
+                    None => panic!("event channel closed"),
+                }
+            }
+        })
+        .await
+        .expect("connected");
+        let methods = |n: usize| {
+            let other = mock.other_calls.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    loop {
+                        let calls = other.lock().clone();
+                        if calls.len() >= n {
+                            break calls;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("briefing calls")
+            }
+        };
+
+        // Mute: the running phone briefing pauses (the talk lets go of it).
+        handle.briefing_control(BriefingControl::Muted(true));
+        let calls = methods(2).await;
+        assert_eq!(
+            calls[1],
+            (
+                "talk_set_responder".to_owned(),
+                serde_json::json!([talk_id, null])
+            )
+        );
+        *mock.briefing_status.lock() = "paused";
+
+        // The link drops and the call reattaches on a new connection.
+        mock.drop_first_conn.notify_one();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Some(CallEvent::Reattached { .. }) = ev_rx.recv().await {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("reattached");
+        assert_eq!(mock.connections.load(Ordering::SeqCst), 2);
+
+        // Unmute: the pause muting made resumes — briefing_start{resume} then re-attach.
+        handle.briefing_control(BriefingControl::Muted(false));
+        let calls = methods(5).await;
+        let names: Vec<&str> = calls[2..].iter().map(|(m, _)| m.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["briefing_state", "briefing_start", "talk_set_responder"]
+        );
+        assert_eq!(calls[3].1[0]["resume"], true);
+        assert_eq!(
+            calls[4].1,
+            serde_json::json!([talk_id, { "kind": "briefing", "id": "brf_1" }])
+        );
+        handle.stop();
+        mock.shutdown.cancel();
+    }
+
+    #[test]
+    fn headset_controls_map_onto_the_briefing_status() {
+        use BriefingControl as C;
+        use BriefingMove as M;
+        let cases = [
+            (C::TogglePlayPause, "running", false, Some(M::Pause)),
+            (
+                C::TogglePlayPause,
+                "awaiting_read_back",
+                false,
+                Some(M::Pause),
+            ),
+            (C::TogglePlayPause, "paused", false, Some(M::Resume)),
+            (C::TogglePlayPause, "done", false, None),
+            (C::Play, "paused", false, Some(M::Resume)),
+            (C::Play, "running", false, None),
+            (C::Pause, "running", false, Some(M::Pause)),
+            (C::Pause, "paused", false, None),
+            (C::Next, "running", false, Some(M::Skip)),
+            (C::Next, "paused", false, Some(M::Skip)),
+            (C::Next, "done", false, None),
+            (C::Muted(true), "running", false, Some(M::Pause)),
+            (C::Muted(false), "paused", true, Some(M::Resume)),
+            (C::Muted(false), "paused", false, None),
+        ];
+        for (control, status, by_mute, want) in cases {
+            assert_eq!(
+                briefing_move(control, status, by_mute),
+                want,
+                "{control:?} on {status} (paused_by_mute={by_mute})"
+            );
+        }
+        let desktop =
+            serde_json::json!({ "id": "brf_1", "surface": "desktop", "status": "paused" });
+        assert_eq!(phone_briefing(&desktop), None);
+        assert_eq!(phone_briefing(&serde_json::Value::Null), None);
+        let phone = serde_json::json!({ "id": "brf_2", "surface": "phone", "status": "running" });
+        assert_eq!(
+            phone_briefing(&phone),
+            Some(("brf_2".to_owned(), "running".to_owned()))
+        );
+        let pause = briefing_calls(M::Pause, "t1", "brf_2");
+        assert_eq!(
+            pause,
+            vec![("talk_set_responder", serde_json::json!(["t1", null]))]
+        );
     }
 
     #[test]
@@ -3924,8 +4404,10 @@ mod tests {
 
         // Seed an active call directly on the paused Tokio runtime to test real timer scheduling.
         let (audio_tx, _audio_rx) = mpsc::channel(4);
+        let (control_tx, _control_rx) = mpsc::unbounded_channel();
         let handle = CallSessionHandle {
             audio_tx,
+            control_tx,
             net_notify: Arc::new(Notify::new()),
             stop: CancellationToken::new(),
             snapshot: Arc::new(Mutex::new(CallSnapshot::default())),
@@ -4222,7 +4704,11 @@ mod tests {
         .await;
 
         let recorded = mock.talk_start_params.lock().clone();
-        assert_eq!(recorded.len(), 2, "expected 2 talk_start calls, got {recorded:?}");
+        assert_eq!(
+            recorded.len(),
+            2,
+            "expected 2 talk_start calls, got {recorded:?}"
+        );
         assert_eq!(
             recorded[0],
             vec![
@@ -4245,4 +4731,3 @@ mod tests {
         mock.shutdown.cancel();
     }
 }
-

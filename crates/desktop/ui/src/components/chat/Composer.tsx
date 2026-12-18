@@ -138,7 +138,7 @@ import {
   EnvironmentsPanel,
 } from '@/components/environments/EnvironmentsPopover'
 
-/** New Chat options (51 §8.3, 137 §11.3): `private` selects memory-only retention; `project` is root metadata; `memory` selects the context mode (`epochs` | `endless` | `log`); `meshId` scopes a local chat to a paired mesh (Shape A). */
+/** New Chat options (51 §8.3, 137 §11.3): `private` selects memory-only retention; `project` is root metadata; `memory` selects the context mode (`epochs` | `endless` | `log`); `meshId` is `null` for device-only (`LOCAL`) chats and `undefined` for remote selections. */
 export type DraftCreate = {
   private: boolean
   project: string | null
@@ -149,7 +149,7 @@ export type DraftCreate = {
   environments?: string[] | null
   /** Tool profile names chosen for this draft (`undefined` / `null` / empty = Everything default). */
   profiles?: string[] | null
-  /** Shape A: mesh id for a local chat, `null` for device-only, or `undefined` when unscoped / not yet chosen. */
+  /** `null` for device-only (`LOCAL`) chats; `undefined` for remote mesh/engine selections. */
   meshId?: string | null
   /** Temporary send blocker with user-facing explanation (e.g. target node still syncing mesh history). */
   waitingReason?: string | null

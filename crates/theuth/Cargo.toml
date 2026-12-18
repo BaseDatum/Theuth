@@ -65,6 +65,7 @@ app = { workspace = true }
 js-runtime = { workspace = true }  # V8 platform init on the main thread for the in-process JS bundles
 voice = { workspace = true }
 talk = { workspace = true, optional = true }
+briefing = { workspace = true }  # 248: "Brief me"
 decision = { workspace = true }
 double = { workspace = true }
 dreaming = { workspace = true }

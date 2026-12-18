@@ -1,0 +1,202 @@
+[
+  {
+    "input": {
+      "type": "BriefingEvent",
+      "briefing": "brf_0190c9a0000070008000000000000001",
+      "surface": "desktop",
+      "event": {
+        "kind": "started"
+      }
+    },
+    "notification": {
+      "jsonrpc": "2.0",
+      "method": "subscribe_events",
+      "params": {
+        "subscription": "<subscription>",
+        "result": {
+          "type": "BriefingEvent",
+          "briefing": "brf_0190c9a0000070008000000000000001",
+          "surface": "desktop",
+          "event": {
+            "kind": "started"
+          }
+        }
+      }
+    }
+  },
+  {
+    "input": {
+      "type": "BriefingEvent",
+      "briefing": "brf_0190c9a0000070008000000000000001",
+      "surface": "desktop",
+      "event": {
+        "kind": "said",
+        "utterance": {
+          "seq": 0,
+          "kind": "item",
+          "item": "approval:1",
+          "sentences": [
+            {
+              "text": "Build fixer, on Vault redesign.",
+              "refs": [
+                "approval:1.asker.role",
+                "approval:1.effort.name"
+              ],
+              "item": "approval:1"
+            }
+          ],
+          "earcon": null,
+          "expects_answer": true,
+          "labels": [
+            "Allow",
+            "Deny"
+          ],
+          "words": 5,
+          "polished": false
+        }
+      }
+    },
+    "notification": {
+      "jsonrpc": "2.0",
+      "method": "subscribe_events",
+      "params": {
+        "subscription": "<subscription>",
+        "result": {
+          "type": "BriefingEvent",
+          "briefing": "brf_0190c9a0000070008000000000000001",
+          "surface": "desktop",
+          "event": {
+            "kind": "said",
+            "utterance": {
+              "seq": 0,
+              "kind": "item",
+              "item": "approval:1",
+              "sentences": [
+                {
+                  "text": "Build fixer, on Vault redesign.",
+                  "refs": [
+                    "approval:1.asker.role",
+                    "approval:1.effort.name"
+                  ],
+                  "item": "approval:1"
+                }
+              ],
+              "earcon": null,
+              "expects_answer": true,
+              "labels": [
+                "Allow",
+                "Deny"
+              ],
+              "words": 5,
+              "polished": false
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "input": {
+      "type": "BriefingEvent",
+      "briefing": "brf_0190c9a0000070008000000000000001",
+      "surface": "phone",
+      "event": {
+        "kind": "answered",
+        "heard": {
+          "after_seq": 0,
+          "transcript": "allow",
+          "answer": {
+            "label": "Allow",
+            "action": "allow",
+            "confidence": 1.0,
+            "note": null,
+            "classifier": "keywords"
+          },
+          "outcome": {
+            "kind": "acted",
+            "action": "allow",
+            "undo_until_ms": 5000
+          },
+          "at_ms": 1
+        }
+      }
+    },
+    "notification": {
+      "jsonrpc": "2.0",
+      "method": "subscribe_events",
+      "params": {
+        "subscription": "<subscription>",
+        "result": {
+          "type": "BriefingEvent",
+          "briefing": "brf_0190c9a0000070008000000000000001",
+          "surface": "phone",
+          "event": {
+            "kind": "answered",
+            "heard": {
+              "after_seq": 0,
+              "transcript": "allow",
+              "answer": {
+                "label": "Allow",
+                "action": "allow",
+                "confidence": 1.0,
+                "note": null,
+                "classifier": "keywords"
+              },
+              "outcome": {
+                "kind": "acted",
+                "action": "allow",
+                "undo_until_ms": 5000
+              },
+              "at_ms": 1
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "input": {
+      "type": "BriefingEvent",
+      "briefing": "brf_0190c9a0000070008000000000000001",
+      "surface": "telegram",
+      "event": {
+        "kind": "ended",
+        "recap": {
+          "acted": 1,
+          "forwarded": 0,
+          "later": 0,
+          "skipped": 0,
+          "needs_screen": 1,
+          "answered_elsewhere": 0,
+          "failed": 0,
+          "text": "One done. One needs your screen."
+        }
+      }
+    },
+    "notification": {
+      "jsonrpc": "2.0",
+      "method": "subscribe_events",
+      "params": {
+        "subscription": "<subscription>",
+        "result": {
+          "type": "BriefingEvent",
+          "briefing": "brf_0190c9a0000070008000000000000001",
+          "surface": "telegram",
+          "event": {
+            "kind": "ended",
+            "recap": {
+              "acted": 1,
+              "forwarded": 0,
+              "later": 0,
+              "skipped": 0,
+              "needs_screen": 1,
+              "answered_elsewhere": 0,
+              "failed": 0,
+              "text": "One done. One needs your screen."
+            }
+          }
+        }
+      }
+    }
+  }
+]

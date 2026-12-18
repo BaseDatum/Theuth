@@ -358,6 +358,11 @@ flowchart LR
   2 s timeout, temperature 0. The prompt gives the fields and the template output and asks for a smoother sentence. The
   output must pass the **validator**: every proper noun, number, path, tool name and option label in the output must
   appear in the input fields (normalised), and every option the template names must still be named. Fail → template.
+  *As built (P3):* `briefing.polish: true` sends one `SideCall` (title role, `CallKind::Polish`, 2 s) per item when it
+  is spoken — not prefetched — on the asking session, so it needs that session live and native; otherwise, or on
+  timeout, the template is spoken and the log row says `rejected:error:…` / `rejected:timeout`. The side call has no
+  token or temperature knobs; the prompt asks for one or two sentences and the validator enforces the word budget.
+  Off by default (D8) until the rejection rate is measured < 5 %.
 - **Budget**: words, not seconds — overview ≤ 75 words, item ≤ 75 words (target ≤ 30). Over budget → drop slots in a
   fixed order (double's guess, then the waiting-behind clause), never the ask or the outcomes.
 - **Traceability**: each sentence carries `refs: [item_id.field]`; the on-screen transcript underlines each sentence and

@@ -120,10 +120,23 @@ const currentSpaceId = (): string => usePanes.getState().activeWorkspaceId || MA
 /** Per-Space create-settings map kept alongside `composer-drafts` so `load()` preserves its 5-key shape. */
 let spaceSettingsCache: Record<string, DraftSettings> = {}
 
+/** Drop any legacy `mesh_id` persisted in `settings.create` by older builds (sidebar selection is the sole target). */
+function stripLegacyMeshId(settings: DraftSettings | undefined): DraftSettings | undefined {
+  if (!settings?.create || !('mesh_id' in settings.create)) return settings
+  const { mesh_id: _dropped, ...restCreate } = settings.create
+  const { create: _c, ...others } = settings
+  return Object.keys(restCreate).length > 0 ? { ...others, create: restCreate } : others
+}
+
 function loadSpaceSettings(): Record<string, DraftSettings> {
   try {
     const s = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Saved>
-    return { ...(s.settingsBySpace ?? {}) }
+    const out: Record<string, DraftSettings> = {}
+    for (const [k, v] of Object.entries(s.settingsBySpace ?? {})) {
+      const cleaned = stripLegacyMeshId(v)
+      if (cleaned && Object.keys(cleaned).length > 0) out[k] = cleaned
+    }
+    return out
   } catch {
     return {}
   }
@@ -136,8 +149,12 @@ export function load(): Persisted {
     for (const [k, d] of Object.entries(s.drafts ?? {}))
       by[k] = { text: d.text, pastes: new Map(d.pastes), ...(d.unsent ? { unsent: d.unsent } : {}) }
     const spaceId = currentSpaceId()
-    spaceSettingsCache = { ...(s.settingsBySpace ?? {}) }
-    const activeSettings = spaceSettingsCache[spaceId] ?? (spaceId === MAIN_ID ? s.settings : undefined) ?? {}
+    spaceSettingsCache = {}
+    for (const [k, v] of Object.entries(s.settingsBySpace ?? {})) {
+      const cleaned = stripLegacyMeshId(v)
+      if (cleaned && Object.keys(cleaned).length > 0) spaceSettingsCache[k] = cleaned
+    }
+    const activeSettings = spaceSettingsCache[spaceId] ?? (spaceId === MAIN_ID ? stripLegacyMeshId(s.settings) : undefined) ?? {}
     if (Object.keys(activeSettings).length > 0) spaceSettingsCache[spaceId] = activeSettings
     return {
       by,
@@ -395,7 +412,7 @@ export async function openDraftSession(
   const rawHarness = options?.harness ?? settings.create?.harness ?? null
   const harness = isHarnessSession(rawHarness) ? rawHarness.trim() : null
   const createPatch = settings.create
-    ? (Object.fromEntries(Object.entries(settings.create).filter(([, v]) => v !== undefined)) as Partial<CreateSessionOptions>)
+    ? (Object.fromEntries(Object.entries(settings.create).filter(([k, v]) => k !== 'mesh_id' && v !== undefined)) as Partial<CreateSessionOptions>)
     : undefined
   const hasCreatePatch = createPatch !== undefined && Object.keys(createPatch).length > 0
   const pending = Object.entries(settings).some(([k, v]) => (k === 'create' ? hasCreatePatch : v !== undefined))

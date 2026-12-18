@@ -1445,6 +1445,17 @@ agent:
 #   aec: prefer              # prefer | off — VoiceProcessingIO on macOS when prefer; off = plain mic, for measurements
 #   turn_model: none         # none | smart-turn — end-of-turn model (refused until <data_dir>/models/smart-turn exists)
 
+# briefing:                  # \"Brief me\": a spoken walk of the attention queue, answered by voice (design doc 248 §5)
+#   enabled: true            # false: no actor, `briefing_*` answers \"briefing is disabled\"
+#   polish: false            # one title-model side call per item, run on the asking session (needs it live); its output must pass the validator or the template is spoken. Off until the rejection rate is measured < 5 %
+#   overview_words: 75       # the overview's word budget
+#   item_words: 75           # each item's word budget (who waits, then the consequences, are dropped first)
+#   readback_threshold: 0.35 # below this classifier margin the answer is read back before acting
+#   undo_ms: 5000            # actions are held this long, so \"undo\" is a true revert
+#   resume_ms: 1800000       # a stopped briefing resumes within this long (\"Picking up — two left.\")
+#   skip_overview: false     # start with the first item
+#   walk_when_you_can: ask   # ask | always | never — after the stopped lane
+
 # meeting:                   # record a meeting: the meeting app's audio + the mic as Opus tracks, live briefs from the notch (design doc 53); macOS 15
 #   enabled: true            # false: no actor, `meeting_*` answers \"meetings are disabled\"
 #   max_minutes: 180         # hard stop; warning (NearMaxLength) at max_minutes - 10
@@ -2571,6 +2582,7 @@ fn rpc_composition(
         slack::rpc_module(server.clone()),
         #[cfg(feature = "talk")]
         talk::rpc_module(server.clone()),
+        briefing::rpc_module(server.clone()),
         tasks::rpc_module(server.clone()),
         telegram::rpc_module(server.clone()),
         whatsapp::rpc_module(server.clone()),
@@ -2849,6 +2861,8 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         Box::new(voice::VoicePlugin),
         #[cfg(feature = "talk")]
         Box::new(talk::TalkPlugin),
+        // 248 P3: "Brief me" — after talk (its responder), before decision (lazy classifier lookup).
+        Box::new(briefing::BriefingPlugin),
         Box::new(decision::DecisionPlugin),
         // 126: the owner's double; off unless `double.enabled: true` (a client of the bus, after decision).
         Box::new(double::DoublePlugin),

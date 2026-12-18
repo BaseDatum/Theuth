@@ -54,6 +54,8 @@ import { queryKeys, useInvalidateOn } from '@/lib/rpc'
 import { useSuffixSync } from '@/lib/suffix-sync'
 import { installSpeechListeners } from '@/lib/speech'
 import * as talk from '@/lib/talk'
+import { installBriefingListeners } from '@/lib/briefing'
+import { installBriefingPtt } from '@/lib/briefing-ptt'
 import {
   type Connection,
   connection,
@@ -922,6 +924,9 @@ function Main({ initialConnection }: { initialConnection?: Promise<Connection> }
   useEffect(() => (OVERLAY ? undefined : installDictationListeners()), [])
   useEffect(() => (ISLAND ? voiceKey.install() : undefined), [])
   useEffect(() => (ISLAND ? undefined : talk.installTalkListeners()), [])
+  // 248 §5: the briefing store follows `briefing` events in the windows that show it; the island keeps the voice
+  // key's push-to-talk target instead.
+  useEffect(() => (ISLAND ? installBriefingPtt() : installBriefingListeners()), [])
   useEffect(installMeetingListeners, [])
   // 120 §11.3, 164, 229, 209 §4.5: main-window-only background agents; dynamically imported so pop-outs,
   // island and overlay never pull their module graphs (OpenUI, Streamdown, Deck renderers, etc.) at boot.

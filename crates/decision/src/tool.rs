@@ -484,8 +484,8 @@ impl Decide {
     }
 
     /// The whole call: caps, target, per-row build, length-sorted batches, input order back,
-    /// capture, release.
-    async fn run(
+    /// capture, release. Public for in-process callers (248: the briefing's answer classifier).
+    pub async fn run(
         &self,
         questions: Vec<Q>,
         checkpoint: Option<&str>,

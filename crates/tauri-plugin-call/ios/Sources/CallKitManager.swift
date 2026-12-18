@@ -1,6 +1,7 @@
 import AVFAudio
 import CallKit
 import Foundation
+import MediaPlayer
 import Network
 import os
 
@@ -37,6 +38,16 @@ private enum CallActionCode: Int32 {
   case muteChanged = 4
   case holdChanged = 5
   case callFailed = 6
+  /// Headset / AirPods remote command (`arg`: `RemoteCommandCode`), 248 Brief me.
+  case remoteCommand = 7
+}
+
+/// `arg` of `CallActionCode.remoteCommand`; mirrors `RemoteCommand` in `crates/tauri-plugin-call/src/models.rs`.
+private enum RemoteCommandCode: Int32 {
+  case togglePlayPause = 1
+  case play = 2
+  case pause = 3
+  case nextTrack = 4
 }
 
 /// Process-wide CallKit controller + `AVAudioSession` + `CallAudioEngine` + `NWPathMonitor`.
@@ -64,6 +75,20 @@ final class CallKitManager: NSObject, CXProviderDelegate {
   private var pathMonitor: NWPathMonitor?
   private var lastPathKey: String?
   private var audioObservers: [NSObjectProtocol] = []
+  /// 248 Brief me: headset play-pause / next-track targets, added and removed on the main queue.
+  private let remoteCommands = RemoteCommandTargets<MPRemoteCommand>(
+    add: { command, fire in
+      command.isEnabled = true
+      return command.addTarget { _ in
+        fire()
+        return .success
+      }
+    },
+    remove: { command, target in
+      command.removeTarget(target)
+      command.isEnabled = false
+    }
+  )
 
   private var cbCtx: UnsafeMutableRawPointer?
   private var onAudio: TheuthOnAudioCb?
@@ -471,6 +496,34 @@ final class CallKitManager: NSObject, CXProviderDelegate {
     lock.lock()
     audioObservers = [interruptionObs, routeObs]
     lock.unlock()
+    startRemoteCommands()
+  }
+
+  /// 248 Brief me: headset / AirPods play-pause and next-track while the call runs. Rust maps them onto the
+  /// briefing (pause / resume / skip); without a briefing they are no-ops. iOS may route a press to CallKit
+  /// (mute / end) instead during a call; mute pauses the briefing on the Rust side too. Registered on the main
+  /// queue (`RemoteCommandTargets`): `MPRemoteCommandCenter` is main-thread API and CallKit calls us off it.
+  private func startRemoteCommands() {
+    remoteCommands.start { [weak self] in
+      let center = MPRemoteCommandCenter.shared()
+      let pairs: [(MPRemoteCommand, RemoteCommandCode)] = [
+        (center.togglePlayPauseCommand, .togglePlayPause),
+        (center.playCommand, .play),
+        (center.pauseCommand, .pause),
+        (center.nextTrackCommand, .nextTrack),
+      ]
+      return pairs.map { command, code in
+        (command, {
+          guard let self else { return }
+          self.log.info("MPRemoteCommand code=\(code.rawValue)")
+          self.emitAction(.remoteCommand, arg: code.rawValue)
+        })
+      }
+    }
+  }
+
+  private func stopRemoteCommands() {
+    remoteCommands.stop()
   }
 
   private func stopAudioSessionObservers() {
@@ -481,6 +534,7 @@ final class CallKitManager: NSObject, CXProviderDelegate {
     for o in obs {
       NotificationCenter.default.removeObserver(o)
     }
+    stopRemoteCommands()
   }
 
   private func startPathMonitor() {

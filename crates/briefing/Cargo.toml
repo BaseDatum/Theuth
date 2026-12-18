@@ -1,0 +1,40 @@
+[package]
+name = "briefing"
+version = "2.22.2"  # frozen: only the binaries carry the product version (platform::version)
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Brief me (design 248 §5, §6.3): the spoken walk of the attention queue — script, answer mapping, held actions, undo, recap"
+
+[dependencies]
+runtime = { workspace = true }
+rpc-core = { workspace = true }
+rpc-core-macros = { workspace = true }
+jsonrpsee = { workspace = true }
+wire = { workspace = true }
+tools = { workspace = true }      # `secrets::redact`, approval `Resolve`, asks
+roster = { workspace = true }     # `AttentionItem` and the attention actor
+tasks = { workspace = true }      # decide / review paths
+agent = { workspace = true }      # `OwnerSendInput` for "talk to it"
+decision = { workspace = true }   # in-process answer classifier
+kameo = { workspace = true }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+schemars = { workspace = true }
+uuid = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }    # the "tomorrow" snooze preset (09:00 local)
+sqlx = { workspace = true }      # `briefings` / `briefing_lines` in the roster sqlite
+ts-rs = { workspace = true, optional = true }
+
+[features]
+ts = ["dep:ts-rs", "runtime/ts", "roster/ts"]
+
+[dev-dependencies]
+figment = { workspace = true }
+
+[lints]
+workspace = true
