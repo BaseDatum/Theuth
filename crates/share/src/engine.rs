@@ -4662,8 +4662,12 @@ mod tests {
                 post(move || async move { axum::Json(c2) }),
             );
         let control = Control::new(crate::edge::tests::FakeConn::new(app));
-        e.welcome(&control, &test_info(), &test_welcome(&[("sky", NameState::Valid)]))
-            .await;
+        e.welcome(
+            &control,
+            &test_info(),
+            &test_welcome(&[("sky", NameState::Valid)]),
+        )
+        .await;
 
         let m = crate::chat::ensure_on(&e, Consent::test(), "chat_share".into())
             .await
@@ -4753,7 +4757,10 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string(),
-            e.publish_preview(&label_plan).await.unwrap_err().to_string(),
+            e.publish_preview(&label_plan)
+                .await
+                .unwrap_err()
+                .to_string(),
         ] {
             assert!(err.contains("chat") && err.contains("reserved"), "{err}");
         }

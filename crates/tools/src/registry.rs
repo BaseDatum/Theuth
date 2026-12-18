@@ -3199,7 +3199,11 @@ impl ToolRegistry {
             Some(prefix) => name.starts_with(prefix),
             None => rule == name,
         };
-        if self.turn_deny.get(&id).is_some_and(|d| d.iter().any(denied)) {
+        if self
+            .turn_deny
+            .get(&id)
+            .is_some_and(|d| d.iter().any(denied))
+        {
             return false;
         }
         let mut cur = id;

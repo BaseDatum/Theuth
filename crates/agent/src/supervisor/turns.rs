@@ -48,7 +48,12 @@ impl Message<crate::GuestInput> for Agents {
             let Err(e) = actor.ask(input).await else {
                 return Ok(());
             };
-            let _ = me.tell(GuestIntakeFailed { session: sid, ticket }).await;
+            let _ = me
+                .tell(GuestIntakeFailed {
+                    session: sid,
+                    ticket,
+                })
+                .await;
             Err(match e {
                 SendError::HandlerError(err) => err,
                 other => format!("runner unavailable: {other}"),
@@ -79,7 +84,13 @@ impl Agents {
     async fn admit_guest(
         &mut self,
         m: crate::GuestInput,
-    ) -> Result<(ActorRef<crate::loop_::Session>, crate::loop_::GuestTurnInput), String> {
+    ) -> Result<
+        (
+            ActorRef<crate::loop_::Session>,
+            crate::loop_::GuestTurnInput,
+        ),
+        String,
+    > {
         let sid = m.session;
         match self.store_for(sid).session(sid).await {
             Ok(Some(_)) => {}

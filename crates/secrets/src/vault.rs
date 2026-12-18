@@ -2892,7 +2892,11 @@ mod tests {
         assert_eq!(v.partial_tail("key: tokens"), 0);
         assert_eq!(v.partial_tail(""), 0);
         let b64 = B64.encode("token-secret-value");
-        assert_eq!(v.partial_tail(&format!("x {}", &b64[..6])), 6, "the base64 form too");
+        assert_eq!(
+            v.partial_tail(&format!("x {}", &b64[..6])),
+            6,
+            "the base64 form too"
+        );
     }
 
     /// Adjacent placeholders, a name that is a prefix of another, and case:

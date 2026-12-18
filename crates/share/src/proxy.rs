@@ -904,7 +904,12 @@ mod tests {
 
         // No handler installed -> 503.
         let r = p
-            .handle_with_handlers(post("/mcp", "hi"), v, "mcp.sky.tun.zip", Handlers::default())
+            .handle_with_handlers(
+                post("/mcp", "hi"),
+                v,
+                "mcp.sky.tun.zip",
+                Handlers::default(),
+            )
             .await;
         assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
 
@@ -1063,7 +1068,10 @@ mod tests {
         assert!(table.remove("chat1"));
         let mut rest = Vec::new();
         let closed = tokio::time::timeout(Duration::from_secs(1), io.read_to_end(&mut rest)).await;
-        assert!(closed.is_ok(), "the upgraded socket outlived the mount by over 1 s");
+        assert!(
+            closed.is_ok(),
+            "the upgraded socket outlived the mount by over 1 s"
+        );
         assert!(rest.is_empty());
     }
 }

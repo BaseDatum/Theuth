@@ -594,7 +594,10 @@ pub struct GuestInput {
 /// 251 §5: the request scope every input of chat share `share` carries: one share's guests
 /// may batch into one turn, other shares and the owner never join it.
 pub fn guest_scope(share: &str) -> uuid::Uuid {
-    uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, format!("theuth.chat-share:{share}").as_bytes())
+    uuid::Uuid::new_v5(
+        &uuid::Uuid::NAMESPACE_OID,
+        format!("theuth.chat-share:{share}").as_bytes(),
+    )
 }
 
 /// `ask` → `()`. Injected as a user message after the current tool batch

@@ -93,10 +93,9 @@ pub use activity::{
 pub use approval::{
     AlwaysAskWhy, Approval, ApprovalExplainState, ApprovalExplained, ApprovalId, ApprovalOutlier,
     ApprovalRequested, ApprovalResolved, Approved, ChatGuest, Decision, Dismiss, ForgetSession,
-    GuestOf, IsHumanOnly, PendingApprovals, PendingHumanOnly, RequestHumanOnly, Resolve,
-    ResolveBy, ResolveWithReason, SetSubagentGuest, SetTurnGuest, approved, approved_scope,
-    ask_human_only, ask_human_only_on, guest_of, pending_human_only, set_subagent_guest,
-    set_turn_guest,
+    GuestOf, IsHumanOnly, PendingApprovals, PendingHumanOnly, RequestHumanOnly, Resolve, ResolveBy,
+    ResolveWithReason, SetSubagentGuest, SetTurnGuest, approved, approved_scope, ask_human_only,
+    ask_human_only_on, guest_of, pending_human_only, set_subagent_guest, set_turn_guest,
 };
 pub use approval_describe::{describe_approval_args, is_obvious_approval};
 pub use ask::{
@@ -109,8 +108,8 @@ pub use builtin_profiles::{
 };
 pub use builtins::{
     BUILTIN_CATEGORY_PREFIX, BuiltinCategory, BuiltinTool, BuiltinsConfig, CATEGORY_ALIASES,
-    CategoryAlias, category_alias, category_key, category_of, expand_category_key,
-    guest_turn_deny, is_known_category_or_alias, set_hides_group, set_hides_tool,
+    CategoryAlias, category_alias, category_key, category_of, expand_category_key, guest_turn_deny,
+    is_known_category_or_alias, set_hides_group, set_hides_tool,
 };
 pub use categories::{
     CustomCategoryDef, TOOL_CATEGORY_PREFIX, ToolCategoriesConfig, ToolCategoryInfo,

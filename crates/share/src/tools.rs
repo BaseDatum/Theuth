@@ -467,7 +467,10 @@ mod tests {
         let mcp_dir = bad(serde_json::json!({"source": {"dir": "/srv/site"}, "label": "mcp"}));
         assert!(mcp_dir.contains("mcp") && mcp_dir.contains("reserved"), "{mcp_dir}");
         let chat_port = bad(serde_json::json!({"source": {"port": 5173}, "label": "chat"}));
-        assert!(chat_port.contains("chat") && chat_port.contains("reserved"), "{chat_port}");
+        assert!(
+            chat_port.contains("chat") && chat_port.contains("reserved"),
+            "{chat_port}"
+        );
         assert!(
             args(serde_json::json!({"source": "chat"})).is_err(),
             "share_publish has no chat source"

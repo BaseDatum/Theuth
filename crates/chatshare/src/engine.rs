@@ -155,7 +155,11 @@ pub struct Live {
 
 /// [`Live::attach`]: the seq the socket's `welcome` carries, the kept events to replay first,
 /// and the share's signals from then on.
-pub type Attached = (u64, Vec<(u64, Arc<GuestEvent>)>, broadcast::Receiver<Signal>);
+pub type Attached = (
+    u64,
+    Vec<(u64, Arc<GuestEvent>)>,
+    broadcast::Receiver<Signal>,
+);
 
 impl Live {
     /// The token sockets of this share select on now.
