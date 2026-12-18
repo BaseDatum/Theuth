@@ -689,15 +689,16 @@ async fn ceiling_holds() {
             .await;
         assert_eq!(g.next_json().await["state"], "queued");
     }
-    let sent = w.agent.sent.lock();
-    assert_eq!(
-        sent[0].ceiling,
-        tools::Risk::ReadOnly,
-        "interact defaults to read_only"
-    );
-    assert_eq!(sent[1].ceiling, tools::Risk::Mutating);
-    assert!(sent.iter().all(|m| m.ceiling != tools::Risk::Destructive));
-    drop(sent);
+    {
+        let sent = w.agent.sent.lock();
+        assert_eq!(
+            sent[0].ceiling,
+            tools::Risk::ReadOnly,
+            "interact defaults to read_only"
+        );
+        assert_eq!(sent[1].ceiling, tools::Risk::Mutating);
+        assert!(sent.iter().all(|m| m.ceiling != tools::Risk::Destructive));
+    }
     let listed = w.engine.list(Some(session), false).await.unwrap();
     assert!(
         listed
