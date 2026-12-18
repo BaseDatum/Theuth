@@ -1013,7 +1013,8 @@ impl State {
     pub(crate) async fn put_blob_bytes(&self, filename: &str, bytes: &[u8]) -> anyhow::Result<()> {
         let _writing = self.gate.read().await;
         self.admit().map_err(|e| anyhow::anyhow!(e))?;
-        self.put_blob(filename, bytes).await
+        self.put_blob(filename, bytes).await?;
+        Ok(())
     }
 
     /// Commit (or update an in-flight `pending`) `Kind::WebArchive` manifest record and publish

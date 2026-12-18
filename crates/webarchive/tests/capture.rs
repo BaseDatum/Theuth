@@ -11,7 +11,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{Html, Response};
 use axum::routing::get;
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -173,12 +173,11 @@ async fn start_fixture_server() -> (SocketAddr, tokio::task::JoinHandle<()>) {
         .route(
             "/assets/huge-30mb.png",
             get(|| async {
-                // Announce 30 MiB Content-Length (rejected immediately before buffering).
+                // Real 30 MiB response so hyper's Content-Length matches the body and TheuthFetcher rejects >8 MiB.
                 Response::builder()
                     .status(StatusCode::OK)
                     .header(header::CONTENT_TYPE, "image/png")
-                    .header(header::CONTENT_LENGTH, HeaderValue::from(30 * 1024 * 1024u64))
-                    .body(Body::from(vec![0u8; 1024]))
+                    .body(Body::from(vec![0u8; 30 * 1024 * 1024]))
                     .unwrap()
             }),
         )
@@ -206,10 +205,14 @@ async fn start_fixture_server() -> (SocketAddr, tokio::task::JoinHandle<()>) {
     (addr, handle)
 }
 
-fn local_fetcher() -> Arc<WebFetcher> {
-    let mut cfg = web::settings::WebConfig::default();
+fn local_fetcher(addr: SocketAddr) -> Arc<WebFetcher> {
+    let mut cfg = web::WebConfig::default();
     cfg.allow_private_network = true;
-    Arc::new(WebFetcher::from_config(&cfg))
+    Arc::new(
+        WebFetcher::from_config(&cfg)
+            .expect("local test fetcher")
+            .allowing(vec![addr]),
+    )
 }
 
 #[tokio::test]
@@ -225,7 +228,7 @@ async fn captures_fixture_article_end_to_end_with_inlined_assets_and_strict_sani
             url: url.clone(),
             prefetched: None,
         },
-        local_fetcher(),
+        local_fetcher(addr),
         opts,
     )
     .await
@@ -282,7 +285,7 @@ async fn captures_login_wall_as_failed_login() {
             url,
             prefetched: None,
         },
-        local_fetcher(),
+        local_fetcher(addr),
         CaptureOptions::default(),
     )
     .await
@@ -311,7 +314,7 @@ async fn captures_pdf_url_directly() {
             url,
             prefetched: None,
         },
-        local_fetcher(),
+        local_fetcher(addr),
         CaptureOptions::default(),
     )
     .await
@@ -333,7 +336,7 @@ async fn enforces_30mb_asset_cap_and_gzip_bomb_guard() {
             url,
             prefetched: None,
         },
-        local_fetcher(),
+        local_fetcher(addr),
         CaptureOptions::default(),
     )
     .await
@@ -387,7 +390,7 @@ async fn captures_from_tile_dom_with_stitched_screenshots() {
             snapshot_json,
             screenshots: vec![shot1, shot2],
         }),
-        local_fetcher(),
+        local_fetcher(addr),
         CaptureOptions {
             source: CaptureSource::Tile,
             credentialed: true,

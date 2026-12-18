@@ -24,7 +24,8 @@ pub use manifest::{
     enforce_manifest_budget, normalize_text_sha256,
 };
 pub use pipeline::{
-    CaptureBlobs, CaptureInput, CaptureOptions, CaptureOutput, TileSnapshotInput, capture_page,
+    CaptureBlobs, CaptureInput, CaptureOptions, CaptureOutput, PrefetchedHtml, RequestedFormats,
+    TileSnapshotInput, capture_page,
 };
 pub use reader::{
     ReaderExtraction, encode_thumbnail, extract_reader, stitch_tile_screenshots,

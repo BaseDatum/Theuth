@@ -15,7 +15,7 @@ monolith = { workspace = true }
 dom_smoothie = { workspace = true }
 lol_html = { workspace = true }
 html-to-markdown-rs = { workspace = true }
-pulldown-cmark = { workspace = true }
+pulldown-cmark = { workspace = true, features = ["html"] }
 anydoc = { workspace = true }
 image = { workspace = true, features = ["png", "jpeg"] }
 flate2 = { workspace = true }

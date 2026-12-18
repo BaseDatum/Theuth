@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+#[cfg(test)]
 use std::io::Cursor;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -128,11 +129,10 @@ fn strip_json_islands(html: &str) -> String {
 pub fn html_to_reader_markdown(html: &str, url: &str) -> String {
     let selected = firecrawl_native::select_main(
         html,
-        Some(url),
+        url,
         &firecrawl_native::SelectOptions::default(),
     )
-    .map(|s| s.html)
-    .unwrap_or_else(|_| html.to_owned());
+    .html;
 
     let options = ConversionOptions {
         extract_metadata: false,
@@ -403,14 +403,6 @@ pub async fn extract_reader(
     let markdown = html_to_reader_markdown(&working_html, url);
     let md_words = word_count(&markdown);
 
-    let smoothie_cfg = SmoothieConfig {
-        keep_classes: false,
-        ..SmoothieConfig::default()
-    };
-    let parsed_article = Readability::new(working_html.as_str(), Some(url), Some(smoothie_cfg))
-        .ok()
-        .and_then(|mut r| r.parse().ok());
-
     let (
         title,
         byline,
@@ -421,39 +413,49 @@ pub async fn extract_reader(
         lang,
         mut reader_html,
         smoothie_image,
-    ) = match parsed_article {
-        Some(art) => {
-            let smoothie_words = word_count(&art.text_content);
-            // 252 §4.3: if dom_smoothie yields < 30% of select_main's words, fall back to markdown HTML.
-            let html_body = if md_words >= 50 && (smoothie_words as u64) * 10 < (md_words as u64) * 3
-            {
-                markdown_to_html(&markdown)
-            } else {
-                art.content.to_string()
-            };
-            (
-                (!art.title.trim().is_empty()).then(|| art.title.trim().to_owned()),
-                art.byline.filter(|s| !s.trim().is_empty()),
-                art.site_name.filter(|s| !s.trim().is_empty()),
-                art.excerpt.filter(|s| !s.trim().is_empty()),
-                art.published_time.filter(|s| !s.trim().is_empty()),
-                art.modified_time.filter(|s| !s.trim().is_empty()),
-                art.lang.filter(|s| !s.trim().is_empty()),
-                html_body,
-                art.image.filter(|s| !s.trim().is_empty()),
-            )
+    ) = {
+        let smoothie_cfg = SmoothieConfig {
+            keep_classes: false,
+            ..SmoothieConfig::default()
+        };
+        let parsed_article = Readability::new(working_html.as_str(), Some(url), Some(smoothie_cfg))
+            .ok()
+            .and_then(|mut r| r.parse().ok());
+
+        match parsed_article {
+            Some(art) => {
+                let smoothie_words = word_count(&art.text_content);
+                // 252 §4.3: if dom_smoothie yields < 30% of select_main's words, fall back to markdown HTML.
+                let html_body =
+                    if md_words >= 50 && (smoothie_words as u64) * 10 < (md_words as u64) * 3 {
+                        markdown_to_html(&markdown)
+                    } else {
+                        art.content.to_string()
+                    };
+                (
+                    (!art.title.trim().is_empty()).then(|| art.title.trim().to_owned()),
+                    art.byline.filter(|s| !s.trim().is_empty()),
+                    art.site_name.filter(|s| !s.trim().is_empty()),
+                    art.excerpt.filter(|s| !s.trim().is_empty()),
+                    art.published_time.filter(|s| !s.trim().is_empty()),
+                    art.modified_time.filter(|s| !s.trim().is_empty()),
+                    art.lang.filter(|s| !s.trim().is_empty()),
+                    html_body,
+                    art.image.filter(|s| !s.trim().is_empty()),
+                )
+            }
+            None => (
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                markdown_to_html(&markdown),
+                None,
+            ),
         }
-        None => (
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            markdown_to_html(&markdown),
-            None,
-        ),
     };
 
     let lead_image_url = smoothie_image
@@ -629,8 +631,7 @@ async fn fetch_image_bytes(
 /// Extract text from a PDF byte buffer via `anydoc` for PDF-URL archives (252 §5.1).
 #[must_use]
 pub fn extract_pdf_markdown(pdf_bytes: &[u8]) -> Option<String> {
-    let doc = anydoc::read_bytes(pdf_bytes, "document.pdf", &anydoc::ReadOptions::default()).ok()?;
-    let mut md = doc.markdown;
+    let mut md = anydoc::to_markdown_bytes(pdf_bytes, Some(anydoc::Format::Pdf)).ok()?;
     if md.trim().is_empty() {
         return None;
     }

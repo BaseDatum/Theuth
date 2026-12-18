@@ -18,9 +18,9 @@ use tokio::sync::{Semaphore, broadcast};
 use url::Url;
 use web::fetch::Fetcher as WebFetcher;
 use webarchive::{
-    AssetCookiePolicy, CaptureInput, CaptureOptions, CaptureOutput, CaptureSource, CaptureVia,
-    FormatStatus, Formats, Manifest, PrefetchedHtml, RequestedFormats, STRICT_CSP, SnapshotStatus,
-    TileSnapshotInput, archive_filename, canonical_url_key, capture_page,
+    AssetCookiePolicy, CaptureInput, CaptureOptions, CaptureOutput, CaptureSource, FormatStatus,
+    Formats, Manifest, PrefetchedHtml, RequestedFormats, STRICT_CSP, TileSnapshotInput,
+    archive_filename, canonical_url_key, capture_page,
 };
 
 use crate::store::{State, Stores, sha16};
@@ -426,7 +426,7 @@ pub fn is_offline_here(dir: &std::path::Path, formats: &Formats) -> bool {
 async fn load_site_cookie_header(url: &Url) -> Option<(String, String)> {
     let host = url.host_str()?;
     let site = webprofile::site_of(host);
-    let actor = ActorRef::<webprofile::WebProfile>::lookup(webprofile::WEBPROFILE_ACTOR)
+    let actor = ActorRef::<webprofile::WebProfileActor>::lookup(webprofile::WEBPROFILE_ACTOR)
         .ok()
         .flatten()?;
     let loaded = actor
@@ -435,16 +435,17 @@ async fn load_site_cookie_header(url: &Url) -> Option<(String, String)> {
         })
         .await
         .ok()?;
-    let now_s = Utc::now().timestamp() as f64;
+    let now_s = Utc::now().timestamp();
     let is_https = url.scheme() == "https";
     let path = url.path();
     let host_lc = host.to_ascii_lowercase();
     let pairs: Vec<String> = loaded
-        .cookies
+        .sites
         .into_iter()
+        .flat_map(|s| s.jar.cookies)
         .filter(|c| {
             if let Some(exp) = c.expires
-                && exp > 0.0
+                && exp > 0
                 && exp < now_s
             {
                 return false;
@@ -511,11 +512,15 @@ async fn latest_for_url_key(
 
 /// Build a `web::fetch::Fetcher` using the engine's `[web]` config section.
 pub fn web_fetcher_for(state: &State) -> Arc<WebFetcher> {
-    let cfg: web::settings::WebConfig = state
+    let cfg: web::WebConfig = state
         .rt
         .section("web")
-        .unwrap_or_else(|_| web::settings::WebConfig::default());
-    Arc::new(WebFetcher::from_config(&cfg))
+        .unwrap_or_else(|_| web::WebConfig::default());
+    Arc::new(
+        WebFetcher::from_config(&cfg)
+            .or_else(|_| WebFetcher::new("theuth/1.0", 25 * 1024 * 1024, 10))
+            .expect("web fetcher"),
+    )
 }
 
 /// Re-exported for the binary's DOM renderer hook.
@@ -1993,6 +1998,8 @@ pub async fn channel_thumbnail_path(artifact: &Artifact) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use runtime::Runtime;
+    use sha2::Digest as _;
+    use webarchive::CaptureVia;
 
     fn sample_output(url: &str, title: &str, md: &str) -> CaptureOutput {
         let mut blobs = webarchive::CaptureBlobs::default();

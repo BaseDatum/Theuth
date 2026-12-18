@@ -675,7 +675,14 @@ mod tests {
                     offset: None,
                     max_chars: 20_000,
                 },
-                ToolCx::test(runtime::SessionId::new()),
+                ToolCx {
+                    session: runtime::SessionId::new(),
+                    call_id: "call_test_batch".to_owned(),
+                    quiet: false,
+                    resources: tools::SessionResources::durable_arc(dir.path()),
+                    cancel: tools::CancellationToken::new(),
+                    promote_after: None,
+                },
             )
             .await
             .unwrap();

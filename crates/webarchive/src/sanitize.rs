@@ -429,29 +429,32 @@ pub fn extract_outbound_links(
                     let ct_end = ct_el.clone();
                     let seen_end = seen_el.clone();
                     let links_end = links_el.clone();
-                    if let Some(handlers) = el.end_tag_handlers() {
-                        handlers.push(Box::new(move |_| {
-                            if let Some(url) = ch_end.borrow_mut().take() {
-                                let text = ct_end
-                                    .borrow()
-                                    .split_whitespace()
-                                    .collect::<Vec<_>>()
-                                    .join(" ");
-                                ct_end.borrow_mut().clear();
-                                if links_end.borrow().len() < limit
-                                    && seen_end.borrow_mut().insert(url.clone())
-                                {
-                                    let label = if text.is_empty() {
-                                        url.clone()
-                                    } else {
-                                        text.chars().take(120).collect()
-                                    };
-                                    links_end.borrow_mut().push(OutboundLink { text: label, url });
-                                }
+                    let cb: Box<
+                        dyn FnOnce(
+                                &mut lol_html::html_content::EndTag<'_>,
+                            ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>,
+                    > = Box::new(move |_| {
+                        if let Some(url) = ch_end.borrow_mut().take() {
+                            let text = ct_end
+                                .borrow()
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            ct_end.borrow_mut().clear();
+                            if links_end.borrow().len() < limit
+                                && seen_end.borrow_mut().insert(url.clone())
+                            {
+                                let label = if text.is_empty() {
+                                    url.clone()
+                                } else {
+                                    text.chars().take(120).collect()
+                                };
+                                links_end.borrow_mut().push(OutboundLink { text: label, url });
                             }
-                            Ok(())
-                        }));
-                    }
+                        }
+                        Ok(())
+                    });
+                    el.on_end_tag(cb)?;
                     Ok(())
                 }),
                 text!("a[href]", move |t| {
@@ -566,12 +569,12 @@ mod tests {
 
     #[test]
     fn extract_outbound_links_resolves_and_strips_credentialed_tokens() {
-        let html = r#"<html><body>
+        let html = r##"<html><body>
             <a href="/docs/intro?token=abc&v=1">Intro Guide</a>
             <a href="https://rust-lang.org">Rust</a>
             <a href="javascript:void(0)">Ignore</a>
             <a href="#section">Anchor</a>
-        </body></html>"#;
+        </body></html>"##;
         let links = extract_outbound_links(html, "https://example.com/a/b", true, 20);
         assert_eq!(links.len(), 2);
         assert_eq!(links[0].url, "https://example.com/docs/intro?v=1");
