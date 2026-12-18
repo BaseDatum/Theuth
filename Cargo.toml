@@ -106,7 +106,7 @@ monolith = { git = "https://github.com/Y2Z/monolith", rev = "cafe14eeb47a2235f01
 # 252 §4.1: Readability.js port for reader HTML and article metadata (MIT).
 dom_smoothie = "0.20"
 # 252 §10.2: streaming HTML sanitiser (BSD-3-Clause; already in lock via browser).
-lol_html = "2.9"
+lol_html = "3"
 typeset = { path = "crates/typeset" }  # 250: Typst display surfaces — compile to SVG pages, doc sessions, export
 app = { path = "crates/app" }  # interactive OpenUI apps: publish, app RPC, one-press tool bridge (46)
 secrets = { path = "crates/secrets" }  # secrets vault (37)

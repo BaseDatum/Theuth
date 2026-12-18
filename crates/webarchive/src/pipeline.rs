@@ -238,8 +238,9 @@ fn extract_canonical_link(html: &str, base_url: &str) -> Option<String> {
     let slot = found.clone();
     let _ = lol_html::rewrite_str(
         html,
-        lol_html::RewriteStrSettings {
-            element_content_handlers: vec![lol_html::element!("link[rel][href]", move |el| {
+        lol_html::RewriteStrSettings::new().append_element_content_handler(lol_html::element!(
+            "link[rel][href]",
+            move |el| {
                 if slot.borrow().is_some() {
                     return Ok(());
                 }
@@ -255,9 +256,8 @@ fn extract_canonical_link(html: &str, base_url: &str) -> Option<String> {
                     }
                 }
                 Ok(())
-            })],
-            ..lol_html::RewriteStrSettings::new()
-        },
+            }
+        )),
     );
     let raw = found.borrow().clone()?;
     let resolved = Url::parse(&raw)

@@ -75,32 +75,29 @@ pub struct ReaderExtraction {
 pub fn promote_lazy_images(html: &str) -> String {
     rewrite_str(
         html,
-        RewriteStrSettings {
-            element_content_handlers: vec![element!("img", |el| {
-                let current_src = el.get_attribute("src").unwrap_or_default();
-                let is_placeholder = current_src.trim().is_empty()
-                    || current_src.starts_with("data:image/gif")
-                    || current_src.starts_with("data:image/svg+xml")
-                    || current_src.contains("placeholder")
-                    || current_src.contains("blank.");
-                if is_placeholder {
-                    for attr in ["data-src", "data-lazy-src", "data-original", "data-url"] {
-                        if let Some(real) = el.get_attribute(attr) {
-                            let trimmed = real.trim();
-                            if !trimmed.is_empty() && !trimmed.starts_with("data:") {
-                                let _ = el.set_attribute("src", trimmed);
-                                break;
-                            }
+        RewriteStrSettings::new().append_element_content_handler(element!("img", |el| {
+            let current_src = el.get_attribute("src").unwrap_or_default();
+            let is_placeholder = current_src.trim().is_empty()
+                || current_src.starts_with("data:image/gif")
+                || current_src.starts_with("data:image/svg+xml")
+                || current_src.contains("placeholder")
+                || current_src.contains("blank.");
+            if is_placeholder {
+                for attr in ["data-src", "data-lazy-src", "data-original", "data-url"] {
+                    if let Some(real) = el.get_attribute(attr) {
+                        let trimmed = real.trim();
+                        if !trimmed.is_empty() && !trimmed.starts_with("data:") {
+                            let _ = el.set_attribute("src", trimmed);
+                            break;
                         }
                     }
                 }
-                if el.get_attribute("loading").is_some() {
-                    el.remove_attribute("loading");
-                }
-                Ok(())
-            })],
-            ..RewriteStrSettings::new()
-        },
+            }
+            if el.get_attribute("loading").is_some() {
+                el.remove_attribute("loading");
+            }
+            Ok(())
+        })),
     )
     .unwrap_or_else(|_| html.to_owned())
 }
@@ -109,16 +106,13 @@ pub fn promote_lazy_images(html: &str) -> String {
 fn strip_json_islands(html: &str) -> String {
     rewrite_str(
         html,
-        RewriteStrSettings {
-            element_content_handlers: vec![element!(
-                "script[type='application/json'], script[type=\"application/json\"], #__NEXT_DATA__, #__NUXT__",
-                |el| {
-                    el.remove();
-                    Ok(())
-                }
-            )],
-            ..RewriteStrSettings::new()
-        },
+        RewriteStrSettings::new().append_element_content_handler(element!(
+            "script[type='application/json'], script[type=\"application/json\"], #__NEXT_DATA__, #__NUXT__",
+            |el| {
+                el.remove();
+                Ok(())
+            }
+        )),
     )
     .unwrap_or_else(|_| html.to_owned())
 }
@@ -214,8 +208,9 @@ fn extract_meta_image(html: &str, base_url: &str) -> Option<String> {
     let slot = found.clone();
     let _ = rewrite_str(
         html,
-        RewriteStrSettings {
-            element_content_handlers: vec![element!("meta[content]", move |el| {
+        RewriteStrSettings::new().append_element_content_handler(element!(
+            "meta[content]",
+            move |el| {
                 if slot.borrow().is_some() {
                     return Ok(());
                 }
@@ -233,9 +228,8 @@ fn extract_meta_image(html: &str, base_url: &str) -> Option<String> {
                     }
                 }
                 Ok(())
-            })],
-            ..RewriteStrSettings::new()
-        },
+            }
+        )),
     );
     let raw = found.borrow().clone()?;
     resolve_http_url(&raw, base_url)
@@ -541,21 +535,18 @@ fn collect_img_srcs(html: &str, base_url: &str) -> Vec<(String, String)> {
     let base = base_url.to_owned();
     let _ = rewrite_str(
         html,
-        RewriteStrSettings {
-            element_content_handlers: vec![element!("img[src]", move |el| {
-                if let Some(src) = el.get_attribute("src") {
-                    let trimmed = src.trim();
-                    if !trimmed.is_empty()
-                        && !trimmed.starts_with("data:")
-                        && let Some(resolved) = resolve_http_url(trimmed, &base)
-                    {
-                        slot.borrow_mut().push((src, resolved));
-                    }
+        RewriteStrSettings::new().append_element_content_handler(element!("img[src]", move |el| {
+            if let Some(src) = el.get_attribute("src") {
+                let trimmed = src.trim();
+                if !trimmed.is_empty()
+                    && !trimmed.starts_with("data:")
+                    && let Some(resolved) = resolve_http_url(trimmed, &base)
+                {
+                    slot.borrow_mut().push((src, resolved));
                 }
-                Ok(())
-            })],
-            ..RewriteStrSettings::new()
-        },
+            }
+            Ok(())
+        })),
     );
     found.borrow().clone()
 }
@@ -564,42 +555,39 @@ fn apply_inlined_images(html: &str, inlined: &HashMap<String, String>) -> String
     let map = inlined.clone();
     rewrite_str(
         html,
-        RewriteStrSettings {
-            element_content_handlers: vec![element!("img[src]", move |el| {
-                let Some(src) = el.get_attribute("src") else {
-                    return Ok(());
+        RewriteStrSettings::new().append_element_content_handler(element!("img[src]", move |el| {
+            let Some(src) = el.get_attribute("src") else {
+                return Ok(());
+            };
+            if src
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("data:image/")
+            {
+                return Ok(());
+            }
+            if let Some(data_uri) = map.get(&src) {
+                let _ = el.set_attribute("src", data_uri);
+            } else {
+                let alt = el
+                    .get_attribute("alt")
+                    .map(|a| a.trim().to_owned())
+                    .filter(|a| !a.is_empty());
+                let caption = match alt {
+                    Some(a) => format!("Image omitted: {a}"),
+                    None => "Image omitted (offline budget)".to_owned(),
                 };
-                if src
-                    .trim_start()
-                    .to_ascii_lowercase()
-                    .starts_with("data:image/")
-                {
-                    return Ok(());
-                }
-                if let Some(data_uri) = map.get(&src) {
-                    let _ = el.set_attribute("src", data_uri);
-                } else {
-                    let alt = el
-                        .get_attribute("alt")
-                        .map(|a| a.trim().to_owned())
-                        .filter(|a| !a.is_empty());
-                    let caption = match alt {
-                        Some(a) => format!("Image omitted: {a}"),
-                        None => "Image omitted (offline budget)".to_owned(),
-                    };
-                    let escaped = caption
-                        .replace('&', "&amp;")
-                        .replace('<', "&lt;")
-                        .replace('>', "&gt;");
-                    el.replace(
-                        &format!("<figure><figcaption>{escaped}</figcaption></figure>"),
-                        lol_html::html_content::ContentType::Html,
-                    );
-                }
-                Ok(())
-            })],
-            ..RewriteStrSettings::new()
-        },
+                let escaped = caption
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;");
+                el.replace(
+                    &format!("<figure><figcaption>{escaped}</figcaption></figure>"),
+                    lol_html::html_content::ContentType::Html,
+                );
+            }
+            Ok(())
+        })),
     )
     .unwrap_or_else(|_| html.to_owned())
 }

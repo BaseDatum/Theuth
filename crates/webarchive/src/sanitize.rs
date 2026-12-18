@@ -157,28 +157,24 @@ pub fn inject_strict_csp(html: &str) -> String {
     let meta_clone = meta.clone();
     let rewritten = rewrite_str(
         html,
-        RewriteStrSettings {
-            element_content_handlers: vec![
-                // Drop any prior CSP meta tag so our strict policy is the sole authoritative one.
-                element!("meta[http-equiv]", |el| {
-                    if let Some(eq) = el.get_attribute("http-equiv")
-                        && eq.trim().eq_ignore_ascii_case("content-security-policy")
-                    {
-                        el.remove();
-                    }
-                    Ok(())
-                }),
-                element!("head", move |el| {
-                    let mut done = flag.borrow_mut();
-                    if !*done {
-                        el.prepend(&meta_clone, ContentType::Html);
-                        *done = true;
-                    }
-                    Ok(())
-                }),
-            ],
-            ..RewriteStrSettings::new()
-        },
+        RewriteStrSettings::new()
+            // Drop any prior CSP meta tag so our strict policy is the sole authoritative one.
+            .append_element_content_handler(element!("meta[http-equiv]", |el| {
+                if let Some(eq) = el.get_attribute("http-equiv")
+                    && eq.trim().eq_ignore_ascii_case("content-security-policy")
+                {
+                    el.remove();
+                }
+                Ok(())
+            }))
+            .append_element_content_handler(element!("head", move |el| {
+                let mut done = flag.borrow_mut();
+                if !*done {
+                    el.prepend(&meta_clone, ContentType::Html);
+                    *done = true;
+                }
+                Ok(())
+            })),
     )
     .unwrap_or_else(|_| html.to_owned());
 
@@ -193,95 +189,91 @@ pub fn inject_strict_csp(html: &str) -> String {
 pub fn sanitize_page_html(html: &str, credentialed: bool) -> anyhow::Result<String> {
     let out = rewrite_str(
         html,
-        RewriteStrSettings {
-            element_content_handlers: vec![
-                // Remove all <script>, <base>, <object>, <embed>, <applet>, and JSON islands.
-                element!(
-                    "script, base, object, embed, applet, #__NEXT_DATA__, #__NUXT__",
-                    |el| {
+        RewriteStrSettings::new()
+            // Remove all <script>, <base>, <object>, <embed>, <applet>, and JSON islands.
+            .append_element_content_handler(element!(
+                "script, base, object, embed, applet, #__NEXT_DATA__, #__NUXT__",
+                |el| {
+                    el.remove();
+                    Ok(())
+                }
+            ))
+            // Remove <meta http-equiv="refresh"> and existing CSP meta tags (re-injected below).
+            .append_element_content_handler(element!("meta[http-equiv]", |el| {
+                if let Some(v) = el.get_attribute("http-equiv") {
+                    let lower = v.trim().to_ascii_lowercase();
+                    if lower == "refresh" || lower == "content-security-policy" {
                         el.remove();
-                        Ok(())
                     }
-                ),
-                // Remove <meta http-equiv="refresh"> and existing CSP meta tags (re-injected below).
-                element!("meta[http-equiv]", |el| {
-                    if let Some(v) = el.get_attribute("http-equiv") {
-                        let lower = v.trim().to_ascii_lowercase();
-                        if lower == "refresh" || lower == "content-security-policy" {
-                            el.remove();
+                }
+                Ok(())
+            }))
+            // Remove <input type="hidden"> completely (CSRF tokens).
+            .append_element_content_handler(element!("input", |el| {
+                if let Some(ty) = el.get_attribute("type")
+                    && ty.trim().eq_ignore_ascii_case("hidden")
+                {
+                    el.remove();
+                    return Ok(());
+                }
+                // Strip ALL `value` attributes on inputs (passwords, form state, tokens).
+                el.remove_attribute("value");
+                Ok(())
+            }))
+            // Empty <textarea> contents.
+            .append_element_content_handler(element!("textarea", |el| {
+                el.set_inner_content("", ContentType::Text);
+                Ok(())
+            }))
+            // Neutralize <form> actions.
+            .append_element_content_handler(element!("form", |el| {
+                let _ = el.set_attribute("action", "#");
+                el.remove_attribute("formaction");
+                Ok(())
+            }))
+            // Strip on* handlers, javascript: URLs, large data-* on credentialed captures,
+            // and token query strings on credentialed link hrefs.
+            .append_element_content_handler(element!("*", move |el| {
+                let to_remove: Vec<String> = el
+                    .attributes()
+                    .iter()
+                    .filter_map(|attr| {
+                        let name = attr.name();
+                        let lower = name.to_ascii_lowercase();
+                        let val = attr.value();
+                        if lower.starts_with("on") && lower.len() > 2 {
+                            return Some(name);
                         }
-                    }
-                    Ok(())
-                }),
-                // Remove <input type="hidden"> completely (CSRF tokens).
-                element!("input", |el| {
-                    if let Some(ty) = el.get_attribute("type")
-                        && ty.trim().eq_ignore_ascii_case("hidden")
-                    {
-                        el.remove();
-                        return Ok(());
-                    }
-                    // Strip ALL `value` attributes on inputs (passwords, form state, tokens).
-                    el.remove_attribute("value");
-                    Ok(())
-                }),
-                // Empty <textarea> contents.
-                element!("textarea", |el| {
-                    el.set_inner_content("", ContentType::Text);
-                    Ok(())
-                }),
-                // Neutralize <form> actions.
-                element!("form", |el| {
-                    let _ = el.set_attribute("action", "#");
-                    el.remove_attribute("formaction");
-                    Ok(())
-                }),
-                // Strip on* handlers, javascript: URLs, large data-* on credentialed captures,
-                // and token query strings on credentialed link hrefs.
-                element!("*", move |el| {
-                    let to_remove: Vec<String> = el
-                        .attributes()
-                        .iter()
-                        .filter_map(|attr| {
-                            let name = attr.name();
-                            let lower = name.to_ascii_lowercase();
-                            let val = attr.value();
-                            if lower.starts_with("on") && lower.len() > 2 {
-                                return Some(name);
-                            }
-                            if matches!(
-                                lower.as_str(),
-                                "href" | "src" | "xlink:href" | "action" | "formaction"
-                            ) && is_dangerous_url(&val)
-                            {
-                                return Some(name);
-                            }
-                            if credentialed
-                                && lower.starts_with("data-")
-                                && val.len() > CREDENTIALED_DATA_ATTR_CAP
-                            {
-                                return Some(name);
-                            }
-                            None
-                        })
-                        .collect();
-                    for name in to_remove {
-                        el.remove_attribute(&name);
-                    }
-                    if credentialed
-                        && el.tag_name().eq_ignore_ascii_case("a")
-                        && let Some(href) = el.get_attribute("href")
-                    {
-                        let cleaned = strip_token_query_params(&href);
-                        if cleaned != href {
-                            let _ = el.set_attribute("href", &cleaned);
+                        if matches!(
+                            lower.as_str(),
+                            "href" | "src" | "xlink:href" | "action" | "formaction"
+                        ) && is_dangerous_url(&val)
+                        {
+                            return Some(name);
                         }
+                        if credentialed
+                            && lower.starts_with("data-")
+                            && val.len() > CREDENTIALED_DATA_ATTR_CAP
+                        {
+                            return Some(name);
+                        }
+                        None
+                    })
+                    .collect();
+                for name in to_remove {
+                    el.remove_attribute(&name);
+                }
+                if credentialed
+                    && el.tag_name().eq_ignore_ascii_case("a")
+                    && let Some(href) = el.get_attribute("href")
+                {
+                    let cleaned = strip_token_query_params(&href);
+                    if cleaned != href {
+                        let _ = el.set_attribute("href", &cleaned);
                     }
-                    Ok(())
-                }),
-            ],
-            ..RewriteStrSettings::new()
-        },
+                }
+                Ok(())
+            })),
     )
     .map_err(|e| anyhow::anyhow!("sanitize_page_html: {e}"))?;
 
@@ -296,76 +288,73 @@ pub fn sanitize_reader_html(html: &str, credentialed: bool) -> anyhow::Result<St
 
     let out = rewrite_str(
         html,
-        RewriteStrSettings {
-            element_content_handlers: vec![element!("*", move |el| {
-                let tag = el.tag_name().to_ascii_lowercase();
-                if drop_content.contains(tag.as_str()) {
-                    el.remove();
-                    return Ok(());
-                }
-                if !allowed.contains(tag.as_str()) {
-                    el.remove_and_keep_content();
-                    return Ok(());
-                }
-                // Keep only allowlisted attributes per tag.
-                let mut keep: Vec<(String, String)> = Vec::new();
-                for attr in el.attributes() {
-                    let name = attr.name().to_ascii_lowercase();
-                    let val = attr.value();
-                    match (tag.as_str(), name.as_str()) {
-                        ("img", "src") => {
-                            if val
-                                .trim_start()
-                                .to_ascii_lowercase()
-                                .starts_with("data:image/")
-                            {
-                                keep.push(("src".to_owned(), val));
-                            }
+        RewriteStrSettings::new().append_element_content_handler(element!("*", move |el| {
+            let tag = el.tag_name().to_ascii_lowercase();
+            if drop_content.contains(tag.as_str()) {
+                el.remove();
+                return Ok(());
+            }
+            if !allowed.contains(tag.as_str()) {
+                el.remove_and_keep_content();
+                return Ok(());
+            }
+            // Keep only allowlisted attributes per tag.
+            let mut keep: Vec<(String, String)> = Vec::new();
+            for attr in el.attributes() {
+                let name = attr.name().to_ascii_lowercase();
+                let val = attr.value();
+                match (tag.as_str(), name.as_str()) {
+                    ("img", "src") => {
+                        if val
+                            .trim_start()
+                            .to_ascii_lowercase()
+                            .starts_with("data:image/")
+                        {
+                            keep.push(("src".to_owned(), val));
                         }
-                        ("img", "alt" | "title" | "width" | "height") => {
-                            keep.push((name, val));
-                        }
-                        ("a", "href") => {
-                            let trimmed = val.trim();
-                            if (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
-                                && !is_dangerous_url(trimmed)
-                            {
-                                let cleaned = if credentialed {
-                                    strip_token_query_params(trimmed)
-                                } else {
-                                    trimmed.to_owned()
-                                };
-                                keep.push(("href".to_owned(), cleaned));
-                            }
-                        }
-                        ("a", "title") => keep.push((name, val)),
-                        ("th" | "td", "colspan" | "rowspan") => keep.push((name, val)),
-                        ("ol", "start") => keep.push((name, val)),
-                        ("time", "datetime") => keep.push((name, val)),
-                        ("abbr", "title") => keep.push((name, val)),
-                        _ => {}
                     }
+                    ("img", "alt" | "title" | "width" | "height") => {
+                        keep.push((name, val));
+                    }
+                    ("a", "href") => {
+                        let trimmed = val.trim();
+                        if (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+                            && !is_dangerous_url(trimmed)
+                        {
+                            let cleaned = if credentialed {
+                                strip_token_query_params(trimmed)
+                            } else {
+                                trimmed.to_owned()
+                            };
+                            keep.push(("href".to_owned(), cleaned));
+                        }
+                    }
+                    ("a", "title") => keep.push((name, val)),
+                    ("th" | "td", "colspan" | "rowspan") => keep.push((name, val)),
+                    ("ol", "start") => keep.push((name, val)),
+                    ("time", "datetime") => keep.push((name, val)),
+                    ("abbr", "title") => keep.push((name, val)),
+                    _ => {}
                 }
-                let all_names: Vec<String> = el.attributes().iter().map(|a| a.name()).collect();
-                for name in all_names {
-                    el.remove_attribute(&name);
-                }
-                if tag == "img" && !keep.iter().any(|(k, _)| k == "src") {
-                    // Drop images whose src was not an inlined data: URI.
-                    el.remove();
-                    return Ok(());
-                }
-                for (k, v) in keep {
-                    let _ = el.set_attribute(&k, &v);
-                }
-                if tag == "a" && el.get_attribute("href").is_some() {
-                    let _ = el.set_attribute("rel", "noopener noreferrer");
-                    let _ = el.set_attribute("target", "_blank");
-                }
-                Ok(())
-            })],
-            ..RewriteStrSettings::new()
-        },
+            }
+            let all_names: Vec<String> = el.attributes().iter().map(|a| a.name()).collect();
+            for name in all_names {
+                el.remove_attribute(&name);
+            }
+            if tag == "img" && !keep.iter().any(|(k, _)| k == "src") {
+                // Drop images whose src was not an inlined data: URI.
+                el.remove();
+                return Ok(());
+            }
+            for (k, v) in keep {
+                let _ = el.set_attribute(&k, &v);
+            }
+            if tag == "a" && el.get_attribute("href").is_some() {
+                let _ = el.set_attribute("rel", "noopener noreferrer");
+                let _ = el.set_attribute("target", "_blank");
+            }
+            Ok(())
+        })),
     )
     .map_err(|e| anyhow::anyhow!("sanitize_reader_html: {e}"))?;
 
@@ -396,81 +385,77 @@ pub fn extract_outbound_links(
 
     let _ = rewrite_str(
         html,
-        RewriteStrSettings {
-            element_content_handlers: vec![
-                element!("a[href]", move |el| {
-                    if links_el.borrow().len() >= limit {
-                        return Ok(());
-                    }
-                    let Some(raw) = el.get_attribute("href") else {
-                        return Ok(());
-                    };
-                    let trimmed = raw.trim();
-                    if trimmed.is_empty() || trimmed.starts_with('#') || is_dangerous_url(trimmed) {
-                        return Ok(());
-                    }
-                    let resolved = Url::parse(trimmed)
-                        .ok()
-                        .or_else(|| base.as_ref().and_then(|b| b.join(trimmed).ok()));
-                    let Some(u) = resolved else {
-                        return Ok(());
-                    };
-                    if !matches!(u.scheme(), "http" | "https") {
-                        return Ok(());
-                    }
-                    let final_url = if credentialed {
-                        strip_token_query_params(u.as_str())
-                    } else {
-                        u.to_string()
-                    };
-                    *ch_el.borrow_mut() = Some(final_url);
-                    ct_el.borrow_mut().clear();
+        RewriteStrSettings::new()
+            .append_element_content_handler(element!("a[href]", move |el| {
+                if links_el.borrow().len() >= limit {
+                    return Ok(());
+                }
+                let Some(raw) = el.get_attribute("href") else {
+                    return Ok(());
+                };
+                let trimmed = raw.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') || is_dangerous_url(trimmed) {
+                    return Ok(());
+                }
+                let resolved = Url::parse(trimmed)
+                    .ok()
+                    .or_else(|| base.as_ref().and_then(|b| b.join(trimmed).ok()));
+                let Some(u) = resolved else {
+                    return Ok(());
+                };
+                if !matches!(u.scheme(), "http" | "https") {
+                    return Ok(());
+                }
+                let final_url = if credentialed {
+                    strip_token_query_params(u.as_str())
+                } else {
+                    u.to_string()
+                };
+                *ch_el.borrow_mut() = Some(final_url);
+                ct_el.borrow_mut().clear();
 
-                    let ch_end = ch_el.clone();
-                    let ct_end = ct_el.clone();
-                    let seen_end = seen_el.clone();
-                    let links_end = links_el.clone();
-                    type EndTagCb = Box<
-                        dyn FnOnce(
-                            &mut lol_html::html_content::EndTag<'_>,
-                        )
-                            -> Result<(), Box<dyn std::error::Error + Send + Sync>>,
-                    >;
-                    let cb: EndTagCb = Box::new(move |_| {
-                        if let Some(url) = ch_end.borrow_mut().take() {
-                            let text = ct_end
-                                .borrow()
-                                .split_whitespace()
-                                .collect::<Vec<_>>()
-                                .join(" ");
-                            ct_end.borrow_mut().clear();
-                            if links_end.borrow().len() < limit
-                                && seen_end.borrow_mut().insert(url.clone())
-                            {
-                                let label = if text.is_empty() {
-                                    url.clone()
-                                } else {
-                                    text.chars().take(120).collect()
-                                };
-                                links_end
-                                    .borrow_mut()
-                                    .push(OutboundLink { text: label, url });
-                            }
+                let ch_end = ch_el.clone();
+                let ct_end = ct_el.clone();
+                let seen_end = seen_el.clone();
+                let links_end = links_el.clone();
+                type EndTagCb = Box<
+                    dyn FnOnce(
+                        &mut lol_html::html_content::EndTag<'_>,
+                    )
+                        -> Result<(), Box<dyn std::error::Error + Send + Sync>>,
+                >;
+                let cb: EndTagCb = Box::new(move |_| {
+                    if let Some(url) = ch_end.borrow_mut().take() {
+                        let text = ct_end
+                            .borrow()
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        ct_end.borrow_mut().clear();
+                        if links_end.borrow().len() < limit
+                            && seen_end.borrow_mut().insert(url.clone())
+                        {
+                            let label = if text.is_empty() {
+                                url.clone()
+                            } else {
+                                text.chars().take(120).collect()
+                            };
+                            links_end
+                                .borrow_mut()
+                                .push(OutboundLink { text: label, url });
                         }
-                        Ok(())
-                    });
-                    el.on_end_tag(cb)?;
-                    Ok(())
-                }),
-                text!("a[href]", move |t| {
-                    if ch_txt.borrow().is_some() {
-                        ct_txt.borrow_mut().push_str(t.as_str());
                     }
                     Ok(())
-                }),
-            ],
-            ..RewriteStrSettings::new()
-        },
+                });
+                el.on_end_tag(cb)?;
+                Ok(())
+            }))
+            .append_element_content_handler(text!("a[href]", move |t| {
+                if ch_txt.borrow().is_some() {
+                    ct_txt.borrow_mut().push_str(t.as_str());
+                }
+                Ok(())
+            })),
     );
 
     links.borrow().clone()
