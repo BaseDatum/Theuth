@@ -225,10 +225,11 @@ test('mic, send and talk keep their conditions: Send holds 1.4 s after a send, a
   expect(src).toContain('const stopping = at !== \'idle\' && !!session && !playing')
   expect(src).toContain("{!talkColumn && stage === 'idle' &&\n            (stopping ? (")
   expect(src).toContain('setTimeout(() => setPlaying(false), 1400)')
-  // Send and Steer stay live while dictating (pressing either stops dictation and sends once the words land), so
+  // Send and the running-turn SendGestureButton stay live while dictating (pressing either stops dictation and sends once the words land), so
   // `dictating` is not in either disabled set. An attachment still uploading holds Send: `waiting`.
   expect(src).toContain('<SendButton disabled={!filled || busy || readOnly || !!starting} waiting={uploading')
-  expect(src).toContain('aria-disabled={!filled || busy || readOnly || !!uploading}')
+  expect(src).toContain('blocked={busy || readOnly || !!starting}')
+  expect(src).toContain('waiting={uploading}')
 })
 
 test('the box never clips its own content: no max height or overflow on the box, the text keeps a one-line floor', () => {
