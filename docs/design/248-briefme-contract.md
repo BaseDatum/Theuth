@@ -337,3 +337,13 @@ See `248-briefme-lanes/README.md`.
 - Screen `components/briefing/phone/`: call line ("Briefing · 1:48 · item 3 of 4"), current item card (said / you / read-back yes-no), chips, counts,
   keys mute · undo (in window) · skip · pause|resume · queue · end, transcript lines linked to items, recap. Fixture `src/dev/briefing-phone-fixture.html`.
 - No new wire types or RPCs. `ios-call-event` unchanged.
+
+### Lane 6 — integrator (`th/briefme-int`)
+
+- Merged proof (= engine + desktop + channels + main) ← ios ← bd/main; only conflict: this §11 (every lane's subsection kept). `pub mod clauses;` and the `talk → briefing` lock edge kept.
+- Screen answers speak: Talk subscribes to `BriefingEvent`. An attached talk re-reads `briefing_state` on its briefing's events and speaks every `said` utterance it has not seen (once, however many events one answer raises); an answer it did not send (a chip, skip, undo, read-back yes/no on the panel or phone sheet) or a pause elsewhere first cuts what is still playing. A paused briefing the talk left re-attaches on `Resumed` for the talk's surface (desktop = device sink, phone = client sink), so Resume on a screen speaks "Picking up — N left." too.
+- `talk_set_responder(null)` (headset pause, hang-up, the panel's End) cuts the speech playing and pauses a briefing that is running or awaiting a read-back.
+- iPhone: the mute-made pause (`paused_by_mute`) lives in `CallInputs` for the whole call, across reconnects. `MPRemoteCommandCenter` targets are added/removed on the main queue in call order (`RemoteCommandTargets.swift`, standalone swiftc test run in the check-ios workflow).
+- Polish: `briefing.polish: true` wires `live::TitlePolisher` — one `SideCall` (title role, `CallKind::Polish`, 2 s) on the asking session; not prefetched; no live session → template, logged `rejected:error:…`. `Polisher::polish` gained the session argument.
+- Wire accepted (additive): `briefing_*`, `talk_set_responder`, `talk_push_to_talk`, `talk_start` 5th optional `responder`, topic `briefing.events@1` (private). `lib/briefing.ts`, `briefing-talk.ts`, `briefing-ptt.ts` use the generated bindings (`makeApi`); hand-written stand-ins removed.
+- Live proof: fake model window 1M (direct tools make a ~194k-token prompt); a talk-to-it steer waits inside the asker's turn while its own approval is pending (not in `list_queued`), so the driver allows that approval as the screen would before checking the history row.
