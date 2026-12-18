@@ -64,12 +64,12 @@ fn browse(url: String) {
     });
 }
 
-/// Tests here share the process-wide host.
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Tests here (and `login_unblock_tests`) share the process-wide host.
+pub(crate) static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A mock IdP: `GET /authorize` redirects to `redirect_uri?code&state`; `POST /token` issues a
 /// token pair. Returns its origin.
-async fn idp() -> String {
+pub(crate) async fn idp() -> String {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", l.local_addr().unwrap());
     tokio::spawn(async move {
@@ -127,13 +127,8 @@ async fn idp() -> String {
     origin
 }
 
-/// Sign in to made-up provider `ns` through the `Agents` actor; returns the host, the stored
-/// tokens' access token and the URL `Login` returned.
-async fn sign_in(ns: &'static str, in_tile: bool) -> (Arc<Host>, String, String) {
-    let host = Arc::new(Host::default());
-    host.wanted.store(in_tile, Ordering::SeqCst);
-    oauth::set_host(Some(host.clone()));
-    let origin = idp().await;
+/// Point made-up provider `ns` at the mock IdP at `origin` (the `login_provider` test seam).
+pub(crate) fn register(ns: &'static str, origin: &str) {
     PROVIDERS.lock().unwrap().get_or_insert_default().insert(
         ns.to_owned(),
         oauth::Provider {
@@ -152,6 +147,16 @@ async fn sign_in(ns: &'static str, in_tile: bool) -> (Arc<Host>, String, String)
             },
         },
     );
+}
+
+/// Sign in to made-up provider `ns` through the `Agents` actor; returns the host, the stored
+/// tokens' access token and the URL `Login` returned.
+async fn sign_in(ns: &'static str, in_tile: bool) -> (Arc<Host>, String, String) {
+    let host = Arc::new(Host::default());
+    host.wanted.store(in_tile, Ordering::SeqCst);
+    oauth::set_host(Some(host.clone()));
+    let origin = idp().await;
+    register(ns, &origin);
     let scratch = crate::test_dir("login-tile");
     let rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
     let a = crate::supervisor::bare_agents(rt, None, false).await;

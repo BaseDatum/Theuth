@@ -301,6 +301,9 @@ pub(crate) type TestDir = tempfile::TempDir;
 pub(crate) mod login_tile_tests;
 
 #[cfg(test)]
+mod login_unblock_tests;
+
+#[cfg(test)]
 pub(crate) fn test_dir(tag: &str) -> TestDir {
     tempfile::Builder::new()
         .prefix(&format!("theuth-{tag}-"))
@@ -445,6 +448,7 @@ pub use profiles::{
     RestartWithProfilesResult, SessionLoadoutEvent, SessionLoadoutInfo,
     measure_profile_vs_everything,
 };
+pub use supervisor::oauth_tile_wanted;
 pub use supervisor::{
     ActivityOf, AgentLimitGate, Agents, Broadcast, DeliverParkedChildResult, Identity,
     IdentitySource, InboxPersona, InstallIdentitySource, InstallLimitGate, IsContactSession,

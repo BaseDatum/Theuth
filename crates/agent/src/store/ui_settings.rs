@@ -5,6 +5,9 @@
 //! record replica ([`Store::replicate_records`]) with per-column LWW, so an update on one engine
 //! replicates cleanly to every peer without touching `SESSIONS_WIRE_SCHEMA`.
 
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Duration;
+
 use chrono_tz::Tz;
 
 use super::Store;
@@ -72,6 +75,14 @@ pub fn clean_timezones(zones: &[String]) -> Vec<String> {
     }
 }
 
+/// The last `oauth_in_tile` this process read or wrote: 0 none yet, 1 off, 2 on. What
+/// [`Store::oauth_in_tile_within`] answers when the read pool does not answer in time.
+static OAUTH_IN_TILE_SEEN: AtomicU8 = AtomicU8::new(0);
+
+fn saw_oauth_in_tile(on: bool) {
+    OAUTH_IN_TILE_SEEN.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+}
+
 impl Store {
     /// Read the owner-wide `oauth_in_tile` (`ui.browser.oauth_in_tile`); `false` when unset or
     /// unreadable.
@@ -81,10 +92,31 @@ impl Store {
                 .bind(OAUTH_IN_TILE_KEY)
                 .fetch_optional(&self.read)
                 .await?;
-        Ok(raw
+        let on = raw
             .flatten()
             .and_then(|json| serde_json::from_str::<bool>(&json).ok())
-            .unwrap_or(false))
+            .unwrap_or(false);
+        saw_oauth_in_tile(on);
+        Ok(on)
+    }
+
+    /// [`Self::oauth_in_tile`] for a sign-in starting now: when the read pool does not answer
+    /// within `wait` (every connection busy with a long read), the last value this process saw,
+    /// else `false` (the system browser). A sign-in never waits on the pool.
+    pub async fn oauth_in_tile_within(&self, wait: Duration) -> bool {
+        match tokio::time::timeout(wait, self.oauth_in_tile()).await {
+            Ok(Ok(on)) => on,
+            Ok(Err(e)) => {
+                tracing::warn!("oauth_in_tile: {e:#}; using the last value seen");
+                OAUTH_IN_TILE_SEEN.load(Ordering::Relaxed) == 2
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "oauth_in_tile: no read connection within {wait:?}; using the last value seen"
+                );
+                OAUTH_IN_TILE_SEEN.load(Ordering::Relaxed) == 2
+            }
+        }
     }
 
     /// Store the owner-wide `oauth_in_tile` (mesh-replicated), returning it.
@@ -97,6 +129,7 @@ impl Store {
         .bind(serde_json::to_string(&on)?)
         .execute(&self.write)
         .await?;
+        saw_oauth_in_tile(on);
         Ok(on)
     }
 

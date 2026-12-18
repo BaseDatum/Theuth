@@ -105,15 +105,11 @@ struct Host {
 
 #[async_trait::async_trait]
 impl oauth::TileHost for Host {
+    /// Never through the `Agents` mailbox: a provider sign-in starts inside it when a channel
+    /// `/login` asks, where asking the actor again would wait on itself forever, and a busy
+    /// mailbox or a full read pool must not hold any sign-in.
     async fn wanted(&self) -> bool {
-        let Ok(Some(agents)) = kameo::actor::ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
-        else {
-            return false;
-        };
-        let Ok(store) = agents.ask(agent::DurableStore).await else {
-            return false;
-        };
-        store.oauth_in_tile().await.unwrap_or(false)
+        agent::oauth_tile_wanted().await
     }
 
     async fn emit(

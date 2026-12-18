@@ -660,11 +660,7 @@ impl Agents {
     /// List Cursor account `name` (`cursor` or an instance of it) live and keep the
     /// listing as its last; the ids it added and removed.
     async fn list_cursor(&mut self, name: &str) -> Result<(Vec<String>, Vec<String>), String> {
-        let p = self.auth.login_provider(name)?;
-        let t = self.auth.oauth.access(&p).await?;
-        let models = crate::backend::cursor_models(&t.access_token)
-            .await
-            .map_err(|e| format!("{name} models: {e}"))?;
+        let models = cursor_listing(&self.auth, name).await?;
         Ok(keep_cursor_listing(&mut self.cursor_models, name, models))
     }
 

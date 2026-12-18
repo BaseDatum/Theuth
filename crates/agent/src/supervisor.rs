@@ -97,9 +97,9 @@ use crate::{
     GetPeerChainLimit, GetStreamIdle, GetSubagentModel, GetSubagentTimeout, GetTitleModel,
     GetTodos, GetVisionModel, Harvest, HistoryEntry, ListAgents, ListLogins, ListModels,
     ListProviders, ListQueued, ListSessions, ListSkills, LoadSession, LoadSkill, Loaded, Login,
-    LoginFinished, LoginInfo, Logout, MarkDesk, ModelInfo, NewRootSession, NewSession,
-    OwnerBroadcast, OwnerCreateSession, OwnerSendInput, OwnerSteer, OwnerUseSkill, PinSession,
-    PinTitle, ProviderInfo, QueueDiscardHeld, QueueReleaseHeld, QueuedInput, ReadSession, Redo,
+    LoginInfo, Logout, MarkDesk, ModelInfo, NewRootSession, NewSession, OwnerBroadcast,
+    OwnerCreateSession, OwnerSendInput, OwnerSteer, OwnerUseSkill, PinSession, PinTitle,
+    ProviderInfo, QueueDiscardHeld, QueueReleaseHeld, QueuedInput, ReadSession, Redo,
     RefreshProviderModels, RefreshedModels, Regenerate, RemoveContext, RemoveProvider, RemoveSkill,
     RenameSession, ResetRuntime, ResolveModel, SearchRefresh, SearchSessionPage, SendInput,
     SessionActivity, SessionContextBreakdown, SessionContextView, SessionModel, SessionRead,
@@ -177,6 +177,10 @@ pub use transfer::{DrainSession, SessionDrainReport};
 pub use watchdog::{WatchdogRecovered, WatchdogSweep}; // 139 C
 // 109 W3: what a resumed human-wait / peer-wait call asks the supervisor for.
 pub(crate) use waits::{ResumeQuestion, ResumeWait, remaining};
+// Provider sign-ins run off the mailbox: a sign-in never waits behind slow work.
+mod sign_in;
+pub(crate) use sign_in::SignIns;
+pub use sign_in::oauth_tile_wanted;
 
 // Split by domain (pure move; each module holds its lines verbatim).
 mod approvals;

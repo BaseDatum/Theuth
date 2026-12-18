@@ -362,10 +362,19 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         catalog.clone(),
         configured.clone(),
     ));
+    // Sign-ins share the supervisor's `Auth` and waiting logins but never its mailbox.
+    let logins = oauth::Logins::default();
+    let sign_ins = SignIns::new(
+        rt.clone(),
+        auth.clone(),
+        logins.clone(),
+        store.clone(),
+        Some(crate::backend::CODEX_ENDPOINT.to_owned()),
+    );
     let agents = Agents::spawn_with_mailbox(
         Agents {
             rt: rt.clone(),
-            logins: oauth::Logins::default(),
+            logins,
             cursor_models: HashMap::new(),
             codex_models: HashMap::new(),
             codex_models_url: Some(crate::backend::CODEX_ENDPOINT.to_owned()),
@@ -493,6 +502,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         runtime::subscriber_mailbox(),
     );
     agents.register(AGENT_ACTOR)?;
+    sign_ins.with_agents(agents.clone()).install();
     if waiting_unseal {
         tokio::spawn(watch_vault_unseal(
             vault_rx,

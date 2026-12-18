@@ -1009,12 +1009,27 @@ impl AgentSettingsApiServer for Server {
         ask::<Agents, _>(agent::AGENT_ACTOR, ListLogins).await
     }
 
+    /// Never through the `Agents` mailbox: a sign-in must not wait behind a slow
+    /// `ListModels`, a long store read or a full read pool.
     async fn login(&self, provider: String) -> RpcResult<String> {
-        ask::<Agents, _>(agent::AGENT_ACTOR, Login { provider }).await
+        tracing::info!("rpc login {provider}: start");
+        let Some(sign_ins) = agent::supervisor::SignIns::engine() else {
+            return ask::<Agents, _>(agent::AGENT_ACTOR, Login { provider }).await;
+        };
+        sign_ins.start(provider).await.map_err(|e| {
+            jsonrpsee::types::ErrorObjectOwned::owned(rpc_core::ASK_FAILED, e, None::<()>)
+        })
     }
 
     async fn cancel_login(&self, provider: String) -> RpcResult<()> {
-        ask::<Agents, _>(agent::AGENT_ACTOR, CancelLogin { provider }).await
+        tracing::info!("rpc cancel_login {provider}");
+        match agent::supervisor::SignIns::engine() {
+            Some(sign_ins) => {
+                sign_ins.cancel(&provider).await;
+                Ok(())
+            }
+            None => ask::<Agents, _>(agent::AGENT_ACTOR, CancelLogin { provider }).await,
+        }
     }
 
     async fn logout(&self, provider: String) -> RpcResult<()> {

@@ -44,13 +44,11 @@ impl Message<SetAwsProfile> for Agents {
 }
 
 impl Message<ListModels> for Agents {
-    type Reply = Vec<ModelInfo>;
+    type Reply = kameo::reply::DelegatedReply<Vec<ModelInfo>>;
 
-    async fn handle(
-        &mut self,
-        _: ListModels,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Vec<ModelInfo> {
+    /// The catalog part from memory; Cursor's live listings (a network call per account) off
+    /// the mailbox, so a slow listing never holds the supervisor (a sign-in, a turn) behind it.
+    async fn handle(&mut self, _: ListModels, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let mut out: Vec<ModelInfo> = self
             .listed_providers()
             .into_iter()
@@ -100,34 +98,67 @@ impl Message<ListModels> for Agents {
             .chain(self.auth.instances_of("cursor"))
             .filter(|n| self.auth.login(n))
             .collect();
-        for name in cursors {
-            if let Err(e) = self.list_cursor(&name).await {
-                tracing::warn!("{e}");
+        let cached: HashMap<String, Vec<cursor::Model>> = cursors
+            .iter()
+            .filter_map(|n| Some((n.clone(), self.cursor_models.get(n)?.clone())))
+            .collect();
+        let (auth, catalog, me) = (
+            self.auth.clone(),
+            self.catalog.clone(),
+            ctx.actor_ref().clone(),
+        );
+        ctx.spawn(async move {
+            for name in cursors {
+                let models = match cursor_listing(&auth, &name).await {
+                    Ok(models) => {
+                        // Queued before the reply, so the next ask sees the cache.
+                        let _ = me
+                            .tell(KeepCursorListing {
+                                name: name.clone(),
+                                models: models.clone(),
+                            })
+                            .await;
+                        models
+                    }
+                    Err(e) => {
+                        tracing::warn!("{e}");
+                        cached.get(&name).cloned().unwrap_or_default()
+                    }
+                };
+                out.extend(
+                    models
+                        .into_iter()
+                        .map(|m| cursor_model_info(&catalog, m, &name)),
+                );
             }
-            out.extend(
-                self.cursor_models
-                    .get(&name)
-                    .into_iter()
-                    .flatten()
-                    .map(|m| cursor_model_info(&self.catalog, m.clone(), &name)),
-            );
-        }
-        out.sort_by(|a, b| (&a.provider, &a.id).cmp(&(&b.provider, &b.id)));
-        out
+            out.sort_by(|a, b| (&a.provider, &a.id).cmp(&(&b.provider, &b.id)));
+            out
+        })
     }
 }
 
-/// `tell` (internal): Cursor account `.0` signed in; list its models so Settings
-/// counts them before the picker asks.
-struct ListCursor(String);
+/// One Cursor account's live model listing: a network call, so made off the mailbox
+/// (`ListModels`, a Cursor sign-in) and kept with [`KeepCursorListing`].
+pub(crate) async fn cursor_listing(auth: &Auth, name: &str) -> Result<Vec<cursor::Model>, String> {
+    let p = auth.login_provider(name)?;
+    let t = auth.oauth.access(&p).await?;
+    crate::backend::cursor_models(&t.access_token)
+        .await
+        .map_err(|e| format!("{name} models: {e}"))
+}
 
-impl Message<ListCursor> for Agents {
+/// `ask`/`tell` (internal): keep Cursor account `name`'s live listing, fetched off the
+/// mailbox, so Settings counts it and the picker falls back to it.
+pub(crate) struct KeepCursorListing {
+    pub(crate) name: String,
+    pub(crate) models: Vec<cursor::Model>,
+}
+
+impl Message<KeepCursorListing> for Agents {
     type Reply = ();
 
-    async fn handle(&mut self, ListCursor(name): ListCursor, _: &mut Context<Self, ()>) {
-        if let Err(e) = self.list_cursor(&name).await {
-            tracing::warn!("{e}");
-        }
+    async fn handle(&mut self, m: KeepCursorListing, _: &mut Context<Self, ()>) {
+        keep_cursor_listing(&mut self.cursor_models, &m.name, m.models);
     }
 }
 
@@ -461,90 +492,27 @@ impl Message<ListLogins> for Agents {
 }
 
 impl Message<Login> for Agents {
-    type Reply = Result<String, String>;
+    type Reply = kameo::reply::DelegatedReply<Result<String, String>>;
 
+    /// Off the mailbox ([`SignIns`]): a chat-channel `/login` neither waits behind other work
+    /// nor holds it up while the callback binds and the browser opens. The `login` RPC does not
+    /// come here at all (the engine's installed [`SignIns`]).
     async fn handle(&mut self, m: Login, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        let p = self.auth.login_provider(&m.provider)?;
-        // Connect pressed again (the browser opened the wrong profile, say): the waiting
-        // sign-in ends and its listener closes before the new one binds the same port.
-        self.logins.cancel(&m.provider).await;
-        let (url, finish) = self.auth.oauth.login(&p).await?;
-        // The browser's session decides which account signs in: once a kind has
-        // accounts, the default browser would finish at once with whichever is signed
-        // in there, so the URL is only returned (to open in a private window).
-        let kind = self
-            .auth
-            .instance(&m.provider)
-            .map_or(m.provider.as_str(), |k| &k.ns);
-        let open = self.auth.instances_of(kind).is_empty();
-        let cursor = kind == "cursor";
-        let openai = kind == "openai";
-        let oauth_store = self.auth.oauth.clone();
-        let codex_url = self.codex_models_url.clone();
-        // The one place the URL opens: the system browser, or the browser tile.
-        let finish = oauth::begin(
-            oauth::Start {
-                label: &m.provider,
-                url: &url,
-                open,
-            },
-            finish,
+        let sign_ins = self.sign_ins().with_agents(ctx.actor_ref().clone());
+        ctx.spawn(async move { sign_ins.start(m.provider).await })
+    }
+}
+
+impl Agents {
+    /// This supervisor's sign-ins: its `Auth`, its waiting logins, its durable store.
+    pub(crate) fn sign_ins(&self) -> SignIns {
+        SignIns::new(
+            self.rt.clone(),
+            self.auth.clone(),
+            self.logins.clone(),
+            self.store.clone(),
+            self.codex_models_url.clone(),
         )
-        .await;
-        let me = ctx.actor_ref().clone();
-        let rt = self.rt.clone();
-        let provider = m.provider.clone();
-        self.logins
-            .spawn(m.provider, finish, move |done| async move {
-                let error = done.err();
-                match &error {
-                    Some(e) => tracing::warn!("login {provider}: {e}"),
-                    None => tracing::info!("login {provider}: ok"),
-                }
-                // Queued before the event, so a Settings refetch on it sees the count.
-                if cursor && error.is_none() {
-                    let _ = me.tell(ListCursor(provider.clone())).await;
-                }
-                // ChatGPT login: fetch the account's live Codex models off the mailbox
-                // and reconcile `agent.model` BEFORE publishing `LoginFinished`, so
-                // onboarding and pickers immediately see the working default and catalog.
-                if openai && error.is_none() {
-                    let models = match codex_url {
-                        Some(base_url) => match oauth_store.access(&p).await {
-                            Ok(t) => {
-                                let http = reqwest::Client::new();
-                                match crate::codex_models::fetch_models(
-                                    &http,
-                                    &base_url,
-                                    &t.access_token,
-                                    t.account_id.as_deref(),
-                                )
-                                .await
-                                {
-                                    Ok(m) => Some(m),
-                                    Err(e) => {
-                                        tracing::warn!(provider = %provider, "codex models: {e}");
-                                        None
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                tracing::warn!(provider = %provider, "codex models token: {e}");
-                                None
-                            }
-                        },
-                        None => None,
-                    };
-                    let _ = me
-                        .ask(CodexLoginFinished {
-                            provider: provider.clone(),
-                            models,
-                        })
-                        .await;
-                }
-                rt.publish(LoginFinished { provider, error }).await;
-            });
-        Ok(url)
     }
 }
 
