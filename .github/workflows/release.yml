@@ -8,6 +8,9 @@
 #   5. Windows ARM64       (aarch64-pc-windows-msvc) on windows-11-arm
 #   6. iOS/iPadOS          (aarch64-apple-ios signed IPA) on macos-26 (`build-ios`)
 # Every native build and the Docker image build wait on `ui-chunk-sweep` (imports each built UI chunk in a fresh Chrome page).
+# macOS compiles in `build-macos-arm64` and signs/notarizes in `package-macos-arm64` (design 253 row 1.6); the
+# lite `t` is built in each macOS/Linux build job from the full build's target dir (253 row 1.2). Every job
+# installs the Rust toolchain pinned in rust-toolchain.toml (.github/actions/rust-toolchain; 253 row 0.2).
 # Once all builds succeed, two publish jobs run in parallel:
 #   - `publish`     (sign, S3, Wasabi, Homebrew tap, GitHub Release)
 #   - `publish-ios` (upload prebuilt `ios-ipa` artifact to App Store Connect / TestFlight)
@@ -436,6 +439,9 @@ jobs:
           if-no-files-found: warn
           retention-days: 5
 
+  # Design 253 row 1.6: this job compiles (the full `t`, the app bundle, the lite `t`) and hands the unsigned
+  # results to `package-macos-arm64`, which signs, notarizes and packs them, so Apple's notary service is
+  # off the compile path and a notarization retry does not need a rebuild.
   build-macos-arm64:
     name: Build macOS (aarch64)
     needs: [prepare, ui-chunk-sweep]
@@ -456,7 +462,8 @@ jobs:
           xcodebuild -version
 
       # The hosted macOS image carries several Xcodes, Android, .NET and toolcache SDKs this job never uses;
-      # the full release profile plus the lite profile need the room (v2.49.1 ran out of disk).
+      # the full release build plus the lite units it adds to the same target dir need the room (v2.49.1 ran
+      # out of disk).
       - name: Free disk space on macOS runner
         run: |
           set -uo pipefail
@@ -564,6 +571,130 @@ jobs:
           name: ts-bindings
           path: crates/desktop/ui/src/rpc/bindings
 
+      - name: Install JS workspace dependencies
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --cwd packages/apps
+          bun install --frozen-lockfile --cwd crates/desktop/ui
+
+      - name: Pre-resolve SwiftPM companion dependencies (with retry)
+        run: |
+          set -euo pipefail
+          SP_DIR="$PWD/crates/desktop/companion/.build/xcode/SourcePackages"
+          mkdir -p "$SP_DIR"
+          for attempt in 1 2 3; do
+            if (cd crates/desktop/companion && xcodebuild -resolvePackageDependencies -clonedSourcePackagesDirPath "$SP_DIR"); then
+              exit 0
+            fi
+            echo "::warning::SwiftPM resolve attempt $attempt failed; retrying in 15s..."
+            sleep 15
+          done
+          exit 1
+
+      # Steps 1-3 of package-macos.sh: cargo build --release -p theuth, the app-parser stub, the companion,
+      # cargo tauri build, and the assembled theuth.app — unsigned (signing is package-macos-arm64's).
+      - name: Build macOS app bundle (unsigned)
+        env:
+          THEUTH_PACKAGE_STAGE: build
+          THEUTH_SKIP_TS_BINDINGS: '1'
+          THEUTH_S3_PUBLIC_BASE_URL: ${{ vars.THEUTH_S3_PUBLIC_BASE_URL || 'https://s3.rwx.dev/theuth/releases' }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
+        run: ./scripts/package-macos.sh
+
+      # The lite `t` (headless: desktop-only subsystems compiled out) from the same target dir as the full build
+      # (253 row 1.2): only the units lite's features change are compiled, then `strip -x`. Signed and packed
+      # by package-macos-arm64; release-s3.sh publishes it under `cli-lite-macos-aarch64`.
+      - name: Build macOS lite t (same target dir, stripped)
+        env:
+          THEUTH_LITE_STAGE: build
+        run: |
+          set -euo pipefail
+          df -h .
+          ./scripts/package-lite.sh
+          df -h .
+
+      - name: Save pruned target/ cache (Wasabi S3)
+        if: always()
+        env:
+          WASABI_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
+          WASABI_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
+          WASABI_S3_ENDPOINT: ${{ vars.WASABI_S3_ENDPOINT || 'https://s3.us-central-1.wasabisys.com' }}
+          WASABI_S3_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
+          WASABI_CACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
+        run: ./scripts/ci-target-cache.sh save macos-aarch64 target/release
+
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats || true
+
+      - name: Warn on a cold sccache (Rust hit rate under 80%)
+        if: always()
+        run: ./scripts/ci-sccache-report.sh
+
+      # tar, not the artifact zip: the bundle carries symlinks and modes the artifact zip would drop.
+      - name: Stage unsigned macOS build outputs for packaging
+        run: |
+          set -euo pipefail
+          test -d target/release/bundle/macos/theuth.app
+          test -x target/release/lite-bin/t
+          test -x target/release/theuth-app-parser-stub
+          COPYFILE_DISABLE=1 tar --no-xattrs -cf "$RUNNER_TEMP/build-macos-aarch64.tar" \
+            target/release/bundle/macos/theuth.app \
+            target/release/lite-bin/t \
+            target/release/theuth-app-parser-stub
+          ls -lh "$RUNNER_TEMP/build-macos-aarch64.tar"
+
+      - name: Upload unsigned macOS build outputs
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-macos-aarch64
+          path: ${{ runner.temp }}/build-macos-aarch64.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+
+  # Design 253 row 1.6: sign, DMG, notarize and pack what build-macos-arm64 compiled. No cargo build here.
+  package-macos-arm64:
+    name: Package, sign & notarize macOS (aarch64)
+    needs: [prepare, build-macos-arm64]
+    if: inputs.ios_only != true
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+
+      - name: Select latest Xcode
+        run: |
+          set -euo pipefail
+          LATEST_XCODE="$(printf '%s\n' /Applications/Xcode*.app | sort -V | tail -n1)"
+          sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          xcode-select -p
+          xcodebuild -version
+
+      # Only for `cargo metadata` (the version) in package-update-macos.sh and package-lite.sh; nothing compiles.
+      - name: Setup Rust toolchain
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Ensure jq
+        run: command -v jq >/dev/null 2>&1 || brew install jq
+
+      - name: Download unsigned macOS build outputs
+        uses: actions/download-artifact@v8
+        with:
+          name: build-macos-aarch64
+          path: ${{ runner.temp }}/build-macos-aarch64
+
+      - name: Unpack unsigned macOS build outputs
+        run: |
+          set -euo pipefail
+          tar -xf "$RUNNER_TEMP/build-macos-aarch64/build-macos-aarch64.tar"
+          rm -f "$RUNNER_TEMP/build-macos-aarch64/build-macos-aarch64.tar"
+          ls -la target/release target/release/bundle/macos target/release/lite-bin
+
       - name: Configure ephemeral Apple signing keychain and notary key
         env:
           APPLE_SIGNING_CERT_P12: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
@@ -612,33 +743,10 @@ jobs:
             exit 1
           fi
 
-      - name: Install JS workspace dependencies
-        run: |
-          set -euo pipefail
-          bun install --frozen-lockfile --cwd packages/apps
-          bun install --frozen-lockfile --cwd crates/desktop/ui
-
-      - name: Pre-resolve SwiftPM companion dependencies (with retry)
-        run: |
-          set -euo pipefail
-          SP_DIR="$PWD/crates/desktop/companion/.build/xcode/SourcePackages"
-          mkdir -p "$SP_DIR"
-          for attempt in 1 2 3; do
-            if (cd crates/desktop/companion && xcodebuild -resolvePackageDependencies -clonedSourcePackagesDirPath "$SP_DIR"); then
-              exit 0
-            fi
-            echo "::warning::SwiftPM resolve attempt $attempt failed; retrying in 15s..."
-            sleep 15
-          done
-          exit 1
-
-      - name: Package macOS app and DMG
+      - name: Sign macOS app and build DMG
         env:
-          THEUTH_SKIP_TS_BINDINGS: '1'
+          THEUTH_PACKAGE_STAGE: sign
           THEUTH_SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          THEUTH_S3_PUBLIC_BASE_URL: ${{ vars.THEUTH_S3_PUBLIC_BASE_URL || 'https://s3.rwx.dev/theuth/releases' }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
         run: ./scripts/package-macos.sh
 
       - name: Notarize and staple macOS DMG
@@ -651,42 +759,13 @@ jobs:
       - name: Package macOS update payloads
         run: ./scripts/package-update-macos.sh
 
-      - name: Save pruned target/ cache (Wasabi S3)
-        if: always()
+      # The lite `t` built and stripped by build-macos-arm64: codesign (hardened runtime) + CLI tarball;
+      # release-s3.sh publishes it under `cli-lite-macos-aarch64`.
+      - name: Sign and package macOS lite CLI tarball
         env:
-          WASABI_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
-          WASABI_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
-          WASABI_S3_ENDPOINT: ${{ vars.WASABI_S3_ENDPOINT || 'https://s3.us-central-1.wasabisys.com' }}
-          WASABI_S3_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
-          WASABI_CACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
-        run: ./scripts/ci-target-cache.sh save macos-aarch64 target/release
-
-      # The lite build writes a second full profile (target/release-lite); on the hosted runner's disk that
-      # does not fit beside the full release profile (v2.49.1: "No space left on device"). The full app is
-      # packaged and its target/ cache saved by now, and later steps read only target/release/dist and the
-      # top-level app-parser stub, so drop the intermediates first.
-      - name: Free target/release build intermediates before the lite build
-        run: |
-          set -euo pipefail
-          df -h .
-          du -sh target/release target/release-lite 2>/dev/null || true
-          rm -rf target/release/deps target/release/build target/release/incremental target/release/.fingerprint
-          df -h .
-
-      # The lite `t` (headless: desktop-only subsystems compiled out, stripped, thin LTO) as its own CLI
-      # tarball; release-s3.sh publishes it under `cli-lite-macos-aarch64`.
-      - name: Build and package macOS lite CLI tarball
-        env:
+          THEUTH_LITE_STAGE: package
           THEUTH_SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: ./scripts/package-lite.sh
-
-      - name: Show sccache stats
-        if: always()
-        run: sccache --show-stats || true
-
-      - name: Warn on a cold sccache (Rust hit rate under 80%)
-        if: always()
-        run: ./scripts/ci-sccache-report.sh
 
       - name: Clean up signing keychain and notary key
         if: always()
@@ -847,6 +926,16 @@ jobs:
           ./scripts/package-linux.sh
           ./scripts/stage-linux.sh
 
+      # The lite `t` for headless nodes (`cli-lite-linux-<arch>`; `THEUTH_FLAVOR=lite theuth-install.sh`), built
+      # with --release in the full build's target dir right after it (253 row 1.2): only the units lite's
+      # features change are compiled; then `strip --strip-all`. stage-linux.sh has already packed the full `t`.
+      - name: Build and package Linux lite CLI tarball (same target dir, stripped)
+        run: |
+          set -euo pipefail
+          df -h .
+          ./scripts/package-lite.sh
+          df -h .
+
       - name: Save pruned target/ cache (Wasabi S3)
         if: always()
         env:
@@ -856,22 +945,6 @@ jobs:
           WASABI_S3_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
           WASABI_CACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
         run: ./scripts/ci-target-cache.sh save "linux-${{ matrix.arch }}" target/release
-
-      # The lite build writes a second full profile (target/release-lite); on the hosted runner's disk that
-      # does not fit beside the full release profile (v2.49.1: "No space left on device"). The full app is
-      # packaged and its target/ cache saved by now, and later steps read only target/release/dist and the
-      # top-level app-parser stub, so drop the intermediates first.
-      - name: Free target/release build intermediates before the lite build
-        run: |
-          set -euo pipefail
-          df -h .
-          du -sh target/release target/release-lite 2>/dev/null || true
-          rm -rf target/release/deps target/release/build target/release/incremental target/release/.fingerprint
-          df -h .
-
-      # The lite `t` for headless nodes (`cli-lite-linux-<arch>`; `THEUTH_FLAVOR=lite theuth-install.sh`).
-      - name: Build and package Linux lite CLI tarball
-        run: ./scripts/package-lite.sh
 
       - name: Show sccache stats
         if: always()
@@ -1212,6 +1285,7 @@ jobs:
     needs:
       - prepare
       - build-macos-arm64
+      - package-macos-arm64
       - build-linux
       - build-windows
     if: inputs.ios_only != true
@@ -1607,6 +1681,7 @@ jobs:
       - prepare
       - build-ios
       - build-macos-arm64
+      - package-macos-arm64
       - build-linux
       - build-windows
     if: |
@@ -1618,6 +1693,7 @@ jobs:
         inputs.ios_only == true ||
         (
           needs.build-macos-arm64.result == 'success' &&
+          needs.package-macos-arm64.result == 'success' &&
           needs.build-linux.result == 'success' &&
           needs.build-windows.result == 'success'
         )
