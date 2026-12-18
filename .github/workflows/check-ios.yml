@@ -1,6 +1,8 @@
 # Fast iOS compile check on push to main and pull requests.
 # Catches cfg(target_os = "ios") / cfg(not(target_os = "ios")) breakage before release tags.
 # Runs `just check-ios` without Xcode archive, code signing, or UI bundling.
+# The `workspace-checks` job runs the build-configuration gates of design 253 beside it (frozen library
+# versions, workspace-hack up to date); `just fmt-check` stays in the iOS job.
 
 name: Check iOS
 
@@ -19,6 +21,12 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
+  SCCACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
+  SCCACHE_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
+  SCCACHE_ENDPOINT: ${{ vars.WASABI_S3_ENDPOINT || 'https://s3.us-central-1.wasabisys.com' }}
+  SCCACHE_S3_USE_SSL: 'true'
+  SCCACHE_S3_KEY_PREFIX: sccache/
+  SCCACHE_IDLE_TIMEOUT: '0'
 
 jobs:
   check-ios:
@@ -37,25 +45,18 @@ jobs:
           xcode-select -p
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: ./.github/actions/rust-toolchain
         with:
           components: rustfmt
           targets: aarch64-apple-ios
 
-      - name: Install just
+      - name: Install just and sccache
         uses: taiki-e/install-action@v2
         with:
-          tool: just
+          tool: just,sccache@0.21.0
 
       - name: Check Rust formatting
         run: just fmt-check
-
-      - name: Compute toolchain fingerprint
-        id: rustc
-        run: |
-          set -euo pipefail
-          KEY="$(rustc --version --verbose | shasum -a 256 | cut -c1-12)"
-          echo "key=${KEY}" >> "$GITHUB_OUTPUT"
 
       - name: Cache Cargo registry
         uses: actions/cache@v6
@@ -66,22 +67,40 @@ jobs:
           key: check-ios-cargo-registry-${{ hashFiles('Cargo.lock') }}
           restore-keys: check-ios-cargo-registry-
 
-      - name: Cache Cargo target
-        uses: actions/cache@v6
-        with:
-          path: |
-            target/debug/.fingerprint
-            target/debug/build
-            target/debug/deps
-            target/aarch64-apple-ios/debug/.fingerprint
-            target/aarch64-apple-ios/debug/build
-            target/aarch64-apple-ios/debug/deps
-          key: check-ios-target-${{ steps.rustc.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: |
-            check-ios-target-${{ steps.rustc.outputs.key }}-
+      # Design 253 row 0.8: sccache on Wasabi (as release.yml's build jobs) instead of a GitHub-cache copy of
+      # target/, whose 3.6-3.8 GB entries filled the repository's 10 GB Actions cache and evicted the release
+      # workflow's registry caches. Without the Wasabi secrets (a fork's pull request) it builds uncached.
+      - name: Start sccache (Wasabi S3)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$AWS_ACCESS_KEY_ID" || -z "$AWS_SECRET_ACCESS_KEY" ]]; then
+            echo "::warning::WASABI_ACCESS_KEY_ID / WASABI_SECRET_ACCESS_KEY not set; building without sccache"
+            exit 0
+          fi
+          if sccache --start-server; then
+            SCCACHE_BIN="$(command -v sccache)"
+            {
+              echo "RUSTC_WRAPPER=$SCCACHE_BIN"
+              echo "CMAKE_C_COMPILER_LAUNCHER=$SCCACHE_BIN"
+              echo "CMAKE_CXX_COMPILER_LAUNCHER=$SCCACHE_BIN"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::warning::sccache failed to connect to Wasabi S3; continuing without sccache"
+          fi
 
       - name: Check iOS compile
         run: just check-ios
+
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats || true
+
+      - name: Warn on a cold sccache (Rust hit rate under 80%)
+        if: always()
+        run: ./scripts/ci-sccache-report.sh
 
       - name: Test call plugin headset commands
         run: |
@@ -141,3 +160,37 @@ jobs:
             -configuration debug \
             CODE_SIGNING_ALLOWED=NO \
             build
+  # Design 253 CI hooks: the build-configuration gates the cargo lane's recipes implement. Plain ubuntu, no
+  # compile: both read Cargo metadata only.
+  workspace-checks:
+    name: Workspace build checks (frozen versions, hakari)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install just and cargo-hakari
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-hakari
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: workspace-checks-cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: workspace-checks-cargo-registry-
+
+      # 253 row 0.1: only the binaries carry the product version; library crates stay frozen.
+      - name: Check frozen library versions
+        run: just check-frozen-versions
+
+      # 253 row 1.1: crates/workspace-hack matches `cargo hakari generate` and every crate depends on it.
+      - name: Check workspace-hack is up to date
+        run: just hakari-check
