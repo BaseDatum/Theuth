@@ -176,18 +176,31 @@ fn load_png(path: &Path) -> Result<arboard::ImageData<'static>, String> {
 
 computer_tool!(
     /// `computer_clipboard_read`: text, an attached image or file paths.
-    ClipboardReadTool, "computer_clipboard_read", Risk::ReadOnly, ClipboardReadArgs,
+    ClipboardReadTool,
+    "computer_clipboard_read",
+    Risk::ReadOnly,
+    ClipboardReadArgs,
     "Read the clipboard: `format` text (default), image (attached to this result) or files (one path per line).",
     |ctx, a, cx| {
         let text = match a.format.unwrap_or_default() {
             ClipFormat::Text => {
-                try_out!(ctx.clipboard.run(|c| c.get_text().map_err(read_error("text"))).await)
+                try_out!(
+                    ctx.clipboard
+                        .run(|c| c.get_text().map_err(read_error("text")))
+                        .await
+                )
             }
             ClipFormat::Files => {
                 let files = try_out!(
-                    ctx.clipboard.run(|c| c.get().file_list().map_err(read_error("files"))).await
+                    ctx.clipboard
+                        .run(|c| c.get().file_list().map_err(read_error("files")))
+                        .await
                 );
-                files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n")
+                files
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n")
             }
             ClipFormat::Image => {
                 let max_edge = ctx.cfg.max_edge;
@@ -212,7 +225,10 @@ computer_tool!(
 
 computer_tool!(
     /// `computer_clipboard_write`: exactly one of text, a PNG, files or clear.
-    ClipboardWriteTool, "computer_clipboard_write", Risk::Mutating, ClipboardWriteArgs,
+    ClipboardWriteTool,
+    "computer_clipboard_write",
+    Risk::Mutating,
+    ClipboardWriteArgs,
     "Set the clipboard to exactly one of: `text`, the PNG at `image_path`, the `files` (absolute paths, as a file manager copies them), or nothing with `clear: true`.",
     |ctx, a, _cx| {
         // 210 §7.2: a pending human-only card could be answered by a paste of the agent's

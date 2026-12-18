@@ -1360,7 +1360,9 @@ pub struct TabsArgs {
 
 browser_tool!(
     /// `browser_tabs` → `browser_tab_list` / `_new` / `_switch` / `_close`.
-    TabsTool, "browser_tabs", TabsArgs,
+    TabsTool,
+    "browser_tabs",
+    TabsArgs,
     "Manage this session's browser tabs: `list` them, open a `new` one (optionally at `url`), `switch` to `tab_id`, or `close` one (default: the active tab). Every other browser tool acts on the active tab; each tab has its own refs.",
     |ctx, a, cx| {
         let args = compact(json!({ "tab_id": a.tab_id, "url": a.url }));
@@ -1371,13 +1373,21 @@ browser_tool!(
 browser_tool!(
     /// `browser_close` → `browser_close`; also ends this session's claim on the browser
     /// decision checkpoint (57 §2.1). On a tile it only detaches (209 §4.7).
-    CloseTool, "browser_close", NoArgs,
+    CloseTool,
+    "browser_close",
+    NoArgs,
     "Close every tab of this session's browser and forget its page state (cookies stay until the session ends). Cookies the session changed are saved to the user's shared browser profile first. The next `browser_open` starts on a blank page. Attached to the user's tile, it only detaches (back to your own browser); the user's tile stays open.",
     |ctx, _a, cx| {
         if ctx.tile(cx.session).is_some() {
             return Ok(ctx.attach(cx.session, None).await);
         }
-        let _ = ctx.actor.tell(crate::SystemOne { session: cx.session, active: false }).await;
+        let _ = ctx
+            .actor
+            .tell(crate::SystemOne {
+                session: cx.session,
+                active: false,
+            })
+            .await;
         ctx.save_profile(cx.session).await?;
         ctx.call(cx.session, "browser_close", json!({})).await
     }
@@ -1386,7 +1396,9 @@ browser_tool!(
 browser_tool!(
     /// `browser_show` → [`BrowserEvent::ShowLive`] on the bus; no obscura call. Refused on a
     /// tile (209 §4.7).
-    ShowTool, "browser_show", NoArgs,
+    ShowTool,
+    "browser_show",
+    NoArgs,
     "Open a live view of this session's browser on the user's screen (desktop app only; other frontends ignore it). Use it when the user asks to watch, when a page needs their eyes (login, captcha, a visual they should judge), or before a long multi-step browse they may want to follow. It shows what the page looks like as you work; it does not give the user control.",
     |ctx, _a, cx| {
         if ctx.tile(cx.session).is_some() {
@@ -1395,7 +1407,9 @@ browser_tool!(
             ));
         }
         ctx.rt
-            .publish(BrowserEvent::ShowLive { session: cx.session })
+            .publish(BrowserEvent::ShowLive {
+                session: cx.session,
+            })
             .await;
         Ok(ToolOutput::ok(
             "Live browser view opened in the desktop app (other frontends ignore this).",

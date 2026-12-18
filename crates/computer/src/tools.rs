@@ -251,16 +251,22 @@ pub struct ScreenshotArgs {
 
 computer_tool!(
     /// `computer_screenshot`: capture, store the frame, attach the PNG (27 §3.2, §5).
-    ScreenshotTool, "computer_screenshot", Risk::ReadOnly, ScreenshotArgs,
+    ScreenshotTool,
+    "computer_screenshot",
+    Risk::ReadOnly,
+    ScreenshotArgs,
     "Capture the user's desktop and attach it to this result as an image you can look at. With no `display` every attached display is composited into one image (black where no display is), and the text lists each display's rectangle in that image; `display: N` captures that display alone at full detail. Coordinates for every other computer_* tool are pixels of the most recent screenshot, so take one before acting and again to verify.",
     |ctx, a, cx| {
         let display = a.display;
         let max_edge = ctx.cfg.max_edge;
         let tmp_dir = cx.resources.dir("computer").join("tmp");
-        let shot = match tokio::task::spawn_blocking(move || screen::capture(display, max_edge, &tmp_dir)).await? {
-            Ok(shot) => shot,
-            Err(e) => return Ok(ToolOutput::err(e.to_string())),
-        };
+        let shot =
+            match tokio::task::spawn_blocking(move || screen::capture(display, max_edge, &tmp_dir))
+                .await?
+            {
+                Ok(shot) => shot,
+                Err(e) => return Ok(ToolOutput::err(e.to_string())),
+            };
         let dir = shot_dir(&cx.resources, cx.session);
         tokio::fs::create_dir_all(&dir).await?;
         let path = free_png(&dir, "shot")?;
@@ -276,7 +282,10 @@ computer_tool!(
         if frame.ratio > 1.0 {
             let lw = (f64::from(w) * frame.ratio).round();
             let lh = (f64::from(h) * frame.ratio).round();
-            text.push_str(&format!(", scaled {:.2} from {lw}\u{d7}{lh} logical)", 1.0 / frame.ratio));
+            text.push_str(&format!(
+                ", scaled {:.2} from {lw}\u{d7}{lh} logical)",
+                1.0 / frame.ratio
+            ));
         } else {
             text.push_str(", unscaled)");
         }
@@ -289,7 +298,9 @@ computer_tool!(
         }
         text.push_str(" \u{b7} coordinates for computer_* tools are pixels of this image");
         if display.is_none() && frame.displays.len() > 1 {
-            text.push_str("; with several displays, screenshot one (display: N) to read small text");
+            text.push_str(
+                "; with several displays, screenshot one (display: N) to read small text",
+            );
         }
         ctx.frames().insert(cx.session, frame);
         Ok(ToolOutput {
@@ -310,7 +321,10 @@ pub struct MoveArgs {
 
 computer_tool!(
     /// `computer_move` → [`Action::Move`].
-    MoveTool, "computer_move", Risk::Mutating, MoveArgs,
+    MoveTool,
+    "computer_move",
+    Risk::Mutating,
+    MoveArgs,
     "Move the mouse pointer to (x, y), pixels of the last computer_screenshot, without clicking. Use it to hover a menu or reveal a tooltip.",
     |ctx, a, cx| {
         let (px, py) = try_out!(ctx.point(cx.session, a.x, a.y));
@@ -342,7 +356,10 @@ pub struct ClickArgs {
 
 computer_tool!(
     /// `computer_click` → [`Action::Click`].
-    ClickTool, "computer_click", Risk::Mutating, ClickArgs,
+    ClickTool,
+    "computer_click",
+    Risk::Mutating,
+    ClickArgs,
     "Click at (x, y), pixels of the last computer_screenshot, or where the pointer is when x and y are omitted. `button` left (default) / right / middle; `count` 2 double-clicks, 3 triple-clicks; `modifiers` like `shift` or `cmd+shift` are held during the click.",
     |ctx, a, cx| {
         let at = try_out!(optional_point(ctx, cx.session, a.x, a.y));
@@ -353,7 +370,15 @@ computer_tool!(
             Some(m) => try_out!(input::parse_modifiers(m)),
             None => Vec::new(),
         };
-        try_out!(ctx.act(Action::Click { at, button, count, mods }).await);
+        try_out!(
+            ctx.act(Action::Click {
+                at,
+                button,
+                count,
+                mods
+            })
+            .await
+        );
         let name = button_name(button);
         let text = match (a.x, a.y) {
             (Some(x), Some(y)) => format!("clicked {name} \u{d7}{count} at ({x},{y})"),
@@ -377,7 +402,10 @@ pub struct DragArgs {
 
 computer_tool!(
     /// `computer_drag` → [`Action::Drag`].
-    DragTool, "computer_drag", Risk::Mutating, DragArgs,
+    DragTool,
+    "computer_drag",
+    Risk::Mutating,
+    DragArgs,
     "Press the mouse button at `from`, move to `to` and release: moves windows, selects text, drags files. Both points are `[x, y]` pixels of the last computer_screenshot.",
     |ctx, a, cx| {
         let from = try_out!(ctx.point(cx.session, a.from[0], a.from[1]));
@@ -412,7 +440,10 @@ pub struct ScrollArgs {
 
 computer_tool!(
     /// `computer_scroll` → [`Action::Scroll`].
-    ScrollTool, "computer_scroll", Risk::Mutating, ScrollArgs,
+    ScrollTool,
+    "computer_scroll",
+    Risk::Mutating,
+    ScrollArgs,
     "Scroll by `dy` lines (positive = down) and/or `dx` lines (positive = right), at (x, y) in pixels of the last computer_screenshot or under the pointer when x and y are omitted.",
     |ctx, a, cx| {
         let at = try_out!(optional_point(ctx, cx.session, a.x, a.y));
@@ -440,7 +471,10 @@ pub struct TypeArgs {
 
 computer_tool!(
     /// `computer_type` → [`Action::Type`].
-    TypeTool, "computer_type", Risk::Mutating, TypeArgs,
+    TypeTool,
+    "computer_type",
+    Risk::Mutating,
+    TypeArgs,
     "Type `text` into whatever control has keyboard focus, as if on the keyboard (any language; newlines press Return). Click a field first; use computer_key for shortcuts.",
     |ctx, a, _cx| {
         let n = a.text.chars().count();
@@ -459,12 +493,17 @@ pub struct KeyArgs {
 
 computer_tool!(
     /// `computer_key` → [`Action::Chord`]; the four chords of 27 §0.7 are refused.
-    KeyTool, "computer_key", Risk::Mutating, KeyArgs,
+    KeyTool,
+    "computer_key",
+    Risk::Mutating,
+    KeyArgs,
     "Press one key chord: names joined with `+`, e.g. `cmd+shift+p`, `enter`, `escape`, `f5`, `alt+tab`. Modifiers cmd/ctrl/alt/shift, named keys (enter, tab, space, backspace, delete, escape, arrows, home, end, pageup, pagedown, f1-f20) or a single character. Chords that quit or log out are refused; ask the user to press those.",
     |ctx, a, _cx| {
         let keys = try_out!(input::parse_keys(&a.keys));
         if input::is_refused(&keys) {
-            return Ok(ToolOutput::err("refused: this chord quits or logs out; ask the user to press it"));
+            return Ok(ToolOutput::err(
+                "refused: this chord quits or logs out; ask the user to press it",
+            ));
         }
         try_out!(guard_self(&ctx.origins, None).await);
         try_out!(ctx.act(Action::Chord(keys)).await);
@@ -495,7 +534,10 @@ fn open_one(app: Option<&str>, url: Option<&str>) -> Result<(), String> {
 
 computer_tool!(
     /// `computer_open`: [`platform::open::open_app`] / [`platform::open::open_url`], detached.
-    OpenTool, "computer_open", Risk::Mutating, OpenArgs,
+    OpenTool,
+    "computer_open",
+    Risk::Mutating,
+    OpenArgs,
     "Launch or bring forward an application by name (`app`), or open a URL with the OS default handler (`url`), which for http(s) is the user's real, signed-in browser. Give exactly one. Returns at once; take a computer_screenshot to see the result.",
     |ctx, a, _cx| {
         // 210 §7.2: theuth's own web client opened in the user's browser is its Allow button.
