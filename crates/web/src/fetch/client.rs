@@ -161,6 +161,12 @@ pub(super) fn reqwest_client(cfg: &ClientConfig) -> Result<reqwest::Client, Clie
         .timeout(cfg.read_timeout)
         .connect_timeout(cfg.connect_timeout)
         .redirect(reqwest::redirect::Policy::none())
+        // Never auto-inflate compressed responses even when workspace feature unification enables
+        // reqwest/gzip: `web::fetch` and `webarchive` enforce bounded decompression explicitly.
+        .no_gzip()
+        .no_deflate()
+        .no_brotli()
+        .no_zstd()
         .dns_resolver(GuardedResolver {
             private: cfg.private,
             session: None,
@@ -188,7 +194,11 @@ pub(super) fn guarded_reqwest_client_for_session(
         .user_agent(&cfg.user_agent)
         .timeout(cfg.read_timeout)
         .connect_timeout(cfg.connect_timeout)
-        .redirect(reqwest::redirect::Policy::none());
+        .redirect(reqwest::redirect::Policy::none())
+        .no_gzip()
+        .no_deflate()
+        .no_brotli()
+        .no_zstd();
     if let Some(proxy_url) = tools::spawn_wrap::spawn_wrap().and_then(|w| w.proxy_url(session)) {
         let proxy = reqwest::Proxy::all(&proxy_url)
             .map_err(|e| ClientError::Build(format!("invalid guard proxy `{proxy_url}`: {e}")))?;

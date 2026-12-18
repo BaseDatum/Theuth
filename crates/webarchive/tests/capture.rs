@@ -252,7 +252,10 @@ async fn captures_fixture_article_end_to_end_with_inlined_assets_and_strict_sani
     assert!(!lower.contains("secret_csrf_token"), "CSRF token survived");
     assert!(!lower.contains("my_secret_pw"), "password value survived");
     assert!(!lower.contains("secret-tok"), "__NEXT_DATA__ survived");
-    assert!(page_html.contains(STRICT_CSP), "strict CSP missing from page.html");
+    assert!(
+        page_html.contains(STRICT_CSP),
+        "strict CSP missing from page.html"
+    );
     // No http(s):// in resource src attributes or CSS url(...)!
     assert!(
         !lower.contains(&format!("src=\"http://{addr}")),
@@ -262,8 +265,14 @@ async fn captures_fixture_article_end_to_end_with_inlined_assets_and_strict_sani
         !lower.contains(&format!("href=\"http://{addr}/assets/style.css")),
         "external stylesheet href survived"
     );
-    assert!(page_html.contains("data:image/png;base64,"), "images not inlined");
-    assert!(page_html.contains("data:font/woff2;base64,"), "web font not inlined");
+    assert!(
+        page_html.contains("data:image/png;base64,"),
+        "images not inlined"
+    );
+    assert!(
+        page_html.contains("data:font/woff2;base64,"),
+        "web font not inlined"
+    );
     assert!(
         !page_html.contains("token=secret123"),
         "credentialed token query param survived"
@@ -272,7 +281,10 @@ async fn captures_fixture_article_end_to_end_with_inlined_assets_and_strict_sani
     // Reader HTML also has inlined data: images and no external http img src.
     let (_, reader_html_bytes, _) = out.blobs.reader_html.as_ref().expect("reader.html");
     let reader_html = String::from_utf8_lossy(reader_html_bytes);
-    assert!(reader_html.contains("data:image/"), "reader image not inlined");
+    assert!(
+        reader_html.contains("data:image/"),
+        "reader image not inlined"
+    );
     assert!(!reader_html.contains("<script"), "script in reader.html");
 
     server.abort();
@@ -294,8 +306,14 @@ async fn captures_login_wall_as_failed_login() {
     .expect("capture login wall");
 
     assert_eq!(out.manifest.derived_status(), SnapshotStatus::Failed);
-    assert_eq!(out.manifest.formats.reader_md.status, FormatStatus::failed("login"));
-    assert_eq!(out.manifest.formats.page_html.status, FormatStatus::failed("login"));
+    assert_eq!(
+        out.manifest.formats.reader_md.status,
+        FormatStatus::failed("login")
+    );
+    assert_eq!(
+        out.manifest.formats.page_html.status,
+        FormatStatus::failed("login")
+    );
     assert!(
         out.manifest
             .why

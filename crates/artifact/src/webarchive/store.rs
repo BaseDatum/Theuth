@@ -489,7 +489,15 @@ async fn local_archive_bytes(state: &State) -> u64 {
 async fn latest_for_url_key(
     state: &State,
     url_key: &str,
-) -> anyhow::Result<Option<(String, Option<String>, Option<String>, Option<i64>, Option<String>)>> {
+) -> anyhow::Result<
+    Option<(
+        String,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+    )>,
+> {
     let row = sqlx::query(
         "SELECT a.id, a.latest_snapshot, s.text_sha256, s.captured_at, s.call_id \
          FROM web_archives a \
@@ -525,7 +533,9 @@ pub fn web_fetcher_for(state: &State) -> Arc<WebFetcher> {
 }
 
 /// Re-exported for the binary's DOM renderer hook.
-pub use webarchive::{CaptureVia as WebArchiveCaptureVia, PrefetchedHtml as WebArchivePrefetchedHtml};
+pub use webarchive::{
+    CaptureVia as WebArchiveCaptureVia, PrefetchedHtml as WebArchivePrefetchedHtml,
+};
 
 /// Pluggable DOM renderer hook (registered by `theuth` binary using `scrape::Scrape::fetch_dom`
 /// so `artifact` stays free of a compile-time dependency cycle with `scrape` -> `browser` -> `artifact`).
@@ -704,14 +714,10 @@ async fn run_capture_leader(
         && !credentialed
         && params.signed_in.is_none()
         && matches!(input, CaptureInput::Url { .. })
-        && output
-            .manifest
-            .why
-            .as_deref()
-            .is_some_and(|w| {
-                let l = w.to_ascii_lowercase();
-                l.contains("login") || l.contains("paywall")
-            })
+        && output.manifest.why.as_deref().is_some_and(|w| {
+            let l = w.to_ascii_lowercase();
+            l.contains("login") || l.contains("paywall")
+        })
         && let Some(u) = &parsed_initial
         && let Some((site, header)) = load_site_cookie_header(u).await
     {
@@ -763,13 +769,11 @@ pub async fn persist_capture(
         && let Some(new_hash) = &output.manifest.text_sha256
         && new_hash == prev_hash
     {
-        sqlx::query(
-            "UPDATE web_archive_snapshots SET checked_at = ?, hlc = NULL WHERE id = ?",
-        )
-        .bind(now)
-        .bind(snap_id)
-        .execute(state.pool())
-        .await?;
+        sqlx::query("UPDATE web_archive_snapshots SET checked_at = ?, hlc = NULL WHERE id = ?")
+            .bind(now)
+            .bind(snap_id)
+            .execute(state.pool())
+            .await?;
 
         // Still apply any new `later` flag, note, or tags the caller passed!
         if params.later || !params.tags.is_empty() || params.note.is_some() {
@@ -854,12 +858,11 @@ pub async fn persist_capture(
     // Private sessions write only their private artifact record and NO replicated index row (252 §6.4).
     if is_durable {
         let formats_json = serde_json::to_string(&output.manifest.formats)?;
-        let snapshot_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM web_archive_snapshots WHERE id = ?)",
-        )
-        .bind(&manifest_id)
-        .fetch_one(state.pool())
-        .await?;
+        let snapshot_exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM web_archive_snapshots WHERE id = ?)")
+                .bind(&manifest_id)
+                .fetch_one(state.pool())
+                .await?;
 
         if snapshot_exists {
             sqlx::query(
@@ -1082,7 +1085,10 @@ fn build_fts_query(raw: &str) -> Option<String> {
 }
 
 /// List and search archives from the replicated index + FTS5 (252 §7.2, §8.3, §12.2).
-pub async fn list_archives(state: &State, filter: ListFilter) -> anyhow::Result<WebArchiveListResult> {
+pub async fn list_archives(
+    state: &State,
+    filter: ListFilter,
+) -> anyhow::Result<WebArchiveListResult> {
     let limit = filter.limit.clamp(1, 200);
     let offset = filter.offset;
 
@@ -1228,7 +1234,12 @@ pub async fn list_archives(state: &State, filter: ListFilter) -> anyhow::Result<
         {
             continue;
         }
-        if let Some(st) = filter.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(st) = filter
+            .status
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let ok = match st {
                 "ok" | "preserved" => status == "ok",
                 "partial" => status == "partial",
@@ -1244,12 +1255,22 @@ pub async fn list_archives(state: &State, filter: ListFilter) -> anyhow::Result<
                 continue;
             }
         }
-        if let Some(site_f) = filter.site.as_deref().map(str::trim).filter(|s| !s.is_empty())
-            && !site.to_ascii_lowercase().contains(&site_f.to_ascii_lowercase())
+        if let Some(site_f) = filter
+            .site
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && !site
+                .to_ascii_lowercase()
+                .contains(&site_f.to_ascii_lowercase())
         {
             continue;
         }
-        if let Some(proj_f) = filter.project.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        if let Some(proj_f) = filter
+            .project
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             && project.as_deref() != Some(proj_f)
         {
             continue;
@@ -1363,10 +1384,7 @@ pub async fn list_archives(state: &State, filter: ListFilter) -> anyhow::Result<
 
 /// Resolve any user/agent reference (`arc_…`, `theuth://archives/<id>`, snapshot id, artifact `call_id`, or URL)
 /// to an `(archive_id, optional_snapshot_id)` pair.
-pub async fn resolve_ref(
-    state: &State,
-    raw_ref: &str,
-) -> anyhow::Result<(String, Option<String>)> {
+pub async fn resolve_ref(state: &State, raw_ref: &str) -> anyhow::Result<(String, Option<String>)> {
     let r = raw_ref.trim();
     let r = r
         .strip_prefix("theuth://archives/")
@@ -1378,12 +1396,11 @@ pub async fn resolve_ref(
     };
 
     // 1. Direct archive id match.
-    if let Some((aid,)) = sqlx::query_as::<_, (String,)>(
-        "SELECT id FROM web_archives WHERE id = ? AND deleted = 0",
-    )
-    .bind(base)
-    .fetch_optional(state.pool())
-    .await?
+    if let Some((aid,)) =
+        sqlx::query_as::<_, (String,)>("SELECT id FROM web_archives WHERE id = ? AND deleted = 0")
+            .bind(base)
+            .fetch_optional(state.pool())
+            .await?
     {
         return Ok((aid, frag_snap));
     }
@@ -1514,7 +1531,9 @@ pub async fn get_archive(
                 .get::<Option<String>, _>(9)
                 .unwrap_or_else(|| "ok".to_owned()),
             formats,
-            words: r.get::<Option<i64>, _>(11).and_then(|v| u32::try_from(v).ok()),
+            words: r
+                .get::<Option<i64>, _>(11)
+                .and_then(|v| u32::try_from(v).ok()),
             bytes: u64::try_from(r.get::<Option<i64>, _>(12).unwrap_or(0)).unwrap_or(0),
             word_delta: None,
             offline_here,
@@ -1798,12 +1817,10 @@ pub async fn delete_archive(
         .bind(&archive_id)
         .execute(state.pool())
         .await?;
-    sqlx::query(
-        "UPDATE web_archive_snapshots SET deleted = 1, hlc = NULL WHERE archive_id = ?",
-    )
-    .bind(&archive_id)
-    .execute(state.pool())
-    .await?;
+    sqlx::query("UPDATE web_archive_snapshots SET deleted = 1, hlc = NULL WHERE archive_id = ?")
+        .bind(&archive_id)
+        .execute(state.pool())
+        .await?;
     sqlx::query("UPDATE web_archive_tags SET deleted = 1, hlc = NULL WHERE archive_id = ?")
         .bind(&archive_id)
         .execute(state.pool())
@@ -1819,11 +1836,10 @@ pub async fn delete_archive(
 /// Collect all blob stems referenced by non-deleted web archive snapshots and thumbnails for [`State::sweep`].
 pub async fn live_blob_stems(pool: &sqlx::SqlitePool) -> anyhow::Result<HashSet<String>> {
     let mut live = HashSet::new();
-    let snaps: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT id, formats FROM web_archive_snapshots WHERE deleted = 0",
-    )
-    .fetch_all(pool)
-    .await?;
+    let snaps: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT id, formats FROM web_archive_snapshots WHERE deleted = 0")
+            .fetch_all(pool)
+            .await?;
     for (id, formats_json) in snaps {
         live.insert(id);
         if let Some(json) = formats_json
@@ -2155,7 +2171,10 @@ mod tests {
         // Tombstoning the archive lets sweep clean its blobs.
         assert!(delete_archive(&state, &sum1.archive, None).await.unwrap());
         let removed_after = state.sweep().await.unwrap();
-        assert!(removed_after >= 2, "expected deleted archive blobs to be swept");
+        assert!(
+            removed_after >= 2,
+            "expected deleted archive blobs to be swept"
+        );
     }
 
     #[tokio::test]

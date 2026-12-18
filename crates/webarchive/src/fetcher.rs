@@ -67,6 +67,7 @@ impl AssetCookiePolicy {
 pub struct TheuthFetcher {
     fetcher: Arc<WebFetcher>,
     handle: Handle,
+    allow_lan: bool,
     cookies: AssetCookiePolicy,
     max_asset_bytes: u64,
     max_total_bytes: u64,
@@ -85,6 +86,7 @@ impl TheuthFetcher {
         Self {
             fetcher,
             handle,
+            allow_lan: tools::egress::lan(),
             cookies,
             max_asset_bytes: MAX_ASSET_BYTES,
             max_total_bytes: MAX_TOTAL_ASSET_BYTES,
@@ -152,9 +154,11 @@ fn looks_like_media(url: &Url, content_type: Option<&str>) -> bool {
         }
     }
     let path = url.path().to_ascii_lowercase();
-    [".mp4", ".webm", ".mov", ".m4v", ".mp3", ".wav", ".ogg", ".m4a", ".flac"]
-        .iter()
-        .any(|ext| path.ends_with(ext))
+    [
+        ".mp4", ".webm", ".mov", ".m4v", ".mp3", ".wav", ".ogg", ".m4a", ".flac",
+    ]
+    .iter()
+    .any(|ext| path.ends_with(ext))
 }
 
 fn guess_kind(url: &Url, content_type: Option<&str>) -> &'static str {
@@ -174,9 +178,11 @@ fn guess_kind(url: &Url, content_type: Option<&str>) -> &'static str {
         }
     }
     let path = url.path().to_ascii_lowercase();
-    if [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".avif"]
-        .iter()
-        .any(|e| path.ends_with(e))
+    if [
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".avif",
+    ]
+    .iter()
+    .any(|e| path.ends_with(e))
     {
         return "image";
     }
@@ -210,10 +216,7 @@ pub fn decode_bounded(
     };
     let enc_lower = enc.to_ascii_lowercase();
     // Cap inflated output at min(max_output_bytes, max(64 KiB, compressed * MAX_INFLATE_RATIO)).
-    let ratio_cap = body
-        .len()
-        .saturating_mul(MAX_INFLATE_RATIO)
-        .max(64 * 1024);
+    let ratio_cap = body.len().saturating_mul(MAX_INFLATE_RATIO).max(64 * 1024);
     let effective_cap = max_output_bytes.min(ratio_cap);
 
     let mut out = Vec::new();
@@ -264,7 +267,12 @@ impl MonolithFetcher for TheuthFetcher {
 
         let used_total = self.total_bytes.load(Ordering::Relaxed);
         if used_total >= self.max_total_bytes {
-            self.record_skipped(url_str, guess_kind(&request.url, None), None, "max_total_size");
+            self.record_skipped(
+                url_str,
+                guess_kind(&request.url, None),
+                None,
+                "max_total_size",
+            );
             return Err(MonolithError::SizeLimitExceeded {
                 url: url_str.to_owned(),
                 limit: self.max_total_bytes,
@@ -310,12 +318,10 @@ impl MonolithFetcher for TheuthFetcher {
 
         let raw = self
             .handle
-            .block_on(self.fetcher.request_asset(
-                "GET",
-                url_str,
-                &headers,
-                cap_usize,
-                Some(timeout),
+            .block_on(tools::egress::scope(
+                self.allow_lan,
+                self.fetcher
+                    .request_asset("GET", url_str, &headers, cap_usize, Some(timeout)),
             ))
             .map_err(|e| match e {
                 web::fetch::FetchError::Rejected(msg) => {
@@ -337,15 +343,20 @@ impl MonolithFetcher for TheuthFetcher {
         let kind = guess_kind(&request.url, content_type);
 
         if looks_like_media(&request.url, content_type) {
-            self.record_skipped(url_str, "media", Some(raw.body.len() as u64), "policy_media_dropped");
+            self.record_skipped(
+                url_str,
+                "media",
+                Some(raw.body.len() as u64),
+                "policy_media_dropped",
+            );
             return Err(MonolithError::Blocked(
                 "audio/video media sources are not inlined".to_owned(),
             ));
         }
 
         if raw.too_large {
-            let cl = header_value(&raw.headers, "content-length")
-                .and_then(|v| v.parse::<u64>().ok());
+            let cl =
+                header_value(&raw.headers, "content-length").and_then(|v| v.parse::<u64>().ok());
             self.record_skipped(url_str, kind, cl, "max_asset_size");
             return Err(MonolithError::SizeLimitExceeded {
                 url: url_str.to_owned(),
@@ -399,8 +410,7 @@ impl MonolithFetcher for TheuthFetcher {
             .headers
             .into_iter()
             .filter(|(k, _)| {
-                !k.eq_ignore_ascii_case("content-encoding")
-                    && !k.eq_ignore_ascii_case("set-cookie")
+                !k.eq_ignore_ascii_case("content-encoding") && !k.eq_ignore_ascii_case("set-cookie")
             })
             .collect();
 
@@ -454,7 +464,8 @@ mod tests {
 
     #[test]
     fn decode_bounded_accepts_normal_gzip() {
-        let text = b"Hello world! Normal HTML/CSS asset payload with reasonable entropy 1234567890.";
+        let text =
+            b"Hello world! Normal HTML/CSS asset payload with reasonable entropy 1234567890.";
         let mut enc = GzEncoder::new(Vec::new(), Compression::default());
         enc.write_all(text).unwrap();
         let compressed = enc.finish().unwrap();

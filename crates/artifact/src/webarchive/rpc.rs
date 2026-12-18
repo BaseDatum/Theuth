@@ -150,9 +150,14 @@ impl ArtifactWebArchiveApiServer for Server {
     ) -> RpcResult<WebArchiveFormatPayload> {
         owner(ext)?;
         let stores = send(&artifact()?, GetStores).await?;
-        read_format(stores.durable(), &archive_id, &format, snapshot_id.as_deref())
-            .await
-            .map_err(|e| failed(format!("{e:#}")))
+        read_format(
+            stores.durable(),
+            &archive_id,
+            &format,
+            snapshot_id.as_deref(),
+        )
+        .await
+        .map_err(|e| failed(format!("{e:#}")))
     }
 
     async fn web_archive_capture(
@@ -180,14 +185,17 @@ impl ArtifactWebArchiveApiServer for Server {
             force: force.unwrap_or(false),
             restricted: false,
         };
-        capture_and_store(
-            &stores,
-            CaptureInput::Url {
-                url,
-                prefetched: None,
-            },
-            params,
-            None,
+        tools::egress::scope(
+            true,
+            capture_and_store(
+                &stores,
+                CaptureInput::Url {
+                    url,
+                    prefetched: None,
+                },
+                params,
+                None,
+            ),
         )
         .await
         .map_err(|e| failed(format!("{e:#}")))

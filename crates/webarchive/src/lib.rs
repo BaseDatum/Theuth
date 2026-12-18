@@ -27,9 +27,7 @@ pub use pipeline::{
     CaptureBlobs, CaptureInput, CaptureOptions, CaptureOutput, PrefetchedHtml, RequestedFormats,
     TileSnapshotInput, capture_page,
 };
-pub use reader::{
-    ReaderExtraction, encode_thumbnail, extract_reader, stitch_tile_screenshots,
-};
+pub use reader::{ReaderExtraction, encode_thumbnail, extract_reader, stitch_tile_screenshots};
 pub use sanitize::{
     STRICT_CSP, extract_outbound_links, inject_strict_csp, sanitize_page_html,
     sanitize_reader_html, strip_token_query_params,

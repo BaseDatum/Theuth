@@ -8,6 +8,7 @@ description = "Offline web page archiving: reader extraction, single-file HTML v
 
 [dependencies]
 web = { workspace = true }
+tools = { workspace = true }
 webprofile = { workspace = true }
 firecrawl-native = { workspace = true }
 reqwest = { workspace = true }

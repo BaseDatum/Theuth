@@ -453,9 +453,7 @@ impl Manifest {
         {
             return SnapshotStatus::Pending;
         }
-        if self.formats.pdf.status.is_ok()
-            && self.formats.page_html.status == FormatStatus::off()
-        {
+        if self.formats.pdf.status.is_ok() && self.formats.page_html.status == FormatStatus::off() {
             return SnapshotStatus::Ok;
         }
         if self
@@ -707,7 +705,8 @@ mod tests {
 
     #[test]
     fn canonical_url_key_dedupes_tracking_and_trailing_slash() {
-        let a = canonical_url_key("https://LWN.net/Articles/1001234/?utm_source=rss&utm_medium=web");
+        let a =
+            canonical_url_key("https://LWN.net/Articles/1001234/?utm_source=rss&utm_medium=web");
         let b = canonical_url_key("https://lwn.net/Articles/1001234#comments");
         let c = canonical_url_key("https://lwn.net/Articles/1001234/?fbclid=xyz");
         assert_eq!(a, b);
@@ -756,7 +755,10 @@ mod tests {
     #[test]
     fn archive_filename_is_clean() {
         assert_eq!(
-            archive_filename("https://www.lwn.net/Articles/1/", "Why the Borrow Checker Rejects!"),
+            archive_filename(
+                "https://www.lwn.net/Articles/1/",
+                "Why the Borrow Checker Rejects!"
+            ),
             "lwn-net-why-the-borrow-checker-rejects.webarchive.json"
         );
     }

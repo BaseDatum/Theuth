@@ -142,9 +142,10 @@ impl Tool for ArchivePageTool {
                     restricted,
                 };
                 let url_owned = url.clone();
+                let lan = !restricted;
                 handles.push((
                     url_owned.clone(),
-                    tokio::spawn(async move {
+                    tokio::spawn(tools::egress::scope(lan, async move {
                         capture_and_store(
                             &stores,
                             CaptureInput::Url {
@@ -155,7 +156,7 @@ impl Tool for ArchivePageTool {
                             None,
                         )
                         .await
-                    }),
+                    })),
                 ));
             }
 
@@ -270,7 +271,10 @@ impl Tool for ArchivePageTool {
             CaptureInput::Tile(_) => "tile".to_owned(),
         };
 
-        let task = tokio::spawn(async move { capture_and_store(&stores, input, params, None).await });
+        let lan = !restricted;
+        let task = tokio::spawn(tools::egress::scope(lan, async move {
+            capture_and_store(&stores, input, params, None).await
+        }));
 
         if !args.wait {
             let payload = serde_json::json!({
@@ -568,8 +572,13 @@ impl Tool for ArchiveReadTool {
             )));
         }
 
-        let payload = match read_format(state, &detail.item.id, "reader_md", args.snapshot.as_deref())
-            .await
+        let payload = match read_format(
+            state,
+            &detail.item.id,
+            "reader_md",
+            args.snapshot.as_deref(),
+        )
+        .await
         {
             Ok(p) => p,
             Err(e) => return Ok(ToolOutput::err(format!("{e:#}"))),

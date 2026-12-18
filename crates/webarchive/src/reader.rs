@@ -127,12 +127,8 @@ fn strip_json_islands(html: &str) -> String {
 /// pipeline used by `read_url` / `scrape_url` (252 §4.3).
 #[must_use]
 pub fn html_to_reader_markdown(html: &str, url: &str) -> String {
-    let selected = firecrawl_native::select_main(
-        html,
-        url,
-        &firecrawl_native::SelectOptions::default(),
-    )
-    .html;
+    let selected =
+        firecrawl_native::select_main(html, url, &firecrawl_native::SelectOptions::default()).html;
 
     let options = ConversionOptions {
         extract_metadata: false,
@@ -273,7 +269,11 @@ pub fn downscale_reader_image(bytes: &[u8]) -> Option<(String, usize)> {
     }
 
     let resized = if w.max(h) > READER_IMG_MAX_SIDE {
-        img.resize(READER_IMG_MAX_SIDE, READER_IMG_MAX_SIDE, FilterType::Triangle)
+        img.resize(
+            READER_IMG_MAX_SIDE,
+            READER_IMG_MAX_SIDE,
+            FilterType::Triangle,
+        )
     } else {
         img
     };
@@ -569,7 +569,11 @@ fn apply_inlined_images(html: &str, inlined: &HashMap<String, String>) -> String
                 let Some(src) = el.get_attribute("src") else {
                     return Ok(());
                 };
-                if src.trim_start().to_ascii_lowercase().starts_with("data:image/") {
+                if src
+                    .trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("data:image/")
+                {
                     return Ok(());
                 }
                 if let Some(data_uri) = map.get(&src) {
@@ -695,7 +699,9 @@ mod tests {
         let huge = test_png(2400, 1200, [10, 20, 30, 255]);
         let (uri2, _) = downscale_reader_image(&huge).unwrap();
         assert!(uri2.starts_with("data:image/jpeg;base64,"));
-        let raw = BASE64.decode(uri2.strip_prefix("data:image/jpeg;base64,").unwrap()).unwrap();
+        let raw = BASE64
+            .decode(uri2.strip_prefix("data:image/jpeg;base64,").unwrap())
+            .unwrap();
         let decoded = image::load_from_memory(&raw).unwrap();
         assert!(decoded.width() <= READER_IMG_MAX_SIDE);
         assert!(decoded.height() <= READER_IMG_MAX_SIDE);

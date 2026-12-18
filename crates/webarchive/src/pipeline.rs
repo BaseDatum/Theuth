@@ -276,8 +276,10 @@ fn header_ci<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str>
 fn detect_paywall(html: &str) -> Option<String> {
     use std::sync::LazyLock;
     static JSON_LD_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r#"(?is)<script[^>]*type\s*=\s*["']application/ld\+json["'][^>]*>(.*?)</script>"#)
-            .expect("valid json-ld regex")
+        regex::Regex::new(
+            r#"(?is)<script[^>]*type\s*=\s*["']application/ld\+json["'][^>]*>(.*?)</script>"#,
+        )
+        .expect("valid json-ld regex")
     });
     static PAYWALL_ATTR_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r#"(?i)(?:class|id)\s*=\s*["'][^"']*(?:paywall|meter-wall|subscriber-only|regwall)[^"']*["']"#)
@@ -288,7 +290,9 @@ fn detect_paywall(html: &str) -> Option<String> {
             serde_json::Value::Object(map) => {
                 if let Some(acc) = map.get("isAccessibleForFree")
                     && (acc == &serde_json::Value::Bool(false)
-                        || acc.as_str().is_some_and(|s| s.eq_ignore_ascii_case("false")))
+                        || acc
+                            .as_str()
+                            .is_some_and(|s| s.eq_ignore_ascii_case("false")))
                 {
                     return true;
                 }
@@ -365,8 +369,8 @@ async fn capture_tile(
         .map_err(|e| anyhow::anyhow!("tile snapshot invalid: {e}"))?;
     let page_url = captured.url.clone();
     let html_with_lazy = promote_lazy_images(&captured.html);
-    let canonical = extract_canonical_link(&html_with_lazy, &page_url)
-        .unwrap_or_else(|| page_url.clone());
+    let canonical =
+        extract_canonical_link(&html_with_lazy, &page_url).unwrap_or_else(|| page_url.clone());
     let url_key = canonical_url_key(&canonical);
     let site = site_of_url(&page_url);
 
@@ -461,13 +465,7 @@ async fn capture_tile(
         } else {
             let mut captured_for_monolith = captured;
             captured_for_monolith.html = html_with_lazy.clone();
-            match run_monolith_capture(
-                captured_for_monolith,
-                fetcher.clone(),
-                &opts,
-            )
-            .await
-            {
+            match run_monolith_capture(captured_for_monolith, fetcher.clone(), &opts).await {
                 Ok((clean_html, mut mono_skipped)) => {
                     let skipped_count = u32::try_from(mono_skipped.len()).unwrap_or(u32::MAX);
                     skipped.append(&mut mono_skipped);
@@ -475,7 +473,10 @@ async fn capture_tile(
                     if page_bytes.len() > MAX_PAGE_HTML_BYTES {
                         formats.page_html = FormatEntry::skipped(
                             "size",
-                            Some(format!("page exceeds {} MB cap", MAX_PAGE_HTML_BYTES / (1024 * 1024))),
+                            Some(format!(
+                                "page exceeds {} MB cap",
+                                MAX_PAGE_HTML_BYTES / (1024 * 1024)
+                            )),
                         );
                     } else {
                         let (blob, sha) = hash_blob("html", &page_bytes);
@@ -524,7 +525,8 @@ async fn capture_tile(
                 };
                 blobs.shot = Some((blob, jpg, sha));
             } else {
-                formats.shot = FormatEntry::failed("render", Some("screenshot decode failed".into()));
+                formats.shot =
+                    FormatEntry::failed("render", Some("screenshot decode failed".into()));
             }
         } else {
             formats.shot = FormatEntry::pending();
@@ -617,7 +619,13 @@ async fn capture_url(
 
     // Acquire primary document: either prefetched HTML or HTTP GET (with PDF/image sniff).
     let (final_url, status, content_type, via, html_opt) = if let Some(pre) = prefetched {
-        (pre.final_url, pre.status, pre.content_type, pre.via, Some(pre.html))
+        (
+            pre.final_url,
+            pre.status,
+            pre.content_type,
+            pre.via,
+            Some(pre.html),
+        )
     } else {
         let mut req_headers = vec![(
             "accept".to_owned(),
@@ -628,19 +636,18 @@ async fn capture_url(
         }
         let max_doc = 20 * 1024 * 1024usize;
         let resp = match fetcher
-            .request_asset("GET", &raw_url, &req_headers, max_doc, Some(Duration::from_secs(15)))
+            .request_asset(
+                "GET",
+                &raw_url,
+                &req_headers,
+                max_doc,
+                Some(Duration::from_secs(15)),
+            )
             .await
         {
             Ok(r) => r,
             Err(web::fetch::FetchError::Rejected(msg)) => {
-                return build_failed_output(
-                    &raw_url,
-                    opts,
-                    captured_at,
-                    "blocked",
-                    msg,
-                    0,
-                );
+                return build_failed_output(&raw_url, opts, captured_at, "blocked", msg, 0);
             }
             Err(web::fetch::FetchError::Failed(msg)) => {
                 let code = if msg.to_ascii_lowercase().contains("timed out") {
@@ -705,8 +712,8 @@ async fn capture_url(
 
     let raw_html = html_opt.unwrap_or_default();
     let html_with_lazy = promote_lazy_images(&raw_html);
-    let canonical = extract_canonical_link(&html_with_lazy, &final_url)
-        .unwrap_or_else(|| final_url.clone());
+    let canonical =
+        extract_canonical_link(&html_with_lazy, &final_url).unwrap_or_else(|| final_url.clone());
     let url_key = canonical_url_key(&canonical);
     let site = site_of_url(&final_url);
 
@@ -759,10 +766,7 @@ async fn capture_url(
         }
     }
     // Also check simple login-form heuristic when prose is thin (e.g. local fixture login wall).
-    if !is_login_wall
-        && prose_len < 250
-        && html_looks_like_login_wall(&html_with_lazy)
-    {
+    if !is_login_wall && prose_len < 250 && html_looks_like_login_wall(&html_with_lazy) {
         is_login_wall = true;
         wall_why = Some(
             "login wall (HTTP 200, login form). Open it in a tile, sign in, and say archive this again."
@@ -850,8 +854,10 @@ async fn capture_url(
         // 2. Single-file page via monolith.
         if opts.formats.page {
             if opts.over_budget {
-                formats.page_html =
-                    FormatEntry::skipped("budget", Some("engine archive.max_bytes exceeded".into()));
+                formats.page_html = FormatEntry::skipped(
+                    "budget",
+                    Some("engine archive.max_bytes exceeded".into()),
+                );
             } else {
                 match run_monolith_html(
                     html_with_lazy.clone(),
@@ -906,8 +912,10 @@ async fn capture_url(
         // 3. Screenshot: Phase 1 captures screenshots from the tile only; URL captures mark pending.
         if opts.formats.shot {
             if opts.over_budget {
-                formats.shot =
-                    FormatEntry::skipped("budget", Some("engine archive.max_bytes exceeded".into()));
+                formats.shot = FormatEntry::skipped(
+                    "budget",
+                    Some("engine archive.max_bytes exceeded".into()),
+                );
             } else {
                 formats.shot = FormatEntry::pending();
             }
@@ -1029,8 +1037,8 @@ fn build_pdf_output(
         words = word_count(&md);
         excerpt = make_excerpt(&md, 400);
         text_sha256 = Some(normalize_text_sha256(&md));
-        let html = sanitize_reader_html(&markdown_to_html(&md), opts.credentialed)
-            .unwrap_or_default();
+        let html =
+            sanitize_reader_html(&markdown_to_html(&md), opts.credentialed).unwrap_or_default();
         let md_bytes = md.into_bytes();
         let (md_blob, md_sha) = hash_blob("md", &md_bytes);
         formats.reader_md = FormatEntry {

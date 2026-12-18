@@ -151,9 +151,7 @@ fn is_dangerous_url(raw: &str) -> bool {
 /// Prepend [`STRICT_CSP`] `<meta>` inside `<head>` (or at document start if no `<head>` exists).
 #[must_use]
 pub fn inject_strict_csp(html: &str) -> String {
-    let meta = format!(
-        r#"<meta http-equiv="Content-Security-Policy" content="{STRICT_CSP}">"#
-    );
+    let meta = format!(r#"<meta http-equiv="Content-Security-Policy" content="{STRICT_CSP}">"#);
     let injected = Rc::new(RefCell::new(false));
     let flag = injected.clone();
     let meta_clone = meta.clone();
@@ -316,7 +314,11 @@ pub fn sanitize_reader_html(html: &str, credentialed: bool) -> anyhow::Result<St
                     let val = attr.value();
                     match (tag.as_str(), name.as_str()) {
                         ("img", "src") => {
-                            if val.trim_start().to_ascii_lowercase().starts_with("data:image/") {
+                            if val
+                                .trim_start()
+                                .to_ascii_lowercase()
+                                .starts_with("data:image/")
+                            {
                                 keep.push(("src".to_owned(), val));
                             }
                         }
@@ -344,8 +346,7 @@ pub fn sanitize_reader_html(html: &str, credentialed: bool) -> anyhow::Result<St
                         _ => {}
                     }
                 }
-                let all_names: Vec<String> =
-                    el.attributes().iter().map(|a| a.name()).collect();
+                let all_names: Vec<String> = el.attributes().iter().map(|a| a.name()).collect();
                 for name in all_names {
                     el.remove_attribute(&name);
                 }
@@ -431,8 +432,9 @@ pub fn extract_outbound_links(
                     let links_end = links_el.clone();
                     type EndTagCb = Box<
                         dyn FnOnce(
-                                &mut lol_html::html_content::EndTag<'_>,
-                            ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>,
+                            &mut lol_html::html_content::EndTag<'_>,
+                        )
+                            -> Result<(), Box<dyn std::error::Error + Send + Sync>>,
                     >;
                     let cb: EndTagCb = Box::new(move |_| {
                         if let Some(url) = ch_end.borrow_mut().take() {
@@ -450,7 +452,9 @@ pub fn extract_outbound_links(
                                 } else {
                                     text.chars().take(120).collect()
                                 };
-                                links_end.borrow_mut().push(OutboundLink { text: label, url });
+                                links_end
+                                    .borrow_mut()
+                                    .push(OutboundLink { text: label, url });
                             }
                         }
                         Ok(())
@@ -506,18 +510,45 @@ mod tests {
         assert!(!lower.contains("<script"), "script tag survived: {clean}");
         assert!(!lower.contains("onload="), "onload survived: {clean}");
         assert!(!lower.contains("onclick="), "onclick survived: {clean}");
-        assert!(!lower.contains("javascript:"), "javascript: survived: {clean}");
-        assert!(!lower.contains("http-equiv=\"refresh\""), "meta refresh survived: {clean}");
+        assert!(
+            !lower.contains("javascript:"),
+            "javascript: survived: {clean}"
+        );
+        assert!(
+            !lower.contains("http-equiv=\"refresh\""),
+            "meta refresh survived: {clean}"
+        );
         assert!(!lower.contains("<base"), "base tag survived: {clean}");
         assert!(!lower.contains("<object"), "object tag survived: {clean}");
         assert!(!lower.contains("<embed"), "embed tag survived: {clean}");
-        assert!(!lower.contains("tok_12345"), "hidden CSRF token survived: {clean}");
-        assert!(!lower.contains("hunter2"), "password value survived: {clean}");
-        assert!(!lower.contains("alice@example.com"), "input value survived: {clean}");
-        assert!(!lower.contains("private bio"), "textarea content survived: {clean}");
-        assert!(!lower.contains("secret-session"), "__NEXT_DATA__ survived: {clean}");
-        assert!(!lower.contains("bank.example/transfer"), "form action survived: {clean}");
-        assert!(clean.contains("action=\"#\""), "form action not rewritten: {clean}");
+        assert!(
+            !lower.contains("tok_12345"),
+            "hidden CSRF token survived: {clean}"
+        );
+        assert!(
+            !lower.contains("hunter2"),
+            "password value survived: {clean}"
+        );
+        assert!(
+            !lower.contains("alice@example.com"),
+            "input value survived: {clean}"
+        );
+        assert!(
+            !lower.contains("private bio"),
+            "textarea content survived: {clean}"
+        );
+        assert!(
+            !lower.contains("secret-session"),
+            "__NEXT_DATA__ survived: {clean}"
+        );
+        assert!(
+            !lower.contains("bank.example/transfer"),
+            "form action survived: {clean}"
+        );
+        assert!(
+            clean.contains("action=\"#\""),
+            "form action not rewritten: {clean}"
+        );
         assert!(clean.contains(STRICT_CSP), "strict CSP missing: {clean}");
         assert!(clean.contains("Visible article text"));
     }
@@ -534,11 +565,20 @@ mod tests {
         let clean = sanitize_page_html(&html, true).unwrap();
         assert!(!clean.contains("data-state="), "large data-* survived");
         assert!(clean.contains("data-small=\"ok\""), "small data-* dropped");
-        assert!(clean.contains("id=42"), "non-token query param dropped: {clean}");
-        assert!(clean.contains("page=2"), "non-token query param dropped: {clean}");
+        assert!(
+            clean.contains("id=42"),
+            "non-token query param dropped: {clean}"
+        );
+        assert!(
+            clean.contains("page=2"),
+            "non-token query param dropped: {clean}"
+        );
         assert!(!clean.contains("token=abc"), "token survived: {clean}");
         assert!(!clean.contains("sig=def"), "sig survived: {clean}");
-        assert!(!clean.contains("X-Amz-Signature"), "X-Amz-* survived: {clean}");
+        assert!(
+            !clean.contains("X-Amz-Signature"),
+            "X-Amz-* survived: {clean}"
+        );
         assert!(!clean.contains("auth=z"), "auth survived: {clean}");
         assert!(!clean.contains("session=s1"), "session survived: {clean}");
         assert!(!clean.contains("key=k1"), "key survived: {clean}");
@@ -561,10 +601,22 @@ mod tests {
         assert!(!clean.contains("onclick="), "onclick survived: {clean}");
         assert!(!clean.contains("<script"), "script survived: {clean}");
         assert!(!clean.contains("<iframe"), "iframe survived: {clean}");
-        assert!(!clean.contains("tracker.example"), "remote img survived: {clean}");
-        assert!(clean.contains("data:image/png;base64,AAAA"), "data img dropped: {clean}");
-        assert!(clean.contains("https://example.com/?x=1"), "safe link dropped: {clean}");
-        assert!(!clean.contains("token=secret"), "credentialed token survived: {clean}");
+        assert!(
+            !clean.contains("tracker.example"),
+            "remote img survived: {clean}"
+        );
+        assert!(
+            clean.contains("data:image/png;base64,AAAA"),
+            "data img dropped: {clean}"
+        );
+        assert!(
+            clean.contains("https://example.com/?x=1"),
+            "safe link dropped: {clean}"
+        );
+        assert!(
+            !clean.contains("token=secret"),
+            "credentialed token survived: {clean}"
+        );
     }
 
     #[test]
