@@ -5011,7 +5011,7 @@ version = "2.25.5"
 dependencies = [
  "agent",
  "anyhow",
- "argon2 0.6.0-rc.8",
+ "argon2 0.6.0",
  "async-trait",
  "bytes",
  "chrono",
@@ -5025,7 +5025,7 @@ dependencies = [
  "hyper-util",
  "jsonrpsee",
  "kameo",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "platform",
  "rand 0.10.5",
  "regex",

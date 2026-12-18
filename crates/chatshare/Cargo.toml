@@ -35,7 +35,7 @@ rand = { workspace = true }
 data-encoding = { workspace = true }
 chrono = { workspace = true }
 # Same pin as `share` (one semver slot): the key's argon2id verify.
-argon2 = "=0.6.0-rc.8"
+argon2 = "=0.6.0"
 ts-rs = { workspace = true, optional = true }
 # 251 lane 2: the chat host router (src/http.rs).
 bytes = { workspace = true }
