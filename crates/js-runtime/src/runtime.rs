@@ -203,6 +203,8 @@ impl JsRuntime {
     /// V8's platform is initialised by deno_core behind a process-wide `Once` on the first runtime: in `t`
     /// that already happened on the main thread ([`crate::init_platform`]); standalone it happens here.
     pub fn new(bundle: &'static Bundle, limits: Limits) -> Result<Self, Error> {
+        // 254 P6: in `t` the first isolate is built on the main thread while the plugins start; wait for it.
+        crate::wait_platform();
         let tokio = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

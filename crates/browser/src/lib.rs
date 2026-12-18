@@ -115,7 +115,16 @@ impl Default for BrowserConfig {
 /// lifetime so V8's shared read-only heap always comes from obscura's
 /// snapshot (see the invariant in the body). No-op when disabled — then no
 /// obscura isolate is ever built in the process.
+///
+/// `t` calls the two halves apart (254 P6): [`warmup_env`] first, [`warmup_isolate`] beside the plugin starts.
 pub fn warmup(cfg: &BrowserConfig) {
+    warmup_env(cfg);
+    warmup_isolate(cfg);
+}
+
+/// The first half of [`warmup`]: export obscura's environment knobs, while the process is still effectively
+/// single-threaded. No-op when disabled.
+pub fn warmup_env(cfg: &BrowserConfig) {
     if !cfg.enabled {
         return;
     }
@@ -155,6 +164,15 @@ pub fn warmup(cfg: &BrowserConfig) {
             // reads the environment; obscura reads these lazily per isolate.
             unsafe { std::env::set_var(key, value) };
         }
+    }
+}
+
+/// Build (and leak) the warm obscura isolate: the second half of [`warmup`], on the main thread, before any
+/// other isolate (callers order it through `js_runtime::defer_platform` / `wait_platform`). A no-op when the
+/// browser is disabled.
+pub fn warmup_isolate(cfg: &BrowserConfig) {
+    if !cfg.enabled {
+        return;
     }
     let started = Instant::now();
     // INVARIANT: an obscura isolate is alive for the whole process, built before any other isolate.

@@ -219,6 +219,9 @@ fn run(
     user_agent: Option<String>,
     stealth: bool,
 ) {
+    // 254 P6: the warm obscura isolate (and V8's first) is built on the main thread beside the plugin starts;
+    // no page isolate may be built before it.
+    js_runtime::wait_platform();
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

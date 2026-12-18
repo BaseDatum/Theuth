@@ -2515,6 +2515,9 @@ async fn run() -> anyhow::Result<()> {
     // The pairing-only run and an attached client have no registry to
     // expect participants on.
     if cli.link_signal || cli.link_whatsapp || attached_client {
+        // 254 P6: no plugins start beside it here: build the first isolates now, on this (the main) thread,
+        // before anything (a TUI takeover's engine included) can build one off it.
+        js_runtime::run_deferred_platform();
         let count = plugins.len() as u64;
         for (i, plugin) in plugins.into_iter().enumerate() {
             let name = plugin.name();
@@ -3030,7 +3033,19 @@ async fn start_plugins(
             }
         })
         .collect();
-    startup_dag::start(rt, plugins).await?;
+    // 254 P6: the plugins start on the worker threads (startup_dag spawns each start) while this, the
+    // main thread, builds the first isolates: the start future is polled once so its first tasks are
+    // spawned, then the deferred V8 work runs here, then the start is awaited.
+    {
+        let mut start = std::pin::pin!(startup_dag::start(rt, plugins));
+        let first =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(start.as_mut().poll(cx))).await;
+        js_runtime::run_deferred_platform();
+        match first {
+            std::task::Poll::Ready(r) => r?,
+            std::task::Poll::Pending => start.await?,
+        }
+    }
     // 182: a table still unattached now has no plugin here — its parked changes no
     // longer hold the first sync. Here, so the TUI takeover's `start_engine` gets it too.
     replica::plugins_started();

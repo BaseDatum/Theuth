@@ -11,6 +11,8 @@ obscura-mcp = { workspace = true }
 obscura-js = { workspace = true }
 runtime = { workspace = true }
 platform = { workspace = true }
+# 254 P6: page isolates wait for the main thread's first isolates (`js_runtime::wait_platform`).
+js-runtime = { workspace = true }
 wire = { workspace = true }
 tools = { workspace = true }
 decision = { workspace = true }
@@ -52,8 +54,6 @@ ts = ["dep:ts-rs", "runtime/ts"]
 workspace = true
 
 [dev-dependencies]
-# tests/v8_isolates.rs: js-runtime and obscura isolates side by side in one process.
-js-runtime = { workspace = true }
 figment = { workspace = true }
 tempfile = "3"
 secrets = { workspace = true }

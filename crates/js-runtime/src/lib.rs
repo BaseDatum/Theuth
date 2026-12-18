@@ -46,6 +46,7 @@
 mod jsc;
 #[cfg(any(target_os = "ios", feature = "jsc"))]
 use jsc as runtime;
+mod latch;
 #[cfg(not(any(target_os = "ios", feature = "jsc")))]
 mod runtime;
 mod thread;
@@ -64,6 +65,7 @@ mod tests_documents;
 
 use std::time::Duration;
 
+pub use latch::{defer_platform, platform_ready, run_deferred_platform, wait_platform};
 pub use runtime::{JsRuntime, init_platform};
 pub use thread::{JsThread, Settled, Ticket};
 

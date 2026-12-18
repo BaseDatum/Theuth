@@ -149,6 +149,10 @@ pub fn db_file_bytes(path: &Path) -> u64 {
 }
 
 /// Open a read-write connection to `log.sqlite` with private `0600` permissions.
+///
+/// 254 P6 (O10): `journal_size_limit` caps the WAL file at 64 MiB once a checkpoint has reset it. Without it
+/// the file keeps its high-water mark for good (4.1 GB seen on the owner's data), and every open that has to
+/// rebuild the WAL index (`-shm`) scans all of it.
 pub fn open_writer(path: &Path) -> Result<Connection> {
     ensure_private_file(path)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
