@@ -1,4 +1,8 @@
 //! Tracked compatibility baseline exported from the declaration-only composition.
+//!
+//! Own test binary (design 253 row 1.5 kept it apart): it does not link the theuth library, so it is
+//! a 3 MB binary that runs anywhere. Merged with `wire_exposure` (which links the whole library) it
+//! became a 2.3 GB image past the arm64 macOS dyld shared region and could not launch on a Mac.
 
 use std::path::Path;
 
