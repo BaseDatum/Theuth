@@ -38,7 +38,7 @@ enum Source {
             dead_code,
             reason = "held only: dropping the debouncer stops the watcher"
         )]
-        Debouncer<RecommendedWatcher, RecommendedCache>,
+        Box<Debouncer<RecommendedWatcher, RecommendedCache>>,
     ),
     Poll(tokio::task::JoinHandle<()>),
 }
@@ -113,7 +113,7 @@ pub fn watch(path: &Path) -> FileWatch {
     let (tx, rx) = broadcast::channel(BACKLOG);
     #[cfg(not(target_os = "ios"))]
     let source = match start_notify(path, tx.clone()) {
-        Ok(d) => Source::Notify(d),
+        Ok(d) => Source::Notify(Box::new(d)),
         Err(e) => {
             tracing::debug!(path = %path.display(), "file view watcher unavailable, polling: {e}");
             Source::Poll(tokio::spawn(poll(path.to_path_buf(), tx.clone())))
