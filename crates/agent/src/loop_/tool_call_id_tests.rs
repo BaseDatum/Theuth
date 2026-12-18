@@ -817,6 +817,7 @@ async fn anthropic_round_trip_cross_turn_parallel_and_empty() {
             already_persisted: false,
             allow_paused: false,
             origin: None,
+            guest: None,
         };
         turn.run(tid, vec![input]).await;
         tokio::task::yield_now().await;
