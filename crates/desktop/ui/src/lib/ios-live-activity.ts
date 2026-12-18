@@ -30,7 +30,7 @@ export function activityMode(uses: ReadonlySet<AudioUse>, nativeCall: boolean): 
 /** The chat a `/c/<id>` path shows (the route every holder but read-aloud and talk is started from). */
 export function routeSession(pathname: string): string | null {
   const m = /^\/c\/([A-Za-z0-9_-]+)(?:[/?#]|$)/.exec(pathname)
-  return m ? m[1] : null
+  return m?.[1] ?? null
 }
 
 export type Report = { mode: ActivityMode | null; session: string | null; title: string | null }
