@@ -8,7 +8,9 @@ use runtime::SessionId;
 use serde::{Deserialize, Serialize};
 
 /// Badge/chip color for an environment.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum EnvColor {
@@ -52,7 +54,9 @@ pub fn default_parent() -> String {
 }
 
 /// Lifecycle status of an environment definition on disk (§13.2, §21.3, §23.1).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum EnvStatus {
@@ -70,7 +74,16 @@ pub enum EnvStatus {
 /// Ordered from least strict to strictest (`Open < Standard < Strict`) so multi-environment
 /// merges take `max()` and child environments may only narrow (`child.fence >= parent.fence`).
 #[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
     schemars::JsonSchema,
 )]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -113,7 +126,16 @@ impl Fence {
 /// Ordered from least strict to strictest (`Normal < AskWrites < AskAll < ReadOnly`)
 /// so multi-environment merges take `max()`.
 #[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
     schemars::JsonSchema,
 )]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -147,7 +169,16 @@ impl PolicyRules {
 ///
 /// Ordered from least strict to strictest (`Off < Sandboxed < Vm`).
 #[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
     schemars::JsonSchema,
 )]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -892,7 +923,9 @@ pub enum EnvironmentChangeKind {
 }
 
 /// Health/run state of one `login` primitive (§16.2, §16.3).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum LoginStatus {
@@ -1208,7 +1241,9 @@ pub struct AccessRequestItem {
 }
 
 /// Requested or granted scope of an access request (§24.2, §24.3).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum AccessRequestScope {
@@ -1231,7 +1266,9 @@ impl AccessRequestScope {
 }
 
 /// Lifecycle status of an [`AccessRequest`] (§24.3).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum AccessRequestStatus {

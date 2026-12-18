@@ -287,7 +287,9 @@ impl ShareApiServer for Server {
                     .map_err(|e| failed(e.to_string()))?;
             }
             if enabled == Some(true) {
-                e.enable(&consent).await.map_err(|e| failed(e.to_string()))?;
+                e.enable(&consent)
+                    .await
+                    .map_err(|e| failed(e.to_string()))?;
             }
         }
         self.share_settings_get().await
@@ -337,13 +339,21 @@ impl ShareApiServer for Server {
         owner(ext)?;
         let e = engine()?;
         names::reserve(&e, &name, || {
-            Consent::press_or_ask(ext, "share_names_reserve", serde_json::json!({ "name": name }))
+            Consent::press_or_ask(
+                ext,
+                "share_names_reserve",
+                serde_json::json!({ "name": name }),
+            )
         })
         .await
         .map_err(err)
     }
 
-    async fn share_names_release(&self, ext: &Extensions, name: String) -> RpcResult<NameReleasedInfo> {
+    async fn share_names_release(
+        &self,
+        ext: &Extensions,
+        name: String,
+    ) -> RpcResult<NameReleasedInfo> {
         owner(ext)?;
         let r = names::release(&*engine()?, &name).await.map_err(err)?;
         Ok(NameReleasedInfo {

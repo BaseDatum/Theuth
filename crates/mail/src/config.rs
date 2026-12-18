@@ -162,7 +162,11 @@ pub struct AccountConfig {
 /// The `NAME` of a `{{secret:NAME}}` reference, or `None` when `s` is not exactly one.
 #[must_use]
 pub fn secret_ref_name(s: &str) -> Option<&str> {
-    let name = s.trim().strip_prefix("{{secret:")?.strip_suffix("}}")?.trim();
+    let name = s
+        .trim()
+        .strip_prefix("{{secret:")?
+        .strip_suffix("}}")?
+        .trim();
     valid_secret_name(name).then_some(name)
 }
 
@@ -179,7 +183,8 @@ fn valid_secret_name(name: &str) -> bool {
 pub fn is_loopback(host: &str) -> bool {
     let h = host.trim().trim_start_matches('[').trim_end_matches(']');
     h.eq_ignore_ascii_case("localhost")
-        || h.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        || h.parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 impl AccountConfig {
@@ -224,7 +229,9 @@ impl AccountConfig {
                 // A non-well-known session path (`https://api.fastmail.com/jmap/session`):
                 // servers redirect `/.well-known/jmap` to it, so start from the origin.
                 match url::Url::parse(u) {
-                    Ok(p) if p.path() != "/" && !p.path().is_empty() && p.path().contains("jmap") => {
+                    Ok(p)
+                        if p.path() != "/" && !p.path().is_empty() && p.path().contains("jmap") =>
+                    {
                         p.origin().ascii_serialization()
                     }
                     _ => u.to_owned(),
@@ -236,7 +243,12 @@ impl AccountConfig {
 
     /// Check what can be checked without the network. `password` must be `{{secret:NAME}}`.
     pub fn validate(&self) -> Result<(), MailError> {
-        let bad = |m: String| Err(MailError::Config(format!("mail account `{}`: {m}", self.name)));
+        let bad = |m: String| {
+            Err(MailError::Config(format!(
+                "mail account `{}`: {m}",
+                self.name
+            )))
+        };
         if self.name.is_empty()
             || self.name.len() > 64
             || !self
@@ -247,10 +259,16 @@ impl AccountConfig {
             return bad("name must be 1-64 characters of letters, digits, `.`, `_` or `-`".into());
         }
         let Some((local, domain)) = self.address.trim().rsplit_once('@') else {
-            return bad(format!("address `{}` is not an email address", self.address));
+            return bad(format!(
+                "address `{}` is not an email address",
+                self.address
+            ));
         };
         if local.is_empty() || domain.is_empty() || self.address.contains(char::is_whitespace) {
-            return bad(format!("address `{}` is not an email address", self.address));
+            return bad(format!(
+                "address `{}` is not an email address",
+                self.address
+            ));
         }
         if secret_ref_name(&self.password).is_none() {
             return bad(
@@ -267,13 +285,19 @@ impl AccountConfig {
                         };
                         let host = p.host_str().unwrap_or("");
                         if p.scheme() != "https" && !(p.scheme() == "http" && is_loopback(host)) {
-                            return bad("jmap.session_url must be https (http only on localhost)".into());
+                            return bad(
+                                "jmap.session_url must be https (http only on localhost)".into()
+                            );
                         }
                         if j.accept_invalid_certs && !is_loopback(host) {
-                            return bad("jmap.accept_invalid_certs is only allowed for localhost".into());
+                            return bad(
+                                "jmap.accept_invalid_certs is only allowed for localhost".into()
+                            );
                         }
                     } else if j.accept_invalid_certs {
-                        return bad("jmap.accept_invalid_certs is only allowed for localhost".into());
+                        return bad(
+                            "jmap.accept_invalid_certs is only allowed for localhost".into()
+                        );
                     }
                 }
             }
@@ -281,13 +305,25 @@ impl AccountConfig {
                 let Some(imap) = &self.imap else {
                     return bad("kind imap needs an `imap:` block (host, port, tls)".into());
                 };
-                check_server("imap", &imap.host, imap.port, imap.tls, imap.accept_invalid_certs)
-                    .or_else(bad)?;
+                check_server(
+                    "imap",
+                    &imap.host,
+                    imap.port,
+                    imap.tls,
+                    imap.accept_invalid_certs,
+                )
+                .or_else(bad)?;
                 let Some(smtp) = &self.smtp else {
                     return bad("kind imap needs an `smtp:` block (host, port, tls)".into());
                 };
-                check_server("smtp", &smtp.host, smtp.port, smtp.tls, smtp.accept_invalid_certs)
-                    .or_else(bad)?;
+                check_server(
+                    "smtp",
+                    &smtp.host,
+                    smtp.port,
+                    smtp.tls,
+                    smtp.accept_invalid_certs,
+                )
+                .or_else(bad)?;
             }
         }
         Ok(())
@@ -384,7 +420,10 @@ accounts:
         for a in &c.accounts {
             a.validate().unwrap();
         }
-        assert_eq!(c.accounts[0].jmap_session_base(), "https://api.fastmail.com");
+        assert_eq!(
+            c.accounts[0].jmap_session_base(),
+            "https://api.fastmail.com"
+        );
         assert_eq!(c.accounts[1].imap.as_ref().unwrap().tls, TlsMode::Starttls);
         assert_eq!(c.accounts[1].secret_name(), Some("bridge"));
     }

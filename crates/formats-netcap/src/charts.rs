@@ -7,8 +7,10 @@ use std::fmt::Write;
 use std::net::IpAddr;
 
 /// Tableau 10, one per category.
-pub const PALETTE: [&str; NCAT] =
-    ["#4e79a7", "#f28e2b", "#59a14f", "#b07aa1", "#e15759", "#76b7b2", "#edc948", "#ff9da7", "#9c755f", "#bab0ac"];
+pub const PALETTE: [&str; NCAT] = [
+    "#4e79a7", "#f28e2b", "#59a14f", "#b07aa1", "#e15759", "#76b7b2", "#edc948", "#ff9da7",
+    "#9c755f", "#bab0ac",
+];
 
 const FONT: &str = "font-family=\"Helvetica, Arial, sans-serif\"";
 
@@ -65,12 +67,20 @@ pub struct Frame {
 pub fn throughput_frame(span: f64) -> Frame {
     let span = if span > 0.0 { span } else { 1.0 };
     let bin = nice_step(span, 120).max(1e-4);
-    Frame { span, bin, ymax: None }
+    Frame {
+        span,
+        bin,
+        ymax: None,
+    }
 }
 
 /// Peak stacked bit rate of `a` under `f` (for a shared y axis).
 pub fn throughput_peak(a: &Analysis, f: Frame) -> f64 {
-    a.series.bins(f.bin, f.span).iter().map(|b| b.iter().sum::<u64>() as f64 * 8.0 / f.bin).fold(0.0, f64::max)
+    a.series
+        .bins(f.bin, f.span)
+        .iter()
+        .map(|b| b.iter().sum::<u64>() as f64 * 8.0 / f.bin)
+        .fold(0.0, f64::max)
 }
 
 /// Stacked area chart of bit/s by traffic category over time since the first packet.
@@ -80,8 +90,14 @@ pub fn throughput_svg(a: &Analysis, title: &str, f: Frame) -> String {
     let pw = w as f64 - ml - mr;
     let ph = h as f64 - mt - mb;
     let bins = a.series.bins(f.bin, f.span);
-    let rates: Vec<[f64; NCAT]> = bins.iter().map(|b| b.map(|x| x as f64 * 8.0 / f.bin)).collect();
-    let peak = rates.iter().map(|r| r.iter().sum::<f64>()).fold(0.0, f64::max);
+    let rates: Vec<[f64; NCAT]> = bins
+        .iter()
+        .map(|b| b.map(|x| x as f64 * 8.0 / f.bin))
+        .collect();
+    let peak = rates
+        .iter()
+        .map(|r| r.iter().sum::<f64>())
+        .fold(0.0, f64::max);
     let ymax_raw = f.ymax.unwrap_or(peak).max(1.0);
     let ystep = nice_step(ymax_raw, 5);
     let ymax = (ymax_raw / ystep).ceil() * ystep;
@@ -89,7 +105,11 @@ pub fn throughput_svg(a: &Analysis, title: &str, f: Frame) -> String {
     let ys = |v: f64| mt + ph - v / ymax * ph;
 
     let mut s = header(w, h);
-    let _ = writeln!(s, "<text x=\"{ml}\" y=\"32\" font-size=\"22\" font-weight=\"bold\" fill=\"#222\">{}</text>", esc(title));
+    let _ = writeln!(
+        s,
+        "<text x=\"{ml}\" y=\"32\" font-size=\"22\" font-weight=\"bold\" fill=\"#222\">{}</text>",
+        esc(title)
+    );
     let _ = writeln!(
         s,
         "<text x=\"{}\" y=\"32\" font-size=\"14\" fill=\"#666\" text-anchor=\"end\">{} packets · {} · bin {}s</text>",
@@ -102,7 +122,11 @@ pub fn throughput_svg(a: &Analysis, title: &str, f: Frame) -> String {
     let mut v = 0.0;
     while v <= ymax + ystep * 0.01 {
         let y = ys(v);
-        let _ = writeln!(s, "<line x1=\"{ml}\" y1=\"{y:.1}\" x2=\"{:.1}\" y2=\"{y:.1}\" stroke=\"#e5e5e5\"/>", ml + pw);
+        let _ = writeln!(
+            s,
+            "<line x1=\"{ml}\" y1=\"{y:.1}\" x2=\"{:.1}\" y2=\"{y:.1}\" stroke=\"#e5e5e5\"/>",
+            ml + pw
+        );
         let _ = writeln!(s, "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"13\" fill=\"#555\" text-anchor=\"end\">{}</text>", ml - 8.0, y + 4.0, human_rate(v));
         v += ystep;
     }
@@ -110,7 +134,11 @@ pub fn throughput_svg(a: &Analysis, title: &str, f: Frame) -> String {
     let mut t = 0.0;
     while t <= f.span + xstep * 0.01 {
         let x = xs(t);
-        let _ = writeln!(s, "<line x1=\"{x:.1}\" y1=\"{mt}\" x2=\"{x:.1}\" y2=\"{:.1}\" stroke=\"#f0f0f0\"/>", mt + ph);
+        let _ = writeln!(
+            s,
+            "<line x1=\"{x:.1}\" y1=\"{mt}\" x2=\"{x:.1}\" y2=\"{:.1}\" stroke=\"#f0f0f0\"/>",
+            mt + ph
+        );
         let _ = writeln!(s, "<text x=\"{x:.1}\" y=\"{:.1}\" font-size=\"13\" fill=\"#555\" text-anchor=\"middle\">{}</text>", mt + ph + 20.0, fmt_secs(t, xstep));
         t += xstep;
     }
@@ -118,7 +146,9 @@ pub fn throughput_svg(a: &Analysis, title: &str, f: Frame) -> String {
     let _ = writeln!(s, "<text transform=\"translate(22,{:.1}) rotate(-90)\" font-size=\"14\" fill=\"#333\" text-anchor=\"middle\">throughput</text>", mt + ph / 2.0);
 
     // stacked areas: step shape per bin
-    let present: Vec<usize> = (0..NCAT).filter(|c| rates.iter().any(|r| r[*c] > 0.0)).collect();
+    let present: Vec<usize> = (0..NCAT)
+        .filter(|c| rates.iter().any(|r| r[*c] > 0.0))
+        .collect();
     let mut base = vec![0.0f64; rates.len()];
     for &c in &present {
         let mut top = Vec::with_capacity(rates.len() * 2);
@@ -150,7 +180,11 @@ pub fn throughput_svg(a: &Analysis, title: &str, f: Frame) -> String {
     let _ = writeln!(s, "<text x=\"{lx:.1}\" y=\"{:.1}\" font-size=\"14\" font-weight=\"bold\" fill=\"#333\">Traffic</text>", mt + 6.0);
     for (i, &c) in present.iter().rev().enumerate() {
         let y = mt + 24.0 + i as f64 * 26.0;
-        let _ = writeln!(s, "<rect x=\"{lx:.1}\" y=\"{y:.1}\" width=\"16\" height=\"16\" fill=\"{}\"/>", PALETTE[c]);
+        let _ = writeln!(
+            s,
+            "<rect x=\"{lx:.1}\" y=\"{y:.1}\" width=\"16\" height=\"16\" fill=\"{}\"/>",
+            PALETTE[c]
+        );
         let _ = writeln!(
             s,
             "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"13\" fill=\"#333\">{} <tspan fill=\"#777\">{}</tspan></text>",
@@ -185,7 +219,11 @@ pub fn protocols_svg(a: &Analysis, title: &str) -> String {
     let mut s = header(w, h);
     let ml = 40.0;
     let pw = w as f64 - 2.0 * ml;
-    let _ = writeln!(s, "<text x=\"{ml}\" y=\"34\" font-size=\"22\" font-weight=\"bold\" fill=\"#222\">{}</text>", esc(title));
+    let _ = writeln!(
+        s,
+        "<text x=\"{ml}\" y=\"34\" font-size=\"22\" font-weight=\"bold\" fill=\"#222\">{}</text>",
+        esc(title)
+    );
     let _ = writeln!(s, "<text x=\"{ml}\" y=\"62\" font-size=\"14\" fill=\"#555\">Share of bytes by traffic category</text>");
     let total: u64 = a.cat_bytes.iter().sum::<u64>().max(1);
     let mut x = ml;
@@ -195,15 +233,28 @@ pub fn protocols_svg(a: &Analysis, title: &str) -> String {
             continue;
         }
         let wd = a.cat_bytes[c] as f64 / total as f64 * pw;
-        let _ = writeln!(s, "<rect x=\"{x:.1}\" y=\"74\" width=\"{wd:.1}\" height=\"40\" fill=\"{}\"/>", PALETTE[c]);
+        let _ = writeln!(
+            s,
+            "<rect x=\"{x:.1}\" y=\"74\" width=\"{wd:.1}\" height=\"40\" fill=\"{}\"/>",
+            PALETTE[c]
+        );
         let pct = a.cat_bytes[c] as f64 * 100.0 / total as f64;
         if wd > 60.0 {
             let _ = writeln!(s, "<text x=\"{:.1}\" y=\"99\" font-size=\"13\" fill=\"#fff\" text-anchor=\"middle\" font-weight=\"bold\">{pct:.0}%</text>", x + wd / 2.0);
         }
         x += wd;
         let label = format!("{} {pct:.1}%", CATS[c]);
-        let _ = writeln!(s, "<rect x=\"{lx:.1}\" y=\"126\" width=\"14\" height=\"14\" fill=\"{}\"/>", PALETTE[c]);
-        let _ = writeln!(s, "<text x=\"{:.1}\" y=\"138\" font-size=\"13\" fill=\"#333\">{}</text>", lx + 19.0, esc(&label));
+        let _ = writeln!(
+            s,
+            "<rect x=\"{lx:.1}\" y=\"126\" width=\"14\" height=\"14\" fill=\"{}\"/>",
+            PALETTE[c]
+        );
+        let _ = writeln!(
+            s,
+            "<text x=\"{:.1}\" y=\"138\" font-size=\"13\" fill=\"#333\">{}</text>",
+            lx + 19.0,
+            esc(&label)
+        );
         lx += 30.0 + label.len() as f64 * 7.2;
     }
     let _ = writeln!(s, "<text x=\"{ml}\" y=\"180\" font-size=\"14\" fill=\"#555\">Protocols by packets (any layer)</text>");
@@ -267,19 +318,36 @@ pub fn conversations_svg(a: &Analysis, title: &str, n: usize) -> String {
         *degree.entry(*x).or_default() += 1;
         *degree.entry(*y).or_default() += 1;
     }
-    let hubs: Vec<IpAddr> = hosts.iter().filter(|ip| degree[*ip] >= 3).take(4).copied().collect();
+    let hubs: Vec<IpAddr> = hosts
+        .iter()
+        .filter(|ip| degree[*ip] >= 3)
+        .take(4)
+        .copied()
+        .collect();
     let hub_of = |ip: &IpAddr| -> usize {
         convs
             .iter()
             .filter_map(|((x, y), c)| {
-                let other = if x == ip { y } else if y == ip { x } else { return None };
-                hubs.iter().position(|hb| hb == other).map(|i| (i, c.bytes_ab + c.bytes_ba))
+                let other = if x == ip {
+                    y
+                } else if y == ip {
+                    x
+                } else {
+                    return None;
+                };
+                hubs.iter()
+                    .position(|hb| hb == other)
+                    .map(|i| (i, c.bytes_ab + c.bytes_ba))
             })
             .max_by_key(|(_, b)| *b)
             .map(|(i, _)| i)
             .unwrap_or(usize::MAX)
     };
-    let mut ring: Vec<IpAddr> = hosts.iter().filter(|ip| !hubs.contains(ip)).copied().collect();
+    let mut ring: Vec<IpAddr> = hosts
+        .iter()
+        .filter(|ip| !hubs.contains(ip))
+        .copied()
+        .collect();
     ring.sort_by_cached_key(|ip| (hub_of(ip), std::cmp::Reverse(host_bytes[ip]), *ip));
     let r = if ring.len() <= 2 { 220.0 } else { 400.0 };
     let mut pos: HashMap<IpAddr, (f64, f64)> = HashMap::new();
@@ -287,19 +355,30 @@ pub fn conversations_svg(a: &Analysis, title: &str, n: usize) -> String {
         let p = if hubs.len() == 1 {
             (cx, cy)
         } else {
-            let ang = -std::f64::consts::FRAC_PI_2 + i as f64 / hubs.len() as f64 * std::f64::consts::TAU;
+            let ang =
+                -std::f64::consts::FRAC_PI_2 + i as f64 / hubs.len() as f64 * std::f64::consts::TAU;
             (cx + 150.0 * ang.cos(), cy + 150.0 * ang.sin())
         };
         pos.insert(*ip, p);
     }
     for (i, ip) in ring.iter().enumerate() {
-        let ang = -std::f64::consts::FRAC_PI_2 + i as f64 / ring.len().max(1) as f64 * std::f64::consts::TAU;
+        let ang = -std::f64::consts::FRAC_PI_2
+            + i as f64 / ring.len().max(1) as f64 * std::f64::consts::TAU;
         pos.insert(*ip, (cx + r * ang.cos(), cy + r * ang.sin()));
     }
-    let max_edge = convs.iter().map(|(_, c)| c.bytes_ab + c.bytes_ba).max().unwrap_or(1).max(1) as f64;
+    let max_edge = convs
+        .iter()
+        .map(|(_, c)| c.bytes_ab + c.bytes_ba)
+        .max()
+        .unwrap_or(1)
+        .max(1) as f64;
     let max_host = host_bytes.values().copied().max().unwrap_or(1).max(1) as f64;
     let mut s = header(w, h);
-    let _ = writeln!(s, "<text x=\"30\" y=\"40\" font-size=\"24\" font-weight=\"bold\" fill=\"#222\">{}</text>", esc(title));
+    let _ = writeln!(
+        s,
+        "<text x=\"30\" y=\"40\" font-size=\"24\" font-weight=\"bold\" fill=\"#222\">{}</text>",
+        esc(title)
+    );
     let _ = writeln!(
         s,
         "<text x=\"30\" y=\"66\" font-size=\"15\" fill=\"#666\">top {} of {} conversations by bytes · edge width ∝ bytes · node size ∝ host bytes</text>",
@@ -316,8 +395,16 @@ pub fn conversations_svg(a: &Analysis, title: &str, n: usize) -> String {
     // edge labels on the top edges only, to stay legible
     for ((x, y), c) in convs.iter().take(12) {
         // label nearer the leaf end so labels of a hub's edges do not pile up in the middle
-        let (p, q) = if hubs.contains(y) { (pos[y], pos[x]) } else { (pos[x], pos[y]) };
-        let t = if hubs.contains(x) || hubs.contains(y) { 0.62 } else { 0.5 };
+        let (p, q) = if hubs.contains(y) {
+            (pos[y], pos[x])
+        } else {
+            (pos[x], pos[y])
+        };
+        let t = if hubs.contains(x) || hubs.contains(y) {
+            0.62
+        } else {
+            0.5
+        };
         let (mx, my) = (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t);
         let label = human_bytes(c.bytes_ab + c.bytes_ba);
         let wd = label.len() as f64 * 7.4 + 10.0;
@@ -335,8 +422,24 @@ pub fn conversations_svg(a: &Analysis, title: &str, n: usize) -> String {
         } else {
             let norm = (dx * dx + dy * dy).sqrt().max(1.0);
             let (lx, ly) = (x + dx / norm * (rad + 12.0), y + dy / norm * (rad + 12.0));
-            let anchor = if dx.abs() < 40.0 { "middle" } else if dx > 0.0 { "start" } else { "end" };
-            (lx, if dy < -40.0 { ly - 8.0 } else if dy > 40.0 { ly + 14.0 } else { ly + 5.0 }, anchor)
+            let anchor = if dx.abs() < 40.0 {
+                "middle"
+            } else if dx > 0.0 {
+                "start"
+            } else {
+                "end"
+            };
+            (
+                lx,
+                if dy < -40.0 {
+                    ly - 8.0
+                } else if dy > 40.0 {
+                    ly + 14.0
+                } else {
+                    ly + 5.0
+                },
+                anchor,
+            )
         };
         let halo = "paint-order=\"stroke\" stroke=\"#ffffff\" stroke-width=\"4\" stroke-linejoin=\"round\"";
         let _ = writeln!(s, "<text x=\"{lx:.1}\" y=\"{ly:.1}\" font-size=\"14\" font-weight=\"bold\" fill=\"#222\" text-anchor=\"{anchor}\" {halo}>{}</text>", esc(&ip.to_string()));
@@ -363,14 +466,24 @@ pub struct SeqPkt {
 }
 
 /// Ladder diagram: client and server lifelines, one arrow per packet top to bottom.
-pub fn flow_svg(title: &str, client: &str, server: &str, pkts: &[SeqPkt], omitted: usize) -> String {
+pub fn flow_svg(
+    title: &str,
+    client: &str,
+    server: &str,
+    pkts: &[SeqPkt],
+    omitted: usize,
+) -> String {
     let row = 36.0;
     let top = 130.0;
     let w = 1200u32;
     let h = (top + pkts.len() as f64 * row + 70.0) as u32;
     let (xc, xs) = (330.0, 1050.0);
     let mut s = header(w, h);
-    let _ = writeln!(s, "<text x=\"30\" y=\"36\" font-size=\"22\" font-weight=\"bold\" fill=\"#222\">{}</text>", esc(title));
+    let _ = writeln!(
+        s,
+        "<text x=\"30\" y=\"36\" font-size=\"22\" font-weight=\"bold\" fill=\"#222\">{}</text>",
+        esc(title)
+    );
     s.push_str("<defs>");
     for c in SEQ_COLORS {
         let _ = write!(s, "<marker id=\"ah{}\" viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto\"><path d=\"M0,0 L10,5 L0,10 z\" fill=\"{c}\"/></marker>", &c[1..]);
@@ -382,12 +495,21 @@ pub fn flow_svg(title: &str, client: &str, server: &str, pkts: &[SeqPkt], omitte
         let _ = writeln!(s, "<text x=\"{x:.1}\" y=\"98\" font-size=\"14\" font-weight=\"bold\" fill=\"#222\" text-anchor=\"middle\">{}</text>", esc(label));
         let _ = writeln!(s, "<line x1=\"{x:.1}\" y1=\"106\" x2=\"{x:.1}\" y2=\"{:.1}\" stroke=\"#bbb\" stroke-dasharray=\"4 4\"/>", h as f64 - 40.0);
     }
-    let _ = writeln!(s, "<text x=\"30\" y=\"{:.1}\" font-size=\"12\" fill=\"#888\">time (s)</text>", top - 12.0);
+    let _ = writeln!(
+        s,
+        "<text x=\"30\" y=\"{:.1}\" font-size=\"12\" fill=\"#888\">time (s)</text>",
+        top - 12.0
+    );
     for (i, p) in pkts.iter().enumerate() {
         let y = top + i as f64 * row + row / 2.0;
         let (x1, x2) = if p.from_client { (xc, xs) } else { (xs, xc) };
         // label sits above its arrow; the arrow slopes down slightly (time runs downwards)
-        let _ = writeln!(s, "<text x=\"30\" y=\"{:.1}\" font-size=\"12\" fill=\"#666\">{:.6}</text>", y + 8.0, p.rel);
+        let _ = writeln!(
+            s,
+            "<text x=\"30\" y=\"{:.1}\" font-size=\"12\" fill=\"#666\">{:.6}</text>",
+            y + 8.0,
+            p.rel
+        );
         let _ = writeln!(s, "<line x1=\"{x1:.1}\" y1=\"{:.1}\" x2=\"{x2:.1}\" y2=\"{:.1}\" stroke=\"{}\" stroke-width=\"1.6\" marker-end=\"url(#ah{})\"/>", y + 2.0, y + 10.0, p.color, &p.color[1..]);
         let _ = writeln!(
             s,

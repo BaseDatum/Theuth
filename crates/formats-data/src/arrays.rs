@@ -40,7 +40,16 @@ pub(crate) struct Node {
 
 impl Node {
     pub fn group(path: String, attrs: Map<String, Value>) -> Self {
-        Node { path, group: true, dtype: String::new(), shape: vec![], dims: vec![], attrs, readable: Readable::No, note: None }
+        Node {
+            path,
+            group: true,
+            dtype: String::new(),
+            shape: vec![],
+            dims: vec![],
+            attrs,
+            readable: Readable::No,
+            note: None,
+        }
     }
     pub fn len(&self) -> u64 {
         self.shape.iter().product()
@@ -49,7 +58,10 @@ impl Node {
         self.path.rsplit('/').next().unwrap_or(&self.path)
     }
     fn dim_name(&self, i: usize) -> String {
-        self.dims.get(i).cloned().unwrap_or_else(|| format!("dim{i}"))
+        self.dims
+            .get(i)
+            .cloned()
+            .unwrap_or_else(|| format!("dim{i}"))
     }
 }
 
@@ -65,7 +77,12 @@ pub(crate) struct DimSel {
 
 impl DimSel {
     pub fn all(n: u64) -> Self {
-        DimSel { start: 0, count: n, step: 1, index: false }
+        DimSel {
+            start: 0,
+            count: n,
+            step: 1,
+            index: false,
+        }
     }
     pub fn last(&self) -> u64 {
         self.start + self.count.saturating_sub(1) * self.step
@@ -92,7 +109,12 @@ pub(crate) trait ArrayStore {
 }
 
 /// Gather a strided selection from a dense row-major block of shape `block` whose origin is `origin`.
-pub(crate) fn stride_gather<T: Clone>(data: &[T], block: &[u64], origin: &[u64], sel: &[DimSel]) -> Vec<T> {
+pub(crate) fn stride_gather<T: Clone>(
+    data: &[T],
+    block: &[u64],
+    origin: &[u64],
+    sel: &[DimSel],
+) -> Vec<T> {
     let n: u64 = sel.iter().map(|s| s.count).product();
     let mut out = Vec::with_capacity(n as usize);
     if n == 0 {
@@ -130,12 +152,23 @@ pub(crate) fn stride_gather<T: Clone>(data: &[T], block: &[u64], origin: &[u64],
 pub(crate) fn parse_slice(v: Option<&Value>, shape: &[u64]) -> Result<Vec<DimSel>, FmtError> {
     let items: Vec<Value> = match v {
         None | Some(Value::Null) => vec![],
-        Some(Value::String(s)) => s.split(',').map(|p| Value::String(p.trim().to_string())).collect(),
+        Some(Value::String(s)) => s
+            .split(',')
+            .map(|p| Value::String(p.trim().to_string()))
+            .collect(),
         Some(Value::Array(a)) => a.clone(),
-        Some(_) => return Err(FmtError::Args("`slice` must be a string like \"0:10,:\" or a list".into())),
+        Some(_) => {
+            return Err(FmtError::Args(
+                "`slice` must be a string like \"0:10,:\" or a list".into(),
+            ));
+        }
     };
     if items.len() > shape.len() {
-        return Err(FmtError::Args(format!("slice has {} parts for a {}-d array {shape:?}", items.len(), shape.len())));
+        return Err(FmtError::Args(format!(
+            "slice has {} parts for a {}-d array {shape:?}",
+            items.len(),
+            shape.len()
+        )));
     }
     let mut out = Vec::with_capacity(shape.len());
     for (d, &n) in shape.iter().enumerate() {
@@ -147,17 +180,36 @@ pub(crate) fn parse_slice(v: Option<&Value>, shape: &[u64]) -> Result<Vec<DimSel
             }
             let start = norm(a.unwrap_or(0)).clamp(0, n as i64);
             let stop = norm(b.unwrap_or(n as i64)).clamp(0, n as i64);
-            let count = if stop > start { (stop - start + step - 1) / step } else { 0 };
-            Ok(DimSel { start: start as u64, count: count as u64, step: step as u64, index: false })
+            let count = if stop > start {
+                (stop - start + step - 1) / step
+            } else {
+                0
+            };
+            Ok(DimSel {
+                start: start as u64,
+                count: count as u64,
+                step: step as u64,
+                index: false,
+            })
         };
         let sel = match items.get(d) {
             None | Some(Value::Null) => DimSel::all(n),
             Some(Value::Number(x)) => {
-                let i = norm(x.as_i64().ok_or_else(|| FmtError::Args("slice index must be an integer".into()))?);
+                let i = norm(
+                    x.as_i64()
+                        .ok_or_else(|| FmtError::Args("slice index must be an integer".into()))?,
+                );
                 if i < 0 || i as u64 >= n {
-                    return Err(FmtError::Args(format!("index {x} out of range for dimension {d} of size {n}")));
+                    return Err(FmtError::Args(format!(
+                        "index {x} out of range for dimension {d} of size {n}"
+                    )));
                 }
-                DimSel { start: i as u64, count: 1, step: 1, index: true }
+                DimSel {
+                    start: i as u64,
+                    count: 1,
+                    step: 1,
+                    index: true,
+                }
             }
             Some(Value::Array(p)) => {
                 let g = |k: usize| p.get(k).and_then(Value::as_i64);
@@ -168,17 +220,30 @@ pub(crate) fn parse_slice(v: Option<&Value>, shape: &[u64]) -> Result<Vec<DimSel
                 if s.is_empty() || s == ":" || s == "..." {
                     DimSel::all(n)
                 } else if !s.contains(':') {
-                    let i = norm(s.parse::<i64>().map_err(|_| FmtError::Args(format!("bad slice part {s:?}")))?);
+                    let i = norm(
+                        s.parse::<i64>()
+                            .map_err(|_| FmtError::Args(format!("bad slice part {s:?}")))?,
+                    );
                     if i < 0 || i as u64 >= n {
-                        return Err(FmtError::Args(format!("index {s} out of range for dimension {d} of size {n}")));
+                        return Err(FmtError::Args(format!(
+                            "index {s} out of range for dimension {d} of size {n}"
+                        )));
                     }
-                    DimSel { start: i as u64, count: 1, step: 1, index: true }
+                    DimSel {
+                        start: i as u64,
+                        count: 1,
+                        step: 1,
+                        index: true,
+                    }
                 } else {
                     let parts: Vec<&str> = s.split(':').collect();
                     let p = |k: usize| -> Result<Option<i64>, FmtError> {
                         match parts.get(k).map(|x| x.trim()) {
                             None | Some("") => Ok(None),
-                            Some(x) => x.parse().map(Some).map_err(|_| FmtError::Args(format!("bad slice part {s:?}"))),
+                            Some(x) => x
+                                .parse()
+                                .map(Some)
+                                .map_err(|_| FmtError::Args(format!("bad slice part {s:?}"))),
                         }
                     };
                     range(p(0)?, p(1)?, p(2)?)?
@@ -192,16 +257,34 @@ pub(crate) fn parse_slice(v: Option<&Value>, shape: &[u64]) -> Result<Vec<DimSel
 }
 
 fn find<'a>(store: &'a dyn ArrayStore, path: &str) -> Result<&'a Node, FmtError> {
-    let want = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
-    store.nodes().iter().find(|n| n.path == want).or_else(|| {
-        // A bare leaf name matches when it is unique.
-        let mut it = store.nodes().iter().filter(|n| n.name() == path && !n.group);
-        let first = it.next();
-        if it.next().is_none() { first } else { None }
-    }).ok_or_else(|| {
-        let names: Vec<&str> = store.nodes().iter().filter(|n| !n.group).map(|n| n.path.as_str()).take(40).collect();
-        FmtError::Args(format!("no array {path:?}; arrays: {}", names.join(", ")))
-    })
+    let want = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
+    };
+    store
+        .nodes()
+        .iter()
+        .find(|n| n.path == want)
+        .or_else(|| {
+            // A bare leaf name matches when it is unique.
+            let mut it = store
+                .nodes()
+                .iter()
+                .filter(|n| n.name() == path && !n.group);
+            let first = it.next();
+            if it.next().is_none() { first } else { None }
+        })
+        .ok_or_else(|| {
+            let names: Vec<&str> = store
+                .nodes()
+                .iter()
+                .filter(|n| !n.group)
+                .map(|n| n.path.as_str())
+                .take(40)
+                .collect();
+            FmtError::Args(format!("no array {path:?}; arrays: {}", names.join(", ")))
+        })
 }
 
 fn sel_len(sel: &[DimSel]) -> u64 {
@@ -220,7 +303,12 @@ fn check_size(sel: &[DimSel], what: &str) -> Result<(), FmtError> {
 
 /// Default array: the first 2-D numeric array (both dims > 1), else the largest numeric one.
 fn default_var(store: &dyn ArrayStore) -> Result<&Node, FmtError> {
-    let nums = || store.nodes().iter().filter(|n| !n.group && n.readable == Readable::Num && n.len() > 0);
+    let nums = || {
+        store
+            .nodes()
+            .iter()
+            .filter(|n| !n.group && n.readable == Readable::Num && n.len() > 0)
+    };
     nums()
         .find(|n| n.shape.iter().filter(|d| **d > 1).count() == 2)
         .or_else(|| nums().max_by_key(|n| n.len()))
@@ -242,7 +330,12 @@ fn node_json(n: &Node) -> Value {
         if !n.dims.is_empty() {
             m.insert("dims".into(), json!(n.dims));
         }
-        if let Some(u) = n.attrs.get("units").or_else(|| n.attrs.get("unit")).or_else(|| n.attrs.get("Units")) {
+        if let Some(u) = n
+            .attrs
+            .get("units")
+            .or_else(|| n.attrs.get("unit"))
+            .or_else(|| n.attrs.get("Units"))
+        {
             m.insert("units".into(), u.clone());
         }
     }
@@ -255,7 +348,11 @@ fn node_json(n: &Node) -> Value {
     Value::Object(m)
 }
 
-pub(crate) fn inspect(ctx: &Ctx, store: &dyn ArrayStore, args: &Value) -> Result<OpResult, FmtError> {
+pub(crate) fn inspect(
+    ctx: &Ctx,
+    store: &dyn ArrayStore,
+    args: &Value,
+) -> Result<OpResult, FmtError> {
     let nodes = store.nodes();
     let arrays: Vec<&Node> = nodes.iter().filter(|n| !n.group).collect();
     let groups = nodes.len() - arrays.len();
@@ -263,13 +360,26 @@ pub(crate) fn inspect(ctx: &Ctx, store: &dyn ArrayStore, args: &Value) -> Result
     let tree: Vec<Value> = nodes.iter().take(ctx.max_rows).map(node_json).collect();
     let preview_n = arg_usize(args, "preview")?.unwrap_or(8).min(64) as u64;
     let mut preview = Map::new();
-    for n in arrays.iter().filter(|n| n.readable != Readable::No).take(40) {
+    for n in arrays
+        .iter()
+        .filter(|n| n.readable != Readable::No)
+        .take(40)
+    {
         ctx.check_deadline()?;
         let sel: Vec<DimSel> = n
             .shape
             .iter()
             .enumerate()
-            .map(|(i, &d)| DimSel { start: 0, count: if i + 1 == n.shape.len() { d.min(preview_n) } else { d.min(1) }, step: 1, index: false })
+            .map(|(i, &d)| DimSel {
+                start: 0,
+                count: if i + 1 == n.shape.len() {
+                    d.min(preview_n)
+                } else {
+                    d.min(1)
+                },
+                step: 1,
+                index: false,
+            })
             .collect();
         let v = match store.read(n, &sel) {
             Ok(d) => preview_json(d),
@@ -309,7 +419,9 @@ fn preview_json(d: SlabData) -> Value {
                 })
                 .collect(),
         ),
-        SlabData::Fields(fs) => Value::Object(fs.into_iter().map(|(k, v)| (k, preview_json(v))).collect()),
+        SlabData::Fields(fs) => {
+            Value::Object(fs.into_iter().map(|(k, v)| (k, preview_json(v))).collect())
+        }
     }
 }
 
@@ -329,17 +441,33 @@ fn selection<'a>(store: &'a dyn ArrayStore, args: &Value) -> Result<Selection<'a
             None => vec![default_var(store)?.path.clone()],
         },
     };
-    let vars = names.iter().map(|n| find(store, n)).collect::<Result<Vec<_>, _>>()?;
+    let vars = names
+        .iter()
+        .map(|n| find(store, n))
+        .collect::<Result<Vec<_>, _>>()?;
     for v in &vars {
         if v.group {
-            return Err(FmtError::Args(format!("{} is a group; pick an array inside it", v.path)));
+            return Err(FmtError::Args(format!(
+                "{} is a group; pick an array inside it",
+                v.path
+            )));
         }
         if v.readable == Readable::No {
-            return Err(FmtError::Unsupported(format!("{} ({}) cannot be read as numbers or text{}", v.path, v.dtype,
-                v.note.as_ref().map(|n| format!(": {n}")).unwrap_or_default())));
+            return Err(FmtError::Unsupported(format!(
+                "{} ({}) cannot be read as numbers or text{}",
+                v.path,
+                v.dtype,
+                v.note
+                    .as_ref()
+                    .map(|n| format!(": {n}"))
+                    .unwrap_or_default()
+            )));
         }
         if v.shape != vars[0].shape {
-            return Err(FmtError::Args(format!("`vars` must share one shape: {} is {:?}, {} is {:?}", vars[0].path, vars[0].shape, v.path, v.shape)));
+            return Err(FmtError::Args(format!(
+                "`vars` must share one shape: {} is {:?}, {} is {:?}",
+                vars[0].path, vars[0].shape, v.path, v.shape
+            )));
         }
     }
     let sel = parse_slice(args.get("slice"), &vars[0].shape)?;
@@ -347,7 +475,11 @@ fn selection<'a>(store: &'a dyn ArrayStore, args: &Value) -> Result<Selection<'a
 }
 
 /// Long-format batch: one column per non-index dimension (coordinate values when known, else indices), one per variable.
-fn selection_batch(ctx: &Ctx, store: &dyn ArrayStore, s: &Selection<'_>) -> Result<RecordBatch, FmtError> {
+fn selection_batch(
+    ctx: &Ctx,
+    store: &dyn ArrayStore,
+    s: &Selection<'_>,
+) -> Result<RecordBatch, FmtError> {
     check_size(&s.sel, "the selection")?;
     let n = sel_len(&s.sel) as usize;
     let mut fields = Vec::new();
@@ -364,12 +496,16 @@ fn selection_batch(ctx: &Ctx, store: &dyn ArrayStore, s: &Selection<'_>) -> Resu
             continue;
         }
         let name = node.dim_name(d);
-        let coord = store.coord(node, d).filter(|c| c.len() as u64 == node.shape[d]);
+        let coord = store
+            .coord(node, d)
+            .filter(|c| c.len() as u64 == node.shape[d]);
         let pos = |k: usize| ((k / inner) % ds.count as usize) as u64 * ds.step + ds.start;
         match coord {
             Some(c) => {
                 fields.push(Field::new(&name, DataType::Float64, true));
-                cols.push(Arc::new(Float64Array::from_iter_values((0..n).map(|k| c[pos(k) as usize]))));
+                cols.push(Arc::new(Float64Array::from_iter_values(
+                    (0..n).map(|k| c[pos(k) as usize]),
+                )));
             }
             None => {
                 fields.push(Field::new(&name, DataType::UInt64, false));
@@ -387,7 +523,9 @@ fn selection_batch(ctx: &Ctx, store: &dyn ArrayStore, s: &Selection<'_>) -> Resu
         let parts = match store.read(v, &s.sel)? {
             SlabData::Fields(fs) => {
                 let multi = s.vars.len() > 1;
-                fs.into_iter().map(|(f, d)| (if multi { format!("{name}.{f}") } else { f }, d)).collect()
+                fs.into_iter()
+                    .map(|(f, d)| (if multi { format!("{name}.{f}") } else { f }, d))
+                    .collect()
             }
             other => vec![(name, other)],
         };
@@ -399,19 +537,29 @@ fn selection_batch(ctx: &Ctx, store: &dyn ArrayStore, s: &Selection<'_>) -> Resu
             match data {
                 SlabData::Num(x) => {
                     if x.len() != n {
-                        return Err(FmtError::Other(format!("{} read {} values, expected {n}", v.path, x.len())));
+                        return Err(FmtError::Other(format!(
+                            "{} read {} values, expected {n}",
+                            v.path,
+                            x.len()
+                        )));
                     }
                     fields.push(Field::new(&name, DataType::Float64, true));
                     cols.push(Arc::new(Float64Array::from(x)));
                 }
                 SlabData::Str(x) => {
                     if x.len() != n {
-                        return Err(FmtError::Other(format!("{} read {} strings, expected {n}", v.path, x.len())));
+                        return Err(FmtError::Other(format!(
+                            "{} read {} strings, expected {n}",
+                            v.path,
+                            x.len()
+                        )));
                     }
                     fields.push(Field::new(&name, DataType::Utf8, true));
                     cols.push(Arc::new(StringArray::from(x)));
                 }
-                SlabData::Fields(_) => return Err(FmtError::Other(format!("{}: nested field data", v.path))),
+                SlabData::Fields(_) => {
+                    return Err(FmtError::Other(format!("{}: nested field data", v.path)));
+                }
             }
         }
     }
@@ -420,7 +568,10 @@ fn selection_batch(ctx: &Ctx, store: &dyn ArrayStore, s: &Selection<'_>) -> Resu
 }
 
 fn mem(batch: RecordBatch) -> MemSource {
-    MemSource { schema: batch.schema(), batches: vec![batch] }
+    MemSource {
+        schema: batch.schema(),
+        batches: vec![batch],
+    }
 }
 
 fn sel_json(s: &Selection<'_>) -> Value {
@@ -435,13 +586,24 @@ fn sel_json(s: &Selection<'_>) -> Value {
 // ---------------------------------------------------------------------------------------------------------------
 // Query
 
-pub(crate) fn query(ctx: &Ctx, store: &dyn ArrayStore, args: &Value, stem: &str) -> Result<OpResult, FmtError> {
-    let stats_all = args.get("stats").and_then(Value::as_bool) == Some(true) && args.get("var").is_none() && args.get("vars").is_none();
+pub(crate) fn query(
+    ctx: &Ctx,
+    store: &dyn ArrayStore,
+    args: &Value,
+    stem: &str,
+) -> Result<OpResult, FmtError> {
+    let stats_all = args.get("stats").and_then(Value::as_bool) == Some(true)
+        && args.get("var").is_none()
+        && args.get("vars").is_none();
     if stats_all {
         // Per-array stats over every numeric array (within the element cap).
         let mut m = Map::new();
         let mut skipped = Vec::new();
-        for n in store.nodes().iter().filter(|n| !n.group && matches!(n.readable, Readable::Num | Readable::Compound)) {
+        for n in store
+            .nodes()
+            .iter()
+            .filter(|n| !n.group && matches!(n.readable, Readable::Num | Readable::Compound))
+        {
             ctx.check_deadline()?;
             if n.len() > MAX_ELEMENTS {
                 skipped.push(json!({"path": n.path, "elements": n.len()}));
@@ -486,7 +648,13 @@ pub(crate) fn query(ctx: &Ctx, store: &dyn ArrayStore, args: &Value, stem: &str)
         }
         if o.get("stats").and_then(Value::as_bool) == Some(true) {
             let names: Vec<String> = s.vars.iter().map(|v| v.name().to_string()).collect();
-            let present: Vec<String> = src.schema.fields().iter().map(|f| f.name().clone()).filter(|f| names.contains(f) || s.vars.iter().any(|v| v.path == *f)).collect();
+            let present: Vec<String> = src
+                .schema
+                .fields()
+                .iter()
+                .map(|f| f.name().clone())
+                .filter(|f| names.contains(f) || s.vars.iter().any(|v| v.path == *f))
+                .collect();
             o.insert("stats".into(), json!(present));
         }
     }
@@ -498,7 +666,12 @@ pub(crate) fn query(ctx: &Ctx, store: &dyn ArrayStore, args: &Value, stem: &str)
 // ---------------------------------------------------------------------------------------------------------------
 // Render
 
-pub(crate) fn render(ctx: &Ctx, store: &dyn ArrayStore, args: &Value, stem: &str) -> Result<OpResult, FmtError> {
+pub(crate) fn render(
+    ctx: &Ctx,
+    store: &dyn ArrayStore,
+    args: &Value,
+    stem: &str,
+) -> Result<OpResult, FmtError> {
     let mut args = args.clone();
     let var = match arg_str(&args, "var") {
         Some(v) => find(store, v)?.clone(),
@@ -515,9 +688,19 @@ pub(crate) fn render(ctx: &Ctx, store: &dyn ArrayStore, args: &Value, stem: &str
     // Default selection: leading dims fixed at 0 so at most two dimensions remain, large dims strided to ~2000.
     if args.get("slice").is_none() {
         let big: Vec<usize> = (0..var.shape.len()).filter(|&d| var.shape[d] > 1).collect();
-        let keep = if kind.as_deref() == Some("hist") { big.len() } else { big.len().min(2) };
+        let keep = if kind.as_deref() == Some("hist") {
+            big.len()
+        } else {
+            big.len().min(2)
+        };
         let free: Vec<usize> = big[big.len() - keep..].to_vec();
-        let limit = if kind.as_deref() == Some("hist") { 4_000_000 } else if free.len() >= 2 { 2000 } else { 200_000 };
+        let limit = if kind.as_deref() == Some("hist") {
+            4_000_000
+        } else if free.len() >= 2 {
+            2000
+        } else {
+            200_000
+        };
         let parts: Vec<Value> = (0..var.shape.len())
             .map(|d| {
                 if free.contains(&d) {
@@ -531,8 +714,18 @@ pub(crate) fn render(ctx: &Ctx, store: &dyn ArrayStore, args: &Value, stem: &str
         args["slice"] = Value::Array(parts);
     }
     let s = selection(store, &args)?;
-    let free: Vec<usize> = (0..s.sel.len()).filter(|&d| !s.sel[d].index && s.sel[d].count > 1).collect();
-    let title = format!("{}{}", var.path, var.attrs.get("units").and_then(Value::as_str).map(|u| format!(" [{u}]")).unwrap_or_default());
+    let free: Vec<usize> = (0..s.sel.len())
+        .filter(|&d| !s.sel[d].index && s.sel[d].count > 1)
+        .collect();
+    let title = format!(
+        "{}{}",
+        var.path,
+        var.attrs
+            .get("units")
+            .and_then(Value::as_str)
+            .map(|u| format!(" [{u}]"))
+            .unwrap_or_default()
+    );
     if free.len() == 2 && kind.as_deref().is_none_or(|k| k == "heatmap") {
         let data = match store.read(s.vars[0], &s.sel)? {
             SlabData::Num(v) => v,
@@ -545,18 +738,36 @@ pub(crate) fn render(ctx: &Ctx, store: &dyn ArrayStore, args: &Value, stem: &str
             let ds = s.sel[d];
             let coord = store.coord(s.vars[0], d);
             let (a, b) = match &coord {
-                Some(c) if c.len() as u64 == s.vars[0].shape[d] => (c[ds.start as usize], c[ds.last() as usize]),
+                Some(c) if c.len() as u64 == s.vars[0].shape[d] => {
+                    (c[ds.start as usize], c[ds.last() as usize])
+                }
                 _ => (ds.start as f64, ds.last() as f64),
             };
-            Axis { name: s.vars[0].dim_name(d), first: a, last: b }
+            Axis {
+                name: s.vars[0].dim_name(d),
+                first: a,
+                last: b,
+            }
         };
         let (ya, xa) = (axis(free[0]), axis(free[1]));
         let lower = match arg_str(&args, "origin") {
             Some("lower") => true,
             Some(_) => false,
-            None => matches!(ya.name.to_ascii_lowercase().as_str(), "lat" | "latitude" | "y" | "rlat"),
+            None => matches!(
+                ya.name.to_ascii_lowercase().as_str(),
+                "lat" | "latitude" | "y" | "rlat"
+            ),
         };
-        let hm = Heatmap { data: &data, rows: r, cols: c, title: &title, x: xa, y: ya, lower, range: None };
+        let hm = Heatmap {
+            data: &data,
+            rows: r,
+            cols: c,
+            title: &title,
+            x: xa,
+            y: ya,
+            lower,
+            range: None,
+        };
         let (outputs, range) = heatmap(ctx, &hm, stem, width, None)?;
         let mut st = Stats::default();
         data.iter().for_each(|x| st.push(Some(*x)));
@@ -586,9 +797,10 @@ pub(crate) fn render(ctx: &Ctx, store: &dyn ArrayStore, args: &Value, stem: &str
         }
     }
     if let Some(x) = x
-        && kind.as_deref() != Some("hist") {
-            targs["x"] = Value::String(x);
-        }
+        && kind.as_deref() != Some("hist")
+    {
+        targs["x"] = Value::String(x);
+    }
     if free.len() > 1 && kind.is_none() {
         targs["kind"] = json!("hist");
     }
@@ -636,11 +848,21 @@ fn viridis(t: f64) -> [u8; 3] {
 }
 
 /// Heatmap PNG (+ SVG with axes and colour bar). Returns outputs and the colour range used.
-pub(crate) fn heatmap(ctx: &Ctx, h: &Heatmap<'_>, stem: &str, width: u32, role: Option<&str>) -> Result<(Vec<Output>, (f64, f64)), FmtError> {
+pub(crate) fn heatmap(
+    ctx: &Ctx,
+    h: &Heatmap<'_>,
+    stem: &str,
+    width: u32,
+    role: Option<&str>,
+) -> Result<(Vec<Output>, (f64, f64)), FmtError> {
     let (lo, hi) = h.range.unwrap_or_else(|| {
         let mut st = Stats::default();
         h.data.iter().for_each(|x| st.push(Some(*x)));
-        if st.count == 0 { (0.0, 1.0) } else { (st.min, st.max) }
+        if st.count == 0 {
+            (0.0, 1.0)
+        } else {
+            (st.min, st.max)
+        }
     });
     let span = if hi > lo { hi - lo } else { 1.0 };
     // Raster: block-average down to <= 1200 px, nearest-neighbour up to >= 400 px on the long edge.
@@ -669,7 +891,11 @@ pub(crate) fn heatmap(ctx: &Ctx, h: &Heatmap<'_>, stem: &str, width: u32, role: 
                     }
                 }
             }
-            let rgb = if n == 0 { [0xd0, 0xd7, 0xde] } else { viridis((sum / n as f64 - lo) / span) };
+            let rgb = if n == 0 {
+                [0xd0, 0xd7, 0xde]
+            } else {
+                viridis((sum / n as f64 - lo) / span)
+            };
             let row = if h.lower { ih - 1 - py } else { py };
             let o = (row * iw + pxx) * 3;
             px[o..o + 3].copy_from_slice(&rgb);
@@ -686,13 +912,21 @@ pub(crate) fn heatmap(ctx: &Ctx, h: &Heatmap<'_>, stem: &str, width: u32, role: 
     // Layout: plot box keeps the raster's aspect ratio inside 1000x720.
     let (bw, bh) = {
         let a = iw as f64 / ih as f64;
-        if a >= 1000.0 / 720.0 { (1000.0, 1000.0 / a) } else { (720.0 * a, 720.0) }
+        if a >= 1000.0 / 720.0 {
+            (1000.0, 1000.0 / a)
+        } else {
+            (720.0 * a, 720.0)
+        }
     };
     let (left, top) = (90.0, 64.0);
     let total_w = left + bw + 140.0;
     let total_h = top + bh + 70.0;
     let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png_bytes);
-    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{total_w}\" height=\"{total_h}\" viewBox=\"0 0 {total_w} {total_h}\" font-family=\"Helvetica, Arial, sans-serif\">\
 <rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\
@@ -702,13 +936,25 @@ pub(crate) fn heatmap(ctx: &Ctx, h: &Heatmap<'_>, stem: &str, width: u32, role: 
         total_w / 2.0,
         esc(h.title)
     );
-    let (y_top, y_bot) = if h.lower { (h.y.last, h.y.first) } else { (h.y.first, h.y.last) };
+    let (y_top, y_bot) = if h.lower {
+        (h.y.last, h.y.first)
+    } else {
+        (h.y.first, h.y.last)
+    };
     let t = |x: f64, y: f64, anchor: &str, s: &str| {
-        format!("<text x=\"{x:.1}\" y=\"{y:.1}\" font-size=\"12\" fill=\"#424a53\" text-anchor=\"{anchor}\">{}</text>", esc(s))
+        format!(
+            "<text x=\"{x:.1}\" y=\"{y:.1}\" font-size=\"12\" fill=\"#424a53\" text-anchor=\"{anchor}\">{}</text>",
+            esc(s)
+        )
     };
     svg += &t(left, top + bh + 18.0, "start", &short_num(h.x.first));
     svg += &t(left + bw, top + bh + 18.0, "end", &short_num(h.x.last));
-    svg += &t(left + bw / 2.0, top + bh + 40.0, "middle", &format!("{} ({} cols)", h.x.name, h.cols));
+    svg += &t(
+        left + bw / 2.0,
+        top + bh + 40.0,
+        "middle",
+        &format!("{} ({} cols)", h.x.name, h.cols),
+    );
     svg += &t(left - 8.0, top + 12.0, "end", &short_num(y_top));
     svg += &t(left - 8.0, top + bh, "end", &short_num(y_bot));
     svg += &format!(
@@ -722,14 +968,26 @@ pub(crate) fn heatmap(ctx: &Ctx, h: &Heatmap<'_>, stem: &str, width: u32, role: 
     let cx = left + bw + 30.0;
     svg += "<defs><linearGradient id=\"cb\" x1=\"0\" y1=\"1\" x2=\"0\" y2=\"0\">";
     for (i, c) in VIRIDIS.iter().enumerate() {
-        svg += &format!("<stop offset=\"{}\" stop-color=\"#{:02x}{:02x}{:02x}\"/>", i as f64 / 8.0, c[0], c[1], c[2]);
+        svg += &format!(
+            "<stop offset=\"{}\" stop-color=\"#{:02x}{:02x}{:02x}\"/>",
+            i as f64 / 8.0,
+            c[0],
+            c[1],
+            c[2]
+        );
     }
     svg += "</linearGradient></defs>";
-    svg += &format!("<rect x=\"{cx}\" y=\"{top}\" width=\"22\" height=\"{bh}\" fill=\"url(#cb)\" stroke=\"#57606a\"/>");
+    svg += &format!(
+        "<rect x=\"{cx}\" y=\"{top}\" width=\"22\" height=\"{bh}\" fill=\"url(#cb)\" stroke=\"#57606a\"/>"
+    );
     for k in 0..=4 {
         let f = k as f64 / 4.0;
         let y = top + bh - f * bh;
-        svg += &format!("<line x1=\"{}\" x2=\"{}\" y1=\"{y:.1}\" y2=\"{y:.1}\" stroke=\"#57606a\"/>", cx + 22.0, cx + 27.0);
+        svg += &format!(
+            "<line x1=\"{}\" x2=\"{}\" y1=\"{y:.1}\" y2=\"{y:.1}\" stroke=\"#57606a\"/>",
+            cx + 22.0,
+            cx + 27.0
+        );
         svg += &t(cx + 30.0, y + 4.0, "start", &short_num(lo + f * (hi - lo)));
     }
     svg += "</svg>";
@@ -748,7 +1006,13 @@ pub(crate) fn heatmap(ctx: &Ctx, h: &Heatmap<'_>, stem: &str, width: u32, role: 
 // ---------------------------------------------------------------------------------------------------------------
 // Convert
 
-pub(crate) fn convert(ctx: &Ctx, store: &dyn ArrayStore, to: &str, args: &Value, stem: &str) -> Result<OpResult, FmtError> {
+pub(crate) fn convert(
+    ctx: &Ctx,
+    store: &dyn ArrayStore,
+    to: &str,
+    args: &Value,
+    stem: &str,
+) -> Result<OpResult, FmtError> {
     let s = selection(store, args)?;
     let batch = selection_batch(ctx, store, &s)?;
     let src = mem(batch);
@@ -767,7 +1031,13 @@ pub(crate) fn convert(ctx: &Ctx, store: &dyn ArrayStore, to: &str, args: &Value,
 // ---------------------------------------------------------------------------------------------------------------
 // Diff
 
-pub(crate) fn diff(ctx: &Ctx, a: &dyn ArrayStore, b: &dyn ArrayStore, args: &Value, stem: &str) -> Result<OpResult, FmtError> {
+pub(crate) fn diff(
+    ctx: &Ctx,
+    a: &dyn ArrayStore,
+    b: &dyn ArrayStore,
+    args: &Value,
+    stem: &str,
+) -> Result<OpResult, FmtError> {
     let mut added = Vec::new();
     let mut removed = Vec::new();
     let mut changed = Vec::new();
@@ -815,19 +1085,33 @@ pub(crate) fn diff(ctx: &Ctx, a: &dyn ArrayStore, b: &dyn ArrayStore, args: &Val
         }
         // Data: compare numeric (and compound) arrays of equal shape within the element cap.
         let comparable = |n: &Node| matches!(n.readable, Readable::Num | Readable::Compound);
-        if compare_data && !x.group && x.shape == y.shape && comparable(x) && comparable(y) && x.len() <= MAX_ELEMENTS {
+        if compare_data
+            && !x.group
+            && x.shape == y.shape
+            && comparable(x)
+            && comparable(y)
+            && x.len() <= MAX_ELEMENTS
+        {
             let sel: Vec<DimSel> = x.shape.iter().map(|&d| DimSel::all(d)).collect();
             match (a.read(x, &sel)?, b.read(y, &sel)?) {
-                (SlabData::Num(p), SlabData::Num(q)) => data_changed.extend(compare_values(&x.path, &x.shape, &p, &q)),
+                (SlabData::Num(p), SlabData::Num(q)) => {
+                    data_changed.extend(compare_values(&x.path, &x.shape, &p, &q))
+                }
                 (SlabData::Fields(p), SlabData::Fields(q)) => {
                     for (name, pf) in &p {
                         let path = format!("{}.{name}", x.path);
                         match (pf, q.iter().find(|(n, _)| n == name).map(|f| &f.1)) {
-                            (SlabData::Num(u), Some(SlabData::Num(v))) => data_changed.extend(compare_values(&path, &x.shape, u, v)),
+                            (SlabData::Num(u), Some(SlabData::Num(v))) => {
+                                data_changed.extend(compare_values(&path, &x.shape, u, v))
+                            }
                             (SlabData::Str(u), Some(SlabData::Str(v))) => {
                                 let n_diff = u.iter().zip(v).filter(|(s, t)| s != t).count();
                                 if n_diff > 0 {
-                                    let first = u.iter().zip(v).position(|(s, t)| s != t).map(|i| unravel(i as u64, &x.shape));
+                                    let first = u
+                                        .iter()
+                                        .zip(v)
+                                        .position(|(s, t)| s != t)
+                                        .map(|i| unravel(i as u64, &x.shape));
                                     data_changed.push(json!({"path": path, "elements_changed": n_diff, "of": u.len(), "first_changed_index": first}));
                                 }
                             }
@@ -876,19 +1160,35 @@ pub(crate) fn diff(ctx: &Ctx, a: &dyn ArrayStore, b: &dyn ArrayStore, args: &Val
         let (x, y) = (find(a, v)?, find(b, v)?);
         let rargs = json!({"var": v, "slice": args.get("slice").cloned().unwrap_or(Value::Null)});
         let (sx, sy) = (selection(a, &rargs)?, selection(b, &rargs)?);
-        let freex: Vec<usize> = (0..sx.sel.len()).filter(|&d| !sx.sel[d].index && sx.sel[d].count > 1).collect();
-        let freey: Vec<usize> = (0..sy.sel.len()).filter(|&d| !sy.sel[d].index && sy.sel[d].count > 1).collect();
+        let freex: Vec<usize> = (0..sx.sel.len())
+            .filter(|&d| !sx.sel[d].index && sx.sel[d].count > 1)
+            .collect();
+        let freey: Vec<usize> = (0..sy.sel.len())
+            .filter(|&d| !sy.sel[d].index && sy.sel[d].count > 1)
+            .collect();
         if freex.len() == 2 && freey.len() == 2 {
             check_size(&sx.sel, "the diff view")?;
             check_size(&sy.sel, "the diff view")?;
-            let (SlabData::Num(p), SlabData::Num(q)) = (a.read(x, &sx.sel)?, b.read(y, &sy.sel)?) else {
+            let (SlabData::Num(p), SlabData::Num(q)) = (a.read(x, &sx.sel)?, b.read(y, &sy.sel)?)
+            else {
                 return Err(FmtError::Args(format!("{v} is not numeric")));
             };
             let mut st = Stats::default();
             p.iter().chain(&q).for_each(|v| st.push(Some(*v)));
-            let range = if st.count > 0 { (st.min, st.max) } else { (0.0, 1.0) };
-            for (role, sel, data, node, free) in [("before", &sx, &p, x, &freex), ("after", &sy, &q, y, &freey)] {
-                let ax = |d: usize| Axis { name: node.dim_name(d), first: sel.sel[d].start as f64, last: sel.sel[d].last() as f64 };
+            let range = if st.count > 0 {
+                (st.min, st.max)
+            } else {
+                (0.0, 1.0)
+            };
+            for (role, sel, data, node, free) in [
+                ("before", &sx, &p, x, &freex),
+                ("after", &sy, &q, y, &freey),
+            ] {
+                let ax = |d: usize| Axis {
+                    name: node.dim_name(d),
+                    first: sel.sel[d].start as f64,
+                    last: sel.sel[d].last() as f64,
+                };
                 let h = Heatmap {
                     data,
                     rows: sel.sel[free[0]].count as usize,
@@ -900,19 +1200,33 @@ pub(crate) fn diff(ctx: &Ctx, a: &dyn ArrayStore, b: &dyn ArrayStore, args: &Val
                     range: Some(range),
                 };
                 let (o, _) = heatmap(ctx, &h, stem, 1600, Some(role))?;
-                outputs.extend(o.into_iter().filter(|o| o.path.extension().is_some_and(|e| e == "png")));
+                outputs.extend(
+                    o.into_iter()
+                        .filter(|o| o.path.extension().is_some_and(|e| e == "png")),
+                );
             }
         } else if freex.len() == 1 && freey.len() == 1 {
             // 1-D: one chart with both series.
-            let (SlabData::Num(p), SlabData::Num(q)) = (a.read(x, &sx.sel)?, b.read(y, &sy.sel)?) else {
+            let (SlabData::Num(p), SlabData::Num(q)) = (a.read(x, &sx.sel)?, b.read(y, &sy.sel)?)
+            else {
                 return Err(FmtError::Args(format!("{v} is not numeric")));
             };
             let n = p.len().max(q.len());
             let step = n.div_ceil(4000).max(1);
-            let pick = |v: &Vec<f64>| v.iter().step_by(step).map(|x| if x.is_finite() { num(*x) } else { Value::Null }).collect::<Vec<_>>();
+            let pick = |v: &Vec<f64>| {
+                v.iter()
+                    .step_by(step)
+                    .map(|x| if x.is_finite() { num(*x) } else { Value::Null })
+                    .collect::<Vec<_>>()
+            };
             let spec = json!({"kind": "line", "title": format!("{v}: before vs after"), "x_label": "index", "x": (0..n).step_by(step).collect::<Vec<_>>(),
                 "series": [{"name": "before", "values": pick(&p)}, {"name": "after", "values": pick(&q)}]});
-            outputs.extend(tabular::chart_outputs(ctx, &spec, &format!("{stem}-diff"), 1600)?);
+            outputs.extend(tabular::chart_outputs(
+                ctx,
+                &spec,
+                &format!("{stem}-diff"),
+                1600,
+            )?);
         }
     }
     let truncated = added.len() + removed.len() + changed.len() > ctx.max_rows;
@@ -923,7 +1237,11 @@ pub(crate) fn diff(ctx: &Ctx, a: &dyn ArrayStore, b: &dyn ArrayStore, args: &Val
             }
         }
     }
-    Ok(OpResult { summary, outputs, truncated })
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated,
+    })
 }
 
 /// Value-level comparison of two equal-shape arrays; None when identical.
@@ -948,9 +1266,11 @@ fn compare_values(path: &str, shape: &[u64], p: &[f64], q: &[f64]) -> Option<Val
     p.iter().for_each(|v| sa.push(Some(*v)));
     q.iter().for_each(|v| sb.push(Some(*v)));
     let idx = first.map(|i| unravel(i as u64, shape));
-    Some(json!({"path": path, "elements_changed": n_diff, "of": p.len(), "max_abs_diff": num(max_abs),
+    Some(
+        json!({"path": path, "elements_changed": n_diff, "of": p.len(), "max_abs_diff": num(max_abs),
         "first_changed_index": idx, "mean": {"before": sa.mean().map(num), "after": sb.mean().map(num)},
-        "min": {"before": num(sa.min), "after": num(sb.min)}, "max": {"before": num(sa.max), "after": num(sb.max)}}))
+        "min": {"before": num(sa.min), "after": num(sb.min)}, "max": {"before": num(sa.max), "after": num(sb.max)}}),
+    )
 }
 
 fn unravel(mut i: u64, shape: &[u64]) -> Vec<u64> {
@@ -974,5 +1294,16 @@ pub(crate) fn slice_mem<T: Clone>(data: &[T], shape: &[u64], sel: &[DimSel]) -> 
 
 /// Bounding box of a strided selection: (start, count) per dimension.
 pub(crate) fn bbox(sel: &[DimSel]) -> (Vec<u64>, Vec<u64>) {
-    (sel.iter().map(|s| s.start).collect(), sel.iter().map(|s| if s.count == 0 { 0 } else { s.last() - s.start + 1 }).collect())
+    (
+        sel.iter().map(|s| s.start).collect(),
+        sel.iter()
+            .map(|s| {
+                if s.count == 0 {
+                    0
+                } else {
+                    s.last() - s.start + 1
+                }
+            })
+            .collect(),
+    )
 }

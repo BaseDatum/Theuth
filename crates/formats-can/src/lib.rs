@@ -55,7 +55,12 @@ impl CanDb {
 
     /// Decode a frame. `extended` = None when the log does not say: the 11-bit id is tried first for ids
     /// that fit, then the 29-bit one. None when the database has no message with this id.
-    pub fn decode(&self, id: u32, extended: Option<bool>, data: &[u8]) -> Option<DecodedMessage<'_>> {
+    pub fn decode(
+        &self,
+        id: u32,
+        extended: Option<bool>,
+        data: &[u8],
+    ) -> Option<DecodedMessage<'_>> {
         let index = match extended {
             Some(ext) => self.0.message_index(id, ext)?,
             None => (id <= 0x7FF)
@@ -74,7 +79,11 @@ impl CanDb {
                 label: d.label,
             })
             .collect();
-        Some(DecodedMessage { index, name: &m.name, signals })
+        Some(DecodedMessage {
+            index,
+            name: &m.name,
+            signals,
+        })
     }
 }
 

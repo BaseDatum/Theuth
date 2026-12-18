@@ -6,13 +6,26 @@ use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
 pub fn ifcjson(m: &Model) -> Value {
-    let gid_of: HashMap<u32, &str> = m.dm.entities.iter().filter_map(|e| Some((e.entity_id, e.global_id.as_deref()?))).collect();
-    let class_of: HashMap<u32, String> = m.dm.entities.iter().map(|e| (e.entity_id, pascal(&e.type_name))).collect();
-    let r = |id: &u32| -> Option<Value> { Some(json!({"type": class_of.get(id)?, "ref": gid_of.get(id)?})) };
+    let gid_of: HashMap<u32, &str> =
+        m.dm.entities
+            .iter()
+            .filter_map(|e| Some((e.entity_id, e.global_id.as_deref()?)))
+            .collect();
+    let class_of: HashMap<u32, String> =
+        m.dm.entities
+            .iter()
+            .map(|e| (e.entity_id, pascal(&e.type_name)))
+            .collect();
+    let r = |id: &u32| -> Option<Value> {
+        Some(json!({"type": class_of.get(id)?, "ref": gid_of.get(id)?}))
+    };
     let mut parts: HashMap<u32, Vec<u32>> = HashMap::new();
     for rel in &m.dm.relationships {
         if rel.rel_type == "IFCRELAGGREGATES" || rel.rel_type == "IFCRELNESTS" {
-            parts.entry(rel.relating_id).or_default().push(rel.related_id);
+            parts
+                .entry(rel.relating_id)
+                .or_default()
+                .push(rel.related_id);
         }
     }
     let mut data = Vec::new();
@@ -21,7 +34,13 @@ pub fn ifcjson(m: &Model) -> Value {
         let mut o = Map::new();
         o.insert("type".into(), json!(pascal(&e.type_name)));
         o.insert("globalId".into(), json!(e.global_id.as_ref()?));
-        for (k, v) in [("name", &e.name), ("description", &e.description), ("objectType", &e.object_type), ("tag", &e.tag), ("predefinedType", &e.predefined_type)] {
+        for (k, v) in [
+            ("name", &e.name),
+            ("description", &e.description),
+            ("objectType", &e.object_type),
+            ("tag", &e.tag),
+            ("predefinedType", &e.predefined_type),
+        ] {
             if let Some(v) = v {
                 o.insert(k.into(), json!(v));
             }
@@ -29,17 +48,25 @@ pub fn ifcjson(m: &Model) -> Value {
         Some(o)
     };
     for n in &m.dm.spatial_hierarchy.nodes {
-        let Some(mut o) = base(n.entity_id) else { continue };
+        let Some(mut o) = base(n.entity_id) else {
+            continue;
+        };
         if let Some(el) = n.elevation {
             o.insert("elevation".into(), json!(el));
         }
         let kids: Vec<Value> = n.children_ids.iter().filter_map(r).collect();
         if !kids.is_empty() {
-            o.insert("isDecomposedBy".into(), json!([{"type": "IfcRelAggregates", "relatedObjects": kids}]));
+            o.insert(
+                "isDecomposedBy".into(),
+                json!([{"type": "IfcRelAggregates", "relatedObjects": kids}]),
+            );
         }
         let els: Vec<Value> = n.element_ids.iter().filter_map(r).collect();
         if !els.is_empty() {
-            o.insert("containsElements".into(), json!([{"type": "IfcRelContainedInSpatialStructure", "relatedElements": els}]));
+            o.insert(
+                "containsElements".into(),
+                json!([{"type": "IfcRelContainedInSpatialStructure", "relatedElements": els}]),
+            );
         }
         data.push(Value::Object(o));
     }
@@ -81,7 +108,10 @@ pub fn ifcjson(m: &Model) -> Value {
         if let Some(p) = parts.get(&e.id) {
             let kids: Vec<Value> = p.iter().filter_map(r).collect();
             if !kids.is_empty() {
-                o.insert("isDecomposedBy".into(), json!([{"type": "IfcRelAggregates", "relatedObjects": kids}]));
+                o.insert(
+                    "isDecomposedBy".into(),
+                    json!([{"type": "IfcRelAggregates", "relatedObjects": kids}]),
+                );
             }
         }
         data.push(Value::Object(o));
@@ -114,8 +144,14 @@ fn typed_value(data_type: Option<&str>, property_type: &str, value: &str) -> (St
             "false" | "f" => json!(false),
             _ => json!(value),
         },
-        _ if !ty.eq_ignore_ascii_case("IfcLabel") && !ty.eq_ignore_ascii_case("IfcText") && !ty.eq_ignore_ascii_case("IfcIdentifier") => {
-            value.parse::<f64>().map(|f| json!(f)).unwrap_or_else(|_| json!(value))
+        _ if !ty.eq_ignore_ascii_case("IfcLabel")
+            && !ty.eq_ignore_ascii_case("IfcText")
+            && !ty.eq_ignore_ascii_case("IfcIdentifier") =>
+        {
+            value
+                .parse::<f64>()
+                .map(|f| json!(f))
+                .unwrap_or_else(|_| json!(value))
         }
         _ => json!(value),
     };

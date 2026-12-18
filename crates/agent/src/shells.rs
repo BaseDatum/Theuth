@@ -54,15 +54,8 @@ pub(crate) async fn call_peer_rpc<T: serde::de::DeserializeOwned>(
     params: impl serde::Serialize + Send + Sync,
     wait: std::time::Duration,
 ) -> Result<T, PeerRpcError> {
-    match forward::to_peer_via_translated(
-        &Extensions::new(),
-        transport,
-        peer,
-        method,
-        params,
-        wait,
-    )
-    .await
+    match forward::to_peer_via_translated(&Extensions::new(), transport, peer, method, params, wait)
+        .await
     {
         Ok(Some(v)) => Ok(v),
         Ok(None) => Err(PeerRpcError::Offline(

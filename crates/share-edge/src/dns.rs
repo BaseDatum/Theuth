@@ -57,7 +57,12 @@ pub trait DnsZone: Send + Sync + fmt::Debug {
     /// The single record of `rtype` at `host`; an error when the host holds more than one.
     fn get(&self, rtype: Rtype, host: String) -> BoxFuture<'_, anyhow::Result<Option<String>>>;
     /// Add a record.
-    fn create(&self, rtype: Rtype, host: String, value: String) -> BoxFuture<'_, anyhow::Result<()>>;
+    fn create(
+        &self,
+        rtype: Rtype,
+        host: String,
+        value: String,
+    ) -> BoxFuture<'_, anyhow::Result<()>>;
     /// Delete every record of `rtype` at `host`.
     fn delete_all(&self, rtype: Rtype, host: String) -> BoxFuture<'_, anyhow::Result<()>>;
 }
@@ -103,7 +108,9 @@ pub async fn ensure(
     {
         Some(v) if same(rtype, &v, value) => return Ok(()),
         None => {}
-        Some(v) if ours.iter().any(|o| same(rtype, &v, o)) => remove(zone, rtype, host, ours).await?,
+        Some(v) if ours.iter().any(|o| same(rtype, &v, o)) => {
+            remove(zone, rtype, host, ours).await?
+        }
         Some(v) => bail!("{rtype} {host} holds {v:?}, which this edge did not write; left alone"),
     }
     contain(zone.create(rtype, host.into(), value.into())).await?;
@@ -116,7 +123,12 @@ pub async fn ensure(
 /// Delete the `rtype` record at `host` when its value is one of `ours` (the ledger's values for it), then read
 /// back that none is left (Porkbun deletes are unchecked). Nothing there is done; a foreign value is left in
 /// place (logged, `Ok`); a read error (several records) fails and deletes nothing (FIX4-EDGE #5).
-pub async fn remove(zone: &dyn DnsZone, rtype: Rtype, host: &str, ours: &[String]) -> anyhow::Result<()> {
+pub async fn remove(
+    zone: &dyn DnsZone,
+    rtype: Rtype,
+    host: &str,
+    ours: &[String],
+) -> anyhow::Result<()> {
     match contain(zone.get(rtype, host.into()))
         .await
         .with_context(|| format!("read {rtype} {host} before deleting it"))?
@@ -179,7 +191,9 @@ pub struct PorkbunZone {
 
 impl fmt::Debug for PorkbunZone {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PorkbunZone").field("zone", &self.zone).finish_non_exhaustive()
+        f.debug_struct("PorkbunZone")
+            .field("zone", &self.zone)
+            .finish_non_exhaustive()
     }
 }
 
@@ -217,9 +231,10 @@ impl PorkbunZone {
             let client = self.client()?;
             match tokio::task::spawn_blocking(move || f(client)).await {
                 Ok(r) => r.map_err(|e| anyhow!("porkbun: {e}")),
-                Err(e) if e.is_panic() => {
-                    Err(anyhow!("porkbun client panicked: {}", panic_text(&*e.into_panic())))
-                }
+                Err(e) if e.is_panic() => Err(anyhow!(
+                    "porkbun client panicked: {}",
+                    panic_text(&*e.into_panic())
+                )),
                 Err(e) => Err(anyhow!("porkbun call: {e}")),
             }
         }
@@ -241,7 +256,12 @@ impl DnsZone for PorkbunZone {
         self.call(move |c| c.get_record::<String>(record_type(rtype), &host))
     }
 
-    fn create(&self, rtype: Rtype, host: String, value: String) -> BoxFuture<'_, anyhow::Result<()>> {
+    fn create(
+        &self,
+        rtype: Rtype,
+        host: String,
+        value: String,
+    ) -> BoxFuture<'_, anyhow::Result<()>> {
         use zone_update::DnsProvider as _;
         // TODO(210-M1): zone-update sends TTL 300; P0-1 records whether Porkbun accepts it (D17 plans 600).
         self.call(move |c| c.create_record(record_type(rtype), &host, &value))
@@ -278,7 +298,11 @@ pub trait NsResolver: Send + Sync + fmt::Debug {
     fn global_v6(&self, probe: Ipv6Addr) -> bool;
     /// The TXT strings `server` answers (non-recursively) for `fqdn`; empty for NXDOMAIN / no record. An error
     /// means the server did not answer (timeout, unreachable).
-    fn txt<'a>(&'a self, server: IpAddr, fqdn: &'a str) -> BoxFuture<'a, anyhow::Result<Vec<String>>>;
+    fn txt<'a>(
+        &'a self,
+        server: IpAddr,
+        fqdn: &'a str,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<String>>>;
 }
 
 /// [`TxtProbe`] over an [`NsResolver`]: every NS is asked over its addresses in preference order (IPv4 first
@@ -293,13 +317,19 @@ pub struct AuthoritativeTxt {
 
 impl Default for AuthoritativeTxt {
     fn default() -> AuthoritativeTxt {
-        AuthoritativeTxt::new(std::sync::Arc::new(HickoryNs), std::time::Duration::from_secs(2))
+        AuthoritativeTxt::new(
+            std::sync::Arc::new(HickoryNs),
+            std::time::Duration::from_secs(2),
+        )
     }
 }
 
 impl AuthoritativeTxt {
     /// A probe over `resolver`, polling every `interval`.
-    pub fn new(resolver: std::sync::Arc<dyn NsResolver>, interval: std::time::Duration) -> AuthoritativeTxt {
+    pub fn new(
+        resolver: std::sync::Arc<dyn NsResolver>,
+        interval: std::time::Duration,
+    ) -> AuthoritativeTxt {
         AuthoritativeTxt { resolver, interval }
     }
 }
@@ -318,7 +348,9 @@ async fn ask(r: &dyn NsResolver, ns: &Ns, fqdn: &str, value: &str) -> Option<(Ip
     for &ip in &ns.addrs {
         match r.txt(ip, fqdn).await {
             Ok(vals) => return Some((ip, vals.iter().any(|v| same(Rtype::Txt, v, value)))),
-            Err(e) => tracing::debug!(ns = %ns.name, addr = %ip, %fqdn, "TXT probe: no answer: {e:#}"),
+            Err(e) => {
+                tracing::debug!(ns = %ns.name, addr = %ip, %fqdn, "TXT probe: no answer: {e:#}")
+            }
         }
     }
     None
@@ -412,11 +444,13 @@ impl NsResolver for HickoryNs {
                 let mut addrs = Vec::new();
                 for t in [RecordType::A, RecordType::AAAA] {
                     match system.lookup(name.as_str(), t).await {
-                        Ok(l) => addrs.extend(l.answers().iter().filter_map(|rec| match &rec.data {
-                            RData::A(a) => Some(IpAddr::V4(a.0)),
-                            RData::AAAA(a) => Some(IpAddr::V6(a.0)),
-                            _ => None,
-                        })),
+                        Ok(l) => {
+                            addrs.extend(l.answers().iter().filter_map(|rec| match &rec.data {
+                                RData::A(a) => Some(IpAddr::V4(a.0)),
+                                RData::AAAA(a) => Some(IpAddr::V6(a.0)),
+                                _ => None,
+                            }))
+                        }
                         Err(e) => tracing::debug!(ns = %name, "{t} lookup: {e}"),
                     }
                 }
@@ -437,7 +471,11 @@ impl NsResolver for HickoryNs {
         }
     }
 
-    fn txt<'a>(&'a self, server: IpAddr, fqdn: &'a str) -> BoxFuture<'a, anyhow::Result<Vec<String>>> {
+    fn txt<'a>(
+        &'a self,
+        server: IpAddr,
+        fqdn: &'a str,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<String>>> {
         async move {
             use hickory_resolver::TokioResolver;
             use hickory_resolver::config::{NameServerConfig, ResolverConfig};
@@ -457,7 +495,12 @@ impl NsResolver for HickoryNs {
                     .answers()
                     .iter()
                     .filter_map(|rec| match &rec.data {
-                        RData::TXT(t) => Some(t.txt_data.iter().map(|s| String::from_utf8_lossy(s)).collect()),
+                        RData::TXT(t) => Some(
+                            t.txt_data
+                                .iter()
+                                .map(|s| String::from_utf8_lossy(s))
+                                .collect(),
+                        ),
                         _ => None,
                     })
                     .collect()),
@@ -516,20 +559,42 @@ mod tests {
         let z = OneHost::default();
         let ours = vec!["edge.tun.zip".to_string()];
         z.recs.lock().unwrap().push("someone-else.example".into());
-        assert!(ensure(&z, Rtype::Cname, "sky", "edge.tun.zip", &ours).await.is_err());
+        assert!(
+            ensure(&z, Rtype::Cname, "sky", "edge.tun.zip", &ours)
+                .await
+                .is_err()
+        );
         remove(&z, Rtype::Cname, "sky", &ours).await.unwrap();
-        assert_eq!(*z.recs.lock().unwrap(), ["someone-else.example"], "foreign record kept");
+        assert_eq!(
+            *z.recs.lock().unwrap(),
+            ["someone-else.example"],
+            "foreign record kept"
+        );
 
         z.recs.lock().unwrap().clear();
         z.recs.lock().unwrap().push("old.tun.zip".into());
         let ledger = vec!["old.tun.zip".to_string(), "edge.tun.zip".to_string()];
-        ensure(&z, Rtype::Cname, "sky", "edge.tun.zip", &ledger).await.unwrap();
-        assert_eq!(*z.recs.lock().unwrap(), ["edge.tun.zip"], "our old value replaced");
+        ensure(&z, Rtype::Cname, "sky", "edge.tun.zip", &ledger)
+            .await
+            .unwrap();
+        assert_eq!(
+            *z.recs.lock().unwrap(),
+            ["edge.tun.zip"],
+            "our old value replaced"
+        );
 
         z.broken.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(ensure(&z, Rtype::Cname, "sky", "x.tun.zip", &ledger).await.is_err());
+        assert!(
+            ensure(&z, Rtype::Cname, "sky", "x.tun.zip", &ledger)
+                .await
+                .is_err()
+        );
         assert!(remove(&z, Rtype::Cname, "sky", &ledger).await.is_err());
-        assert_eq!(*z.recs.lock().unwrap(), ["edge.tun.zip"], "nothing deleted on a read error");
+        assert_eq!(
+            *z.recs.lock().unwrap(),
+            ["edge.tun.zip"],
+            "nothing deleted on a read error"
+        );
         z.broken.store(false, std::sync::atomic::Ordering::Relaxed);
         remove(&z, Rtype::Cname, "sky", &ledger).await.unwrap();
         assert!(z.recs.lock().unwrap().is_empty());
@@ -550,14 +615,18 @@ mod tests {
             challenge_host("*.sky.tun.zip", "tun.zip").unwrap(),
             "_acme-challenge.sky"
         );
-        assert_eq!(challenge_host("sky.tun.zip", "tun.zip").unwrap(), "_acme-challenge.sky");
+        assert_eq!(
+            challenge_host("sky.tun.zip", "tun.zip").unwrap(),
+            "_acme-challenge.sky"
+        );
         assert!(relative("sky.other.zip", "tun.zip").is_err());
         assert!(relative("tun.zip", "tun.zip").is_err());
     }
 
     #[test]
     fn credential_accepts_both_spellings() {
-        let a: PorkbunCredential = serde_json::from_str(r#"{"key":"pk1_a","secret":"sk1_b"}"#).unwrap();
+        let a: PorkbunCredential =
+            serde_json::from_str(r#"{"key":"pk1_a","secret":"sk1_b"}"#).unwrap();
         let b: PorkbunCredential =
             serde_json::from_str(r#"{"apikey":"pk1_a","secretapikey":"sk1_b"}"#).unwrap();
         assert_eq!((a.key, a.secret), (b.key, b.secret));
@@ -581,7 +650,12 @@ mod tests {
             FakeNs {
                 servers: servers
                     .iter()
-                    .map(|(n, a)| (n.to_string(), a.iter().map(|a| a.parse().unwrap()).collect()))
+                    .map(|(n, a)| {
+                        (
+                            n.to_string(),
+                            a.iter().map(|a| a.parse().unwrap()).collect(),
+                        )
+                    })
                     .collect(),
                 v6,
                 ..FakeNs::default()
@@ -589,12 +663,20 @@ mod tests {
         }
 
         fn answers(self, ip: &str, answers: Vec<Answer>) -> FakeNs {
-            self.script.lock().unwrap().insert(ip.parse().unwrap(), answers);
+            self.script
+                .lock()
+                .unwrap()
+                .insert(ip.parse().unwrap(), answers);
             self
         }
 
         fn queried(&self) -> Vec<String> {
-            self.queries.lock().unwrap().iter().map(ToString::to_string).collect()
+            self.queries
+                .lock()
+                .unwrap()
+                .iter()
+                .map(ToString::to_string)
+                .collect()
         }
     }
 
@@ -607,11 +689,19 @@ mod tests {
             self.v6
         }
 
-        fn txt<'a>(&'a self, server: IpAddr, _fqdn: &'a str) -> BoxFuture<'a, anyhow::Result<Vec<String>>> {
+        fn txt<'a>(
+            &'a self,
+            server: IpAddr,
+            _fqdn: &'a str,
+        ) -> BoxFuture<'a, anyhow::Result<Vec<String>>> {
             self.queries.lock().unwrap().push(server);
             let mut s = self.script.lock().unwrap();
             let q = s.entry(server).or_insert_with(|| vec![Err(())]);
-            let a = if q.len() > 1 { q.remove(0) } else { q[0].clone() };
+            let a = if q.len() > 1 {
+                q.remove(0)
+            } else {
+                q[0].clone()
+            };
             async move { a.map_err(|()| anyhow!("timeout")) }.boxed()
         }
     }
@@ -633,9 +723,15 @@ mod tests {
     async fn without_global_v6_each_ns_is_asked_over_ipv4() {
         // E2E1 finding 3: the pod has no IPv6 route; the AAAA addresses would time out.
         let ns = std::sync::Arc::new(
-            FakeNs::new(false, &[("a.ns.", &["2001:db8::1", "192.0.2.1"]), ("b.ns.", &["192.0.2.2", "2001:db8::2"])])
-                .answers("192.0.2.1", vec![has()])
-                .answers("192.0.2.2", vec![has()]),
+            FakeNs::new(
+                false,
+                &[
+                    ("a.ns.", &["2001:db8::1", "192.0.2.1"]),
+                    ("b.ns.", &["192.0.2.2", "2001:db8::2"]),
+                ],
+            )
+            .answers("192.0.2.1", vec![has()])
+            .answers("192.0.2.2", vec![has()]),
         );
         probe(&ns, 10).await.unwrap();
         assert_eq!(ns.queried(), ["192.0.2.1", "192.0.2.2"]);
@@ -645,7 +741,8 @@ mod tests {
     async fn the_other_family_answers_when_the_preferred_one_does_not() {
         // Global v6: AAAA first; it times out, the A answers.
         let ns = std::sync::Arc::new(
-            FakeNs::new(true, &[("a.ns.", &["192.0.2.1", "2001:db8::1"])]).answers("192.0.2.1", vec![has()]),
+            FakeNs::new(true, &[("a.ns.", &["192.0.2.1", "2001:db8::1"])])
+                .answers("192.0.2.1", vec![has()]),
         );
         probe(&ns, 10).await.unwrap();
         assert_eq!(ns.queried(), ["2001:db8::1", "192.0.2.1"]);
@@ -659,24 +756,45 @@ mod tests {
     #[tokio::test]
     async fn waits_for_every_answering_ns_and_skips_silent_ones() {
         let ns = std::sync::Arc::new(
-            FakeNs::new(false, &[("a.ns.", &["192.0.2.1"]), ("b.ns.", &["192.0.2.2"]), ("c.ns.", &["192.0.2.3"])])
-                .answers("192.0.2.1", vec![has()])
-                .answers("192.0.2.2", vec![Ok(vec![]), Ok(vec!["other".into()]), has()]),
+            FakeNs::new(
+                false,
+                &[
+                    ("a.ns.", &["192.0.2.1"]),
+                    ("b.ns.", &["192.0.2.2"]),
+                    ("c.ns.", &["192.0.2.3"]),
+                ],
+            )
+            .answers("192.0.2.1", vec![has()])
+            .answers(
+                "192.0.2.2",
+                vec![Ok(vec![]), Ok(vec!["other".into()]), has()],
+            ),
         );
         probe(&ns, 10).await.unwrap();
         // a once (seen in round 1), b until it has the value, c (silent) every round but not waited for.
         assert_eq!(
             ns.queried(),
-            ["192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.2", "192.0.2.3", "192.0.2.2", "192.0.2.3"]
+            [
+                "192.0.2.1",
+                "192.0.2.2",
+                "192.0.2.3",
+                "192.0.2.2",
+                "192.0.2.3",
+                "192.0.2.2",
+                "192.0.2.3"
+            ]
         );
     }
 
     #[tokio::test]
     async fn an_ns_that_answers_without_the_value_fails_at_the_deadline() {
         let ns = std::sync::Arc::new(
-            FakeNs::new(false, &[("a.ns.", &["192.0.2.1"]), ("b.ns.", &["192.0.2.2"])])
-                .answers("192.0.2.1", vec![has()])
-                .answers("192.0.2.2", vec![Ok(vec![])]),
+            FakeNs::new(
+                false,
+                &[("a.ns.", &["192.0.2.1"]), ("b.ns.", &["192.0.2.2"])],
+            )
+            .answers("192.0.2.1", vec![has()])
+            .answers("192.0.2.2", vec![Ok(vec![])]),
         );
         let e = probe(&ns, 0).await.unwrap_err().to_string();
         assert!(e.contains("b.ns."), "{e}");

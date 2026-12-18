@@ -1,8 +1,8 @@
 //! Format-independent ops over the streamed [`P`] model: stats, filters, sampling, writers, render, diff.
 
-use crate::model::{self, attr, Cloud, Kind, Schema, P};
+use crate::model::{self, Cloud, Kind, P, Schema, attr};
 use formats::{Ctx, FmtError, OpResult, Output};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -109,7 +109,11 @@ pub fn ramp(t: f64) -> [u8; 3] {
         [250.0, 190.0, 40.0],
         [200.0, 30.0, 20.0],
     ];
-    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+    let t = if t.is_finite() {
+        t.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let s = t * (STOPS.len() - 1) as f64;
     let i = (s.floor() as usize).min(STOPS.len() - 2);
     let f = s - i as f64;
@@ -130,7 +134,13 @@ pub struct Acc {
 
 impl Default for Acc {
     fn default() -> Self {
-        Acc { min: f64::INFINITY, max: f64::NEG_INFINITY, sum: 0.0, sumsq: 0.0, n: 0 }
+        Acc {
+            min: f64::INFINITY,
+            max: f64::NEG_INFINITY,
+            sum: 0.0,
+            sumsq: 0.0,
+            n: 0,
+        }
     }
 }
 
@@ -172,7 +182,11 @@ pub fn num(v: f64) -> Value {
     if !v.is_finite() {
         return Value::Null;
     }
-    let r = if v.abs() >= 1000.0 { (v * 1000.0).round() / 1000.0 } else { (v * 1e6).round() / 1e6 };
+    let r = if v.abs() >= 1000.0 {
+        (v * 1000.0).round() / 1000.0
+    } else {
+        (v * 1e6).round() / 1e6
+    };
     json!(r)
 }
 
@@ -219,7 +233,10 @@ impl Stats {
     }
 
     pub fn acc(&self, name: &str) -> Option<&Acc> {
-        self.names.iter().position(|n| *n == name).map(|i| &self.accs[i])
+        self.names
+            .iter()
+            .position(|n| *n == name)
+            .map(|i| &self.accs[i])
     }
 
     pub fn bounds(&self) -> Option<([f64; 3], [f64; 3])> {
@@ -227,7 +244,10 @@ impl Stats {
             return None;
         }
         let a = |i: usize| self.accs[i];
-        Some(([a(0).min, a(1).min, a(2).min], [a(0).max, a(1).max, a(2).max]))
+        Some((
+            [a(0).min, a(1).min, a(2).min],
+            [a(0).max, a(1).max, a(2).max],
+        ))
     }
 
     pub fn class_hist(&self) -> Vec<Value> {
@@ -257,12 +277,21 @@ impl Stats {
             m.insert("classification".into(), json!(self.class_hist()));
         }
         if self.schema.returns {
-            let r: Vec<Value> =
-                self.returns.iter().map(|((r, n), c)| json!({"return": r, "of": n, "count": c})).take(max_rows).collect();
+            let r: Vec<Value> = self
+                .returns
+                .iter()
+                .map(|((r, n), c)| json!({"return": r, "of": n, "count": c}))
+                .take(max_rows)
+                .collect();
             m.insert("returns".into(), json!(r));
         }
         if let Some(name) = self.schema.src {
-            let s: Vec<Value> = self.src.iter().map(|(id, c)| json!({"id": id, "count": c})).take(max_rows).collect();
+            let s: Vec<Value> = self
+                .src
+                .iter()
+                .map(|(id, c)| json!({"id": id, "count": c}))
+                .take(max_rows)
+                .collect();
             m.insert(format!("{name}_counts"), json!(s));
         }
         Value::Object(m)
@@ -274,7 +303,12 @@ pub fn bounds_json(lo: [f64; 3], hi: [f64; 3]) -> Value {
 }
 
 /// One streamed pass of stats over (filtered) points, capped at `max_points` and the deadline.
-pub fn stats_pass(cloud: &Cloud, ctx: &Ctx, filter: &Filter, max_points: u64) -> Result<(Stats, bool), FmtError> {
+pub fn stats_pass(
+    cloud: &Cloud,
+    ctx: &Ctx,
+    filter: &Filter,
+    max_points: u64,
+) -> Result<(Stats, bool), FmtError> {
     let mut st = Stats::new(&cloud.schema);
     let mut seen = 0u64;
     let mut complete = true;
@@ -320,11 +354,18 @@ enum Ret {
 }
 
 fn class_mask(v: &Value, key: &str) -> Result<Option<Vec<bool>>, FmtError> {
-    let Some(arr) = v.get(key) else { return Ok(None) };
-    let arr = arr.as_array().ok_or_else(|| FmtError::Args(format!("filter.{key} must be an array of class codes")))?;
+    let Some(arr) = v.get(key) else {
+        return Ok(None);
+    };
+    let arr = arr
+        .as_array()
+        .ok_or_else(|| FmtError::Args(format!("filter.{key} must be an array of class codes")))?;
     let mut m = vec![false; 256];
     for c in arr {
-        let c = c.as_u64().filter(|c| *c < 256).ok_or_else(|| FmtError::Args(format!("filter.{key}: bad code {c}")))?;
+        let c = c
+            .as_u64()
+            .filter(|c| *c < 256)
+            .ok_or_else(|| FmtError::Args(format!("filter.{key}: bad code {c}")))?;
         m[c as usize] = true;
     }
     Ok(Some(m))
@@ -334,28 +375,41 @@ fn f64s(v: &Value, what: &str) -> Result<Vec<f64>, FmtError> {
     v.as_array()
         .ok_or_else(|| FmtError::Args(format!("{what} must be an array of numbers")))?
         .iter()
-        .map(|x| x.as_f64().ok_or_else(|| FmtError::Args(format!("{what}: {x} is not a number"))))
+        .map(|x| {
+            x.as_f64()
+                .ok_or_else(|| FmtError::Args(format!("{what}: {x} is not a number")))
+        })
         .collect()
 }
 
 impl Filter {
     pub fn none() -> Self {
-        Filter { z: (f64::NEG_INFINITY, f64::INFINITY), intensity: (f64::NEG_INFINITY, f64::INFINITY), ..Filter::default() }
+        Filter {
+            z: (f64::NEG_INFINITY, f64::INFINITY),
+            intensity: (f64::NEG_INFINITY, f64::INFINITY),
+            ..Filter::default()
+        }
     }
 
     pub fn parse(args: &Value) -> Result<Self, FmtError> {
         let mut f = Filter::none();
-        let Some(v) = args.get("filter").filter(|v| !v.is_null()) else { return Ok(f) };
+        let Some(v) = args.get("filter").filter(|v| !v.is_null()) else {
+            return Ok(f);
+        };
         if !v.is_object() {
             return Err(FmtError::Args("filter must be an object".into()));
         }
         if let Some(b) = v.get("bbox") {
             let b = f64s(b, "filter.bbox")?;
-            f.bbox = Some(match b.len() {
-                4 => [b[0], b[1], f64::NEG_INFINITY, b[2], b[3], f64::INFINITY],
-                6 => [b[0], b[1], b[2], b[3], b[4], b[5]],
-                _ => return Err(FmtError::Args("filter.bbox is [minx,miny,maxx,maxy] or [minx,miny,minz,maxx,maxy,maxz]".into())),
-            });
+            f.bbox =
+                Some(match b.len() {
+                    4 => [b[0], b[1], f64::NEG_INFINITY, b[2], b[3], f64::INFINITY],
+                    6 => [b[0], b[1], b[2], b[3], b[4], b[5]],
+                    _ => return Err(FmtError::Args(
+                        "filter.bbox is [minx,miny,maxx,maxy] or [minx,miny,minz,maxx,maxy,maxz]"
+                            .into(),
+                    )),
+                });
         }
         if let Some(p) = v.get("polygon") {
             let ring: Vec<[f64; 2]> = p
@@ -371,9 +425,16 @@ impl Filter {
                 })
                 .collect::<Result<_, _>>()?;
             if ring.len() < 3 {
-                return Err(FmtError::Args("filter.polygon needs at least 3 vertices".into()));
+                return Err(FmtError::Args(
+                    "filter.polygon needs at least 3 vertices".into(),
+                ));
             }
-            let mut bb = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+            let mut bb = [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ];
             for [x, y] in &ring {
                 bb = [bb[0].min(*x), bb[1].min(*y), bb[2].max(*x), bb[3].max(*y)];
             }
@@ -389,18 +450,25 @@ impl Filter {
                 (Some("multiple"), _) => Ret::Multiple,
                 (Some("intermediate"), _) => Ret::Intermediate,
                 (_, Some(n)) if n < 256 => Ret::Nth(n as u8),
-                _ => {
-                    return Err(FmtError::Args(
-                        "filter.returns is first|last|single|multiple|intermediate or a return number".into(),
-                    ))
-                }
+                _ => return Err(FmtError::Args(
+                    "filter.returns is first|last|single|multiple|intermediate or a return number"
+                        .into(),
+                )),
             });
         }
         let num = |k: &str, d: f64| v.get(k).and_then(Value::as_f64).unwrap_or(d);
         f.z = (num("z_min", f64::NEG_INFINITY), num("z_max", f64::INFINITY));
-        f.intensity = (num("intensity_min", f64::NEG_INFINITY), num("intensity_max", f64::INFINITY));
+        f.intensity = (
+            num("intensity_min", f64::NEG_INFINITY),
+            num("intensity_max", f64::INFINITY),
+        );
         if let Some(s) = v.get("source_ids") {
-            f.src = Some(f64s(s, "filter.source_ids")?.into_iter().map(|x| x as u16).collect());
+            f.src = Some(
+                f64s(s, "filter.source_ids")?
+                    .into_iter()
+                    .map(|x| x as u16)
+                    .collect(),
+            );
         }
         f.active = f.bbox.is_some()
             || f.polygon.is_some()
@@ -424,7 +492,14 @@ impl Filter {
             }
         }
         if let Some((_, bb)) = &self.polygon {
-            r = [r[0].max(bb[0]), r[1].max(bb[1]), r[2], r[3].min(bb[2]), r[4].min(bb[3]), r[5]];
+            r = [
+                r[0].max(bb[0]),
+                r[1].max(bb[1]),
+                r[2],
+                r[3].min(bb[2]),
+                r[4].min(bb[3]),
+                r[5],
+            ];
         }
         r.iter().any(|v| v.is_finite()).then_some(r)
     }
@@ -438,9 +513,10 @@ impl Filter {
             return true;
         }
         if let Some(b) = &self.bbox
-            && (p.x < b[0] || p.y < b[1] || p.z < b[2] || p.x > b[3] || p.y > b[4] || p.z > b[5]) {
-                return false;
-            }
+            && (p.x < b[0] || p.y < b[1] || p.z < b[2] || p.x > b[3] || p.y > b[4] || p.z > b[5])
+        {
+            return false;
+        }
         if p.z < self.z.0 || p.z > self.z.1 {
             return false;
         }
@@ -449,13 +525,15 @@ impl Filter {
             return false;
         }
         if let Some(m) = &self.classes
-            && !m[p.class as usize] {
-                return false;
-            }
+            && !m[p.class as usize]
+        {
+            return false;
+        }
         if let Some(m) = &self.exclude
-            && m[p.class as usize] {
-                return false;
-            }
+            && m[p.class as usize]
+        {
+            return false;
+        }
         if let Some(r) = self.returns {
             let ok = match r {
                 Ret::First => p.ret == 1,
@@ -470,13 +548,19 @@ impl Filter {
             }
         }
         if let Some(s) = &self.src
-            && !s.contains(&p.src) {
-                return false;
-            }
+            && !s.contains(&p.src)
+        {
+            return false;
+        }
         if let Some((ring, bb)) = &self.polygon
-            && (p.x < bb[0] || p.y < bb[1] || p.x > bb[2] || p.y > bb[3] || !in_polygon(ring, p.x, p.y)) {
-                return false;
-            }
+            && (p.x < bb[0]
+                || p.y < bb[1]
+                || p.x > bb[2]
+                || p.y > bb[3]
+                || !in_polygon(ring, p.x, p.y))
+        {
+            return false;
+        }
         true
     }
 }
@@ -506,7 +590,12 @@ pub struct Reservoir {
 
 impl Reservoir {
     pub fn new(cap: usize) -> Self {
-        Reservoir { cap, seen: 0, items: Vec::with_capacity(cap.min(1 << 20)), rng: 0x9E37_79B9_7F4A_7C15 }
+        Reservoir {
+            cap,
+            seen: 0,
+            items: Vec::with_capacity(cap.min(1 << 20)),
+            rng: 0x9E37_79B9_7F4A_7C15,
+        }
     }
     fn next(&mut self) -> u64 {
         self.rng ^= self.rng << 13;
@@ -534,11 +623,7 @@ pub fn fmt_val(name: &str, v: f64) -> String {
         "x" | "y" | "z" | "gps_time" | "scan_angle" => {
             let s = format!("{:.6}", v);
             let s = s.trim_end_matches('0').trim_end_matches('.');
-            if s == "-0" {
-                "0".into()
-            } else {
-                s.to_string()
-            }
+            if s == "-0" { "0".into() } else { s.to_string() }
         }
         "intensity" => {
             if v.fract() == 0.0 {
@@ -561,7 +646,11 @@ impl CsvSink {
     pub fn create(path: &Path, cols: &[&'static str]) -> Result<Self, FmtError> {
         let mut w = std::io::BufWriter::new(std::fs::File::create(path)?);
         writeln!(w, "{}", cols.join(","))?;
-        Ok(CsvSink { w, cols: cols.to_vec(), rows: 0 })
+        Ok(CsvSink {
+            w,
+            cols: cols.to_vec(),
+            rows: 0,
+        })
     }
     pub fn push(&mut self, p: &P) -> Result<(), FmtError> {
         let line: Vec<String> = self.cols.iter().map(|c| fmt_val(c, attr(p, c))).collect();
@@ -616,7 +705,11 @@ pub fn intensity_scale(schema: &Schema, st: &Stats) -> f64 {
 }
 
 /// A LAS point for `fmt` from the uniform model.
-pub fn to_las_point(p: &P, intensity_scale: f64, fmt: &las::point::Format) -> Result<las::Point, FmtError> {
+pub fn to_las_point(
+    p: &P,
+    intensity_scale: f64,
+    fmt: &las::point::Format,
+) -> Result<las::Point, FmtError> {
     use model::flag;
     let (class, overlap) = match p.class {
         12 => (1, true),
@@ -628,7 +721,9 @@ pub fn to_las_point(p: &P, intensity_scale: f64, fmt: &las::point::Format) -> Re
         x: p.x,
         y: p.y,
         z: p.z,
-        intensity: (p.intensity as f64 * intensity_scale).round().clamp(0.0, 65535.0) as u16,
+        intensity: (p.intensity as f64 * intensity_scale)
+            .round()
+            .clamp(0.0, 65535.0) as u16,
         return_number: p.ret,
         number_of_returns: p.nret,
         classification: las::point::Classification::new(class).map_err(perr)?,
@@ -647,7 +742,9 @@ pub fn to_las_point(p: &P, intensity_scale: f64, fmt: &las::point::Format) -> Re
         point_source_id: p.src,
         // The writer rejects attributes the point format lacks.
         gps_time: fmt.has_gps_time.then_some(p.gps),
-        color: fmt.has_color.then(|| las::Color::new(p.rgb[0], p.rgb[1], p.rgb[2])),
+        color: fmt
+            .has_color
+            .then(|| las::Color::new(p.rgb[0], p.rgb[1], p.rgb[2])),
         ..las::Point::default()
     })
 }
@@ -657,7 +754,12 @@ impl LasSink {
     pub fn create(path: &Path, kind: Kind, schema: &Schema, st: &Stats) -> Result<Self, FmtError> {
         let (lo, hi) = st.bounds().unwrap_or(([0.0; 3], [1.0; 3]));
         let max_class = st.class.iter().rposition(|c| *c > 0).unwrap_or(0);
-        let max_ret = st.returns.keys().map(|(r, n)| (*r).max(*n)).max().unwrap_or(0);
+        let max_ret = st
+            .returns
+            .keys()
+            .map(|(r, n)| (*r).max(*n))
+            .max()
+            .unwrap_or(0);
         let extended = max_class > 31 || max_ret > 7;
         let mut b = las::Builder::from(if extended { (1, 4) } else { (1, 2) });
         let fmt = match (extended, schema.rgb, schema.gps_time) {
@@ -669,18 +771,31 @@ impl LasSink {
             (false, false, false) => 0,
         };
         b.point_format = las::point::Format::new(fmt).map_err(perr)?;
-        let t = |k: usize| las::Transform { scale: pick_scale(hi[k] - lo[k]), offset: lo[k].floor() };
-        b.transforms = las::Vector { x: t(0), y: t(1), z: t(2) };
+        let t = |k: usize| las::Transform {
+            scale: pick_scale(hi[k] - lo[k]),
+            offset: lo[k].floor(),
+        };
+        b.transforms = las::Vector {
+            x: t(0),
+            y: t(1),
+            z: t(2),
+        };
         b.generating_software = "theuth formats-pointcloud".into();
         b.system_identifier = format!("converted from {}", kind.id());
         let header = b.into_header().map_err(perr)?;
         let w = las::Writer::from_path(path, header).map_err(perr)?;
-        Ok(LasSink { w, intensity_scale: intensity_scale(schema, st), written: 0 })
+        Ok(LasSink {
+            w,
+            intensity_scale: intensity_scale(schema, st),
+            written: 0,
+        })
     }
 
     pub fn push(&mut self, p: &P) -> Result<(), FmtError> {
         let fmt = *self.w.header().point_format();
-        self.w.write_point(to_las_point(p, self.intensity_scale, &fmt)?).map_err(perr)?;
+        self.w
+            .write_point(to_las_point(p, self.intensity_scale, &fmt)?)
+            .map_err(perr)?;
         self.written += 1;
         Ok(())
     }
@@ -694,11 +809,22 @@ impl LasSink {
 /// Write the filtered (and optionally strided) points of `cloud` to `out` as LAS/LAZ.
 /// LAS sources are copied record-for-record with their own header (VLRs, CRS, point format, extra bytes);
 /// a COPC source's octree VLRs are dropped since the copy is a plain LAS/LAZ.
-pub fn write_las(cloud: &Cloud, ctx: &Ctx, filter: &Filter, out: &Path, stride: u64) -> Result<u64, FmtError> {
+pub fn write_las(
+    cloud: &Cloud,
+    ctx: &Ctx,
+    filter: &Filter,
+    out: &Path,
+    stride: u64,
+) -> Result<u64, FmtError> {
     let stride = stride.max(1);
     let mut k = 0u64;
     if matches!(cloud.kind, Kind::Las | Kind::Copc) {
-        let mut b = las::Builder::from(las::Reader::from_path(&cloud.path).map_err(perr)?.header().clone());
+        let mut b = las::Builder::from(
+            las::Reader::from_path(&cloud.path)
+                .map_err(perr)?
+                .header()
+                .clone(),
+        );
         b.vlrs.retain(|v| v.user_id != "copc");
         b.evlrs.retain(|v| v.user_id != "copc");
         let header = b.into_header().map_err(perr)?;
@@ -759,7 +885,10 @@ fn out_file(ctx: &Ctx, args: &Value, stem: &str, ext: &str) -> PathBuf {
 }
 
 pub fn stem_of(path: &Path) -> String {
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or("cloud").to_string()
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("cloud")
+        .to_string()
 }
 
 // ---------------------------------------------------------------- inspect
@@ -768,7 +897,10 @@ pub fn inspect(kind: Kind, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpRes
     let cloud = model::open(kind, path)?;
     let mut s = Map::new();
     s.insert("format".into(), json!(kind.id()));
-    s.insert("file".into(), json!(path.file_name().and_then(|n| n.to_str())));
+    s.insert(
+        "file".into(),
+        json!(path.file_name().and_then(|n| n.to_str())),
+    );
     s.insert("file_bytes".into(), json!(std::fs::metadata(path)?.len()));
     s.insert("point_count".into(), json!(cloud.count));
     s.insert("attributes".into(), json!(cloud.schema.attrs()));
@@ -788,10 +920,19 @@ pub fn inspect(kind: Kind, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpRes
         }
         s.insert("stats".into(), sj);
     }
-    if kind == Kind::E57 && args.get("extract_images").and_then(Value::as_bool).unwrap_or(false) {
+    if kind == Kind::E57
+        && args
+            .get("extract_images")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    {
         let files = model::e57_extract_images(path, ctx)?;
         s.insert("extracted_images".into(), json!(files.len()));
-        res.outputs.extend(files.into_iter().map(|p| Output::file(p).with_role("e57-image")));
+        res.outputs.extend(
+            files
+                .into_iter()
+                .map(|p| Output::file(p).with_role("e57-image")),
+        );
     }
     res.summary = Value::Object(s);
     Ok(res)
@@ -801,14 +942,18 @@ pub fn inspect(kind: Kind, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpRes
 
 fn select_columns(schema: &Schema, args: &Value) -> Result<Vec<&'static str>, FmtError> {
     let all = schema.columns();
-    let Some(cols) = args.get("columns").and_then(Value::as_array) else { return Ok(all) };
+    let Some(cols) = args.get("columns").and_then(Value::as_array) else {
+        return Ok(all);
+    };
     cols.iter()
         .map(|c| {
             let c = c.as_str().unwrap_or("");
-            all.iter()
-                .copied()
-                .find(|a| *a == c)
-                .ok_or_else(|| FmtError::Args(format!("unknown or absent column `{c}`; available: {}", all.join(", "))))
+            all.iter().copied().find(|a| *a == c).ok_or_else(|| {
+                FmtError::Args(format!(
+                    "unknown or absent column `{c}`; available: {}",
+                    all.join(", ")
+                ))
+            })
         })
         .collect()
 }
@@ -829,7 +974,11 @@ pub fn query(kind: Kind, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResul
             reservoir = Some(Reservoir::new(arg_u64(args, "n").unwrap_or(1000) as usize));
             0
         }
-        m => return Err(FmtError::Args(format!("mode `{m}`: expected stats | points | sample"))),
+        m => {
+            return Err(FmtError::Args(format!(
+                "mode `{m}`: expected stats | points | sample"
+            )));
+        }
     };
     let show = ctx.max_rows as u64;
     let csv_path = ctx.out_path(&format!("{stem}-{mode}"), "csv");
@@ -872,14 +1021,18 @@ pub fn query(kind: Kind, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResul
     s.insert("stats".into(), st.json(ctx.max_rows));
     s.insert("columns".into(), json!(cols));
     if mode == "points" {
-        s.insert("rows".into(), json!(first.iter().map(|p| row_json(p, &cols)).collect::<Vec<_>>()));
+        s.insert(
+            "rows".into(),
+            json!(first.iter().map(|p| row_json(p, &cols)).collect::<Vec<_>>()),
+        );
         if st.n > first.len() as u64 {
             res.truncated = true;
         }
         if let Some(c) = csv.take() {
             let n = c.finish()?;
             s.insert("csv_rows".into(), json!(n));
-            res.outputs.push(Output::file(&csv_path).with_role("points"));
+            res.outputs
+                .push(Output::file(&csv_path).with_role("points"));
         }
     }
     if let Some(r) = reservoir {
@@ -889,7 +1042,12 @@ pub fn query(kind: Kind, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResul
             c.push(q)?;
         }
         s.insert("sampled".into(), json!(c.finish()?));
-        let rows: Vec<Value> = r.items.iter().take(ctx.max_rows).map(|p| row_json(p, &cols)).collect();
+        let rows: Vec<Value> = r
+            .items
+            .iter()
+            .take(ctx.max_rows)
+            .map(|p| row_json(p, &cols))
+            .collect();
         if rows.len() < r.items.len() {
             res.truncated = true;
         }
@@ -910,7 +1068,11 @@ pub fn query(kind: Kind, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResul
                 })?;
                 c.finish()?
             }
-            o => return Err(FmtError::Args(format!("write `{o}`: expected las | laz | csv"))),
+            o => {
+                return Err(FmtError::Args(format!(
+                    "write `{o}`: expected las | laz | csv"
+                )));
+            }
         };
         s.insert("written".into(), json!({"path": p, "points": n}));
         res.outputs.push(Output::file(p).with_role("query"));
@@ -921,15 +1083,29 @@ pub fn query(kind: Kind, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResul
 
 // ---------------------------------------------------------------- convert
 
-pub fn convert(kind: Kind, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+pub fn convert(
+    kind: Kind,
+    ctx: &Ctx,
+    path: &Path,
+    to: &str,
+    args: &Value,
+) -> Result<OpResult, FmtError> {
     let cloud = model::open(kind, path)?;
     let filter = Filter::parse(args)?;
     let to = to.trim_start_matches('.').to_ascii_lowercase();
     let stem = stem_of(path);
     let stem = stem.strip_suffix(".copc").unwrap_or(&stem);
-    let ext = if to == "copc" { "copc.laz" } else { to.as_str() };
+    let ext = if to == "copc" {
+        "copc.laz"
+    } else {
+        to.as_str()
+    };
     let out = out_file(ctx, args, stem, ext);
-    if out.canonicalize().ok().is_some_and(|o| Some(o) == path.canonicalize().ok()) {
+    if out
+        .canonicalize()
+        .ok()
+        .is_some_and(|o| Some(o) == path.canonicalize().ok())
+    {
         return Err(FmtError::Args("output path equals the input".into()));
     }
     let mut s = Map::new();
@@ -937,7 +1113,9 @@ pub fn convert(kind: Kind, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Re
     let stride_for = |cap: u64| cloud.count.div_ceil(cap.max(1)).max(1);
     let n = match to.as_str() {
         "copc" => {
-            let leaf = arg_u64(args, "copc_leaf_points").unwrap_or(crate::copc::LEAF_POINTS).max(10);
+            let leaf = arg_u64(args, "copc_leaf_points")
+                .unwrap_or(crate::copc::LEAF_POINTS)
+                .max(10);
             let mem = arg_u64(args, "copc_memory_points").unwrap_or(crate::copc::MEM_POINTS);
             let mut summary = crate::copc::write(&cloud, ctx, &filter, &out, leaf, mem)?;
             let n = summary["points"].as_u64().unwrap_or(0);
@@ -970,7 +1148,12 @@ pub fn convert(kind: Kind, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Re
             s.insert("sampled".into(), json!(stride > 1));
             c.finish()?
         }
-        o => return Err(FmtError::Unsupported(format!("convert {} -> {o}: targets are las, laz, copc, csv", kind.id()))),
+        o => {
+            return Err(FmtError::Unsupported(format!(
+                "convert {} -> {o}: targets are las, laz, copc, csv",
+                kind.id()
+            )));
+        }
     };
     s.insert("from".into(), json!(kind.id()));
     s.insert("to".into(), json!(to));
@@ -978,9 +1161,16 @@ pub fn convert(kind: Kind, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Re
     s.insert("written_points".into(), json!(n));
     s.insert("path".into(), json!(out));
     if kind == Kind::E57 && !cloud.crs.is_null() {
-        s.insert("note".into(), json!("E57 coordinate metadata is not carried into LAS output"));
+        s.insert(
+            "note".into(),
+            json!("E57 coordinate metadata is not carried into LAS output"),
+        );
     }
-    Ok(OpResult { summary: Value::Object(s), outputs: vec![Output::file(out).with_role("converted")], truncated: false })
+    Ok(OpResult {
+        summary: Value::Object(s),
+        outputs: vec![Output::file(out).with_role("converted")],
+        truncated: false,
+    })
 }
 
 // ---------------------------------------------------------------- render
@@ -1025,7 +1215,12 @@ pub fn pick_color(schema: &Schema, sample: &[P], asked: &str) -> Result<ColorBy,
         "intensity" if schema.intensity => ColorBy::Intensity,
         "classification" if schema.classification => ColorBy::Classification,
         "height" => ColorBy::Height,
-        o => return Err(FmtError::Args(format!("color_by `{o}` is not available; this cloud has {:?}", schema.attrs()))),
+        o => {
+            return Err(FmtError::Args(format!(
+                "color_by `{o}` is not available; this cloud has {:?}",
+                schema.attrs()
+            )));
+        }
     })
 }
 
@@ -1047,16 +1242,27 @@ fn percentile(mut v: Vec<f64>, lo: f64, hi: f64) -> (f64, f64) {
 /// Robust range of an attribute over a sample (2nd–98th percentile).
 pub fn sample_range(sample: &[P], name: &str) -> (f64, f64) {
     let step = (sample.len() / 200_000).max(1);
-    percentile(sample.iter().step_by(step).map(|p| attr(p, name)).collect(), 0.02, 0.98)
+    percentile(
+        sample.iter().step_by(step).map(|p| attr(p, name)).collect(),
+        0.02,
+        0.98,
+    )
 }
 
 pub fn colors(sample: &[P], by: ColorBy, range: (f64, f64)) -> Vec<[u8; 3]> {
     match by {
         ColorBy::Rgb => {
-            let max = sample.iter().map(|p| p.rgb[0].max(p.rgb[1]).max(p.rgb[2])).max().unwrap_or(0);
+            let max = sample
+                .iter()
+                .map(|p| p.rgb[0].max(p.rgb[1]).max(p.rgb[2]))
+                .max()
+                .unwrap_or(0);
             // Some writers store 8-bit colour in the 16-bit fields.
             let shift = if max > 255 { 8 } else { 0 };
-            sample.iter().map(|p| p.rgb.map(|c| (c >> shift) as u8)).collect()
+            sample
+                .iter()
+                .map(|p| p.rgb.map(|c| (c >> shift) as u8))
+                .collect()
         }
         ColorBy::Classification => sample.iter().map(|p| class_color(p.class)).collect(),
         ColorBy::Intensity => {
@@ -1079,7 +1285,12 @@ pub fn colors(sample: &[P], by: ColorBy, range: (f64, f64)) -> Vec<[u8; 3]> {
 
 /// Stream `cloud`, keep every `stride`-th matching point. COPC sources instead read only the octree levels
 /// (and, with a spatial filter, only the nodes) needed for `max_points`; the third value describes that choice.
-pub fn decimate(cloud: &Cloud, ctx: &Ctx, filter: &Filter, max_points: u64) -> Result<(Vec<P>, u64, Option<Value>), FmtError> {
+pub fn decimate(
+    cloud: &Cloud,
+    ctx: &Ctx,
+    filter: &Filter,
+    max_points: u64,
+) -> Result<(Vec<P>, u64, Option<Value>), FmtError> {
     let max_points = max_points.max(1);
     let region = filter.region();
     let (level, candidates, lod) = if cloud.kind == Kind::Copc {
@@ -1118,11 +1329,25 @@ pub struct View<'a> {
     pub width: u32,
 }
 
-pub fn draw(ctx: &Ctx, sample: &[P], v: &View, stem: &str, role: Option<&str>) -> Result<Vec<Output>, FmtError> {
-    let rel = |x: f64, y: f64, z: f64| [(x - v.origin[0]) as f32, (y - v.origin[1]) as f32, (z - v.origin[2]) as f32];
+pub fn draw(
+    ctx: &Ctx,
+    sample: &[P],
+    v: &View,
+    stem: &str,
+    role: Option<&str>,
+) -> Result<Vec<Output>, FmtError> {
+    let rel = |x: f64, y: f64, z: f64| {
+        [
+            (x - v.origin[0]) as f32,
+            (y - v.origin[1]) as f32,
+            (z - v.origin[2]) as f32,
+        ]
+    };
     let pts: Vec<[f32; 3]> = sample.iter().map(|p| rel(p.x, p.y, p.z)).collect();
     let cols = colors(sample, v.by, v.range);
-    let frame = v.extent.map(|(lo, hi)| (rel(lo[0], lo[1], lo[2]), rel(hi[0], hi[1], hi[2])));
+    let frame = v
+        .extent
+        .map(|(lo, hi)| (rel(lo[0], lo[1], lo[2]), rel(hi[0], hi[1], hi[2])));
     let mut outs = Vec::new();
     for view in v.views {
         ctx.check_deadline()?;
@@ -1138,19 +1363,33 @@ pub fn draw(ctx: &Ctx, sample: &[P], v: &View, stem: &str, role: Option<&str>) -
 }
 
 /// Which source axis points up. Renders are drawn Z-up, so Y-up clouds are rotated (+90° about X).
-fn resolve_up(cloud: &Cloud, args: &Value, lo: [f64; 3], hi: [f64; 3]) -> Result<(bool, &'static str), FmtError> {
+fn resolve_up(
+    cloud: &Cloud,
+    args: &Value,
+    lo: [f64; 3],
+    hi: [f64; 3],
+) -> Result<(bool, &'static str), FmtError> {
     match arg_str(args, "up_axis").unwrap_or("auto") {
         "z" => return Ok((false, "z (requested)")),
         "y" => return Ok((true, "y (requested)")),
         "auto" => {}
-        o => return Err(FmtError::Args(format!("up_axis `{o}`: expected z | y | auto"))),
+        o => {
+            return Err(FmtError::Args(format!(
+                "up_axis `{o}`: expected z | y | auto"
+            )));
+        }
     }
     match cloud.kind {
         Kind::Las | Kind::Copc => return Ok((false, "z (LAS is Z-up)")),
         Kind::E57 => {
-            let posed = cloud.info["scans"].as_array().is_some_and(|s| s.iter().any(|s| !s["pose"].is_null()));
+            let posed = cloud.info["scans"]
+                .as_array()
+                .is_some_and(|s| s.iter().any(|s| !s["pose"].is_null()));
             if posed {
-                return Ok((false, "z (E57 scan pose places points in the Z-up world frame)"));
+                return Ok((
+                    false,
+                    "z (E57 scan pose places points in the Z-up world frame)",
+                ));
             }
         }
         Kind::Ply | Kind::Pcd | Kind::Xyz | Kind::Pts => {}
@@ -1160,7 +1399,10 @@ fn resolve_up(cloud: &Cloud, args: &Value, lo: [f64; 3], hi: [f64; 3]) -> Result
     let georef = lo.iter().chain(hi.iter()).any(|v| v.abs() > 1e4);
     // Object-like (vertical comparable to the footprint), local coordinates, and Y clearly taller than Z.
     if !georef && e[2] > 0.5 * horiz && e[1] > 1.15 * e[2] {
-        Ok((true, "y (auto: unposed object scan whose Y extent dominates Z)"))
+        Ok((
+            true,
+            "y (auto: unposed object scan whose Y extent dominates Z)",
+        ))
     } else {
         Ok((false, "z (auto)"))
     }
@@ -1180,12 +1422,17 @@ fn y_to_z_up_box(lo: [f64; 3], hi: [f64; 3]) -> ([f64; 3], [f64; 3]) {
 fn parse_views(args: &Value, default: &[&str]) -> Result<Vec<String>, FmtError> {
     let views: Vec<String> = match args.get("views").or_else(|| args.get("view")) {
         Some(Value::String(s)) => vec![s.clone()],
-        Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
         _ => default.iter().map(|s| s.to_string()).collect(),
     };
     for v in &views {
         if !["top", "iso", "front", "right"].contains(&v.as_str()) {
-            return Err(FmtError::Args(format!("view `{v}`: expected top | iso | front | right")));
+            return Err(FmtError::Args(format!(
+                "view `{v}`: expected top | iso | front | right"
+            )));
         }
     }
     if views.is_empty() {
@@ -1209,8 +1456,12 @@ fn legend(sample: &[P], by: ColorBy, range: (f64, f64)) -> Value {
                 })
                 .collect::<Vec<_>>())
         }
-        ColorBy::Height => json!({"ramp": "blue (low) -> red (high)", "z_range": [num(range.0), num(range.1)]}),
-        ColorBy::Intensity => json!({"ramp": "dark (low) -> white (high)", "intensity_range": [num(range.0), num(range.1)]}),
+        ColorBy::Height => {
+            json!({"ramp": "blue (low) -> red (high)", "z_range": [num(range.0), num(range.1)]})
+        }
+        ColorBy::Intensity => {
+            json!({"ramp": "dark (low) -> white (high)", "intensity_range": [num(range.0), num(range.1)]})
+        }
         ColorBy::Rgb => json!("stored rgb"),
     }
 }
@@ -1224,7 +1475,11 @@ fn range_for(sample: &[P], by: ColorBy) -> (f64, f64) {
 }
 
 fn center(lo: [f64; 3], hi: [f64; 3]) -> [f64; 3] {
-    [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0]
+    [
+        (lo[0] + hi[0]) / 2.0,
+        (lo[1] + hi[1]) / 2.0,
+        (lo[2] + hi[2]) / 2.0,
+    ]
 }
 
 fn sample_bounds(sample: &[P]) -> ([f64; 3], [f64; 3]) {
@@ -1243,21 +1498,38 @@ pub fn render(kind: Kind, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResu
     let cloud = model::open(kind, path)?;
     let filter = Filter::parse(args)?;
     let views = parse_views(args, &["top", "iso"])?;
-    let width = arg_u64(args, "width").unwrap_or(DEFAULT_WIDTH as u64).clamp(200, 8000) as u32;
-    let max_points = arg_u64(args, "max_points").unwrap_or(DEFAULT_RENDER_POINTS).clamp(1, 20_000_000);
+    let width = arg_u64(args, "width")
+        .unwrap_or(DEFAULT_WIDTH as u64)
+        .clamp(200, 8000) as u32;
+    let max_points = arg_u64(args, "max_points")
+        .unwrap_or(DEFAULT_RENDER_POINTS)
+        .clamp(1, 20_000_000);
     let (mut sample, stride, lod) = decimate(&cloud, ctx, &filter, max_points)?;
     if sample.is_empty() {
-        return Err(FmtError::Args("no points to render (empty cloud or filter matched nothing)".into()));
+        return Err(FmtError::Args(
+            "no points to render (empty cloud or filter matched nothing)".into(),
+        ));
     }
     let (lo, hi) = sample_bounds(&sample);
     let (y_up, up_reason) = resolve_up(&cloud, args, lo, hi)?;
     if y_up {
         sample.iter_mut().for_each(y_to_z_up);
     }
-    let by = pick_color(&cloud.schema, &sample, arg_str(args, "color_by").unwrap_or("auto"))?;
+    let by = pick_color(
+        &cloud.schema,
+        &sample,
+        arg_str(args, "color_by").unwrap_or("auto"),
+    )?;
     let range = range_for(&sample, by);
     let (rlo, rhi) = sample_bounds(&sample);
-    let v = View { by, range, extent: None, origin: center(rlo, rhi), views: &views, width };
+    let v = View {
+        by,
+        range,
+        extent: None,
+        origin: center(rlo, rhi),
+        views: &views,
+        width,
+    };
     let outputs = draw(ctx, &sample, &v, &stem_of(path), None)?;
     let summary = json!({
         "total_points": cloud.count,
@@ -1271,7 +1543,11 @@ pub fn render(kind: Kind, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResu
         "views": views,
         "width": width,
     });
-    Ok(OpResult { summary, outputs, truncated: stride > 1 })
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated: stride > 1,
+    })
 }
 
 // ---------------------------------------------------------------- diff
@@ -1284,8 +1560,18 @@ fn json_diff(a: &Value, b: &Value, prefix: &str, out: &mut Vec<Value>, cap: usiz
         (Value::Object(x), Value::Object(y)) => {
             let keys: std::collections::BTreeSet<&String> = x.keys().chain(y.keys()).collect();
             for k in keys {
-                let p = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
-                json_diff(x.get(k).unwrap_or(&Value::Null), y.get(k).unwrap_or(&Value::Null), &p, out, cap);
+                let p = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                json_diff(
+                    x.get(k).unwrap_or(&Value::Null),
+                    y.get(k).unwrap_or(&Value::Null),
+                    &p,
+                    out,
+                    cap,
+                );
             }
         }
         _ if a != b => out.push(json!({"field": prefix, "before": a, "after": b})),
@@ -1296,7 +1582,10 @@ fn json_diff(a: &Value, b: &Value, prefix: &str, out: &mut Vec<Value>, cap: usiz
 fn stat_delta(a: &Stats, b: &Stats) -> Value {
     let mut m = Map::new();
     for name in a.names.iter().filter(|n| b.names.contains(n)) {
-        let (x, y) = (a.acc(name).copied().unwrap_or_default(), b.acc(name).copied().unwrap_or_default());
+        let (x, y) = (
+            a.acc(name).copied().unwrap_or_default(),
+            b.acc(name).copied().unwrap_or_default(),
+        );
         let (jx, jy) = (x.json(), y.json());
         if jx == jy {
             continue;
@@ -1330,7 +1619,14 @@ impl Grid {
         let cell = (w.max(h) / n as f64).max(1e-9);
         let nx = ((w / cell).ceil() as usize).clamp(1, n);
         let ny = ((h / cell).ceil() as usize).clamp(1, n);
-        Grid { lo: [lo[0], lo[1]], cell, nx, ny, a: vec![0; nx * ny], b: vec![0; nx * ny] }
+        Grid {
+            lo: [lo[0], lo[1]],
+            cell,
+            nx,
+            ny,
+            a: vec![0; nx * ny],
+            b: vec![0; nx * ny],
+        }
     }
 
     fn idx(&self, p: &P) -> Option<usize> {
@@ -1348,7 +1644,13 @@ fn heatmap_svg(g: &Grid, title: &str) -> String {
     let px = (960.0 / g.nx.max(g.ny) as f64).floor().max(2.0);
     let (gw, gh) = (g.nx as f64 * px, g.ny as f64 * px);
     let (w, h) = (gw.max(560.0) + 40.0, gh + 110.0);
-    let maxd = g.a.iter().zip(&g.b).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(1).max(1) as f64;
+    let maxd =
+        g.a.iter()
+            .zip(&g.b)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(1)
+            .max(1) as f64;
     let mut s = format!(
         "<svg xmlns='http://www.w3.org/2000/svg' width='{w}' height='{h}' viewBox='0 0 {w} {h}'>\
          <rect width='100%' height='100%' fill='#ffffff'/>\
@@ -1366,13 +1668,19 @@ fn heatmap_svg(g: &Grid, title: &str) -> String {
             let fill = if d.abs() < 0.5 {
                 "#d8d8d8".to_string()
             } else {
-                let base = if d > 0.0 { [30.0, 160.0, 60.0] } else { [210.0, 40.0, 40.0] };
+                let base = if d > 0.0 {
+                    [30.0, 160.0, 60.0]
+                } else {
+                    [210.0, 40.0, 40.0]
+                };
                 let c = base.map(|v: f64| (235.0 + (v - 235.0) * (0.25 + 0.75 * t)).round() as u8);
                 format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
             };
             // Row 0 is the lowest y: draw it at the bottom (north up).
             let (x, y) = (20.0 + i as f64 * px, 50.0 + (g.ny - 1 - j) as f64 * px);
-            s.push_str(&format!("<rect x='{x}' y='{y}' width='{px}' height='{px}' fill='{fill}'/>"));
+            s.push_str(&format!(
+                "<rect x='{x}' y='{y}' width='{px}' height='{px}' fill='{fill}'/>"
+            ));
         }
     }
     let size = gh;
@@ -1388,7 +1696,14 @@ fn heatmap_svg(g: &Grid, title: &str) -> String {
     s
 }
 
-pub fn diff(kind: Kind, kind_b: Kind, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {
+pub fn diff(
+    kind: Kind,
+    kind_b: Kind,
+    ctx: &Ctx,
+    a: &Path,
+    b: &Path,
+    args: &Value,
+) -> Result<OpResult, FmtError> {
     let ca = model::open(kind, a)?;
     let cb = model::open(kind_b, b)?;
     let filter = Filter::parse(args)?;
@@ -1432,7 +1747,10 @@ pub fn diff(kind: Kind, kind_b: Kind, ctx: &Ctx, a: &Path, b: &Path, args: &Valu
     json_diff(&ca.info, &cb.info, "", &mut hdr, ctx.max_rows);
     s.insert("header_changes".into(), json!(hdr));
     if ca.crs != cb.crs {
-        s.insert("crs_change".into(), json!({"before": ca.crs, "after": cb.crs}));
+        s.insert(
+            "crs_change".into(),
+            json!({"before": ca.crs, "after": cb.crs}),
+        );
     }
 
     let mut res = OpResult::default();
@@ -1448,7 +1766,9 @@ pub fn diff(kind: Kind, kind_b: Kind, ctx: &Ctx, a: &Path, b: &Path, args: &Valu
         let n = arg_u64(args, "grid").unwrap_or(GRID as u64).clamp(4, 256) as usize;
         let mut g = Grid::new(lo, hi, n);
         let (nx, ny, cell) = (g.nx, g.ny, g.cell);
-        let max_points = arg_u64(args, "max_points").unwrap_or(DEFAULT_RENDER_POINTS / 2).clamp(1, 10_000_000);
+        let max_points = arg_u64(args, "max_points")
+            .unwrap_or(DEFAULT_RENDER_POINTS / 2)
+            .clamp(1, 10_000_000);
         let mut samples = Vec::new();
         for (cloud, which) in [(&ca, 0), (&cb, 1)] {
             let stride = cloud.count.div_ceil(max_points).max(1);
@@ -1457,11 +1777,7 @@ pub fn diff(kind: Kind, kind_b: Kind, ctx: &Ctx, a: &Path, b: &Path, args: &Valu
             scan_filtered(cloud, ctx, &filter, &mut |pts| {
                 for p in pts.iter().filter(|p| filter.matches(p)) {
                     if let Some(i) = g.idx(p) {
-                        if which == 0 {
-                            g.a[i] += 1
-                        } else {
-                            g.b[i] += 1
-                        }
+                        if which == 0 { g.a[i] += 1 } else { g.b[i] += 1 }
                     }
                     if k.is_multiple_of(stride) {
                         sample.push(*p);
@@ -1472,8 +1788,10 @@ pub fn diff(kind: Kind, kind_b: Kind, ctx: &Ctx, a: &Path, b: &Path, args: &Valu
             })?;
             samples.push(sample);
         }
-        let mut cells: Vec<(usize, i64)> =
-            (0..nx * ny).map(|i| (i, g.b[i] as i64 - g.a[i] as i64)).filter(|(_, d)| *d != 0).collect();
+        let mut cells: Vec<(usize, i64)> = (0..nx * ny)
+            .map(|i| (i, g.b[i] as i64 - g.a[i] as i64))
+            .filter(|(_, d)| *d != 0)
+            .collect();
         let changed = cells.len();
         cells.sort_by_key(|(_, d)| std::cmp::Reverse(d.abs()));
         let regions: Vec<Value> = cells
@@ -1496,37 +1814,79 @@ pub fn diff(kind: Kind, kind_b: Kind, ctx: &Ctx, a: &Path, b: &Path, args: &Valu
         );
 
         let views = parse_views(args, &["top"])?;
-        let width = arg_u64(args, "width").unwrap_or(DEFAULT_WIDTH as u64).clamp(200, 8000) as u32;
+        let width = arg_u64(args, "width")
+            .unwrap_or(DEFAULT_WIDTH as u64)
+            .clamp(200, 8000) as u32;
         let (y_up, up_reason) = resolve_up(&ca, args, lo, hi)?;
         let (flo, fhi) = if y_up {
-            samples.iter_mut().for_each(|s| s.iter_mut().for_each(y_to_z_up));
+            samples
+                .iter_mut()
+                .for_each(|s| s.iter_mut().for_each(y_to_z_up));
             y_to_z_up_box(lo, hi)
         } else {
             (lo, hi)
         };
         let both: Vec<P> = samples.concat();
         if !both.is_empty() {
-            let schema = if ca.schema.rgb && cb.schema.rgb { ca.schema.clone() } else { Schema { rgb: false, ..ca.schema.clone() } };
-            let by = pick_color(&schema, &both, arg_str(args, "color_by").unwrap_or("auto")).or_else(|_| {
-                pick_color(&cb.schema, &both, arg_str(args, "color_by").unwrap_or("auto"))
-            })?;
+            let schema = if ca.schema.rgb && cb.schema.rgb {
+                ca.schema.clone()
+            } else {
+                Schema {
+                    rgb: false,
+                    ..ca.schema.clone()
+                }
+            };
+            let by = pick_color(&schema, &both, arg_str(args, "color_by").unwrap_or("auto"))
+                .or_else(|_| {
+                    pick_color(
+                        &cb.schema,
+                        &both,
+                        arg_str(args, "color_by").unwrap_or("auto"),
+                    )
+                })?;
             let range = range_for(&both, by);
             s.insert("up_axis".into(), json!(up_reason));
-            let v = View { by, range, extent: Some((flo, fhi)), origin: center(flo, fhi), views: &views, width };
+            let v = View {
+                by,
+                range,
+                extent: Some((flo, fhi)),
+                origin: center(flo, fhi),
+                views: &views,
+                width,
+            };
             for (sample, role) in samples.iter().zip(["before", "after"]) {
-                let role_name = if views.len() == 1 { role.to_string() } else { String::new() };
-                for out in draw(ctx, sample, &v, &format!("{}-{role}", stem_of(if role == "before" { a } else { b })), None)? {
+                let role_name = if views.len() == 1 {
+                    role.to_string()
+                } else {
+                    String::new()
+                };
+                for out in draw(
+                    ctx,
+                    sample,
+                    &v,
+                    &format!("{}-{role}", stem_of(if role == "before" { a } else { b })),
+                    None,
+                )? {
                     let r = if role_name.is_empty() {
                         format!("{role}-{}", out.role.clone().unwrap_or_default())
                     } else {
                         role_name.clone()
                     };
-                    res.outputs.push(Output { role: Some(r), ..out });
+                    res.outputs.push(Output {
+                        role: Some(r),
+                        ..out
+                    });
                 }
             }
             s.insert("color_by".into(), json!(by.name()));
             s.insert("legend".into(), legend(&both, by, range));
-            let svg = heatmap_svg(&g, &format!("Point density change ({nx}×{ny} cells of {}, top view)", fmt_val("x", cell)));
+            let svg = heatmap_svg(
+                &g,
+                &format!(
+                    "Point density change ({nx}×{ny} cells of {}, top view)",
+                    fmt_val("x", cell)
+                ),
+            );
             let hp = ctx.out_path("diff-density", "png");
             formats::render::svg_to_png(&svg, &hp, width)?;
             res.outputs.push(Output::file(hp).with_role("change"));

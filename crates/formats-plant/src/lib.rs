@@ -22,7 +22,14 @@ pub fn register(reg: &mut Registry) {
     reg.add(Box::new(Plant { v2: true }));
 }
 
-const OPS: &[Op] = &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff, Op::Edit];
+const OPS: &[Op] = &[
+    Op::Inspect,
+    Op::Query,
+    Op::Render,
+    Op::Convert,
+    Op::Diff,
+    Op::Edit,
+];
 const CONVERT_TO: &[&str] = &["csv", "json", "svg", "png", "graphml"];
 
 static PROTEUS: FormatInfo = FormatInfo {
@@ -60,14 +67,21 @@ impl Plant {
     fn load(&self, ctx: &Ctx, path: &Path) -> Result<(Model, String), FmtError> {
         let text = read_text(path)?;
         ctx.check_deadline()?;
-        let m = if self.v2 { dexpi2::parse(&text)? } else { proteus::parse(&text)? };
+        let m = if self.v2 {
+            dexpi2::parse(&text)?
+        } else {
+            proteus::parse(&text)?
+        };
         ctx.check_deadline()?;
         Ok((m, text))
     }
 }
 
 fn stem(path: &Path) -> String {
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or("pid").to_string()
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("pid")
+        .to_string()
 }
 
 fn cap<T>(v: Vec<T>, ctx: &Ctx, truncated: &mut bool) -> Vec<T> {
@@ -80,15 +94,26 @@ fn cap<T>(v: Vec<T>, ctx: &Ctx, truncated: &mut bool) -> Vec<T> {
 }
 
 fn description(it: &Item) -> String {
-    it.attr(&["Description", "EquipmentDescription", "FunctionalObjectDescriptionAssignmentClass", "ComponentDescription1", "Comment"])
-        .unwrap_or("")
-        .to_string()
+    it.attr(&[
+        "Description",
+        "EquipmentDescription",
+        "FunctionalObjectDescriptionAssignmentClass",
+        "ComponentDescription1",
+        "Comment",
+    ])
+    .unwrap_or("")
+    .to_string()
 }
 
 fn equipment_rows(m: &Model) -> Vec<Value> {
     m.of_kind(Kind::Equipment)
         .map(|e| {
-            let nozzles: Vec<String> = m.items.iter().filter(|n| n.kind == Kind::Nozzle && n.parent.as_deref() == Some(e.id.as_str())).map(|n| n.label().to_string()).collect();
+            let nozzles: Vec<String> = m
+                .items
+                .iter()
+                .filter(|n| n.kind == Kind::Nozzle && n.parent.as_deref() == Some(e.id.as_str()))
+                .map(|n| n.label().to_string())
+                .collect();
             json!({
                 "tag": e.tag, "id": e.id, "class": e.class, "description": description(e),
                 "parent": e.parent.as_ref().map(|p| m.describe(p)), "nozzles": nozzles,
@@ -128,20 +153,54 @@ fn rows_to_csv(rows: &[Value], out: &Path) -> Result<(), FmtError> {
         }
     }
     // JSON objects come back key-sorted; put identifying columns first.
-    const FIRST: &[&str] = &["id", "tag", "line_number", "nozzle", "kind", "class", "set", "name", "value", "units", "size", "spec", "fluid", "from", "to"];
+    const FIRST: &[&str] = &[
+        "id",
+        "tag",
+        "line_number",
+        "nozzle",
+        "kind",
+        "class",
+        "set",
+        "name",
+        "value",
+        "units",
+        "size",
+        "spec",
+        "fluid",
+        "from",
+        "to",
+    ];
     headers.sort_by_key(|h| FIRST.iter().position(|f| f == h).unwrap_or(FIRST.len()));
     let cell = |v: Option<&Value>| match v {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(a)) => a.iter().map(|x| x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string())).collect::<Vec<_>>().join("; "),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|x| {
+                x.as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| x.to_string())
+            })
+            .collect::<Vec<_>>()
+            .join("; "),
         Some(v) => v.to_string(),
     };
-    let body: Vec<Vec<String>> = rows.iter().map(|r| headers.iter().map(|h| cell(r.get(h))).collect()).collect();
+    let body: Vec<Vec<String>> = rows
+        .iter()
+        .map(|r| headers.iter().map(|h| cell(r.get(h))).collect())
+        .collect();
     table::write_csv(&headers, &body, out)
 }
 
 /// Rows into a summary list (capped) and a CSV output when large or asked for.
-fn emit_rows(ctx: &Ctx, rows: Vec<Value>, stem: &str, force_csv: bool, outputs: &mut Vec<Output>, truncated: &mut bool) -> Result<Vec<Value>, FmtError> {
+fn emit_rows(
+    ctx: &Ctx,
+    rows: Vec<Value>,
+    stem: &str,
+    force_csv: bool,
+    outputs: &mut Vec<Output>,
+    truncated: &mut bool,
+) -> Result<Vec<Value>, FmtError> {
     if force_csv || rows.len() > 50 {
         let p = ctx.out_path(stem, "csv");
         rows_to_csv(&rows, &p)?;
@@ -171,7 +230,17 @@ fn write_visual(
     title: Option<&str>,
     role: Option<&str>,
 ) -> Result<Vec<Output>, FmtError> {
-    let svg = graphics::to_svg(m, g, &SvgOpts { highlight, extent, label_tags: true, title, width: width as f64 });
+    let svg = graphics::to_svg(
+        m,
+        g,
+        &SvgOpts {
+            highlight,
+            extent,
+            label_tags: true,
+            title,
+            width: width as f64,
+        },
+    );
     let svg_path = ctx.out_path(stem, "svg");
     std::fs::write(&svg_path, &svg)?;
     let png_path = ctx.out_path(stem, "png");
@@ -185,13 +254,19 @@ fn write_visual(
 }
 
 fn width_arg(args: &Value) -> u32 {
-    args.get("width").and_then(Value::as_u64).map(|w| w.clamp(200, 8000) as u32).unwrap_or(DEFAULT_WIDTH)
+    args.get("width")
+        .and_then(Value::as_u64)
+        .map(|w| w.clamp(200, 8000) as u32)
+        .unwrap_or(DEFAULT_WIDTH)
 }
 
 fn str_list(v: Option<&Value>) -> Vec<String> {
     match v {
         Some(Value::String(s)) => vec![s.clone()],
-        Some(Value::Array(a)) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|x| x.as_str().map(str::to_string))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -200,12 +275,20 @@ fn glob_match(pat: &str, s: &str) -> bool {
     if !pat.contains('*') && !pat.contains('?') {
         return pat.eq_ignore_ascii_case(s);
     }
-    let re = format!("(?i)^{}$", regex::escape(pat).replace(r"\*", ".*").replace(r"\?", "."));
+    let re = format!(
+        "(?i)^{}$",
+        regex::escape(pat).replace(r"\*", ".*").replace(r"\?", ".")
+    );
     regex::Regex::new(&re).is_ok_and(|r| r.is_match(s))
 }
 
 fn graphml(m: &Model) -> String {
-    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
     let mut s = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<graphml xmlns=\"http://graphml.graphdrawing.org/xmlns\">\n\
   <key id=\"tag\" for=\"node\" attr.name=\"tag\" attr.type=\"string\"/>\n\
@@ -217,7 +300,12 @@ fn graphml(m: &Model) -> String {
   <key id=\"line\" for=\"edge\" attr.name=\"line\" attr.type=\"string\"/>\n\
   <graph id=\"pid\" edgedefault=\"directed\">\n",
     );
-    for it in m.items.iter().filter(|i| matches!(i.kind, Kind::Equipment | Kind::Nozzle | Kind::Component | Kind::Instrument)) {
+    for it in m.items.iter().filter(|i| {
+        matches!(
+            i.kind,
+            Kind::Equipment | Kind::Nozzle | Kind::Component | Kind::Instrument
+        )
+    }) {
         s.push_str(&format!(
             "    <node id=\"{}\"><data key=\"tag\">{}</data><data key=\"kind\">{}</data><data key=\"class\">{}</data><data key=\"parent\">{}</data></node>\n",
             esc(&it.id),
@@ -227,11 +315,31 @@ fn graphml(m: &Model) -> String {
             esc(it.parent.as_deref().unwrap_or(""))
         ));
     }
-    let nodes: BTreeSet<&str> = m.items.iter().filter(|i| matches!(i.kind, Kind::Equipment | Kind::Nozzle | Kind::Component | Kind::Instrument)).map(|i| i.id.as_str()).collect();
+    let nodes: BTreeSet<&str> = m
+        .items
+        .iter()
+        .filter(|i| {
+            matches!(
+                i.kind,
+                Kind::Equipment | Kind::Nozzle | Kind::Component | Kind::Instrument
+            )
+        })
+        .map(|i| i.id.as_str())
+        .collect();
     let mut n = 0;
-    for e in m.edges.iter().filter(|e| nodes.contains(e.from.as_str()) && nodes.contains(e.to.as_str())) {
+    for e in m
+        .edges
+        .iter()
+        .filter(|e| nodes.contains(e.from.as_str()) && nodes.contains(e.to.as_str()))
+    {
         n += 1;
-        let line = e.via.as_ref().and_then(|v| m.get(v)).and_then(|s| s.line.as_ref()).map(|l| m.describe(l)).unwrap_or_default();
+        let line = e
+            .via
+            .as_ref()
+            .and_then(|v| m.get(v))
+            .and_then(|s| s.line.as_ref())
+            .map(|l| m.describe(l))
+            .unwrap_or_default();
         s.push_str(&format!(
             "    <edge id=\"e{n}\" source=\"{}\" target=\"{}\"><data key=\"ekind\">{}</data><data key=\"via\">{}</data><data key=\"line\">{}</data></edge>\n",
             esc(&e.from),
@@ -266,15 +374,27 @@ fn filter_schema() -> Value {
 
 impl Format for Plant {
     fn info(&self) -> &'static FormatInfo {
-        if self.v2 { &DEXPI2 } else { &PROTEUS }
+        if self.v2 {
+            &DEXPI2
+        } else {
+            &PROTEUS
+        }
     }
 
     fn sniff(&self, _path: &Path, head: &[u8]) -> u8 {
         let h = String::from_utf8_lossy(head);
         if self.v2 {
-            if dexpi2::looks_like(&h) { 95 } else { 0 }
+            if dexpi2::looks_like(&h) {
+                95
+            } else {
+                0
+            }
         } else if h.contains("<PlantModel") {
-            if h.contains("<PlantInformation") { 100 } else { 90 }
+            if h.contains("<PlantInformation") {
+                100
+            } else {
+                90
+            }
         } else {
             0
         }
@@ -360,7 +480,14 @@ impl Format for Plant {
         let want = |s: &str| sections.is_empty() || sections.iter().any(|x| x == s);
         let mut truncated = false;
         let mut summary = serde_json::Map::new();
-        summary.insert("format".into(), json!(if self.v2 { "DEXPI 2.0" } else { "DEXPI 1.x / Proteus" }));
+        summary.insert(
+            "format".into(),
+            json!(if self.v2 {
+                "DEXPI 2.0"
+            } else {
+                "DEXPI 1.x / Proteus"
+            }),
+        );
         summary.insert("schema_version".into(), json!(m.schema_version));
         summary.insert("originating_system".into(), json!(m.originating_system));
         summary.insert("units".into(), json!(m.units));
@@ -376,32 +503,62 @@ impl Format for Plant {
             for it in &m.items {
                 *counts.entry(it.kind.as_str()).or_insert(0usize) += 1;
             }
-            counts.insert("piping_connections", m.edges.iter().filter(|e| e.kind == EdgeKind::Piping).count());
-            counts.insert("signal_connections", m.edges.iter().filter(|e| e.kind == EdgeKind::Signal).count());
+            counts.insert(
+                "piping_connections",
+                m.edges
+                    .iter()
+                    .filter(|e| e.kind == EdgeKind::Piping)
+                    .count(),
+            );
+            counts.insert(
+                "signal_connections",
+                m.edges
+                    .iter()
+                    .filter(|e| e.kind == EdgeKind::Signal)
+                    .count(),
+            );
             summary.insert("counts".into(), json!(counts));
             summary.insert("by_class".into(), json!(m.counts_by_class()));
         }
         if want("equipment") {
-            summary.insert("equipment".into(), json!(cap(equipment_rows(&m), ctx, &mut truncated)));
+            summary.insert(
+                "equipment".into(),
+                json!(cap(equipment_rows(&m), ctx, &mut truncated)),
+            );
         }
         if want("lines") {
-            summary.insert("lines".into(), json!(cap(line_rows(&m), ctx, &mut truncated)));
+            summary.insert(
+                "lines".into(),
+                json!(cap(line_rows(&m), ctx, &mut truncated)),
+            );
         }
         if want("instruments") {
-            summary.insert("instruments".into(), json!(cap(instrument_rows(&m), ctx, &mut truncated)));
+            summary.insert(
+                "instruments".into(),
+                json!(cap(instrument_rows(&m), ctx, &mut truncated)),
+            );
         }
         if want("loops") {
             let loops: Vec<Value> = m
                 .of_kind(Kind::Loop)
                 .map(|l| {
-                    let members: Vec<&str> = m.items.iter().filter(|i| i.parent.as_deref() == Some(l.id.as_str())).map(|i| i.label()).collect();
+                    let members: Vec<&str> = m
+                        .items
+                        .iter()
+                        .filter(|i| i.parent.as_deref() == Some(l.id.as_str()))
+                        .map(|i| i.label())
+                        .collect();
                     json!({"tag": l.tag, "id": l.id, "members": members})
                 })
                 .collect();
             summary.insert("loops".into(), json!(cap(loops, ctx, &mut truncated)));
         }
         if want("quality") {
-            let unconnected: Vec<Value> = m.unconnected_nozzles().iter().map(|n| json!({"nozzle": m.describe(&n.id), "id": n.id})).collect();
+            let unconnected: Vec<Value> = m
+                .unconnected_nozzles()
+                .iter()
+                .map(|n| json!({"nozzle": m.describe(&n.id), "id": n.id}))
+                .collect();
             summary.insert(
                 "quality".into(),
                 json!({
@@ -410,7 +567,11 @@ impl Format for Plant {
                 }),
             );
         }
-        Ok(OpResult { summary: Value::Object(summary), outputs: Vec::new(), truncated })
+        Ok(OpResult {
+            summary: Value::Object(summary),
+            outputs: Vec::new(),
+            truncated,
+        })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -424,22 +585,42 @@ impl Format for Plant {
                 None => Ok(None),
                 Some(r) => {
                     let ids = m.resolve(r);
-                    if ids.is_empty() { Err(FmtError::Args(format!("no item with tag or id {r:?}"))) } else { Ok(Some(ids)) }
+                    if ids.is_empty() {
+                        Err(FmtError::Args(format!("no item with tag or id {r:?}")))
+                    } else {
+                        Ok(Some(ids))
+                    }
                 }
             }
         };
         if let Some(ids) = one("connected_to")? {
-            let sig = args.get("include_signals").and_then(Value::as_bool).unwrap_or(false);
+            let sig = args
+                .get("include_signals")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let (terms, between, vias) = m.connected(&ids[0], sig);
             let mut lines: Vec<String> = Vec::new();
             for v in &vias {
-                let l = m.get(v).and_then(|s| s.line.clone()).map(|l| m.describe(&l)).unwrap_or_else(|| m.describe(v));
+                let l = m
+                    .get(v)
+                    .and_then(|s| s.line.clone())
+                    .map(|l| m.describe(&l))
+                    .unwrap_or_else(|| m.describe(v));
                 if !lines.contains(&l) {
                     lines.push(l);
                 }
             }
-            let rows: Vec<Value> = terms.iter().filter_map(|t| m.get(t)).map(|it| item_row(&m, it)).collect();
-            let via_rows: Vec<Value> = between.iter().filter_map(|t| m.get(t)).filter(|i| i.kind != Kind::Nozzle).map(|it| item_row(&m, it)).collect();
+            let rows: Vec<Value> = terms
+                .iter()
+                .filter_map(|t| m.get(t))
+                .map(|it| item_row(&m, it))
+                .collect();
+            let via_rows: Vec<Value> = between
+                .iter()
+                .filter_map(|t| m.get(t))
+                .filter(|i| i.kind != Kind::Nozzle)
+                .map(|it| item_row(&m, it))
+                .collect();
             return Ok(OpResult {
                 summary: json!({"item": m.describe(&ids[0]), "connected_equipment": rows, "through": cap(via_rows, ctx, &mut truncated), "lines": lines}),
                 outputs,
@@ -447,15 +628,27 @@ impl Format for Plant {
             });
         }
         if let Some(t) = args.get("trace") {
-            let (a, b) = (t.get("from").and_then(Value::as_str), t.get("to").and_then(Value::as_str));
-            let (Some(a), Some(b)) = (a, b) else { return Err(FmtError::Args("trace needs {from, to}".into())) };
+            let (a, b) = (
+                t.get("from").and_then(Value::as_str),
+                t.get("to").and_then(Value::as_str),
+            );
+            let (Some(a), Some(b)) = (a, b) else {
+                return Err(FmtError::Args("trace needs {from, to}".into()));
+            };
             let (ia, ib) = (m.resolve(a), m.resolve(b));
             if ia.is_empty() || ib.is_empty() {
-                return Err(FmtError::Args(format!("unknown tag in trace: {}", if ia.is_empty() { a } else { b })));
+                return Err(FmtError::Args(format!(
+                    "unknown tag in trace: {}",
+                    if ia.is_empty() { a } else { b }
+                )));
             }
             let path = m.trace(&ia[0], &ib[0]);
             let Some(path) = path else {
-                return Ok(OpResult { summary: json!({"from": a, "to": b, "connected": false, "path": []}), outputs, truncated });
+                return Ok(OpResult {
+                    summary: json!({"from": a, "to": b, "connected": false, "path": []}),
+                    outputs,
+                    truncated,
+                });
             };
             let rows: Vec<Value> = path
                 .iter()
@@ -467,9 +660,25 @@ impl Format for Plant {
                     r
                 })
                 .collect();
-            let valves: Vec<String> = path.iter().filter_map(|id| m.get(id)).filter(|i| i.is_valve()).map(|i| i.label().to_string()).collect();
-            let rows = emit_rows(ctx, rows, &format!("{s}-trace"), force_csv, &mut outputs, &mut truncated)?;
-            return Ok(OpResult { summary: json!({"from": a, "to": b, "connected": true, "hops": path.len().saturating_sub(1), "valves": valves, "path": rows}), outputs, truncated });
+            let valves: Vec<String> = path
+                .iter()
+                .filter_map(|id| m.get(id))
+                .filter(|i| i.is_valve())
+                .map(|i| i.label().to_string())
+                .collect();
+            let rows = emit_rows(
+                ctx,
+                rows,
+                &format!("{s}-trace"),
+                force_csv,
+                &mut outputs,
+                &mut truncated,
+            )?;
+            return Ok(OpResult {
+                summary: json!({"from": a, "to": b, "connected": true, "hops": path.len().saturating_sub(1), "valves": valves, "path": rows}),
+                outputs,
+                truncated,
+            });
         }
         for (key, up) in [("downstream_of", false), ("upstream_of", true)] {
             if let Some(ids) = one(key)? {
@@ -485,38 +694,78 @@ impl Format for Plant {
                     })
                     .collect();
                 let n = rows.len();
-                let rows = emit_rows(ctx, rows, &format!("{s}-{key}"), force_csv, &mut outputs, &mut truncated)?;
-                return Ok(OpResult { summary: json!({key: m.describe(&ids[0]), "count": n, "items": rows}), outputs, truncated });
+                let rows = emit_rows(
+                    ctx,
+                    rows,
+                    &format!("{s}-{key}"),
+                    force_csv,
+                    &mut outputs,
+                    &mut truncated,
+                )?;
+                return Ok(OpResult {
+                    summary: json!({key: m.describe(&ids[0]), "count": n, "items": rows}),
+                    outputs,
+                    truncated,
+                });
             }
         }
         // Filtered items.
         let kind = match args.get("kind").and_then(Value::as_str) {
-            Some(k) => Some(Kind::parse(k).ok_or_else(|| FmtError::Args(format!("unknown kind {k:?}")))?),
+            Some(k) => {
+                Some(Kind::parse(k).ok_or_else(|| FmtError::Args(format!("unknown kind {k:?}")))?)
+            }
             None => None,
         };
         let re = match args.get("regex").and_then(Value::as_str) {
-            Some(r) => Some(regex::Regex::new(r).map_err(|e| FmtError::Args(format!("regex: {e}")))?),
+            Some(r) => {
+                Some(regex::Regex::new(r).map_err(|e| FmtError::Args(format!("regex: {e}")))?)
+            }
             None => None,
         };
         let tag = args.get("tag").and_then(Value::as_str);
-        let class = args.get("class").and_then(Value::as_str).map(str::to_ascii_lowercase);
+        let class = args
+            .get("class")
+            .and_then(Value::as_str)
+            .map(str::to_ascii_lowercase);
         let attr_name = args.get("attr_name").and_then(Value::as_str);
         let attr_value = args.get("attr_value").and_then(Value::as_str);
         let line_q = args.get("line_number").and_then(Value::as_str);
         let spec_q = args.get("spec").and_then(Value::as_str);
-        let infos: HashMap<String, model::LineInfo> = m.of_kind(Kind::Line).map(|l| (l.id.clone(), m.line_info(l))).collect();
+        let infos: HashMap<String, model::LineInfo> = m
+            .of_kind(Kind::Line)
+            .map(|l| (l.id.clone(), m.line_info(l)))
+            .collect();
         let line_ok = |it: &Item, q: &str, f: &dyn Fn(&model::LineInfo) -> Vec<String>| -> bool {
-            let lid = if it.kind == Kind::Line { Some(&it.id) } else { it.line.as_ref() };
-            lid.and_then(|l| infos.get(l)).is_some_and(|li| f(li).iter().any(|v| glob_match(q, v)))
+            let lid = if it.kind == Kind::Line {
+                Some(&it.id)
+            } else {
+                it.line.as_ref()
+            };
+            lid.and_then(|l| infos.get(l))
+                .is_some_and(|li| f(li).iter().any(|v| glob_match(q, v)))
         };
         let mut matched: Vec<&Item> = Vec::new();
         for it in &m.items {
             if kind.is_some_and(|k| it.kind != k)
                 || tag.is_some_and(|t| !glob_match(t, &it.tag))
-                || class.as_ref().is_some_and(|c| !it.class.to_ascii_lowercase().contains(c.as_str()))
-                || re.as_ref().is_some_and(|r| !(r.is_match(&it.tag) || r.is_match(&it.id) || r.is_match(&it.class) || r.is_match(&it.name)))
-                || attr_name.is_some_and(|n| !it.attrs.iter().any(|a| a.name.eq_ignore_ascii_case(n) && attr_value.is_none_or(|v| glob_match(v, &a.value))))
-                || line_q.is_some_and(|q| !line_ok(it, q, &|li| vec![li.line_number.clone(), li.tag.clone()]))
+                || class
+                    .as_ref()
+                    .is_some_and(|c| !it.class.to_ascii_lowercase().contains(c.as_str()))
+                || re.as_ref().is_some_and(|r| {
+                    !(r.is_match(&it.tag)
+                        || r.is_match(&it.id)
+                        || r.is_match(&it.class)
+                        || r.is_match(&it.name))
+                })
+                || attr_name.is_some_and(|n| {
+                    !it.attrs.iter().any(|a| {
+                        a.name.eq_ignore_ascii_case(n)
+                            && attr_value.is_none_or(|v| glob_match(v, &a.value))
+                    })
+                })
+                || line_q.is_some_and(|q| {
+                    !line_ok(it, q, &|li| vec![li.line_number.clone(), li.tag.clone()])
+                })
                 || spec_q.is_some_and(|q| !line_ok(it, q, &|li| vec![li.spec.clone()]))
             {
                 continue;
@@ -524,14 +773,29 @@ impl Format for Plant {
             matched.push(it);
         }
         let n = matched.len();
-        if args.get("attributes").and_then(Value::as_bool).unwrap_or(false) {
+        if args
+            .get("attributes")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             let rows: Vec<Value> = matched
                 .iter()
                 .flat_map(|it| it.attrs.iter().map(move |a| json!({"id": it.id, "tag": it.tag, "kind": it.kind.as_str(), "class": it.class, "set": a.set, "name": a.name, "value": a.value, "units": a.units})))
                 .collect();
             let total = rows.len();
-            let rows = emit_rows(ctx, rows, &format!("{s}-attributes"), true, &mut outputs, &mut truncated)?;
-            return Ok(OpResult { summary: json!({"items": n, "attribute_rows": total, "rows": rows}), outputs, truncated });
+            let rows = emit_rows(
+                ctx,
+                rows,
+                &format!("{s}-attributes"),
+                true,
+                &mut outputs,
+                &mut truncated,
+            )?;
+            return Ok(OpResult {
+                summary: json!({"items": n, "attribute_rows": total, "rows": rows}),
+                outputs,
+                truncated,
+            });
         }
         let rows: Vec<Value> = matched
             .iter()
@@ -549,8 +813,19 @@ impl Format for Plant {
                 r
             })
             .collect();
-        let rows = emit_rows(ctx, rows, &format!("{s}-query"), force_csv, &mut outputs, &mut truncated)?;
-        Ok(OpResult { summary: json!({"count": n, "items": rows}), outputs, truncated })
+        let rows = emit_rows(
+            ctx,
+            rows,
+            &format!("{s}-query"),
+            force_csv,
+            &mut outputs,
+            &mut truncated,
+        )?;
+        Ok(OpResult {
+            summary: json!({"count": n, "items": rows}),
+            outputs,
+            truncated,
+        })
     }
 
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -561,15 +836,33 @@ impl Format for Plant {
         for t in str_list(args.get("highlight")) {
             let ids = m.resolve(&t);
             if ids.is_empty() {
-                return Err(FmtError::Args(format!("highlight: no item with tag or id {t:?}")));
+                return Err(FmtError::Args(format!(
+                    "highlight: no item with tag or id {t:?}"
+                )));
             }
             for id in ids {
                 hl.insert(id, [220, 30, 30]);
             }
         }
         let width = width_arg(args);
-        let title = m.drawings.first().map(|d| if d.title.is_empty() { d.name.clone() } else { format!("{} - {}", d.name, d.title) });
-        let outputs = write_visual(ctx, &m, &g, &stem(path), width, &hl, None, title.as_deref().filter(|_| g.schematic), None)?;
+        let title = m.drawings.first().map(|d| {
+            if d.title.is_empty() {
+                d.name.clone()
+            } else {
+                format!("{} - {}", d.name, d.title)
+            }
+        });
+        let outputs = write_visual(
+            ctx,
+            &m,
+            &g,
+            &stem(path),
+            width,
+            &hl,
+            None,
+            title.as_deref().filter(|_| g.schematic),
+            None,
+        )?;
         ctx.check_deadline()?;
         Ok(OpResult {
             summary: json!({"mode": if g.schematic { "schematic" } else { "drawing" }, "shapes": g.shapes.len(), "width": width, "highlighted": hl.len()}),
@@ -578,7 +871,13 @@ impl Format for Plant {
         })
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let (m, _) = self.load(ctx, path)?;
         let s = stem(path);
         match to {
@@ -587,9 +886,20 @@ impl Format for Plant {
                 let p = ctx.out_path(&s, "json");
                 let mut v = serde_json::to_value(&m).map_err(|e| FmtError::Other(e.to_string()))?;
                 v["lines"] = json!(line_rows(&m));
-                v["unconnected_nozzles"] = json!(m.unconnected_nozzles().iter().map(|n| m.describe(&n.id)).collect::<Vec<_>>());
-                std::fs::write(&p, serde_json::to_vec_pretty(&v).map_err(|e| FmtError::Other(e.to_string()))?)?;
-                Ok(OpResult { summary: json!({"items": m.items.len(), "edges": m.edges.len()}), outputs: vec![Output::file(p)], truncated: false })
+                v["unconnected_nozzles"] = json!(m
+                    .unconnected_nozzles()
+                    .iter()
+                    .map(|n| m.describe(&n.id))
+                    .collect::<Vec<_>>());
+                std::fs::write(
+                    &p,
+                    serde_json::to_vec_pretty(&v).map_err(|e| FmtError::Other(e.to_string()))?,
+                )?;
+                Ok(OpResult {
+                    summary: json!({"items": m.items.len(), "edges": m.edges.len()}),
+                    outputs: vec![Output::file(p)],
+                    truncated: false,
+                })
             }
             "graphml" => {
                 let p = ctx.out_path(&s, "graphml");
@@ -597,7 +907,11 @@ impl Format for Plant {
                 let mut o = Output::file(p);
                 o.kind = formats::OutputKind::Data;
                 o.mime = "application/graphml+xml".into();
-                Ok(OpResult { summary: json!({"nodes": m.items.iter().filter(|i| matches!(i.kind, Kind::Equipment | Kind::Nozzle | Kind::Component | Kind::Instrument)).count(), "edges": m.edges.len()}), outputs: vec![o], truncated: false })
+                Ok(OpResult {
+                    summary: json!({"nodes": m.items.iter().filter(|i| matches!(i.kind, Kind::Equipment | Kind::Nozzle | Kind::Component | Kind::Instrument)).count(), "edges": m.edges.len()}),
+                    outputs: vec![o],
+                    truncated: false,
+                })
             }
             "csv" => {
                 let mut lists = str_list(args.get("lists"));
@@ -620,7 +934,11 @@ impl Format for Plant {
                     rows_to_csv(&rows, &p)?;
                     outputs.push(Output::file(p).with_role(l.clone()));
                 }
-                Ok(OpResult { summary: Value::Object(counts), outputs, truncated: false })
+                Ok(OpResult {
+                    summary: Value::Object(counts),
+                    outputs,
+                    truncated: false,
+                })
             }
             other => Err(FmtError::Unsupported(format!("convert to {other}"))),
         }
@@ -660,7 +978,20 @@ impl Format for Plant {
                         ch.push(json!({"field": "line", "before": la, "after": lb}));
                     }
                     let attr_map = |i: &Item| -> BTreeMap<(String, String), String> {
-                        i.attrs.iter().filter(|x| !ignore.contains(&x.name)).map(|x| ((x.set.clone(), x.name.clone()), if x.units.is_empty() { x.value.clone() } else { format!("{} {}", x.value, x.units) })).collect()
+                        i.attrs
+                            .iter()
+                            .filter(|x| !ignore.contains(&x.name))
+                            .map(|x| {
+                                (
+                                    (x.set.clone(), x.name.clone()),
+                                    if x.units.is_empty() {
+                                        x.value.clone()
+                                    } else {
+                                        format!("{} {}", x.value, x.units)
+                                    },
+                                )
+                            })
+                            .collect()
                     };
                     let (aa, ab) = (attr_map(ia), attr_map(ib));
                     for (key, va) in &aa {
@@ -694,25 +1025,49 @@ impl Format for Plant {
                 .iter()
                 .filter_map(|e| {
                     let (f, t) = (m.get(&e.from)?, m.get(&e.to)?);
-                    Some((m.describe(&f.id), m.describe(&t.id), if e.kind == EdgeKind::Piping { "piping".to_string() } else { "signal".to_string() }))
+                    Some((
+                        m.describe(&f.id),
+                        m.describe(&t.id),
+                        if e.kind == EdgeKind::Piping {
+                            "piping".to_string()
+                        } else {
+                            "signal".to_string()
+                        },
+                    ))
                 })
                 .collect()
         };
         let (ca, cb) = (conn(&ma), conn(&mb));
-        let conn_removed: Vec<Value> = ca.difference(&cb).map(|(f, t, k)| json!({"from": f, "to": t, "kind": k})).collect();
-        let conn_added: Vec<Value> = cb.difference(&ca).map(|(f, t, k)| json!({"from": f, "to": t, "kind": k})).collect();
+        let conn_removed: Vec<Value> = ca
+            .difference(&cb)
+            .map(|(f, t, k)| json!({"from": f, "to": t, "kind": k}))
+            .collect();
+        let conn_added: Vec<Value> = cb
+            .difference(&ca)
+            .map(|(f, t, k)| json!({"from": f, "to": t, "kind": k}))
+            .collect();
         let by_kind = |v: &[Value]| -> BTreeMap<String, usize> {
             let mut m = BTreeMap::new();
             for x in v {
-                *m.entry(x["kind"].as_str().unwrap_or("").to_string()).or_insert(0) += 1;
+                *m.entry(x["kind"].as_str().unwrap_or("").to_string())
+                    .or_insert(0) += 1;
             }
             m
         };
         let (la, lb) = (line_rows(&ma), line_rows(&mb));
         let mut line_changes = Vec::new();
         for l in &la {
-            if let Some(n) = lb.iter().find(|x| x.line_number == l.line_number && !l.line_number.is_empty()) {
-                for (f, x, y) in [("size", &l.size, &n.size), ("spec", &l.spec, &n.spec), ("fluid", &l.fluid, &n.fluid), ("from", &l.from, &n.from), ("to", &l.to, &n.to)] {
+            if let Some(n) = lb
+                .iter()
+                .find(|x| x.line_number == l.line_number && !l.line_number.is_empty())
+            {
+                for (f, x, y) in [
+                    ("size", &l.size, &n.size),
+                    ("spec", &l.spec, &n.spec),
+                    ("fluid", &l.fluid, &n.fluid),
+                    ("from", &l.from, &n.from),
+                    ("to", &l.to, &n.to),
+                ] {
                     if x != y {
                         line_changes.push(json!({"line_number": l.line_number, "field": f, "before": x, "after": y}));
                     }
@@ -735,30 +1090,75 @@ impl Format for Plant {
         if args.get("render").and_then(Value::as_bool).unwrap_or(true) {
             let mode = args.get("mode").and_then(Value::as_str).unwrap_or("auto");
             let (ga, gb) = (graphics_for(&ma, mode), graphics_for(&mb, mode));
-            let shared = if ga.schematic == gb.schematic { graphics::union(ga.bounds(), gb.bounds()) } else { None };
+            let shared = if ga.schematic == gb.schematic {
+                graphics::union(ga.bounds(), gb.bounds())
+            } else {
+                None
+            };
             let width = width_arg(args);
-            outputs.extend(write_visual(ctx, &ma, &ga, &format!("{}-before", stem(a)), width, &hla, shared, Some("before"), Some("before"))?);
-            outputs.extend(write_visual(ctx, &mb, &gb, &format!("{}-after", stem(b)), width, &hlb, shared, Some("after"), Some("after"))?);
+            outputs.extend(write_visual(
+                ctx,
+                &ma,
+                &ga,
+                &format!("{}-before", stem(a)),
+                width,
+                &hla,
+                shared,
+                Some("before"),
+                Some("before"),
+            )?);
+            outputs.extend(write_visual(
+                ctx,
+                &mb,
+                &gb,
+                &format!("{}-after", stem(b)),
+                width,
+                &hlb,
+                shared,
+                Some("after"),
+                Some("after"),
+            )?);
         }
-        Ok(OpResult { summary, outputs, truncated })
+        Ok(OpResult {
+            summary,
+            outputs,
+            truncated,
+        })
     }
 
     fn edit(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let (m, text) = self.load(ctx, path)?;
         let changes = edit::parse_changes(args)?;
-        let (new_text, log) = if self.v2 { edit::edit_dexpi2(&text, &m, &changes)? } else { edit::edit_proteus(&text, &m, &changes)? };
+        let (new_text, log) = if self.v2 {
+            edit::edit_dexpi2(&text, &m, &changes)?
+        } else {
+            edit::edit_proteus(&text, &m, &changes)?
+        };
         // Re-parse check: the result must load and carry the new values.
-        let re = if self.v2 { dexpi2::parse(&new_text) } else { proteus::parse(&new_text) }.map_err(|e| FmtError::Other(format!("edited file failed to re-parse: {e}")))?;
+        let re = if self.v2 {
+            dexpi2::parse(&new_text)
+        } else {
+            proteus::parse(&new_text)
+        }
+        .map_err(|e| FmtError::Other(format!("edited file failed to re-parse: {e}")))?;
         for entry in &log {
             let id = entry["id"].as_str().unwrap_or("");
             let attr = entry["attribute"].as_str().unwrap_or("");
             let want = entry["new"].as_str().unwrap_or("");
-            let ok = re.get(id).is_some_and(|it| it.attrs.iter().any(|a| a.name == attr && a.value == want));
+            let ok = re
+                .get(id)
+                .is_some_and(|it| it.attrs.iter().any(|a| a.name == attr && a.value == want));
             if !ok {
-                return Err(FmtError::Other(format!("re-parse check failed: {id}.{attr} is not {want:?} after the edit")));
+                return Err(FmtError::Other(format!(
+                    "re-parse check failed: {id}.{attr} is not {want:?} after the edit"
+                )));
             }
         }
-        let out: PathBuf = if args.get("in_place").and_then(Value::as_bool).unwrap_or(false) {
+        let out: PathBuf = if args
+            .get("in_place")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             path.to_path_buf()
         } else if let Some(o) = args.get("out").and_then(Value::as_str) {
             PathBuf::from(o)

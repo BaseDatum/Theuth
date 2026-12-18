@@ -17,9 +17,9 @@ pub mod signed;
 pub mod ticket;
 pub mod version;
 
+pub use admin::{AdminCommand, AdminRequest, AdminResponse, RevokeReason};
 pub use api::*;
 pub use csr::{CsrError, CsrInfo, SpkiHash, check_csr, expected_sans};
-pub use admin::{AdminCommand, AdminRequest, AdminResponse, RevokeReason};
 pub use error::{ErrorBody, ErrorCode, LimitKind, LimitScope};
 pub use events::{Event, KillReason, ThrottleEvent};
 pub use iroh_base::{EndpointAddr, PublicKey, SecretKey};

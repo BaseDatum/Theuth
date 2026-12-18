@@ -3405,7 +3405,9 @@ impl Message<Update> for AcpChild {
                     && let Some(probe) = &mut self.agy_usage_probe
                 {
                     if let SessionUpdate::AgentMessageChunk(chunk) = update {
-                        probe.text.push_str(&acp::content_block_text(&chunk.content));
+                        probe
+                            .text
+                            .push_str(&acp::content_block_text(&chunk.content));
                     }
                     return;
                 }
@@ -9441,9 +9443,10 @@ reports:
         assert_eq!(text1, "hello first turn");
         // Echo the user message back as `user_message_chunk` (allowed by ACP),
         // then stream the assistant reply and finish.
-        rig.fake.update(SessionUpdate::UserMessageChunk(ContentChunk::new(
-            ContentBlock::from("hello first turn"),
-        )));
+        rig.fake
+            .update(SessionUpdate::UserMessageChunk(ContentChunk::new(
+                ContentBlock::from("hello first turn"),
+            )));
         rig.fake.update(chunk("OK"));
         rig.fake.end_turn(&p1);
         let evs1 = rig.until_finished().await;
@@ -9455,22 +9458,32 @@ reports:
             "opening input while connecting must not emit InputQueued: {evs1:?}"
         );
         assert!(
-            evs1.iter()
-                .any(|e| matches!(e, AgentEvent::InputQueued { id, .. } if *id == queued_second_id)),
+            evs1.iter().any(
+                |e| matches!(e, AgentEvent::InputQueued { id, .. } if *id == queued_second_id)
+            ),
             "second input behind a pending opening input must still emit InputQueued: {evs1:?}"
         );
-        assert_eq!(started(&evs1), 1, "exactly one TurnStarted for turn 1: {evs1:?}");
+        assert_eq!(
+            started(&evs1),
+            1,
+            "exactly one TurnStarted for turn 1: {evs1:?}"
+        );
 
         // Drain the second turn that was queued behind turn 1.
         let (p2, text2) = rig.fake.prompt().await;
         assert_eq!(text2, "still connecting second");
-        rig.fake.update(SessionUpdate::UserMessageChunk(ContentChunk::new(
-            ContentBlock::from("still connecting second"),
-        )));
+        rig.fake
+            .update(SessionUpdate::UserMessageChunk(ContentChunk::new(
+                ContentBlock::from("still connecting second"),
+            )));
         rig.fake.update(chunk("second OK"));
         rig.fake.end_turn(&p2);
         let evs2 = rig.until_finished().await;
-        assert_eq!(started(&evs2), 1, "exactly one TurnStarted for turn 2: {evs2:?}");
+        assert_eq!(
+            started(&evs2),
+            1,
+            "exactly one TurnStarted for turn 2: {evs2:?}"
+        );
 
         // Stored transcript must have exactly one user row per turn.
         let rows: Vec<(ChatRole, String)> = rig
@@ -9986,13 +9999,12 @@ reports:
         rig.fake.respond(&m["id"], r);
 
         // Advertise `/usage` in `available_commands_update`.
-        rig.fake
-            .update(SessionUpdate::AvailableCommandsUpdate(
-                AvailableCommandsUpdate::new(vec![AvailableCommand::new(
-                    "usage",
-                    "Show context and quota usage",
-                )]),
-            ));
+        rig.fake.update(SessionUpdate::AvailableCommandsUpdate(
+            AvailableCommandsUpdate::new(vec![AvailableCommand::new(
+                "usage",
+                "Show context and quota usage",
+            )]),
+        ));
 
         let (id, text) = tokio::time::timeout(Duration::from_secs(5), rig.fake.prompt())
             .await
@@ -10018,7 +10030,10 @@ reports:
                 assert_eq!(row.windows[2].resets_at_ms, None);
                 break;
             }
-            assert!(tokio::time::Instant::now() < deadline, "agy:cli not populated");
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "agy:cli not populated"
+            );
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
         assert!(
@@ -10044,13 +10059,12 @@ reports:
                 Some(Implementation::new("Antigravity ACP Server", "1.5.20")),
             )
             .await;
-        rig2.fake
-            .update(SessionUpdate::AvailableCommandsUpdate(
-                AvailableCommandsUpdate::new(vec![AvailableCommand::new(
-                    "compact",
-                    "Compact conversation",
-                )]),
-            ));
+        rig2.fake.update(SessionUpdate::AvailableCommandsUpdate(
+            AvailableCommandsUpdate::new(vec![AvailableCommand::new(
+                "compact",
+                "Compact conversation",
+            )]),
+        ));
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert!(
             rig2.fake.from_client.try_recv().is_err(),

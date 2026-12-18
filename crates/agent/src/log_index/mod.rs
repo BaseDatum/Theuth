@@ -631,12 +631,13 @@ pub(crate) mod tests {
         // stay in lockstep with the product schema.
         for migration in sqlx::migrate!("./migrations").iter() {
             if !migration.migration_type.is_down_migration() {
-                conn.execute_batch(migration.sql.as_str()).unwrap_or_else(|e| {
-                    panic!(
-                        "apply agent migration {} ({}): {e}",
-                        migration.version, migration.description
-                    )
-                });
+                conn.execute_batch(migration.sql.as_str())
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "apply agent migration {} ({}): {e}",
+                            migration.version, migration.description
+                        )
+                    });
             }
         }
         // Guard against schema drift with `writer.rs`'s session metadata queries.

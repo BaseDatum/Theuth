@@ -19,7 +19,6 @@ use serde_json::Value;
 
 use crate::frontpage::{FrontpageGetResult, FrontpageSearchQuery, FrontpageSearchResult};
 use crate::hub::DeckHub;
-use crate::render::{DeckRenderAnswer, DeckRenderId};
 use crate::mesh::{
     DeckMeshStatus, DeckMoveHomeResult, DeckSourceEvent, DeckSourceStatus, IngestSourceAck,
 };
@@ -38,6 +37,7 @@ use crate::owner::{
     SetDeckTrustMsg, SetLimitsMsg, SubscribeDeckMsg, UNAUTHORIZED_INTERACT_ERR,
     UnregisterSourceMsg,
 };
+use crate::render::{DeckRenderAnswer, DeckRenderId};
 
 fn decks_actor() -> RpcResult<ActorRef<DeckSupervisor>> {
     lookup::<DeckSupervisor>(DECKS_ACTOR).map_err(|e| match e.code() {
@@ -100,9 +100,7 @@ pub(crate) async fn authenticated_source_engine(
     actor: &ActorRef<DeckSupervisor>,
 ) -> RpcResult<String> {
     let _ = owner_only(ext)?;
-    if let Some(agent::rpc_forward::Forwarded(peer)) =
-        ext.get::<agent::rpc_forward::Forwarded>()
-    {
+    if let Some(agent::rpc_forward::Forwarded(peer)) = ext.get::<agent::rpc_forward::Forwarded>() {
         return Ok(peer.0.clone());
     }
     actor
@@ -281,11 +279,7 @@ pub trait DecksApi {
 
     /// Permanently delete an already-archived section (refuses active sections).
     #[method(name = "deck_section_delete", with_extensions)]
-    async fn deck_section_delete(
-        &self,
-        deck_id: String,
-        section_id: String,
-    ) -> RpcResult<String>;
+    async fn deck_section_delete(&self, deck_id: String, section_id: String) -> RpcResult<String>;
 
     /// Permanently delete all archived sections in a Deck.
     #[method(name = "deck_archived_purge", with_extensions)]
@@ -1161,9 +1155,13 @@ impl DecksApiServer for Server {
         let _ = owner_only(ext)?;
         if !crate::render::pending_here(id)
             && let Some(session) = session
-            && let Some(r) =
-                forward::route(ext, session, "answer_deck_render", (id, &answer, Some(session)))
-                    .await?
+            && let Some(r) = forward::route(
+                ext,
+                session,
+                "answer_deck_render",
+                (id, &answer, Some(session)),
+            )
+            .await?
         {
             return Ok(r);
         }

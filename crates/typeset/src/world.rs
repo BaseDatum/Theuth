@@ -394,7 +394,12 @@ pub(crate) fn preamble(layout: Layout, theme: Option<&Theme>) -> String {
             text.push_str(&format!(", size: {size}pt"));
         }
         out.push_str(&format!("#set text({text})\n"));
-        if let Some(mono) = t.mono_font.as_deref().map(families).filter(|f| !f.is_empty()) {
+        if let Some(mono) = t
+            .mono_font
+            .as_deref()
+            .map(families)
+            .filter(|f| !f.is_empty())
+        {
             out.push_str(&format!(
                 "#show raw: set text(font: ({mono}, \"DejaVu Sans Mono\"))\n"
             ));

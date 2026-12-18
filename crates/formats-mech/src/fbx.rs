@@ -30,8 +30,15 @@ pub fn sniff(head: &[u8]) -> u8 {
         return 100;
     }
     let text = String::from_utf8_lossy(&head[..head.len().min(8192)]);
-    let has_header = text.lines().any(|l| l.trim_start().starts_with("FBXHeaderExtension:"));
-    if has_header && text.lines().take(8).any(|l| l.trim_start().starts_with("; FBX")) {
+    let has_header = text
+        .lines()
+        .any(|l| l.trim_start().starts_with("FBXHeaderExtension:"));
+    if has_header
+        && text
+            .lines()
+            .take(8)
+            .any(|l| l.trim_start().starts_with("; FBX"))
+    {
         95
     } else if has_header {
         60
@@ -135,17 +142,33 @@ impl<'a> Bin<'a> {
 
     fn uint(&self, at: usize, wide: bool) -> Result<u64, FmtError> {
         let n = if wide { 8 } else { 4 };
-        let b = self.d.get(at..at + n).ok_or_else(|| self.bad(at, "truncated record"))?;
-        Ok(if wide { u64::from_le_bytes(b.try_into().unwrap_or([0; 8])) } else { u32::from_le_bytes(b.try_into().unwrap_or([0; 4])) as u64 })
+        let b = self
+            .d
+            .get(at..at + n)
+            .ok_or_else(|| self.bad(at, "truncated record"))?;
+        Ok(if wide {
+            u64::from_le_bytes(b.try_into().unwrap_or([0; 8]))
+        } else {
+            u32::from_le_bytes(b.try_into().unwrap_or([0; 4])) as u64
+        })
     }
 
     fn bytes(&self, at: usize, n: u64, end: usize) -> Result<&'a [u8], FmtError> {
-        let e = (at as u64).checked_add(n).filter(|&e| e <= end as u64).ok_or_else(|| self.bad(at, "value runs past its record"))?;
+        let e = (at as u64)
+            .checked_add(n)
+            .filter(|&e| e <= end as u64)
+            .ok_or_else(|| self.bad(at, "value runs past its record"))?;
         Ok(&self.d[at..e as usize])
     }
 
     /// The node records in `pos..end`, up to a null record; returns where reading stopped.
-    fn nodes(&mut self, mut pos: usize, end: usize, depth: usize, out: &mut Vec<Node>) -> Result<usize, FmtError> {
+    fn nodes(
+        &mut self,
+        mut pos: usize,
+        end: usize,
+        depth: usize,
+        out: &mut Vec<Node>,
+    ) -> Result<usize, FmtError> {
         if depth > MAX_DEPTH {
             return Err(self.bad(pos, "nodes nested too deeply"));
         }
@@ -178,27 +201,54 @@ impl<'a> Bin<'a> {
             if pend < end_off {
                 self.nodes(pend, end_off, depth + 1, &mut children)?;
             }
-            out.push(Node { name, props, children });
+            out.push(Node {
+                name,
+                props,
+                children,
+            });
             pos = end_off;
         }
         Ok(pos)
     }
 
     fn prop(&mut self, p: usize, end: usize, out: &mut Vec<Prop>) -> Result<usize, FmtError> {
-        let t = *self.d.get(p).filter(|_| p < end).ok_or_else(|| self.bad(p, "missing property"))?;
+        let t = *self
+            .d
+            .get(p)
+            .filter(|_| p < end)
+            .ok_or_else(|| self.bad(p, "missing property"))?;
         let at = p + 1;
         let fixed = |n: u64| self.bytes(at, n, end);
         let (v, next) = match t {
             b'C' => (Prop::Int(fixed(1)?[0] as i64), at + 1),
-            b'Y' => (Prop::Int(i16::from_le_bytes(fixed(2)?.try_into().unwrap_or([0; 2])) as i64), at + 2),
-            b'I' => (Prop::Int(i32::from_le_bytes(fixed(4)?.try_into().unwrap_or([0; 4])) as i64), at + 4),
-            b'L' => (Prop::Int(i64::from_le_bytes(fixed(8)?.try_into().unwrap_or([0; 8]))), at + 8),
-            b'F' => (Prop::Float(f32::from_le_bytes(fixed(4)?.try_into().unwrap_or([0; 4])) as f64), at + 4),
-            b'D' => (Prop::Float(f64::from_le_bytes(fixed(8)?.try_into().unwrap_or([0; 8]))), at + 8),
+            b'Y' => (
+                Prop::Int(i16::from_le_bytes(fixed(2)?.try_into().unwrap_or([0; 2])) as i64),
+                at + 2,
+            ),
+            b'I' => (
+                Prop::Int(i32::from_le_bytes(fixed(4)?.try_into().unwrap_or([0; 4])) as i64),
+                at + 4,
+            ),
+            b'L' => (
+                Prop::Int(i64::from_le_bytes(fixed(8)?.try_into().unwrap_or([0; 8]))),
+                at + 8,
+            ),
+            b'F' => (
+                Prop::Float(f32::from_le_bytes(fixed(4)?.try_into().unwrap_or([0; 4])) as f64),
+                at + 4,
+            ),
+            b'D' => (
+                Prop::Float(f64::from_le_bytes(fixed(8)?.try_into().unwrap_or([0; 8]))),
+                at + 8,
+            ),
             b'S' | b'R' => {
                 let n = self.uint(at, false)?;
                 let b = self.bytes(at + 4, n, end)?;
-                let v = if t == b'S' { Prop::Str(String::from_utf8_lossy(b).into_owned()) } else { Prop::Raw };
+                let v = if t == b'S' {
+                    Prop::Str(String::from_utf8_lossy(b).into_owned())
+                } else {
+                    Prop::Raw
+                };
                 (v, at + 4 + n as usize)
             }
             b'f' | b'd' | b'l' | b'i' | b'b' => {
@@ -214,15 +264,20 @@ impl<'a> Bin<'a> {
                 let expected = count * size;
                 self.elements += count;
                 if self.elements > MAX_ELEMENTS {
-                    return Err(FmtError::TooLarge(format!("FBX arrays hold more than {MAX_ELEMENTS} elements")));
+                    return Err(FmtError::TooLarge(format!(
+                        "FBX arrays hold more than {MAX_ELEMENTS} elements"
+                    )));
                 }
                 let raw: Cow<[u8]> = match enc {
                     0 if clen == expected => Cow::Borrowed(data),
                     0 => return Err(self.bad(at, "array length disagrees with its element count")),
                     1 => {
-                        let cap = MAX_INFLATED.min(clen.saturating_mul(MAX_RATIO).saturating_add(1 << 20));
+                        let cap = MAX_INFLATED
+                            .min(clen.saturating_mul(MAX_RATIO).saturating_add(1 << 20));
                         if expected > cap {
-                            return Err(FmtError::TooLarge(format!("FBX array of {expected} bytes from {clen} compressed (bomb guard)")));
+                            return Err(FmtError::TooLarge(format!(
+                                "FBX array of {expected} bytes from {clen} compressed (bomb guard)"
+                            )));
                         }
                         let mut buf = Vec::with_capacity(expected as usize);
                         flate2::read::ZlibDecoder::new(data)
@@ -230,17 +285,44 @@ impl<'a> Bin<'a> {
                             .read_to_end(&mut buf)
                             .map_err(|e| self.bad(at, &format!("array inflate: {e}")))?;
                         if buf.len() as u64 != expected {
-                            return Err(self.bad(at, "inflated array length disagrees with its element count"));
+                            return Err(self.bad(
+                                at,
+                                "inflated array length disagrees with its element count",
+                            ));
                         }
                         Cow::Owned(buf)
                     }
                     _ => return Err(self.bad(at, "unknown array encoding")),
                 };
                 let v = match t {
-                    b'd' => Prop::Floats(raw.as_chunks::<8>().0.iter().map(|c| f64::from_le_bytes(*c)).collect()),
-                    b'f' => Prop::Floats(raw.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c) as f64).collect()),
-                    b'l' => Prop::Ints(raw.as_chunks::<8>().0.iter().map(|c| i64::from_le_bytes(*c)).collect()),
-                    b'i' => Prop::Ints(raw.as_chunks::<4>().0.iter().map(|c| i32::from_le_bytes(*c) as i64).collect()),
+                    b'd' => Prop::Floats(
+                        raw.as_chunks::<8>()
+                            .0
+                            .iter()
+                            .map(|c| f64::from_le_bytes(*c))
+                            .collect(),
+                    ),
+                    b'f' => Prop::Floats(
+                        raw.as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|c| f32::from_le_bytes(*c) as f64)
+                            .collect(),
+                    ),
+                    b'l' => Prop::Ints(
+                        raw.as_chunks::<8>()
+                            .0
+                            .iter()
+                            .map(|c| i64::from_le_bytes(*c))
+                            .collect(),
+                    ),
+                    b'i' => Prop::Ints(
+                        raw.as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|c| i32::from_le_bytes(*c) as i64)
+                            .collect(),
+                    ),
                     _ => Prop::Ints(raw.iter().map(|&b| b as i64).collect()),
                 };
                 (v, at + 12 + clen as usize)
@@ -258,7 +340,11 @@ fn parse_binary(d: &[u8]) -> Result<(u32, Vec<Node>), FmtError> {
     }
     let version = u32::from_le_bytes([d[23], d[24], d[25], d[26]]);
     check_version(version)?;
-    let mut b = Bin { d, wide: version >= 7500, elements: 0 };
+    let mut b = Bin {
+        d,
+        wide: version >= 7500,
+        elements: 0,
+    };
     let mut nodes = Vec::new();
     b.nodes(27, d.len(), 0, &mut nodes)?;
     Ok((version, nodes))
@@ -297,7 +383,11 @@ struct Ascii<'a> {
 
 impl<'a> Ascii<'a> {
     fn bad(&self, what: &str) -> FmtError {
-        let line = self.s.as_bytes()[..self.pos.min(self.s.len())].iter().filter(|&&c| c == b'\n').count() + 1;
+        let line = self.s.as_bytes()[..self.pos.min(self.s.len())]
+            .iter()
+            .filter(|&&c| c == b'\n')
+            .count()
+            + 1;
         FmtError::Parse(format!("FBX ASCII line {line}: {what}"))
     }
 
@@ -315,7 +405,9 @@ impl<'a> Ascii<'a> {
             }
             break;
         }
-        let Some(&c) = b.get(self.pos) else { return Ok(None) };
+        let Some(&c) = b.get(self.pos) else {
+            return Ok(None);
+        };
         let start = self.pos;
         self.pos += 1;
         Ok(Some(match c {
@@ -323,13 +415,18 @@ impl<'a> Ascii<'a> {
             b'{' => Tok::Open,
             b'}' => Tok::Close,
             b'"' => {
-                let len = self.s[self.pos..].find('"').ok_or_else(|| self.bad("unterminated string"))?;
+                let len = self.s[self.pos..]
+                    .find('"')
+                    .ok_or_else(|| self.bad("unterminated string"))?;
                 let v = &self.s[self.pos..self.pos + len];
                 self.pos += len + 1;
                 Tok::Str(v)
             }
             _ => {
-                while self.pos < b.len() && !matches!(b[self.pos], b',' | b'{' | b'}' | b'"' | b':' | b';') && !b[self.pos].is_ascii_whitespace() {
+                while self.pos < b.len()
+                    && !matches!(b[self.pos], b',' | b'{' | b'}' | b'"' | b':' | b';')
+                    && !b[self.pos].is_ascii_whitespace()
+                {
                     self.pos += 1;
                 }
                 let w = &self.s[start..self.pos];
@@ -405,7 +502,9 @@ impl<'a> Ascii<'a> {
             if array {
                 self.elements += 1;
                 if self.elements > MAX_ELEMENTS {
-                    return Err(FmtError::TooLarge(format!("FBX arrays hold more than {MAX_ELEMENTS} elements")));
+                    return Err(FmtError::TooLarge(format!(
+                        "FBX arrays hold more than {MAX_ELEMENTS} elements"
+                    )));
                 }
                 if self.elements.is_multiple_of(1 << 20) {
                     ctx.check_deadline()?;
@@ -421,7 +520,11 @@ impl<'a> Ascii<'a> {
         if let [Prop::Str(s)] = &props[..]
             && s.starts_with('*')
         {
-            let vals = children.iter_mut().find(|c| c.name == "a").map(|a| std::mem::take(&mut a.props)).unwrap_or_default();
+            let vals = children
+                .iter_mut()
+                .find(|c| c.name == "a")
+                .map(|a| std::mem::take(&mut a.props))
+                .unwrap_or_default();
             let arr = if vals.iter().all(|v| matches!(v, Prop::Int(_))) {
                 Prop::Ints(vals.iter().filter_map(Prop::i64).collect())
             } else {
@@ -430,13 +533,22 @@ impl<'a> Ascii<'a> {
             props = vec![arr];
             children.clear();
         }
-        Ok(Node { name: name.to_string(), props, children })
+        Ok(Node {
+            name: name.to_string(),
+            props,
+            children,
+        })
     }
 }
 
 fn parse_ascii(d: &[u8], ctx: &Ctx) -> Result<(u32, Vec<Node>), FmtError> {
     let s = String::from_utf8_lossy(d);
-    let mut a = Ascii { s: &s, pos: 0, peeked: None, elements: 0 };
+    let mut a = Ascii {
+        s: &s,
+        pos: 0,
+        peeked: None,
+        elements: 0,
+    };
     let nodes = a.nodes(0, false, ctx)?;
     let version = find(&nodes, "FBXHeaderExtension")
         .and_then(|h| h.child("FBXVersion"))
@@ -445,7 +557,10 @@ fn parse_ascii(d: &[u8], ctx: &Ctx) -> Result<(u32, Vec<Node>), FmtError> {
         .or_else(|| {
             // `; FBX 7.4.0 project file`
             let l = s.lines().find(|l| l.starts_with("; FBX "))?;
-            let mut it = l[6..].split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).map(|p| p.parse::<u32>().ok());
+            let mut it = l[6..]
+                .split(|c: char| !c.is_ascii_digit())
+                .filter(|p| !p.is_empty())
+                .map(|p| p.parse::<u32>().ok());
             Some(it.next()?? * 1000 + it.next()?? * 100)
         })
         .ok_or_else(|| FmtError::Parse("FBX ASCII: no FBXHeaderExtension/FBXVersion".into()))?;
@@ -458,7 +573,13 @@ fn parse_ascii(d: &[u8], ctx: &Ctx) -> Result<(u32, Vec<Node>), FmtError> {
 /// `P: "Name", "Type", "Label", "Flags", values...` of a `Properties70` block.
 fn props70(n: &Node) -> HashMap<&str, &[Prop]> {
     n.child("Properties70")
-        .map(|p| p.children.iter().filter(|c| c.name == "P").filter_map(|c| Some((c.prop(0)?.str()?, c.props.get(4..).unwrap_or(&[])))).collect())
+        .map(|p| {
+            p.children
+                .iter()
+                .filter(|c| c.name == "P")
+                .filter_map(|c| Some((c.prop(0)?.str()?, c.props.get(4..).unwrap_or(&[]))))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -514,8 +635,19 @@ fn neg(v: [f64; 3]) -> [f64; 3] {
 fn local_transform(p: &HashMap<&str, &[Prop]>) -> Mat4 {
     let z = [0.0; 3];
     let active = scalar(p, "RotationActive").unwrap_or(0.0) != 0.0;
-    let order = if active { scalar(p, "RotationOrder").unwrap_or(0.0) as i64 } else { 0 };
-    let (pre, post) = if active { (euler(vec3(p, "PreRotation", z), 0), euler(vec3(p, "PostRotation", z), 0)) } else { (IDENTITY, IDENTITY) };
+    let order = if active {
+        scalar(p, "RotationOrder").unwrap_or(0.0) as i64
+    } else {
+        0
+    };
+    let (pre, post) = if active {
+        (
+            euler(vec3(p, "PreRotation", z), 0),
+            euler(vec3(p, "PostRotation", z), 0),
+        )
+    } else {
+        (IDENTITY, IDENTITY)
+    };
     let rp = vec3(p, "RotationPivot", z);
     let sp = vec3(p, "ScalingPivot", z);
     let chain = [
@@ -558,7 +690,11 @@ struct Material {
 }
 
 fn material_color(p: &HashMap<&str, &[Prop]>) -> Option<[f32; 4]> {
-    let c = if p.contains_key("DiffuseColor") { vec3(p, "DiffuseColor", [f64::NAN; 3]) } else { vec3(p, "Diffuse", [f64::NAN; 3]) };
+    let c = if p.contains_key("DiffuseColor") {
+        vec3(p, "DiffuseColor", [f64::NAN; 3])
+    } else {
+        vec3(p, "Diffuse", [f64::NAN; 3])
+    };
     if c.iter().any(|v| v.is_nan()) {
         return None;
     }
@@ -576,13 +712,27 @@ fn axis_system(gs: &HashMap<&str, &[Prop]>) -> (Mat4, Up, Value) {
     let (coord, coord_s) = (get("CoordAxis", 0), get("CoordAxisSign", 1));
     let sign = |s: i64| if s < 0 { -1.0 } else { 1.0 };
     let ok = |a: i64| (0..3).contains(&a);
-    let label = |a: i64, s: i64| format!("{}{}", if s < 0 { "-" } else { "+" }, ["X", "Y", "Z"].get(a as usize).unwrap_or(&"?"));
+    let label = |a: i64, s: i64| {
+        format!(
+            "{}{}",
+            if s < 0 { "-" } else { "+" },
+            ["X", "Y", "Z"].get(a as usize).unwrap_or(&"?")
+        )
+    };
     let desc = json!({"up": label(up, up_s), "front": label(front, front_s), "coord": label(coord, coord_s)});
     if !(ok(up) && ok(front) && ok(coord)) || up == front || up == coord || front == coord {
-        return (axis_matrix(1, 1.0, 2, 1.0, 0, 1.0), Up::Y, json!({"note": "invalid axis system; Y-up assumed", "given": desc}));
+        return (
+            axis_matrix(1, 1.0, 2, 1.0, 0, 1.0),
+            Up::Y,
+            json!({"note": "invalid axis system; Y-up assumed", "given": desc}),
+        );
     }
     let m = axis_matrix(up, sign(up_s), front, sign(front_s), coord, sign(coord_s));
-    let handed = if import::det3(&m) < 0.0 { "left" } else { "right" };
+    let handed = if import::det3(&m) < 0.0 {
+        "left"
+    } else {
+        "right"
+    };
     let upv = [Up::X, Up::Y, Up::Z][up as usize];
     let mut desc = desc;
     desc["handedness"] = json!(handed);
@@ -622,20 +772,35 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
     let data = import::read_maybe_gz(path)?;
     let binary = data.starts_with(MAGIC);
     if !binary && sniff(&data[..data.len().min(8192)]) == 0 {
-        return Err(FmtError::Parse("not an FBX file (no binary magic, no FBXHeaderExtension)".into()));
+        return Err(FmtError::Parse(
+            "not an FBX file (no binary magic, no FBXHeaderExtension)".into(),
+        ));
     }
-    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if binary { parse_binary(&data) } else { parse_ascii(&data, ctx) }))
-        .map_err(|_| FmtError::Parse("FBX reader failed on malformed input".into()))?;
+    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if binary {
+            parse_binary(&data)
+        } else {
+            parse_ascii(&data, ctx)
+        }
+    }))
+    .map_err(|_| FmtError::Parse("FBX reader failed on malformed input".into()))?;
     let (version, top) = parsed?;
     drop(data);
     build(version, binary, &top, ctx)
 }
 
-fn build(version: u32, binary: bool, top: &[Node], ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtError> {
+fn build(
+    version: u32,
+    binary: bool,
+    top: &[Node],
+    ctx: &Ctx,
+) -> Result<(Scene, Map<String, Value>), FmtError> {
     let gs_node = find(top, "GlobalSettings");
     let gs = gs_node.map(props70).unwrap_or_default();
     let (axes, up, axis_desc) = axis_system(&gs);
-    let cm_per_unit = scalar(&gs, "UnitScaleFactor").filter(|v| *v > 0.0).unwrap_or(1.0);
+    let cm_per_unit = scalar(&gs, "UnitScaleFactor")
+        .filter(|v| *v > 0.0)
+        .unwrap_or(1.0);
 
     let mut models: HashMap<i64, Model> = HashMap::new();
     let mut model_order = Vec::new();
@@ -651,7 +816,9 @@ fn build(version: u32, binary: bool, top: &[Node], ctx: &Ctx) -> Result<(Scene, 
         if i.is_multiple_of(1024) {
             ctx.check_deadline()?;
         }
-        let Some(id) = o.prop(0).and_then(Prop::i64) else { continue };
+        let Some(id) = o.prop(0).and_then(Prop::i64) else {
+            continue;
+        };
         let name = obj_name(o.prop(1).and_then(Prop::str).unwrap_or("")).to_string();
         let class = o.prop(2).and_then(Prop::str).unwrap_or("").to_string();
         match o.name.as_str() {
@@ -664,7 +831,21 @@ fn build(version: u32, binary: bool, top: &[Node], ctx: &Ctx) -> Result<(Scene, 
             "Model" => {
                 let p = props70(o);
                 *kinds.entry(class.clone()).or_default() += 1;
-                if models.insert(id, Model { name, kind: class, local: local_transform(&p), geo: geometric_transform(&p), parent: None, geoms: Vec::new(), mats: Vec::new() }).is_none() {
+                if models
+                    .insert(
+                        id,
+                        Model {
+                            name,
+                            kind: class,
+                            local: local_transform(&p),
+                            geo: geometric_transform(&p),
+                            parent: None,
+                            geoms: Vec::new(),
+                            mats: Vec::new(),
+                        },
+                    )
+                    .is_none()
+                {
                     model_order.push(id);
                 }
             }
@@ -687,10 +868,15 @@ fn build(version: u32, binary: bool, top: &[Node], ctx: &Ctx) -> Result<(Scene, 
             if c.prop(0).and_then(Prop::str) != Some("OO") {
                 continue;
             }
-            let (Some(child), Some(parent)) = (c.prop(1).and_then(Prop::i64), c.prop(2).and_then(Prop::i64)) else { continue };
+            let (Some(child), Some(parent)) =
+                (c.prop(1).and_then(Prop::i64), c.prop(2).and_then(Prop::i64))
+            else {
+                continue;
+            };
             let parent_is_model = models.contains_key(&parent);
             if models.contains_key(&child) {
-                if parent_is_model && parent != child
+                if parent_is_model
+                    && parent != child
                     && let Some(m) = models.get_mut(&child)
                 {
                     m.parent = Some(parent);
@@ -739,14 +925,31 @@ fn build(version: u32, binary: bool, top: &[Node], ctx: &Ctx) -> Result<(Scene, 
             ctx.check_deadline()?;
             let full = import::mul(&axes, &import::mul(&world[&id], &m.geo));
             let flip = import::det3(&full) < 0.0;
-            let verts = g.child("Vertices").and_then(Node::floats).unwrap_or_default();
+            let verts = g
+                .child("Vertices")
+                .and_then(Node::floats)
+                .unwrap_or_default();
             let nverts = verts.len() / 3;
-            let pos: Vec<[f64; 3]> = verts.as_chunks::<3>().0.iter().map(|v| import::apply(&full, *v)).collect();
-            let index = g.child("PolygonVertexIndex").and_then(Node::ints).unwrap_or_default();
+            let pos: Vec<[f64; 3]> = verts
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|v| import::apply(&full, *v))
+                .collect();
+            let index = g
+                .child("PolygonVertexIndex")
+                .and_then(Node::ints)
+                .unwrap_or_default();
             // Material slot per polygon.
             let lem = g.child("LayerElementMaterial");
-            let by_poly = lem.and_then(|l| l.child("MappingInformationType")).and_then(|n| n.prop(0)?.str()) == Some("ByPolygon");
-            let slots = lem.and_then(|l| l.child("Materials")).and_then(Node::ints).unwrap_or_default();
+            let by_poly = lem
+                .and_then(|l| l.child("MappingInformationType"))
+                .and_then(|n| n.prop(0)?.str())
+                == Some("ByPolygon");
+            let slots = lem
+                .and_then(|l| l.child("Materials"))
+                .and_then(Node::ints)
+                .unwrap_or_default();
             let mut groups: BTreeMap<i64, Vec<[u32; 3]>> = BTreeMap::new();
             let mut face: Vec<u32> = Vec::new();
             let mut poly = 0usize;
@@ -754,7 +957,11 @@ fn build(version: u32, binary: bool, top: &[Node], ctx: &Ctx) -> Result<(Scene, 
                 let (i, last) = if v < 0 { (!v, true) } else { (v, false) };
                 face.push(u32::try_from(i).unwrap_or(u32::MAX));
                 if last {
-                    let slot = if by_poly { slots.get(poly).copied().unwrap_or(0) } else { slots.first().copied().unwrap_or(0) };
+                    let slot = if by_poly {
+                        slots.get(poly).copied().unwrap_or(0)
+                    } else {
+                        slots.first().copied().unwrap_or(0)
+                    };
                     import::fan(&face, nverts, groups.entry(slot).or_default());
                     face.clear();
                     poly += 1;
@@ -767,7 +974,10 @@ fn build(version: u32, binary: bool, top: &[Node], ctx: &Ctx) -> Result<(Scene, 
             let split = groups.len() > 1;
             let mut remap = vec![u32::MAX; nverts];
             for (slot, mut tris) in groups {
-                let mat = usize::try_from(slot).ok().and_then(|s| m.mats.get(s)).and_then(|mid| materials.get(mid));
+                let mat = usize::try_from(slot)
+                    .ok()
+                    .and_then(|s| m.mats.get(s))
+                    .and_then(|mid| materials.get(mid));
                 let mut positions = Vec::new();
                 for t in &mut tris {
                     for i in t.iter_mut() {
@@ -785,32 +995,51 @@ fn build(version: u32, binary: bool, top: &[Node], ctx: &Ctx) -> Result<(Scene, 
                 remap.fill(u32::MAX);
                 out_vertices += positions.len();
                 if out_vertices > MAX_OUT_VERTICES {
-                    return Err(FmtError::TooLarge(format!("placed meshes exceed {MAX_OUT_VERTICES} vertices")));
+                    return Err(FmtError::TooLarge(format!(
+                        "placed meshes exceed {MAX_OUT_VERTICES} vertices"
+                    )));
                 }
                 let name = match (split, mat) {
                     (true, Some(mt)) => format!("{}/{}", m.name, mt.name),
                     (true, None) => format!("{}/slot{slot}", m.name),
                     _ => m.name.clone(),
                 };
-                parts.push(Part { name, positions, triangles: tris, color: mat.and_then(|mt| mt.color), material: mat.map(|mt| mt.name.clone()) });
+                parts.push(Part {
+                    name,
+                    positions,
+                    triangles: tris,
+                    color: mat.and_then(|mt| mt.color),
+                    material: mat.map(|mt| mt.name.clone()),
+                });
             }
         }
     }
 
-    let mut scene = Scene { parts, units: "unitless" };
+    let mut scene = Scene {
+        parts,
+        units: "unitless",
+    };
     let (units, k) = import::scene_unit(cm_per_unit * 0.01);
     scene.units = units;
     import::scale_scene(&mut scene, k);
 
     let mut meta = Map::new();
     meta.insert("fbx_version".into(), json!(version));
-    meta.insert("encoding".into(), json!(if binary { "binary" } else { "ascii" }));
+    meta.insert(
+        "encoding".into(),
+        json!(if binary { "binary" } else { "ascii" }),
+    );
     let header = find(top, "FBXHeaderExtension");
-    let creator = find(top, "Creator").or_else(|| header.and_then(|h| h.child("Creator"))).and_then(|c| c.prop(0)?.str());
+    let creator = find(top, "Creator")
+        .or_else(|| header.and_then(|h| h.child("Creator")))
+        .and_then(|c| c.prop(0)?.str());
     if let Some(c) = creator {
         meta.insert("creator".into(), json!(c));
     }
-    meta.insert("up_axis".into(), json!(format!("{} (converted to Z-up)", up.label())));
+    meta.insert(
+        "up_axis".into(),
+        json!(format!("{} (converted to Z-up)", up.label())),
+    );
     meta.insert("axis_system".into(), axis_desc);
     meta.insert(
         "unit".into(),
@@ -854,10 +1083,17 @@ fn build(version: u32, binary: bool, top: &[Node], ctx: &Ctx) -> Result<(Scene, 
     let mut skipped = Vec::new();
     for (class, n) in &geometry_classes {
         if class != "Mesh" {
-            skipped.push(format!("{n} {} geometry (not a polygon mesh)", if class.is_empty() { "untyped" } else { class }));
+            skipped.push(format!(
+                "{n} {} geometry (not a polygon mesh)",
+                if class.is_empty() { "untyped" } else { class }
+            ));
         }
     }
-    for (kind, what) in [("Camera", "cameras"), ("Light", "lights"), ("LimbNode", "skeleton bones")] {
+    for (kind, what) in [
+        ("Camera", "cameras"),
+        ("Light", "lights"),
+        ("LimbNode", "skeleton bones"),
+    ] {
         if let Some(n) = kinds.get(kind) {
             skipped.push(format!("{n} {what}"));
         }
@@ -885,9 +1121,19 @@ mod tests {
     fn ascii_arrays_and_names() {
         let ctx = Ctx::new(std::env::temp_dir(), std::time::Duration::from_secs(10)).unwrap();
         let src = "; FBX 7.4.0 project file\nA: 1, \"x\" { V: *3 { a: 1,2.5,-3 } ; c\n I: *2 {\n a: 4,-5\n} T: Y }\n";
-        let n = Ascii { s: src, pos: 0, peeked: None, elements: 0 }.nodes(0, false, &ctx).unwrap();
+        let n = Ascii {
+            s: src,
+            pos: 0,
+            peeked: None,
+            elements: 0,
+        }
+        .nodes(0, false, &ctx)
+        .unwrap();
         assert_eq!(n[0].props.len(), 2);
-        assert_eq!(&*n[0].child("V").unwrap().floats().unwrap(), &[1.0, 2.5, -3.0]);
+        assert_eq!(
+            &*n[0].child("V").unwrap().floats().unwrap(),
+            &[1.0, 2.5, -3.0]
+        );
         assert_eq!(&*n[0].child("I").unwrap().ints().unwrap(), &[4, -5]);
         assert_eq!(n[0].child("T").unwrap().prop(0).unwrap().str(), Some("Y"));
         assert_eq!(obj_name("Geometry::Cube"), "Cube");
@@ -901,7 +1147,10 @@ mod tests {
         let p = import::apply(&m, [0.0, 1.0, 0.0]);
         assert!((p[2] - 1.0).abs() < 1e-12, "{p:?}");
         let y_up = axis_matrix(1, 1.0, 2, 1.0, 0, 1.0);
-        assert_eq!(import::apply(&y_up, [1.0, 2.0, 3.0]), Up::Y.to_z_up([1.0, 2.0, 3.0]));
+        assert_eq!(
+            import::apply(&y_up, [1.0, 2.0, 3.0]),
+            Up::Y.to_z_up([1.0, 2.0, 3.0])
+        );
         let max = axis_matrix(2, 1.0, 1, -1.0, 0, 1.0);
         assert_eq!(import::apply(&max, [1.0, 2.0, 3.0]), [1.0, 2.0, 3.0]);
     }

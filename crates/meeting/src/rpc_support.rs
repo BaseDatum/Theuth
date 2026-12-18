@@ -1,7 +1,7 @@
 use crate as meeting;
 use jsonrpsee::{Extensions, core::RpcResult, types::ErrorObjectOwned};
 use kameo::actor::ActorRef;
-use rpc_core::{lookup, NOT_RUNNING};
+use rpc_core::{NOT_RUNNING, lookup};
 
 /// The meeting actor; absent when `meeting.enabled: false`, off macOS, or the plugin is not loaded.
 pub fn meeting() -> RpcResult<ActorRef<meeting::Meeting>> {

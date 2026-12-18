@@ -8,14 +8,18 @@
 
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, GetLastError};
+use windows_sys::Win32::Foundation::{
+    ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, GetLastError,
+};
 use windows_sys::Win32::System::EventLog::{
-    EVT_HANDLE, EVT_VARIANT, EvtChannelConfigEnabled, EvtClose, EvtGetChannelConfigProperty, EvtNext,
-    EvtOpenChannelConfig, EvtQuery, EvtQueryChannelPath, EvtQueryForwardDirection, EvtQueryReverseDirection,
-    EvtRender, EvtRenderEventXml,
+    EVT_HANDLE, EVT_VARIANT, EvtChannelConfigEnabled, EvtClose, EvtGetChannelConfigProperty,
+    EvtNext, EvtOpenChannelConfig, EvtQuery, EvtQueryChannelPath, EvtQueryForwardDirection,
+    EvtQueryReverseDirection, EvtRender, EvtRenderEventXml,
 };
 
-use super::etw::{DnsClientParser, EV_QUERY_COMPLETED, EV_SERVER_RESPONSE, XmlEvent, records_from_xml};
+use super::etw::{
+    DnsClientParser, EV_QUERY_COMPLETED, EV_SERVER_RESPONSE, XmlEvent, records_from_xml,
+};
 use super::proc::ProcTable;
 use crate::observe::DnsSource;
 use crate::types::DnsEvent;
@@ -114,7 +118,11 @@ impl DnsClientLog {
     }
 
     /// Parse `evs` with `parser`, naming each query's process.
-    fn to_events(procs: &mut ProcTable, parser: &mut DnsClientParser, evs: Vec<XmlEvent>) -> Vec<DnsEvent> {
+    fn to_events(
+        procs: &mut ProcTable,
+        parser: &mut DnsClientParser,
+        evs: Vec<XmlEvent>,
+    ) -> Vec<DnsEvent> {
         let mut out = Vec::new();
         let mut refreshed = false;
         for e in evs {
@@ -179,7 +187,11 @@ impl DnsSource for DnsClientLog {
              TimeCreated[timediff(@SystemTime) <= {ms}]]]"
         );
         let evs = query(&q, false, usize::MAX)?;
-        Ok(Self::to_events(&mut self.procs, &mut DnsClientParser::default(), evs))
+        Ok(Self::to_events(
+            &mut self.procs,
+            &mut DnsClientParser::default(),
+            evs,
+        ))
     }
 
     fn blind_spots(&self) -> Vec<String> {
@@ -222,13 +234,20 @@ fn newest_record_id() -> anyhow::Result<Option<u64>> {
 fn query(xpath: &str, newest_first: bool, max: usize) -> anyhow::Result<Vec<XmlEvent>> {
     let path = wide(CHANNEL);
     let q = wide(xpath);
-    let dir = if newest_first { EvtQueryReverseDirection } else { EvtQueryForwardDirection };
+    let dir = if newest_first {
+        EvtQueryReverseDirection
+    } else {
+        EvtQueryForwardDirection
+    };
     // SAFETY: both strings are NUL-terminated and outlive the call.
     let rs = unsafe { EvtQuery(0, path.as_ptr(), q.as_ptr(), EvtQueryChannelPath | dir) };
     if rs == 0 {
         // SAFETY: plain FFI call.
         let err = unsafe { GetLastError() };
-        anyhow::bail!("EvtQuery failed: {}", std::io::Error::from_raw_os_error(err as i32));
+        anyhow::bail!(
+            "EvtQuery failed: {}",
+            std::io::Error::from_raw_os_error(err as i32)
+        );
     }
     let _rs = Handle(rs);
     let mut out = Vec::new();
@@ -237,16 +256,31 @@ fn query(xpath: &str, newest_first: bool, max: usize) -> anyhow::Result<Vec<XmlE
         let mut handles = [0isize; 64];
         let mut returned = 0u32;
         // SAFETY: `handles` has room for the 64 we ask for.
-        let ok = unsafe { EvtNext(rs, handles.len() as u32, handles.as_mut_ptr(), 1000, 0, &mut returned) };
+        let ok = unsafe {
+            EvtNext(
+                rs,
+                handles.len() as u32,
+                handles.as_mut_ptr(),
+                1000,
+                0,
+                &mut returned,
+            )
+        };
         if ok == 0 {
             // SAFETY: plain FFI call.
             let err = unsafe { GetLastError() };
             if err == ERROR_NO_MORE_ITEMS {
                 break;
             }
-            anyhow::bail!("EvtNext failed: {}", std::io::Error::from_raw_os_error(err as i32));
+            anyhow::bail!(
+                "EvtNext failed: {}",
+                std::io::Error::from_raw_os_error(err as i32)
+            );
         }
-        let got: Vec<Handle> = handles[..returned as usize].iter().map(|h| Handle(*h)).collect();
+        let got: Vec<Handle> = handles[..returned as usize]
+            .iter()
+            .map(|h| Handle(*h))
+            .collect();
         for h in &got {
             if out.len() >= max {
                 break 'outer;
@@ -266,7 +300,15 @@ fn render(ev: EVT_HANDLE, buf: &mut Vec<u16>) -> Option<String> {
         let mut count = 0u32;
         // SAFETY: `buf` is writable for the byte size passed.
         let ok = unsafe {
-            EvtRender(0, ev, EvtRenderEventXml, (buf.len() * 2) as u32, buf.as_mut_ptr().cast(), &mut used, &mut count)
+            EvtRender(
+                0,
+                ev,
+                EvtRenderEventXml,
+                (buf.len() * 2) as u32,
+                buf.as_mut_ptr().cast(),
+                &mut used,
+                &mut count,
+            )
         };
         if ok != 0 {
             let chars = (used as usize / 2).min(buf.len());

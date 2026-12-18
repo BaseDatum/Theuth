@@ -40,7 +40,14 @@ pub(crate) fn decode(b: &[u8]) -> Result<DynamicImage, String> {
     if b.len() < 32 || be(b, 0) != 0x59a6_6a95 {
         return Err("not a Sun raster".into());
     }
-    let (w, h, depth, ty, maptype, maplen) = (be(b, 4), be(b, 8), be(b, 12), be(b, 20), be(b, 24), be(b, 28));
+    let (w, h, depth, ty, maptype, maplen) = (
+        be(b, 4),
+        be(b, 8),
+        be(b, 12),
+        be(b, 20),
+        be(b, 24),
+        be(b, 28),
+    );
     if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
         return Err(format!("bad size {w}\u{d7}{h}"));
     }
@@ -53,17 +60,26 @@ pub(crate) fn decode(b: &[u8]) -> Result<DynamicImage, String> {
     if ty > 3 {
         return Err(format!("unsupported type {ty}"));
     }
-    let map_end = 32usize.checked_add(maplen as usize).filter(|e| *e <= b.len()).ok_or("truncated colour map")?;
+    let map_end = 32usize
+        .checked_add(maplen as usize)
+        .filter(|e| *e <= b.len())
+        .ok_or("truncated colour map")?;
     let map = &b[32..map_end];
     let palette: Option<Vec<[u8; 3]>> = (maptype == 1 && maplen >= 3).then(|| {
         let n = map.len() / 3;
-        (0..n).map(|i| [map[i], map[n + i], map[2 * n + i]]).collect()
+        (0..n)
+            .map(|i| [map[i], map[n + i], map[2 * n + i]])
+            .collect()
     });
     let row_bytes = (w as usize * depth as usize).div_ceil(8);
     let stride = row_bytes + (row_bytes & 1);
     let want = stride * h as usize;
     let data = &b[map_end..];
-    let px: Vec<u8> = if ty == 2 { unrle(data, want) } else { data[..data.len().min(want)].to_vec() };
+    let px: Vec<u8> = if ty == 2 {
+        unrle(data, want)
+    } else {
+        data[..data.len().min(want)].to_vec()
+    };
     if px.len() < want {
         return Err("truncated pixel data".into());
     }
@@ -81,13 +97,19 @@ pub(crate) fn decode(b: &[u8]) -> Result<DynamicImage, String> {
             };
             image::Rgb(pal.get(usize::from(i)).copied().unwrap_or([0, 0, 0]))
         })),
-        (8, None) => DynamicImage::ImageLuma8(GrayImage::from_fn(w, h, |x, y| image::Luma([row(y)[x as usize]]))),
+        (8, None) => DynamicImage::ImageLuma8(GrayImage::from_fn(w, h, |x, y| {
+            image::Luma([row(y)[x as usize]])
+        })),
         _ => {
             let n = depth as usize / 8;
             let skip = if n == 4 { 1 } else { 0 };
             DynamicImage::ImageRgb8(RgbImage::from_fn(w, h, |x, y| {
                 let p = &row(y)[x as usize * n + skip..x as usize * n + n];
-                if ty == 3 { image::Rgb([p[0], p[1], p[2]]) } else { image::Rgb([p[2], p[1], p[0]]) }
+                if ty == 3 {
+                    image::Rgb([p[0], p[1], p[2]])
+                } else {
+                    image::Rgb([p[2], p[1], p[0]])
+                }
             }))
         }
     })

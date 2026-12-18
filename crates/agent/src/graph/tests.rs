@@ -1272,7 +1272,10 @@ fn stream_kind_maps_to_stream_node() {
     assert!(model.stream(desk.id, s2, "s2", "anthropic/claude", NOW + 10));
     let inserted = model.nodes.get(&s2.to_string()).expect("s2 inserted");
     assert_eq!(inserted.kind, GraphNodeKind::Stream);
-    assert_eq!(inserted.parent.as_deref(), Some(desk.id.to_string().as_str()));
+    assert_eq!(
+        inserted.parent.as_deref(),
+        Some(desk.id.to_string().as_str())
+    );
     assert_eq!(inserted.name.as_deref(), Some("s2"));
     assert_eq!(inserted.title, "s2");
     assert_eq!(inserted.model, "anthropic/claude");

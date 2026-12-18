@@ -138,8 +138,15 @@ pub(super) static FENCE: LazyLock<markdown::FenceHook> = LazyLock::new(|| Arc::n
 /// from context (48 §2.2) is a collapsed `⊘` card over the original — the
 /// archive stays readable (Ctrl+O), nothing re-enters the model's frame.
 /// Attachment occurrences are listed by name, removed ones marked.
-pub(crate) fn from_history(h: HistoryEntry, opts: &markdown::Options, registry: &mut Registry) -> Vec<Entry> {
-    let h = match registry.history_entry(h, opts) { Ok(entries) => return entries, Err(row) => row };
+pub(crate) fn from_history(
+    h: HistoryEntry,
+    opts: &markdown::Options,
+    registry: &mut Registry,
+) -> Vec<Entry> {
+    let h = match registry.history_entry(h, opts) {
+        Ok(entries) => return entries,
+        Err(row) => row,
+    };
     let removed = |c: &Option<ContextEntry>| c.as_ref().is_some_and(|c| c.removed);
     match h {
         // A consultation note (52 §6) is harness-authored, never `◆ you`:
@@ -172,8 +179,19 @@ pub(crate) fn from_history(h: HistoryEntry, opts: &markdown::Options, registry: 
             // `user_entries` always drew: no id, no controls.
             // 199: a message's receiving placeholders follow its card as file lines.
             let files = crate::components::files::placeholders(&text);
-            let projection = registry.wrapper(Wrapper { tag: "user", open: "", body: &text, sender: None,
-                origin: peer.as_ref().map(|origin| WrapperOrigin { id: origin.id, from: &origin.from, reply_to: origin.reply_to, full: origin.contact_mode == Some(agent::ShareMode::Full) }), live: false });
+            let projection = registry.wrapper(Wrapper {
+                tag: "user",
+                open: "",
+                body: &text,
+                sender: None,
+                origin: peer.as_ref().map(|origin| WrapperOrigin {
+                    id: origin.id,
+                    from: &origin.from,
+                    reply_to: origin.reply_to,
+                    full: origin.contact_mode == Some(agent::ShareMode::Full),
+                }),
+                live: false,
+            });
             let mut out = match projection {
                 Some(WrapperView::Card { kind, title, body }) => vec![card(kind, title, &body)],
                 Some(WrapperView::Hidden) => Vec::new(),
@@ -257,7 +275,9 @@ pub(crate) fn from_history(h: HistoryEntry, opts: &markdown::Options, registry: 
         }
         // Never model content: shown, never reasoned over (48 §3.3 has nothing to remove).
         // 199 D17: an ended share's file notice is its labelled file line, never the markup.
-        HistoryEntry::Error { text, .. } => vec![crate::components::files::ended(&text).unwrap_or_else(|| Entry::Error(text))],
+        HistoryEntry::Error { text, .. } => {
+            vec![crate::components::files::ended(&text).unwrap_or_else(|| Entry::Error(text))]
+        }
         // 109 §8.2: the dropped partial, greyed as an info line under its divider.
         HistoryEntry::Interrupted { text, .. } => vec![
             Entry::Divider("interrupted — resuming".to_owned()),

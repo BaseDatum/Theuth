@@ -2,8 +2,8 @@
 //! document properties, content type for .potx/.ppsx).
 
 use ppt_rs::{
-    BulletPoint, ChartBuilder, ChartSeries, ChartType, Image, Shape, ShapeType, SlideContent, SlideLayout, Table,
-    create_pptx_with_content,
+    BulletPoint, ChartBuilder, ChartSeries, ChartType, Image, Shape, ShapeType, SlideContent,
+    SlideLayout, Table, create_pptx_with_content,
 };
 
 use formats::FmtError;
@@ -28,7 +28,9 @@ fn chart_type(kind: &str, warn: &mut Vec<String>) -> ChartType {
         "area" => ChartType::Area,
         "stacked_column" => ChartType::BarStacked,
         other => {
-            warn.push(format!("chart type `{other}` unknown; column used (column, bar, line, pie, doughnut, area)"));
+            warn.push(format!(
+                "chart type `{other}` unknown; column used (column, bar, line, pie, doughnut, area)"
+            ));
             ChartType::Bar
         }
     }
@@ -49,7 +51,9 @@ fn slide(spec: &SlideSpec, idx: usize, warn: &mut Vec<String>) -> Result<SlideCo
     let mut c = SlideContent::new(&title);
     let kind = spec.layout.to_ascii_lowercase();
     if !spec.placeholders.is_empty() {
-        warn.push(format!("{at}: `placeholders` needs a template; written as bullets"));
+        warn.push(format!(
+            "{at}: `placeholders` needs a template; written as bullets"
+        ));
     }
     let mut body: Vec<(u32, String)> = spec.bullets.clone();
     for (k, v) in &spec.placeholders {
@@ -64,14 +68,24 @@ fn slide(spec: &SlideSpec, idx: usize, warn: &mut Vec<String>) -> Result<SlideCo
     let content_box = (457_200u32, 1_600_200u32, 8_229_600u32, 4_525_963u32);
     match kind.as_str() {
         "title" | "section" => {
-            c = c.layout(if kind == "title" { SlideLayout::CenteredTitle } else { SlideLayout::SectionHeader });
+            c = c.layout(if kind == "title" {
+                SlideLayout::CenteredTitle
+            } else {
+                SlideLayout::SectionHeader
+            });
             // These ppt-rs layouts carry no body: the subtitle and any text go in a text box under the title.
             let mut lines: Vec<String> = spec.subtitle.iter().cloned().collect();
             lines.extend(body.into_iter().map(|b| b.1));
             if !lines.is_empty() {
                 c = c.add_shape(
-                    Shape::new(ShapeType::Rectangle, 1_371_600, 3_886_200, 6_400_800, 1_143_000)
-                        .with_text(&lines.join("\n")),
+                    Shape::new(
+                        ShapeType::Rectangle,
+                        1_371_600,
+                        3_886_200,
+                        6_400_800,
+                        1_143_000,
+                    )
+                    .with_text(&lines.join("\n")),
                 );
             }
         }
@@ -90,7 +104,9 @@ fn slide(spec: &SlideSpec, idx: usize, warn: &mut Vec<String>) -> Result<SlideCo
         "image" | "chart" | "title_only" => c = c.layout(SlideLayout::TitleOnly),
         // ppt-rs renders tables only on its title-and-content layout.
         "table" => c = with_bullets(c.layout(SlideLayout::TitleAndContent), &body),
-        "bullets" | "content" | "" => c = with_bullets(c.layout(SlideLayout::TitleAndContent), &body),
+        "bullets" | "content" | "" => {
+            c = with_bullets(c.layout(SlideLayout::TitleAndContent), &body)
+        }
         other => {
             warn.push(format!(
                 "{at}: layout `{other}` is a template layout name; without a template `bullets` is used"
@@ -112,7 +128,10 @@ fn slide(spec: &SlideSpec, idx: usize, warn: &mut Vec<String>) -> Result<SlideCo
                     Some(("jpeg", _)) => "JPEG",
                     Some(("gif", _)) => "GIF",
                     _ => {
-                        warn.push(format!("{at}: image {} is not PNG/JPEG/GIF; skipped", path.display()));
+                        warn.push(format!(
+                            "{at}: image {} is not PNG/JPEG/GIF; skipped",
+                            path.display()
+                        ));
                         ""
                     }
                 };
@@ -121,8 +140,12 @@ fn slide(spec: &SlideSpec, idx: usize, warn: &mut Vec<String>) -> Result<SlideCo
                         Ok(i) => (i.width.max(1) as u64, i.height.max(1) as u64),
                         Err(_) => (4, 3),
                     };
-                    let (bx, by, bw, bh) =
-                        (content_box.0 as u64, content_box.1 as u64, content_box.2 as u64, content_box.3 as u64);
+                    let (bx, by, bw, bh) = (
+                        content_box.0 as u64,
+                        content_box.1 as u64,
+                        content_box.2 as u64,
+                        content_box.3 as u64,
+                    );
                     let (mut cx, mut cy) = (bw, bw * ih / iw);
                     if cy > bh {
                         cy = bh;
@@ -143,21 +166,35 @@ fn slide(spec: &SlideSpec, idx: usize, warn: &mut Vec<String>) -> Result<SlideCo
             let ncols = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
             let data: Vec<Vec<&str>> = rows
                 .iter()
-                .map(|r| (0..ncols).map(|i| r.get(i).map(String::as_str).unwrap_or("")).collect())
+                .map(|r| {
+                    (0..ncols)
+                        .map(|i| r.get(i).map(String::as_str).unwrap_or(""))
+                        .collect()
+                })
                 .collect();
             let w = content_box.2 / ncols as u32;
-            c = c.table(Table::from_data(data, vec![w; ncols], content_box.0, content_box.1));
+            c = c.table(Table::from_data(
+                data,
+                vec![w; ncols],
+                content_box.0,
+                content_box.1,
+            ));
         }
     }
     if let Some(ch) = &spec.chart {
-        let mut b = ChartBuilder::new(ch.title.as_deref().unwrap_or(&title), chart_type(&ch.kind, warn))
-            .categories(ch.categories.iter().map(String::as_str).collect())
-            .position(content_box.0, content_box.1)
-            .size(content_box.2, content_box.3);
+        let mut b = ChartBuilder::new(
+            ch.title.as_deref().unwrap_or(&title),
+            chart_type(&ch.kind, warn),
+        )
+        .categories(ch.categories.iter().map(String::as_str).collect())
+        .position(content_box.0, content_box.1)
+        .size(content_box.2, content_box.3);
         for (name, vals) in &ch.series {
             b = b.add_series(ChartSeries::new(name, vals.clone()));
         }
-        let chart = b.build().map_err(|e| FmtError::Args(format!("{at}.chart: {e}")))?;
+        let chart = b
+            .build()
+            .map_err(|e| FmtError::Args(format!("{at}.chart: {e}")))?;
         c = c.add_chart(chart);
     }
     if let Some(n) = &spec.notes {
@@ -179,12 +216,17 @@ pub fn create(
     for (i, s) in specs.iter().enumerate() {
         contents.push(slide(s, i, warn)?);
     }
-    let bytes = create_pptx_with_content(title, contents).map_err(|e| FmtError::Other(format!("ppt-rs: {e}")))?;
+    let bytes = create_pptx_with_content(title, contents)
+        .map_err(|e| FmtError::Other(format!("ppt-rs: {e}")))?;
     let mut p = Pkg::open(bytes)?;
     if wide {
         widen(&mut p)?;
     }
-    set_properties(&mut p, Some(title).filter(|t| !t.is_empty()), Some(author.unwrap_or("theuth")))?;
+    set_properties(
+        &mut p,
+        Some(title).filter(|t| !t.is_empty()),
+        Some(author.unwrap_or("theuth")),
+    )?;
     p.set_main_content_type(ext);
     p.finish()
 }
@@ -199,7 +241,9 @@ fn widen(p: &mut Pkg) -> Result<(), FmtError> {
     );
     p.write("ppt/presentation.xml", pres);
     for name in p.part_names() {
-        let scale = (name.starts_with("ppt/slides/") || name.starts_with("ppt/slideLayouts/") || name.starts_with("ppt/slideMasters/"))
+        let scale = (name.starts_with("ppt/slides/")
+            || name.starts_with("ppt/slideLayouts/")
+            || name.starts_with("ppt/slideMasters/"))
             && name.ends_with(".xml")
             && !name.contains("/_rels/");
         if !scale {
@@ -235,7 +279,10 @@ fn stretch(xml: &str) -> String {
             if let Some(x) = num(tag, "x") {
                 // Pictures: keep width, centre in the stretched box (needs its cx: looked up from the next ext).
                 let nx = if in_pic > 0 {
-                    let cx = pkg::elements(&xml[e..], "ext").first().and_then(|t| num(t, "cx")).unwrap_or(0);
+                    let cx = pkg::elements(&xml[e..], "ext")
+                        .first()
+                        .and_then(|t| num(t, "cx"))
+                        .unwrap_or(0);
                     pic_dx = Some(cx);
                     x * 4 / 3 + (cx * 4 / 3 - cx) / 2
                 } else {
@@ -245,16 +292,28 @@ fn stretch(xml: &str) -> String {
                 continue;
             }
         } else if (tag.starts_with("<a:chOff ") || tag.starts_with("<a:chExt "))
-            && let Some((k, v)) = num(tag, "x").map(|v| ("x", v)).or_else(|| num(tag, "cx").map(|v| ("cx", v)))
+            && let Some((k, v)) = num(tag, "x")
+                .map(|v| ("x", v))
+                .or_else(|| num(tag, "cx").map(|v| ("cx", v)))
         {
             // Group child space scales with the group.
-            out.push_str(&tag.replacen(&format!(" {k}=\"{v}\""), &format!(" {k}=\"{}\"", v * 4 / 3), 1));
+            out.push_str(&tag.replacen(
+                &format!(" {k}=\"{v}\""),
+                &format!(" {k}=\"{}\"", v * 4 / 3),
+                1,
+            ));
             continue;
-        } else if tag.starts_with("<a:ext ") && let Some(cx) = num(tag, "cx") {
+        } else if tag.starts_with("<a:ext ")
+            && let Some(cx) = num(tag, "cx")
+        {
             if in_pic > 0 && pic_dx.take().is_some() {
                 out.push_str(tag);
             } else {
-                out.push_str(&tag.replacen(&format!(" cx=\"{cx}\""), &format!(" cx=\"{}\"", cx * 4 / 3), 1));
+                out.push_str(&tag.replacen(
+                    &format!(" cx=\"{cx}\""),
+                    &format!(" cx=\"{}\"", cx * 4 / 3),
+                    1,
+                ));
             }
             continue;
         }
@@ -265,8 +324,14 @@ fn stretch(xml: &str) -> String {
 }
 
 /// Set `dc:title` / `dc:creator` in docProps/core.xml (only elements that exist or can be added).
-pub fn set_properties(p: &mut Pkg, title: Option<&str>, author: Option<&str>) -> Result<(), FmtError> {
-    let Some(mut core) = p.try_str("docProps/core.xml") else { return Ok(()) };
+pub fn set_properties(
+    p: &mut Pkg,
+    title: Option<&str>,
+    author: Option<&str>,
+) -> Result<(), FmtError> {
+    let Some(mut core) = p.try_str("docProps/core.xml") else {
+        return Ok(());
+    };
     for (q, v) in [("dc:title", title), ("dc:creator", author)] {
         let Some(v) = v else { continue };
         let el = format!("<{q}>{}</{q}>", pkg::xml_escape(v));

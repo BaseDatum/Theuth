@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 use crate::model::{Field, Loc, Sim, Stats, fmt_num, num, scalarize, scalarize_raw};
 
 fn arg_str<'a>(args: &'a Value, k: &str) -> Option<&'a str> {
-    args.get(k).and_then(Value::as_str).filter(|s| !s.is_empty())
+    args.get(k)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
 }
 
 fn bounds_json(sim: &Sim) -> Value {
@@ -58,14 +60,24 @@ pub fn overview(sim: &Sim, ctx: &Ctx) -> (Value, bool) {
         sim.times.iter().map(|&t| num(t)).collect()
     } else {
         truncated = true;
-        sim.times.iter().take(25).chain(sim.times.iter().skip(nt - 25)).map(|&t| num(t)).collect()
+        sim.times
+            .iter()
+            .take(25)
+            .chain(sim.times.iter().skip(nt - 25))
+            .map(|&t| num(t))
+            .collect()
     };
     let mut time = json!({"steps": nt, "values": shown});
     if nt > 0 {
         time["first"] = num(sim.times[0]);
         time["last"] = num(sim.times[nt - 1]);
     }
-    if sim.step_labels.iter().zip(&sim.times).any(|(l, t)| *l != format!("t={t}")) {
+    if sim
+        .step_labels
+        .iter()
+        .zip(&sim.times)
+        .any(|(l, t)| *l != format!("t={t}"))
+    {
         time["labels"] = json!(sim.step_labels.iter().take(50).collect::<Vec<_>>());
     }
     let v = json!({
@@ -134,7 +146,11 @@ pub fn inspect(sim: &Sim, ctx: &Ctx, args: &Value) -> Result<OpResult, FmtError>
                 .collect(),
         );
     }
-    Ok(OpResult { summary: v, outputs: vec![], truncated })
+    Ok(OpResult {
+        summary: v,
+        outputs: vec![],
+        truncated,
+    })
 }
 
 pub fn inspect_schema() -> Value {
@@ -180,7 +196,12 @@ fn selection(sim: &Sim, loc: Loc, args: &Value) -> Result<Option<Vec<u32>>, FmtE
         })
     };
     if let Some(ids) = args.get("ids").and_then(Value::as_array) {
-        let v: Vec<u32> = ids.iter().filter_map(Value::as_u64).filter(|&i| (i as usize) < n).map(|i| i as u32).collect();
+        let v: Vec<u32> = ids
+            .iter()
+            .filter_map(Value::as_u64)
+            .filter(|&i| (i as usize) < n)
+            .map(|i| i as u32)
+            .collect();
         sel = intersect(sel, v);
     }
     if let Some(name) = arg_str(args, "set") {
@@ -190,7 +211,14 @@ fn selection(sim: &Sim, loc: Loc, args: &Value) -> Result<Option<Vec<u32>>, FmtE
             .find(|s| s.name == name || s.id.to_string() == name)
             .or_else(|| m.sets.iter().find(|s| s.name.eq_ignore_ascii_case(name)))
             .ok_or_else(|| {
-                FmtError::Args(format!("no set {name:?}; sets: {}", m.sets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")))
+                FmtError::Args(format!(
+                    "no set {name:?}; sets: {}",
+                    m.sets
+                        .iter()
+                        .map(|s| s.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
             })?;
         let v = match loc {
             Loc::Node => s.nodes.clone(),
@@ -199,7 +227,10 @@ fn selection(sim: &Sim, loc: Loc, args: &Value) -> Result<Option<Vec<u32>>, FmtE
                 if c.is_empty() && !s.nodes.is_empty() {
                     // Node set with a cell variable: cells touching the set.
                     let ns: std::collections::HashSet<u32> = s.nodes.iter().copied().collect();
-                    c = (0..m.ncells()).filter(|&i| m.cell(i).iter().any(|x| ns.contains(x))).map(|i| i as u32).collect();
+                    c = (0..m.ncells())
+                        .filter(|&i| m.cell(i).iter().any(|x| ns.contains(x)))
+                        .map(|i| i as u32)
+                        .collect();
                 }
                 c.sort_unstable();
                 c.dedup();
@@ -221,7 +252,9 @@ fn selection(sim: &Sim, loc: Loc, args: &Value) -> Result<Option<Vec<u32>>, FmtE
         let v: Vec<u32> = match loc {
             Loc::Cell => (b.start as u32..b.end as u32).collect(),
             Loc::Node => {
-                let mut v: Vec<u32> = (b.start..b.end).flat_map(|c| m.cell(c).iter().copied()).collect();
+                let mut v: Vec<u32> = (b.start..b.end)
+                    .flat_map(|c| m.cell(c).iter().copied())
+                    .collect();
                 v.sort_unstable();
                 v.dedup();
                 v
@@ -231,7 +264,10 @@ fn selection(sim: &Sim, loc: Loc, args: &Value) -> Result<Option<Vec<u32>>, FmtE
     }
     if let Some(bx) = args.get("box").filter(|v| !v.is_null()) {
         let get = |k: &str| -> Result<[f64; 3], FmtError> {
-            let a = bx.get(k).and_then(Value::as_array).ok_or_else(|| FmtError::Args(format!("box.{k} must be [x, y, z]")))?;
+            let a = bx
+                .get(k)
+                .and_then(Value::as_array)
+                .ok_or_else(|| FmtError::Args(format!("box.{k} must be [x, y, z]")))?;
             let mut o = [0.0; 3];
             for (i, x) in a.iter().take(3).enumerate() {
                 o[i] = x.as_f64().unwrap_or(0.0);
@@ -241,8 +277,14 @@ fn selection(sim: &Sim, loc: Loc, args: &Value) -> Result<Option<Vec<u32>>, FmtE
         let (lo, hi) = (get("min")?, get("max")?);
         let inside = |p: [f64; 3]| (0..3).all(|k| p[k] >= lo[k] && p[k] <= hi[k]);
         let v: Vec<u32> = match loc {
-            Loc::Node => (0..n).filter(|&i| inside(m.points[i])).map(|i| i as u32).collect(),
-            Loc::Cell => (0..n).filter(|&i| inside(m.centroid(i))).map(|i| i as u32).collect(),
+            Loc::Node => (0..n)
+                .filter(|&i| inside(m.points[i]))
+                .map(|i| i as u32)
+                .collect(),
+            Loc::Cell => (0..n)
+                .filter(|&i| inside(m.centroid(i)))
+                .map(|i| i as u32)
+                .collect(),
         };
         sel = intersect(sel, v);
     }
@@ -261,8 +303,18 @@ pub fn query(sim: &Sim, ctx: &Ctx, args: &Value) -> Result<OpResult, FmtError> {
     // Global variables: time series.
     if let Some((gname, series)) = sim.globals.iter().find(|(n, _)| n == name) {
         let headers = vec!["step".to_string(), "time".into(), gname.clone()];
-        let rows: Vec<Vec<String>> = series.iter().enumerate().map(|(i, v)| vec![i.to_string(), fmt_num(sim.times[i]), fmt_num(*v)]).collect();
-        return rows_result(ctx, json!({"var": gname, "kind": "global", "stats": Stats::of(series.iter().enumerate()).json()}), headers, rows, "global");
+        let rows: Vec<Vec<String>> = series
+            .iter()
+            .enumerate()
+            .map(|(i, v)| vec![i.to_string(), fmt_num(sim.times[i]), fmt_num(*v)])
+            .collect();
+        return rows_result(
+            ctx,
+            json!({"var": gname, "kind": "global", "stats": Stats::of(series.iter().enumerate()).json()}),
+            headers,
+            rows,
+            "global",
+        );
     }
     if !sim.vars.iter().any(|v| v.name == name)
         && let Some(svi) = sim.set_vars.iter().position(|v| v.name == name)
@@ -274,19 +326,38 @@ pub fn query(sim: &Sim, ctx: &Ctx, args: &Value) -> Result<OpResult, FmtError> {
     let loc = var.loc;
     let sel = selection(sim, loc, args)?;
     let comp = args.get("component");
-    let wmin = args.get("where").and_then(|w| w.get("min")).and_then(Value::as_f64);
-    let wmax = args.get("where").and_then(|w| w.get("max")).and_then(Value::as_f64);
+    let wmin = args
+        .get("where")
+        .and_then(|w| w.get("min"))
+        .and_then(Value::as_f64);
+    let wmax = args
+        .get("where")
+        .and_then(|w| w.get("max"))
+        .and_then(Value::as_f64);
     let keep = |v: f64| wmin.is_none_or(|m| v >= m) && wmax.is_none_or(|m| v <= m);
 
-    if args.get("all_steps").and_then(Value::as_bool).unwrap_or(false) {
-        let headers: Vec<String> = ["step", "time", "count", "min", "max", "mean", "std", "argmin", "argmax"].iter().map(|s| s.to_string()).collect();
+    if args
+        .get("all_steps")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        let headers: Vec<String> = [
+            "step", "time", "count", "min", "max", "mean", "std", "argmin", "argmax",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         let mut rows = Vec::new();
         for &s in &var.steps {
             ctx.check_deadline()?;
             let f = sim.read(vi, s, ctx)?;
             let (vals, _) = scalarize(&f, comp)?;
             let st = match &sel {
-                Some(ids) => Stats::of(ids.iter().map(|&i| (i as usize, &vals[i as usize])).filter(|(_, v)| keep(**v))),
+                Some(ids) => Stats::of(
+                    ids.iter()
+                        .map(|&i| (i as usize, &vals[i as usize]))
+                        .filter(|(_, v)| keep(**v)),
+                ),
                 None => Stats::of(vals.iter().enumerate().filter(|(_, v)| keep(**v))),
             };
             rows.push(vec![
@@ -301,18 +372,36 @@ pub fn query(sim: &Sim, ctx: &Ctx, args: &Value) -> Result<OpResult, FmtError> {
                 st.argmax.to_string(),
             ]);
         }
-        return rows_result(ctx, json!({"var": var.name, "location": loc.as_str(), "mode": "time_history"}), headers, rows, &var.name);
+        return rows_result(
+            ctx,
+            json!({"var": var.name, "location": loc.as_str(), "mode": "time_history"}),
+            headers,
+            rows,
+            &var.name,
+        );
     }
 
     let step = sim.step_arg(args, Some(vi))?;
     let f = sim.read(vi, step, ctx)?;
     // OpenFOAM patch query: boundary values when the patch has them.
     if let Some(set_name) = arg_str(args, "set")
-        && let Some((si, s)) = sim.mesh.sets.iter().enumerate().find(|(_, s)| s.name == set_name)
-        && let (Some(pv), Some((a, _)), Some(bf)) = (f.patches.get(&(si as u32)), s.boundary_range, sim.mesh.boundary.as_ref())
+        && let Some((si, s)) = sim
+            .mesh
+            .sets
+            .iter()
+            .enumerate()
+            .find(|(_, s)| s.name == set_name)
+        && let (Some(pv), Some((a, _)), Some(bf)) = (
+            f.patches.get(&(si as u32)),
+            s.boundary_range,
+            sim.mesh.boundary.as_ref(),
+        )
     {
         let vals = scalarize_raw(pv, f.ncomp, comp);
-        let mut headers: Vec<String> = ["face", "owner_cell", "x", "y", "z"].iter().map(|s| s.to_string()).collect();
+        let mut headers: Vec<String> = ["face", "owner_cell", "x", "y", "z"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         comp_headers(&var.name, f.ncomp, &mut headers);
         let mut rows = Vec::new();
         for (k, &v) in vals.iter().enumerate() {
@@ -326,7 +415,13 @@ pub fn query(sim: &Sim, ctx: &Ctx, args: &Value) -> Result<OpResult, FmtError> {
                 c = [c[0] + p[0], c[1] + p[1], c[2] + p[2]];
             }
             let d = face.nodes.len().max(1) as f64;
-            let mut row = vec![(a + k).to_string(), face.cell.to_string(), fmt_num(c[0] / d), fmt_num(c[1] / d), fmt_num(c[2] / d)];
+            let mut row = vec![
+                (a + k).to_string(),
+                face.cell.to_string(),
+                fmt_num(c[0] / d),
+                fmt_num(c[1] / d),
+                fmt_num(c[2] / d),
+            ];
             push_vals(&mut row, &pv[k * f.ncomp..(k + 1) * f.ncomp], v);
             rows.push(row);
         }
@@ -337,12 +432,25 @@ pub fn query(sim: &Sim, ctx: &Ctx, args: &Value) -> Result<OpResult, FmtError> {
     }
     let (vals, label) = scalarize(&f, comp)?;
     let ids: Vec<usize> = match &sel {
-        Some(v) => v.iter().map(|&i| i as usize).filter(|&i| i < vals.len()).collect(),
+        Some(v) => v
+            .iter()
+            .map(|&i| i as usize)
+            .filter(|&i| i < vals.len())
+            .collect(),
         None => (0..vals.len()).collect(),
     };
     let ids: Vec<usize> = ids.into_iter().filter(|&i| keep(vals[i])).collect();
     let st = Stats::of(ids.iter().map(|&i| (i, &vals[i])));
-    let mut headers: Vec<String> = vec![if loc == Loc::Node { "node".into() } else { "cell".into() }, "x".into(), "y".into(), "z".into()];
+    let mut headers: Vec<String> = vec![
+        if loc == Loc::Node {
+            "node".into()
+        } else {
+            "cell".into()
+        },
+        "x".into(),
+        "y".into(),
+        "z".into(),
+    ];
     if loc == Loc::Cell {
         headers.insert(1, "block".into());
     }
@@ -355,7 +463,14 @@ pub fn query(sim: &Sim, ctx: &Ctx, args: &Value) -> Result<OpResult, FmtError> {
         let p = coords_of(sim, loc, i);
         let mut row = vec![i.to_string(), fmt_num(p[0]), fmt_num(p[1]), fmt_num(p[2])];
         if loc == Loc::Cell {
-            row.insert(1, sim.mesh.blocks.get(sim.mesh.block_of(i)).map(|b| b.name.clone()).unwrap_or_default());
+            row.insert(
+                1,
+                sim.mesh
+                    .blocks
+                    .get(sim.mesh.block_of(i))
+                    .map(|b| b.name.clone())
+                    .unwrap_or_default(),
+            );
         }
         push_vals(&mut row, &f.data[i * f.ncomp..(i + 1) * f.ncomp], vals[i]);
         rows.push(row);
@@ -378,12 +493,32 @@ fn query_set_var(sim: &Sim, ctx: &Ctx, args: &Value, svi: usize) -> Result<OpRes
     let step = sim.step_arg(args, None)?;
     let sets: Vec<usize> = match arg_str(args, "set") {
         Some(n) => {
-            let i = sim.mesh.sets.iter().position(|s| s.name == n || s.id.to_string() == n).ok_or_else(|| FmtError::Args(format!("no set {n:?}")))?;
+            let i = sim
+                .mesh
+                .sets
+                .iter()
+                .position(|s| s.name == n || s.id.to_string() == n)
+                .ok_or_else(|| FmtError::Args(format!("no set {n:?}")))?;
             vec![i]
         }
         None => sv.sets.clone(),
     };
-    let headers: Vec<String> = ["set", "entry", if sv.kind == "node_set" { "node" } else { "cell" }, "x", "y", "z", sv.name.as_str()].iter().map(|s| s.to_string()).collect();
+    let headers: Vec<String> = [
+        "set",
+        "entry",
+        if sv.kind == "node_set" {
+            "node"
+        } else {
+            "cell"
+        },
+        "x",
+        "y",
+        "z",
+        sv.name.as_str(),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     let mut rows = Vec::new();
     let mut all = Vec::new();
     for si in sets {
@@ -393,12 +528,34 @@ fn query_set_var(sim: &Sim, ctx: &Ctx, args: &Value, svi: usize) -> Result<OpRes
         for (k, v) in vals.iter().enumerate() {
             let (ent, p) = if sv.kind == "node_set" {
                 let n = s.nodes.get(k).copied().unwrap_or(u32::MAX);
-                (n, sim.mesh.points.get(n as usize).copied().unwrap_or([f64::NAN; 3]))
+                (
+                    n,
+                    sim.mesh
+                        .points
+                        .get(n as usize)
+                        .copied()
+                        .unwrap_or([f64::NAN; 3]),
+                )
             } else {
                 let c = s.cells.get(k).copied().unwrap_or(u32::MAX);
-                (c, if (c as usize) < sim.mesh.ncells() { sim.mesh.centroid(c as usize) } else { [f64::NAN; 3] })
+                (
+                    c,
+                    if (c as usize) < sim.mesh.ncells() {
+                        sim.mesh.centroid(c as usize)
+                    } else {
+                        [f64::NAN; 3]
+                    },
+                )
             };
-            rows.push(vec![s.name.clone(), k.to_string(), ent.to_string(), fmt_num(p[0]), fmt_num(p[1]), fmt_num(p[2]), fmt_num(*v)]);
+            rows.push(vec![
+                s.name.clone(),
+                k.to_string(),
+                ent.to_string(),
+                fmt_num(p[0]),
+                fmt_num(p[1]),
+                fmt_num(p[2]),
+                fmt_num(*v),
+            ]);
             all.push(*v);
         }
     }
@@ -416,7 +573,11 @@ fn comp_headers(name: &str, nc: usize, h: &mut Vec<String>) {
         h.push(name.to_string());
     } else {
         for c in 0..nc {
-            h.push(if nc == 3 { format!("{name}_{}", ["x", "y", "z"][c]) } else { format!("{name}_{c}") });
+            h.push(if nc == 3 {
+                format!("{name}_{}", ["x", "y", "z"][c])
+            } else {
+                format!("{name}_{c}")
+            });
         }
         h.push(format!("{name}_magnitude"));
     }
@@ -433,7 +594,11 @@ fn push_vals(row: &mut Vec<String>, comps: &[f64], scalar: f64) {
 }
 
 fn sort_rows(rows: &mut [Vec<String>], args: &Value, col: usize) {
-    let key = |r: &Vec<String>| r.get(col).and_then(|s| s.parse::<f64>().ok()).unwrap_or(f64::NAN);
+    let key = |r: &Vec<String>| {
+        r.get(col)
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(f64::NAN)
+    };
     match arg_str(args, "sort") {
         Some("asc") => rows.sort_by(|a, b| key(a).total_cmp(&key(b))),
         Some("desc") => rows.sort_by(|a, b| key(b).total_cmp(&key(a))),
@@ -441,7 +606,13 @@ fn sort_rows(rows: &mut [Vec<String>], args: &Value, col: usize) {
     }
 }
 
-fn rows_result(ctx: &Ctx, mut summary: Value, headers: Vec<String>, rows: Vec<Vec<String>>, stem: &str) -> Result<OpResult, FmtError> {
+fn rows_result(
+    ctx: &Ctx,
+    mut summary: Value,
+    headers: Vec<String>,
+    rows: Vec<Vec<String>>,
+    stem: &str,
+) -> Result<OpResult, FmtError> {
     let mut outputs = Vec::new();
     let truncated = rows.len() > ctx.max_rows;
     if rows.len() > 50 {
@@ -451,8 +622,17 @@ fn rows_result(ctx: &Ctx, mut summary: Value, headers: Vec<String>, rows: Vec<Ve
     }
     summary["row_count"] = json!(rows.len());
     summary["columns"] = json!(headers);
-    summary["rows"] = Value::Array(rows.into_iter().take(ctx.max_rows).map(|r| json!(r)).collect());
-    Ok(OpResult { summary, outputs, truncated })
+    summary["rows"] = Value::Array(
+        rows.into_iter()
+            .take(ctx.max_rows)
+            .map(|r| json!(r))
+            .collect(),
+    );
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated,
+    })
 }
 
 // ---------------------------------------------------------------- rendering
@@ -462,10 +642,20 @@ const NB: usize = 64;
 /// Turbo colormap (Google), polynomial approximation; t in [0, 1] → sRGB.
 pub fn turbo(t: f64) -> [f32; 3] {
     let t = t.clamp(0.0, 1.0);
-    let r = 0.13572138 + t * (4.6153926 + t * (-42.66032258 + t * (132.13108234 + t * (-152.94239396 + t * 59.28637943))));
-    let g = 0.09140261 + t * (2.19418839 + t * (4.84296658 + t * (-14.18503333 + t * (4.27729857 + t * 2.82956604))));
-    let b = 0.1066733 + t * (12.64194608 + t * (-60.58204836 + t * (110.36276771 + t * (-89.90310912 + t * 27.34824973))));
-    [r.clamp(0.0, 1.0) as f32, g.clamp(0.0, 1.0) as f32, b.clamp(0.0, 1.0) as f32]
+    let r = 0.13572138
+        + t * (4.6153926
+            + t * (-42.66032258 + t * (132.13108234 + t * (-152.94239396 + t * 59.28637943))));
+    let g = 0.09140261
+        + t * (2.19418839
+            + t * (4.84296658 + t * (-14.18503333 + t * (4.27729857 + t * 2.82956604))));
+    let b = 0.1066733
+        + t * (12.64194608
+            + t * (-60.58204836 + t * (110.36276771 + t * (-89.90310912 + t * 27.34824973))));
+    [
+        r.clamp(0.0, 1.0) as f32,
+        g.clamp(0.0, 1.0) as f32,
+        b.clamp(0.0, 1.0) as f32,
+    ]
 }
 
 const PALETTE: [[f32; 3]; 10] = [
@@ -482,7 +672,12 @@ const PALETTE: [[f32; 3]; 10] = [
 ];
 
 fn hex(c: [f32; 3]) -> String {
-    format!("#{:02x}{:02x}{:02x}", (c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8)
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        (c[0] * 255.0) as u8,
+        (c[1] * 255.0) as u8,
+        (c[2] * 255.0) as u8
+    )
 }
 
 /// What to colour the surface by.
@@ -514,7 +709,11 @@ fn clip(poly: &Poly, t: f64, keep_above: bool) -> Poly {
         }
         if ia != ib {
             let s = ((t - a.1) / (b.1 - a.1)) as f32;
-            let p = [a.0[0] + s * (b.0[0] - a.0[0]), a.0[1] + s * (b.0[1] - a.0[1]), a.0[2] + s * (b.0[2] - a.0[2])];
+            let p = [
+                a.0[0] + s * (b.0[0] - a.0[0]),
+                a.0[1] + s * (b.0[1] - a.0[1]),
+                a.0[2] + s * (b.0[2] - a.0[2]),
+            ];
             out.push((p, t));
         }
     }
@@ -522,7 +721,13 @@ fn clip(poly: &Poly, t: f64, keep_above: bool) -> Poly {
 }
 
 /// Surface meshes for rendering/GLB: colour bands for a scalar (contour-banded for node data), or by block.
-pub fn build_scene(sim: &Sim, ctx: &Ctx, coloring: Option<&Coloring>, range: (f64, f64), pick: &Pick) -> Result<Scene, FmtError> {
+pub fn build_scene(
+    sim: &Sim,
+    ctx: &Ctx,
+    coloring: Option<&Coloring>,
+    range: (f64, f64),
+    pick: &Pick,
+) -> Result<Scene, FmtError> {
     let m = &sim.mesh;
     let surf = m.surface(ctx, &*pick.keep, pick.sets.as_deref())?;
     let p32 = |i: u32| {
@@ -573,7 +778,8 @@ pub fn build_scene(sim: &Sim, ctx: &Ctx, coloring: Option<&Coloring>, range: (f6
                             if let (Some(k), Some(b)) = (patch, m.boundary.as_ref())
                                 && let Some(bf) = b.get(*k as usize)
                                 && let Some(pv) = col.patches.get(&bf.patch)
-                                && let Some(s) = m.sets.get(bf.patch as usize).and_then(|s| s.boundary_range)
+                                && let Some(s) =
+                                    m.sets.get(bf.patch as usize).and_then(|s| s.boundary_range)
                             {
                                 let k = *k as usize;
                                 if k >= s.0 && k - s.0 < pv.len() && pv[k - s.0].is_finite() {
@@ -582,11 +788,20 @@ pub fn build_scene(sim: &Sim, ctx: &Ctx, coloring: Option<&Coloring>, range: (f6
                             }
                             col.values.get(*cell as usize).copied().unwrap_or(f64::NAN)
                         }
-                        Loc::Node => nodes.iter().map(|&n| col.values.get(n as usize).copied().unwrap_or(f64::NAN)).sum::<f64>() / nodes.len() as f64,
+                        Loc::Node => {
+                            nodes
+                                .iter()
+                                .map(|&n| col.values.get(n as usize).copied().unwrap_or(f64::NAN))
+                                .sum::<f64>()
+                                / nodes.len() as f64
+                        }
                     }
                 };
                 if banded {
-                    let vals: Vec<f64> = nodes.iter().map(|&n| col.values.get(n as usize).copied().unwrap_or(f64::NAN)).collect();
+                    let vals: Vec<f64> = nodes
+                        .iter()
+                        .map(|&n| col.values.get(n as usize).copied().unwrap_or(f64::NAN))
+                        .collect();
                     if vals.iter().any(|v| !v.is_finite()) {
                         for k in 1..nodes.len() - 1 {
                             nodata.extend([p32(nodes[0]), p32(nodes[k]), p32(nodes[k + 1])]);
@@ -594,8 +809,14 @@ pub fn build_scene(sim: &Sim, ctx: &Ctx, coloring: Option<&Coloring>, range: (f6
                         continue;
                     }
                     for k in 1..nodes.len() - 1 {
-                        let tri: Poly = [0, k, k + 1].iter().map(|&j| (p32(nodes[j]), norm(vals[j]).clamp(0.0, 1.0))).collect();
-                        let (tmin, tmax) = tri.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, v| (a.0.min(v.1), a.1.max(v.1)));
+                        let tri: Poly = [0, k, k + 1]
+                            .iter()
+                            .map(|&j| (p32(nodes[j]), norm(vals[j]).clamp(0.0, 1.0)))
+                            .collect();
+                        let (tmin, tmax) =
+                            tri.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, v| {
+                                (a.0.min(v.1), a.1.max(v.1))
+                            });
                         let (b0, b1) = (bin_of(tmin), bin_of(tmax));
                         if b0 == b1 {
                             bins[b0].extend(tri.iter().map(|v| v.0));
@@ -618,7 +839,11 @@ pub fn build_scene(sim: &Sim, ctx: &Ctx, coloring: Option<&Coloring>, range: (f6
                     }
                 } else {
                     let v = face_val();
-                    let target = if v.is_finite() { &mut bins[bin_of(norm(v))] } else { &mut nodata };
+                    let target = if v.is_finite() {
+                        &mut bins[bin_of(norm(v))]
+                    } else {
+                        &mut nodata
+                    };
                     for k in 1..nodes.len() - 1 {
                         target.extend([p32(nodes[0]), p32(nodes[k]), p32(nodes[k + 1])]);
                         tris += 1;
@@ -630,7 +855,10 @@ pub fn build_scene(sim: &Sim, ctx: &Ctx, coloring: Option<&Coloring>, range: (f6
                     continue;
                 }
                 let c = turbo((b as f64 + 0.5) / NB as f64);
-                let (a, z) = (lo + span * b as f64 / NB as f64, lo + span * (b + 1) as f64 / NB as f64);
+                let (a, z) = (
+                    lo + span * b as f64 / NB as f64,
+                    lo + span * (b + 1) as f64 / NB as f64,
+                );
                 meshes.push(formats::mesh::Mesh {
                     name: format!("{} {}..{}", col.title, fmt_num(a), fmt_num(z)),
                     positions: pos,
@@ -639,15 +867,26 @@ pub fn build_scene(sim: &Sim, ctx: &Ctx, coloring: Option<&Coloring>, range: (f6
                 });
             }
             if !nodata.is_empty() {
-                meshes.push(formats::mesh::Mesh { name: "no data".into(), positions: nodata, color: Some([0.6, 0.6, 0.6, 1.0]), ..Default::default() });
+                meshes.push(formats::mesh::Mesh {
+                    name: "no data".into(),
+                    positions: nodata,
+                    color: Some([0.6, 0.6, 0.6, 1.0]),
+                    ..Default::default()
+                });
             }
         }
     }
     if meshes.is_empty() {
-        return Err(FmtError::Unsupported("the mesh has no renderable faces (only point or line cells in the selection)".into()));
+        return Err(FmtError::Unsupported(
+            "the mesh has no renderable faces (only point or line cells in the selection)".into(),
+        ));
     }
     let bounds = formats::mesh::bounds(&meshes);
-    Ok(Scene { meshes, bounds, tris })
+    Ok(Scene {
+        meshes,
+        bounds,
+        tris,
+    })
 }
 
 /// Pick a default view: look along a very thin axis (2D cases), else iso.
@@ -677,7 +916,13 @@ fn png_size(bytes: &[u8]) -> (u32, u32) {
 }
 
 fn esc(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control()).collect::<String>().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 pub struct Legend<'a> {
@@ -689,7 +934,15 @@ pub struct Legend<'a> {
 }
 
 /// Render `scene` to a PNG with a title and colour bar / block legend.
-pub fn render_png(scene: &Scene, ctx: &Ctx, out: &Path, view: &str, width: u32, frame: Option<([f32; 3], [f32; 3])>, legend: &Legend) -> Result<(), FmtError> {
+pub fn render_png(
+    scene: &Scene,
+    ctx: &Ctx,
+    out: &Path,
+    view: &str,
+    width: u32,
+    frame: Option<([f32; 3], [f32; 3])>,
+    legend: &Legend,
+) -> Result<(), FmtError> {
     let width = width.clamp(400, 8192);
     let side = (width as f64 * 0.17).round() as u32;
     let img_w = width - side;
@@ -719,7 +972,10 @@ pub fn render_png(scene: &Scene, ctx: &Ctx, out: &Path, view: &str, width: u32, 
         fs * 0.9,
         esc(legend.subtitle)
     );
-    let _ = write!(s, r#"<image x="0" y="{head}" width="{img_w}" height="{ih}" xlink:href="data:image/png;base64,{b64}"/>"#);
+    let _ = write!(
+        s,
+        r#"<image x="0" y="{head}" width="{img_w}" height="{ih}" xlink:href="data:image/png;base64,{b64}"/>"#
+    );
     let bx = img_w as f64 + side as f64 * 0.12;
     if let Some((lo, hi)) = legend.range {
         let bh = (ih.max(420) as f64 * 0.8).min(900.0);
@@ -728,9 +984,17 @@ pub fn render_png(scene: &Scene, ctx: &Ctx, out: &Path, view: &str, width: u32, 
         for b in 0..NB {
             let c = turbo((b as f64 + 0.5) / NB as f64);
             let y = by + bh - (b + 1) as f64 * bh / NB as f64;
-            let _ = write!(s, r#"<rect x="{bx:.1}" y="{y:.2}" width="{bw:.1}" height="{:.2}" fill="{}"/>"#, bh / NB as f64 + 0.6, hex(c));
+            let _ = write!(
+                s,
+                r#"<rect x="{bx:.1}" y="{y:.2}" width="{bw:.1}" height="{:.2}" fill="{}"/>"#,
+                bh / NB as f64 + 0.6,
+                hex(c)
+            );
         }
-        let _ = write!(s, r##"<rect x="{bx:.1}" y="{by:.1}" width="{bw:.1}" height="{bh:.1}" fill="none" stroke="#333" stroke-width="1"/>"##);
+        let _ = write!(
+            s,
+            r##"<rect x="{bx:.1}" y="{by:.1}" width="{bw:.1}" height="{bh:.1}" fill="none" stroke="#333" stroke-width="1"/>"##
+        );
         for k in 0..=6 {
             let t = k as f64 / 6.0;
             let y = by + bh - t * bh;
@@ -788,8 +1052,23 @@ pub struct Pick {
 fn pick(sim: &Sim, args: &Value) -> Result<Pick, FmtError> {
     let keep: Box<dyn Fn(usize) -> bool> = match args.get("blocks").and_then(Value::as_array) {
         Some(list) if !list.is_empty() => {
-            let want: Vec<String> = list.iter().map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).collect();
-            let keep: Vec<bool> = sim.mesh.blocks.iter().map(|b| want.iter().any(|w| *w == b.name || *w == b.id.to_string() || *w == b.zone)).collect();
+            let want: Vec<String> = list
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| v.to_string())
+                })
+                .collect();
+            let keep: Vec<bool> = sim
+                .mesh
+                .blocks
+                .iter()
+                .map(|b| {
+                    want.iter()
+                        .any(|w| *w == b.name || *w == b.id.to_string() || *w == b.zone)
+                })
+                .collect();
             Box::new(move |i| keep.get(i).copied().unwrap_or(false))
         }
         _ => Box::new(|_| true),
@@ -803,17 +1082,29 @@ fn pick(sim: &Sim, args: &Value) -> Result<Pick, FmtError> {
                     .sets
                     .iter()
                     .enumerate()
-                    .filter(|(_, s)| s.name == w || s.name.rsplit('/').next() == Some(w) || s.stype == w)
+                    .filter(|(_, s)| {
+                        s.name == w || s.name.rsplit('/').next() == Some(w) || s.stype == w
+                    })
                     .map(|(i, _)| i)
                     .collect();
                 if hits.is_empty() {
                     return Err(FmtError::Args(format!(
                         "no set {w:?}; sets: {}",
-                        sim.mesh.sets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")
+                        sim.mesh
+                            .sets
+                            .iter()
+                            .map(|s| s.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     )));
                 }
-                if hits.iter().all(|&i| sim.mesh.sets[i].face_list.is_empty() && sim.mesh.sets[i].boundary_range.is_none()) {
-                    return Err(FmtError::Args(format!("set {w:?} has no faces to draw (node set or point-range BC)")));
+                if hits.iter().all(|&i| {
+                    sim.mesh.sets[i].face_list.is_empty()
+                        && sim.mesh.sets[i].boundary_range.is_none()
+                }) {
+                    return Err(FmtError::Args(format!(
+                        "set {w:?} has no faces to draw (node set or point-range BC)"
+                    )));
                 }
                 idx.extend(hits);
             }
@@ -825,18 +1116,41 @@ fn pick(sim: &Sim, args: &Value) -> Result<Pick, FmtError> {
 }
 
 /// Resolve the colouring of a render: (coloring, field label, step).
-pub fn coloring_for(sim: &Sim, ctx: &Ctx, args: &Value) -> Result<Option<(Coloring, usize)>, FmtError> {
-    let Some(name) = arg_str(args, "var") else { return Ok(None) };
+pub fn coloring_for(
+    sim: &Sim,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Option<(Coloring, usize)>, FmtError> {
+    let Some(name) = arg_str(args, "var") else {
+        return Ok(None);
+    };
     let vi = sim.var_index(name)?;
     let step = sim.step_arg(args, Some(vi))?;
     let f: Field = sim.read(vi, step, ctx)?;
     let (values, label) = scalarize(&f, args.get("component"))?;
-    let patches = f.patches.iter().map(|(k, v)| (*k, scalarize_raw(v, f.ncomp, args.get("component")))).collect();
-    Ok(Some((Coloring { title: format!("{}{}", sim.vars[vi].name, label), values, loc: sim.vars[vi].loc, patches }, step)))
+    let patches = f
+        .patches
+        .iter()
+        .map(|(k, v)| (*k, scalarize_raw(v, f.ncomp, args.get("component"))))
+        .collect();
+    Ok(Some((
+        Coloring {
+            title: format!("{}{}", sim.vars[vi].name, label),
+            values,
+            loc: sim.vars[vi].loc,
+            patches,
+        },
+        step,
+    )))
 }
 
 /// Range of the values that end up on the surface.
-pub fn surface_range(sim: &Sim, ctx: &Ctx, col: &Coloring, pick: &Pick) -> Result<(f64, f64), FmtError> {
+pub fn surface_range(
+    sim: &Sim,
+    ctx: &Ctx,
+    col: &Coloring,
+    pick: &Pick,
+) -> Result<(f64, f64), FmtError> {
     let surf = sim.mesh.surface(ctx, &*pick.keep, pick.sets.as_deref())?;
     let mut r = (f64::INFINITY, f64::NEG_INFINITY);
     fn acc(r: &mut (f64, f64), v: f64) {
@@ -847,8 +1161,16 @@ pub fn surface_range(sim: &Sim, ctx: &Ctx, col: &Coloring, pick: &Pick) -> Resul
     }
     for (nodes, cell, _) in &surf {
         match col.loc {
-            Loc::Node => nodes.iter().for_each(|&n| acc(&mut r, col.values.get(n as usize).copied().unwrap_or(f64::NAN))),
-            Loc::Cell => acc(&mut r, col.values.get(*cell as usize).copied().unwrap_or(f64::NAN)),
+            Loc::Node => nodes.iter().for_each(|&n| {
+                acc(
+                    &mut r,
+                    col.values.get(n as usize).copied().unwrap_or(f64::NAN),
+                )
+            }),
+            Loc::Cell => acc(
+                &mut r,
+                col.values.get(*cell as usize).copied().unwrap_or(f64::NAN),
+            ),
         }
     }
     for v in col.patches.values() {
@@ -880,22 +1202,47 @@ pub fn render(sim: &Sim, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResul
     let keep = pick(sim, args)?;
     let col = coloring_for(sim, ctx, args)?;
     let range = match &col {
-        Some((c, _)) => range_arg(args).map(Ok).unwrap_or_else(|| surface_range(sim, ctx, c, &keep))?,
+        Some((c, _)) => range_arg(args)
+            .map(Ok)
+            .unwrap_or_else(|| surface_range(sim, ctx, c, &keep))?,
         None => (0.0, 1.0),
     };
     let scene = build_scene(sim, ctx, col.as_ref().map(|c| &c.0), range, &keep)?;
-    let view = arg_str(args, "view").unwrap_or_else(|| default_view(scene.bounds)).to_string();
+    let view = arg_str(args, "view")
+        .unwrap_or_else(|| default_view(scene.bounds))
+        .to_string();
     let width = args.get("width").and_then(Value::as_u64).unwrap_or(1600) as u32;
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("result").to_string();
-    let stem = if stem.is_empty() || stem == "controlDict" { "case".to_string() } else { stem };
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("result")
+        .to_string();
+    let stem = if stem.is_empty() || stem == "controlDict" {
+        "case".to_string()
+    } else {
+        stem
+    };
     let (title, subtitle, step) = describe(sim, path, col.as_ref());
     let legend = Legend {
         title: &title,
         subtitle: &format!("{subtitle} · view {view}"),
         range: col.as_ref().map(|_| range),
-        blocks: sim.mesh.blocks.iter().enumerate().filter(|(i, _)| (keep.keep)(*i)).map(|(i, b)| (b.name.clone(), PALETTE[i % PALETTE.len()])).collect(),
+        blocks: sim
+            .mesh
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| (keep.keep)(*i))
+            .map(|(i, b)| (b.name.clone(), PALETTE[i % PALETTE.len()]))
+            .collect(),
     };
-    let png = ctx.out_path(&format!("{stem}-{}", col.as_ref().map(|c| c.0.title.as_str()).unwrap_or("blocks")), "png");
+    let png = ctx.out_path(
+        &format!(
+            "{stem}-{}",
+            col.as_ref().map(|c| c.0.title.as_str()).unwrap_or("blocks")
+        ),
+        "png",
+    );
     render_png(&scene, ctx, &png, &view, width, None, &legend)?;
     let mut outputs = vec![Output::file(&png)];
     if args.get("glb").and_then(Value::as_bool).unwrap_or(true) {
@@ -913,7 +1260,11 @@ pub fn render(sim: &Sim, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResul
         "bounds": {"min": scene.bounds.0, "max": scene.bounds.1},
         "face_sets": face_sets(sim),
     });
-    Ok(OpResult { summary, outputs, truncated: false })
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated: false,
+    })
 }
 
 /// Sets that `sets` can draw, with their types (hint for zooming in on walls).
@@ -929,17 +1280,38 @@ fn face_sets(sim: &Sim) -> Value {
     )
 }
 
-fn describe(sim: &Sim, path: &Path, col: Option<&(Coloring, usize)>) -> (String, String, Option<usize>) {
+fn describe(
+    sim: &Sim,
+    path: &Path,
+    col: Option<&(Coloring, usize)>,
+) -> (String, String, Option<usize>) {
     let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-    let geo = format!("{} · {} nodes · {} cells", fname, sim.mesh.points.len(), sim.mesh.ncells());
+    let geo = format!(
+        "{} · {} nodes · {} cells",
+        fname,
+        sim.mesh.points.len(),
+        sim.mesh.ncells()
+    );
     match col {
         Some((c, step)) => {
             let t = sim.times.get(*step).copied().unwrap_or(f64::NAN);
             let lab = sim.step_labels.get(*step).cloned().unwrap_or_default();
-            let when = if lab.starts_with("t=") || lab.is_empty() { format!("step {step}, t = {}", fmt_num(t)) } else { format!("step {step} ({lab}), t = {}", fmt_num(t)) };
-            (format!("{} ({}) — {when}", c.title, c.loc.as_str()), format!("{} {geo}", sim.format), Some(*step))
+            let when = if lab.starts_with("t=") || lab.is_empty() {
+                format!("step {step}, t = {}", fmt_num(t))
+            } else {
+                format!("step {step} ({lab}), t = {}", fmt_num(t))
+            };
+            (
+                format!("{} ({}) — {when}", c.title, c.loc.as_str()),
+                format!("{} {geo}", sim.format),
+                Some(*step),
+            )
         }
-        None => (format!("{} mesh — {} blocks", sim.format, sim.mesh.blocks.len()), geo, None),
+        None => (
+            format!("{} mesh — {} blocks", sim.format, sim.mesh.blocks.len()),
+            geo,
+            None,
+        ),
     }
 }
 
@@ -953,8 +1325,19 @@ pub fn convert_schema() -> Value {
     json!({"type": "object", "properties": p})
 }
 
-pub fn convert(sim: &Sim, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
-    let stem = path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty() && *s != "controlDict").unwrap_or("case").to_string();
+pub fn convert(
+    sim: &Sim,
+    ctx: &Ctx,
+    path: &Path,
+    to: &str,
+    args: &Value,
+) -> Result<OpResult, FmtError> {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty() && *s != "controlDict")
+        .unwrap_or("case")
+        .to_string();
     match to {
         "csv" | "json" => {
             let (loc, vids): (Loc, Vec<usize>) = match arg_str(args, "var") {
@@ -974,7 +1357,15 @@ pub fn convert(sim: &Sim, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Res
                             }
                         }
                     };
-                    (loc, sim.vars.iter().enumerate().filter(|(_, v)| v.loc == loc).map(|(i, _)| i).collect())
+                    (
+                        loc,
+                        sim.vars
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, v)| v.loc == loc)
+                            .map(|(i, _)| i)
+                            .collect(),
+                    )
                 }
             };
             let step = sim.step_arg(args, vids.first().copied())?;
@@ -984,12 +1375,15 @@ pub fn convert(sim: &Sim, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Res
                 ctx.check_deadline()?;
                 match sim.read(v, step, ctx) {
                     Ok(f) => fields.push((v, f)),
-                    Err(e) => skipped.push(json!({"var": sim.vars[v].name, "reason": e.to_string()})),
+                    Err(e) => {
+                        skipped.push(json!({"var": sim.vars[v].name, "reason": e.to_string()}))
+                    }
                 }
             }
             let n = sim.loc_count(loc);
             if to == "csv" {
-                let mut headers: Vec<String> = vec![loc.as_str().into(), "x".into(), "y".into(), "z".into()];
+                let mut headers: Vec<String> =
+                    vec![loc.as_str().into(), "x".into(), "y".into(), "z".into()];
                 for (v, f) in &fields {
                     comp_headers(&sim.vars[*v].name, f.ncomp, &mut headers);
                 }
@@ -1009,7 +1403,11 @@ pub fn convert(sim: &Sim, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Res
                 let out = ctx.out_path(&format!("{stem}-step{step}-{}", loc.as_str()), "csv");
                 formats::table::write_csv(&headers, &rows, &out)?;
                 let summary = json!({"to": "csv", "rows": n, "columns": headers, "step": step, "time": sim.times.get(step).map(|t| num(*t)), "skipped": skipped});
-                return Ok(OpResult { summary, outputs: vec![Output::file(out)], truncated: false });
+                return Ok(OpResult {
+                    summary,
+                    outputs: vec![Output::file(out)],
+                    truncated: false,
+                });
             }
             let m = &sim.mesh;
             let mut fj = serde_json::Map::new();
@@ -1028,28 +1426,47 @@ pub fn convert(sim: &Sim, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Res
                 "fields": fj,
             });
             let out = ctx.out_path(&format!("{stem}-step{step}"), "json");
-            std::fs::write(&out, serde_json::to_vec(&doc).map_err(|e| FmtError::Other(e.to_string()))?)?;
-            Ok(OpResult { summary: json!({"to": "json", "nodes": m.points.len(), "cells": m.ncells(), "fields": fields.len(), "step": step, "skipped": skipped}), outputs: vec![Output::file(out)], truncated: false })
+            std::fs::write(
+                &out,
+                serde_json::to_vec(&doc).map_err(|e| FmtError::Other(e.to_string()))?,
+            )?;
+            Ok(OpResult {
+                summary: json!({"to": "json", "nodes": m.points.len(), "cells": m.ncells(), "fields": fields.len(), "step": step, "skipped": skipped}),
+                outputs: vec![Output::file(out)],
+                truncated: false,
+            })
         }
         "vtu" => {
             let step = sim.step_arg(args, None)?;
             let out = ctx.out_path(&format!("{stem}-step{step}"), "vtu");
             let written = write_vtu(sim, ctx, step, &out)?;
-            Ok(OpResult { summary: json!({"to": "vtu", "step": step, "time": sim.times.get(step).map(|t| num(*t)), "nodes": sim.mesh.points.len(), "cells": sim.mesh.ncells(), "arrays": written, "encoding": "ascii", "note": "higher-order cells are written with their corner nodes (linear VTK types)"}), outputs: vec![Output::file(out)], truncated: false })
+            Ok(OpResult {
+                summary: json!({"to": "vtu", "step": step, "time": sim.times.get(step).map(|t| num(*t)), "nodes": sim.mesh.points.len(), "cells": sim.mesh.ncells(), "arrays": written, "encoding": "ascii", "note": "higher-order cells are written with their corner nodes (linear VTK types)"}),
+                outputs: vec![Output::file(out)],
+                truncated: false,
+            })
         }
         "glb" => {
             let keep = pick(sim, args)?;
             let col = coloring_for(sim, ctx, args)?;
             let range = match &col {
-                Some((c, _)) => range_arg(args).map(Ok).unwrap_or_else(|| surface_range(sim, ctx, c, &keep))?,
+                Some((c, _)) => range_arg(args)
+                    .map(Ok)
+                    .unwrap_or_else(|| surface_range(sim, ctx, c, &keep))?,
                 None => (0.0, 1.0),
             };
             let scene = build_scene(sim, ctx, col.as_ref().map(|c| &c.0), range, &keep)?;
             let out = ctx.out_path(&stem, "glb");
             formats::mesh::write_glb(&scene.meshes, &out)?;
-            Ok(OpResult { summary: json!({"to": "glb", "triangles": scene.tris, "parts": scene.meshes.len(), "color_range": col.as_ref().map(|_| [num(range.0), num(range.1)])}), outputs: vec![Output::file(out)], truncated: false })
+            Ok(OpResult {
+                summary: json!({"to": "glb", "triangles": scene.tris, "parts": scene.meshes.len(), "color_range": col.as_ref().map(|_| [num(range.0), num(range.1)])}),
+                outputs: vec![Output::file(out)],
+                truncated: false,
+            })
         }
-        other => Err(FmtError::Unsupported(format!("convert to {other:?}: supported csv, json, vtu, glb"))),
+        other => Err(FmtError::Unsupported(format!(
+            "convert to {other:?}: supported csv, json, vtu, glb"
+        ))),
     }
 }
 
@@ -1059,19 +1476,44 @@ fn write_vtu(sim: &Sim, ctx: &Ctx, step: usize, out: &Path) -> Result<Vec<String
     let mut w = std::io::BufWriter::new(std::fs::File::create(out)?);
     let nc = m.ncells();
     writeln!(w, r#"<?xml version="1.0"?>"#)?;
-    writeln!(w, r#"<VTKFile type="UnstructuredGrid" version="1.0" byte_order="LittleEndian" header_type="UInt64">"#)?;
-    writeln!(w, r#"<UnstructuredGrid><Piece NumberOfPoints="{}" NumberOfCells="{nc}">"#, m.points.len())?;
+    writeln!(
+        w,
+        r#"<VTKFile type="UnstructuredGrid" version="1.0" byte_order="LittleEndian" header_type="UInt64">"#
+    )?;
+    writeln!(
+        w,
+        r#"<UnstructuredGrid><Piece NumberOfPoints="{}" NumberOfCells="{nc}">"#,
+        m.points.len()
+    )?;
     let mut written = Vec::new();
-    let mut arrays = |w: &mut std::io::BufWriter<std::fs::File>, loc: Loc| -> Result<(), FmtError> {
+    let mut arrays = |w: &mut std::io::BufWriter<std::fs::File>,
+                      loc: Loc|
+     -> Result<(), FmtError> {
         for (vi, v) in sim.vars.iter().enumerate() {
             if v.loc != loc || (!v.steps.is_empty() && !v.steps.contains(&step)) {
                 continue;
             }
             ctx.check_deadline()?;
-            let Ok(f) = sim.read(vi, step, ctx) else { continue };
-            writeln!(w, r#"<DataArray type="Float64" Name="{}" NumberOfComponents="{}" format="ascii">"#, esc(&v.name), f.ncomp)?;
+            let Ok(f) = sim.read(vi, step, ctx) else {
+                continue;
+            };
+            writeln!(
+                w,
+                r#"<DataArray type="Float64" Name="{}" NumberOfComponents="{}" format="ascii">"#,
+                esc(&v.name),
+                f.ncomp
+            )?;
             for chunk in f.data.chunks(9 * f.ncomp.max(1)) {
-                let line: Vec<String> = chunk.iter().map(|x| if x.is_finite() { format!("{x}") } else { "nan".into() }).collect();
+                let line: Vec<String> = chunk
+                    .iter()
+                    .map(|x| {
+                        if x.is_finite() {
+                            format!("{x}")
+                        } else {
+                            "nan".into()
+                        }
+                    })
+                    .collect();
                 writeln!(w, "{}", line.join(" "))?;
             }
             writeln!(w, "</DataArray>")?;
@@ -1083,28 +1525,43 @@ fn write_vtu(sim: &Sim, ctx: &Ctx, step: usize, out: &Path) -> Result<Vec<String
     arrays(&mut w, Loc::Node)?;
     writeln!(w, "</PointData><CellData>")?;
     arrays(&mut w, Loc::Cell)?;
-    writeln!(w, r#"<DataArray type="Int32" Name="block_id" format="ascii">"#)?;
+    writeln!(
+        w,
+        r#"<DataArray type="Int32" Name="block_id" format="ascii">"#
+    )?;
     for b in &m.blocks {
         for _ in b.start..b.end {
             write!(w, "{} ", b.id)?;
         }
     }
     writeln!(w, "\n</DataArray></CellData>")?;
-    writeln!(w, r#"<Points><DataArray type="Float64" NumberOfComponents="3" format="ascii">"#)?;
+    writeln!(
+        w,
+        r#"<Points><DataArray type="Float64" NumberOfComponents="3" format="ascii">"#
+    )?;
     for p in &m.points {
         writeln!(w, "{} {} {}", p[0], p[1], p[2])?;
     }
     writeln!(w, "</DataArray></Points><Cells>")?;
-    writeln!(w, r#"<DataArray type="Int64" Name="connectivity" format="ascii">"#)?;
+    writeln!(
+        w,
+        r#"<DataArray type="Int64" Name="connectivity" format="ascii">"#
+    )?;
     for c in 0..nc {
         let s: Vec<String> = m.cell(c).iter().map(|x| x.to_string()).collect();
         writeln!(w, "{}", s.join(" "))?;
     }
-    writeln!(w, r#"</DataArray><DataArray type="Int64" Name="offsets" format="ascii">"#)?;
+    writeln!(
+        w,
+        r#"</DataArray><DataArray type="Int64" Name="offsets" format="ascii">"#
+    )?;
     for c in 0..nc {
         write!(w, "{} ", m.offs[c + 1])?;
     }
-    writeln!(w, r#"</DataArray><DataArray type="UInt8" Name="types" format="ascii">"#)?;
+    writeln!(
+        w,
+        r#"</DataArray><DataArray type="UInt8" Name="types" format="ascii">"#
+    )?;
     for s in &m.shapes {
         write!(w, "{} ", s.vtk())?;
     }
@@ -1132,7 +1589,10 @@ fn write_vtu(sim: &Sim, ctx: &Ctx, step: usize, out: &Path) -> Result<Vec<String
                 _ => offs.push(-1),
             }
         }
-        writeln!(w, r#"</DataArray><DataArray type="Int64" Name="faceoffsets" format="ascii">"#)?;
+        writeln!(
+            w,
+            r#"</DataArray><DataArray type="Int64" Name="faceoffsets" format="ascii">"#
+        )?;
         for o in offs {
             write!(w, "{o} ")?;
         }
@@ -1152,38 +1612,74 @@ pub fn diff_schema() -> Value {
     p.insert("max_steps".into(), json!({"type": "integer", "default": 12, "description": "Compare at most this many steps per variable (evenly spaced, always including the first and last common step)."}));
     p.insert("tolerance".into(), json!({"type": "number", "default": 0.0, "description": "Absolute difference above which a node/cell counts as changed."}));
     p.insert("view".into(), json!({"type": "string", "enum": ["iso", "top", "front", "right", "bottom", "back", "left"], "description": "Camera for the before/after images."}));
-    p.insert("width".into(), json!({"type": "integer", "default": 1600, "description": "Image width in pixels."}));
+    p.insert(
+        "width".into(),
+        json!({"type": "integer", "default": 1600, "description": "Image width in pixels."}),
+    );
     p.insert("sets".into(), json!({"type": "array", "items": {"type": "string"}, "description": "Draw only the faces of these sets (patches, side sets, boundary sections, BCs; name or type such as BCWallInviscid / wall) instead of the outer boundary."}));
     p.insert("images".into(), json!({"type": "boolean", "default": true, "description": "Write before/after PNGs on a shared colour scale and frame."}));
     json!({"type": "object", "properties": p})
 }
 
-pub fn diff(a: &Sim, b: &Sim, ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, FmtError> {
+pub fn diff(
+    a: &Sim,
+    b: &Sim,
+    ctx: &Ctx,
+    pa: &Path,
+    pb: &Path,
+    args: &Value,
+) -> Result<OpResult, FmtError> {
     let (ma, mb) = (&a.mesh, &b.mesh);
     // Mesh.
     let mut mesh = json!({
         "nodes": {"a": ma.points.len(), "b": mb.points.len()},
         "cells": {"a": ma.ncells(), "b": mb.ncells()},
     });
-    let names = |bl: &[crate::model::Block]| bl.iter().map(|x| (x.name.clone(), (x.end - x.start, x.etype.clone()))).collect::<BTreeMap<_, _>>();
+    let names = |bl: &[crate::model::Block]| {
+        bl.iter()
+            .map(|x| (x.name.clone(), (x.end - x.start, x.etype.clone())))
+            .collect::<BTreeMap<_, _>>()
+    };
     let (ba, bb) = (names(&ma.blocks), names(&mb.blocks));
-    mesh["blocks_added"] = json!(bb.keys().filter(|k| !ba.contains_key(*k)).collect::<Vec<_>>());
-    mesh["blocks_removed"] = json!(ba.keys().filter(|k| !bb.contains_key(*k)).collect::<Vec<_>>());
+    mesh["blocks_added"] = json!(
+        bb.keys()
+            .filter(|k| !ba.contains_key(*k))
+            .collect::<Vec<_>>()
+    );
+    mesh["blocks_removed"] = json!(
+        ba.keys()
+            .filter(|k| !bb.contains_key(*k))
+            .collect::<Vec<_>>()
+    );
     mesh["blocks_changed"] = Value::Array(
         ba.iter()
             .filter_map(|(k, va)| bb.get(k).filter(|vb| *vb != va).map(|vb| json!({"name": k, "a": {"cells": va.0, "type": va.1}, "b": {"cells": vb.0, "type": vb.1}})))
             .collect(),
     );
-    let sets = |m: &crate::model::Mesh| m.sets.iter().map(|s| (s.name.clone(), (s.nodes.len(), s.faces, s.stype.clone()))).collect::<BTreeMap<_, _>>();
+    let sets = |m: &crate::model::Mesh| {
+        m.sets
+            .iter()
+            .map(|s| (s.name.clone(), (s.nodes.len(), s.faces, s.stype.clone())))
+            .collect::<BTreeMap<_, _>>()
+    };
     let (sa, sb) = (sets(ma), sets(mb));
-    mesh["sets_added"] = json!(sb.keys().filter(|k| !sa.contains_key(*k)).collect::<Vec<_>>());
-    mesh["sets_removed"] = json!(sa.keys().filter(|k| !sb.contains_key(*k)).collect::<Vec<_>>());
+    mesh["sets_added"] = json!(
+        sb.keys()
+            .filter(|k| !sa.contains_key(*k))
+            .collect::<Vec<_>>()
+    );
+    mesh["sets_removed"] = json!(
+        sa.keys()
+            .filter(|k| !sb.contains_key(*k))
+            .collect::<Vec<_>>()
+    );
     mesh["sets_changed"] = Value::Array(
         sa.iter()
             .filter_map(|(k, va)| sb.get(k).filter(|vb| *vb != va).map(|vb| json!({"name": k, "a": {"nodes": va.0, "faces": va.1, "type": va.2}, "b": {"nodes": vb.0, "faces": vb.1, "type": vb.2}})))
             .collect(),
     );
-    let same_topology = ma.points.len() == mb.points.len() && ma.conn == mb.conn && ma.offs == mb.offs;
+    let same_topology =
+        ma.points.len() == mb.points.len() && ma.conn == mb.conn && ma.offs == mb.offs;
     mesh["same_topology"] = json!(same_topology);
     if ma.points.len() == mb.points.len() {
         let mut maxd = 0.0f64;
@@ -1207,18 +1703,28 @@ pub fn diff(a: &Sim, b: &Sim, ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> 
         "b": {"steps": b.times.len(), "first": b.times.first().map(|t| num(*t)), "last": b.times.last().map(|t| num(*t))},
     });
     // Variables.
-    let only: Option<Vec<String>> = args.get("vars").and_then(Value::as_array).map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_string)).collect());
+    let only: Option<Vec<String>> = args.get("vars").and_then(Value::as_array).map(|v| {
+        v.iter()
+            .filter_map(|x| x.as_str().map(str::to_string))
+            .collect()
+    });
     let an: Vec<&str> = a.vars.iter().map(|v| v.name.as_str()).collect();
     let bn: Vec<&str> = b.vars.iter().map(|v| v.name.as_str()).collect();
     let added: Vec<&str> = bn.iter().filter(|n| !an.contains(n)).copied().collect();
     let removed: Vec<&str> = an.iter().filter(|n| !bn.contains(n)).copied().collect();
-    let max_steps = args.get("max_steps").and_then(Value::as_u64).unwrap_or(12).max(1) as usize;
+    let max_steps = args
+        .get("max_steps")
+        .and_then(Value::as_u64)
+        .unwrap_or(12)
+        .max(1) as usize;
     let tol = args.get("tolerance").and_then(Value::as_f64).unwrap_or(0.0);
     let comp = args.get("component");
     let mut per_var = Vec::new();
     let mut truncated = false;
     for (ia, va) in a.vars.iter().enumerate() {
-        let Some(ib) = b.vars.iter().position(|v| v.name == va.name) else { continue };
+        let Some(ib) = b.vars.iter().position(|v| v.name == va.name) else {
+            continue;
+        };
         if only.as_ref().is_some_and(|o| !o.contains(&va.name)) {
             continue;
         }
@@ -1228,7 +1734,12 @@ pub fn diff(a: &Sim, b: &Sim, ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> 
         }
         let vb = &b.vars[ib];
         // Common steps by index among steps where both exist.
-        let common: Vec<usize> = va.steps.iter().copied().filter(|s| vb.steps.contains(s)).collect();
+        let common: Vec<usize> = va
+            .steps
+            .iter()
+            .copied()
+            .filter(|s| vb.steps.contains(s))
+            .collect();
         let picked = pick_steps(&common, max_steps);
         let mut rows = Vec::new();
         for s in picked {
@@ -1241,7 +1752,10 @@ pub fn diff(a: &Sim, b: &Sim, ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> 
             };
             let (xa, _) = scalarize(&fa, comp)?;
             let (xb, _) = scalarize(&fb, comp)?;
-            let (sa, sb) = (Stats::of(xa.iter().enumerate()), Stats::of(xb.iter().enumerate()));
+            let (sa, sb) = (
+                Stats::of(xa.iter().enumerate()),
+                Stats::of(xb.iter().enumerate()),
+            );
             let mut r = json!({
                 "step": s, "time_a": a.times.get(s).map(|t| num(*t)), "time_b": b.times.get(s).map(|t| num(*t)),
                 "a": {"min": num(sa.min), "max": num(sa.max), "mean": num(sa.mean)},
@@ -1270,7 +1784,11 @@ pub fn diff(a: &Sim, b: &Sim, ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> 
                     }
                 }
                 r["max_abs_diff"] = json!({"value": maxd, "at": arg, "location": va.loc.as_str()});
-                r["rms_diff"] = num(if cnt > 0 { (sq / cnt as f64).sqrt() } else { f64::NAN });
+                r["rms_diff"] = num(if cnt > 0 {
+                    (sq / cnt as f64).sqrt()
+                } else {
+                    f64::NAN
+                });
                 r["changed"] = json!(changed);
             }
             rows.push(r);
@@ -1281,8 +1799,13 @@ pub fn diff(a: &Sim, b: &Sim, ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> 
     let mut globals = Vec::new();
     for (n, sa) in &a.globals {
         if let Some((_, sb)) = b.globals.iter().find(|(m, _)| m == n) {
-            let (la, lb) = (sa.last().copied().unwrap_or(f64::NAN), sb.last().copied().unwrap_or(f64::NAN));
-            globals.push(json!({"name": n, "last_a": num(la), "last_b": num(lb), "delta": num(lb - la)}));
+            let (la, lb) = (
+                sa.last().copied().unwrap_or(f64::NAN),
+                sb.last().copied().unwrap_or(f64::NAN),
+            );
+            globals.push(
+                json!({"name": n, "last_a": num(la), "last_b": num(lb), "delta": num(lb - la)}),
+            );
         }
     }
     let mut summary = json!({
@@ -1295,7 +1818,12 @@ pub fn diff(a: &Sim, b: &Sim, ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> 
     }
     let mut outputs = Vec::new();
     if args.get("images").and_then(Value::as_bool).unwrap_or(true) {
-        let var = arg_str(args, "var").map(str::to_string).or_else(|| a.vars.iter().find(|v| bn.contains(&v.name.as_str())).map(|v| v.name.clone()));
+        let var = arg_str(args, "var").map(str::to_string).or_else(|| {
+            a.vars
+                .iter()
+                .find(|v| bn.contains(&v.name.as_str()))
+                .map(|v| v.name.clone())
+        });
         let mut iargs = args.clone();
         if let Some(v) = &var {
             iargs["var"] = json!(v);
@@ -1308,7 +1836,10 @@ pub fn diff(a: &Sim, b: &Sim, ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> 
             (Some((x, _)), Some((y, _))) => match range_arg(args) {
                 Some(r) => r,
                 None => {
-                    let (r1, r2) = (surface_range(a, ctx, x, &keep_a)?, surface_range(b, ctx, y, &keep_b)?);
+                    let (r1, r2) = (
+                        surface_range(a, ctx, x, &keep_a)?,
+                        surface_range(b, ctx, y, &keep_b)?,
+                    );
                     (r1.0.min(r2.0), r1.1.max(r2.1))
                 }
             },
@@ -1317,33 +1848,57 @@ pub fn diff(a: &Sim, b: &Sim, ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> 
         let sa = build_scene(a, ctx, ca.as_ref().map(|c| &c.0), range, &keep_a)?;
         let sb = build_scene(b, ctx, cb.as_ref().map(|c| &c.0), range, &keep_b)?;
         let frame = (
-            [sa.bounds.0[0].min(sb.bounds.0[0]), sa.bounds.0[1].min(sb.bounds.0[1]), sa.bounds.0[2].min(sb.bounds.0[2])],
-            [sa.bounds.1[0].max(sb.bounds.1[0]), sa.bounds.1[1].max(sb.bounds.1[1]), sa.bounds.1[2].max(sb.bounds.1[2])],
+            [
+                sa.bounds.0[0].min(sb.bounds.0[0]),
+                sa.bounds.0[1].min(sb.bounds.0[1]),
+                sa.bounds.0[2].min(sb.bounds.0[2]),
+            ],
+            [
+                sa.bounds.1[0].max(sb.bounds.1[0]),
+                sa.bounds.1[1].max(sb.bounds.1[1]),
+                sa.bounds.1[2].max(sb.bounds.1[2]),
+            ],
         );
-        let view = arg_str(args, "view").unwrap_or_else(|| default_view(frame)).to_string();
+        let view = arg_str(args, "view")
+            .unwrap_or_else(|| default_view(frame))
+            .to_string();
         let width = args.get("width").and_then(Value::as_u64).unwrap_or(1600) as u32;
-        for (role, sim, scene, col, p) in [("before", a, &sa, &ca, pa), ("after", b, &sb, &cb, pb)] {
+        for (role, sim, scene, col, p) in [("before", a, &sa, &ca, pa), ("after", b, &sb, &cb, pb)]
+        {
             let (title, sub, _) = describe(sim, p, col.as_ref());
             let legend = Legend {
                 title: &format!("{role}: {title}"),
                 subtitle: &format!("{sub} · shared scale and frame"),
                 range: col.as_ref().map(|_| range),
-                blocks: sim.mesh.blocks.iter().enumerate().map(|(i, b)| (b.name.clone(), PALETTE[i % PALETTE.len()])).collect(),
+                blocks: sim
+                    .mesh
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| (b.name.clone(), PALETTE[i % PALETTE.len()]))
+                    .collect(),
             };
             let out = ctx.out_path(&format!("diff-{role}"), "png");
             render_png(scene, ctx, &out, &view, width, Some(frame), &legend)?;
             outputs.push(Output::file(out).with_role(role));
         }
-        summary["images"] = json!({"var": var, "color_range": [num(range.0), num(range.1)], "view": view});
+        summary["images"] =
+            json!({"var": var, "color_range": [num(range.0), num(range.1)], "view": view});
     }
-    Ok(OpResult { summary, outputs, truncated })
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated,
+    })
 }
 
 fn pick_steps(common: &[usize], max: usize) -> Vec<usize> {
     if common.len() <= max {
         return common.to_vec();
     }
-    let mut v: Vec<usize> = (0..max).map(|k| common[k * (common.len() - 1) / (max - 1).max(1)]).collect();
+    let mut v: Vec<usize> = (0..max)
+        .map(|k| common[k * (common.len() - 1) / (max - 1).max(1)])
+        .collect();
     v.dedup();
     v
 }

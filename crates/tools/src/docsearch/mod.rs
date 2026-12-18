@@ -56,12 +56,20 @@ pub struct Unit {
 impl Unit {
     /// The whole document, lines numbered from 1 (`file:12: text`).
     pub fn whole(text: impl Into<String>) -> Self {
-        Self { loc: None, text: text.into(), numbered: true }
+        Self {
+            loc: None,
+            text: text.into(),
+            numbered: true,
+        }
     }
 
     /// A unit whose lines are numbered within `loc` (`file:page 2, line 5: text`).
     pub fn lines(loc: impl Into<String>, text: impl Into<String>) -> Self {
-        Self { loc: Some(loc.into()), text: text.into(), numbered: true }
+        Self {
+            loc: Some(loc.into()),
+            text: text.into(),
+            numbered: true,
+        }
     }
 
     /// The location of the match on line `line` (1-based) of this unit.
@@ -167,7 +175,11 @@ pub(crate) struct Gate {
 impl Gate {
     pub(crate) fn new() -> Self {
         let cores = std::thread::available_parallelism().map_or(2, |c| c.get());
-        Self { busy: Mutex::new(0), free: Condvar::new(), max: (cores / 2).clamp(1, 4) }
+        Self {
+            busy: Mutex::new(0),
+            free: Condvar::new(),
+            max: (cores / 2).clamp(1, 4),
+        }
     }
 
     pub(crate) fn run<T>(&self, f: impl FnOnce() -> T) -> T {
@@ -214,7 +226,12 @@ pub(crate) struct Bounds {
 
 impl Default for Bounds {
     fn default() -> Self {
-        Self { depth: MAX_DEPTH, doc_bytes: MAX_DOC_BYTES, unpacked: MAX_UNPACKED, members: MAX_MEMBERS }
+        Self {
+            depth: MAX_DEPTH,
+            doc_bytes: MAX_DOC_BYTES,
+            unpacked: MAX_UNPACKED,
+            members: MAX_MEMBERS,
+        }
     }
 }
 
@@ -259,7 +276,12 @@ impl Extractor {
         use std::sync::atomic::Ordering::Relaxed;
         let key = std::fs::metadata(path).ok().and_then(|m| {
             let abs = std::path::absolute(path).ok()?;
-            let mtime = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+            let mtime = m
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_nanos();
             Some(format!("file\0{}\0{}\0{mtime}", abs.display(), m.len()))
         });
         if let (Some(cache), Some(key)) = (&self.cache, &key)
@@ -269,7 +291,10 @@ impl Extractor {
             return hit;
         }
         if Instant::now() >= self.deadline {
-            return Extracted { docs: Vec::new(), skips: vec![Skip::TimedOut] };
+            return Extracted {
+                docs: Vec::new(),
+                skips: vec![Skip::TimedOut],
+            };
         }
         let out = self.gate.run(|| extract::file(self, path, claim));
         self.stats.extracted.fetch_add(1, Relaxed);
@@ -285,7 +310,10 @@ impl Extractor {
     #[must_use]
     pub fn counts(&self) -> (usize, usize) {
         use std::sync::atomic::Ordering::Relaxed;
-        (self.stats.extracted.load(Relaxed), self.stats.cache_hits.load(Relaxed))
+        (
+            self.stats.extracted.load(Relaxed),
+            self.stats.cache_hits.load(Relaxed),
+        )
     }
 
     /// End of the call: evict least recently used cache entries past the cap.

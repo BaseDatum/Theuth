@@ -73,9 +73,9 @@ pub mod opt_array {
             return Ok(None);
         };
         let v = decode(&s).map_err(D::Error::custom)?;
-        let arr: [u8; N] = v
-            .try_into()
-            .map_err(|v: Vec<u8>| D::Error::custom(format!("expected {N} bytes, got {}", v.len())))?;
+        let arr: [u8; N] = v.try_into().map_err(|v: Vec<u8>| {
+            D::Error::custom(format!("expected {N} bytes, got {}", v.len()))
+        })?;
         Ok(Some(arr))
     }
 }

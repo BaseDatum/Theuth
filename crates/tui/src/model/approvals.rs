@@ -1,6 +1,5 @@
 use super::*;
 
-
 /// A pending `ask_user` being answered one question at a time.
 #[derive(Debug)]
 pub struct Ask {
@@ -41,7 +40,9 @@ impl Ask {
 impl Model {
     /// Stable identity of the shown core prompt, independent of feature badges.
     pub(crate) fn prompt_id(&self) -> Option<Uuid> {
-        self.approvals.front().map(|request| request.id.0)
+        self.approvals
+            .front()
+            .map(|request| request.id.0)
             .or_else(|| self.asks.front().map(|ask| ask.req.id.0))
     }
 
@@ -54,11 +55,9 @@ impl Model {
     pub fn ask(&self) -> Option<&Ask> {
         self.asks.front()
     }
-
 }
 
 impl Model {
-
     /// A pending approval was answered (here or elsewhere): its row runs again.
     pub(super) fn approval_done(&mut self, session: SessionId) {
         if let Some(row) = self.agents.get_mut(&session)
@@ -70,7 +69,6 @@ impl Model {
 }
 
 impl Model {
-
     /// Answer the shown approval and dismiss it locally; `ApprovalResolved`
     /// (or a `Resolve` failure) is then a no-op for this id.
     pub fn decide(&mut self, decision: Decision, tx: &UnboundedSender<Command>) {
@@ -139,7 +137,9 @@ impl Model {
                             answers: None,
                         },
                     );
-                    self.component_notify(crate::components::Lifecycle::PromptChanged { resolved: None });
+                    self.component_notify(crate::components::Lifecycle::PromptChanged {
+                        resolved: None,
+                    });
                 }
             }
             _ => {}
@@ -173,7 +173,6 @@ impl Model {
 }
 
 impl Model {
-
     /// `/approvals [on|off] [always]`: bare shows the state; `always` switches
     /// the persisted default, otherwise the root session.
     pub(super) fn approvals_cmd(&mut self, arg: &str, tx: &UnboundedSender<Command>) {
@@ -226,10 +225,29 @@ impl Model {
     pub(super) fn always_ask_cmd(&mut self, arg: &str, tx: &UnboundedSender<Command>) {
         match parse_always_ask(arg) {
             Err(e) => self.entries.push(Entry::Error(e)),
-            Ok(None) => send(tx, Command::GetAlwaysAsk { session: self.session }),
-            Ok(Some((tool, on, true))) => send(tx, Command::SetAlwaysAsk { session: None, tool, on }),
+            Ok(None) => send(
+                tx,
+                Command::GetAlwaysAsk {
+                    session: self.session,
+                },
+            ),
+            Ok(Some((tool, on, true))) => send(
+                tx,
+                Command::SetAlwaysAsk {
+                    session: None,
+                    tool,
+                    on,
+                },
+            ),
             Ok(Some((tool, on, false))) => match self.session {
-                Some(id) => send(tx, Command::SetAlwaysAsk { session: Some(id), tool, on }),
+                Some(id) => send(
+                    tx,
+                    Command::SetAlwaysAsk {
+                        session: Some(id),
+                        tool,
+                        on,
+                    },
+                ),
                 None => self.entries.push(Entry::Error(
                     "no session yet: send a message first, or add `always` for every chat".into(),
                 )),
@@ -259,11 +277,15 @@ pub(crate) fn parse_always_ask(arg: &str) -> Result<Option<(String, bool, bool)>
 
 /// The status line for an [`AlwaysAskState`]: one clause per scope.
 pub(crate) fn always_ask_line(s: &AlwaysAskState) -> String {
-    let parts: Vec<String> = [("always", &s.global), ("this chat", &s.session), ("inherited", &s.inherited)]
-        .into_iter()
-        .filter(|(_, names)| !names.is_empty())
-        .map(|(scope, names)| format!("{scope}: {}", names.join(", ")))
-        .collect();
+    let parts: Vec<String> = [
+        ("always", &s.global),
+        ("this chat", &s.session),
+        ("inherited", &s.inherited),
+    ]
+    .into_iter()
+    .filter(|(_, names)| !names.is_empty())
+    .map(|(scope, names)| format!("{scope}: {}", names.join(", ")))
+    .collect();
     if parts.is_empty() {
         "always ask: no tools".into()
     } else {
@@ -274,10 +296,22 @@ pub(crate) fn always_ask_line(s: &AlwaysAskState) -> String {
 #[test]
 fn always_ask_args() {
     assert_eq!(parse_always_ask(""), Ok(None));
-    assert_eq!(parse_always_ask("shell"), Ok(Some(("shell".into(), true, false))));
-    assert_eq!(parse_always_ask("shell off"), Ok(Some(("shell".into(), false, false))));
-    assert_eq!(parse_always_ask("mcp:k8s always"), Ok(Some(("mcp:k8s".into(), true, true))));
-    assert_eq!(parse_always_ask("shell off always"), Ok(Some(("shell".into(), false, true))));
+    assert_eq!(
+        parse_always_ask("shell"),
+        Ok(Some(("shell".into(), true, false)))
+    );
+    assert_eq!(
+        parse_always_ask("shell off"),
+        Ok(Some(("shell".into(), false, false)))
+    );
+    assert_eq!(
+        parse_always_ask("mcp:k8s always"),
+        Ok(Some(("mcp:k8s".into(), true, true)))
+    );
+    assert_eq!(
+        parse_always_ask("shell off always"),
+        Ok(Some(("shell".into(), false, true)))
+    );
     assert!(parse_always_ask("on").is_err());
     assert!(parse_always_ask("shell always off").is_err());
     assert!(parse_always_ask("shell maybe").is_err());

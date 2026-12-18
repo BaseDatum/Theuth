@@ -28,7 +28,9 @@ pub(super) fn name(pid: i32) -> Option<String> {
     let mut buf = [0u8; 64];
     // SAFETY: `buf` is writable for its length.
     let n = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast::<c_void>(), buf.len() as u32) };
-    (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned()).filter(|s| !s.is_empty())
+    (n > 0)
+        .then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+        .filter(|s| !s.is_empty())
 }
 
 /// The executable path (`proc_pidpath`).
@@ -36,7 +38,9 @@ pub(super) fn path(pid: i32) -> Option<String> {
     let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: `buf` is writable for its length.
     let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast::<c_void>(), buf.len() as u32) };
-    (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned()).filter(|s| !s.is_empty())
+    (n > 0)
+        .then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+        .filter(|s| !s.is_empty())
 }
 
 /// User + system CPU time of `pid` in nanoseconds (`PROC_PIDTASKINFO`; mach ticks converted with the
@@ -45,7 +49,15 @@ pub(super) fn cpu_ns(pid: i32) -> Option<u64> {
     let mut ti: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
     let size = size_of::<libc::proc_taskinfo>() as c_int;
     // SAFETY: `ti` is a writable `proc_taskinfo` of `size` bytes.
-    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTASKINFO, 0, (&raw mut ti).cast::<c_void>(), size) };
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTASKINFO,
+            0,
+            (&raw mut ti).cast::<c_void>(),
+            size,
+        )
+    };
     if n != size {
         return None;
     }
@@ -95,9 +107,18 @@ impl ProcCache {
                 let path = path(p);
                 let name = name(p)
                     .or_else(|| fallback.map(str::to_owned))
-                    .or_else(|| path.as_deref().and_then(|x| x.rsplit('/').next()).map(str::to_owned))
+                    .or_else(|| {
+                        path.as_deref()
+                            .and_then(|x| x.rsplit('/').next())
+                            .map(str::to_owned)
+                    })
                     .unwrap_or_else(|| format!("pid {pid}"));
-                ProcRef { pid, name, path, user: None }
+                ProcRef {
+                    pid,
+                    name,
+                    path,
+                    user: None,
+                }
             })
             .clone()
     }

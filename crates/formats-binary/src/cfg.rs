@@ -13,7 +13,10 @@ pub(crate) struct Block {
 
 impl Block {
     pub(crate) fn end(&self) -> u64 {
-        self.insns.last().map(|i| i.addr + i.bytes.len() as u64).unwrap_or(self.start)
+        self.insns
+            .last()
+            .map(|i| i.addr + i.bytes.len() as u64)
+            .unwrap_or(self.start)
     }
 }
 
@@ -53,7 +56,15 @@ pub(crate) struct Cfg {
 pub(crate) fn build(insns: Vec<Insn>) -> Cfg {
     let (lo, hi) = match (insns.first(), insns.last()) {
         (Some(a), Some(b)) => (a.addr, b.addr + b.bytes.len() as u64),
-        _ => return Cfg { blocks: Vec::new(), edges: Vec::new(), external: Vec::new(), calls: BTreeSet::new(), indirect: 0 },
+        _ => {
+            return Cfg {
+                blocks: Vec::new(),
+                edges: Vec::new(),
+                external: Vec::new(),
+                calls: BTreeSet::new(),
+                indirect: 0,
+            }
+        }
     };
     let starts: BTreeSet<u64> = insns.iter().map(|i| i.addr).collect();
     let mut leaders = BTreeSet::from([lo]);
@@ -83,11 +94,18 @@ pub(crate) fn build(insns: Vec<Insn>) -> Cfg {
     let mut blocks: Vec<Block> = Vec::new();
     for i in insns {
         if leaders.contains(&i.addr) || blocks.is_empty() {
-            blocks.push(Block { start: i.addr, insns: Vec::new() });
+            blocks.push(Block {
+                start: i.addr,
+                insns: Vec::new(),
+            });
         }
         blocks.last_mut().expect("block").insns.push(i);
     }
-    let index: HashMap<u64, usize> = blocks.iter().enumerate().map(|(k, b)| (b.start, k)).collect();
+    let index: HashMap<u64, usize> = blocks
+        .iter()
+        .enumerate()
+        .map(|(k, b)| (b.start, k))
+        .collect();
     let mut edges = Vec::new();
     let mut external = Vec::new();
     for (k, b) in blocks.iter().enumerate() {
@@ -118,7 +136,13 @@ pub(crate) fn build(insns: Vec<Insn>) -> Cfg {
             }
         }
     }
-    Cfg { blocks, edges, external, calls, indirect }
+    Cfg {
+        blocks,
+        edges,
+        external,
+        calls,
+        indirect,
+    }
 }
 
 impl Cfg {
@@ -137,14 +161,21 @@ impl Cfg {
                 })
             })
             .collect();
-        let edges: Vec<Value> =
-            self.edges.iter().map(|(a, b, k)| json!({"from": a, "to": b, "kind": k.as_str()})).collect();
+        let edges: Vec<Value> = self
+            .edges
+            .iter()
+            .map(|(a, b, k)| json!({"from": a, "to": b, "kind": k.as_str()}))
+            .collect();
         let external: Vec<Value> = self
             .external
             .iter()
             .map(|(a, t)| json!({"from": a, "target": hex(*t), "name": name_of(*t)}))
             .collect();
-        let calls: Vec<Value> = self.calls.iter().map(|t| json!({"target": hex(*t), "name": name_of(*t)})).collect();
+        let calls: Vec<Value> = self
+            .calls
+            .iter()
+            .map(|t| json!({"target": hex(*t), "name": name_of(*t)}))
+            .collect();
         json!({"blocks": blocks, "edges": edges, "external_branches": external, "calls": calls, "indirect_jumps": self.indirect})
     }
 
@@ -232,12 +263,19 @@ impl Cfg {
         let size: Vec<(f64, f64)> = lines
             .iter()
             .map(|l| {
-                let w = l.iter().map(|s| s.chars().count()).max().unwrap_or(8) as f64 * CW + 2.0 * PAD;
+                let w =
+                    l.iter().map(|s| s.chars().count()).max().unwrap_or(8) as f64 * CW + 2.0 * PAD;
                 (w.max(120.0), l.len() as f64 * LH + 2.0 * PAD)
             })
             .collect();
         let margin = 40.0;
-        let row_w: Vec<f64> = rows.values().map(|r| r.iter().map(|&k| size[k].0).sum::<f64>() + HGAP * (r.len().saturating_sub(1)) as f64).collect();
+        let row_w: Vec<f64> = rows
+            .values()
+            .map(|r| {
+                r.iter().map(|&k| size[k].0).sum::<f64>()
+                    + HGAP * (r.len().saturating_sub(1)) as f64
+            })
+            .collect();
         let width = row_w.iter().cloned().fold(400.0, f64::max) + 2.0 * margin + 40.0;
         let mut pos = vec![(0.0f64, 0.0f64); self.blocks.len()];
         let mut y = 44.0;
@@ -310,7 +348,11 @@ impl Cfg {
             s.push_str(&format!(r##"<rect x="{x:.1}" y="{y:.1}" width="{w:.1}" height="{h:.1}" rx="4" fill="{fill}" stroke="#90a4ae"/>"##));
             for (j, t) in l.iter().enumerate() {
                 let ty = y + PAD + LH * (j as f64 + 0.8);
-                let (weight, color) = if j == 0 { ("bold", "#37474f") } else { ("normal", "#111") };
+                let (weight, color) = if j == 0 {
+                    ("bold", "#37474f")
+                } else {
+                    ("normal", "#111")
+                };
                 s.push_str(&format!(
                     r#"<text x="{:.1}" y="{ty:.1}" font-weight="{weight}" fill="{color}" xml:space="preserve">{}</text>"#,
                     x + PAD,

@@ -90,7 +90,11 @@ pub(crate) fn parse(ctx: &Ctx, data: &[u8]) -> Result<Module, FmtError> {
                 Payload::CustomSection(c) => format!("custom:{}", c.name()),
                 _ => section_name(id, m.component).to_string(),
             };
-            m.sections.push((name, range.start as usize, (range.end - range.start) as usize));
+            m.sections.push((
+                name,
+                range.start as usize,
+                (range.end - range.start) as usize,
+            ));
         }
         match payload {
             Payload::Version { num, encoding, .. } => {
@@ -104,7 +108,12 @@ pub(crate) fn parse(ctx: &Ctx, data: &[u8]) -> Result<Module, FmtError> {
                         let (_, imp) = imp.map_err(pe)?;
                         let kind = match imp.ty {
                             TypeRef::Func(_) | TypeRef::FuncExact(_) => {
-                                m.funcs.push(Func { index: imported_funcs, name: None, imported: true, body: None });
+                                m.funcs.push(Func {
+                                    index: imported_funcs,
+                                    name: None,
+                                    imported: true,
+                                    body: None,
+                                });
                                 imported_funcs += 1;
                                 "func"
                             }
@@ -113,7 +122,11 @@ pub(crate) fn parse(ctx: &Ctx, data: &[u8]) -> Result<Module, FmtError> {
                             TypeRef::Global(_) => "global",
                             TypeRef::Tag(_) => "tag",
                         };
-                        m.imports.push(Import { module: imp.module.to_string(), name: imp.name.to_string(), kind });
+                        m.imports.push(Import {
+                            module: imp.module.to_string(),
+                            name: imp.name.to_string(),
+                            kind,
+                        });
                     }
                 }
             }
@@ -121,15 +134,26 @@ pub(crate) fn parse(ctx: &Ctx, data: &[u8]) -> Result<Module, FmtError> {
             Payload::MemorySection(r) => {
                 for mem in r {
                     let mem = mem.map_err(pe)?;
-                    let max = mem.maximum.map(|x| x.to_string()).unwrap_or_else(|| "none".into());
-                    m.memories.push(format!("{} pages initial, max {max}{}", mem.initial, if mem.memory64 { ", 64-bit" } else { "" }));
+                    let max = mem
+                        .maximum
+                        .map(|x| x.to_string())
+                        .unwrap_or_else(|| "none".into());
+                    m.memories.push(format!(
+                        "{} pages initial, max {max}{}",
+                        mem.initial,
+                        if mem.memory64 { ", 64-bit" } else { "" }
+                    ));
                 }
             }
             Payload::GlobalSection(r) => m.globals = r.count(),
             Payload::ExportSection(r) => {
                 for e in r {
                     let e = e.map_err(pe)?;
-                    m.exports.push(Export { name: e.name.to_string(), kind: kind_name(e.kind), index: e.index });
+                    m.exports.push(Export {
+                        name: e.name.to_string(),
+                        kind: kind_name(e.kind),
+                        index: e.index,
+                    });
                 }
             }
             Payload::StartSection { func, .. } => m.start = Some(func),
@@ -137,7 +161,12 @@ pub(crate) fn parse(ctx: &Ctx, data: &[u8]) -> Result<Module, FmtError> {
             Payload::DataSection(r) => m.data_segments = r.count(),
             Payload::CodeSectionEntry(body) => {
                 let r = body.range();
-                m.funcs.push(Func { index: imported_funcs + defined, name: None, imported: false, body: Some((r.start as usize, (r.end - r.start) as usize)) });
+                m.funcs.push(Func {
+                    index: imported_funcs + defined,
+                    name: None,
+                    imported: false,
+                    body: Some((r.start as usize, (r.end - r.start) as usize)),
+                });
                 defined += 1;
             }
             Payload::CustomSection(c) => {
@@ -154,7 +183,12 @@ pub(crate) fn parse(ctx: &Ctx, data: &[u8]) -> Result<Module, FmtError> {
                     }
                     KnownCustom::Producers(r) => {
                         for f in r.into_iter().flatten() {
-                            let vals: Vec<String> = f.values.into_iter().flatten().map(|v| format!("{} {}", v.name, v.version).trim().to_string()).collect();
+                            let vals: Vec<String> = f
+                                .values
+                                .into_iter()
+                                .flatten()
+                                .map(|v| format!("{} {}", v.name, v.version).trim().to_string())
+                                .collect();
                             m.producers.insert(f.name.to_string(), vals);
                         }
                     }
@@ -168,7 +202,11 @@ pub(crate) fn parse(ctx: &Ctx, data: &[u8]) -> Result<Module, FmtError> {
         f.name = names.get(&f.index).cloned();
     }
     for e in m.exports.iter().filter(|e| e.kind == "func") {
-        if let Some(f) = m.funcs.iter_mut().find(|f| f.index == e.index && f.name.is_none()) {
+        if let Some(f) = m
+            .funcs
+            .iter_mut()
+            .find(|f| f.index == e.index && f.name.is_none())
+        {
             f.name = Some(e.name.clone());
         }
     }
@@ -220,9 +258,23 @@ fn section_name(id: u8, component: bool) -> &'static str {
 pub(crate) fn inspect(ctx: &Ctx, data: &[u8]) -> Result<Value, FmtError> {
     let m = parse(ctx, data)?;
     let cap = ctx.max_rows.min(200);
-    let sections: Vec<Value> = m.sections.iter().map(|(n, o, s)| json!({"name": n, "offset": hex(*o as u64), "size": s})).collect();
-    let imports: Vec<Value> = m.imports.iter().take(cap).map(|i| json!({"module": i.module, "name": i.name, "kind": i.kind})).collect();
-    let exports: Vec<Value> = m.exports.iter().take(cap).map(|e| json!({"name": e.name, "kind": e.kind, "index": e.index})).collect();
+    let sections: Vec<Value> = m
+        .sections
+        .iter()
+        .map(|(n, o, s)| json!({"name": n, "offset": hex(*o as u64), "size": s}))
+        .collect();
+    let imports: Vec<Value> = m
+        .imports
+        .iter()
+        .take(cap)
+        .map(|i| json!({"module": i.module, "name": i.name, "kind": i.kind}))
+        .collect();
+    let exports: Vec<Value> = m
+        .exports
+        .iter()
+        .take(cap)
+        .map(|e| json!({"name": e.name, "kind": e.kind, "index": e.index}))
+        .collect();
     let named = m.funcs.iter().filter(|f| f.name.is_some()).count();
     let code: usize = m.funcs.iter().filter_map(|f| f.body.map(|b| b.1)).sum();
     Ok(json!({
@@ -250,23 +302,39 @@ pub(crate) fn inspect(ctx: &Ctx, data: &[u8]) -> Result<Value, FmtError> {
 }
 
 /// WAT for one function (by index or name), with `(;@offset;)` byte offsets per instruction.
-pub(crate) fn function_wat(ctx: &Ctx, data: &[u8], m: &Module, which: &str) -> Result<(u32, String), FmtError> {
+pub(crate) fn function_wat(
+    ctx: &Ctx,
+    data: &[u8],
+    m: &Module,
+    which: &str,
+) -> Result<(u32, String), FmtError> {
     let f = match which.parse::<u32>() {
         Ok(i) => m.funcs.iter().find(|f| f.index == i),
         Err(_) => m.funcs.iter().find(|f| f.name.as_deref() == Some(which)),
     }
-    .ok_or_else(|| FmtError::Args(format!("no wasm function {which:?}; list them with query kind `functions`")))?;
+    .ok_or_else(|| {
+        FmtError::Args(format!(
+            "no wasm function {which:?}; list them with query kind `functions`"
+        ))
+    })?;
     if f.imported {
-        return Err(FmtError::Args(format!("function {which:?} is imported; it has no body")));
+        return Err(FmtError::Args(format!(
+            "function {which:?} is imported; it has no body"
+        )));
     }
     if data.len() > MAX_PRINT {
-        return Err(FmtError::TooLarge(format!("{} module; WAT printing is limited to {}", human(data.len() as u64), human(MAX_PRINT as u64))));
+        return Err(FmtError::TooLarge(format!(
+            "{} module; WAT printing is limited to {}",
+            human(data.len() as u64),
+            human(MAX_PRINT as u64)
+        )));
     }
     ctx.check_deadline()?;
     let mut cfg = wasmprinter::Config::new();
     cfg.print_offsets(true);
     let mut out = String::new();
-    cfg.print(data, &mut wasmprinter::PrintFmtWrite(&mut out)).map_err(|e| FmtError::Parse(format!("wasm print: {e}")))?;
+    cfg.print(data, &mut wasmprinter::PrintFmtWrite(&mut out))
+        .map_err(|e| FmtError::Parse(format!("wasm print: {e}")))?;
     let tag = format!("(;{};)", f.index);
     let lines: Vec<&str> = out.lines().collect();
     // Lines may carry a `(;@1a ;)` offset prefix; module fields are the shallowest `(` lines after it.

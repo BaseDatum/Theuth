@@ -24,11 +24,11 @@ use runtime::Runtime;
 use crate::LinkActor;
 use crate::devices::Row;
 use crate::identity::{Identity, MLDSA65_SEED_LEN, MLKEM768_SEED_LEN, now_ms};
-use zeroize::Zeroizing;
 use crate::mesh_uplink::MeshUplink;
 use crate::state::Ctx;
 use crate::store::{Op, PendingRow, Store};
 use crate::types::LinkEvent;
+use zeroize::Zeroizing;
 
 /// How often the mirrors are re-read from the table.
 // ponytail: a poll; the replica has no change feed. Replace with one when it grows one.
@@ -135,8 +135,7 @@ impl Message<secrets::SecretsEvent> for LinkActor {
                     self.drop_mesh_identity(me).await;
                     return;
                 }
-                if let Ok(vault_mlkem) =
-                    secrets::mesh_device_mlkem_key_existing(&self.ctx.rt).await
+                if let Ok(vault_mlkem) = secrets::mesh_device_mlkem_key_existing(&self.ctx.rt).await
                     && vault_mlkem.as_deref() != cached_mlkem.as_deref()
                 {
                     tracing::info!(
@@ -145,8 +144,7 @@ impl Message<secrets::SecretsEvent> for LinkActor {
                     self.drop_mesh_identity(me).await;
                     return;
                 }
-                if let Ok(vault_mldsa) =
-                    secrets::mesh_device_mldsa_key_existing(&self.ctx.rt).await
+                if let Ok(vault_mldsa) = secrets::mesh_device_mldsa_key_existing(&self.ctx.rt).await
                     && vault_mldsa.as_deref() != cached_mldsa.as_deref()
                 {
                     tracing::info!(
@@ -336,11 +334,7 @@ async fn refresh(ctx: Arc<Ctx>, store: Store) {
 /// or deleted elsewhere loses its conns here (`CLOSE 0`, as a local revoke).
 pub(crate) fn reload_devices(ctx: &Ctx, rows: Vec<Row>) -> bool {
     let mut st = ctx.lock();
-    let inactive_keys: Vec<[u8; 32]> = rows
-        .iter()
-        .filter(|r| !r.active())
-        .map(|r| r.key)
-        .collect();
+    let inactive_keys: Vec<[u8; 32]> = rows.iter().filter(|r| !r.active()).map(|r| r.key).collect();
     if !st.devices.stale(&rows) {
         if !inactive_keys.is_empty() {
             for c in st

@@ -498,4 +498,3 @@ pub struct PushGone {
     /// `1` = unregistered, `2` = bad_token, `3` = wrong_app.
     pub reason: u8,
 }
-

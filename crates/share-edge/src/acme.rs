@@ -91,7 +91,11 @@ pub trait Ca: Send + Sync + fmt::Debug {
     /// The ARI window of `chain_pem`, where offered.
     fn renewal_window<'a>(&'a self, chain_pem: &'a str) -> BoxFuture<'a, Option<Window>>;
     /// Revoke the leaf of `chain_pem`.
-    fn revoke<'a>(&'a self, chain_pem: &'a str, reason: Reason) -> BoxFuture<'a, anyhow::Result<()>>;
+    fn revoke<'a>(
+        &'a self,
+        chain_pem: &'a str,
+        reason: Reason,
+    ) -> BoxFuture<'a, anyhow::Result<()>>;
 }
 
 /// The leaf of a PEM chain, DER.
@@ -185,7 +189,10 @@ impl AcmeCa {
         }))
     }
 
-    async fn wait_authorization(order: &mut instant_acme::Order, ident: &str) -> anyhow::Result<()> {
+    async fn wait_authorization(
+        order: &mut instant_acme::Order,
+        ident: &str,
+    ) -> anyhow::Result<()> {
         let deadline = tokio::time::Instant::now() + AUTH_TIMEOUT;
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -215,7 +222,10 @@ impl AcmeCa {
         replaces: Option<&str>,
         v: &dyn Validator,
     ) -> anyhow::Result<String> {
-        let ids = [Identifier::Dns(names[0].clone()), Identifier::Dns(names[1].clone())];
+        let ids = [
+            Identifier::Dns(names[0].clone()),
+            Identifier::Dns(names[1].clone()),
+        ];
         let old = replaces.map(leaf_der).transpose()?;
         let mut new = NewOrder::new(&ids);
         if !self.profile.is_empty() {
@@ -272,7 +282,9 @@ impl AcmeCa {
 }
 
 fn unix_ms(t: time::OffsetDateTime) -> u64 {
-    u64::try_from(t.unix_timestamp()).unwrap_or(0).saturating_mul(1000)
+    u64::try_from(t.unix_timestamp())
+        .unwrap_or(0)
+        .saturating_mul(1000)
 }
 
 impl Ca for AcmeCa {
@@ -312,7 +324,11 @@ impl Ca for AcmeCa {
         .boxed()
     }
 
-    fn revoke<'a>(&'a self, chain_pem: &'a str, reason: Reason) -> BoxFuture<'a, anyhow::Result<()>> {
+    fn revoke<'a>(
+        &'a self,
+        chain_pem: &'a str,
+        reason: Reason,
+    ) -> BoxFuture<'a, anyhow::Result<()>> {
         async move {
             let der = leaf_der(chain_pem)?;
             let reason = match reason {
@@ -350,7 +366,10 @@ pub fn validation_method(cfg: &Config, ca: &str) -> String {
 
 /// The two CAA lines of §8.2 for an account.
 pub fn caa_lines(domain: &str, ca: &str, account_uri: &str, method: &str) -> [String; 2] {
-    let v = format!("{}; accounturi={account_uri}; validationmethods={method}", issuer_domain(ca));
+    let v = format!(
+        "{}; accounturi={account_uri}; validationmethods={method}",
+        issuer_domain(ca)
+    );
     [
         format!("{domain}. CAA 0 issue \"{v}\""),
         format!("{domain}. CAA 0 issuewild \"{v}\""),
@@ -392,9 +411,11 @@ pub fn caa_ok(records: &[Caa], issuer: &str, account_uri: &str, method: &str) ->
         }
         acct && meth
     };
-    ["issue", "issuewild"]
-        .iter()
-        .all(|tag| records.iter().any(|r| r.tag.eq_ignore_ascii_case(tag) && matches(r)))
+    ["issue", "issuewild"].iter().all(|tag| {
+        records
+            .iter()
+            .any(|r| r.tag.eq_ignore_ascii_case(tag) && matches(r))
+    })
 }
 
 /// Check every CA's CAA lines at `domain`; an error naming the missing lines.
@@ -408,7 +429,11 @@ pub async fn require_caa(
         let method = validation_method(cfg, ca.id());
         if !caa_ok(&records, issuer_domain(ca.id()), ca.account_uri(), &method) {
             let [a, b] = caa_lines(&cfg.domain, ca.id(), ca.account_uri(), &method);
-            bail!("require_caa: {} lacks the CAA lines of CA {}:\n  {a}\n  {b}", cfg.domain, ca.id());
+            bail!(
+                "require_caa: {} lacks the CAA lines of CA {}:\n  {a}\n  {b}",
+                cfg.domain,
+                ca.id()
+            );
         }
     }
     Ok(())
@@ -460,7 +485,11 @@ struct Eab {
 /// `theuth-share-edge acme register --ca <ca>`: create the account (EAB where configured), write
 /// `<data_dir>/acme/<ca>.json` 0600, and return the account URI with the two CAA lines. An existing account
 /// file is loaded, never overwritten.
-pub async fn register(cfg: &Config, secrets: &Secrets, ca: &str) -> anyhow::Result<(String, [String; 2])> {
+pub async fn register(
+    cfg: &Config,
+    secrets: &Secrets,
+    ca: &str,
+) -> anyhow::Result<(String, [String; 2])> {
     let path = cfg.account_path(ca);
     let method = validation_method(cfg, ca);
     if let Some(existing) = AcmeCa::load(cfg, ca).await? {
@@ -476,8 +505,12 @@ pub async fn register(cfg: &Config, secrets: &Secrets, ca: &str) -> anyhow::Resu
                 .as_ref()
                 .ok_or_else(|| anyhow!("GTS needs an EAB (`acme.cas.gts.eab_file` or env)"))?;
             let e: Eab = serde_json::from_str(&src.read()?).context("EAB JSON {kid, hmac_key}")?;
-            let key = share_proto::b64::decode(&e.hmac_key).map_err(|_| anyhow!("EAB hmac_key: base64url"))?;
-            (cfg.acme.cas.gts.directory.clone(), Some(ExternalAccountKey::new(e.kid, &key)))
+            let key = share_proto::b64::decode(&e.hmac_key)
+                .map_err(|_| anyhow!("EAB hmac_key: base64url"))?;
+            (
+                cfg.acme.cas.gts.directory.clone(),
+                Some(ExternalAccountKey::new(e.kid, &key)),
+            )
         }
         other => bail!("unknown CA {other}"),
     };
@@ -508,7 +541,8 @@ fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     if let Some(dir) = path.parent() {
         platform::files::private_dir(dir)?;
     }
-    platform::files::create_private(path, bytes).with_context(|| format!("write {}", path.display()))
+    platform::files::create_private(path, bytes)
+        .with_context(|| format!("write {}", path.display()))
 }
 
 /// The load-or-fail of `run`: every enabled CA's account.
@@ -545,13 +579,33 @@ mod tests {
             .iter()
             .map(|l| parse_caa_text(l.split_once("CAA ").unwrap().1).unwrap())
             .collect();
-        assert!(caa_ok(&recs, "letsencrypt.org", "https://acme/acct/1", "dns-01"));
-        assert!(!caa_ok(&recs, "letsencrypt.org", "https://acme/acct/2", "dns-01"));
-        assert!(!caa_ok(&recs[..1], "letsencrypt.org", "https://acme/acct/1", "dns-01"));
+        assert!(caa_ok(
+            &recs,
+            "letsencrypt.org",
+            "https://acme/acct/1",
+            "dns-01"
+        ));
+        assert!(!caa_ok(
+            &recs,
+            "letsencrypt.org",
+            "https://acme/acct/2",
+            "dns-01"
+        ));
+        assert!(!caa_ok(
+            &recs[..1],
+            "letsencrypt.org",
+            "https://acme/acct/1",
+            "dns-01"
+        ));
         let loose = [Caa {
             tag: "issue".into(),
             value: "letsencrypt.org".into(),
         }];
-        assert!(!caa_ok(&loose, "letsencrypt.org", "https://acme/acct/1", "dns-01"));
+        assert!(!caa_ok(
+            &loose,
+            "letsencrypt.org",
+            "https://acme/acct/1",
+            "dns-01"
+        ));
     }
 }

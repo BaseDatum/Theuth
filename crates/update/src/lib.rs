@@ -3190,7 +3190,14 @@ mod tests {
         let url = srv.url("/latest.json");
         let key = flavored_platform_key(InstallKind::LinuxHeadless, "linux", "x86_64", flavor);
         let client = build_http_client().unwrap();
-        let r = resolve_chain(&client, &[url.as_str()], &key, &v("2.1.0"), UpdateChannel::Stable).await;
+        let r = resolve_chain(
+            &client,
+            &[url.as_str()],
+            &key,
+            &v("2.1.0"),
+            UpdateChannel::Stable,
+        )
+        .await;
         r.candidate.map(|(c, _)| c.platform.url)
     }
 
@@ -3199,16 +3206,31 @@ mod tests {
     #[tokio::test]
     async fn each_flavour_updates_only_to_its_own_artefact() {
         assert_eq!(
-            chosen_url(two_flavour_manifest(), Flavor::Lite).await.as_deref(),
+            chosen_url(two_flavour_manifest(), Flavor::Lite)
+                .await
+                .as_deref(),
             Some("https://r.example/lite.tar.gz")
         );
         assert_eq!(
-            chosen_url(two_flavour_manifest(), Flavor::Full).await.as_deref(),
+            chosen_url(two_flavour_manifest(), Flavor::Full)
+                .await
+                .as_deref(),
             Some("https://r.example/full.tar.gz")
         );
-        let full_only = manifest_json("2.2.0", "cli-linux-x86_64", "https://r.example/full.tar.gz", "s");
+        let full_only = manifest_json(
+            "2.2.0",
+            "cli-linux-x86_64",
+            "https://r.example/full.tar.gz",
+            "s",
+        );
         assert_eq!(chosen_url(full_only, Flavor::Lite).await, None);
-        for kind in [InstallKind::LinuxHeadless, InstallKind::HomebrewCli, InstallKind::MacosApp, InstallKind::Windows, InstallKind::CloudNode] {
+        for kind in [
+            InstallKind::LinuxHeadless,
+            InstallKind::HomebrewCli,
+            InstallKind::MacosApp,
+            InstallKind::Windows,
+            InstallKind::CloudNode,
+        ] {
             assert_eq!(
                 flavored_platform_key(kind, "linux", "aarch64", Flavor::Lite),
                 "cli-lite-linux-aarch64",

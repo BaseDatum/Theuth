@@ -6,13 +6,17 @@
 use std::ffi::c_void;
 
 use image::RgbaImage;
-use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{
+    CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect,
+    CGSize,
+};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo, kCGColorSpaceSRGB,
 };
 use objc2_image_io::{
-    CGImageSource, kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
-    kCGImageSourceShouldCacheImmediately, kCGImageSourceThumbnailMaxPixelSize, kCGImageSourceTypeIdentifierHint,
+    CGImageSource, kCGImageSourceCreateThumbnailFromImageAlways,
+    kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceShouldCacheImmediately,
+    kCGImageSourceThumbnailMaxPixelSize, kCGImageSourceTypeIdentifierHint,
 };
 
 use crate::Error;
@@ -23,7 +27,8 @@ pub(crate) fn decode(bytes: &[u8], max_edge: Option<u32>, uti: &str) -> Result<R
     let hint = CFString::from_str(uti);
     // SAFETY: the extern static is an immutable CFString.
     let hint_key = unsafe { kCGImageSourceTypeIdentifierHint };
-    let src_opts: CFRetained<CFDictionary<CFString, CFType>> = CFDictionary::from_slices(&[hint_key], &[hint.as_ref()]);
+    let src_opts: CFRetained<CFDictionary<CFString, CFType>> =
+        CFDictionary::from_slices(&[hint_key], &[hint.as_ref()]);
     // SAFETY: the one option is the documented type-identifier hint (a CFString); ImageIO retains `data`.
     let src = unsafe { CGImageSource::with_data(&data, Some(src_opts.as_opaque())) }
         .ok_or_else(|| Error::Decode("ImageIO does not recognise the file".into()))?;
@@ -48,7 +53,8 @@ pub(crate) fn decode(bytes: &[u8], max_edge: Option<u32>, uti: &str) -> Result<R
         keys.push(max);
         values.push(n.as_ref());
     }
-    let opts: CFRetained<CFDictionary<CFString, CFType>> = CFDictionary::from_slices(&keys, &values);
+    let opts: CFRetained<CFDictionary<CFString, CFType>> =
+        CFDictionary::from_slices(&keys, &values);
     // SAFETY: keys are ImageIO option names with the value types it documents (booleans, a number).
     let img = unsafe { src.thumbnail_at_index(primary(&src), Some(opts.as_opaque())) }
         .ok_or_else(|| Error::Decode("ImageIO could not decode the image".into()))?;
@@ -66,7 +72,10 @@ fn to_rgba(img: &CGImage) -> Result<RgbaImage, Error> {
     if w == 0 || h == 0 {
         return Err(Error::Decode("ImageIO returned an empty image".into()));
     }
-    let (wu, hu) = (u32::try_from(w).map_err(|_| too_big())?, u32::try_from(h).map_err(|_| too_big())?);
+    let (wu, hu) = (
+        u32::try_from(w).map_err(|_| too_big())?,
+        u32::try_from(h).map_err(|_| too_big())?,
+    );
     let row = w.checked_mul(4).ok_or_else(too_big)?;
     let mut buf = vec![0u8; row.checked_mul(h).ok_or_else(too_big)?];
     // SAFETY: the extern static is an immutable CFString.

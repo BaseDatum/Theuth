@@ -5,7 +5,6 @@
 
 use super::*;
 
-
 /// What runs a session's turns: theuth's own loop, or an external ACP harness
 /// (design doc 06 §3.2). Both take [`UserInput`], [`CancelTurn`] and [`IsRunning`].
 #[derive(Clone)]
@@ -271,7 +270,14 @@ impl Message<IsContactSession> for Agents {
             if self.network.inboxes.contains(&sid) {
                 return true;
             }
-            if self.store.a2a_inbox_identity(sid).await.ok().flatten().is_some() {
+            if self
+                .store
+                .a2a_inbox_identity(sid)
+                .await
+                .ok()
+                .flatten()
+                .is_some()
+            {
                 return true;
             }
             if self.store.contact_inbox(sid).await.ok().flatten().is_some() {

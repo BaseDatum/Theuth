@@ -56,13 +56,18 @@ pub(super) fn parse_messages(mut buf: &[u8], out: &mut Vec<DiagSock>) -> io::Res
         let len = u32::from_ne_bytes(buf[0..4].try_into().unwrap_or_default()) as usize;
         let kind = u16::from_ne_bytes([buf[4], buf[5]]);
         if len < NLMSG_HDRLEN || len > buf.len() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "truncated netlink message"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated netlink message",
+            ));
         }
         let body = &buf[NLMSG_HDRLEN..len];
         match kind {
             NLMSG_DONE => return Ok(true),
             NLMSG_ERROR => {
-                let errno = body.get(0..4).map_or(0, |e| i32::from_ne_bytes(e.try_into().unwrap_or_default()));
+                let errno = body
+                    .get(0..4)
+                    .map_or(0, |e| i32::from_ne_bytes(e.try_into().unwrap_or_default()));
                 if errno != 0 {
                     return Err(io::Error::from_raw_os_error(-errno));
                 }
@@ -130,7 +135,13 @@ fn parse_diag_msg(b: &[u8]) -> Option<DiagSock> {
 /// Dump every `proto` socket of `family` in this network namespace.
 pub(super) fn dump(family: u8, proto: u8) -> io::Result<Vec<DiagSock>> {
     // SAFETY: plain socket(2); the result is checked and owned below.
-    let fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, NETLINK_SOCK_DIAG) };
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_NETLINK,
+            libc::SOCK_DGRAM | libc::SOCK_CLOEXEC,
+            NETLINK_SOCK_DIAG,
+        )
+    };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }

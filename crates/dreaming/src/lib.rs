@@ -331,9 +331,9 @@ impl runtime::Plugin for DreamingPlugin {
         }
         // Hub-only gating (design doc 224): a stopped scope takes the tools back out.
         rt.on_scope_stop(async {
-            if let Ok(Some(reg)) = kameo::actor::ActorRef::<::tools::ToolRegistry>::lookup(
-                ::tools::REGISTRY_ACTOR,
-            ) {
+            if let Ok(Some(reg)) =
+                kameo::actor::ActorRef::<::tools::ToolRegistry>::lookup(::tools::REGISTRY_ACTOR)
+            {
                 crate::tools::unregister(&reg).await;
             }
         });

@@ -6,7 +6,12 @@ use crate::{Entry, EntryKind, Limits, Step, Visitor};
 
 /// Walk a tar stream; member paths get `prefix` (`"data/"` inside a deb). Returns `true` when the visitor
 /// stopped the walk.
-pub(crate) fn walk(r: Box<dyn Read + '_>, prefix: &str, limits: &Limits, v: &mut dyn Visitor) -> anyhow::Result<bool> {
+pub(crate) fn walk(
+    r: Box<dyn Read + '_>,
+    prefix: &str,
+    limits: &Limits,
+    v: &mut dyn Visitor,
+) -> anyhow::Result<bool> {
     let mut tar = tar::Archive::new(r);
     for entry in tar.entries()? {
         limits.check()?;
@@ -37,7 +42,9 @@ pub(crate) fn walk(r: Box<dyn Read + '_>, prefix: &str, limits: &Limits, v: &mut
             kind,
             mode: h.mode().ok().map(|m| m & 0o7777),
             encrypted: false,
-            link: entry.link_name_bytes().map(|l| String::from_utf8_lossy(&l).into_owned()),
+            link: entry
+                .link_name_bytes()
+                .map(|l| String::from_utf8_lossy(&l).into_owned()),
         };
         let step = match v.entry(&e)? {
             Step::Read => v.body(&e, &mut |w| io::copy(&mut entry, w))?,

@@ -458,11 +458,7 @@ mod tests {
         assert!(
             matches!(&quota, ExtError::Denied(m) if m.starts_with("the server refused the file:") && m.contains("storage limit"))
         );
-        let text_limit = send_refusal(
-            400,
-            r#"{"message":"Text exceeds the limit"}"#,
-            false,
-        );
+        let text_limit = send_refusal(400, r#"{"message":"Text exceeds the limit"}"#, false);
         assert!(
             matches!(&text_limit, ExtError::Denied(m) if m.contains("the server refused the text Send") && m.contains("as_file") && !m.contains("refused the file"))
         );

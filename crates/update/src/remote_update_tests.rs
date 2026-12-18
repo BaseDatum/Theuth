@@ -1392,7 +1392,9 @@ async fn macos_app_remote_update_delegates_to_desktop_host_instead_of_swapping_i
         },
     );
 
-    let res = apply_now(&actor).await.expect("remote update must succeed via desktop host");
+    let res = apply_now(&actor)
+        .await
+        .expect("remote update must succeed via desktop host");
     assert_eq!(
         res,
         UpdateApplyResult {

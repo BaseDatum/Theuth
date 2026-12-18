@@ -64,8 +64,16 @@ pub(crate) fn http_client() -> reqwest::Client {
 
 /// GET `url` into memory: `Ok(None)` on 404, `Err` on any other failure or past `max` bytes. Errors never
 /// include the URL (keyed list URLs carry the user's key).
-pub(crate) async fn download(client: &reqwest::Client, url: &str, max: usize) -> Result<Option<Vec<u8>>, String> {
-    let mut resp = client.get(url).send().await.map_err(|e| e.without_url().to_string())?;
+pub(crate) async fn download(
+    client: &reqwest::Client,
+    url: &str,
+    max: usize,
+) -> Result<Option<Vec<u8>>, String> {
+    let mut resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
@@ -73,7 +81,11 @@ pub(crate) async fn download(client: &reqwest::Client, url: &str, max: usize) ->
         return Err(format!("HTTP {}", resp.status()));
     }
     let mut out = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url().to_string())? {
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| e.without_url().to_string())?
+    {
         if out.len() + chunk.len() > max {
             return Err(format!("download larger than {max} bytes"));
         }
@@ -95,7 +107,10 @@ pub(crate) fn vault_secret(name: &str) -> Option<String> {
     }
     let mut v = serde_json::Value::String(format!("{{{{secret:{name}}}}}"));
     ::tools::secrets::expand(&mut v).ok()?;
-    v.as_str().map(str::trim).filter(|s| !s.is_empty() && !s.contains("{{secret:")).map(str::to_owned)
+    v.as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains("{{secret:"))
+        .map(str::to_owned)
 }
 
 // ----- lookups -----
@@ -118,23 +133,37 @@ impl Target {
     pub fn parse(s: &str) -> Result<Self, String> {
         let t = s.trim();
         let upper = t.to_ascii_uppercase();
-        if let Some(n) = upper.strip_prefix("ASN").or_else(|| upper.strip_prefix("AS"))
+        if let Some(n) = upper
+            .strip_prefix("ASN")
+            .or_else(|| upper.strip_prefix("AS"))
             && let Ok(n) = n.trim().parse::<u32>()
         {
             return Ok(Self::Asn(n));
         }
-        if let Ok(ip) = t.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
+        if let Ok(ip) = t
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+        {
             return Ok(Self::Ip(ip));
         }
         if t.contains('/') {
-            return t.parse::<IpNet>().map(|n| Self::Cidr(n.trunc())).map_err(|e| format!("{t:?}: {e}"));
+            return t
+                .parse::<IpNet>()
+                .map(|n| Self::Cidr(n.trunc()))
+                .map_err(|e| format!("{t:?}: {e}"));
         }
         let d = t.trim_end_matches('.').to_ascii_lowercase();
         let ok = !d.is_empty()
             && d.len() <= 253
             && d.split('.').all(|l| !l.is_empty() && l.len() <= 63)
-            && d.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'));
-        if ok { Ok(Self::Domain(d)) } else { Err(format!("{t:?} is not an IP, domain, CIDR or AS number")) }
+            && d.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'));
+        if ok {
+            Ok(Self::Domain(d))
+        } else {
+            Err(format!("{t:?} is not an IP, domain, CIDR or AS number"))
+        }
     }
 
     /// `ip`, `domain`, `cidr`, `asn`.
@@ -283,7 +312,10 @@ impl LookupResult {
     /// Whether a country or AS is shown (attribution needed).
     pub fn shows_geo(&self) -> bool {
         self.asn.as_ref().is_some_and(|a| a.as_name.is_some())
-            || self.addresses.iter().any(|a| a.enrichment.country.is_some() || a.enrichment.asn.is_some())
+            || self
+                .addresses
+                .iter()
+                .any(|a| a.enrichment.country.is_some() || a.enrichment.asn.is_some())
     }
 }
 
@@ -308,18 +340,26 @@ pub struct Enricher {
 
 impl std::fmt::Debug for Enricher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Enricher").field("geo", &self.geo).field("lists", &self.lists).finish_non_exhaustive()
+        f.debug_struct("Enricher")
+            .field("geo", &self.geo)
+            .field("lists", &self.lists)
+            .finish_non_exhaustive()
     }
 }
 
-static SHARED: LazyLock<Mutex<HashMap<PathBuf, Arc<Enricher>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static SHARED: LazyLock<Mutex<HashMap<PathBuf, Arc<Enricher>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The process-wide [`Enricher`] of `data_dir` (one per data dir, created on first use): what
 /// [`crate::tools::NetmonCtx::new`] hands the actor, the DNS analyzer and the tools.
 pub fn shared(data_dir: &Path) -> Arc<Enricher> {
     let dir = crate::netmon_dir(data_dir);
-    let mut m = SHARED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    m.entry(dir.clone()).or_insert_with(|| Arc::new(Enricher::new(&dir, true))).clone()
+    let mut m = SHARED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    m.entry(dir.clone())
+        .or_insert_with(|| Arc::new(Enricher::new(&dir, true)))
+        .clone()
 }
 
 /// The enricher the actor and the DNS analyzer use (251 contract): [`shared`] as `dyn Enrich`.
@@ -385,7 +425,11 @@ impl Enricher {
 
     /// Geo, lists and status in one value.
     pub fn status(&self) -> EnrichStatus {
-        EnrichStatus { geo: self.geo.status(), lists: self.lists.list(), lists_updating: self.lists.updating() }
+        EnrichStatus {
+            geo: self.geo.status(),
+            lists: self.lists.list(),
+            lists_updating: self.lists.updating(),
+        }
     }
 
     fn notes(&self, out: &mut Vec<String>, wants_geo: bool) {
@@ -403,8 +447,17 @@ impl Enricher {
                     .into(),
             });
         }
-        if self.lists.updating() && self.lists.index().lists.values().all(|e| e.fetched.is_none()) {
-            out.push("threat lists are downloading (first use): list hits may be missing for now".into());
+        if self.lists.updating()
+            && self
+                .lists
+                .index()
+                .lists
+                .values()
+                .all(|e| e.fetched.is_none())
+        {
+            out.push(
+                "threat lists are downloading (first use): list hits may be missing for now".into(),
+            );
         }
     }
 
@@ -443,7 +496,10 @@ impl Enricher {
                         IpNet::V4(n) => (1u64 << (32 - u32::from(n.prefix_len()))).to_string(),
                         IpNet::V6(n) => 1u128
                             .checked_shl(128 - u32::from(n.prefix_len()))
-                            .map_or_else(|| "340282366920938463463374607431768211456".to_owned(), |v| v.to_string()),
+                            .map_or_else(
+                                || "340282366920938463463374607431768211456".to_owned(),
+                                |v| v.to_string(),
+                            ),
                     },
                     scope: rdns::scope(net.network()),
                     list_hits: self.lists.match_net(*net, 20),
@@ -451,7 +507,8 @@ impl Enricher {
             }
             Target::Asn(_) => {}
         }
-        let wants_geo = matches!(parsed, Target::Asn(_)) || ips.iter().any(|ip| rdns::scope(*ip) == AddrScope::Public);
+        let wants_geo = matches!(parsed, Target::Asn(_))
+            || ips.iter().any(|ip| rdns::scope(*ip) == AddrScope::Public);
         if wants_geo && !self.geo.ready() {
             self.geo.wait_ready(GEO_WAIT.saturating_sub(t0.elapsed()));
         }
@@ -461,14 +518,21 @@ impl Enricher {
                 asn: n,
                 as_name: info.as_ref().map(|i| i.0.clone()),
                 prefix_count: info.as_ref().map_or(0, |i| i.1.len()),
-                prefixes: info.map(|i| i.1.into_iter().take(MAX_SHOWN_PREFIXES).collect()).unwrap_or_default(),
+                prefixes: info
+                    .map(|i| i.1.into_iter().take(MAX_SHOWN_PREFIXES).collect())
+                    .unwrap_or_default(),
                 list_hits: self.lists.match_asn(n),
             });
             if r.asn.as_ref().is_some_and(|a| a.as_name.is_none()) && self.geo.ready() {
-                r.notes.push(format!("AS{n} has no prefixes in the ASN database"));
+                r.notes
+                    .push(format!("AS{n} has no prefixes in the ASN database"));
             }
         }
-        let names = if opts.rdns { self.rdns.resolve(&ips, RDNS_DEADLINE) } else { vec![None; ips.len()] };
+        let names = if opts.rdns {
+            self.rdns.resolve(&ips, RDNS_DEADLINE)
+        } else {
+            vec![None; ips.len()]
+        };
         for (ip, name) in ips.into_iter().zip(names) {
             let mut e = self.base(ip);
             e.rdns = name;
@@ -513,24 +577,50 @@ pub(crate) mod tests {
         let ym = geo::month(chrono::Utc::now(), 0);
         let epoch = chrono::Utc::now().timestamp() as u64 - 3600;
         en.geo
-            .install_gz(geo::Provider::Dbip, geo::Edition::Country, &ym, &testdb::gzip(&testdb::country_db(epoch)))
+            .install_gz(
+                geo::Provider::Dbip,
+                geo::Edition::Country,
+                &ym,
+                &testdb::gzip(&testdb::country_db(epoch)),
+            )
             .unwrap();
-        en.geo.install_gz(geo::Provider::Dbip, geo::Edition::Asn, &ym, &testdb::gzip(&testdb::asn_db(epoch))).unwrap();
+        en.geo
+            .install_gz(
+                geo::Provider::Dbip,
+                geo::Edition::Asn,
+                &ym,
+                &testdb::gzip(&testdb::asn_db(epoch)),
+            )
+            .unwrap();
         en.geo.reload();
-        en.lists.store("feodo", b"8.8.8.8\n203.0.113.9\n", vec!["u".into()]);
-        en.lists.store("hagezi-tif", b"evil.example\n", vec!["u".into()]);
+        en.lists
+            .store("feodo", b"8.8.8.8\n203.0.113.9\n", vec!["u".into()]);
+        en.lists
+            .store("hagezi-tif", b"evil.example\n", vec!["u".into()]);
         en.lists.reload();
         en
     }
 
     #[test]
     fn targets_parse() {
-        assert_eq!(Target::parse(" 1.1.1.1 ").unwrap(), Target::Ip("1.1.1.1".parse().unwrap()));
-        assert_eq!(Target::parse("[::1]").unwrap(), Target::Ip("::1".parse().unwrap()));
+        assert_eq!(
+            Target::parse(" 1.1.1.1 ").unwrap(),
+            Target::Ip("1.1.1.1".parse().unwrap())
+        );
+        assert_eq!(
+            Target::parse("[::1]").unwrap(),
+            Target::Ip("::1".parse().unwrap())
+        );
         assert_eq!(Target::parse("AS13335").unwrap(), Target::Asn(13335));
         assert_eq!(Target::parse("asn15169").unwrap(), Target::Asn(15169));
-        assert_eq!(Target::parse("10.1.2.3/8").unwrap(), Target::Cidr("10.0.0.0/8".parse().unwrap()));
-        assert_eq!(Target::parse("GitHub.com.").unwrap(), Target::Domain("github.com".into()));
+        assert_eq!(
+            Target::parse("10.1.2.3/8").unwrap(),
+            Target::Cidr("10.0.0.0/8".parse().unwrap())
+        );
+        assert_eq!(
+            Target::parse("GitHub.com.").unwrap(),
+            Target::Domain("github.com".into())
+        );
         assert!(Target::parse("not a target").is_err());
         assert!(Target::parse("10.0.0.0/33").is_err());
         assert!(Target::parse("a..b").is_err());
@@ -542,15 +632,25 @@ pub(crate) mod tests {
         let en = fixture(dir.path());
         let e = en.enrich("8.8.8.8".parse().unwrap());
         assert_eq!(e.country.as_deref(), Some("US"));
-        assert_eq!((e.asn, e.as_name.as_deref()), (Some(15169), Some("Google LLC")));
+        assert_eq!(
+            (e.asn, e.as_name.as_deref()),
+            (Some(15169), Some("Google LLC"))
+        );
         assert_eq!(e.scope, AddrScope::Public);
         assert_eq!(
             e.list_hits,
-            vec![ListHit { list: "feodo".into(), entry: "8.8.8.8".into(), licence: "CC0-1.0".into() }]
+            vec![ListHit {
+                list: "feodo".into(),
+                entry: "8.8.8.8".into(),
+                licence: "CC0-1.0".into()
+            }]
         );
         let p = en.enrich("192.168.1.10".parse().unwrap());
         assert_eq!((p.scope, p.country), (AddrScope::Private, None));
-        assert_eq!(en.lookup_domain("cdn.evil.example")[0].entry, "evil.example");
+        assert_eq!(
+            en.lookup_domain("cdn.evil.example")[0].entry,
+            "evil.example"
+        );
         assert!(en.lookup_domain("example.com").is_empty());
     }
 
@@ -571,7 +671,10 @@ pub(crate) mod tests {
 
         let r = en.lookup("203.0.113.0/24", LookupOpts { rdns: false });
         let n = r.network.as_ref().unwrap();
-        assert_eq!((n.cidr.as_str(), n.addresses.as_str(), n.scope), ("203.0.113.0/24", "256", AddrScope::Bogon));
+        assert_eq!(
+            (n.cidr.as_str(), n.addresses.as_str(), n.scope),
+            ("203.0.113.0/24", "256", AddrScope::Bogon)
+        );
         assert_eq!(n.list_hits[0].entry, "203.0.113.9/32");
         let r = en.lookup("10.0.0.0/8", LookupOpts { rdns: false });
         assert_eq!(r.network.as_ref().unwrap().scope, AddrScope::Private);
@@ -579,13 +682,20 @@ pub(crate) mod tests {
 
         let r = en.lookup("AS13335", LookupOpts::default());
         let asn = r.asn.as_ref().unwrap();
-        assert_eq!((asn.as_name.as_deref(), asn.prefix_count), (Some("Cloudflare, Inc."), 2));
+        assert_eq!(
+            (asn.as_name.as_deref(), asn.prefix_count),
+            (Some("Cloudflare, Inc."), 2)
+        );
         assert!(r.shows_geo());
 
         let r = en.lookup("localhost", LookupOpts { rdns: false });
         assert_eq!(r.kind, "domain");
         assert!(r.addresses.iter().any(|a| a.ip.is_loopback()), "{r:?}");
-        assert!(r.addresses.iter().all(|a| a.enrichment.domain.as_deref() == Some("localhost")));
+        assert!(
+            r.addresses
+                .iter()
+                .all(|a| a.enrichment.domain.as_deref() == Some("localhost"))
+        );
 
         let r = en.lookup("??", LookupOpts::default());
         assert_eq!(r.kind, "invalid");
@@ -600,6 +710,10 @@ pub(crate) mod tests {
         let r = en.lookup("1.1.1.1", LookupOpts { rdns: false });
         assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
         assert_eq!(r.addresses[0].enrichment.country, None);
-        assert!(r.notes.iter().any(|n| n.contains("no geo database")), "{:?}", r.notes);
+        assert!(
+            r.notes.iter().any(|n| n.contains("no geo database")),
+            "{:?}",
+            r.notes
+        );
     }
 }

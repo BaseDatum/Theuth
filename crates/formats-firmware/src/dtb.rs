@@ -32,10 +32,15 @@ pub struct Node {
 
 impl Node {
     fn prop(&self, n: &str) -> Option<&[u8]> {
-        self.props.iter().find(|(k, _)| k == n).map(|(_, v)| v.as_slice())
+        self.props
+            .iter()
+            .find(|(k, _)| k == n)
+            .map(|(_, v)| v.as_slice())
     }
     fn u32_prop(&self, n: &str) -> Option<u32> {
-        self.prop(n).filter(|v| v.len() == 4).map(|v| u32::from_be_bytes([v[0], v[1], v[2], v[3]]))
+        self.prop(n)
+            .filter(|v| v.len() == 4)
+            .map(|v| u32::from_be_bytes([v[0], v[1], v[2], v[3]]))
     }
     fn strings(&self, n: &str) -> Vec<String> {
         self.prop(n).map(split_strings).unwrap_or_default()
@@ -59,8 +64,13 @@ fn be32(d: &[u8], off: usize) -> Result<u32, FmtError> {
 }
 
 fn cstr(d: &[u8], off: usize) -> Result<(String, usize), FmtError> {
-    let rest = d.get(off..).ok_or_else(|| FmtError::Parse("string offset out of range".into()))?;
-    let n = rest.iter().position(|&b| b == 0).ok_or_else(|| FmtError::Parse("unterminated string".into()))?;
+    let rest = d
+        .get(off..)
+        .ok_or_else(|| FmtError::Parse("string offset out of range".into()))?;
+    let n = rest
+        .iter()
+        .position(|&b| b == 0)
+        .ok_or_else(|| FmtError::Parse("unterminated string".into()))?;
     Ok((String::from_utf8_lossy(&rest[..n]).into_owned(), n + 1))
 }
 
@@ -75,7 +85,9 @@ pub fn parse(d: &[u8]) -> Result<Fdt, FmtError> {
     let version = be32(d, 20)?;
     let last_comp_version = be32(d, 24)?;
     let boot_cpuid = if version >= 2 { be32(d, 28)? } else { 0 };
-    let strings = d.get(off_strings..).ok_or_else(|| FmtError::Parse("strings block out of range".into()))?;
+    let strings = d
+        .get(off_strings..)
+        .ok_or_else(|| FmtError::Parse("strings block out of range".into()))?;
     let mut reserved = Vec::new();
     let mut p = off_rsv;
     loop {
@@ -87,7 +99,9 @@ pub fn parse(d: &[u8]) -> Result<Fdt, FmtError> {
         }
         reserved.push((a, s));
         if reserved.len() > 4096 {
-            return Err(FmtError::Parse("unterminated memory reservation map".into()));
+            return Err(FmtError::Parse(
+                "unterminated memory reservation map".into(),
+            ));
         }
     }
     let mut stack: Vec<Node> = Vec::new();
@@ -100,10 +114,16 @@ pub fn parse(d: &[u8]) -> Result<Fdt, FmtError> {
             1 => {
                 let (name, n) = cstr(d, p)?;
                 p += n.div_ceil(4) * 4;
-                stack.push(Node { name, props: vec![], children: vec![] });
+                stack.push(Node {
+                    name,
+                    props: vec![],
+                    children: vec![],
+                });
             }
             2 => {
-                let n = stack.pop().ok_or_else(|| FmtError::Parse("unbalanced END_NODE".into()))?;
+                let n = stack
+                    .pop()
+                    .ok_or_else(|| FmtError::Parse("unbalanced END_NODE".into()))?;
                 match stack.last_mut() {
                     Some(parent) => parent.children.push(n),
                     None => root = Some(n),
@@ -113,22 +133,44 @@ pub fn parse(d: &[u8]) -> Result<Fdt, FmtError> {
                 let len = be32(d, p)? as usize;
                 let nameoff = be32(d, p + 4)? as usize;
                 p += 8;
-                let val = d.get(p..p + len).ok_or_else(|| FmtError::Parse("property value out of range".into()))?.to_vec();
+                let val = d
+                    .get(p..p + len)
+                    .ok_or_else(|| FmtError::Parse("property value out of range".into()))?
+                    .to_vec();
                 p += len.div_ceil(4) * 4;
                 let (name, _) = cstr(strings, nameoff)?;
-                stack.last_mut().ok_or_else(|| FmtError::Parse("property outside a node".into()))?.props.push((name, val));
+                stack
+                    .last_mut()
+                    .ok_or_else(|| FmtError::Parse("property outside a node".into()))?
+                    .props
+                    .push((name, val));
             }
             4 => {}
             9 => break,
-            t => return Err(FmtError::Parse(format!("bad structure token {t:#x} at {:#x}", p - 4))),
+            t => {
+                return Err(FmtError::Parse(format!(
+                    "bad structure token {t:#x} at {:#x}",
+                    p - 4
+                )))
+            }
         }
     }
     let root = root.ok_or_else(|| FmtError::Parse("no root node".into()))?;
-    Ok(Fdt { version, last_comp_version, boot_cpuid, total_size, reserved, root })
+    Ok(Fdt {
+        version,
+        last_comp_version,
+        boot_cpuid,
+        total_size,
+        reserved,
+        root,
+    })
 }
 
 pub(crate) fn split_strings(v: &[u8]) -> Vec<String> {
-    v.split(|&b| b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect()
+    v.split(|&b| b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect()
 }
 
 /// dtc's heuristic: a non-empty run of printable NUL-terminated strings.
@@ -153,7 +195,10 @@ fn is_string_list(v: &[u8]) -> bool {
 }
 
 pub(crate) fn dts_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\t', "\\t")
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
 }
 
 /// DTS text for a property value (without the `name = ` and `;`). Empty for boolean properties.
@@ -161,9 +206,16 @@ pub(crate) fn value_dts(v: &[u8]) -> String {
     if v.is_empty() {
         String::new()
     } else if is_string_list(v) {
-        split_strings(v).iter().map(|s| format!("\"{}\"", dts_escape(s))).collect::<Vec<_>>().join(", ")
+        split_strings(v)
+            .iter()
+            .map(|s| format!("\"{}\"", dts_escape(s)))
+            .collect::<Vec<_>>()
+            .join(", ")
     } else if v.len().is_multiple_of(4) {
-        let cells: Vec<String> = v.chunks(4).map(|c| format!("{:#x}", u32::from_be_bytes([c[0], c[1], c[2], c[3]]))).collect();
+        let cells: Vec<String> = v
+            .chunks(4)
+            .map(|c| format!("{:#x}", u32::from_be_bytes([c[0], c[1], c[2], c[3]])))
+            .collect();
         format!("<{}>", cells.join(" "))
     } else {
         let bytes: Vec<String> = v.iter().map(|b| format!("{b:02x}")).collect();
@@ -182,17 +234,35 @@ pub(crate) fn value_json(v: &[u8]) -> Value {
             json!(s)
         }
     } else if v.len().is_multiple_of(4) {
-        json!(v.chunks(4).map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]])).collect::<Vec<_>>())
+        json!(v
+            .chunks(4)
+            .map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]]))
+            .collect::<Vec<_>>())
     } else {
-        json!(v.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "))
+        json!(v
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<Vec<_>>()
+            .join(" "))
     }
 }
 
-
-fn write_node(out: &mut String, n: &Node, path: &str, depth: usize, labels: &HashMap<String, Vec<String>>) {
+fn write_node(
+    out: &mut String,
+    n: &Node,
+    path: &str,
+    depth: usize,
+    labels: &HashMap<String, Vec<String>>,
+) {
     let ind = "\t".repeat(depth);
-    let lbl: String = labels.get(path).map(|v| v.iter().map(|l| format!("{l}: ")).collect()).unwrap_or_default();
-    out.push_str(&format!("{ind}{lbl}{} {{\n", if depth == 0 { "/" } else { &n.name }));
+    let lbl: String = labels
+        .get(path)
+        .map(|v| v.iter().map(|l| format!("{l}: ")).collect())
+        .unwrap_or_default();
+    out.push_str(&format!(
+        "{ind}{lbl}{} {{\n",
+        if depth == 0 { "/" } else { &n.name }
+    ));
     for (k, v) in &n.props {
         let val = value_dts(v);
         if val.is_empty() {
@@ -307,16 +377,29 @@ pub fn serialize(f: &Fdt) -> Vec<u8> {
 type Visitor<'a, 'f> = &'f mut dyn FnMut(&'a Node, &str, (u32, u32), usize);
 
 /// Visit nodes depth-first with their full path and the parent's (#address-cells, #size-cells).
-pub(crate) fn walk<'a>(n: &'a Node, path: &str, cells: (u32, u32), f: Visitor<'a, '_>, depth: usize) {
+pub(crate) fn walk<'a>(
+    n: &'a Node,
+    path: &str,
+    cells: (u32, u32),
+    f: Visitor<'a, '_>,
+    depth: usize,
+) {
     f(n, path, cells, depth);
-    let my_cells = (n.u32_prop("#address-cells").unwrap_or(2), n.u32_prop("#size-cells").unwrap_or(1));
+    let my_cells = (
+        n.u32_prop("#address-cells").unwrap_or(2),
+        n.u32_prop("#size-cells").unwrap_or(1),
+    );
     for c in &n.children {
         walk(c, &child_path(path, &c.name), my_cells, f, depth + 1);
     }
 }
 
 fn be_cells(v: &[u8]) -> Vec<u64> {
-    v.as_chunks::<4>().0.iter().map(|c| u32::from_be_bytes(*c) as u64).collect()
+    v.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_be_bytes(*c) as u64)
+        .collect()
 }
 
 fn join_cells(c: &[u64]) -> u64 {
@@ -330,26 +413,41 @@ fn reg_pairs(v: &[u8], (ac, sc): (u32, u32)) -> Vec<(u64, u64)> {
     if step == 0 || !cells.len().is_multiple_of(step) || ac > 2 || sc > 2 {
         return vec![];
     }
-    cells.chunks(step).map(|c| (join_cells(&c[..ac as usize]), join_cells(&c[ac as usize..]))).collect()
+    cells
+        .chunks(step)
+        .map(|c| (join_cells(&c[..ac as usize]), join_cells(&c[ac as usize..])))
+        .collect()
 }
 
 fn decode_reg(v: &[u8], cells: (u32, u32)) -> Vec<String> {
     reg_pairs(v, cells)
         .into_iter()
-        .map(|(a, s)| if cells.1 == 0 { hex(a) } else { format!("{}+{s:#x}", hex(a)) })
+        .map(|(a, s)| {
+            if cells.1 == 0 {
+                hex(a)
+            } else {
+                format!("{}+{s:#x}", hex(a))
+            }
+        })
         .collect()
 }
 
 fn load(path: &Path) -> Result<Fdt, FmtError> {
     let len = std::fs::metadata(path)?.len();
     if len > 64 << 20 {
-        return Err(FmtError::TooLarge(format!("{len} byte DTB; limit is 64 MiB")));
+        return Err(FmtError::TooLarge(format!(
+            "{len} byte DTB; limit is 64 MiB"
+        )));
     }
     parse(&std::fs::read(path)?)
 }
 
 /// Load a blob or compile a source, by content.
-pub(crate) fn load_any(ctx: &Ctx, path: &Path, args: &Value) -> Result<(Fdt, Option<Compiled>), FmtError> {
+pub(crate) fn load_any(
+    ctx: &Ctx,
+    path: &Path,
+    args: &Value,
+) -> Result<(Fdt, Option<Compiled>), FmtError> {
     let mut head = [0u8; 4];
     let n = std::io::Read::read(&mut std::fs::File::open(path)?, &mut head)?;
     if n == 4 && u32::from_be_bytes(head) == MAGIC {
@@ -360,11 +458,18 @@ pub(crate) fn load_any(ctx: &Ctx, path: &Path, args: &Value) -> Result<(Fdt, Opt
 }
 
 fn status_ok(n: &Node) -> bool {
-    n.strings("status").first().is_none_or(|s| s == "okay" || s == "ok")
+    n.strings("status")
+        .first()
+        .is_none_or(|s| s == "okay" || s == "ok")
 }
 
 /// Inspect summary for any tree; `src` adds what only sources know.
-pub(crate) fn inspect_fdt(ctx: &Ctx, f: &Fdt, args: &Value, blob: bool) -> Result<(Value, bool), FmtError> {
+pub(crate) fn inspect_fdt(
+    ctx: &Ctx,
+    f: &Fdt,
+    args: &Value,
+    blob: bool,
+) -> Result<(Value, bool), FmtError> {
     let max_depth = arg_usize(args, "max_depth", 8)?;
     let mut nodes = 0usize;
     let mut props = 0usize;
@@ -373,41 +478,50 @@ pub(crate) fn inspect_fdt(ctx: &Ctx, f: &Fdt, args: &Value, blob: bool) -> Resul
     let mut disabled = 0usize;
     let mut memory = Vec::new();
     let mut phandles = 0usize;
-    walk(&f.root, "/", (2, 1), &mut |n, p, cells, depth| {
-        nodes += 1;
-        props += n.props.len();
-        let c = n.strings("compatible");
-        for s in &c {
-            *compat.entry(s.clone()).or_default() += 1;
-        }
-        let status = n.strings("status").into_iter().next();
-        if !status_ok(n) {
-            disabled += 1;
-        }
-        if n.prop("phandle").is_some() || n.prop("linux,phandle").is_some() {
-            phandles += 1;
-        }
-        let reg = n.prop("reg").map(|v| decode_reg(v, cells)).unwrap_or_default();
-        if n.strings("device_type").first().map(String::as_str) == Some("memory") {
-            memory.push(json!({"path": p, "reg": reg}));
-        }
-        if depth <= max_depth {
-            let mut e = json!({"path": p, "depth": depth});
-            if !c.is_empty() {
-                e["compatible"] = json!(c);
+    walk(
+        &f.root,
+        "/",
+        (2, 1),
+        &mut |n, p, cells, depth| {
+            nodes += 1;
+            props += n.props.len();
+            let c = n.strings("compatible");
+            for s in &c {
+                *compat.entry(s.clone()).or_default() += 1;
             }
-            if !reg.is_empty() {
-                e["reg"] = json!(reg);
+            let status = n.strings("status").into_iter().next();
+            if !status_ok(n) {
+                disabled += 1;
             }
-            if let Some(s) = status {
-                e["status"] = json!(s);
+            if n.prop("phandle").is_some() || n.prop("linux,phandle").is_some() {
+                phandles += 1;
             }
-            if !n.children.is_empty() {
-                e["children"] = json!(n.children.len());
+            let reg = n
+                .prop("reg")
+                .map(|v| decode_reg(v, cells))
+                .unwrap_or_default();
+            if n.strings("device_type").first().map(String::as_str) == Some("memory") {
+                memory.push(json!({"path": p, "reg": reg}));
             }
-            tree.push(e);
-        }
-    }, 0);
+            if depth <= max_depth {
+                let mut e = json!({"path": p, "depth": depth});
+                if !c.is_empty() {
+                    e["compatible"] = json!(c);
+                }
+                if !reg.is_empty() {
+                    e["reg"] = json!(reg);
+                }
+                if let Some(s) = status {
+                    e["status"] = json!(s);
+                }
+                if !n.children.is_empty() {
+                    e["children"] = json!(n.children.len());
+                }
+                tree.push(e);
+            }
+        },
+        0,
+    );
     let truncated = tree.len() > ctx.max_rows;
     tree.truncate(ctx.max_rows);
     let child_props = |name: &str| -> BTreeMap<String, Value> {
@@ -415,7 +529,12 @@ pub(crate) fn inspect_fdt(ctx: &Ctx, f: &Fdt, args: &Value, blob: bool) -> Resul
             .children
             .iter()
             .find(|c| c.name == name)
-            .map(|a| a.props.iter().map(|(k, v)| (k.clone(), value_json(v))).collect())
+            .map(|a| {
+                a.props
+                    .iter()
+                    .map(|(k, v)| (k.clone(), value_json(v)))
+                    .collect()
+            })
             .unwrap_or_default()
     };
     let mut summary = json!({
@@ -442,20 +561,37 @@ pub(crate) fn inspect_fdt(ctx: &Ctx, f: &Fdt, args: &Value, blob: bool) -> Resul
 fn inspect(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let f = load(path)?;
     let (summary, truncated) = inspect_fdt(ctx, &f, args, true)?;
-    Ok(OpResult { summary, outputs: vec![], truncated })
+    Ok(OpResult {
+        summary,
+        outputs: vec![],
+        truncated,
+    })
 }
 
-pub(crate) fn query_fdt(ctx: &Ctx, f: &Fdt, args: &Value, src: Option<&Compiled>) -> Result<OpResult, FmtError> {
+pub(crate) fn query_fdt(
+    ctx: &Ctx,
+    f: &Fdt,
+    args: &Value,
+    src: Option<&Compiled>,
+) -> Result<OpResult, FmtError> {
     let mut want_path = arg_str(args, "path").map(str::to_string);
     if let Some(l) = arg_str(args, "label") {
-        let src = src.ok_or_else(|| FmtError::Args("`label` needs a .dts source; blobs carry no labels".into()))?;
-        let p = src.labels.get(l.trim_start_matches('&')).ok_or_else(|| FmtError::Args(format!("no label `{l}`")))?;
+        let src = src.ok_or_else(|| {
+            FmtError::Args("`label` needs a .dts source; blobs carry no labels".into())
+        })?;
+        let p = src
+            .labels
+            .get(l.trim_start_matches('&'))
+            .ok_or_else(|| FmtError::Args(format!("no label `{l}`")))?;
         want_path = Some(p.clone());
     }
     // Resolve an alias ("serial0" or "serial0/child") or, for sources, a label ("&uart0").
     if let Some(p) = &want_path {
         if !p.starts_with('/') {
-            let (alias, rest) = p.split_once('/').map(|(a, r)| (a, format!("/{r}"))).unwrap_or((p.as_str(), String::new()));
+            let (alias, rest) = p
+                .split_once('/')
+                .map(|(a, r)| (a, format!("/{r}")))
+                .unwrap_or((p.as_str(), String::new()));
             let alias = alias.trim_start_matches('&');
             let target = f
                 .root
@@ -464,7 +600,11 @@ pub(crate) fn query_fdt(ctx: &Ctx, f: &Fdt, args: &Value, src: Option<&Compiled>
                 .find(|c| c.name == "aliases")
                 .and_then(|a| a.strings(alias).into_iter().next())
                 .or_else(|| src.and_then(|s| s.labels.get(alias).cloned()))
-                .ok_or_else(|| FmtError::Args(format!("`{p}` is neither an absolute path, an alias nor a label")))?;
+                .ok_or_else(|| {
+                    FmtError::Args(format!(
+                        "`{p}` is neither an absolute path, an alias nor a label"
+                    ))
+                })?;
             want_path = Some(format!("{target}{rest}"));
         }
     }
@@ -473,80 +613,130 @@ pub(crate) fn query_fdt(ctx: &Ctx, f: &Fdt, args: &Value, src: Option<&Compiled>
     let phandle = crate::arg_num(args, "phandle")?;
     let recursive = crate::arg_bool(args, "recursive", false);
     let status = arg_str(args, "status");
-    if want_path.is_none() && compat.is_none() && prop.is_none() && phandle.is_none() && status.is_none() {
-        return Err(FmtError::Args("pass `path` (or an alias/label), `compatible`, `property`, `phandle` or `status`".into()));
+    if want_path.is_none()
+        && compat.is_none()
+        && prop.is_none()
+        && phandle.is_none()
+        && status.is_none()
+    {
+        return Err(FmtError::Args(
+            "pass `path` (or an alias/label), `compatible`, `property`, `phandle` or `status`"
+                .into(),
+        ));
     }
     let mut nodes = Vec::new();
     let mut rows = Vec::new();
-    walk(&f.root, "/", (2, 1), &mut |n, p, cells, _| {
-        let path_ok = want_path.as_deref().is_none_or(|w| {
-            let w = w.trim_end_matches('/');
-            let w = if w.is_empty() { "/" } else { w };
-            // Unit address may be omitted: "/soc/serial" matches "/soc/serial@9000000" if unique by name.
-            p == w || (recursive && (w == "/" || p.starts_with(&format!("{w}/")))) || (!w.contains('@') && p.split('@').next() == Some(w))
-        });
-        let compat_ok = compat.is_none_or(|c| n.strings("compatible").iter().any(|s| s == c || s.contains(c)));
-        let prop_ok = prop.is_none_or(|k| n.prop(k).is_some());
-        let ph_ok = phandle.is_none_or(|h| n.u32_prop("phandle").or(n.u32_prop("linux,phandle")) == Some(h as u32));
-        let status_ok = status.is_none_or(|s| match s {
-            "okay" | "enabled" => status_ok(n),
-            "disabled" => !status_ok(n),
-            other => n.strings("status").first().is_some_and(|v| v == other),
-        });
-        if path_ok && compat_ok && prop_ok && ph_ok && status_ok {
-            let mut pm = serde_json::Map::new();
-            for (k, v) in &n.props {
-                if prop.is_some_and(|w| w != k) && !recursive && want_path.is_none() {
-                    continue;
-                }
-                pm.insert(k.clone(), value_json(v));
-                let at = src.and_then(|s| s.prop_locs.get(&(p.to_string(), k.clone())).map(|l| s.loc_str(*l))).unwrap_or_default();
-                rows.push(vec![p.to_string(), k.clone(), value_dts(v), at]);
-            }
-            let mut e = json!({"path": p, "properties": pm, "children": n.children.iter().map(|c| c.name.clone()).collect::<Vec<_>>()});
-            if let Some(r) = n.prop("reg") {
-                e["reg_decoded"] = json!(decode_reg(r, cells));
-            }
-            if let Some(s) = src {
-                let labels: Vec<&String> = s.labels.iter().filter(|(_, v)| v.as_str() == p).map(|(k, _)| k).collect();
-                if !labels.is_empty() {
-                    e["labels"] = json!(labels);
-                }
-                if let Some(l) = s.node_locs.get(p) {
-                    e["defined_at"] = json!(s.loc_str(*l));
-                }
-                let set_at: serde_json::Map<String, Value> = n
-                    .props
+    walk(
+        &f.root,
+        "/",
+        (2, 1),
+        &mut |n, p, cells, _| {
+            let path_ok = want_path.as_deref().is_none_or(|w| {
+                let w = w.trim_end_matches('/');
+                let w = if w.is_empty() { "/" } else { w };
+                // Unit address may be omitted: "/soc/serial" matches "/soc/serial@9000000" if unique by name.
+                p == w
+                    || (recursive && (w == "/" || p.starts_with(&format!("{w}/"))))
+                    || (!w.contains('@') && p.split('@').next() == Some(w))
+            });
+            let compat_ok = compat.is_none_or(|c| {
+                n.strings("compatible")
                     .iter()
-                    .filter(|(k, _)| pm.contains_key(k))
-                    .filter_map(|(k, _)| s.prop_locs.get(&(p.to_string(), k.clone())).map(|l| (k.clone(), json!(s.loc_str(*l)))))
-                    .collect();
-                e["property_sources"] = Value::Object(set_at);
+                    .any(|s| s == c || s.contains(c))
+            });
+            let prop_ok = prop.is_none_or(|k| n.prop(k).is_some());
+            let ph_ok = phandle.is_none_or(|h| {
+                n.u32_prop("phandle").or(n.u32_prop("linux,phandle")) == Some(h as u32)
+            });
+            let status_ok = status.is_none_or(|s| match s {
+                "okay" | "enabled" => status_ok(n),
+                "disabled" => !status_ok(n),
+                other => n.strings("status").first().is_some_and(|v| v == other),
+            });
+            if path_ok && compat_ok && prop_ok && ph_ok && status_ok {
+                let mut pm = serde_json::Map::new();
+                for (k, v) in &n.props {
+                    if prop.is_some_and(|w| w != k) && !recursive && want_path.is_none() {
+                        continue;
+                    }
+                    pm.insert(k.clone(), value_json(v));
+                    let at = src
+                        .and_then(|s| {
+                            s.prop_locs
+                                .get(&(p.to_string(), k.clone()))
+                                .map(|l| s.loc_str(*l))
+                        })
+                        .unwrap_or_default();
+                    rows.push(vec![p.to_string(), k.clone(), value_dts(v), at]);
+                }
+                let mut e = json!({"path": p, "properties": pm, "children": n.children.iter().map(|c| c.name.clone()).collect::<Vec<_>>()});
+                if let Some(r) = n.prop("reg") {
+                    e["reg_decoded"] = json!(decode_reg(r, cells));
+                }
+                if let Some(s) = src {
+                    let labels: Vec<&String> = s
+                        .labels
+                        .iter()
+                        .filter(|(_, v)| v.as_str() == p)
+                        .map(|(k, _)| k)
+                        .collect();
+                    if !labels.is_empty() {
+                        e["labels"] = json!(labels);
+                    }
+                    if let Some(l) = s.node_locs.get(p) {
+                        e["defined_at"] = json!(s.loc_str(*l));
+                    }
+                    let set_at: serde_json::Map<String, Value> = n
+                        .props
+                        .iter()
+                        .filter(|(k, _)| pm.contains_key(k))
+                        .filter_map(|(k, _)| {
+                            s.prop_locs
+                                .get(&(p.to_string(), k.clone()))
+                                .map(|l| (k.clone(), json!(s.loc_str(*l))))
+                        })
+                        .collect();
+                    e["property_sources"] = Value::Object(set_at);
+                }
+                nodes.push(e);
             }
-            nodes.push(e);
-        }
-    }, 0);
+        },
+        0,
+    );
     if nodes.is_empty() {
         return Err(FmtError::Args("no node matched".into()));
     }
     let n = nodes.len();
     let truncated_nodes = n > ctx.max_rows;
     nodes.truncate(ctx.max_rows);
-    let headers: &[&str] = if src.is_some() { &["path", "property", "value", "source"] } else { &["path", "property", "value"] };
+    let headers: &[&str] = if src.is_some() {
+        &["path", "property", "value", "source"]
+    } else {
+        &["path", "property", "value"]
+    };
     if src.is_none() {
         rows.iter_mut().for_each(|r| {
             r.pop();
         });
     }
     let (_, outputs, truncated) = rows_result(ctx, "dt-props", headers, rows, false)?;
-    Ok(OpResult { summary: json!({"matches": n, "nodes": nodes}), outputs, truncated: truncated || truncated_nodes })
+    Ok(OpResult {
+        summary: json!({"matches": n, "nodes": nodes}),
+        outputs,
+        truncated: truncated || truncated_nodes,
+    })
 }
 
 fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     query_fdt(ctx, &load(path)?, args, None)
 }
 
-pub(crate) fn text_output(ctx: &Ctx, stem: &str, ext: &str, text: &str) -> Result<Output, FmtError> {
+pub(crate) fn text_output(
+    ctx: &Ctx,
+    stem: &str,
+    ext: &str,
+    text: &str,
+) -> Result<Output, FmtError> {
     let out = ctx.out_path(stem, ext);
     std::fs::write(&out, text)?;
     let mut o = Output::file(&out);
@@ -557,7 +747,9 @@ pub(crate) fn text_output(ctx: &Ctx, stem: &str, ext: &str, text: &str) -> Resul
 
 fn convert(ctx: &Ctx, path: &Path, to: &str) -> Result<OpResult, FmtError> {
     if to != "dts" {
-        return Err(FmtError::Unsupported(format!("convert DTB to `{to}`; only dts")));
+        return Err(FmtError::Unsupported(format!(
+            "convert DTB to `{to}`; only dts"
+        )));
     }
     let f = load(path)?;
     let text = to_dts(&f);
@@ -613,11 +805,19 @@ fn ranges_of(n: &Node, child_ac: u32, parent_ac: u32, sc: u32) -> Option<Ranges>
 /// Every `reg` region translated to the CPU address space through parent `ranges`.
 /// Nodes on buses without `ranges` (I2C, SPI, MDIO, ...) are not memory-mapped and are skipped.
 pub(crate) fn regions(f: &Fdt) -> Vec<Region> {
-    fn go(n: &Node, path: &str, cells: (u32, u32), chain: &mut Vec<Option<Ranges>>, out: &mut Vec<Region>, kind_hint: Option<&'static str>) {
+    fn go(
+        n: &Node,
+        path: &str,
+        cells: (u32, u32),
+        chain: &mut Vec<Option<Ranges>>,
+        out: &mut Vec<Region>,
+        kind_hint: Option<&'static str>,
+    ) {
         let is_root = path == "/";
         if !is_root && chain.iter().all(Option::is_some) {
             if let Some(r) = n.prop("reg") {
-                let kind = if n.strings("device_type").first().map(String::as_str) == Some("memory") {
+                let kind = if n.strings("device_type").first().map(String::as_str) == Some("memory")
+                {
                     "memory"
                 } else {
                     kind_hint.unwrap_or("device")
@@ -629,7 +829,9 @@ pub(crate) fn regions(f: &Fdt) -> Vec<Region> {
                             if map.is_empty() {
                                 Some(x)
                             } else {
-                                map.iter().find(|(c, _, l)| x >= *c && x - c < *l).map(|(c, p, _)| x - c + p)
+                                map.iter()
+                                    .find(|(c, _, l)| x >= *c && x - c < *l)
+                                    .map(|(c, p, _)| x - c + p)
                             }
                         });
                     }
@@ -639,15 +841,26 @@ pub(crate) fn regions(f: &Fdt) -> Vec<Region> {
                             start: addr,
                             size: s,
                             kind,
-                            compatible: n.strings("compatible").into_iter().next().unwrap_or_default(),
+                            compatible: n
+                                .strings("compatible")
+                                .into_iter()
+                                .next()
+                                .unwrap_or_default(),
                             enabled: status_ok(n),
                         });
                     }
                 }
             }
         }
-        let my = (n.u32_prop("#address-cells").unwrap_or(2), n.u32_prop("#size-cells").unwrap_or(1));
-        let hint = if n.name == "reserved-memory" { Some("reserved") } else { kind_hint };
+        let my = (
+            n.u32_prop("#address-cells").unwrap_or(2),
+            n.u32_prop("#size-cells").unwrap_or(1),
+        );
+        let hint = if n.name == "reserved-memory" {
+            Some("reserved")
+        } else {
+            kind_hint
+        };
         if !is_root {
             chain.push(ranges_of(n, my.0, cells.0, my.1));
         }
@@ -664,28 +877,59 @@ pub(crate) fn regions(f: &Fdt) -> Vec<Region> {
     let mut out = Vec::new();
     go(&f.root, "/", (2, 1), &mut Vec::new(), &mut out, None);
     for (a, s) in &f.reserved {
-        out.push(Region { path: "/memreserve/".into(), start: *a, size: *s, kind: "reserved", compatible: String::new(), enabled: true });
+        out.push(Region {
+            path: "/memreserve/".into(),
+            start: *a,
+            size: *s,
+            kind: "reserved",
+            compatible: String::new(),
+            enabled: true,
+        });
     }
     out
 }
 
 fn region_label(r: &Region) -> String {
-    r.path.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(&r.path).to_string()
+    r.path
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&r.path)
+        .to_string()
 }
 
-fn lanes_for(regs: &[Region], color: &dyn Fn(&Region) -> (&'static str, &'static str), sub: &dyn Fn(&Region) -> String) -> Vec<Lane> {
+fn lanes_for(
+    regs: &[Region],
+    color: &dyn Fn(&Region) -> (&'static str, &'static str),
+    sub: &dyn Fn(&Region) -> String,
+) -> Vec<Lane> {
     let mk = |kinds: &[&str]| -> Vec<Block> {
         regs.iter()
             .filter(|r| kinds.contains(&r.kind))
             .map(|r| {
                 let (fill, stroke) = color(r);
-                Block { start: r.start, size: r.size, label: region_label(r), sub: sub(r), fill, stroke }
+                Block {
+                    start: r.start,
+                    size: r.size,
+                    label: region_label(r),
+                    sub: sub(r),
+                    fill,
+                    stroke,
+                }
             })
             .collect()
     };
     vec![
-        Lane { title: "Memory / reserved".into(), weight: 1.0, blocks: mk(&["memory", "reserved"]) },
-        Lane { title: "Memory-mapped devices".into(), weight: 2.2, blocks: mk(&["device"]) },
+        Lane {
+            title: "Memory / reserved".into(),
+            weight: 1.0,
+            blocks: mk(&["memory", "reserved"]),
+        },
+        Lane {
+            title: "Memory-mapped devices".into(),
+            weight: 2.2,
+            blocks: mk(&["device"]),
+        },
     ]
 }
 
@@ -693,11 +937,19 @@ fn vendor(c: &str) -> &str {
     c.split(',').next().unwrap_or(c)
 }
 
-pub(crate) fn render_fdt(ctx: &Ctx, f: &Fdt, stem: &str, args: &Value) -> Result<OpResult, FmtError> {
+pub(crate) fn render_fdt(
+    ctx: &Ctx,
+    f: &Fdt,
+    stem: &str,
+    args: &Value,
+) -> Result<OpResult, FmtError> {
     let width = arg_usize(args, "width", 1600)?.clamp(400, 6000) as u32;
     let include_disabled = crate::arg_bool(args, "include_disabled", true);
     let max_blocks = arg_usize(args, "max_blocks", 400)?;
-    let mut regs: Vec<Region> = regions(f).into_iter().filter(|r| include_disabled || r.enabled).collect();
+    let mut regs: Vec<Region> = regions(f)
+        .into_iter()
+        .filter(|r| include_disabled || r.enabled)
+        .collect();
     if regs.is_empty() {
         return Err(FmtError::Unsupported("no memory-mapped `reg` regions to draw (nodes on buses without `ranges` are not CPU-addressable)".into()));
     }
@@ -707,7 +959,11 @@ pub(crate) fn render_fdt(ctx: &Ctx, f: &Fdt, stem: &str, args: &Value) -> Result
     regs.truncate(max_blocks);
     // Distinct colours per compatible vendor, avoiding the memory/reserved/disabled ones.
     const VENDOR_COLORS: [usize; 7] = [1, 2, 3, 5, 6, 7, 8];
-    let mut vendors: Vec<&str> = regs.iter().filter(|r| r.enabled && r.kind == "device").map(|r| vendor(&r.compatible)).collect();
+    let mut vendors: Vec<&str> = regs
+        .iter()
+        .filter(|r| r.enabled && r.kind == "device")
+        .map(|r| vendor(&r.compatible))
+        .collect();
     vendors.sort_unstable();
     vendors.dedup();
     let vendor_color = |v: &str| -> (&'static str, &'static str) {
@@ -728,18 +984,38 @@ pub(crate) fn render_fdt(ctx: &Ctx, f: &Fdt, stem: &str, args: &Value) -> Result
     let sub = |r: &Region| -> String {
         let mut s = r.compatible.clone();
         if !r.enabled {
-            s.push_str(if s.is_empty() { "disabled" } else { " · disabled" });
+            s.push_str(if s.is_empty() {
+                "disabled"
+            } else {
+                " · disabled"
+            });
         }
         s
     };
     let lanes = lanes_for(&regs, &color, &sub);
-    let mut legend: Vec<(String, &str, &str)> = vec![("memory".into(), mapsvg::CODE.0, mapsvg::CODE.1), ("reserved".into(), mapsvg::BSS.0, mapsvg::BSS.1)];
+    let mut legend: Vec<(String, &str, &str)> = vec![
+        ("memory".into(), mapsvg::CODE.0, mapsvg::CODE.1),
+        ("reserved".into(), mapsvg::BSS.0, mapsvg::BSS.1),
+    ];
     for v in vendors.iter().take(VENDOR_COLORS.len()) {
         let (a, b) = vendor_color(v);
-        legend.push((if v.is_empty() { "(no compatible)".into() } else { v.to_string() }, a, b));
+        legend.push((
+            if v.is_empty() {
+                "(no compatible)".into()
+            } else {
+                v.to_string()
+            },
+            a,
+            b,
+        ));
     }
     legend.push(("disabled".into(), "#f2f2f2", "#9a9a9a"));
-    let title = f.root.strings("model").into_iter().next().unwrap_or_else(|| stem.to_string());
+    let title = f
+        .root
+        .strings("model")
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| stem.to_string());
     let n_dev = regs.iter().filter(|r| r.kind == "device").count();
     let n_dis = regs.iter().filter(|r| !r.enabled).count();
     let subtitle = format!("CPU address map · {n_dev} device regions · {n_dis} disabled · translated through bus `ranges`");
@@ -747,26 +1023,62 @@ pub(crate) fn render_fdt(ctx: &Ctx, f: &Fdt, stem: &str, args: &Value) -> Result
     let outputs = crate::write_svg_png(ctx, &format!("{stem}-map"), &svg, width, None)?;
     let rows: Vec<Vec<String>> = regs
         .iter()
-        .map(|r| vec![hex(r.start), format!("{:#x}", r.size), r.kind.to_string(), r.path.clone(), r.compatible.clone(), if r.enabled { "okay" } else { "disabled" }.into()])
+        .map(|r| {
+            vec![
+                hex(r.start),
+                format!("{:#x}", r.size),
+                r.kind.to_string(),
+                r.path.clone(),
+                r.compatible.clone(),
+                if r.enabled { "okay" } else { "disabled" }.into(),
+            ]
+        })
         .collect();
-    let (table, mut more, _) = rows_result(ctx, &format!("{stem}-regions"), &["start", "size", "kind", "path", "compatible", "status"], rows, false)?;
+    let (table, mut more, _) = rows_result(
+        ctx,
+        &format!("{stem}-regions"),
+        &["start", "size", "kind", "path", "compatible", "status"],
+        rows,
+        false,
+    )?;
     let mut outputs = outputs;
     outputs.append(&mut more);
-    Ok(OpResult { summary: json!({"regions": total, "drawn": regs.len(), "table": table}), outputs, truncated })
+    Ok(OpResult {
+        summary: json!({"regions": total, "drawn": regs.len(), "table": table}),
+        outputs,
+        truncated,
+    })
 }
 
 // ---------- diff ----------
 
 fn flatten(f: &Fdt, ignore: &HashSet<&str>) -> BTreeMap<String, BTreeMap<String, Vec<u8>>> {
     let mut m = BTreeMap::new();
-    walk(&f.root, "/", (2, 1), &mut |n, p, _, _| {
-        let props = n.props.iter().filter(|(k, _)| !ignore.contains(k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
-        m.insert(p.to_string(), props);
-    }, 0);
+    walk(
+        &f.root,
+        "/",
+        (2, 1),
+        &mut |n, p, _, _| {
+            let props = n
+                .props
+                .iter()
+                .filter(|(k, _)| !ignore.contains(k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            m.insert(p.to_string(), props);
+        },
+        0,
+    );
     m
 }
 
-pub(crate) fn diff_fdt(ctx: &Ctx, a: &Fdt, b: &Fdt, names: (&str, &str), args: &Value) -> Result<OpResult, FmtError> {
+pub(crate) fn diff_fdt(
+    ctx: &Ctx,
+    a: &Fdt,
+    b: &Fdt,
+    names: (&str, &str),
+    args: &Value,
+) -> Result<OpResult, FmtError> {
     let ignore_phandles = crate::arg_bool(args, "ignore_phandles", true);
     let mut ignore: HashSet<&str> = HashSet::new();
     if ignore_phandles {
@@ -780,13 +1092,31 @@ pub(crate) fn diff_fdt(ctx: &Ctx, a: &Fdt, b: &Fdt, names: (&str, &str), args: &
         match fb.get(p) {
             None => {
                 removed_n += 1;
-                rows.push(vec!["node_removed".into(), p.clone(), String::new(), String::new(), String::new()]);
+                rows.push(vec![
+                    "node_removed".into(),
+                    p.clone(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ]);
             }
             Some(pb) => {
                 for (k, va) in pa {
                     match pb.get(k) {
-                        None => rows.push(vec!["property_removed".into(), p.clone(), k.clone(), value_dts(va), String::new()]),
-                        Some(vb) if vb != va => rows.push(vec!["property_changed".into(), p.clone(), k.clone(), value_dts(va), value_dts(vb)]),
+                        None => rows.push(vec![
+                            "property_removed".into(),
+                            p.clone(),
+                            k.clone(),
+                            value_dts(va),
+                            String::new(),
+                        ]),
+                        Some(vb) if vb != va => rows.push(vec![
+                            "property_changed".into(),
+                            p.clone(),
+                            k.clone(),
+                            value_dts(va),
+                            value_dts(vb),
+                        ]),
                         _ => continue,
                     }
                     changed_p += 1;
@@ -796,7 +1126,13 @@ pub(crate) fn diff_fdt(ctx: &Ctx, a: &Fdt, b: &Fdt, names: (&str, &str), args: &
                     if !pa.contains_key(k) {
                         changed_p += 1;
                         changed_nodes.insert(p.clone());
-                        rows.push(vec!["property_added".into(), p.clone(), k.clone(), String::new(), value_dts(vb)]);
+                        rows.push(vec![
+                            "property_added".into(),
+                            p.clone(),
+                            k.clone(),
+                            String::new(),
+                            value_dts(vb),
+                        ]);
                     }
                 }
             }
@@ -804,7 +1140,13 @@ pub(crate) fn diff_fdt(ctx: &Ctx, a: &Fdt, b: &Fdt, names: (&str, &str), args: &
     }
     for p in fb.keys().filter(|p| !fa.contains_key(*p)) {
         added_n += 1;
-        rows.push(vec!["node_added".into(), p.clone(), String::new(), String::new(), String::new()]);
+        rows.push(vec![
+            "node_added".into(),
+            p.clone(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ]);
     }
     // Visual: both address maps with change colouring, aligned on the union of regions.
     let (ra, rb) = (regions(a), regions(b));
@@ -832,7 +1174,13 @@ pub(crate) fn diff_fdt(ctx: &Ctx, a: &Fdt, b: &Fdt, names: (&str, &str), args: &
                 neutral
             }
         };
-        let sub = |r: &Region| if r.enabled { r.compatible.clone() } else { format!("{} · disabled", r.compatible) };
+        let sub = |r: &Region| {
+            if r.enabled {
+                r.compatible.clone()
+            } else {
+                format!("{} · disabled", r.compatible)
+            }
+        };
         let la = lanes_for(&ra, &color_a, &sub);
         let lb = lanes_for(&rb, &color_b, &sub);
         let ghost = |l: &[Lane]| -> Vec<Lane> {
@@ -840,24 +1188,70 @@ pub(crate) fn diff_fdt(ctx: &Ctx, a: &Fdt, b: &Fdt, names: (&str, &str), args: &
                 .map(|x| Lane {
                     title: x.title.clone(),
                     weight: x.weight,
-                    blocks: x.blocks.iter().map(|b| Block { start: b.start, size: b.size, label: String::new(), sub: String::new(), fill: b.fill, stroke: b.stroke }).collect(),
+                    blocks: x
+                        .blocks
+                        .iter()
+                        .map(|b| Block {
+                            start: b.start,
+                            size: b.size,
+                            label: String::new(),
+                            sub: String::new(),
+                            fill: b.fill,
+                            stroke: b.stroke,
+                        })
+                        .collect(),
                 })
                 .collect()
         };
         let legend = vec![
             ("removed".to_string(), mapsvg::REMOVED.0, mapsvg::REMOVED.1),
             ("added".to_string(), mapsvg::ADDED.0, mapsvg::ADDED.1),
-            ("properties changed".to_string(), mapsvg::CHANGED.0, mapsvg::CHANGED.1),
+            (
+                "properties changed".to_string(),
+                mapsvg::CHANGED.0,
+                mapsvg::CHANGED.1,
+            ),
             ("unchanged".to_string(), neutral.0, neutral.1),
         ];
-        let sub_t = format!("{added_n} nodes added · {removed_n} removed · {changed_p} property changes");
-        let svg_a = mapsvg::memory_map_svg_aligned(&format!("Before: {}", names.0), &sub_t, &la, &legend, &ghost(&lb));
-        let svg_b = mapsvg::memory_map_svg_aligned(&format!("After: {}", names.1), &sub_t, &lb, &legend, &ghost(&la));
-        outputs.extend(crate::write_svg_png(ctx, "dt-diff-before", &svg_a, 1600, Some("before"))?);
-        outputs.extend(crate::write_svg_png(ctx, "dt-diff-after", &svg_b, 1600, Some("after"))?);
+        let sub_t =
+            format!("{added_n} nodes added · {removed_n} removed · {changed_p} property changes");
+        let svg_a = mapsvg::memory_map_svg_aligned(
+            &format!("Before: {}", names.0),
+            &sub_t,
+            &la,
+            &legend,
+            &ghost(&lb),
+        );
+        let svg_b = mapsvg::memory_map_svg_aligned(
+            &format!("After: {}", names.1),
+            &sub_t,
+            &lb,
+            &legend,
+            &ghost(&la),
+        );
+        outputs.extend(crate::write_svg_png(
+            ctx,
+            "dt-diff-before",
+            &svg_a,
+            1600,
+            Some("before"),
+        )?);
+        outputs.extend(crate::write_svg_png(
+            ctx,
+            "dt-diff-after",
+            &svg_b,
+            1600,
+            Some("after"),
+        )?);
     }
     let total = rows.len();
-    let (changes, mut more, truncated) = rows_result(ctx, "dt-diff", &["change", "path", "property", "before", "after"], rows, false)?;
+    let (changes, mut more, truncated) = rows_result(
+        ctx,
+        "dt-diff",
+        &["change", "path", "property", "before", "after"],
+        rows,
+        false,
+    )?;
     outputs.append(&mut more);
     Ok(OpResult {
         summary: json!({
@@ -879,7 +1273,10 @@ fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtErro
 }
 
 pub(crate) fn file_name(p: &Path) -> String {
-    p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string()
+    p.file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string()
 }
 
 // ---------- edit ----------
@@ -891,14 +1288,21 @@ pub(crate) fn json_value_dts(v: &Value) -> Result<String, FmtError> {
         Value::Bool(true) | Value::Null => String::new(),
         Value::String(s) => {
             let t = s.trim_start();
-            if t.starts_with('<') || t.starts_with('"') || t.starts_with('[') || t.starts_with("/bits/") || t.starts_with('&') {
+            if t.starts_with('<')
+                || t.starts_with('"')
+                || t.starts_with('[')
+                || t.starts_with("/bits/")
+                || t.starts_with('&')
+            {
                 s.trim().trim_end_matches(';').to_string()
             } else {
                 format!("\"{}\"", dts_escape(s))
             }
         }
         Value::Number(n) => {
-            let x = n.as_u64().ok_or_else(|| FmtError::Args(format!("{n}: cells are unsigned integers")))?;
+            let x = n
+                .as_u64()
+                .ok_or_else(|| FmtError::Args(format!("{n}: cells are unsigned integers")))?;
             if x > u32::MAX as u64 {
                 format!("/bits/ 64 <{x:#x}>")
             } else {
@@ -906,12 +1310,24 @@ pub(crate) fn json_value_dts(v: &Value) -> Result<String, FmtError> {
             }
         }
         Value::Array(a) if a.iter().all(Value::is_u64) => {
-            format!("<{}>", a.iter().map(|x| format!("{:#x}", x.as_u64().unwrap())).collect::<Vec<_>>().join(" "))
+            format!(
+                "<{}>",
+                a.iter()
+                    .map(|x| format!("{:#x}", x.as_u64().unwrap()))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
         }
-        Value::Array(a) if a.iter().all(Value::is_string) => {
-            a.iter().map(|x| format!("\"{}\"", dts_escape(x.as_str().unwrap()))).collect::<Vec<_>>().join(", ")
+        Value::Array(a) if a.iter().all(Value::is_string) => a
+            .iter()
+            .map(|x| format!("\"{}\"", dts_escape(x.as_str().unwrap())))
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => {
+            return Err(FmtError::Args(format!(
+                "can't express {v} as a property value; use DTS syntax in a string"
+            )))
         }
-        _ => return Err(FmtError::Args(format!("can't express {v} as a property value; use DTS syntax in a string"))),
     })
 }
 
@@ -923,26 +1339,60 @@ pub(crate) struct Edits {
 }
 
 pub(crate) fn parse_edits(args: &Value) -> Result<Edits, FmtError> {
-    let list = |k: &str| args.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
-    let field = |o: &Value, k: &str| -> Result<String, FmtError> {
-        o.get(k).and_then(Value::as_str).map(str::to_string).ok_or_else(|| FmtError::Args(format!("each entry needs a string `{k}`")))
+    let list = |k: &str| {
+        args.get(k)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
     };
-    let mut e = Edits { set: vec![], delete_property: vec![], delete_node: vec![], add_node: vec![] };
+    let field = |o: &Value, k: &str| -> Result<String, FmtError> {
+        o.get(k)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| FmtError::Args(format!("each entry needs a string `{k}`")))
+    };
+    let mut e = Edits {
+        set: vec![],
+        delete_property: vec![],
+        delete_node: vec![],
+        add_node: vec![],
+    };
     for o in list("set") {
-        let v = o.get("value").ok_or_else(|| FmtError::Args("`set` entries need `value`".into()))?;
-        e.set.push((field(&o, "path")?, field(&o, "property")?, json_value_dts(v)?));
+        let v = o
+            .get("value")
+            .ok_or_else(|| FmtError::Args("`set` entries need `value`".into()))?;
+        e.set.push((
+            field(&o, "path")?,
+            field(&o, "property")?,
+            json_value_dts(v)?,
+        ));
     }
     for o in list("delete_property") {
-        e.delete_property.push((field(&o, "path")?, field(&o, "property")?));
+        e.delete_property
+            .push((field(&o, "path")?, field(&o, "property")?));
     }
     for o in list("delete_node") {
-        e.delete_node.push(o.as_str().ok_or_else(|| FmtError::Args("`delete_node` is a list of paths".into()))?.to_string());
+        e.delete_node.push(
+            o.as_str()
+                .ok_or_else(|| FmtError::Args("`delete_node` is a list of paths".into()))?
+                .to_string(),
+        );
     }
     for o in list("add_node") {
-        e.add_node.push(o.as_str().ok_or_else(|| FmtError::Args("`add_node` is a list of paths".into()))?.to_string());
+        e.add_node.push(
+            o.as_str()
+                .ok_or_else(|| FmtError::Args("`add_node` is a list of paths".into()))?
+                .to_string(),
+        );
     }
-    if e.set.is_empty() && e.delete_property.is_empty() && e.delete_node.is_empty() && e.add_node.is_empty() {
-        return Err(FmtError::Args("pass at least one of `set`, `delete_property`, `delete_node`, `add_node`".into()));
+    if e.set.is_empty()
+        && e.delete_property.is_empty()
+        && e.delete_node.is_empty()
+        && e.add_node.is_empty()
+    {
+        return Err(FmtError::Args(
+            "pass at least one of `set`, `delete_property`, `delete_node`, `add_node`".into(),
+        ));
     }
     Ok(e)
 }
@@ -950,10 +1400,20 @@ pub(crate) fn parse_edits(args: &Value) -> Result<Edits, FmtError> {
 fn node_mut<'n>(root: &'n mut Node, path: &str) -> Option<&'n mut Node> {
     let mut cur = root;
     for comp in path.split('/').filter(|c| !c.is_empty()) {
-        let i = cur.children.iter().position(|c| c.name == comp).or_else(|| {
-            let m: Vec<usize> = cur.children.iter().enumerate().filter(|(_, c)| c.name.split('@').next() == Some(comp)).map(|(i, _)| i).collect();
-            (m.len() == 1).then(|| m[0])
-        })?;
+        let i = cur
+            .children
+            .iter()
+            .position(|c| c.name == comp)
+            .or_else(|| {
+                let m: Vec<usize> = cur
+                    .children
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.name.split('@').next() == Some(comp))
+                    .map(|(i, _)| i)
+                    .collect();
+                (m.len() == 1).then(|| m[0])
+            })?;
         cur = &mut cur.children[i];
     }
     Some(cur)
@@ -965,7 +1425,10 @@ pub(crate) fn find_path(root: &Node, p: &str) -> Option<String> {
     let mut out = String::from("/");
     for comp in p.split('/').filter(|c| !c.is_empty()) {
         let c = cur.children.iter().find(|c| c.name == comp).or_else(|| {
-            let mut m = cur.children.iter().filter(|c| c.name.split('@').next() == Some(comp));
+            let mut m = cur
+                .children
+                .iter()
+                .filter(|c| c.name.split('@').next() == Some(comp));
             let first = m.next();
             if m.next().is_some() {
                 None
@@ -998,7 +1461,11 @@ fn blob_path(f: &Fdt, p: &str) -> Result<String, FmtError> {
         .iter()
         .find(|c| c.name == "aliases")
         .and_then(|a| a.strings(p).into_iter().next())
-        .ok_or_else(|| FmtError::Args(format!("`{p}` is not an absolute path or alias (blobs have no labels)")))
+        .ok_or_else(|| {
+            FmtError::Args(format!(
+                "`{p}` is not an absolute path or alias (blobs have no labels)"
+            ))
+        })
 }
 
 pub(crate) fn output_path(path: &Path, args: &Value, ext: &str) -> PathBuf {
@@ -1016,13 +1483,20 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let e = parse_edits(args)?;
     let mut log = Vec::new();
     for p in &e.add_node {
-        let (parent, name) = p.rsplit_once('/').ok_or_else(|| FmtError::Args(format!("bad path {p}")))?;
+        let (parent, name) = p
+            .rsplit_once('/')
+            .ok_or_else(|| FmtError::Args(format!("bad path {p}")))?;
         let parent = if parent.is_empty() { "/" } else { parent };
-        let n = node_mut(&mut f.root, parent).ok_or_else(|| FmtError::Args(format!("no node {parent}")))?;
+        let n = node_mut(&mut f.root, parent)
+            .ok_or_else(|| FmtError::Args(format!("no node {parent}")))?;
         if n.children.iter().any(|c| c.name == name) {
             return Err(FmtError::Args(format!("{p} already exists")));
         }
-        n.children.push(Node { name: name.to_string(), props: vec![], children: vec![] });
+        n.children.push(Node {
+            name: name.to_string(),
+            props: vec![],
+            children: vec![],
+        });
         log.push(json!({"op": "add_node", "path": p}));
     }
     for (p, k, v) in &e.set {
@@ -1052,11 +1526,16 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     }
     for p in &e.delete_node {
         let p = blob_path(&f, p)?;
-        let (parent, name) = p.rsplit_once('/').ok_or_else(|| FmtError::Args(format!("bad path {p}")))?;
+        let (parent, name) = p
+            .rsplit_once('/')
+            .ok_or_else(|| FmtError::Args(format!("bad path {p}")))?;
         let parent = if parent.is_empty() { "/" } else { parent };
-        let n = node_mut(&mut f.root, parent).ok_or_else(|| FmtError::Args(format!("no node {parent}")))?;
+        let n = node_mut(&mut f.root, parent)
+            .ok_or_else(|| FmtError::Args(format!("no node {parent}")))?;
         let before = n.children.len();
-        n.children.retain(|c| c.name != name && !(c.name.split('@').next() == Some(name) && !name.contains('@')));
+        n.children.retain(|c| {
+            c.name != name && !(c.name.split('@').next() == Some(name) && !name.contains('@'))
+        });
         if n.children.len() == before {
             return Err(FmtError::Args(format!("no node {p}")));
         }
@@ -1065,7 +1544,11 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let out = output_path(path, args, "dtb");
     let blob = serialize(&f);
     std::fs::write(&out, &blob)?;
-    Ok(OpResult { summary: json!({"written": out.display().to_string(), "bytes": blob.len(), "edits": log}), outputs: vec![Output::file(out)], truncated: false })
+    Ok(OpResult {
+        summary: json!({"written": out.display().to_string(), "bytes": blob.len(), "edits": log}),
+        outputs: vec![Output::file(out)],
+        truncated: false,
+    })
 }
 
 pub(crate) fn edit_schema() -> Value {
@@ -1097,7 +1580,8 @@ pub(crate) fn diff_schema(src: bool) -> Value {
     }});
     if src {
         s["properties"]["include_dirs"] = json!({"type": "array", "items": {"type": "string"}, "description": "Extra #include search directories for .dts inputs"});
-        s["properties"]["defines"] = json!({"type": "object", "description": "Preprocessor macros (NAME -> value)"});
+        s["properties"]["defines"] =
+            json!({"type": "object", "description": "Preprocessor macros (NAME -> value)"});
     }
     s
 }
@@ -1118,16 +1602,20 @@ impl Format for DtbFormat {
             Op::Inspect => json!({"type": "object", "properties": {
                 "max_depth": {"type": "integer", "default": 8, "description": "Deepest node level listed in `tree`"}
             }}),
-            Op::Query => json!({"type": "object", "description": "Nodes matching every given filter, with all properties decoded.", "properties": {
-                "path": {"type": "string", "description": "Absolute node path (\"/soc/serial@9000000\"; the @unit may be omitted) or an alias (\"serial0\")"},
-                "recursive": {"type": "boolean", "default": false, "description": "With `path`: include every descendant"},
-                "compatible": {"type": "string", "description": "Nodes whose compatible list contains this string (substring match)"},
-                "property": {"type": "string", "description": "Nodes that have this property"},
-                "phandle": {"type": ["string", "integer"], "description": "The node with this phandle"},
-                "status": {"type": "string", "description": "\"okay\" (enabled, including no status), \"disabled\", or an exact status value"}
-            }}),
+            Op::Query => {
+                json!({"type": "object", "description": "Nodes matching every given filter, with all properties decoded.", "properties": {
+                    "path": {"type": "string", "description": "Absolute node path (\"/soc/serial@9000000\"; the @unit may be omitted) or an alias (\"serial0\")"},
+                    "recursive": {"type": "boolean", "default": false, "description": "With `path`: include every descendant"},
+                    "compatible": {"type": "string", "description": "Nodes whose compatible list contains this string (substring match)"},
+                    "property": {"type": "string", "description": "Nodes that have this property"},
+                    "phandle": {"type": ["string", "integer"], "description": "The node with this phandle"},
+                    "status": {"type": "string", "description": "\"okay\" (enabled, including no status), \"disabled\", or an exact status value"}
+                }})
+            }
             Op::Render => render_schema(),
-            Op::Convert => json!({"type": "object", "description": "to=dts: decompile to device-tree source", "properties": {}}),
+            Op::Convert => {
+                json!({"type": "object", "description": "to=dts: decompile to device-tree source", "properties": {}})
+            }
             Op::Diff => diff_schema(false),
             Op::Edit => edit_schema(),
         }
@@ -1141,7 +1629,13 @@ impl Format for DtbFormat {
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         render_fdt(ctx, &load(path)?, &file_stem(path), args)
     }
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, _args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        _args: &Value,
+    ) -> Result<OpResult, FmtError> {
         convert(ctx, path, to)
     }
     fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {

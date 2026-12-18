@@ -4,7 +4,9 @@ pub use crate::layout::{
     DEFAULT_LAYOUT_ITERATIONS, DEFAULT_LAYOUT_SEED, layout_graph, resolve_graph_layouts,
 };
 use crate::limits::{MAX_ARTIFACT_SPEC_BYTES, MAX_SPEC_BYTES};
-use crate::scene::{Scene3d, SpecError, ValidateOpts, validate_with_opts as scene_validate_with_opts};
+use crate::scene::{
+    Scene3d, SpecError, ValidateOpts, validate_with_opts as scene_validate_with_opts,
+};
 
 /// Parse inline JSON bytes (fence or Deck section) into a validated [`Scene3d`],
 /// enforcing [`MAX_SPEC_BYTES`] (256 KiB).

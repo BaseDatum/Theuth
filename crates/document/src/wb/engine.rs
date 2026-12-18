@@ -1412,9 +1412,7 @@ pub(crate) fn check_source(
             if let Some(h) = *height
                 && !(160..=1200).contains(&h)
             {
-                return Err(format!(
-                    "model card height {h} must be in 160..=1200 px"
-                ));
+                return Err(format!("model card height {h} must be in 160..=1200 px"));
             }
         }
         _ => {}

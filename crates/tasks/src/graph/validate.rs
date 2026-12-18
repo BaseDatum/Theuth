@@ -165,9 +165,7 @@ fn validate_stage(
             ));
         }
         (Some(_), Some(_)) => {
-            return Err(format!(
-                "stage '{id}': cannot specify both role and action"
-            ));
+            return Err(format!("stage '{id}': cannot specify both role and action"));
         }
         (Some(role), None) => {
             if !is_valid_ident(role) {
@@ -181,9 +179,7 @@ fn validate_stage(
                 if let Some(known) = known_profiles
                     && !known.contains(tp)
                 {
-                    return Err(format!(
-                        "stage '{id}': unknown tools_profile '{tp}'"
-                    ));
+                    return Err(format!("stage '{id}': unknown tools_profile '{tp}'"));
                 }
             }
         }
@@ -250,9 +246,7 @@ fn validate_action(
 ) -> Result<(), String> {
     match action {
         StageAction::Run {
-            run,
-            timeout_secs,
-            ..
+            run, timeout_secs, ..
         } => {
             if run.trim().is_empty() {
                 return Err(format!("stage '{stage_id}': action run command is empty"));
@@ -420,7 +414,9 @@ fn validate_action_templates(
     while let Some(open) = rest.find("{{") {
         let after_open = &rest[open + 2..];
         let Some(close) = after_open.find("}}") else {
-            return Err(format!("stage '{stage_id}': unclosed template tag in action"));
+            return Err(format!(
+                "stage '{stage_id}': unclosed template tag in action"
+            ));
         };
         let raw_tag = after_open[..close].trim();
         let Some(pname) = raw_tag.strip_prefix("params.") else {

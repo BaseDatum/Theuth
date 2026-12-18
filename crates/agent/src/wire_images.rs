@@ -464,7 +464,10 @@ mod tests {
         }
         let png = noise_png(2000, 1500);
         let mut req = request_for(&user_with(&png), Transport::Plain);
-        assert_eq!(fit_request_with(&mut req, AdapterKind::Anthropic, panics), 0);
+        assert_eq!(
+            fit_request_with(&mut req, AdapterKind::Anthropic, panics),
+            0
+        );
         let (out, mime) = image_of(&req);
         assert_eq!(out, png, "the original bytes");
         assert_eq!(mime, "image/png");

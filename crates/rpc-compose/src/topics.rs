@@ -1,9 +1,9 @@
 //! In-process topic intake and the hub's shared, owner-aware stream controls.
 //! Subscribe synchronously before initialization; snapshots precede live frames.
 
-use std::sync::Arc;
 use runtime::Runtime;
 use serde_json::Value;
+use std::sync::Arc;
 use tokio::sync::broadcast;
 use wire::{RuntimeWire as _, WireFrame};
 
@@ -13,9 +13,15 @@ pub async fn pending(
     mut selected: impl FnMut(&str) -> bool,
 ) -> Value {
     let mut prompts = crate::api::PendingPrompts::collect(keep).await;
-    if !selected("tools.approval-requested") { prompts.approvals.clear(); }
-    if !selected("tools.ask-requested") { prompts.asks.clear(); }
-    if !selected("secrets.events") { prompts.secrets.clear(); }
+    if !selected("tools.approval-requested") {
+        prompts.approvals.clear();
+    }
+    if !selected("tools.ask-requested") {
+        prompts.asks.clear();
+    }
+    if !selected("secrets.events") {
+        prompts.secrets.clear();
+    }
     serde_json::to_value(prompts).expect("pending prompts are JSON serializable")
 }
 
@@ -50,7 +56,11 @@ pub struct LocalStream {
 
 /// Take the wire cursor before any asynchronous initialization or snapshot reads.
 pub fn local_stream(rt: &Runtime) -> LocalStream {
-    LocalStream { rx: rt.wire_events(), snapshot: true, initial: true }
+    LocalStream {
+        rx: rt.wire_events(),
+        snapshot: true,
+        initial: true,
+    }
 }
 
 impl LocalStream {
@@ -92,18 +102,38 @@ mod tests {
 
         // A small real broadcast ring makes loss deterministic without sleeps.
         let (tx, rx) = broadcast::channel(2);
-        let mut stream = LocalStream { rx, snapshot: true, initial: false };
-        let frames: Vec<_> = (0..4).map(|seq| Arc::new(WireFrame {
-            descriptor: None, event: json!({"seq":seq}), policy: Default::default(),
-        })).collect();
-        for frame in &frames { tx.send(frame.clone()).unwrap(); }
-        let Some(LocalEvent::Control(first)) = stream.next().await else { panic!("initial snapshot") };
+        let mut stream = LocalStream {
+            rx,
+            snapshot: true,
+            initial: false,
+        };
+        let frames: Vec<_> = (0..4)
+            .map(|seq| {
+                Arc::new(WireFrame {
+                    descriptor: None,
+                    event: json!({"seq":seq}),
+                    policy: Default::default(),
+                })
+            })
+            .collect();
+        for frame in &frames {
+            tx.send(frame.clone()).unwrap();
+        }
+        let Some(LocalEvent::Control(first)) = stream.next().await else {
+            panic!("initial snapshot")
+        };
         assert_eq!(first["type"], "PendingPrompts");
-        let Some(LocalEvent::Control(loss)) = stream.next().await else { panic!("loss control") };
+        let Some(LocalEvent::Control(loss)) = stream.next().await else {
+            panic!("loss control")
+        };
         assert_eq!(loss, lagged(2));
-        let Some(LocalEvent::Control(snapshot)) = stream.next().await else { panic!("replacement snapshot") };
+        let Some(LocalEvent::Control(snapshot)) = stream.next().await else {
+            panic!("replacement snapshot")
+        };
         assert_eq!(snapshot["type"], "PendingPrompts");
-        let Some(LocalEvent::Frame(frame)) = stream.next().await else { panic!("retained live frame") };
+        let Some(LocalEvent::Frame(frame)) = stream.next().await else {
+            panic!("retained live frame")
+        };
         assert!(Arc::ptr_eq(&frame, &frames[2]));
         rt.shutdown.cancel();
     }

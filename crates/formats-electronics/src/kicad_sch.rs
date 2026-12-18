@@ -7,9 +7,12 @@ mod render;
 
 use crate::kicad_pcb::BBox;
 use crate::sexpr::{self, Node};
-use crate::{arg_bool, arg_str, arg_u32, file_stem, natural_cmp, r4, read_text, rows_json, write_csv, write_json, write_svg_png};
-use render::{Mark, MarkShape};
+use crate::{
+    arg_bool, arg_str, arg_u32, file_stem, natural_cmp, r4, read_text, rows_json, write_csv,
+    write_json, write_svg_png,
+};
 use formats::{Ctx, FmtError, FormatInfo, Op, OpResult, Output};
+use render::{Mark, MarkShape};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -40,15 +43,26 @@ impl SchFile {
         let src = read_text(path)?;
         let root = sexpr::parse(&src)?;
         if !root.is("kicad_sch") {
-            return Err(FmtError::Parse(format!("{} is not a KiCad 6+ schematic (no (kicad_sch ...) root)", path.display())));
+            return Err(FmtError::Parse(format!(
+                "{} is not a KiCad 6+ schematic (no (kicad_sch ...) root)",
+                path.display()
+            )));
         }
-        Ok(Self { path: path.to_path_buf(), src, root })
+        Ok(Self {
+            path: path.to_path_buf(),
+            src,
+            root,
+        })
     }
     fn uuid(&self) -> &str {
         self.root.val("uuid").unwrap_or("")
     }
     fn name(&self) -> String {
-        self.path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string()
+        self.path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string()
     }
 }
 
@@ -151,8 +165,14 @@ fn lib_symbols(file: &SchFile) -> HashMap<String, LibSym> {
         // Derived symbols take the parent's pins.
         let mut src = *node;
         if let Some(parent) = node.val("extends") {
-            let prefix = name.split_once(':').map(|(l, _)| format!("{l}:")).unwrap_or_default();
-            if let Some(p) = raw.get(&format!("{prefix}{parent}")).or_else(|| raw.get(parent)) {
+            let prefix = name
+                .split_once(':')
+                .map(|(l, _)| format!("{l}:"))
+                .unwrap_or_default();
+            if let Some(p) = raw
+                .get(&format!("{prefix}{parent}"))
+                .or_else(|| raw.get(parent))
+            {
                 src = p;
                 if p.get("power").is_some() {
                     sym.power = true;
@@ -178,10 +198,20 @@ fn collect_pins(node: &Node, unit: u32, style: u32, out: &mut Vec<LibPin>) {
             };
             collect_pins(child, u, s, out);
         } else if child.is("pin") {
-            let Some((x, y, _)) = child.at() else { continue };
+            let Some((x, y, _)) = child.at() else {
+                continue;
+            };
             out.push(LibPin {
-                number: child.get("number").and_then(|n| n.str_at(1)).unwrap_or("").to_string(),
-                name: child.get("name").and_then(|n| n.str_at(1)).unwrap_or("").to_string(),
+                number: child
+                    .get("number")
+                    .and_then(|n| n.str_at(1))
+                    .unwrap_or("")
+                    .to_string(),
+                name: child
+                    .get("name")
+                    .and_then(|n| n.str_at(1))
+                    .unwrap_or("")
+                    .to_string(),
                 etype: child.str_at(1).unwrap_or("unspecified").to_string(),
                 hidden: child.flag("hide"),
                 pos: (x, y),
@@ -197,7 +227,11 @@ fn place(p: (f64, f64), at: (f64, f64, f64), mirror: Option<&str>) -> (f64, f64)
     let (x, y) = (p.0, -p.1);
     let t = at.2.to_radians();
     let (s, c) = (t.sin().round(), t.cos().round());
-    let (s, c) = if at.2 % 90.0 == 0.0 { (s, c) } else { (t.sin(), t.cos()) };
+    let (s, c) = if at.2 % 90.0 == 0.0 {
+        (s, c)
+    } else {
+        (t.sin(), t.cos())
+    };
     let mut q = (x * c + y * s, -x * s + y * c);
     match mirror {
         Some("x") => q.1 = -q.1,
@@ -286,15 +320,31 @@ fn load_design(path: &Path, ctx: &Ctx) -> Result<Design, FmtError> {
     while i < sheets.len() {
         ctx.check_deadline()?;
         let fi = sheets[i].file;
-        let dir = files[fi].path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let dir = files[fi]
+            .path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
         let mut children = Vec::new();
         for sh in files[fi].root.all("sheet") {
-            let name = sh.property("Sheetname").or_else(|| sh.property("Sheet name")).unwrap_or("sheet").to_string();
-            let file = sh.property("Sheetfile").or_else(|| sh.property("Sheet file")).unwrap_or("").to_string();
+            let name = sh
+                .property("Sheetname")
+                .or_else(|| sh.property("Sheet name"))
+                .unwrap_or("sheet")
+                .to_string();
+            let file = sh
+                .property("Sheetfile")
+                .or_else(|| sh.property("Sheet file"))
+                .unwrap_or("")
+                .to_string();
             let uuid = sh.val("uuid").unwrap_or("").to_string();
             let page = sh
                 .get("instances")
-                .and_then(|ins| ins.all("project").flat_map(|p| p.all("path")).find_map(|p| p.val("page")))
+                .and_then(|ins| {
+                    ins.all("project")
+                        .flat_map(|p| p.all("path"))
+                        .find_map(|p| p.val("page"))
+                })
                 .unwrap_or("")
                 .to_string();
             children.push((name, file, uuid, page));
@@ -341,7 +391,11 @@ fn load_design(path: &Path, ctx: &Ctx) -> Result<Design, FmtError> {
     let libs: Vec<HashMap<String, LibSym>> = files.iter().map(lib_symbols).collect();
     let mut comps = Vec::new();
     let mut pins: Vec<PinRef> = Vec::new();
-    let mut g = Graph { uf: Uf::default(), ids: HashMap::new(), names: Vec::new() };
+    let mut g = Graph {
+        uf: Uf::default(),
+        ids: HashMap::new(),
+        names: Vec::new(),
+    };
     let mut pin_nodes: Vec<usize> = Vec::new();
     let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut nc_points: Vec<Key> = Vec::new();
@@ -357,7 +411,11 @@ fn load_design(path: &Path, ctx: &Ctx) -> Result<Design, FmtError> {
                 Some("wire") => {
                     let pts: Vec<(f64, f64)> = item
                         .get("pts")
-                        .map(|p| p.all("xy").filter_map(|xy| Some((xy.f64_at(1)?, xy.f64_at(2)?))).collect())
+                        .map(|p| {
+                            p.all("xy")
+                                .filter_map(|xy| Some((xy.f64_at(1)?, xy.f64_at(2)?)))
+                                .collect()
+                        })
                         .unwrap_or_default();
                     for w in pts.windows(2) {
                         wires.push((w[0], w[1]));
@@ -386,13 +444,19 @@ fn load_design(path: &Path, ctx: &Ctx) -> Result<Design, FmtError> {
                     *counts.entry("no_connects").or_default() += 1;
                 }
                 Some(kind @ ("label" | "global_label" | "hierarchical_label")) => {
-                    let (Some(name), Some((x, y, _))) = (item.str_at(1), item.at()) else { continue };
+                    let (Some(name), Some((x, y, _))) = (item.str_at(1), item.at()) else {
+                        continue;
+                    };
                     let p = g.id(NodeKey::Pt(key(si, (x, y))));
                     points.push((x, y));
                     let (k, prio, full) = match kind {
                         "label" => {
                             *counts.entry("local_labels").or_default() += 1;
-                            (NodeKey::Local(si, name.to_string()), 2u8, format!("{}{}", sheet.name_path, name))
+                            (
+                                NodeKey::Local(si, name.to_string()),
+                                2u8,
+                                format!("{}{}", sheet.name_path, name),
+                            )
                         }
                         "global_label" => {
                             *counts.entry("global_labels").or_default() += 1;
@@ -400,7 +464,11 @@ fn load_design(path: &Path, ctx: &Ctx) -> Result<Design, FmtError> {
                         }
                         _ => {
                             *counts.entry("hierarchical_labels").or_default() += 1;
-                            (NodeKey::Hier(si, name.to_string()), 1, format!("{}{}", sheet.name_path, name))
+                            (
+                                NodeKey::Hier(si, name.to_string()),
+                                1,
+                                format!("{}{}", sheet.name_path, name),
+                            )
                         }
                     };
                     let l = g.id(k);
@@ -409,9 +477,13 @@ fn load_design(path: &Path, ctx: &Ctx) -> Result<Design, FmtError> {
                 }
                 Some("sheet") => {
                     let uuid = item.val("uuid").unwrap_or("");
-                    let child = sheets.iter().position(|c| c.parent == Some(si) && c.sheet_uuid == uuid);
+                    let child = sheets
+                        .iter()
+                        .position(|c| c.parent == Some(si) && c.sheet_uuid == uuid);
                     for pin in item.all("pin") {
-                        let (Some(name), Some((x, y, _))) = (pin.str_at(1), pin.at()) else { continue };
+                        let (Some(name), Some((x, y, _))) = (pin.str_at(1), pin.at()) else {
+                            continue;
+                        };
                         let p = g.id(NodeKey::Pt(key(si, (x, y))));
                         points.push((x, y));
                         if let Some(c) = child {
@@ -425,7 +497,10 @@ fn load_design(path: &Path, ctx: &Ctx) -> Result<Design, FmtError> {
                     let lib_key = item.val("lib_name").unwrap_or(&lib_id).to_string();
                     let Some(at) = item.at() else { continue };
                     let mirror = item.val("mirror");
-                    let unit = item.val("unit").and_then(|u| u.parse().ok()).unwrap_or(1u32);
+                    let unit = item
+                        .val("unit")
+                        .and_then(|u| u.parse().ok())
+                        .unwrap_or(1u32);
                     let style = item
                         .val("convert")
                         .or_else(|| item.val("body_style"))
@@ -463,16 +538,28 @@ fn load_design(path: &Path, ctx: &Ctx) -> Result<Design, FmtError> {
                         inst: si,
                         uuid,
                     });
-                    *counts.entry(if power { "power_symbols" } else { "symbols" }).or_default() += 1;
-                    for lp in ls.pins.iter().filter(|p| (p.unit == 0 || p.unit == unit) && (p.style == 0 || p.style == style)) {
+                    *counts
+                        .entry(if power { "power_symbols" } else { "symbols" })
+                        .or_default() += 1;
+                    for lp in ls.pins.iter().filter(|p| {
+                        (p.unit == 0 || p.unit == unit) && (p.style == 0 || p.style == style)
+                    }) {
                         let pos = place(lp.pos, at, mirror);
                         let n = g.id(NodeKey::Pt(key(si, pos)));
                         points.push(pos);
                         if ls.power {
-                            let k = if ls.power_local { NodeKey::Local(si, value.clone()) } else { NodeKey::Global(value.clone()) };
+                            let k = if ls.power_local {
+                                NodeKey::Local(si, value.clone())
+                            } else {
+                                NodeKey::Global(value.clone())
+                            };
                             let gk = g.id(k);
                             g.uf.union(n, gk);
-                            let nm = if ls.power_local { format!("{}{}", sheet.name_path, value) } else { value.clone() };
+                            let nm = if ls.power_local {
+                                format!("{}{}", sheet.name_path, value)
+                            } else {
+                                value.clone()
+                            };
                             g.names.push((n, 3, 0, nm));
                         } else if lp.hidden && lp.etype == "power_in" && !lp.name.is_empty() {
                             // Legacy invisible power pins join the global net of their name.
@@ -526,7 +613,11 @@ fn load_design(path: &Path, ctx: &Ctx) -> Result<Design, FmtError> {
     let mut nets = Vec::new();
     let mut pin_net = vec![usize::MAX; pins.len()];
     for (root, mut members) in groups {
-        let real: Vec<usize> = members.iter().copied().filter(|&p| !comps[pins[p].comp].power).collect();
+        let real: Vec<usize> = members
+            .iter()
+            .copied()
+            .filter(|&p| !comps[pins[p].comp].power)
+            .collect();
         let mut cands = group_names.remove(&root).unwrap_or_default();
         cands.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
         cands.dedup_by(|a, b| a.2 == b.2);
@@ -535,24 +626,37 @@ fn load_design(path: &Path, ctx: &Ctx) -> Result<Design, FmtError> {
             None => {
                 let mut rp = real.clone();
                 rp.sort_by(|&a, &b| {
-                    natural_cmp(&comps[pins[a].comp].reference, &comps[pins[b].comp].reference)
-                        .then_with(|| natural_cmp(&pins[a].number, &pins[b].number))
+                    natural_cmp(
+                        &comps[pins[a].comp].reference,
+                        &comps[pins[b].comp].reference,
+                    )
+                    .then_with(|| natural_cmp(&pins[a].number, &pins[b].number))
                 });
                 match rp.first() {
-                    Some(&p) => format!("Net-({}-Pad{})", comps[pins[p].comp].reference, pins[p].number),
+                    Some(&p) => format!(
+                        "Net-({}-Pad{})",
+                        comps[pins[p].comp].reference, pins[p].number
+                    ),
                     None => continue,
                 }
             }
         };
         members.sort_by(|&a, &b| {
-            natural_cmp(&comps[pins[a].comp].reference, &comps[pins[b].comp].reference)
-                .then_with(|| natural_cmp(&pins[a].number, &pins[b].number))
+            natural_cmp(
+                &comps[pins[a].comp].reference,
+                &comps[pins[b].comp].reference,
+            )
+            .then_with(|| natural_cmp(&pins[a].number, &pins[b].number))
         });
         let ni = nets.len();
         for &m in &members {
             pin_net[m] = ni;
         }
-        nets.push(Net { name, pins: members, labels: cands.into_iter().map(|c| c.2).collect() });
+        nets.push(Net {
+            name,
+            pins: members,
+            labels: cands.into_iter().map(|c| c.2).collect(),
+        });
     }
     // Disambiguate duplicate auto names.
     let mut seen: HashMap<String, usize> = HashMap::new();
@@ -566,7 +670,16 @@ fn load_design(path: &Path, ctx: &Ctx) -> Result<Design, FmtError> {
     counts.insert("nets", nets.len());
     counts.insert("sheets", sheets.len());
     counts.insert("sheet_files", files.len());
-    Ok(Design { files, sheets, comps, pins, nets, pin_net, counts, warnings })
+    Ok(Design {
+        files,
+        sheets,
+        comps,
+        pins,
+        nets,
+        pin_net,
+        counts,
+        warnings,
+    })
 }
 
 fn canon(p: &Path) -> PathBuf {
@@ -575,7 +688,11 @@ fn canon(p: &Path) -> PathBuf {
 
 fn on_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> bool {
     let eps = 1e-4;
-    if p.0 < a.0.min(b.0) - eps || p.0 > a.0.max(b.0) + eps || p.1 < a.1.min(b.1) - eps || p.1 > a.1.max(b.1) + eps {
+    if p.0 < a.0.min(b.0) - eps
+        || p.0 > a.0.max(b.0) + eps
+        || p.1 < a.1.min(b.1) - eps
+        || p.1 > a.1.max(b.1) + eps
+    {
         return false;
     }
     let cross = (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
@@ -584,18 +701,32 @@ fn on_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> bool {
 }
 
 fn root_sheet_page(root: &SchFile, uuid_path: &str) -> Option<String> {
-    root.root.get("sheet_instances")?.all("path").find(|p| p.str_at(1) == Some(uuid_path)).and_then(|p| p.val("page")).map(str::to_string)
+    root.root
+        .get("sheet_instances")?
+        .all("path")
+        .find(|p| p.str_at(1) == Some(uuid_path))
+        .and_then(|p| p.val("page"))
+        .map(str::to_string)
 }
 
 /// Reference of a placed symbol in a given sheet instance: KiCad 7+ `(instances (project (path ...)))` first, then the
 /// KiCad 6 root `symbol_instances`, else None (caller uses the Reference property).
-fn instance_ref(_file: &SchFile, sym: &Node, root_uuid: &str, sheet: &SheetInst, root: &SchFile, uuid: &str) -> Option<String> {
+fn instance_ref(
+    _file: &SchFile,
+    sym: &Node,
+    root_uuid: &str,
+    sheet: &SheetInst,
+    root: &SchFile,
+    uuid: &str,
+) -> Option<String> {
     let want_full = format!("/{root_uuid}{}", sheet.uuid_path);
     if let Some(ins) = sym.get("instances") {
         let mut paths = ins.all("project").flat_map(|p| p.all("path"));
         if let Some(p) = paths.find(|p| {
             let s = p.str_at(1).unwrap_or("");
-            s == want_full || (sheet.uuid_path.is_empty() && s == "/") || strip_first(s) == sheet.uuid_path
+            s == want_full
+                || (sheet.uuid_path.is_empty() && s == "/")
+                || strip_first(s) == sheet.uuid_path
         }) {
             return p.val("reference").map(str::to_string);
         }
@@ -631,10 +762,13 @@ impl Design {
             let e = by.entry(c.reference.clone()).or_insert((i, Vec::new()));
             e.1.push(c.unit);
         }
-        let mut v: Vec<(&Comp, Vec<u32>)> = by.into_values().map(|(i, mut u)| {
-            u.sort();
-            (&self.comps[i], u)
-        }).collect();
+        let mut v: Vec<(&Comp, Vec<u32>)> = by
+            .into_values()
+            .map(|(i, mut u)| {
+                u.sort();
+                (&self.comps[i], u)
+            })
+            .collect();
         v.sort_by(|a, b| natural_cmp(&a.0.reference, &b.0.reference));
         v
     }
@@ -645,7 +779,9 @@ impl Design {
             if !c.in_bom {
                 continue;
             }
-            let e = groups.entry((c.value.clone(), c.footprint.clone(), c.dnp)).or_insert((Vec::new(), c));
+            let e = groups
+                .entry((c.value.clone(), c.footprint.clone(), c.dnp))
+                .or_insert((Vec::new(), c));
             e.0.push(c.reference.clone());
         }
         let mut v: Vec<(Vec<String>, &Comp)> = groups.into_values().collect();
@@ -679,8 +815,19 @@ impl Design {
     fn pin_row(&self, pi: usize) -> Vec<String> {
         let p = &self.pins[pi];
         let c = &self.comps[p.comp];
-        let net = self.nets.get(self.pin_net[pi]).map(|n| n.name.clone()).unwrap_or_default();
-        vec![net, c.reference.clone(), p.number.clone(), p.name.clone(), p.etype.clone(), self.sheet_name(c).to_string()]
+        let net = self
+            .nets
+            .get(self.pin_net[pi])
+            .map(|n| n.name.clone())
+            .unwrap_or_default();
+        vec![
+            net,
+            c.reference.clone(),
+            p.number.clone(),
+            p.name.clone(),
+            p.etype.clone(),
+            self.sheet_name(c).to_string(),
+        ]
     }
 
     /// Connectivity as `net name → set of "REF.PIN"` (power-symbol pins dropped).
@@ -691,7 +838,12 @@ impl Design {
                 .pins
                 .iter()
                 .filter(|&&p| !self.comps[self.pins[p].comp].power)
-                .map(|&p| format!("{}.{}", self.comps[self.pins[p].comp].reference, self.pins[p].number))
+                .map(|&p| {
+                    format!(
+                        "{}.{}",
+                        self.comps[self.pins[p].comp].reference, self.pins[p].number
+                    )
+                })
                 .collect();
             if !s.is_empty() {
                 m.insert(n.name.clone(), s);
@@ -706,7 +858,12 @@ impl Design {
         let mut single_pin = Vec::new();
         let mut undriven = Vec::new();
         for n in &self.nets {
-            let real: Vec<usize> = n.pins.iter().copied().filter(|&p| !self.comps[self.pins[p].comp].power).collect();
+            let real: Vec<usize> = n
+                .pins
+                .iter()
+                .copied()
+                .filter(|&p| !self.comps[self.pins[p].comp].power)
+                .collect();
             let has_power_sym = n.pins.len() > real.len();
             if real.len() == 1 && !has_power_sym {
                 let p = &self.pins[real[0]];
@@ -715,11 +872,14 @@ impl Design {
                     if n.labels.is_empty() {
                         unconnected.push(json!({"ref": c.reference, "pin": p.number, "name": p.name, "type": p.etype, "sheet": self.sheet_name(c)}));
                     } else {
-                        single_pin.push(json!({"net": n.name, "ref": c.reference, "pin": p.number}));
+                        single_pin
+                            .push(json!({"net": n.name, "ref": c.reference, "pin": p.number}));
                     }
                 }
             }
-            let drives = real.iter().any(|&p| matches!(self.pins[p].etype.as_str(), "power_out"))
+            let drives = real
+                .iter()
+                .any(|&p| matches!(self.pins[p].etype.as_str(), "power_out"))
                 || n.pins.iter().any(|&p| {
                     let c = &self.comps[self.pins[p].comp];
                     c.reference.starts_with("#FLG") || c.value == "PWR_FLAG"
@@ -727,7 +887,12 @@ impl Design {
             let power_in: Vec<String> = real
                 .iter()
                 .filter(|&&p| self.pins[p].etype == "power_in")
-                .map(|&p| format!("{}.{}", self.comps[self.pins[p].comp].reference, self.pins[p].number))
+                .map(|&p| {
+                    format!(
+                        "{}.{}",
+                        self.comps[self.pins[p].comp].reference, self.pins[p].number
+                    )
+                })
                 .collect();
             if !power_in.is_empty() && !drives {
                 undriven.push(json!({"net": n.name, "power_in_pins": power_in}));
@@ -738,10 +903,18 @@ impl Design {
         for c in self.comps.iter().filter(|c| !c.power) {
             *seen.entry((c.reference.clone(), c.unit)).or_default() += 1;
         }
-        let mut dups: Vec<String> = seen.iter().filter(|(_, &n)| n > 1).map(|((r, u), n)| format!("{r} (unit {u}) x{n}")).collect();
+        let mut dups: Vec<String> = seen
+            .iter()
+            .filter(|(_, &n)| n > 1)
+            .map(|((r, u), n)| format!("{r} (unit {u}) x{n}"))
+            .collect();
         dups.sort();
         let comps = self.components();
-        let mut unannotated: Vec<String> = comps.iter().filter(|(c, _)| c.reference.ends_with('?')).map(|(c, _)| c.reference.clone()).collect();
+        let mut unannotated: Vec<String> = comps
+            .iter()
+            .filter(|(c, _)| c.reference.ends_with('?'))
+            .map(|(c, _)| c.reference.clone())
+            .collect();
         unannotated.dedup();
         let missing_fp: Vec<String> = comps
             .iter()
@@ -761,8 +934,15 @@ impl Design {
 
     fn hierarchy(&self, i: usize) -> Value {
         let s = &self.sheets[i];
-        let symbols = self.comps.iter().filter(|c| c.inst == i && !c.power).count();
-        let children: Vec<Value> = (0..self.sheets.len()).filter(|&c| self.sheets[c].parent == Some(i)).map(|c| self.hierarchy(c)).collect();
+        let symbols = self
+            .comps
+            .iter()
+            .filter(|c| c.inst == i && !c.power)
+            .count();
+        let children: Vec<Value> = (0..self.sheets.len())
+            .filter(|&c| self.sheets[c].parent == Some(i))
+            .map(|c| self.hierarchy(c))
+            .collect();
         let mut v = json!({"name": s.name, "path": s.name_path, "file": self.files[s.file].name(), "page": s.page, "symbols": symbols});
         if !children.is_empty() {
             v["children"] = Value::Array(children);
@@ -785,18 +965,32 @@ impl Design {
 impl Design {
     /// Instance references of the placed symbols in sheet instance `si` (symbol UUID → reference).
     fn instance_refs(&self, si: usize) -> HashMap<String, String> {
-        self.comps.iter().filter(|c| c.inst == si).map(|c| (c.uuid.clone(), c.reference.clone())).collect()
+        self.comps
+            .iter()
+            .filter(|c| c.inst == si)
+            .map(|c| (c.uuid.clone(), c.reference.clone()))
+            .collect()
     }
 
     fn page_of(&self, si: usize) -> String {
         let p = &self.sheets[si].page;
-        if p.is_empty() { (si + 1).to_string() } else { p.clone() }
+        if p.is_empty() {
+            (si + 1).to_string()
+        } else {
+            p.clone()
+        }
     }
 
     fn scene(&self, si: usize, page_frame: bool) -> render::Scene {
         let s = &self.sheets[si];
         let file = &self.files[s.file];
-        let opts = render::Opts { page_frame, sheet_path: s.name_path.clone(), file_name: file.name(), page: self.page_of(si), pages: self.sheets.len() };
+        let opts = render::Opts {
+            page_frame,
+            sheet_path: s.name_path.clone(),
+            file_name: file.name(),
+            page: self.page_of(si),
+            pages: self.sheets.len(),
+        };
         render::scene(&file.root, &self.instance_refs(si), &opts)
     }
 
@@ -806,12 +1000,24 @@ impl Design {
         let t = sel.trim_matches('/');
         self.sheets
             .iter()
-            .position(|s| s.name_path.trim_matches('/') == t || s.name == sel || s.page == sel || self.files[s.file].name() == sel)
-            .ok_or_else(|| FmtError::Args(format!("no sheet {sel:?}; sheets: {}", self.sheet_list())))
+            .position(|s| {
+                s.name_path.trim_matches('/') == t
+                    || s.name == sel
+                    || s.page == sel
+                    || self.files[s.file].name() == sel
+            })
+            .ok_or_else(|| {
+                FmtError::Args(format!("no sheet {sel:?}; sheets: {}", self.sheet_list()))
+            })
     }
 
     fn sheet_list(&self) -> String {
-        self.sheets.iter().enumerate().map(|(i, s)| format!("{} (page {})", s.name_path, self.page_of(i))).collect::<Vec<_>>().join(", ")
+        self.sheets
+            .iter()
+            .enumerate()
+            .map(|(i, s)| format!("{} (page {})", s.name_path, self.page_of(i)))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
@@ -847,9 +1053,20 @@ struct SheetItems {
 fn sheet_items(root: &Node, sc: &render::Scene) -> SheetItems {
     let mut it = SheetItems::default();
     let segs = |n: &Node, out: &mut BTreeSet<(Pt, Pt)>| {
-        let pts: Vec<Pt> = n.get("pts").map(|p| p.all("xy").filter_map(|xy| Some(pt((xy.f64_at(1)?, xy.f64_at(2)?)))).collect()).unwrap_or_default();
+        let pts: Vec<Pt> = n
+            .get("pts")
+            .map(|p| {
+                p.all("xy")
+                    .filter_map(|xy| Some(pt((xy.f64_at(1)?, xy.f64_at(2)?))))
+                    .collect()
+            })
+            .unwrap_or_default();
         for w in pts.windows(2) {
-            out.insert(if w[0] <= w[1] { (w[0], w[1]) } else { (w[1], w[0]) });
+            out.insert(if w[0] <= w[1] {
+                (w[0], w[1])
+            } else {
+                (w[1], w[0])
+            });
         }
     };
     for n in root.items() {
@@ -861,7 +1078,8 @@ fn sheet_items(root: &Node, sc: &render::Scene) -> SheetItems {
             Some("no_connect") => it.no_connects.extend(at),
             Some(k @ ("label" | "global_label" | "hierarchical_label" | "directive_label")) => {
                 if let Some(a) = at {
-                    it.labels.insert((k.to_string(), n.str_at(1).unwrap_or("").to_string(), a));
+                    it.labels
+                        .insert((k.to_string(), n.str_at(1).unwrap_or("").to_string(), a));
                 }
             }
             Some("text") => {
@@ -873,14 +1091,20 @@ fn sheet_items(root: &Node, sc: &render::Scene) -> SheetItems {
         }
     }
     for d in &sc.symbols {
-        it.symbols.insert(d.reference.clone(), (d.at.0, d.at.1, d.at.2, d.mirror.clone(), d.bbox));
+        it.symbols.insert(
+            d.reference.clone(),
+            (d.at.0, d.at.1, d.at.2, d.mirror.clone(), d.bbox),
+        );
     }
     it
 }
 
 fn pt_box(p: Pt, r: f64) -> BBox {
     let q = unpt(p);
-    BBox { min: (q.0 - r, q.1 - r), max: (q.0 + r, q.1 + r) }
+    BBox {
+        min: (q.0 - r, q.1 - r),
+        max: (q.0 + r, q.1 + r),
+    }
 }
 
 /// Placement/drawing changes between two renders of the same sheet. Pushes CSV rows and diff marks.
@@ -891,7 +1115,15 @@ struct VisualDiff {
     changes: usize,
 }
 
-fn sheet_visual_diff(sheet: &str, a: &SheetItems, b: &SheetItems, comp_changed: &BTreeSet<String>, sa: &render::Scene, sb: &render::Scene, rows: &mut Vec<Vec<String>>) -> VisualDiff {
+fn sheet_visual_diff(
+    sheet: &str,
+    a: &SheetItems,
+    b: &SheetItems,
+    comp_changed: &BTreeSet<String>,
+    sa: &render::Scene,
+    sb: &render::Scene,
+    rows: &mut Vec<Vec<String>>,
+) -> VisualDiff {
     let mut marks_a = Vec::new();
     let mut marks_b = Vec::new();
     let mut changes = 0;
@@ -902,8 +1134,18 @@ fn sheet_visual_diff(sheet: &str, a: &SheetItems, b: &SheetItems, comp_changed: 
         match a.symbols.get(r) {
             None => {
                 added.push(r.clone());
-                marks_b.push(Mark { shape: MarkShape::Box(*bb), color: render::ADDED, label: format!("+{r}") });
-                rows.push(vec!["symbol_added".into(), r.clone(), sheet.into(), String::new(), format!("{},{} {}°", crate::f(*x), crate::f(*y), crate::f(*rot))]);
+                marks_b.push(Mark {
+                    shape: MarkShape::Box(*bb),
+                    color: render::ADDED,
+                    label: format!("+{r}"),
+                });
+                rows.push(vec![
+                    "symbol_added".into(),
+                    r.clone(),
+                    sheet.into(),
+                    String::new(),
+                    format!("{},{} {}°", crate::f(*x), crate::f(*y), crate::f(*rot)),
+                ]);
             }
             Some((x0, y0, rot0, mir0, bb0)) => {
                 let mv = (x - x0).abs() > 1e-4 || (y - y0).abs() > 1e-4;
@@ -921,9 +1163,33 @@ fn sheet_visual_diff(sheet: &str, a: &SheetItems, b: &SheetItems, comp_changed: 
                         kinds.push("mirrored");
                     }
                     moved.push(json!({"ref": r, "change": kinds, "from": {"x": r4(*x0), "y": r4(*y0), "rotation": rot0, "mirror": mir0}, "to": {"x": r4(*x), "y": r4(*y), "rotation": rot, "mirror": mir}}));
-                    rows.push(vec![format!("symbol_{}", kinds.join("_")), r.clone(), sheet.into(), format!("{},{} {}° {mir0}", crate::f(*x0), crate::f(*y0), crate::f(*rot0)), format!("{},{} {}° {mir}", crate::f(*x), crate::f(*y), crate::f(*rot))]);
-                    marks_a.push(Mark { shape: MarkShape::Box(*bb0), color: render::CHANGED, label: format!("{r} {}", kinds.join("+")) });
-                    marks_b.push(Mark { shape: MarkShape::Box(*bb), color: render::CHANGED, label: format!("{r} {}", kinds.join("+")) });
+                    rows.push(vec![
+                        format!("symbol_{}", kinds.join("_")),
+                        r.clone(),
+                        sheet.into(),
+                        format!(
+                            "{},{} {}° {mir0}",
+                            crate::f(*x0),
+                            crate::f(*y0),
+                            crate::f(*rot0)
+                        ),
+                        format!(
+                            "{},{} {}° {mir}",
+                            crate::f(*x),
+                            crate::f(*y),
+                            crate::f(*rot)
+                        ),
+                    ]);
+                    marks_a.push(Mark {
+                        shape: MarkShape::Box(*bb0),
+                        color: render::CHANGED,
+                        label: format!("{r} {}", kinds.join("+")),
+                    });
+                    marks_b.push(Mark {
+                        shape: MarkShape::Box(*bb),
+                        color: render::CHANGED,
+                        label: format!("{r} {}", kinds.join("+")),
+                    });
                 }
             }
         }
@@ -931,18 +1197,35 @@ fn sheet_visual_diff(sheet: &str, a: &SheetItems, b: &SheetItems, comp_changed: 
     for (r, (x, y, rot, _, bb)) in &a.symbols {
         if !b.symbols.contains_key(r) {
             removed.push(r.clone());
-            marks_a.push(Mark { shape: MarkShape::Box(*bb), color: render::REMOVED, label: format!("-{r}") });
-            rows.push(vec!["symbol_removed".into(), r.clone(), sheet.into(), format!("{},{} {}°", crate::f(*x), crate::f(*y), crate::f(*rot)), String::new()]);
+            marks_a.push(Mark {
+                shape: MarkShape::Box(*bb),
+                color: render::REMOVED,
+                label: format!("-{r}"),
+            });
+            rows.push(vec![
+                "symbol_removed".into(),
+                r.clone(),
+                sheet.into(),
+                format!("{},{} {}°", crate::f(*x), crate::f(*y), crate::f(*rot)),
+                String::new(),
+            ]);
         }
     }
     changes += added.len() + removed.len() + moved.len();
     // Field/value changes (from the component diff) on symbols that did not move: highlight them too.
-    let moved_refs: BTreeSet<String> = moved.iter().filter_map(|m| m["ref"].as_str().map(str::to_string)).collect();
+    let moved_refs: BTreeSet<String> = moved
+        .iter()
+        .filter_map(|m| m["ref"].as_str().map(str::to_string))
+        .collect();
     let mut field_changed = Vec::new();
     for (side, marks) in [(sa, &mut marks_a), (sb, &mut marks_b)] {
         for d in &side.symbols {
             if comp_changed.contains(&d.ref_base) && !moved_refs.contains(&d.reference) {
-                marks.push(Mark { shape: MarkShape::Box(d.bbox), color: render::CHANGED, label: d.reference.clone() });
+                marks.push(Mark {
+                    shape: MarkShape::Box(d.bbox),
+                    color: render::CHANGED,
+                    label: d.reference.clone(),
+                });
                 if std::ptr::eq(side, sb) {
                     field_changed.push(d.reference.clone());
                 }
@@ -950,54 +1233,145 @@ fn sheet_visual_diff(sheet: &str, a: &SheetItems, b: &SheetItems, comp_changed: 
         }
     }
     changes += field_changed.len();
-    let mut segs = |name: &str, sa: &BTreeSet<(Pt, Pt)>, sb: &BTreeSet<(Pt, Pt)>, marks_a: &mut Vec<Mark>, marks_b: &mut Vec<Mark>| {
+    let mut segs = |name: &str,
+                    sa: &BTreeSet<(Pt, Pt)>,
+                    sb: &BTreeSet<(Pt, Pt)>,
+                    marks_a: &mut Vec<Mark>,
+                    marks_b: &mut Vec<Mark>| {
         let add: Vec<&(Pt, Pt)> = sb.difference(sa).collect();
         let del: Vec<&(Pt, Pt)> = sa.difference(sb).collect();
         for s in &add {
-            marks_b.push(Mark { shape: MarkShape::Seg(unpt(s.0), unpt(s.1)), color: render::ADDED, label: String::new() });
-            rows.push(vec![format!("{name}_added"), String::new(), sheet.into(), String::new(), format!("{} - {}", fmt_pt(s.0), fmt_pt(s.1))]);
+            marks_b.push(Mark {
+                shape: MarkShape::Seg(unpt(s.0), unpt(s.1)),
+                color: render::ADDED,
+                label: String::new(),
+            });
+            rows.push(vec![
+                format!("{name}_added"),
+                String::new(),
+                sheet.into(),
+                String::new(),
+                format!("{} - {}", fmt_pt(s.0), fmt_pt(s.1)),
+            ]);
         }
         for s in &del {
-            marks_a.push(Mark { shape: MarkShape::Seg(unpt(s.0), unpt(s.1)), color: render::REMOVED, label: String::new() });
-            rows.push(vec![format!("{name}_removed"), String::new(), sheet.into(), format!("{} - {}", fmt_pt(s.0), fmt_pt(s.1)), String::new()]);
+            marks_a.push(Mark {
+                shape: MarkShape::Seg(unpt(s.0), unpt(s.1)),
+                color: render::REMOVED,
+                label: String::new(),
+            });
+            rows.push(vec![
+                format!("{name}_removed"),
+                String::new(),
+                sheet.into(),
+                format!("{} - {}", fmt_pt(s.0), fmt_pt(s.1)),
+                String::new(),
+            ]);
         }
         json!({"added": add.len(), "removed": del.len()})
     };
     let wires = segs("wire", &a.wires, &b.wires, &mut marks_a, &mut marks_b);
     let buses = segs("bus", &a.buses, &b.buses, &mut marks_a, &mut marks_b);
-    let mut points = |name: &str, sa: &BTreeSet<Pt>, sb: &BTreeSet<Pt>, marks_a: &mut Vec<Mark>, marks_b: &mut Vec<Mark>| {
+    let mut points = |name: &str,
+                      sa: &BTreeSet<Pt>,
+                      sb: &BTreeSet<Pt>,
+                      marks_a: &mut Vec<Mark>,
+                      marks_b: &mut Vec<Mark>| {
         let add: Vec<Pt> = sb.difference(sa).copied().collect();
         let del: Vec<Pt> = sa.difference(sb).copied().collect();
         for p in &add {
-            marks_b.push(Mark { shape: MarkShape::Box(pt_box(*p, 1.0)), color: render::ADDED, label: String::new() });
-            rows.push(vec![format!("{name}_added"), String::new(), sheet.into(), String::new(), fmt_pt(*p)]);
+            marks_b.push(Mark {
+                shape: MarkShape::Box(pt_box(*p, 1.0)),
+                color: render::ADDED,
+                label: String::new(),
+            });
+            rows.push(vec![
+                format!("{name}_added"),
+                String::new(),
+                sheet.into(),
+                String::new(),
+                fmt_pt(*p),
+            ]);
         }
         for p in &del {
-            marks_a.push(Mark { shape: MarkShape::Box(pt_box(*p, 1.0)), color: render::REMOVED, label: String::new() });
-            rows.push(vec![format!("{name}_removed"), String::new(), sheet.into(), fmt_pt(*p), String::new()]);
+            marks_a.push(Mark {
+                shape: MarkShape::Box(pt_box(*p, 1.0)),
+                color: render::REMOVED,
+                label: String::new(),
+            });
+            rows.push(vec![
+                format!("{name}_removed"),
+                String::new(),
+                sheet.into(),
+                fmt_pt(*p),
+                String::new(),
+            ]);
         }
         json!({"added": add.iter().map(|p| [unpt(*p).0, unpt(*p).1]).collect::<Vec<_>>(), "removed": del.iter().map(|p| [unpt(*p).0, unpt(*p).1]).collect::<Vec<_>>()})
     };
-    let junctions = points("junction", &a.junctions, &b.junctions, &mut marks_a, &mut marks_b);
-    let no_connects = points("no_connect", &a.no_connects, &b.no_connects, &mut marks_a, &mut marks_b);
-    let mut labels = |sa: &BTreeSet<(String, String, Pt)>, sb: &BTreeSet<(String, String, Pt)>, marks_a: &mut Vec<Mark>, marks_b: &mut Vec<Mark>| {
+    let junctions = points(
+        "junction",
+        &a.junctions,
+        &b.junctions,
+        &mut marks_a,
+        &mut marks_b,
+    );
+    let no_connects = points(
+        "no_connect",
+        &a.no_connects,
+        &b.no_connects,
+        &mut marks_a,
+        &mut marks_b,
+    );
+    let mut labels = |sa: &BTreeSet<(String, String, Pt)>,
+                      sb: &BTreeSet<(String, String, Pt)>,
+                      marks_a: &mut Vec<Mark>,
+                      marks_b: &mut Vec<Mark>| {
         let add: Vec<&(String, String, Pt)> = sb.difference(sa).collect();
         let del: Vec<&(String, String, Pt)> = sa.difference(sb).collect();
         for (k, t, p) in &add {
-            marks_b.push(Mark { shape: MarkShape::Box(pt_box(*p, 1.5)), color: render::ADDED, label: format!("+{t}") });
-            rows.push(vec![format!("{k}_added"), t.clone(), sheet.into(), String::new(), fmt_pt(*p)]);
+            marks_b.push(Mark {
+                shape: MarkShape::Box(pt_box(*p, 1.5)),
+                color: render::ADDED,
+                label: format!("+{t}"),
+            });
+            rows.push(vec![
+                format!("{k}_added"),
+                t.clone(),
+                sheet.into(),
+                String::new(),
+                fmt_pt(*p),
+            ]);
         }
         for (k, t, p) in &del {
-            marks_a.push(Mark { shape: MarkShape::Box(pt_box(*p, 1.5)), color: render::REMOVED, label: format!("-{t}") });
-            rows.push(vec![format!("{k}_removed"), t.clone(), sheet.into(), fmt_pt(*p), String::new()]);
+            marks_a.push(Mark {
+                shape: MarkShape::Box(pt_box(*p, 1.5)),
+                color: render::REMOVED,
+                label: format!("-{t}"),
+            });
+            rows.push(vec![
+                format!("{k}_removed"),
+                t.clone(),
+                sheet.into(),
+                fmt_pt(*p),
+                String::new(),
+            ]);
         }
-        let j = |v: &Vec<&(String, String, Pt)>| v.iter().map(|(k, t, p)| json!({"kind": k, "text": t, "at": [unpt(*p).0, unpt(*p).1]})).collect::<Vec<_>>();
+        let j = |v: &Vec<&(String, String, Pt)>| {
+            v.iter()
+                .map(|(k, t, p)| json!({"kind": k, "text": t, "at": [unpt(*p).0, unpt(*p).1]}))
+                .collect::<Vec<_>>()
+        };
         json!({"added": j(&add), "removed": j(&del)})
     };
     let label_diff = labels(&a.labels, &b.labels, &mut marks_a, &mut marks_b);
     let text_add = b.texts.difference(&a.texts).count();
     let text_del = a.texts.difference(&b.texts).count();
-    let count = |v: &Value, k: &str| v[k].as_u64().map(|n| n as usize).unwrap_or_else(|| v[k].as_array().map_or(0, Vec::len));
+    let count = |v: &Value, k: &str| {
+        v[k].as_u64()
+            .map(|n| n as usize)
+            .unwrap_or_else(|| v[k].as_array().map_or(0, Vec::len))
+    };
     for v in [&wires, &buses, &junctions, &no_connects, &label_diff] {
         changes += count(v, "added") + count(v, "removed");
     }
@@ -1009,20 +1383,36 @@ fn sheet_visual_diff(sheet: &str, a: &SheetItems, b: &SheetItems, comp_changed: 
         "wires": wires, "buses": buses, "junctions": junctions, "no_connects": no_connects, "labels": label_diff,
         "texts": {"added": text_add, "removed": text_del},
     });
-    VisualDiff { summary, marks_a, marks_b, changes }
+    VisualDiff {
+        summary,
+        marks_a,
+        marks_b,
+        changes,
+    }
 }
 
 /// Visual diff over all sheet instances matched by path; renders the chosen sheet (or the first changed one) as a
 /// before/after pair on one shared extent.
 #[allow(clippy::too_many_arguments)]
-fn visual_diff(ctx: &Ctx, da: &Design, db: &Design, a: &Path, b: &Path, args: &Value, comp_changed: &BTreeSet<String>, rows: &mut Vec<Vec<String>>) -> Result<(Value, Vec<Output>, usize), FmtError> {
+fn visual_diff(
+    ctx: &Ctx,
+    da: &Design,
+    db: &Design,
+    a: &Path,
+    b: &Path,
+    args: &Value,
+    comp_changed: &BTreeSet<String>,
+    rows: &mut Vec<Vec<String>>,
+) -> Result<(Value, Vec<Output>, usize), FmtError> {
     let mut per_sheet = Vec::new();
     let mut total = 0;
     let mut first_changed: Option<(usize, usize)> = None;
     let mut results: Vec<(usize, usize, render::Scene, render::Scene, VisualDiff)> = Vec::new();
     for (ia, s) in da.sheets.iter().enumerate() {
         ctx.check_deadline()?;
-        let Some(ib) = db.sheets.iter().position(|t| t.name_path == s.name_path) else { continue };
+        let Some(ib) = db.sheets.iter().position(|t| t.name_path == s.name_path) else {
+            continue;
+        };
         let sa = da.scene(ia, true);
         let sb = db.scene(ib, true);
         let ita = sheet_items(&da.files[s.file].root, &sa);
@@ -1035,13 +1425,27 @@ fn visual_diff(ctx: &Ctx, da: &Design, db: &Design, a: &Path, b: &Path, args: &V
         }
         results.push((ia, ib, sa, sb, vd));
     }
-    let sheets_removed: Vec<&str> = da.sheets.iter().filter(|s| !db.sheets.iter().any(|t| t.name_path == s.name_path)).map(|s| s.name_path.as_str()).collect();
-    let sheets_added: Vec<&str> = db.sheets.iter().filter(|s| !da.sheets.iter().any(|t| t.name_path == s.name_path)).map(|s| s.name_path.as_str()).collect();
+    let sheets_removed: Vec<&str> = da
+        .sheets
+        .iter()
+        .filter(|s| !db.sheets.iter().any(|t| t.name_path == s.name_path))
+        .map(|s| s.name_path.as_str())
+        .collect();
+    let sheets_added: Vec<&str> = db
+        .sheets
+        .iter()
+        .filter(|s| !da.sheets.iter().any(|t| t.name_path == s.name_path))
+        .map(|s| s.name_path.as_str())
+        .collect();
     total += sheets_removed.len() + sheets_added.len();
     let (ia, ib) = match arg_str(args, "sheet") {
         Some(sel) => {
             let ia = da.pick_sheet(Some(sel))?;
-            let ib = db.sheets.iter().position(|t| t.name_path == da.sheets[ia].name_path).unwrap_or(db.pick_sheet(Some(sel)).unwrap_or(0));
+            let ib = db
+                .sheets
+                .iter()
+                .position(|t| t.name_path == da.sheets[ia].name_path)
+                .unwrap_or(db.pick_sheet(Some(sel)).unwrap_or(0));
             (ia, ib)
         }
         None => first_changed.unwrap_or((0, 0)),
@@ -1053,14 +1457,31 @@ fn visual_diff(ctx: &Ctx, da: &Design, db: &Design, a: &Path, b: &Path, args: &V
             let r = results.swap_remove(i);
             (r.2, r.3, r.4.marks_a, r.4.marks_b)
         }
-        None => (da.scene(ia, true), db.scene(ib, true), Vec::new(), Vec::new()),
+        None => (
+            da.scene(ia, true),
+            db.scene(ib, true),
+            Vec::new(),
+            Vec::new(),
+        ),
     };
     let mut frame = render::view_box(&sa, true);
     frame.union(&render::view_box(&sb, true));
     let svg_a = render::svg(&sa, frame, true, &ma);
     let svg_b = render::svg(&sb, frame, true, &mb);
-    outputs.extend(write_svg_png(ctx, &format!("{}-before", file_stem(a)), &svg_a, width, Some("before"))?);
-    outputs.extend(write_svg_png(ctx, &format!("{}-after", file_stem(b)), &svg_b, width, Some("after"))?);
+    outputs.extend(write_svg_png(
+        ctx,
+        &format!("{}-before", file_stem(a)),
+        &svg_a,
+        width,
+        Some("before"),
+    )?);
+    outputs.extend(write_svg_png(
+        ctx,
+        &format!("{}-after", file_stem(b)),
+        &svg_b,
+        width,
+        Some("after"),
+    )?);
     let summary = json!({
         "rendered_sheet": da.sheets[ia].name_path,
         "changes": total,
@@ -1082,7 +1503,11 @@ impl formats::Format for KicadSchFormat {
 
     fn sniff(&self, _path: &Path, head: &[u8]) -> u8 {
         let s = String::from_utf8_lossy(&head[..head.len().min(256)]);
-        if s.trim_start().starts_with("(kicad_sch") { 100 } else { 0 }
+        if s.trim_start().starts_with("(kicad_sch") {
+            100
+        } else {
+            0
+        }
     }
 
     fn args_schema(&self, op: Op) -> Value {
@@ -1148,14 +1573,27 @@ impl formats::Format for KicadSchFormat {
             .collect();
         truncated |= bom_rows.len() > ctx.max_rows;
         let mut nets: Vec<&Net> = d.nets.iter().collect();
-        nets.sort_by(|a, b| b.pins.len().cmp(&a.pins.len()).then_with(|| a.name.cmp(&b.name)));
+        nets.sort_by(|a, b| {
+            b.pins
+                .len()
+                .cmp(&a.pins.len())
+                .then_with(|| a.name.cmp(&b.name))
+        });
         let net_list: Vec<Value> = nets.iter().take(ctx.max_rows).map(|n| json!({"name": n.name, "pins": n.pins.iter().filter(|&&p| !d.comps[d.pins[p].comp].power).count()})).collect();
         truncated |= nets.len() > ctx.max_rows;
         let mut power_nets: BTreeSet<String> = BTreeSet::new();
-        for c in d.comps.iter().filter(|c| c.power && !c.reference.starts_with("#FLG") && c.value != "PWR_FLAG") {
+        for c in d
+            .comps
+            .iter()
+            .filter(|c| c.power && !c.reference.starts_with("#FLG") && c.value != "PWR_FLAG")
+        {
             power_nets.insert(c.value.clone());
         }
-        let power_flags = d.comps.iter().filter(|c| c.power && (c.reference.starts_with("#FLG") || c.value == "PWR_FLAG")).count();
+        let power_flags = d
+            .comps
+            .iter()
+            .filter(|c| c.power && (c.reference.starts_with("#FLG") || c.value == "PWR_FLAG"))
+            .count();
         let comps = d.components();
         let title: serde_json::Map<String, Value> = root
             .get("title_block")
@@ -1165,8 +1603,16 @@ impl formats::Format for KicadSchFormat {
                     .skip(1)
                     .filter_map(|n| {
                         let k = n.head()?;
-                        let v = if k == "comment" { n.str_at(2) } else { n.str_at(1) }?;
-                        let k = if k == "comment" { format!("comment_{}", n.str_at(1).unwrap_or("")) } else { k.to_string() };
+                        let v = if k == "comment" {
+                            n.str_at(2)
+                        } else {
+                            n.str_at(1)
+                        }?;
+                        let k = if k == "comment" {
+                            format!("comment_{}", n.str_at(1).unwrap_or(""))
+                        } else {
+                            k.to_string()
+                        };
                         Some((k, Value::String(v.to_string())))
                     })
                     .collect()
@@ -1193,7 +1639,11 @@ impl formats::Format for KicadSchFormat {
             "checks": d.checks(),
             "warnings": d.warnings,
         });
-        Ok(OpResult { summary, outputs: vec![], truncated })
+        Ok(OpResult {
+            summary,
+            outputs: vec![],
+            truncated,
+        })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -1218,13 +1668,19 @@ impl formats::Format for KicadSchFormat {
                             && m(&c.value, arg_str(args, "value"))
                             && m(&c.footprint, arg_str(args, "footprint"))
                             && m(&c.lib_id, arg_str(args, "lib_id"))
-                            && fname.is_none_or(|fname| c.fields.get(fname).is_some_and(|v| m(v, fval)))
+                            && fname
+                                .is_none_or(|fname| c.fields.get(fname).is_some_and(|v| m(v, fval)))
                     })
                     .map(|(c, units)| {
                         let extra: serde_json::Map<String, Value> = c
                             .fields
                             .iter()
-                            .filter(|(k, _)| !matches!(k.as_str(), "Reference" | "Value" | "Footprint" | "Datasheet"))
+                            .filter(|(k, _)| {
+                                !matches!(
+                                    k.as_str(),
+                                    "Reference" | "Value" | "Footprint" | "Datasheet"
+                                )
+                            })
                             .map(|(k, v)| (k.clone(), Value::String(v.clone())))
                             .collect();
                         vec![
@@ -1232,7 +1688,11 @@ impl formats::Format for KicadSchFormat {
                             c.value.clone(),
                             c.footprint.clone(),
                             c.lib_id.clone(),
-                            units.iter().map(u32::to_string).collect::<Vec<_>>().join(","),
+                            units
+                                .iter()
+                                .map(u32::to_string)
+                                .collect::<Vec<_>>()
+                                .join(","),
                             d.sheet_name(c).to_string(),
                             c.dnp.to_string(),
                             c.in_bom.to_string(),
@@ -1241,10 +1701,25 @@ impl formats::Format for KicadSchFormat {
                         ]
                     })
                     .collect();
-                (vec!["ref", "value", "footprint", "lib_id", "units", "sheet", "dnp", "in_bom", "datasheet", "fields"], rows)
+                (
+                    vec![
+                        "ref",
+                        "value",
+                        "footprint",
+                        "lib_id",
+                        "units",
+                        "sheet",
+                        "dnp",
+                        "in_bom",
+                        "datasheet",
+                        "fields",
+                    ],
+                    rows,
+                )
             }
             "net" => {
-                let net = arg_str(args, "net").ok_or_else(|| FmtError::Args("kind=net needs `net`".into()))?;
+                let net = arg_str(args, "net")
+                    .ok_or_else(|| FmtError::Args("kind=net needs `net`".into()))?;
                 let mut rows = Vec::new();
                 for n in d.nets.iter().filter(|n| m(&n.name, Some(net))) {
                     for &p in &n.pins {
@@ -1253,16 +1728,31 @@ impl formats::Format for KicadSchFormat {
                         }
                     }
                 }
-                (vec!["net", "ref", "pin", "pin_name", "pin_type", "sheet"], rows)
+                (
+                    vec!["net", "ref", "pin", "pin_name", "pin_type", "sheet"],
+                    rows,
+                )
             }
             "component_nets" => {
-                let r = arg_str(args, "ref").ok_or_else(|| FmtError::Args("kind=component_nets needs `ref`".into()))?;
-                let mut idx: Vec<usize> = (0..d.pins.len()).filter(|&p| {
-                    let c = &d.comps[d.pins[p].comp];
-                    !c.power && m(&c.reference, Some(r))
-                }).collect();
-                idx.sort_by(|&a, &b| natural_cmp(&d.comps[d.pins[a].comp].reference, &d.comps[d.pins[b].comp].reference).then_with(|| natural_cmp(&d.pins[a].number, &d.pins[b].number)));
-                (vec!["net", "ref", "pin", "pin_name", "pin_type", "sheet"], idx.into_iter().map(|p| d.pin_row(p)).collect())
+                let r = arg_str(args, "ref")
+                    .ok_or_else(|| FmtError::Args("kind=component_nets needs `ref`".into()))?;
+                let mut idx: Vec<usize> = (0..d.pins.len())
+                    .filter(|&p| {
+                        let c = &d.comps[d.pins[p].comp];
+                        !c.power && m(&c.reference, Some(r))
+                    })
+                    .collect();
+                idx.sort_by(|&a, &b| {
+                    natural_cmp(
+                        &d.comps[d.pins[a].comp].reference,
+                        &d.comps[d.pins[b].comp].reference,
+                    )
+                    .then_with(|| natural_cmp(&d.pins[a].number, &d.pins[b].number))
+                });
+                (
+                    vec!["net", "ref", "pin", "pin_name", "pin_type", "sheet"],
+                    idx.into_iter().map(|p| d.pin_row(p)).collect(),
+                )
             }
             "nets" => {
                 let rows = d
@@ -1270,20 +1760,43 @@ impl formats::Format for KicadSchFormat {
                     .iter()
                     .filter(|n| m(&n.name, arg_str(args, "net")))
                     .map(|n| {
-                        let pins: Vec<String> = n.pins.iter().filter(|&&p| !d.comps[d.pins[p].comp].power).map(|&p| format!("{}.{}", d.comps[d.pins[p].comp].reference, d.pins[p].number)).collect();
+                        let pins: Vec<String> = n
+                            .pins
+                            .iter()
+                            .filter(|&&p| !d.comps[d.pins[p].comp].power)
+                            .map(|&p| {
+                                format!(
+                                    "{}.{}",
+                                    d.comps[d.pins[p].comp].reference, d.pins[p].number
+                                )
+                            })
+                            .collect();
                         vec![n.name.clone(), pins.len().to_string(), pins.join(" ")]
                     })
                     .collect();
                 (vec!["net", "pin_count", "pins"], rows)
             }
-            k => return Err(FmtError::Args(format!("unknown kind {k:?}; use components, net, component_nets or nets"))),
+            k => {
+                return Err(FmtError::Args(format!(
+                    "unknown kind {k:?}; use components, net, component_nets or nets"
+                )))
+            }
         };
         let (out_rows, truncated) = rows_json(ctx, &headers, &rows);
         let mut outputs = Vec::new();
         if rows.len() > 50 || arg_bool(args, "csv", false) {
-            outputs.push(write_csv(ctx, &format!("{}-{kind}", file_stem(path)), &headers, &rows)?);
+            outputs.push(write_csv(
+                ctx,
+                &format!("{}-{kind}", file_stem(path)),
+                &headers,
+                &rows,
+            )?);
         }
-        Ok(OpResult { summary: json!({"kind": kind, "count": rows.len(), "rows": out_rows}), outputs, truncated })
+        Ok(OpResult {
+            summary: json!({"kind": kind, "count": rows.len(), "rows": out_rows}),
+            outputs,
+            truncated,
+        })
     }
 
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -1291,11 +1804,17 @@ impl formats::Format for KicadSchFormat {
         let width = arg_u32(args, "width", 1600);
         let frame_mode = arg_str(args, "frame").unwrap_or("page");
         if !matches!(frame_mode, "page" | "content") {
-            return Err(FmtError::Args(format!("frame {frame_mode:?}: use page or content")));
+            return Err(FmtError::Args(format!(
+                "frame {frame_mode:?}: use page or content"
+            )));
         }
         let page_frame = frame_mode == "page";
         let all = arg_bool(args, "all_sheets", false);
-        let targets: Vec<usize> = if all { (0..d.sheets.len()).collect() } else { vec![d.pick_sheet(arg_str(args, "sheet"))?] };
+        let targets: Vec<usize> = if all {
+            (0..d.sheets.len()).collect()
+        } else {
+            vec![d.pick_sheet(arg_str(args, "sheet"))?]
+        };
         let stem = file_stem(path);
         let mut outputs = Vec::new();
         let mut sheets = Vec::new();
@@ -1305,7 +1824,11 @@ impl formats::Format for KicadSchFormat {
             let vb = render::view_box(&sc, page_frame);
             let svg = render::svg(&sc, vb, page_frame, &[]);
             let s = &d.sheets[si];
-            let name = if si == 0 { stem.clone() } else { format!("{stem}-{}", s.name_path.trim_matches('/').replace('/', "_")) };
+            let name = if si == 0 {
+                stem.clone()
+            } else {
+                format!("{stem}-{}", s.name_path.trim_matches('/').replace('/', "_"))
+            };
             let role = all.then(|| format!("page-{}", d.page_of(si)));
             outputs.extend(write_svg_png(ctx, &name, &svg, width, role.as_deref())?);
             let c = sc.content;
@@ -1320,14 +1843,32 @@ impl formats::Format for KicadSchFormat {
         if !all && d.sheets.len() > 1 {
             summary["other_sheets"] = json!(d.sheet_list());
         }
-        Ok(OpResult { summary, outputs, truncated: false })
+        Ok(OpResult {
+            summary,
+            outputs,
+            truncated: false,
+        })
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         if matches!(to, "svg" | "png") {
             let r = self.render(ctx, path, args)?;
-            let outputs = r.outputs.into_iter().filter(|o| o.path.extension().and_then(|e| e.to_str()) == Some(to)).collect();
-            return Ok(OpResult { summary: r.summary, outputs, truncated: false });
+            let outputs = r
+                .outputs
+                .into_iter()
+                .filter(|o| o.path.extension().and_then(|e| e.to_str()) == Some(to))
+                .collect();
+            return Ok(OpResult {
+                summary: r.summary,
+                outputs,
+                truncated: false,
+            });
         }
         let d = load_design(path, ctx)?;
         let stem = file_stem(path);
@@ -1335,7 +1876,10 @@ impl formats::Format for KicadSchFormat {
             "csv" => {
                 let table = arg_str(args, "table").unwrap_or("bom");
                 let (headers, rows): (Vec<&str>, Vec<Vec<String>>) = match table {
-                    "bom" => (vec!["Reference", "Value", "Datasheet", "Footprint", "Qty", "DNP"], d.bom_rows()),
+                    "bom" => (
+                        vec!["Reference", "Value", "Datasheet", "Footprint", "Qty", "DNP"],
+                        d.bom_rows(),
+                    ),
                     "netlist" => {
                         let mut rows = Vec::new();
                         for n in &d.nets {
@@ -1345,32 +1889,71 @@ impl formats::Format for KicadSchFormat {
                                 }
                             }
                         }
-                        (vec!["Net", "Ref", "Pin", "PinName", "PinType", "Sheet"], rows)
+                        (
+                            vec!["Net", "Ref", "Pin", "PinName", "PinType", "Sheet"],
+                            rows,
+                        )
                     }
                     "components" => {
                         let comps = d.components();
                         let mut keys: BTreeSet<String> = BTreeSet::new();
                         for (c, _) in &comps {
-                            keys.extend(c.fields.keys().filter(|k| !matches!(k.as_str(), "Reference" | "Value" | "Footprint")).cloned());
+                            keys.extend(
+                                c.fields
+                                    .keys()
+                                    .filter(|k| {
+                                        !matches!(k.as_str(), "Reference" | "Value" | "Footprint")
+                                    })
+                                    .cloned(),
+                            );
                         }
-                        let mut h: Vec<String> = vec!["Reference".into(), "Value".into(), "Footprint".into(), "LibId".into(), "Sheet".into(), "DNP".into()];
+                        let mut h: Vec<String> = vec![
+                            "Reference".into(),
+                            "Value".into(),
+                            "Footprint".into(),
+                            "LibId".into(),
+                            "Sheet".into(),
+                            "DNP".into(),
+                        ];
                         h.extend(keys.iter().cloned());
                         let rows: Vec<Vec<String>> = comps
                             .iter()
                             .map(|(c, _)| {
-                                let mut r = vec![c.reference.clone(), c.value.clone(), c.footprint.clone(), c.lib_id.clone(), d.sheet_name(c).to_string(), c.dnp.to_string()];
-                                r.extend(keys.iter().map(|k| c.fields.get(k).cloned().unwrap_or_default()));
+                                let mut r = vec![
+                                    c.reference.clone(),
+                                    c.value.clone(),
+                                    c.footprint.clone(),
+                                    c.lib_id.clone(),
+                                    d.sheet_name(c).to_string(),
+                                    c.dnp.to_string(),
+                                ];
+                                r.extend(
+                                    keys.iter()
+                                        .map(|k| c.fields.get(k).cloned().unwrap_or_default()),
+                                );
                                 r
                             })
                             .collect();
                         let p = ctx.out_path(&format!("{stem}-components"), "csv");
                         formats::table::write_csv(&h, &rows, &p)?;
-                        return Ok(OpResult { summary: json!({"table": "components", "rows": rows.len(), "columns": h}), outputs: vec![Output::file(p)], truncated: false });
+                        return Ok(OpResult {
+                            summary: json!({"table": "components", "rows": rows.len(), "columns": h}),
+                            outputs: vec![Output::file(p)],
+                            truncated: false,
+                        });
                     }
-                    t => return Err(FmtError::Args(format!("unknown table {t:?}; use bom, netlist or components"))),
+                    t => {
+                        return Err(FmtError::Args(format!(
+                            "unknown table {t:?}; use bom, netlist or components"
+                        )))
+                    }
                 };
                 let out = write_csv(ctx, &format!("{stem}-{table}"), &headers, &rows)?;
-                Ok(OpResult { summary: json!({"table": table, "rows": rows.len(), "columns": headers}), outputs: vec![out], truncated: false })
+                Ok(OpResult {
+                    summary: json!({"table": table, "rows": rows.len(), "columns": headers}),
+                    outputs: vec![out],
+                    truncated: false,
+                })
             }
             "net" | "netlist" => {
                 let text = kicad_netlist(&d, path);
@@ -1379,10 +1962,18 @@ impl formats::Format for KicadSchFormat {
                 let mut o = Output::file(p);
                 o.kind = formats::OutputKind::Text;
                 o.mime = "text/plain".into();
-                Ok(OpResult { summary: json!({"format": "kicad netlist (export version E)", "components": d.components().len(), "nets": d.nets.len()}), outputs: vec![o], truncated: false })
+                Ok(OpResult {
+                    summary: json!({"format": "kicad netlist (export version E)", "components": d.components().len(), "nets": d.nets.len()}),
+                    outputs: vec![o],
+                    truncated: false,
+                })
             }
             "json" => {
-                let comps: Vec<Value> = d.components().iter().map(|(c, u)| d.component_json(c, u)).collect();
+                let comps: Vec<Value> = d
+                    .components()
+                    .iter()
+                    .map(|(c, u)| d.component_json(c, u))
+                    .collect();
                 let nets: Vec<Value> = d
                     .nets
                     .iter()
@@ -1391,17 +1982,31 @@ impl formats::Format for KicadSchFormat {
                 let bom: Vec<Value> = d.bom_rows().into_iter().map(|r| json!({"refs": r[0], "value": r[1], "datasheet": r[2], "footprint": r[3], "qty": r[4], "dnp": !r[5].is_empty()})).collect();
                 let v = json!({"source": d.files[0].name(), "hierarchy": d.hierarchy(0), "components": comps, "nets": nets, "bom": bom, "checks": d.checks()});
                 let out = write_json(ctx, &stem, &v)?;
-                Ok(OpResult { summary: json!({"components": comps.len(), "nets": nets.len()}), outputs: vec![out], truncated: false })
+                Ok(OpResult {
+                    summary: json!({"components": comps.len(), "nets": nets.len()}),
+                    outputs: vec![out],
+                    truncated: false,
+                })
             }
-            t => Err(FmtError::Unsupported(format!("convert kicad_sch to {t:?}; use svg, png, csv, net or json"))),
+            t => Err(FmtError::Unsupported(format!(
+                "convert kicad_sch to {t:?}; use svg, png, csv, net or json"
+            ))),
         }
     }
 
     fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let da = load_scoped(ctx, a, args)?;
         let db = load_scoped(ctx, b, args)?;
-        let ca: BTreeMap<String, (&Comp, Vec<u32>)> = da.components().into_iter().map(|(c, u)| (c.reference.clone(), (c, u))).collect();
-        let cb: BTreeMap<String, (&Comp, Vec<u32>)> = db.components().into_iter().map(|(c, u)| (c.reference.clone(), (c, u))).collect();
+        let ca: BTreeMap<String, (&Comp, Vec<u32>)> = da
+            .components()
+            .into_iter()
+            .map(|(c, u)| (c.reference.clone(), (c, u)))
+            .collect();
+        let cb: BTreeMap<String, (&Comp, Vec<u32>)> = db
+            .components()
+            .into_iter()
+            .map(|(c, u)| (c.reference.clone(), (c, u)))
+            .collect();
         let mut added = Vec::new();
         let mut removed = Vec::new();
         let mut changed = Vec::new();
@@ -1409,7 +2014,13 @@ impl formats::Format for KicadSchFormat {
         for (r, (c, u)) in &cb {
             if !ca.contains_key(r) {
                 added.push(json!({"ref": r, "value": c.value, "footprint": c.footprint, "lib_id": c.lib_id}));
-                rows.push(vec!["added".into(), r.clone(), String::new(), String::new(), format!("{} {}", c.value, c.footprint)]);
+                rows.push(vec![
+                    "added".into(),
+                    r.clone(),
+                    String::new(),
+                    String::new(),
+                    format!("{} {}", c.value, c.footprint),
+                ]);
                 let _ = u;
             }
         }
@@ -1417,14 +2028,26 @@ impl formats::Format for KicadSchFormat {
             match cb.get(r) {
                 None => {
                     removed.push(json!({"ref": r, "value": c.value, "footprint": c.footprint, "lib_id": c.lib_id}));
-                    rows.push(vec!["removed".into(), r.clone(), String::new(), format!("{} {}", c.value, c.footprint), String::new()]);
+                    rows.push(vec![
+                        "removed".into(),
+                        r.clone(),
+                        String::new(),
+                        format!("{} {}", c.value, c.footprint),
+                        String::new(),
+                    ]);
                 }
                 Some((c2, _)) => {
                     let mut ch = serde_json::Map::new();
                     let mut cmp = |k: &str, x: &str, y: &str| {
                         if x != y {
                             ch.insert(k.to_string(), json!({"before": x, "after": y}));
-                            rows.push(vec!["changed".into(), r.clone(), k.to_string(), x.to_string(), y.to_string()]);
+                            rows.push(vec![
+                                "changed".into(),
+                                r.clone(),
+                                k.to_string(),
+                                x.to_string(),
+                                y.to_string(),
+                            ]);
                         }
                     };
                     cmp("value", &c.value, &c2.value);
@@ -1469,38 +2092,89 @@ impl formats::Format for KicadSchFormat {
                 if s2 != set {
                     let joined: Vec<&String> = s2.difference(set).collect();
                     let left: Vec<&String> = set.difference(s2).collect();
-                    net_changes.push(json!({"net": name, "pins_joined": joined, "pins_left": left}));
+                    net_changes
+                        .push(json!({"net": name, "pins_joined": joined, "pins_left": left}));
                     for p in &joined {
-                        rows.push(vec!["net".into(), (*p).clone(), "joined".into(), pa.get(*p).cloned().unwrap_or_default(), name.clone()]);
+                        rows.push(vec![
+                            "net".into(),
+                            (*p).clone(),
+                            "joined".into(),
+                            pa.get(*p).cloned().unwrap_or_default(),
+                            name.clone(),
+                        ]);
                     }
                     for p in &left {
-                        rows.push(vec!["net".into(), (*p).clone(), "left".into(), name.clone(), pb.get(*p).cloned().unwrap_or_default()]);
+                        rows.push(vec![
+                            "net".into(),
+                            (*p).clone(),
+                            "left".into(),
+                            name.clone(),
+                            pb.get(*p).cloned().unwrap_or_default(),
+                        ]);
                     }
                 }
-            } else if let Some((n2, _)) = nb.iter().find(|(n2, s2)| *s2 == set && !na.contains_key(*n2)) {
+            } else if let Some((n2, _)) = nb
+                .iter()
+                .find(|(n2, s2)| *s2 == set && !na.contains_key(*n2))
+            {
                 matched_b.insert(n2.clone());
                 renamed.push(json!({"before": name, "after": n2}));
-                rows.push(vec!["net_renamed".into(), String::new(), String::new(), name.clone(), n2.clone()]);
+                rows.push(vec![
+                    "net_renamed".into(),
+                    String::new(),
+                    String::new(),
+                    name.clone(),
+                    n2.clone(),
+                ]);
             } else {
                 net_changes.push(json!({"net": name, "status": "removed_or_split", "pins": set, "now_on": set.iter().filter_map(|p| pb.get(p)).collect::<BTreeSet<_>>()}));
-                rows.push(vec!["net_removed".into(), String::new(), String::new(), name.clone(), String::new()]);
+                rows.push(vec![
+                    "net_removed".into(),
+                    String::new(),
+                    String::new(),
+                    name.clone(),
+                    String::new(),
+                ]);
             }
         }
         for (name, set) in &nb {
             if !matched_b.contains(name) && !na.contains_key(name) {
                 net_changes.push(json!({"net": name, "status": "added_or_merged", "pins": set, "was_on": set.iter().filter_map(|p| pa.get(p)).collect::<BTreeSet<_>>()}));
-                rows.push(vec!["net_added".into(), String::new(), String::new(), String::new(), name.clone()]);
+                rows.push(vec![
+                    "net_added".into(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    name.clone(),
+                ]);
             }
         }
-        let comp_changed: BTreeSet<String> = changed.iter().filter_map(|c| c["ref"].as_str().map(str::to_string)).collect();
-        let (visual, mut outputs, drawing_changes) = visual_diff(ctx, &da, &db, a, b, args, &comp_changed, &mut rows)?;
+        let comp_changed: BTreeSet<String> = changed
+            .iter()
+            .filter_map(|c| c["ref"].as_str().map(str::to_string))
+            .collect();
+        let (visual, mut outputs, drawing_changes) =
+            visual_diff(ctx, &da, &db, a, b, args, &comp_changed, &mut rows)?;
         outputs.retain(|o| o.kind != formats::OutputKind::Svg);
         let cap = ctx.max_rows;
-        let truncated = added.len() > cap || removed.len() > cap || changed.len() > cap || net_changes.len() > cap;
+        let truncated = added.len() > cap
+            || removed.len() > cap
+            || changed.len() > cap
+            || net_changes.len() > cap;
         if !rows.is_empty() {
-            outputs.push(write_csv(ctx, &format!("{}-vs-{}", file_stem(a), file_stem(b)), &["change", "item", "detail", "before", "after"], &rows)?);
+            outputs.push(write_csv(
+                ctx,
+                &format!("{}-vs-{}", file_stem(a), file_stem(b)),
+                &["change", "item", "detail", "before", "after"],
+                &rows,
+            )?);
         }
-        let identical = added.is_empty() && removed.is_empty() && changed.is_empty() && net_changes.is_empty() && renamed.is_empty() && drawing_changes == 0;
+        let identical = added.is_empty()
+            && removed.is_empty()
+            && changed.is_empty()
+            && net_changes.is_empty()
+            && renamed.is_empty()
+            && drawing_changes == 0;
         Ok(OpResult {
             summary: json!({
                 "identical": identical,
@@ -1514,7 +2188,9 @@ impl formats::Format for KicadSchFormat {
     }
 
     fn edit(&self, _ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
-        let reference = arg_str(args, "ref").or_else(|| arg_str(args, "reference")).ok_or_else(|| FmtError::Args("`ref` is required".into()))?;
+        let reference = arg_str(args, "ref")
+            .or_else(|| arg_str(args, "reference"))
+            .ok_or_else(|| FmtError::Args("`ref` is required".into()))?;
         let mut sets: Vec<(String, Option<String>)> = Vec::new();
         if let Some(v) = args.get("value").and_then(Value::as_str) {
             sets.push(("Value".into(), Some(v.into())));
@@ -1533,32 +2209,53 @@ impl formats::Format for KicadSchFormat {
         }
         let dnp = args.get("dnp").and_then(Value::as_bool);
         if sets.is_empty() && dnp.is_none() {
-            return Err(FmtError::Args("nothing to change: give value, footprint, fields or dnp".into()));
+            return Err(FmtError::Args(
+                "nothing to change: give value, footprint, fields or dnp".into(),
+            ));
         }
         if sets.iter().any(|(k, v)| k == "Reference" && v.is_some()) {
-            return Err(FmtError::Args("renaming the Reference is not supported by edit (instances would go stale)".into()));
+            return Err(FmtError::Args(
+                "renaming the Reference is not supported by edit (instances would go stale)".into(),
+            ));
         }
         let file = SchFile::load(path)?;
-        let version: u64 = file.root.val("version").and_then(|v| v.parse().ok()).unwrap_or(0);
-        let hide = if version >= 20231120 { "(hide yes)" } else { "hide" };
+        let version: u64 = file
+            .root
+            .val("version")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let hide = if version >= 20231120 {
+            "(hide yes)"
+        } else {
+            "hide"
+        };
         let targets: Vec<&Node> = file
             .root
             .all("symbol")
             .filter(|s| {
                 s.property("Reference") == Some(reference)
-                    || s.get("instances").is_some_and(|i| i.all("project").flat_map(|p| p.all("path")).any(|p| p.val("reference") == Some(reference)))
+                    || s.get("instances").is_some_and(|i| {
+                        i.all("project")
+                            .flat_map(|p| p.all("path"))
+                            .any(|p| p.val("reference") == Some(reference))
+                    })
             })
             .collect();
         if targets.is_empty() {
             let hint = locate_ref(path, reference);
-            return Err(FmtError::Args(format!("reference {reference:?} not found in {}{hint}", file.name())));
+            return Err(FmtError::Args(format!(
+                "reference {reference:?} not found in {}{hint}",
+                file.name()
+            )));
         }
         // Collect splices: (start, end, replacement).
         let mut splices: Vec<(usize, usize, String)> = Vec::new();
         let mut changes = Vec::new();
         for sym in &targets {
             for (k, v) in &sets {
-                let prop = sym.all("property").find(|p| p.str_at(1) == Some(k.as_str()));
+                let prop = sym
+                    .all("property")
+                    .find(|p| p.str_at(1) == Some(k.as_str()));
                 match (prop, v) {
                     (Some(p), Some(v)) => {
                         let node = &p.items()[2];
@@ -1569,12 +2266,20 @@ impl formats::Format for KicadSchFormat {
                     (Some(p), None) => {
                         let (s, e) = p.span();
                         let ls = line_start(&file.src, s);
-                        let (s, e) = if file.src[ls..s].trim().is_empty() { (ls, line_end(&file.src, e)) } else { (s, e) };
+                        let (s, e) = if file.src[ls..s].trim().is_empty() {
+                            (ls, line_end(&file.src, e))
+                        } else {
+                            (s, e)
+                        };
                         changes.push(json!({"field": k, "removed": true}));
                         splices.push((s, e, String::new()));
                     }
                     (None, Some(v)) => {
-                        let anchor = sym.all("property").last().map(Node::span).unwrap_or_else(|| sym.items()[0].span());
+                        let anchor = sym
+                            .all("property")
+                            .last()
+                            .map(Node::span)
+                            .unwrap_or_else(|| sym.items()[0].span());
                         let indent = indent_of(&file.src, anchor.0);
                         let (x, y, _) = sym.at().unwrap_or((0.0, 0.0, 0.0));
                         let text = format!(
@@ -1598,7 +2303,11 @@ impl formats::Format for KicadSchFormat {
                         splices.push((s, e, yn.into()));
                     }
                     _ => {
-                        let anchor = sym.get("in_bom").or_else(|| sym.get("unit")).map(Node::span).unwrap_or_else(|| sym.items()[0].span());
+                        let anchor = sym
+                            .get("in_bom")
+                            .or_else(|| sym.get("unit"))
+                            .map(Node::span)
+                            .unwrap_or_else(|| sym.items()[0].span());
                         let indent = indent_of(&file.src, anchor.0);
                         splices.push((anchor.1, anchor.1, format!("\n{indent}(dnp {yn})")));
                     }
@@ -1608,9 +2317,15 @@ impl formats::Format for KicadSchFormat {
         }
         // KiCad 6 root files repeat value/footprint in symbol_instances.
         if let Some(si) = file.root.get("symbol_instances") {
-            for p in si.all("path").filter(|p| p.val("reference") == Some(reference)) {
+            for p in si
+                .all("path")
+                .filter(|p| p.val("reference") == Some(reference))
+            {
                 for (k, field) in [("Value", "value"), ("Footprint", "footprint")] {
-                    if let (Some(Some(v)), Some(n)) = (sets.iter().find(|(kk, _)| kk == k).map(|(_, v)| v), p.get(field)) {
+                    if let (Some(Some(v)), Some(n)) = (
+                        sets.iter().find(|(kk, _)| kk == k).map(|(_, v)| v),
+                        p.get(field),
+                    ) {
                         if let Some(a) = n.items().get(1) {
                             let (s, e) = a.span();
                             splices.push((s, e, sexpr::quote(v)));
@@ -1625,14 +2340,22 @@ impl formats::Format for KicadSchFormat {
             out.replace_range(*s..*e, t);
         }
         // Verify.
-        let check = sexpr::parse(&out).map_err(|e| FmtError::Other(format!("edited file does not re-parse: {e}")))?;
+        let check = sexpr::parse(&out)
+            .map_err(|e| FmtError::Other(format!("edited file does not re-parse: {e}")))?;
         for sym in check.all("symbol").filter(|s| {
             s.property("Reference") == Some(reference)
-                || s.get("instances").is_some_and(|i| i.all("project").flat_map(|p| p.all("path")).any(|p| p.val("reference") == Some(reference)))
+                || s.get("instances").is_some_and(|i| {
+                    i.all("project")
+                        .flat_map(|p| p.all("path"))
+                        .any(|p| p.val("reference") == Some(reference))
+                })
         }) {
             for (k, v) in &sets {
                 if sym.property(k) != v.as_deref() {
-                    return Err(FmtError::Other(format!("verification failed: field {k} is {:?} after edit", sym.property(k))));
+                    return Err(FmtError::Other(format!(
+                        "verification failed: field {k} is {:?} after edit",
+                        sym.property(k)
+                    )));
                 }
             }
         }
@@ -1656,7 +2379,11 @@ fn load_scoped(ctx: &Ctx, path: &Path, args: &Value) -> Result<Design, FmtError>
         return load_design(path, ctx);
     }
     // Single-file mode: copy to a temp dir so sub-sheets are not found.
-    let tmp = std::env::temp_dir().join(format!("kicad-sch-single-{}-{}", std::process::id(), file_stem(path)));
+    let tmp = std::env::temp_dir().join(format!(
+        "kicad-sch-single-{}-{}",
+        std::process::id(),
+        file_stem(path)
+    ));
     std::fs::create_dir_all(&tmp)?;
     let p = tmp.join(path.file_name().unwrap_or_default());
     std::fs::copy(path, &p)?;
@@ -1671,13 +2398,20 @@ fn load_scoped(ctx: &Ctx, path: &Path, args: &Value) -> Result<Design, FmtError>
 /// Hint for edit: where a reference lives when it is not in the given file.
 fn locate_ref(path: &Path, reference: &str) -> String {
     let dir = path.parent().unwrap_or(Path::new("."));
-    let Ok(rd) = std::fs::read_dir(dir) else { return String::new() };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return String::new();
+    };
     for e in rd.flatten() {
         let p = e.path();
         if p != path && p.extension().and_then(|x| x.to_str()) == Some("kicad_sch") {
             if let Ok(s) = std::fs::read_to_string(&p) {
-                if s.contains(&format!("(reference {})", sexpr::quote(reference))) || s.contains(&format!("\"Reference\" {}", sexpr::quote(reference))) {
-                    return format!("; it is placed in {} (edit that file)", p.file_name().and_then(|n| n.to_str()).unwrap_or(""));
+                if s.contains(&format!("(reference {})", sexpr::quote(reference)))
+                    || s.contains(&format!("\"Reference\" {}", sexpr::quote(reference)))
+                {
+                    return format!(
+                        "; it is placed in {} (edit that file)",
+                        p.file_name().and_then(|n| n.to_str()).unwrap_or("")
+                    );
                 }
             }
         }
@@ -1703,21 +2437,42 @@ fn kicad_netlist(d: &Design, path: &Path) -> String {
     let q = sexpr::quote;
     let mut o = String::new();
     o.push_str("(export (version \"E\")\n  (design\n");
-    o.push_str(&format!("    (source {})\n    (tool \"theuth formats-electronics\")\n", q(&path.display().to_string())));
+    o.push_str(&format!(
+        "    (source {})\n    (tool \"theuth formats-electronics\")\n",
+        q(&path.display().to_string())
+    ));
     for s in &d.sheets {
-        o.push_str(&format!("    (sheet (number {}) (name {}) (tstamps {}))\n", q(&s.page), q(&s.name_path), q(&format!("{}/", s.uuid_path))));
+        o.push_str(&format!(
+            "    (sheet (number {}) (name {}) (tstamps {}))\n",
+            q(&s.page),
+            q(&s.name_path),
+            q(&format!("{}/", s.uuid_path))
+        ));
     }
     o.push_str("  )\n  (components\n");
     for (c, _) in d.components() {
         let (lib, part) = c.lib_id.split_once(':').unwrap_or(("", &c.lib_id));
-        o.push_str(&format!("    (comp (ref {})\n      (value {})\n", q(&c.reference), q(&c.value)));
+        o.push_str(&format!(
+            "    (comp (ref {})\n      (value {})\n",
+            q(&c.reference),
+            q(&c.value)
+        ));
         if !c.footprint.is_empty() {
             o.push_str(&format!("      (footprint {})\n", q(&c.footprint)));
         }
         if !c.datasheet.is_empty() {
             o.push_str(&format!("      (datasheet {})\n", q(&c.datasheet)));
         }
-        let extra: Vec<(&String, &String)> = c.fields.iter().filter(|(k, _)| !matches!(k.as_str(), "Reference" | "Value" | "Footprint" | "Datasheet")).collect();
+        let extra: Vec<(&String, &String)> = c
+            .fields
+            .iter()
+            .filter(|(k, _)| {
+                !matches!(
+                    k.as_str(),
+                    "Reference" | "Value" | "Footprint" | "Datasheet"
+                )
+            })
+            .collect();
         if !extra.is_empty() {
             o.push_str("      (fields");
             for (k, v) in extra {
@@ -1725,17 +2480,35 @@ fn kicad_netlist(d: &Design, path: &Path) -> String {
             }
             o.push_str(")\n");
         }
-        o.push_str(&format!("      (libsource (lib {}) (part {}))\n", q(lib), q(part)));
+        o.push_str(&format!(
+            "      (libsource (lib {}) (part {}))\n",
+            q(lib),
+            q(part)
+        ));
         let s = &d.sheets[c.inst];
-        o.push_str(&format!("      (sheetpath (names {}) (tstamps {}))\n      (tstamps {}))\n", q(&s.name_path), q(&format!("{}/", s.uuid_path)), q(&c.uuid)));
+        o.push_str(&format!(
+            "      (sheetpath (names {}) (tstamps {}))\n      (tstamps {}))\n",
+            q(&s.name_path),
+            q(&format!("{}/", s.uuid_path)),
+            q(&c.uuid)
+        ));
     }
     o.push_str("  )\n  (nets\n");
     for (i, n) in d.nets.iter().enumerate() {
-        let pins: Vec<usize> = n.pins.iter().copied().filter(|&p| !d.comps[d.pins[p].comp].power).collect();
+        let pins: Vec<usize> = n
+            .pins
+            .iter()
+            .copied()
+            .filter(|&p| !d.comps[d.pins[p].comp].power)
+            .collect();
         if pins.is_empty() {
             continue;
         }
-        o.push_str(&format!("    (net (code {}) (name {})\n", q(&(i + 1).to_string()), q(&n.name)));
+        o.push_str(&format!(
+            "    (net (code {}) (name {})\n",
+            q(&(i + 1).to_string()),
+            q(&n.name)
+        ));
         for p in pins {
             let pr = &d.pins[p];
             o.push_str(&format!(

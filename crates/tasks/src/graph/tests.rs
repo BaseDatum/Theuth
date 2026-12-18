@@ -173,8 +173,14 @@ fn d1_example_parses_validates_and_round_trips() {
     assert_eq!(spec.title, "Software feature");
     assert_eq!(spec.lock.as_deref(), Some("cargo"));
     assert_eq!(spec.stages.len(), 6);
-    assert_eq!(spec.stage("build").unwrap().tools_profile.as_deref(), Some("build"));
-    assert_eq!(spec.stage("review").unwrap().tools_profile.as_deref(), Some("review"));
+    assert_eq!(
+        spec.stage("build").unwrap().tools_profile.as_deref(),
+        Some("build")
+    );
+    assert_eq!(
+        spec.stage("review").unwrap().tools_profile.as_deref(),
+        Some("review")
+    );
     assert!(spec.stage("review").unwrap().verdict);
 
     let rendered = render(&spec);
@@ -190,14 +196,20 @@ fn d1_example_parses_validates_and_round_trips() {
 fn d2_refuses_unknown_front_matter_key() {
     let text = "---\ntitle: Bad\nbogus_key: 1\nstart: a\nstages:\n  a: { role: doer, next: [{ when: done, to: end }] }\n---\n";
     let err = parse_and_validate("bad", text).unwrap_err();
-    assert!(err.contains("front matter:") && err.contains("bogus_key"), "got: {err}");
+    assert!(
+        err.contains("front matter:") && err.contains("bogus_key"),
+        "got: {err}"
+    );
 }
 
 #[test]
 fn d2_refuses_profile_instead_of_tools_profile() {
     let text = "---\ntitle: Bad\nrequires: [done_when]\nstart: a\nstages:\n  a: { role: doer, profile: coding, next: [{ when: done, to: end }] }\n---\n";
     let err = parse_and_validate("bad", text).unwrap_err();
-    assert!(err.contains("front matter:") && err.contains("profile"), "got: {err}");
+    assert!(
+        err.contains("front matter:") && err.contains("profile"),
+        "got: {err}"
+    );
 }
 
 #[test]
@@ -398,7 +410,8 @@ fn d2_defaults_back_edge_limit_to_two_and_exempts_user_role() {
     assert_eq!(back.over.as_deref(), Some("manager"));
 
     // User stage back-edge has no default limit (D5).
-    let research = parse_and_validate_builtin("research", crate::graph::builtins::RESEARCH_MD).unwrap();
+    let research =
+        parse_and_validate_builtin("research", crate::graph::builtins::RESEARCH_MD).unwrap();
     let read = research.stage("read").unwrap();
     let user_back = read
         .next
@@ -424,7 +437,10 @@ fn d2_refuses_bad_role_param_names_and_invalid_regex() {
 
     let bad_regex = "---\ntitle: Bad\nrequires: [done_when]\nparams:\n  repo: { pattern: '[unclosed' }\nstart: a\nstages:\n  a: { role: doer, next: [{ when: done, to: end }] }\n---\n";
     let err = parse_and_validate("bad", bad_regex).unwrap_err();
-    assert!(err.starts_with("param 'repo': invalid pattern:"), "got: {err}");
+    assert!(
+        err.starts_with("param 'repo': invalid pattern:"),
+        "got: {err}"
+    );
 }
 
 #[test]
@@ -529,7 +545,9 @@ async fn hand_edited_approved_is_pending_and_broken_keeps_pinned_version() {
     assert_eq!(pinned_v1.version, Some(1));
 
     // Hand-edit the file while keeping `status: approved`! Hash differs -> Pending.
-    let edited = approved.text.replace("Do work and review.", "Hand-edited description.");
+    let edited = approved
+        .text
+        .replace("Do work and review.", "Hand-edited description.");
     assert!(edited.contains("status: approved"));
     assert_ne!(sha256_hex(&edited), approved.sha256);
     std::fs::write(graph_path(tmp.path(), "ops-flow"), &edited).unwrap();
@@ -539,7 +557,13 @@ async fn hand_edited_approved_is_pending_and_broken_keeps_pinned_version() {
     assert_eq!(after_edit.summary.status, GraphStatus::Pending);
     assert!(after_edit.summary.pending_edit);
     assert_eq!(after_edit.summary.latest_version, Some(1));
-    assert!(after_edit.pending_diff.as_deref().unwrap().contains("Hand-edited description."));
+    assert!(
+        after_edit
+            .pending_diff
+            .as_deref()
+            .unwrap()
+            .contains("Hand-edited description.")
+    );
 
     // A task filed meanwhile STILL pins the previous approved version v1 (D3, §3 Checks).
     let filed_while_pending = g.resolve_for_filing("ops-flow").unwrap();
@@ -621,10 +645,7 @@ async fn draft_approve_and_discard_drive_approval_task_lifecycle() {
         .unwrap();
     assert_eq!(drafted.status, GraphStatus::Draft);
     let tid = drafted.task_id.clone().expect("approval task created");
-    let task = tasks_actor
-        .ask(GetTask(TaskId(tid.clone())))
-        .await
-        .unwrap();
+    let task = tasks_actor.ask(GetTask(TaskId(tid.clone()))).await.unwrap();
     assert_eq!(task.owner, Owner::User);
     assert_eq!(task.state, TaskState::Todo);
     assert!(task.title.starts_with("Approve graph deploy"));
@@ -633,10 +654,7 @@ async fn draft_approve_and_discard_drive_approval_task_lifecycle() {
     // Approve closes the task `done` and creates v1.
     let approved = g.approve("deploy", "user").await.unwrap();
     assert_eq!(approved.version, Some(1));
-    let task_after = tasks_actor
-        .ask(GetTask(TaskId(tid)))
-        .await
-        .unwrap();
+    let task_after = tasks_actor.ask(GetTask(TaskId(tid))).await.unwrap();
     assert_eq!(task_after.state, TaskState::Done);
 
     // Re-drafting without `replace: true` is refused.
@@ -658,10 +676,7 @@ async fn draft_approve_and_discard_drive_approval_task_lifecycle() {
     let discarded = g.discard("deploy").await.unwrap();
     assert_eq!(discarded.action, "reverted");
     assert_eq!(discarded.cancelled_task_id.as_deref(), Some(tid2.as_str()));
-    let task2 = tasks_actor
-        .ask(GetTask(TaskId(tid2)))
-        .await
-        .unwrap();
+    let task2 = tasks_actor.ask(GetTask(TaskId(tid2))).await.unwrap();
     assert_eq!(task2.state, TaskState::Cancelled);
     let after_revert = g.get("deploy", None).await.unwrap();
     assert_eq!(after_revert.summary.status, GraphStatus::Approved);
@@ -676,10 +691,7 @@ async fn draft_approve_and_discard_drive_approval_task_lifecycle() {
     let disc3 = g.discard("ephemeral").await.unwrap();
     assert_eq!(disc3.action, "deleted");
     assert!(!graph_path(tmp.path(), "ephemeral").exists());
-    let task3 = tasks_actor
-        .ask(GetTask(TaskId(tid3)))
-        .await
-        .unwrap();
+    let task3 = tasks_actor.ask(GetTask(TaskId(tid3))).await.unwrap();
     assert_eq!(task3.state, TaskState::Cancelled);
 }
 
@@ -760,14 +772,9 @@ async fn graphs_api_rpc_list_get_and_owner_only_approve_discard() {
     let _lock = crate::tests::GLOBAL_ACTOR_LOCK.lock().await;
     let tmp = TempDir::new().unwrap();
     let store = test_store(&tmp).await;
-    let state = Graphs::load(
-        tmp.path().to_path_buf(),
-        GraphStore::new(store),
-        None,
-        None,
-    )
-    .await
-    .unwrap();
+    let state = Graphs::load(tmp.path().to_path_buf(), GraphStore::new(store), None, None)
+        .await
+        .unwrap();
     let actor = Graphs::spawn(state);
     actor.register(crate::graph::GRAPHS_ACTOR).unwrap();
 
@@ -784,7 +791,10 @@ async fn graphs_api_rpc_list_get_and_owner_only_approve_discard() {
     assert!(sw.iter().any(|g| g.name == "release"));
 
     // Get built-in with mermaid picture.
-    let sf = server.graphs_get("software-feature".into(), None).await.unwrap();
+    let sf = server
+        .graphs_get("software-feature".into(), None)
+        .await
+        .unwrap();
     assert_eq!(sf.summary.status, GraphStatus::Builtin);
     assert_eq!(sf.stages.len(), 6);
     assert!(sf.mermaid.as_deref().unwrap().contains("prepare --> build"));
@@ -836,10 +846,25 @@ async fn graphs_api_rpc_list_get_and_owner_only_approve_discard() {
     assert_eq!(approved.version, Some(1));
 
     // Actor messages work cleanly too.
-    let listed = actor.ask(ListGraphs { for_tag: Some("ops".into()) }).await.unwrap();
+    let listed = actor
+        .ask(ListGraphs {
+            for_tag: Some("ops".into()),
+        })
+        .await
+        .unwrap();
     assert!(listed.iter().any(|g| g.name == "rpc-flow"));
-    let _ = actor.ask(ResolveGraphForFiling { name: "rpc-flow".into() }).await.unwrap();
-    let _ = actor.ask(ResolvePinnedGraph { pin: "rpc-flow@1".into() }).await.unwrap();
+    let _ = actor
+        .ask(ResolveGraphForFiling {
+            name: "rpc-flow".into(),
+        })
+        .await
+        .unwrap();
+    let _ = actor
+        .ask(ResolvePinnedGraph {
+            pin: "rpc-flow@1".into(),
+        })
+        .await
+        .unwrap();
 
     // Propose an edit and discard via owner RPC.
     actor
@@ -858,8 +883,17 @@ async fn graphs_api_rpc_list_get_and_owner_only_approve_discard() {
     assert_eq!(disc.action, "reverted");
 
     // Clean up actor registration for any other test in the binary.
-    let _ = actor.ask(ApproveGraph { name: "nonexistent".into(), approved_by: "user".into() }).await;
-    let _ = actor.ask(DiscardGraph { name: "nonexistent".into() }).await;
+    let _ = actor
+        .ask(ApproveGraph {
+            name: "nonexistent".into(),
+            approved_by: "user".into(),
+        })
+        .await;
+    let _ = actor
+        .ask(DiscardGraph {
+            name: "nonexistent".into(),
+        })
+        .await;
     actor.kill();
     kameo::registry::ACTOR_REGISTRY
         .lock()
@@ -907,7 +941,12 @@ async fn graph_tools_list_get_and_draft_round_trip() {
 
     // graph_list
     let list_out = GraphListTool
-        .call(GraphListArgs { for_tag: Some("research".into()) }, cx.clone())
+        .call(
+            GraphListArgs {
+                for_tag: Some("research".into()),
+            },
+            cx.clone(),
+        )
         .await
         .unwrap();
     assert!(!list_out.is_error, "{}", list_out.content);
@@ -915,7 +954,13 @@ async fn graph_tools_list_get_and_draft_round_trip() {
 
     // graph_get
     let get_out = GraphGetTool
-        .call(GraphGetArgs { name: "simple".into(), version: None }, cx.clone())
+        .call(
+            GraphGetArgs {
+                name: "simple".into(),
+                version: None,
+            },
+            cx.clone(),
+        )
         .await
         .unwrap();
     assert!(!get_out.is_error, "{}", get_out.content);

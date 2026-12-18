@@ -57,7 +57,9 @@ static JOURNAL_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLo
 
 fn lock_for_path(path: &Path) -> Arc<Mutex<()>> {
     let map = JOURNAL_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     Arc::clone(
         guard
             .entry(path.to_path_buf())

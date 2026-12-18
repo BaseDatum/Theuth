@@ -349,7 +349,10 @@ fn run_file_text(kind: ShellKind, req: &ExecuteRequest) -> String {
         } else {
             out.push_str(&format!("cd -- {}\n", platform::shell::single_quote(&cwd)));
             for (k, v) in &req.env {
-                out.push_str(&format!("export {k}={}\n", platform::shell::single_quote(v)));
+                out.push_str(&format!(
+                    "export {k}={}\n",
+                    platform::shell::single_quote(v)
+                ));
             }
         }
     }
@@ -1251,7 +1254,13 @@ mod tests {
         assert!(shared.run.lock().is_none());
         let ev = events.recv().await;
         assert!(
-            matches!(ev, Some(KernelEvent::Finished { kernel_died: true, .. })),
+            matches!(
+                ev,
+                Some(KernelEvent::Finished {
+                    kernel_died: true,
+                    ..
+                })
+            ),
             "{ev:?}"
         );
     }

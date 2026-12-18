@@ -29,11 +29,16 @@ pub fn parse(text: &str, max_blocks: usize) -> (Vec<Block>, Vec<String>) {
     let mut lines = text.lines().enumerate();
     while let Some((n, line)) = lines.next() {
         let line = line.trim();
-        let Some(label) = line.strip_prefix("-----BEGIN ").and_then(|r| r.strip_suffix("-----")) else {
+        let Some(label) = line
+            .strip_prefix("-----BEGIN ")
+            .and_then(|r| r.strip_suffix("-----"))
+        else {
             continue;
         };
         if blocks.len() >= max_blocks {
-            errors.push(format!("more than {max_blocks} PEM blocks; the rest were skipped"));
+            errors.push(format!(
+                "more than {max_blocks} PEM blocks; the rest were skipped"
+            ));
             break;
         }
         let end = format!("-----END {label}-----");
@@ -64,7 +69,12 @@ pub fn parse(text: &str, max_blocks: usize) -> (Vec<Block>, Vec<String>) {
             break;
         }
         match base64::engine::general_purpose::STANDARD.decode(body.as_bytes()) {
-            Ok(der) => blocks.push(Block { label: label.to_string(), headers, der, line: n + 1 }),
+            Ok(der) => blocks.push(Block {
+                label: label.to_string(),
+                headers,
+                der,
+                line: n + 1,
+            }),
             Err(e) => errors.push(format!("line {}: {label}: bad base64 ({e})", n + 1)),
         }
     }

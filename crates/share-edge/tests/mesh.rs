@@ -19,8 +19,8 @@ use share_proto::version::client_agent;
 use share_proto::{
     CertChain, CsrQuery, Delegation, ErrorBody, ErrorCode, Hello, MeshStatus, NameAvailability,
     NameReleased, NameRequest, NamesStatus, NamesStatusRequest, PublicKey, Rekey, RekeyAccepted,
-    RekeyConflict, RevokeRequest, RouteEntry, RoutesPut, StopAll, TransferAccepted, TransferRequest,
-    Welcome, names, paths, rekey_conflict,
+    RekeyConflict, RevokeRequest, RouteEntry, RoutesPut, StopAll, TransferAccepted,
+    TransferRequest, Welcome, names, paths, rekey_conflict,
 };
 
 const D: &str = "tun.zip";
@@ -45,7 +45,8 @@ fn now_ms() -> u64 {
 }
 
 fn err(body: &[u8]) -> ErrorBody {
-    serde_json::from_slice(body).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(body)))
+    serde_json::from_slice(body)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(body)))
 }
 
 fn host(label: Option<&str>, name: &str) -> String {
@@ -119,7 +120,14 @@ impl Rig {
     }
 
     fn signed_rekey(&self, old: &SecretKey, new: &SecretKey, revoke: Vec<PublicKey>) -> Vec<u8> {
-        let r = Rekey::new(D, self.edge_id(), old.public(), new.public(), revoke, now_ms());
+        let r = Rekey::new(
+            D,
+            self.edge_id(),
+            old.public(),
+            new.public(),
+            revoke,
+            now_ms(),
+        );
         serde_json::to_vec(&r.sign(old, new).unwrap()).unwrap()
     }
 
@@ -155,7 +163,14 @@ impl Eng {
     }
 
     async fn hello(&self, rig: &Rig, mesh: &SecretKey) -> (u16, Vec<u8>) {
-        let d = Delegation::new(D, rig.edge_id(), mesh.public(), self.key.public(), now_ms(), now_ms());
+        let d = Delegation::new(
+            D,
+            rig.edge_id(),
+            mesh.public(),
+            self.key.public(),
+            now_ms(),
+            now_ms(),
+        );
         let hello = Hello {
             v: 1,
             delegation: d.sign(mesh).unwrap(),
@@ -208,28 +223,57 @@ async fn names_status_reads_the_names_without_attaching() {
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
     let s: NamesStatus = serde_json::from_slice(&body).unwrap();
     assert_eq!(s.mesh, m.public());
-    assert_eq!(s.names.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["sky"]);
+    assert_eq!(
+        s.names.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
+        ["sky"]
+    );
     assert_eq!(a.mesh().await.engines.len(), engines, "no engine recorded");
-    assert_eq!(rig.run.edge.mesh_tunnels(&m.public()).len(), 1, "no tunnel attached");
+    assert_eq!(
+        rig.run.edge.mesh_tunnels(&m.public()).len(),
+        1,
+        "no tunnel attached"
+    );
     assert!(rig.run.edge.tunnels.get(&kb.public()).is_none());
     let (_, body) = b.call("GET", paths::MESH, None).await;
-    assert_eq!(err(&body).code, ErrorCode::HelloRequired, "the connection has no session");
+    assert_eq!(
+        err(&body).code,
+        ErrorCode::HelloRequired,
+        "the connection has no session"
+    );
 
     let (status, body) = b.names_status(&rig, &m, gone.public()).await;
-    assert_eq!((status, err(&body).code), (403, ErrorCode::BadDelegation), "a delegation for another key");
+    assert_eq!(
+        (status, err(&body).code),
+        (403, ErrorCode::BadDelegation),
+        "a delegation for another key"
+    );
 
-    let req = RevokeRequest { engines: vec![gone.public()] };
+    let req = RevokeRequest {
+        engines: vec![gone.public()],
+    };
     assert_eq!(a.send("POST", paths::MESH_REVOKE, &req).await.0, 200);
-    let (_, body) = rig.dial(&gone).await.names_status(&rig, &m, gone.public()).await;
+    let (_, body) = rig
+        .dial(&gone)
+        .await
+        .names_status(&rig, &m, gone.public())
+        .await;
     assert_eq!(err(&body).code, ErrorCode::Revoked);
 
     let ban = AdminRequest {
         id: 1,
-        command: AdminCommand::Ban { kind: BanKind::Mesh, value: m.public().to_string(), reason: "test".into() },
+        command: AdminCommand::Ban {
+            kind: BanKind::Mesh,
+            value: m.public().to_string(),
+            reason: "test".into(),
+        },
         reference: None,
     };
     assert!(share_edge::admin::handle(&rig.run.edge, ban).await.ok);
-    let (_, body) = rig.dial(&kb).await.names_status(&rig, &m, kb.public()).await;
+    let (_, body) = rig
+        .dial(&kb)
+        .await
+        .names_status(&rig, &m, kb.public())
+        .await;
     assert_eq!(err(&body).code, ErrorCode::Banned);
 }
 
@@ -249,7 +293,11 @@ async fn reserved_names_cooldown_and_online_transfer() {
         name: names::random_name([1, 2, 3, 4, 5, 6]),
     };
     let (status, body) = a.send("POST", paths::NAMES, &random).await;
-    assert_eq!((status, err(&body).code), (403, ErrorCode::Quota), "random while a reserved one is held");
+    assert_eq!(
+        (status, err(&body).code),
+        (403, ErrorCode::Quota),
+        "random while a reserved one is held"
+    );
 
     let (status, body) = b.call("PUT", &paths::name("sky"), None).await;
     assert_eq!((status, err(&body).code), (409, ErrorCode::NameTaken));
@@ -259,20 +307,42 @@ async fn reserved_names_cooldown_and_online_transfer() {
 
     // `a` serves the name, then offers it to `b`; only the holder may offer, never to itself.
     let h = host(None, "sky");
-    assert_eq!(a.send("PUT", paths::ROUTES, &routes(std::slice::from_ref(&h))).await.0, 204);
-    let offer = TransferRequest { to_mesh: mb.public() };
-    let to_a = TransferRequest { to_mesh: ma.public() };
+    assert_eq!(
+        a.send("PUT", paths::ROUTES, &routes(std::slice::from_ref(&h)))
+            .await
+            .0,
+        204
+    );
+    let offer = TransferRequest {
+        to_mesh: mb.public(),
+    };
+    let to_a = TransferRequest {
+        to_mesh: ma.public(),
+    };
     let (status, body) = b.send("POST", &paths::name_transfer("sky"), &to_a).await;
     assert_eq!((status, err(&body).code), (403, ErrorCode::NotOwner));
-    let self_offer = TransferRequest { to_mesh: ma.public() };
-    assert_eq!(a.send("POST", &paths::name_transfer("sky"), &self_offer).await.0, 400);
+    let self_offer = TransferRequest {
+        to_mesh: ma.public(),
+    };
+    assert_eq!(
+        a.send("POST", &paths::name_transfer("sky"), &self_offer)
+            .await
+            .0,
+        400
+    );
     let (status, body) = a.send("POST", &paths::name_transfer("sky"), &offer).await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
-    let until = serde_json::from_slice::<TransferAccepted>(&body).unwrap().transfer_until_ms;
+    let until = serde_json::from_slice::<TransferAccepted>(&body)
+        .unwrap()
+        .transfer_until_ms;
     let week = share_proto::limits::TRANSFER_TTL_MS;
     assert!(until > now_ms() + week - 60_000 && until <= now_ms() + week);
     let (_, body) = b.call("GET", &paths::name("sky"), None).await;
-    assert!(serde_json::from_slice::<NameAvailability>(&body).unwrap().available);
+    assert!(
+        serde_json::from_slice::<NameAvailability>(&body)
+            .unwrap()
+            .available
+    );
     // The pending offer shows in the giver's welcome.
     let (_, body) = a.hello(&rig, &ma).await;
     let w: Welcome = serde_json::from_slice(&body).unwrap();
@@ -282,9 +352,16 @@ async fn reserved_names_cooldown_and_online_transfer() {
     // The receiver claims with the plain PUT: no cooldown, `a`'s route goes, `a` no longer holds it.
     assert_eq!(b.call("PUT", &paths::name("sky"), None).await.0, 200);
     assert_eq!(rig.route_of(&h), None);
-    let (status, body) = a.send("PUT", paths::ROUTES, &routes(std::slice::from_ref(&h))).await;
+    let (status, body) = a
+        .send("PUT", paths::ROUTES, &routes(std::slice::from_ref(&h)))
+        .await;
     assert_eq!((status, err(&body).code), (403, ErrorCode::NotOwner));
-    assert_eq!(b.send("PUT", paths::ROUTES, &routes(std::slice::from_ref(&h))).await.0, 204);
+    assert_eq!(
+        b.send("PUT", paths::ROUTES, &routes(std::slice::from_ref(&h)))
+            .await
+            .0,
+        204
+    );
     assert_eq!(rig.route_of(&h), Some(kb.public()));
     // `a` holds nothing now: its quota is free again.
     assert_eq!(a.call("PUT", &paths::name("fog"), None).await.0, 200);
@@ -297,10 +374,16 @@ async fn reserved_names_cooldown_and_online_transfer() {
     assert_eq!(a.call("DELETE", &paths::name("fog"), None).await.0, 200);
     let (status, body) = a.call("PUT", &paths::name("sky"), None).await;
     let e = err(&body);
-    assert_eq!((status, e.code, e.reclaim_after_ms), (409, ErrorCode::Cooldown, Some(rel.reclaim_after_ms)));
+    assert_eq!(
+        (status, e.code, e.reclaim_after_ms),
+        (409, ErrorCode::Cooldown, Some(rel.reclaim_after_ms))
+    );
     let (_, body) = a.call("GET", &paths::name("sky"), None).await;
     let av: NameAvailability = serde_json::from_slice(&body).unwrap();
-    assert_eq!((av.reason.as_deref(), av.reclaim_after_ms), (Some("cooldown"), Some(rel.reclaim_after_ms)));
+    assert_eq!(
+        (av.reason.as_deref(), av.reclaim_after_ms),
+        (Some("cooldown"), Some(rel.reclaim_after_ms))
+    );
     assert_eq!(b.call("PUT", &paths::name("sky"), None).await.0, 200);
 }
 
@@ -318,21 +401,56 @@ async fn three_engine_family() {
     let (e3, _) = rig.attach(&k3, &m).await;
     assert_eq!(e1.call("PUT", &paths::name("sky"), None).await.0, 200);
 
-    let (bare, app, docs) = (host(None, "sky"), host(Some("app"), "sky"), host(Some("docs"), "sky"));
-    assert_eq!(e1.send("PUT", paths::ROUTES, &routes(&[bare.clone(), app.clone()])).await.0, 204);
-    assert_eq!(e2.send("PUT", paths::ROUTES, &routes(std::slice::from_ref(&docs))).await.0, 204);
-    let (status, body) = e2.send("PUT", paths::ROUTES, &routes(&[docs.clone(), app.clone()])).await;
+    let (bare, app, docs) = (
+        host(None, "sky"),
+        host(Some("app"), "sky"),
+        host(Some("docs"), "sky"),
+    );
+    assert_eq!(
+        e1.send("PUT", paths::ROUTES, &routes(&[bare.clone(), app.clone()]))
+            .await
+            .0,
+        204
+    );
+    assert_eq!(
+        e2.send("PUT", paths::ROUTES, &routes(std::slice::from_ref(&docs)))
+            .await
+            .0,
+        204
+    );
+    let (status, body) = e2
+        .send("PUT", paths::ROUTES, &routes(&[docs.clone(), app.clone()]))
+        .await;
     let e = err(&body);
     assert_eq!((status, e.code), (409, ErrorCode::RouteConflict));
-    assert_eq!(e.conflicts, vec![RouteEntry { host: app.clone(), engine: k1.public() }]);
-    assert_eq!(rig.route_of(&docs), Some(k2.public()), "nothing applied on a conflict");
+    assert_eq!(
+        e.conflicts,
+        vec![RouteEntry {
+            host: app.clone(),
+            engine: k1.public()
+        }]
+    );
+    assert_eq!(
+        rig.route_of(&docs),
+        Some(k2.public()),
+        "nothing applied on a conflict"
+    );
 
     let ms = e3.mesh().await;
     assert_eq!(ms.mesh, m.public());
     let mut want = vec![
-        RouteEntry { host: app.clone(), engine: k1.public() },
-        RouteEntry { host: docs.clone(), engine: k2.public() },
-        RouteEntry { host: bare.clone(), engine: k1.public() },
+        RouteEntry {
+            host: app.clone(),
+            engine: k1.public(),
+        },
+        RouteEntry {
+            host: docs.clone(),
+            engine: k2.public(),
+        },
+        RouteEntry {
+            host: bare.clone(),
+            engine: k1.public(),
+        },
     ];
     want.sort_by(|a, b| a.host.cmp(&b.host));
     assert_eq!(ms.routes, want);
@@ -347,7 +465,9 @@ async fn three_engine_family() {
     // Stop all from the third: every tunnel of the mesh closes, every route goes.
     let (status, body) = e3.call("POST", paths::MESH_STOP, None).await;
     assert_eq!(status, 200);
-    let stop = serde_json::from_slice::<StopAll>(&body).unwrap().stop_all_ms;
+    let stop = serde_json::from_slice::<StopAll>(&body)
+        .unwrap()
+        .stop_all_ms;
     for e in [&e1, &e2, &e3] {
         assert!(e.closed().await);
     }
@@ -369,13 +489,27 @@ async fn three_engine_family() {
 
     // Removal of e2 whose vault rotation fails: the hub revokes now; no rekey follows yet.
     let (e2, _) = rig.attach(&k2, &m).await;
-    assert_eq!(e2.send("PUT", paths::ROUTES, &routes(std::slice::from_ref(&docs))).await.0, 204);
+    assert_eq!(
+        e2.send("PUT", paths::ROUTES, &routes(std::slice::from_ref(&docs)))
+            .await
+            .0,
+        204
+    );
     let (hub, _) = rig.attach(&k3, &m).await;
-    let req = RevokeRequest { engines: vec![k2.public()] };
+    let req = RevokeRequest {
+        engines: vec![k2.public()],
+    };
     assert_eq!(hub.send("POST", paths::MESH_REVOKE, &req).await.0, 200);
-    assert!(e2.closed().await, "the removed engine's tunnel closes at once");
+    assert!(
+        e2.closed().await,
+        "the removed engine's tunnel closes at once"
+    );
     assert_eq!(rig.route_of(&docs), None);
-    assert_eq!(rig.route_of(&bare), Some(k1.public()), "other engines keep serving");
+    assert_eq!(
+        rig.route_of(&bare),
+        Some(k1.public()),
+        "other engines keep serving"
+    );
     drop(e2);
     let e2 = rig.dial(&k2).await;
     let (status, body) = e2.hello(&rig, &m).await;
@@ -386,22 +520,38 @@ async fn three_engine_family() {
 
     // The vault finally rotates: the hub (no shares of its own) rekeys m → m2, revoking e2.
     let (status, body) = hub
-        .call("POST", paths::MESH_REKEY, Some(rig.signed_rekey(&m, &m2, vec![k2.public()])))
+        .call(
+            "POST",
+            paths::MESH_REKEY,
+            Some(rig.signed_rekey(&m, &m2, vec![k2.public()])),
+        )
         .await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
-    assert_eq!(serde_json::from_slice::<RekeyAccepted>(&body).unwrap().mesh, m2.public());
-    assert!(e1.closed().await && hub.closed().await, "kill {{mesh_rekeyed}} closes every tunnel of m");
+    assert_eq!(
+        serde_json::from_slice::<RekeyAccepted>(&body).unwrap().mesh,
+        m2.public()
+    );
+    assert!(
+        e1.closed().await && hub.closed().await,
+        "kill {{mesh_rekeyed}} closes every tunnel of m"
+    );
     assert_eq!(rig.route_of(&bare), None);
     drop((e1, hub));
 
     let e1 = rig.dial(&k1).await;
     let (status, body) = e1.hello(&rig, &m).await;
     let e = err(&body);
-    assert_eq!((status, e.code, e.to), (409, ErrorCode::MeshRekeyed, Some(m2.public())));
+    assert_eq!(
+        (status, e.code, e.to),
+        (409, ErrorCode::MeshRekeyed, Some(m2.public()))
+    );
     let (status, body) = e1.hello(&rig, &m2).await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
     let w: Welcome = serde_json::from_slice(&body).unwrap();
-    assert_eq!(w.names.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["sky"]);
+    assert_eq!(
+        w.names.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
+        ["sky"]
+    );
     assert_eq!(w.revoked, vec![k2.public()]);
     assert_eq!(w.stop_all_ms, Some(stop), "Stop all moves with the mesh");
     let e2 = rig.dial(&k2).await;
@@ -411,7 +561,10 @@ async fn three_engine_family() {
     assert_eq!(ms.mesh, m2.public());
     assert_eq!(ms.revoked, vec![k2.public()]);
     assert_eq!(ms.rekeys.len(), 1);
-    assert_eq!((ms.rekeys[0].old, ms.rekeys[0].new), (m.public(), m2.public()));
+    assert_eq!(
+        (ms.rekeys[0].old, ms.rekeys[0].new),
+        (m.public(), m2.public())
+    );
     let mut put = routes(std::slice::from_ref(&bare));
     put.published_ms.insert(bare.clone(), now_ms());
     assert_eq!(e1.send("PUT", paths::ROUTES, &put).await.0, 204);
@@ -429,12 +582,25 @@ async fn two_machines_publish_a_first_name_in_one_sync_gap() {
     let (e1, _) = rig.attach(&k1, &m).await;
     let (e2, _) = rig.attach(&k2, &m).await;
 
-    let r1 = NameRequest { name: names::random_name([1, 1, 1, 1, 1, 1]) };
-    let r2 = NameRequest { name: names::random_name([2, 2, 2, 2, 2, 2]) };
-    let (a, b) = tokio::join!(e1.send("POST", paths::NAMES, &r1), e2.send("POST", paths::NAMES, &r2));
+    let r1 = NameRequest {
+        name: names::random_name([1, 1, 1, 1, 1, 1]),
+    };
+    let r2 = NameRequest {
+        name: names::random_name([2, 2, 2, 2, 2, 2]),
+    };
+    let (a, b) = tokio::join!(
+        e1.send("POST", paths::NAMES, &r1),
+        e2.send("POST", paths::NAMES, &r2)
+    );
     let mut got = [a.0, b.0];
     got.sort_unstable();
-    assert_eq!(got, [201, 403], "{} {}", String::from_utf8_lossy(&a.1), String::from_utf8_lossy(&b.1));
+    assert_eq!(
+        got,
+        [201, 403],
+        "{} {}",
+        String::from_utf8_lossy(&a.1),
+        String::from_utf8_lossy(&b.1)
+    );
     let loser = if a.0 == 403 { &a.1 } else { &b.1 };
     assert_eq!(err(loser).code, ErrorCode::Quota);
 
@@ -449,11 +615,18 @@ async fn two_machines_publish_a_first_name_in_one_sync_gap() {
 
     let (c1, c2) = (csr(name), csr(name));
     let path = paths::name_csr(name, false);
-    let (a, b) = tokio::join!(e1.call("POST", &path, Some(c1.clone())), e2.call("POST", &path, Some(c2.clone())));
+    let (a, b) = tokio::join!(
+        e1.call("POST", &path, Some(c1.clone())),
+        e2.call("POST", &path, Some(c2.clone()))
+    );
     let (won, lost, by, body) = match (a.0, b.0) {
         (200 | 202, 409) => (&c1, &c2, &e2, &b.1),
         (409, 200 | 202) => (&c2, &c1, &e1, &a.1),
-        other => panic!("{other:?} {} {}", String::from_utf8_lossy(&a.1), String::from_utf8_lossy(&b.1)),
+        other => panic!(
+            "{other:?} {} {}",
+            String::from_utf8_lossy(&a.1),
+            String::from_utf8_lossy(&b.1)
+        ),
     };
     let e = err(body);
     assert_eq!(e.code, ErrorCode::CsrMismatch);
@@ -462,7 +635,13 @@ async fn two_machines_publish_a_first_name_in_one_sync_gap() {
 
     // Heal: the lease holder rotates to the settled key (here the loser's). While the first order is
     // `ordering` a rotation is `csr_mismatch` too; retry until accepted.
-    let rotate = paths::name_csr_query(name, &CsrQuery { rotate: true, compromised: false });
+    let rotate = paths::name_csr_query(
+        name,
+        &CsrQuery {
+            rotate: true,
+            compromised: false,
+        },
+    );
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
         let (status, body) = by.call("POST", &rotate, Some(lost.clone())).await;
@@ -470,7 +649,10 @@ async fn two_machines_publish_a_first_name_in_one_sync_gap() {
             break;
         }
         assert_eq!(err(&body).code, ErrorCode::CsrMismatch);
-        assert!(tokio::time::Instant::now() < deadline, "rotation never accepted");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "rotation never accepted"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     loop {
@@ -481,7 +663,10 @@ async fn two_machines_publish_a_first_name_in_one_sync_gap() {
                 break;
             }
         }
-        assert!(tokio::time::Instant::now() < deadline, "healed certificate never issued");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "healed certificate never issued"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -499,14 +684,20 @@ async fn rekey_races_first_valid_wins_and_the_chain_heals() {
     assert_eq!(o.call("PUT", &paths::name("sky"), None).await.0, 200);
 
     // The thief, still delegated under k, revokes the owner's engine.
-    let req = RevokeRequest { engines: vec![owner.public()] };
+    let req = RevokeRequest {
+        engines: vec![owner.public()],
+    };
     assert_eq!(t.send("POST", paths::MESH_REVOKE, &req).await.0, 200);
     assert!(o.closed().await);
 
     // Partition: holder 1 settled `a` and rekeys k → a (revoking the thief).
     let (hub1, _) = rig.attach(&h1, &k).await;
     let (status, body) = hub1
-        .call("POST", paths::MESH_REKEY, Some(rig.signed_rekey(&k, &a, vec![thief.public()])))
+        .call(
+            "POST",
+            paths::MESH_REKEY,
+            Some(rig.signed_rekey(&k, &a, vec![thief.public()])),
+        )
         .await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
     assert!(t.closed().await);
@@ -514,32 +705,63 @@ async fn rekey_races_first_valid_wins_and_the_chain_heals() {
     // Heal: the vault settled on `b`. Holder 2 (stash: k) sends k → b without a hello.
     let hub2 = rig.dial(&h2).await;
     let (status, body) = hub2
-        .call("POST", paths::MESH_REKEY, Some(rig.signed_rekey(&k, &b, vec![thief.public()])))
+        .call(
+            "POST",
+            paths::MESH_REKEY,
+            Some(rig.signed_rekey(&k, &b, vec![thief.public()])),
+        )
         .await;
     let e = err(&body);
-    assert_eq!((status, e.code, e.to), (409, ErrorCode::MeshRekeyed, Some(a.public())));
-    assert_eq!(rekey_conflict(&a.public(), &b.public(), &[k.public()]), RekeyConflict::Contested);
+    assert_eq!(
+        (status, e.code, e.to),
+        (409, ErrorCode::MeshRekeyed, Some(a.public()))
+    );
+    assert_eq!(
+        rekey_conflict(&a.public(), &b.public(), &[k.public()]),
+        RekeyConflict::Contested
+    );
     // Holder 1's stash holds `a`: the heal rule chains a → b.
     let from = match rekey_conflict(&a.public(), &b.public(), &[k.public(), a.public()]) {
         RekeyConflict::Chain { from } => from,
         other => panic!("{other:?}"),
     };
-    let chained = Rekey::new(D, rig.edge_id(), k.public(), b.public(), vec![thief.public()], now_ms()).chain(from);
+    let chained = Rekey::new(
+        D,
+        rig.edge_id(),
+        k.public(),
+        b.public(),
+        vec![thief.public()],
+        now_ms(),
+    )
+    .chain(from);
     let hub1 = rig.dial(&h1).await;
     let body = serde_json::to_vec(&chained.sign(&a, &b).unwrap()).unwrap();
     let (status, body) = hub1.call("POST", paths::MESH_REKEY, Some(body)).await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
-    assert_eq!(serde_json::from_slice::<RekeyAccepted>(&body).unwrap().mesh, b.public());
+    assert_eq!(
+        serde_json::from_slice::<RekeyAccepted>(&body).unwrap().mesh,
+        b.public()
+    );
     // Holder 2's retry: `to` is now its settled key.
     let (status, body) = hub2
-        .call("POST", paths::MESH_REKEY, Some(rig.signed_rekey(&k, &b, vec![thief.public()])))
+        .call(
+            "POST",
+            paths::MESH_REKEY,
+            Some(rig.signed_rekey(&k, &b, vec![thief.public()])),
+        )
         .await;
     assert_eq!((status, err(&body).to), (409, Some(b.public())));
-    assert_eq!(rekey_conflict(&b.public(), &b.public(), &[k.public()]), RekeyConflict::Confirming);
+    assert_eq!(
+        rekey_conflict(&b.public(), &b.public(), &[k.public()]),
+        RekeyConflict::Confirming
+    );
 
     // The owner is back (the thief's revoke did not survive), the thief is out, the names moved.
     let (o, w) = rig.attach(&owner, &b).await;
-    assert_eq!(w.names.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["sky"]);
+    assert_eq!(
+        w.names.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
+        ["sky"]
+    );
     assert_eq!(w.revoked, vec![thief.public()]);
     let t = rig.dial(&thief).await;
     let (status, body) = t.hello(&rig, &b).await;
@@ -547,9 +769,16 @@ async fn rekey_races_first_valid_wins_and_the_chain_heals() {
     let ms = o.mesh().await;
     assert_eq!(ms.mesh, b.public());
     let hist: Vec<(PublicKey, PublicKey)> = ms.rekeys.iter().map(|r| (r.old, r.new)).collect();
-    assert_eq!(hist, vec![(k.public(), a.public()), (a.public(), b.public())]);
+    assert_eq!(
+        hist,
+        vec![(k.public(), a.public()), (a.public(), b.public())]
+    );
     let (status, body) = t.hello(&rig, &k).await;
-    assert_eq!((status, err(&body).to), (409, Some(b.public())), "the end of the chain");
+    assert_eq!(
+        (status, err(&body).to),
+        (409, Some(b.public())),
+        "the end of the chain"
+    );
 
     // Refusals: a forged new-key signature; an unknown old mesh; a `new` that already holds names.
     let mut forged = Rekey::new(D, rig.edge_id(), b.public(), a.public(), vec![], now_ms())
@@ -560,13 +789,21 @@ async fn rekey_races_first_valid_wins_and_the_chain_heals() {
     assert_eq!((status, err(&body).code), (403, ErrorCode::BadSignature));
     let [stranger, fresh] = keys();
     let (status, _) = o
-        .call("POST", paths::MESH_REKEY, Some(rig.signed_rekey(&stranger, &fresh, vec![])))
+        .call(
+            "POST",
+            paths::MESH_REKEY,
+            Some(rig.signed_rekey(&stranger, &fresh, vec![])),
+        )
         .await;
     assert_eq!(status, 404);
     let [other, other_engine] = keys();
     let (x, _) = rig.attach(&other_engine, &other).await;
     let (status, body) = x
-        .call("POST", paths::MESH_REKEY, Some(rig.signed_rekey(&other, &b, vec![])))
+        .call(
+            "POST",
+            paths::MESH_REKEY,
+            Some(rig.signed_rekey(&other, &b, vec![])),
+        )
         .await;
     assert_eq!((status, err(&body).code), (400, ErrorCode::Invalid));
 }
@@ -585,22 +822,52 @@ async fn a_banned_name_is_not_held_and_a_stale_route_is_evicted() {
     let tb = rig.run.edge.tunnels.get(&kb.public()).unwrap().clone();
     rig.run.edge.routes.insert(
         h.clone(),
-        share_edge::state::Route { name: "sky".into(), mesh: mb.public(), tunnel: tb, stats: Default::default() },
+        share_edge::state::Route {
+            name: "sky".into(),
+            mesh: mb.public(),
+            tunnel: tb,
+            stats: Default::default(),
+        },
     );
-    assert_eq!(a.send("PUT", paths::ROUTES, &routes(std::slice::from_ref(&h))).await.0, 204);
-    assert_eq!(rig.route_of(&h), Some(ka.public()), "stale route of another mesh evicted");
+    assert_eq!(
+        a.send("PUT", paths::ROUTES, &routes(std::slice::from_ref(&h)))
+            .await
+            .0,
+        204
+    );
+    assert_eq!(
+        rig.route_of(&h),
+        Some(ka.public()),
+        "stale route of another mesh evicted"
+    );
 
     let ban = |value: &str| AdminRequest {
         id: 1,
-        command: AdminCommand::Ban { kind: BanKind::Name, value: value.into(), reason: "test".into() },
+        command: AdminCommand::Ban {
+            kind: BanKind::Name,
+            value: value.into(),
+            reason: "test".into(),
+        },
         reference: None,
     };
-    assert!(!share_edge::admin::handle(&rig.run.edge, ban("Not A Label")).await.ok);
-    assert!(share_edge::admin::handle(&rig.run.edge, ban("sky")).await.ok);
+    assert!(
+        !share_edge::admin::handle(&rig.run.edge, ban("Not A Label"))
+            .await
+            .ok
+    );
+    assert!(
+        share_edge::admin::handle(&rig.run.edge, ban("sky"))
+            .await
+            .ok
+    );
     assert_eq!(rig.route_of(&h), None, "ban drops the live route");
-    let (status, body) = a.send("PUT", paths::ROUTES, &routes(std::slice::from_ref(&h))).await;
+    let (status, body) = a
+        .send("PUT", paths::ROUTES, &routes(std::slice::from_ref(&h)))
+        .await;
     assert_eq!((status, err(&body).code), (403, ErrorCode::NotOwner));
-    let (status, body) = a.call("POST", &paths::name_csr("sky", false), Some(csr("sky"))).await;
+    let (status, body) = a
+        .call("POST", &paths::name_csr("sky", false), Some(csr("sky")))
+        .await;
     assert_eq!(err(&body).code, ErrorCode::Banned, "{status}");
     let (_a2, w) = rig.attach(&ka, &ma).await;
     assert!(w.names.is_empty(), "a banned name is not in welcome.names");
@@ -613,7 +880,9 @@ async fn an_engine_revoked_before_its_first_hello_cannot_attach() {
     let rig = Rig::new().await;
     let [m, ka, lost] = keys();
     let (a, _) = rig.attach(&ka, &m).await;
-    let req = RevokeRequest { engines: vec![lost.public()] };
+    let req = RevokeRequest {
+        engines: vec![lost.public()],
+    };
     let (status, body) = a.send("POST", paths::MESH_REVOKE, &req).await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
     let r: share_proto::RevokeResult = serde_json::from_slice(&body).unwrap();
@@ -631,25 +900,45 @@ async fn a_revocation_is_pruned_only_after_a_rekey() {
     let [m, m2, ka, gone] = keys();
     let edge = &rig.run.edge;
     let (a, _) = rig.attach(&ka, &m).await;
-    let req = RevokeRequest { engines: vec![gone.public()] };
+    let req = RevokeRequest {
+        engines: vec![gone.public()],
+    };
     assert_eq!(a.send("POST", paths::MESH_REVOKE, &req).await.0, 200);
     let later = now_ms() + 30 * 3_600_000;
     share_edge::queue::housekeeping(edge, later).await.unwrap();
-    assert!(edge.store.revoked(&m.public().to_string(), &gone.public().to_string()).await.unwrap().is_some());
+    assert!(
+        edge.store
+            .revoked(&m.public().to_string(), &gone.public().to_string())
+            .await
+            .unwrap()
+            .is_some()
+    );
     let (status, body) = rig.dial(&gone).await.hello(&rig, &m).await;
     assert_eq!((status, err(&body).code), (403, ErrorCode::Revoked));
 
     let (status, body) = a
-        .call("POST", paths::MESH_REKEY, Some(rig.signed_rekey(&m, &m2, vec![gone.public()])))
+        .call(
+            "POST",
+            paths::MESH_REKEY,
+            Some(rig.signed_rekey(&m, &m2, vec![gone.public()])),
+        )
         .await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
     share_edge::queue::housekeeping(edge, later).await.unwrap();
     for mesh in [&m, &m2] {
-        let row = edge.store.revoked(&mesh.public().to_string(), &gone.public().to_string()).await.unwrap();
+        let row = edge
+            .store
+            .revoked(&mesh.public().to_string(), &gone.public().to_string())
+            .await
+            .unwrap();
         assert!(row.is_none(), "pruned after the rekey");
     }
     let (status, body) = rig.dial(&gone).await.hello(&rig, &m).await;
-    assert_eq!((status, err(&body).code), (409, ErrorCode::MeshRekeyed), "the old key is dead");
+    assert_eq!(
+        (status, err(&body).code),
+        (409, ErrorCode::MeshRekeyed),
+        "the old key is dead"
+    );
 }
 
 /// FIX5-EDGE R3: the eviction re-reads the owner. A route of another mesh on a name this mesh no longer holds
@@ -675,21 +964,40 @@ async fn a_stale_route_is_evicted_only_while_the_name_is_held() {
 
     // Held by `ma`: `mb`'s route is evicted.
     edge.routes.insert(h.clone(), route());
-    let gone = share_edge::control::evict_stale_routes(edge, D, &ma.public(), &wanted).await.unwrap();
+    let gone = share_edge::control::evict_stale_routes(edge, D, &ma.public(), &wanted)
+        .await
+        .unwrap();
     assert_eq!(gone, vec![h.clone()]);
     assert_eq!(rig.route_of(&h), None);
 
     // `ma` no longer holds `sky`: `mb`'s route survives.
-    edge.store.release(D, "sky", &ma_s, now_ms(), 0).await.unwrap();
+    edge.store
+        .release(D, "sky", &ma_s, now_ms(), 0)
+        .await
+        .unwrap();
     edge.routes.insert(h.clone(), route());
-    let gone = share_edge::control::evict_stale_routes(edge, D, &ma.public(), &wanted).await.unwrap();
+    let gone = share_edge::control::evict_stale_routes(edge, D, &ma.public(), &wanted)
+        .await
+        .unwrap();
     assert!(gone.is_empty());
     assert_eq!(rig.route_of(&h), Some(kb.public()));
     // Held by `mb` now: still nothing for `ma` to evict.
     let at = i64::try_from(now_ms() + 1_000).unwrap();
-    let n = share_edge::store::NewName { domain: D, name: "sky", kind: "reserved", owner: &mb_s, now_ms: at, net: "n" };
-    assert_eq!(edge.store.claim(n, 3).await.unwrap(), share_edge::store::Claimed::Granted);
-    let gone = share_edge::control::evict_stale_routes(edge, D, &ma.public(), &wanted).await.unwrap();
+    let n = share_edge::store::NewName {
+        domain: D,
+        name: "sky",
+        kind: "reserved",
+        owner: &mb_s,
+        now_ms: at,
+        net: "n",
+    };
+    assert_eq!(
+        edge.store.claim(n, 3).await.unwrap(),
+        share_edge::store::Claimed::Granted
+    );
+    let gone = share_edge::control::evict_stale_routes(edge, D, &ma.public(), &wanted)
+        .await
+        .unwrap();
     assert!(gone.is_empty());
     assert_eq!(rig.route_of(&h), Some(kb.public()));
 }
@@ -797,7 +1105,9 @@ async fn pq_hybrid_pinning_anti_downgrade_and_rekey() {
     );
 
     // 5. Anti-key-swap: v2 hello with a different ML-DSA-65 key is REJECTED (403 bad_delegation).
-    let (status, body) = e2.send("POST", paths::HELLO, &hello_v2(&e2, &m1, &pq_other)).await;
+    let (status, body) = e2
+        .send("POST", paths::HELLO, &hello_v2(&e2, &m1, &pq_other))
+        .await;
     assert_eq!(
         (status, err(&body).code),
         (403, ErrorCode::BadDelegation),
@@ -805,7 +1115,9 @@ async fn pq_hybrid_pinning_anti_downgrade_and_rekey() {
     );
 
     // 6. Matching v2 hello succeeds.
-    let (status, body) = e2.send("POST", paths::HELLO, &hello_v2(&e2, &m1, &pq1)).await;
+    let (status, body) = e2
+        .send("POST", paths::HELLO, &hello_v2(&e2, &m1, &pq1))
+        .await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
 
     // 7. Rekey anti-downgrade: v1 rekey against PQ-pinned mesh is REJECTED (403 bad_signature).
@@ -864,7 +1176,9 @@ async fn pq_hybrid_pinning_anti_downgrade_and_rekey() {
         (403, ErrorCode::BadDelegation),
         "v1 hello rejected on newly rekeyed PQ mesh"
     );
-    let (status, body) = e3.send("POST", paths::HELLO, &hello_v2(&e3, &m2, &pq2)).await;
+    let (status, body) = e3
+        .send("POST", paths::HELLO, &hello_v2(&e3, &m2, &pq2))
+        .await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
 }
 
@@ -894,7 +1208,14 @@ async fn attach_tx_enforces_mesh_pq_atomically_before_spending_invite() {
     // First attach pins `pq1`.
     assert_eq!(
         store
-            .attach_with_pq(&mesh, Some(&pq1), &k1.public().to_string(), "192.0.2.1", false, now)
+            .attach_with_pq(
+                &mesh,
+                Some(&pq1),
+                &k1.public().to_string(),
+                "192.0.2.1",
+                false,
+                now
+            )
             .await
             .unwrap(),
         AttachOutcome::Attached
@@ -920,7 +1241,10 @@ async fn attach_tx_enforces_mesh_pq_atomically_before_spending_invite() {
         "BadPqPin must not consume the invite"
     );
     assert!(
-        !store.engine_known(&mesh, &k2.public().to_string()).await.unwrap(),
+        !store
+            .engine_known(&mesh, &k2.public().to_string())
+            .await
+            .unwrap(),
         "BadPqPin must not record the engine"
     );
 
@@ -965,7 +1289,12 @@ async fn attach_tx_enforces_mesh_pq_atomically_before_spending_invite() {
         AttachOutcome::Attached
     );
     assert!(!store.invite_live(&invite_hash, now).await.unwrap());
-    assert!(store.engine_known(&mesh, &k2.public().to_string()).await.unwrap());
+    assert!(
+        store
+            .engine_known(&mesh, &k2.public().to_string())
+            .await
+            .unwrap()
+    );
 
     // Concurrent HTTP `/v1/hello` race for a fresh mesh with two different PQ keys:
     // exactly one pins and succeeds (200), the other fails with 403 bad_delegation.

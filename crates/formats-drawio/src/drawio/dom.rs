@@ -18,11 +18,17 @@ pub struct Element {
 
 impl Element {
     pub fn new(name: &str) -> Self {
-        Self { name: name.into(), ..Default::default() }
+        Self {
+            name: name.into(),
+            ..Default::default()
+        }
     }
 
     pub fn attr(&self, key: &str) -> Option<&str> {
-        self.attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+        self.attrs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
     }
 
     pub fn set_attr(&mut self, key: &str, value: &str) {
@@ -132,7 +138,11 @@ fn convert(node: roxmltree::Node) -> Element {
     let mut attrs = Vec::new();
     for ns in node.namespaces() {
         // Only namespaces declared on this element.
-        if node.parent_element().map(|p| p.namespaces().any(|q| q == ns)).unwrap_or(false) {
+        if node
+            .parent_element()
+            .map(|p| p.namespaces().any(|q| q == ns))
+            .unwrap_or(false)
+        {
             continue;
         }
         match ns.name() {
@@ -157,12 +167,21 @@ fn convert(node: roxmltree::Node) -> Element {
             children.push(Node::Text(t.to_string()));
         }
     }
-    Element { name, attrs, children }
+    Element {
+        name,
+        attrs,
+        children,
+    }
 }
 
 pub fn parse(xml: &str) -> Result<Element, FmtError> {
-    let opts = roxmltree::ParsingOptions { allow_dtd: true, nodes_limit: u32::MAX, ..Default::default() };
-    let doc = roxmltree::Document::parse_with_options(xml, opts).map_err(|e| FmtError::Parse(format!("xml: {e}")))?;
+    let opts = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        nodes_limit: u32::MAX,
+        ..Default::default()
+    };
+    let doc = roxmltree::Document::parse_with_options(xml, opts)
+        .map_err(|e| FmtError::Parse(format!("xml: {e}")))?;
     Ok(convert(doc.root_element()))
 }
 

@@ -213,7 +213,12 @@ impl Store {
     }
 
     /// Move a held name to `state` (no-op once released or banned).
-    pub async fn set_name_state(&self, domain: &str, name: &str, state: &str) -> anyhow::Result<()> {
+    pub async fn set_name_state(
+        &self,
+        domain: &str,
+        name: &str,
+        state: &str,
+    ) -> anyhow::Result<()> {
         sqlx::query(
             "UPDATE names SET state = ? WHERE domain = ? AND name = ?
              AND state IN ('allocated','queued','slotted','valid')",
@@ -274,19 +279,27 @@ impl Store {
 
     /// The ARI window of a name.
     pub async fn set_ari(&self, domain: &str, name: &str, ari: (u64, u64)) -> anyhow::Result<()> {
-        sqlx::query("UPDATE names SET ari_start_ms = ?, ari_end_ms = ? WHERE domain = ? AND name = ?")
-            .bind(ms(ari.0))
-            .bind(ms(ari.1))
-            .bind(domain)
-            .bind(name)
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE names SET ari_start_ms = ?, ari_end_ms = ? WHERE domain = ? AND name = ?",
+        )
+        .bind(ms(ari.0))
+        .bind(ms(ari.1))
+        .bind(domain)
+        .bind(name)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
     /// Move a name's chain (if any) to the durable revocation queue and forget it (ban, retire). The cooldown
     /// already used its `not_after_ms`, which stays.
-    pub async fn retire_chain(&self, domain: &str, name: &str, reason: &str, now_ms: u64) -> anyhow::Result<()> {
+    pub async fn retire_chain(
+        &self,
+        domain: &str,
+        name: &str,
+        reason: &str,
+        now_ms: u64,
+    ) -> anyhow::Result<()> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         move_chain_to_revocations(&mut tx, domain, name, reason, now_ms).await?;
         tx.commit().await?;
@@ -328,7 +341,11 @@ impl Store {
     }
 
     /// Every revocation of a name, oldest first.
-    pub async fn revocations(&self, domain: &str, name: &str) -> anyhow::Result<Vec<RevocationRow>> {
+    pub async fn revocations(
+        &self,
+        domain: &str,
+        name: &str,
+    ) -> anyhow::Result<Vec<RevocationRow>> {
         Ok(sqlx::query_as::<_, RevocationRow>(
             "SELECT id, name, chain_pem, reason, state, attempts, last_error FROM revocations
              WHERE domain = ? AND name = ? ORDER BY id",
@@ -409,7 +426,11 @@ impl Store {
 
     /// Lease the next due job: `queued` and due, or `ordering` with a lapsed lease (a crashed attempt); never a
     /// job of a name whose other job holds a live lease (one order per name at a time).
-    pub async fn lease_job(&self, now_ms: u64, lease_until_ms: u64) -> anyhow::Result<Option<JobRow>> {
+    pub async fn lease_job(
+        &self,
+        now_ms: u64,
+        lease_until_ms: u64,
+    ) -> anyhow::Result<Option<JobRow>> {
         let now = ms(now_ms);
         let mut tx = self.pool.begin().await?;
         let job = sqlx::query_as::<_, JobRow>(concat!(
@@ -442,13 +463,20 @@ impl Store {
     }
 
     /// End a job: `done`, `failed` or `dropped`.
-    pub async fn finish_job(&self, id: &str, state: &str, error: Option<&str>) -> anyhow::Result<()> {
-        sqlx::query("UPDATE cert_jobs SET state = ?, lease_until_ms = NULL, last_error = ? WHERE id = ?")
-            .bind(state)
-            .bind(error)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
+    pub async fn finish_job(
+        &self,
+        id: &str,
+        state: &str,
+        error: Option<&str>,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "UPDATE cert_jobs SET state = ?, lease_until_ms = NULL, last_error = ? WHERE id = ?",
+        )
+        .bind(state)
+        .bind(error)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -477,11 +505,13 @@ impl Store {
     /// `cert retry`: make a `queued` job due at `now_ms` with its attempt count reset (so the backoff and the
     /// `max_attempts` budget start over). False when the job is no longer queued.
     pub async fn retry_job(&self, id: &str, now_ms: u64) -> anyhow::Result<bool> {
-        let r = sqlx::query("UPDATE cert_jobs SET next_at_ms = ?, attempts = 0 WHERE id = ? AND state = 'queued'")
-            .bind(ms(now_ms))
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
+        let r = sqlx::query(
+            "UPDATE cert_jobs SET next_at_ms = ?, attempts = 0 WHERE id = ? AND state = 'queued'",
+        )
+        .bind(ms(now_ms))
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
         Ok(r.rows_affected() == 1)
     }
 
@@ -500,9 +530,11 @@ impl Store {
 
     /// At start (one runner per edge) every `ordering` lease belongs to a dead process.
     pub async fn reset_leases(&self) -> anyhow::Result<()> {
-        sqlx::query("UPDATE cert_jobs SET state = 'queued', lease_until_ms = NULL WHERE state = 'ordering'")
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE cert_jobs SET state = 'queued', lease_until_ms = NULL WHERE state = 'ordering'",
+        )
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -553,20 +585,24 @@ impl Store {
 
     /// The values the ledger holds for `host`/`rtype`: the only values the edge may delete there (FIX4-EDGE #5).
     pub async fn dns_values(&self, host: &str, rtype: &str) -> anyhow::Result<Vec<String>> {
-        Ok(sqlx::query_scalar::<_, String>("SELECT value FROM dns_records WHERE host = ? AND type = ?")
-            .bind(host)
-            .bind(rtype)
-            .fetch_all(&self.pool)
-            .await?)
+        Ok(sqlx::query_scalar::<_, String>(
+            "SELECT value FROM dns_records WHERE host = ? AND type = ?",
+        )
+        .bind(host)
+        .bind(rtype)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     /// The whole ledger as `(host, type, value, name)`.
     pub async fn dns_all(&self) -> anyhow::Result<Vec<(String, String, String, Option<String>)>> {
-        Ok(sqlx::query_as::<_, (String, String, String, Option<String>)>(
-            "SELECT host, type, value, name FROM dns_records ORDER BY created_ms",
+        Ok(
+            sqlx::query_as::<_, (String, String, String, Option<String>)>(
+                "SELECT host, type, value, name FROM dns_records ORDER BY created_ms",
+            )
+            .fetch_all(&self.pool)
+            .await?,
         )
-        .fetch_all(&self.pool)
-        .await?)
     }
 
     /// Take one token from bucket `name` (capacity `cap`, one token per `refill_ms`, full at first use);

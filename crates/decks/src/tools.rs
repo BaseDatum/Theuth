@@ -221,15 +221,12 @@ impl Tool for DeckCreateTool {
     }
 
     async fn call(&self, a: DeckCreateArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
-        let project = match tools::project_gate::resolve_tool_project(
-            a.project.as_deref(),
-            cx.session,
-        )
-        .await
-        {
-            Ok(p) => p,
-            Err(e) => return Ok(ToolOutput::err(e)),
-        };
+        let project =
+            match tools::project_gate::resolve_tool_project(a.project.as_deref(), cx.session).await
+            {
+                Ok(p) => p,
+                Err(e) => return Ok(ToolOutput::err(e)),
+            };
         if let Err(e) = tools::project_gate::check_not_archived(project.as_deref()) {
             return Ok(ToolOutput::err(e));
         }
@@ -659,7 +656,8 @@ impl Tool for DeckArchivedPurgeTool {
     type Args = DeckArchivedPurgeArgs;
 
     fn description(&self) -> String {
-        "Permanently delete all archived sections in a Deck (leaves active sections untouched).".into()
+        "Permanently delete all archived sections in a Deck (leaves active sections untouched)."
+            .into()
     }
 
     async fn call(&self, a: DeckArchivedPurgeArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -1556,12 +1554,9 @@ impl Tool for FrontpageGetTool {
                 link,
                 ..
             } => format!("Item: {title} ({ref_link} -> {link})"),
-            crate::frontpage::FrontpageGetResult::Edition {
-                n,
-                at,
-                stories,
-                ..
-            } => format!("Edition {n} ({at}, {} stories)", stories.len()),
+            crate::frontpage::FrontpageGetResult::Edition { n, at, stories, .. } => {
+                format!("Edition {n} ({at}, {} stories)", stories.len())
+            }
             crate::frontpage::FrontpageGetResult::Error {
                 status,
                 ref_link,
@@ -1582,7 +1577,10 @@ mod tests {
 
     #[test]
     fn clean_deck_id_strips_prefix_fragment_and_frontpage_subpaths() {
-        assert_eq!(clean_deck_id("fp7cq2mz9x4kd1rw8tbn3e6hya"), "fp7cq2mz9x4kd1rw8tbn3e6hya");
+        assert_eq!(
+            clean_deck_id("fp7cq2mz9x4kd1rw8tbn3e6hya"),
+            "fp7cq2mz9x4kd1rw8tbn3e6hya"
+        );
         assert_eq!(clean_deck_id("theuth://decks/d-1#sec-overview"), "d-1");
         assert_eq!(clean_deck_id("/decks/d-1#sec-1"), "d-1");
         assert_eq!(clean_deck_id("deck:d-1"), "d-1");

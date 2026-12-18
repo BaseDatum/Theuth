@@ -31,7 +31,12 @@ fn proc_net_tcp_fixture_parses() {
     assert_eq!(
         rows,
         vec![
-            RawSock { local: sa("0.0.0.0:8099"), remote: None, state: Some("listen"), inode: 46_341_513 },
+            RawSock {
+                local: sa("0.0.0.0:8099"),
+                remote: None,
+                state: Some("listen"),
+                inode: 46_341_513
+            },
             RawSock {
                 local: sa("127.0.0.1:33378"),
                 remote: Some(sa("127.0.0.1:8099")),
@@ -59,7 +64,11 @@ fn proc_net_tcp6_udp_and_dev_parse() {
     let six = parse_proc_net(TCP6, Proto::Tcp);
     assert_eq!(six[0].local, sa("[::]:8080"));
     assert_eq!(six[0].state, Some("listen"));
-    assert_eq!((six[1].local, six[1].remote), (sa("192.168.0.4:50000"), Some(sa("1.1.1.1:443"))), "v4-mapped");
+    assert_eq!(
+        (six[1].local, six[1].remote),
+        (sa("192.168.0.4:50000"), Some(sa("1.1.1.1:443"))),
+        "v4-mapped"
+    );
     assert_eq!(six[2].local, sa("[fe80::b302:3ff:fea3:c2e1]:54321"));
     assert_eq!(six[2].remote, Some(sa("[2a00:1450:4001:82a::200e]:443")));
     assert_eq!(six[2].state, Some("time_wait"));
@@ -67,7 +76,12 @@ fn proc_net_tcp6_udp_and_dev_parse() {
     let udp = parse_proc_net(UDP, Proto::Udp);
     assert_eq!(
         udp,
-        vec![RawSock { local: sa("172.17.0.4:36889"), remote: Some(sa("8.8.8.8:53")), state: None, inode: 46_345_311 }]
+        vec![RawSock {
+            local: sa("172.17.0.4:36889"),
+            remote: Some(sa("8.8.8.8:53")),
+            state: None,
+            inode: 46_345_311
+        }]
     );
     assert!(parse_proc_net(UDP6, Proto::Udp).is_empty());
     assert_eq!(parse_addr("0100007F:0035"), Some(sa("127.0.0.1:53")));
@@ -78,7 +92,16 @@ fn proc_net_tcp6_udp_and_dev_parse() {
     let dev = parse_proc_net_dev(DEV, 5);
     assert_eq!(dev.len(), 11);
     let eth0 = dev.iter().find(|d| d.name == "eth0").unwrap();
-    assert_eq!((eth0.bytes_in, eth0.packets_in, eth0.bytes_out, eth0.packets_out, eth0.ts), (1465, 16, 591, 10, 5));
+    assert_eq!(
+        (
+            eth0.bytes_in,
+            eth0.packets_in,
+            eth0.bytes_out,
+            eth0.packets_out,
+            eth0.ts
+        ),
+        (1465, 16, 591, 10, 5)
+    );
 }
 
 /// A `/proc`-shaped tree: the fixture tables under `net/`, and pid 4242 (`bash`) holding the shell's three sockets.
@@ -115,33 +138,68 @@ fn inode_join_attributes_the_users_sockets_only() {
     assert_eq!(owned.len(), 3);
     for r in &owned {
         let p = r.proc_.as_ref().unwrap();
-        assert_eq!((p.pid, p.name.as_str(), p.path.as_deref()), (4242, "bash", Some("/usr/bin/bash")));
+        assert_eq!(
+            (p.pid, p.name.as_str(), p.path.as_deref()),
+            (4242, "bash", Some("/usr/bin/bash"))
+        );
     }
-    let http = owned.iter().find(|r| r.remote == Some(sa("1.1.1.1:80"))).unwrap();
-    assert_eq!((http.proto, http.state.as_deref(), http.bytes_in), (Proto::Tcp, Some("close_wait"), None));
-    assert!(owned.iter().any(|r| r.proto == Proto::Udp && r.remote == Some(sa("8.8.8.8:53"))));
-    assert!(src.blind_spots()[0].starts_with("the process of 5 sockets"), "{:?}", src.blind_spots());
+    let http = owned
+        .iter()
+        .find(|r| r.remote == Some(sa("1.1.1.1:80")))
+        .unwrap();
+    assert_eq!(
+        (http.proto, http.state.as_deref(), http.bytes_in),
+        (Proto::Tcp, Some("close_wait"), None)
+    );
+    assert!(
+        owned
+            .iter()
+            .any(|r| r.proto == Proto::Udp && r.remote == Some(sa("8.8.8.8:53")))
+    );
+    assert!(
+        src.blind_spots()[0].starts_with("the process of 5 sockets"),
+        "{:?}",
+        src.blind_spots()
+    );
 }
 
 fn p(pid: u32, name: &str) -> ProcRef {
-    ProcRef { pid, name: name.into(), path: None, user: None }
+    ProcRef {
+        pid,
+        name: name.into(),
+        path: None,
+        user: None,
+    }
 }
 
 #[test]
 fn byte_accumulator_counts_growth_since_the_first_poll() {
-    let owners: HashMap<u64, ProcRef> = [(1, p(10, "curl")), (2, p(10, "curl")), (3, p(20, "ssh"))].into();
+    let owners: HashMap<u64, ProcRef> =
+        [(1, p(10, "curl")), (2, p(10, "curl")), (3, p(20, "ssh"))].into();
     let owner = |i: u64| owners.get(&i).cloned();
     let mut a = ByteAccum::default();
     let poll = |a: &mut ByteAccum, c: &[(u64, (u64, u64))]| {
         let m: HashMap<u64, (u64, u64)> = c.iter().copied().collect();
-        a.update(&m, owner, 0).into_iter().map(|b| (b.proc_.pid, b.bytes_in, b.bytes_out)).collect::<Vec<_>>()
+        a.update(&m, owner, 0)
+            .into_iter()
+            .map(|b| (b.proc_.pid, b.bytes_in, b.bytes_out))
+            .collect::<Vec<_>>()
     };
     // Baseline: bytes before the source started are not counted.
-    assert_eq!(poll(&mut a, &[(1, (500, 50)), (9, (7, 7))]), vec![(10, 0, 0)]);
+    assert_eq!(
+        poll(&mut a, &[(1, (500, 50)), (9, (7, 7))]),
+        vec![(10, 0, 0)]
+    );
     // Growth of socket 1, socket 2 new (counts whole), socket 3 new for another pid.
-    assert_eq!(poll(&mut a, &[(1, (600, 60)), (2, (30, 3)), (3, (1, 2))]), vec![(10, 130, 13), (20, 1, 2)]);
+    assert_eq!(
+        poll(&mut a, &[(1, (600, 60)), (2, (30, 3)), (3, (1, 2))]),
+        vec![(10, 130, 13), (20, 1, 2)]
+    );
     // Socket 1 closed (its last growth stays counted), socket 2 reused with lower counters: counts as new.
-    assert_eq!(poll(&mut a, &[(2, (5, 1)), (3, (1, 2))]), vec![(10, 135, 14), (20, 1, 2)]);
+    assert_eq!(
+        poll(&mut a, &[(2, (5, 1)), (3, (1, 2))]),
+        vec![(10, 135, 14), (20, 1, 2)]
+    );
     // pid 20 now runs another program: its total starts over.
     let mut b = ByteAccum::default();
     let m1: HashMap<u64, (u64, u64)> = [(3, (0, 0))].into();
@@ -199,8 +257,16 @@ fn sock_diag_request_and_reply_encoding() {
         }]
     );
     let err = nl(2, &(-libc::EPERM).to_ne_bytes());
-    assert_eq!(diag::parse_messages(&err, &mut out).unwrap_err().raw_os_error(), Some(libc::EPERM));
-    assert!(diag::parse_messages(&dgram[..20], &mut out).is_err(), "truncated");
+    assert_eq!(
+        diag::parse_messages(&err, &mut out)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::EPERM)
+    );
+    assert!(
+        diag::parse_messages(&dgram[..20], &mut out).is_err(),
+        "truncated"
+    );
 }
 
 #[test]
@@ -212,12 +278,21 @@ fn live_sock_diag_sees_this_process_connection_and_bytes() {
     let mut bytes = SockDiagBytes::default();
     let me = std::process::id();
     let before = bytes.poll().unwrap();
-    assert!(before.iter().filter(|b| b.proc_.pid == me).all(|b| b.bytes_out == 0), "baseline");
+    assert!(
+        before
+            .iter()
+            .filter(|b| b.proc_.pid == me)
+            .all(|b| b.bytes_out == 0),
+        "baseline"
+    );
     c.write_all(&[7u8; 4000]).unwrap();
     let mut got = vec![0u8; 4000];
     s.read_exact(&mut got).unwrap();
     let after = bytes.poll().unwrap();
-    let mine = after.iter().find(|b| b.proc_.pid == me).unwrap_or_else(|| panic!("{after:#?}"));
+    let mine = after
+        .iter()
+        .find(|b| b.proc_.pid == me)
+        .unwrap_or_else(|| panic!("{after:#?}"));
     assert!(mine.bytes_out >= 4000 && mine.bytes_in >= 4000, "{mine:?}");
 
     let mut src = ProcNetSockets::default();

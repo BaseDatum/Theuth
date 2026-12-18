@@ -1260,7 +1260,11 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(bad_assign.is_error, "expected error: {}", bad_assign.content);
+        assert!(
+            bad_assign.is_error,
+            "expected error: {}",
+            bad_assign.content
+        );
         assert!(
             bad_assign.content.contains("does not hold role reviewer"),
             "got: {}",
@@ -1372,7 +1376,11 @@ mod tests {
             }))
             .await
             .unwrap();
-        assert!(!tc1.is_error, "start-now task_create failed: {}", tc1.content);
+        assert!(
+            !tc1.is_error,
+            "start-now task_create failed: {}",
+            tc1.content
+        );
 
         let all_tasks = tasks_actor
             .ask(tasks::ListTasks(tasks::TaskFilter {

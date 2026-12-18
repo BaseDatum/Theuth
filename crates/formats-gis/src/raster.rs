@@ -52,15 +52,33 @@ pub fn open(path: &Path) -> Result<Tif, FmtError> {
     let f = GeoTiffFile::open(path).map_err(perr)?;
     let ifd = f.tiff().ifd(f.base_ifd_index()).map_err(perr)?;
     let layout = ifd.raster_layout().map_err(perr)?;
-    let nodata = f.nodata().and_then(|s| s.trim().trim_end_matches('\0').parse::<f64>().ok());
+    let nodata = f
+        .nodata()
+        .and_then(|s| s.trim().trim_end_matches('\0').parse::<f64>().ok());
     let crs = match f.epsg() {
         Some(code) => {
-            let name = proj_core::registry::lookup_epsg(code).map(|c| c.name().to_string()).unwrap_or_else(|| format!("EPSG:{code}"));
-            Crs { def: Some(format!("EPSG:{code}")), name, epsg: Some(code), source: "geokeys" }
+            let name = proj_core::registry::lookup_epsg(code)
+                .map(|c| c.name().to_string())
+                .unwrap_or_else(|| format!("EPSG:{code}"));
+            Crs {
+                def: Some(format!("EPSG:{code}")),
+                name,
+                epsg: Some(code),
+                source: "geokeys",
+            }
         }
         None => {
-            let cit = f.crs().projection_citation().or(f.crs().geodetic_citation()).map(String::from);
-            Crs { def: None, name: cit.unwrap_or_else(|| "unknown".into()), epsg: None, source: "geokeys" }
+            let cit = f
+                .crs()
+                .projection_citation()
+                .or(f.crs().geodetic_citation())
+                .map(String::from);
+            Crs {
+                def: None,
+                name: cit.unwrap_or_else(|| "unknown".into()),
+                epsg: None,
+                source: "geokeys",
+            }
         }
     };
     Ok(Tif {
@@ -78,7 +96,9 @@ pub fn open(path: &Path) -> Result<Tif, FmtError> {
 macro_rules! read_as {
     ($t:ty, $tif:expr, $ov:expr, $band:expr, $r0:expr, $c0:expr, $rows:expr, $cols:expr) => {{
         let a = match $ov {
-            Some(o) => $tif.f.read_overview_band_window::<$t>(o, $band, $r0, $c0, $rows, $cols),
+            Some(o) => $tif
+                .f
+                .read_overview_band_window::<$t>(o, $band, $r0, $c0, $rows, $cols),
             None => $tif.f.read_band_window::<$t>($band, $r0, $c0, $rows, $cols),
         }
         .map_err(perr)?;
@@ -88,7 +108,15 @@ macro_rules! read_as {
 
 impl Tif {
     /// One band window as f64, row-major.
-    pub fn window(&self, ov: Option<usize>, band: usize, r0: usize, c0: usize, rows: usize, cols: usize) -> Result<Vec<f64>, FmtError> {
+    pub fn window(
+        &self,
+        ov: Option<usize>,
+        band: usize,
+        r0: usize,
+        c0: usize,
+        rows: usize,
+        cols: usize,
+    ) -> Result<Vec<f64>, FmtError> {
         Ok(match (self.fmt, self.bits) {
             (3, 32) => read_as!(f32, self, ov, band, r0, c0, rows, cols),
             (3, 64) => read_as!(f64, self, ov, band, r0, c0, rows, cols),
@@ -100,7 +128,11 @@ impl Tif {
             (_, 32) => read_as!(u32, self, ov, band, r0, c0, rows, cols),
             (_, 64) => read_as!(u64, self, ov, band, r0, c0, rows, cols),
             (_, b) if b <= 8 => read_as!(u8, self, ov, band, r0, c0, rows, cols),
-            (f, b) => return Err(FmtError::Unsupported(format!("sample format {f} with {b} bits"))),
+            (f, b) => {
+                return Err(FmtError::Unsupported(format!(
+                    "sample format {f} with {b} bits"
+                )));
+            }
         })
     }
 
@@ -110,10 +142,26 @@ impl Tif {
 
     /// A band subsampled to at most `max_w` columns (and proportional rows): (values, cols, rows, step).
     /// Uses an overview when one is large enough; otherwise streams strips and keeps every `step`-th pixel.
-    pub fn sampled(&self, ctx: &Ctx, band: usize, max_w: usize) -> Result<(Vec<f64>, usize, usize, f64), FmtError> {
-        let step = (self.w.div_ceil(max_w.max(1))).max(((self.w * self.h) as f64 / FULL_READ_PIXELS as f64).sqrt().ceil() as usize).max(1);
+    pub fn sampled(
+        &self,
+        ctx: &Ctx,
+        band: usize,
+        max_w: usize,
+    ) -> Result<(Vec<f64>, usize, usize, f64), FmtError> {
+        let step = (self.w.div_ceil(max_w.max(1)))
+            .max(
+                ((self.w * self.h) as f64 / FULL_READ_PIXELS as f64)
+                    .sqrt()
+                    .ceil() as usize,
+            )
+            .max(1);
         if step == 1 {
-            return Ok((self.window(None, band, 0, 0, self.h, self.w)?, self.w, self.h, 1.0));
+            return Ok((
+                self.window(None, band, 0, 0, self.h, self.w)?,
+                self.w,
+                self.h,
+                1.0,
+            ));
         }
         // Smallest overview still at least as wide as the target.
         let target_w = self.w / step;
@@ -121,13 +169,21 @@ impl Tif {
         for i in 0..self.f.overview_count() {
             if let Ok(ifd) = self.f.overview_ifd(i) {
                 let (ow, oh) = (ifd.width() as usize, ifd.height() as usize);
-                if ow >= target_w && ow * oh <= FULL_READ_PIXELS * 2 && best.is_none_or(|b| ow < b.1) {
+                if ow >= target_w
+                    && ow * oh <= FULL_READ_PIXELS * 2
+                    && best.is_none_or(|b| ow < b.1)
+                {
                     best = Some((i, ow, oh));
                 }
             }
         }
         if let Some((i, ow, oh)) = best {
-            return Ok((self.window(Some(i), band, 0, 0, oh, ow)?, ow, oh, self.w as f64 / ow as f64));
+            return Ok((
+                self.window(Some(i), band, 0, 0, oh, ow)?,
+                ow,
+                oh,
+                self.w as f64 / ow as f64,
+            ));
         }
         let (cols, rows) = (self.w / step, self.h / step);
         let mut out = Vec::with_capacity(cols * rows);
@@ -153,7 +209,10 @@ impl Tif {
 
     pub fn bounds(&self) -> Option<Rect<f64>> {
         let b = self.f.geo_bounds()?;
-        Some(Rect::new(Coord { x: b[0], y: b[1] }, Coord { x: b[2], y: b[3] }))
+        Some(Rect::new(
+            Coord { x: b[0], y: b[1] },
+            Coord { x: b[2], y: b[3] },
+        ))
     }
 }
 
@@ -168,7 +227,11 @@ struct Stats {
 }
 
 fn stats(t: &Tif, vals: &[f64]) -> Stats {
-    let mut s = Stats { min: f64::INFINITY, max: f64::NEG_INFINITY, ..Default::default() };
+    let mut s = Stats {
+        min: f64::INFINITY,
+        max: f64::NEG_INFINITY,
+        ..Default::default()
+    };
     for &v in vals {
         if t.valid(v) {
             s.n += 1;
@@ -214,7 +277,11 @@ fn inspect(ctx: &Ctx, path: &Path) -> Result<OpResult, FmtError> {
     let t = open(path)?;
     let ifd = t.f.tiff().ifd(t.f.base_ifd_index()).map_err(perr)?;
     let bounds = t.bounds();
-    let wgs = bounds.and_then(|b| Reproj::new(&t.crs, "EPSG:4326").ok().and_then(|r| r.rect(b)));
+    let wgs = bounds.and_then(|b| {
+        Reproj::new(&t.crs, "EPSG:4326")
+            .ok()
+            .and_then(|r| r.rect(b))
+    });
     let mut band_stats = Vec::new();
     let mut approx = 1.0;
     for b in 0..t.bands {
@@ -224,7 +291,13 @@ fn inspect(ctx: &Ctx, path: &Path) -> Result<OpResult, FmtError> {
         band_stats.push(json!({"band": b + 1, "stats": stats_json(&stats(&t, &vals))}));
     }
     let tr = t.f.transform().map(|g| json!({"origin": [g.origin_x, g.origin_y], "pixel_size": [g.pixel_width, g.pixel_height], "skew": [g.skew_x, g.skew_y]}));
-    let overviews: Vec<Value> = (0..t.f.overview_count()).filter_map(|i| t.f.overview_ifd(i).ok().map(|o| json!([o.width(), o.height()]))).collect();
+    let overviews: Vec<Value> = (0..t.f.overview_count())
+        .filter_map(|i| {
+            t.f.overview_ifd(i)
+                .ok()
+                .map(|o| json!([o.width(), o.height()]))
+        })
+        .collect();
     let crs_kind = format!("{:?}", t.f.crs().crs_kind());
     Ok(OpResult {
         summary: json!({
@@ -252,20 +325,30 @@ fn inspect(ctx: &Ctx, path: &Path) -> Result<OpResult, FmtError> {
 }
 
 fn to_native(t: &Tif, args: &Value) -> Result<Reproj, FmtError> {
-    let c = args.get("coords").and_then(Value::as_str).unwrap_or("wgs84");
+    let c = args
+        .get("coords")
+        .and_then(Value::as_str)
+        .unwrap_or("wgs84");
     if c.eq_ignore_ascii_case("native") || t.crs.def.is_none() {
         return Ok(Reproj::identity());
     }
     if c.eq_ignore_ascii_case("pixel") {
         return Ok(Reproj::identity());
     }
-    let from = if c.eq_ignore_ascii_case("wgs84") { Crs::wgs84("args") } else { Crs::parse(c, "args") };
+    let from = if c.eq_ignore_ascii_case("wgs84") {
+        Crs::wgs84("args")
+    } else {
+        Crs::parse(c, "args")
+    };
     Reproj::new(&from, t.crs.def.as_deref().unwrap_or("EPSG:4326"))
 }
 
 fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let t = open(path)?;
-    let pixel_coords = args.get("coords").and_then(Value::as_str).is_some_and(|c| c.eq_ignore_ascii_case("pixel"));
+    let pixel_coords = args
+        .get("coords")
+        .and_then(Value::as_str)
+        .is_some_and(|c| c.eq_ignore_ascii_case("pixel"));
     let rp = to_native(&t, args)?;
     let mut rows = Vec::new();
     let mut truncated = false;
@@ -275,14 +358,20 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
                 truncated = true;
                 break;
             }
-            let (Some(x), Some(y)) = (p.get(0).and_then(Value::as_f64), p.get(1).and_then(Value::as_f64)) else {
+            let (Some(x), Some(y)) = (
+                p.get(0).and_then(Value::as_f64),
+                p.get(1).and_then(Value::as_f64),
+            ) else {
                 return Err(FmtError::Args("points must be [[x, y], ...]".into()));
             };
             let (col, row) = if pixel_coords {
                 (x, y)
             } else {
-                let (nx, ny) = rp.pt(x, y).ok_or_else(|| FmtError::Args(format!("point {i} cannot be transformed")))?;
-                t.f.geo_to_pixel(nx, ny).ok_or_else(|| FmtError::Other("raster has no geotransform".into()))?
+                let (nx, ny) = rp
+                    .pt(x, y)
+                    .ok_or_else(|| FmtError::Args(format!("point {i} cannot be transformed")))?;
+                t.f.geo_to_pixel(nx, ny)
+                    .ok_or_else(|| FmtError::Other("raster has no geotransform".into()))?
             };
             let (c, r) = (col.floor(), row.floor());
             if c < 0.0 || r < 0.0 || c as usize >= t.w || r as usize >= t.h {
@@ -302,34 +391,61 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let (c0, r0, c1, r1) = if let Some(b) = w.get("bbox").and_then(Value::as_array) {
             let a: Vec<f64> = b.iter().filter_map(Value::as_f64).collect();
             if a.len() != 4 {
-                return Err(FmtError::Args("window.bbox must be [minx, miny, maxx, maxy]".into()));
+                return Err(FmtError::Args(
+                    "window.bbox must be [minx, miny, maxx, maxy]".into(),
+                ));
             }
             let r = if pixel_coords {
                 Rect::new(Coord { x: a[0], y: a[1] }, Coord { x: a[2], y: a[3] })
             } else {
-                rp.rect(Rect::new(Coord { x: a[0], y: a[1] }, Coord { x: a[2], y: a[3] })).ok_or_else(|| FmtError::Args("window.bbox cannot be transformed".into()))?
+                rp.rect(Rect::new(
+                    Coord { x: a[0], y: a[1] },
+                    Coord { x: a[2], y: a[3] },
+                ))
+                .ok_or_else(|| FmtError::Args("window.bbox cannot be transformed".into()))?
             };
             let (pa, pb) = if pixel_coords {
                 ((r.min().x, r.min().y), (r.max().x, r.max().y))
             } else {
-                let pa = t.f.geo_to_pixel(r.min().x, r.max().y).ok_or_else(|| FmtError::Other("no geotransform".into()))?;
-                let pb = t.f.geo_to_pixel(r.max().x, r.min().y).ok_or_else(|| FmtError::Other("no geotransform".into()))?;
+                let pa =
+                    t.f.geo_to_pixel(r.min().x, r.max().y)
+                        .ok_or_else(|| FmtError::Other("no geotransform".into()))?;
+                let pb =
+                    t.f.geo_to_pixel(r.max().x, r.min().y)
+                        .ok_or_else(|| FmtError::Other("no geotransform".into()))?;
                 (pa, pb)
             };
-            (pa.0.min(pb.0), pa.1.min(pb.1), pa.0.max(pb.0), pa.1.max(pb.1))
+            (
+                pa.0.min(pb.0),
+                pa.1.min(pb.1),
+                pa.0.max(pb.0),
+                pa.1.max(pb.1),
+            )
         } else {
             let g = |k: &str| w.get(k).and_then(Value::as_f64);
             let (c, r) = (g("col").unwrap_or(0.0), g("row").unwrap_or(0.0));
-            (c, r, c + g("width").unwrap_or(t.w as f64), r + g("height").unwrap_or(t.h as f64))
+            (
+                c,
+                r,
+                c + g("width").unwrap_or(t.w as f64),
+                r + g("height").unwrap_or(t.h as f64),
+            )
         };
         let clamp = |v: f64, hi: usize| v.floor().clamp(0.0, hi as f64) as usize;
-        let (c0, r0, c1, r1) = (clamp(c0, t.w), clamp(r0, t.h), clamp(c1.ceil(), t.w), clamp(r1.ceil(), t.h));
+        let (c0, r0, c1, r1) = (
+            clamp(c0, t.w),
+            clamp(r0, t.h),
+            clamp(c1.ceil(), t.w),
+            clamp(r1.ceil(), t.h),
+        );
         if c1 <= c0 || r1 <= r0 {
             return Err(FmtError::Args("window does not overlap the raster".into()));
         }
         let (cols, nrows) = (c1 - c0, r1 - r0);
         if cols * nrows > 64_000_000 {
-            return Err(FmtError::TooLarge(format!("window {cols}x{nrows} pixels; ask for ≤ 64M pixels")));
+            return Err(FmtError::TooLarge(format!(
+                "window {cols}x{nrows} pixels; ask for ≤ 64M pixels"
+            )));
         }
         let mut bands = Vec::new();
         for b in 0..t.bands {
@@ -344,13 +460,32 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     }
     let mut outputs = vec![];
     if rows.len() > 50 {
-        let headers: Vec<String> = ["x", "y", "inside"].iter().map(|s| s.to_string()).chain((1..=t.bands).map(|b| format!("band{b}"))).collect();
+        let headers: Vec<String> = ["x", "y", "inside"]
+            .iter()
+            .map(|s| s.to_string())
+            .chain((1..=t.bands).map(|b| format!("band{b}")))
+            .collect();
         let data: Vec<Vec<String>> = rows
             .iter()
             .map(|r| {
-                let mut v = vec![r["point"][0].to_string(), r["point"][1].to_string(), r["inside"].to_string()];
+                let mut v = vec![
+                    r["point"][0].to_string(),
+                    r["point"][1].to_string(),
+                    r["inside"].to_string(),
+                ];
                 for b in 0..t.bands {
-                    v.push(r.get("values").and_then(|x| x.get(b)).map(|x| if x.is_null() { String::new() } else { x.to_string() }).unwrap_or_default());
+                    v.push(
+                        r.get("values")
+                            .and_then(|x| x.get(b))
+                            .map(|x| {
+                                if x.is_null() {
+                                    String::new()
+                                } else {
+                                    x.to_string()
+                                }
+                            })
+                            .unwrap_or_default(),
+                    );
                 }
                 v
             })
@@ -359,7 +494,11 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         formats::table::write_csv(&headers, &data, &p)?;
         outputs.push(Output::file(p));
     }
-    Ok(OpResult { summary: json!({"samples": rows, "window": window, "crs": t.crs.name}), outputs, truncated })
+    Ok(OpResult {
+        summary: json!({"samples": rows, "window": window, "crs": t.crs.name}),
+        outputs,
+        truncated,
+    })
 }
 
 // ---------------------------------------------------------------- render
@@ -402,7 +541,11 @@ fn stretch(t: &Tif, v: &[f64]) -> (f64, f64) {
     s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let q = |p: f64| s[((s.len() - 1) as f64 * p).round() as usize];
     let (lo, hi) = (q(0.02), q(0.98));
-    if hi > lo { (lo, hi) } else { (s[0], s[s.len() - 1].max(s[0] + 1e-9)) }
+    if hi > lo {
+        (lo, hi)
+    } else {
+        (s[0], s[s.len() - 1].max(s[0] + 1e-9))
+    }
 }
 
 pub struct Image {
@@ -432,16 +575,25 @@ impl Shading {
         let water = match args.get("water").and_then(Value::as_str).unwrap_or("auto") {
             "auto" => true,
             "off" => false,
-            o => return Err(FmtError::Args(format!("water must be \"auto\" or \"off\", got {o:?}"))),
+            o => {
+                return Err(FmtError::Args(format!(
+                    "water must be \"auto\" or \"off\", got {o:?}"
+                )));
+            }
         };
-        let z_factor = args.get("z_factor").and_then(Value::as_f64).filter(|z| *z > 0.0);
+        let z_factor = args
+            .get("z_factor")
+            .and_then(Value::as_f64)
+            .filter(|z| *z > 0.0);
         Ok(Self { z_factor, water })
     }
 }
 
 /// Horn (1981) gradients in z-units per metre; NaN where the centre cell is invalid.
 fn horn(t: &Tif, v: &[f64], w: usize, h: usize, dx: f64, dy: f64) -> (Vec<f64>, Vec<f64>) {
-    let at = |c: isize, r: isize| v[(r.clamp(0, h as isize - 1) as usize) * w + c.clamp(0, w as isize - 1) as usize];
+    let at = |c: isize, r: isize| {
+        v[(r.clamp(0, h as isize - 1) as usize) * w + c.clamp(0, w as isize - 1) as usize]
+    };
     let mut gx = vec![f64::NAN; w * h];
     let mut gy = vec![f64::NAN; w * h];
     for r in 0..h as isize {
@@ -455,7 +607,16 @@ fn horn(t: &Tif, v: &[f64], w: usize, h: usize, dx: f64, dy: f64) -> (Vec<f64>, 
                 if t.valid(x) { x } else { z }
             };
             // a b c / d e f / g h i (row 0 = north)
-            let (a, b, cc, d, f, gg, hh, i) = (g(c - 1, r - 1), g(c, r - 1), g(c + 1, r - 1), g(c - 1, r), g(c + 1, r), g(c - 1, r + 1), g(c, r + 1), g(c + 1, r + 1));
+            let (a, b, cc, d, f, gg, hh, i) = (
+                g(c - 1, r - 1),
+                g(c, r - 1),
+                g(c + 1, r - 1),
+                g(c - 1, r),
+                g(c + 1, r),
+                g(c - 1, r + 1),
+                g(c, r + 1),
+                g(c + 1, r + 1),
+            );
             let k = (r as usize) * w + c as usize;
             gx[k] = ((cc + 2.0 * f + i) - (a + 2.0 * d + gg)) / (8.0 * dx);
             gy[k] = ((gg + 2.0 * hh + i) - (a + 2.0 * b + cc)) / (8.0 * dy);
@@ -465,10 +626,24 @@ fn horn(t: &Tif, v: &[f64], w: usize, h: usize, dx: f64, dy: f64) -> (Vec<f64>, 
 }
 
 /// Large 4-connected regions of zero slope at or near the minimum value.
-fn water_mask(t: &Tif, v: &[f64], (gx, gy): (&[f64], &[f64]), w: usize, h: usize, lo: f64, hi: f64) -> Vec<bool> {
-    let vmin = v.iter().copied().filter(|x| t.valid(*x)).fold(f64::INFINITY, f64::min);
+fn water_mask(
+    t: &Tif,
+    v: &[f64],
+    (gx, gy): (&[f64], &[f64]),
+    w: usize,
+    h: usize,
+    lo: f64,
+    hi: f64,
+) -> Vec<bool> {
+    let vmin = v
+        .iter()
+        .copied()
+        .filter(|x| t.valid(*x))
+        .fold(f64::INFINITY, f64::min);
     let tol = ((hi - lo) * 0.02).max(0.0);
-    let flat: Vec<bool> = (0..w * h).map(|k| t.valid(v[k]) && v[k] <= vmin + tol && gx[k] == 0.0 && gy[k] == 0.0).collect();
+    let flat: Vec<bool> = (0..w * h)
+        .map(|k| t.valid(v[k]) && v[k] <= vmin + tol && gx[k] == 0.0 && gy[k] == 0.0)
+        .collect();
     let min_size = ((w * h) / 200).max(16);
     let mut out = vec![false; w * h];
     let mut seen = vec![false; w * h];
@@ -518,13 +693,23 @@ fn water_mask(t: &Tif, v: &[f64], (gx, gy): (&[f64], &[f64]), w: usize, h: usize
                 return false;
             }
             let (r, c) = (k / w, k % w);
-            (c > 0 && out[k - 1]) || (c + 1 < w && out[k + 1]) || (r > 0 && out[k - w]) || (r + 1 < h && out[k + w])
+            (c > 0 && out[k - 1])
+                || (c + 1 < w && out[k + 1])
+                || (r > 0 && out[k - w])
+                || (r + 1 < h && out[k + w])
         })
         .collect()
 }
 
 /// Colour the raster (subsampled to ≤ `max_w` columns).
-pub fn colorize(ctx: &Ctx, t: &Tif, style: Option<&str>, max_w: usize, fixed: Option<(f64, f64)>, shading: &Shading) -> Result<Image, FmtError> {
+pub fn colorize(
+    ctx: &Ctx,
+    t: &Tif,
+    style: Option<&str>,
+    max_w: usize,
+    fixed: Option<(f64, f64)>,
+    shading: &Shading,
+) -> Result<Image, FmtError> {
     let rgb_like = t.bands >= 3 && style.is_none_or(|s| s == "rgb");
     if rgb_like {
         let mut chans = Vec::new();
@@ -535,8 +720,16 @@ pub fn colorize(ctx: &Ctx, t: &Tif, style: Option<&str>, max_w: usize, fixed: Op
             h = ch;
             chans.push(v);
         }
-        let alpha = if t.bands >= 4 && t.bits == 8 { Some(t.sampled(ctx, 3, max_w)?.0) } else { None };
-        let ranges: Vec<(f64, f64)> = if t.bits == 8 { vec![(0.0, 255.0); 3] } else { chans.iter().map(|c| stretch(t, c)).collect() };
+        let alpha = if t.bands >= 4 && t.bits == 8 {
+            Some(t.sampled(ctx, 3, max_w)?.0)
+        } else {
+            None
+        };
+        let ranges: Vec<(f64, f64)> = if t.bits == 8 {
+            vec![(0.0, 255.0); 3]
+        } else {
+            chans.iter().map(|c| stretch(t, c)).collect()
+        };
         let mut rgba = Vec::with_capacity(w * h * 4);
         for i in 0..w * h {
             let mut valid = true;
@@ -553,15 +746,34 @@ pub fn colorize(ctx: &Ctx, t: &Tif, style: Option<&str>, max_w: usize, fixed: Op
                 None => 0,
             });
         }
-        return Ok(Image { rgba, w, h, style: "rgb".into(), range: None, z_factor: None, water_px: 0 });
+        return Ok(Image {
+            rgba,
+            w,
+            h,
+            style: "rgb".into(),
+            range: None,
+            z_factor: None,
+            water_px: 0,
+        });
     }
     let (v, w, h, step) = t.sampled(ctx, 0, max_w)?;
-    let (lo, hi) = fixed.unwrap_or_else(|| if t.bits == 8 && t.fmt == 1 && t.bands == 1 && style.is_none() { (0.0, 255.0) } else { stretch(t, &v) });
+    let (lo, hi) = fixed.unwrap_or_else(|| {
+        if t.bits == 8 && t.fmt == 1 && t.bands == 1 && style.is_none() {
+            (0.0, 255.0)
+        } else {
+            stretch(t, &v)
+        }
+    });
     let dem_like = t.bands == 1 && (t.fmt == 3 || (t.fmt == 2 && t.bits >= 16));
-    let style = style.unwrap_or(if dem_like { "hillshade" } else { "gray" }).to_string();
+    let style = style
+        .unwrap_or(if dem_like { "hillshade" } else { "gray" })
+        .to_string();
     let terrain_style = style == "hillshade" || style == "terrain";
     // Cell size in metres (degrees → m at the raster's mid-latitude for geographic CRSs).
-    let (mut dx, mut dy) = t.f.transform().map(|g| (g.pixel_width.abs() * step, g.pixel_height.abs() * step)).unwrap_or((step, step));
+    let (mut dx, mut dy) =
+        t.f.transform()
+            .map(|g| (g.pixel_width.abs() * step, g.pixel_height.abs() * step))
+            .unwrap_or((step, step));
     if t.crs.is_geographic()
         && let Some(b) = t.bounds()
     {
@@ -569,7 +781,11 @@ pub fn colorize(ctx: &Ctx, t: &Tif, style: Option<&str>, max_w: usize, fixed: Op
         dx *= 111_320.0 * lat.cos();
         dy *= 110_574.0;
     }
-    let grads = if terrain_style { Some(horn(t, &v, w, h, dx, dy)) } else { None };
+    let grads = if terrain_style {
+        Some(horn(t, &v, w, h, dx, dy))
+    } else {
+        None
+    };
     let water = match (&grads, shading.water) {
         (Some((gx, gy)), true) => water_mask(t, &v, (gx, gy), w, h, lo, hi),
         _ => vec![false; w * h],
@@ -580,7 +796,11 @@ pub fn colorize(ctx: &Ctx, t: &Tif, style: Option<&str>, max_w: usize, fixed: Op
         (Some((gx, gy)), true) => {
             let z = shading.z_factor.unwrap_or_else(|| {
                 // Auto exaggeration: the 90th-percentile land slope reads as ~30°, between 1× and 50×.
-                let mut mags: Vec<f64> = (0..w * h).filter(|k| gx[*k].is_finite() && !water[*k]).map(|k| gx[k].hypot(gy[k])).filter(|m| *m > 0.0).collect();
+                let mut mags: Vec<f64> = (0..w * h)
+                    .filter(|k| gx[*k].is_finite() && !water[*k])
+                    .map(|k| gx[k].hypot(gy[k]))
+                    .filter(|m| *m > 0.0)
+                    .collect();
                 if mags.is_empty() {
                     return 1.0;
                 }
@@ -601,7 +821,9 @@ pub fn colorize(ctx: &Ctx, t: &Tif, style: Option<&str>, max_w: usize, fixed: Op
                         let (sx, sy) = (gx[k] * z, gy[k] * z);
                         let slope = sx.hypot(sy).atan();
                         let aspect = sy.atan2(-sx);
-                        let hs = (zen.cos() * slope.cos() + zen.sin() * slope.sin() * (az - aspect).cos()).max(0.0);
+                        let hs = (zen.cos() * slope.cos()
+                            + zen.sin() * slope.sin() * (az - aspect).cos())
+                        .max(0.0);
                         // 0.6 strength, normalised so flat ground keeps its ramp colour.
                         (0.4 + 0.6 * hs / flat).min(1.25)
                     })
@@ -635,7 +857,15 @@ pub fn colorize(ctx: &Ctx, t: &Tif, style: Option<&str>, max_w: usize, fixed: Op
         };
         rgba.extend_from_slice(&[c[0] as u8, c[1] as u8, c[2] as u8, 255]);
     }
-    Ok(Image { rgba, w, h, style, range: Some((lo, hi)), z_factor: z_used, water_px })
+    Ok(Image {
+        rgba,
+        w,
+        h,
+        style,
+        range: Some((lo, hi)),
+        z_factor: z_used,
+        water_px,
+    })
 }
 
 pub fn png_bytes(img: &Image) -> Result<Vec<u8>, FmtError> {
@@ -644,8 +874,11 @@ pub fn png_bytes(img: &Image) -> Result<Vec<u8>, FmtError> {
         let mut enc = png::Encoder::new(&mut buf, img.w as u32, img.h as u32);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
-        let mut wr = enc.write_header().map_err(|e| FmtError::Other(e.to_string()))?;
-        wr.write_image_data(&img.rgba).map_err(|e| FmtError::Other(e.to_string()))?;
+        let mut wr = enc
+            .write_header()
+            .map_err(|e| FmtError::Other(e.to_string()))?;
+        wr.write_image_data(&img.rgba)
+            .map_err(|e| FmtError::Other(e.to_string()))?;
     }
     Ok(buf)
 }
@@ -663,14 +896,55 @@ fn ramp_stops(style: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn render_map(ctx: &Ctx, t: &Tif, name: &str, title: &str, args: &Value, fixed: Option<(f64, f64)>, stem: &str) -> Result<(std::path::PathBuf, std::path::PathBuf, Image), FmtError> {
-    let width = args.get("width").and_then(Value::as_u64).unwrap_or(1600).clamp(200, 8000) as u32;
-    let style = args.get("style").and_then(Value::as_str).filter(|s| *s != "auto");
-    let img = colorize(ctx, t, style, (width as usize).min(4096), fixed, &Shading::from_args(args)?)?;
+pub fn render_map(
+    ctx: &Ctx,
+    t: &Tif,
+    name: &str,
+    title: &str,
+    args: &Value,
+    fixed: Option<(f64, f64)>,
+    stem: &str,
+) -> Result<(std::path::PathBuf, std::path::PathBuf, Image), FmtError> {
+    let width = args
+        .get("width")
+        .and_then(Value::as_u64)
+        .unwrap_or(1600)
+        .clamp(200, 8000) as u32;
+    let style = args
+        .get("style")
+        .and_then(Value::as_str)
+        .filter(|s| *s != "auto");
+    let img = colorize(
+        ctx,
+        t,
+        style,
+        (width as usize).min(4096),
+        fixed,
+        &Shading::from_args(args)?,
+    )?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes(&img)?);
-    let ext = t.bounds().unwrap_or(Rect::new(Coord { x: 0.0, y: -(t.h as f64) }, Coord { x: t.w as f64, y: 0.0 }));
+    let ext = t.bounds().unwrap_or(Rect::new(
+        Coord {
+            x: 0.0,
+            y: -(t.h as f64),
+        },
+        Coord {
+            x: t.w as f64,
+            y: 0.0,
+        },
+    ));
     let (extent, _, _) = map::fit_extent(ext, 0.0);
-    let colorbar = img.range.filter(|_| img.style != "rgb").map(|(lo, hi)| (args.get("band_label").and_then(Value::as_str).unwrap_or("band 1").to_string(), lo, hi, ramp_stops(&img.style)));
+    let colorbar = img.range.filter(|_| img.style != "rgb").map(|(lo, hi)| {
+        (
+            args.get("band_label")
+                .and_then(Value::as_str)
+                .unwrap_or("band 1")
+                .to_string(),
+            lo,
+            hi,
+            ramp_stops(&img.style),
+        )
+    });
     let spec = MapSpec {
         title: title.to_string(),
         subtitle: format!(
@@ -681,18 +955,32 @@ pub fn render_map(ctx: &Ctx, t: &Tif, name: &str, title: &str, args: &Value, fix
             dtype(t.fmt, t.bits),
             t.crs.name,
             img.style,
-            img.z_factor.map(|z| format!(" (sun 315°/45°, z-factor {z})")).unwrap_or_default()
+            img.z_factor
+                .map(|z| format!(" (sun 315°/45°, z-factor {z})"))
+                .unwrap_or_default()
         ),
         extent,
         legend_title: None,
         legend: if img.water_px > 0 {
-            vec![LegendItem { color: hex(WATER), kind: 2, label: "water (flat, at minimum)".into() }]
+            vec![LegendItem {
+                color: hex(WATER),
+                kind: 2,
+                label: "water (flat, at minimum)".into(),
+            }]
         } else {
             vec![]
         },
-        graticule: args.get("graticule").and_then(Value::as_bool).unwrap_or(true) && t.crs.def.is_some(),
+        graticule: args
+            .get("graticule")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+            && t.crs.def.is_some(),
         // Terrain reads better interpolated; imagery and classes keep crisp pixels when blown up.
-        image: Some((b64, ext, img.style == "hillshade" || img.style == "terrain" || img.w * 4 >= width as usize)),
+        image: Some((
+            b64,
+            ext,
+            img.style == "hillshade" || img.style == "terrain" || img.w * 4 >= width as usize,
+        )),
         colorbar,
     };
     let disp = Display::Native;
@@ -708,13 +996,20 @@ pub fn render_map(ctx: &Ctx, t: &Tif, name: &str, title: &str, args: &Value, fix
 }
 
 fn file_stem(p: &Path) -> String {
-    p.file_stem().and_then(|s| s.to_str()).unwrap_or("raster").to_string()
+    p.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("raster")
+        .to_string()
 }
 
 fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let t = open(path)?;
     let stem = file_stem(path);
-    let title = args.get("title").and_then(Value::as_str).unwrap_or(&stem).to_string();
+    let title = args
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or(&stem)
+        .to_string();
     let (png, svg, img) = render_map(ctx, &t, &stem, &title, args, None, &format!("{stem}-map"))?;
     Ok(OpResult {
         summary: json!({
@@ -737,8 +1032,20 @@ fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, F
     match to.trim_start_matches('.').to_ascii_lowercase().as_str() {
         "png" => {
             // The raster itself, coloured, full resolution up to max_width; no map furniture.
-            let max_w = args.get("max_width").and_then(Value::as_u64).unwrap_or(8192) as usize;
-            let img = colorize(ctx, &t, args.get("style").and_then(Value::as_str).filter(|s| *s != "auto"), max_w, None, &Shading::from_args(args)?)?;
+            let max_w = args
+                .get("max_width")
+                .and_then(Value::as_u64)
+                .unwrap_or(8192) as usize;
+            let img = colorize(
+                ctx,
+                &t,
+                args.get("style")
+                    .and_then(Value::as_str)
+                    .filter(|s| *s != "auto"),
+                max_w,
+                None,
+                &Shading::from_args(args)?,
+            )?;
             let p = ctx.out_path(&stem, "png");
             std::fs::write(&p, png_bytes(&img)?)?;
             // World file so GIS tools can place the PNG.
@@ -749,7 +1056,13 @@ fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, F
                 let (ox, oy) = (g.origin_x, g.origin_y);
                 let pw = g.pixel_width * sx;
                 let ph = g.pixel_height * sy;
-                let wf = format!("{pw}\n{}\n{}\n{ph}\n{}\n{}\n", g.skew_y * sx, g.skew_x * sy, ox + pw / 2.0, oy + ph / 2.0);
+                let wf = format!(
+                    "{pw}\n{}\n{}\n{ph}\n{}\n{}\n",
+                    g.skew_y * sx,
+                    g.skew_x * sy,
+                    ox + pw / 2.0,
+                    oy + ph / 2.0
+                );
                 let wp = p.with_extension("pgw");
                 std::fs::write(&wp, wf)?;
                 outputs.push(Output::file(wp));
@@ -762,28 +1075,45 @@ fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, F
         }
         "csv" => {
             if t.w * t.h > 2_000_000 {
-                return Err(FmtError::TooLarge(format!("{}x{} pixels; CSV export is limited to 2M pixels (use query.window)", t.w, t.h)));
+                return Err(FmtError::TooLarge(format!(
+                    "{}x{} pixels; CSV export is limited to 2M pixels (use query.window)",
+                    t.w, t.h
+                )));
             }
-            let bands: Vec<Vec<f64>> = (0..t.bands).map(|b| t.window(None, b, 0, 0, t.h, t.w)).collect::<Result<_, _>>()?;
+            let bands: Vec<Vec<f64>> = (0..t.bands)
+                .map(|b| t.window(None, b, 0, 0, t.h, t.w))
+                .collect::<Result<_, _>>()?;
             let mut headers = vec!["col".to_string(), "row".into(), "x".into(), "y".into()];
             headers.extend((1..=t.bands).map(|b| format!("band{b}")));
             let mut rows = Vec::with_capacity(t.w * t.h);
             for r in 0..t.h {
                 for c in 0..t.w {
-                    let (x, y) = t.f.pixel_to_geo(c as f64 + 0.5, r as f64 + 0.5).unwrap_or((c as f64, r as f64));
+                    let (x, y) =
+                        t.f.pixel_to_geo(c as f64 + 0.5, r as f64 + 0.5)
+                            .unwrap_or((c as f64, r as f64));
                     let mut row = vec![c.to_string(), r.to_string(), x.to_string(), y.to_string()];
                     for b in &bands {
                         let v = b[r * t.w + c];
-                        row.push(if t.valid(v) { v.to_string() } else { String::new() });
+                        row.push(if t.valid(v) {
+                            v.to_string()
+                        } else {
+                            String::new()
+                        });
                     }
                     rows.push(row);
                 }
             }
             let p = ctx.out_path(&stem, "csv");
             formats::table::write_csv(&headers, &rows, &p)?;
-            Ok(OpResult { summary: json!({"output": p.display().to_string(), "rows": rows.len(), "columns": headers}), outputs: vec![Output::file(p)], truncated: false })
+            Ok(OpResult {
+                summary: json!({"output": p.display().to_string(), "rows": rows.len(), "columns": headers}),
+                outputs: vec![Output::file(p)],
+                truncated: false,
+            })
         }
-        o => Err(FmtError::Unsupported(format!("convert GeoTIFF to {o:?}; supported: png, csv"))),
+        o => Err(FmtError::Unsupported(format!(
+            "convert GeoTIFF to {o:?}; supported: png, csv"
+        ))),
     }
 }
 
@@ -791,7 +1121,10 @@ fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtErro
     let ta = open(a)?;
     let tb = open(b)?;
     if (ta.w, ta.h, ta.bands) != (tb.w, tb.h, tb.bands) {
-        return Err(FmtError::Args(format!("rasters differ in shape: {}x{}x{} vs {}x{}x{}; diff needs the same grid", ta.w, ta.h, ta.bands, tb.w, tb.h, tb.bands)));
+        return Err(FmtError::Args(format!(
+            "rasters differ in shape: {}x{}x{} vs {}x{}x{}; diff needs the same grid",
+            ta.w, ta.h, ta.bands, tb.w, tb.h, tb.bands
+        )));
     }
     let tol = args.get("tolerance").and_then(Value::as_f64).unwrap_or(0.0);
     let mut bands = Vec::new();
@@ -816,18 +1149,43 @@ fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtErro
         any_changed += changed;
         bands.push(json!({"band": band + 1, "changed_pixels": changed, "mean_abs_diff": if n > 0 { round4(sum / n as f64) } else { 0.0 }, "max_abs_diff": maxd, "sampling_step": step}));
     }
-    let geo_same = ta.f.transform().map(|g| (g.origin_x, g.origin_y, g.pixel_width, g.pixel_height)) == tb.f.transform().map(|g| (g.origin_x, g.origin_y, g.pixel_width, g.pixel_height));
+    let geo_same =
+        ta.f.transform()
+            .map(|g| (g.origin_x, g.origin_y, g.pixel_width, g.pixel_height))
+            == tb
+                .f
+                .transform()
+                .map(|g| (g.origin_x, g.origin_y, g.pixel_width, g.pixel_height));
     // Same stretch for both images so colours compare.
     let (v0, _, _, _) = ta.sampled(ctx, 0, 1600)?;
     let (v1, _, _, _) = tb.sampled(ctx, 0, 1600)?;
     let (l0, h0) = stretch(&ta, &v0);
     let (l1, h1) = stretch(&tb, &v1);
     let fixed = Some((l0.min(l1), h0.max(h1)));
-    let (pa, _, _) = render_map(ctx, &ta, "a", &format!("Before: {}", file_stem(a)), args, fixed, &format!("{}-before", file_stem(a)))?;
-    let (pb, _, _) = render_map(ctx, &tb, "b", &format!("After: {}", file_stem(b)), args, fixed, &format!("{}-after", file_stem(b)))?;
+    let (pa, _, _) = render_map(
+        ctx,
+        &ta,
+        "a",
+        &format!("Before: {}", file_stem(a)),
+        args,
+        fixed,
+        &format!("{}-before", file_stem(a)),
+    )?;
+    let (pb, _, _) = render_map(
+        ctx,
+        &tb,
+        "b",
+        &format!("After: {}", file_stem(b)),
+        args,
+        fixed,
+        &format!("{}-after", file_stem(b)),
+    )?;
     Ok(OpResult {
         summary: json!({"identical": any_changed == 0, "same_georeference": geo_same, "same_crs": ta.crs.epsg == tb.crs.epsg, "tolerance": tol, "bands": bands}),
-        outputs: vec![Output::file(pa).with_role("before"), Output::file(pb).with_role("after")],
+        outputs: vec![
+            Output::file(pa).with_role("before"),
+            Output::file(pb).with_role("after"),
+        ],
         truncated: false,
     })
 }
@@ -867,12 +1225,18 @@ impl Format for GeoTiffFormat {
     }
 
     fn sniff(&self, path: &Path, head: &[u8]) -> u8 {
-        let tiff = head.len() >= 4 && (head[..4] == *b"II*\0" || head[..4] == *b"MM\0*" || head[..4] == *b"II+\0" || head[..4] == *b"MM\0+");
+        let tiff = head.len() >= 4
+            && (head[..4] == *b"II*\0"
+                || head[..4] == *b"MM\0*"
+                || head[..4] == *b"II+\0"
+                || head[..4] == *b"MM\0+");
         if !tiff {
             return 0;
         }
         // GeoKeyDirectory tag 34735 (0x87AF) in the first IFD bytes ⇒ GeoTIFF.
-        let geo = head.windows(2).any(|w| w == [0xAF, 0x87] || w == [0x87, 0xAF]);
+        let geo = head
+            .windows(2)
+            .any(|w| w == [0xAF, 0x87] || w == [0x87, 0xAF]);
         match (geo, crate::ext(path).as_str()) {
             (true, _) => 95,
             (false, "tif" | "tiff") => 50,
@@ -896,7 +1260,13 @@ impl Format for GeoTiffFormat {
         render(ctx, path, args)
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         convert(ctx, path, to, args)
     }
 

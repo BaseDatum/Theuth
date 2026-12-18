@@ -33,7 +33,9 @@ pub(crate) fn preview(bytes: &[u8], req: &Request) -> Result<Option<RgbaImage>, 
         if !matches!(p.encoding, PreviewEncoding::Jpeg | PreviewEncoding::Rgb8) {
             continue;
         }
-        if best.is_none_or(|b| p.width.max(p.height) > b.width.max(b.height) || (b.width == 0 && p.length > b.length)) {
+        if best.is_none_or(|b| {
+            p.width.max(p.height) > b.width.max(b.height) || (b.width == 0 && p.length > b.length)
+        }) {
             best = Some(p);
         }
     }
@@ -43,11 +45,19 @@ pub(crate) fn preview(bytes: &[u8], req: &Request) -> Result<Option<RgbaImage>, 
         return Ok(None);
     }
     crate::check_deadline(req.deadline)?;
-    let d = raw.decode_preview_rgb(p).map_err(|e| Error::Decode(format!("preview: {e}")))?;
+    let d = raw
+        .decode_preview_rgb(p)
+        .map_err(|e| Error::Decode(format!("preview: {e}")))?;
     if d.width.max(d.height) < want {
         return Ok(None);
     }
-    let rgba: Vec<u8> = d.rgb.as_chunks::<3>().0.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect();
+    let rgba: Vec<u8> = d
+        .rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|c| [c[0], c[1], c[2], 255])
+        .collect();
     let img = RgbaImage::from_raw(d.width, d.height, rgba)
         .ok_or_else(|| Error::Decode("preview buffer is short".into()))?;
     Ok(Some(crate::orient(img, p.orientation as u32)))
@@ -64,6 +74,9 @@ pub(crate) fn develop(bytes: &[u8], req: &Request) -> Result<RgbaImage, Error> {
     crate::check_deadline(req.deadline)?;
     let frame = frame.map_err(|e| Error::Decode(format!("flashraw: {e}")))?;
     let (w, h) = (frame.width(), frame.height());
-    let data = frame.as_u8().ok_or_else(|| Error::Decode("flashraw returned no 8-bit pixels".into()))?;
-    RgbaImage::from_raw(w, h, data.to_vec()).ok_or_else(|| Error::Decode("develop buffer is short".into()))
+    let data = frame
+        .as_u8()
+        .ok_or_else(|| Error::Decode("flashraw returned no 8-bit pixels".into()))?;
+    RgbaImage::from_raw(w, h, data.to_vec())
+        .ok_or_else(|| Error::Decode("develop buffer is short".into()))
 }

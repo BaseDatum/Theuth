@@ -1,6 +1,6 @@
 //! Read-only agent roster, distinct from the subagent picker and activity board.
-use rpc_compose::api::clients::BoardsApiClient;
 use super::*;
+use rpc_compose::api::clients::BoardsApiClient;
 
 /// Read-only agent roster listing.
 #[derive(Default)]
@@ -19,18 +19,33 @@ pub enum Msg {
 impl Component for Roster {
     type Msg = Msg;
     fn declaration(&self) -> Declaration {
-        Declaration { id: "roster", interests: &[], slash: &[("/roster", "", "the agent roster: name, status, open tasks (67)")], bindings: &[] }
+        Declaration {
+            id: "roster",
+            interests: &[],
+            slash: &[(
+                "/roster",
+                "",
+                "the agent roster: name, status, open tasks (67)",
+            )],
+            bindings: &[],
+        }
     }
-    fn decode(&self, _: &TopicEvent, _: &CoreView<'_>) -> Option<Msg> { None }
+    fn decode(&self, _: &TopicEvent, _: &CoreView<'_>) -> Option<Msg> {
+        None
+    }
     fn update(&mut self, input: Input<'_, Msg>, cx: &mut Cx<'_, '_, Msg>) {
         match input {
-            Input::Slash { .. } => cx.spawn_request(Lane::Concurrent, Request::ListRoster, |api, _| async move {
-                Msg::Loaded(api.agents_list().await.map_err(crate::reason))
-            }),
+            Input::Slash { .. } => {
+                cx.spawn_request(Lane::Concurrent, Request::ListRoster, |api, _| async move {
+                    Msg::Loaded(api.agents_list().await.map_err(crate::reason))
+                })
+            }
             Input::Message(Msg::Loaded(result)) => match result {
                 Ok(rows) => {
                     let text = agents_table(&rows);
-                    if cx.core.reasoning { cx.plain(Plain::Text("\x1b[0m\n".into())); }
+                    if cx.core.reasoning {
+                        cx.plain(Plain::Text("\x1b[0m\n".into()));
+                    }
                     cx.plain(Plain::Line(text.clone()));
                     cx.core(CoreAction::Notice(text));
                 }
@@ -39,7 +54,9 @@ impl Component for Roster {
             _ => {}
         }
     }
-    fn view(&self, _: Surface<'_>, _: &ViewCx<'_>) -> Option<View> { None }
+    fn view(&self, _: Surface<'_>, _: &ViewCx<'_>) -> Option<View> {
+        None
+    }
 }
 /// `/roster`: `name · status · open` per roster agent (67 §12; `/agents` is the subagent picker).
 pub fn agents_table(rows: &[::roster::AgentSummary]) -> String {

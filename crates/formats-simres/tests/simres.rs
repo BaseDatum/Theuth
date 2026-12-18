@@ -7,7 +7,9 @@ use formats::{Ctx, Format, Registry};
 use serde_json::{Value, json};
 
 fn fx(p: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(p)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(p)
 }
 
 fn ctx(dir: &tempfile::TempDir) -> Ctx {
@@ -27,11 +29,19 @@ fn fmt<'a>(r: &'a Registry, id: &str) -> &'a dyn Format {
 fn png_dims(p: &Path) -> (u32, u32) {
     let b = std::fs::read(p).unwrap();
     assert_eq!(&b[1..4], b"PNG", "{} is not a PNG", p.display());
-    (u32::from_be_bytes(b[16..20].try_into().unwrap()), u32::from_be_bytes(b[20..24].try_into().unwrap()))
+    (
+        u32::from_be_bytes(b[16..20].try_into().unwrap()),
+        u32::from_be_bytes(b[20..24].try_into().unwrap()),
+    )
 }
 
 fn var_names(s: &Value) -> Vec<String> {
-    s["variables"].as_array().unwrap().iter().map(|v| v["name"].as_str().unwrap().to_string()).collect()
+    s["variables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["name"].as_str().unwrap().to_string())
+        .collect()
 }
 
 /// sqnz_s.hdf.cgns ships gzip-compressed; unpack into the temp dir.
@@ -39,7 +49,9 @@ fn sqnz(dir: &tempfile::TempDir) -> PathBuf {
     use std::io::Read;
     let gz = std::fs::read(fx("cgns/sqnz_s.hdf.cgns.gz")).unwrap();
     let mut out = Vec::new();
-    flate2::read::GzDecoder::new(&gz[..]).read_to_end(&mut out).unwrap();
+    flate2::read::GzDecoder::new(&gz[..])
+        .read_to_end(&mut out)
+        .unwrap();
     let p = dir.path().join("sqnz_s.hdf.cgns");
     std::fs::write(&p, out).unwrap();
     p
@@ -64,17 +76,48 @@ fn copy_dir(src: &Path, dst: &Path) {
 fn detects_each_flavour() {
     let r = reg();
     let d = tempfile::tempdir().unwrap();
-    assert_eq!(r.detect(&fx("exodus/disk_out_ref.ex2")).unwrap().info().id, "exodus");
-    assert_eq!(r.detect(&fx("exodus/simple_diffusion_out.e")).unwrap().info().id, "exodus");
-    assert_eq!(r.detect(&fx("exodus/biplane_rms_pressure_bs.exo")).unwrap().info().id, "exodus");
+    assert_eq!(
+        r.detect(&fx("exodus/disk_out_ref.ex2")).unwrap().info().id,
+        "exodus"
+    );
+    assert_eq!(
+        r.detect(&fx("exodus/simple_diffusion_out.e"))
+            .unwrap()
+            .info()
+            .id,
+        "exodus"
+    );
+    assert_eq!(
+        r.detect(&fx("exodus/biplane_rms_pressure_bs.exo"))
+            .unwrap()
+            .info()
+            .id,
+        "exodus"
+    );
     assert_eq!(r.detect(&sqnz(&d)).unwrap().info().id, "cgns");
-    assert_eq!(r.detect(&fx("openfoam/cavity/case.foam")).unwrap().info().id, "openfoam");
-    assert_eq!(r.detect(&fx("openfoam/cavity/system/controlDict")).unwrap().info().id, "openfoam");
+    assert_eq!(
+        r.detect(&fx("openfoam/cavity/case.foam"))
+            .unwrap()
+            .info()
+            .id,
+        "openfoam"
+    );
+    assert_eq!(
+        r.detect(&fx("openfoam/cavity/system/controlDict"))
+            .unwrap()
+            .info()
+            .id,
+        "openfoam"
+    );
     for f in r.list() {
         for op in f.ops {
             let s = r.get(f.id).unwrap().args_schema(*op);
             assert_eq!(s["type"], "object", "{} {op:?}", f.id);
-            assert!(s["properties"].as_object().is_some_and(|p| !p.is_empty()), "{} {op:?} schema has no properties", f.id);
+            assert!(
+                s["properties"].as_object().is_some_and(|p| !p.is_empty()),
+                "{} {op:?} schema has no properties",
+                f.id
+            );
         }
     }
 }
@@ -88,7 +131,10 @@ fn exodus_inspect_classic_64bit_and_netcdf4() {
     let c = ctx(&d);
     let ex = fmt(&r, "exodus");
 
-    let s = ex.inspect(&c, &fx("exodus/disk_out_ref.ex2"), &json!({})).unwrap().summary;
+    let s = ex
+        .inspect(&c, &fx("exodus/disk_out_ref.ex2"), &json!({}))
+        .unwrap()
+        .summary;
     assert_eq!(s["meta"]["flavour"], "netcdf-classic");
     assert_eq!(s["mesh"]["nodes"], 8499);
     assert!(s["mesh"]["cells"].as_u64().unwrap() > 7000);
@@ -96,20 +142,46 @@ fn exodus_inspect_classic_64bit_and_netcdf4() {
     assert!(names.iter().any(|n| n == "Temp"), "{names:?}");
     assert!(!s["sets"].as_array().unwrap().is_empty());
 
-    let s = ex.inspect(&c, &fx("exodus/simple_diffusion_out.e"), &json!({})).unwrap().summary;
+    let s = ex
+        .inspect(&c, &fx("exodus/simple_diffusion_out.e"), &json!({}))
+        .unwrap()
+        .summary;
     assert_eq!(s["meta"]["flavour"], "netcdf-64bit-offset");
     assert_eq!(var_names(&s), vec!["u"]);
-    let set_names: Vec<&str> = s["sets"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
-    assert!(set_names.contains(&"left") && set_names.contains(&"right"), "{set_names:?}");
+    let set_names: Vec<&str> = s["sets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        set_names.contains(&"left") && set_names.contains(&"right"),
+        "{set_names:?}"
+    );
 
-    let s = ex.inspect(&c, &fx("exodus/biplane_rms_pressure_bs.exo"), &json!({})).unwrap().summary;
-    assert!(s["meta"]["flavour"].as_str().unwrap().starts_with("netcdf4"));
+    let s = ex
+        .inspect(&c, &fx("exodus/biplane_rms_pressure_bs.exo"), &json!({}))
+        .unwrap()
+        .summary;
+    assert!(
+        s["meta"]["flavour"]
+            .as_str()
+            .unwrap()
+            .starts_with("netcdf4")
+    );
     assert!(s["mesh"]["nodes"].as_u64().unwrap() > 0);
     // Side-set variables only (RMS pressure on side sets).
     let sv = s["set_variables"].as_array().unwrap();
     assert!(sv.iter().all(|v| v["kind"] == "side_set"));
     let name = sv[0]["name"].as_str().unwrap();
-    let q = ex.query(&c, &fx("exodus/biplane_rms_pressure_bs.exo"), &json!({"var": name})).unwrap().summary;
+    let q = ex
+        .query(
+            &c,
+            &fx("exodus/biplane_rms_pressure_bs.exo"),
+            &json!({"var": name}),
+        )
+        .unwrap()
+        .summary;
     assert!(q["stats"]["count"].as_u64().unwrap() > 0, "{q}");
     assert_eq!(q["location"], "side_set");
 }
@@ -122,13 +194,25 @@ fn exodus_query_sets_boxes_and_history() {
     let ex = fmt(&r, "exodus");
     let f = fx("exodus/simple_diffusion_out.e");
     // Dirichlet BCs of the MOOSE test: u = 0 on "left", u = 1 on "right".
-    let left = ex.query(&c, &f, &json!({"var": "u", "set": "left"})).unwrap().summary;
+    let left = ex
+        .query(&c, &f, &json!({"var": "u", "set": "left"}))
+        .unwrap()
+        .summary;
     assert!(left["stats"]["count"].as_u64().unwrap() > 1);
     assert!(left["stats"]["max"].as_f64().unwrap().abs() < 1e-9);
-    let right = ex.query(&c, &f, &json!({"var": "u", "set": "right"})).unwrap().summary;
+    let right = ex
+        .query(&c, &f, &json!({"var": "u", "set": "right"}))
+        .unwrap()
+        .summary;
     assert!((right["stats"]["min"].as_f64().unwrap() - 1.0).abs() < 1e-9);
     // Box over the left half: values between 0 and 0.5 + slack.
-    let bx = ex.query(&c, &f, &json!({"var": "u", "box": {"min": [0, 0, -1], "max": [0.25, 1, 1]}, "sort": "desc"})).unwrap();
+    let bx = ex
+        .query(
+            &c,
+            &f,
+            &json!({"var": "u", "box": {"min": [0, 0, -1], "max": [0.25, 1, 1]}, "sort": "desc"}),
+        )
+        .unwrap();
     let st = &bx.summary["stats"];
     assert!(st["max"].as_f64().unwrap() <= 0.3, "{st}");
     let rows = bx.summary["rows"].as_array().unwrap();
@@ -139,7 +223,10 @@ fn exodus_query_sets_boxes_and_history() {
 
     // Transient file: time history of the whole field.
     let t = fx("exodus/simple_transient_diffusion_out.e");
-    let h = ex.query(&c, &t, &json!({"var": "u", "all_steps": true})).unwrap().summary;
+    let h = ex
+        .query(&c, &t, &json!({"var": "u", "all_steps": true}))
+        .unwrap()
+        .summary;
     assert!(h["row_count"].as_u64().unwrap() > 2);
     // Max grows over time from the zero initial condition.
     let rows = h["rows"].as_array().unwrap();
@@ -148,7 +235,9 @@ fn exodus_query_sets_boxes_and_history() {
     assert!(last_max >= first_max);
 
     // Element (cell) variable on disk_out_ref is absent; nodal query with ids + CSV output for large selections.
-    let q = ex.query(&c, &fx("exodus/disk_out_ref.ex2"), &json!({"var": "Temp"})).unwrap();
+    let q = ex
+        .query(&c, &fx("exodus/disk_out_ref.ex2"), &json!({"var": "Temp"}))
+        .unwrap();
     assert_eq!(q.summary["selected"], 8499);
     assert!(q.truncated);
     assert_eq!(q.outputs.len(), 1);
@@ -166,7 +255,13 @@ fn exodus_render_convert_diff() {
     assert_eq!(png_dims(&res.outputs[0].path).0, 1600);
     assert!(res.outputs[1].path.extension().unwrap() == "glb");
     assert!(res.summary["triangles"].as_u64().unwrap() > 1000);
-    let blocks = ex.render(&c, &fx("exodus/biplane_rms_pressure_bs.exo"), &json!({"view": "top", "glb": false})).unwrap();
+    let blocks = ex
+        .render(
+            &c,
+            &fx("exodus/biplane_rms_pressure_bs.exo"),
+            &json!({"view": "top", "glb": false}),
+        )
+        .unwrap();
     assert_eq!(blocks.outputs.len(), 1);
 
     for to in ["csv", "json", "vtu", "glb"] {
@@ -211,14 +306,23 @@ fn cgns_structured_multizone() {
     assert_eq!(zones.len(), 12, "12-block constricting channel");
     assert!(zones.iter().all(|z| z["type"] == "Structured"));
     assert!(s["mesh"]["cells"].as_u64().unwrap() > 1000);
-    assert!(s["sets"].as_array().unwrap().iter().any(|x| x["kind"] == "bc"));
+    assert!(
+        s["sets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["kind"] == "bc")
+    );
     let png = cg.render(&c, &f, &json!({})).unwrap();
     assert_eq!(png_dims(&png.outputs[0].path).0, 1600);
     let vtu = cg.convert(&c, &f, "vtu", &json!({})).unwrap();
     let t = std::fs::read_to_string(&vtu.outputs[0].path).unwrap();
     assert!(t.contains("UnstructuredGrid"));
     // Diffing a file with itself: no mesh changes.
-    let df = cg.diff(&c, &f, &f, &json!({"images": false})).unwrap().summary;
+    let df = cg
+        .diff(&c, &f, &f, &json!({"images": false}))
+        .unwrap()
+        .summary;
     assert_eq!(df["mesh"]["same_topology"], true);
     assert_eq!(df["mesh"]["nodes_moved"], 0);
     if !s["variables"].as_array().unwrap().is_empty() {
@@ -271,23 +375,54 @@ fn openfoam_cavity_inspect_query_render_convert() {
     assert_eq!(s["time"]["last"], 2.5);
     assert_eq!(s["meta"]["controlDict"]["endTime"], "2.5");
     let names = var_names(&s);
-    assert!(names.contains(&"p".to_string()) && names.contains(&"U".to_string()), "{names:?}");
-    let patches: Vec<(&str, &str)> = s["sets"].as_array().unwrap().iter().map(|x| (x["name"].as_str().unwrap(), x["type"].as_str().unwrap())).collect();
-    assert_eq!(patches, vec![("movingWall", "wall"), ("fixedWalls", "wall"), ("frontAndBack", "empty")]);
+    assert!(
+        names.contains(&"p".to_string()) && names.contains(&"U".to_string()),
+        "{names:?}"
+    );
+    let patches: Vec<(&str, &str)> = s["sets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| (x["name"].as_str().unwrap(), x["type"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        patches,
+        vec![
+            ("movingWall", "wall"),
+            ("fixedWalls", "wall"),
+            ("frontAndBack", "empty")
+        ]
+    );
 
     // Lid velocity is the movingWall boundary value (1 0 0).
-    let q = of.query(&c, &case, &json!({"var": "U", "set": "movingWall", "component": "x"})).unwrap().summary;
+    let q = of
+        .query(
+            &c,
+            &case,
+            &json!({"var": "U", "set": "movingWall", "component": "x"}),
+        )
+        .unwrap()
+        .summary;
     assert_eq!(q["location"], "patch_face");
     assert_eq!(q["stats"]["count"], 20);
     assert_eq!(q["stats"]["min"], 1.0);
     // Cell values over time, in a box.
-    let q = of.query(&c, &case, &json!({"var": "p", "time": 0.5, "box": {"min": [0, 0, -1], "max": [0.05, 0.05, 1]}})).unwrap().summary;
+    let q = of
+        .query(
+            &c,
+            &case,
+            &json!({"var": "p", "time": 0.5, "box": {"min": [0, 0, -1], "max": [0.05, 0.05, 1]}}),
+        )
+        .unwrap()
+        .summary;
     assert_eq!(q["step"], 1);
     assert_eq!(q["selected"], 100);
     // phi is a surface field: listed, not a cell variable.
     assert!(of.query(&c, &case, &json!({"var": "phi"})).is_err());
 
-    let res = of.render(&c, &fx("openfoam/cavity/case.foam"), &json!({"var": "U"})).unwrap();
+    let res = of
+        .render(&c, &fx("openfoam/cavity/case.foam"), &json!({"var": "U"}))
+        .unwrap();
     assert_eq!(res.summary["view"], "top");
     assert_eq!(png_dims(&res.outputs[0].path).0, 1600);
 
@@ -311,11 +446,19 @@ fn openfoam_binary_mesh_and_fields() {
     assert_eq!(s["meta"]["mesh_format"], "binary");
     let cells = s["mesh"]["cells"].as_u64().unwrap();
     assert!(cells > 0);
-    let q = of.query(&c, &case, &json!({"var": "alpha"})).unwrap().summary;
+    let q = of
+        .query(&c, &case, &json!({"var": "alpha"}))
+        .unwrap()
+        .summary;
     assert_eq!(q["stats"]["count"].as_u64().unwrap(), cells);
-    let u = of.query(&c, &case, &json!({"var": "U", "component": "magnitude"})).unwrap().summary;
+    let u = of
+        .query(&c, &case, &json!({"var": "U", "component": "magnitude"}))
+        .unwrap()
+        .summary;
     assert!(u["stats"]["max"].as_f64().unwrap() > 0.0);
-    let res = of.render(&c, &case, &json!({"var": "alpha", "glb": false})).unwrap();
+    let res = of
+        .render(&c, &case, &json!({"var": "alpha", "glb": false}))
+        .unwrap();
     assert_eq!(png_dims(&res.outputs[0].path).0, 1600);
 }
 
@@ -332,7 +475,12 @@ fn openfoam_diff_and_edit() {
     std::fs::remove_dir_all(b.join("2.5")).unwrap();
     copy_dir(&case.join("0.5"), &b.join("2.5"));
     let df = of.diff(&c, &case, &b, &json!({"var": "p"})).unwrap();
-    let p = df.summary["variables"].as_array().unwrap().iter().find(|v| v["var"] == "p").unwrap();
+    let p = df.summary["variables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["var"] == "p")
+        .unwrap();
     let steps = p["steps"].as_array().unwrap();
     let last = steps.iter().find(|s| s["step"] == 5).unwrap();
     assert!(last["max_abs_diff"]["value"].as_f64().unwrap() > 0.0);
@@ -348,14 +496,31 @@ fn openfoam_diff_and_edit() {
     let e = of
         .edit(&c, &case, &json!({"end_time": 5, "delta_t": 0.0025, "patch_types": {"fixedWalls": "patch"}, "out": out.to_str().unwrap()}))
         .unwrap();
-    assert_eq!(std::fs::read(case.join("system/controlDict")).unwrap(), before);
+    assert_eq!(
+        std::fs::read(case.join("system/controlDict")).unwrap(),
+        before
+    );
     assert_eq!(e.outputs.len(), 2);
-    let s = of.inspect(&c, &out, &json!({"ranges": false})).unwrap().summary;
+    let s = of
+        .inspect(&c, &out, &json!({"ranges": false}))
+        .unwrap()
+        .summary;
     assert_eq!(s["meta"]["controlDict"]["endTime"], "5");
     assert_eq!(s["meta"]["controlDict"]["deltaT"], "0.0025");
     assert_eq!(s["sets"][1]["type"], "patch");
-    assert_eq!(s["time"]["steps"], 1, "only the initial-condition directory is copied");
+    assert_eq!(
+        s["time"]["steps"], 1,
+        "only the initial-condition directory is copied"
+    );
     let changes = e.summary["changes"].as_array().unwrap();
-    assert!(changes.iter().any(|c| c["key"] == "endTime" && c["old"] == "2.5"));
-    assert!(changes.iter().any(|c| c["patch"] == "fixedWalls" && c["old"] == "wall"));
+    assert!(
+        changes
+            .iter()
+            .any(|c| c["key"] == "endTime" && c["old"] == "2.5")
+    );
+    assert!(
+        changes
+            .iter()
+            .any(|c| c["patch"] == "fixedWalls" && c["old"] == "wall")
+    );
 }

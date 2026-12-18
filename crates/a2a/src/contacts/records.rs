@@ -328,11 +328,7 @@ pub fn chain_copies(r: &Records, chain: &str) -> Vec<Copy> {
 /// Like [`chain_copies`], and when `net` is available also verifies each own-mesh copy's
 /// `sig_pq` against `net.pq_public()` (for this engine) or `net.peer_pq_key(&c.signer)`
 /// (for mesh peers), dropping any copy whose ML-DSA-65 signature fails verification.
-pub fn chain_copies_with_net(
-    r: &Records,
-    chain: &str,
-    net: Option<&mesh::net::Net>,
-) -> Vec<Copy> {
+pub fn chain_copies_with_net(r: &Records, chain: &str, net: Option<&mesh::net::Net>) -> Vec<Copy> {
     let copies = rosters::verified(
         r.rosters
             .rows
@@ -1083,7 +1079,9 @@ pub fn stage_records(r: &Records, family: &BTreeSet<String>, expired: &BTreeSet<
         let mut first_contact = BTreeMap::new();
         for (id, rows) in &grants {
             let inbox = INBOX_ROUTE.to_owned();
-            let Some(name) = export_names.get(id).or((*id == INBOX_ROUTE).then_some(&inbox))
+            let Some(name) = export_names
+                .get(id)
+                .or((*id == INBOX_ROUTE).then_some(&inbox))
             else {
                 continue;
             };

@@ -11,7 +11,10 @@ use serde_json::{Map, Value, json};
 use crate::model::{Element, Kind, Model, Set, Transform, quality_stats, round, round3};
 
 pub fn stem(p: &Path) -> String {
-    p.file_stem().and_then(|s| s.to_str()).unwrap_or("mesh").to_string()
+    p.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("mesh")
+        .to_string()
 }
 
 fn cap<T: Clone>(ctx: &Ctx, v: &[T], truncated: &mut bool) -> Vec<T> {
@@ -25,9 +28,21 @@ fn cap<T: Clone>(ctx: &Ctx, v: &[T], truncated: &mut bool) -> Vec<T> {
 
 pub fn inspect(ctx: &Ctx, m: &Model) -> Result<OpResult, FmtError> {
     let mut truncated = false;
-    let by_kind: Map<String, Value> = m.counts_by_kind().into_iter().map(|(k, n)| (k.name().to_string(), json!(n))).collect();
-    let by_type: Map<String, Value> = m.counts_by_raw().into_iter().map(|(k, n)| (k, json!(n))).collect();
-    let groups: Vec<Value> = m.groups().into_iter().map(|(g, n)| json!({"name": g, "elements": n})).collect();
+    let by_kind: Map<String, Value> = m
+        .counts_by_kind()
+        .into_iter()
+        .map(|(k, n)| (k.name().to_string(), json!(n)))
+        .collect();
+    let by_type: Map<String, Value> = m
+        .counts_by_raw()
+        .into_iter()
+        .map(|(k, n)| (k, json!(n)))
+        .collect();
+    let groups: Vec<Value> = m
+        .groups()
+        .into_iter()
+        .map(|(g, n)| json!({"name": g, "elements": n}))
+        .collect();
     let set_json = |s: &Set| {
         let mut v = json!({"name": s.name, "count": s.ids.len()});
         if s.part != 0 {
@@ -56,7 +71,12 @@ pub fn inspect(ctx: &Ctx, m: &Model) -> Result<OpResult, FmtError> {
         .collect();
     // Dangling node references.
     let idx = m.node_index();
-    let dangling = m.elements.iter().flat_map(|e| e.nodes.iter().map(move |n| (e.part, *n))).filter(|k| k.1 != 0 && !idx.contains_key(k)).count();
+    let dangling = m
+        .elements
+        .iter()
+        .flat_map(|e| e.nodes.iter().map(move |n| (e.part, *n)))
+        .filter(|k| k.1 != 0 && !idx.contains_key(k))
+        .count();
     let bounds = m.node_bounds().map(|(lo, hi)| json!({"min": round3(lo), "max": round3(hi), "size": round3([hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]])}));
     let mut summary = json!({
         "format": m.format,
@@ -88,7 +108,12 @@ pub fn inspect(ctx: &Ctx, m: &Model) -> Result<OpResult, FmtError> {
         summary["instances"] = json!(cap(ctx, &instances, &mut truncated));
     }
     if !m.materials.is_empty() {
-        let mats: Map<String, Value> = m.materials.iter().take(ctx.max_rows).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let mats: Map<String, Value> = m
+            .materials
+            .iter()
+            .take(ctx.max_rows)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         summary["materials"] = Value::Object(mats);
     }
     if !m.sections.is_empty() {
@@ -109,7 +134,11 @@ pub fn inspect(ctx: &Ctx, m: &Model) -> Result<OpResult, FmtError> {
     if !m.warnings.is_empty() {
         summary["warnings"] = json!(m.warnings);
     }
-    Ok(OpResult { summary, outputs: vec![], truncated })
+    Ok(OpResult {
+        summary,
+        outputs: vec![],
+        truncated,
+    })
 }
 
 // ---------------------------------------------------------------- query
@@ -133,24 +162,46 @@ pub fn query_schema() -> Value {
 
 pub fn query(ctx: &Ctx, m: &Model, args: &Value, stem: &str) -> Result<OpResult, FmtError> {
     let target = args["target"].as_str().unwrap_or("elements");
-    let ids: Option<BTreeSet<u64>> = args["ids"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect());
-    let range = args["id_range"].as_array().and_then(|a| Some((a.first()?.as_u64()?, a.get(1)?.as_u64()?)));
+    let ids: Option<BTreeSet<u64>> = args["ids"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_u64).collect());
+    let range = args["id_range"]
+        .as_array()
+        .and_then(|a| Some((a.first()?.as_u64()?, a.get(1)?.as_u64()?)));
     let part = match args["part"].as_str() {
-        Some(p) => Some(m.parts.iter().position(|x| x.eq_ignore_ascii_case(p)).ok_or_else(|| FmtError::Args(format!("no part {p:?}; parts: {:?}", &m.parts[1..])))? as u32),
+        Some(p) => Some(
+            m.parts
+                .iter()
+                .position(|x| x.eq_ignore_ascii_case(p))
+                .ok_or_else(|| {
+                    FmtError::Args(format!("no part {p:?}; parts: {:?}", &m.parts[1..]))
+                })? as u32,
+        ),
         None => None,
     };
     let bx = match &args["box"] {
         Value::Null => None,
         b => {
             let v = |k: &str| -> Result<[f64; 3], FmtError> {
-                let a = b[k].as_array().filter(|a| a.len() == 3).ok_or_else(|| FmtError::Args(format!("box.{k} must be [x,y,z]")))?;
-                Ok([a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0), a[2].as_f64().unwrap_or(0.0)])
+                let a = b[k]
+                    .as_array()
+                    .filter(|a| a.len() == 3)
+                    .ok_or_else(|| FmtError::Args(format!("box.{k} must be [x,y,z]")))?;
+                Ok([
+                    a[0].as_f64().unwrap_or(0.0),
+                    a[1].as_f64().unwrap_or(0.0),
+                    a[2].as_f64().unwrap_or(0.0),
+                ])
             };
             Some((v("min")?, v("max")?))
         }
     };
-    let inside = |p: [f64; 3]| bx.is_none_or(|(lo, hi)| (0..3).all(|k| p[k] >= lo[k] && p[k] <= hi[k]));
-    let id_ok = |id: u64| ids.as_ref().is_none_or(|s| s.contains(&id)) && range.is_none_or(|(a, b)| id >= a && id <= b);
+    let inside =
+        |p: [f64; 3]| bx.is_none_or(|(lo, hi)| (0..3).all(|k| p[k] >= lo[k] && p[k] <= hi[k]));
+    let id_ok = |id: u64| {
+        ids.as_ref().is_none_or(|s| s.contains(&id))
+            && range.is_none_or(|(a, b)| id >= a && id <= b)
+    };
     let idx = m.node_index();
     let set_name = args["set"].as_str();
     let headers: Vec<String>;
@@ -163,7 +214,11 @@ pub fn query(ctx: &Ctx, m: &Model, args: &Value, stem: &str) -> Result<OpResult,
                     ns.ids.iter().map(|&i| (ns.part, i)).collect()
                 } else if let Some(es) = m.find_elem_set(s) {
                     let eids: BTreeSet<u64> = es.ids.iter().copied().collect();
-                    m.elements.iter().filter(|e| e.part == es.part && eids.contains(&e.id)).flat_map(|e| e.nodes.iter().map(|&n| (e.part, n))).collect()
+                    m.elements
+                        .iter()
+                        .filter(|e| e.part == es.part && eids.contains(&e.id))
+                        .flat_map(|e| e.nodes.iter().map(|&n| (e.part, n)))
+                        .collect()
                 } else {
                     return Err(FmtError::Args(format!("no node or element set {s:?}")));
                 }),
@@ -174,7 +229,13 @@ pub fn query(ctx: &Ctx, m: &Model, args: &Value, stem: &str) -> Result<OpResult,
                 if i % 65536 == 0 {
                     ctx.check_deadline()?;
                 }
-                if !id_ok(n.id) || part.is_some_and(|p| p != n.part) || !inside(n.xyz) || members.as_ref().is_some_and(|s| !s.contains(&(n.part, n.id))) {
+                if !id_ok(n.id)
+                    || part.is_some_and(|p| p != n.part)
+                    || !inside(n.xyz)
+                    || members
+                        .as_ref()
+                        .is_some_and(|s| !s.contains(&(n.part, n.id)))
+                {
                     continue;
                 }
                 if json_rows.len() < ctx.max_rows {
@@ -184,38 +245,65 @@ pub fn query(ctx: &Ctx, m: &Model, args: &Value, stem: &str) -> Result<OpResult,
                     }
                     json_rows.push(r);
                 }
-                rows.push(vec![n.id.to_string(), m.part_name(n.part).to_string(), n.xyz[0].to_string(), n.xyz[1].to_string(), n.xyz[2].to_string()]);
+                rows.push(vec![
+                    n.id.to_string(),
+                    m.part_name(n.part).to_string(),
+                    n.xyz[0].to_string(),
+                    n.xyz[1].to_string(),
+                    n.xyz[2].to_string(),
+                ]);
             }
         }
         "elements" => {
             let members: Option<BTreeSet<(u32, u64)>> = match set_name {
                 Some(s) => {
-                    let es = m.find_elem_set(s).ok_or_else(|| FmtError::Args(format!("no element set {s:?}; sets: {:?}", m.elem_sets.iter().take(30).map(|s| &s.name).collect::<Vec<_>>())))?;
+                    let es = m.find_elem_set(s).ok_or_else(|| {
+                        FmtError::Args(format!(
+                            "no element set {s:?}; sets: {:?}",
+                            m.elem_sets
+                                .iter()
+                                .take(30)
+                                .map(|s| &s.name)
+                                .collect::<Vec<_>>()
+                        ))
+                    })?;
                     Some(es.ids.iter().map(|&i| (es.part, i)).collect())
                 }
                 None => None,
             };
             let kind = args["kind"].as_str();
             let group = args["group"].as_str();
-            headers = ["id", "part", "kind", "type", "group", "property", "nodes"].map(String::from).to_vec();
+            headers = ["id", "part", "kind", "type", "group", "property", "nodes"]
+                .map(String::from)
+                .to_vec();
             for (i, e) in m.elements.iter().enumerate() {
                 if i % 65536 == 0 {
                     ctx.check_deadline()?;
                 }
                 if !id_ok(e.id)
                     || part.is_some_and(|p| p != e.part)
-                    || members.as_ref().is_some_and(|s| !s.contains(&(e.part, e.id)))
-                    || kind.is_some_and(|k| !e.kind.name().eq_ignore_ascii_case(k) && !e.raw.eq_ignore_ascii_case(k))
+                    || members
+                        .as_ref()
+                        .is_some_and(|s| !s.contains(&(e.part, e.id)))
+                    || kind.is_some_and(|k| {
+                        !e.kind.name().eq_ignore_ascii_case(k) && !e.raw.eq_ignore_ascii_case(k)
+                    })
                     || group.is_some_and(|g| !e.group.eq_ignore_ascii_case(g))
                 {
                     continue;
                 }
                 if bx.is_some() {
-                    let pts: Vec<[f64; 3]> = e.nodes.iter().filter_map(|n| idx.get(&(e.part, *n)).map(|&i| m.nodes[i as usize].xyz)).collect();
+                    let pts: Vec<[f64; 3]> = e
+                        .nodes
+                        .iter()
+                        .filter_map(|n| idx.get(&(e.part, *n)).map(|&i| m.nodes[i as usize].xyz))
+                        .collect();
                     if pts.is_empty() {
                         continue;
                     }
-                    let c = pts.iter().fold([0.0; 3], |a, p| [a[0] + p[0], a[1] + p[1], a[2] + p[2]]);
+                    let c = pts
+                        .iter()
+                        .fold([0.0; 3], |a, p| [a[0] + p[0], a[1] + p[1], a[2] + p[2]]);
                     let k = pts.len() as f64;
                     if !inside([c[0] / k, c[1] / k, c[2] / k]) {
                         continue;
@@ -238,11 +326,19 @@ pub fn query(ctx: &Ctx, m: &Model, args: &Value, stem: &str) -> Result<OpResult,
                     e.raw.clone(),
                     e.group.clone(),
                     e.prop.clone().unwrap_or_default(),
-                    e.nodes.iter().map(u64::to_string).collect::<Vec<_>>().join(" "),
+                    e.nodes
+                        .iter()
+                        .map(u64::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" "),
                 ]);
             }
         }
-        t => return Err(FmtError::Args(format!("target must be \"elements\" or \"nodes\", not {t:?}"))),
+        t => {
+            return Err(FmtError::Args(format!(
+                "target must be \"elements\" or \"nodes\", not {t:?}"
+            )));
+        }
     }
     let total = rows.len();
     let truncated = total > json_rows.len();
@@ -252,7 +348,11 @@ pub fn query(ctx: &Ctx, m: &Model, args: &Value, stem: &str) -> Result<OpResult,
         formats::table::write_csv(&headers, &rows, &p)?;
         outputs.push(Output::file(p));
     }
-    Ok(OpResult { summary: json!({"target": target, "matched": total, "rows": json_rows}), outputs, truncated })
+    Ok(OpResult {
+        summary: json!({"target": target, "matched": total, "rows": json_rows}),
+        outputs,
+        truncated,
+    })
 }
 
 // ---------------------------------------------------------------- surface extraction
@@ -329,7 +429,13 @@ impl Placed {
                 verts.push(t.apply(m.nodes[ni as usize].xyz));
             }
         }
-        Placed { blocks, verts, base, rank, idx: m.node_index() }
+        Placed {
+            blocks,
+            verts,
+            base,
+            rank,
+            idx: m.node_index(),
+        }
     }
 
     pub fn vertex(&self, block: usize, part: u32, id: u64) -> Option<u32> {
@@ -346,7 +452,11 @@ impl Placed {
                 hi[k] = hi[k].max(p[k] as f32);
             }
         }
-        if lo[0].is_finite() { (lo, hi) } else { ([0.0; 3], [1.0; 3]) }
+        if lo[0].is_finite() {
+            (lo, hi)
+        } else {
+            ([0.0; 3], [1.0; 3])
+        }
     }
 }
 
@@ -376,10 +486,20 @@ impl Surface {
 }
 
 /// Boundary faces of solids + all shell faces + line elements, keyed by `key(element)`.
-pub fn surface(ctx: &Ctx, m: &Model, pl: &Placed, key: &dyn Fn(&Element) -> Option<String>) -> Result<Surface, FmtError> {
+pub fn surface(
+    ctx: &Ctx,
+    m: &Model,
+    pl: &Placed,
+    key: &dyn Fn(&Element) -> Option<String>,
+) -> Result<Surface, FmtError> {
     let mut face_count: HashMap<[u32; 4], (u32, usize, usize, usize)> = HashMap::new();
     let mut shell_faces: std::collections::HashSet<[u32; 4]> = std::collections::HashSet::new();
-    let mut s = Surface { tris: BTreeMap::new(), lines: BTreeMap::new(), edges: BTreeMap::new(), elems: BTreeMap::new() };
+    let mut s = Surface {
+        tris: BTreeMap::new(),
+        lines: BTreeMap::new(),
+        edges: BTreeMap::new(),
+        elems: BTreeMap::new(),
+    };
     let mut keys: Vec<String> = Vec::new();
     let mut key_of: HashMap<String, usize> = HashMap::new();
     let mut elem_key: Vec<Option<usize>> = Vec::with_capacity(m.elements.len());
@@ -423,7 +543,8 @@ pub fn surface(ctx: &Ctx, m: &Model, pl: &Placed, key: &dyn Fn(&Element) -> Opti
                 }
                 2 => {
                     let f = e.kind.faces()[0];
-                    let vs: Option<Vec<u32>> = f.iter().map(|&c| v.get(c).copied().flatten()).collect();
+                    let vs: Option<Vec<u32>> =
+                        f.iter().map(|&c| v.get(c).copied().flatten()).collect();
                     if let Some(vs) = vs {
                         let mut kk = [u32::MAX; 4];
                         for (j, &x) in vs.iter().take(4).enumerate() {
@@ -460,7 +581,10 @@ pub fn surface(ctx: &Ctx, m: &Model, pl: &Placed, key: &dyn Fn(&Element) -> Opti
         let e = &m.elements[ei];
         let Some(k) = elem_key[ei] else { continue };
         let f = e.kind.faces()[fi];
-        let vs: Option<Vec<u32>> = f.iter().map(|&c| pl.vertex(b, e.part, e.nodes[c])).collect();
+        let vs: Option<Vec<u32>> = f
+            .iter()
+            .map(|&c| pl.vertex(b, e.part, e.nodes[c]))
+            .collect();
         if let Some(vs) = vs {
             s.polygon(&keys[k], &vs);
         }
@@ -479,8 +603,18 @@ fn tube(a: [f32; 3], b: [f32; 3], r: f32, pos: &mut Vec<[f32; 3]>, idx: &mut Vec
         return;
     }
     let d = [d[0] / l, d[1] / l, d[2] / l];
-    let h = if d[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
-    let c = |u: [f32; 3], v: [f32; 3]| [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    let h = if d[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let c = |u: [f32; 3], v: [f32; 3]| {
+        [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ]
+    };
     let u = c(d, h);
     let ul = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
     let u = [u[0] / ul * r, u[1] / ul * r, u[2] / ul * r];
@@ -488,12 +622,23 @@ fn tube(a: [f32; 3], b: [f32; 3], r: f32, pos: &mut Vec<[f32; 3]>, idx: &mut Vec
     let base = pos.len() as u32;
     for p in [a, b] {
         for (su, sw) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
-            pos.push([p[0] + su * u[0] + sw * w[0], p[1] + su * u[1] + sw * w[1], p[2] + su * u[2] + sw * w[2]]);
+            pos.push([
+                p[0] + su * u[0] + sw * w[0],
+                p[1] + su * u[1] + sw * w[1],
+                p[2] + su * u[2] + sw * w[2],
+            ]);
         }
     }
     for k in 0..4u32 {
         let n = (k + 1) % 4;
-        idx.extend_from_slice(&[base + k, base + n, base + 4 + n, base + k, base + 4 + n, base + 4 + k]);
+        idx.extend_from_slice(&[
+            base + k,
+            base + n,
+            base + 4 + n,
+            base + k,
+            base + 4 + n,
+            base + 4 + k,
+        ]);
     }
 }
 
@@ -502,9 +647,17 @@ const EDGE_OVERLAY_MAX: usize = 150_000;
 
 /// Build render meshes: one per key with its colour, tubes for line elements, and optionally the element edges
 /// (a dark overlay on shaded faces, or the only geometry in wireframe mode). Returns whether edges were drawn.
-pub fn build_meshes(pl: &Placed, s: &Surface, colors: &HashMap<String, [f32; 4]>, wireframe: bool, edges: bool) -> Result<(Vec<Mesh>, bool), FmtError> {
+pub fn build_meshes(
+    pl: &Placed,
+    s: &Surface,
+    colors: &HashMap<String, [f32; 4]>,
+    wireframe: bool,
+    edges: bool,
+) -> Result<(Vec<Mesh>, bool), FmtError> {
     let (lo, hi) = pl.bounds();
-    let diag = ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt().max(1e-9);
+    let diag = ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2))
+        .sqrt()
+        .max(1e-9);
     let r = diag * 0.0012;
     let p32 = |i: u32| {
         let p = pl.verts[i as usize];
@@ -512,7 +665,9 @@ pub fn build_meshes(pl: &Placed, s: &Surface, colors: &HashMap<String, [f32; 4]>
     };
     let total_edges: usize = s.edges.values().map(BTreeSet::len).sum();
     if wireframe && total_edges > 400_000 {
-        return Err(FmtError::TooLarge(format!("{total_edges} wireframe edges; render shaded or filter groups")));
+        return Err(FmtError::TooLarge(format!(
+            "{total_edges} wireframe edges; render shaded or filter groups"
+        )));
     }
     let mut meshes = Vec::new();
     let keys: BTreeSet<&String> = s.tris.keys().chain(s.lines.keys()).collect();
@@ -540,7 +695,13 @@ pub fn build_meshes(pl: &Placed, s: &Surface, colors: &HashMap<String, [f32; 4]>
             tube(p32(sg[0]), p32(sg[1]), r, &mut pos, &mut idx);
         }
         if !idx.is_empty() {
-            meshes.push(Mesh { name: key.clone(), positions: pos, normals: None, indices: idx, color: Some(color) });
+            meshes.push(Mesh {
+                name: key.clone(),
+                positions: pos,
+                normals: None,
+                indices: idx,
+                color: Some(color),
+            });
         }
     }
     let overlay = !wireframe && edges && total_edges > 0 && total_edges <= EDGE_OVERLAY_MAX;
@@ -553,7 +714,13 @@ pub fn build_meshes(pl: &Placed, s: &Surface, colors: &HashMap<String, [f32; 4]>
         for (a, b) in all {
             tube(p32(a), p32(b), diag * 0.0005, &mut pos, &mut idx);
         }
-        meshes.push(Mesh { name: "element edges".into(), positions: pos, normals: None, indices: idx, color: Some([0.12, 0.13, 0.15, 1.0]) });
+        meshes.push(Mesh {
+            name: "element edges".into(),
+            positions: pos,
+            normals: None,
+            indices: idx,
+            color: Some([0.12, 0.13, 0.15, 1.0]),
+        });
     }
     Ok((meshes, overlay))
 }
@@ -563,11 +730,21 @@ fn color_key(by: &str) -> Result<Box<dyn Fn(&Model, &Element) -> String>, FmtErr
         "group" => Box::new(|_, e| e.group.clone()),
         "part" => Box::new(|m, e| {
             let p = m.part_name(e.part);
-            if p.is_empty() { "(top level)".into() } else { p.to_string() }
+            if p.is_empty() {
+                "(top level)".into()
+            } else {
+                p.to_string()
+            }
         }),
-        "prop" | "property" | "material" => Box::new(|_, e| e.prop.clone().unwrap_or_else(|| "(none)".into())),
+        "prop" | "property" | "material" => {
+            Box::new(|_, e| e.prop.clone().unwrap_or_else(|| "(none)".into()))
+        }
         "type" | "kind" => Box::new(|_, e| e.raw.clone()),
-        o => return Err(FmtError::Args(format!("color_by must be group|part|property|type, not {o:?}"))),
+        o => {
+            return Err(FmtError::Args(format!(
+                "color_by must be group|part|property|type, not {o:?}"
+            )));
+        }
     })
 }
 
@@ -587,7 +764,11 @@ pub fn render_schema() -> Value {
 }
 
 fn sel_groups(args: &Value) -> Option<BTreeSet<String>> {
-    args["groups"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_ascii_lowercase())).collect())
+    args["groups"].as_array().map(|a| {
+        a.iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_ascii_lowercase()))
+            .collect()
+    })
 }
 
 pub fn render(ctx: &Ctx, m: &Model, args: &Value, stem: &str) -> Result<OpResult, FmtError> {
@@ -600,10 +781,14 @@ pub fn render(ctx: &Ctx, m: &Model, args: &Value, stem: &str) -> Result<OpResult
     let pl = Placed::new(m);
     let surf = surface(ctx, m, &pl, &|e| {
         let k = keyf(m, e);
-        only.as_ref().is_none_or(|o| o.contains(&k.to_ascii_lowercase())).then_some(k)
+        only.as_ref()
+            .is_none_or(|o| o.contains(&k.to_ascii_lowercase()))
+            .then_some(k)
     })?;
     if surf.elems.is_empty() {
-        return Err(FmtError::Args("nothing to render: no elements match".into()));
+        return Err(FmtError::Args(
+            "nothing to render: no elements match".into(),
+        ));
     }
     let mut colors = HashMap::new();
     let mut legend = Vec::new();
@@ -612,20 +797,44 @@ pub fn render(ctx: &Ctx, m: &Model, args: &Value, stem: &str) -> Result<OpResult
         colors.insert(k.clone(), lin(c));
         legend.push((k.clone(), c, *n));
     }
-    let (meshes, edges_drawn) = build_meshes(&pl, &surf, &colors, wire, args["edges"].as_bool().unwrap_or(true))?;
+    let (meshes, edges_drawn) = build_meshes(
+        &pl,
+        &surf,
+        &colors,
+        wire,
+        args["edges"].as_bool().unwrap_or(true),
+    )?;
     if meshes.is_empty() {
-        return Err(FmtError::Args("the selection has no drawable faces or lines (point/unknown elements only)".into()));
+        return Err(FmtError::Args(
+            "the selection has no drawable faces or lines (point/unknown elements only)".into(),
+        ));
     }
     let raw = ctx.out_path(&format!("{stem}-{view}-raw"), "png");
     formats::mesh::render_png(&meshes, &raw, view, width)?;
     let png = ctx.out_path(&format!("{stem}-{view}"), "png");
-    let title = format!("{stem} · {} nodes · {} elements · {view}{}", m.nodes.len(), m.elements.len(), if wire { " · wireframe" } else { "" });
-    compose(&raw, &png, &title, &format!("colour by {by}"), &legend, width)?;
+    let title = format!(
+        "{stem} · {} nodes · {} elements · {view}{}",
+        m.nodes.len(),
+        m.elements.len(),
+        if wire { " · wireframe" } else { "" }
+    );
+    compose(
+        &raw,
+        &png,
+        &title,
+        &format!("colour by {by}"),
+        &legend,
+        width,
+    )?;
     let _ = std::fs::remove_file(&raw);
     let mut outputs = vec![Output::file(&png).with_role(view)];
     if args["glb"].as_bool().unwrap_or(true) && !wire {
         let glb = ctx.out_path(stem, "glb");
-        let faces: Vec<Mesh> = meshes.iter().filter(|m| m.name != "element edges").cloned().collect();
+        let faces: Vec<Mesh> = meshes
+            .iter()
+            .filter(|m| m.name != "element edges")
+            .cloned()
+            .collect();
         formats::mesh::write_glb(&faces, &glb)?;
         outputs.push(Output::file(glb));
     }
@@ -647,7 +856,14 @@ pub fn render(ctx: &Ctx, m: &Model, args: &Value, stem: &str) -> Result<OpResult
 }
 
 /// Wrap a raster render in a titled frame with a colour legend.
-pub fn compose(raw: &Path, out: &Path, title: &str, subtitle: &str, legend: &[(String, [u8; 3], usize)], width: u32) -> Result<(), FmtError> {
+pub fn compose(
+    raw: &Path,
+    out: &Path,
+    title: &str,
+    subtitle: &str,
+    legend: &[(String, [u8; 3], usize)],
+    width: u32,
+) -> Result<(), FmtError> {
     let bytes = std::fs::read(raw)?;
     let (w, h) = png_size(&bytes).unwrap_or((width, width * 3 / 4));
     let shown: Vec<&(String, [u8; 3], usize)> = legend.iter().take(24).collect();
@@ -663,11 +879,20 @@ pub fn compose(raw: &Path, out: &Path, title: &str, subtitle: &str, legend: &[(S
         esc(subtitle)
     );
     if !shown.is_empty() {
-        let lw = shown.iter().map(|(k, _, n)| (k.chars().count() + n.to_string().len() + 3) as u32 * 9).max().unwrap_or(100).clamp(120, 520) + 44;
+        let lw = shown
+            .iter()
+            .map(|(k, _, n)| (k.chars().count() + n.to_string().len() + 3) as u32 * 9)
+            .max()
+            .unwrap_or(100)
+            .clamp(120, 520)
+            + 44;
         let lh = shown.len() as u32 * row + 16 + if legend.len() > shown.len() { row } else { 0 };
         let x0 = w.saturating_sub(lw + 20);
         let y0 = head + 12;
-        let _ = write!(svg, r##"<rect x="{x0}" y="{y0}" width="{lw}" height="{lh}" rx="6" fill="#ffffff" fill-opacity="0.92" stroke="#d0d7de"/>"##);
+        let _ = write!(
+            svg,
+            r##"<rect x="{x0}" y="{y0}" width="{lw}" height="{lh}" rx="6" fill="#ffffff" fill-opacity="0.92" stroke="#d0d7de"/>"##
+        );
         for (i, (k, c, n)) in shown.iter().enumerate() {
             let y = y0 + 10 + i as u32 * row;
             let _ = write!(
@@ -683,7 +908,13 @@ pub fn compose(raw: &Path, out: &Path, title: &str, subtitle: &str, legend: &[(S
         }
         if legend.len() > shown.len() {
             let y = y0 + 10 + shown.len() as u32 * row;
-            let _ = write!(svg, r##"<text x="{}" y="{}" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#57606a">+{} more</text>"##, x0 + 12, y + 15, legend.len() - shown.len());
+            let _ = write!(
+                svg,
+                r##"<text x="{}" y="{}" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#57606a">+{} more</text>"##,
+                x0 + 12,
+                y + 15,
+                legend.len() - shown.len()
+            );
         }
     }
     svg.push_str("</svg>");
@@ -694,22 +925,38 @@ fn png_size(b: &[u8]) -> Option<(u32, u32)> {
     if b.len() < 24 || &b[1..4] != b"PNG" {
         return None;
     }
-    Some((u32::from_be_bytes(b[16..20].try_into().ok()?), u32::from_be_bytes(b[20..24].try_into().ok()?)))
+    Some((
+        u32::from_be_bytes(b[16..20].try_into().ok()?),
+        u32::from_be_bytes(b[20..24].try_into().ok()?),
+    ))
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 fn b64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut s = String::with_capacity(data.len().div_ceil(3) * 4);
     for c in data.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
         s.push(T[(n >> 18) as usize & 63] as char);
         s.push(T[(n >> 12) as usize & 63] as char);
-        s.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        s.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+        s.push(if c.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        s.push(if c.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     s
 }
@@ -722,7 +969,17 @@ pub fn flatten(m: &Model) -> (Model, Vec<String>) {
         return (m.clone(), Vec::new());
     }
     let pl = Placed::new(m);
-    let mut out = Model { format: m.format, version: m.version.clone(), parts: vec![String::new()], materials: m.materials.clone(), sections: m.sections.clone(), steps: m.steps.clone(), units: m.units.clone(), meta: m.meta.clone(), ..Default::default() };
+    let mut out = Model {
+        format: m.format,
+        version: m.version.clone(),
+        parts: vec![String::new()],
+        materials: m.materials.clone(),
+        sections: m.sections.clone(),
+        steps: m.steps.clone(),
+        units: m.units.clone(),
+        meta: m.meta.clone(),
+        ..Default::default()
+    };
     let mut notes = Vec::new();
     let live: Vec<usize> = (0..pl.blocks.len())
         .filter(|&b| {
@@ -734,10 +991,18 @@ pub fn flatten(m: &Model) -> (Model, Vec<String>) {
     let (mut noff, mut eoff) = (0u64, 0u64);
     for &b in &live {
         let (p, t, name) = &pl.blocks[b];
-        let prefix = if multi && !name.is_empty() { format!("{name}.") } else { String::new() };
+        let prefix = if multi && !name.is_empty() {
+            format!("{name}.")
+        } else {
+            String::new()
+        };
         let (mut nmax, mut emax) = (0u64, 0u64);
         for n in m.nodes.iter().filter(|n| n.part == *p) {
-            out.nodes.push(crate::model::Node { id: n.id + noff, part: 0, xyz: t.apply(n.xyz) });
+            out.nodes.push(crate::model::Node {
+                id: n.id + noff,
+                part: 0,
+                xyz: t.apply(n.xyz),
+            });
             nmax = nmax.max(n.id);
         }
         for e in m.elements.iter().filter(|e| e.part == *p) {
@@ -750,13 +1015,24 @@ pub fn flatten(m: &Model) -> (Model, Vec<String>) {
             emax = emax.max(e.id);
         }
         for s in m.node_sets.iter().filter(|s| s.part == *p) {
-            out.node_sets.push(Set { name: format!("{prefix}{}", s.name), part: 0, ids: s.ids.iter().map(|i| i + noff).collect() });
+            out.node_sets.push(Set {
+                name: format!("{prefix}{}", s.name),
+                part: 0,
+                ids: s.ids.iter().map(|i| i + noff).collect(),
+            });
         }
         for s in m.elem_sets.iter().filter(|s| s.part == *p) {
-            out.elem_sets.push(Set { name: format!("{prefix}{}", s.name), part: 0, ids: s.ids.iter().map(|i| i + eoff).collect() });
+            out.elem_sets.push(Set {
+                name: format!("{prefix}{}", s.name),
+                part: 0,
+                ids: s.ids.iter().map(|i| i + eoff).collect(),
+            });
         }
         if multi && (noff > 0 || eoff > 0) {
-            notes.push(format!("{}: node ids +{noff}, element ids +{eoff}", if name.is_empty() { "(top level)" } else { name }));
+            notes.push(format!(
+                "{}: node ids +{noff}, element ids +{eoff}",
+                if name.is_empty() { "(top level)" } else { name }
+            ));
         }
         noff += nmax;
         eoff += emax;
@@ -777,7 +1053,13 @@ pub fn convert_schema() -> Value {
 
 pub const CONVERT_TO: &[&str] = &["msh", "inp", "bdf", "vtu", "csv", "json", "glb"];
 
-pub fn convert(ctx: &Ctx, m: &Model, to: &str, args: &Value, stem: &str) -> Result<OpResult, FmtError> {
+pub fn convert(
+    ctx: &Ctx,
+    m: &Model,
+    to: &str,
+    args: &Value,
+    stem: &str,
+) -> Result<OpResult, FmtError> {
     let (flat, notes) = flatten(m);
     let mut warnings: Vec<String> = Vec::new();
     let mut outputs = Vec::new();
@@ -810,35 +1092,75 @@ pub fn convert(ctx: &Ctx, m: &Model, to: &str, args: &Value, stem: &str) -> Resu
         }
         "csv" => {
             let np = ctx.out_path(&format!("{stem}-nodes"), "csv");
-            let rows: Vec<Vec<String>> = flat.nodes.iter().map(|n| vec![n.id.to_string(), n.xyz[0].to_string(), n.xyz[1].to_string(), n.xyz[2].to_string()]).collect();
+            let rows: Vec<Vec<String>> = flat
+                .nodes
+                .iter()
+                .map(|n| {
+                    vec![
+                        n.id.to_string(),
+                        n.xyz[0].to_string(),
+                        n.xyz[1].to_string(),
+                        n.xyz[2].to_string(),
+                    ]
+                })
+                .collect();
             formats::table::write_csv(&["id", "x", "y", "z"].map(String::from), &rows, &np)?;
             let ep = ctx.out_path(&format!("{stem}-elements"), "csv");
             let rows: Vec<Vec<String>> = flat
                 .elements
                 .iter()
-                .map(|e| vec![e.id.to_string(), e.kind.name().into(), e.raw.clone(), e.group.clone(), e.prop.clone().unwrap_or_default(), e.nodes.iter().map(u64::to_string).collect::<Vec<_>>().join(" ")])
+                .map(|e| {
+                    vec![
+                        e.id.to_string(),
+                        e.kind.name().into(),
+                        e.raw.clone(),
+                        e.group.clone(),
+                        e.prop.clone().unwrap_or_default(),
+                        e.nodes
+                            .iter()
+                            .map(u64::to_string)
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    ]
+                })
                 .collect();
-            formats::table::write_csv(&["id", "kind", "type", "group", "property", "nodes"].map(String::from), &rows, &ep)?;
+            formats::table::write_csv(
+                &["id", "kind", "type", "group", "property", "nodes"].map(String::from),
+                &rows,
+                &ep,
+            )?;
             outputs.push(Output::file(np).with_role("nodes"));
             outputs.push(Output::file(ep).with_role("elements"));
         }
         "json" => {
             let p = ctx.out_path(stem, "json");
             let v = model_json(m);
-            std::fs::write(&p, serde_json::to_vec(&v).map_err(|e| FmtError::Other(e.to_string()))?)?;
+            std::fs::write(
+                &p,
+                serde_json::to_vec(&v).map_err(|e| FmtError::Other(e.to_string()))?,
+            )?;
             outputs.push(Output::file(p));
         }
         "glb" => {
             let pl = Placed::new(m);
             let surf = surface(ctx, m, &pl, &|e| Some(e.group.clone()))?;
-            let colors: HashMap<String, [f32; 4]> = surf.elems.keys().enumerate().map(|(i, k)| (k.clone(), lin(PALETTE[i % PALETTE.len()]))).collect();
+            let colors: HashMap<String, [f32; 4]> = surf
+                .elems
+                .keys()
+                .enumerate()
+                .map(|(i, k)| (k.clone(), lin(PALETTE[i % PALETTE.len()])))
+                .collect();
             let (meshes, _) = build_meshes(&pl, &surf, &colors, false, false)?;
             let p = ctx.out_path(stem, "glb");
             formats::mesh::write_glb(&meshes, &p)?;
             summary["meshes"] = json!(meshes.len());
             outputs.push(Output::file(p));
         }
-        o => return Err(FmtError::Unsupported(format!("convert to {o:?}; targets: {CONVERT_TO:?}"))),
+        o => {
+            return Err(FmtError::Unsupported(format!(
+                "convert to {o:?}; targets: {CONVERT_TO:?}"
+            )));
+        }
     }
     if !notes.is_empty() {
         summary["flattened"] = json!(notes);
@@ -846,7 +1168,11 @@ pub fn convert(ctx: &Ctx, m: &Model, to: &str, args: &Value, stem: &str) -> Resu
     if !warnings.is_empty() {
         summary["warnings"] = json!(warnings);
     }
-    Ok(OpResult { summary, outputs, truncated: false })
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated: false,
+    })
 }
 
 pub fn model_json(m: &Model) -> Value {
@@ -892,9 +1218,17 @@ fn vtk_type(k: Kind) -> Option<u8> {
 
 pub fn write_vtu(m: &Model, warnings: &mut Vec<String>) -> String {
     let idx: HashMap<u64, usize> = m.nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
-    let cells: Vec<(&Element, u8)> = m.elements.iter().filter_map(|e| vtk_type(e.kind).map(|t| (e, t))).filter(|(e, _)| e.nodes.iter().all(|n| idx.contains_key(n))).collect();
+    let cells: Vec<(&Element, u8)> = m
+        .elements
+        .iter()
+        .filter_map(|e| vtk_type(e.kind).map(|t| (e, t)))
+        .filter(|(e, _)| e.nodes.iter().all(|n| idx.contains_key(n)))
+        .collect();
     if cells.len() < m.elements.len() {
-        warnings.push(format!("{} elements skipped (rigid/unknown type or dangling nodes)", m.elements.len() - cells.len()));
+        warnings.push(format!(
+            "{} elements skipped (rigid/unknown type or dangling nodes)",
+            m.elements.len() - cells.len()
+        ));
     }
     let groups: BTreeMap<&str, usize> = {
         let mut g = BTreeMap::new();
@@ -905,12 +1239,17 @@ pub fn write_vtu(m: &Model, warnings: &mut Vec<String>) -> String {
         g
     };
     let mut s = String::new();
-    let _ = writeln!(s, r#"<?xml version="1.0"?>
+    let _ = writeln!(
+        s,
+        r#"<?xml version="1.0"?>
 <VTKFile type="UnstructuredGrid" version="1.0" byte_order="LittleEndian" header_type="UInt64">
 <UnstructuredGrid>
 <Piece NumberOfPoints="{}" NumberOfCells="{}">
 <Points>
-<DataArray type="Float64" NumberOfComponents="3" format="ascii">"#, m.nodes.len(), cells.len());
+<DataArray type="Float64" NumberOfComponents="3" format="ascii">"#,
+        m.nodes.len(),
+        cells.len()
+    );
     for n in &m.nodes {
         let _ = writeln!(s, "{:?} {:?} {:?}", n.xyz[0], n.xyz[1], n.xyz[2]);
     }
@@ -966,11 +1305,28 @@ pub fn diff_schema() -> Value {
 
 type Key = (String, u64);
 
-pub fn diff(ctx: &Ctx, a: &Model, b: &Model, args: &Value, stems: (&str, &str)) -> Result<OpResult, FmtError> {
+pub fn diff(
+    ctx: &Ctx,
+    a: &Model,
+    b: &Model,
+    args: &Value,
+    stems: (&str, &str),
+) -> Result<OpResult, FmtError> {
     let mut truncated = false;
-    let diag = |m: &Model| m.node_bounds().map(|(lo, hi)| crate::model::dist(lo, hi)).unwrap_or(1.0);
-    let tol = args["tol"].as_f64().unwrap_or(1e-6 * diag(a).max(diag(b)).max(1e-12));
-    let nodes = |m: &Model| -> BTreeMap<Key, [f64; 3]> { m.nodes.iter().map(|n| ((m.part_name(n.part).to_string(), n.id), n.xyz)).collect() };
+    let diag = |m: &Model| {
+        m.node_bounds()
+            .map(|(lo, hi)| crate::model::dist(lo, hi))
+            .unwrap_or(1.0)
+    };
+    let tol = args["tol"]
+        .as_f64()
+        .unwrap_or(1e-6 * diag(a).max(diag(b)).max(1e-12));
+    let nodes = |m: &Model| -> BTreeMap<Key, [f64; 3]> {
+        m.nodes
+            .iter()
+            .map(|n| ((m.part_name(n.part).to_string(), n.id), n.xyz))
+            .collect()
+    };
     let (na, nb) = (nodes(a), nodes(b));
     let mut n_added = Vec::new();
     let mut n_removed = Vec::new();
@@ -994,7 +1350,13 @@ pub fn diff(ctx: &Ctx, a: &Model, b: &Model, args: &Value, stems: (&str, &str)) 
         }
     }
     ctx.check_deadline()?;
-    let elems = |m: &Model| -> BTreeMap<Key, usize> { m.elements.iter().enumerate().map(|(i, e)| ((m.part_name(e.part).to_string(), e.id), i)).collect() };
+    let elems = |m: &Model| -> BTreeMap<Key, usize> {
+        m.elements
+            .iter()
+            .enumerate()
+            .map(|(i, e)| ((m.part_name(e.part).to_string(), e.id), i))
+            .collect()
+    };
     let (ea, eb) = (elems(a), elems(b));
     let mut e_added = Vec::new();
     let mut e_removed = Vec::new();
@@ -1029,11 +1391,32 @@ pub fn diff(ctx: &Ctx, a: &Model, b: &Model, args: &Value, stems: (&str, &str)) 
         }
     }
     let sets = |v: &[Set], m: &Model| -> BTreeMap<String, BTreeSet<u64>> {
-        v.iter().map(|s| (if s.part == 0 { s.name.clone() } else { format!("{}.{}", m.part_name(s.part), s.name) }, s.ids.iter().copied().collect())).collect()
+        v.iter()
+            .map(|s| {
+                (
+                    if s.part == 0 {
+                        s.name.clone()
+                    } else {
+                        format!("{}.{}", m.part_name(s.part), s.name)
+                    },
+                    s.ids.iter().copied().collect(),
+                )
+            })
+            .collect()
     };
-    let set_diff = |x: BTreeMap<String, BTreeSet<u64>>, y: BTreeMap<String, BTreeSet<u64>>| -> Value {
-        let added: Vec<_> = y.iter().filter(|(k, _)| !x.contains_key(*k)).map(|(k, v)| json!({"name": k, "count": v.len()})).collect();
-        let removed: Vec<_> = x.iter().filter(|(k, _)| !y.contains_key(*k)).map(|(k, v)| json!({"name": k, "count": v.len()})).collect();
+    let set_diff = |x: BTreeMap<String, BTreeSet<u64>>,
+                    y: BTreeMap<String, BTreeSet<u64>>|
+     -> Value {
+        let added: Vec<_> = y
+            .iter()
+            .filter(|(k, _)| !x.contains_key(*k))
+            .map(|(k, v)| json!({"name": k, "count": v.len()}))
+            .collect();
+        let removed: Vec<_> = x
+            .iter()
+            .filter(|(k, _)| !y.contains_key(*k))
+            .map(|(k, v)| json!({"name": k, "count": v.len()}))
+            .collect();
         let changed: Vec<_> = x
             .iter()
             .filter_map(|(k, v)| {
@@ -1057,24 +1440,49 @@ pub fn diff(ctx: &Ctx, a: &Model, b: &Model, args: &Value, stems: (&str, &str)) 
         .collect::<BTreeSet<_>>()
         .into_iter()
         .filter_map(|k| match (a.materials.get(k), b.materials.get(k)) {
-            (Some(x), Some(y)) if x != y => Some(json!({"name": k, "change": "changed", "before": x, "after": y})),
+            (Some(x), Some(y)) if x != y => {
+                Some(json!({"name": k, "change": "changed", "before": x, "after": y}))
+            }
             (Some(_), None) => Some(json!({"name": k, "change": "removed"})),
             (None, Some(_)) => Some(json!({"name": k, "change": "added"})),
             _ => None,
         })
         .collect();
-    let key_json = |k: &Key| if k.0.is_empty() { json!(k.1) } else { json!(format!("{}:{}", k.0, k.1)) };
-    let ids = |v: &[Key], tr: &mut bool| -> Vec<Value> { cap(ctx, v, tr).iter().map(key_json).collect() };
+    let key_json = |k: &Key| {
+        if k.0.is_empty() {
+            json!(k.1)
+        } else {
+            json!(format!("{}:{}", k.0, k.1))
+        }
+    };
+    let ids =
+        |v: &[Key], tr: &mut bool| -> Vec<Value> { cap(ctx, v, tr).iter().map(key_json).collect() };
     moved.sort_by(|x, y| y.1.total_cmp(&x.1));
     let moved_json: Vec<Value> = moved.iter().take(ctx.max_rows).map(|(k, d, p, q)| json!({"id": key_json(k), "distance": round(*d), "before": round3(*p), "after": round3(*q)})).collect();
     if moved.len() > ctx.max_rows {
         truncated = true;
     }
-    let changed_json: Vec<Value> = e_changed.iter().take(ctx.max_rows).map(|(k, w)| json!({"id": key_json(k), "changes": w})).collect();
+    let changed_json: Vec<Value> = e_changed
+        .iter()
+        .take(ctx.max_rows)
+        .map(|(k, w)| json!({"id": key_json(k), "changes": w}))
+        .collect();
     if e_changed.len() > ctx.max_rows {
         truncated = true;
     }
-    let identical = n_added.is_empty() && n_removed.is_empty() && moved.is_empty() && e_added.is_empty() && e_removed.is_empty() && e_changed.is_empty() && mats.is_empty() && node_sets["added"].as_array().is_some_and(Vec::is_empty) && node_sets["removed"].as_array().is_some_and(Vec::is_empty) && node_sets["changed"].as_array().is_some_and(Vec::is_empty) && elem_sets["added"].as_array().is_some_and(Vec::is_empty) && elem_sets["removed"].as_array().is_some_and(Vec::is_empty) && elem_sets["changed"].as_array().is_some_and(Vec::is_empty);
+    let identical = n_added.is_empty()
+        && n_removed.is_empty()
+        && moved.is_empty()
+        && e_added.is_empty()
+        && e_removed.is_empty()
+        && e_changed.is_empty()
+        && mats.is_empty()
+        && node_sets["added"].as_array().is_some_and(Vec::is_empty)
+        && node_sets["removed"].as_array().is_some_and(Vec::is_empty)
+        && node_sets["changed"].as_array().is_some_and(Vec::is_empty)
+        && elem_sets["added"].as_array().is_some_and(Vec::is_empty)
+        && elem_sets["removed"].as_array().is_some_and(Vec::is_empty)
+        && elem_sets["changed"].as_array().is_some_and(Vec::is_empty);
     let mut summary = json!({
         "identical": identical,
         "tolerance": tol,
@@ -1107,7 +1515,10 @@ pub fn diff(ctx: &Ctx, a: &Model, b: &Model, args: &Value, stems: (&str, &str)) 
         let pb = Placed::new(b);
         let (la, ha) = pa.bounds();
         let (lb, hb) = pb.bounds();
-        let frame = ([la[0].min(lb[0]), la[1].min(lb[1]), la[2].min(lb[2])], [ha[0].max(hb[0]), ha[1].max(hb[1]), ha[2].max(hb[2])]);
+        let frame = (
+            [la[0].min(lb[0]), la[1].min(lb[1]), la[2].min(lb[2])],
+            [ha[0].max(hb[0]), ha[1].max(hb[1]), ha[2].max(hb[2])],
+        );
         let grey = [0.55f32, 0.58, 0.62, 1.0];
         let colors: HashMap<String, [f32; 4]> = [
             ("unchanged".to_string(), grey),
@@ -1120,7 +1531,10 @@ pub fn diff(ctx: &Ctx, a: &Model, b: &Model, args: &Value, stems: (&str, &str)) 
         for (role, m, pl, stem) in [("before", a, &pa, stems.0), ("after", b, &pb, stems.1)] {
             let key = |e: &Element| -> Option<String> {
                 let k = (m.part_name(e.part).to_string(), e.id);
-                let touched = e.nodes.iter().any(|n| moved_ids.contains(&(m.part_name(e.part).to_string(), *n)));
+                let touched = e
+                    .nodes
+                    .iter()
+                    .any(|n| moved_ids.contains(&(m.part_name(e.part).to_string(), *n)));
                 Some(
                     if role == "before" && removed.contains(&k) {
                         "removed"
@@ -1155,7 +1569,14 @@ pub fn diff(ctx: &Ctx, a: &Model, b: &Model, args: &Value, stems: (&str, &str)) 
                     (k.clone(), c, *n)
                 })
                 .collect();
-            compose(&raw, &png, &format!("{role}: {stem}"), &format!("{} nodes · {} elements", m.nodes.len(), m.elements.len()), &legend, width)?;
+            compose(
+                &raw,
+                &png,
+                &format!("{role}: {stem}"),
+                &format!("{} nodes · {} elements", m.nodes.len(), m.elements.len()),
+                &legend,
+                width,
+            )?;
             let _ = std::fs::remove_file(&raw);
             outputs.push(Output::file(png).with_role(role));
         }
@@ -1163,7 +1584,11 @@ pub fn diff(ctx: &Ctx, a: &Model, b: &Model, args: &Value, stems: (&str, &str)) 
     if summary["materials"].as_array().is_some_and(Vec::is_empty) {
         summary.as_object_mut().map(|o| o.remove("materials"));
     }
-    Ok(OpResult { summary, outputs, truncated })
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated,
+    })
 }
 
 /// Destination for an edit: args.out, else `<stem>.edited.<ext>` beside the input, or the input when in_place.
@@ -1197,11 +1622,19 @@ pub fn edit_schema(extra: Value) -> Value {
 }
 
 pub fn renumber_args(args: &Value) -> (i64, i64) {
-    (args["renumber"]["node_offset"].as_i64().unwrap_or(0), args["renumber"]["element_offset"].as_i64().unwrap_or(0))
+    (
+        args["renumber"]["node_offset"].as_i64().unwrap_or(0),
+        args["renumber"]["element_offset"].as_i64().unwrap_or(0),
+    )
 }
 
 /// Re-parse check shared by every edit: counts unchanged, id shifts applied.
-pub fn verify_edit(before: &Model, after: &Model, node_off: i64, elem_off: i64) -> Result<Value, FmtError> {
+pub fn verify_edit(
+    before: &Model,
+    after: &Model,
+    node_off: i64,
+    elem_off: i64,
+) -> Result<Value, FmtError> {
     if before.nodes.len() != after.nodes.len() || before.elements.len() != after.elements.len() {
         return Err(FmtError::Other(format!(
             "re-parse check failed: nodes {}→{}, elements {}→{}",
@@ -1212,20 +1645,44 @@ pub fn verify_edit(before: &Model, after: &Model, node_off: i64, elem_off: i64) 
         )));
     }
     let min = |it: &mut dyn Iterator<Item = u64>| it.min().unwrap_or(0) as i64;
-    let (nb, na) = (min(&mut before.nodes.iter().map(|n| n.id)), min(&mut after.nodes.iter().map(|n| n.id)));
-    let (eb, ea) = (min(&mut before.elements.iter().map(|e| e.id)), min(&mut after.elements.iter().map(|e| e.id)));
+    let (nb, na) = (
+        min(&mut before.nodes.iter().map(|n| n.id)),
+        min(&mut after.nodes.iter().map(|n| n.id)),
+    );
+    let (eb, ea) = (
+        min(&mut before.elements.iter().map(|e| e.id)),
+        min(&mut after.elements.iter().map(|e| e.id)),
+    );
     if !before.nodes.is_empty() && na - nb != node_off {
-        return Err(FmtError::Other(format!("re-parse check failed: min node id {nb}→{na}, expected offset {node_off}")));
+        return Err(FmtError::Other(format!(
+            "re-parse check failed: min node id {nb}→{na}, expected offset {node_off}"
+        )));
     }
     if !before.elements.is_empty() && ea - eb != elem_off {
-        return Err(FmtError::Other(format!("re-parse check failed: min element id {eb}→{ea}, expected offset {elem_off}")));
+        return Err(FmtError::Other(format!(
+            "re-parse check failed: min element id {eb}→{ea}, expected offset {elem_off}"
+        )));
     }
     let idx = after.node_index();
-    let dangling = after.elements.iter().flat_map(|e| e.nodes.iter().map(move |n| (e.part, *n))).filter(|k| k.1 != 0 && !idx.contains_key(k)).count();
+    let dangling = after
+        .elements
+        .iter()
+        .flat_map(|e| e.nodes.iter().map(move |n| (e.part, *n)))
+        .filter(|k| k.1 != 0 && !idx.contains_key(k))
+        .count();
     let idx_b = before.node_index();
-    let dangling_b = before.elements.iter().flat_map(|e| e.nodes.iter().map(move |n| (e.part, *n))).filter(|k| k.1 != 0 && !idx_b.contains_key(k)).count();
+    let dangling_b = before
+        .elements
+        .iter()
+        .flat_map(|e| e.nodes.iter().map(move |n| (e.part, *n)))
+        .filter(|k| k.1 != 0 && !idx_b.contains_key(k))
+        .count();
     if dangling > dangling_b {
-        return Err(FmtError::Other(format!("re-parse check failed: {dangling} dangling node references after edit (was {dangling_b})")));
+        return Err(FmtError::Other(format!(
+            "re-parse check failed: {dangling} dangling node references after edit (was {dangling_b})"
+        )));
     }
-    Ok(json!({"ok": true, "nodes": after.nodes.len(), "elements": after.elements.len(), "node_sets": after.node_sets.len(), "element_sets": after.elem_sets.len()}))
+    Ok(
+        json!({"ok": true, "nodes": after.nodes.len(), "elements": after.elements.len(), "node_sets": after.node_sets.len(), "element_sets": after.elem_sets.len()}),
+    )
 }

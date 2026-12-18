@@ -8,7 +8,7 @@ use link::rpc_support::{link, mint_as_holder};
 use link::{CancelPair, Enable, LinkStatus, Pair, Pairing, Rename, RenameDevice, Revoke};
 use mesh::rpc_support::mesh_actor;
 use nodes::rpc_support::nodes;
-use rpc_core::{Server, failed, send, UNAUTHORIZED};
+use rpc_core::{Server, UNAUTHORIZED, failed, send};
 use secrets::rpc_support::secrets;
 
 #[rpc_core_macros::rpc_descriptors(owner = "nodes", descriptors = rpc_descriptors, audience = "owner")]
@@ -114,7 +114,10 @@ pub trait NetworkApi {
     async fn mesh_set_name(&self, name: String) -> RpcResult<String>;
     /// Override this engine's machine class (`null` = auto); written to local config `mesh.class`.
     #[method(name = "mesh_set_class")]
-    async fn mesh_set_class(&self, class: Option<mesh::EngineClass>) -> RpcResult<mesh::EngineClass>;
+    async fn mesh_set_class(
+        &self,
+        class: Option<mesh::EngineClass>,
+    ) -> RpcResult<mesh::EngineClass>;
     /// Make `id` (this engine or a reachable peer) the hub immediately.
     #[method(name = "mesh_force_hub", with_extensions)]
     async fn mesh_force_hub(&self, id: mesh::EngineId) -> RpcResult<mesh::LeaseState>;
@@ -155,7 +158,6 @@ pub trait NetworkApi {
 
 #[async_trait]
 impl NetworkApiServer for Server {
-
     async fn link_mesh_id(&self, ext: &Extensions) -> RpcResult<String> {
         if ext.get::<forward::Forwarded>().is_none() {
             return Err(ErrorObjectOwned::owned(
@@ -259,11 +261,9 @@ impl NetworkApiServer for Server {
                 kameo::error::SendError::HandlerError(err) => {
                     ErrorObjectOwned::owned(err.code, err.message, None::<()>)
                 }
-                other => ErrorObjectOwned::owned(
-                    rpc_core::ASK_FAILED,
-                    other.to_string(),
-                    None::<()>,
-                ),
+                other => {
+                    ErrorObjectOwned::owned(rpc_core::ASK_FAILED, other.to_string(), None::<()>)
+                }
             })
     }
 
@@ -463,10 +463,8 @@ mod tests {
 
     #[tokio::test]
     async fn device_push_register_rejects_non_device_peers() {
-        let dir = std::env::temp_dir().join(format!(
-            "theuth-nodes-rpc-test-{}",
-            rand::random::<u64>()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("theuth-nodes-rpc-test-{}", rand::random::<u64>()));
         let rt = runtime::Runtime::new(Default::default(), dir);
         let server = rpc_core::Server::new(rt);
 
@@ -482,7 +480,11 @@ mod tests {
         let (local, _g1) = rpc_core::RpcPeer::open();
         ext.insert(local);
         assert_eq!(
-            server.device_push_register(&ext, None).await.unwrap_err().code(),
+            server
+                .device_push_register(&ext, None)
+                .await
+                .unwrap_err()
+                .code(),
             UNAUTHORIZED
         );
 
@@ -491,7 +493,11 @@ mod tests {
         let (remote, _g2) = rpc_core::RpcPeer::open_remote();
         ext.insert(remote);
         assert_eq!(
-            server.device_push_register(&ext, None).await.unwrap_err().code(),
+            server
+                .device_push_register(&ext, None)
+                .await
+                .unwrap_err()
+                .code(),
             UNAUTHORIZED
         );
 
@@ -500,7 +506,11 @@ mod tests {
         let (guest, _g3) = rpc_core::RpcPeer::open_guest([1; 32], [2; 32]);
         ext.insert(guest);
         assert_eq!(
-            server.device_push_register(&ext, None).await.unwrap_err().code(),
+            server
+                .device_push_register(&ext, None)
+                .await
+                .unwrap_err()
+                .code(),
             UNAUTHORIZED
         );
 
@@ -508,7 +518,11 @@ mod tests {
         let mut ext = Extensions::new();
         ext.insert(rpc_core::RpcPeer::internal());
         assert_eq!(
-            server.device_push_register(&ext, None).await.unwrap_err().code(),
+            server
+                .device_push_register(&ext, None)
+                .await
+                .unwrap_err()
+                .code(),
             UNAUTHORIZED
         );
 
@@ -518,7 +532,11 @@ mod tests {
         ext.insert(dev);
         ext.insert(forward::Forwarded(mesh::PeerId("peer-1".into())));
         assert_eq!(
-            server.device_push_register(&ext, None).await.unwrap_err().code(),
+            server
+                .device_push_register(&ext, None)
+                .await
+                .unwrap_err()
+                .code(),
             UNAUTHORIZED
         );
     }

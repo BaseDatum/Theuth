@@ -7,7 +7,11 @@ impl Model {
     }
 
     /// Fresh core state with a boot-configured registry, without rebuilding its owners.
-    pub fn with_components(default_model: String, approvals: bool, components: crate::components::Registry) -> Self {
+    pub fn with_components(
+        default_model: String,
+        approvals: bool,
+        components: crate::components::Registry,
+    ) -> Self {
         Self {
             model_id: default_model.clone(),
             default_model,
@@ -42,7 +46,15 @@ impl Model {
     }
 
     /// Present owner-built history without changing context or losing active prompts.
-    pub(super) fn present_transcript(&mut self, build: impl FnOnce(&mut crate::components::Registry) -> (crate::components::TranscriptPresentation, crate::components::LocalReply)) -> crate::components::LocalReply {
+    pub(super) fn present_transcript(
+        &mut self,
+        build: impl FnOnce(
+            &mut crate::components::Registry,
+        ) -> (
+            crate::components::TranscriptPresentation,
+            crate::components::LocalReply,
+        ),
+    ) -> crate::components::LocalReply {
         let previous_session = self.session;
         let approvals = std::mem::take(&mut self.approvals);
         let asks = std::mem::take(&mut self.asks);
@@ -126,7 +138,6 @@ impl Model {
 }
 
 impl Model {
-
     /// A settled reload (`UiEvent::Refreshed`, 48 §5): shown only when the
     /// actor read it idle, nothing started streaming here meanwhile, and its
     /// revision is not behind the one on screen. Otherwise the transcript
@@ -176,7 +187,14 @@ impl Model {
 
 /// Assistant/card markdown options at the accepted terminal width.
 pub(crate) fn markdown_options(width: usize) -> markdown::Options {
-    markdown::Options { width: if width == 0 { 0 } else { width.saturating_sub(2).max(20) }, fence: Some(FENCE.clone()) }
+    markdown::Options {
+        width: if width == 0 {
+            0
+        } else {
+            width.saturating_sub(2).max(20)
+        },
+        fence: Some(FENCE.clone()),
+    }
 }
 
 /// The notice after `remove_context`: what left the context and the new

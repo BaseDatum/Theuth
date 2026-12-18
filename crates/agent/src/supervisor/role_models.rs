@@ -5,7 +5,6 @@
 
 use super::*;
 
-
 impl Message<SetTitleModel> for Agents {
     type Reply = Result<Option<ModelInfo>, String>;
 
@@ -553,7 +552,10 @@ pub fn local_day_bounds() -> (String, String) {
         .earliest()
         .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or_else(|| {
-            let today_utc = Utc::now().date_naive().and_hms_opt(0, 0, 0).expect("00:00:00");
+            let today_utc = Utc::now()
+                .date_naive()
+                .and_hms_opt(0, 0, 0)
+                .expect("00:00:00");
             Utc.from_utc_datetime(&today_utc)
         });
     (day, start_utc.to_rfc3339())
@@ -662,7 +664,9 @@ impl Message<crate::loop_::InvokeSideCall> for Agents {
                             None => self
                                 .catalog
                                 .resolve(&self.default_model, &*self.configured)
-                                .map(|r| (r, m.effort.clone().or_else(|| self.default_effort.clone()))),
+                                .map(|r| {
+                                    (r, m.effort.clone().or_else(|| self.default_effort.clone()))
+                                }),
                         }
                     }
                 };
@@ -700,31 +704,35 @@ impl Message<crate::loop_::InvokeSideCall> for Agents {
                             match permit {
                                 Ok(_permit) => {
                                     let (_, since) = local_day_bounds();
-                                    let cap_err = match store.invoke_spend_since(m.session, &since).await {
-                                        Ok((spent_usd, calls)) => {
-                                            if limits.invoke_usd_per_day <= 0.0
-                                                || spent_usd >= limits.invoke_usd_per_day
-                                            {
-                                                Some(format!(
-                                                    "deck daily budget reached (${:.2})",
-                                                    limits.invoke_usd_per_day
-                                                ))
-                                            } else if limits.invoke_calls_per_day == 0
-                                                || calls >= u64::from(limits.invoke_calls_per_day)
-                                            {
-                                                Some(format!(
-                                                    "deck daily call limit reached ({})",
-                                                    limits.invoke_calls_per_day
-                                                ))
-                                            } else {
-                                                None
+                                    let cap_err =
+                                        match store.invoke_spend_since(m.session, &since).await {
+                                            Ok((spent_usd, calls)) => {
+                                                if limits.invoke_usd_per_day <= 0.0
+                                                    || spent_usd >= limits.invoke_usd_per_day
+                                                {
+                                                    Some(format!(
+                                                        "deck daily budget reached (${:.2})",
+                                                        limits.invoke_usd_per_day
+                                                    ))
+                                                } else if limits.invoke_calls_per_day == 0
+                                                    || calls
+                                                        >= u64::from(limits.invoke_calls_per_day)
+                                                {
+                                                    Some(format!(
+                                                        "deck daily call limit reached ({})",
+                                                        limits.invoke_calls_per_day
+                                                    ))
+                                                } else {
+                                                    None
+                                                }
                                             }
-                                        }
-                                        Err(e) => Some(format!("deck spend check failed: {e}")),
-                                    };
+                                            Err(e) => Some(format!("deck spend check failed: {e}")),
+                                        };
                                     if let Some(err) = cap_err {
                                         Err(err)
-                                    } else if let Err(e) = store.ensure_deck_cost_owner(m.session).await {
+                                    } else if let Err(e) =
+                                        store.ensure_deck_cost_owner(m.session).await
+                                    {
                                         Err(format!("deck cost owner setup failed: {e}"))
                                     } else {
                                         let remaining = m.budget.saturating_sub(started.elapsed());

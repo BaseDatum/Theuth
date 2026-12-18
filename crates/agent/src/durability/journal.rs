@@ -105,11 +105,7 @@ impl Journal for StoreJournal {
         Box::pin(async move { log("terminal_upsert", self.0.terminal_insert(&record).await) })
     }
 
-    fn terminal_mark_visible(
-        &self,
-        id: TerminalRecordId,
-        session: SessionId,
-    ) -> BoxFuture<'_, ()> {
+    fn terminal_mark_visible(&self, id: TerminalRecordId, session: SessionId) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             log(
                 "terminal_mark_visible",

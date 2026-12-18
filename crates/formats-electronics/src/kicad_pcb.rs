@@ -2,7 +2,10 @@
 //! pads, tracks, vias, zones, design rules; queries; KiCad-coloured SVG/PNG render; pick-and-place/JSON export; diff.
 
 use crate::sexpr::{self, Node};
-use crate::{arc3_len, arc3_svg, arg_bool, arg_list, arg_str, arg_u32, f, file_stem, natural_cmp, r4, read_text, rows_json, write_csv, write_json, write_svg_png, xml};
+use crate::{
+    arc3_len, arc3_svg, arg_bool, arg_list, arg_str, arg_u32, f, file_stem, natural_cmp, r4,
+    read_text, rows_json, write_csv, write_json, write_svg_png, xml,
+};
 use formats::{Ctx, FmtError, FormatInfo, Op, OpResult, Output};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -32,7 +35,10 @@ pub(crate) struct BBox {
 
 impl BBox {
     pub fn empty() -> Self {
-        Self { min: (f64::INFINITY, f64::INFINITY), max: (f64::NEG_INFINITY, f64::NEG_INFINITY) }
+        Self {
+            min: (f64::INFINITY, f64::INFINITY),
+            max: (f64::NEG_INFINITY, f64::NEG_INFINITY),
+        }
     }
     pub fn add(&mut self, p: (f64, f64)) {
         if p.0.is_finite() && p.1.is_finite() {
@@ -64,11 +70,34 @@ impl BBox {
 /// A drawable primitive in board coordinates.
 #[derive(Clone, Debug)]
 enum Shape {
-    Line { a: (f64, f64), b: (f64, f64), w: f64 },
-    Arc { a: (f64, f64), m: (f64, f64), b: (f64, f64), w: f64 },
-    Circle { c: (f64, f64), r: f64, w: f64, fill: bool },
-    Poly { pts: Vec<(f64, f64)>, w: f64, fill: bool },
-    Text { at: (f64, f64), rot: f64, size: f64, text: String },
+    Line {
+        a: (f64, f64),
+        b: (f64, f64),
+        w: f64,
+    },
+    Arc {
+        a: (f64, f64),
+        m: (f64, f64),
+        b: (f64, f64),
+        w: f64,
+    },
+    Circle {
+        c: (f64, f64),
+        r: f64,
+        w: f64,
+        fill: bool,
+    },
+    Poly {
+        pts: Vec<(f64, f64)>,
+        w: f64,
+        fill: bool,
+    },
+    Text {
+        at: (f64, f64),
+        rot: f64,
+        size: f64,
+        text: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -172,17 +201,21 @@ fn pts_of(n: &Node) -> Vec<(f64, f64)> {
 }
 
 fn sample_arc(a: (f64, f64), m: (f64, f64), b: (f64, f64), n: usize) -> Vec<(f64, f64)> {
-    let Some((c, r)) = crate::circle3(a, m, b) else { return vec![a, b] };
+    let Some((c, r)) = crate::circle3(a, m, b) else {
+        return vec![a, b];
+    };
     let ang = |p: (f64, f64)| (p.1 - c.1).atan2(p.0 - c.0);
     let tau = std::f64::consts::TAU;
     let norm = |x: f64| ((x % tau) + tau) % tau;
     let (a0, am, a1) = (ang(a), ang(m), ang(b));
     let pos = norm(am - a0) < norm(a1 - a0);
     let span = if pos { norm(a1 - a0) } else { -norm(a0 - a1) };
-    (0..=n).map(|i| {
-        let t = a0 + span * i as f64 / n as f64;
-        (c.0 + r * t.cos(), c.1 + r * t.sin())
-    }).collect()
+    (0..=n)
+        .map(|i| {
+            let t = a0 + span * i as f64 / n as f64;
+            (c.0 + r * t.cos(), c.1 + r * t.sin())
+        })
+        .collect()
 }
 
 fn net_of(n: &Node, nets: &BTreeMap<i64, String>) -> String {
@@ -204,13 +237,22 @@ fn net_of(n: &Node, nets: &BTreeMap<i64, String>) -> String {
 
 fn layers_of(n: &Node) -> Vec<String> {
     if let Some(l) = n.get("layers") {
-        return l.items().iter().skip(1).filter_map(|x| x.atom().map(str::to_string)).collect();
+        return l
+            .items()
+            .iter()
+            .skip(1)
+            .filter_map(|x| x.atom().map(str::to_string))
+            .collect();
     }
-    n.val("layer").map(|l| vec![l.to_string()]).unwrap_or_default()
+    n.val("layer")
+        .map(|l| vec![l.to_string()])
+        .unwrap_or_default()
 }
 
 fn stroke_w(n: &Node) -> f64 {
-    n.val_f64("width").or_else(|| n.get("stroke").and_then(|s| s.val_f64("width"))).unwrap_or(0.1)
+    n.val_f64("width")
+        .or_else(|| n.get("stroke").and_then(|s| s.val_f64("width")))
+        .unwrap_or(0.1)
 }
 
 fn is_filled(n: &Node) -> bool {
@@ -227,11 +269,17 @@ fn hidden(n: &Node) -> bool {
 /// Parse a graphic item (gr_* or fp_*) in the coordinates it is written in.
 fn graphic(n: &Node) -> Option<Graphic> {
     let head = n.head()?;
-    let kind = head.strip_prefix("gr_").or_else(|| head.strip_prefix("fp_"))?;
+    let kind = head
+        .strip_prefix("gr_")
+        .or_else(|| head.strip_prefix("fp_"))?;
     let layer = n.val("layer").unwrap_or("").to_string();
     let w = stroke_w(n);
     let shape = match kind {
-        "line" => Shape::Line { a: n.xy("start")?, b: n.xy("end")?, w },
+        "line" => Shape::Line {
+            a: n.xy("start")?,
+            b: n.xy("end")?,
+            w,
+        },
         "arc" => match (n.xy("start"), n.xy("mid"), n.xy("end")) {
             (Some(a), Some(m), Some(b)) => Shape::Arc { a, m, b, w },
             _ => {
@@ -241,22 +289,43 @@ fn graphic(n: &Node) -> Option<Graphic> {
                 let ang = n.val_f64("angle")?.to_radians();
                 let r = ((p.0 - c.0).powi(2) + (p.1 - c.1).powi(2)).sqrt();
                 let a0 = (p.1 - c.1).atan2(p.0 - c.0);
-                let pm = (c.0 + r * (a0 + ang / 2.0).cos(), c.1 + r * (a0 + ang / 2.0).sin());
+                let pm = (
+                    c.0 + r * (a0 + ang / 2.0).cos(),
+                    c.1 + r * (a0 + ang / 2.0).sin(),
+                );
                 let pb = (c.0 + r * (a0 + ang).cos(), c.1 + r * (a0 + ang).sin());
-                Shape::Arc { a: p, m: pm, b: pb, w }
+                Shape::Arc {
+                    a: p,
+                    m: pm,
+                    b: pb,
+                    w,
+                }
             }
         },
         "circle" => {
             let c = n.xy("center")?;
             let e = n.xy("end")?;
-            Shape::Circle { c, r: ((e.0 - c.0).powi(2) + (e.1 - c.1).powi(2)).sqrt(), w, fill: is_filled(n) }
+            Shape::Circle {
+                c,
+                r: ((e.0 - c.0).powi(2) + (e.1 - c.1).powi(2)).sqrt(),
+                w,
+                fill: is_filled(n),
+            }
         }
         "rect" => {
             let a = n.xy("start")?;
             let b = n.xy("end")?;
-            Shape::Poly { pts: vec![a, (b.0, a.1), b, (a.0, b.1)], w, fill: is_filled(n) }
+            Shape::Poly {
+                pts: vec![a, (b.0, a.1), b, (a.0, b.1)],
+                w,
+                fill: is_filled(n),
+            }
         }
-        "poly" => Shape::Poly { pts: pts_of(n), w, fill: n.get("fill").is_none_or(|_| is_filled(n)) },
+        "poly" => Shape::Poly {
+            pts: pts_of(n),
+            w,
+            fill: n.get("fill").is_none_or(|_| is_filled(n)),
+        },
         "curve" => {
             let p = pts_of(n);
             if p.len() != 4 {
@@ -267,19 +336,41 @@ fn graphic(n: &Node) -> Option<Graphic> {
                     let t = i as f64 / 16.0;
                     let u = 1.0 - t;
                     let b = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-                    (b[0] * p[0].0 + b[1] * p[1].0 + b[2] * p[2].0 + b[3] * p[3].0, b[0] * p[0].1 + b[1] * p[1].1 + b[2] * p[2].1 + b[3] * p[3].1)
+                    (
+                        b[0] * p[0].0 + b[1] * p[1].0 + b[2] * p[2].0 + b[3] * p[3].0,
+                        b[0] * p[0].1 + b[1] * p[1].1 + b[2] * p[2].1 + b[3] * p[3].1,
+                    )
                 })
                 .collect();
-            Shape::Poly { pts, w, fill: false }
+            Shape::Poly {
+                pts,
+                w,
+                fill: false,
+            }
         }
         "text" => {
             if hidden(n) {
                 return None;
             }
             let (x, y, rot) = n.at()?;
-            let size = n.get("effects").and_then(|e| e.get("font")).and_then(|f| f.get("size")).and_then(|s| s.f64_at(1)).unwrap_or(1.0);
-            let text = if head == "fp_text" { n.str_at(2) } else { n.str_at(1) }?.to_string();
-            Shape::Text { at: (x, y), rot, size, text }
+            let size = n
+                .get("effects")
+                .and_then(|e| e.get("font"))
+                .and_then(|f| f.get("size"))
+                .and_then(|s| s.f64_at(1))
+                .unwrap_or(1.0);
+            let text = if head == "fp_text" {
+                n.str_at(2)
+            } else {
+                n.str_at(1)
+            }?
+            .to_string();
+            Shape::Text {
+                at: (x, y),
+                rot,
+                size,
+                text,
+            }
         }
         _ => return None,
     };
@@ -296,11 +387,39 @@ fn xf(p: (f64, f64), at: (f64, f64), rot: f64) -> (f64, f64) {
 fn xf_shape(s: &Shape, at: (f64, f64), rot: f64) -> Shape {
     let t = |p: (f64, f64)| xf(p, at, rot);
     match s {
-        Shape::Line { a, b, w } => Shape::Line { a: t(*a), b: t(*b), w: *w },
-        Shape::Arc { a, m, b, w } => Shape::Arc { a: t(*a), m: t(*m), b: t(*b), w: *w },
-        Shape::Circle { c, r, w, fill } => Shape::Circle { c: t(*c), r: *r, w: *w, fill: *fill },
-        Shape::Poly { pts, w, fill } => Shape::Poly { pts: pts.iter().map(|p| t(*p)).collect(), w: *w, fill: *fill },
-        Shape::Text { at: p, rot: r, size, text } => Shape::Text { at: t(*p), rot: *r, size: *size, text: text.clone() },
+        Shape::Line { a, b, w } => Shape::Line {
+            a: t(*a),
+            b: t(*b),
+            w: *w,
+        },
+        Shape::Arc { a, m, b, w } => Shape::Arc {
+            a: t(*a),
+            m: t(*m),
+            b: t(*b),
+            w: *w,
+        },
+        Shape::Circle { c, r, w, fill } => Shape::Circle {
+            c: t(*c),
+            r: *r,
+            w: *w,
+            fill: *fill,
+        },
+        Shape::Poly { pts, w, fill } => Shape::Poly {
+            pts: pts.iter().map(|p| t(*p)).collect(),
+            w: *w,
+            fill: *fill,
+        },
+        Shape::Text {
+            at: p,
+            rot: r,
+            size,
+            text,
+        } => Shape::Text {
+            at: t(*p),
+            rot: *r,
+            size: *size,
+            text: text.clone(),
+        },
     }
 }
 
@@ -326,9 +445,23 @@ impl Board {
         let src = read_text(path)?;
         let root = sexpr::parse(&src)?;
         if !root.is("kicad_pcb") {
-            return Err(FmtError::Parse("not a KiCad board (no (kicad_pcb ...) root)".into()));
+            return Err(FmtError::Parse(
+                "not a KiCad board (no (kicad_pcb ...) root)".into(),
+            ));
         }
-        let mut b = Board { layers: vec![], nets: BTreeMap::new(), footprints: vec![], tracks: vec![], vias: vec![], zones: vec![], graphics: vec![], root: Node::List { items: vec![], span: (0, 0) } };
+        let mut b = Board {
+            layers: vec![],
+            nets: BTreeMap::new(),
+            footprints: vec![],
+            tracks: vec![],
+            vias: vec![],
+            zones: vec![],
+            graphics: vec![],
+            root: Node::List {
+                items: vec![],
+                span: (0, 0),
+            },
+        };
         if let Some(l) = root.get("layers") {
             for e in l.items().iter().skip(1) {
                 if let (Some(name), Some(kind)) = (e.str_at(1), e.str_at(2)) {
@@ -337,7 +470,8 @@ impl Board {
             }
         }
         for n in root.all("net") {
-            if let (Some(id), Some(name)) = (n.str_at(1).and_then(|s| s.parse().ok()), n.str_at(2)) {
+            if let (Some(id), Some(name)) = (n.str_at(1).and_then(|s| s.parse().ok()), n.str_at(2))
+            {
                 b.nets.insert(id, name.to_string());
             }
         }
@@ -350,22 +484,53 @@ impl Board {
                 }
                 Some("segment") => {
                     if let (Some(a), Some(e)) = (item.xy("start"), item.xy("end")) {
-                        b.tracks.push(Track { a, m: None, b: e, width: item.val_f64("width").unwrap_or(0.2), layer: item.val("layer").unwrap_or("").into(), net: net_of(item, &b.nets) });
+                        b.tracks.push(Track {
+                            a,
+                            m: None,
+                            b: e,
+                            width: item.val_f64("width").unwrap_or(0.2),
+                            layer: item.val("layer").unwrap_or("").into(),
+                            net: net_of(item, &b.nets),
+                        });
                     }
                 }
                 Some("arc") => {
-                    if let (Some(a), Some(m), Some(e)) = (item.xy("start"), item.xy("mid"), item.xy("end")) {
-                        b.tracks.push(Track { a, m: Some(m), b: e, width: item.val_f64("width").unwrap_or(0.2), layer: item.val("layer").unwrap_or("").into(), net: net_of(item, &b.nets) });
+                    if let (Some(a), Some(m), Some(e)) =
+                        (item.xy("start"), item.xy("mid"), item.xy("end"))
+                    {
+                        b.tracks.push(Track {
+                            a,
+                            m: Some(m),
+                            b: e,
+                            width: item.val_f64("width").unwrap_or(0.2),
+                            layer: item.val("layer").unwrap_or("").into(),
+                            net: net_of(item, &b.nets),
+                        });
                     }
                 }
                 Some("via") => {
                     if let Some((x, y, _)) = item.at() {
-                        let kind = item.items().iter().skip(1).find_map(|n| n.atom().filter(|a| matches!(*a, "blind" | "micro"))).unwrap_or("through");
-                        b.vias.push(Via { at: (x, y), size: item.val_f64("size").unwrap_or(0.6), drill: item.val_f64("drill").unwrap_or(0.3), layers: layers_of(item), net: net_of(item, &b.nets), kind: kind.into() });
+                        let kind = item
+                            .items()
+                            .iter()
+                            .skip(1)
+                            .find_map(|n| n.atom().filter(|a| matches!(*a, "blind" | "micro")))
+                            .unwrap_or("through");
+                        b.vias.push(Via {
+                            at: (x, y),
+                            size: item.val_f64("size").unwrap_or(0.6),
+                            drill: item.val_f64("drill").unwrap_or(0.3),
+                            layers: layers_of(item),
+                            net: net_of(item, &b.nets),
+                            kind: kind.into(),
+                        });
                     }
                 }
                 Some("zone") => {
-                    let fills = item.all("filled_polygon").map(|fp| (fp.val("layer").unwrap_or("").to_string(), pts_of(fp))).collect();
+                    let fills = item
+                        .all("filled_polygon")
+                        .map(|fp| (fp.val("layer").unwrap_or("").to_string(), pts_of(fp)))
+                        .collect();
                     let outline = item.get("polygon").map(pts_of).unwrap_or_default();
                     b.zones.push(Zone {
                         net: net_of(item, &b.nets),
@@ -373,7 +538,10 @@ impl Board {
                         layers: layers_of(item),
                         outline,
                         fills,
-                        priority: item.val("priority").and_then(|p| p.parse().ok()).unwrap_or(0),
+                        priority: item
+                            .val("priority")
+                            .and_then(|p| p.parse().ok())
+                            .unwrap_or(0),
                         keepout: item.get("keepout").is_some(),
                     });
                 }
@@ -395,7 +563,9 @@ impl Board {
         let mut value = n.property("Value").unwrap_or("").to_string();
         for t in n.all("fp_text") {
             match t.str_at(1) {
-                Some("reference") if reference.is_empty() => reference = t.str_at(2).unwrap_or("").into(),
+                Some("reference") if reference.is_empty() => {
+                    reference = t.str_at(2).unwrap_or("").into()
+                }
                 Some("value") if value.is_empty() => value = t.str_at(2).unwrap_or("").into(),
                 _ => {}
             }
@@ -407,15 +577,29 @@ impl Board {
             layer: n.val("layer").unwrap_or("F.Cu").into(),
             pos: (x, y),
             rot,
-            attr: n.get("attr").map(|a| a.items().iter().skip(1).filter_map(|x| x.atom().map(str::to_string)).collect()).unwrap_or_default(),
+            attr: n
+                .get("attr")
+                .map(|a| {
+                    a.items()
+                        .iter()
+                        .skip(1)
+                        .filter_map(|x| x.atom().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
             pads: vec![],
             graphics: vec![],
             bbox: BBox::empty(),
         };
         for item in n.items().iter().skip(1) {
             if item.is("pad") {
-                let Some((px, py, pa)) = item.at() else { continue };
-                let size = item.get("size").map(|s| (s.f64_at(1).unwrap_or(0.0), s.f64_at(2).unwrap_or(0.0))).unwrap_or((0.0, 0.0));
+                let Some((px, py, pa)) = item.at() else {
+                    continue;
+                };
+                let size = item
+                    .get("size")
+                    .map(|s| (s.f64_at(1).unwrap_or(0.0), s.f64_at(2).unwrap_or(0.0)))
+                    .unwrap_or((0.0, 0.0));
                 let drill = item.get("drill").and_then(|d| {
                     if d.str_at(1) == Some("oval") {
                         Some((d.f64_at(2)?, d.f64_at(3).or(d.f64_at(2))?))
@@ -426,7 +610,14 @@ impl Board {
                 });
                 let prims = item
                     .get("primitives")
-                    .map(|p| p.items().iter().skip(1).filter_map(graphic).map(|g| g.shape).collect())
+                    .map(|p| {
+                        p.items()
+                            .iter()
+                            .skip(1)
+                            .filter_map(graphic)
+                            .map(|g| g.shape)
+                            .collect()
+                    })
                     .unwrap_or_default();
                 // KiCad 5 pad angles are relative to the footprint; 6+ store absolute angles.
                 let abs = if n.is("module") { pa + rot } else { pa };
@@ -445,29 +636,62 @@ impl Board {
                 });
             } else if item.is("property") {
                 // KiCad 8+ visible reference/value text lives in properties.
-                if item.str_at(1) == Some("Reference") && !hidden(item) && item.val("layer").is_some_and(|l| l.contains("Silk")) {
+                if item.str_at(1) == Some("Reference")
+                    && !hidden(item)
+                    && item.val("layer").is_some_and(|l| l.contains("Silk"))
+                {
                     if let Some((tx, ty, tr)) = item.at() {
-                        let size = item.get("effects").and_then(|e| e.get("font")).and_then(|f| f.get("size")).and_then(|s| s.f64_at(1)).unwrap_or(1.0);
-                        fp.graphics.push(Graphic { layer: item.val("layer").unwrap_or("").into(), shape: Shape::Text { at: xf((tx, ty), (x, y), rot), rot: tr, size, text: fp.reference.clone() } });
+                        let size = item
+                            .get("effects")
+                            .and_then(|e| e.get("font"))
+                            .and_then(|f| f.get("size"))
+                            .and_then(|s| s.f64_at(1))
+                            .unwrap_or(1.0);
+                        fp.graphics.push(Graphic {
+                            layer: item.val("layer").unwrap_or("").into(),
+                            shape: Shape::Text {
+                                at: xf((tx, ty), (x, y), rot),
+                                rot: tr,
+                                size,
+                                text: fp.reference.clone(),
+                            },
+                        });
                     }
                 }
             } else if item.head().is_some_and(|h| h.starts_with("fp_")) {
                 if let Some(g) = graphic(item) {
                     let shape = match g.shape {
-                        Shape::Text { at, rot: tr, size, text } => {
-                            let text = text.replace("${REFERENCE}", &fp.reference).replace("%R", &fp.reference);
-                            Shape::Text { at: xf(at, (x, y), rot), rot: tr, size, text }
+                        Shape::Text {
+                            at,
+                            rot: tr,
+                            size,
+                            text,
+                        } => {
+                            let text = text
+                                .replace("${REFERENCE}", &fp.reference)
+                                .replace("%R", &fp.reference);
+                            Shape::Text {
+                                at: xf(at, (x, y), rot),
+                                rot: tr,
+                                size,
+                                text,
+                            }
                         }
                         s => xf_shape(&s, (x, y), rot),
                     };
-                    fp.graphics.push(Graphic { layer: g.layer, shape });
+                    fp.graphics.push(Graphic {
+                        layer: g.layer,
+                        shape,
+                    });
                 }
             }
         }
         for p in &fp.pads {
             fp.bbox.add_r(p.pos, p.size.0.max(p.size.1) / 2.0);
         }
-        for g in fp.graphics.iter().filter(|g| g.layer.contains("CrtYd") || g.layer.contains("Fab") || g.layer.contains("Silk")) {
+        for g in fp.graphics.iter().filter(|g| {
+            g.layer.contains("CrtYd") || g.layer.contains("Fab") || g.layer.contains("Silk")
+        }) {
             if !matches!(g.shape, Shape::Text { .. }) {
                 shape_bbox(&g.shape, &mut fp.bbox);
             }
@@ -479,7 +703,12 @@ impl Board {
     }
 
     fn copper_layers(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.layers.iter().filter(|(n, _)| n.ends_with(".Cu")).map(|(n, _)| n.clone()).collect();
+        let mut v: Vec<String> = self
+            .layers
+            .iter()
+            .filter(|(n, _)| n.ends_with(".Cu"))
+            .map(|(n, _)| n.clone())
+            .collect();
         if v.is_empty() {
             v = vec!["F.Cu".into(), "B.Cu".into()];
         }
@@ -488,7 +717,11 @@ impl Board {
 
     fn outline(&self) -> BBox {
         let mut bb = BBox::empty();
-        for g in self.graphics.iter().chain(self.footprints.iter().flat_map(|f| f.graphics.iter())) {
+        for g in self
+            .graphics
+            .iter()
+            .chain(self.footprints.iter().flat_map(|f| f.graphics.iter()))
+        {
             if g.layer == "Edge.Cuts" {
                 shape_bbox(&g.shape, &mut bb);
             }
@@ -518,13 +751,19 @@ impl Board {
     }
 
     fn side(fp: &Footprint) -> &'static str {
-        if fp.layer.starts_with("B.") { "bottom" } else { "top" }
+        if fp.layer.starts_with("B.") {
+            "bottom"
+        } else {
+            "top"
+        }
     }
 
     fn fp_type(fp: &Footprint) -> &'static str {
         if fp.attr.iter().any(|a| a == "smd") {
             "smd"
-        } else if fp.attr.iter().any(|a| a == "through_hole") || fp.pads.iter().any(|p| p.kind == "thru_hole") {
+        } else if fp.attr.iter().any(|a| a == "through_hole")
+            || fp.pads.iter().any(|p| p.kind == "thru_hole")
+        {
             "through_hole"
         } else if fp.pads.iter().any(|p| p.kind == "smd") {
             "smd"
@@ -568,7 +807,12 @@ impl Board {
     fn design_rules(&self, path: &Path) -> Value {
         let mut v = json!({});
         if let Some(setup) = self.root.get("setup") {
-            for k in ["pad_to_mask_clearance", "solder_mask_min_width", "pad_to_paste_clearance", "pad_to_paste_clearance_ratio"] {
+            for k in [
+                "pad_to_mask_clearance",
+                "solder_mask_min_width",
+                "pad_to_paste_clearance",
+                "pad_to_paste_clearance_ratio",
+            ] {
                 if let Some(x) = setup.val_f64(k) {
                     v["setup"][k] = json!(x);
                 }
@@ -598,7 +842,15 @@ impl Board {
         if v.get("rules").is_none() {
             // Older boards keep a few rules in setup.
             if let Some(setup) = self.root.get("setup") {
-                for k in ["trace_min", "via_min_size", "via_min_drill", "uvia_min_size", "edge_clearance", "last_trace_width", "trace_clearance"] {
+                for k in [
+                    "trace_min",
+                    "via_min_size",
+                    "via_min_drill",
+                    "uvia_min_size",
+                    "edge_clearance",
+                    "last_trace_width",
+                    "trace_clearance",
+                ] {
                     if let Some(x) = setup.val_f64(k) {
                         v["rules"][k] = json!(x);
                     }
@@ -609,7 +861,10 @@ impl Board {
     }
 
     fn origin(&self) -> (f64, f64) {
-        self.root.get("setup").and_then(|s| s.xy("aux_axis_origin")).unwrap_or((0.0, 0.0))
+        self.root
+            .get("setup")
+            .and_then(|s| s.xy("aux_axis_origin"))
+            .unwrap_or((0.0, 0.0))
     }
 }
 
@@ -659,33 +914,74 @@ fn expand_layer(spec: &str, copper: &[String]) -> Vec<String> {
 }
 
 fn same_layer(a: &str, b: &str) -> bool {
-    let norm = |s: &str| s.replace("Silkscreen", "SilkS").replace("Courtyard", "CrtYd");
+    let norm = |s: &str| {
+        s.replace("Silkscreen", "SilkS")
+            .replace("Courtyard", "CrtYd")
+    };
     norm(a) == norm(b)
 }
 
 fn shape_svg(s: &Shape, color: &str, o: &mut String) {
     match s {
         Shape::Line { a, b, w } => {
-            let _ = write!(o, r#"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="{color}" stroke-width="{}" stroke-linecap="round"/>"#, f(a.0), f(a.1), f(b.0), f(b.1), f(w.max(0.02)));
+            let _ = write!(
+                o,
+                r#"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="{color}" stroke-width="{}" stroke-linecap="round"/>"#,
+                f(a.0),
+                f(a.1),
+                f(b.0),
+                f(b.1),
+                f(w.max(0.02))
+            );
         }
         Shape::Arc { a, m, b, w } => {
             let seg = arc3_svg(*a, *m, *b).unwrap_or_else(|| format!("L {} {}", f(b.0), f(b.1)));
-            let _ = write!(o, r#"<path d="M {} {} {seg}" fill="none" stroke="{color}" stroke-width="{}" stroke-linecap="round"/>"#, f(a.0), f(a.1), f(w.max(0.02)));
+            let _ = write!(
+                o,
+                r#"<path d="M {} {} {seg}" fill="none" stroke="{color}" stroke-width="{}" stroke-linecap="round"/>"#,
+                f(a.0),
+                f(a.1),
+                f(w.max(0.02))
+            );
         }
         Shape::Circle { c, r, w, fill } => {
             let fl = if *fill { color } else { "none" };
-            let _ = write!(o, r#"<circle cx="{}" cy="{}" r="{}" fill="{fl}" stroke="{color}" stroke-width="{}"/>"#, f(c.0), f(c.1), f(*r), f(w.max(0.02)));
+            let _ = write!(
+                o,
+                r#"<circle cx="{}" cy="{}" r="{}" fill="{fl}" stroke="{color}" stroke-width="{}"/>"#,
+                f(c.0),
+                f(c.1),
+                f(*r),
+                f(w.max(0.02))
+            );
         }
         Shape::Poly { pts, w, fill } => {
             if pts.len() < 2 {
                 return;
             }
-            let d: Vec<String> = pts.iter().map(|p| format!("{},{}", f(p.0), f(p.1))).collect();
+            let d: Vec<String> = pts
+                .iter()
+                .map(|p| format!("{},{}", f(p.0), f(p.1)))
+                .collect();
             let fl = if *fill { color } else { "none" };
-            let tag = if *fill || pts.first() == pts.last() { "polygon" } else { "polyline" };
-            let _ = write!(o, r#"<{tag} points="{}" fill="{fl}" stroke="{color}" stroke-width="{}" stroke-linejoin="round"/>"#, d.join(" "), f(w.max(0.0)));
+            let tag = if *fill || pts.first() == pts.last() {
+                "polygon"
+            } else {
+                "polyline"
+            };
+            let _ = write!(
+                o,
+                r#"<{tag} points="{}" fill="{fl}" stroke="{color}" stroke-width="{}" stroke-linejoin="round"/>"#,
+                d.join(" "),
+                f(w.max(0.0))
+            );
         }
-        Shape::Text { at, rot, size, text } => {
+        Shape::Text {
+            at,
+            rot,
+            size,
+            text,
+        } => {
             let mut r = -rot % 360.0;
             if r <= -90.0 {
                 r += 180.0;
@@ -709,15 +1005,33 @@ fn shape_svg(s: &Shape, color: &str, o: &mut String) {
 
 fn pad_svg(p: &Pad, color: &str, o: &mut String) {
     let (w, h) = p.size;
-    let tr = format!("translate({} {}) rotate({})", f(p.pos.0), f(p.pos.1), f(-p.angle));
+    let tr = format!(
+        "translate({} {}) rotate({})",
+        f(p.pos.0),
+        f(p.pos.1),
+        f(-p.angle)
+    );
     match p.shape.as_str() {
         "circle" => {
-            let _ = write!(o, r#"<circle cx="{}" cy="{}" r="{}" fill="{color}"/>"#, f(p.pos.0), f(p.pos.1), f(w / 2.0));
+            let _ = write!(
+                o,
+                r#"<circle cx="{}" cy="{}" r="{}" fill="{color}"/>"#,
+                f(p.pos.0),
+                f(p.pos.1),
+                f(w / 2.0)
+            );
         }
         "custom" => {
             let _ = write!(o, r#"<g transform="{tr}">"#);
             let anchor = w.min(h).max(0.01);
-            let _ = write!(o, r#"<rect x="{}" y="{}" width="{}" height="{}" fill="{color}"/>"#, f(-anchor / 2.0), f(-anchor / 2.0), f(anchor), f(anchor));
+            let _ = write!(
+                o,
+                r#"<rect x="{}" y="{}" width="{}" height="{}" fill="{color}"/>"#,
+                f(-anchor / 2.0),
+                f(-anchor / 2.0),
+                f(anchor),
+                f(anchor)
+            );
             for s in &p.prims {
                 shape_svg(s, color, o);
             }
@@ -729,7 +1043,15 @@ fn pad_svg(p: &Pad, color: &str, o: &mut String) {
                 "roundrect" => p.rratio * w.min(h),
                 _ => 0.0,
             };
-            let _ = write!(o, r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{}" fill="{color}" transform="{tr}"/>"#, f(-w / 2.0), f(-h / 2.0), f(w), f(h), f(rx));
+            let _ = write!(
+                o,
+                r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{}" fill="{color}" transform="{tr}"/>"#,
+                f(-w / 2.0),
+                f(-h / 2.0),
+                f(w),
+                f(h),
+                f(rx)
+            );
         }
     }
 }
@@ -770,7 +1092,11 @@ fn render_svg(b: &Board, opts: &RenderOpts, frame: Option<BBox>, marks: &[Mark])
         f(bb.h())
     );
     if opts.back {
-        let _ = write!(o, r#"<g transform="translate({} 0) scale(-1 1)">"#, f(bb.min.0 + bb.max.0));
+        let _ = write!(
+            o,
+            r#"<g transform="translate({} 0) scale(-1 1)">"#,
+            f(bb.min.0 + bb.max.0)
+        );
     } else {
         o.push_str("<g>");
     }
@@ -778,10 +1104,35 @@ fn render_svg(b: &Board, opts: &RenderOpts, frame: Option<BBox>, marks: &[Mark])
     let mut order: Vec<String> = opts.layers.clone();
     let rank = |l: &str| -> i32 {
         let back_first = !opts.back;
-        let side = if l.starts_with("B.") { 0 } else if l.starts_with("In") { 1 } else if l.starts_with("F.") { 2 } else { 3 };
-        let side = if back_first || side == 3 { side } else { 2 - side };
-        let kind = if l.ends_with(".Cu") { 0 } else if l.contains("Mask") { 1 } else if l.contains("Paste") { 2 } else if l.contains("Silk") { 3 } else { 4 };
-        let inner = l.strip_prefix("In").map(|r| r.trim_end_matches(".Cu").parse::<i32>().unwrap_or(0)).unwrap_or(0);
+        let side = if l.starts_with("B.") {
+            0
+        } else if l.starts_with("In") {
+            1
+        } else if l.starts_with("F.") {
+            2
+        } else {
+            3
+        };
+        let side = if back_first || side == 3 {
+            side
+        } else {
+            2 - side
+        };
+        let kind = if l.ends_with(".Cu") {
+            0
+        } else if l.contains("Mask") {
+            1
+        } else if l.contains("Paste") {
+            2
+        } else if l.contains("Silk") {
+            3
+        } else {
+            4
+        };
+        let inner = l
+            .strip_prefix("In")
+            .map(|r| r.trim_end_matches(".Cu").parse::<i32>().unwrap_or(0))
+            .unwrap_or(0);
         let inner = if back_first { -inner } else { inner };
         side * 1000 + kind * 100 + inner
     };
@@ -790,7 +1141,13 @@ fn render_svg(b: &Board, opts: &RenderOpts, frame: Option<BBox>, marks: &[Mark])
     for layer in &order {
         let color = layer_color(layer);
         let is_cu = layer.ends_with(".Cu");
-        let opacity = if is_cu { 0.85 } else if layer.contains("Mask") { 0.35 } else { 0.95 };
+        let opacity = if is_cu {
+            0.85
+        } else if layer.contains("Mask") {
+            0.35
+        } else {
+            0.95
+        };
         let _ = write!(o, r#"<g id="{}" opacity="{}">"#, xml(layer), opacity);
         if is_cu && opts.zones {
             for z in b.zones.iter().filter(|z| !z.keepout) {
@@ -798,13 +1155,33 @@ fn render_svg(b: &Board, opts: &RenderOpts, frame: Option<BBox>, marks: &[Mark])
                 for (l, pts) in &z.fills {
                     if l == layer && pts.len() > 2 {
                         any = true;
-                        let d: Vec<String> = pts.iter().map(|p| format!("{},{}", f(p.0), f(p.1))).collect();
-                        let _ = write!(o, r#"<polygon points="{}" fill="{color}" fill-opacity="0.6"/>"#, d.join(" "));
+                        let d: Vec<String> = pts
+                            .iter()
+                            .map(|p| format!("{},{}", f(p.0), f(p.1)))
+                            .collect();
+                        let _ = write!(
+                            o,
+                            r#"<polygon points="{}" fill="{color}" fill-opacity="0.6"/>"#,
+                            d.join(" ")
+                        );
                     }
                 }
-                if !any && z.layers.iter().any(|l| expand_layer(l, &copper).contains(layer)) && z.outline.len() > 2 {
-                    let d: Vec<String> = z.outline.iter().map(|p| format!("{},{}", f(p.0), f(p.1))).collect();
-                    let _ = write!(o, r#"<polygon points="{}" fill="none" stroke="{color}" stroke-width="0.15" stroke-dasharray="0.6 0.4"/>"#, d.join(" "));
+                if !any
+                    && z.layers
+                        .iter()
+                        .any(|l| expand_layer(l, &copper).contains(layer))
+                    && z.outline.len() > 2
+                {
+                    let d: Vec<String> = z
+                        .outline
+                        .iter()
+                        .map(|p| format!("{},{}", f(p.0), f(p.1)))
+                        .collect();
+                    let _ = write!(
+                        o,
+                        r#"<polygon points="{}" fill="none" stroke="{color}" stroke-width="0.15" stroke-dasharray="0.6 0.4"/>"#,
+                        d.join(" ")
+                    );
                 }
             }
         }
@@ -823,7 +1200,10 @@ fn render_svg(b: &Board, opts: &RenderOpts, frame: Option<BBox>, marks: &[Mark])
                 d.push(' ');
             }
             for (w, d) in by_w {
-                let _ = write!(o, r#"<path d="{d}" fill="none" stroke="{color}" stroke-width="{w}" stroke-linecap="round" stroke-linejoin="round"/>"#);
+                let _ = write!(
+                    o,
+                    r#"<path d="{d}" fill="none" stroke="{color}" stroke-width="{w}" stroke-linecap="round" stroke-linejoin="round"/>"#
+                );
             }
         }
         for g in b.graphics.iter().filter(|g| same_layer(&g.layer, layer)) {
@@ -838,8 +1218,16 @@ fn render_svg(b: &Board, opts: &RenderOpts, frame: Option<BBox>, marks: &[Mark])
                 }
             }
             for p in &fp.pads {
-                if p.layers.iter().any(|l| expand_layer(l, &copper).iter().any(|x| same_layer(x, layer))) {
-                    let c = if is_cu && p.kind == "thru_hole" { "#C2A23A" } else { color };
+                if p.layers.iter().any(|l| {
+                    expand_layer(l, &copper)
+                        .iter()
+                        .any(|x| same_layer(x, layer))
+                }) {
+                    let c = if is_cu && p.kind == "thru_hole" {
+                        "#C2A23A"
+                    } else {
+                        color
+                    };
                     pad_svg(p, c, &mut o);
                 }
             }
@@ -848,11 +1236,23 @@ fn render_svg(b: &Board, opts: &RenderOpts, frame: Option<BBox>, marks: &[Mark])
             for v in &b.vias {
                 let on = v.layers.len() < 2 || {
                     let i0 = copper.iter().position(|c| c == &v.layers[0]).unwrap_or(0);
-                    let i1 = copper.iter().position(|c| c == &v.layers[1]).unwrap_or(copper.len().saturating_sub(1));
-                    copper.iter().position(|c| c == layer).is_some_and(|i| i >= i0.min(i1) && i <= i0.max(i1))
+                    let i1 = copper
+                        .iter()
+                        .position(|c| c == &v.layers[1])
+                        .unwrap_or(copper.len().saturating_sub(1));
+                    copper
+                        .iter()
+                        .position(|c| c == layer)
+                        .is_some_and(|i| i >= i0.min(i1) && i <= i0.max(i1))
                 };
                 if on {
-                    let _ = write!(o, r##"<circle cx="{}" cy="{}" r="{}" fill="#ECECEC"/>"##, f(v.at.0), f(v.at.1), f(v.size / 2.0));
+                    let _ = write!(
+                        o,
+                        r##"<circle cx="{}" cy="{}" r="{}" fill="#ECECEC"/>"##,
+                        f(v.at.0),
+                        f(v.at.1),
+                        f(v.size / 2.0)
+                    );
                 }
             }
         }
@@ -860,14 +1260,37 @@ fn render_svg(b: &Board, opts: &RenderOpts, frame: Option<BBox>, marks: &[Mark])
     }
     if opts.layers.iter().any(|l| l.ends_with(".Cu")) {
         for v in &b.vias {
-            let _ = write!(holes, r#"<circle cx="{}" cy="{}" r="{}"/>"#, f(v.at.0), f(v.at.1), f(v.drill / 2.0));
+            let _ = write!(
+                holes,
+                r#"<circle cx="{}" cy="{}" r="{}"/>"#,
+                f(v.at.0),
+                f(v.at.1),
+                f(v.drill / 2.0)
+            );
         }
         for p in b.footprints.iter().flat_map(|fp| fp.pads.iter()) {
             if let Some((dw, dh)) = p.drill {
                 if (dw - dh).abs() < 1e-6 {
-                    let _ = write!(holes, r#"<circle cx="{}" cy="{}" r="{}"/>"#, f(p.pos.0), f(p.pos.1), f(dw / 2.0));
+                    let _ = write!(
+                        holes,
+                        r#"<circle cx="{}" cy="{}" r="{}"/>"#,
+                        f(p.pos.0),
+                        f(p.pos.1),
+                        f(dw / 2.0)
+                    );
                 } else {
-                    let _ = write!(holes, r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{}" transform="translate({} {}) rotate({})"/>"#, f(-dw / 2.0), f(-dh / 2.0), f(dw), f(dh), f(dw.min(dh) / 2.0), f(p.pos.0), f(p.pos.1), f(-p.angle));
+                    let _ = write!(
+                        holes,
+                        r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{}" transform="translate({} {}) rotate({})"/>"#,
+                        f(-dw / 2.0),
+                        f(-dh / 2.0),
+                        f(dw),
+                        f(dh),
+                        f(dw.min(dh) / 2.0),
+                        f(p.pos.0),
+                        f(p.pos.1),
+                        f(-p.angle)
+                    );
                 }
             }
         }
@@ -894,8 +1317,20 @@ fn render_svg(b: &Board, opts: &RenderOpts, frame: Option<BBox>, marks: &[Mark])
     if !marks.is_empty() {
         let fs = (bb.w().max(bb.h()) / 70.0).max(0.6);
         for mk in marks {
-            let x = if opts.back { bb.min.0 + bb.max.0 - mk.bb.max.0 } else { mk.bb.min.0 };
-            let _ = write!(o, r#"<text x="{}" y="{}" font-family="DejaVu Sans, Arial, sans-serif" font-size="{}" fill="{}" font-weight="bold">{}</text>"#, f(x), f(mk.bb.min.1 - fs * 0.4), f(fs), mk.color, xml(&mk.label));
+            let x = if opts.back {
+                bb.min.0 + bb.max.0 - mk.bb.max.0
+            } else {
+                mk.bb.min.0
+            };
+            let _ = write!(
+                o,
+                r#"<text x="{}" y="{}" font-family="DejaVu Sans, Arial, sans-serif" font-size="{}" fill="{}" font-weight="bold">{}</text>"#,
+                f(x),
+                f(mk.bb.min.1 - fs * 0.4),
+                f(fs),
+                mk.color,
+                xml(&mk.label)
+            );
         }
     }
     o.push_str("</svg>");
@@ -906,7 +1341,12 @@ fn render_opts(b: &Board, args: &Value) -> RenderOpts {
     let back = arg_str(args, "side") == Some("back") || arg_str(args, "side") == Some("bottom");
     let layers = arg_list(args, "layers").unwrap_or_else(|| {
         let mut l = b.copper_layers();
-        let silk_names: Vec<String> = b.layers.iter().map(|(n, _)| n.clone()).filter(|n| n.contains("Silk")).collect();
+        let silk_names: Vec<String> = b
+            .layers
+            .iter()
+            .map(|(n, _)| n.clone())
+            .filter(|n| n.contains("Silk"))
+            .collect();
         if silk_names.is_empty() {
             l.extend(["F.SilkS".to_string(), "B.SilkS".to_string()]);
         } else {
@@ -915,7 +1355,12 @@ fn render_opts(b: &Board, args: &Value) -> RenderOpts {
         l.push("Edge.Cuts".into());
         l
     });
-    RenderOpts { layers, back, text: arg_bool(args, "text", true), zones: arg_bool(args, "zones", true) }
+    RenderOpts {
+        layers,
+        back,
+        text: arg_bool(args, "text", true),
+        zones: arg_bool(args, "zones", true),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -928,7 +1373,11 @@ impl formats::Format for KicadPcbFormat {
 
     fn sniff(&self, _path: &Path, head: &[u8]) -> u8 {
         let s = String::from_utf8_lossy(&head[..head.len().min(256)]);
-        if s.trim_start().starts_with("(kicad_pcb") { 100 } else { 0 }
+        if s.trim_start().starts_with("(kicad_pcb") {
+            100
+        } else {
+            0
+        }
     }
 
     fn args_schema(&self, op: Op) -> Value {
@@ -941,7 +1390,9 @@ impl formats::Format for KicadPcbFormat {
             "width": {"type": "integer", "default": 1600, "minimum": 64, "maximum": 8192, "description": "PNG width in pixels"}
         });
         match op {
-            Op::Inspect => json!({"type": "object", "properties": {}, "description": "No arguments. Reads <name>.kicad_pro next to the board for design rules and net classes when present."}),
+            Op::Inspect => {
+                json!({"type": "object", "properties": {}, "description": "No arguments. Reads <name>.kicad_pro next to the board for design rules and net classes when present."})
+            }
             Op::Query => json!({"type": "object", "properties": {
                 "kind": {"type": "string", "enum": ["footprints", "pads", "net_length", "nets"], "default": "footprints",
                          "description": "footprints: placed parts; pads: pads with nets and positions; net_length: routed track length, segment/arc/via/pad counts and layers per net; nets: net names with pad counts"},
@@ -977,7 +1428,11 @@ impl formats::Format for KicadPcbFormat {
         for t in &b.tracks {
             *used.entry(t.layer.as_str()).or_default() += 1;
         }
-        for g in b.graphics.iter().chain(b.footprints.iter().flat_map(|fp| fp.graphics.iter())) {
+        for g in b
+            .graphics
+            .iter()
+            .chain(b.footprints.iter().flat_map(|fp| fp.graphics.iter()))
+        {
             *used.entry(g.layer.as_str()).or_default() += 1;
         }
         let layers: Vec<Value> = b.layers.iter().map(|(n, k)| json!({"name": n, "type": k, "items": used.get(n.as_str()).copied().unwrap_or(0)})).collect();
@@ -993,7 +1448,12 @@ impl formats::Format for KicadPcbFormat {
         let track_widths: Vec<Value> = widths.iter().map(|(w, (n, l))| json!({"width_mm": w.parse::<f64>().unwrap_or(0.0), "count": n, "length_mm": r4(*l)})).collect();
         let mut vsz: BTreeMap<(String, String, String), usize> = BTreeMap::new();
         for v in &b.vias {
-            *vsz.entry((format!("{:.4}", v.size), format!("{:.4}", v.drill), v.kind.clone())).or_default() += 1;
+            *vsz.entry((
+                format!("{:.4}", v.size),
+                format!("{:.4}", v.drill),
+                v.kind.clone(),
+            ))
+            .or_default() += 1;
         }
         let vias: Vec<Value> = vsz.iter().map(|((s, d, k), n)| json!({"size_mm": s.parse::<f64>().unwrap_or(0.0), "drill_mm": d.parse::<f64>().unwrap_or(0.0), "type": k, "count": n})).collect();
         let zones: Vec<Value> = b
@@ -1014,7 +1474,24 @@ impl formats::Format for KicadPcbFormat {
         let pads = b.footprints.iter().map(|f| f.pads.len()).sum::<usize>();
         let title: serde_json::Map<String, Value> = root
             .get("title_block")
-            .map(|tb| tb.items().iter().skip(1).filter_map(|n| Some((n.head()?.to_string(), json!(n.items().iter().skip(1).filter_map(Node::atom).collect::<Vec<_>>().join(" "))))).collect())
+            .map(|tb| {
+                tb.items()
+                    .iter()
+                    .skip(1)
+                    .filter_map(|n| {
+                        Some((
+                            n.head()?.to_string(),
+                            json!(n
+                                .items()
+                                .iter()
+                                .skip(1)
+                                .filter_map(Node::atom)
+                                .collect::<Vec<_>>()
+                                .join(" ")),
+                        ))
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         let summary = json!({
             "format": "kicad_pcb",
@@ -1052,7 +1529,11 @@ impl formats::Format for KicadPcbFormat {
             "unrouted_nets_with_2plus_pads": lens.iter().filter(|(_, v)| v.4 >= 2 && v.1 + v.2 == 0 && v.3 == 0).count(),
             "design_rules": b.design_rules(path),
         });
-        Ok(OpResult { summary, outputs: vec![], truncated: b.zones.len() > ctx.max_rows || libs.len() > ctx.max_rows })
+        Ok(OpResult {
+            summary,
+            outputs: vec![],
+            truncated: b.zones.len() > ctx.max_rows || libs.len() > ctx.max_rows,
+        })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -1090,13 +1571,32 @@ impl formats::Format for KicadPcbFormat {
                             Board::fp_type(fp).into(),
                             fp.pads.len().to_string(),
                             {
-                                let nets: BTreeSet<&str> = fp.pads.iter().map(|p| p.net.as_str()).filter(|n| !n.is_empty()).collect();
+                                let nets: BTreeSet<&str> = fp
+                                    .pads
+                                    .iter()
+                                    .map(|p| p.net.as_str())
+                                    .filter(|n| !n.is_empty())
+                                    .collect();
                                 nets.into_iter().collect::<Vec<_>>().join(" ")
                             },
                         ]
                     })
                     .collect();
-                (vec!["ref", "value", "footprint", "x_mm", "y_mm", "rot_deg", "side", "type", "pads", "nets"], rows)
+                (
+                    vec![
+                        "ref",
+                        "value",
+                        "footprint",
+                        "x_mm",
+                        "y_mm",
+                        "rot_deg",
+                        "side",
+                        "type",
+                        "pads",
+                        "nets",
+                    ],
+                    rows,
+                )
             }
             "pads" => {
                 let mut rows = Vec::new();
@@ -1113,12 +1613,26 @@ impl formats::Format for KicadPcbFormat {
                             p.kind.clone(),
                             p.shape.clone(),
                             format!("{}x{}", f(p.size.0), f(p.size.1)),
-                            p.drill.map(|d| if (d.0 - d.1).abs() < 1e-9 { f(d.0) } else { format!("{}x{}", f(d.0), f(d.1)) }).unwrap_or_default(),
+                            p.drill
+                                .map(|d| {
+                                    if (d.0 - d.1).abs() < 1e-9 {
+                                        f(d.0)
+                                    } else {
+                                        format!("{}x{}", f(d.0), f(d.1))
+                                    }
+                                })
+                                .unwrap_or_default(),
                             p.layers.join(" "),
                         ]);
                     }
                 }
-                (vec!["ref", "pad", "net", "x_mm", "y_mm", "type", "shape", "size_mm", "drill_mm", "layers"], rows)
+                (
+                    vec![
+                        "ref", "pad", "net", "x_mm", "y_mm", "type", "shape", "size_mm",
+                        "drill_mm", "layers",
+                    ],
+                    rows,
+                )
             }
             "net_length" | "nets" => {
                 let rows = b
@@ -1129,24 +1643,56 @@ impl formats::Format for KicadPcbFormat {
                         if kind == "nets" {
                             vec![n, v.4.to_string()]
                         } else {
-                            vec![n, f(v.0), v.1.to_string(), v.2.to_string(), v.3.to_string(), v.4.to_string(), v.5.into_iter().collect::<Vec<_>>().join(" ")]
+                            vec![
+                                n,
+                                f(v.0),
+                                v.1.to_string(),
+                                v.2.to_string(),
+                                v.3.to_string(),
+                                v.4.to_string(),
+                                v.5.into_iter().collect::<Vec<_>>().join(" "),
+                            ]
                         }
                     })
                     .collect();
                 if kind == "nets" {
                     (vec!["net", "pads"], rows)
                 } else {
-                    (vec!["net", "track_length_mm", "segments", "arcs", "vias", "pads", "layers"], rows)
+                    (
+                        vec![
+                            "net",
+                            "track_length_mm",
+                            "segments",
+                            "arcs",
+                            "vias",
+                            "pads",
+                            "layers",
+                        ],
+                        rows,
+                    )
                 }
             }
-            k => return Err(FmtError::Args(format!("unknown kind {k:?}; use footprints, pads, net_length or nets"))),
+            k => {
+                return Err(FmtError::Args(format!(
+                    "unknown kind {k:?}; use footprints, pads, net_length or nets"
+                )))
+            }
         };
         let (out_rows, truncated) = rows_json(ctx, &headers, &rows);
         let mut outputs = Vec::new();
         if rows.len() > 50 || arg_bool(args, "csv", false) {
-            outputs.push(write_csv(ctx, &format!("{}-{kind}", file_stem(path)), &headers, &rows)?);
+            outputs.push(write_csv(
+                ctx,
+                &format!("{}-{kind}", file_stem(path)),
+                &headers,
+                &rows,
+            )?);
         }
-        Ok(OpResult { summary: json!({"kind": kind, "count": rows.len(), "rows": out_rows}), outputs, truncated })
+        Ok(OpResult {
+            summary: json!({"kind": kind, "count": rows.len(), "rows": out_rows}),
+            outputs,
+            truncated,
+        })
     }
 
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -1159,7 +1705,12 @@ impl formats::Format for KicadPcbFormat {
         if arg_bool(args, "per_layer", false) {
             for l in &opts.layers {
                 ctx.check_deadline()?;
-                let o = RenderOpts { layers: vec![l.clone(), "Edge.Cuts".into()], back: opts.back, text: opts.text, zones: opts.zones };
+                let o = RenderOpts {
+                    layers: vec![l.clone(), "Edge.Cuts".into()],
+                    back: opts.back,
+                    text: opts.text,
+                    zones: opts.zones,
+                };
                 let svg = render_svg(&b, &o, None, &[]);
                 let p = ctx.out_path(&format!("{stem}-{}", l.replace('.', "_")), "png");
                 formats::render::svg_to_png(&svg, &p, width)?;
@@ -1174,25 +1725,47 @@ impl formats::Format for KicadPcbFormat {
         })
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let stem = file_stem(path);
         match to {
             "svg" | "png" => {
                 let r = self.render(ctx, path, args)?;
-                let outputs = r.outputs.into_iter().filter(|o| o.path.extension().and_then(|e| e.to_str()) == Some(to)).collect();
-                Ok(OpResult { summary: r.summary, outputs, truncated: false })
+                let outputs = r
+                    .outputs
+                    .into_iter()
+                    .filter(|o| o.path.extension().and_then(|e| e.to_str()) == Some(to))
+                    .collect();
+                Ok(OpResult {
+                    summary: r.summary,
+                    outputs,
+                    truncated: false,
+                })
             }
             "csv" => {
                 let b = Board::load(path)?;
                 let table = arg_str(args, "table").unwrap_or("pos");
                 match table {
                     "pos" => {
-                        let origin = if arg_bool(args, "use_aux_origin", true) { b.origin() } else { (0.0, 0.0) };
+                        let origin = if arg_bool(args, "use_aux_origin", true) {
+                            b.origin()
+                        } else {
+                            (0.0, 0.0)
+                        };
                         let smd_only = arg_bool(args, "smd_only", false);
                         let mut fps: Vec<&Footprint> = b
                             .footprints
                             .iter()
-                            .filter(|fp| !fp.attr.iter().any(|a| a == "exclude_from_pos_files" || a == "virtual"))
+                            .filter(|fp| {
+                                !fp.attr
+                                    .iter()
+                                    .any(|a| a == "exclude_from_pos_files" || a == "virtual")
+                            })
                             .filter(|fp| !smd_only || Board::fp_type(fp) == "smd")
                             .collect();
                         fps.sort_by(|a, b| natural_cmp(&a.reference, &b.reference));
@@ -1201,21 +1774,51 @@ impl formats::Format for KicadPcbFormat {
                             .map(|fp| {
                                 let pkg = fp.lib.split_once(':').map(|(_, n)| n).unwrap_or(&fp.lib);
                                 let rot = ((fp.rot % 360.0) + 360.0) % 360.0;
-                                vec![fp.reference.clone(), fp.value.clone(), pkg.to_string(), format!("{:.4}", fp.pos.0 - origin.0), format!("{:.4}", -(fp.pos.1 - origin.1)), format!("{:.4}", rot), Board::side(fp).into(), Board::fp_type(fp).into()]
+                                vec![
+                                    fp.reference.clone(),
+                                    fp.value.clone(),
+                                    pkg.to_string(),
+                                    format!("{:.4}", fp.pos.0 - origin.0),
+                                    format!("{:.4}", -(fp.pos.1 - origin.1)),
+                                    format!("{:.4}", rot),
+                                    Board::side(fp).into(),
+                                    Board::fp_type(fp).into(),
+                                ]
                             })
                             .collect();
-                        let out = write_csv(ctx, &format!("{stem}-pos"), &["Ref", "Val", "Package", "PosX", "PosY", "Rot", "Side", "Type"], &rows)?;
-                        Ok(OpResult { summary: json!({"table": "pos", "rows": rows.len(), "units": "mm", "origin": [origin.0, origin.1], "y_axis": "up (KiCad .pos convention)"}), outputs: vec![out], truncated: false })
+                        let out = write_csv(
+                            ctx,
+                            &format!("{stem}-pos"),
+                            &[
+                                "Ref", "Val", "Package", "PosX", "PosY", "Rot", "Side", "Type",
+                            ],
+                            &rows,
+                        )?;
+                        Ok(OpResult {
+                            summary: json!({"table": "pos", "rows": rows.len(), "units": "mm", "origin": [origin.0, origin.1], "y_axis": "up (KiCad .pos convention)"}),
+                            outputs: vec![out],
+                            truncated: false,
+                        })
                     }
                     "footprints" | "net_lengths" => {
-                        let kind = if table == "footprints" { "footprints" } else { "net_length" };
+                        let kind = if table == "footprints" {
+                            "footprints"
+                        } else {
+                            "net_length"
+                        };
                         let mut a = args.clone();
                         a["kind"] = json!(kind);
                         a["csv"] = json!(true);
                         let r = self.query(ctx, path, &a)?;
-                        Ok(OpResult { summary: json!({"table": table, "rows": r.summary["count"]}), outputs: r.outputs, truncated: false })
+                        Ok(OpResult {
+                            summary: json!({"table": table, "rows": r.summary["count"]}),
+                            outputs: r.outputs,
+                            truncated: false,
+                        })
                     }
-                    t => Err(FmtError::Args(format!("unknown table {t:?}; use pos, footprints or net_lengths"))),
+                    t => Err(FmtError::Args(format!(
+                        "unknown table {t:?}; use pos, footprints or net_lengths"
+                    ))),
                 }
             }
             "json" => {
@@ -1234,18 +1837,35 @@ impl formats::Format for KicadPcbFormat {
                                "board_bbox": if outline.valid() { json!([outline.min.0, outline.min.1, outline.max.0, outline.max.1]) } else { Value::Null },
                                "footprints": fps, "nets": nets, "vias": b.vias.len(), "tracks": b.tracks.len(), "zones": b.zones.len()});
                 let out = write_json(ctx, &stem, &v)?;
-                Ok(OpResult { summary: json!({"footprints": b.footprints.len(), "nets": b.nets.len()}), outputs: vec![out], truncated: false })
+                Ok(OpResult {
+                    summary: json!({"footprints": b.footprints.len(), "nets": b.nets.len()}),
+                    outputs: vec![out],
+                    truncated: false,
+                })
             }
-            t => Err(FmtError::Unsupported(format!("convert kicad_pcb to {t:?}; use csv, json, svg or png"))),
+            t => Err(FmtError::Unsupported(format!(
+                "convert kicad_pcb to {t:?}; use csv, json, svg or png"
+            ))),
         }
     }
 
     fn diff(&self, ctx: &Ctx, a: &Path, bpath: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let ba = Board::load(a)?;
         let bb = Board::load(bpath)?;
-        let tol = args.get("tolerance_mm").and_then(Value::as_f64).unwrap_or(0.001);
-        let fa: BTreeMap<&str, &Footprint> = ba.footprints.iter().map(|f| (f.reference.as_str(), f)).collect();
-        let fb: BTreeMap<&str, &Footprint> = bb.footprints.iter().map(|f| (f.reference.as_str(), f)).collect();
+        let tol = args
+            .get("tolerance_mm")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.001);
+        let fa: BTreeMap<&str, &Footprint> = ba
+            .footprints
+            .iter()
+            .map(|f| (f.reference.as_str(), f))
+            .collect();
+        let fb: BTreeMap<&str, &Footprint> = bb
+            .footprints
+            .iter()
+            .map(|f| (f.reference.as_str(), f))
+            .collect();
         let mut added = Vec::new();
         let mut removed = Vec::new();
         let mut changed = Vec::new();
@@ -1256,51 +1876,123 @@ impl formats::Format for KicadPcbFormat {
         for (r, f2) in &fb {
             if !fa.contains_key(r) {
                 added.push(json!({"ref": r, "value": f2.value, "footprint": f2.lib, "x": r4(f2.pos.0), "y": r4(f2.pos.1)}));
-                marks_b.push(Mark { bb: f2.bbox, color: "#30E030", label: format!("+{r}") });
-                rows.push(vec!["added".into(), r.to_string(), String::new(), String::new(), format!("{} @ {},{}", f2.lib, f(f2.pos.0), f(f2.pos.1))]);
+                marks_b.push(Mark {
+                    bb: f2.bbox,
+                    color: "#30E030",
+                    label: format!("+{r}"),
+                });
+                rows.push(vec![
+                    "added".into(),
+                    r.to_string(),
+                    String::new(),
+                    String::new(),
+                    format!("{} @ {},{}", f2.lib, f(f2.pos.0), f(f2.pos.1)),
+                ]);
             }
         }
         for (r, f1) in &fa {
             let Some(f2) = fb.get(r) else {
                 removed.push(json!({"ref": r, "value": f1.value, "footprint": f1.lib, "x": r4(f1.pos.0), "y": r4(f1.pos.1)}));
-                marks_a.push(Mark { bb: f1.bbox, color: "#FF4040", label: format!("-{r}") });
-                rows.push(vec!["removed".into(), r.to_string(), String::new(), format!("{} @ {},{}", f1.lib, f(f1.pos.0), f(f1.pos.1)), String::new()]);
+                marks_a.push(Mark {
+                    bb: f1.bbox,
+                    color: "#FF4040",
+                    label: format!("-{r}"),
+                });
+                rows.push(vec![
+                    "removed".into(),
+                    r.to_string(),
+                    String::new(),
+                    format!("{} @ {},{}", f1.lib, f(f1.pos.0), f(f1.pos.1)),
+                    String::new(),
+                ]);
                 continue;
             };
             let mut ch = serde_json::Map::new();
             let d = ((f2.pos.0 - f1.pos.0).powi(2) + (f2.pos.1 - f1.pos.1).powi(2)).sqrt();
             if d > tol {
                 ch.insert("moved".into(), json!({"from": [r4(f1.pos.0), r4(f1.pos.1)], "to": [r4(f2.pos.0), r4(f2.pos.1)], "distance_mm": r4(d)}));
-                rows.push(vec!["moved".into(), r.to_string(), format!("{} mm", f(d)), format!("{},{}", f(f1.pos.0), f(f1.pos.1)), format!("{},{}", f(f2.pos.0), f(f2.pos.1))]);
+                rows.push(vec![
+                    "moved".into(),
+                    r.to_string(),
+                    format!("{} mm", f(d)),
+                    format!("{},{}", f(f1.pos.0), f(f1.pos.1)),
+                    format!("{},{}", f(f2.pos.0), f(f2.pos.1)),
+                ]);
             }
             let rd = (((f2.rot - f1.rot) % 360.0) + 360.0) % 360.0;
             if rd > 1e-6 && (360.0 - rd) > 1e-6 {
                 ch.insert("rotated".into(), json!({"from": f1.rot, "to": f2.rot}));
-                rows.push(vec!["rotated".into(), r.to_string(), String::new(), f(f1.rot), f(f2.rot)]);
+                rows.push(vec![
+                    "rotated".into(),
+                    r.to_string(),
+                    String::new(),
+                    f(f1.rot),
+                    f(f2.rot),
+                ]);
             }
             if Board::side(f1) != Board::side(f2) {
-                ch.insert("side".into(), json!({"from": Board::side(f1), "to": Board::side(f2)}));
-                rows.push(vec!["flipped".into(), r.to_string(), String::new(), Board::side(f1).into(), Board::side(f2).into()]);
+                ch.insert(
+                    "side".into(),
+                    json!({"from": Board::side(f1), "to": Board::side(f2)}),
+                );
+                rows.push(vec![
+                    "flipped".into(),
+                    r.to_string(),
+                    String::new(),
+                    Board::side(f1).into(),
+                    Board::side(f2).into(),
+                ]);
             }
-            for (k, x, y) in [("value", &f1.value, &f2.value), ("footprint", &f1.lib, &f2.lib)] {
+            for (k, x, y) in [
+                ("value", &f1.value, &f2.value),
+                ("footprint", &f1.lib, &f2.lib),
+            ] {
                 if x != y {
                     ch.insert(k.into(), json!({"from": x, "to": y}));
-                    rows.push(vec![k.into(), r.to_string(), String::new(), x.clone(), y.clone()]);
+                    rows.push(vec![
+                        k.into(),
+                        r.to_string(),
+                        String::new(),
+                        x.clone(),
+                        y.clone(),
+                    ]);
                 }
             }
-            let pn1: BTreeMap<&str, &str> = f1.pads.iter().map(|p| (p.number.as_str(), p.net.as_str())).collect();
-            let pn2: BTreeMap<&str, &str> = f2.pads.iter().map(|p| (p.number.as_str(), p.net.as_str())).collect();
+            let pn1: BTreeMap<&str, &str> = f1
+                .pads
+                .iter()
+                .map(|p| (p.number.as_str(), p.net.as_str()))
+                .collect();
+            let pn2: BTreeMap<&str, &str> = f2
+                .pads
+                .iter()
+                .map(|p| (p.number.as_str(), p.net.as_str()))
+                .collect();
             for (pad, n1) in &pn1 {
                 if let Some(n2) = pn2.get(pad) {
                     if n1 != n2 {
                         pad_net_changes.push(json!({"ref": r, "pad": pad, "from": n1, "to": n2}));
-                        rows.push(vec!["pad_net".into(), format!("{r}.{pad}"), String::new(), n1.to_string(), n2.to_string()]);
+                        rows.push(vec![
+                            "pad_net".into(),
+                            format!("{r}.{pad}"),
+                            String::new(),
+                            n1.to_string(),
+                            n2.to_string(),
+                        ]);
                     }
                 }
             }
             if !ch.is_empty() {
-                marks_a.push(Mark { bb: f1.bbox, color: "#FFD030", label: r.to_string() });
-                marks_b.push(Mark { bb: f2.bbox, color: "#FFD030", label: r.to_string() });
+                marks_a.push(Mark {
+                    bb: f1.bbox,
+                    color: "#FFD030",
+                    label: r.to_string(),
+                });
+                marks_b.push(Mark {
+                    bb: f2.bbox,
+                    color: "#FFD030",
+                    label: r.to_string(),
+                });
                 changed.push(json!({"ref": r, "changes": ch}));
             }
         }
@@ -1325,14 +2017,35 @@ impl formats::Format for KicadPcbFormat {
         let width = arg_u32(args, "width", 1600);
         let sa = render_svg(&ba, &opts, Some(frame), &marks_a);
         let sb = render_svg(&bb, &opts, Some(frame), &marks_b);
-        let mut outputs = write_svg_png(ctx, &format!("{}-before", file_stem(a)), &sa, width, Some("before"))?;
-        outputs.extend(write_svg_png(ctx, &format!("{}-after", file_stem(bpath)), &sb, width, Some("after"))?);
-        outputs.retain(|o| o.role.as_deref().is_some_and(|r| !r.ends_with("-svg")) || o.kind != formats::OutputKind::Svg);
+        let mut outputs = write_svg_png(
+            ctx,
+            &format!("{}-before", file_stem(a)),
+            &sa,
+            width,
+            Some("before"),
+        )?;
+        outputs.extend(write_svg_png(
+            ctx,
+            &format!("{}-after", file_stem(bpath)),
+            &sb,
+            width,
+            Some("after"),
+        )?);
+        outputs.retain(|o| {
+            o.role.as_deref().is_some_and(|r| !r.ends_with("-svg"))
+                || o.kind != formats::OutputKind::Svg
+        });
         if !rows.is_empty() {
-            outputs.push(write_csv(ctx, &format!("{}-vs-{}", file_stem(a), file_stem(bpath)), &["change", "item", "detail", "before", "after"], &rows)?);
+            outputs.push(write_csv(
+                ctx,
+                &format!("{}-vs-{}", file_stem(a), file_stem(bpath)),
+                &["change", "item", "detail", "before", "after"],
+                &rows,
+            )?);
         }
         let cap = ctx.max_rows;
-        let truncated = changed.len() > cap || pad_net_changes.len() > cap || length_changes.len() > cap;
+        let truncated =
+            changed.len() > cap || pad_net_changes.len() > cap || length_changes.len() > cap;
         length_changes.truncate(cap);
         changed.truncate(cap);
         pad_net_changes.truncate(cap);

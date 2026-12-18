@@ -38,7 +38,10 @@ impl Backend for PlantUml {
     fn sniff(&self, path: &Path, head: &[u8]) -> u8 {
         let text = String::from_utf8_lossy(head);
         let has_start = text.lines().any(|l| l.trim_start().starts_with("@start"));
-        match (INFO.extensions.contains(&formats::ext_of(path).as_str()), has_start) {
+        match (
+            INFO.extensions.contains(&formats::ext_of(path).as_str()),
+            has_start,
+        ) {
             (true, true) => 100,
             (true, false) => 60,
             (false, true) => 50,
@@ -51,7 +54,10 @@ impl Backend for PlantUml {
             Ok(g) => g,
             Err(e) => {
                 let mut g = Graph::new("unknown", true);
-                g.errors.push(Diagnostic { line: None, message: e.to_string() });
+                g.errors.push(Diagnostic {
+                    line: None,
+                    message: e.to_string(),
+                });
                 g
             }
         }
@@ -78,7 +84,14 @@ impl Backend for PlantUml {
 
 /// Diagram types plantuml-core lays out with Graphviz.
 fn needs_graphviz(t: DiagramType) -> bool {
-    matches!(t, DiagramType::Class | DiagramType::Object | DiagramType::Description | DiagramType::State | DiagramType::Composite)
+    matches!(
+        t,
+        DiagramType::Class
+            | DiagramType::Object
+            | DiagramType::Description
+            | DiagramType::State
+            | DiagramType::Composite
+    )
 }
 
 /// Preprocess and parse the first `@start…@end` block, as `plantuml_core::render` does.
@@ -88,7 +101,10 @@ fn parse_diagram(src: &str) -> Result<(Box<dyn Diagram>, Vec<Diagnostic>), Diagn
     let block = plantuml_core::preproc::split_blocks(src, &[])
         .into_iter()
         .next()
-        .ok_or_else(|| Diagnostic { line: None, message: "no @start…@end block found".into() })?;
+        .ok_or_else(|| Diagnostic {
+            line: None,
+            message: "no @start…@end block found".into(),
+        })?;
     let pre = preprocess(
         block,
         &Defines::new(),
@@ -96,13 +112,19 @@ fn parse_diagram(src: &str) -> Result<(Box<dyn Diagram>, Vec<Diagnostic>), Diagn
         std::collections::HashMap::new(),
     );
     if let Some(e) = pre.error {
-        return Err(Diagnostic { line: e.location.location().map(|l| l.position), message: e.message });
+        return Err(Diagnostic {
+            line: e.location.location().map(|l| l.position),
+            message: e.message,
+        });
     }
     let warnings = pre
         .artifact
         .warnings
         .iter()
-        .map(|w| Diagnostic { line: None, message: w.join(" ") })
+        .map(|w| Diagnostic {
+            line: None,
+            message: w.join(" "),
+        })
         .collect();
     let source = UmlSource::from_lines(pre.lines);
     // As `create_psystem`, but when every candidate factory fails, report the error that got furthest into the
@@ -121,13 +143,22 @@ fn parse_diagram(src: &str) -> Result<(Box<dyn Diagram>, Vec<Diagnostic>), Diagn
     }
     let best = errors.into_iter().max_by_key(|e| (e.position(), e.score));
     Err(match best {
-        Some(e) => Diagnostic { line: Some(e.position()).filter(|&p| p > 0), message: e.message },
-        None => Diagnostic { line: Some(1), message: format!("unsupported diagram type: {first}") },
+        Some(e) => Diagnostic {
+            line: Some(e.position()).filter(|&p| p > 0),
+            message: e.message,
+        },
+        None => Diagnostic {
+            line: Some(1),
+            message: format!("unsupported diagram type: {first}"),
+        },
     })
 }
 
 fn display_text(d: &plantuml_core::klimt::creole::display::Display) -> String {
-    (0..d.size()).map(|i| d.text_at(i)).collect::<Vec<_>>().join("\n")
+    (0..d.size())
+        .map(|i| d.text_at(i))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn type_name(t: DiagramType) -> String {
@@ -153,7 +184,10 @@ fn parse_inner(src: &str) -> Graph {
     if !title.is_empty() {
         g.title = Some(title);
     }
-    if src.lines().any(|l| l.trim().eq_ignore_ascii_case("left to right direction")) {
+    if src
+        .lines()
+        .any(|l| l.trim().eq_ignore_ascii_case("left to right direction"))
+    {
         g.attrs.insert("direction".into(), "left to right".into());
     }
     let any = diagram.as_any();
@@ -239,8 +273,18 @@ fn cuca(g: &mut Graph, c: &CucaDiagram) {
             n.attrs.insert("stereotype".into(), format!("{s:?}"));
         }
         let data = e.get();
-        let fields: Vec<String> = data.bodier.fields_to_display().iter().map(|m| m.display(true)).collect();
-        let methods: Vec<String> = data.bodier.methods_to_display().iter().map(|m| m.display(true)).collect();
+        let fields: Vec<String> = data
+            .bodier
+            .fields_to_display()
+            .iter()
+            .map(|m| m.display(true))
+            .collect();
+        let methods: Vec<String> = data
+            .bodier
+            .methods_to_display()
+            .iter()
+            .map(|m| m.display(true))
+            .collect();
         if !fields.is_empty() {
             n.attrs.insert("attributes".into(), fields.join(", "));
         }
@@ -254,8 +298,12 @@ fn cuca(g: &mut Graph, c: &CucaDiagram) {
             }
         }
     }
-    let known: std::collections::HashSet<String> =
-        g.nodes.iter().map(|n| n.id.clone()).chain(g.clusters.iter().map(|c| c.id.clone())).collect();
+    let known: std::collections::HashSet<String> = g
+        .nodes
+        .iter()
+        .map(|n| n.id.clone())
+        .chain(g.clusters.iter().map(|c| c.id.clone()))
+        .collect();
     for l in c.links() {
         if l.is_invis() {
             continue;
@@ -295,7 +343,10 @@ fn link_kind(debug: &str) -> (String, String) {
         "extension"
     } else if decors.iter().any(|d| d == "Composition") {
         "composition"
-    } else if decors.iter().any(|d| d == "Agregation" || d == "Aggregation") {
+    } else if decors
+        .iter()
+        .any(|d| d == "Agregation" || d == "Aggregation")
+    {
         "aggregation"
     } else if decors.iter().any(|d| d.starts_with("Arrow")) {
         "dependency"
@@ -313,7 +364,11 @@ fn link_kind(debug: &str) -> (String, String) {
 fn sequence(g: &mut Graph, s: &SequenceDiagram) {
     let parts = s.participants();
     for p in parts {
-        let i = g.ensure_node(&p.code, Some(&display_text(&p.display(false))), &snake(&format!("{:?}", p.participant_type)));
+        let i = g.ensure_node(
+            &p.code,
+            Some(&display_text(&p.display(false))),
+            &snake(&format!("{:?}", p.participant_type)),
+        );
         g.nodes[i].line = p.location.map(|l| l.position);
     }
     let code = |id: usize| parts.iter().find(|p| p.id == id).map(|p| p.code.clone());
@@ -323,14 +378,24 @@ fn sequence(g: &mut Graph, s: &SequenceDiagram) {
     for ev in s.events() {
         match ev {
             Event::Message(m) => {
-                let (Some(a), Some(b)) = (code(m.p1), code(m.p2)) else { continue };
+                let (Some(a), Some(b)) = (code(m.p1), code(m.p2)) else {
+                    continue;
+                };
                 seq += 1;
                 let label = display_text(&m.core.label);
                 let e = g.add_edge(&a, &b, &label, true);
                 e.line = m.core.location.map(|l| l.position);
                 e.attrs.insert("seq".into(), seq.to_string());
                 let arrow = format!("{:?}", m.core.arrow_configuration);
-                e.attrs.insert("line".into(), if arrow.contains("body: Dotted") { "dotted" } else { "solid" }.into());
+                e.attrs.insert(
+                    "line".into(),
+                    if arrow.contains("body: Dotted") {
+                        "dotted"
+                    } else {
+                        "solid"
+                    }
+                    .into(),
+                );
             }
             Event::Note(_) => notes += 1,
             Event::Notes(n) => notes += n.len(),
@@ -351,13 +416,25 @@ fn mindmap(g: &mut Graph, m: &MindMapDiagram) {
     g.directed = false;
     for (mi, map) in m.mindmaps().iter().enumerate() {
         for (side, branch) in [("right", map.regular()), ("left", map.reverse())] {
-            let id = |i: usize| if i == 0 { format!("m{mi}") } else { format!("m{mi}-{side}{i}") };
+            let id = |i: usize| {
+                if i == 0 {
+                    format!("m{mi}")
+                } else {
+                    format!("m{mi}-{side}{i}")
+                }
+            };
             for (i, idea) in branch.ideas.iter().enumerate() {
                 if i == 0 && side == "left" && g.nodes.iter().any(|n| n.id == id(0)) {
                     continue;
                 }
-                let n = g.ensure_node(&id(i), Some(&display_text(&idea.label)), if i == 0 { "root" } else { "idea" });
-                g.nodes[n].attrs.insert("level".into(), idea.level.to_string());
+                let n = g.ensure_node(
+                    &id(i),
+                    Some(&display_text(&idea.label)),
+                    if i == 0 { "root" } else { "idea" },
+                );
+                g.nodes[n]
+                    .attrs
+                    .insert("level".into(), idea.level.to_string());
                 if i > 0 {
                     g.nodes[n].attrs.insert("side".into(), side.into());
                 }
@@ -383,7 +460,10 @@ fn activity_stats(g: &mut Graph, src: &str) {
         let key = if line.starts_with(':') {
             in_action = !line.ends_with(';') && !line.ends_with(']') && !line.ends_with('|');
             "actions"
-        } else if lower.starts_with("if ") || lower.starts_with("if(") || lower.starts_with("elseif") {
+        } else if lower.starts_with("if ")
+            || lower.starts_with("if(")
+            || lower.starts_with("elseif")
+        {
             "decisions"
         } else if lower.starts_with("while") || lower.starts_with("repeat") {
             "loops"
@@ -424,7 +504,11 @@ fn styled(g: &Graph) -> Graph {
     for c in &g.clusters {
         let referenced = g.edges.iter().any(|e| e.from == c.id || e.to == c.id);
         if referenced && !g.nodes.iter().any(|n| n.id == c.id) {
-            let kind = if g.diagram_type == "state" { "state" } else { "package" };
+            let kind = if g.diagram_type == "state" {
+                "state"
+            } else {
+                "package"
+            };
             out.nodes.push(crate::model::Node {
                 id: c.id.clone(),
                 label: c.label.clone(),
@@ -442,14 +526,25 @@ fn styled(g: &Graph) -> Graph {
         set("fillcolor", "#F1F1F1");
         set("color", "#181818");
         match n.kind.as_str() {
-            "class" | "abstract_class" | "interface" | "enum" | "object" | "annotation" | "struct" | "exception"
-            | "record" | "dataclass" | "protocol" | "metaclass" => {
+            "class" | "abstract_class" | "interface" | "enum" | "object" | "annotation"
+            | "struct" | "exception" | "record" | "dataclass" | "protocol" | "metaclass" => {
                 let mut sections = vec![record_safe(&n.label)];
                 if n.kind != "class" {
                     sections[0] = format!("«{}»\n{}", n.kind.replace('_', " "), sections[0]);
                 }
-                let split = |s: &str| s.split(", ").map(record_safe).collect::<Vec<_>>().join("\n");
-                sections.push(n.attrs.get("attributes").or(n.attrs.get("body")).map(|s| split(s)).unwrap_or_default());
+                let split = |s: &str| {
+                    s.split(", ")
+                        .map(record_safe)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                sections.push(
+                    n.attrs
+                        .get("attributes")
+                        .or(n.attrs.get("body"))
+                        .map(|s| split(s))
+                        .unwrap_or_default(),
+                );
                 sections.push(n.attrs.get("methods").map(|s| split(s)).unwrap_or_default());
                 n.label = format!("{{{}}}", sections.join("|"));
                 n.attrs.insert("shape".into(), "record".into());
@@ -485,10 +580,20 @@ fn styled(g: &Graph) -> Graph {
         if e.attrs.get("line").map(String::as_str) == Some("dashed") {
             e.attrs.insert("style".into(), "dashed".into());
         }
-        let ends: Vec<&str> =
-            [e.attrs.get("cardinality_from"), e.attrs.get("cardinality_to")].into_iter().flatten().map(String::as_str).collect();
+        let ends: Vec<&str> = [
+            e.attrs.get("cardinality_from"),
+            e.attrs.get("cardinality_to"),
+        ]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
         if !ends.is_empty() {
-            e.label = if e.label.is_empty() { ends.join(" … ") } else { format!("{} ({})", e.label, ends.join(" … ")) };
+            e.label = if e.label.is_empty() {
+                ends.join(" … ")
+            } else {
+                format!("{} ({})", e.label, ends.join(" … "))
+            };
         }
     }
     out

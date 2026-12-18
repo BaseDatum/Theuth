@@ -24,7 +24,8 @@ struct Header {
 fn toc(src: &mut dyn ReadSeek) -> anyhow::Result<(Header, String)> {
     src.seek(SeekFrom::Start(0))?;
     let mut h = [0u8; 28];
-    src.read_exact(&mut h).map_err(|_| anyhow::anyhow!("xar: truncated header"))?;
+    src.read_exact(&mut h)
+        .map_err(|_| anyhow::anyhow!("xar: truncated header"))?;
     if &h[..4] != b"xar!" {
         anyhow::bail!("xar: bad magic");
     }
@@ -47,8 +48,16 @@ fn toc(src: &mut dyn ReadSeek) -> anyhow::Result<(Header, String)> {
     if xml.len() as u64 > MAX_TOC {
         anyhow::bail!("xar: table of contents is too large");
     }
-    let xml = String::from_utf8(xml).map_err(|_| anyhow::anyhow!("xar: table of contents is not UTF-8"))?;
-    Ok((Header { size, toc_len, checksum }, xml))
+    let xml = String::from_utf8(xml)
+        .map_err(|_| anyhow::anyhow!("xar: table of contents is not UTF-8"))?;
+    Ok((
+        Header {
+            size,
+            toc_len,
+            checksum,
+        },
+        xml,
+    ))
 }
 
 fn parse(xml: &str) -> anyhow::Result<Document<'_>> {
@@ -58,7 +67,11 @@ fn parse(xml: &str) -> anyhow::Result<Document<'_>> {
 /// The `<toc>` element.
 fn toc_node<'a, 'i>(doc: &'a Document<'i>) -> anyhow::Result<Node<'a, 'i>> {
     let root = doc.root_element();
-    let toc = if root.has_tag_name("toc") { Some(root) } else { child(root, "toc") };
+    let toc = if root.has_tag_name("toc") {
+        Some(root)
+    } else {
+        child(root, "toc")
+    };
     toc.ok_or_else(|| anyhow::anyhow!("xar: no <toc> element"))
 }
 
@@ -97,27 +110,42 @@ fn entry(file: Node<'_, '_>, path: String) -> (Entry, Option<Data>) {
     let data = child(file, "data").map(|d| Data {
         offset: number(d, "offset").unwrap_or(0),
         length: number(d, "length").unwrap_or(0),
-        encoding: child(d, "encoding").and_then(|e| e.attribute("style")).unwrap_or("application/octet-stream").to_string(),
+        encoding: child(d, "encoding")
+            .and_then(|e| e.attribute("style"))
+            .unwrap_or("application/octet-stream")
+            .to_string(),
     });
     let kind = match ty.and_then(|t| t.text()).map(str::trim) {
         Some("file") => EntryKind::File,
         Some("directory") => EntryKind::Dir,
         Some("symlink") => EntryKind::Symlink,
         // The `original` of a hard-link set carries the data; the others point at it.
-        Some("hardlink") if ty.and_then(|t| t.attribute("link")) == Some("original") && data.is_some() => EntryKind::File,
+        Some("hardlink")
+            if ty.and_then(|t| t.attribute("link")) == Some("original") && data.is_some() =>
+        {
+            EntryKind::File
+        }
         Some("hardlink") => EntryKind::Hardlink,
         _ => EntryKind::Other,
     };
-    let size = child(file, "data").and_then(|d| number(d, "size")).unwrap_or(0);
+    let size = child(file, "data")
+        .and_then(|d| number(d, "size"))
+        .unwrap_or(0);
     let e = Entry {
         path,
         size,
         compressed: Some(data.as_ref().map_or(0, |d| d.length)),
         mtime: text(file, "mtime").and_then(iso_time),
         kind,
-        mode: text(file, "mode").and_then(|m| u32::from_str_radix(m, 8).ok()).map(|m| m & 0o7777),
+        mode: text(file, "mode")
+            .and_then(|m| u32::from_str_radix(m, 8).ok())
+            .map(|m| m & 0o7777),
         encrypted: false,
-        link: if kind == EntryKind::Symlink { text(file, "link").map(str::to_string) } else { None },
+        link: if kind == EntryKind::Symlink {
+            text(file, "link").map(str::to_string)
+        } else {
+            None
+        },
     };
     (e, data)
 }
@@ -136,17 +164,26 @@ fn body_reader<'a>(style: &str, raw: Box<dyn Read + 'a>) -> io::Result<Box<dyn R
             let xz = io::BufRead::fill_buf(&mut r)?.starts_with(&[0xfd, b'7', b'z', b'X', b'Z', 0]);
             crate::decoder(if xz { Codec::Xz } else { Codec::Lzma }, Box::new(r))
         }
-        other => Err(io::Error::other(format!("xar: unsupported encoding {other:?}"))),
+        other => Err(io::Error::other(format!(
+            "xar: unsupported encoding {other:?}"
+        ))),
     }
 }
 
-pub(crate) fn walk(src: &mut dyn ReadSeek, limits: &Limits, v: &mut dyn Visitor) -> anyhow::Result<()> {
+pub(crate) fn walk(
+    src: &mut dyn ReadSeek,
+    limits: &Limits,
+    v: &mut dyn Visitor,
+) -> anyhow::Result<()> {
     let (h, xml) = toc(src)?;
     let doc = parse(&xml)?;
     let heap = h.size + h.toc_len;
     let toc = toc_node(&doc)?;
-    let mut stack: Vec<(Node<'_, '_>, String, usize)> =
-        toc.children().filter(|c| c.has_tag_name("file")).map(|c| (c, String::new(), 0)).collect();
+    let mut stack: Vec<(Node<'_, '_>, String, usize)> = toc
+        .children()
+        .filter(|c| c.has_tag_name("file"))
+        .map(|c| (c, String::new(), 0))
+        .collect();
     stack.reverse();
     while let Some((file, parent, depth)) = stack.pop() {
         limits.check()?;
@@ -154,23 +191,40 @@ pub(crate) fn walk(src: &mut dyn ReadSeek, limits: &Limits, v: &mut dyn Visitor)
             anyhow::bail!("xar: directories nested deeper than {MAX_DEPTH}");
         }
         let name = text(file, "name").unwrap_or("");
-        let path = if parent.is_empty() { name.to_string() } else { format!("{parent}/{name}") };
+        let path = if parent.is_empty() {
+            name.to_string()
+        } else {
+            format!("{parent}/{name}")
+        };
         let at = stack.len();
-        stack.extend(file.children().filter(|c| c.has_tag_name("file")).map(|c| (c, path.clone(), depth + 1)));
+        stack.extend(
+            file.children()
+                .filter(|c| c.has_tag_name("file"))
+                .map(|c| (c, path.clone(), depth + 1)),
+        );
         stack[at..].reverse();
         let (e, data) = entry(file, path);
         let mut step = v.entry(&e)?;
         if step == Step::Read && e.kind == EntryKind::File {
-            let start = data.as_ref().map(|d| heap.checked_add(d.offset)).unwrap_or(Some(heap));
+            let start = data
+                .as_ref()
+                .map(|d| heap.checked_add(d.offset))
+                .unwrap_or(Some(heap));
             let start = start.ok_or_else(|| anyhow::anyhow!("xar: {}: bad data offset", e.path))?;
-            let (length, style) = data.as_ref().map_or((0, "application/octet-stream"), |d| (d.length, d.encoding.as_str()));
+            let (length, style) = data.as_ref().map_or((0, "application/octet-stream"), |d| {
+                (d.length, d.encoding.as_str())
+            });
             step = v.body(&e, &mut |w| {
                 src.seek(SeekFrom::Start(start))?;
                 let raw: Box<dyn Read + '_> = Box::new((&mut *src).take(length));
-                let mut r = crate::stream::Guard::new(body_reader(style, raw)?, limits.clone(), length);
+                let mut r =
+                    crate::stream::Guard::new(body_reader(style, raw)?, limits.clone(), length);
                 let n = io::copy(&mut r, w)?;
                 if n < e.size {
-                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "xar: truncated member body"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "xar: truncated member body",
+                    ));
                 }
                 Ok(n)
             })?;
@@ -182,7 +236,9 @@ pub(crate) fn walk(src: &mut dyn ReadSeek, limits: &Limits, v: &mut dyn Visitor)
     Ok(())
 }
 
-pub(crate) fn meta(src: &mut dyn ReadSeek) -> anyhow::Result<serde_json::Map<String, serde_json::Value>> {
+pub(crate) fn meta(
+    src: &mut dyn ReadSeek,
+) -> anyhow::Result<serde_json::Map<String, serde_json::Value>> {
     use serde_json::Value;
     let (h, xml) = toc(src)?;
     let doc = parse(&xml)?;
@@ -192,12 +248,16 @@ pub(crate) fn meta(src: &mut dyn ReadSeek) -> anyhow::Result<serde_json::Map<Str
         0 => Some("none".to_string()),
         1 => Some("sha1".to_string()),
         2 => Some("md5".to_string()),
-        _ => child(toc, "checksum").and_then(|c| c.attribute("style")).map(str::to_string),
+        _ => child(toc, "checksum")
+            .and_then(|c| c.attribute("style"))
+            .map(str::to_string),
     };
     if let Some(alg) = alg {
         out.insert("toc_checksum".into(), Value::String(alg));
     }
-    let signed = toc.children().any(|c| c.has_tag_name("signature") || c.has_tag_name("x-signature"));
+    let signed = toc
+        .children()
+        .any(|c| c.has_tag_name("signature") || c.has_tag_name("x-signature"));
     out.insert("signed".into(), Value::Bool(signed));
     if let Some(t) = text(toc, "creation-time") {
         out.insert("creation_time".into(), Value::String(t.to_string()));
@@ -205,12 +265,18 @@ pub(crate) fn meta(src: &mut dyn ReadSeek) -> anyhow::Result<serde_json::Map<Str
     // Flat installer packages: a product archive has `Distribution`, a component `PackageInfo` (at the top,
     // or one level down inside each `*.pkg` of a product archive).
     let names = |n: Node<'_, '_>| -> Vec<String> {
-        n.children().filter(|c| c.has_tag_name("file")).filter_map(|c| text(c, "name").map(str::to_string)).collect()
+        n.children()
+            .filter(|c| c.has_tag_name("file"))
+            .filter_map(|c| text(c, "name").map(str::to_string))
+            .collect()
     };
     let top = names(toc);
     let distribution = top.iter().any(|n| n == "Distribution");
     let package_info = top.iter().any(|n| n == "PackageInfo")
-        || toc.children().filter(|c| c.has_tag_name("file")).any(|c| names(c).iter().any(|n| n == "PackageInfo"));
+        || toc
+            .children()
+            .filter(|c| c.has_tag_name("file"))
+            .any(|c| names(c).iter().any(|n| n == "PackageInfo"));
     if distribution || package_info {
         out.insert("distribution".into(), Value::Bool(distribution));
         out.insert("package_info".into(), Value::Bool(package_info));
@@ -222,20 +288,31 @@ pub(crate) fn meta(src: &mut dyn ReadSeek) -> anyhow::Result<serde_json::Map<Str
 mod tests {
     use std::io::Cursor;
 
-    use crate::{detect, list, read_member, Detected, EntryKind, Kind, Limits};
+    use crate::{Detected, EntryKind, Kind, Limits, detect, list, read_member};
 
     fn fixture(name: &str) -> Vec<u8> {
-        std::fs::read(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+        std::fs::read(format!(
+            "{}/tests/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
     }
 
     #[test]
     fn lists_and_reads_the_xar_fixture() {
         let bytes = fixture("sample.xar");
-        assert_eq!(detect(&bytes, "sample.xar"), Some(Detected::Container(Kind::Xar)));
+        assert_eq!(
+            detect(&bytes, "sample.xar"),
+            Some(Detected::Container(Kind::Xar))
+        );
         let limits = Limits::default();
         let l = list(&mut Cursor::new(&bytes), Kind::Xar, 100, &limits).unwrap();
         // Sibling order is the TOC's (libxar writes the last-added first); parents precede children.
-        let mut got: Vec<_> = l.entries.iter().map(|e| (e.path.as_str(), e.kind, e.size)).collect();
+        let mut got: Vec<_> = l
+            .entries
+            .iter()
+            .map(|e| (e.path.as_str(), e.kind, e.size))
+            .collect();
         let docs = got.iter().position(|g| g.0 == "docs").unwrap();
         assert!(got.iter().position(|g| g.0 == "docs/deep/note.md").unwrap() > docs);
         got.sort_by_key(|g| g.0);
@@ -253,13 +330,30 @@ mod tests {
         assert_eq!(find("link").link.as_deref(), Some("hello.txt"));
         assert_eq!(find("hello.txt").mode, Some(0o644));
         assert!(find("hello.txt").mtime.unwrap() > 1_700_000_000);
-        assert_eq!(l.meta.get("toc_checksum").and_then(|v| v.as_str()), Some("sha1"));
+        assert_eq!(
+            l.meta.get("toc_checksum").and_then(|v| v.as_str()),
+            Some("sha1")
+        );
         assert_eq!(l.meta.get("signed").and_then(|v| v.as_bool()), Some(false));
         assert!(l.meta.contains_key("creation_time"));
         assert!(!l.meta.contains_key("package_info"));
-        let m = read_member(&mut Cursor::new(&bytes), Kind::Xar, "docs/deep/note.md", 100, &limits).unwrap();
+        let m = read_member(
+            &mut Cursor::new(&bytes),
+            Kind::Xar,
+            "docs/deep/note.md",
+            100,
+            &limits,
+        )
+        .unwrap();
         assert_eq!(m.bytes, b"nested file body\n");
-        let m = read_member(&mut Cursor::new(&bytes), Kind::Xar, "hello.txt", 100, &limits).unwrap();
+        let m = read_member(
+            &mut Cursor::new(&bytes),
+            Kind::Xar,
+            "hello.txt",
+            100,
+            &limits,
+        )
+        .unwrap();
         assert_eq!(m.bytes, b"hello xar\n");
         assert!(read_member(&mut Cursor::new(&bytes), Kind::Xar, "docs", 100, &limits).is_err());
     }
@@ -267,15 +361,31 @@ mod tests {
     #[test]
     fn flat_pkg_fixture() {
         let bytes = fixture("sample.pkg");
-        assert_eq!(detect(&bytes, "sample.pkg"), Some(Detected::Container(Kind::Xar)));
+        assert_eq!(
+            detect(&bytes, "sample.pkg"),
+            Some(Detected::Container(Kind::Xar))
+        );
         let limits = Limits::default();
         let l = list(&mut Cursor::new(&bytes), Kind::Xar, 100, &limits).unwrap();
         let mut paths: Vec<_> = l.entries.iter().map(|e| e.path.as_str()).collect();
         paths.sort_unstable();
         assert_eq!(paths, ["Bom", "PackageInfo", "Payload"]);
-        assert_eq!(l.meta.get("package_info").and_then(|v| v.as_bool()), Some(true));
-        assert_eq!(l.meta.get("distribution").and_then(|v| v.as_bool()), Some(false));
-        let m = read_member(&mut Cursor::new(&bytes), Kind::Xar, "PackageInfo", 1 << 16, &limits).unwrap();
+        assert_eq!(
+            l.meta.get("package_info").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert_eq!(
+            l.meta.get("distribution").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        let m = read_member(
+            &mut Cursor::new(&bytes),
+            Kind::Xar,
+            "PackageInfo",
+            1 << 16,
+            &limits,
+        )
+        .unwrap();
         assert!(String::from_utf8_lossy(&m.bytes).contains("identifier=\"x\""));
     }
 
@@ -284,12 +394,24 @@ mod tests {
         let limits = Limits::default();
         let bytes = fixture("sample.xar");
         for cut in [3, 20, 28, 100, 600] {
-            assert!(list(&mut Cursor::new(&bytes[..cut]), Kind::Xar, 10, &limits).is_err(), "cut {cut}");
+            assert!(
+                list(&mut Cursor::new(&bytes[..cut]), Kind::Xar, 10, &limits).is_err(),
+                "cut {cut}"
+            );
         }
         // The heap cut off: listing works from the TOC, reading the body fails.
         let cut = &bytes[..bytes.len() - 30];
         if list(&mut Cursor::new(cut), Kind::Xar, 10, &limits).is_ok() {
-            assert!(read_member(&mut Cursor::new(cut), Kind::Xar, "docs/deep/note.md", 100, &limits).is_err());
+            assert!(
+                read_member(
+                    &mut Cursor::new(cut),
+                    Kind::Xar,
+                    "docs/deep/note.md",
+                    100,
+                    &limits
+                )
+                .is_err()
+            );
         }
         let mut junk = b"xar!\x00\x1c\x00\x01".to_vec();
         junk.extend_from_slice(&[0xff; 60]);

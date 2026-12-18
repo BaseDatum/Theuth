@@ -61,11 +61,28 @@ impl Shape {
     fn faces(self) -> &'static [&'static [usize]] {
         match self {
             Shape::Tet => &[&[0, 1, 3], &[1, 2, 3], &[0, 3, 2], &[0, 2, 1]],
-            Shape::Pyramid => &[&[0, 1, 4], &[1, 2, 4], &[2, 3, 4], &[0, 4, 3], &[0, 3, 2, 1]],
-            Shape::Wedge => &[&[0, 1, 4, 3], &[1, 2, 5, 4], &[0, 3, 5, 2], &[0, 2, 1], &[3, 4, 5]],
-            Shape::Hex => {
-                &[&[0, 1, 5, 4], &[1, 2, 6, 5], &[2, 3, 7, 6], &[0, 4, 7, 3], &[0, 3, 2, 1], &[4, 5, 6, 7]]
-            }
+            Shape::Pyramid => &[
+                &[0, 1, 4],
+                &[1, 2, 4],
+                &[2, 3, 4],
+                &[0, 4, 3],
+                &[0, 3, 2, 1],
+            ],
+            Shape::Wedge => &[
+                &[0, 1, 4, 3],
+                &[1, 2, 5, 4],
+                &[0, 3, 5, 2],
+                &[0, 2, 1],
+                &[3, 4, 5],
+            ],
+            Shape::Hex => &[
+                &[0, 1, 5, 4],
+                &[1, 2, 6, 5],
+                &[2, 3, 7, 6],
+                &[0, 4, 7, 3],
+                &[0, 3, 2, 1],
+                &[4, 5, 6, 7],
+            ],
             _ => &[],
         }
     }
@@ -184,10 +201,17 @@ impl Mesh {
                 }
             }
         }
-        if !lo[0].is_finite() { ([0.0; 3], [0.0; 3]) } else { (lo, hi) }
+        if !lo[0].is_finite() {
+            ([0.0; 3], [0.0; 3])
+        } else {
+            (lo, hi)
+        }
     }
     pub fn block_of(&self, c: usize) -> usize {
-        self.blocks.iter().position(|b| c >= b.start && c < b.end).unwrap_or(0)
+        self.blocks
+            .iter()
+            .position(|b| c >= b.start && c < b.end)
+            .unwrap_or(0)
     }
     /// Cell-type histogram.
     pub fn shape_counts(&self) -> Value {
@@ -205,13 +229,20 @@ impl Mesh {
     /// Boundary surface: polygons (global node lists) with the owning cell and, for explicit boundaries (OpenFOAM),
     /// the index into `boundary`.
     /// 3D cells contribute faces seen by exactly one cell; 2D cells contribute themselves; 1D/0D nothing.
-    pub fn surface(&self, ctx: &Ctx, keep_block: &dyn Fn(usize) -> bool, only_sets: Option<&[usize]>) -> Result<Vec<SurfFace>, FmtError> {
+    pub fn surface(
+        &self,
+        ctx: &Ctx,
+        keep_block: &dyn Fn(usize) -> bool,
+        only_sets: Option<&[usize]>,
+    ) -> Result<Vec<SurfFace>, FmtError> {
         if let Some(sets) = only_sets {
             let mut out = Vec::new();
             for &si in sets {
                 let s = &self.sets[si];
                 match (s.boundary_range, &self.boundary) {
-                    (Some((a, z)), Some(b)) => out.extend((a..z).map(|k| (b[k].nodes.clone(), b[k].cell, Some(k as u32)))),
+                    (Some((a, z)), Some(b)) => {
+                        out.extend((a..z).map(|k| (b[k].nodes.clone(), b[k].cell, Some(k as u32))))
+                    }
                     _ => out.extend(s.face_list.iter().map(|(n, c)| (n.clone(), *c, None))),
                 }
             }
@@ -240,7 +271,9 @@ impl Mesh {
                 let mut add = |f: Vec<u32>| {
                     let mut k = f.clone();
                     k.sort_unstable();
-                    seen.entry(k).and_modify(|e| e.0 += 1).or_insert((1, f, c as u32));
+                    seen.entry(k)
+                        .and_modify(|e| e.0 += 1)
+                        .or_insert((1, f, c as u32));
                 };
                 match shape.dim() {
                     2 => out.push((nodes.to_vec(), c as u32, None)),
@@ -264,7 +297,11 @@ impl Mesh {
                 }
             }
         }
-        let mut faces: Vec<_> = seen.into_values().filter(|e| e.0 == 1).map(|e| (e.1, e.2, None)).collect();
+        let mut faces: Vec<_> = seen
+            .into_values()
+            .filter(|e| e.0 == 1)
+            .map(|e| (e.1, e.2, None))
+            .collect();
         faces.sort_by_key(|f| f.1);
         out.extend(faces);
         Ok(out)
@@ -309,7 +346,13 @@ pub struct Field {
 pub trait Reader {
     fn read(&self, sim: &Sim, var: usize, step: usize, ctx: &Ctx) -> Result<Field, FmtError>;
     /// Values of set variable `var` (index into `Sim::set_vars`) on set `set` at `step`: one per set entry.
-    fn read_set(&self, _sim: &Sim, _var: usize, _set: usize, _step: usize) -> Result<Vec<f64>, FmtError> {
+    fn read_set(
+        &self,
+        _sim: &Sim,
+        _var: usize,
+        _set: usize,
+        _step: usize,
+    ) -> Result<Vec<f64>, FmtError> {
         Err(FmtError::Unsupported("set variables".into()))
     }
 }
@@ -343,11 +386,19 @@ impl Sim {
         self.vars
             .iter()
             .position(|v| v.name == name)
-            .or_else(|| self.vars.iter().position(|v| v.name.eq_ignore_ascii_case(name)))
+            .or_else(|| {
+                self.vars
+                    .iter()
+                    .position(|v| v.name.eq_ignore_ascii_case(name))
+            })
             .ok_or_else(|| {
                 FmtError::Args(format!(
                     "no variable {name:?}; available: {}",
-                    self.vars.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ")
+                    self.vars
+                        .iter()
+                        .map(|v| v.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ))
             })
     }
@@ -360,10 +411,15 @@ impl Sim {
             return Ok(0);
         }
         if let Some(s) = args.get("step").filter(|v| !v.is_null()) {
-            let s = s.as_i64().ok_or_else(|| FmtError::Args("step must be an integer".into()))?;
+            let s = s
+                .as_i64()
+                .ok_or_else(|| FmtError::Args("step must be an integer".into()))?;
             let i = if s < 0 { n as i64 + s } else { s };
             if i < 0 || i as usize >= n {
-                return Err(FmtError::Args(format!("step {s} out of range: {n} step(s), 0..{}", n - 1)));
+                return Err(FmtError::Args(format!(
+                    "step {s} out of range: {n} step(s), 0..{}",
+                    n - 1
+                )));
             }
             return Ok(i as usize);
         }
@@ -417,20 +473,40 @@ pub fn scalarize(f: &Field, component: Option<&Value>) -> Result<(Vec<f64>, Stri
             "x" | "xx" => Some(0),
             "y" | "xy" => Some(1),
             "z" | "xz" => Some(2),
-            other => Some(other.parse::<usize>().map_err(|_| FmtError::Args(format!("component {other:?}: use magnitude, x, y, z or an index")))?),
+            other => Some(other.parse::<usize>().map_err(|_| {
+                FmtError::Args(format!(
+                    "component {other:?}: use magnitude, x, y, z or an index"
+                ))
+            })?),
         },
-        Some(v) => Some(v.as_u64().ok_or_else(|| FmtError::Args("component must be a string or index".into()))? as usize),
+        Some(v) => Some(
+            v.as_u64()
+                .ok_or_else(|| FmtError::Args("component must be a string or index".into()))?
+                as usize,
+        ),
     };
     match comp {
-        Some(c) if c >= nc => Err(FmtError::Args(format!("component {c} out of range (field has {nc})"))),
+        Some(c) if c >= nc => Err(FmtError::Args(format!(
+            "component {c} out of range (field has {nc})"
+        ))),
         Some(c) => Ok((f.data.chunks(nc).map(|v| v[c]).collect(), format!("[{c}]"))),
-        None => Ok((f.data.chunks(nc).map(|v| v.iter().map(|x| x * x).sum::<f64>().sqrt()).collect(), " magnitude".into())),
+        None => Ok((
+            f.data
+                .chunks(nc)
+                .map(|v| v.iter().map(|x| x * x).sum::<f64>().sqrt())
+                .collect(),
+            " magnitude".into(),
+        )),
     }
 }
 
 /// Patch values scalarized like the main field.
 pub fn scalarize_raw(data: &[f64], nc: usize, component: Option<&Value>) -> Vec<f64> {
-    let f = Field { ncomp: nc, data: data.to_vec(), patches: HashMap::new() };
+    let f = Field {
+        ncomp: nc,
+        data: data.to_vec(),
+        patches: HashMap::new(),
+    };
     scalarize(&f, component).map(|v| v.0).unwrap_or_default()
 }
 
@@ -448,7 +524,11 @@ pub struct Stats {
 
 impl Stats {
     pub fn of<'a>(vals: impl Iterator<Item = (usize, &'a f64)>) -> Stats {
-        let mut s = Stats { min: f64::INFINITY, max: f64::NEG_INFINITY, ..Default::default() };
+        let mut s = Stats {
+            min: f64::INFINITY,
+            max: f64::NEG_INFINITY,
+            ..Default::default()
+        };
         let (mut sum, mut sq) = (0.0, 0.0);
         for (i, &v) in vals {
             if !v.is_finite() {
@@ -505,6 +585,14 @@ pub fn fmt_num(v: f64) -> String {
         return format!("{v:.4e}");
     }
     let digits = 6i32 - (a.log10().floor() as i32 + 1);
-    let s = if digits > 0 { format!("{v:.*}", digits as usize) } else { format!("{v:.0}") };
-    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
+    let s = if digits > 0 {
+        format!("{v:.*}", digits as usize)
+    } else {
+        format!("{v:.0}")
+    };
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        s
+    }
 }

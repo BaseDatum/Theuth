@@ -160,7 +160,9 @@ pub struct Store {
 
 impl std::fmt::Debug for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Store").field("path", &self.path).finish_non_exhaustive()
+        f.debug_struct("Store")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
     }
 }
 
@@ -193,7 +195,9 @@ impl Store {
 
     /// The schema version (`PRAGMA user_version`).
     pub fn version(&self) -> anyhow::Result<usize> {
-        Ok(self.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize)
+        Ok(self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize)
     }
 
     /// File path (`None` in memory).
@@ -259,7 +263,9 @@ impl Store {
 
     /// Start of the oldest rollup minute, if any.
     pub fn first_rollup(&self) -> anyhow::Result<Option<i64>> {
-        Ok(self.conn.query_row("SELECT min(ts) FROM rollups_1m", [], |r| r.get(0))?)
+        Ok(self
+            .conn
+            .query_row("SELECT min(ts) FROM rollups_1m", [], |r| r.get(0))?)
     }
 
     /// Record sightings `(kind, key, ts, process)`: a new key gets `first_seen = ts` and `first_process`; a
@@ -328,7 +334,9 @@ impl Store {
 
     /// Oldest `first_seen` of any seen row (when the history starts).
     pub fn seen_since(&self) -> anyhow::Result<Option<i64>> {
-        Ok(self.conn.query_row("SELECT min(first_seen) FROM seen", [], |r| r.get(0))?)
+        Ok(self
+            .conn
+            .query_row("SELECT min(first_seen) FROM seen", [], |r| r.get(0))?)
     }
 
     /// First/last seen of `key` of `kind`, with the processes seen contacting it when `kind` is
@@ -342,7 +350,9 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let Some((first_seen, last_seen, first_process)) = row else { return Ok(None) };
+        let Some((first_seen, last_seen, first_process)) = row else {
+            return Ok(None);
+        };
         let mut processes = Vec::new();
         if kind == SeenKind::Domain {
             let suffix = format!(" → {key}");
@@ -363,12 +373,19 @@ impl Store {
                 processes.push(k[..k.len() - suffix.len()].to_owned());
             }
         }
-        Ok(Some(SeenSummary { first_seen, last_seen, first_process, processes }))
+        Ok(Some(SeenSummary {
+            first_seen,
+            last_seen,
+            first_process,
+            processes,
+        }))
     }
 
     /// When registrable domain `registrable` was first seen (the DNS analyzer's [`crate::dns::DomainHistory`]).
     pub fn domain_first_seen(&self, registrable: &str) -> Option<i64> {
-        self.first_seen(SeenKind::Domain, registrable).ok().flatten()
+        self.first_seen(SeenKind::Domain, registrable)
+            .ok()
+            .flatten()
     }
 
     /// Note that registrable domain `registrable` was seen at `ts` (the DNS analyzer's
@@ -414,7 +431,11 @@ impl Store {
             "SELECT json, first_seen, last_seen FROM findings WHERE last_seen >= ?1 ORDER BY last_seen DESC LIMIT ?2",
         )?;
         let rows = st.query_map(params![since, limit as i64], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
         })?;
         let mut out = Vec::new();
         for row in rows {
@@ -446,9 +467,9 @@ impl Store {
 
     /// Logged DNS events with `ts >= since`, newest first, at most `limit`.
     pub fn dns_log(&self, since: i64, limit: usize) -> anyhow::Result<Vec<DnsEvent>> {
-        let mut st = self
-            .conn
-            .prepare_cached("SELECT json FROM dns_log WHERE ts >= ?1 ORDER BY ts DESC, id DESC LIMIT ?2")?;
+        let mut st = self.conn.prepare_cached(
+            "SELECT json FROM dns_log WHERE ts >= ?1 ORDER BY ts DESC, id DESC LIMIT ?2",
+        )?;
         let rows = st.query_map(params![since, limit as i64], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
         for json in rows {
@@ -463,23 +484,42 @@ impl Store {
     /// [`MAX_DNS_LOG_ROWS`].
     pub fn prune(&mut self, now: i64) -> anyhow::Result<Pruned> {
         let tx = self.conn.transaction()?;
-        let rollups = tx.execute("DELETE FROM rollups_1m WHERE ts < ?1", [now - ROLLUP_RETENTION_MS])?;
-        let seen = tx.execute("DELETE FROM seen WHERE last_seen < ?1", [now - SEEN_RETENTION_MS])?;
-        let findings = tx.execute("DELETE FROM findings WHERE last_seen < ?1", [now - FINDING_RETENTION_MS])?;
-        let mut dns_log = tx.execute("DELETE FROM dns_log WHERE ts < ?1", [now - DNS_LOG_RETENTION_MS])?;
+        let rollups = tx.execute(
+            "DELETE FROM rollups_1m WHERE ts < ?1",
+            [now - ROLLUP_RETENTION_MS],
+        )?;
+        let seen = tx.execute(
+            "DELETE FROM seen WHERE last_seen < ?1",
+            [now - SEEN_RETENTION_MS],
+        )?;
+        let findings = tx.execute(
+            "DELETE FROM findings WHERE last_seen < ?1",
+            [now - FINDING_RETENTION_MS],
+        )?;
+        let mut dns_log = tx.execute(
+            "DELETE FROM dns_log WHERE ts < ?1",
+            [now - DNS_LOG_RETENTION_MS],
+        )?;
         dns_log += tx.execute(
             "DELETE FROM dns_log WHERE id NOT IN (SELECT id FROM dns_log ORDER BY id DESC LIMIT ?1)",
             [MAX_DNS_LOG_ROWS],
         )?;
         tx.commit()?;
-        Ok(Pruned { rollups, seen, findings, dns_log })
+        Ok(Pruned {
+            rollups,
+            seen,
+            findings,
+            dns_log,
+        })
     }
 
     /// Row counts per table (for `net_status`).
     pub fn counts(&self) -> anyhow::Result<Vec<(&'static str, u64)>> {
         let mut out = Vec::new();
         for t in ["rollups_1m", "seen", "findings", "dns_log"] {
-            let n: i64 = self.conn.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0))?;
+            let n: i64 = self
+                .conn
+                .query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0))?;
             out.push((t, n as u64));
         }
         Ok(out)
@@ -505,7 +545,9 @@ fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
 /// Bytes used by everything under `<data_dir>/netmon/` (`net_status` "disk used").
 pub fn disk_used(data_dir: &Path) -> u64 {
     fn walk(p: &Path) -> u64 {
-        let Ok(rd) = std::fs::read_dir(p) else { return 0 };
+        let Ok(rd) = std::fs::read_dir(p) else {
+            return 0;
+        };
         rd.flatten()
             .map(|e| match e.file_type() {
                 Ok(t) if t.is_dir() => walk(&e.path()),

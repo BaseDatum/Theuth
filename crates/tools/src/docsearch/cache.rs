@@ -27,7 +27,11 @@ pub(crate) struct Cache {
 
 impl Cache {
     pub(crate) fn new(dir: PathBuf, cap: u64) -> Self {
-        Self { dir, cap, wrote: AtomicBool::new(false) }
+        Self {
+            dir,
+            cap,
+            wrote: AtomicBool::new(false),
+        }
     }
 
     /// `<data>/cache/grep-docs`: the engine data dir when set, else `$THEUTH_DATA_DIR`, else the
@@ -35,7 +39,11 @@ impl Cache {
     pub(crate) fn default_dir() -> PathBuf {
         let data = crate::seat::engine_data_dir()
             .filter(|p| !p.as_os_str().is_empty())
-            .or_else(|| std::env::var_os("THEUTH_DATA_DIR").filter(|s| !s.is_empty()).map(PathBuf::from));
+            .or_else(|| {
+                std::env::var_os("THEUTH_DATA_DIR")
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+            });
         match data {
             Some(d) => d.join("cache").join("grep-docs"),
             None => std::env::temp_dir().join("theuth-grep-docs"),
@@ -47,7 +55,8 @@ impl Cache {
         h.update(VERSION.as_bytes());
         h.update([0]);
         h.update(key.as_bytes());
-        self.dir.join(format!("{}.zst", hex::encode(&h.finalize()[..16])))
+        self.dir
+            .join(format!("{}.zst", hex::encode(&h.finalize()[..16])))
     }
 
     pub(crate) fn get(&self, key: &str) -> Option<Extracted> {
@@ -63,8 +72,12 @@ impl Cache {
     }
 
     pub(crate) fn put(&self, key: &str, value: &Extracted) {
-        let Ok(json) = serde_json::to_vec(value) else { return };
-        let Ok(packed) = zstd::encode_all(json.as_slice(), 3) else { return };
+        let Ok(json) = serde_json::to_vec(value) else {
+            return;
+        };
+        let Ok(packed) = zstd::encode_all(json.as_slice(), 3) else {
+            return;
+        };
         if std::fs::create_dir_all(&self.dir).is_err() {
             return;
         }
@@ -92,12 +105,20 @@ impl Cache {
 }
 
 fn evict_dir(dir: &Path, cap: u64) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut entries: Vec<(SystemTime, u64, PathBuf)> = rd
         .flatten()
         .filter_map(|e| {
             let m = e.metadata().ok()?;
-            m.is_file().then(|| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len(), e.path()))
+            m.is_file().then(|| {
+                (
+                    m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                    m.len(),
+                    e.path(),
+                )
+            })
         })
         .collect();
     let mut total: u64 = entries.iter().map(|e| e.1).sum();

@@ -1,7 +1,6 @@
 use super::*;
 
 impl Model {
-
     pub(super) fn apply_agent(&mut self, ev: AgentEvent) {
         if self.awaiting_session && matches!(ev, AgentEvent::TurnStarted { .. }) {
             self.session = ev.session();
@@ -123,26 +122,24 @@ impl Model {
                 let depth = self.descendant_depth(&ev);
                 let Some(depth) = depth else { return };
                 let state = observed_state(observed);
-                let row = self.agents.entry(*child).or_insert_with(|| {
-                    AgentInfo {
-                        id: *child,
-                        name: name.clone(),
-                        parent: *parent,
-                        depth,
-                        agent: None,
-                        model: String::new(),
-                        state: AgentState::Idle,
-                        started_at: None,
-                        finished_at: None,
-                        last: String::new(),
-                        project: None,
-                        retention: agent::Retention::Durable,
-                        activity: Default::default(),
-                        cap: None,
-                        kind: SessionKind::Observed,
-                        observed: None,
-                        stream_fork_seq: None,
-                    }
+                let row = self.agents.entry(*child).or_insert_with(|| AgentInfo {
+                    id: *child,
+                    name: name.clone(),
+                    parent: *parent,
+                    depth,
+                    agent: None,
+                    model: String::new(),
+                    state: AgentState::Idle,
+                    started_at: None,
+                    finished_at: None,
+                    last: String::new(),
+                    project: None,
+                    retention: agent::Retention::Durable,
+                    activity: Default::default(),
+                    cap: None,
+                    kind: SessionKind::Observed,
+                    observed: None,
+                    stream_fork_seq: None,
                 });
                 row.name.clone_from(name);
                 if let Some(m) = model {
@@ -169,15 +166,25 @@ impl Model {
             } => {
                 if self.session == Some(*session) {
                     match self.components.wrapper(crate::components::Wrapper {
-                        tag: "message", open: "", body: text, sender: Some(from), origin: None, live: true,
+                        tag: "message",
+                        open: "",
+                        body: text,
+                        sender: Some(from),
+                        origin: None,
+                        live: true,
                     }) {
                         Some(crate::components::WrapperView::Card { kind, title, body }) => {
-                            self.interject(card(kind, title, &body)); return;
+                            self.interject(card(kind, title, &body));
+                            return;
                         }
                         Some(crate::components::WrapperView::Hidden) => return,
                         Some(crate::components::WrapperView::Fallback) | None => {}
                     }
-                    let kind = if from.starts_with("job ") { CardKind::Job } else { wrapper_kind(from) };
+                    let kind = if from.starts_with("job ") {
+                        CardKind::Job
+                    } else {
+                        wrapper_kind(from)
+                    };
                     self.interject(card(kind, from.clone(), text));
                 }
                 return;
@@ -261,10 +268,7 @@ impl Model {
                 if self.session == Some(*session) || self.session_parent == Some(*session) {
                     self.project = project.clone();
                 }
-                self.refresh_grouping |= matches!(
-                    self.menu,
-                    Some(Menu::Sessions { .. })
-                );
+                self.refresh_grouping |= matches!(self.menu, Some(Menu::Sessions { .. }));
                 return;
             }
             // Non-transcript chrome must never finish a streaming assistant tail.
@@ -306,25 +310,45 @@ impl Model {
         }
         // Only accepted transcript progress closes a streamed tail; owner chrome and
         // future unhandled events cannot truncate it.
-        let progress = matches!(ev,
-            AgentEvent::TurnStarted { .. } | AgentEvent::InputInjected { .. }
-            | AgentEvent::TextDelta { .. } | AgentEvent::ReasoningDelta { .. } | AgentEvent::ReasoningDone { .. }
-            | AgentEvent::ToolCallPending { .. } | AgentEvent::ToolCallProgress { .. }
-            | AgentEvent::ToolCallStarted { .. } | AgentEvent::ToolCallFinished { .. }
-            | AgentEvent::TurnFinished { .. } | AgentEvent::ContextUsed { .. }
-            | AgentEvent::ModelChanged { .. } | AgentEvent::HarnessModelChanged { .. }
-            | AgentEvent::HarnessCommandsChanged { .. } | AgentEvent::EffortChanged { .. }
-            | AgentEvent::Compacting { .. } | AgentEvent::Compacted { .. } | AgentEvent::Error { .. }
-            | AgentEvent::VisionProgress { .. } | AgentEvent::ResumePending { .. }
-            | AgentEvent::Harvesting { .. } | AgentEvent::Harvested { .. } | AgentEvent::SkillsChanged { .. }
-            | AgentEvent::PartialDropped { .. } | AgentEvent::InputsParked { .. }
-            | AgentEvent::TurnResumed { .. } | AgentEvent::ResumeReport { .. } | AgentEvent::TurnSuspended { .. });
-        if progress && !matches!(ev, AgentEvent::ReasoningDelta { .. })
+        let progress = matches!(
+            ev,
+            AgentEvent::TurnStarted { .. }
+                | AgentEvent::InputInjected { .. }
+                | AgentEvent::TextDelta { .. }
+                | AgentEvent::ReasoningDelta { .. }
+                | AgentEvent::ReasoningDone { .. }
+                | AgentEvent::ToolCallPending { .. }
+                | AgentEvent::ToolCallProgress { .. }
+                | AgentEvent::ToolCallStarted { .. }
+                | AgentEvent::ToolCallFinished { .. }
+                | AgentEvent::TurnFinished { .. }
+                | AgentEvent::ContextUsed { .. }
+                | AgentEvent::ModelChanged { .. }
+                | AgentEvent::HarnessModelChanged { .. }
+                | AgentEvent::HarnessCommandsChanged { .. }
+                | AgentEvent::EffortChanged { .. }
+                | AgentEvent::Compacting { .. }
+                | AgentEvent::Compacted { .. }
+                | AgentEvent::Error { .. }
+                | AgentEvent::VisionProgress { .. }
+                | AgentEvent::ResumePending { .. }
+                | AgentEvent::Harvesting { .. }
+                | AgentEvent::Harvested { .. }
+                | AgentEvent::SkillsChanged { .. }
+                | AgentEvent::PartialDropped { .. }
+                | AgentEvent::InputsParked { .. }
+                | AgentEvent::TurnResumed { .. }
+                | AgentEvent::ResumeReport { .. }
+                | AgentEvent::TurnSuspended { .. }
+        );
+        if progress
+            && !matches!(ev, AgentEvent::ReasoningDelta { .. })
             && let Some(Entry::Reasoning { done, .. }) = self.entries.last_mut()
         {
             *done = true;
         }
-        if progress && !matches!(ev, AgentEvent::TextDelta { .. })
+        if progress
+            && !matches!(ev, AgentEvent::TextDelta { .. })
             && let Some(Entry::Assistant(t)) = self.entries.last_mut()
         {
             t.finish();
@@ -677,24 +701,33 @@ impl Model {
     }
 
     fn child_depth(&self, parent: SessionId) -> Option<u8> {
-        if self.session == Some(parent) { Some(1) }
-        else { self.agents.get(&parent).map(|row| row.depth + 1) }
+        if self.session == Some(parent) {
+            Some(1)
+        } else {
+            self.agents.get(&parent).map(|row| row.depth + 1)
+        }
     }
 
     /// Shared canonical descendant admission, before owner observation.
     pub(super) fn descendant_depth(&self, event: &AgentEvent) -> Option<u8> {
         match event {
-            AgentEvent::SubagentSpawned { child, .. } if self.components.session_hidden(*child) => None,
+            AgentEvent::SubagentSpawned { child, .. } if self.components.session_hidden(*child) => {
+                None
+            }
             AgentEvent::SubagentSpawned { parent, .. } => self.child_depth(*parent),
             AgentEvent::ObservedChildChanged { child, .. } if self.session == Some(*child) => None,
             AgentEvent::ObservedChildChanged { parent, .. } => self.child_depth(*parent),
-            _ => event.session().and_then(|session| self.agents.get(&session)).map(|row| row.depth),
+            _ => event
+                .session()
+                .and_then(|session| self.agents.get(&session))
+                .map(|row| row.depth),
         }
     }
 
     /// Adopt authoritative membership independently of any board presentation.
     pub(super) fn adopt_descendants(&mut self, list: Vec<AgentInfo>) {
-        self.agents = list.into_iter()
+        self.agents = list
+            .into_iter()
             .filter(|info| info.kind != SessionKind::Advisor)
             .map(|info| (info.id, info))
             .collect();
@@ -704,23 +737,38 @@ impl Model {
         {
             private.members.extend(self.agents.keys().copied());
         }
-        self.approvals.retain(|request| Some(request.session) == self.session || self.agents.contains_key(&request.session));
+        self.approvals.retain(|request| {
+            Some(request.session) == self.session || self.agents.contains_key(&request.session)
+        });
     }
 
     /// Fold canonical turn state into independently retained descendant membership.
     fn track(&mut self, ev: &AgentEvent) {
-        if self.descendant_depth(ev).is_none() { return; }
-        let Some(info) = ev.session().and_then(|session| self.agents.get_mut(&session)) else { return; };
+        if self.descendant_depth(ev).is_none() {
+            return;
+        }
+        let Some(info) = ev
+            .session()
+            .and_then(|session| self.agents.get_mut(&session))
+        else {
+            return;
+        };
         match ev {
             AgentEvent::TurnStarted { .. } => {
                 info.state = AgentState::Running;
                 info.started_at = Some(chrono::Utc::now());
             }
-            AgentEvent::ToolCallStarted { name, args, .. } if name == "send_message" && args["await_reply"] == true => {
-                info.state = AgentState::Awaiting { from: args["to"].as_str().unwrap_or("?").to_owned() };
+            AgentEvent::ToolCallStarted { name, args, .. }
+                if name == "send_message" && args["await_reply"] == true =>
+            {
+                info.state = AgentState::Awaiting {
+                    from: args["to"].as_str().unwrap_or("?").to_owned(),
+                };
             }
             AgentEvent::ToolCallFinished { .. } => {
-                if matches!(info.state, AgentState::Awaiting { .. }) { info.state = AgentState::Running; }
+                if matches!(info.state, AgentState::Awaiting { .. }) {
+                    info.state = AgentState::Running;
+                }
             }
             AgentEvent::TurnFinished { stop_reason, .. } => {
                 info.state = match stop_reason.as_str() {
@@ -778,7 +826,6 @@ fn observed_state(o: &ObservedMeta) -> AgentState {
     }
 }
 impl Model {
-
     /// Peer name of a subagent in the current session's subtree; `None`
     /// for the session itself or strangers.
     pub fn peer_name(&self, id: SessionId) -> Option<&str> {

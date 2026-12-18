@@ -463,7 +463,11 @@ pub fn dispatch_input(
 
 /// Convert window-local logical `(x, y)` to physical screen coordinates using the visible
 /// DWM extended frame bounds and window DPI scale.
-fn logical_to_screen_px(hwnd: HWND, logical_x: f64, logical_y: f64) -> Result<(i32, i32), HostError> {
+fn logical_to_screen_px(
+    hwnd: HWND,
+    logical_x: f64,
+    logical_y: f64,
+) -> Result<(i32, i32), HostError> {
     let ext = get_extended_frame_bounds(hwnd)?;
     let scale = f64::from(window_dpi_scale(hwnd));
     let sx = ext.left + (logical_x * scale).round() as i32;
@@ -691,18 +695,38 @@ fn dispatch_post_message(hwnd: HWND, event: &WindowInputEvent) -> Result<(), Hos
             let mod_keys = modifier_dom_codes(mods);
             for m in &mod_keys {
                 if let (Some(vk), Some((sc, ext))) = (dom_code_to_vk(m), dom_code_to_scancode(m)) {
-                    let _ = post_msg(hwnd, WM_KEYDOWN, WPARAM(usize::from(vk)), key_lparam(sc, ext, false, false));
+                    let _ = post_msg(
+                        hwnd,
+                        WM_KEYDOWN,
+                        WPARAM(usize::from(vk)),
+                        key_lparam(sc, ext, false, false),
+                    );
                 }
             }
             if let (Some(vk), Some((sc, ext))) =
                 (dom_code_to_vk(&dom_code), dom_code_to_scancode(&dom_code))
             {
-                post_msg(hwnd, WM_KEYDOWN, WPARAM(usize::from(vk)), key_lparam(sc, ext, false, false))?;
-                post_msg(hwnd, WM_KEYUP, WPARAM(usize::from(vk)), key_lparam(sc, ext, true, false))?;
+                post_msg(
+                    hwnd,
+                    WM_KEYDOWN,
+                    WPARAM(usize::from(vk)),
+                    key_lparam(sc, ext, false, false),
+                )?;
+                post_msg(
+                    hwnd,
+                    WM_KEYUP,
+                    WPARAM(usize::from(vk)),
+                    key_lparam(sc, ext, true, false),
+                )?;
             }
             for m in mod_keys.iter().rev() {
                 if let (Some(vk), Some((sc, ext))) = (dom_code_to_vk(m), dom_code_to_scancode(m)) {
-                    let _ = post_msg(hwnd, WM_KEYUP, WPARAM(usize::from(vk)), key_lparam(sc, ext, true, false));
+                    let _ = post_msg(
+                        hwnd,
+                        WM_KEYUP,
+                        WPARAM(usize::from(vk)),
+                        key_lparam(sc, ext, true, false),
+                    );
                 }
             }
         }
@@ -833,9 +857,7 @@ fn dispatch_send_input(hwnd: HWND, event: &WindowInputEvent) -> Result<(), HostE
             );
             send_inputs(&[inp])?;
         }
-        WindowInputEvent::MouseDown {
-            x, y, button, ..
-        } => {
+        WindowInputEvent::MouseDown { x, y, button, .. } => {
             let (sx, sy) = logical_to_screen_px(hwnd, *x, *y)?;
             let (nx, ny) = screen_to_virtual_desk(sx, sy);
             let btn_flag = match button {
@@ -854,9 +876,7 @@ fn dispatch_send_input(hwnd: HWND, event: &WindowInputEvent) -> Result<(), HostE
             ];
             send_inputs(&inputs)?;
         }
-        WindowInputEvent::MouseUp {
-            x, y, button, ..
-        } => {
+        WindowInputEvent::MouseUp { x, y, button, .. } => {
             let (sx, sy) = logical_to_screen_px(hwnd, *x, *y)?;
             let (nx, ny) = screen_to_virtual_desk(sx, sy);
             let btn_flag = match button {
@@ -915,14 +935,20 @@ fn dispatch_send_input(hwnd: HWND, event: &WindowInputEvent) -> Result<(), HostE
         WindowInputEvent::KeyDown { dom_code, .. } => {
             ensure_foreground_best_effort(hwnd);
             let Some((sc, ext)) = dom_code_to_scancode(dom_code) else {
-                debug!(dom_code, "ignoring unmapped W3C dom_code in SendInput KeyDown");
+                debug!(
+                    dom_code,
+                    "ignoring unmapped W3C dom_code in SendInput KeyDown"
+                );
                 return Ok(());
             };
             send_inputs(&[make_scancode_input(sc, ext, false)])?;
         }
         WindowInputEvent::KeyUp { dom_code, .. } => {
             let Some((sc, ext)) = dom_code_to_scancode(dom_code) else {
-                debug!(dom_code, "ignoring unmapped W3C dom_code in SendInput KeyUp");
+                debug!(
+                    dom_code,
+                    "ignoring unmapped W3C dom_code in SendInput KeyUp"
+                );
                 return Ok(());
             };
             send_inputs(&[make_scancode_input(sc, ext, true)])?;
@@ -1305,11 +1331,20 @@ mod tests {
     fn class_classifier_marks_chromium_uwp_firefox_games_as_hid_only() {
         assert!(!classify_background_input("Chrome_WidgetWin_1", "chrome"));
         assert!(!classify_background_input("Chrome_WidgetWin_0", "msedge"));
-        assert!(!classify_background_input("ApplicationFrameWindow", "ApplicationFrameHost"));
-        assert!(!classify_background_input("Windows.UI.Core.CoreWindow", "CalculatorApp"));
+        assert!(!classify_background_input(
+            "ApplicationFrameWindow",
+            "ApplicationFrameHost"
+        ));
+        assert!(!classify_background_input(
+            "Windows.UI.Core.CoreWindow",
+            "CalculatorApp"
+        ));
         assert!(!classify_background_input("MozillaWindowClass", "firefox"));
         assert!(!classify_background_input("UnityWndClass", "MyGame"));
-        assert!(!classify_background_input("CASCADIA_HOSTING_WINDOW_CLASS", "WindowsTerminal"));
+        assert!(!classify_background_input(
+            "CASCADIA_HOSTING_WINDOW_CLASS",
+            "WindowsTerminal"
+        ));
 
         // Classic Win32 windows support PostMessageW background input.
         assert!(classify_background_input("Notepad", "notepad"));

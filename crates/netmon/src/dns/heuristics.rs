@@ -488,7 +488,11 @@ impl Analyzer {
         let mut out = self.check_sockets(sockets, ev.ts);
         // This program's own lookups (this process, or an earlier run of it in the OS history) are the monitor's
         // reverse DNS of the addresses it observes, many answering NXDOMAIN: not evidence about the traffic.
-        if ev.proc_.as_ref().is_some_and(|p| p.pid == self.self_pid || is_self_name(&p.name, &self.self_name)) {
+        if ev
+            .proc_
+            .as_ref()
+            .is_some_and(|p| p.pid == self.self_pid || is_self_name(&p.name, &self.self_name))
+        {
             return out;
         }
         let ts = ev.ts;
@@ -524,7 +528,11 @@ impl Analyzer {
         let unique_5m = w.names.len();
         // NXDOMAIN statistics only move on an NXDOMAIN answer.
         let (nx_1m, nx_5m) = if nx {
-            let nx_1m = distinct(w.nx.iter().filter(|(t, _)| *t >= ts - NX_WINDOW_MS).map(|(_, k)| k));
+            let nx_1m = distinct(
+                w.nx.iter()
+                    .filter(|(t, _)| *t >= ts - NX_WINDOW_MS)
+                    .map(|(_, k)| k),
+            );
             (nx_1m, distinct(w.nx.iter().map(|(_, k)| k)))
         } else {
             (0, 0)
@@ -553,7 +561,10 @@ impl Analyzer {
                 process.clone(),
                 None,
             ));
-        } else if nx && unique_5m >= NX_RATIO_MIN_NAMES && nx_5m as f64 / unique_5m as f64 >= NX_RATIO {
+        } else if nx
+            && unique_5m >= NX_RATIO_MIN_NAMES
+            && nx_5m as f64 / unique_5m as f64 >= NX_RATIO
+        {
             let reason = format!(
                 "{nx_5m} of the {unique_5m} different names {who} asked for in 5 minutes do not exist (≥ {:.0}%)",
                 NX_RATIO * 100.0
@@ -850,11 +861,7 @@ impl Analyzer {
                 ));
             }
             let e = self.enrich.enrich(*ip);
-            if let Some(h) = e
-                .list_hits
-                .iter()
-                .find(|h| h.list != DOH_LIST)
-            {
+            if let Some(h) = e.list_hits.iter().find(|h| h.list != DOH_LIST) {
                 let reason = format!(
                     "{name} resolved to {ip}, which is on the threat list {} (entry {}, licence {})",
                     h.list, h.entry, h.licence
@@ -968,11 +975,7 @@ impl Analyzer {
                 ));
             } else if port == 443 || port == 853 {
                 let e = self.enrich.enrich(ip);
-                if let Some(h) = e
-                    .list_hits
-                    .iter()
-                    .find(|h| h.list == DOH_LIST)
-                {
+                if let Some(h) = e.list_hits.iter().find(|h| h.list == DOH_LIST) {
                     let browser = process.as_deref().is_some_and(is_browser);
                     let sev = if browser {
                         Severity::Info

@@ -186,13 +186,9 @@ impl Store {
         project: Option<&str>,
         workspace_id: Option<&str>,
     ) -> anyhow::Result<ResolvedSessionEnvs> {
-        let (active, available) = crate::workspaces::resolve_environment_defaults(
-            self,
-            workspace_id,
-            project,
-            explicit,
-        )
-        .await?;
+        let (active, available) =
+            crate::workspaces::resolve_environment_defaults(self, workspace_id, project, explicit)
+                .await?;
         Ok(ResolvedSessionEnvs { active, available })
     }
 }
@@ -208,7 +204,13 @@ mod tests {
 
         // Empty initially
         assert!(store.project_environments("acme").await.unwrap().is_empty());
-        assert!(store.workspace_environments("ws-1").await.unwrap().is_empty());
+        assert!(
+            store
+                .workspace_environments("ws-1")
+                .await
+                .unwrap()
+                .is_empty()
+        );
 
         // Set project defaults: dev=on, prod=available
         let list = store
@@ -252,10 +254,7 @@ mod tests {
             .resolve_new_session_environments(None, Some("acme"), Some("ws-1"))
             .await
             .unwrap();
-        assert_eq!(
-            resolved.active,
-            vec!["acme-dev", "acme-prod", "ws-base"]
-        );
+        assert_eq!(resolved.active, vec!["acme-dev", "acme-prod", "ws-base"]);
         assert_eq!(resolved.available, vec!["ws-stage"]);
 
         // Explicit overrides project/workspace defaults; available stays (proj.available ∪ ws.available) \ active.
@@ -288,7 +287,10 @@ mod tests {
     async fn fork_preserves_session_environments() {
         let store = Store::open_memory().await.unwrap();
         let src = runtime::SessionId::new();
-        store.create_session(src, "src", None, None, None).await.unwrap();
+        store
+            .create_session(src, "src", None, None, None)
+            .await
+            .unwrap();
         store
             .set_session_environments(src, &["acme-dev".to_owned(), "acme-stage".to_owned()])
             .await

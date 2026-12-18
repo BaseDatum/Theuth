@@ -116,8 +116,8 @@ fn conformance_fixtures_validate_frame_and_render_deterministically() {
         let reparsed = parse(&roundtrip).unwrap_or_else(|e| panic!("reparse {name}: {e}"));
         assert_eq!(reparsed, scene, "{name}: round-trip mismatch");
 
-        let cam_exp: CameraExpectation =
-            serde_json::from_slice(&cam_bytes).unwrap_or_else(|e| panic!("parse {name}.camera.json: {e}"));
+        let cam_exp: CameraExpectation = serde_json::from_slice(&cam_bytes)
+            .unwrap_or_else(|e| panic!("parse {name}.camera.json: {e}"));
 
         // Rust camera projection must agree with the TS (Three.js) expectation within 2 px.
         let (rust_px, _ndc_z) = project_world_to_pixel(
@@ -155,7 +155,11 @@ fn conformance_fixtures_validate_frame_and_render_deterministically() {
 
         let png = render_scene_png(&scene, opts.clone())
             .unwrap_or_else(|e| panic!("{name}: render_scene_png failed: {e:?}"));
-        assert_eq!((png.width, png.height), (render_size, render_size), "{name}");
+        assert_eq!(
+            (png.width, png.height),
+            (render_size, render_size),
+            "{name}"
+        );
         let (w, h, rgba) = decode_png(&png.bytes);
         assert_eq!((w, h), (render_size, render_size), "{name}: decoded dims");
         let non_bg = count_non_background_pixels(&rgba);
@@ -324,7 +328,10 @@ fn positionless_graph_lays_out_deterministically_for_png() {
     };
 
     assert!(validate(&scene).is_ok());
-    assert_eq!(validate_for_png(&scene).unwrap_err().at, "/layers/0/nodes/0/pos");
+    assert_eq!(
+        validate_for_png(&scene).unwrap_err().at,
+        "/layers/0/nodes/0/pos"
+    );
 
     let opts = RenderOpts {
         size: 256,
@@ -333,7 +340,10 @@ fn positionless_graph_lays_out_deterministically_for_png() {
     };
     let png1 = render_scene_png(&scene, opts.clone()).expect("render 1");
     let png2 = render_scene_png(&scene, opts).expect("render 2");
-    assert_eq!(png1.bytes, png2.bytes, "auto-laid graph PNG must be deterministic");
+    assert_eq!(
+        png1.bytes, png2.bytes,
+        "auto-laid graph PNG must be deterministic"
+    );
     let (_, _, rgba) = decode_png(&png1.bytes);
     assert!(count_non_background_pixels(&rgba) > 100);
 }

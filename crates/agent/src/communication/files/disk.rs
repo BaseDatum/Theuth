@@ -83,7 +83,8 @@ fn final_path(file: &File) -> io::Result<PathBuf> {
     use windows_sys::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, VOLUME_NAME_DOS};
     let handle = file.as_raw_handle();
     // SAFETY: `handle` is open; a null buffer with length 0 queries the needed size.
-    let needed = unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, VOLUME_NAME_DOS) };
+    let needed =
+        unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, VOLUME_NAME_DOS) };
     if needed == 0 {
         return Err(io::Error::last_os_error());
     }

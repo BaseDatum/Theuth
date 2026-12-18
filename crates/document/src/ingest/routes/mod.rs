@@ -160,9 +160,8 @@ pub async fn invoke(
     // 232 R6 #5: when an ingest job was queued by a guarded session, run its tool calls
     // under that originating session so `guard_gate` and MCP visibility rules are enforced
     // instead of bypassing them with a fresh unguarded `SessionId`.
-    let guarded_origin = web::fetch::current_session().filter(|sid| {
-        tools::spawn_wrap::cached_session_overlay(*sid).is_some_and(|ov| ov.guarded)
-    });
+    let guarded_origin = web::fetch::current_session()
+        .filter(|sid| tools::spawn_wrap::cached_session_overlay(*sid).is_some_and(|ov| ov.guarded));
     let (session, use_fresh_no_lan) = match guarded_origin {
         Some(orig) => (orig, false),
         None => (runtime::SessionId::new(), true),
@@ -200,7 +199,9 @@ fn mb(b: u64) -> f64 {
 mod tests {
     static REGISTRY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-    async fn start_test_registry(dir: &std::path::Path) -> kameo::actor::ActorRef<tools::ToolRegistry> {
+    async fn start_test_registry(
+        dir: &std::path::Path,
+    ) -> kameo::actor::ActorRef<tools::ToolRegistry> {
         kameo::registry::ACTOR_REGISTRY
             .lock()
             .unwrap()

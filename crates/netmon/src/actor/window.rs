@@ -84,11 +84,20 @@ impl Windows {
         let i = match self.buckets.iter().rposition(|b| b.ts <= s) {
             Some(i) if self.buckets[i].ts == s => i,
             Some(i) => {
-                self.buckets.insert(i + 1, Bucket { ts: s, ..Bucket::default() });
+                self.buckets.insert(
+                    i + 1,
+                    Bucket {
+                        ts: s,
+                        ..Bucket::default()
+                    },
+                );
                 i + 1
             }
             None => {
-                self.buckets.push_front(Bucket { ts: s, ..Bucket::default() });
+                self.buckets.push_front(Bucket {
+                    ts: s,
+                    ..Bucket::default()
+                });
                 0
             }
         };
@@ -116,7 +125,9 @@ impl Windows {
     /// Drop buckets older than [`MEM_SPAN_MS`] before `now`, and any beyond [`MAX_BUCKETS`].
     pub fn evict(&mut self, now: i64) {
         let horizon = second(now) - MEM_SPAN_MS;
-        while self.buckets.front().is_some_and(|b| b.ts < horizon) || self.buckets.len() > MAX_BUCKETS {
+        while self.buckets.front().is_some_and(|b| b.ts < horizon)
+            || self.buckets.len() > MAX_BUCKETS
+        {
             self.buckets.pop_front();
         }
     }
@@ -130,7 +141,11 @@ impl Windows {
     pub fn minute(&self, start: i64) -> (HashMap<Key, (u64, u64)>, HashMap<String, u64>) {
         let mut bytes: HashMap<Key, (u64, u64)> = HashMap::new();
         let mut packets: HashMap<String, u64> = HashMap::new();
-        for b in self.buckets.iter().filter(|b| b.ts >= start && b.ts < start + 60_000) {
+        for b in self
+            .buckets
+            .iter()
+            .filter(|b| b.ts >= start && b.ts < start + 60_000)
+        {
             for (k, (i, o)) in &b.bytes {
                 let e = bytes.entry(k.clone()).or_default();
                 e.0 += i;

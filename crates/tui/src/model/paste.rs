@@ -45,7 +45,6 @@ pub fn paste_token(i: usize, p: &Paste) -> String {
 }
 
 impl Model {
-
     /// Hold `r` for the next submit; returns its [`paste_token`]. Attaching
     /// the same kind+id twice is a no-op that returns the existing token.
     pub fn attach_ref(&mut self, r: agent::attach::AttachRef) -> String {

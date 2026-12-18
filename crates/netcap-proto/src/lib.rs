@@ -379,12 +379,16 @@ pub fn encode(msg: &Message) -> Result<Vec<u8>, ProtoError> {
 /// Decode the first message of `buf`: `Ok(None)` when `buf` does not yet hold all of it, else the message and
 /// the bytes it used. A bad length is an error as soon as the 4 length bytes are in.
 pub fn decode(buf: &[u8]) -> Result<Option<(Message, usize)>, ProtoError> {
-    let Some(len) = buf.get(..4) else { return Ok(None) };
+    let Some(len) = buf.get(..4) else {
+        return Ok(None);
+    };
     let len = u32::from_le_bytes([len[0], len[1], len[2], len[3]]) as usize;
     if len == 0 || len > MAX_MESSAGE {
         return Err(ProtoError::Size(len));
     }
-    let Some(body) = buf.get(4..4 + len) else { return Ok(None) };
+    let Some(body) = buf.get(4..4 + len) else {
+        return Ok(None);
+    };
     Ok(Some((decode_body(body)?, 4 + len)))
 }
 
@@ -409,7 +413,9 @@ fn decode_frame(p: &[u8]) -> Result<Frame, ProtoError> {
     ts.copy_from_slice(&p[..8]);
     let pid = i32::from_le_bytes([p[20], p[21], p[22], p[23]]);
     let comm_len = p[24] as usize;
-    let comm = p.get(FRAME_HEADER..FRAME_HEADER + comm_len).ok_or(ProtoError::Truncated("frame comm"))?;
+    let comm = p
+        .get(FRAME_HEADER..FRAME_HEADER + comm_len)
+        .ok_or(ProtoError::Truncated("frame comm"))?;
     Ok(Frame {
         ts_unix_ns: u64::from_le_bytes(ts),
         capture_id: u32_at(8),

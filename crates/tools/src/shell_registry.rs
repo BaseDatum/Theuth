@@ -87,9 +87,8 @@ pub fn prepare_owner_shell(
     argv: Option<Vec<String>>,
     shell_integration: bool,
 ) -> ShellSpawn {
-    let program = program.unwrap_or_else(|| {
-        login_shell(std::env::var_os("SHELL").map(PathBuf::from), Path::exists)
-    });
+    let program = program
+        .unwrap_or_else(|| login_shell(std::env::var_os("SHELL").map(PathBuf::from), Path::exists));
     let base_args = argv.unwrap_or_else(|| login_shell_argv(&program));
     prepare_shell_spawn(program, base_args, data_dir, shell_integration)
 }

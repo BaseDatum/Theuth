@@ -20,9 +20,7 @@ use std::path::{Path, PathBuf};
 use access_rules::Fence;
 use tools::spawn_wrap::GuardPathGrant;
 
-use crate::compile::{
-    MACOS_KEYCHAIN_MACH_SERVICES, expand_glob_grant, expand_path_vars_and_tilde,
-};
+use crate::compile::{MACOS_KEYCHAIN_MACH_SERVICES, expand_glob_grant, expand_path_vars_and_tilde};
 use crate::policy::GuardPolicy;
 
 /// Escape a filesystem path or regex pattern for placement inside a double-quoted Seatbelt
@@ -102,7 +100,9 @@ pub(crate) fn glob_to_seatbelt_regex(expanded_glob: &str) -> anyhow::Result<Stri
             i += 1;
         } else {
             let mut buf = [0u8; 4];
-            raw_re.push_str(&escape_seatbelt_regex_literal(chars[i].encode_utf8(&mut buf)));
+            raw_re.push_str(&escape_seatbelt_regex_literal(
+                chars[i].encode_utf8(&mut buf),
+            ));
             i += 1;
         }
     }
@@ -217,10 +217,11 @@ pub(crate) fn is_narrow_carve_back(
     // or ~/Library/Keychains when keychain is disabled).
     for forb in forbidden_roots {
         let f_variants = path_variants(forb);
-        if g_variants
-            .iter()
-            .any(|gv| f_variants.iter().any(|fv| gv.starts_with(fv) || fv.starts_with(gv)))
-        {
+        if g_variants.iter().any(|gv| {
+            f_variants
+                .iter()
+                .any(|fv| gv.starts_with(fv) || fv.starts_with(gv))
+        }) {
             return false;
         }
     }
@@ -418,7 +419,14 @@ pub fn generate_permissive_seatbelt_profile(policy: &GuardPolicy) -> anyhow::Res
     // 1. Broad explicit allows FIRST (before denies, so denies always win on protected paths).
     let mut pre_allow_seen = BTreeSet::new();
     for (p, write) in &broad_grants {
-        push_path_filter_rule(&mut profile, "allow", "file-read*", p, false, &mut pre_allow_seen)?;
+        push_path_filter_rule(
+            &mut profile,
+            "allow",
+            "file-read*",
+            p,
+            false,
+            &mut pre_allow_seen,
+        )?;
         if *write && !policy.read_only {
             push_path_filter_rule(
                 &mut profile,
@@ -452,13 +460,25 @@ pub fn generate_permissive_seatbelt_profile(policy: &GuardPolicy) -> anyhow::Res
             };
             if let Ok(matches) = expand_glob_grant(&grant, home.as_deref()) {
                 for m in matches {
-                    if is_ssh_id_glob
-                        && m.extension().and_then(|e| e.to_str()) == Some("pub")
-                    {
+                    if is_ssh_id_glob && m.extension().and_then(|e| e.to_str()) == Some("pub") {
                         continue;
                     }
-                    push_path_filter_rule(&mut profile, "deny", "file-read*", &m, false, &mut deny_seen)?;
-                    push_path_filter_rule(&mut profile, "deny", "file-write*", &m, false, &mut deny_seen)?;
+                    push_path_filter_rule(
+                        &mut profile,
+                        "deny",
+                        "file-read*",
+                        &m,
+                        false,
+                        &mut deny_seen,
+                    )?;
+                    push_path_filter_rule(
+                        &mut profile,
+                        "deny",
+                        "file-write*",
+                        &m,
+                        false,
+                        &mut deny_seen,
+                    )?;
                 }
             }
 
@@ -492,8 +512,22 @@ pub fn generate_permissive_seatbelt_profile(policy: &GuardPolicy) -> anyhow::Res
                 }
             }
         } else {
-            push_path_filter_rule(&mut profile, "deny", "file-read*", &expanded, false, &mut deny_seen)?;
-            push_path_filter_rule(&mut profile, "deny", "file-write*", &expanded, false, &mut deny_seen)?;
+            push_path_filter_rule(
+                &mut profile,
+                "deny",
+                "file-read*",
+                &expanded,
+                false,
+                &mut deny_seen,
+            )?;
+            push_path_filter_rule(
+                &mut profile,
+                "deny",
+                "file-write*",
+                &expanded,
+                false,
+                &mut deny_seen,
+            )?;
         }
     }
 
@@ -504,8 +538,22 @@ pub fn generate_permissive_seatbelt_profile(policy: &GuardPolicy) -> anyhow::Res
         }
         if let Some(h) = &home {
             let user_kc = h.join("Library/Keychains");
-            push_path_filter_rule(&mut profile, "deny", "file-read*", &user_kc, false, &mut deny_seen)?;
-            push_path_filter_rule(&mut profile, "deny", "file-write*", &user_kc, false, &mut deny_seen)?;
+            push_path_filter_rule(
+                &mut profile,
+                "deny",
+                "file-read*",
+                &user_kc,
+                false,
+                &mut deny_seen,
+            )?;
+            push_path_filter_rule(
+                &mut profile,
+                "deny",
+                "file-write*",
+                &user_kc,
+                false,
+                &mut deny_seen,
+            )?;
         }
     }
 
@@ -541,20 +589,62 @@ pub fn generate_permissive_seatbelt_profile(policy: &GuardPolicy) -> anyhow::Res
     if let Some(tmp_dir) = &policy.tmp_dir
         && !tmp_dir.as_os_str().is_empty()
     {
-        push_path_filter_rule(&mut profile, "allow", "file-read*", tmp_dir, false, &mut allow_seen)?;
-        push_path_filter_rule(&mut profile, "allow", "file-write*", tmp_dir, false, &mut allow_seen)?;
+        push_path_filter_rule(
+            &mut profile,
+            "allow",
+            "file-read*",
+            tmp_dir,
+            false,
+            &mut allow_seen,
+        )?;
+        push_path_filter_rule(
+            &mut profile,
+            "allow",
+            "file-write*",
+            tmp_dir,
+            false,
+            &mut allow_seen,
+        )?;
     }
     if let Some(state_file) = &policy.shell_state_file
         && !state_file.as_os_str().is_empty()
     {
-        push_path_filter_rule(&mut profile, "allow", "file-read*", state_file, true, &mut allow_seen)?;
-        push_path_filter_rule(&mut profile, "allow", "file-write*", state_file, true, &mut allow_seen)?;
+        push_path_filter_rule(
+            &mut profile,
+            "allow",
+            "file-read*",
+            state_file,
+            true,
+            &mut allow_seen,
+        )?;
+        push_path_filter_rule(
+            &mut profile,
+            "allow",
+            "file-write*",
+            state_file,
+            true,
+            &mut allow_seen,
+        )?;
     }
 
     for (p, write) in &narrow_carve_backs {
-        push_path_filter_rule(&mut profile, "allow", "file-read*", p, false, &mut allow_seen)?;
+        push_path_filter_rule(
+            &mut profile,
+            "allow",
+            "file-read*",
+            p,
+            false,
+            &mut allow_seen,
+        )?;
         if *write && !policy.read_only {
-            push_path_filter_rule(&mut profile, "allow", "file-write*", p, false, &mut allow_seen)?;
+            push_path_filter_rule(
+                &mut profile,
+                "allow",
+                "file-write*",
+                p,
+                false,
+                &mut allow_seen,
+            )?;
         }
     }
 
@@ -563,9 +653,12 @@ pub fn generate_permissive_seatbelt_profile(policy: &GuardPolicy) -> anyhow::Res
     //    - Fence::Standard: proxy-only + relays + explicit loopback rules + allow_listen.
     if policy.fence == Fence::Standard {
         profile.push_str("(deny network*)\n");
-        profile.push_str("(allow system-socket (socket-domain AF_UNIX) (socket-type SOCK_STREAM))\n");
-        profile.push_str("(allow system-socket (socket-domain AF_INET) (socket-type SOCK_STREAM))\n");
-        profile.push_str("(allow system-socket (socket-domain AF_INET6) (socket-type SOCK_STREAM))\n");
+        profile
+            .push_str("(allow system-socket (socket-domain AF_UNIX) (socket-type SOCK_STREAM))\n");
+        profile
+            .push_str("(allow system-socket (socket-domain AF_INET) (socket-type SOCK_STREAM))\n");
+        profile
+            .push_str("(allow system-socket (socket-domain AF_INET6) (socket-type SOCK_STREAM))\n");
         profile.push_str("(allow network-outbound (path \"/private/var/run/mDNSResponder\"))\n");
         profile.push_str("(allow network-outbound (path \"/var/run/mDNSResponder\"))\n");
 
@@ -659,8 +752,7 @@ pub fn apply_raw_seatbelt_profile(profile: &str) -> anyhow::Result<()> {
         fn sandbox_free_error(errorbuf: *mut c_char);
     }
 
-    let c_profile =
-        CString::new(profile).context("Seatbelt profile contains interior NUL byte")?;
+    let c_profile = CString::new(profile).context("Seatbelt profile contains interior NUL byte")?;
     let mut error_buf: *mut c_char = ptr::null_mut();
 
     // SAFETY: `sandbox_init` is libSystem's stable macOS Seatbelt entry point (same FFI used by
@@ -847,8 +939,7 @@ mod tests {
         let home_allow_rule = format!("(allow file-read* (subpath \"{home_str}\"))");
         let sso_allow_rule =
             format!("(allow file-read* (literal \"{home_str}/.aws/sso/cache/a1b2c3d4.json\"))");
-        let cli_allow_rule =
-            format!("(allow file-read* (subpath \"{home_str}/.aws/cli/cache\"))");
+        let cli_allow_rule = format!("(allow file-read* (subpath \"{home_str}/.aws/cli/cache\"))");
 
         let aws_deny_pos = profile
             .find(&aws_deny_rule)
@@ -877,14 +968,20 @@ mod tests {
         let creds_allow = format!("(allow file-read* (literal \"{home_str}/.aws/credentials\"))");
         let vault_allow = format!("(allow file-read* (literal \"{home_str}/.theuth/vault.bin\"))");
         assert!(
-            profile.rfind(&creds_allow).is_none_or(|pos| pos < aws_deny_pos),
+            profile
+                .rfind(&creds_allow)
+                .is_none_or(|pos| pos < aws_deny_pos),
             "credential file must never be carved back after deny"
         );
         let data_deny_pos = profile
-            .find(&format!("(deny file-read* (subpath \"{home_str}/.theuth\"))"))
+            .find(&format!(
+                "(deny file-read* (subpath \"{home_str}/.theuth\"))"
+            ))
             .expect("expected deny rule for data_dir");
         assert!(
-            profile.rfind(&vault_allow).is_none_or(|pos| pos < data_deny_pos),
+            profile
+                .rfind(&vault_allow)
+                .is_none_or(|pos| pos < data_deny_pos),
             "data_dir file must never be carved back after deny"
         );
     }
@@ -908,7 +1005,11 @@ mod tests {
         let home = dir.path().join("home");
         let cfg = dir.path().join("cfg");
         let cwd = dir.path().join("work");
-        let daemon_policies = dir.path().join("var-folders-daemon").join("theuth").join("guard-policies");
+        let daemon_policies = dir
+            .path()
+            .join("var-folders-daemon")
+            .join("theuth")
+            .join("guard-policies");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&cfg).unwrap();
         std::fs::create_dir_all(&cwd).unwrap();

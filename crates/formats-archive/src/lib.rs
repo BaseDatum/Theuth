@@ -11,7 +11,7 @@ use std::path::Path;
 
 use archives::Detected;
 use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Registry};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 static INFO: FormatInfo = FormatInfo {
     id: "archive",
@@ -46,15 +46,20 @@ const SCORE_STREAM_NAMED: u8 = 55;
 /// `head` alone is not enough (the ISO 9660 descriptor sits at 32 KiB, past the 8 KiB sniff head).
 fn detect(path: &Path, head: &[u8]) -> Option<Detected> {
     archives::detect(head, &path.to_string_lossy()).or_else(|| {
-        (head.len() >= formats::SNIFF_BYTES).then(|| archives::detect_path(path).ok().flatten()).flatten()
+        (head.len() >= formats::SNIFF_BYTES)
+            .then(|| archives::detect_path(path).ok().flatten())
+            .flatten()
     })
 }
 
 /// `a.csv.gz` → true; `a.gz`, `a.tar.gz` → false.
 fn has_inner_ext(path: &Path) -> bool {
-    path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit_once('.')).is_some_and(|(stem, ext)| {
-        !stem.is_empty() && !ext.is_empty() && !ext.eq_ignore_ascii_case("tar")
-    })
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.rsplit_once('.'))
+        .is_some_and(|(stem, ext)| {
+            !stem.is_empty() && !ext.is_empty() && !ext.eq_ignore_ascii_case("tar")
+        })
 }
 
 fn schema(props: Value, required: &[&str]) -> Value {

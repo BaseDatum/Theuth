@@ -1084,11 +1084,10 @@ async fn higher_wall_zero_default_hlc_wins_tie_in_both_orders() {
         }
 
         for (label, s) in [("host", &host), ("vm", &vm)] {
-            let val: String =
-                sqlx::query_scalar("SELECT value FROM mesh_meta WHERE key = 'name'")
-                    .fetch_one(&s.pool)
-                    .await
-                    .unwrap();
+            let val: String = sqlx::query_scalar("SELECT value FROM mesh_meta WHERE key = 'name'")
+                .fetch_one(&s.pool)
+                .await
+                .unwrap();
             assert_eq!(val, "smoke-host", "older_first={older_first} side={label}");
         }
     }
@@ -1104,14 +1103,8 @@ async fn higher_wall_zero_default_hlc_wins_tie_in_both_orders() {
         deleted: false,
     };
     for (seq, changes) in [
-        (
-            1,
-            vec![mk("lab", &newer_hlc), mk("smoke-host", &older_hlc)],
-        ),
-        (
-            2,
-            vec![mk("smoke-host", &older_hlc), mk("lab", &newer_hlc)],
-        ),
+        (1, vec![mk("lab", &newer_hlc), mk("smoke-host", &older_hlc)]),
+        (2, vec![mk("smoke-host", &older_hlc), mk("lab", &newer_hlc)]),
     ] {
         let fresh = side_of_schema(&SCHEMA, &["mesh_meta"]).await;
         let batch = crate::ChangeBatch {

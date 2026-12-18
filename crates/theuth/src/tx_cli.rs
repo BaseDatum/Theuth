@@ -181,7 +181,11 @@ fn format_ts(ms: u64) -> String {
     let secs = (ms / 1000) as i64;
     let nanos = ((ms % 1000) * 1_000_000) as u32;
     DateTime::<Utc>::from_timestamp(secs, nanos)
-        .map(|dt| dt.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string())
+        .map(|dt| {
+            dt.with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
         .unwrap_or_else(|| ms.to_string())
 }
 
@@ -209,11 +213,7 @@ fn format_summary(e: &TxEntry) -> String {
             let verb = if only.existed { "edit" } else { "create" };
             format!("{verb} {}", only.path.display())
         }
-        many => format!(
-            "{} files ({}, …)",
-            many.len(),
-            many[0].path.display()
-        ),
+        many => format!("{} files ({}, …)", many.len(), many[0].path.display()),
     };
     format!(
         "{}  {}  {:10}  {}{}",
@@ -355,11 +355,14 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(store.list(&ListFilter {
-            include_undone: true,
-            ..Default::default()
-        })
-        .unwrap()
-        .is_empty());
+        assert!(
+            store
+                .list(&ListFilter {
+                    include_undone: true,
+                    ..Default::default()
+                })
+                .unwrap()
+                .is_empty()
+        );
     }
 }

@@ -273,10 +273,7 @@ fn build_ansi_plain_map(raw: &[u8], keep_trailing_incomplete: bool) -> AnsiPlain
                         raw_ends.push(i + len);
                     }
                     i += len;
-                } else if e.error_len().is_none()
-                    && keep_trailing_incomplete
-                    && raw.len() - i < 4
-                {
+                } else if e.error_len().is_none() && keep_trailing_incomplete && raw.len() - i < 4 {
                     complete_raw_end = i;
                     break;
                 } else {
@@ -422,7 +419,8 @@ impl OverlapScrubber {
         }
 
         self.carry.extend_from_slice(chunk);
-        let raw_hard_cap = (carry_cap.saturating_mul(4)).clamp(MAX_CARRY_BYTES, MAX_CARRY_BYTES * 4);
+        let raw_hard_cap =
+            (carry_cap.saturating_mul(4)).clamp(MAX_CARRY_BYTES, MAX_CARRY_BYTES * 4);
         let map = build_ansi_plain_map(&self.carry, true);
 
         if map.plain.len() <= carry_cap {
@@ -470,10 +468,8 @@ impl OverlapScrubber {
             return Vec::new();
         }
 
-        let prefix_spans: Vec<Range<usize>> = spans
-            .into_iter()
-            .filter(|s| s.end <= plain_cut)
-            .collect();
+        let prefix_spans: Vec<Range<usize>> =
+            spans.into_iter().filter(|s| s.end <= plain_cut).collect();
         let out = scrub_raw_prefix(&self.carry, raw_cut, &map, &prefix_spans, redact);
         self.carry.drain(..raw_cut);
         out
@@ -976,8 +972,9 @@ impl WriterState {
         self.write_raw(emit);
         let stripped = strip_ansi_simple(emit);
         if !stripped.is_empty() {
-            self.approx_plain_bytes =
-                self.approx_plain_bytes.saturating_add(stripped.len() as u64);
+            self.approx_plain_bytes = self
+                .approx_plain_bytes
+                .saturating_add(stripped.len() as u64);
             if self.segmenter.has_open_command() {
                 self.segmenter.on_output_chunk(&stripped);
             }
@@ -1092,7 +1089,11 @@ impl WriterState {
         }) || keys.iter().any(|k| {
             matches!(
                 k,
-                Key::Enter | Key::Escape | Key::CtrlC | Key::CtrlD | Key::Ctrl('c' | 'C' | 'd' | 'D')
+                Key::Enter
+                    | Key::Escape
+                    | Key::CtrlC
+                    | Key::CtrlD
+                    | Key::Ctrl('c' | 'C' | 'd' | 'D')
             )
         });
 
@@ -1281,7 +1282,11 @@ impl WriterState {
         self.append_event(&ev);
     }
 
-    fn handle_mark(&mut self, at_ms: i64, mark: &Mark) -> Option<crate::terminal_history::TerminalCommand> {
+    fn handle_mark(
+        &mut self,
+        at_ms: i64,
+        mark: &Mark,
+    ) -> Option<crate::terminal_history::TerminalCommand> {
         self.flush_pending_input();
         // Flush any buffered overlap-scrubber carry before OSC 133 command/prompt
         // boundaries so short command text (`B..C`) and short trailing output (`C..D`)
@@ -2011,7 +2016,10 @@ impl TerminalRecorder {
                     st.raw_head_bytes,
                     st.last_cwd.clone(),
                     st.has_shell_integration,
-                    (self.initial_rows.unwrap_or(40), self.initial_cols.unwrap_or(120)),
+                    (
+                        self.initial_rows.unwrap_or(40),
+                        self.initial_cols.unwrap_or(120),
+                    ),
                     0,
                     None,
                 )
@@ -2525,7 +2533,10 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(!text.contains(secret), "{text:?}");
         assert!(text.contains("{{secret:TEST}}"), "{text:?}");
-        assert!(text.starts_with("prefix {{secret:TEST}} suffix"), "{text:?}");
+        assert!(
+            text.starts_with("prefix {{secret:TEST}} suffix"),
+            "{text:?}"
+        );
     }
 
     #[tokio::test]
@@ -2596,8 +2607,8 @@ mod tests {
             max_plain_bytes_per_terminal: 1000,
             ..Default::default()
         };
-        let rec = TerminalRecorder::create(make_init(dir.path(), TerminalKind::ShellJob, cfg))
-            .unwrap();
+        let rec =
+            TerminalRecorder::create(make_init(dir.path(), TerminalKind::ShellJob, cfg)).unwrap();
         let mut payload = String::from("HEAD_BANNER_START\n");
         for i in 0..200 {
             payload.push_str(&format!("middle-line-{i:04}-padding-content\n"));
@@ -2674,12 +2685,7 @@ mod tests {
         );
         // Fallback password-prompt heuristic when tcgetattr is unavailable (None).
         rec.push_raw(b"[sudo] password for sky: ");
-        rec.record_input(
-            Actor::Owner,
-            Some("sudo-secret-pw"),
-            &[Key::Enter],
-            None,
-        );
+        rec.record_input(Actor::Owner, Some("sudo-secret-pw"), &[Key::Enter], None);
         // Normal echo-on input IS recorded.
         rec.record_input(Actor::Owner, Some("ls -la"), &[Key::Enter], Some(false));
 
@@ -2815,13 +2821,15 @@ mod tests {
     #[tokio::test]
     async fn cell_kernel_strict_exclusion_creates_zero_dirs_and_zero_journal_calls() {
         let _secrets = crate::secrets::test_secrets_read();
-        use crate::pty::{StartArgs, StartPty};
         use crate::jobs::tests::fixture;
+        use crate::pty::{StartArgs, StartPty};
 
         let spy = SpyJournal::new();
         let fx = fixture(Duration::from_secs(3), Duration::from_secs(60)).await;
         fx.jobs
-            .ask(crate::InstallJournal(Arc::clone(&spy) as Arc<dyn crate::Journal>))
+            .ask(crate::InstallJournal(
+                Arc::clone(&spy) as Arc<dyn crate::Journal>
+            ))
             .await
             .unwrap();
         let (tx, _rx) = tokio::sync::mpsc::channel(8);
@@ -2844,7 +2852,10 @@ mod tests {
                 root: fx.dir.clone(),
                 activity: None,
                 pty_shell: None,
-                program: Some((PathBuf::from("/bin/sh"), vec!["-c".into(), "echo cell-hi".into()])),
+                program: Some((
+                    PathBuf::from("/bin/sh"),
+                    vec!["-c".into(), "echo cell-hi".into()],
+                )),
                 cell: Some(tx),
             })
             .await
@@ -2852,7 +2863,13 @@ mod tests {
         assert!(!out.is_error, "{}", out.content);
         // Wait for settlement.
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !fx.jobs.ask(crate::jobs::LocalJobIds(fx.session)).await.unwrap().is_empty() {
+        while !fx
+            .jobs
+            .ask(crate::jobs::LocalJobIds(fx.session))
+            .await
+            .unwrap()
+            .is_empty()
+        {
             assert!(Instant::now() < deadline, "cell kernel did not exit");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -2865,7 +2882,10 @@ mod tests {
             SpyCall::Upsert(r) => r.session_id == Some(fx.session),
             _ => false,
         });
-        assert!(!any_for_session, "cell kernel must make 0 terminal journal calls");
+        assert!(
+            !any_for_session,
+            "cell kernel must make 0 terminal journal calls"
+        );
     }
 
     #[cfg(not(target_os = "ios"))]
@@ -2882,7 +2902,9 @@ mod tests {
         let spy = SpyJournal::new();
         let fx = fixture(Duration::from_secs(5), Duration::from_secs(60)).await;
         fx.jobs
-            .ask(crate::InstallJournal(Arc::clone(&spy) as Arc<dyn crate::Journal>))
+            .ask(crate::InstallJournal(
+                Arc::clone(&spy) as Arc<dyn crate::Journal>
+            ))
             .await
             .unwrap();
         let cx_normal = ToolCx {
@@ -2936,7 +2958,10 @@ mod tests {
         assert!(shell_plain.contains("shell-recorded"), "{shell_plain:?}");
         let shell_events = std::fs::read_to_string(events_jsonl_path(&fx.dir, &tid_shell)).unwrap();
         assert!(shell_events.contains("shell-recorded"), "{shell_events}");
-        assert!(shell_events.contains("\"kind\":\"session\""), "{shell_events}");
+        assert!(
+            shell_events.contains("\"kind\":\"session\""),
+            "{shell_events}"
+        );
 
         // 3. AgentPty (`start()`) records history + OSC 133/7 marks.
         let start_tool = StartTool::new(
@@ -2962,11 +2987,17 @@ mod tests {
         .unwrap();
         assert!(!pout.is_error, "{}", pout.content);
         let jobs_list = fx.jobs.ask(crate::ListJobs(fx.session)).await.unwrap();
-        let pty_view = jobs_list.iter().find(|j| j.name.as_deref() == Some("agent-test")).unwrap();
+        let pty_view = jobs_list
+            .iter()
+            .find(|j| j.name.as_deref() == Some("agent-test"))
+            .unwrap();
         let tid_agent = TerminalRecordId::parse(pty_view.terminal_id.as_deref().unwrap()).unwrap();
         assert!(raw_zst_path(&fx.dir, &tid_agent).is_file());
         let agent_events = std::fs::read_to_string(events_jsonl_path(&fx.dir, &tid_agent)).unwrap();
-        assert!(agent_events.contains("\"kind\":\"prompt_end\""), "{agent_events}");
+        assert!(
+            agent_events.contains("\"kind\":\"prompt_end\""),
+            "{agent_events}"
+        );
         assert!(agent_events.contains("\"type\":\"cwd\""), "{agent_events}");
 
         // 4. OwnerPty records history with Owner actor, Resize, and initial agent_visible == false.
@@ -3022,8 +3053,14 @@ mod tests {
         assert!(owner_plain.contains("owner-hello"), "{owner_plain:?}");
         let owner_events =
             std::fs::read_to_string(events_jsonl_path(&fx.dir, &owner_rec.id)).unwrap();
-        assert!(owner_events.contains("\"kind\":\"owner\""), "{owner_events}");
-        assert!(owner_events.contains("\"type\":\"resize\""), "{owner_events}");
+        assert!(
+            owner_events.contains("\"kind\":\"owner\""),
+            "{owner_events}"
+        );
+        assert!(
+            owner_events.contains("\"type\":\"resize\""),
+            "{owner_events}"
+        );
         assert!(owner_events.contains("\"type\":\"exit\""), "{owner_events}");
     }
 
@@ -3039,7 +3076,9 @@ mod tests {
         let spy = SpyJournal::new();
         let fx = fixture(Duration::from_secs(5), Duration::from_secs(60)).await;
         fx.jobs
-            .ask(crate::InstallJournal(Arc::clone(&spy) as Arc<dyn crate::Journal>))
+            .ask(crate::InstallJournal(
+                Arc::clone(&spy) as Arc<dyn crate::Journal>
+            ))
             .await
             .unwrap();
 
@@ -3136,11 +3175,14 @@ mod tests {
 
         let calls = lock(&spy.calls).clone();
         let has_mark = |tid: &TerminalRecordId, sess: SessionId| {
-            calls.iter().any(|c| {
-                matches!(c, SpyCall::MarkVisible(id, s) if id == tid && *s == sess)
-            })
+            calls
+                .iter()
+                .any(|c| matches!(c, SpyCall::MarkVisible(id, s) if id == tid && *s == sess))
         };
-        assert!(has_mark(&t_attach, s_attach), "AttachWatcher must mark visible");
+        assert!(
+            has_mark(&t_attach, s_attach),
+            "AttachWatcher must mark visible"
+        );
         assert!(has_mark(&t_send, s_send), "SendInput must mark visible");
         assert!(has_mark(&t_wait, s_wait), "Wait must mark visible");
         assert!(has_mark(&t_screen, s_screen), "Screen must mark visible");
@@ -3174,7 +3216,9 @@ mod tests {
         let spy = SpyJournal::new();
         let fx = fixture(Duration::from_secs(5), Duration::from_secs(60)).await;
         fx.jobs
-            .ask(crate::InstallJournal(Arc::clone(&spy) as Arc<dyn crate::Journal>))
+            .ask(crate::InstallJournal(
+                Arc::clone(&spy) as Arc<dyn crate::Journal>
+            ))
             .await
             .unwrap();
         fx.jobs
@@ -3195,9 +3239,7 @@ mod tests {
         let tid = lock(&spy.calls)
             .iter()
             .find_map(|c| match c {
-                SpyCall::Upsert(r) if r.job_id.as_deref() == Some("own-pw") => {
-                    Some(r.id.clone())
-                }
+                SpyCall::Upsert(r) if r.job_id.as_deref() == Some("own-pw") => Some(r.id.clone()),
                 _ => None,
             })
             .expect("owner upsert");
@@ -3205,9 +3247,7 @@ mod tests {
         // Wait until the child has disabled ECHO and printed READY_NO_ECHO.
         let raw_p = raw_log_path(&fx.dir, &tid);
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !std::fs::read_to_string(&raw_p)
-            .is_ok_and(|s| s.contains("READY_NO_ECHO"))
-        {
+        while !std::fs::read_to_string(&raw_p).is_ok_and(|s| s.contains("READY_NO_ECHO")) {
             assert!(Instant::now() < deadline, "pty never printed READY_NO_ECHO");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -3309,14 +3349,21 @@ mod tests {
                 root: fx.dir.clone(),
                 activity: None,
                 pty_shell: None,
-                program: Some((PathBuf::from("/bin/sh"), vec!["-c".into(), "sleep 30".into()])),
+                program: Some((
+                    PathBuf::from("/bin/sh"),
+                    vec!["-c".into(), "sleep 30".into()],
+                )),
                 cell: Some(tx),
             })
             .await
             .unwrap();
 
         let term_dirs = list_terminal_dirs(&fx.dir);
-        assert_eq!(term_dirs.len(), 1, "only non-cell PTY creates a terminal dir");
+        assert_eq!(
+            term_dirs.len(),
+            1,
+            "only non-cell PTY creates a terminal dir"
+        );
         let cell_dir = fx.dir.join("jobs").join(fx.session.to_string());
         assert!(cell_dir.is_dir());
 
@@ -3329,8 +3376,14 @@ mod tests {
             .await
             .unwrap();
         assert!(ack.ok, "{ack:?}");
-        assert!(term_dirs[0].is_dir(), "terminal history dir must survive CloseSessions");
-        assert!(!cell_dir.exists(), "cell kernel dir must be removed by CloseSessions");
+        assert!(
+            term_dirs[0].is_dir(),
+            "terminal history dir must survive CloseSessions"
+        );
+        assert!(
+            !cell_dir.exists(),
+            "cell kernel dir must be removed by CloseSessions"
+        );
     }
 
     /// 234 BLOCKER 2: a stalled/slow background writer must never block PTY ingest
@@ -3358,7 +3411,12 @@ mod tests {
         for _ in 0..32 {
             rec.push_raw(b"0123456789abcdef");
         }
-        rec.record_input(Actor::Owner, Some("hello world"), &[Key::Enter], Some(false));
+        rec.record_input(
+            Actor::Owner,
+            Some("hello world"),
+            &[Key::Enter],
+            Some(false),
+        );
         rec.record_resize(40, 120);
         rec.record_mark(&Mark {
             kind: MarkKind::Ready,
@@ -3468,7 +3526,10 @@ mod tests {
             2,
             "expected both ANSI-split secrets redacted: {text:?}"
         );
-        assert!(text.contains("\x1b[32m"), "SGR sequence preserved: {text:?}");
+        assert!(
+            text.contains("\x1b[32m"),
+            "SGR sequence preserved: {text:?}"
+        );
         assert!(text.contains("\x1b[0m"), "SGR reset preserved: {text:?}");
     }
 
@@ -3560,7 +3621,10 @@ mod tests {
             .iter()
             .filter(|e| matches!(e, TerminalEvent::Input { suppressed_echo_off: true, text: None, keys, .. } if keys.is_empty()))
             .count();
-        assert_eq!(suppressed_count, 11, "10 password chars + Enter must all be suppressed: {events:?}");
+        assert_eq!(
+            suppressed_count, 11,
+            "10 password chars + Enter must all be suppressed: {events:?}"
+        );
     }
 
     /// 234 SHOULD-FIX 7: when vault secrets are installed (`max_literal_len > 0`),
@@ -3645,7 +3709,12 @@ mod tests {
             "plain span should advance: {:?}",
             cmds[0]
         );
-        assert_eq!(cmds[1].command_text.as_deref(), Some("pwd"), "{:?}", cmds[1]);
+        assert_eq!(
+            cmds[1].command_text.as_deref(),
+            Some("pwd"),
+            "{:?}",
+            cmds[1]
+        );
         assert_eq!(cmds[1].output_preview, "/tmp\n", "{:?}", cmds[1]);
         assert!(
             cmds[1].plain_end.unwrap_or(0) > cmds[1].plain_start,

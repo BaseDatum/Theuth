@@ -2,11 +2,16 @@
 
 use crate::mapsvg::{self, Block, Lane};
 use crate::memimg::{MemImage, Start};
-use crate::{arg_bool, arg_num, arg_str, arg_usize, file_stem, hex, human, rows_result, write_svg_png};
+use crate::{
+    arg_bool, arg_num, arg_str, arg_usize, file_stem, hex, human, rows_result, write_svg_png,
+};
 use addr2line::gimli;
 use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult};
 use object::read::elf::{ElfFile, FileHeader, ProgramHeader};
-use object::{Endianness, Object, ObjectSection, ObjectSegment, ObjectSymbol, SectionFlags, SectionKind, SymbolKind};
+use object::{
+    Endianness, Object, ObjectSection, ObjectSegment, ObjectSymbol, SectionFlags, SectionKind,
+    SymbolKind,
+};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -82,7 +87,9 @@ struct Bin {
 fn category(kind: SectionKind) -> &'static str {
     match kind {
         SectionKind::Text => "code",
-        SectionKind::ReadOnlyData | SectionKind::ReadOnlyDataWithRel | SectionKind::ReadOnlyString => "rodata",
+        SectionKind::ReadOnlyData
+        | SectionKind::ReadOnlyDataWithRel
+        | SectionKind::ReadOnlyString => "rodata",
         SectionKind::Data | SectionKind::Tls | SectionKind::TlsVariables => "data",
         SectionKind::UninitializedData | SectionKind::UninitializedTls => "bss",
         SectionKind::Debug | SectionKind::DebugString => "debug",
@@ -115,7 +122,12 @@ fn ptype_name(t: object::elf::ProgramType) -> String {
 }
 
 fn rwx(r: bool, w: bool, x: bool) -> String {
-    format!("{}{}{}", if r { 'R' } else { '-' }, if w { 'W' } else { '-' }, if x { 'X' } else { '-' })
+    format!(
+        "{}{}{}",
+        if r { 'R' } else { '-' },
+        if w { 'W' } else { '-' },
+        if x { 'X' } else { '-' }
+    )
 }
 
 fn elf_segments<E: FileHeader<Endian = Endianness>>(f: &ElfFile<'_, E>) -> Vec<Seg> {
@@ -148,7 +160,8 @@ fn demangle(raw: &str) -> String {
 }
 
 fn parse(data: &[u8]) -> Result<(object::File<'_>, Bin), FmtError> {
-    let file = object::File::parse(data).map_err(|e| FmtError::Parse(format!("not a readable object file: {e}")))?;
+    let file = object::File::parse(data)
+        .map_err(|e| FmtError::Parse(format!("not a readable object file: {e}")))?;
     let format = match file.format() {
         object::BinaryFormat::Elf => "elf",
         object::BinaryFormat::MachO => "macho",
@@ -167,9 +180,11 @@ fn parse(data: &[u8]) -> Result<(object::File<'_>, Bin), FmtError> {
             .map(|(i, s)| {
                 let (off, fsz) = s.file_range();
                 let flags = match s.flags() {
-                    object::SegmentFlags::MachO { initprot, .. } => {
-                        rwx(initprot.0 & 1 != 0, initprot.0 & 2 != 0, initprot.0 & 4 != 0)
-                    }
+                    object::SegmentFlags::MachO { initprot, .. } => rwx(
+                        initprot.0 & 1 != 0,
+                        initprot.0 & 2 != 0,
+                        initprot.0 & 4 != 0,
+                    ),
                     object::SegmentFlags::Coff { characteristics } => rwx(
                         characteristics.0 & 0x4000_0000 != 0,
                         characteristics.0 & 0x8000_0000 != 0,
@@ -204,7 +219,11 @@ fn parse(data: &[u8]) -> Result<(object::File<'_>, Bin), FmtError> {
                 sh_flags.0 & object::elf::SHF_WRITE.0 != 0,
                 sh_flags.0 & object::elf::SHF_EXECINSTR.0 != 0,
             ),
-            _ => (cat != "debug" && cat != "other" || s.address() != 0, cat == "data" || cat == "bss", cat == "code"),
+            _ => (
+                cat != "debug" && cat != "other" || s.address() != 0,
+                cat == "data" || cat == "bss",
+                cat == "code",
+            ),
         };
         let file_range = if cat == "bss" { None } else { s.file_range() };
         let addr = s.address();
@@ -213,7 +232,12 @@ fn parse(data: &[u8]) -> Result<(object::File<'_>, Bin), FmtError> {
             .and_then(|(off, _)| {
                 segments
                     .iter()
-                    .find(|g| g.ptype == "LOAD" && g.filesz > 0 && off >= g.offset && off < g.offset + g.filesz)
+                    .find(|g| {
+                        g.ptype == "LOAD"
+                            && g.filesz > 0
+                            && off >= g.offset
+                            && off < g.offset + g.filesz
+                    })
                     .map(|g| g.paddr + (off - g.offset))
             })
             .unwrap_or(addr);
@@ -226,11 +250,17 @@ fn parse(data: &[u8]) -> Result<(object::File<'_>, Bin), FmtError> {
             file_range,
             category: cat,
             alloc,
-            flags: format!("{}{}{}", if alloc { "A" } else { "" }, if w { "W" } else { "" }, if x { "X" } else { "" }),
+            flags: format!(
+                "{}{}{}",
+                if alloc { "A" } else { "" },
+                if w { "W" } else { "" },
+                if x { "X" } else { "" }
+            ),
             align: s.align(),
         });
     }
-    let sec_name: HashMap<usize, String> = sections.iter().map(|s| (s.index, s.name.clone())).collect();
+    let sec_name: HashMap<usize, String> =
+        sections.iter().map(|s| (s.index, s.name.clone())).collect();
     let mut symbols: Vec<Sym> = Vec::new();
     // Arm symbol values carry the Thumb bit; report the real instruction address.
     let thumb = file.architecture() == object::Architecture::Arm;
@@ -249,20 +279,31 @@ fn parse(data: &[u8]) -> Result<(object::File<'_>, Bin), FmtError> {
                 _ => continue,
             };
             // ARM/AArch64/RISC-V mapping symbols ($t, $d, $x.123) mark code/data runs, not entities.
-            if raw.starts_with('$') && raw.len() <= 2 || raw.starts_with("$x.") || raw.starts_with("$d.") || raw.starts_with("$t.") {
+            if raw.starts_with('$') && raw.len() <= 2
+                || raw.starts_with("$x.")
+                || raw.starts_with("$d.")
+                || raw.starts_with("$t.")
+            {
                 continue;
             }
-            let section = s.section_index().and_then(|i| sec_name.get(&i.0).cloned()).unwrap_or_else(|| {
-                if s.is_undefined() {
-                    "*UND*".into()
-                } else {
-                    "*ABS*".into()
-                }
-            });
+            let section = s
+                .section_index()
+                .and_then(|i| sec_name.get(&i.0).cloned())
+                .unwrap_or_else(|| {
+                    if s.is_undefined() {
+                        "*UND*".into()
+                    } else {
+                        "*ABS*".into()
+                    }
+                });
             symbols.push(Sym {
                 name: demangle(raw),
                 raw: raw.to_string(),
-                addr: if thumb && kind == "function" { s.address() & !1 } else { s.address() },
+                addr: if thumb && kind == "function" {
+                    s.address() & !1
+                } else {
+                    s.address()
+                },
                 size: s.size(),
                 kind,
                 section,
@@ -281,7 +322,10 @@ fn parse(data: &[u8]) -> Result<(object::File<'_>, Bin), FmtError> {
             _ => match file.pdb_info() {
                 Ok(Some(p)) => Some(format!(
                     "{}-{}",
-                    p.guid().iter().map(|x| format!("{x:02x}")).collect::<String>(),
+                    p.guid()
+                        .iter()
+                        .map(|x| format!("{x:02x}"))
+                        .collect::<String>(),
                     p.age()
                 )),
                 _ => None,
@@ -292,7 +336,11 @@ fn parse(data: &[u8]) -> Result<(object::File<'_>, Bin), FmtError> {
         format,
         arch: format!("{:?}", file.architecture()),
         bits: if file.is_64() { 64 } else { 32 },
-        endian: if file.is_little_endian() { "little" } else { "big" },
+        endian: if file.is_little_endian() {
+            "little"
+        } else {
+            "big"
+        },
         kind: format!("{:?}", file.kind()).to_lowercase(),
         entry: file.entry(),
         build_id,
@@ -307,7 +355,10 @@ fn parse(data: &[u8]) -> Result<(object::File<'_>, Bin), FmtError> {
 fn read_file(path: &Path) -> Result<Vec<u8>, FmtError> {
     let len = std::fs::metadata(path)?.len();
     if len > 4 << 30 {
-        return Err(FmtError::TooLarge(format!("{} object file; limit is 4 GiB", human(len))));
+        return Err(FmtError::TooLarge(format!(
+            "{} object file; limit is 4 GiB",
+            human(len)
+        )));
     }
     Ok(std::fs::read(path)?)
 }
@@ -339,7 +390,8 @@ fn load_dwarf_sections<'d>(file: &object::File<'d>) -> gimli::DwarfSections<Cow<
 }
 
 fn has_dwarf(file: &object::File<'_>) -> bool {
-    file.section_by_name(".debug_info").is_some_and(|s| s.size() > 0)
+    file.section_by_name(".debug_info")
+        .is_some_and(|s| s.size() > 0)
 }
 
 fn endian_of(file: &object::File<'_>) -> gimli::RunTimeEndian {
@@ -350,8 +402,15 @@ fn endian_of(file: &object::File<'_>) -> gimli::RunTimeEndian {
     }
 }
 
-fn attr_str(dwarf: &Dw<'_>, unit: &gimli::Unit<gimli::EndianSlice<'_, gimli::RunTimeEndian>>, v: gimli::AttributeValue<gimli::EndianSlice<'_, gimli::RunTimeEndian>>) -> Option<String> {
-    dwarf.attr_string(unit, v).ok().map(|s| s.to_string_lossy().into_owned())
+fn attr_str(
+    dwarf: &Dw<'_>,
+    unit: &gimli::Unit<gimli::EndianSlice<'_, gimli::RunTimeEndian>>,
+    v: gimli::AttributeValue<gimli::EndianSlice<'_, gimli::RunTimeEndian>>,
+) -> Option<String> {
+    dwarf
+        .attr_string(unit, v)
+        .ok()
+        .map(|s| s.to_string_lossy().into_owned())
 }
 
 struct CuInfo {
@@ -361,10 +420,19 @@ struct CuInfo {
     language: String,
 }
 
-fn cu_root_info(dwarf: &Dw<'_>, unit: &gimli::Unit<gimli::EndianSlice<'_, gimli::RunTimeEndian>>) -> CuInfo {
+fn cu_root_info(
+    dwarf: &Dw<'_>,
+    unit: &gimli::Unit<gimli::EndianSlice<'_, gimli::RunTimeEndian>>,
+) -> CuInfo {
     let mut info = CuInfo {
-        name: unit.name.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        comp_dir: unit.comp_dir.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        name: unit
+            .name
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        comp_dir: unit
+            .comp_dir
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         producer: String::new(),
         language: String::new(),
     };
@@ -374,7 +442,11 @@ fn cu_root_info(dwarf: &Dw<'_>, unit: &gimli::Unit<gimli::EndianSlice<'_, gimli:
             info.producer = attr_str(dwarf, unit, v).unwrap_or_default();
         }
         if let Some(gimli::AttributeValue::Language(l)) = root.attr_value(gimli::DW_AT_language) {
-            info.language = l.static_string().unwrap_or("unknown").trim_start_matches("DW_LANG_").to_string();
+            info.language = l
+                .static_string()
+                .unwrap_or("unknown")
+                .trim_start_matches("DW_LANG_")
+                .to_string();
         }
     }
     info
@@ -384,7 +456,9 @@ fn debug_summary(ctx: &Ctx, file: &object::File<'_>, b: &Bin) -> Result<Value, F
     let debug_sections: Vec<Value> = b
         .sections
         .iter()
-        .filter(|s| s.category == "debug" || s.name.starts_with(".debug") || s.name.starts_with("__debug"))
+        .filter(|s| {
+            s.category == "debug" || s.name.starts_with(".debug") || s.name.starts_with("__debug")
+        })
         .map(|s| json!({"name": s.name, "size": s.size}))
         .collect();
     if !has_dwarf(file) {
@@ -473,7 +547,11 @@ fn inspect(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         "top_symbols_by_size": by_size.iter().take(top_n).map(|s| json!({"name": s.name, "addr": hex(s.addr), "size": s.size, "kind": s.kind, "section": s.section})).collect::<Vec<_>>(),
         "debug": debug_summary(ctx, &file, &b)?,
     });
-    Ok(OpResult { summary, outputs: vec![], truncated: b.sections.len() > ctx.max_rows })
+    Ok(OpResult {
+        summary,
+        outputs: vec![],
+        truncated: b.sections.len() > ctx.max_rows,
+    })
 }
 
 // ---------- query ----------
@@ -492,11 +570,20 @@ fn q_symbols(ctx: &Ctx, b: &Bin, args: &Value) -> Result<OpResult, FmtError> {
         .symbols
         .iter()
         .filter(|s| name.is_none_or(|n| s.name == n || s.raw == n))
-        .filter(|s| re.as_ref().is_none_or(|r| r.is_match(&s.name) || r.is_match(&s.raw)))
+        .filter(|s| {
+            re.as_ref()
+                .is_none_or(|r| r.is_match(&s.name) || r.is_match(&s.raw))
+        })
         .filter(|s| section.is_none_or(|n| s.section == n))
         .filter(|s| kind.is_none_or(|k| s.kind == k))
         .filter(|s| s.size >= min_size)
-        .filter(|s| at.is_none_or(|a| a == s.addr || (a >= s.addr && a < s.addr + s.size) || (a & !1) >= s.addr && (a & !1) < s.addr + s.size))
+        .filter(|s| {
+            at.is_none_or(|a| {
+                a == s.addr
+                    || (a >= s.addr && a < s.addr + s.size)
+                    || (a & !1) >= s.addr && (a & !1) < s.addr + s.size
+            })
+        })
         .collect();
     match arg_str(args, "sort").unwrap_or("size") {
         "addr" | "address" => hits.sort_by_key(|s| s.addr),
@@ -518,33 +605,60 @@ fn q_symbols(ctx: &Ctx, b: &Bin, args: &Value) -> Result<OpResult, FmtError> {
             ]
         })
         .collect();
-    let (rows, outputs, truncated) =
-        rows_result(ctx, "symbols", &["name", "raw_name", "addr", "size", "kind", "section", "binding"], rows, false)?;
-    Ok(OpResult { summary: json!({"query": "symbols", "matches": hits.len(), "total_size": total, "rows": rows}), outputs, truncated })
+    let (rows, outputs, truncated) = rows_result(
+        ctx,
+        "symbols",
+        &[
+            "name", "raw_name", "addr", "size", "kind", "section", "binding",
+        ],
+        rows,
+        false,
+    )?;
+    Ok(OpResult {
+        summary: json!({"query": "symbols", "matches": hits.len(), "total_size": total, "rows": rows}),
+        outputs,
+        truncated,
+    })
 }
 
 fn addresses_arg(args: &Value) -> Result<Vec<u64>, FmtError> {
     let list = match args.get("addresses").or_else(|| args.get("address")) {
         Some(Value::Array(a)) => a.clone(),
         Some(v) => vec![v.clone()],
-        None => return Err(FmtError::Args("`addresses` is required: a list of addresses (hex strings or integers)".into())),
+        None => {
+            return Err(FmtError::Args(
+                "`addresses` is required: a list of addresses (hex strings or integers)".into(),
+            ))
+        }
     };
     list.iter()
         .map(|v| crate::parse_num(v).ok_or_else(|| FmtError::Args(format!("bad address {v}"))))
         .collect()
 }
 
-fn q_addr2line(ctx: &Ctx, file: &object::File<'_>, b: &Bin, args: &Value) -> Result<OpResult, FmtError> {
+fn q_addr2line(
+    ctx: &Ctx,
+    file: &object::File<'_>,
+    b: &Bin,
+    args: &Value,
+) -> Result<OpResult, FmtError> {
     let addrs = addresses_arg(args)?;
     let symmap = file.symbol_map();
     let sym_of = |a: u64| -> Option<String> {
         let s = symmap.containing(a).or_else(|| symmap.containing(a & !1))?;
         let off = a.saturating_sub(s.address());
-        Some(if off == 0 { demangle(s.name()) } else { format!("{}+{off:#x}", demangle(s.name())) })
+        Some(if off == 0 {
+            demangle(s.name())
+        } else {
+            format!("{}+{off:#x}", demangle(s.name()))
+        })
     };
     // ELF symbol table as a second source (symbol_map only keeps functions/objects with names).
     let containing = |a: u64| -> Option<&Sym> {
-        b.symbols.iter().filter(|s| s.size > 0 && a >= s.addr && a < s.addr + s.size).min_by_key(|s| s.size)
+        b.symbols
+            .iter()
+            .filter(|s| s.size > 0 && a >= s.addr && a < s.addr + s.size)
+            .min_by_key(|s| s.size)
     };
     let mut rows = Vec::new();
     let mut results = Vec::new();
@@ -564,30 +678,56 @@ fn q_addr2line(ctx: &Ctx, file: &object::File<'_>, b: &Bin, args: &Value) -> Res
         let mut frames = Vec::new();
         if let Some(c) = &ctx2 {
             for probe in [a, a & !1] {
-                let mut it = c.find_frames(probe).skip_all_loads().map_err(|e| FmtError::Parse(format!("DWARF: {e}")))?;
+                let mut it = c
+                    .find_frames(probe)
+                    .skip_all_loads()
+                    .map_err(|e| FmtError::Parse(format!("DWARF: {e}")))?;
                 while let Ok(Some(f)) = it.next() {
-                    let func = f.function.as_ref().and_then(|n| n.demangle().ok()).map(|n| n.into_owned());
+                    let func = f
+                        .function
+                        .as_ref()
+                        .and_then(|n| n.demangle().ok())
+                        .map(|n| n.into_owned());
                     let (file, line, col) = f
                         .location
                         .as_ref()
                         .map(|l| (l.file.map(str::to_string), l.line, l.column))
                         .unwrap_or((None, None, None));
-                    frames.push(json!({"function": func, "file": file, "line": line, "column": col}));
+                    frames
+                        .push(json!({"function": func, "file": file, "line": line, "column": col}));
                 }
                 if !frames.is_empty() || probe == (a & !1) {
                     break;
                 }
             }
         }
-        let symbol = sym_of(a).or_else(|| containing(a).map(|s| format!("{}+{:#x}", s.name, a - s.addr)));
-        let section = b.sections.iter().find(|s| s.alloc && a >= s.addr && a < s.addr + s.size.max(1)).map(|s| s.name.clone());
+        let symbol =
+            sym_of(a).or_else(|| containing(a).map(|s| format!("{}+{:#x}", s.name, a - s.addr)));
+        let section = b
+            .sections
+            .iter()
+            .find(|s| s.alloc && a >= s.addr && a < s.addr + s.size.max(1))
+            .map(|s| s.name.clone());
         // frames[0] is the innermost (possibly inlined) function; the last is the real caller.
         let first = frames.first().cloned().unwrap_or(Value::Null);
         rows.push(vec![
             hex(a),
-            first.get("function").and_then(Value::as_str).map(str::to_string).or_else(|| symbol.clone()).unwrap_or_default(),
-            first.get("file").and_then(Value::as_str).unwrap_or("").to_string(),
-            first.get("line").and_then(Value::as_u64).map(|l| l.to_string()).unwrap_or_default(),
+            first
+                .get("function")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| symbol.clone())
+                .unwrap_or_default(),
+            first
+                .get("file")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            first
+                .get("line")
+                .and_then(Value::as_u64)
+                .map(|l| l.to_string())
+                .unwrap_or_default(),
             symbol.clone().unwrap_or_default(),
             section.clone().unwrap_or_default(),
         ]);
@@ -601,7 +741,13 @@ fn q_addr2line(ctx: &Ctx, file: &object::File<'_>, b: &Bin, args: &Value) -> Res
             "section": section,
         }));
     }
-    let (_, outputs, truncated) = rows_result(ctx, "addr2line", &["address", "function", "file", "line", "symbol", "section"], rows, false)?;
+    let (_, outputs, truncated) = rows_result(
+        ctx,
+        "addr2line",
+        &["address", "function", "file", "line", "symbol", "section"],
+        rows,
+        false,
+    )?;
     let n = results.len().min(ctx.max_rows);
     results.truncate(n);
     Ok(OpResult {
@@ -612,7 +758,12 @@ fn q_addr2line(ctx: &Ctx, file: &object::File<'_>, b: &Bin, args: &Value) -> Res
 }
 
 fn alloc_ranges(b: &Bin) -> Vec<(u64, u64)> {
-    let mut r: Vec<(u64, u64)> = b.sections.iter().filter(|s| s.alloc && s.size > 0).map(|s| (s.addr, s.addr + s.size)).collect();
+    let mut r: Vec<(u64, u64)> = b
+        .sections
+        .iter()
+        .filter(|s| s.alloc && s.size > 0)
+        .map(|s| (s.addr, s.addr + s.size))
+        .collect();
     r.sort_unstable();
     r
 }
@@ -622,14 +773,43 @@ fn in_ranges(r: &[(u64, u64)], a: u64) -> bool {
     i > 0 && a < r[i - 1].1
 }
 
-fn q_size_by(ctx: &Ctx, file: &object::File<'_>, b: &Bin, args: &Value) -> Result<OpResult, FmtError> {
+fn q_size_by(
+    ctx: &Ctx,
+    file: &object::File<'_>,
+    b: &Bin,
+    args: &Value,
+) -> Result<OpResult, FmtError> {
     let group = arg_str(args, "group").unwrap_or("compile_unit");
     if group == "section" {
-        let mut secs: Vec<&Sec> = b.sections.iter().filter(|s| s.alloc && s.size > 0).collect();
+        let mut secs: Vec<&Sec> = b
+            .sections
+            .iter()
+            .filter(|s| s.alloc && s.size > 0)
+            .collect();
         secs.sort_by_key(|s| std::cmp::Reverse(s.size));
-        let rows = secs.iter().map(|s| vec![s.name.clone(), s.size.to_string(), s.category.to_string(), hex(s.addr)]).collect();
-        let (rows, outputs, truncated) = rows_result(ctx, "size-by-section", &["section", "size", "kind", "addr"], rows, false)?;
-        return Ok(OpResult { summary: json!({"query": "size_by", "group": "section", "rows": rows}), outputs, truncated });
+        let rows = secs
+            .iter()
+            .map(|s| {
+                vec![
+                    s.name.clone(),
+                    s.size.to_string(),
+                    s.category.to_string(),
+                    hex(s.addr),
+                ]
+            })
+            .collect();
+        let (rows, outputs, truncated) = rows_result(
+            ctx,
+            "size-by-section",
+            &["section", "size", "kind", "addr"],
+            rows,
+            false,
+        )?;
+        return Ok(OpResult {
+            summary: json!({"query": "size_by", "group": "section", "rows": rows}),
+            outputs,
+            truncated,
+        });
     }
     if !has_dwarf(file) {
         return Err(FmtError::Unsupported(format!(
@@ -643,12 +823,17 @@ fn q_size_by(ctx: &Ctx, file: &object::File<'_>, b: &Bin, args: &Value) -> Resul
     let mut sizes: HashMap<String, (u64, String)> = HashMap::new();
     let mut units = dwarf.units();
     let mut covered = 0u64;
-    while let Some(h) = units.next().map_err(|e| FmtError::Parse(format!("DWARF: {e}")))? {
+    while let Some(h) = units
+        .next()
+        .map_err(|e| FmtError::Parse(format!("DWARF: {e}")))?
+    {
         ctx.check_deadline()?;
         let Ok(unit) = dwarf.unit(h) else { continue };
         match group {
             "file" | "source_file" => {
-                let Some(program) = unit.line_program.clone() else { continue };
+                let Some(program) = unit.line_program.clone() else {
+                    continue;
+                };
                 let mut rows = program.rows();
                 let mut names: HashMap<u64, String> = HashMap::new();
                 let mut prev: Option<(u64, u64)> = None;
@@ -662,10 +847,15 @@ fn q_size_by(ctx: &Ctx, file: &object::File<'_>, b: &Bin, args: &Value) -> Resul
                                     header
                                         .file(pf)
                                         .map(|f| {
-                                            let n = attr_str(&dwarf, &unit, f.path_name()).unwrap_or_default();
-                                            let d = f.directory(header).and_then(|d| attr_str(&dwarf, &unit, d));
+                                            let n = attr_str(&dwarf, &unit, f.path_name())
+                                                .unwrap_or_default();
+                                            let d = f
+                                                .directory(header)
+                                                .and_then(|d| attr_str(&dwarf, &unit, d));
                                             match d {
-                                                Some(d) if !n.starts_with('/') && !d.is_empty() => format!("{d}/{n}"),
+                                                Some(d) if !n.starts_with('/') && !d.is_empty() => {
+                                                    format!("{d}/{n}")
+                                                }
                                                 _ => n,
                                             }
                                         })
@@ -704,12 +894,21 @@ fn q_size_by(ctx: &Ctx, file: &object::File<'_>, b: &Bin, args: &Value) -> Resul
                 e.1 = info.language;
                 covered += total;
             }
-            g => return Err(FmtError::Args(format!("unknown group `{g}`; use compile_unit, file or section"))),
+            g => {
+                return Err(FmtError::Args(format!(
+                    "unknown group `{g}`; use compile_unit, file or section"
+                )))
+            }
         }
     }
-    let mut v: Vec<(String, (u64, String))> = sizes.into_iter().filter(|(_, (s, _))| *s > 0).collect();
+    let mut v: Vec<(String, (u64, String))> =
+        sizes.into_iter().filter(|(_, (s, _))| *s > 0).collect();
     v.sort_by(|a, c| c.1 .0.cmp(&a.1 .0).then(a.0.cmp(&c.0)));
-    let headers: &[&str] = if group == "file" || group == "source_file" { &["file", "code_bytes"] } else { &["compile_unit", "code_bytes", "language"] };
+    let headers: &[&str] = if group == "file" || group == "source_file" {
+        &["file", "code_bytes"]
+    } else {
+        &["compile_unit", "code_bytes", "language"]
+    };
     let rows = v
         .iter()
         .map(|(n, (s, l))| {
@@ -720,7 +919,8 @@ fn q_size_by(ctx: &Ctx, file: &object::File<'_>, b: &Bin, args: &Value) -> Resul
             r
         })
         .collect();
-    let (rows, outputs, truncated) = rows_result(ctx, &format!("size-by-{group}"), headers, rows, false)?;
+    let (rows, outputs, truncated) =
+        rows_result(ctx, &format!("size-by-{group}"), headers, rows, false)?;
     Ok(OpResult {
         summary: json!({"query": "size_by", "group": group, "groups": v.len(), "attributed_bytes": covered,
             "note": "bytes of code/data address ranges described by DWARF (line tables for files, DW_AT_ranges for units)", "rows": rows}),
@@ -737,7 +937,11 @@ fn q_strings(ctx: &Ctx, data: &[u8], b: &Bin, args: &Value) -> Result<OpResult, 
         .map_err(|e| FmtError::Args(format!("bad `pattern` regex: {e}")))?;
     let wanted: Option<Vec<String>> = match args.get("section") {
         Some(Value::String(s)) => Some(vec![s.clone()]),
-        Some(Value::Array(a)) => Some(a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()),
+        Some(Value::Array(a)) => Some(
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+        ),
         _ => None,
     };
     let secs: Vec<&Sec> = b
@@ -746,17 +950,24 @@ fn q_strings(ctx: &Ctx, data: &[u8], b: &Bin, args: &Value) -> Result<OpResult, 
         .filter(|s| s.file_range.is_some())
         .filter(|s| match &wanted {
             Some(w) => w.contains(&s.name),
-            None => s.alloc && s.category != "code" && s.category != "bss" || (!s.alloc && s.name == ".comment"),
+            None => {
+                s.alloc && s.category != "code" && s.category != "bss"
+                    || (!s.alloc && s.name == ".comment")
+            }
         })
         .collect();
     if secs.is_empty() {
-        return Err(FmtError::Args("no matching sections with file data; pass `section` (e.g. \".rodata\")".into()));
+        return Err(FmtError::Args(
+            "no matching sections with file data; pass `section` (e.g. \".rodata\")".into(),
+        ));
     }
     let mut rows = Vec::new();
     for s in &secs {
         ctx.check_deadline()?;
         let (off, len) = s.file_range.unwrap();
-        let Some(bytes) = data.get(off as usize..(off + len) as usize) else { continue };
+        let Some(bytes) = data.get(off as usize..(off + len) as usize) else {
+            continue;
+        };
         let mut i = 0;
         while i < bytes.len() {
             let start = i;
@@ -778,7 +989,8 @@ fn q_strings(ctx: &Ctx, data: &[u8], b: &Bin, args: &Value) -> Result<OpResult, 
         }
     }
     let n = rows.len();
-    let (rows, outputs, truncated) = rows_result(ctx, "strings", &["addr", "section", "string"], rows, false)?;
+    let (rows, outputs, truncated) =
+        rows_result(ctx, "strings", &["addr", "section", "string"], rows, false)?;
     Ok(OpResult {
         summary: json!({"query": "strings", "sections": secs.iter().map(|s| s.name.clone()).collect::<Vec<_>>(), "matches": n, "rows": rows}),
         outputs,
@@ -794,7 +1006,9 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         "addr2line" | "address" => q_addr2line(ctx, &file, &b, args),
         "size_by" | "sizes" => q_size_by(ctx, &file, &b, args),
         "strings" => q_strings(ctx, &data, &b, args),
-        k => Err(FmtError::Args(format!("unknown query kind `{k}`; use symbols, addr2line, size_by or strings"))),
+        k => Err(FmtError::Args(format!(
+            "unknown query kind `{k}`; use symbols, addr2line, size_by or strings"
+        ))),
     }
 }
 
@@ -813,7 +1027,12 @@ fn cat_color(c: &str) -> (&'static str, &'static str) {
 type Legend = Vec<(String, &'static str, &'static str)>;
 
 fn map_parts(b: &Bin, show_lma: bool) -> (Vec<Lane>, String, Legend) {
-    let mut secs: Vec<Sec> = b.sections.iter().filter(|s| s.alloc && s.size > 0).cloned().collect();
+    let mut secs: Vec<Sec> = b
+        .sections
+        .iter()
+        .filter(|s| s.alloc && s.size > 0)
+        .cloned()
+        .collect();
     if b.relocatable {
         // Relocatable objects have every section at 0: lay them out back to back.
         let mut at = 0u64;
@@ -829,11 +1048,22 @@ fn map_parts(b: &Bin, show_lma: bool) -> (Vec<Lane>, String, Legend) {
         .iter()
         .map(|s| {
             let (f, st) = cat_color(s.category);
-            Block { start: s.addr, size: s.size, label: s.name.clone(), sub: format!("{} {}", s.category, s.flags), fill: f, stroke: st }
+            Block {
+                start: s.addr,
+                size: s.size,
+                label: s.name.clone(),
+                sub: format!("{} {}", s.category, s.flags),
+                fill: f,
+                stroke: st,
+            }
         })
         .collect();
     let mut lanes = Vec::new();
-    let loads: Vec<&Seg> = b.segments.iter().filter(|g| g.ptype == "LOAD" && g.memsz > 0).collect();
+    let loads: Vec<&Seg> = b
+        .segments
+        .iter()
+        .filter(|g| g.ptype == "LOAD" && g.memsz > 0)
+        .collect();
     if !loads.is_empty() && !b.relocatable {
         let seg_blocks = loads
             .iter()
@@ -845,22 +1075,48 @@ fn map_parts(b: &Bin, show_lma: bool) -> (Vec<Lane>, String, Legend) {
                 } else {
                     mapsvg::RODATA
                 };
-                Block { start: g.vaddr, size: g.memsz, label: format!("LOAD #{}", g.index), sub: g.flags.clone(), fill: f, stroke: st }
+                Block {
+                    start: g.vaddr,
+                    size: g.memsz,
+                    label: format!("LOAD #{}", g.index),
+                    sub: g.flags.clone(),
+                    fill: f,
+                    stroke: st,
+                }
             })
             .collect();
-        lanes.push(Lane { title: "Segments (VMA)".into(), weight: 0.75, blocks: seg_blocks });
+        lanes.push(Lane {
+            title: "Segments (VMA)".into(),
+            weight: 0.75,
+            blocks: seg_blocks,
+        });
     }
-    lanes.push(Lane { title: "Sections".into(), weight: 1.3, blocks: sec_blocks });
+    lanes.push(Lane {
+        title: "Sections".into(),
+        weight: 1.3,
+        blocks: sec_blocks,
+    });
     let lma_blocks: Vec<Block> = secs
         .iter()
         .filter(|s| s.lma != s.addr && s.file_range.is_some())
         .map(|s| {
             let (f, st) = cat_color(s.category);
-            Block { start: s.lma, size: s.size, label: format!("{} (load image)", s.name), sub: format!("→ {}", hex(s.addr)), fill: f, stroke: st }
+            Block {
+                start: s.lma,
+                size: s.size,
+                label: format!("{} (load image)", s.name),
+                sub: format!("→ {}", hex(s.addr)),
+                fill: f,
+                stroke: st,
+            }
         })
         .collect();
     if show_lma && !lma_blocks.is_empty() {
-        lanes.push(Lane { title: "Load copies (LMA ≠ VMA)".into(), weight: 1.0, blocks: lma_blocks });
+        lanes.push(Lane {
+            title: "Load copies (LMA ≠ VMA)".into(),
+            weight: 1.0,
+            blocks: lma_blocks,
+        });
     }
     let t = totals(b);
     let sub = format!(
@@ -872,7 +1128,11 @@ fn map_parts(b: &Bin, show_lma: bool) -> (Vec<Lane>, String, Legend) {
         t["text_h"].as_str().unwrap_or(""),
         t["data_h"].as_str().unwrap_or(""),
         t["bss_h"].as_str().unwrap_or(""),
-        if b.relocatable { " · relocatable: sections laid out back to back" } else { "" }
+        if b.relocatable {
+            " · relocatable: sections laid out back to back"
+        } else {
+            ""
+        }
     );
     let legend: Legend = ["code", "rodata", "data", "bss", "other"]
         .iter()
@@ -896,14 +1156,22 @@ fn map_svg_pair(a: &Bin, b: &Bin, ta: &str, tb: &str) -> (String, String) {
     let (mut lb, sb, gb) = map_parts(b, true);
     let order = ["Segments (VMA)", "Sections", "Load copies (LMA ≠ VMA)"];
     for lanes in [&mut la, &mut lb] {
-        let missing: Vec<&str> = order.iter().copied().filter(|t| !lanes.iter().any(|l| l.title == *t)).collect();
+        let missing: Vec<&str> = order
+            .iter()
+            .copied()
+            .filter(|t| !lanes.iter().any(|l| l.title == *t))
+            .collect();
         for t in missing {
             let weight = match t {
                 "Segments (VMA)" => 0.75,
                 "Sections" => 1.3,
                 _ => 1.0,
             };
-            lanes.push(Lane { title: t.into(), weight, blocks: vec![] });
+            lanes.push(Lane {
+                title: t.into(),
+                weight,
+                blocks: vec![],
+            });
         }
         lanes.sort_by_key(|l| order.iter().position(|t| *t == l.title));
     }
@@ -924,12 +1192,31 @@ fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let (_, b) = parse(&data)?;
     let n = b.sections.iter().filter(|s| s.alloc && s.size > 0).count();
     if n == 0 {
-        return Err(FmtError::Unsupported("no allocated sections to draw".into()));
+        return Err(FmtError::Unsupported(
+            "no allocated sections to draw".into(),
+        ));
     }
-    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("binary");
-    let svg = map_svg(&b, &format!("Memory map: {name}"), arg_bool(args, "show_lma", true));
-    let outputs = write_svg_png(ctx, &format!("{}-memmap", file_stem(path)), &svg, arg_usize(args, "width", 1600)? as u32, None)?;
-    Ok(OpResult { summary: json!({"sections_drawn": n, "segments": b.segments.len(), "size": totals(&b)}), outputs, truncated: false })
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("binary");
+    let svg = map_svg(
+        &b,
+        &format!("Memory map: {name}"),
+        arg_bool(args, "show_lma", true),
+    );
+    let outputs = write_svg_png(
+        ctx,
+        &format!("{}-memmap", file_stem(path)),
+        &svg,
+        arg_usize(args, "width", 1600)? as u32,
+        None,
+    )?;
+    Ok(OpResult {
+        summary: json!({"sections_drawn": n, "segments": b.segments.len(), "size": totals(&b)}),
+        outputs,
+        truncated: false,
+    })
 }
 
 // ---------- convert ----------
@@ -939,7 +1226,10 @@ pub(crate) fn load_image(path: &Path) -> Result<MemImage, FmtError> {
     let data = read_file(path)?;
     let (_, b) = parse(&data)?;
     if b.format != "elf" {
-        return Err(FmtError::Unsupported(format!("memory image export from {} files; only ELF is supported", b.format)));
+        return Err(FmtError::Unsupported(format!(
+            "memory image export from {} files; only ELF is supported",
+            b.format
+        )));
     }
     let mut recs = Vec::new();
     for s in b.sections.iter().filter(|s| s.alloc && s.size > 0) {
@@ -951,23 +1241,35 @@ pub(crate) fn load_image(path: &Path) -> Result<MemImage, FmtError> {
     }
     if recs.is_empty() {
         // No section headers: fall back to PT_LOAD file contents at p_paddr.
-        for g in b.segments.iter().filter(|g| g.ptype == "LOAD" && g.filesz > 0) {
+        for g in b
+            .segments
+            .iter()
+            .filter(|g| g.ptype == "LOAD" && g.filesz > 0)
+        {
             if let Some(bytes) = data.get(g.offset as usize..(g.offset + g.filesz) as usize) {
                 recs.push((g.paddr, bytes.to_vec()));
             }
         }
     }
     let (chunks, overlap) = MemImage::from_records(recs);
-    Ok(MemImage { chunks, start: Some(Start::Linear(b.entry)), overlap_bytes: overlap, ..Default::default() })
+    Ok(MemImage {
+        chunks,
+        start: Some(Start::Linear(b.entry)),
+        overlap_bytes: overlap,
+        ..Default::default()
+    })
 }
 
 fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
     let img = load_image(path)?;
     if img.chunks.is_empty() {
-        return Err(FmtError::Unsupported("no loadable contents (only NOBITS or no allocated sections)".into()));
+        return Err(FmtError::Unsupported(
+            "no loadable contents (only NOBITS or no allocated sections)".into(),
+        ));
     }
     let mut r = crate::hexfmt::write_image(ctx, &img, &file_stem(path), to, args)?;
-    r.summary["source"] = json!("allocated ELF sections with file contents at their load addresses (LMA)");
+    r.summary["source"] =
+        json!("allocated ELF sections with file contents at their load addresses (LMA)");
     Ok(r)
 }
 
@@ -976,7 +1278,11 @@ fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, F
 fn sym_keys(b: &Bin) -> BTreeMap<String, &Sym> {
     let mut m: BTreeMap<String, &Sym> = BTreeMap::new();
     for s in b.symbols.iter().filter(|s| s.section != "*UND*") {
-        let key = if s.global { s.name.clone() } else { format!("{} [{}]", s.name, s.section) };
+        let key = if s.global {
+            s.name.clone()
+        } else {
+            format!("{} [{}]", s.name, s.section)
+        };
         let mut k = key.clone();
         let mut i = 2;
         while m.contains_key(&k) {
@@ -1019,7 +1325,16 @@ fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, FmtEr
             continue;
         }
         let delta = y.unwrap_or(0) as i64 - x.unwrap_or(0) as i64;
-        sec_rows.push((delta, vec![c.into(), n.into(), x.map(|v| v.to_string()).unwrap_or_default(), y.map(|v| v.to_string()).unwrap_or_default(), format!("{delta:+}")]));
+        sec_rows.push((
+            delta,
+            vec![
+                c.into(),
+                n.into(),
+                x.map(|v| v.to_string()).unwrap_or_default(),
+                y.map(|v| v.to_string()).unwrap_or_default(),
+                format!("{delta:+}"),
+            ],
+        ));
     }
     sec_rows.sort_by_key(|r| std::cmp::Reverse(r.0.abs()));
 
@@ -1043,21 +1358,36 @@ fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, FmtEr
         if delta == 0 && c != "same" && x.is_some() && y.is_some() {
             continue;
         }
-        sym_rows.push((delta, vec![
-            c.into(),
-            k.clone(),
-            s.section.clone(),
-            x.map(|v| v.to_string()).unwrap_or_default(),
-            y.map(|v| v.to_string()).unwrap_or_default(),
-            format!("{delta:+}"),
-        ]));
+        sym_rows.push((
+            delta,
+            vec![
+                c.into(),
+                k.clone(),
+                s.section.clone(),
+                x.map(|v| v.to_string()).unwrap_or_default(),
+                y.map(|v| v.to_string()).unwrap_or_default(),
+                format!("{delta:+}"),
+            ],
+        ));
     }
     sym_rows.sort_by(|p, q| q.0.abs().cmp(&p.0.abs()).then(p.1[1].cmp(&q.1[1])));
     let ta = totals(&a);
     let tb = totals(&b);
     let d = |k: &str| tb[k].as_i64().unwrap_or(0) - ta[k].as_i64().unwrap_or(0);
-    let (sec_json, mut outputs, t1) = rows_result(ctx, "section-diff", &["change", "section", "before", "after", "delta"], sec_rows.into_iter().map(|r| r.1).collect(), false)?;
-    let (sym_json, o2, t2) = rows_result(ctx, "symbol-diff", &["change", "symbol", "section", "before", "after", "delta"], sym_rows.into_iter().map(|r| r.1).collect(), false)?;
+    let (sec_json, mut outputs, t1) = rows_result(
+        ctx,
+        "section-diff",
+        &["change", "section", "before", "after", "delta"],
+        sec_rows.into_iter().map(|r| r.1).collect(),
+        false,
+    )?;
+    let (sym_json, o2, t2) = rows_result(
+        ctx,
+        "symbol-diff",
+        &["change", "symbol", "section", "before", "after", "delta"],
+        sym_rows.into_iter().map(|r| r.1).collect(),
+        false,
+    )?;
     outputs.extend(o2);
     let summary = json!({
         "totals": {
@@ -1076,7 +1406,9 @@ fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, FmtEr
         let w = arg_usize(args, "width", 1600)? as u32;
         let na = pa.file_name().and_then(|s| s.to_str()).unwrap_or("before");
         let nb = pb.file_name().and_then(|s| s.to_str()).unwrap_or("after");
-        if a.sections.iter().any(|s| s.alloc && s.size > 0) && b.sections.iter().any(|s| s.alloc && s.size > 0) {
+        if a.sections.iter().any(|s| s.alloc && s.size > 0)
+            && b.sections.iter().any(|s| s.alloc && s.size > 0)
+        {
             let (sa, sb) = map_svg_pair(&a, &b, &format!("Before: {na}"), &format!("After: {nb}"));
             let mut o = write_svg_png(ctx, "memmap-before", &sa, w, Some("before"))?;
             o.extend(write_svg_png(ctx, "memmap-after", &sb, w, Some("after"))?);
@@ -1084,7 +1416,11 @@ fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, FmtEr
             outputs = o;
         }
     }
-    Ok(OpResult { summary, outputs, truncated: t1 || t2 })
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated: t1 || t2,
+    })
 }
 
 // ---------- schema & trait ----------
@@ -1113,20 +1449,24 @@ fn schema(op: Op) -> Value {
             "width": width,
             "show_lma": {"type": "boolean", "default": true, "description": "Add a lane with the flash load copies of sections whose load address differs (e.g. .data)"}
         }}),
-        Op::Convert => json!({"type": "object", "description": "Export allocated sections with contents at their load addresses (objcopy -O ihex/srec/binary).", "properties": {
-            "from": {"type": ["string", "integer"], "description": "Only export bytes at or above this address"},
-            "to": {"type": ["string", "integer"], "description": "Only export bytes below this address"},
-            "record_len": {"type": "integer", "description": "Data bytes per HEX/S-record line"},
-            "fill": {"type": ["string", "integer"], "default": "0xFF", "description": "bin: gap fill byte"},
-            "max_bytes": {"type": "integer", "default": 268435456, "description": "bin: refuse outputs spanning more than this"},
-            "start_address": {"type": ["string", "integer"], "description": "Override the start address record (default: ELF entry)"},
-            "header": {"type": "string", "description": "S0 header text"}
-        }}),
-        Op::Diff => json!({"type": "object", "description": "bloaty-style size diff: section and symbol sizes added, removed, grown or shrunk.", "properties": {
-            "include_unchanged": {"type": "boolean", "default": false, "description": "Also list sections/symbols whose size did not change"},
-            "visual": {"type": "boolean", "default": true, "description": "Write before/after memory-map PNGs"},
-            "width": width
-        }}),
+        Op::Convert => {
+            json!({"type": "object", "description": "Export allocated sections with contents at their load addresses (objcopy -O ihex/srec/binary).", "properties": {
+                "from": {"type": ["string", "integer"], "description": "Only export bytes at or above this address"},
+                "to": {"type": ["string", "integer"], "description": "Only export bytes below this address"},
+                "record_len": {"type": "integer", "description": "Data bytes per HEX/S-record line"},
+                "fill": {"type": ["string", "integer"], "default": "0xFF", "description": "bin: gap fill byte"},
+                "max_bytes": {"type": "integer", "default": 268435456, "description": "bin: refuse outputs spanning more than this"},
+                "start_address": {"type": ["string", "integer"], "description": "Override the start address record (default: ELF entry)"},
+                "header": {"type": "string", "description": "S0 header text"}
+            }})
+        }
+        Op::Diff => {
+            json!({"type": "object", "description": "bloaty-style size diff: section and symbol sizes added, removed, grown or shrunk.", "properties": {
+                "include_unchanged": {"type": "boolean", "default": false, "description": "Also list sections/symbols whose size did not change"},
+                "visual": {"type": "boolean", "default": true, "description": "Write before/after memory-map PNGs"},
+                "width": width
+            }})
+        }
         Op::Edit => json!({"type": "object"}),
     }
 }
@@ -1138,14 +1478,28 @@ impl Format for ElfFormat {
     fn sniff(&self, path: &Path, head: &[u8]) -> u8 {
         if head.starts_with(b"\x7fELF") {
             // Shared objects and PIE executables (ET_DYN) are desktop programs: `binary` scores them higher.
-            let et = head.get(16..18).map(|t| if head.get(5) == Some(&2) { u16::from_be_bytes([t[0], t[1]]) } else { u16::from_le_bytes([t[0], t[1]]) });
+            let et = head.get(16..18).map(|t| {
+                if head.get(5) == Some(&2) {
+                    u16::from_be_bytes([t[0], t[1]])
+                } else {
+                    u16::from_le_bytes([t[0], t[1]])
+                }
+            });
             return if et == Some(3) { 90 } else { 100 };
         }
-        let m = head.get(..4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(0);
+        let m = head
+            .get(..4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .unwrap_or(0);
         if matches!(m, 0xfeed_face | 0xfeed_facf | 0xcefa_edfe | 0xcffa_edfe) {
             return 90;
         }
-        if head.starts_with(b"MZ") && matches!(crate::lower_ext(path).as_str(), "exe" | "dll" | "efi" | "sys") {
+        if head.starts_with(b"MZ")
+            && matches!(
+                crate::lower_ext(path).as_str(),
+                "exe" | "dll" | "efi" | "sys"
+            )
+        {
             return 80;
         }
         0
@@ -1162,7 +1516,13 @@ impl Format for ElfFormat {
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         render(ctx, path, args)
     }
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         convert(ctx, path, to, args)
     }
     fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {

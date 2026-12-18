@@ -150,7 +150,10 @@ mod tests {
         assert!(engine_unit.contains("Nice=5") && engine_unit.contains("CPUWeight=50"));
 
         let xvnc_init = heredoc(TEMPLATE, "/etc/systemd/system/theuth-xvnc.service");
-        assert_eq!(xvnc_init, heredoc(REPAIR_SH, "\"$tmpdir/theuth-xvnc.service\""));
+        assert_eq!(
+            xvnc_init,
+            heredoc(REPAIR_SH, "\"$tmpdir/theuth-xvnc.service\"")
+        );
         assert!(xvnc_init.contains("Nice=-5") && xvnc_init.contains("CPUWeight=200"));
 
         assert_eq!(
@@ -169,7 +172,10 @@ mod tests {
             TEMPLATE,
             "/etc/systemd/system/theuth-engine.service.d/10-priority.conf",
         );
-        assert_eq!(prio_init, heredoc(REPAIR_SH, "\"$tmpdir/10-priority.conf\""));
+        assert_eq!(
+            prio_init,
+            heredoc(REPAIR_SH, "\"$tmpdir/10-priority.conf\"")
+        );
         assert!(prio_init.contains("Nice=5") && prio_init.contains("CPUWeight=50"));
         assert!(
             REPAIR_SH.contains("$((vcpus * 75))%")

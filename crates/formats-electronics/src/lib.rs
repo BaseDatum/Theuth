@@ -26,7 +26,9 @@ pub fn register(reg: &mut Registry) {
 }
 
 pub(crate) fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
-    args.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
 }
 
 pub(crate) fn arg_bool(args: &Value, key: &str, default: bool) -> bool {
@@ -34,20 +36,35 @@ pub(crate) fn arg_bool(args: &Value, key: &str, default: bool) -> bool {
 }
 
 pub(crate) fn arg_u32(args: &Value, key: &str, default: u32) -> u32 {
-    args.get(key).and_then(Value::as_u64).map(|v| v.clamp(64, 8192) as u32).unwrap_or(default)
+    args.get(key)
+        .and_then(Value::as_u64)
+        .map(|v| v.clamp(64, 8192) as u32)
+        .unwrap_or(default)
 }
 
 /// A string-list argument given as a JSON array or a comma-separated string.
 pub(crate) fn arg_list(args: &Value, key: &str) -> Option<Vec<String>> {
     match args.get(key)? {
-        Value::Array(a) => Some(a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()),
-        Value::String(s) => Some(s.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()),
+        Value::Array(a) => Some(
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+        ),
+        Value::String(s) => Some(
+            s.split(',')
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty())
+                .collect(),
+        ),
         _ => None,
     }
 }
 
 pub(crate) fn file_stem(path: &Path) -> String {
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or("out").to_string()
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("out")
+        .to_string()
 }
 
 pub(crate) fn read_text(path: &Path) -> Result<String, FmtError> {
@@ -77,7 +94,12 @@ pub(crate) fn write_svg_png(
 }
 
 /// Write a CSV and return its output.
-pub(crate) fn write_csv(ctx: &Ctx, stem: &str, headers: &[&str], rows: &[Vec<String>]) -> Result<Output, FmtError> {
+pub(crate) fn write_csv(
+    ctx: &Ctx,
+    stem: &str,
+    headers: &[&str],
+    rows: &[Vec<String>],
+) -> Result<Output, FmtError> {
     let p = ctx.out_path(stem, "csv");
     let h: Vec<String> = headers.iter().map(|s| s.to_string()).collect();
     formats::table::write_csv(&h, rows, &p)?;
@@ -87,7 +109,10 @@ pub(crate) fn write_csv(ctx: &Ctx, stem: &str, headers: &[&str], rows: &[Vec<Str
 /// Write pretty JSON and return its output.
 pub(crate) fn write_json(ctx: &Ctx, stem: &str, v: &Value) -> Result<Output, FmtError> {
     let p = ctx.out_path(stem, "json");
-    std::fs::write(&p, serde_json::to_vec_pretty(v).map_err(|e| FmtError::Other(e.to_string()))?)?;
+    std::fs::write(
+        &p,
+        serde_json::to_vec_pretty(v).map_err(|e| FmtError::Other(e.to_string()))?,
+    )?;
     Ok(Output::file(p))
 }
 
@@ -113,7 +138,11 @@ pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
         let i = s.find(|c: char| c.is_ascii_digit()).unwrap_or(s.len());
         let (p, n) = s.split_at(i);
         let digits: String = n.chars().take_while(char::is_ascii_digit).collect();
-        (p.to_string(), digits.parse::<u64>().unwrap_or(0), n[digits.len()..].to_string())
+        (
+            p.to_string(),
+            digits.parse::<u64>().unwrap_or(0),
+            n[digits.len()..].to_string(),
+        )
     };
     split(a).cmp(&split(b)).then_with(|| a.cmp(b))
 }
@@ -127,12 +156,19 @@ pub(crate) fn r4(v: f64) -> f64 {
 pub(crate) fn f(v: f64) -> String {
     let s = format!("{:.4}", v);
     let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" { "0".into() } else { s.to_string() }
+    if s == "-0" {
+        "0".into()
+    } else {
+        s.to_string()
+    }
 }
 
 /// Escape text for XML.
 pub(crate) fn xml(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// SVG arc path segment ("A ...") from `start` through `mid` to `end` (any orientation). Returns None when the points are
@@ -150,7 +186,15 @@ pub(crate) fn arc3_svg(start: (f64, f64), mid: (f64, f64), end: (f64, f64)) -> O
     let span = if pos { norm(a1 - a0) } else { norm(a0 - a1) };
     let large = if span > std::f64::consts::PI { 1 } else { 0 };
     let sweep = if pos { 1 } else { 0 };
-    Some(format!("A {} {} 0 {} {} {} {}", f(r), f(r), large, sweep, f(end.0), f(end.1)))
+    Some(format!(
+        "A {} {} 0 {} {} {} {}",
+        f(r),
+        f(r),
+        large,
+        sweep,
+        f(end.0),
+        f(end.1)
+    ))
 }
 
 /// Circle through three points: (center, radius).
@@ -175,7 +219,11 @@ pub(crate) fn arc3_len(start: (f64, f64), mid: (f64, f64), end: (f64, f64)) -> f
     let tau = std::f64::consts::TAU;
     let norm = |x: f64| ((x % tau) + tau) % tau;
     let (a0, am, a1) = (ang(start), ang(mid), ang(end));
-    let span = if norm(am - a0) < norm(a1 - a0) { norm(a1 - a0) } else { norm(a0 - a1) };
+    let span = if norm(am - a0) < norm(a1 - a0) {
+        norm(a1 - a0)
+    } else {
+        norm(a0 - a1)
+    };
     r * span
 }
 

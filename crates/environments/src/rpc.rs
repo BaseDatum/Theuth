@@ -230,7 +230,11 @@ impl EnvironmentsApiServer for Server {
         service().await?.get(&name).map_err(rpc_err)
     }
 
-    async fn put_environment(&self, ext: &Extensions, mut env: Environment) -> RpcResult<Environment> {
+    async fn put_environment(
+        &self,
+        ext: &Extensions,
+        mut env: Environment,
+    ) -> RpcResult<Environment> {
         rpc_core::owner(ext)?;
         if let Err(msg) = validate_environment_logins(&env) {
             return Err(rpc_err(StoreError::Invalid(msg)));
@@ -511,8 +515,8 @@ async fn run_environment_login_on(
     }
 
     let target_session = session.unwrap_or(SessionId(Uuid::nil()));
-    let engine_is_headless = crate::login::is_engine_headless()
-        || ext.get::<agent::rpc_forward::Forwarded>().is_some();
+    let engine_is_headless =
+        crate::login::is_engine_headless() || ext.get::<agent::rpc_forward::Forwarded>().is_some();
 
     let mut temp_dir_guard = None;
     let overlay_env = match tools::spawn_wrap::fetch_session_overlay(target_session).await {
@@ -617,11 +621,7 @@ mod tests {
     fn make_service(tmp: &std::path::Path) -> Arc<EnvironmentsService> {
         let rt = Runtime::new(Default::default(), tmp.to_path_buf());
         let store = EnvStore::open(tmp.join(ENVIRONMENTS_DIR)).unwrap();
-        Arc::new(EnvironmentsService::new(
-            store,
-            rt,
-            tmp.join("runtime"),
-        ))
+        Arc::new(EnvironmentsService::new(store, rt, tmp.join("runtime")))
     }
 
     fn login_env(name: &str, cmd: &str, check: &str) -> Environment {
@@ -730,7 +730,10 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(!marker.exists(), "B8: draft login command/check must NEVER execute");
+        assert!(
+            !marker.exists(),
+            "B8: draft login command/check must NEVER execute"
+        );
 
         // 3. Approved env with a newer draft on disk runs ONLY the approved snapshot's commands.
         let approved_env = login_env("approved-login", "echo approved-cmd", "echo approved-check");
@@ -753,7 +756,10 @@ mod tests {
             .await
             .unwrap();
         assert!(ran.output_tail.contains("approved-cmd"));
-        assert!(!marker.exists(), "B8: newer draft login command/check must NEVER execute");
+        assert!(
+            !marker.exists(),
+            "B8: newer draft login command/check must NEVER execute"
+        );
     }
 
     #[tokio::test]

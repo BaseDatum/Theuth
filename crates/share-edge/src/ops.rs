@@ -61,7 +61,10 @@ fn push(q: &Mutex<VecDeque<u64>>, now_ms: u64) {
 }
 
 fn trim(q: &mut VecDeque<u64>, now_ms: u64) {
-    while q.front().is_some_and(|t| now_ms.saturating_sub(*t) >= MINUTE_MS) {
+    while q
+        .front()
+        .is_some_and(|t| now_ms.saturating_sub(*t) >= MINUTE_MS)
+    {
         q.pop_front();
     }
 }
@@ -139,7 +142,11 @@ impl Ops {
 }
 
 fn cond(kind: BrakeKind, holds: bool, detail: Option<String>) -> BrakeCondition {
-    BrakeCondition { kind, holds, detail }
+    BrakeCondition {
+        kind,
+        holds,
+        detail,
+    }
 }
 
 /// Which §9.5 conditions hold at `now_ms`. Search Console and Safe Browsing are watched outside the edge
@@ -193,7 +200,11 @@ pub async fn brake_status(edge: &Edge, now_ms: u64) -> anyhow::Result<BrakeStatu
     conds.push(cond(
         BrakeKind::QueueEta,
         eta_max > 0 && eta > eta_max,
-        Some(format!("longest queue ETA {}h (brake above {}h)", eta / 3600, b.queue_eta_hours)),
+        Some(format!(
+            "longest queue ETA {}h (brake above {}h)",
+            eta / 3600,
+            b.queue_eta_hours
+        )),
     ));
     let week_empty: Vec<_> = empty
         .iter()
@@ -211,7 +222,11 @@ pub async fn brake_status(edge: &Edge, now_ms: u64) -> anyhow::Result<BrakeStatu
         }),
     ));
     for k in [BrakeKind::SearchConsole, BrakeKind::SafeBrowsing] {
-        conds.push(cond(k, false, Some("watched outside the edge; not reported here".into())));
+        conds.push(cond(
+            k,
+            false,
+            Some("watched outside the edge; not reported here".into()),
+        ));
     }
     let refusals = edge.ops.refusals_per_min(now_ms);
     let meshes = edge.ops.meshes_per_min(now_ms);
@@ -252,7 +267,12 @@ pub fn pulled(edge: &Edge) -> Option<(u64, Vec<BrakeKind>)> {
 pub async fn brake_tick(edge: &Edge, now_ms: u64) -> anyhow::Result<BrakeStatus> {
     let mut st = brake_status(edge, now_ms).await?;
     if st.pull && edge.live().brake.auto && edge.admission() == Admission::Open {
-        let kinds: Vec<BrakeKind> = st.conditions.iter().filter(|c| c.holds).map(|c| c.kind).collect();
+        let kinds: Vec<BrakeKind> = st
+            .conditions
+            .iter()
+            .filter(|c| c.holds)
+            .map(|c| c.kind)
+            .collect();
         *edge.admission.write().expect("admission lock") = Admission::Invite;
         tracing::warn!(?kinds, "brake: admission open → invite");
         let args = serde_json::json!({ "mode": "invite", "kinds": kinds }).to_string();
@@ -288,16 +308,36 @@ pub async fn render(edge: &Edge, now_ms: u64) -> String {
     g(
         &mut m,
         "conns",
-        (edge.cfg.limits.global_conns as usize).saturating_sub(edge.visitors.available_permits()) as u64,
+        (edge.cfg.limits.global_conns as usize).saturating_sub(edge.visitors.available_permits())
+            as u64,
     );
-    g(&mut m, "conn_log_dropped_total", edge.conn_log.dropped.load(Ordering::Relaxed));
-    let _ = writeln!(m, "share_edge_bytes_total{{dir=\"in\"}} {}", edge.ops.bytes.inbound.load(Ordering::Relaxed));
-    let _ = writeln!(m, "share_edge_bytes_total{{dir=\"out\"}} {}", edge.ops.bytes.outbound.load(Ordering::Relaxed));
-    g(&mut m, "egress_month_bytes", edge.meter.month_bytes.load(Ordering::Relaxed));
+    g(
+        &mut m,
+        "conn_log_dropped_total",
+        edge.conn_log.dropped.load(Ordering::Relaxed),
+    );
+    let _ = writeln!(
+        m,
+        "share_edge_bytes_total{{dir=\"in\"}} {}",
+        edge.ops.bytes.inbound.load(Ordering::Relaxed)
+    );
+    let _ = writeln!(
+        m,
+        "share_edge_bytes_total{{dir=\"out\"}} {}",
+        edge.ops.bytes.outbound.load(Ordering::Relaxed)
+    );
+    g(
+        &mut m,
+        "egress_month_bytes",
+        edge.meter.month_bytes.load(Ordering::Relaxed),
+    );
     let throttled = edge.meter.throttled.load(Ordering::Relaxed);
     g(&mut m, "throttle_engaged", u64::from(throttled));
     let throttled_tunnels = if throttled {
-        edge.tunnels.iter().filter(|t| !t.invited.load(Ordering::Relaxed) && t.mesh().is_some()).count()
+        edge.tunnels
+            .iter()
+            .filter(|t| !t.invited.load(Ordering::Relaxed) && t.mesh().is_some())
+            .count()
     } else {
         0
     };
@@ -315,15 +355,26 @@ pub async fn render(edge: &Edge, now_ms: u64) -> String {
             for class in ["invited", "open"] {
                 let depth = jobs.iter().filter(|j| j.class == class).count();
                 let _ = writeln!(m, "share_edge_queue_depth{{class=\"{class}\"}} {depth}");
-                if let Ok(t) = edge.store.bucket_tokens(&crate::queue::bucket(edge, ca, class), now_ms).await {
+                if let Ok(t) = edge
+                    .store
+                    .bucket_tokens(&crate::queue::bucket(edge, ca, class), now_ms)
+                    .await
+                {
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                     let whole = t.max(0.0).floor() as u64;
-                    let _ = writeln!(m, "share_edge_slots_left{{ca=\"{ca}\",class=\"{class}\"}} {whole}");
+                    let _ = writeln!(
+                        m,
+                        "share_edge_slots_left{{ca=\"{ca}\",class=\"{class}\"}} {whole}"
+                    );
                 }
             }
         }
     }
-    g(&mut m, "cert_job_failures_total", edge.ops.cert_failures.load(Ordering::Relaxed));
+    g(
+        &mut m,
+        "cert_job_failures_total",
+        edge.ops.cert_failures.load(Ordering::Relaxed),
+    );
     let mut refusals: Vec<(String, u64)> = edge
         .ops
         .refusals
@@ -333,17 +384,34 @@ pub async fn render(edge: &Edge, now_ms: u64) -> String {
     refusals.sort();
     for (k, v) in refusals {
         let mut p = k.splitn(3, '/');
-        let (code, scope, limit) = (p.next().unwrap_or(""), p.next().unwrap_or(""), p.next().unwrap_or(""));
+        let (code, scope, limit) = (
+            p.next().unwrap_or(""),
+            p.next().unwrap_or(""),
+            p.next().unwrap_or(""),
+        );
         let _ = writeln!(
             m,
             "share_edge_refusals_total{{code=\"{code}\",scope=\"{scope}\",limit=\"{limit}\"}} {v}"
         );
     }
-    g(&mut m, "refusals_per_min", u64::from(edge.ops.refusals_per_min(now_ms)));
-    g(&mut m, "new_meshes_per_min", u64::from(edge.ops.meshes_per_min(now_ms)));
+    g(
+        &mut m,
+        "refusals_per_min",
+        u64::from(edge.ops.refusals_per_min(now_ms)),
+    );
+    g(
+        &mut m,
+        "new_meshes_per_min",
+        u64::from(edge.ops.meshes_per_min(now_ms)),
+    );
     let adm = edge.admission();
     for a in [Admission::Open, Admission::Invite, Admission::Closed] {
-        let _ = writeln!(m, "share_edge_admission{{mode=\"{}\"}} {}", label(Some(a)), u64::from(a == adm));
+        let _ = writeln!(
+            m,
+            "share_edge_admission{{mode=\"{}\"}} {}",
+            label(Some(a)),
+            u64::from(a == adm)
+        );
     }
     g(&mut m, "brake_pulled", u64::from(pulled(edge).is_some()));
     if let Some(k) = edge.k8s.get() {
@@ -361,15 +429,23 @@ mod tests {
     fn windows_slide_and_limit_refusals_only_count() {
         let o = Ops::default();
         let t0 = 1_000_000;
-        o.refused(&ErrorBody::limited(ErrorCode::NetworkQuota, LimitScope::Net, LimitKind::Meshes), t0);
+        o.refused(
+            &ErrorBody::limited(ErrorCode::NetworkQuota, LimitScope::Net, LimitKind::Meshes),
+            t0,
+        );
         o.refused(&ErrorBody::new(ErrorCode::Banned), t0);
-        o.refused(&ErrorBody::limited(ErrorCode::Paced, LimitScope::Global, LimitKind::Names), t0 + 30_000);
+        o.refused(
+            &ErrorBody::limited(ErrorCode::Paced, LimitScope::Global, LimitKind::Names),
+            t0 + 30_000,
+        );
         assert_eq!(o.refusals_per_min(t0 + 30_000), 2);
         assert_eq!(o.refusals_per_min(t0 + 60_000), 1);
         assert_eq!(o.refusals_per_min(t0 + 90_000), 0);
         assert_eq!(o.refusals.len(), 2);
         assert_eq!(
-            o.refusals.get("network_quota/net/meshes").map(|v| v.load(Ordering::Relaxed)),
+            o.refusals
+                .get("network_quota/net/meshes")
+                .map(|v| v.load(Ordering::Relaxed)),
             Some(1)
         );
         o.new_mesh(t0);

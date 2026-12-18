@@ -74,15 +74,16 @@ pub fn host_of_url(raw: &str) -> Option<String> {
         return None;
     }
     if let Ok(u) = reqwest::Url::parse(trimmed) {
-        return u.host_str().filter(|h| !h.is_empty()).map(|host| match u.port() {
-            Some(port) => format!("{host}:{port}"),
-            None => host.to_owned(),
-        });
+        return u
+            .host_str()
+            .filter(|h| !h.is_empty())
+            .map(|host| match u.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_owned(),
+            });
     }
     // Fallback for bare host or host/path?query without scheme.
-    let without_scheme = trimmed
-        .split_once("://")
-        .map_or(trimmed, |(_, rest)| rest);
+    let without_scheme = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
     let authority = without_scheme
         .split(['/', '?', '#'])
         .next()
@@ -298,7 +299,9 @@ mod tests {
     #[test]
     fn host_of_url_strips_query_path_userinfo_and_fragment() {
         assert_eq!(
-            host_of_url("https://user:pass@cdn.higgsfield.ai/out/v1.mp4?X-Amz-Signature=secret#frag"),
+            host_of_url(
+                "https://user:pass@cdn.higgsfield.ai/out/v1.mp4?X-Amz-Signature=secret#frag"
+            ),
             Some("cdn.higgsfield.ai".into())
         );
         assert_eq!(

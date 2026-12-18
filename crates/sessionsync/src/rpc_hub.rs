@@ -1,18 +1,18 @@
 use crate as sessionsync;
 use agent::rpc_forward as forward;
-use std::path::Path;
+use agent::rpc_session_state::RpcSessionTrackExt;
+use agent::rpc_support::RpcServerExt;
 use agent::{Agents, CreateSession, CreateSessionOptions, SessionOpen};
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
+use rpc_core::{Server, ask, failed, peer};
 use runtime::SessionId;
-use sessionsync::types::{SessionOrphan, SessionOwner};
-use tools::Retention;
-use rpc_core::{ask, failed, peer, Server};
-use sessionsync::rpc_support::RpcSessionMoveExt;
-use agent::rpc_support::RpcServerExt;
-use agent::rpc_session_state::RpcSessionTrackExt;
 use sessionsync::rpc_session_state::RpcSessionWaitExt;
+use sessionsync::rpc_support::RpcSessionMoveExt;
+use sessionsync::types::{SessionOrphan, SessionOwner};
+use std::path::Path;
+use tools::Retention;
 
 /// Hub RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "sessionsync", descriptors = rpc_descriptors, audience = "owner")]
@@ -42,7 +42,6 @@ pub trait SessionsyncHubApi {
 
 #[async_trait]
 impl SessionsyncHubApiServer for Server {
-
     async fn session_move(
         &self,
         ext: &Extensions,

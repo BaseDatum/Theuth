@@ -83,7 +83,9 @@ impl Tool for NetListsTool {
 }
 
 fn age(fetched_ms: Option<i64>) -> String {
-    let Some(t) = fetched_ms else { return "never".into() };
+    let Some(t) = fetched_ms else {
+        return "never".into();
+    };
     let s = (chrono::Utc::now().timestamp_millis() - t).max(0) / 1000;
     match s {
         0..60 => format!("{s}s"),
@@ -123,7 +125,14 @@ fn geo_line(u: &GeoUpdate) -> String {
 
 fn lists_table(views: &[ListView]) -> serde_json::Value {
     cards::table(
-        &["list", "enabled", "entries", "age", "licence", "attribution"],
+        &[
+            "list",
+            "enabled",
+            "entries",
+            "age",
+            "licence",
+            "attribution",
+        ],
         views.iter().map(|v| {
             vec![
                 v.id.clone(),
@@ -139,7 +148,10 @@ fn lists_table(views: &[ListView]) -> serde_json::Value {
 
 /// The body of `net_lists` over `en`.
 pub async fn run_lists(en: &Arc<Enricher>, a: &NetListsArgs) -> ToolOutput {
-    let report = SourceReport { sources: vec!["netmon_lists".into()], blind_spots: vec![] };
+    let report = SourceReport {
+        sources: vec!["netmon_lists".into()],
+        blind_spots: vec![],
+    };
     let list = a.list.as_deref().map(str::trim).filter(|s| !s.is_empty());
     match a.action {
         ListsAction::List => render_list(en, Vec::new(), Vec::new(), &report),
@@ -155,14 +167,21 @@ pub async fn run_lists(en: &Arc<Enricher>, a: &NetListsArgs) -> ToolOutput {
             if let Err(e) = en.lists().set_enabled(id, on).await {
                 return super::unavailable(&e, None, json!({"list": id}));
             }
-            let updates = if on { en.lists().update(Some(id), false).await } else { Vec::new() };
+            let updates = if on {
+                en.lists().update(Some(id), false).await
+            } else {
+                Vec::new()
+            };
             render_list(en, updates, Vec::new(), &report)
         }
         ListsAction::Update => {
             let (updates, geo) = match list {
                 Some(GEO) => (Vec::new(), en.geo().update(true).await),
                 Some(id) => (en.lists().update(Some(id), true).await, Vec::new()),
-                None => (en.lists().update(None, true).await, en.geo().update(false).await),
+                None => (
+                    en.lists().update(None, true).await,
+                    en.geo().update(false).await,
+                ),
             };
             render_list(en, updates, geo, &report)
         }
@@ -208,7 +227,10 @@ fn render_list(
             v.attribution
         );
         if v.keyed && v.has_key != Some(true) {
-            l.push_str(&format!(" · needs your key in the vault as {}", v.key_secret.as_deref().unwrap_or("?")));
+            l.push_str(&format!(
+                " · needs your key in the vault as {}",
+                v.key_secret.as_deref().unwrap_or("?")
+            ));
         }
         if let Some(n) = &v.note {
             l.push_str(&format!(" · {n}"));
@@ -218,14 +240,25 @@ fn render_list(
         }
         lines.push(l);
     }
-    let dbs: Vec<String> =
-        geo.databases.iter().map(|d| format!("{:?} {} ({})", d.edition, d.version, d.file).to_lowercase()).collect();
+    let dbs: Vec<String> = geo
+        .databases
+        .iter()
+        .map(|d| format!("{:?} {} ({})", d.edition, d.version, d.file).to_lowercase())
+        .collect();
     lines.push(format!(
         "Geo databases: {} — {} ({}){}",
-        if dbs.is_empty() { "none downloaded yet".to_owned() } else { dbs.join(", ") },
+        if dbs.is_empty() {
+            "none downloaded yet".to_owned()
+        } else {
+            dbs.join(", ")
+        },
         geo.attribution,
         geo.licence,
-        if geo.downloading { "; downloading now" } else { "" }
+        if geo.downloading {
+            "; downloading now"
+        } else {
+            ""
+        }
     ));
 
     let mut parts = vec![lists_table(&views)];
@@ -250,14 +283,32 @@ fn render_list(
                     String::new(),
                 ]
             }));
-        parts.insert(0, cards::table(&["updated", "status", "entries", "added", "removed"], rows.collect::<Vec<_>>()));
+        parts.insert(
+            0,
+            cards::table(
+                &["updated", "status", "entries", "added", "removed"],
+                rows.collect::<Vec<_>>(),
+            ),
+        );
     }
     for u in updates.iter().filter(|u| u.error.is_some()).take(4) {
-        let tone = if u.status == "needs_key" { Tone::Warning } else { Tone::Error };
-        parts.push(cards::alert(tone, &u.id, u.error.as_deref().unwrap_or_default()));
+        let tone = if u.status == "needs_key" {
+            Tone::Warning
+        } else {
+            Tone::Error
+        };
+        parts.push(cards::alert(
+            tone,
+            &u.id,
+            u.error.as_deref().unwrap_or_default(),
+        ));
     }
     for g in geo_updates.iter().filter(|g| g.error.is_some()) {
-        parts.push(cards::alert(Tone::Error, "geo database", g.error.as_deref().unwrap_or_default()));
+        parts.push(cards::alert(
+            Tone::Error,
+            "geo database",
+            g.error.as_deref().unwrap_or_default(),
+        ));
     }
     parts.push(json!({"type": "Text", "props": {"text": format!("{} ({})", geo.attribution, geo.licence)}}));
     let card = cards::card("Network lists", parts);
@@ -282,7 +333,11 @@ mod tests {
     use super::*;
 
     fn args(action: ListsAction, list: Option<&str>) -> NetListsArgs {
-        NetListsArgs { action, list: list.map(str::to_owned), ..NetListsArgs::default() }
+        NetListsArgs {
+            action,
+            list: list.map(str::to_owned),
+            ..NetListsArgs::default()
+        }
     }
 
     #[tokio::test]
@@ -291,14 +346,40 @@ mod tests {
         let en = Arc::new(crate::enrich::tests::fixture(dir.path()));
         let out = run_lists(&en, &args(ListsAction::List, None)).await;
         let v = out.structured.unwrap();
-        let ids: Vec<&str> = v["lists"].as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap()).collect();
-        for id in ["feodo", "sslbl", "hagezi-tif", "doh", "stevenblack", "spamhaus-drop", "urlhaus", "threatfox"] {
+        let ids: Vec<&str> = v["lists"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["id"].as_str().unwrap())
+            .collect();
+        for id in [
+            "feodo",
+            "sslbl",
+            "hagezi-tif",
+            "doh",
+            "stevenblack",
+            "spamhaus-drop",
+            "urlhaus",
+            "threatfox",
+        ] {
             assert!(ids.contains(&id), "{id} missing: {ids:?}");
         }
         assert!(out.content.contains("feodo · on · 2"), "{}", out.content);
-        assert!(out.content.contains("netmon.urlhaus.key"), "{}", out.content);
-        assert!(out.content.contains("IP geolocation by DB-IP.com"), "{}", out.content);
-        assert!(surface::parse(&v["card"].to_string()).is_ok(), "{}", v["card"]);
+        assert!(
+            out.content.contains("netmon.urlhaus.key"),
+            "{}",
+            out.content
+        );
+        assert!(
+            out.content.contains("IP geolocation by DB-IP.com"),
+            "{}",
+            out.content
+        );
+        assert!(
+            surface::parse(&v["card"].to_string()).is_ok(),
+            "{}",
+            v["card"]
+        );
 
         let out = run_lists(&en, &args(ListsAction::Disable, Some("feodo"))).await;
         assert!(out.content.contains("feodo · off"), "{}", out.content);
@@ -311,7 +392,12 @@ mod tests {
         let out = run_lists(&en, &args(ListsAction::Enable, Some("threatfox"))).await;
         let v = out.structured.unwrap();
         assert_eq!(v["updates"][0]["status"], "needs_key");
-        assert!(v["key_hints"][0].as_str().unwrap().contains("secret_request"));
+        assert!(
+            v["key_hints"][0]
+                .as_str()
+                .unwrap()
+                .contains("secret_request")
+        );
         assert!(surface::parse(&v["card"].to_string()).is_ok());
 
         let file = dir.path().join("mine.txt");
@@ -325,7 +411,15 @@ mod tests {
             },
         )
         .await;
-        assert!(out.content.contains("user:mine: updated, 2 entries (+2 / -0)"), "{}", out.content);
-        assert_eq!(en.lists().match_domain("x.phish.example")[0].list, "user:mine");
+        assert!(
+            out.content
+                .contains("user:mine: updated, 2 entries (+2 / -0)"),
+            "{}",
+            out.content
+        );
+        assert_eq!(
+            en.lists().match_domain("x.phish.example")[0].list,
+            "user:mine"
+        );
     }
 }

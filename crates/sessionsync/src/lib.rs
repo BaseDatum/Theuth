@@ -19,27 +19,28 @@ use replica::{ALPN_SESSIONS, PeerEvent, PeerId, Transport};
 use runtime::Runtime;
 use serde::{Deserialize, Serialize};
 
-/// Sessions RPC methods and typed clients.
-pub mod rpc_sessions;
 /// Hub RPC methods and typed clients.
 pub mod rpc_hub;
+/// Sessions RPC methods and typed clients.
+pub mod rpc_sessions;
 
 /// Assemble this plugin's RPC methods.
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
     rpc_core::merge_described([
         rpc_sessions::rpc_module(server.clone()),
         rpc_hub::rpc_module(server),
-    ]).expect("sessionsync RPC composition")
+    ])
+    .expect("sessionsync RPC composition")
 }
 
-pub mod rpc_session_state;
-/// Provider-owned RPC extension contracts.
-pub mod rpc_support;
 pub mod apply;
 pub mod config;
 pub mod events;
 pub mod owner;
 pub mod prune;
+pub mod rpc_session_state;
+/// Provider-owned RPC extension contracts.
+pub mod rpc_support;
 pub mod ship;
 pub mod snapshot;
 pub mod sync;

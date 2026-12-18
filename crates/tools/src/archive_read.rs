@@ -28,13 +28,20 @@ pub(crate) enum Shown {
 }
 
 fn limits(deadline: Duration) -> archives::Limits {
-    archives::Limits { deadline: Some(Instant::now() + deadline), ..archives::Limits::default() }
+    archives::Limits {
+        deadline: Some(Instant::now() + deadline),
+        ..archives::Limits::default()
+    }
 }
 
 /// `read_file`'s view of `bytes` when they are an archive or a compressed
 /// stream; `None` for anything else. `name` is the shown path (extension
 /// hints); `cache_dir` is where rendered-document images go.
-pub(crate) async fn read(bytes: &[u8], name: &str, cache_dir: &Path) -> Option<anyhow::Result<Shown>> {
+pub(crate) async fn read(
+    bytes: &[u8],
+    name: &str,
+    cache_dir: &Path,
+) -> Option<anyhow::Result<Shown>> {
     let head = &bytes[..bytes.len().min(archives::HEAD_BYTES)];
     let detected = archives::detect(head, name)?;
     // Office/ODF/EPUB are zips too: documents keep their Markdown rendering.
@@ -45,16 +52,28 @@ pub(crate) async fn read(bytes: &[u8], name: &str, cache_dir: &Path) -> Option<a
         // A container that does not list (truncated, corrupt) is left to the binary guard: type guess and hex head.
         archives::Detected::Container(kind) if kind.listable() => {
             let mut cur = std::io::Cursor::new(bytes);
-            archives::list(&mut cur, kind, archives::MAX_ENTRIES, &limits(READ_DEADLINE))
-                .ok()
-                .map(|l| Ok(Shown::Text(None, render_listing(&l))))
+            archives::list(
+                &mut cur,
+                kind,
+                archives::MAX_ENTRIES,
+                &limits(READ_DEADLINE),
+            )
+            .ok()
+            .map(|l| Ok(Shown::Text(None, render_listing(&l))))
         }
-        archives::Detected::Container(kind) => Some(Ok(Shown::Text(None, listing_text(bytes, kind, name)))),
+        archives::Detected::Container(kind) => {
+            Some(Ok(Shown::Text(None, listing_text(bytes, kind, name))))
+        }
         archives::Detected::Stream(codec) => Some(read_stream(bytes, codec, name, cache_dir).await),
     }
 }
 
-async fn read_stream(bytes: &[u8], codec: archives::Codec, name: &str, cache_dir: &Path) -> anyhow::Result<Shown> {
+async fn read_stream(
+    bytes: &[u8],
+    codec: archives::Codec,
+    name: &str,
+    cache_dir: &Path,
+) -> anyhow::Result<Shown> {
     let owned = bytes.to_vec();
     let decoded = tokio::task::spawn_blocking(move || {
         archives::decompress(
@@ -87,14 +106,20 @@ async fn read_stream(bytes: &[u8], codec: archives::Codec, name: &str, cache_dir
     let text = match archives::detect(head, &inner_name) {
         Some(archives::Detected::Container(kind)) => listing_text(&inner, kind, &inner_name),
         Some(archives::Detected::Stream(c)) => {
-            format!("{inner_name}: the decompressed data is itself a {} stream; not decompressed again", c.name())
+            format!(
+                "{inner_name}: the decompressed data is itself a {} stream; not decompressed again",
+                c.name()
+            )
         }
-        None if crate::doc::detect(&inner, Some(Path::new(&inner_name))).is_none() && crate::fs::looks_binary(&inner) => {
+        None if crate::doc::detect(&inner, Some(Path::new(&inner_name))).is_none()
+            && crate::fs::looks_binary(&inner) =>
+        {
             crate::fs::binary_head(&inner)
         }
         None => {
             let kind = crate::doc::detect(&inner, Some(Path::new(&inner_name)));
-            let (doc_note, text) = crate::fs::text_of_detected(inner, &inner_name, kind, cache_dir).await?;
+            let (doc_note, text) =
+                crate::fs::text_of_detected(inner, &inner_name, kind, cache_dir).await?;
             if let Some(d) = doc_note {
                 note = format!("{note}\n{d}");
             }
@@ -121,7 +146,12 @@ fn listing_text(bytes: &[u8], kind: archives::Kind, name: &str) -> String {
         );
     }
     let mut cur = std::io::Cursor::new(bytes);
-    match archives::list(&mut cur, kind, archives::MAX_ENTRIES, &limits(READ_DEADLINE)) {
+    match archives::list(
+        &mut cur,
+        kind,
+        archives::MAX_ENTRIES,
+        &limits(READ_DEADLINE),
+    ) {
         Ok(l) => render_listing(&l),
         Err(e) => format!("{name}: could not list {} archive: {e}", kind.name()),
     }
@@ -144,7 +174,11 @@ fn render_listing(l: &archives::Listing) -> String {
         let _ = writeln!(out, "encrypted: {}", l.encrypted);
     }
     if l.nested_archives > 0 {
-        let _ = writeln!(out, "nested archives: {} (listed, not opened)", l.nested_archives);
+        let _ = writeln!(
+            out,
+            "nested archives: {} (listed, not opened)",
+            l.nested_archives
+        );
     }
     if let Some(m) = &l.manifest {
         let _ = writeln!(out, "manifest: {m}");
@@ -159,13 +193,26 @@ fn render_listing(l: &archives::Listing) -> String {
             }
         }
     }
-    let width = l.entries.iter().map(|e| e.size.to_string().len()).max().unwrap_or(1);
+    let width = l
+        .entries
+        .iter()
+        .map(|e| e.size.to_string().len())
+        .max()
+        .unwrap_or(1);
     for e in &l.entries {
         let when = e
             .mtime
             .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
-            .map_or_else(|| "-".to_owned(), |d| d.format("%Y-%m-%d %H:%M").to_string());
-        let _ = write!(out, "{:>width$}  {when:<16}  {}", e.size, e.path.replace('\n', "\\n"));
+            .map_or_else(
+                || "-".to_owned(),
+                |d| d.format("%Y-%m-%d %H:%M").to_string(),
+            );
+        let _ = write!(
+            out,
+            "{:>width$}  {when:<16}  {}",
+            e.size,
+            e.path.replace('\n', "\\n")
+        );
         if e.is_dir() && !e.path.ends_with('/') {
             out.push('/');
         }
@@ -232,7 +279,10 @@ impl Tool for ArchiveExtract {
         let out_dir = crate::seat::writable(cx.session, &a.out_dir)?;
         crate::seat::refuse_internal_state(&cx.resources.root, &out_dir)?;
         let max_mb = a.max_total_mb.unwrap_or(1024);
-        anyhow::ensure!((1..=8192).contains(&max_mb), "max_total_mb must be 1..=8192");
+        anyhow::ensure!(
+            (1..=8192).contains(&max_mb),
+            "max_total_mb must be 1..=8192"
+        );
         let opts = archives::ExtractOptions {
             members: a.members.unwrap_or_default(),
             overwrite: a.overwrite,
@@ -240,7 +290,9 @@ impl Tool for ArchiveExtract {
             max_entries: a.max_entries.unwrap_or(10_000),
             limits: limits(EXTRACT_DEADLINE),
         };
-        let report = tokio::task::spawn_blocking(move || extract_blocking(&path, &shown, &out_dir, &opts)).await??;
+        let report =
+            tokio::task::spawn_blocking(move || extract_blocking(&path, &shown, &out_dir, &opts))
+                .await??;
         Ok(ToolOutput::ok(render_report(&report)))
     }
 }
@@ -256,8 +308,14 @@ fn extract_blocking(
         .ok_or_else(|| anyhow::anyhow!("{shown}: not a recognised archive or compressed file"))?;
     match detected {
         archives::Detected::Container(kind) => {
-            anyhow::ensure!(kind.listable(), "{shown}: {} archives cannot be unpacked", kind.name());
-            let mut f = std::io::BufReader::new(std::fs::File::open(path).map_err(|e| anyhow::anyhow!("{shown}: {e}"))?);
+            anyhow::ensure!(
+                kind.listable(),
+                "{shown}: {} archives cannot be unpacked",
+                kind.name()
+            );
+            let mut f = std::io::BufReader::new(
+                std::fs::File::open(path).map_err(|e| anyhow::anyhow!("{shown}: {e}"))?,
+            );
             archives::extract(&mut f, kind, out_dir, opts)
         }
         archives::Detected::Stream(codec) => extract_stream(path, shown, codec, out_dir, opts),
@@ -272,9 +330,13 @@ fn extract_stream(
     out_dir: &Path,
     opts: &archives::ExtractOptions,
 ) -> anyhow::Result<archives::ExtractReport> {
-    let base = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let base = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let name = strip_codec_ext(&base);
-    let rel = archives::safe_rel_path(&name).ok_or_else(|| anyhow::anyhow!("{shown}: unusable output name {name:?}"))?;
+    let rel = archives::safe_rel_path(&name)
+        .ok_or_else(|| anyhow::anyhow!("{shown}: unusable output name {name:?}"))?;
     let dest = out_dir.join(rel);
     let mut report = archives::ExtractReport {
         written: Vec::new(),
@@ -285,7 +347,10 @@ fn extract_stream(
     };
     let exists = std::fs::symlink_metadata(&dest).is_ok();
     if exists && !opts.overwrite {
-        report.skipped.push(archives::Skipped { path: name, reason: "exists (pass overwrite to replace)".into() });
+        report.skipped.push(archives::Skipped {
+            path: name,
+            reason: "exists (pass overwrite to replace)".into(),
+        });
         return Ok(report);
     }
     let file = std::fs::File::open(path).map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
@@ -361,7 +426,8 @@ mod tests {
 
     fn zip_bytes(members: &[(&str, &[u8])]) -> Vec<u8> {
         let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let o = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
         for (name, body) in members {
             w.start_file(*name, o).unwrap();
             w.write_all(body).unwrap();
@@ -370,8 +436,12 @@ mod tests {
     }
 
     async fn read_file(path: &Path) -> String {
-        let args: crate::fs::ReadFileArgs = serde_json::from_value(serde_json::json!({ "path": path })).unwrap();
-        Tool::call(&crate::fs::ReadFile, args, cx()).await.unwrap().content
+        let args: crate::fs::ReadFileArgs =
+            serde_json::from_value(serde_json::json!({ "path": path })).unwrap();
+        Tool::call(&crate::fs::ReadFile, args, cx())
+            .await
+            .unwrap()
+            .content
     }
 
     async fn extract(v: serde_json::Value) -> anyhow::Result<serde_json::Value> {
@@ -397,8 +467,14 @@ mod tests {
     async fn read_file_lists_a_zip_with_its_manifest() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("app.jar");
-        std::fs::write(&path, zip_bytes(&[("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\n"), ("a/b.class", b"xx")]))
-            .unwrap();
+        std::fs::write(
+            &path,
+            zip_bytes(&[
+                ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\n"),
+                ("a/b.class", b"xx"),
+            ]),
+        )
+        .unwrap();
         let text = read_file(&path).await;
         assert!(text.contains("format: zip"), "{text}");
         assert!(text.contains("manifest: META-INF/MANIFEST.MF"), "{text}");
@@ -412,7 +488,9 @@ mod tests {
         let path = dir.path().join("x.zip");
         std::fs::write(&path, zip_bytes(&[("ok/a.txt", b"A"), ("../evil", b"E")])).unwrap();
         let out = dir.path().join("out");
-        let r = extract(serde_json::json!({ "path": path, "out_dir": out })).await.unwrap();
+        let r = extract(serde_json::json!({ "path": path, "out_dir": out }))
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(out.join("ok/a.txt")).unwrap(), b"A");
         assert!(!dir.path().join("evil").exists());
         let skipped = r["skipped"].to_string();
@@ -420,7 +498,9 @@ mod tests {
         assert_eq!(r["written"], 1, "{r}");
 
         std::fs::write(out.join("ok/a.txt"), b"mine").unwrap();
-        let r = extract(serde_json::json!({ "path": path, "out_dir": out })).await.unwrap();
+        let r = extract(serde_json::json!({ "path": path, "out_dir": out }))
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(out.join("ok/a.txt")).unwrap(), b"mine");
         assert_eq!(r["written"], 0, "{r}");
         assert!(r["skipped"].to_string().contains("ok/a.txt"), "{r}");
@@ -434,10 +514,14 @@ mod tests {
         gz.write_all(b"payload").unwrap();
         std::fs::write(&path, gz.finish().unwrap()).unwrap();
         let out = dir.path().join("o");
-        let r = extract(serde_json::json!({ "path": path, "out_dir": out })).await.unwrap();
+        let r = extract(serde_json::json!({ "path": path, "out_dir": out }))
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(out.join("data.txt")).unwrap(), b"payload");
         assert_eq!(r["written"], 1);
-        let r = extract(serde_json::json!({ "path": path, "out_dir": out })).await.unwrap();
+        let r = extract(serde_json::json!({ "path": path, "out_dir": out }))
+            .await
+            .unwrap();
         assert_eq!(r["written"], 0, "{r}");
     }
 
@@ -446,7 +530,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("x.zip");
         std::fs::write(&path, zip_bytes(&[("a", b"A")])).unwrap();
-        let e = extract(serde_json::json!({ "path": path, "out_dir": path.join("sub") })).await.unwrap_err();
+        let e = extract(serde_json::json!({ "path": path, "out_dir": path.join("sub") }))
+            .await
+            .unwrap_err();
         assert!(e.to_string().contains("inside the archive path"), "{e}");
     }
 }

@@ -1636,10 +1636,14 @@ async fn replicate(rt: Runtime, vault: Arc<Vault>) {
             Ok(h) => {
                 match h.announce_unstamped().await {
                     Ok(n) => {
-                        tracing::info!("secrets: vault replicates ({n} pre-existing row(s) announced)")
+                        tracing::info!(
+                            "secrets: vault replicates ({n} pre-existing row(s) announced)"
+                        )
                     }
                     Err(e) => {
-                        tracing::warn!("secrets: vault replicates; existing rows not announced: {e:#}")
+                        tracing::warn!(
+                            "secrets: vault replicates; existing rows not announced: {e:#}"
+                        )
                     }
                 }
                 if let Err(e) = v2.refresh().await {

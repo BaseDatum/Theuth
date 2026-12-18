@@ -45,7 +45,11 @@ pub struct Signed {
     #[serde(with = "b64::bytes")]
     pub body: Vec<u8>,
     /// Present on v1 envelopes: Ed25519 over `<tag>/1\0 ‖ body`.
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "b64::opt_array")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "b64::opt_array"
+    )]
     pub sig: Option<[u8; 64]>,
     /// Present on v2 envelopes: algorithm-agile signatures over `<tag>/2\0 ‖ body`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -411,7 +415,8 @@ impl Delegation {
         let version = *signed.body.first().ok_or(DelegationError::Decode)?;
         match version {
             Self::VERSION => {
-                let w: DelegationWireV1 = decode_exact(&signed.body).ok_or(DelegationError::Decode)?;
+                let w: DelegationWireV1 =
+                    decode_exact(&signed.body).ok_or(DelegationError::Decode)?;
                 let (Some(sig), true) = (signed.sig, signed.sigs.is_empty()) else {
                     return Err(DelegationError::BadSignature);
                 };
@@ -430,9 +435,10 @@ impl Delegation {
                 })
             }
             Self::VERSION_V2 => {
-                let w: DelegationWireV2 = decode_exact(&signed.body).ok_or(DelegationError::Decode)?;
-                let mesh_pq =
-                    pqsig::VerifyingKey::from_bytes(&w.mesh_pq).map_err(|_| DelegationError::Decode)?;
+                let w: DelegationWireV2 =
+                    decode_exact(&signed.body).ok_or(DelegationError::Decode)?;
+                let mesh_pq = pqsig::VerifyingKey::from_bytes(&w.mesh_pq)
+                    .map_err(|_| DelegationError::Decode)?;
                 if signed.sig.is_some() || signed.sigs.is_empty() {
                     return Err(DelegationError::BadSignature);
                 }
@@ -566,10 +572,18 @@ pub struct SignedRekey {
     #[serde(with = "b64::bytes")]
     pub body: Vec<u8>,
     /// Present on v1: by `old`, over `REKEY_TAG ‖ body`.
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "b64::opt_array")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "b64::opt_array"
+    )]
     pub sig_old: Option<[u8; 64]>,
     /// Present on v1: by `new`, over `REKEY_TAG ‖ body`.
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "b64::opt_array")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "b64::opt_array"
+    )]
     pub sig_new: Option<[u8; 64]>,
     /// Present on v2: by `old` (+ `old_pq` when set), over `REKEY_TAG_V2 ‖ body`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1108,7 +1122,11 @@ pub struct EdgePins {
     pub retired: Vec<PublicKey>,
     /// Optional SHA-256 of the pinned standby edge's ML-DSA-65 verifying key (design 241 §3.2).
     /// When set, `accept_retire` rejects v1 downgrades and mismatched PQ keys.
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "b64::opt_array")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "b64::opt_array"
+    )]
     pub standby_pq_hash: Option<[u8; 32]>,
 }
 
@@ -1243,7 +1261,14 @@ mod tests {
 
         // Same wire-identity check for v1 SignedRekey.
         let (old, new) = (key(1), key(4));
-        let r = Rekey::new("tun.zip", edge.edge, old.public(), new.public(), vec![key(5).public()], T0);
+        let r = Rekey::new(
+            "tun.zip",
+            edge.edge,
+            old.public(),
+            new.public(),
+            vec![key(5).public()],
+            T0,
+        );
         let sr = r.sign(&old, &new).unwrap();
         let raw_rk_body = encode(&RekeyWireV1 {
             v: 1,
@@ -1355,8 +1380,14 @@ mod tests {
             crate::limits::MAX_JSON_BODY
         );
         let back_hello: crate::Hello = serde_json::from_slice(&hello_json).unwrap();
-        let verified = Delegation::verify(&back_hello.delegation, &engine.public(), &edge, T0 + H, 25 * H)
-            .unwrap();
+        let verified = Delegation::verify(
+            &back_hello.delegation,
+            &engine.public(),
+            &edge,
+            T0 + H,
+            25 * H,
+        )
+        .unwrap();
         assert_eq!(verified.v, 2);
         assert_eq!(verified.mesh, mesh.public());
         assert_eq!(verified.mesh_pq, Some(mesh_pq.verifying_key()));
@@ -1594,7 +1625,10 @@ mod tests {
             sigs_old: sign_v2_sigs(DELEGATION_TAG_V2, &s.body, &old, Some(&old_pq)),
             sigs_new: sign_v2_sigs(DELEGATION_TAG_V2, &s.body, &new, Some(&new_pq)),
         };
-        assert_eq!(Rekey::verify(&cross, &edge), Err(RekeyError::BadOldSignature));
+        assert_eq!(
+            Rekey::verify(&cross, &edge),
+            Err(RekeyError::BadOldSignature)
+        );
 
         // Upgrade rekey: pre-PQ `old` (old_pq = None) moving to PQ `new`.
         let r_up = Rekey::new_v2(
@@ -1631,7 +1665,12 @@ mod tests {
         let standby_pq = pq_key(66);
         let other_pq = pq_key(77);
 
-        let r2 = Retire::new_v2(standby.public(), standby_pq.verifying_key(), live.public(), T0);
+        let r2 = Retire::new_v2(
+            standby.public(),
+            standby_pq.verifying_key(),
+            live.public(),
+            T0,
+        );
         let s2 = r2.sign_v2(&standby, &standby_pq).unwrap();
         assert!(s2.is_v2());
         assert_eq!(Retire::verify(&s2, &standby.public()).unwrap(), r2);
@@ -1671,9 +1710,14 @@ mod tests {
             pins.accept_retire(&s1, &standby.public()),
             Err(RetireError::BadSignature)
         );
-        let wrong_pq = Retire::new_v2(standby.public(), other_pq.verifying_key(), live.public(), T0)
-            .sign_v2(&standby, &other_pq)
-            .unwrap();
+        let wrong_pq = Retire::new_v2(
+            standby.public(),
+            other_pq.verifying_key(),
+            live.public(),
+            T0,
+        )
+        .sign_v2(&standby, &other_pq)
+        .unwrap();
         assert_eq!(
             pins.accept_retire(&wrong_pq, &standby.public()),
             Err(RetireError::NotPinned)
@@ -1692,7 +1736,14 @@ mod tests {
         };
         // K → S was beaten by K → T (T's secret is in our stash): chain T → S.
         let (k, s, t) = (key(1), key(4), key(9));
-        let first = Rekey::new("tun.zip", edge.edge, k.public(), s.public(), vec![key(5).public()], T0);
+        let first = Rekey::new(
+            "tun.zip",
+            edge.edge,
+            k.public(),
+            s.public(),
+            vec![key(5).public()],
+            T0,
+        );
         assert_eq!(
             rekey_conflict(&t.public(), &s.public(), &[k.public(), t.public()]),
             RekeyConflict::Chain { from: t.public() }
@@ -1716,7 +1767,10 @@ mod tests {
             body: signed.body.clone(),
             ..s1
         };
-        assert_eq!(Rekey::verify(&forged, &edge), Err(RekeyError::BadOldSignature));
+        assert_eq!(
+            Rekey::verify(&forged, &edge),
+            Err(RekeyError::BadOldSignature)
+        );
         // Tampered body.
         let mut bad = signed.clone();
         let last = bad.body.len() - 1;

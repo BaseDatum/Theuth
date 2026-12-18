@@ -6,8 +6,8 @@ use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
 use netcap_proto::{
-    Backend, Control, Hello, Iface, MAX_CAPTURES, Message, Op, PROTO_VERSION, ProtoError, Request, Response,
-    Start, Status, read_message, write_message,
+    Backend, Control, Hello, Iface, MAX_CAPTURES, Message, Op, PROTO_VERSION, ProtoError, Request,
+    Response, Start, Status, read_message, write_message,
 };
 use serde_json::{Value, json};
 
@@ -24,7 +24,10 @@ impl Sink {
 
     /// Write one message.
     pub fn send(&self, msg: &Message) -> Result<(), ProtoError> {
-        let mut w = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut w = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         write_message(&mut *w, msg)
     }
 }
@@ -58,7 +61,10 @@ impl CaptureBackend for NullBackend {
     }
 
     fn start(&mut self, _req: &Start, _sink: Sink) -> Result<(), String> {
-        Err(format!("no capture backend on {} in this helper build", std::env::consts::OS))
+        Err(format!(
+            "no capture backend on {} in this helper build",
+            std::env::consts::OS
+        ))
     }
 
     fn stop(&mut self, capture_id: u32) -> Result<(), String> {
@@ -97,8 +103,18 @@ pub fn serve(
 
 fn handle(req: Request, backend: &mut dyn CaptureBackend, sink: &Sink) -> Response {
     let answer = |r: Result<Value, String>| match r {
-        Ok(result) => Response { id: req.id, ok: true, result, error: None },
-        Err(e) => Response { id: req.id, ok: false, result: Value::Null, error: Some(e) },
+        Ok(result) => Response {
+            id: req.id,
+            ok: true,
+            result,
+            error: None,
+        },
+        Err(e) => Response {
+            id: req.id,
+            ok: false,
+            result: Value::Null,
+            error: Some(e),
+        },
     };
     match req.op {
         Op::Hello { proto, client } => {
@@ -111,13 +127,29 @@ fn handle(req: Request, backend: &mut dyn CaptureBackend, sink: &Sink) -> Respon
             };
             let result = serde_json::to_value(hello).unwrap_or_default();
             if proto == PROTO_VERSION {
-                Response { id: req.id, ok: true, result, error: None }
+                Response {
+                    id: req.id,
+                    ok: true,
+                    result,
+                    error: None,
+                }
             } else {
-                let error = Some(format!("protocol mismatch: client {proto}, helper {PROTO_VERSION}"));
-                Response { id: req.id, ok: false, result, error }
+                let error = Some(format!(
+                    "protocol mismatch: client {proto}, helper {PROTO_VERSION}"
+                ));
+                Response {
+                    id: req.id,
+                    ok: false,
+                    result,
+                    error,
+                }
             }
         }
-        Op::ListIfaces => answer(backend.list_ifaces().map(|v| serde_json::to_value(v).unwrap_or_default())),
+        Op::ListIfaces => answer(
+            backend
+                .list_ifaces()
+                .map(|v| serde_json::to_value(v).unwrap_or_default()),
+        ),
         Op::Start(s) => {
             let running = backend.status().captures;
             if running.len() >= MAX_CAPTURES {
@@ -129,7 +161,9 @@ fn handle(req: Request, backend: &mut dyn CaptureBackend, sink: &Sink) -> Respon
             }
         }
         Op::Stop { capture_id } => answer(backend.stop(capture_id).map(|()| json!({}))),
-        Op::Status => answer(Ok(serde_json::to_value(backend.status()).unwrap_or_default())),
+        Op::Status => answer(Ok(
+            serde_json::to_value(backend.status()).unwrap_or_default()
+        )),
     }
 }
 
@@ -164,7 +198,9 @@ mod tests {
         let mut v = Vec::new();
         while let Some((m, used)) = decode(&buf[at..]).unwrap() {
             at += used;
-            let Message::Control(Control::Response(r)) = m else { panic!("not a response: {m:?}") };
+            let Message::Control(Control::Response(r)) = m else {
+                panic!("not a response: {m:?}")
+            };
             v.push(r);
         }
         assert_eq!(at, buf.len());
@@ -173,7 +209,13 @@ mod tests {
 
     #[test]
     fn hello_list_ifaces_status_over_an_in_memory_pipe() {
-        let mut input = req(1, Op::Hello { proto: PROTO_VERSION, client: "test".into() });
+        let mut input = req(
+            1,
+            Op::Hello {
+                proto: PROTO_VERSION,
+                client: "test".into(),
+            },
+        );
         input.extend(req(2, Op::ListIfaces));
         input.extend(req(3, Op::Status));
         input.extend(req(
@@ -189,11 +231,20 @@ mod tests {
             }),
         ));
         input.extend(req(5, Op::Stop { capture_id: 1 }));
-        input.extend(req(6, Op::Hello { proto: 99, client: "future".into() }));
+        input.extend(req(
+            6,
+            Op::Hello {
+                proto: 99,
+                client: "future".into(),
+            },
+        ));
         let out = Shared::default();
         serve(Cursor::new(input), out.clone(), &mut NullBackend).unwrap();
         let r = responses(&out);
-        assert_eq!(r.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(
+            r.iter().map(|r| r.id).collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5, 6]
+        );
         assert!(r[0].ok);
         let hello: Hello = serde_json::from_value(r[0].result.clone()).unwrap();
         assert_eq!(hello.proto, PROTO_VERSION);
@@ -201,7 +252,14 @@ mod tests {
         assert!(hello.backends.is_empty());
         assert!(r[1].ok && r[1].result == json!([]));
         assert!(r[2].ok && r[2].result == json!({"captures": []}));
-        assert!(!r[3].ok && r[3].error.as_deref().unwrap().contains("no capture backend"));
+        assert!(
+            !r[3].ok
+                && r[3]
+                    .error
+                    .as_deref()
+                    .unwrap()
+                    .contains("no capture backend")
+        );
         assert!(!r[4].ok, "stop always answers, here with an error");
         assert!(!r[5].ok && r[5].error.as_deref().unwrap().contains("protocol mismatch"));
         assert_eq!(r[5].result["proto"], PROTO_VERSION);
@@ -212,7 +270,10 @@ mod tests {
         let mut input = req(1, Op::Status);
         input.extend_from_slice(&[0, 0, 0, 0]);
         let out = Shared::default();
-        assert!(matches!(serve(Cursor::new(input), out.clone(), &mut NullBackend), Err(ProtoError::Size(0))));
+        assert!(matches!(
+            serve(Cursor::new(input), out.clone(), &mut NullBackend),
+            Err(ProtoError::Size(0))
+        ));
         assert_eq!(responses(&out).len(), 1);
     }
 }

@@ -16,8 +16,17 @@ pub(crate) enum Encoding {
 pub(crate) fn decode(bytes: &[u8]) -> (String, Encoding) {
     let b = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     if b.len() >= 2 && ((b[0] == 0xFF && b[1] == 0xFE) || (b[1] == 0 && b[0] != 0)) {
-        let body = if b[0] == 0xFF && b[1] == 0xFE { &b[2..] } else { b };
-        let units: Vec<u16> = body.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        let body = if b[0] == 0xFF && b[1] == 0xFE {
+            &b[2..]
+        } else {
+            b
+        };
+        let units: Vec<u16> = body
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
         return (String::from_utf16_lossy(&units), Encoding::Utf16Le);
     }
     match std::str::from_utf8(b) {
@@ -32,7 +41,10 @@ pub(crate) fn encode(text: &str, enc: Encoding) -> Result<Vec<u8>, String> {
         Encoding::Utf8 => Ok(text.as_bytes().to_vec()),
         Encoding::Latin1 => text
             .chars()
-            .map(|c| u8::try_from(c as u32).map_err(|_| format!("character {c:?} cannot be written in Latin-1")))
+            .map(|c| {
+                u8::try_from(c as u32)
+                    .map_err(|_| format!("character {c:?} cannot be written in Latin-1"))
+            })
             .collect(),
         Encoding::Utf16Le => Ok(text.encode_utf16().flat_map(|u| u.to_le_bytes()).collect()),
     }
@@ -123,11 +135,18 @@ pub(crate) struct Stmt {
 impl Stmt {
     /// Physical (line, col range) for a logical byte range, when it sits on one physical line.
     pub fn phys(&self, start: usize, end: usize) -> Option<(usize, usize, usize)> {
-        let seg = self.segs.iter().find(|s| start >= s.logical && start <= s.logical + s.len)?;
+        let seg = self
+            .segs
+            .iter()
+            .find(|s| start >= s.logical && start <= s.logical + s.len)?;
         if end > seg.logical + seg.len {
             return None;
         }
-        Some((seg.line, seg.col + (start - seg.logical), seg.col + (end - seg.logical)))
+        Some((
+            seg.line,
+            seg.col + (start - seg.logical),
+            seg.col + (end - seg.logical),
+        ))
     }
 }
 
@@ -197,20 +216,37 @@ pub(crate) fn tokens(s: &str) -> Vec<Tok> {
     while i < raw.len() {
         let (a, b) = raw[i];
         let t = &s[a..b];
-        let eq_inside = t.find('=').filter(|&p| p > 0 && !t.starts_with(['(', '{', '\'', '"']) && !t[..p].contains(['(', '{']));
+        let eq_inside = t.find('=').filter(|&p| {
+            p > 0 && !t.starts_with(['(', '{', '\'', '"']) && !t[..p].contains(['(', '{'])
+        });
         // `key = value` / `key =value` / `key= value`
-        let next_is_eq = raw.get(i + 1).map(|&(x, y)| s[x..y].starts_with('=')).unwrap_or(false);
+        let next_is_eq = raw
+            .get(i + 1)
+            .map(|&(x, y)| s[x..y].starts_with('='))
+            .unwrap_or(false);
         if eq_inside.is_none() && next_is_eq && !t.starts_with(['(', '{', '\'', '"']) {
             let (x, y) = raw[i + 1];
             let nt = &s[x..y];
             if nt == "=" {
                 if let Some(&(vx, vy)) = raw.get(i + 2) {
-                    out.push(Tok { text: s[a..vy].to_string(), start: a, end: vy, key: Some(t.to_string()), vstart: vx });
+                    out.push(Tok {
+                        text: s[a..vy].to_string(),
+                        start: a,
+                        end: vy,
+                        key: Some(t.to_string()),
+                        vstart: vx,
+                    });
                     i += 3;
                     continue;
                 }
             } else {
-                out.push(Tok { text: s[a..y].to_string(), start: a, end: y, key: Some(t.to_string()), vstart: x + 1 });
+                out.push(Tok {
+                    text: s[a..y].to_string(),
+                    start: a,
+                    end: y,
+                    key: Some(t.to_string()),
+                    vstart: x + 1,
+                });
                 i += 2;
                 continue;
             }
@@ -219,15 +255,33 @@ pub(crate) fn tokens(s: &str) -> Vec<Tok> {
             if p + 1 == t.len()
                 && let Some(&(vx, vy)) = raw.get(i + 1)
             {
-                out.push(Tok { text: s[a..vy].to_string(), start: a, end: vy, key: Some(t[..p].to_string()), vstart: vx });
+                out.push(Tok {
+                    text: s[a..vy].to_string(),
+                    start: a,
+                    end: vy,
+                    key: Some(t[..p].to_string()),
+                    vstart: vx,
+                });
                 i += 2;
                 continue;
             }
-            out.push(Tok { text: t.to_string(), start: a, end: b, key: Some(t[..p].to_string()), vstart: a + p + 1 });
+            out.push(Tok {
+                text: t.to_string(),
+                start: a,
+                end: b,
+                key: Some(t[..p].to_string()),
+                vstart: a + p + 1,
+            });
             i += 1;
             continue;
         }
-        out.push(Tok { text: t.to_string(), start: a, end: b, key: None, vstart: a });
+        out.push(Tok {
+            text: t.to_string(),
+            start: a,
+            end: b,
+            key: None,
+            vstart: a,
+        });
         i += 1;
     }
     out
@@ -252,7 +306,12 @@ fn comment_cut(line: &str) -> usize {
             b'}' => depth -= 1,
             b';' if depth <= 0 => return i,
             b'$' if depth <= 0 && (i == 0 || b[i - 1].is_ascii_whitespace()) => return i,
-            b'/' if depth <= 0 && b.get(i + 1) == Some(&b'/') && (i == 0 || b[i - 1].is_ascii_whitespace()) => return i,
+            b'/' if depth <= 0
+                && b.get(i + 1) == Some(&b'/')
+                && (i == 0 || b[i - 1].is_ascii_whitespace()) =>
+            {
+                return i;
+            }
             _ => {}
         }
     }
@@ -300,7 +359,12 @@ pub(crate) fn statements(lines: &[&str]) -> (Option<String>, Vec<Stmt>, usize) {
                 st.text.push(' ');
                 let logical = st.text.len();
                 st.text.push_str(piece);
-                st.segs.push(Seg { logical, line: li, col, len: piece.len() });
+                st.segs.push(Seg {
+                    logical,
+                    line: li,
+                    col,
+                    len: piece.len(),
+                });
             }
             continue;
         }
@@ -310,7 +374,12 @@ pub(crate) fn statements(lines: &[&str]) -> (Option<String>, Vec<Stmt>, usize) {
         }
         out.push(Stmt {
             text: piece.to_string(),
-            segs: vec![Seg { logical: 0, line: li, col: lead, len: piece.len() }],
+            segs: vec![Seg {
+                logical: 0,
+                line: li,
+                col: lead,
+                len: piece.len(),
+            }],
             line: li + 1,
         });
     }
@@ -401,20 +470,26 @@ pub(crate) struct Netlist {
 }
 
 const ANALYSES: &[&str] = &[
-    ".tran", ".ac", ".dc", ".op", ".noise", ".tf", ".pz", ".sens", ".disto", ".four", ".sp", ".step", ".meas", ".measure",
-    ".fft", ".net", ".pss", ".hb",
+    ".tran", ".ac", ".dc", ".op", ".noise", ".tf", ".pz", ".sens", ".disto", ".four", ".sp",
+    ".step", ".meas", ".measure", ".fft", ".net", ".pss", ".hb",
 ];
 
 /// Canonical node key: case-insensitive, `gnd` is node 0.
 pub(crate) fn canon(node: &str) -> String {
     let l = node.to_ascii_lowercase();
-    if l == "gnd" || l == "gnd!" || l == "0" { "0".into() } else { l }
+    if l == "gnd" || l == "gnd!" || l == "0" {
+        "0".into()
+    } else {
+        l
+    }
 }
 
 /// A plain number (`1.5`, `10k`, `3.3V`, `1e-9`), not a model name like `2N2222` (letters followed by digits).
 fn is_numeric(t: &str) -> bool {
     let b = t.as_bytes();
-    let alpha_digit = b.windows(2).any(|w| w[0].is_ascii_alphabetic() && !matches!(w[0], b'e' | b'E') && w[1].is_ascii_digit());
+    let alpha_digit = b.windows(2).any(|w| {
+        w[0].is_ascii_alphabetic() && !matches!(w[0], b'e' | b'E') && w[1].is_ascii_digit()
+    });
     !alpha_digit && parse_spice_number(t).is_some()
 }
 
@@ -426,12 +501,18 @@ fn unquote(s: &str) -> String {
 pub(crate) fn parse(text: &str) -> Netlist {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let (title, stmts, control_blocks) = statements(&lines);
-    let mut nl = Netlist { title, control_blocks, ..Default::default() };
+    let mut nl = Netlist {
+        title,
+        control_blocks,
+        ..Default::default()
+    };
 
     // Pass 1: names of models and subcircuits (for resolving the model position of Q/M/… lines).
     let mut known: HashSet<String> = HashSet::new();
     let mut subckt_names: HashSet<String> = HashSet::new();
-    let has_endl = stmts.iter().any(|s| s.text.to_ascii_lowercase().starts_with(".endl"));
+    let has_endl = stmts
+        .iter()
+        .any(|s| s.text.to_ascii_lowercase().starts_with(".endl"));
     for s in &stmts {
         let toks = tokens(&s.text);
         let Some(first) = toks.first() else { continue };
@@ -455,7 +536,8 @@ pub(crate) fn parse(text: &str) -> Netlist {
             match d.as_str() {
                 ".subckt" | ".macro" => {
                     let Some(name) = toks.get(1) else {
-                        nl.warnings.push(format!("line {}: .subckt without a name", s.line));
+                        nl.warnings
+                            .push(format!("line {}: .subckt without a name", s.line));
                         continue;
                     };
                     let mut ports = Vec::new();
@@ -468,7 +550,8 @@ pub(crate) fn parse(text: &str) -> Netlist {
                             continue;
                         }
                         if let Some(k) = &t.key {
-                            params.push((k.trim_end_matches(':').to_string(), t.value().to_string()));
+                            params
+                                .push((k.trim_end_matches(':').to_string(), t.value().to_string()));
                         } else if !in_params {
                             ports.push(t.text.clone());
                             port_spans.push((t.start, t.end));
@@ -491,12 +574,14 @@ pub(crate) fn parse(text: &str) -> Netlist {
                             sc.end_line = Some(s.line);
                         }
                     } else {
-                        nl.warnings.push(format!("line {}: .ends without .subckt", s.line));
+                        nl.warnings
+                            .push(format!("line {}: .ends without .subckt", s.line));
                     }
                 }
                 ".model" => {
                     if toks.len() < 3 {
-                        nl.warnings.push(format!("line {}: incomplete .model", s.line));
+                        nl.warnings
+                            .push(format!("line {}: incomplete .model", s.line));
                         continue;
                     }
                     let t2 = &toks[2].text;
@@ -506,7 +591,13 @@ pub(crate) fn parse(text: &str) -> Netlist {
                     };
                     let tail = s.text[toks[2].end..].trim();
                     let params = format!("{inline} {tail}").trim().to_string();
-                    nl.models.push(Model { name: toks[1].text.clone(), mtype, params, scope: cur, line: s.line });
+                    nl.models.push(Model {
+                        name: toks[1].text.clone(),
+                        mtype,
+                        params,
+                        scope: cur,
+                        line: s.line,
+                    });
                 }
                 ".param" | ".parameter" | ".parameters" | ".csparam" => {
                     for t in &toks[1..] {
@@ -527,16 +618,33 @@ pub(crate) fn parse(text: &str) -> Netlist {
                     let section = toks.get(2).map(|t| unquote(&t.text));
                     if d == ".lib" && section.is_none() && has_endl {
                         // `.lib name` opening a section inside a library file.
-                        nl.other_directives.push(Directive { name: d, args: rest_text, line: s.line });
+                        nl.other_directives.push(Directive {
+                            name: d,
+                            args: rest_text,
+                            line: s.line,
+                        });
                     } else {
-                        nl.includes.push(Include { kind: d.trim_start_matches('.').into(), path, section, line: s.line });
+                        nl.includes.push(Include {
+                            kind: d.trim_start_matches('.').into(),
+                            path,
+                            section,
+                            line: s.line,
+                        });
                     }
                 }
                 ".global" => nl.globals.extend(toks[1..].iter().map(|t| t.text.clone())),
                 ".title" => nl.title = Some(rest_text),
                 ".end" => break,
-                _ if ANALYSES.contains(&d.as_str()) => nl.analyses.push(Directive { name: d, args: rest_text, line: s.line }),
-                _ => nl.other_directives.push(Directive { name: d, args: rest_text, line: s.line }),
+                _ if ANALYSES.contains(&d.as_str()) => nl.analyses.push(Directive {
+                    name: d,
+                    args: rest_text,
+                    line: s.line,
+                }),
+                _ => nl.other_directives.push(Directive {
+                    name: d,
+                    args: rest_text,
+                    line: s.line,
+                }),
             }
             continue;
         }
@@ -544,7 +652,8 @@ pub(crate) fn parse(text: &str) -> Netlist {
         nl.elements.push(el);
     }
     for open in scope {
-        nl.warnings.push(format!(".subckt {open} has no matching .ends"));
+        nl.warnings
+            .push(format!(".subckt {open} has no matching .ends"));
     }
     nl.stmts = stmts;
     nl
@@ -606,7 +715,12 @@ fn parse_element(
     };
     let set_value_rest = |el: &mut Element, ts: &[&Tok]| {
         if let (Some(a), Some(b)) = (ts.first(), ts.last()) {
-            el.value = Some(ts.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" "));
+            el.value = Some(
+                ts.iter()
+                    .map(|t| t.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
             el.value_span = Some((a.start, b.end));
         }
     };
@@ -619,7 +733,10 @@ fn parse_element(
         if let Some(i) = (min..n).find(|&i| known.contains(&pos[i].text.to_ascii_lowercase())) {
             return i;
         }
-        (min..n).rev().find(|&i| !is_numeric(&pos[i].text) && !pos[i].text.eq_ignore_ascii_case("off")).unwrap_or(default.min(n - 1))
+        (min..n)
+            .rev()
+            .find(|&i| !is_numeric(&pos[i].text) && !pos[i].text.eq_ignore_ascii_case("off"))
+            .unwrap_or(default.min(n - 1))
     };
     match kind {
         'R' | 'C' | 'L' => {
@@ -632,7 +749,12 @@ fn parse_element(
                 }
             } else {
                 let key = kind.to_string();
-                if let Some(i) = el.params.iter().position(|(k, _)| k.eq_ignore_ascii_case(&key) || k.eq_ignore_ascii_case("value") || k.eq_ignore_ascii_case("q") || k.eq_ignore_ascii_case("flux")) {
+                if let Some(i) = el.params.iter().position(|(k, _)| {
+                    k.eq_ignore_ascii_case(&key)
+                        || k.eq_ignore_ascii_case("value")
+                        || k.eq_ignore_ascii_case("q")
+                        || k.eq_ignore_ascii_case("flux")
+                }) {
                     el.value = Some(el.params[i].1.clone());
                     el.value_span = Some(el.param_spans[i]);
                 }
@@ -664,7 +786,9 @@ fn parse_element(
             set_nodes(&mut el, &pos[..n.min(2)]);
             if n > 2 {
                 set_value_rest(&mut el, &pos[2..]);
-            } else if let Some(i) = el.params.iter().position(|(k, _)| ["v", "i", "r", "p", "value"].contains(&k.to_ascii_lowercase().as_str())) {
+            } else if let Some(i) = el.params.iter().position(|(k, _)| {
+                ["v", "i", "r", "p", "value"].contains(&k.to_ascii_lowercase().as_str())
+            }) {
                 el.value = Some(format!("{}={}", el.params[i].0, el.params[i].1));
                 el.value_span = Some(el.param_spans[i]);
             }
@@ -672,7 +796,11 @@ fn parse_element(
         'E' | 'G' => {
             let poly = pos.get(2).map(|t| {
                 let u = t.text.to_ascii_uppercase();
-                u.starts_with("POLY") || u.starts_with("VALUE") || u.starts_with("TABLE") || u.starts_with("LAPLACE") || u.starts_with("FREQ")
+                u.starts_with("POLY")
+                    || u.starts_with("VALUE")
+                    || u.starts_with("TABLE")
+                    || u.starts_with("LAPLACE")
+                    || u.starts_with("FREQ")
             });
             if n >= 5 && poly != Some(true) {
                 set_nodes(&mut el, &pos[..4]);
@@ -686,7 +814,10 @@ fn parse_element(
         }
         'F' | 'H' => {
             set_nodes(&mut el, &pos[..n.min(2)]);
-            let poly = pos.get(2).map(|t| t.text.to_ascii_uppercase().starts_with("POLY")) == Some(true);
+            let poly = pos
+                .get(2)
+                .map(|t| t.text.to_ascii_uppercase().starts_with("POLY"))
+                == Some(true);
             if n > 3 && !poly {
                 el.refs.push(pos[2].text.clone());
                 set_value_rest(&mut el, &pos[3..]);
@@ -743,7 +874,8 @@ fn parse_element(
                     }
                     let off = t.text.find(clean).unwrap_or(0);
                     el.nodes.push(clean.to_string());
-                    el.node_spans.push((t.start + off, t.start + off + clean.len()));
+                    el.node_spans
+                        .push((t.start + off, t.start + off + clean.len()));
                 }
                 set_model(&mut el, pos.last());
             }
@@ -753,7 +885,10 @@ fn parse_element(
             if n >= 1 {
                 // A numeric trailing token (rare HSPICE multiplier) is not a model.
                 let m = if kind == 'X' {
-                    (0..n).rev().find(|&i| subckts.contains(&pos[i].text.to_ascii_lowercase())).unwrap_or(n - 1)
+                    (0..n)
+                        .rev()
+                        .find(|&i| subckts.contains(&pos[i].text.to_ascii_lowercase()))
+                        .unwrap_or(n - 1)
                 } else {
                     n - 1
                 };
@@ -788,7 +923,10 @@ pub(crate) fn terminal_names(el: &Element, subckt_ports: Option<&[String]>) -> V
             {
                 return p.clone();
             }
-            fixed.get(i).map(|s| s.to_string()).unwrap_or_else(|| (i + 1).to_string())
+            fixed
+                .get(i)
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| (i + 1).to_string())
         })
         .collect()
 }
@@ -843,13 +981,22 @@ pub(crate) fn nets(nl: &Netlist) -> Vec<Net> {
     let mut out: Vec<Net> = Vec::new();
     let key_of = |scope: &Option<String>, node: &str| -> (Option<String>, String) {
         let c = canon(node);
-        if c == "0" || globals.contains(&c) { (None, c) } else { (scope.clone(), c) }
+        if c == "0" || globals.contains(&c) {
+            (None, c)
+        } else {
+            (scope.clone(), c)
+        }
     };
     for sc in &nl.subckts {
         for p in &sc.ports {
             let k = key_of(&Some(sc.name.clone()), p);
             let i = *idx.entry(k.clone()).or_insert_with(|| {
-                out.push(Net { scope: k.0.clone(), name: p.clone(), pins: Vec::new(), is_port: false });
+                out.push(Net {
+                    scope: k.0.clone(),
+                    name: p.clone(),
+                    pins: Vec::new(),
+                    is_port: false,
+                });
                 out.len() - 1
             });
             if out[i].scope.is_some() {
@@ -861,7 +1008,12 @@ pub(crate) fn nets(nl: &Netlist) -> Vec<Net> {
         for (ti, node) in el.nodes.iter().enumerate() {
             let k = key_of(&el.scope, node);
             let i = *idx.entry(k.clone()).or_insert_with(|| {
-                out.push(Net { scope: k.0.clone(), name: node.clone(), pins: Vec::new(), is_port: false });
+                out.push(Net {
+                    scope: k.0.clone(),
+                    name: node.clone(),
+                    pins: Vec::new(),
+                    is_port: false,
+                });
                 out.len() - 1
             });
             out[i].pins.push((ei, ti));

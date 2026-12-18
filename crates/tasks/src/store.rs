@@ -985,13 +985,11 @@ impl Store {
     ) -> anyhow::Result<bool> {
         // 1. Queued wake row in `wakes` for this desk agent or claimed by this session.
         let wake_row: Option<(i64,)> = if let Some(agent) = desk {
-            sqlx::query_as(
-                "SELECT 1 FROM wakes WHERE agent = ?1 OR claimed_by = ?2 LIMIT 1",
-            )
-            .bind(agent)
-            .bind(session)
-            .fetch_optional(&self.pool)
-            .await?
+            sqlx::query_as("SELECT 1 FROM wakes WHERE agent = ?1 OR claimed_by = ?2 LIMIT 1")
+                .bind(agent)
+                .bind(session)
+                .fetch_optional(&self.pool)
+                .await?
         } else {
             sqlx::query_as("SELECT 1 FROM wakes WHERE claimed_by = ?1 LIMIT 1")
                 .bind(session)
@@ -1027,8 +1025,7 @@ impl Store {
         };
 
         for (blockers_json,) in blocked_rows {
-            let blockers: Vec<String> =
-                serde_json::from_str(&blockers_json).unwrap_or_default();
+            let blockers: Vec<String> = serde_json::from_str(&blockers_json).unwrap_or_default();
             for blocker in blockers {
                 if blocker.contains(':') || blocker == crate::ledger::NO_CONTINUATION {
                     continue;
@@ -3136,7 +3133,9 @@ mod tests {
     #[tokio::test]
     async fn has_pending_wake_for_checks_wakes_and_live_task_blockers() {
         let dir = tempfile::tempdir().unwrap();
-        let store = super::Store::open(&dir.path().join("tasks.sqlite")).await.unwrap();
+        let store = super::Store::open(&dir.path().join("tasks.sqlite"))
+            .await
+            .unwrap();
         let sid = "01900000-0000-7000-8000-000000000001";
 
         // 1. Nothing pending -> false.

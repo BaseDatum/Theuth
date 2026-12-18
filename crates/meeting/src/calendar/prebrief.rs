@@ -135,8 +135,8 @@ pub(crate) async fn resolve_start_project(
     if let Some(p) = remembered(store, event, title).await? {
         return Ok(Some(p));
     }
-    if let Some(p) = clean_project(focused_last_project)
-        .filter(|p| !tools::project_gate::is_project_archived(p))
+    if let Some(p) =
+        clean_project(focused_last_project).filter(|p| !tools::project_gate::is_project_archived(p))
     {
         return Ok(Some(p));
     }

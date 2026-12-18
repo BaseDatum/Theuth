@@ -73,11 +73,7 @@ impl EnvironmentsActor {
 impl Message<GetService> for EnvironmentsActor {
     type Reply = ServiceHandle;
 
-    async fn handle(
-        &mut self,
-        _: GetService,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, _: GetService, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         ServiceHandle(self.service.clone())
     }
 }
@@ -412,13 +408,7 @@ impl EnvironmentsService {
             .sessions
             .read()
             .iter()
-            .filter_map(|(sid, state)| {
-                state
-                    .active_names
-                    .iter()
-                    .any(|n| n == name)
-                    .then_some(*sid)
-            })
+            .filter_map(|(sid, state)| state.active_names.iter().any(|n| n == name).then_some(*sid))
             .collect();
         sessions.sort_by_key(|s| s.0);
         sessions
@@ -611,7 +601,10 @@ impl EnvironmentsService {
     ///
     /// §21.3: live sessions carrying a deleted active environment fail closed (**paused**, never
     /// silently widened to Machine) until the user picks another environment or switches it off.
-    pub async fn delete(self: &Arc<Self>, name: &str) -> Result<DeleteEnvironmentResult, StoreError> {
+    pub async fn delete(
+        self: &Arc<Self>,
+        name: &str,
+    ) -> Result<DeleteEnvironmentResult, StoreError> {
         let detached_sessions = self.active_sessions_for(name);
         self.store.delete(name)?;
         self.login_runner.clear_env(name);
@@ -643,7 +636,11 @@ impl EnvironmentsService {
 
     /// Evaluate `explain()` for one stored environment against `target` (annotated with any
     /// active loopback relay port if `name` is active on a guarded session, §23.3).
-    pub fn explain_one(&self, name: &str, target: ExplainTarget) -> Result<ExplainResult, StoreError> {
+    pub fn explain_one(
+        &self,
+        name: &str,
+        target: ExplainTarget,
+    ) -> Result<ExplainResult, StoreError> {
         let env = self.store.get(name)?;
         if let Some(wrap) = spawn_wrap()
             && let Some(sid) = self.active_sessions_for(name).first().copied()
@@ -867,7 +864,8 @@ impl EnvironmentsService {
             guard_configured = true;
         }
 
-        let mut items = Vec::with_capacity(commands.len() + deny_paths.len() + deny_hosts.len() + 1);
+        let mut items =
+            Vec::with_capacity(commands.len() + deny_paths.len() + deny_hosts.len() + 1);
 
         if is_draft_agent_test && !mat.secret_refs.is_empty() {
             items.push(CheckItem {
@@ -1072,7 +1070,9 @@ impl EnvironmentsService {
 
         // L9 (§17.4): Windows supports host-tier (fence: open), refuses guard confinement.
         #[cfg(windows)]
-        if merged.fence >= Fence::Standard || envs.iter().any(|e| e.policy.guard == GuardMode::Sandboxed) {
+        if merged.fence >= Fence::Standard
+            || envs.iter().any(|e| e.policy.guard == GuardMode::Sandboxed)
+        {
             bail!(
                 "guard confinement is not supported on Windows; use fence: open (host tier) or run on macOS/Linux"
             );
@@ -1346,9 +1346,7 @@ impl EnvironmentsService {
 
         let dur = match minutes {
             Some(0) => {
-                return Err(StoreError::Invalid(
-                    "minutes must be at least 1".to_owned(),
-                ));
+                return Err(StoreError::Invalid("minutes must be at least 1".to_owned()));
             }
             Some(m) => Duration::from_secs(m.min(MAX_EXTEND_MINUTES) * 60),
             None => {
@@ -1587,11 +1585,7 @@ impl EnvOverlay for ServiceOverlay {
     }
 
     async fn validate_activate(&self, _session: SessionId, name: &str) -> anyhow::Result<()> {
-        let env = self
-            .0
-            .store
-            .get(name)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let env = self.0.store.get(name).map_err(|e| anyhow::anyhow!("{e}"))?;
         if env.status == EnvStatus::Archived {
             bail!("environment `{name}` is archived — unarchive it before activating");
         }
@@ -1920,10 +1914,9 @@ pub(crate) async fn call_set_session_environments(
     {
         bail!("agent actor is not running");
     }
-    let mut methods: jsonrpsee::Methods =
-        agent::rpc_module(rpc_core::Server::new(rt.clone()))
-            .module
-            .into();
+    let mut methods: jsonrpsee::Methods = agent::rpc_module(rpc_core::Server::new(rt.clone()))
+        .module
+        .into();
     methods
         .extensions_mut()
         .insert(rpc_core::RpcPeer::internal());
@@ -2160,9 +2153,11 @@ impl runtime::Plugin for EnvironmentsPlugin {
         // hooks (§15.2, §21–§23).
         install_env_overlay(Arc::new(ServiceOverlay(service.clone())));
         agent::env_hooks::install_env_runtime_hook(Arc::new(ServiceRuntimeHook(service.clone())));
-        agent::workspaces::register_project_env_source(Arc::new(|store: agent::store::Store, project: String| {
-            Box::pin(async move { project_environments_with_modes_in(&store, &project).await })
-        }));
+        agent::workspaces::register_project_env_source(Arc::new(
+            |store: agent::store::Store, project: String| {
+                Box::pin(async move { project_environments_with_modes_in(&store, &project).await })
+            },
+        ));
 
         let actor = EnvironmentsActor::spawn(EnvironmentsActor::new(service.clone()));
         actor.register(ENVIRONMENTS_ACTOR)?;
@@ -2526,7 +2521,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(saved.status, EnvStatus::Draft);
-        assert!(overlay.validate_activate(session, "short-ttl").await.is_err());
+        assert!(
+            overlay
+                .validate_activate(session, "short-ttl")
+                .await
+                .is_err()
+        );
         assert!(
             overlay
                 .session_changed(session, vec!["short-ttl".to_owned()])
@@ -2554,21 +2554,40 @@ mod tests {
 
         // Approve and activate
         svc.approve("short-ttl").await.unwrap();
-        assert!(overlay.validate_activate(session, "short-ttl").await.is_ok());
+        assert!(
+            overlay
+                .validate_activate(session, "short-ttl")
+                .await
+                .is_ok()
+        );
 
         overlay
             .session_changed(session, vec!["short-ttl".to_owned()])
             .await
             .unwrap();
 
-        let ov = overlay.overlay(session).await.unwrap().expect("active overlay");
-        assert_eq!(ov.env.get("HELLO_ENV").map(String::as_str), Some("val-short-ttl"));
+        let ov = overlay
+            .overlay(session)
+            .await
+            .unwrap()
+            .expect("active overlay");
+        assert_eq!(
+            ov.env.get("HELLO_ENV").map(String::as_str),
+            Some("val-short-ttl")
+        );
         assert_eq!(ov.rules.as_deref(), Some("ask_writes"));
         assert_eq!(ov.rules_env.as_deref(), Some("short-ttl"));
         assert_eq!(ov.per_env.len(), 1);
         assert_eq!(ov.per_env[0].name, "short-ttl");
         assert_eq!(ov.per_env[0].rules, "ask_writes");
-        assert!(ov.per_env[0].config_dir.as_ref().unwrap().join("conf.txt").exists());
+        assert!(
+            ov.per_env[0]
+                .config_dir
+                .as_ref()
+                .unwrap()
+                .join("conf.txt")
+                .exists()
+        );
         assert!(!ov.config_dir.as_ref().unwrap().join("conf.txt").exists());
         assert_eq!(
             tools::spawn_wrap::session_rules(session),
@@ -2606,7 +2625,10 @@ mod tests {
             .await
             .unwrap();
         let ov1 = overlay.overlay(session).await.unwrap().unwrap();
-        assert_eq!(ov1.env.get("HELLO_ENV").map(String::as_str), Some("val-prod-svc"));
+        assert_eq!(
+            ov1.env.get("HELLO_ENV").map(String::as_str),
+            Some("val-prod-svc")
+        );
 
         // L1: edit into draft v2 -> live session still works; approving v2 rematerializes live session
         let mut v2 = svc.get("prod-svc").unwrap();
@@ -2670,7 +2692,11 @@ mod tests {
             tools::registry::session_env_paused(moved_session).as_deref(),
             Some("missing-path-env")
         );
-        let checks = svc.get("missing-path-env").unwrap().checks.expect("checks recorded");
+        let checks = svc
+            .get("missing-path-env")
+            .unwrap()
+            .checks
+            .expect("checks recorded");
         assert!(!checks.passed);
 
         // Clean up global static state
@@ -2891,9 +2917,11 @@ mod tests {
         let store = agents.ask(agent::DurableStore).await.unwrap();
 
         // Register 232's project_environments reader with 233's register_project_env_source.
-        agent::workspaces::register_project_env_source(Arc::new(|store: agent::store::Store, project: String| {
-            Box::pin(async move { project_environments_with_modes_in(&store, &project).await })
-        }));
+        agent::workspaces::register_project_env_source(Arc::new(
+            |store: agent::store::Store, project: String| {
+                Box::pin(async move { project_environments_with_modes_in(&store, &project).await })
+            },
+        ));
 
         store
             .create_workspace(
@@ -2984,10 +3012,7 @@ mod tests {
         .await
         .expect("CreateSession with registered project_env_source must not self-ask deadlock")
         .expect("CreateSession failed");
-        let saved_envs = store
-            .session_environments(created.session)
-            .await
-            .unwrap();
+        let saved_envs = store.session_environments(created.session).await.unwrap();
         assert_eq!(saved_envs, vec!["proj-on", "ws-on"]);
         tools::registry::set_session_env_paused(created.session, None);
 
@@ -3075,15 +3100,10 @@ mod tests {
 
         // Project/workspace defaults naming envs missing on THIS machine are skipped & reported
         // (not an error).
-        let defaults = agent::workspaces::resolve_new_item_defaults(
-            &store,
-            None,
-            Some("Acme"),
-            None,
-            None,
-        )
-        .await
-        .unwrap();
+        let defaults =
+            agent::workspaces::resolve_new_item_defaults(&store, None, Some("Acme"), None, None)
+                .await
+                .unwrap();
         assert_eq!(defaults.environments, vec!["local-ok"]);
         assert!(defaults.available.is_empty());
         assert_eq!(
@@ -3163,10 +3183,7 @@ mod tests {
                     kind: "kube_context".to_owned(),
                     name: "rwx".to_owned(),
                     detail: String::new(),
-                    paths: vec![
-                        "~/.kube/config".to_owned(),
-                        "~/.kube/rwx/**".to_owned(),
-                    ],
+                    paths: vec!["~/.kube/config".to_owned(), "~/.kube/rwx/**".to_owned()],
                 },
                 crate::model::InventoryItem {
                     kind: "gcloud_config".to_owned(),
@@ -3232,7 +3249,12 @@ mod tests {
         let summaries = svc.list_summaries().unwrap();
         let k8s_summary = summaries.iter().find(|s| s.name == "k8s-rwx").unwrap();
         assert_eq!(k8s_summary.guard, GuardMode::Sandboxed);
-        assert!(k8s_summary.hidden_paths.iter().any(|p| p == "~/.config/gcloud"));
+        assert!(
+            k8s_summary
+                .hidden_paths
+                .iter()
+                .any(|p| p == "~/.config/gcloud")
+        );
         assert!(k8s_summary.hidden_paths.iter().any(|p| p == "theuth data"));
 
         // EnvOverlay::describe_active and ServiceRuntimeHook::describe_active derive sandboxed too.

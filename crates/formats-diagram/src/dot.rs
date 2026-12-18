@@ -1,8 +1,8 @@
 //! Graphviz DOT: a full DOT-language parser (with line numbers, subgraphs, clusters, attribute scoping)
 //! for the structural model, and layout-rs for layout and SVG.
 
-use crate::model::{Cluster, Diagnostic, Graph};
 use crate::layout::{layout_dot, layout_graph};
+use crate::model::{Cluster, Diagnostic, Graph};
 use crate::{Backend, Theme};
 use formats::{FmtError, FormatInfo, Op};
 use std::collections::{BTreeMap, HashSet};
@@ -64,7 +64,10 @@ impl Backend for Dot {
 fn looks_like_dot(text: &str) -> bool {
     let t = strip_leading_comments(text);
     let lower = t.to_ascii_lowercase();
-    let lower = lower.strip_prefix("strict").map(str::trim_start).unwrap_or(&lower);
+    let lower = lower
+        .strip_prefix("strict")
+        .map(str::trim_start)
+        .unwrap_or(&lower);
     (lower.starts_with("digraph") || lower.starts_with("graph")) && t.contains('{')
 }
 
@@ -110,7 +113,12 @@ struct Lexer<'a> {
 
 impl<'a> Lexer<'a> {
     fn new(src: &'a str) -> Self {
-        Lexer { s: src.as_bytes(), src, i: 0, line: 1 }
+        Lexer {
+            s: src.as_bytes(),
+            src,
+            i: 0,
+            line: 1,
+        }
     }
 
     fn bump(&mut self) -> u8 {
@@ -139,14 +147,18 @@ impl<'a> Lexer<'a> {
             let c = self.s[self.i];
             if c.is_ascii_whitespace() {
                 self.bump();
-            } else if (c == b'/' && self.s.get(self.i + 1) == Some(&b'/')) || (c == b'#' && self.at_line_start()) {
+            } else if (c == b'/' && self.s.get(self.i + 1) == Some(&b'/'))
+                || (c == b'#' && self.at_line_start())
+            {
                 while self.i < self.s.len() && self.s[self.i] != b'\n' {
                     self.bump();
                 }
             } else if c == b'/' && self.s.get(self.i + 1) == Some(&b'*') {
                 self.bump();
                 self.bump();
-                while self.i < self.s.len() && !(self.s[self.i] == b'*' && self.s.get(self.i + 1) == Some(&b'/')) {
+                while self.i < self.s.len()
+                    && !(self.s[self.i] == b'*' && self.s.get(self.i + 1) == Some(&b'/'))
+                {
                     self.bump();
                 }
                 if self.i < self.s.len() {
@@ -215,7 +227,9 @@ impl<'a> Lexer<'a> {
             c if c == b'-' || c == b'.' || c.is_ascii_digit() => {
                 let start = self.i;
                 self.bump();
-                while self.i < self.s.len() && (self.s[self.i].is_ascii_digit() || self.s[self.i] == b'.') {
+                while self.i < self.s.len()
+                    && (self.s[self.i].is_ascii_digit() || self.s[self.i] == b'.')
+                {
                     self.bump();
                 }
                 Tok::Id(self.src[start..self.i].to_string())
@@ -233,7 +247,10 @@ impl<'a> Lexer<'a> {
                 Tok::Id(self.src[start..self.i].to_string())
             }
             other => {
-                return Err(Diagnostic { line: Some(line), message: format!("unexpected character {:?}", other as char) });
+                return Err(Diagnostic {
+                    line: Some(line),
+                    message: format!("unexpected character {:?}", other as char),
+                });
             }
         };
         Ok((tok, line))
@@ -248,7 +265,10 @@ impl<'a> Lexer<'a> {
             let mut buf: Vec<u8> = Vec::new();
             loop {
                 if self.i >= self.s.len() {
-                    return Err(Diagnostic { line: Some(line), message: "unterminated string".into() });
+                    return Err(Diagnostic {
+                        line: Some(line),
+                        message: "unterminated string".into(),
+                    });
                 }
                 let c = self.bump();
                 match c {
@@ -307,7 +327,10 @@ impl<'a> Lexer<'a> {
                 _ => {}
             }
         }
-        Err(Diagnostic { line: Some(line), message: "unterminated HTML string".into() })
+        Err(Diagnostic {
+            line: Some(line),
+            message: "unterminated HTML string".into(),
+        })
     }
 }
 
@@ -342,7 +365,10 @@ impl<'a> Parser<'a> {
     }
 
     fn err<T>(&self, msg: impl Into<String>) -> Result<T, Diagnostic> {
-        Err(Diagnostic { line: Some(self.line), message: msg.into() })
+        Err(Diagnostic {
+            line: Some(self.line),
+            message: msg.into(),
+        })
     }
 
     fn expect(&mut self, t: Tok, what: &str) -> Result<(), Diagnostic> {
@@ -381,7 +407,12 @@ impl<'a> Parser<'a> {
                 self.g.directed = false;
                 self.g.diagram_type = "graph".into();
             }
-            _ => return self.err(format!("expected 'graph' or 'digraph', found {}", describe(&self.tok))),
+            _ => {
+                return self.err(format!(
+                    "expected 'graph' or 'digraph', found {}",
+                    describe(&self.tok)
+                ));
+            }
         }
         self.advance()?;
         if let Some(name) = self.id()? {
@@ -415,13 +446,21 @@ impl<'a> Parser<'a> {
             self.advance()?;
             while self.tok != Tok::RBracket {
                 let Some(k) = self.id()? else {
-                    return self.err(format!("expected attribute name, found {}", describe(&self.tok)));
+                    return self.err(format!(
+                        "expected attribute name, found {}",
+                        describe(&self.tok)
+                    ));
                 };
                 let v = if self.tok == Tok::Eq {
                     self.advance()?;
                     match self.id()? {
                         Some(v) => v,
-                        None => return self.err(format!("expected value for {k}, found {}", describe(&self.tok))),
+                        None => {
+                            return self.err(format!(
+                                "expected value for {k}, found {}",
+                                describe(&self.tok)
+                            ));
+                        }
                     }
                 } else {
                     "true".to_string()
@@ -444,7 +483,11 @@ impl<'a> Parser<'a> {
     }
 
     fn touch_node(&mut self, id: &str, explicit: Option<&Attrs>, line: usize) {
-        let defaults = self.scopes.last().map(|s| s.node.clone()).unwrap_or_default();
+        let defaults = self
+            .scopes
+            .last()
+            .map(|s| s.node.clone())
+            .unwrap_or_default();
         let cluster = self.cur_cluster();
         let idx = match self.g.nodes.iter().position(|n| n.id == id) {
             Some(i) => i,
@@ -509,9 +552,13 @@ impl<'a> Parser<'a> {
             Tok::Arrow | Tok::Line => self.edge_rhs(first, line),
             Tok::Eq => {
                 // ID '=' ID
-                let Operand::Node(k) = first else { return self.err("unexpected '=' after subgraph") };
+                let Operand::Node(k) = first else {
+                    return self.err("unexpected '=' after subgraph");
+                };
                 self.advance()?;
-                let Some(v) = self.id()? else { return self.err("expected value after '='") };
+                let Some(v) = self.id()? else {
+                    return self.err("expected value after '='");
+                };
                 let mut a = Attrs::new();
                 a.insert(k, v);
                 self.set_graph_attrs(a);
@@ -543,7 +590,8 @@ impl<'a> Parser<'a> {
     }
 
     fn operand(&mut self) -> Result<Operand, Diagnostic> {
-        let is_sub = matches!(&self.tok, Tok::Id(s) if s.eq_ignore_ascii_case("subgraph")) || self.tok == Tok::LBrace;
+        let is_sub = matches!(&self.tok, Tok::Id(s) if s.eq_ignore_ascii_case("subgraph"))
+            || self.tok == Tok::LBrace;
         if is_sub {
             return Ok(Operand::Sub(self.subgraph()?));
         }
@@ -559,11 +607,19 @@ impl<'a> Parser<'a> {
         }
         self.expect(Tok::LBrace, "'{'")?;
         let parent = self.scopes.last().expect("scope");
-        let mut scope = Scope { node: parent.node.clone(), edge: parent.edge.clone(), cluster: parent.cluster.clone() };
+        let mut scope = Scope {
+            node: parent.node.clone(),
+            edge: parent.edge.clone(),
+            cluster: parent.cluster.clone(),
+        };
         if let Some(n) = name.as_deref().filter(|n| n.starts_with("cluster")) {
             let id = n.to_string();
             if !self.g.clusters.iter().any(|c| c.id == id) {
-                let label = n.strip_prefix("cluster").map(|s| s.trim_start_matches(['_', ' '])).filter(|s| !s.is_empty()).unwrap_or(n);
+                let label = n
+                    .strip_prefix("cluster")
+                    .map(|s| s.trim_start_matches(['_', ' ']))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(n);
                 self.g.clusters.push(Cluster {
                     id: id.clone(),
                     label: label.to_string(),
@@ -607,9 +663,16 @@ impl<'a> Parser<'a> {
             chain.push(self.operand()?);
         }
         let attrs = self.attr_list()?;
-        let mut edge_attrs = self.scopes.last().map(|s| s.edge.clone()).unwrap_or_default();
+        let mut edge_attrs = self
+            .scopes
+            .last()
+            .map(|s| s.edge.clone())
+            .unwrap_or_default();
         edge_attrs.extend(attrs);
-        let label = edge_attrs.get("label").map(|l| label_text(l, "")).unwrap_or_default();
+        let label = edge_attrs
+            .get("label")
+            .map(|l| label_text(l, ""))
+            .unwrap_or_default();
         let sets: Vec<Vec<String>> = chain
             .into_iter()
             .map(|o| match o {
@@ -626,7 +689,11 @@ impl<'a> Parser<'a> {
         if ops.iter().any(|&arrow| arrow != self.g.directed) {
             self.g.warnings.push(Diagnostic {
                 line: Some(line),
-                message: format!("'{}' used in a {}", if self.g.directed { "--" } else { "->" }, self.g.diagram_type),
+                message: format!(
+                    "'{}' used in a {}",
+                    if self.g.directed { "--" } else { "->" },
+                    self.g.diagram_type
+                ),
             });
         }
         for w in sets.windows(2) {
@@ -697,7 +764,12 @@ pub fn label_text(raw: &str, id: &str) -> String {
                 }
             }
         }
-        return out.trim().replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"");
+        return out
+            .trim()
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"");
     }
     raw.replace("\\N", id)
         .replace("\\G", "")
@@ -712,7 +784,9 @@ impl Parser<'_> {
     fn finish(mut self) -> Graph {
         for n in &mut self.g.nodes {
             if let Some(l) = n.attrs.get("label") {
-                if n.attrs.get("shape").map(String::as_str) == Some("record") || n.attrs.get("shape").map(String::as_str) == Some("Mrecord") {
+                if n.attrs.get("shape").map(String::as_str) == Some("record")
+                    || n.attrs.get("shape").map(String::as_str) == Some("Mrecord")
+                {
                     n.label = record_text(l);
                 } else {
                     n.label = label_text(l, &n.id);
@@ -754,7 +828,11 @@ pub fn parse(src: &str) -> Graph {
         tok: Tok::Eof,
         line: 1,
         g: Graph::new("digraph", true),
-        scopes: vec![Scope { node: Attrs::new(), edge: Attrs::new(), cluster: None }],
+        scopes: vec![Scope {
+            node: Attrs::new(),
+            edge: Attrs::new(),
+            cluster: None,
+        }],
         html_labels: HashSet::new(),
         anon: 0,
         mentioned: Vec::new(),

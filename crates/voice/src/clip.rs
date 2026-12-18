@@ -148,12 +148,7 @@ pub fn ogg_opus(pcm: &[f32], rate: u32) -> anyhow::Result<Vec<u8>> {
         PacketWriteEndInfo::EndPage,
         0,
     )?;
-    pw.write_packet(
-        opus_tags("theuth"),
-        serial,
-        PacketWriteEndInfo::EndPage,
-        0,
-    )?;
+    pw.write_packet(opus_tags("theuth"), serial, PacketWriteEndInfo::EndPage, 0)?;
 
     // RFC 7845 §4.4: total decoded samples including pre-skip determines the
     // EOS granule so players trim the final zero-padded tail cleanly and
@@ -286,7 +281,8 @@ mod tests {
         assert_eq!(head.data[9], 1, "mono");
         let pre_skip = u16::from_le_bytes([head.data[10], head.data[11]]);
         assert!(pre_skip > 0, "pre_skip must reflect encoder lookahead");
-        let input_rate = u32::from_le_bytes([head.data[12], head.data[13], head.data[14], head.data[15]]);
+        let input_rate =
+            u32::from_le_bytes([head.data[12], head.data[13], head.data[14], head.data[15]]);
         assert_eq!(input_rate, 48_000);
         assert_eq!(head.absgp_page(), 0);
         assert!(head.last_in_page());
@@ -301,7 +297,10 @@ mod tests {
             packets += 1;
             last = Some(p);
         }
-        assert!(packets >= 50, "expected >= 50 20ms packets for 1s, got {packets}");
+        assert!(
+            packets >= 50,
+            "expected >= 50 20ms packets for 1s, got {packets}"
+        );
         let last = last.expect("at least one audio packet");
         assert!(last.last_in_stream(), "final packet must carry EOS");
         // Duration from granule: `(eos_granule - pre_skip) / 48_000` ≈ 1.0 s.
@@ -315,7 +314,10 @@ mod tests {
         let (decoded, decoded_rate) = crate::stt::decode(bytes, "ogg").unwrap();
         assert_eq!(decoded_rate, 48_000);
         assert!(decoded.len() >= 45_000, "decoded len {}", decoded.len());
-        assert!(decoded.iter().any(|s| s.abs() > 0.1), "decoded audio is silent");
+        assert!(
+            decoded.iter().any(|s| s.abs() > 0.1),
+            "decoded audio is silent"
+        );
     }
 
     #[test]
@@ -351,9 +353,7 @@ mod tests {
         assert_eq!(waveform(&vec![0.0; 1024]), vec![0u8; 64]);
 
         // Linear amplitude ramp from 0.0 to 0.8: quiet at start, 100 at peak end.
-        let ramp: Vec<f32> = (0..6_400)
-            .map(|i| (i as f32 / 6_400.0) * 0.8)
-            .collect();
+        let ramp: Vec<f32> = (0..6_400).map(|i| (i as f32 / 6_400.0) * 0.8).collect();
         let wf = waveform(&ramp);
         assert_eq!(wf.len(), 64);
         assert!(wf.iter().all(|&b| b <= 100));

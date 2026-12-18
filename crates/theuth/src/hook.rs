@@ -53,8 +53,8 @@ pub fn stdout_response(
     event: &str,
     parent: Option<&str>,
 ) -> Option<String> {
-    let is_claude = harness.eq_ignore_ascii_case("claude")
-        || harness.eq_ignore_ascii_case("claude-code");
+    let is_claude =
+        harness.eq_ignore_ascii_case("claude") || harness.eq_ignore_ascii_case("claude-code");
     if !is_claude || event != "SessionStart" || session.trim().is_empty() {
         return None;
     }
@@ -75,12 +75,7 @@ pub fn stdout_response(
 }
 
 /// Run `t hook`: never returns an error so the binary always exits 0.
-pub async fn run(
-    data_dir: &Path,
-    session: Option<String>,
-    harness: String,
-    event: String,
-) {
+pub async fn run(data_dir: &Path, session: Option<String>, harness: String, event: String) {
     let session = session
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
@@ -145,7 +140,10 @@ async fn send_to_engine(
     let url = format!("{listen}/?client=harness-hook");
     let client = crate::link_cli::connect_with_timeout(data_dir, &url, timeout).await?;
     let _: Value = client
-        .request("harness_hook", rpc_params![session, harness, event, payload])
+        .request(
+            "harness_hook",
+            rpc_params![session, harness, event, payload],
+        )
         .await?;
     Ok(())
 }
@@ -165,7 +163,10 @@ mod tests {
     fn parse_payload_handles_empty_valid_and_invalid_json() {
         assert_eq!(parse_payload(b""), json!({}));
         assert_eq!(parse_payload(b"   \n"), json!({}));
-        assert_eq!(parse_payload(br#"{"tool_name":"Bash"}"#), json!({"tool_name": "Bash"}));
+        assert_eq!(
+            parse_payload(br#"{"tool_name":"Bash"}"#),
+            json!({"tool_name": "Bash"})
+        );
         let bad = parse_payload(b"{not json");
         assert_eq!(bad["_raw"], "{not json");
     }
@@ -175,7 +176,9 @@ mod tests {
         let child = stdout_response("sess-1", "claude", "SessionStart", Some("parent-9")).unwrap();
         let v: Value = serde_json::from_str(&child).unwrap();
         assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SessionStart");
-        let ctx = v["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+        let ctx = v["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap();
         assert!(ctx.contains("sess-1"), "{ctx}");
         assert!(ctx.contains("child of parent-9"), "{ctx}");
         assert!(ctx.contains("theuth"), "{ctx}");
@@ -183,7 +186,9 @@ mod tests {
 
         let top = stdout_response("sess-2", "claude", "SessionStart", Some("")).unwrap();
         let v: Value = serde_json::from_str(&top).unwrap();
-        let ctx = v["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+        let ctx = v["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap();
         assert!(ctx.contains("sess-2"), "{ctx}");
         assert!(ctx.contains("top-level"), "{ctx}");
 
@@ -216,7 +221,10 @@ mod tests {
                 harness,
                 event,
             }) => {
-                assert_eq!(session.as_deref(), Some("00000000-0000-0000-0000-000000000001"));
+                assert_eq!(
+                    session.as_deref(),
+                    Some("00000000-0000-0000-0000-000000000001")
+                );
                 assert_eq!(harness, "claude");
                 assert_eq!(event, "SessionStart");
             }

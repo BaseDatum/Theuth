@@ -21,7 +21,7 @@ mod sniff;
 mod wic;
 
 pub use meta::{ExifField, exif_fields, inspect, previews};
-pub use sniff::{sniff, Kind, RawKind};
+pub use sniff::{Kind, RawKind, sniff};
 
 /// Largest picture decoded by default: 100 MP (a 50 MP camera is well inside; an RGBA buffer of it is 400 MB).
 pub const DEFAULT_MAX_PIXELS: u64 = 100_000_000;
@@ -92,7 +92,13 @@ pub struct Request {
 
 impl Default for Request {
     fn default() -> Self {
-        Self { max_edge: None, mode: Mode::Auto, backend: Backend::Auto, max_pixels: DEFAULT_MAX_PIXELS, deadline: None }
+        Self {
+            max_edge: None,
+            mode: Mode::Auto,
+            backend: Backend::Auto,
+            max_pixels: DEFAULT_MAX_PIXELS,
+            deadline: None,
+        }
     }
 }
 
@@ -132,7 +138,10 @@ pub fn decode(bytes: &[u8], kind: Kind, req: &Request) -> Result<Picture, Error>
     if let Some((w, h)) = dims {
         let px = u64::from(w) * u64::from(h);
         if px > req.max_pixels {
-            return Err(Error::TooLarge(format!("{w}\u{d7}{h} is over the {} pixel limit", req.max_pixels)));
+            return Err(Error::TooLarge(format!(
+                "{w}\u{d7}{h} is over the {} pixel limit",
+                req.max_pixels
+            )));
         }
     }
     check_deadline(req.deadline)?;
@@ -146,7 +155,9 @@ pub fn decode(bytes: &[u8], kind: Kind, req: &Request) -> Result<Picture, Error>
         match raw::preview(bytes, req) {
             Ok(Some(img)) => return Ok(finish(img, "flashraw-preview", dims, notes, req)),
             Ok(None) if req.mode == Mode::Preview => {
-                return Err(Error::Decode("no embedded preview large enough to decode".into()));
+                return Err(Error::Decode(
+                    "no embedded preview large enough to decode".into(),
+                ));
             }
             Ok(None) => {}
             Err(e) if req.mode == Mode::Preview => return Err(e),
@@ -154,7 +165,9 @@ pub fn decode(bytes: &[u8], kind: Kind, req: &Request) -> Result<Picture, Error>
         }
     }
     if req.mode == Mode::Preview && matches!(kind, Kind::Raw(_)) && !cfg!(feature = "raw-rust") {
-        return Err(Error::Unsupported("RAW previews need the raw-rust feature".into()));
+        return Err(Error::Unsupported(
+            "RAW previews need the raw-rust feature".into(),
+        ));
     }
     if req.backend != Backend::Rust {
         match os_decode(bytes, kind, req) {
@@ -165,7 +178,9 @@ pub fn decode(bytes: &[u8], kind: Kind, req: &Request) -> Result<Picture, Error>
             Err(e) => notes.push(format!("OS codec: {e}")),
         }
         if req.backend == Backend::Os {
-            return Err(Error::Unsupported("no OS image codec on this platform".into()));
+            return Err(Error::Unsupported(
+                "no OS image codec on this platform".into(),
+            ));
         }
     }
     check_deadline(req.deadline)?;
@@ -175,12 +190,20 @@ pub fn decode(bytes: &[u8], kind: Kind, req: &Request) -> Result<Picture, Error>
 
 /// The OS codec's picture, `None` on a platform without one.
 #[allow(unused_variables)]
-fn os_decode(bytes: &[u8], kind: Kind, req: &Request) -> Result<Option<(RgbaImage, &'static str)>, Error> {
+fn os_decode(
+    bytes: &[u8],
+    kind: Kind,
+    req: &Request,
+) -> Result<Option<(RgbaImage, &'static str)>, Error> {
     #[cfg(target_vendor = "apple")]
     return apple::decode(bytes, req.max_edge, kind.uti()).map(|i| Some((i, "imageio")));
     #[cfg(windows)]
     return wic::decode(bytes, req.max_edge).map(|i| {
-        let i = if matches!(kind, Kind::Raw(_)) { orient(i, meta::exif_orientation(bytes, kind)) } else { i };
+        let i = if matches!(kind, Kind::Raw(_)) {
+            orient(i, meta::exif_orientation(bytes, kind))
+        } else {
+            i
+        };
         Some((i, "wic"))
     });
     #[cfg(not(any(target_vendor = "apple", windows)))]
@@ -188,14 +211,21 @@ fn os_decode(bytes: &[u8], kind: Kind, req: &Request) -> Result<Option<(RgbaImag
 }
 
 #[allow(unused_variables)]
-fn rust_decode(bytes: &[u8], kind: Kind, req: &Request) -> Result<(RgbaImage, &'static str), Error> {
+fn rust_decode(
+    bytes: &[u8],
+    kind: Kind,
+    req: &Request,
+) -> Result<(RgbaImage, &'static str), Error> {
     match kind {
         #[cfg(feature = "heic-rust")]
         Kind::Heif => heif::decode(bytes, req).map(|i| (i, "heifer")),
         #[cfg(feature = "raw-rust")]
         Kind::Raw(_) => raw::develop(bytes, req).map(|i| (i, "flashraw")),
         #[allow(unreachable_patterns)]
-        _ => Err(Error::Unsupported(format!("no pure-Rust {} decoder in this build", kind.label()))),
+        _ => Err(Error::Unsupported(format!(
+            "no pure-Rust {} decoder in this build",
+            kind.label()
+        ))),
     }
 }
 
@@ -214,7 +244,12 @@ fn finish(
         }
         _ => img,
     };
-    Picture { image, decoder, source, notes }
+    Picture {
+        image,
+        decoder,
+        source,
+        notes,
+    }
 }
 
 /// `(w, h)` scaled so the long side is `edge`, aspect kept, each side at least 1.
@@ -224,7 +259,10 @@ pub fn fit_size(w: u32, h: u32, edge: u32) -> (u32, u32) {
         return (w, h);
     }
     let s = f64::from(edge) / f64::from(long);
-    (((f64::from(w) * s).round() as u32).max(1), ((f64::from(h) * s).round() as u32).max(1))
+    (
+        ((f64::from(w) * s).round() as u32).max(1),
+        ((f64::from(h) * s).round() as u32).max(1),
+    )
 }
 
 pub(crate) fn check_deadline(deadline: Option<Instant>) -> Result<(), Error> {
@@ -236,7 +274,11 @@ pub(crate) fn check_deadline(deadline: Option<Instant>) -> Result<(), Error> {
 
 /// Run `f` with a cancel hook fired at `deadline` from a watchdog thread (the pure-Rust decoders poll a token).
 #[cfg(any(feature = "heic-rust", feature = "raw-rust"))]
-pub(crate) fn with_watchdog<T>(deadline: Option<Instant>, cancel: impl Fn() + Send, f: impl FnOnce() -> T) -> T {
+pub(crate) fn with_watchdog<T>(
+    deadline: Option<Instant>,
+    cancel: impl Fn() + Send,
+    f: impl FnOnce() -> T,
+) -> T {
     let Some(deadline) = deadline else { return f() };
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     std::thread::scope(|s| {
@@ -285,6 +327,7 @@ pub fn encode_jpeg(img: &RgbaImage, quality: u8) -> Result<Vec<u8>, Error> {
     });
     let mut out = Vec::new();
     let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100));
-    rgb.write_with_encoder(enc).map_err(|e| Error::Decode(format!("JPEG encode: {e}")))?;
+    rgb.write_with_encoder(enc)
+        .map_err(|e| Error::Decode(format!("JPEG encode: {e}")))?;
     Ok(out)
 }

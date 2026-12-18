@@ -674,7 +674,10 @@ mod tests {
             json,
             serde_json::json!({"op":"focus","pop_out":false,"warp_to":{"x":0.5,"y":0.25}})
         );
-        assert_eq!(serde_json::from_value::<ClientControlMsg>(json).unwrap(), with);
+        assert_eq!(
+            serde_json::from_value::<ClientControlMsg>(json).unwrap(),
+            with
+        );
 
         let without = ClientControlMsg::Focus {
             pop_out: true,
@@ -831,7 +834,10 @@ mod tests {
             height: 768.0,
         };
         let v = serde_json::to_value(&msg).unwrap();
-        assert_eq!(v, serde_json::json!({ "op": "resize", "width": 1024.0, "height": 768.0 }));
+        assert_eq!(
+            v,
+            serde_json::json!({ "op": "resize", "width": 1024.0, "height": 768.0 })
+        );
         assert_eq!(serde_json::from_value::<ClientControlMsg>(v).unwrap(), msg);
 
         let idr = ClientControlMsg::RequestIdr;

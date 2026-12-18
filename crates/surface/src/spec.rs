@@ -2299,8 +2299,8 @@ pub use theuth_3d_spec::{
     LabelsLayer as SceneLabelsLayer, Layer as SceneLayer, Legend as SceneLegend,
     LegendItem as SceneLegendItem, LinesLayer as SceneLinesLayer,
     MAX_SPEC_BYTES as MAX_SCENE3D_BYTES, MeshLayer as SceneMeshLayer,
-    PointsLayer as ScenePointsLayer, Ramp as SceneRamp, SCENE_VERSION as SCENE3D_VERSION,
-    Scene3d, SurfaceLayer as SceneSurfaceLayer, ValueField as SceneValueField,
+    PointsLayer as ScenePointsLayer, Ramp as SceneRamp, SCENE_VERSION as SCENE3D_VERSION, Scene3d,
+    SurfaceLayer as SceneSurfaceLayer, ValueField as SceneValueField,
 };
 
 /// Validate a [`Scene3d`] against contract §2 caps and legality rules.

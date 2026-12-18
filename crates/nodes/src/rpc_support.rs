@@ -2,7 +2,7 @@ use crate as nodes;
 use jsonrpsee::core::RpcResult;
 use jsonrpsee::types::ErrorObjectOwned;
 use kameo::actor::ActorRef;
-use rpc_core::{lookup, NOT_RUNNING};
+use rpc_core::{NOT_RUNNING, lookup};
 
 /// The nodes actor; absent when `nodes.enabled: false` or the plugin is not loaded.
 pub fn nodes() -> RpcResult<ActorRef<nodes::NodesActor>> {

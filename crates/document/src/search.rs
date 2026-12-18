@@ -96,7 +96,9 @@ impl Message<SearchNotesScoped> for DocumentActor {
         let Some(tx) = tx else { return reply };
         let ix = self.indexer(ctx.actor_ref().clone());
         tokio::spawn(async move {
-            tx.send(Ok(search_notes_scoped(&ix, &m.query, m.limit, &m.scope).await))
+            tx.send(Ok(
+                search_notes_scoped(&ix, &m.query, m.limit, &m.scope).await
+            ))
         });
         reply
     }

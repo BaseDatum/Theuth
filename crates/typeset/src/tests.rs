@@ -144,7 +144,11 @@ fn slides_package_reports_deck_and_notes() {
     let out = compile(&req(src, Layout::Paged));
     assert!(out.ok, "{:?}", out.diagnostics);
     assert!(out.slides);
-    assert_eq!(out.pages.len(), 2, "title slide only via an explicit #title-slide()");
+    assert_eq!(
+        out.pages.len(),
+        2,
+        "title slide only via an explicit #title-slide()"
+    );
     assert_eq!(
         out.notes,
         vec![Note {

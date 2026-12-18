@@ -85,8 +85,16 @@ pub fn watch_hardware_keyboard(app: &AppHandle) {
     };
 
     // SAFETY: GameController / UIKit static notification name constants.
-    observe(&center, unsafe { GCKeyboardDidConnectNotification }, emit(app.clone()));
-    observe(&center, unsafe { GCKeyboardDidDisconnectNotification }, emit(app.clone()));
+    observe(
+        &center,
+        unsafe { GCKeyboardDidConnectNotification },
+        emit(app.clone()),
+    );
+    observe(
+        &center,
+        unsafe { GCKeyboardDidDisconnectNotification },
+        emit(app.clone()),
+    );
     observe(
         &center,
         unsafe { UIApplicationDidBecomeActiveNotification },

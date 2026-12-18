@@ -76,7 +76,9 @@ impl Kind {
 }
 
 /// HEVC-coded HEIF major brands (AVIF's `avif`/`avis` are not ours).
-const HEIF_BRANDS: [&[u8; 4]; 8] = [b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs"];
+const HEIF_BRANDS: [&[u8; 4]; 8] = [
+    b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs",
+];
 
 impl Kind {
     /// Uniform Type Identifier (Apple's type-identifier hint for ImageIO).
@@ -127,7 +129,14 @@ fn ftyp(head: &[u8]) -> Option<Kind> {
         return Some(Kind::Raw(RawKind::Cr3));
     }
     let end = size.clamp(16, head.len().max(16)).min(head.len());
-    let compat: Vec<&[u8]> = head.get(16..end).unwrap_or(&[]).as_chunks::<4>().0.iter().map(|c| c.as_slice()).collect();
+    let compat: Vec<&[u8]> = head
+        .get(16..end)
+        .unwrap_or(&[])
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| c.as_slice())
+        .collect();
     if HEIF_BRANDS.iter().any(|b| major == *b) {
         return Some(Kind::Heif);
     }
@@ -149,11 +158,19 @@ fn tiff(b: &[u8]) -> Option<RawKind> {
     let le = b[0] == b'I';
     let u16_at = |o: usize| -> Option<u16> {
         let s: [u8; 2] = b.get(o..o + 2)?.try_into().ok()?;
-        Some(if le { u16::from_le_bytes(s) } else { u16::from_be_bytes(s) })
+        Some(if le {
+            u16::from_le_bytes(s)
+        } else {
+            u16::from_be_bytes(s)
+        })
     };
     let u32_at = |o: usize| -> Option<u32> {
         let s: [u8; 4] = b.get(o..o + 4)?.try_into().ok()?;
-        Some(if le { u32::from_le_bytes(s) } else { u32::from_be_bytes(s) })
+        Some(if le {
+            u32::from_le_bytes(s)
+        } else {
+            u32::from_be_bytes(s)
+        })
     };
     let ifd = u32_at(4)? as usize;
     let n = usize::from(u16_at(ifd)?).min(512);
@@ -165,9 +182,17 @@ fn tiff(b: &[u8]) -> Option<RawKind> {
             0xC612 => return Some(RawKind::Dng),
             0x010F => {
                 let count = u32_at(e + 4)? as usize;
-                let at = if count <= 4 { e + 8 } else { u32_at(e + 8)? as usize };
+                let at = if count <= 4 {
+                    e + 8
+                } else {
+                    u32_at(e + 8)? as usize
+                };
                 if let Some(s) = b.get(at..at + count.min(64)) {
-                    make = Some(String::from_utf8_lossy(s).trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_ascii_lowercase());
+                    make = Some(
+                        String::from_utf8_lossy(s)
+                            .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+                            .to_ascii_lowercase(),
+                    );
                 }
             }
             _ => {}
@@ -194,9 +219,19 @@ fn vendor(make: &str) -> Option<RawKind> {
         RawKind::Rw2
     } else if m.starts_with("fujifilm") {
         RawKind::Raf
-    } else if ["hasselblad", "kodak", "eastman kodak", "leaf", "phase one", "minolta", "konica minolta", "mamiya", "sigma"]
-        .iter()
-        .any(|v| m.starts_with(v))
+    } else if [
+        "hasselblad",
+        "kodak",
+        "eastman kodak",
+        "leaf",
+        "phase one",
+        "minolta",
+        "konica minolta",
+        "mamiya",
+        "sigma",
+    ]
+    .iter()
+    .any(|v| m.starts_with(v))
     {
         RawKind::Other
     } else {
@@ -223,20 +258,32 @@ mod tests {
 
     #[test]
     fn heif_brands_and_avif_exclusion() {
-        assert_eq!(sniff(&ftyp_box(b"heic", &[b"mif1", b"heic"])), Some(Kind::Heif));
+        assert_eq!(
+            sniff(&ftyp_box(b"heic", &[b"mif1", b"heic"])),
+            Some(Kind::Heif)
+        );
         assert_eq!(sniff(&ftyp_box(b"mif1", &[b"heic"])), Some(Kind::Heif));
         assert_eq!(sniff(&ftyp_box(b"mif1", &[b"avif", b"mif1"])), None);
         assert_eq!(sniff(&ftyp_box(b"avif", &[b"mif1"])), None);
         assert_eq!(sniff(&ftyp_box(b"isom", &[b"mp41"])), None);
-        assert_eq!(sniff(&ftyp_box(b"crx ", &[b"crx "])), Some(Kind::Raw(RawKind::Cr3)));
+        assert_eq!(
+            sniff(&ftyp_box(b"crx ", &[b"crx "])),
+            Some(Kind::Raw(RawKind::Cr3))
+        );
     }
 
     #[test]
     fn magic_raw_containers() {
-        assert_eq!(sniff(b"FUJIFILMCCD-RAW 0201FF383501"), Some(Kind::Raw(RawKind::Raf)));
+        assert_eq!(
+            sniff(b"FUJIFILMCCD-RAW 0201FF383501"),
+            Some(Kind::Raw(RawKind::Raf))
+        );
         assert_eq!(sniff(b"IIRO\x08\0\0\0"), Some(Kind::Raw(RawKind::Orf)));
         assert_eq!(sniff(b"IIU\0\x08\0\0\0"), Some(Kind::Raw(RawKind::Rw2)));
-        assert_eq!(sniff(b"II*\0\x10\0\0\0CR\x02\0"), Some(Kind::Raw(RawKind::Cr2)));
+        assert_eq!(
+            sniff(b"II*\0\x10\0\0\0CR\x02\0"),
+            Some(Kind::Raw(RawKind::Cr2))
+        );
     }
 
     fn tiff_with(tags: &[(u16, u16, &[u8])]) -> Vec<u8> {
@@ -266,10 +313,22 @@ mod tests {
 
     #[test]
     fn tiff_raw_by_dng_version_or_maker() {
-        assert_eq!(sniff(&tiff_with(&[(0xC612, 1, &[1, 4, 0, 0])])), Some(Kind::Raw(RawKind::Dng)));
-        assert_eq!(sniff(&tiff_with(&[(0x010F, 2, b"NIKON CORPORATION\0")])), Some(Kind::Raw(RawKind::Nef)));
-        assert_eq!(sniff(&tiff_with(&[(0x010F, 2, b"SONY\0")])), Some(Kind::Raw(RawKind::Arw)));
-        assert_eq!(sniff(&tiff_with(&[(0x010F, 2, b"PENTAX Corporation \0")])), Some(Kind::Raw(RawKind::Pef)));
+        assert_eq!(
+            sniff(&tiff_with(&[(0xC612, 1, &[1, 4, 0, 0])])),
+            Some(Kind::Raw(RawKind::Dng))
+        );
+        assert_eq!(
+            sniff(&tiff_with(&[(0x010F, 2, b"NIKON CORPORATION\0")])),
+            Some(Kind::Raw(RawKind::Nef))
+        );
+        assert_eq!(
+            sniff(&tiff_with(&[(0x010F, 2, b"SONY\0")])),
+            Some(Kind::Raw(RawKind::Arw))
+        );
+        assert_eq!(
+            sniff(&tiff_with(&[(0x010F, 2, b"PENTAX Corporation \0")])),
+            Some(Kind::Raw(RawKind::Pef))
+        );
         // A scanner TIFF, or one with no maker, is not RAW.
         assert_eq!(sniff(&tiff_with(&[(0x010F, 2, b"EPSON scanner\0")])), None);
         assert_eq!(sniff(&tiff_with(&[(0x0100, 3, &[16, 0])])), None);

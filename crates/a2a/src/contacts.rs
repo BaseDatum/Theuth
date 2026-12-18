@@ -853,7 +853,9 @@ pub fn verify_card_with_pq(
         .filter(|s| !s.is_empty())
         .ok_or("the card is not signed")?;
     if sigs.len() > CARD_SIGS_MAX {
-        return Err(format!("the card carries more than {CARD_SIGS_MAX} signatures"));
+        return Err(format!(
+            "the card carries more than {CARD_SIGS_MAX} signatures"
+        ));
     }
     let b64 = |s: &str| {
         data_encoding::BASE64URL_NOPAD
@@ -934,9 +936,8 @@ pub fn verify_card_with_pq(
             {
                 return Err("the card's post-quantum key does not match the pinned key".into());
             }
-            let spq = sig_pq.ok_or(
-                "the card is missing its required ML-DSA-65 signature (pinned contact)",
-            )?;
+            let spq = sig_pq
+                .ok_or("the card is missing its required ML-DSA-65 signature (pinned contact)")?;
             let pq_sig = pqsig::Signature::from_b64url(&spq.signature)
                 .map_err(|_| "the card's ML-DSA-65 signature is invalid".to_owned())?;
             let input_pq = format!("{}.{payload}", spq.protected);
@@ -1206,18 +1207,18 @@ impl crate::Ctx {
     /// 241 §3.3: look up the pinned ML-DSA-65 public key for `eid`, if any.
     pub(crate) fn pq_pin(&self, eid: &str) -> Option<pqsig::VerifyingKey> {
         let mut guard = self.contacts.lock();
-        let pins = guard
-            .pq_pins
-            .get_or_insert_with(|| records::PqPins::load(&self.rt.data_dir.join(records::PQ_KEYS_FILE)));
+        let pins = guard.pq_pins.get_or_insert_with(|| {
+            records::PqPins::load(&self.rt.data_dir.join(records::PQ_KEYS_FILE))
+        });
         pins.get(eid)
     }
 
     /// 241 §3.3: every pinned `(eid -> VerifyingKey)` entry.
     pub(crate) fn all_pq_pins(&self) -> BTreeMap<String, pqsig::VerifyingKey> {
         let mut guard = self.contacts.lock();
-        let pins = guard
-            .pq_pins
-            .get_or_insert_with(|| records::PqPins::load(&self.rt.data_dir.join(records::PQ_KEYS_FILE)));
+        let pins = guard.pq_pins.get_or_insert_with(|| {
+            records::PqPins::load(&self.rt.data_dir.join(records::PQ_KEYS_FILE))
+        });
         pins.all()
     }
 
@@ -1232,9 +1233,7 @@ impl crate::Ctx {
                 .pq_pins
                 .get_or_insert_with(|| records::PqPins::load(&path));
             let changed = pins.pin(eid, pk, now)?;
-            if changed
-                && let Err(e) = pins.save(&path)
-            {
+            if changed && let Err(e) = pins.save(&path) {
                 tracing::warn!(%eid, path = %path.display(), "241: save contact_pq_keys failed: {e}");
                 return Err(format!("save contact_pq_keys failed: {e}"));
             }
@@ -1243,11 +1242,7 @@ impl crate::Ctx {
         if newly_pinned {
             tracing::info!(%eid, "241: pinned contact ML-DSA-65 identity key");
         }
-        self.offers
-            .lock()
-            .entry(eid.to_owned())
-            .or_default()
-            .pq_key = Some(pk.clone());
+        self.offers.lock().entry(eid.to_owned()).or_default().pq_key = Some(pk.clone());
         Ok(())
     }
 
@@ -2706,9 +2701,7 @@ impl crate::Ctx {
             // it, or the check failed (its error is the pause; logged).
             let unpublished = match &agents {
                 Some(a) if left => match self.ask(a, ValidateExport { session: e.session }).await {
-                    Err(err) if err.contains(NOT_NATIVE) => {
-                        Some(PAUSED_NOT_NATIVE.to_owned())
-                    }
+                    Err(err) if err.contains(NOT_NATIVE) => Some(PAUSED_NOT_NATIVE.to_owned()),
                     Err(err) if !err.starts_with(UNKNOWN_SESSION) => {
                         tracing::warn!(export = %e.name, "a2a: export not published here: {err}");
                         Some(err)
@@ -3460,7 +3453,11 @@ impl roster::attention::Source for FirstContactItems {
                     roster::attention::AttentionKind::ContactFirst,
                     format!(
                         "{who} wants to reach {} — {}",
-                        if inbox { "your Inbox" } else { w.export.as_str() },
+                        if inbox {
+                            "your Inbox"
+                        } else {
+                            w.export.as_str()
+                        },
                         if w.elsewhere {
                             "Always · Block"
                         } else {

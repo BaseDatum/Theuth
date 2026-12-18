@@ -80,9 +80,7 @@ impl CaptureParams {
             .with_minimum_frame_interval(&interval)
             .with_queue_depth(3);
 
-        if use_display_source_rect
-            && let Some((ox, oy)) = self.vdisp_origin
-        {
+        if use_display_source_rect && let Some((ox, oy)) = self.vdisp_origin {
             let local_x = (self.bounds.x - ox).max(0.0);
             let local_y = (self.bounds.y - oy).max(0.0);
             cfg.set_source_rect(ScCGRect::new(
@@ -124,16 +122,8 @@ impl SCStreamOutputTrait for CaptureOutputHandler {
         let meta = EncodeFrameMeta {
             width_px: params.width_px.min(u32::from(u16::MAX)) as u16,
             height_px: params.height_px.min(u32::from(u16::MAX)) as u16,
-            logical_w: params
-                .bounds
-                .width
-                .round()
-                .clamp(0.0, f64::from(u16::MAX)) as u16,
-            logical_h: params
-                .bounds
-                .height
-                .round()
-                .clamp(0.0, f64::from(u16::MAX)) as u16,
+            logical_w: params.bounds.width.round().clamp(0.0, f64::from(u16::MAX)) as u16,
+            logical_h: params.bounds.height.round().clamp(0.0, f64::from(u16::MAX)) as u16,
             scale: params.scale,
             degraded_inplace: params.degraded_inplace,
             control_mode: params.control_mode,
@@ -272,9 +262,7 @@ impl WindowCapture {
             .with_excluding_windows(&[])
             .with_include_menu_bar(true)
             .build()
-            .map_err(|e| {
-                HostError::Other(format!("SCContentFilter(display) build failed: {e}"))
-            })?;
+            .map_err(|e| HostError::Other(format!("SCContentFilter(display) build failed: {e}")))?;
 
         let sc_cfg = params.build_sc_config(false);
         let delegate = CaptureDelegate {
@@ -459,9 +447,7 @@ fn build_window_content_filter(
         .windows()
         .into_iter()
         .find(|w| w.window_id() == wid)
-        .ok_or_else(|| {
-            HostError::WindowNotFound(format!("SCWindow not found for w-{wid}"))
-        })?;
+        .ok_or_else(|| HostError::WindowNotFound(format!("SCWindow not found for w-{wid}")))?;
 
     SCContentFilter::create()
         .with_window(&sc_win)

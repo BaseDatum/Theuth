@@ -27,13 +27,18 @@ impl<'a> Rd<'a> {
         Self { b, pos: 0 }
     }
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        let end = self.pos.checked_add(n).filter(|&e| e <= self.b.len()).ok_or_else(|| perr("truncated"))?;
+        let end = self
+            .pos
+            .checked_add(n)
+            .filter(|&e| e <= self.b.len())
+            .ok_or_else(|| perr("truncated"))?;
         let s = &self.b[self.pos..end];
         self.pos = end;
         Ok(s)
     }
     fn skip(&mut self, n: u64) -> Result<()> {
-        self.take(usize::try_from(n).map_err(|_| perr("length overflow"))?).map(|_| ())
+        self.take(usize::try_from(n).map_err(|_| perr("length overflow"))?)
+            .map(|_| ())
     }
     fn u8(&mut self) -> Result<u8> {
         Ok(self.take(1)?[0])
@@ -54,11 +59,17 @@ impl<'a> Rd<'a> {
     }
     fn u64(&mut self) -> Result<u64> {
         let s = self.take(8)?;
-        Ok(u64::from_be_bytes(s.try_into().map_err(|_| perr("truncated"))?))
+        Ok(u64::from_be_bytes(
+            s.try_into().map_err(|_| perr("truncated"))?,
+        ))
     }
     /// A section length: u32 in PSD, u64 in PSB.
     fn len(&mut self, psb: bool) -> Result<u64> {
-        if psb { self.u64() } else { Ok(u64::from(self.u32()?)) }
+        if psb {
+            self.u64()
+        } else {
+            Ok(u64::from(self.u32()?))
+        }
     }
     /// A sub-reader over the next `n` bytes; `self` moves past them.
     fn sub(&mut self, n: u64) -> Result<Rd<'a>> {
@@ -228,8 +239,19 @@ fn pascal(r: &mut Rd, pad: usize) -> Result<String> {
 fn long_key(k: &[u8]) -> bool {
     matches!(
         k,
-        b"LMsk" | b"Lr16" | b"Lr32" | b"Layr" | b"Mt16" | b"Mt32" | b"Mtrn" | b"Alph" | b"FMsk" | b"lnk2" | b"FEid"
-            | b"FXid" | b"PxSD"
+        b"LMsk"
+            | b"Lr16"
+            | b"Lr32"
+            | b"Layr"
+            | b"Mt16"
+            | b"Mt32"
+            | b"Mtrn"
+            | b"Alph"
+            | b"FMsk"
+            | b"lnk2"
+            | b"FEid"
+            | b"FXid"
+            | b"PxSD"
     )
 }
 
@@ -277,13 +299,22 @@ fn layer_info(r: &mut Rd, psb: bool, base: usize, doc: &mut Doc) -> Result<()> {
                 break;
             }
             let key = ex.take(4)?;
-            let len = if psb && long_key(key) { ex.u64()? } else { u64::from(ex.u32()?) };
+            let len = if psb && long_key(key) {
+                ex.u64()?
+            } else {
+                u64::from(ex.u32()?)
+            };
             let mut d = ex.sub(len)?;
             match key {
                 b"luni" => {
                     let n = d.u32()? as usize;
                     let raw = d.take(n.min(d.rest() / 2) * 2)?;
-                    let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
+                    let units: Vec<u16> = raw
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| u16::from_be_bytes(*c))
+                        .collect();
                     let s = String::from_utf16_lossy(&units);
                     let s = s.trim_end_matches('\0');
                     if !s.is_empty() {
@@ -299,8 +330,9 @@ fn layer_info(r: &mut Rd, psb: bool, base: usize, doc: &mut Doc) -> Result<()> {
                 b"TySh" | b"tySh" => kind = "text",
                 b"SoLd" | b"PlLd" | b"SoLE" | b"plLd" => kind = "smart_object",
                 b"SoCo" | b"GdFl" | b"PtFl" => kind = "fill",
-                b"levl" | b"curv" | b"brit" | b"blnc" | b"hue " | b"hue2" | b"selc" | b"mixr" | b"grdm" | b"thrs"
-                | b"nvrt" | b"post" | b"vibA" | b"expA" | b"phfl" | b"clrL" | b"blwh"
+                b"levl" | b"curv" | b"brit" | b"blnc" | b"hue " | b"hue2" | b"selc" | b"mixr"
+                | b"grdm" | b"thrs" | b"nvrt" | b"post" | b"vibA" | b"expA" | b"phfl" | b"clrL"
+                | b"blwh"
                     if kind == "pixel" =>
                 {
                     kind = "adjustment";
@@ -420,7 +452,11 @@ fn parse(bytes: &[u8]) -> Result<Doc> {
                 break;
             }
             let key = lm.take(4)?;
-            let len = if h.psb && long_key(key) { lm.u64()? } else { u64::from(lm.u32()?) };
+            let len = if h.psb && long_key(key) {
+                lm.u64()?
+            } else {
+                u64::from(lm.u32()?)
+            };
             let base = lm_base + lm.pos;
             let mut d = lm.sub(len.min(lm.rest() as u64))?;
             if matches!(key, b"Lr16" | b"Lr32" | b"Layr")
@@ -447,7 +483,9 @@ fn packbits(src: &[u8], out: &mut [u8]) -> Result<()> {
         i += 1;
         if n >= 0 {
             let c = n as usize + 1;
-            let s = src.get(i..i + c).ok_or_else(|| perr("RLE literal past end"))?;
+            let s = src
+                .get(i..i + c)
+                .ok_or_else(|| perr("RLE literal past end"))?;
             let c = c.min(out.len() - o);
             out[o..o + c].copy_from_slice(&s[..c]);
             i += n as usize + 1;
@@ -502,12 +540,24 @@ fn unpredict(buf: &mut [u8], w: usize, rows: usize, depth: u16) {
 
 /// Bytes of one row of `w` samples.
 fn row_bytes(w: usize, depth: u16) -> usize {
-    if depth == 1 { w.div_ceil(8) } else { w * usize::from(depth / 8) }
+    if depth == 1 {
+        w.div_ceil(8)
+    } else {
+        w * usize::from(depth / 8)
+    }
 }
 
 /// Decode `nch` planes of `w`×`h` from `data` (compression word first) into raw big-endian planes. RLE row counts for
 /// all planes come first (the merged image layout); a layer channel is the `nch == 1` case.
-fn planes(data: &[u8], w: usize, h: usize, nch: usize, keep: usize, depth: u16, psb: bool) -> Result<Vec<Vec<u8>>> {
+fn planes(
+    data: &[u8],
+    w: usize,
+    h: usize,
+    nch: usize,
+    keep: usize,
+    depth: u16,
+    psb: bool,
+) -> Result<Vec<Vec<u8>>> {
     let keep = keep.min(nch);
     let mut r = Rd::new(data);
     let comp = r.u16()?;
@@ -526,7 +576,11 @@ fn planes(data: &[u8], w: usize, h: usize, nch: usize, keep: usize, depth: u16, 
         1 => {
             let mut counts = Vec::with_capacity(nch * h);
             for _ in 0..nch * h {
-                counts.push(if psb { r.u32()? as usize } else { usize::from(r.u16()?) });
+                counts.push(if psb {
+                    r.u32()? as usize
+                } else {
+                    usize::from(r.u16()?)
+                });
             }
             for c in 0..keep {
                 let mut p = vec![0u8; plane_len];
@@ -539,7 +593,9 @@ fn planes(data: &[u8], w: usize, h: usize, nch: usize, keep: usize, depth: u16, 
             }
         }
         2 | 3 => {
-            let total = plane_len.checked_mul(keep).ok_or_else(|| perr("size overflow"))?;
+            let total = plane_len
+                .checked_mul(keep)
+                .ok_or_else(|| perr("size overflow"))?;
             let mut buf = Vec::with_capacity(total);
             flate2::read::ZlibDecoder::new(&data[2..])
                 .take(total as u64)
@@ -572,10 +628,16 @@ fn sample(p: &[u8], i: usize, depth: u16) -> u8 {
         8 => p.get(i).copied().unwrap_or(0),
         16 => p.get(i * 2).copied().unwrap_or(0),
         32 => {
-            let s = p.get(i * 4..i * 4 + 4).map_or([0; 4], |s| [s[0], s[1], s[2], s[3]]);
+            let s = p
+                .get(i * 4..i * 4 + 4)
+                .map_or([0; 4], |s| [s[0], s[1], s[2], s[3]]);
             let v = f32::from_be_bytes(s).clamp(0.0, 1.0);
             // Linear to sRGB.
-            let e = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+            let e = if v <= 0.003_130_8 {
+                v * 12.92
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            };
             (e * 255.0 + 0.5) as u8
         }
         _ => 0,
@@ -589,7 +651,13 @@ fn lab_to_rgb(l: u8, a: u8, b: u8) -> [u8; 3] {
     let fy = (l + 16.0) / 116.0;
     let fx = fy + a / 500.0;
     let fz = fy - b / 200.0;
-    let f = |t: f64| if t > 6.0 / 29.0 { t * t * t } else { 3.0 * (6.0f64 / 29.0).powi(2) * (t - 4.0 / 29.0) };
+    let f = |t: f64| {
+        if t > 6.0 / 29.0 {
+            t * t * t
+        } else {
+            3.0 * (6.0f64 / 29.0).powi(2) * (t - 4.0 / 29.0)
+        }
+    };
     let (x, y, z) = (0.950_47 * f(fx), f(fy), 1.088_83 * f(fz));
     let lin = [
         3.2406 * x - 1.5372 * y - 0.4986 * z,
@@ -598,7 +666,11 @@ fn lab_to_rgb(l: u8, a: u8, b: u8) -> [u8; 3] {
     ];
     lin.map(|v| {
         let v = v.clamp(0.0, 1.0);
-        let e = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        let e = if v <= 0.003_130_8 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        };
         (e * 255.0 + 0.5) as u8
     })
 }
@@ -618,7 +690,13 @@ fn to_rgba(
     let mut img = RgbaImage::new(w, hgt);
     let s = |c: usize, i: usize| color.get(c).map_or(0, |p| sample(p, i, d));
     // Bitmap rows are padded to a byte: index by (row, col).
-    let idx = |i: usize| if d == 1 { (i / w as usize) * (w as usize).div_ceil(8) * 8 + i % w as usize } else { i };
+    let idx = |i: usize| {
+        if d == 1 {
+            (i / w as usize) * (w as usize).div_ceil(8) * 8 + i % w as usize
+        } else {
+            i
+        }
+    };
     for (i, px) in img.pixels_mut().enumerate().take(n) {
         let j = idx(i);
         let rgb = match h.mode {
@@ -645,7 +723,10 @@ fn to_rgba(
     match h.mode {
         4 => notes.push("CMYK converted without colour management (approximate)".into()),
         9 => notes.push("Lab converted to sRGB (D65, approximate)".into()),
-        7 | 8 => notes.push(format!("{} shown as grayscale of the first channel", mode_name(h.mode))),
+        7 | 8 => notes.push(format!(
+            "{} shown as grayscale of the first channel",
+            mode_name(h.mode)
+        )),
         _ => {}
     }
     if d == 16 {
@@ -671,17 +752,46 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded> {
     let cc = color_channels(h.mode);
     let nch = usize::from(h.channels);
     if nch < cc {
-        return Err(perr(format!("{} mode needs {cc} channels, file has {nch}", mode_name(h.mode))));
+        return Err(perr(format!(
+            "{} mode needs {cc} channels, file has {nch}",
+            mode_name(h.mode)
+        )));
     }
-    let want = if doc.merged_alpha && nch > cc { cc + 1 } else { cc };
-    let ps = planes(&bytes[doc.merged..], h.width as usize, h.height as usize, nch, want, h.depth, h.psb)?;
+    let want = if doc.merged_alpha && nch > cc {
+        cc + 1
+    } else {
+        cc
+    };
+    let ps = planes(
+        &bytes[doc.merged..],
+        h.width as usize,
+        h.height as usize,
+        nch,
+        want,
+        h.depth,
+        h.psb,
+    )?;
     let color: Vec<&[u8]> = ps[..cc].iter().map(Vec::as_slice).collect();
     let alpha = (want > cc).then(|| ps[cc].as_slice());
     let mut notes = doc.notes.clone();
-    let img = to_rgba(&h, doc.palette.as_deref(), &color, alpha, h.width, h.height, &mut notes)?;
-    let shown = doc.layers.iter().filter(|l| !matches!(l.kind, "group_end")).count();
+    let img = to_rgba(
+        &h,
+        doc.palette.as_deref(),
+        &color,
+        alpha,
+        h.width,
+        h.height,
+        &mut notes,
+    )?;
+    let shown = doc
+        .layers
+        .iter()
+        .filter(|l| !matches!(l.kind, "group_end"))
+        .count();
     if shown > 0 {
-        notes.push(format!("stored composite of {shown} layers; layers listed by file_inspect"));
+        notes.push(format!(
+            "stored composite of {shown} layers; layers listed by file_inspect"
+        ));
     }
     Ok(Decoded { image: img, notes })
 }
@@ -689,7 +799,12 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded> {
 pub(crate) fn inspect(bytes: &[u8]) -> Result<Value> {
     let doc = parse(bytes)?;
     let h = doc.h;
-    let layers: Vec<Value> = doc.layers.iter().filter(|l| l.kind != "group_end").map(Layer::json).collect();
+    let layers: Vec<Value> = doc
+        .layers
+        .iter()
+        .filter(|l| l.kind != "group_end")
+        .map(Layer::json)
+        .collect();
     Ok(json!({
         "version": if h.psb { "PSB (large document)" } else { "PSD" },
         "width": h.width,
@@ -709,7 +824,11 @@ pub(crate) fn inspect(bytes: &[u8]) -> Result<Value> {
 
 /// Layer table of a PSD/PSB, bottom-most first (group end markers dropped).
 pub fn layers(bytes: &[u8]) -> Result<Vec<Layer>> {
-    Ok(parse(bytes)?.layers.into_iter().filter(|l| l.kind != "group_end").collect())
+    Ok(parse(bytes)?
+        .layers
+        .into_iter()
+        .filter(|l| l.kind != "group_end")
+        .collect())
 }
 
 /// Pixels of layer `index` (as in [`Layer::index`]), cropped to its bounds; `None` for an empty or non-pixel layer.
@@ -724,7 +843,10 @@ pub fn layer_image(bytes: &[u8], index: usize) -> Result<Option<RgbaImage>> {
     if w <= 0 || hh <= 0 || matches!(l.kind, "group" | "group_end") {
         return Ok(None);
     }
-    let (w, hh) = (u32::try_from(w).map_err(|_| perr("layer width"))?, u32::try_from(hh).map_err(|_| perr("height"))?);
+    let (w, hh) = (
+        u32::try_from(w).map_err(|_| perr("layer width"))?,
+        u32::try_from(hh).map_err(|_| perr("height"))?,
+    );
     check_size(w, hh)?;
     let cc = color_channels(h.mode);
     let mut color: Vec<Vec<u8>> = vec![Vec::new(); cc];
@@ -735,9 +857,15 @@ pub fn layer_image(bytes: &[u8], index: usize) -> Result<Option<RgbaImage>> {
             0..=3 if (id as usize) < cc => Some(id as usize),
             _ => continue,
         };
-        let end = off.saturating_add(usize::try_from(len).unwrap_or(usize::MAX)).min(bytes.len());
-        let data = bytes.get(off..end).ok_or_else(|| perr("layer channel past end"))?;
-        let p = planes(data, w as usize, hh as usize, 1, 1, h.depth, h.psb)?.pop().unwrap_or_default();
+        let end = off
+            .saturating_add(usize::try_from(len).unwrap_or(usize::MAX))
+            .min(bytes.len());
+        let data = bytes
+            .get(off..end)
+            .ok_or_else(|| perr("layer channel past end"))?;
+        let p = planes(data, w as usize, hh as usize, 1, 1, h.depth, h.psb)?
+            .pop()
+            .unwrap_or_default();
         match slot {
             Some(i) => color[i] = p,
             None => alpha = Some(p),
@@ -745,5 +873,14 @@ pub fn layer_image(bytes: &[u8], index: usize) -> Result<Option<RgbaImage>> {
     }
     let refs: Vec<&[u8]> = color.iter().map(Vec::as_slice).collect();
     let mut notes = Vec::new();
-    to_rgba(&h, doc.palette.as_deref(), &refs, alpha.as_deref(), w, hh, &mut notes).map(Some)
+    to_rgba(
+        &h,
+        doc.palette.as_deref(),
+        &refs,
+        alpha.as_deref(),
+        w,
+        hh,
+        &mut notes,
+    )
+    .map(Some)
 }

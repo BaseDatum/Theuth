@@ -30,39 +30,157 @@ const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_NOTES: usize = 500_000;
 
 const GM: [&str; 128] = [
-    "Acoustic Grand Piano", "Bright Acoustic Piano", "Electric Grand Piano", "Honky-tonk Piano", "Electric Piano 1",
-    "Electric Piano 2", "Harpsichord", "Clavinet", "Celesta", "Glockenspiel", "Music Box", "Vibraphone", "Marimba",
-    "Xylophone", "Tubular Bells", "Dulcimer", "Drawbar Organ", "Percussive Organ", "Rock Organ", "Church Organ",
-    "Reed Organ", "Accordion", "Harmonica", "Tango Accordion", "Acoustic Guitar (nylon)", "Acoustic Guitar (steel)",
-    "Electric Guitar (jazz)", "Electric Guitar (clean)", "Electric Guitar (muted)", "Overdriven Guitar",
-    "Distortion Guitar", "Guitar Harmonics", "Acoustic Bass", "Electric Bass (finger)", "Electric Bass (pick)",
-    "Fretless Bass", "Slap Bass 1", "Slap Bass 2", "Synth Bass 1", "Synth Bass 2", "Violin", "Viola", "Cello",
-    "Contrabass", "Tremolo Strings", "Pizzicato Strings", "Orchestral Harp", "Timpani", "String Ensemble 1",
-    "String Ensemble 2", "Synth Strings 1", "Synth Strings 2", "Choir Aahs", "Voice Oohs", "Synth Voice",
-    "Orchestra Hit", "Trumpet", "Trombone", "Tuba", "Muted Trumpet", "French Horn", "Brass Section", "Synth Brass 1",
-    "Synth Brass 2", "Soprano Sax", "Alto Sax", "Tenor Sax", "Baritone Sax", "Oboe", "English Horn", "Bassoon",
-    "Clarinet", "Piccolo", "Flute", "Recorder", "Pan Flute", "Blown Bottle", "Shakuhachi", "Whistle", "Ocarina",
-    "Lead 1 (square)", "Lead 2 (sawtooth)", "Lead 3 (calliope)", "Lead 4 (chiff)", "Lead 5 (charang)",
-    "Lead 6 (voice)", "Lead 7 (fifths)", "Lead 8 (bass + lead)", "Pad 1 (new age)", "Pad 2 (warm)",
-    "Pad 3 (polysynth)", "Pad 4 (choir)", "Pad 5 (bowed)", "Pad 6 (metallic)", "Pad 7 (halo)", "Pad 8 (sweep)",
-    "FX 1 (rain)", "FX 2 (soundtrack)", "FX 3 (crystal)", "FX 4 (atmosphere)", "FX 5 (brightness)", "FX 6 (goblins)",
-    "FX 7 (echoes)", "FX 8 (sci-fi)", "Sitar", "Banjo", "Shamisen", "Koto", "Kalimba", "Bagpipe", "Fiddle", "Shanai",
-    "Tinkle Bell", "Agogo", "Steel Drums", "Woodblock", "Taiko Drum", "Melodic Tom", "Synth Drum", "Reverse Cymbal",
-    "Guitar Fret Noise", "Breath Noise", "Seashore", "Bird Tweet", "Telephone Ring", "Helicopter", "Applause",
+    "Acoustic Grand Piano",
+    "Bright Acoustic Piano",
+    "Electric Grand Piano",
+    "Honky-tonk Piano",
+    "Electric Piano 1",
+    "Electric Piano 2",
+    "Harpsichord",
+    "Clavinet",
+    "Celesta",
+    "Glockenspiel",
+    "Music Box",
+    "Vibraphone",
+    "Marimba",
+    "Xylophone",
+    "Tubular Bells",
+    "Dulcimer",
+    "Drawbar Organ",
+    "Percussive Organ",
+    "Rock Organ",
+    "Church Organ",
+    "Reed Organ",
+    "Accordion",
+    "Harmonica",
+    "Tango Accordion",
+    "Acoustic Guitar (nylon)",
+    "Acoustic Guitar (steel)",
+    "Electric Guitar (jazz)",
+    "Electric Guitar (clean)",
+    "Electric Guitar (muted)",
+    "Overdriven Guitar",
+    "Distortion Guitar",
+    "Guitar Harmonics",
+    "Acoustic Bass",
+    "Electric Bass (finger)",
+    "Electric Bass (pick)",
+    "Fretless Bass",
+    "Slap Bass 1",
+    "Slap Bass 2",
+    "Synth Bass 1",
+    "Synth Bass 2",
+    "Violin",
+    "Viola",
+    "Cello",
+    "Contrabass",
+    "Tremolo Strings",
+    "Pizzicato Strings",
+    "Orchestral Harp",
+    "Timpani",
+    "String Ensemble 1",
+    "String Ensemble 2",
+    "Synth Strings 1",
+    "Synth Strings 2",
+    "Choir Aahs",
+    "Voice Oohs",
+    "Synth Voice",
+    "Orchestra Hit",
+    "Trumpet",
+    "Trombone",
+    "Tuba",
+    "Muted Trumpet",
+    "French Horn",
+    "Brass Section",
+    "Synth Brass 1",
+    "Synth Brass 2",
+    "Soprano Sax",
+    "Alto Sax",
+    "Tenor Sax",
+    "Baritone Sax",
+    "Oboe",
+    "English Horn",
+    "Bassoon",
+    "Clarinet",
+    "Piccolo",
+    "Flute",
+    "Recorder",
+    "Pan Flute",
+    "Blown Bottle",
+    "Shakuhachi",
+    "Whistle",
+    "Ocarina",
+    "Lead 1 (square)",
+    "Lead 2 (sawtooth)",
+    "Lead 3 (calliope)",
+    "Lead 4 (chiff)",
+    "Lead 5 (charang)",
+    "Lead 6 (voice)",
+    "Lead 7 (fifths)",
+    "Lead 8 (bass + lead)",
+    "Pad 1 (new age)",
+    "Pad 2 (warm)",
+    "Pad 3 (polysynth)",
+    "Pad 4 (choir)",
+    "Pad 5 (bowed)",
+    "Pad 6 (metallic)",
+    "Pad 7 (halo)",
+    "Pad 8 (sweep)",
+    "FX 1 (rain)",
+    "FX 2 (soundtrack)",
+    "FX 3 (crystal)",
+    "FX 4 (atmosphere)",
+    "FX 5 (brightness)",
+    "FX 6 (goblins)",
+    "FX 7 (echoes)",
+    "FX 8 (sci-fi)",
+    "Sitar",
+    "Banjo",
+    "Shamisen",
+    "Koto",
+    "Kalimba",
+    "Bagpipe",
+    "Fiddle",
+    "Shanai",
+    "Tinkle Bell",
+    "Agogo",
+    "Steel Drums",
+    "Woodblock",
+    "Taiko Drum",
+    "Melodic Tom",
+    "Synth Drum",
+    "Reverse Cymbal",
+    "Guitar Fret Noise",
+    "Breath Noise",
+    "Seashore",
+    "Bird Tweet",
+    "Telephone Ring",
+    "Helicopter",
+    "Applause",
     "Gunshot",
 ];
 
 /// `60` → `C4`.
 pub(crate) fn note_name(key: u8) -> String {
-    const N: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    const N: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
     format!("{}{}", N[usize::from(key % 12)], i32::from(key / 12) - 1)
 }
 
 fn key_sig(sharps: i8, minor: bool) -> String {
-    const MAJ: [&str; 15] = ["Cb", "Gb", "Db", "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#", "C#"];
-    const MIN: [&str; 15] = ["Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#", "C#", "G#", "D#", "A#"];
+    const MAJ: [&str; 15] = [
+        "Cb", "Gb", "Db", "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#", "C#",
+    ];
+    const MIN: [&str; 15] = [
+        "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#", "C#", "G#", "D#", "A#",
+    ];
     let i = (i32::from(sharps) + 7).clamp(0, 14) as usize;
-    if minor { format!("{} minor", MIN[i]) } else { format!("{} major", MAJ[i]) }
+    if minor {
+        format!("{} minor", MIN[i])
+    } else {
+        format!("{} major", MAJ[i])
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -110,7 +228,10 @@ pub(crate) struct Song {
 }
 
 fn text(b: &[u8]) -> String {
-    String::from_utf8(b.to_vec()).unwrap_or_else(|_| b.iter().map(|&c| c as char).collect()).trim().to_string()
+    String::from_utf8(b.to_vec())
+        .unwrap_or_else(|_| b.iter().map(|&c| c as char).collect())
+        .trim()
+        .to_string()
 }
 
 /// The SMF bytes inside a file (unwraps RIFF RMID).
@@ -121,8 +242,11 @@ fn smf_bytes(raw: &[u8]) -> Result<&[u8], FmtError> {
     if raw.len() > 12 && &raw[0..4] == b"RIFF" && &raw[8..12] == b"RMID" {
         let mut pos = 12;
         while pos + 8 <= raw.len() {
-            let size = u32::from_le_bytes([raw[pos + 4], raw[pos + 5], raw[pos + 6], raw[pos + 7]]) as usize;
-            let body = raw.get(pos + 8..(pos + 8).saturating_add(size).min(raw.len())).unwrap_or(&[]);
+            let size = u32::from_le_bytes([raw[pos + 4], raw[pos + 5], raw[pos + 6], raw[pos + 7]])
+                as usize;
+            let body = raw
+                .get(pos + 8..(pos + 8).saturating_add(size).min(raw.len()))
+                .unwrap_or(&[]);
             if &raw[pos..pos + 4] == b"data" {
                 return Ok(body);
             }
@@ -135,10 +259,13 @@ fn smf_bytes(raw: &[u8]) -> Result<&[u8], FmtError> {
 pub(crate) fn load(path: &Path, ctx: &Ctx) -> Result<Song, FmtError> {
     let len = std::fs::metadata(path)?.len();
     if len > MAX_BYTES {
-        return Err(FmtError::TooLarge(format!("{len} bytes; MIDI files over {MAX_BYTES} bytes are not read")));
+        return Err(FmtError::TooLarge(format!(
+            "{len} bytes; MIDI files over {MAX_BYTES} bytes are not read"
+        )));
     }
     let raw = std::fs::read(path)?;
-    let (header, iter) = midly::parse(smf_bytes(&raw)?).map_err(|e| FmtError::Parse(format!("midi: {e}")))?;
+    let (header, iter) =
+        midly::parse(smf_bytes(&raw)?).map_err(|e| FmtError::Parse(format!("midi: {e}")))?;
     let mut song = Song {
         format: match header.format {
             midly::Format::SingleTrack => "0 (single track)",
@@ -158,7 +285,10 @@ pub(crate) fn load(path: &Path, ctx: &Ctx) -> Result<Song, FmtError> {
     for (ti, track) in iter.enumerate() {
         ctx.check_deadline()?;
         let track = track.map_err(|e| FmtError::Parse(format!("midi track {ti}: {e}")))?;
-        let mut st = TrackStat { key_min: 127, ..TrackStat::default() };
+        let mut st = TrackStat {
+            key_min: 127,
+            ..TrackStat::default()
+        };
         let mut tick = 0u64;
         let mut open: HashMap<(u8, u8), VecDeque<(u64, u8)>> = HashMap::new();
         for (n, ev) in track.enumerate() {
@@ -174,10 +304,15 @@ pub(crate) fn load(path: &Path, ctx: &Ctx) -> Result<Song, FmtError> {
                     st.channels.insert(ch);
                     match message {
                         MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => {
-                            open.entry((ch, key.as_int())).or_default().push_back((tick, vel.as_int()));
+                            open.entry((ch, key.as_int()))
+                                .or_default()
+                                .push_back((tick, vel.as_int()));
                         }
                         MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. } => {
-                            if let Some((start, vel)) = open.get_mut(&(ch, key.as_int())).and_then(VecDeque::pop_front) {
+                            if let Some((start, vel)) = open
+                                .get_mut(&(ch, key.as_int()))
+                                .and_then(VecDeque::pop_front)
+                            {
                                 song.push_note(&mut st, ti, ch, key.as_int(), vel, start, tick);
                             }
                         }
@@ -188,15 +323,27 @@ pub(crate) fn load(path: &Path, ctx: &Ctx) -> Result<Song, FmtError> {
                     }
                 }
                 TrackEventKind::Meta(m) => {
-                    let mut meta = |kind: &'static str, value: Value| song.metas.push(MetaEv { tick, track: ti, kind, value });
+                    let mut meta = |kind: &'static str, value: Value| {
+                        song.metas.push(MetaEv {
+                            tick,
+                            track: ti,
+                            kind,
+                            value,
+                        })
+                    };
                     match m {
                         MetaMessage::TrackName(b) if st.name.is_none() => st.name = Some(text(b)),
                         MetaMessage::InstrumentName(b) => st.instrument = Some(text(b)),
                         MetaMessage::Tempo(t) => {
                             song.tempos.push((tick, t.as_int()));
                         }
-                        MetaMessage::TimeSignature(n, d, _, _) => meta("time_signature", json!(format!("{n}/{}", 1u32 << d.min(31)))),
-                        MetaMessage::KeySignature(s, minor) => meta("key_signature", json!(key_sig(s, minor))),
+                        MetaMessage::TimeSignature(n, d, _, _) => meta(
+                            "time_signature",
+                            json!(format!("{n}/{}", 1u32 << d.min(31))),
+                        ),
+                        MetaMessage::KeySignature(s, minor) => {
+                            meta("key_signature", json!(key_sig(s, minor)))
+                        }
                         MetaMessage::Marker(b) => meta("marker", json!(text(b))),
                         MetaMessage::Lyric(b) => meta("lyric", json!(text(b))),
                         MetaMessage::Text(b) => meta("text", json!(text(b))),
@@ -209,8 +356,10 @@ pub(crate) fn load(path: &Path, ctx: &Ctx) -> Result<Song, FmtError> {
             }
         }
         // Notes never released end at the track's last tick.
-        let mut hanging: Vec<((u8, u8), (u64, u8))> =
-            open.into_iter().flat_map(|(k, q)| q.into_iter().map(move |v| (k, v))).collect();
+        let mut hanging: Vec<((u8, u8), (u64, u8))> = open
+            .into_iter()
+            .flat_map(|(k, q)| q.into_iter().map(move |v| (k, v)))
+            .collect();
         hanging.sort_by_key(|(_, (s, _))| *s);
         for ((ch, key), (start, vel)) in hanging {
             song.push_note(&mut st, ti, ch, key, vel, start, tick);
@@ -241,12 +390,28 @@ pub(crate) fn load(path: &Path, ctx: &Ctx) -> Result<Song, FmtError> {
 
 impl Song {
     #[allow(clippy::too_many_arguments)]
-    fn push_note(&mut self, st: &mut TrackStat, track: usize, channel: u8, key: u8, vel: u8, start: u64, end: u64) {
+    fn push_note(
+        &mut self,
+        st: &mut TrackStat,
+        track: usize,
+        channel: u8,
+        key: u8,
+        vel: u8,
+        start: u64,
+        end: u64,
+    ) {
         st.notes += 1;
         st.key_min = st.key_min.min(key);
         st.key_max = st.key_max.max(key);
         if self.notes.len() < MAX_NOTES {
-            self.notes.push(Note { track, channel, key, vel, start, end });
+            self.notes.push(Note {
+                track,
+                channel,
+                key,
+                vel,
+                start,
+                end,
+            });
         } else {
             self.notes_dropped += 1;
         }
@@ -255,11 +420,17 @@ impl Song {
     /// Seconds at `tick` through the tempo map (or SMPTE timing).
     pub(crate) fn secs(&self, tick: u64) -> f64 {
         match self.timing {
-            Timing::Timecode(fps, sub) => tick as f64 / (f64::from(fps.as_f32()) * f64::from(sub.max(1))),
+            Timing::Timecode(fps, sub) => {
+                tick as f64 / (f64::from(fps.as_f32()) * f64::from(sub.max(1)))
+            }
             Timing::Metrical(ppq) => {
                 let ppq = f64::from(ppq.as_int().max(1));
                 let i = self.map.partition_point(|m| m.0 <= tick);
-                let (t, secs, us) = self.map.get(i.saturating_sub(1)).copied().unwrap_or((0, 0.0, 500_000));
+                let (t, secs, us) = self
+                    .map
+                    .get(i.saturating_sub(1))
+                    .copied()
+                    .unwrap_or((0, 0.0, 500_000));
                 secs + (tick - t) as f64 * f64::from(us) / 1e6 / ppq
             }
         }
@@ -307,18 +478,31 @@ impl Song {
             *counts.entry(m.kind).or_default() += 1;
             let v = by_kind.entry(m.kind).or_default();
             if v.len() < 50.min(max_rows) {
-                v.push(json!({"at_s": round3(self.secs(m.tick)), "track": m.track, "value": m.value}));
+                v.push(
+                    json!({"at_s": round3(self.secs(m.tick)), "track": m.track, "value": m.value}),
+                );
             } else {
                 cut = true;
             }
         }
         let total_notes: u64 = self.tracks.iter().map(|t| t.notes).sum();
-        let channels: BTreeSet<u8> = self.tracks.iter().flat_map(|t| t.channels.iter().copied()).collect();
+        let channels: BTreeSet<u8> = self
+            .tracks
+            .iter()
+            .flat_map(|t| t.channels.iter().copied())
+            .collect();
         let timing = match self.timing {
             Timing::Metrical(ppq) => json!({"ticks_per_quarter": ppq.as_int()}),
-            Timing::Timecode(fps, sub) => json!({"smpte_fps": fps.as_f32(), "ticks_per_frame": sub}),
+            Timing::Timecode(fps, sub) => {
+                json!({"smpte_fps": fps.as_f32(), "ticks_per_frame": sub})
+            }
         };
-        let initial_bpm = self.tempos.first().filter(|t| t.0 == 0).map(|t| t.1).unwrap_or(500_000);
+        let initial_bpm = self
+            .tempos
+            .first()
+            .filter(|t| t.0 == 0)
+            .map(|t| t.1)
+            .unwrap_or(500_000);
         let mut s = json!({
             "format": self.format,
             "timing": timing,
@@ -362,7 +546,10 @@ impl NoteFilter {
         let num = |k: &str| a.get(k).and_then(Value::as_f64);
         Self {
             track: a.get("track").and_then(Value::as_u64).map(|t| t as usize),
-            channel: a.get("channel").and_then(Value::as_u64).map(|c| c.clamp(1, 16) as u8 - 1),
+            channel: a
+                .get("channel")
+                .and_then(Value::as_u64)
+                .map(|c| c.clamp(1, 16) as u8 - 1),
             from: num("from_s").unwrap_or(0.0),
             to: num("to_s").unwrap_or(f64::INFINITY),
             key_min: num("key_min").unwrap_or(0.0).clamp(0.0, 127.0) as u8,
@@ -414,10 +601,13 @@ impl Format for Midi {
             Op::Render => {
                 let mut p = filter_schema();
                 p["width"] = json!({"type": "integer", "default": 1600});
-                p["color_by"] = json!({"type": "string", "enum": ["channel", "track"], "default": "channel"});
+                p["color_by"] =
+                    json!({"type": "string", "enum": ["channel", "track"], "default": "channel"});
                 json!({"type": "object", "properties": p, "description": "Piano roll PNG: time across, pitch up, velocity as opacity."})
             }
-            Op::Convert => json!({"type": "object", "properties": filter_schema(), "description": "csv: one row per note; json: inspect summary plus notes."}),
+            Op::Convert => {
+                json!({"type": "object", "properties": filter_schema(), "description": "csv: one row per note; json: inspect summary plus notes."})
+            }
             _ => json!({"type": "object"}),
         }
     }
@@ -425,7 +615,11 @@ impl Format for Midi {
     fn inspect(&self, ctx: &Ctx, path: &Path, _args: &Value) -> Result<OpResult, FmtError> {
         let song = load(path, ctx)?;
         let (summary, truncated) = song.summary(ctx.max_rows);
-        Ok(OpResult { summary, outputs: vec![], truncated })
+        Ok(OpResult {
+            summary,
+            outputs: vec![],
+            truncated,
+        })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -435,19 +629,35 @@ impl Format for Midi {
         let (rows, total): (Vec<Value>, usize) = match mode {
             "notes" => {
                 let all: Vec<&Note> = song.notes.iter().filter(|n| f.keep(&song, n)).collect();
-                (all.iter().take(ctx.max_rows).map(|n| song.note_json(n)).collect(), all.len())
+                (
+                    all.iter()
+                        .take(ctx.max_rows)
+                        .map(|n| song.note_json(n))
+                        .collect(),
+                    all.len(),
+                )
             }
             "events" => {
                 let mut ev: Vec<(u64, Value)> = song
                     .tempos
                     .iter()
-                    .map(|&(t, us)| (t, json!({"kind": "tempo", "bpm": round3(60e6 / f64::from(us.max(1)))})))
+                    .map(|&(t, us)| {
+                        (
+                            t,
+                            json!({"kind": "tempo", "bpm": round3(60e6 / f64::from(us.max(1)))}),
+                        )
+                    })
                     .collect();
                 ev.extend(
                     song.metas
                         .iter()
                         .filter(|m| f.track.is_none_or(|t| t == m.track))
-                        .map(|m| (m.tick, json!({"kind": m.kind, "track": m.track, "value": m.value}))),
+                        .map(|m| {
+                            (
+                                m.tick,
+                                json!({"kind": m.kind, "track": m.track, "value": m.value}),
+                            )
+                        }),
                 );
                 ev.sort_by_key(|e| e.0);
                 let all: Vec<Value> = ev
@@ -461,28 +671,57 @@ impl Format for Midi {
                 let n = all.len();
                 (all.into_iter().take(ctx.max_rows).collect(), n)
             }
-            other => return Err(FmtError::Args(format!("unknown mode {other:?}; use notes or events"))),
+            other => {
+                return Err(FmtError::Args(format!(
+                    "unknown mode {other:?}; use notes or events"
+                )));
+            }
         };
         let truncated = total > rows.len();
-        Ok(OpResult { summary: json!({"mode": mode, "total": total, "rows": rows}), outputs: vec![], truncated })
+        Ok(OpResult {
+            summary: json!({"mode": mode, "total": total, "rows": rows}),
+            outputs: vec![],
+            truncated,
+        })
     }
 
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let song = load(path, ctx)?;
         let f = NoteFilter::from_args(args);
-        let width = args.get("width").and_then(Value::as_u64).unwrap_or(1600).clamp(300, 6000) as u32;
+        let width = args
+            .get("width")
+            .and_then(Value::as_u64)
+            .unwrap_or(1600)
+            .clamp(300, 6000) as u32;
         let by_track = args.get("color_by").and_then(Value::as_str) == Some("track");
         let notes: Vec<&Note> = song.notes.iter().filter(|n| f.keep(&song, n)).collect();
         if notes.is_empty() {
-            return Err(FmtError::Args("no notes match (or the file has none)".into()));
+            return Err(FmtError::Args(
+                "no notes match (or the file has none)".into(),
+            ));
         }
         const MAX_DRAWN: usize = 60_000;
         let drawn = notes.len().min(MAX_DRAWN);
         let t0 = if f.from > 0.0 { f.from } else { 0.0 };
-        let t1 = if f.to.is_finite() { f.to } else { notes.iter().map(|n| song.secs(n.end)).fold(0.0, f64::max) };
+        let t1 = if f.to.is_finite() {
+            f.to
+        } else {
+            notes.iter().map(|n| song.secs(n.end)).fold(0.0, f64::max)
+        };
         let span = (t1 - t0).max(0.001);
-        let kmin = notes.iter().map(|n| n.key).min().unwrap_or(60).saturating_sub(1);
-        let kmax = notes.iter().map(|n| n.key).max().unwrap_or(72).saturating_add(1).min(127);
+        let kmin = notes
+            .iter()
+            .map(|n| n.key)
+            .min()
+            .unwrap_or(60)
+            .saturating_sub(1);
+        let kmax = notes
+            .iter()
+            .map(|n| n.key)
+            .max()
+            .unwrap_or(72)
+            .saturating_add(1)
+            .min(127);
         let keys = u32::from(kmax - kmin) + 1;
         let row = (900.0 / f64::from(keys)).clamp(3.0, 14.0);
         let left = 44.0;
@@ -492,8 +731,8 @@ impl Format for Midi {
         let y_of = |k: u8| top + f64::from(kmax - k) * row;
         let x_of = |s: f64| left + (s - t0) / span * plot_w;
         const PAL: [&str; 16] = [
-            "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#444444",
-            "#17becf", "#aec7e8", "#ffbb78", "#98df8a", "#ff9896", "#c5b0d5",
+            "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f",
+            "#bcbd22", "#444444", "#17becf", "#aec7e8", "#ffbb78", "#98df8a", "#ff9896", "#c5b0d5",
         ];
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("midi");
         let mut s = format!(
@@ -524,7 +763,11 @@ impl Format for Midi {
         for n in notes.iter().take(drawn) {
             let x0 = x_of(song.secs(n.start)).max(left);
             let x1 = x_of(song.secs(n.end)).min(left + plot_w);
-            let c = PAL[if by_track { n.track % 16 } else { usize::from(n.channel) }];
+            let c = PAL[if by_track {
+                n.track % 16
+            } else {
+                usize::from(n.channel)
+            }];
             let op = 0.35 + 0.65 * f64::from(n.vel) / 127.0;
             s.push_str(&format!(
                 "<rect x='{x0:.1}' y='{:.1}' width='{:.1}' height='{:.1}' fill='{c}' fill-opacity='{op:.2}'/>",
@@ -543,7 +786,13 @@ impl Format for Midi {
             ));
         }
         s.push_str("</svg>");
-        let out = ctx.out_path(&format!("{}-pianoroll", path.file_stem().and_then(|s| s.to_str()).unwrap_or("midi")), "png");
+        let out = ctx.out_path(
+            &format!(
+                "{}-pianoroll",
+                path.file_stem().and_then(|s| s.to_str()).unwrap_or("midi")
+            ),
+            "png",
+        );
         formats::render::svg_to_png(&s, &out, width)?;
         Ok(OpResult {
             summary: json!({"notes": notes.len(), "drawn": drawn, "from_s": round3(t0), "to_s": round3(t1),
@@ -553,15 +802,27 @@ impl Format for Midi {
         })
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let song = load(path, ctx)?;
         let f = NoteFilter::from_args(args);
         let notes: Vec<&Note> = song.notes.iter().filter(|n| f.keep(&song, n)).collect();
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("midi").to_string();
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("midi")
+            .to_string();
         let out = match to {
             "csv" => {
                 let out = ctx.out_path(&stem, "csv");
-                let mut w = String::from("track,channel,key,note,velocity,start_s,end_s,dur_s,start_tick\n");
+                let mut w = String::from(
+                    "track,channel,key,note,velocity,start_s,end_s,dur_s,start_tick\n",
+                );
                 for n in &notes {
                     let (a, b) = (song.secs(n.start), song.secs(n.end));
                     w.push_str(&format!(
@@ -587,8 +848,16 @@ impl Format for Midi {
                 std::fs::write(&out, serde_json::to_vec(&v).unwrap_or_default())?;
                 out
             }
-            other => return Err(FmtError::Unsupported(format!("convert to {other:?}; supported: csv, json"))),
+            other => {
+                return Err(FmtError::Unsupported(format!(
+                    "convert to {other:?}; supported: csv, json"
+                )));
+            }
         };
-        Ok(OpResult { summary: json!({"notes": notes.len(), "written": out}), outputs: vec![Output::file(out)], truncated: false })
+        Ok(OpResult {
+            summary: json!({"notes": notes.len(), "written": out}),
+            outputs: vec![Output::file(out)],
+            truncated: false,
+        })
     }
 }

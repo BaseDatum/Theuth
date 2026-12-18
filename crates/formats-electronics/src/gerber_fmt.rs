@@ -4,7 +4,9 @@
 use crate::excellon::{self, Drill};
 use crate::gerber::{self, aperture_signature, Layer, Obj, Seg};
 use crate::kicad_pcb::BBox;
-use crate::{arg_bool, arg_list, arg_str, arg_u32, f, file_stem, r4, read_text, write_csv, write_svg_png};
+use crate::{
+    arg_bool, arg_list, arg_str, arg_u32, f, file_stem, r4, read_text, write_csv, write_svg_png,
+};
 use formats::{Ctx, FmtError, FormatInfo, Op, OpResult, Output};
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg;
@@ -48,7 +50,11 @@ pub(crate) struct LayerFile {
 
 impl LayerFile {
     fn name(&self) -> String {
-        self.path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string()
+        self.path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string()
     }
     fn bbox(&self) -> BBox {
         match (&self.gerber, &self.drill) {
@@ -64,13 +70,26 @@ fn is_gerber_text(head: &str) -> bool {
 }
 
 /// Layer key from the X2 file function, else the file name.
-fn classify(path: &Path, attrs: Option<&BTreeMap<String, String>>, drill: Option<&Drill>) -> String {
+fn classify(
+    path: &Path,
+    attrs: Option<&BTreeMap<String, String>>,
+    drill: Option<&Drill>,
+) -> String {
     if let Some(d) = drill {
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_lowercase();
         return match d.plated {
             Some(false) => "drill_npth".into(),
             Some(true) => "drill_pth".into(),
-            None if name.contains("npth") || name.contains("non-plated") || name.contains("nonplated") => "drill_npth".into(),
+            None if name.contains("npth")
+                || name.contains("non-plated")
+                || name.contains("nonplated") =>
+            {
+                "drill_npth".into()
+            }
             None if name.contains("pth") || name.contains("plated") => "drill_pth".into(),
             None => "drill".into(),
         };
@@ -87,7 +106,13 @@ fn classify(path: &Path, attrs: Option<&BTreeMap<String, String>>, drill: Option
                 return match p.get(2).copied() {
                     Some("Top") => "copper_top".into(),
                     Some("Bot") => "copper_bottom".into(),
-                    _ => format!("copper_in{}", p.get(1).and_then(|l| l.trim_start_matches('L').parse::<u32>().ok()).map(|n| n.saturating_sub(1)).unwrap_or(1)),
+                    _ => format!(
+                        "copper_in{}",
+                        p.get(1)
+                            .and_then(|l| l.trim_start_matches('L').parse::<u32>().ok())
+                            .map(|n| n.saturating_sub(1))
+                            .unwrap_or(1)
+                    ),
                 }
             }
             Some("Soldermask") => return format!("mask_{}", side(p.get(1))),
@@ -99,7 +124,11 @@ fn classify(path: &Path, attrs: Option<&BTreeMap<String, String>>, drill: Option
             _ => {}
         }
     }
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_lowercase();
     let ext = formats::ext_of(path);
     let by_ext = match ext.as_str() {
         "gtl" => Some("copper_top"),
@@ -124,18 +153,39 @@ fn classify(path: &Path, attrs: Option<&BTreeMap<String, String>>, drill: Option
         "outline".into()
     } else if has(&["f_cu", "cutop", "top_copper", "copper_top", "toplayer"]) {
         "copper_top".into()
-    } else if has(&["b_cu", "cubottom", "bottom_copper", "copper_bottom", "bottomlayer"]) {
+    } else if has(&[
+        "b_cu",
+        "cubottom",
+        "bottom_copper",
+        "copper_bottom",
+        "bottomlayer",
+    ]) {
         "copper_bottom".into()
     } else if let Some(i) = n.find("in").filter(|_| n.contains("_cu")) {
-        let digits: String = n[i + 2..].chars().take_while(char::is_ascii_digit).collect();
+        let digits: String = n[i + 2..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
         format!("copper_in{}", digits.parse::<u32>().unwrap_or(1))
     } else if has(&["f_mask", "masktop", "top_mask", "soldermask_top"]) {
         "mask_top".into()
     } else if has(&["b_mask", "maskbottom", "bottom_mask", "soldermask_bottom"]) {
         "mask_bottom".into()
-    } else if has(&["f_silk", "silktop", "top_silk", "silkscreen_top", "legend_top"]) {
+    } else if has(&[
+        "f_silk",
+        "silktop",
+        "top_silk",
+        "silkscreen_top",
+        "legend_top",
+    ]) {
         "silk_top".into()
-    } else if has(&["b_silk", "silkbottom", "bottom_silk", "silkscreen_bottom", "legend_bottom"]) {
+    } else if has(&[
+        "b_silk",
+        "silkbottom",
+        "bottom_silk",
+        "silkscreen_bottom",
+        "legend_bottom",
+    ]) {
         "silk_bottom".into()
     } else if has(&["f_paste", "pastetop", "top_paste"]) {
         "paste_top".into()
@@ -152,21 +202,46 @@ pub(crate) fn load_file(path: &Path, ctx: &Ctx) -> Result<LayerFile, FmtError> {
     if is_gerber_text(&head) {
         let g = gerber::parse(&src, ctx.deadline)?;
         let key = classify(path, Some(&g.attrs), None);
-        Ok(LayerFile { path: path.to_path_buf(), key, gerber: Some(g), drill: None })
+        Ok(LayerFile {
+            path: path.to_path_buf(),
+            key,
+            gerber: Some(g),
+            drill: None,
+        })
     } else if excellon::looks_like(&head) {
         let d = excellon::parse(&src)?;
         let key = classify(path, None, Some(&d));
-        Ok(LayerFile { path: path.to_path_buf(), key, gerber: None, drill: Some(d) })
+        Ok(LayerFile {
+            path: path.to_path_buf(),
+            key,
+            gerber: None,
+            drill: Some(d),
+        })
     } else {
-        Err(FmtError::Parse(format!("{} is neither a Gerber nor an Excellon file", path.display())))
+        Err(FmtError::Parse(format!(
+            "{} is neither a Gerber nor an Excellon file",
+            path.display()
+        )))
     }
 }
 
 /// All layer files of a set: a directory, or `path` plus `args.files`, or `path` plus its siblings when `composite`.
-fn load_set(ctx: &Ctx, path: &Path, args: &Value, siblings: bool) -> Result<Vec<LayerFile>, FmtError> {
+fn load_set(
+    ctx: &Ctx,
+    path: &Path,
+    args: &Value,
+    siblings: bool,
+) -> Result<Vec<LayerFile>, FmtError> {
     let mut paths: Vec<PathBuf> = Vec::new();
     let dir_of = |p: &Path| -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect()).unwrap_or_default();
+        let mut v: Vec<PathBuf> = std::fs::read_dir(p)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_file())
+                    .collect()
+            })
+            .unwrap_or_default();
         v.sort();
         v
     };
@@ -178,7 +253,11 @@ fn load_set(ctx: &Ctx, path: &Path, args: &Value, siblings: bool) -> Result<Vec<
             let base = path.parent().unwrap_or(Path::new("."));
             for e in extra {
                 let p = PathBuf::from(&e);
-                paths.push(if p.is_absolute() || p.exists() { p } else { base.join(p) });
+                paths.push(if p.is_absolute() || p.exists() {
+                    p
+                } else {
+                    base.join(p)
+                });
             }
         } else if siblings {
             if let Some(dir) = path.parent() {
@@ -190,7 +269,21 @@ fn load_set(ctx: &Ctx, path: &Path, args: &Value, siblings: bool) -> Result<Vec<
     for p in paths {
         ctx.check_deadline()?;
         let ext = formats::ext_of(&p);
-        if matches!(ext.as_str(), "pdf" | "png" | "svg" | "zip" | "gbrjob" | "json" | "md" | "csv" | "pos" | "kicad_pcb" | "kicad_sch" | "kicad_pro") {
+        if matches!(
+            ext.as_str(),
+            "pdf"
+                | "png"
+                | "svg"
+                | "zip"
+                | "gbrjob"
+                | "json"
+                | "md"
+                | "csv"
+                | "pos"
+                | "kicad_pcb"
+                | "kicad_sch"
+                | "kicad_pro"
+        ) {
             continue;
         }
         match load_file(&p, ctx) {
@@ -201,7 +294,10 @@ fn load_set(ctx: &Ctx, path: &Path, args: &Value, siblings: bool) -> Result<Vec<
         }
     }
     if out.is_empty() {
-        return Err(FmtError::Parse(format!("no Gerber or Excellon files found at {}", path.display())));
+        return Err(FmtError::Parse(format!(
+            "no Gerber or Excellon files found at {}",
+            path.display()
+        )));
     }
     Ok(out)
 }
@@ -254,7 +350,13 @@ struct Svg {
 
 impl Svg {
     fn new(frame: BBox) -> Self {
-        Self { defs: String::new(), body: String::new(), ids: 0, frame, prefix: 0 }
+        Self {
+            defs: String::new(),
+            body: String::new(),
+            ids: 0,
+            frame,
+            prefix: 0,
+        }
     }
     /// A layer's body in `color` (defs collected).
     fn layer(&mut self, l: &LayerFile, color: &str) -> String {
@@ -276,15 +378,38 @@ impl Svg {
         let (x0, x1, y0, y1) = (fr.min.0 - m, fr.max.0 + m, fr.min.1 - m, fr.max.1 + m);
         let (w, h) = (x1 - x0, y1 - y0);
         // Gerber Y is up: flip; bottom view also mirrors X.
-        let t = if bottom { format!("translate({} 0) scale(-1 -1)", f(x0 + x1)) } else { "scale(1 -1)".to_string() };
+        let t = if bottom {
+            format!("translate({} 0) scale(-1 -1)", f(x0 + x1))
+        } else {
+            "scale(1 -1)".to_string()
+        };
         let mut o = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}" width="{}mm" height="{}mm"><defs>{}</defs><rect x="{}" y="{}" width="{}" height="{}" fill="{PAGE}"/><g transform="{t}">{}"#,
-            f(x0), f(-y1), f(w), f(h), f(w), f(h), self.defs, f(x0), f(-y1), f(w), f(h), self.body
+            f(x0),
+            f(-y1),
+            f(w),
+            f(h),
+            f(w),
+            f(h),
+            self.defs,
+            f(x0),
+            f(-y1),
+            f(w),
+            f(h),
+            self.body
         );
         let sw = (w.max(h) / 400.0).max(0.03);
         for b in marks {
             let pad = sw * 4.0;
-            let _ = write!(o, r##"<rect x="{}" y="{}" width="{}" height="{}" fill="none" stroke="#FF3030" stroke-width="{}"/>"##, f(b.min.0 - pad), f(b.min.1 - pad), f(b.w() + 2.0 * pad), f(b.h() + 2.0 * pad), f(sw));
+            let _ = write!(
+                o,
+                r##"<rect x="{}" y="{}" width="{}" height="{}" fill="none" stroke="#FF3030" stroke-width="{}"/>"##,
+                f(b.min.0 - pad),
+                f(b.min.1 - pad),
+                f(b.w() + 2.0 * pad),
+                f(b.h() + 2.0 * pad),
+                f(sw)
+            );
         }
         o.push_str("</g></svg>");
         o
@@ -294,11 +419,25 @@ impl Svg {
 fn drill_svg(d: &Drill, color: &str) -> String {
     let mut o = format!(r#"<g fill="{color}">"#);
     for (t, x, y) in &d.holes {
-        let _ = write!(o, r#"<circle cx="{}" cy="{}" r="{}"/>"#, f(*x), f(*y), f((d.diameter(*t) / 2.0).max(0.05)));
+        let _ = write!(
+            o,
+            r#"<circle cx="{}" cy="{}" r="{}"/>"#,
+            f(*x),
+            f(*y),
+            f((d.diameter(*t) / 2.0).max(0.05))
+        );
     }
     o.push_str("</g>");
     for (t, a, b) in &d.slots {
-        let _ = write!(o, r#"<path d="M {} {} L {} {}" stroke="{color}" stroke-width="{}" stroke-linecap="round" fill="none"/>"#, f(a.0), f(a.1), f(b.0), f(b.1), f(d.diameter(*t).max(0.1)));
+        let _ = write!(
+            o,
+            r#"<path d="M {} {} L {} {}" stroke="{color}" stroke-width="{}" stroke-linecap="round" fill="none"/>"#,
+            f(a.0),
+            f(a.1),
+            f(b.0),
+            f(b.1),
+            f(d.diameter(*t).max(0.1))
+        );
     }
     o
 }
@@ -308,7 +447,13 @@ fn outline_path(l: &Layer) -> Option<String> {
     let mut segs: Vec<((f64, f64), Seg)> = l
         .objects
         .iter()
-        .filter_map(|(_, o)| if let Obj::Draw { from, seg, .. } = o { Some((*from, seg.clone())) } else { None })
+        .filter_map(|(_, o)| {
+            if let Obj::Draw { from, seg, .. } = o {
+                Some((*from, seg.clone()))
+            } else {
+                None
+            }
+        })
         .collect();
     if segs.is_empty() {
         return None;
@@ -317,13 +462,33 @@ fn outline_path(l: &Layer) -> Option<String> {
     let mut d = String::new();
     let mut loops = 0;
     while let Some((start, first)) = segs.pop() {
-        let mut path = format!("M {} {} {}", f(start.0), f(start.1), gerber::seg_path(start, &first));
+        let mut path = format!(
+            "M {} {} {}",
+            f(start.0),
+            f(start.1),
+            gerber::seg_path(start, &first)
+        );
         let mut cur = first.to;
         let mut ok = close(cur, start);
         while !ok {
-            let Some(i) = segs.iter().position(|(a, s)| close(*a, cur) || close(s.to, cur)) else { break };
+            let Some(i) = segs
+                .iter()
+                .position(|(a, s)| close(*a, cur) || close(s.to, cur))
+            else {
+                break;
+            };
             let (a, s) = segs.swap_remove(i);
-            let (from, seg) = if close(a, cur) { (a, s) } else { (s.to, Seg { to: a, arc: s.arc.map(|(c, cw)| (c, !cw)) }) };
+            let (from, seg) = if close(a, cur) {
+                (a, s)
+            } else {
+                (
+                    s.to,
+                    Seg {
+                        to: a,
+                        arc: s.arc.map(|(c, cw)| (c, !cw)),
+                    },
+                )
+            };
             path.push(' ');
             path.push_str(&gerber::seg_path(from, &seg));
             cur = seg.to;
@@ -339,7 +504,12 @@ fn outline_path(l: &Layer) -> Option<String> {
 }
 
 /// Fab-style composite of one side.
-fn composite_svg(set: &[LayerFile], bottom: bool, frame: BBox, marks: &[BBox]) -> (String, Vec<String>) {
+fn composite_svg(
+    set: &[LayerFile],
+    bottom: bool,
+    frame: BBox,
+    marks: &[BBox],
+) -> (String, Vec<String>) {
     let side = if bottom { "bottom" } else { "top" };
     let find = |k: &str| set.iter().find(|l| l.key == k);
     let mut used = Vec::new();
@@ -351,14 +521,23 @@ fn composite_svg(set: &[LayerFile], bottom: bool, frame: BBox, marks: &[BBox]) -
     const SILK: &str = "#F5F5F5";
     // Board body.
     let outline = find("outline");
-    let board_d = outline.and_then(|o| o.gerber.as_ref()).and_then(outline_path);
+    let board_d = outline
+        .and_then(|o| o.gerber.as_ref())
+        .and_then(outline_path);
     let mut body = String::new();
     match &board_d {
         Some(d) => {
             let _ = write!(body, r#"<path d="{d}" fill="{MASK}" fill-rule="evenodd"/>"#);
         }
         None => {
-            let _ = write!(body, r#"<rect x="{}" y="{}" width="{}" height="{}" fill="{MASK}"/>"#, f(frame.min.0), f(frame.min.1), f(frame.w()), f(frame.h()));
+            let _ = write!(
+                body,
+                r#"<rect x="{}" y="{}" width="{}" height="{}" fill="{MASK}"/>"#,
+                f(frame.min.0),
+                f(frame.min.1),
+                f(frame.w()),
+                f(frame.h())
+            );
         }
     }
     let cu = find(&format!("copper_{side}"));
@@ -374,8 +553,20 @@ fn composite_svg(set: &[LayerFile], bottom: bool, frame: BBox, marks: &[BBox]) -
             let white = s.layer(c, "white");
             s.ids += 1;
             let id = format!("cu{}", s.ids);
-            let (x, y, w, h) = (frame.min.0 - 10.0, frame.min.1 - 10.0, frame.w() + 20.0, frame.h() + 20.0);
-            let _ = write!(s.defs, r#"<mask id="{id}" maskUnits="userSpaceOnUse" x="{}" y="{}" width="{}" height="{}">{white}</mask>"#, f(x), f(y), f(w), f(h));
+            let (x, y, w, h) = (
+                frame.min.0 - 10.0,
+                frame.min.1 - 10.0,
+                frame.w() + 20.0,
+                frame.h() + 20.0,
+            );
+            let _ = write!(
+                s.defs,
+                r#"<mask id="{id}" maskUnits="userSpaceOnUse" x="{}" y="{}" width="{}" height="{}">{white}</mask>"#,
+                f(x),
+                f(y),
+                f(w),
+                f(h)
+            );
             let gold = s.layer(m, GOLD);
             let _ = write!(body, r#"<g mask="url(#{id})">{gold}</g>"#);
         }
@@ -407,7 +598,8 @@ fn single_svg(l: &LayerFile, frame: BBox, marks: &[BBox], color: Option<&str>) -
 // Rasters for pixel diff
 
 fn raster(svg: &str, width: u32) -> Result<Pixmap, FmtError> {
-    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).map_err(|e| FmtError::Other(format!("svg: {e}")))?;
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default())
+        .map_err(|e| FmtError::Other(format!("svg: {e}")))?;
     let size = tree.size();
     let scale = width as f32 / size.width().max(1e-3);
     let h = ((size.height() * scale).ceil() as u32).clamp(1, 16384);
@@ -496,7 +688,12 @@ fn pixel_diff(a: &Pixmap, b: &Pixmap, frame: BBox) -> PixDiff {
                 }
             }
         }
-        boxes.push((x0 * CELL, y0 * CELL, ((x1 + 1) * CELL).min(w), ((y1 + 1) * CELL).min(h)));
+        boxes.push((
+            x0 * CELL,
+            y0 * CELL,
+            ((x1 + 1) * CELL).min(w),
+            ((y1 + 1) * CELL).min(h),
+        ));
     }
     boxes.sort_by_key(|b| std::cmp::Reverse((b.2 - b.0) * (b.3 - b.1)));
     // Pixel → mm (top view: x right, y down from the frame's top).
@@ -506,13 +703,27 @@ fn pixel_diff(a: &Pixmap, b: &Pixmap, frame: BBox) -> PixDiff {
     let mm_per_px = (fr.w() + 2.0 * m) / w as f64;
     let regions = boxes
         .iter()
-        .map(|&(a, b, c, d)| BBox { min: (x0 + a as f64 * mm_per_px, y1 - d as f64 * mm_per_px), max: (x0 + c as f64 * mm_per_px, y1 - b as f64 * mm_per_px) })
+        .map(|&(a, b, c, d)| BBox {
+            min: (x0 + a as f64 * mm_per_px, y1 - d as f64 * mm_per_px),
+            max: (x0 + c as f64 * mm_per_px, y1 - b as f64 * mm_per_px),
+        })
         .collect();
-    PixDiff { added, removed, on_a, on_b, regions, mask, w, h }
+    PixDiff {
+        added,
+        removed,
+        on_a,
+        on_b,
+        regions,
+        mask,
+        w,
+        h,
+    }
 }
 
 fn overlay_png(diffs: &[&PixDiff], out: &Path) -> Result<(), FmtError> {
-    let Some(first) = diffs.first() else { return Ok(()) };
+    let Some(first) = diffs.first() else {
+        return Ok(());
+    };
     let (w, h) = (first.w, first.h);
     let mut pm = Pixmap::new(w, h).ok_or_else(|| FmtError::TooLarge("overlay".into()))?;
     let data = pm.data_mut();
@@ -528,7 +739,9 @@ fn overlay_png(diffs: &[&PixDiff], out: &Path) -> Result<(), FmtError> {
         }
         data[i * 4..i * 4 + 4].copy_from_slice(&px);
     }
-    let png = pm.encode_png().map_err(|e| FmtError::Other(format!("png: {e}")))?;
+    let png = pm
+        .encode_png()
+        .map_err(|e| FmtError::Other(format!("png: {e}")))?;
     std::fs::write(out, png)?;
     Ok(())
 }
@@ -549,7 +762,15 @@ fn gerber_summary(l: &LayerFile, ctx: &Ctx) -> (Value, bool) {
     let truncated = aps.len() > ctx.max_rows;
     aps.truncate(ctx.max_rows);
     let bb = g.bbox;
-    let side = if l.key.ends_with("top") { "top" } else if l.key.ends_with("bottom") { "bottom" } else if l.key.starts_with("copper_in") { "inner" } else { "n/a" };
+    let side = if l.key.ends_with("top") {
+        "top"
+    } else if l.key.ends_with("bottom") {
+        "bottom"
+    } else if l.key.starts_with("copper_in") {
+        "inner"
+    } else {
+        "n/a"
+    };
     (
         json!({
             "file": l.name(),
@@ -619,16 +840,35 @@ fn set_summary(set: &[LayerFile], ctx: &Ctx) -> (Value, bool) {
         .collect();
     let bb = set_bbox(set);
     let copper = set.iter().filter(|l| l.key.starts_with("copper")).count();
-    (json!({"files": set.len(), "copper_layers": copper, "board_mm": {"width": r4(bb.w()), "height": r4(bb.h())}, "layers": layers}), trunc)
+    (
+        json!({"files": set.len(), "copper_layers": copper, "board_mm": {"width": r4(bb.w()), "height": r4(bb.h())}, "layers": layers}),
+        trunc,
+    )
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // Shared op bodies
 
-fn render_common(ctx: &Ctx, path: &Path, args: &Value, drill_default: bool) -> Result<OpResult, FmtError> {
-    let composite = arg_bool(args, "composite", path.is_dir() || args.get("files").is_some());
+fn render_common(
+    ctx: &Ctx,
+    path: &Path,
+    args: &Value,
+    drill_default: bool,
+) -> Result<OpResult, FmtError> {
+    let composite = arg_bool(
+        args,
+        "composite",
+        path.is_dir() || args.get("files").is_some(),
+    );
     let width = arg_u32(args, "width", 1600);
-    let stem = if path.is_dir() { path.file_name().and_then(|n| n.to_str()).unwrap_or("gerbers").to_string() } else { file_stem(path) };
+    let stem = if path.is_dir() {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("gerbers")
+            .to_string()
+    } else {
+        file_stem(path)
+    };
     if composite {
         let set = load_set(ctx, path, args, true)?;
         let frame = set_bbox(&set);
@@ -644,9 +884,18 @@ fn render_common(ctx: &Ctx, path: &Path, args: &Value, drill_default: bool) -> R
             let (svg, used) = composite_svg(&set, bottom, frame, &[]);
             used_all.extend(used);
             let role = if bottom { "bottom" } else { "top" };
-            outputs.extend(write_svg_png(ctx, &format!("{stem}-{role}"), &svg, width, Some(role))?);
+            outputs.extend(write_svg_png(
+                ctx,
+                &format!("{stem}-{role}"),
+                &svg,
+                width,
+                Some(role),
+            )?);
         }
-        let layers: Vec<Value> = set.iter().map(|l| json!({"file": l.name(), "layer": l.key})).collect();
+        let layers: Vec<Value> = set
+            .iter()
+            .map(|l| json!({"file": l.name(), "layer": l.key}))
+            .collect();
         return Ok(OpResult {
             summary: json!({"mode": "composite", "layers": layers, "drawn": used_all, "board_mm": {"width": r4(frame.w()), "height": r4(frame.h())}, "colors": "green soldermask, gold exposed copper, tan bare substrate, white silkscreen, holes cut out"}),
             outputs,
@@ -657,16 +906,35 @@ fn render_common(ctx: &Ctx, path: &Path, args: &Value, drill_default: bool) -> R
     if drill_default && l.drill.is_none() {
         return Err(FmtError::Parse("not an Excellon drill file".into()));
     }
-    let frame = { let b = l.bbox(); if b.valid() { b } else { set_bbox(std::slice::from_ref(&l)) } };
+    let frame = {
+        let b = l.bbox();
+        if b.valid() {
+            b
+        } else {
+            set_bbox(std::slice::from_ref(&l))
+        }
+    };
     let svg = single_svg(&l, frame, &[], None);
     let outputs = write_svg_png(ctx, &stem, &svg, width, None)?;
-    Ok(OpResult { summary: json!({"mode": "single_layer", "file": l.name(), "layer": l.key, "color": single_color(&l.key), "extent_mm": {"width": r4(frame.w()), "height": r4(frame.h())}}), outputs, truncated: false })
+    Ok(OpResult {
+        summary: json!({"mode": "single_layer", "file": l.name(), "layer": l.key, "color": single_color(&l.key), "extent_mm": {"width": r4(frame.w()), "height": r4(frame.h())}}),
+        outputs,
+        truncated: false,
+    })
 }
 
 fn diff_common(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let composite = a.is_dir() || b.is_dir() || arg_bool(args, "composite", false);
-    let sa = if composite { load_set(ctx, a, &json!({}), !a.is_dir())? } else { vec![load_file(a, ctx)?] };
-    let sb = if composite { load_set(ctx, b, &json!({}), !b.is_dir())? } else { vec![load_file(b, ctx)?] };
+    let sa = if composite {
+        load_set(ctx, a, &json!({}), !a.is_dir())?
+    } else {
+        vec![load_file(a, ctx)?]
+    };
+    let sb = if composite {
+        load_set(ctx, b, &json!({}), !b.is_dir())?
+    } else {
+        vec![load_file(b, ctx)?]
+    };
     let width = arg_u32(args, "width", 1600);
     let mut frame = set_bbox(&sa);
     frame.union(&set_bbox(&sb));
@@ -675,16 +943,29 @@ fn diff_common(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, 
     if !composite {
         pairs.push((sa[0].key.clone(), Some(&sa[0]), Some(&sb[0])));
     } else {
-        let keys: BTreeSet<&String> = sa.iter().map(|l| &l.key).chain(sb.iter().map(|l| &l.key)).collect();
+        let keys: BTreeSet<&String> = sa
+            .iter()
+            .map(|l| &l.key)
+            .chain(sb.iter().map(|l| &l.key))
+            .collect();
         for k in keys {
-            pairs.push((k.clone(), sa.iter().find(|l| &l.key == k), sb.iter().find(|l| &l.key == k)));
+            pairs.push((
+                k.clone(),
+                sa.iter().find(|l| &l.key == k),
+                sb.iter().find(|l| &l.key == k),
+            ));
         }
     }
     let mut layers = Vec::new();
     let mut diffs: Vec<(String, PixDiff)> = Vec::new();
     let mut all_regions: Vec<BBox> = Vec::new();
     let mut rows: Vec<Vec<String>> = Vec::new();
-    let empty = |key: &str| LayerFile { path: PathBuf::from(key), key: key.to_string(), gerber: None, drill: None };
+    let empty = |key: &str| LayerFile {
+        path: PathBuf::from(key),
+        key: key.to_string(),
+        gerber: None,
+        drill: None,
+    };
     for (key, la, lb) in &pairs {
         ctx.check_deadline()?;
         let ea = empty(key);
@@ -703,10 +984,18 @@ fn diff_common(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, 
             "changed_regions_mm": d.regions.iter().take(50).map(|r| json!([r4(r.min.0), r4(r.min.1), r4(r.max.0), r4(r.max.1)])).collect::<Vec<_>>(),
         });
         for r in &d.regions {
-            rows.push(vec![key.clone(), "region".into(), format!("{:.3},{:.3}", r.min.0, r.min.1), format!("{:.3},{:.3}", r.max.0, r.max.1)]);
+            rows.push(vec![
+                key.clone(),
+                "region".into(),
+                format!("{:.3},{:.3}", r.min.0, r.min.1),
+                format!("{:.3},{:.3}", r.max.0, r.max.1),
+            ]);
         }
         // Table changes.
-        if let (Some(ga), Some(gb)) = (la.and_then(|l| l.gerber.as_ref()), lb.and_then(|l| l.gerber.as_ref())) {
+        if let (Some(ga), Some(gb)) = (
+            la.and_then(|l| l.gerber.as_ref()),
+            lb.and_then(|l| l.gerber.as_ref()),
+        ) {
             let sig = |g: &Layer| -> BTreeMap<String, (usize, usize)> {
                 let mut m: BTreeMap<String, (usize, usize)> = BTreeMap::new();
                 for a in g.apertures.values() {
@@ -722,18 +1011,35 @@ fn diff_common(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, 
             let removed: Vec<&String> = ma.keys().filter(|k| !mb.contains_key(*k)).collect();
             let usage: Vec<Value> = ma
                 .iter()
-                .filter_map(|(k, u)| mb.get(k).filter(|u2| *u2 != u).map(|u2| json!({"aperture": k, "flashes": [u.0, u2.0], "draws": [u.1, u2.1]})))
+                .filter_map(|(k, u)| {
+                    mb.get(k).filter(|u2| *u2 != u).map(
+                        |u2| json!({"aperture": k, "flashes": [u.0, u2.0], "draws": [u.1, u2.1]}),
+                    )
+                })
                 .collect();
             for k in &added {
-                rows.push(vec![key.clone(), "aperture_added".into(), String::new(), (*k).clone()]);
+                rows.push(vec![
+                    key.clone(),
+                    "aperture_added".into(),
+                    String::new(),
+                    (*k).clone(),
+                ]);
             }
             for k in &removed {
-                rows.push(vec![key.clone(), "aperture_removed".into(), (*k).clone(), String::new()]);
+                rows.push(vec![
+                    key.clone(),
+                    "aperture_removed".into(),
+                    (*k).clone(),
+                    String::new(),
+                ]);
             }
             entry["apertures"] = json!({"added": added, "removed": removed, "usage_changed": usage.into_iter().take(ctx.max_rows).collect::<Vec<_>>()});
             entry["counts"] = json!({"flashes": [ga.counts.flashes, gb.counts.flashes], "draws": [ga.counts.draws, gb.counts.draws], "regions": [ga.counts.regions, gb.counts.regions]});
         }
-        if let (Some(da), Some(db)) = (la.and_then(|l| l.drill.as_ref()), lb.and_then(|l| l.drill.as_ref())) {
+        if let (Some(da), Some(db)) = (
+            la.and_then(|l| l.drill.as_ref()),
+            lb.and_then(|l| l.drill.as_ref()),
+        ) {
             let by_dia = |d: &Drill| {
                 let mut m: BTreeMap<String, usize> = BTreeMap::new();
                 for (t, _, _) in &d.holes {
@@ -748,16 +1054,37 @@ fn diff_common(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, 
                 .filter(|k| ma.get(*k) != mb.get(*k))
                 .map(|k| json!({"diameter_mm": k.parse::<f64>().unwrap_or(0.0), "holes_before": ma.get(k).copied().unwrap_or(0), "holes_after": mb.get(k).copied().unwrap_or(0)}))
                 .collect();
-            let pos = |d: &Drill| -> BTreeSet<(i64, i64, i64)> { d.holes.iter().map(|(t, x, y)| ((x * 100.0).round() as i64, (y * 100.0).round() as i64, (d.diameter(*t) * 1000.0).round() as i64)).collect() };
+            let pos = |d: &Drill| -> BTreeSet<(i64, i64, i64)> {
+                d.holes
+                    .iter()
+                    .map(|(t, x, y)| {
+                        (
+                            (x * 100.0).round() as i64,
+                            (y * 100.0).round() as i64,
+                            (d.diameter(*t) * 1000.0).round() as i64,
+                        )
+                    })
+                    .collect()
+            };
             let (pa_, pb_) = (pos(da), pos(db));
             let fmt = |p: &(i64, i64, i64)| json!({"x": p.0 as f64 / 100.0, "y": p.1 as f64 / 100.0, "diameter_mm": p.2 as f64 / 1000.0});
             let ha: Vec<Value> = pb_.difference(&pa_).take(ctx.max_rows).map(fmt).collect();
             let hr: Vec<Value> = pa_.difference(&pb_).take(ctx.max_rows).map(fmt).collect();
             for h in &ha {
-                rows.push(vec![key.clone(), "hole_added".into(), String::new(), h.to_string()]);
+                rows.push(vec![
+                    key.clone(),
+                    "hole_added".into(),
+                    String::new(),
+                    h.to_string(),
+                ]);
             }
             for h in &hr {
-                rows.push(vec![key.clone(), "hole_removed".into(), h.to_string(), String::new()]);
+                rows.push(vec![
+                    key.clone(),
+                    "hole_removed".into(),
+                    h.to_string(),
+                    String::new(),
+                ]);
             }
             entry["drill"] = json!({"tool_changes": tools, "holes": [da.holes.len(), db.holes.len()], "holes_added": ha, "holes_removed": hr});
         }
@@ -770,9 +1097,15 @@ fn diff_common(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, 
     all_regions.truncate(200);
     let (svg_a, svg_b) = if composite {
         let bottom = arg_str(args, "side").is_some_and(|s| s == "bottom" || s == "back");
-        (composite_svg(&sa, bottom, frame, &all_regions).0, composite_svg(&sb, bottom, frame, &all_regions).0)
+        (
+            composite_svg(&sa, bottom, frame, &all_regions).0,
+            composite_svg(&sb, bottom, frame, &all_regions).0,
+        )
     } else {
-        (single_svg(&sa[0], frame, &all_regions, None), single_svg(&sb[0], frame, &all_regions, None))
+        (
+            single_svg(&sa[0], frame, &all_regions, None),
+            single_svg(&sb[0], frame, &all_regions, None),
+        )
     };
     let pa = ctx.out_path("gerber-before", "png");
     formats::render::svg_to_png(&svg_a, &pa, width)?;
@@ -780,16 +1113,29 @@ fn diff_common(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, 
     let pb = ctx.out_path("gerber-after", "png");
     formats::render::svg_to_png(&svg_b, &pb, width)?;
     outputs.push(Output::file(pb).with_role("after"));
-    let changed: Vec<&PixDiff> = diffs.iter().filter(|(_, d)| d.added + d.removed > 0).map(|(_, d)| d).collect();
+    let changed: Vec<&PixDiff> = diffs
+        .iter()
+        .filter(|(_, d)| d.added + d.removed > 0)
+        .map(|(_, d)| d)
+        .collect();
     if !changed.is_empty() {
         let po = ctx.out_path("gerber-diff-overlay", "png");
         overlay_png(&changed, &po)?;
         outputs.push(Output::file(po).with_role("diff"));
     }
     if !rows.is_empty() {
-        outputs.push(write_csv(ctx, "gerber-diff", &["layer", "change", "before", "after"], &rows)?);
+        outputs.push(write_csv(
+            ctx,
+            "gerber-diff",
+            &["layer", "change", "before", "after"],
+            &rows,
+        )?);
     }
-    let changed_layers: Vec<&String> = diffs.iter().filter(|(_, d)| d.added + d.removed > 0).map(|(k, _)| k).collect();
+    let changed_layers: Vec<&String> = diffs
+        .iter()
+        .filter(|(_, d)| d.added + d.removed > 0)
+        .map(|(k, _)| k)
+        .collect();
     Ok(OpResult {
         summary: json!({
             "identical": changed_layers.is_empty() && rows.is_empty(),
@@ -803,12 +1149,26 @@ fn diff_common(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, 
     })
 }
 
-fn convert_common(fmt: &dyn formats::Format, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+fn convert_common(
+    fmt: &dyn formats::Format,
+    ctx: &Ctx,
+    path: &Path,
+    to: &str,
+    args: &Value,
+) -> Result<OpResult, FmtError> {
     match to {
         "svg" | "png" => {
             let r = fmt.render(ctx, path, args)?;
-            let outputs = r.outputs.into_iter().filter(|o| o.path.extension().and_then(|e| e.to_str()) == Some(to)).collect();
-            Ok(OpResult { summary: r.summary, outputs, truncated: false })
+            let outputs = r
+                .outputs
+                .into_iter()
+                .filter(|o| o.path.extension().and_then(|e| e.to_str()) == Some(to))
+                .collect();
+            Ok(OpResult {
+                summary: r.summary,
+                outputs,
+                truncated: false,
+            })
         }
         t => Err(FmtError::Unsupported(format!("convert to {t:?}"))),
     }
@@ -849,7 +1209,9 @@ impl formats::Format for GerberFormat {
 
     fn args_schema(&self, op: Op) -> Value {
         match op {
-            Op::Inspect => json!({"type": "object", "properties": {}, "description": "One file: layer function, units, format, apertures with flash/draw counts, extent. A directory path: every layer and drill file of the set."}),
+            Op::Inspect => {
+                json!({"type": "object", "properties": {}, "description": "One file: layer function, units, format, apertures with flash/draw counts, extent. A directory path: every layer and drill file of the set."})
+            }
             Op::Render => render_schema(false),
             Op::Convert => {
                 let mut s = render_schema(false);
@@ -865,21 +1227,39 @@ impl formats::Format for GerberFormat {
         if path.is_dir() {
             let set = load_set(ctx, path, &json!({}), false)?;
             let (summary, truncated) = set_summary(&set, ctx);
-            return Ok(OpResult { summary, outputs: vec![], truncated });
+            return Ok(OpResult {
+                summary,
+                outputs: vec![],
+                truncated,
+            });
         }
         let l = load_file(path, ctx)?;
         if l.gerber.is_none() {
-            return Ok(OpResult { summary: drill_summary(&l), outputs: vec![], truncated: false });
+            return Ok(OpResult {
+                summary: drill_summary(&l),
+                outputs: vec![],
+                truncated: false,
+            });
         }
         let (summary, truncated) = gerber_summary(&l, ctx);
-        Ok(OpResult { summary, outputs: vec![], truncated })
+        Ok(OpResult {
+            summary,
+            outputs: vec![],
+            truncated,
+        })
     }
 
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         render_common(ctx, path, args, false)
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         convert_common(self, ctx, path, to, args)
     }
 
@@ -900,7 +1280,9 @@ impl formats::Format for ExcellonFormat {
         }
         if excellon::looks_like(&s) {
             90
-        } else if matches!(formats::ext_of(path).as_str(), "drl" | "xln") && (s.contains("T1") || s.contains("T01")) {
+        } else if matches!(formats::ext_of(path).as_str(), "drl" | "xln")
+            && (s.contains("T1") || s.contains("T01"))
+        {
             40
         } else {
             0
@@ -909,10 +1291,14 @@ impl formats::Format for ExcellonFormat {
 
     fn args_schema(&self, op: Op) -> Value {
         match op {
-            Op::Inspect => json!({"type": "object", "properties": {}, "description": "Tool table (diameters in mm, function), hole/slot counts per tool, units, zero format, plated/non-plated, extent."}),
+            Op::Inspect => {
+                json!({"type": "object", "properties": {}, "description": "Tool table (diameters in mm, function), hole/slot counts per tool, units, zero format, plated/non-plated, extent."})
+            }
             Op::Render => render_schema(true),
-            Op::Convert => json!({"type": "object", "properties": {"width": {"type": "integer", "default": 1600}},
-                                  "description": "to=csv: one row per hole/slot (tool, diameter_mm, x_mm, y_mm, x2_mm, y2_mm, kind); svg/png: hole map"}),
+            Op::Convert => {
+                json!({"type": "object", "properties": {"width": {"type": "integer", "default": 1600}},
+                                  "description": "to=csv: one row per hole/slot (tool, diameter_mm, x_mm, y_mm, x2_mm, y2_mm, kind); svg/png: hole map"})
+            }
             Op::Diff => diff_schema(),
             _ => json!({"type": "object"}),
         }
@@ -921,23 +1307,79 @@ impl formats::Format for ExcellonFormat {
     fn inspect(&self, ctx: &Ctx, path: &Path, _args: &Value) -> Result<OpResult, FmtError> {
         let l = load_file(path, ctx)?;
         if l.drill.is_none() {
-            return Err(FmtError::Parse("this is a Gerber file; use format gerber".into()));
+            return Err(FmtError::Parse(
+                "this is a Gerber file; use format gerber".into(),
+            ));
         }
-        Ok(OpResult { summary: drill_summary(&l), outputs: vec![], truncated: false })
+        Ok(OpResult {
+            summary: drill_summary(&l),
+            outputs: vec![],
+            truncated: false,
+        })
     }
 
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         render_common(ctx, path, args, !arg_bool(args, "composite", false))
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         if to == "csv" {
             let l = load_file(path, ctx)?;
-            let d = l.drill.as_ref().ok_or_else(|| FmtError::Parse("not an Excellon file".into()))?;
-            let mut rows: Vec<Vec<String>> = d.holes.iter().map(|(t, x, y)| vec![format!("T{t}"), format!("{:.4}", d.diameter(*t)), format!("{x:.4}"), format!("{y:.4}"), String::new(), String::new(), "hole".into()]).collect();
-            rows.extend(d.slots.iter().map(|(t, a, b)| vec![format!("T{t}"), format!("{:.4}", d.diameter(*t)), format!("{:.4}", a.0), format!("{:.4}", a.1), format!("{:.4}", b.0), format!("{:.4}", b.1), "slot".into()]));
-            let out = write_csv(ctx, &format!("{}-holes", file_stem(path)), &["tool", "diameter_mm", "x_mm", "y_mm", "x2_mm", "y2_mm", "kind"], &rows)?;
-            return Ok(OpResult { summary: json!({"rows": rows.len(), "units": "mm"}), outputs: vec![out], truncated: false });
+            let d = l
+                .drill
+                .as_ref()
+                .ok_or_else(|| FmtError::Parse("not an Excellon file".into()))?;
+            let mut rows: Vec<Vec<String>> = d
+                .holes
+                .iter()
+                .map(|(t, x, y)| {
+                    vec![
+                        format!("T{t}"),
+                        format!("{:.4}", d.diameter(*t)),
+                        format!("{x:.4}"),
+                        format!("{y:.4}"),
+                        String::new(),
+                        String::new(),
+                        "hole".into(),
+                    ]
+                })
+                .collect();
+            rows.extend(d.slots.iter().map(|(t, a, b)| {
+                vec![
+                    format!("T{t}"),
+                    format!("{:.4}", d.diameter(*t)),
+                    format!("{:.4}", a.0),
+                    format!("{:.4}", a.1),
+                    format!("{:.4}", b.0),
+                    format!("{:.4}", b.1),
+                    "slot".into(),
+                ]
+            }));
+            let out = write_csv(
+                ctx,
+                &format!("{}-holes", file_stem(path)),
+                &[
+                    "tool",
+                    "diameter_mm",
+                    "x_mm",
+                    "y_mm",
+                    "x2_mm",
+                    "y2_mm",
+                    "kind",
+                ],
+                &rows,
+            )?;
+            return Ok(OpResult {
+                summary: json!({"rows": rows.len(), "units": "mm"}),
+                outputs: vec![out],
+                truncated: false,
+            });
         }
         convert_common(self, ctx, path, to, args)
     }

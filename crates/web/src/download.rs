@@ -103,7 +103,9 @@ pub struct DownloadFileTool {
 }
 
 /// Validate caller headers using the same rules as `http_request`.
-fn prepare_headers(raw: Option<&BTreeMap<String, String>>) -> Result<Vec<(String, String)>, String> {
+fn prepare_headers(
+    raw: Option<&BTreeMap<String, String>>,
+) -> Result<Vec<(String, String)>, String> {
     let mut headers = Vec::new();
     for (name, value) in raw.into_iter().flatten() {
         if HeaderName::from_bytes(name.as_bytes()).is_err() {
@@ -445,9 +447,7 @@ mod tests {
             .and(header("authorization", "Bearer top-secret"))
             .and(header("x-goog-api-key", "g-key-123"))
             .and(header("accept", "video/mp4"))
-            .respond_with(
-                ResponseTemplate::new(302).insert_header("location", "/mid"),
-            )
+            .respond_with(ResponseTemplate::new(302).insert_header("location", "/mid"))
             .mount(&origin_a)
             .await;
 
@@ -649,14 +649,22 @@ mod tests {
             .await
             .unwrap();
         assert!(out.is_error);
-        assert!(out.content.contains("not a public address"), "{}", out.content);
+        assert!(
+            out.content.contains("not a public address"),
+            "{}",
+            out.content
+        );
 
         // Config enables private network, but restricted egress (lan = false) -> refused.
         let out = tools::egress::scope(false, tool(true).call(args(), cx(dir.path())))
             .await
             .unwrap();
         assert!(out.is_error);
-        assert!(out.content.contains("not a public address"), "{}", out.content);
+        assert!(
+            out.content.contains("not a public address"),
+            "{}",
+            out.content
+        );
 
         // Both config and egress allow LAN -> succeeds!
         let out = tools::egress::scope(true, tool(true).call(args(), cx(dir.path())))
@@ -716,7 +724,11 @@ mod tests {
         assert!(!out.is_error, "{}", out.content);
 
         let sidecar = tools::mcp::provenance::sidecar_path(&dest);
-        assert!(sidecar.is_file(), "expected provenance sidecar at {:?}", sidecar);
+        assert!(
+            sidecar.is_file(),
+            "expected provenance sidecar at {:?}",
+            sidecar
+        );
         let raw = std::fs::read_to_string(&sidecar).unwrap();
         assert!(
             !raw.contains("super-secret-token"),

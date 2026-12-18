@@ -1,11 +1,11 @@
+use crate as cells;
+use crate::{kernel_latest, kernel_rpc};
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, SubscriptionResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::server::PendingSubscriptionSink;
 use rpc_core::Server;
 use tools::PtyChunk;
-use crate as cells;
-use crate::{kernel_rpc, kernel_latest};
 
 #[rpc_core_macros::rpc_descriptors(owner = "cells", descriptors = rpc_descriptors, audience = "owner")]
 #[rpc(server, client)]
@@ -122,7 +122,6 @@ pub trait KernelsApi {
 
 #[async_trait]
 impl KernelsApiServer for Server {
-
     // 171:C cells (design 171 §15.2): one delegating line per method.
     #[allow(clippy::too_many_arguments)]
     async fn cell_run(

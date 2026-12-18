@@ -33,7 +33,13 @@ pub fn iso_time(t: Duration) -> String {
     let secs = t.as_secs() as i64;
     let (y, mo, d) = civil(secs.div_euclid(86400));
     let r = secs.rem_euclid(86400);
-    format!("{y:04}-{mo:02}-{d:02}T{:02}:{:02}:{:02}.{:06}Z", r / 3600, (r / 60) % 60, r % 60, t.subsec_micros())
+    format!(
+        "{y:04}-{mo:02}-{d:02}T{:02}:{:02}:{:02}.{:06}Z",
+        r / 3600,
+        (r / 60) % 60,
+        r % 60,
+        t.subsec_micros()
+    )
 }
 
 /// Parse "YYYY-MM-DD[T ]HH:MM:SS[.frac][Z|±HH:MM]" (or a bare date) → seconds since the epoch.
@@ -62,9 +68,15 @@ pub fn parse_rfc3339(s: &str) -> Option<f64> {
     let mi: f64 = cp.next()?.parse().ok()?;
     let se: f64 = cp.next().unwrap_or("0").parse().ok()?;
     secs += h * 3600.0 + mi * 60.0 + se;
-    if let Some(off) = tz.strip_prefix('+').map(|o| (1.0, o)).or_else(|| tz.strip_prefix('-').map(|o| (-1.0, o))) {
+    if let Some(off) = tz
+        .strip_prefix('+')
+        .map(|o| (1.0, o))
+        .or_else(|| tz.strip_prefix('-').map(|o| (-1.0, o)))
+    {
         let (sign, o) = off;
-        let (oh, om) = o.split_once(':').unwrap_or((o.get(..2)?, o.get(2..).unwrap_or("0")));
+        let (oh, om) = o
+            .split_once(':')
+            .unwrap_or((o.get(..2)?, o.get(2..).unwrap_or("0")));
         let off_s = oh.parse::<f64>().ok()? * 3600.0 + om.parse::<f64>().unwrap_or(0.0) * 60.0;
         secs -= sign * off_s;
     }
@@ -80,7 +92,11 @@ pub fn human_bytes(n: u64) -> String {
         v /= 1000.0;
         i += 1;
     }
-    if i == 0 { format!("{n} B") } else { format!("{v:.1} {}", U[i]) }
+    if i == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", U[i])
+    }
 }
 
 /// "12.3 kbit/s"-style rate.
@@ -96,13 +112,18 @@ pub fn human_rate(bits_per_s: f64) -> String {
 }
 
 pub fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
-    args.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
 }
 
 pub fn arg_usize(args: &Value, key: &str, default: usize) -> Result<usize, FmtError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(default),
-        Some(v) => v.as_u64().map(|n| n as usize).ok_or_else(|| FmtError::Args(format!("`{key}` must be a non-negative integer"))),
+        Some(v) => v
+            .as_u64()
+            .map(|n| n as usize)
+            .ok_or_else(|| FmtError::Args(format!("`{key}` must be a non-negative integer"))),
     }
 }
 
@@ -115,7 +136,13 @@ pub fn width(args: &Value) -> Result<u32, FmtError> {
 }
 
 /// Write an SVG and its PNG; returns `[png, svg]` with an optional role.
-pub fn write_svg_png(ctx: &Ctx, stem: &str, svg: &str, width_px: u32, role: Option<&str>) -> Result<Vec<Output>, FmtError> {
+pub fn write_svg_png(
+    ctx: &Ctx,
+    stem: &str,
+    svg: &str,
+    width_px: u32,
+    role: Option<&str>,
+) -> Result<Vec<Output>, FmtError> {
     let svg_path = ctx.out_path(stem, "svg");
     std::fs::write(&svg_path, svg)?;
     let png_path = ctx.out_path(stem, "png");
@@ -165,11 +192,17 @@ pub fn rows_result(
 
 /// XML-escape text for SVG.
 pub fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 pub fn file_stem(path: &std::path::Path) -> String {
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or("capture").to_string()
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("capture")
+        .to_string()
 }
 
 #[cfg(test)]
@@ -181,6 +214,9 @@ mod tests {
         assert_eq!(iso_time(t), "2004-05-13T10:17:07.311224Z");
         let back = parse_rfc3339("2004-05-13T10:17:07.311224Z").unwrap();
         assert!((back - t.as_secs_f64()).abs() < 1e-5);
-        assert_eq!(parse_rfc3339("2004-05-13T12:17:07+02:00").unwrap().floor(), 1_084_443_427.0);
+        assert_eq!(
+            parse_rfc3339("2004-05-13T12:17:07+02:00").unwrap().floor(),
+            1_084_443_427.0
+        );
     }
 }

@@ -24,9 +24,7 @@ use tools::ToolOutput;
 
 pub use artifact::preview::{Appearance, Client};
 
-use crate::model::{
-    BindStatus, DeckDetail, DeckRuntimeStatus, RuntimeSummary, ScriptRevision,
-};
+use crate::model::{BindStatus, DeckDetail, DeckRuntimeStatus, RuntimeSummary, ScriptRevision};
 
 /// Maximum sections rendered in a single `deck_render` call.
 pub const MAX_SECTIONS: usize = 12;
@@ -272,7 +270,10 @@ impl Drop for Unresolved {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.id);
-        let _ = rt.bus.tell(Publish(DeckRenderResolved { id: self.id })).try_send();
+        let _ = rt
+            .bus
+            .tell(Publish(DeckRenderResolved { id: self.id }))
+            .try_send();
     }
 }
 
@@ -650,7 +651,10 @@ mod tests {
         }
     }
 
-    fn sample_detail(sections: Vec<DeckSection>, bind_report: Vec<SectionBindReport>) -> DeckDetail {
+    fn sample_detail(
+        sections: Vec<DeckSection>,
+        bind_report: Vec<SectionBindReport>,
+    ) -> DeckDetail {
         let deck_id = "deck-test-1".to_owned();
         DeckDetail {
             doc: DeckDocSnapshot {
@@ -777,7 +781,14 @@ mod tests {
     #[test]
     fn select_sections_filters_by_id_or_alias_and_caps_at_12() {
         let sections: Vec<DeckSection> = (1..=15)
-            .map(|i| make_section(&format!("sec-{i}"), &format!("s{i}"), SectionKind::Note, &format!("S{i}")))
+            .map(|i| {
+                make_section(
+                    &format!("sec-{i}"),
+                    &format!("s{i}"),
+                    SectionKind::Note,
+                    &format!("S{i}"),
+                )
+            })
             .collect();
         let binds: Vec<SectionBindReport> = sections
             .iter()
@@ -824,8 +835,10 @@ mod tests {
         let (res_tx, mut res_rx) = mpsc::unbounded_channel();
         let cap_req = CaptureReq::spawn(CaptureReq(req_tx));
         let cap_res = CaptureResolved::spawn(CaptureResolved(res_tx));
-        rt.subscribe::<CaptureReq, DeckRenderRequested>(&cap_req).await;
-        rt.subscribe::<CaptureResolved, DeckRenderResolved>(&cap_res).await;
+        rt.subscribe::<CaptureReq, DeckRenderRequested>(&cap_req)
+            .await;
+        rt.subscribe::<CaptureResolved, DeckRenderResolved>(&cap_res)
+            .await;
         tokio::time::sleep(Duration::from_millis(15)).await;
 
         let detail = sample_detail(
@@ -846,12 +859,8 @@ mod tests {
             sections: inputs,
         };
 
-        let render_fut = render_with_timeouts(
-            &rt,
-            req,
-            Duration::from_millis(150),
-            Duration::from_secs(2),
-        );
+        let render_fut =
+            render_with_timeouts(&rt, req, Duration::from_millis(150), Duration::from_secs(2));
         let reply_fut = async {
             let received = req_rx.recv().await.expect("requested event");
             assert!(pending_here(received.id));
@@ -1003,12 +1012,21 @@ mod tests {
         // Only the valid PNG is attached as an image file.
         assert_eq!(out.files.len(), 1);
         assert!(out.files[0].exists());
-        assert_eq!(out.files[0].extension().and_then(|e| e.to_str()), Some("png"));
+        assert_eq!(
+            out.files[0].extension().and_then(|e| e.to_str()),
+            Some("png")
+        );
 
         assert!(out.content.contains("Rendered Deck \"Ops Pulse\""));
-        assert!(out.content.contains("960 px via desktop: 2 section(s), 1 image(s), 2 error(s)"));
+        assert!(
+            out.content
+                .contains("960 px via desktop: 2 section(s), 1 image(s), 2 error(s)")
+        );
         assert!(out.content.contains("Runtime: state=Live"));
-        assert!(out.content.contains("ReferenceError: chartData is not defined"));
+        assert!(
+            out.content
+                .contains("ReferenceError: chartData is not defined")
+        );
         assert!(out.content.contains("screenshot error:"));
 
         let structured = out.structured.expect("structured JSON");
@@ -1022,7 +1040,13 @@ mod tests {
         assert!(structured["sections"][0]["png_base64"].is_null());
         assert_eq!(structured["sections"][1]["bind_status"], "missing_key");
         assert!(structured["sections"][1]["image_index"].is_null());
-        assert_eq!(structured["sections"][1]["errors"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            structured["sections"][1]["errors"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]

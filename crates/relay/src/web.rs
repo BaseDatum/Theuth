@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::header::{
@@ -11,7 +12,6 @@ use axum::http::header::{
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::Router;
 use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -347,10 +347,15 @@ mod tests {
             MCP_SANDBOX_CSP
         );
         assert!(res.headers().get(SET_COOKIE).is_none());
-        assert_eq!(res.headers().get(X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
+        assert_eq!(
+            res.headers().get(X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
         assert_eq!(res.headers().get(CACHE_CONTROL).unwrap(), "no-store");
         assert_eq!(res.headers().get(REFERRER_POLICY).unwrap(), "no-referrer");
-        let body = axum::body::to_bytes(res.into_body(), 1 << 16).await.unwrap();
+        let body = axum::body::to_bytes(res.into_body(), 1 << 16)
+            .await
+            .unwrap();
         let html = std::str::from_utf8(&body).unwrap();
         assert!(html.contains("ui/notifications/sandbox-proxy-ready"));
         assert!(html.contains("ui/notifications/sandbox-resource-ready"));

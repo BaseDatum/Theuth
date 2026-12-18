@@ -51,7 +51,9 @@ async fn a_401_invalidates_and_retries_once_with_a_fresh_token() {
         .await;
     let tokens = Arc::new(Tokens::default());
     let c = client(&server, tokens.clone());
-    c.get_json(Resource::Outlook, "/me/calendars").await.expect("ok after retry");
+    c.get_json(Resource::Outlook, "/me/calendars")
+        .await
+        .expect("ok after retry");
     assert_eq!(tokens.invalidated.load(Ordering::SeqCst), 1);
 }
 
@@ -62,7 +64,9 @@ async fn a_second_401_is_an_error_naming_what_to_do() {
         .respond_with(
             ResponseTemplate::new(401)
                 .insert_header("request-id", "req-7")
-                .set_body_json(json!({"error": {"code": "InvalidAuthenticationToken", "message": "expired"}})),
+                .set_body_json(
+                    json!({"error": {"code": "InvalidAuthenticationToken", "message": "expired"}}),
+                ),
         )
         .expect(2)
         .mount(&server)
@@ -106,7 +110,10 @@ async fn throttling_honours_retry_after_at_most_twice() {
         .mount(&server)
         .await;
     let c = client(&server, Arc::new(Tokens::default()));
-    let v = c.get_json(Resource::Graph, "/busy").await.expect("ok on third try");
+    let v = c
+        .get_json(Resource::Graph, "/busy")
+        .await
+        .expect("ok on third try");
     assert_eq!(v["ok"], true);
 
     let server = MockServer::start().await;
@@ -114,7 +121,9 @@ async fn throttling_honours_retry_after_at_most_twice() {
         .respond_with(
             ResponseTemplate::new(503)
                 .insert_header("retry-after", "0")
-                .set_body_json(json!({"error": {"code": "serviceNotAvailable", "message": "busy"}})),
+                .set_body_json(
+                    json!({"error": {"code": "serviceNotAvailable", "message": "busy"}}),
+                ),
         )
         .expect(3)
         .mount(&server)
@@ -140,7 +149,10 @@ async fn search_and_count_ask_for_eventual_consistency() {
     Mock::given(method("GET"))
         .and(path("/graph/me/messages"))
         .respond_with(|r: &Request| {
-            assert!(r.headers.get("consistencylevel").is_none(), "no $search, no header");
+            assert!(
+                r.headers.get("consistencylevel").is_none(),
+                "no $search, no header"
+            );
             ResponseTemplate::new(200).set_body_json(json!({"value": []}))
         })
         .expect(1)
@@ -150,7 +162,9 @@ async fn search_and_count_ask_for_eventual_consistency() {
     c.get_json(Resource::Graph, "/me/people?$search=%22ada%22")
         .await
         .expect("search");
-    c.get_json(Resource::Graph, "/me/messages?$top=5").await.expect("plain");
+    c.get_json(Resource::Graph, "/me/messages?$top=5")
+        .await
+        .expect("plain");
 }
 
 #[tokio::test]
@@ -173,15 +187,24 @@ async fn paging_follows_same_origin_links_up_to_the_cap() {
         .mount(&server)
         .await;
     let c = client(&server, Arc::new(Tokens::default()));
-    let all = c.paged(Resource::Graph, "/items?$top=2", 10).await.expect("paged");
+    let all = c
+        .paged(Resource::Graph, "/items?$top=2", 10)
+        .await
+        .expect("paged");
     assert_eq!(all.items, vec![json!(1), json!(2), json!(3), json!(4)]);
     assert!(!all.truncated);
 
-    let capped = c.paged(Resource::Graph, "/items?$top=2", 3).await.expect("paged");
+    let capped = c
+        .paged(Resource::Graph, "/items?$top=2", 3)
+        .await
+        .expect("paged");
     assert_eq!(capped.items.len(), 3);
     assert!(capped.truncated);
 
-    let exact = c.paged(Resource::Graph, "/items?$top=2", 2).await.expect("paged");
+    let exact = c
+        .paged(Resource::Graph, "/items?$top=2", 2)
+        .await
+        .expect("paged");
     assert_eq!(exact.items.len(), 2);
     assert!(exact.truncated, "a next page existed beyond the cap");
 }
@@ -203,7 +226,10 @@ async fn a_next_link_to_another_origin_is_never_followed() {
         .mount(&server)
         .await;
     let c = client(&server, Arc::new(Tokens::default()));
-    let p = c.paged(Resource::Graph, "/items", 100).await.expect("paged");
+    let p = c
+        .paged(Resource::Graph, "/items", 100)
+        .await
+        .expect("paged");
     assert_eq!(p.items, vec![json!(1)]);
     assert!(p.truncated);
 
@@ -262,7 +288,13 @@ async fn token_errors_tell_the_user_what_to_do() {
         .expect_err("no host");
     assert!(matches!(err, GraphError::Token(TokenError::NoHost)));
     assert!(err.user_message().contains("Open the theuth desktop app"));
-    assert!(server.received_requests().await.unwrap_or_default().is_empty());
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -277,7 +309,10 @@ async fn a_long_retry_after_is_returned_not_waited_out() {
         .get_json(Resource::Graph, "/me")
         .await
         .expect_err("throttled");
-    assert!(matches!(err, GraphError::Throttled { retry_after_s: 120 }), "{err:?}");
+    assert!(
+        matches!(err, GraphError::Throttled { retry_after_s: 120 }),
+        "{err:?}"
+    );
     assert!(err.user_message().contains("try again in 120 s"));
 }
 
@@ -303,14 +338,20 @@ async fn only_safe_requests_are_resent_after_503_or_504() {
         .mount(&server)
         .await;
     let c = client(&server, Arc::new(Tokens::default()));
-    let e = c.post_json(Resource::Graph, "/write", &json!({})).await.expect_err("503");
+    let e = c
+        .post_json(Resource::Graph, "/write", &json!({}))
+        .await
+        .expect_err("503");
     assert_eq!(e.status(), Some(503));
     let e = c
         .post_json_read_only(Resource::Graph, "/search/query", &json!({}))
         .await
         .expect_err("504");
     assert_eq!(e.status(), Some(504));
-    let e = c.post_json(Resource::Graph, "/limited", &json!({})).await.expect_err("429");
+    let e = c
+        .post_json(Resource::Graph, "/limited", &json!({}))
+        .await
+        .expect_err("429");
     assert_eq!(e.status(), Some(429), "a 429 is resent for any method");
 }
 
@@ -382,7 +423,9 @@ fn logged_paths_hide_addresses_and_long_ids() {
         "/v1.0/users/…/calendar"
     );
     assert_eq!(
-        m365::client::redact_path("/api/v2.0/me/events/AAMkAGI2TG93AAA0123456789012345678901234567890"),
+        m365::client::redact_path(
+            "/api/v2.0/me/events/AAMkAGI2TG93AAA0123456789012345678901234567890"
+        ),
         "/api/v2.0/me/events/…"
     );
     assert_eq!(m365::client::redact_path("/users/a%40b.com"), "/users/…");

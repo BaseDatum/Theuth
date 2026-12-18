@@ -324,7 +324,12 @@ async fn control_gates() {
         ..Default::default()
     })
     .unwrap();
-    assert_eq!(call(&conn, "PUT", paths::ROUTES, Some(routes.clone())).await.0, 204);
+    assert_eq!(
+        call(&conn, "PUT", paths::ROUTES, Some(routes.clone()))
+            .await
+            .0,
+        204
+    );
 
     // M7: a Stop all after this session's hello (here written straight to the store, so the tunnel is not
     // killed): routes are refused until a new hello.
@@ -358,7 +363,11 @@ async fn control_gates() {
         .await
         .unwrap()
         .unwrap();
-    assert!(String::from_utf8_lossy(&out).contains("too_large"), "{}", String::from_utf8_lossy(&out));
+    assert!(
+        String::from_utf8_lossy(&out).contains("too_large"),
+        "{}",
+        String::from_utf8_lossy(&out)
+    );
 
     edge.shutdown().await;
 }

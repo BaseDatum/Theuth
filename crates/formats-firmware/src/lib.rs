@@ -81,9 +81,11 @@ pub(crate) fn parse_num(v: &Value) -> Option<u64> {
 pub(crate) fn arg_num(args: &Value, key: &str) -> Result<Option<u64>, FmtError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(v) => parse_num(v)
-            .map(Some)
-            .ok_or_else(|| FmtError::Args(format!("`{key}` must be a number or a 0x-prefixed hex string"))),
+        Some(v) => parse_num(v).map(Some).ok_or_else(|| {
+            FmtError::Args(format!(
+                "`{key}` must be a number or a 0x-prefixed hex string"
+            ))
+        }),
     }
 }
 
@@ -100,11 +102,17 @@ pub(crate) fn arg_usize(args: &Value, key: &str, default: usize) -> Result<usize
 }
 
 pub(crate) fn file_stem(path: &Path) -> String {
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or("out").to_string()
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("out")
+        .to_string()
 }
 
 pub(crate) fn lower_ext(path: &Path) -> String {
-    path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
+    path.extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
 }
 
 /// Write an SVG and its PNG rendering; returns `[png, svg]` outputs with an optional role.
@@ -170,7 +178,11 @@ impl Crc32 {
         for &b in data {
             c ^= b as u32;
             for _ in 0..8 {
-                c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+                c = if c & 1 != 0 {
+                    (c >> 1) ^ 0xEDB8_8320
+                } else {
+                    c >> 1
+                };
             }
         }
         self.0 = c;

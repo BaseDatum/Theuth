@@ -86,8 +86,16 @@ async fn start_env(dir: &Path) -> Arc<Knowledge> {
     let registry = tools::registry::start(&reg_rt).await.unwrap();
     for (name, risk, reply) in [
         ("echo", Risk::ReadOnly, "echo ok"),
-        ("task_create", Risk::Mutating, r#"{"id":"t-1","state":"todo"}"#),
-        ("task_update", Risk::Mutating, r#"{"id":"t-1","updated":true}"#),
+        (
+            "task_create",
+            Risk::Mutating,
+            r#"{"id":"t-1","state":"todo"}"#,
+        ),
+        (
+            "task_update",
+            Risk::Mutating,
+            r#"{"id":"t-1","updated":true}"#,
+        ),
     ] {
         registry
             .ask(tools::registry::RegisterTool(Arc::new(StubTool {
@@ -127,7 +135,10 @@ fn hint_query_includes_tool_names_and_args() {
     };
     let history = vec![
         (1, ChatMessage::user("Morning triage")),
-        (2, ChatMessage::user("<knowledge>\n- `facts/old`\n</knowledge>")),
+        (
+            2,
+            ChatMessage::user("<knowledge>\n- `facts/old`\n</knowledge>"),
+        ),
         (3, ChatMessage::from(vec![create, spawn])),
         (
             4,
@@ -216,10 +227,10 @@ fn trigger_tool_result_carries_matching_procedure() {
         h.drain().await;
 
         // Round 0 incoming message did not match the procedure.
-        let round0_note = state
-            .history
-            .iter()
-            .any(|(_, m)| text_of(&m.content).contains("procedures/staging-cutover-checklist") && m.role == ChatRole::User);
+        let round0_note = state.history.iter().any(|(_, m)| {
+            text_of(&m.content).contains("procedures/staging-cutover-checklist")
+                && m.role == ChatRole::User
+        });
         assert!(
             !round0_note,
             "procedure must be absent from round-0 user/knowledge notes"
@@ -262,7 +273,9 @@ fn trigger_tool_result_carries_matching_procedure() {
         }
 
         assert!(
-            state.hinted.contains("procedures/staging-cutover-checklist"),
+            state
+                .hinted
+                .contains("procedures/staging-cutover-checklist"),
             "shown procedure must be recorded in state.hinted"
         );
         let stats = knowledge
@@ -353,7 +366,8 @@ fn trigger_tool_hint_already_shown_is_not_repeated() {
         h.drain().await;
 
         let round0_has_oncall = state.history.iter().any(|(_, m)| {
-            m.role == ChatRole::User && text_of(&m.content).contains("procedures/oncall-handoff-notes")
+            m.role == ChatRole::User
+                && text_of(&m.content).contains("procedures/oncall-handoff-notes")
         });
         assert!(
             round0_has_oncall,

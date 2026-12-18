@@ -1,20 +1,21 @@
 //! A2A actor lookup, contact routing and paired-engine decoration for RPC calls.
 
 use crate as a2a;
-use std::fmt::Display;
 use a2a::{A2A_ACTOR, A2aActor};
 use jsonrpsee::core::RpcResult;
 use jsonrpsee::types::ErrorObjectOwned;
 use kameo::actor::ActorRef;
 use kameo::message::Message;
 use kameo::reply::Reply;
-use runtime::Runtime;
-use rpc_core::{send, lookup, failed, NOT_RUNNING};
 use mesh::rpc_support::mesh_actor;
+use rpc_core::{NOT_RUNNING, failed, lookup, send};
+use runtime::Runtime;
+use std::fmt::Display;
 
 /// 191: `a2a_forward` from a machine `mesh.messaging_off` lists: the words the contact hears
 /// (through the receiving machine), naming no machine.
-pub const A2A_FORWARD_MESSAGING_OFF: &str = "export unavailable: messages are off between our machines";
+pub const A2A_FORWARD_MESSAGING_OFF: &str =
+    "export unavailable: messages are off between our machines";
 
 /// 191 (D8): each contact's `paired_on` engine id by that machine's name, looked up as
 /// `session_move` does: this machine's `self_name`, a mesh peer's name, else the id's first

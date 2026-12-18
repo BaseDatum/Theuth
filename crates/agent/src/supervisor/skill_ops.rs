@@ -5,7 +5,6 @@
 
 use super::*;
 
-
 impl Message<UseSkill> for Agents {
     type Reply = Result<SessionId, String>;
 
@@ -51,10 +50,7 @@ impl Message<ShowPrompt> for Agents {
         if let Some(reg) = &registry
             && let Ok(mut b) = reg.ask(ListPrompts).await
         {
-            let hidden_groups = reg
-                .ask(HiddenGroups(m.session))
-                .await
-                .unwrap_or_default();
+            let hidden_groups = reg.ask(HiddenGroups(m.session)).await.unwrap_or_default();
             crate::prompt_sections::apply_plugin_state(&mut b, &prompt_state);
             blocks = prompt_blocks(b, toolset.as_ref(), attended, &hidden_groups);
         }

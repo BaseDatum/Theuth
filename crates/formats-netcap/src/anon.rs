@@ -25,7 +25,14 @@ impl Anon {
             return a;
         }
         let n = self.v4.len() as u32;
-        *self.v4.entry(a).or_insert_with(|| Ipv4Addr::new(10, (n / 250 / 256) as u8, ((n / 250) % 256) as u8, (1 + n % 250) as u8))
+        *self.v4.entry(a).or_insert_with(|| {
+            Ipv4Addr::new(
+                10,
+                (n / 250 / 256) as u8,
+                ((n / 250) % 256) as u8,
+                (1 + n % 250) as u8,
+            )
+        })
     }
 
     pub fn map_v6(&mut self, a: Ipv6Addr) -> Ipv6Addr {
@@ -35,7 +42,11 @@ impl Anon {
         let n = self.v6.len() as u128 + 1;
         let link_local = a.segments()[0] & 0xffc0 == 0xfe80;
         *self.v6.entry(a).or_insert_with(|| {
-            let base: u128 = if link_local { 0xfe80u128 << 112 } else { 0xfd00u128 << 112 };
+            let base: u128 = if link_local {
+                0xfe80u128 << 112
+            } else {
+                0xfd00u128 << 112
+            };
             Ipv6Addr::from(base | n)
         })
     }
@@ -45,7 +56,10 @@ impl Anon {
             return m; // broadcast / multicast / zero
         }
         let n = self.mac.len() as u32 + 1;
-        *self.mac.entry(m).or_insert_with(|| [0x02, 0, 0, (n >> 16) as u8, (n >> 8) as u8, n as u8])
+        *self
+            .mac
+            .entry(m)
+            .or_insert_with(|| [0x02, 0, 0, (n >> 16) as u8, (n >> 8) as u8, n as u8])
     }
 
     /// Remap addresses in `buf` (a copy of the frame) using offsets from `d`; fixes IPv4 header and TCP/UDP/ICMPv6

@@ -450,9 +450,15 @@ mod tests {
             "share_publish refuses receiver null field"
         );
         let ev_port = bad(serde_json::json!({"source": {"port": 5173}, "label": "events"}));
-        assert!(ev_port.contains("events") && ev_port.contains("reserved"), "{ev_port}");
+        assert!(
+            ev_port.contains("events") && ev_port.contains("reserved"),
+            "{ev_port}"
+        );
         let ev_dir = bad(serde_json::json!({"source": {"dir": "/srv/site"}, "label": "events"}));
-        assert!(ev_dir.contains("events") && ev_dir.contains("reserved"), "{ev_dir}");
+        assert!(
+            ev_dir.contains("events") && ev_dir.contains("reserved"),
+            "{ev_dir}"
+        );
 
         assert!(
             args(serde_json::json!({"source": "mcp"})).is_err(),
@@ -463,9 +469,15 @@ mod tests {
             "share_publish refuses mcp object"
         );
         let mcp_port = bad(serde_json::json!({"source": {"port": 5173}, "label": "mcp"}));
-        assert!(mcp_port.contains("mcp") && mcp_port.contains("reserved"), "{mcp_port}");
+        assert!(
+            mcp_port.contains("mcp") && mcp_port.contains("reserved"),
+            "{mcp_port}"
+        );
         let mcp_dir = bad(serde_json::json!({"source": {"dir": "/srv/site"}, "label": "mcp"}));
-        assert!(mcp_dir.contains("mcp") && mcp_dir.contains("reserved"), "{mcp_dir}");
+        assert!(
+            mcp_dir.contains("mcp") && mcp_dir.contains("reserved"),
+            "{mcp_dir}"
+        );
         let chat_port = bad(serde_json::json!({"source": {"port": 5173}, "label": "chat"}));
         assert!(
             chat_port.contains("chat") && chat_port.contains("reserved"),

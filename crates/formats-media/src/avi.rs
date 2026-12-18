@@ -13,11 +13,22 @@ fn u16le(b: &[u8], o: usize) -> Option<u16> {
     b.get(o..o + 2).map(|s| u16::from_le_bytes([s[0], s[1]]))
 }
 fn u32le(b: &[u8], o: usize) -> Option<u32> {
-    b.get(o..o + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    b.get(o..o + 4)
+        .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 fn fourcc(b: &[u8], o: usize) -> String {
     b.get(o..o + 4)
-        .map(|s| s.iter().map(|&c| if c.is_ascii_graphic() || c == b' ' { c as char } else { '.' }).collect::<String>())
+        .map(|s| {
+            s.iter()
+                .map(|&c| {
+                    if c.is_ascii_graphic() || c == b' ' {
+                        c as char
+                    } else {
+                        '.'
+                    }
+                })
+                .collect::<String>()
+        })
         .unwrap_or_default()
         .trim_end()
         .to_string()
@@ -84,7 +95,9 @@ pub fn waveformatex(b: &[u8], tr: &mut Track) {
     tr.codec_name = Some(wave_format_name(tag).into());
     tr.channels = u16le(b, 2).map(u32::from);
     tr.sample_rate = u32le(b, 4);
-    tr.bitrate_kbps = u32le(b, 8).filter(|&x| x > 0).map(|x| f64::from(x) * 8.0 / 1000.0);
+    tr.bitrate_kbps = u32le(b, 8)
+        .filter(|&x| x > 0)
+        .map(|x| f64::from(x) * 8.0 / 1000.0);
     tr.bits_per_sample = u16le(b, 14).filter(|&x| x > 0).map(u32::from);
 }
 
@@ -93,7 +106,11 @@ pub fn bitmapinfo(b: &[u8], tr: &mut Track) {
     tr.kind = "video".into();
     tr.width = u32le(b, 4);
     tr.height = u32le(b, 8).map(|h| (h as i32).unsigned_abs());
-    let cc = if u32le(b, 16) == Some(0) { String::new() } else { fourcc(b, 16) };
+    let cc = if u32le(b, 16) == Some(0) {
+        String::new()
+    } else {
+        fourcc(b, 16)
+    };
     tr.codec_name = video_fourcc_name(&cc).map(str::to_string);
     tr.codec = if cc.is_empty() { "RGB".into() } else { cc };
 }
@@ -122,7 +139,8 @@ pub fn probe(path: &Path, ctx: &Ctx) -> Result<MediaInfo, FmtError> {
     loop {
         steps += 1;
         if steps > 100_000 {
-            info.notes.push("chunk walk stopped after 100000 chunks".into());
+            info.notes
+                .push("chunk walk stopped after 100000 chunks".into());
             break;
         }
         if steps.is_multiple_of(256) {
@@ -169,7 +187,12 @@ pub fn probe(path: &Path, ctx: &Ctx) -> Result<MediaInfo, FmtError> {
             }
             continue;
         }
-        if size > MAX_HEADER_CHUNK || id == b"idx1" || id == b"JUNK" || id == b"indx" || id.starts_with(b"ix") {
+        if size > MAX_HEADER_CHUNK
+            || id == b"idx1"
+            || id == b"JUNK"
+            || id == b"indx"
+            || id.starts_with(b"ix")
+        {
             f.seek(SeekFrom::Start(next))?;
             continue;
         }
@@ -179,13 +202,19 @@ pub fn probe(path: &Path, ctx: &Ctx) -> Result<MediaInfo, FmtError> {
             b"avih" => {
                 usec_per_frame = u32le(&b, 0).unwrap_or(0);
                 total_frames = u32le(&b, 16).unwrap_or(0);
-                info.extra.insert("max_bytes_per_sec".into(), u32le(&b, 4).unwrap_or(0).into());
-                info.extra.insert("streams".into(), u32le(&b, 24).unwrap_or(0).into());
-                info.extra.insert("width".into(), u32le(&b, 32).unwrap_or(0).into());
-                info.extra.insert("height".into(), u32le(&b, 36).unwrap_or(0).into());
+                info.extra
+                    .insert("max_bytes_per_sec".into(), u32le(&b, 4).unwrap_or(0).into());
+                info.extra
+                    .insert("streams".into(), u32le(&b, 24).unwrap_or(0).into());
+                info.extra
+                    .insert("width".into(), u32le(&b, 32).unwrap_or(0).into());
+                info.extra
+                    .insert("height".into(), u32le(&b, 36).unwrap_or(0).into());
                 let flags = u32le(&b, 12).unwrap_or(0);
-                info.extra.insert("has_index".into(), (flags & 0x10 != 0).into());
-                info.extra.insert("interleaved".into(), (flags & 0x100 != 0).into());
+                info.extra
+                    .insert("has_index".into(), (flags & 0x10 != 0).into());
+                info.extra
+                    .insert("interleaved".into(), (flags & 0x100 != 0).into());
             }
             b"dmlh" => {
                 if let Some(n) = u32le(&b, 0).filter(|&n| n > total_frames) {
@@ -209,7 +238,9 @@ pub fn probe(path: &Path, ctx: &Ctx) -> Result<MediaInfo, FmtError> {
                     let scale = u32le(&b, 20).unwrap_or(0);
                     let rate = u32le(&b, 24).unwrap_or(0);
                     let length = u32le(&b, 32).unwrap_or(0);
-                    t.language = u16le(&b, 14).filter(|&l| l != 0).map(|l| format!("0x{l:04X}"));
+                    t.language = u16le(&b, 14)
+                        .filter(|&l| l != 0)
+                        .map(|l| format!("0x{l:04X}"));
                     if scale > 0 && rate > 0 {
                         t.duration_s = Some(f64::from(length) * f64::from(scale) / f64::from(rate));
                         if t.kind == "video" {
@@ -238,11 +269,17 @@ pub fn probe(path: &Path, ctx: &Ctx) -> Result<MediaInfo, FmtError> {
             }
             b"strn" => {
                 if let Some(t) = cur.as_mut() {
-                    t.name = Some(String::from_utf8_lossy(&b).trim_end_matches('\0').to_string());
+                    t.name = Some(
+                        String::from_utf8_lossy(&b)
+                            .trim_end_matches('\0')
+                            .to_string(),
+                    );
                 }
             }
             _ if ends.last().is_some_and(|(_, k)| k == b"INFO") => {
-                let v = String::from_utf8_lossy(&b).trim_end_matches('\0').to_string();
+                let v = String::from_utf8_lossy(&b)
+                    .trim_end_matches('\0')
+                    .to_string();
                 info.tag(info_key(id), v);
             }
             _ => {}
@@ -256,7 +293,11 @@ pub fn probe(path: &Path, ctx: &Ctx) -> Result<MediaInfo, FmtError> {
         info.duration_s = Some(f64::from(total_frames) * f64::from(usec_per_frame) / 1e6);
     }
     if info.duration_s.is_none() {
-        info.duration_s = info.tracks.iter().filter_map(|t| t.duration_s).reduce(f64::max);
+        info.duration_s = info
+            .tracks
+            .iter()
+            .filter_map(|t| t.duration_s)
+            .reduce(f64::max);
     }
     if let Some(d) = info.duration_s.filter(|&d| d > 0.0) {
         info.bitrate_kbps = Some(len as f64 * 8.0 / d / 1000.0);

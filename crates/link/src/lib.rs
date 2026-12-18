@@ -38,14 +38,9 @@ pub mod rpc_hub;
 
 /// Assemble this plugin's RPC methods.
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
-    rpc_core::merge_described([
-        rpc_hub::rpc_module(server),
-    ]).expect("link RPC composition")
+    rpc_core::merge_described([rpc_hub::rpc_module(server)]).expect("link RPC composition")
 }
 
-pub mod rpc_sharing;
-/// Provider-owned helpers used by RPC method owners.
-pub mod rpc_support;
 pub mod claim;
 pub mod conn;
 pub mod devices;
@@ -55,6 +50,9 @@ pub mod initiator;
 pub mod mesh_uplink;
 pub mod pairing;
 pub mod push;
+pub mod rpc_sharing;
+/// Provider-owned helpers used by RPC method owners.
+pub mod rpc_support;
 pub mod state;
 pub mod store;
 pub mod types;
@@ -747,12 +745,13 @@ impl Message<SetPush> for LinkActor {
                 }
                 None => None,
             };
-            let changed = st.devices.set_push(&row_id, push_reg).ok_or_else(|| {
-                PushRegisterError {
-                    code: rpc_core::UNAUTHORIZED,
-                    message: "unknown or revoked device".into(),
-                }
-            })?;
+            let changed =
+                st.devices
+                    .set_push(&row_id, push_reg)
+                    .ok_or_else(|| PushRegisterError {
+                        code: rpc_core::UNAUTHORIZED,
+                        message: "unknown or revoked device".into(),
+                    })?;
             let state = PushState {
                 enabled: st.cfg.push,
                 relay_push: st
@@ -771,7 +770,11 @@ impl Message<SetPush> for LinkActor {
 impl Message<SetWidgetPush> for LinkActor {
     type Reply = Result<PushState, PushRegisterError>;
 
-    async fn handle(&mut self, m: SetWidgetPush, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        m: SetWidgetPush,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         let (changed, state) = {
             let mut st = self.ctx.lock();
             let Some(row_id) = st.devices.by_key(&m.key).map(|r| r.id.clone()) else {
@@ -806,7 +809,11 @@ impl Message<SetWidgetPush> for LinkActor {
                             message: "no link identity available".into(),
                         });
                     };
-                    Some(push::validate_widget_registration(reg, via, identity::now_ms())?)
+                    Some(push::validate_widget_registration(
+                        reg,
+                        via,
+                        identity::now_ms(),
+                    )?)
                 }
                 None => None,
             };
@@ -1011,9 +1018,7 @@ impl Message<widgets::FlushWidgetPush> for LinkActor {
         };
         let (up, wp) = send_target;
         if let Some(payload) = push::encode_widget_push_payload(&m.device_id, &wp) {
-            let _ = up
-                .out
-                .try_send(uplink::frame(uplink::OP_PUSH, 0, &payload));
+            let _ = up.out.try_send(uplink::frame(uplink::OP_PUSH, 0, &payload));
         }
     }
 }
@@ -1181,7 +1186,9 @@ impl Message<Alerts> for LinkActor {
                         note,
                         &target.reg,
                     )
-                    .or_else(|| push::encode_push_payload(&target.device_id, note.event, &target.reg))
+                    .or_else(|| {
+                        push::encode_push_payload(&target.device_id, note.event, &target.reg)
+                    })
                 } else {
                     push::encode_push_payload(&target.device_id, note.event, &target.reg)
                 };
@@ -1193,7 +1200,10 @@ impl Message<Alerts> for LinkActor {
                     );
                     continue;
                 };
-                if let Err(e) = uplink.out.try_send(uplink::frame(uplink::OP_PUSH, 0, &payload)) {
+                if let Err(e) = uplink
+                    .out
+                    .try_send(uplink::frame(uplink::OP_PUSH, 0, &payload))
+                {
                     tracing::debug!(
                         device = %target.device_id,
                         "push: uplink outbound queue unavailable; dropping ({e})"
@@ -1459,7 +1469,10 @@ mod mesh_link_tests {
             "returned identity matches cached ML-KEM key"
         );
         assert_eq!(
-            ctx.lock().mesh_identity.as_ref().and_then(|i| i.mlkem_public()),
+            ctx.lock()
+                .mesh_identity
+                .as_ref()
+                .and_then(|i| i.mlkem_public()),
             with_mlkem.mlkem_public(),
             "state must retain ML-KEM identity"
         );

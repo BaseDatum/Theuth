@@ -1,16 +1,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-
 use agent::store::Store;
 use jsonrpsee::Extensions;
 use jsonrpsee::core::RpcResult;
 use jsonrpsee::types::ErrorObjectOwned;
 use replica::{ALPN_RPC, PeerId, Transport};
 use runtime::{Runtime, SessionId};
-
-
-
 
 use agent::rpc_forward::*;
 
@@ -96,7 +92,8 @@ mod tests {
         let described = rpc_core::merge_described([
             rpc::rpc_module(rpc_core::Server::new(rt.clone())),
             agent::rpc_module(rpc_core::Server::new(rt.clone())),
-        ]).unwrap();
+        ])
+        .unwrap();
         let discovery = rpc_core::Discovery {
             descriptors: described.descriptors,
             events: rt.wire_schema(),
@@ -106,13 +103,32 @@ mod tests {
         let shutdown = rt.shutdown.clone();
         let server = tokio::spawn(serve(rt, b.clone(), described.module.into()));
         let params = serde_json::value::to_raw_value(&Vec::<String>::new()).unwrap();
-        let summary = forward(a.as_ref(), &b.me, "rpc.capabilities", &params).await.unwrap();
+        let summary = forward(a.as_ref(), &b.me, "rpc.capabilities", &params)
+            .await
+            .unwrap();
         let summary: rpc_core::Capabilities = serde_json::from_str(summary.get()).unwrap();
-        let document = forward(a.as_ref(), &b.me, "rpc.discover", &params).await.unwrap();
+        let document = forward(a.as_ref(), &b.me, "rpc.discover", &params)
+            .await
+            .unwrap();
         let document: serde_json::Value = serde_json::from_str(document.get()).unwrap();
-        assert_eq!(summary.schema_hash, rpc_core::document_hash(&document).unwrap());
-        assert!(document["methods"].as_array().unwrap().iter().any(|m| m["name"] == "peer_deliver"));
-        assert!(document["x-theuth"]["events"].as_array().unwrap().iter().any(|e| e["topic"] == "agent.events"));
+        assert_eq!(
+            summary.schema_hash,
+            rpc_core::document_hash(&document).unwrap()
+        );
+        assert!(
+            document["methods"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["name"] == "peer_deliver")
+        );
+        assert!(
+            document["x-theuth"]["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["topic"] == "agent.events")
+        );
         shutdown.cancel();
         server.await.unwrap();
     }

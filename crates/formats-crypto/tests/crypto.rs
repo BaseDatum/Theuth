@@ -2,16 +2,21 @@
 //! openssl / ssh-keygen / gpg / mk_misc.py, not from the parsers under test.
 
 use formats::{Ctx, Registry};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 fn fx(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
 }
 
 fn text(name: &str) -> String {
-    std::fs::read_to_string(fx(name)).unwrap().trim().to_string()
+    std::fs::read_to_string(fx(name))
+        .unwrap()
+        .trim()
+        .to_string()
 }
 
 fn reg() -> Registry {
@@ -22,7 +27,10 @@ fn reg() -> Registry {
 
 fn ctx() -> (Ctx, tempfile::TempDir) {
     let t = tempfile::tempdir().unwrap();
-    (Ctx::new(t.path().join("out"), Duration::from_secs(60)).unwrap(), t)
+    (
+        Ctx::new(t.path().join("out"), Duration::from_secs(60)).unwrap(),
+        t,
+    )
 }
 
 fn detect(name: &str) -> &'static str {
@@ -77,7 +85,11 @@ fn detection_is_by_content() {
     }
     // Content wins over a misleading extension: a DER certificate named .pub, a PGP key named .pub.
     let d = tempfile::tempdir().unwrap();
-    for (src, dst, id) in [("rsa-cert.der", "x.pub", "cert"), ("ed25519.asc", "y.pub", "pgp"), ("test.mobileprovision", "z.p7b", "provision")] {
+    for (src, dst, id) in [
+        ("rsa-cert.der", "x.pub", "cert"),
+        ("ed25519.asc", "y.pub", "pgp"),
+        ("test.mobileprovision", "z.p7b", "provision"),
+    ] {
         let p = d.path().join(dst);
         std::fs::copy(fx(src), &p).unwrap();
         assert_eq!(reg().detect(&p).unwrap().info().id, id, "{src} as {dst}");
@@ -95,10 +107,24 @@ fn certificate_summary_matches_openssl() {
     assert_eq!(c["public_key"]["bits"], 2048);
     assert_eq!(c["public_key"]["pin_sha256"], text("rsa-key.pin"));
     assert_eq!(c["self_signed"], true);
-    let san: Vec<&str> = c["san"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
-    assert!(san.contains(&"DNS:www.rsa.example.com") && san.contains(&"IP:192.0.2.7"), "{san:?}");
+    let san: Vec<&str> = c["san"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        san.contains(&"DNS:www.rsa.example.com") && san.contains(&"IP:192.0.2.7"),
+        "{san:?}"
+    );
     assert!(c["days_left"].as_i64().unwrap() > 3000);
-    assert!(c["signature_algorithm"].as_str().unwrap().to_lowercase().contains("sha256"));
+    assert!(
+        c["signature_algorithm"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("sha256")
+    );
     // DER gives the same certificate.
     let d = inspect("rsa-cert.der", json!({}));
     assert_eq!(d["encoding"], "DER");
@@ -110,12 +136,20 @@ fn chain_bundle_links_leaf_to_ca() {
     let s = inspect("chain.pem", json!({}));
     assert_eq!(s["count"], 2);
     assert_eq!(item(&s, 0)["subject_cn"], "leaf.example.com");
-    assert!(item(&s, 0)["public_key"]["curve"].as_str().unwrap().contains("P-384"));
+    assert!(
+        item(&s, 0)["public_key"]["curve"]
+            .as_str()
+            .unwrap()
+            .contains("P-384")
+    );
     assert_eq!(item(&s, 1)["ca"], true);
     assert_eq!(s["chain"]["links"][0]["issuer_index"], 1);
     assert_eq!(s["chain"]["links"][1]["issuer_index"], 1);
     assert_eq!(s["chain"]["leaf_first_order"], true);
-    let eku = item(&s, 0)["extended_key_usage"].as_array().unwrap().clone();
+    let eku = item(&s, 0)["extended_key_usage"]
+        .as_array()
+        .unwrap()
+        .clone();
     assert!(eku.contains(&json!("serverAuth")) && eku.contains(&json!("clientAuth")));
     assert!(s["note"].as_str().unwrap().contains("no signature"));
 }
@@ -149,7 +183,10 @@ fn private_keys_are_redacted_and_report_their_public_half() {
         assert_eq!(k["private"], true, "{f}");
         assert_eq!(k["format"], format, "{f}");
         assert_eq!(k["public_key"]["pin_sha256"], text(pin), "{f}");
-        assert!(s["warning"].as_str().unwrap().contains("PRIVATE KEY"), "{f}");
+        assert!(
+            s["warning"].as_str().unwrap().contains("PRIVATE KEY"),
+            "{f}"
+        );
     }
     let ec = item(&inspect("ec-key.pem", json!({})), 0).clone();
     assert_eq!(ec["bits"], 384);
@@ -167,25 +204,52 @@ fn private_keys_are_redacted_and_report_their_public_half() {
 fn no_private_material_in_any_output() {
     use base64::Engine;
     let r = reg();
-    for f in ["rsa-key.pem", "rsa-key-pkcs1.pem", "ec-key.pem", "ed25519-key.pem", "bundle-with-key.pem", "openssh-ed25519", "rsa-key.der"] {
+    for f in [
+        "rsa-key.pem",
+        "rsa-key-pkcs1.pem",
+        "ec-key.pem",
+        "ed25519-key.pem",
+        "bundle-with-key.pem",
+        "openssh-ed25519",
+        "rsa-key.der",
+    ] {
         let p = fx(f);
         let raw = std::fs::read(&p).unwrap();
-        let body: Vec<String> = String::from_utf8_lossy(&raw).lines().filter(|l| l.len() >= 40 && !l.starts_with("-----")).map(str::to_string).collect();
-        let der = if f.ends_with(".der") { raw.clone() } else { base64::engine::general_purpose::STANDARD.decode(body.concat()).unwrap_or_default() };
+        let body: Vec<String> = String::from_utf8_lossy(&raw)
+            .lines()
+            .filter(|l| l.len() >= 40 && !l.starts_with("-----"))
+            .map(str::to_string)
+            .collect();
+        let der = if f.ends_with(".der") {
+            raw.clone()
+        } else {
+            base64::engine::general_purpose::STANDARD
+                .decode(body.concat())
+                .unwrap_or_default()
+        };
         let fmt = r.detect(&p).unwrap();
         let (c, _t) = ctx();
-        let mut outs = vec![fmt.inspect(&c, &p, &json!({"full": true})).unwrap().summary, fmt.query(&c, &p, &json!({})).unwrap().summary];
+        let mut outs = vec![
+            fmt.inspect(&c, &p, &json!({"full": true})).unwrap().summary,
+            fmt.query(&c, &p, &json!({})).unwrap().summary,
+        ];
         if let Ok(q) = fmt.query(&c, &p, &json!({"index": 0})) {
             outs.push(q.summary);
         }
         for o in outs {
             let s = o.to_string();
             for l in &body {
-                assert!(!s.contains(l.as_str()), "{f}: summary contains a private key line");
+                assert!(
+                    !s.contains(l.as_str()),
+                    "{f}: summary contains a private key line"
+                );
             }
             // 32-byte windows of the private DER, hex-encoded, must not appear either.
             for w in der.windows(32).step_by(16) {
-                assert!(!s.to_lowercase().contains(&hex::encode(w)), "{f}: summary contains private DER bytes");
+                assert!(
+                    !s.to_lowercase().contains(&hex::encode(w)),
+                    "{f}: summary contains private DER bytes"
+                );
             }
         }
         // Export refuses private keys.
@@ -211,7 +275,10 @@ fn ssh_keys_match_ssh_keygen() {
     assert_eq!(k["public_key_fingerprint"], text("openssh-ed25519.fp"));
     assert_eq!(k["encrypted"], false);
     assert_eq!(k["algorithm"], "ssh-ed25519");
-    assert_eq!(item(&inspect("openssh-rsa.pub", json!({})), 0)["bits"], 3072);
+    assert_eq!(
+        item(&inspect("openssh-rsa.pub", json!({})), 0)["bits"],
+        3072
+    );
 }
 
 #[test]
@@ -226,9 +293,18 @@ fn convert_exports_public_material_only() {
     assert_eq!(o.summary["private_keys_skipped"], 1);
     let o = f.convert(&c, &p, "pub", &json!({})).unwrap();
     let pubs = std::fs::read_to_string(&o.outputs[0].path).unwrap();
-    assert_eq!(pubs.matches("BEGIN PUBLIC KEY").count(), 2, "cert and key give the same public key, twice");
-    let o = f.convert(&c, &fx("rsa-cert.pem"), "der", &json!({})).unwrap();
-    assert_eq!(std::fs::read(&o.outputs[0].path).unwrap(), std::fs::read(fx("rsa-cert.der")).unwrap());
+    assert_eq!(
+        pubs.matches("BEGIN PUBLIC KEY").count(),
+        2,
+        "cert and key give the same public key, twice"
+    );
+    let o = f
+        .convert(&c, &fx("rsa-cert.pem"), "der", &json!({}))
+        .unwrap();
+    assert_eq!(
+        std::fs::read(&o.outputs[0].path).unwrap(),
+        std::fs::read(fx("rsa-cert.der")).unwrap()
+    );
 }
 
 #[test]
@@ -251,17 +327,32 @@ fn pkcs12_with_and_without_password() {
     let s = inspect("rsa.p12", json!({}));
     assert_eq!(s["password"], "not supplied");
     assert!(s["mac"]["iterations"].as_u64().unwrap() >= 1);
-    let encrypted = s["safes"].as_array().unwrap().iter().any(|x| x["type"] == "encryptedData");
+    let encrypted = s["safes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x["type"] == "encryptedData");
     assert!(encrypted, "{s}");
     let s = inspect("rsa.p12", json!({"password": "fixture"}));
     assert_eq!(s["password"], "used", "{s}");
     assert_eq!(s["certificate_count"], 1);
     assert_eq!(s["certificates"][0]["subject_cn"], "rsa.example.com");
     assert_eq!(s["keys"][0]["bits"], 2048);
-    assert_eq!(s["keys"][0]["public_key"]["pin_sha256"], text("rsa-key.pin"));
-    assert!(!s.to_string().contains("fixture"), "password must never be echoed");
+    assert_eq!(
+        s["keys"][0]["public_key"]["pin_sha256"],
+        text("rsa-key.pin")
+    );
+    assert!(
+        !s.to_string().contains("fixture"),
+        "password must never be echoed"
+    );
     let s = inspect("rsa.p12", json!({"password": "wrong"}));
-    assert!(s["password"]["problems"].as_array().is_some_and(|p| !p.is_empty()), "{s}");
+    assert!(
+        s["password"]["problems"]
+            .as_array()
+            .is_some_and(|p| !p.is_empty()),
+        "{s}"
+    );
     let s = inspect("plain.pfx", json!({}));
     assert_eq!(s["certificate_count"], 1);
     assert_eq!(s["keys"][0]["private"], true);
@@ -278,15 +369,29 @@ fn provisioning_profile() {
     assert_eq!(s["device_count"], 2);
     assert_eq!(s["expires"], "2027-01-01T00:00:00Z");
     assert_eq!(s["entitlements"]["get-task-allow"], true);
-    assert!(s["developer_certificates"][0]["subject"].as_str().unwrap().contains("rsa.example.com"));
+    assert!(
+        s["developer_certificates"][0]["subject"]
+            .as_str()
+            .unwrap()
+            .contains("rsa.example.com")
+    );
     assert_eq!(s["signers"][0]["certificate_index"], 0);
     let r = reg();
     let (c, _t) = ctx();
     let f = r.get("provision").unwrap();
-    let q = f.query(&c, &fx("test.mobileprovision"), &json!({"what": "devices"})).unwrap().summary;
+    let q = f
+        .query(&c, &fx("test.mobileprovision"), &json!({"what": "devices"}))
+        .unwrap()
+        .summary;
     assert_eq!(q["devices"][1], "00008030-0000000000000002");
-    let o = f.convert(&c, &fx("test.mobileprovision"), "plist", &json!({})).unwrap();
-    assert!(std::fs::read_to_string(&o.outputs[0].path).unwrap().contains("<key>TeamName</key>"));
+    let o = f
+        .convert(&c, &fx("test.mobileprovision"), "plist", &json!({}))
+        .unwrap();
+    assert!(
+        std::fs::read_to_string(&o.outputs[0].path)
+            .unwrap()
+            .contains("<key>TeamName</key>")
+    );
 }
 
 #[test]
@@ -300,12 +405,18 @@ fn pgp_keys_match_gpg() {
         assert_eq!(k["fingerprint"], fpr, "{f}");
         assert_eq!(k["user_ids"][0], "Theuth Test <test@example.com>");
         assert_eq!(k["subkeys"][0]["key_id"], sub);
-        assert!(k["key_flags"].as_array().unwrap().contains(&json!("sign")), "{k}");
+        assert!(
+            k["key_flags"].as_array().unwrap().contains(&json!("sign")),
+            "{k}"
+        );
     }
     let s = inspect("ed25519-secret.pgp", json!({}));
     assert_eq!(s["kind"], "secret key");
     assert_eq!(s["keys"][0]["secret"], true);
-    assert_eq!(s["keys"][0]["secret_material"], "present, unencrypted (redacted)");
+    assert_eq!(
+        s["keys"][0]["secret_material"],
+        "present, unencrypted (redacted)"
+    );
     assert!(s["warning"].is_string());
     let s = inspect("rsa.pub.gpg", json!({}));
     assert_eq!(s["keys"][0]["bits"], 3072);
@@ -317,13 +428,19 @@ fn pgp_keys_match_gpg() {
     assert_eq!(s["packets"][0]["signature"]["issuer_fingerprint"], fpr);
     let r = reg();
     let (c, _t) = ctx();
-    let q = r.get("pgp").unwrap().query(&c, &fx("ed25519.gpg"), &json!({"tag": 13})).unwrap().summary;
+    let q = r
+        .get("pgp")
+        .unwrap()
+        .query(&c, &fx("ed25519.gpg"), &json!({"tag": 13}))
+        .unwrap()
+        .summary;
     assert_eq!(q["packets"].as_array().unwrap().len(), 1);
 }
 
 #[test]
 fn lnk_matches_spec_builder() {
-    let e: Value = serde_json::from_str(&std::fs::read_to_string(fx("misc.expected.json")).unwrap()).unwrap();
+    let e: Value =
+        serde_json::from_str(&std::fs::read_to_string(fx("misc.expected.json")).unwrap()).unwrap();
     let e = &e["lnk"];
     let s = inspect("shortcut.lnk", json!({}));
     for k in ["target", "arguments", "working_dir", "name", "machine_id"] {
@@ -339,7 +456,8 @@ fn lnk_matches_spec_builder() {
 
 #[test]
 fn torrent_matches_python_bencode() {
-    let e: Value = serde_json::from_str(&std::fs::read_to_string(fx("misc.expected.json")).unwrap()).unwrap();
+    let e: Value =
+        serde_json::from_str(&std::fs::read_to_string(fx("misc.expected.json")).unwrap()).unwrap();
     let s = inspect("multi.torrent", json!({}));
     let m = &e["torrent"]["multi"];
     assert_eq!(s["info_hash"], m["info_hash"]);
@@ -347,7 +465,10 @@ fn torrent_matches_python_bencode() {
     assert_eq!(s["pieces"], m["pieces"]);
     assert_eq!(s["file_count"], m["files"]);
     assert_eq!(s["trackers"].as_array().unwrap().len(), 2);
-    assert_eq!(s["web_seeds"][0], "https://seed.example.org/theuth-fixture/");
+    assert_eq!(
+        s["web_seeds"][0],
+        "https://seed.example.org/theuth-fixture/"
+    );
     assert_eq!(s["creation_date"], "2026-01-02T03:04:05Z");
     let s1 = inspect("single.torrent", json!({}));
     assert_eq!(s1["info_hash"], e["torrent"]["single"]["info_hash"]);
@@ -355,10 +476,24 @@ fn torrent_matches_python_bencode() {
     let r = reg();
     let (c, _t) = ctx();
     let f = r.get("torrent").unwrap();
-    let q = f.query(&c, &fx("multi.torrent"), &json!({"contains": "BLOB"})).unwrap().summary;
-    assert_eq!(q["files"], json!([{"path": "theuth-fixture/data/blob.bin", "size": 51200}]));
-    let o = f.convert(&c, &fx("multi.torrent"), "csv", &json!({})).unwrap();
-    assert_eq!(std::fs::read_to_string(&o.outputs[0].path).unwrap().lines().count(), 4);
+    let q = f
+        .query(&c, &fx("multi.torrent"), &json!({"contains": "BLOB"}))
+        .unwrap()
+        .summary;
+    assert_eq!(
+        q["files"],
+        json!([{"path": "theuth-fixture/data/blob.bin", "size": 51200}])
+    );
+    let o = f
+        .convert(&c, &fx("multi.torrent"), "csv", &json!({}))
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&o.outputs[0].path)
+            .unwrap()
+            .lines()
+            .count(),
+        4
+    );
 }
 
 /// Truncated and bit-flipped inputs must give errors, never panics or hangs.

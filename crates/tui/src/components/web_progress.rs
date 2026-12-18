@@ -1,8 +1,8 @@
 //! Inline web progress keyed by the current transcript's stable call identities.
+use super::*;
+use crate::model::Entry;
 use std::collections::HashMap;
 use web::progress::ScrapeProgress;
-use crate::model::Entry;
-use super::*;
 
 /// Live web summaries of the accepted transcript.
 #[derive(Default)]
@@ -21,19 +21,39 @@ impl Component for WebProgress {
     type Msg = Msg;
     fn declaration(&self) -> Declaration {
         Declaration {
-            id: "web-progress", slash: &[], bindings: &[],
+            id: "web-progress",
+            slash: &[],
+            bindings: &[],
             interests: &[
-                Interest { topic: "web.scrape-progress", version: 1, variants: &["ScrapeProgress"] },
-                Interest { topic: "agent.events", version: 1, variants: &["ToolCallFinished"] },
+                Interest {
+                    topic: "web.scrape-progress",
+                    version: 1,
+                    variants: &["ScrapeProgress"],
+                },
+                Interest {
+                    topic: "agent.events",
+                    version: 1,
+                    variants: &["ToolCallFinished"],
+                },
             ],
         }
     }
     fn decode(&self, event: &TopicEvent, core: &CoreView<'_>) -> Option<Msg> {
         match event.topic() {
-            Some("web.scrape-progress") if event.version() == Some(1) => serde::Deserialize::deserialize(event.event()).ok().map(Msg::Progress),
-            None if event.event()["type"] == "ScrapeProgress" => serde::Deserialize::deserialize(event.event()).ok().map(Msg::Progress),
+            Some("web.scrape-progress") if event.version() == Some(1) => {
+                serde::Deserialize::deserialize(event.event())
+                    .ok()
+                    .map(Msg::Progress)
+            }
+            None if event.event()["type"] == "ScrapeProgress" => {
+                serde::Deserialize::deserialize(event.event())
+                    .ok()
+                    .map(Msg::Progress)
+            }
             Some("agent.events") | None => match core.agent? {
-                agent::AgentEvent::ToolCallFinished { session, call_id, .. } if core.session == Some(*session) => Some(Msg::Finished(call_id.clone())),
+                agent::AgentEvent::ToolCallFinished {
+                    session, call_id, ..
+                } if core.session == Some(*session) => Some(Msg::Finished(call_id.clone())),
                 _ => None,
             },
             _ => None,
@@ -42,16 +62,24 @@ impl Component for WebProgress {
     fn update(&mut self, input: Input<'_, Msg>, cx: &mut Cx<'_, '_, Msg>) {
         match input {
             Input::Message(Msg::Progress(event)) => {
-                if cx.core.reasoning { cx.plain(Plain::Text("\x1b[0m\n".into())); }
-                if cx.core.session != Some(event.session) { return; }
+                if cx.core.reasoning {
+                    cx.plain(Plain::Text("\x1b[0m\n".into()));
+                }
+                if cx.core.session != Some(event.session) {
+                    return;
+                }
                 if let Some(Entry::Tool { name, .. }) = cx.core.entries.iter().rev().find(|entry|
                     matches!(entry, Entry::Tool { call_id, result: None, .. } if *call_id == event.call_id))
                 {
                     self.progress.insert(event.call_id.clone(), scrape_line(name, &event));
                 }
             }
-            Input::Message(Msg::Finished(call)) => { self.progress.remove(&call); }
-            Input::Lifecycle(Lifecycle::SessionReset | Lifecycle::TranscriptReplaced | Lifecycle::EngineChanged) => self.progress.clear(),
+            Input::Message(Msg::Finished(call)) => {
+                self.progress.remove(&call);
+            }
+            Input::Lifecycle(
+                Lifecycle::SessionReset | Lifecycle::TranscriptReplaced | Lifecycle::EngineChanged,
+            ) => self.progress.clear(),
             _ => {}
         }
     }

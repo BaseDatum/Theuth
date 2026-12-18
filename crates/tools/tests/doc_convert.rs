@@ -373,18 +373,68 @@ async fn eml_fixture_converts_html_inline_image_and_attachments() {
     let eml = std::fs::read(fixture_path("sample.eml")).unwrap();
     let converted = convert_any(eml, Kind::Email(EmailKind::Eml)).await.unwrap();
 
-    assert!(converted.markdown.contains("## Q1 Architecture Review"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("| From | Alice Example <alice@example.com> |"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("| To | Bob Example <bob@example.com> |"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("| Cc | Carol Example <carol@example.com> |"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("| Message-ID | <sample-001@example.com> |"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("architecture diagram"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("theuth-image:0"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("### Attachments"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("notes.rtf"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("#### notes.rtf"), "{}", converted.markdown);
     assert!(
-        converted.markdown.contains("Review notes from RTF attachment."),
+        converted.markdown.contains("## Q1 Architecture Review"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted
+            .markdown
+            .contains("| From | Alice Example <alice@example.com> |"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted
+            .markdown
+            .contains("| To | Bob Example <bob@example.com> |"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted
+            .markdown
+            .contains("| Cc | Carol Example <carol@example.com> |"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted
+            .markdown
+            .contains("| Message-ID | <sample-001@example.com> |"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted.markdown.contains("architecture diagram"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted.markdown.contains("theuth-image:0"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted.markdown.contains("### Attachments"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted.markdown.contains("notes.rtf"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted.markdown.contains("#### notes.rtf"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted
+            .markdown
+            .contains("Review notes from RTF attachment."),
         "{}",
         converted.markdown
     );
@@ -430,22 +480,42 @@ async fn eml_with_pdf_and_docx_attachments_and_cached_images() {
     let converted = convert_any(eml.as_bytes().to_vec(), Kind::Email(EmailKind::Eml))
         .await
         .unwrap();
-    assert!(converted.markdown.contains("## Reports Attached"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("#### report.pdf"), "{}", converted.markdown);
     assert!(
-        converted.markdown.contains("Quarterly Revenue Summary 2026"),
+        converted.markdown.contains("## Reports Attached"),
         "{}",
         converted.markdown
     );
-    assert!(converted.markdown.contains("#### brief.docx"), "{}", converted.markdown);
     assert!(
-        converted.markdown.contains("Hello from DOCX with embedded chart."),
+        converted.markdown.contains("#### report.pdf"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted
+            .markdown
+            .contains("Quarterly Revenue Summary 2026"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted.markdown.contains("#### brief.docx"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted
+            .markdown
+            .contains("Hello from DOCX with embedded chart."),
         "{}",
         converted.markdown
     );
     assert_eq!(converted.images.len(), 1);
     assert_eq!(converted.images[0].name, "chart.png");
-    assert!(converted.markdown.contains("(theuth-image:0)"), "{}", converted.markdown);
+    assert!(
+        converted.markdown.contains("(theuth-image:0)"),
+        "{}",
+        converted.markdown
+    );
 
     let tmp = tempfile::tempdir().unwrap();
     let md_with_paths =
@@ -464,11 +534,25 @@ async fn nested_rfc822_recurses_and_caps_depth() {
     let converted = convert_any(nested, Kind::Email(EmailKind::Eml))
         .await
         .unwrap();
-    assert!(converted.markdown.contains("## Fwd: Budget Approval"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("#### original.eml"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("## Budget Approval"), "{}", converted.markdown);
     assert!(
-        converted.markdown.contains("The Q1 budget of $50k is approved."),
+        converted.markdown.contains("## Fwd: Budget Approval"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted.markdown.contains("#### original.eml"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted.markdown.contains("## Budget Approval"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted
+            .markdown
+            .contains("The Q1 budget of $50k is approved."),
         "{}",
         converted.markdown
     );
@@ -488,7 +572,11 @@ async fn nested_rfc822_recurses_and_caps_depth() {
     assert!(deep.markdown.contains("## Level 0"), "{}", deep.markdown);
     assert!(deep.markdown.contains("## Level 3"), "{}", deep.markdown);
     assert!(!deep.markdown.contains("Deepest body"), "{}", deep.markdown);
-    assert!(deep.markdown.contains("maximum recursion depth reached"), "{}", deep.markdown);
+    assert!(
+        deep.markdown.contains("maximum recursion depth reached"),
+        "{}",
+        deep.markdown
+    );
 }
 
 #[tokio::test]
@@ -497,12 +585,36 @@ async fn mbox_fixture_and_500_message_cap() {
     let converted = convert_any(mbox, Kind::Email(EmailKind::Mbox))
         .await
         .unwrap();
-    assert!(converted.markdown.contains("## First Mailbox Message"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("From the archive desk"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("\n---\n"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("## Second Mailbox Message"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("*message two*"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("## Third Mailbox Message"), "{}", converted.markdown);
+    assert!(
+        converted.markdown.contains("## First Mailbox Message"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted.markdown.contains("From the archive desk"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted.markdown.contains("\n---\n"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted.markdown.contains("## Second Mailbox Message"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted.markdown.contains("*message two*"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted.markdown.contains("## Third Mailbox Message"),
+        "{}",
+        converted.markdown
+    );
 
     // Build a 505-message mbox and verify the 500-message cap.
     let mut big_mbox = String::new();
@@ -517,31 +629,95 @@ async fn mbox_fixture_and_500_message_cap() {
     assert!(big.markdown.contains("## Msg 1\n"));
     assert!(big.markdown.contains("## Msg 500\n"));
     assert!(!big.markdown.contains("## Msg 501\n"));
-    assert!(big.markdown.contains("5 more messages not shown"), "{}", big.markdown);
+    assert!(
+        big.markdown.contains("5 more messages not shown"),
+        "{}",
+        big.markdown
+    );
 }
 
 #[tokio::test]
 async fn synthesized_msg_unicode_ansi_and_invalid_cfb() {
     let msg = build_synthesized_msg_unicode();
     let converted = convert_any(msg, Kind::Email(EmailKind::Msg)).await.unwrap();
-    assert!(converted.markdown.contains("## Outlook Project Update"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("| From | Dana Manager <dana@example.com> |"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("| To | Evan Engineer |"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("| Cc | Frank Lead |"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("| Date | 2026-01-20T12:00:00+00:00 |"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("**v2.0**"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("### Attachments"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("#### summary.rtf"), "{}", converted.markdown);
-    assert!(converted.markdown.contains("Release checklist complete."), "{}", converted.markdown);
+    assert!(
+        converted.markdown.contains("## Outlook Project Update"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted
+            .markdown
+            .contains("| From | Dana Manager <dana@example.com> |"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted.markdown.contains("| To | Evan Engineer |"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted.markdown.contains("| Cc | Frank Lead |"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted
+            .markdown
+            .contains("| Date | 2026-01-20T12:00:00+00:00 |"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted.markdown.contains("**v2.0**"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted.markdown.contains("### Attachments"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted.markdown.contains("#### summary.rtf"),
+        "{}",
+        converted.markdown
+    );
+    assert!(
+        converted.markdown.contains("Release checklist complete."),
+        "{}",
+        converted.markdown
+    );
     assert_eq!(converted.images.len(), 1);
     assert_eq!(converted.images[0].name, "badge.png");
-    assert!(converted.markdown.contains("![badge.png](theuth-image:0)"), "{}", converted.markdown);
+    assert!(
+        converted.markdown.contains("![badge.png](theuth-image:0)"),
+        "{}",
+        converted.markdown
+    );
 
     let ansi = build_synthesized_msg_ansi();
-    let ansi_conv = convert_any(ansi, Kind::Email(EmailKind::Msg)).await.unwrap();
-    assert!(ansi_conv.markdown.contains("## ANSI Subject Line"), "{}", ansi_conv.markdown);
-    assert!(ansi_conv.markdown.contains("Legacy Sender <legacy@example.com>"), "{}", ansi_conv.markdown);
-    assert!(ansi_conv.markdown.contains("Hello from an ANSI MAPI body."), "{}", ansi_conv.markdown);
+    let ansi_conv = convert_any(ansi, Kind::Email(EmailKind::Msg))
+        .await
+        .unwrap();
+    assert!(
+        ansi_conv.markdown.contains("## ANSI Subject Line"),
+        "{}",
+        ansi_conv.markdown
+    );
+    assert!(
+        ansi_conv
+            .markdown
+            .contains("Legacy Sender <legacy@example.com>"),
+        "{}",
+        ansi_conv.markdown
+    );
+    assert!(
+        ansi_conv.markdown.contains("Hello from an ANSI MAPI body."),
+        "{}",
+        ansi_conv.markdown
+    );
 
     // Invalid binary with `.msg` kind must fail cleanly, never dump binary.
     let err = convert_any(vec![0xFF, 0x00, 0xFE, 0x01], Kind::Email(EmailKind::Msg))
@@ -564,7 +740,9 @@ async fn encrypted_ooxml_and_too_large_errors() {
     // fs::text_of must also return the clear encrypted error, never lossy UTF-8.
     let fs_err = tools::fs::text_of(enc, "secret.docx").await.unwrap_err();
     assert!(
-        fs_err.to_string().contains("password-protected (encrypted)"),
+        fs_err
+            .to_string()
+            .contains("password-protected (encrypted)"),
         "{fs_err}"
     );
 
@@ -593,7 +771,9 @@ async fn docx_image_extraction_and_to_markdown_with_images_saves_files() {
 
     let converted = convert_any(docx.clone(), kind).await.unwrap();
     assert!(
-        converted.markdown.contains("Hello from DOCX with embedded chart."),
+        converted
+            .markdown
+            .contains("Hello from DOCX with embedded chart."),
         "{}",
         converted.markdown
     );
@@ -621,13 +801,20 @@ async fn docx_image_extraction_and_to_markdown_with_images_saves_files() {
     let end = rendered[start..].find(')').expect("closing paren missing") + start;
     let saved_path = Path::new(&rendered[start..end]);
     assert!(saved_path.is_absolute(), "{}", saved_path.display());
-    assert!(saved_path.starts_with(tmp.path().join("doc-images")), "{}", saved_path.display());
+    assert!(
+        saved_path.starts_with(tmp.path().join("doc-images")),
+        "{}",
+        saved_path.display()
+    );
     assert_eq!(std::fs::read(saved_path).unwrap(), tiny_png());
 }
 
 #[tokio::test]
 async fn read_file_renders_email_and_rejects_encrypted_docx() {
-    use tools::{SessionResources, Tool, ToolCx, fs::{ReadFile, ReadFileArgs}};
+    use tools::{
+        SessionResources, Tool, ToolCx,
+        fs::{ReadFile, ReadFileArgs},
+    };
 
     let tmp = tempfile::tempdir().unwrap();
     let eml_dst = tmp.path().join("sample.eml");
@@ -661,8 +848,16 @@ async fn read_file_renders_email_and_rejects_encrypted_docx() {
         .await
         .unwrap();
     assert!(!out.is_error, "{}", out.content);
-    assert!(out.content.contains("Eml rendered as Markdown"), "{}", out.content);
-    assert!(out.content.contains("## Q1 Architecture Review"), "{}", out.content);
+    assert!(
+        out.content.contains("Eml rendered as Markdown"),
+        "{}",
+        out.content
+    );
+    assert!(
+        out.content.contains("## Q1 Architecture Review"),
+        "{}",
+        out.content
+    );
     assert!(!out.content.contains("theuth-image:0"), "{}", out.content);
     assert!(
         out.content
@@ -709,9 +904,21 @@ async fn read_file_renders_email_and_rejects_encrypted_docx() {
         .await
         .unwrap();
     assert!(!msg_out.is_error, "{}", msg_out.content);
-    assert!(msg_out.content.contains("Msg rendered as Markdown"), "{}", msg_out.content);
-    assert!(msg_out.content.contains("## Outlook Project Update"), "{}", msg_out.content);
-    assert!(msg_out.content.contains("Release checklist complete."), "{}", msg_out.content);
+    assert!(
+        msg_out.content.contains("Msg rendered as Markdown"),
+        "{}",
+        msg_out.content
+    );
+    assert!(
+        msg_out.content.contains("## Outlook Project Update"),
+        "{}",
+        msg_out.content
+    );
+    assert!(
+        msg_out.content.contains("Release checklist complete."),
+        "{}",
+        msg_out.content
+    );
 }
 
 #[tokio::test]
@@ -759,8 +966,16 @@ async fn encrypted_odf_and_encrypted_email_attachment_report_clear_errors() {
     let conv = convert_any(eml.into_bytes(), Kind::Email(EmailKind::Eml))
         .await
         .unwrap();
-    assert!(conv.markdown.contains("Please unlock the attached file."), "{}", conv.markdown);
-    assert!(conv.markdown.contains("#### secret.docx"), "{}", conv.markdown);
+    assert!(
+        conv.markdown.contains("Please unlock the attached file."),
+        "{}",
+        conv.markdown
+    );
+    assert!(
+        conv.markdown.contains("#### secret.docx"),
+        "{}",
+        conv.markdown
+    );
     assert!(
         conv.markdown.contains("password-protected (encrypted)"),
         "{}",
@@ -895,8 +1110,16 @@ async fn msg_attachment_cap_and_embedded_msg_depth_cap() {
     let deep = convert_any(nested_bytes, Kind::Email(EmailKind::Msg))
         .await
         .unwrap();
-    assert!(deep.markdown.contains("## Embedded Level 0"), "{}", deep.markdown);
-    assert!(deep.markdown.contains("## Embedded Level 3"), "{}", deep.markdown);
+    assert!(
+        deep.markdown.contains("## Embedded Level 0"),
+        "{}",
+        deep.markdown
+    );
+    assert!(
+        deep.markdown.contains("## Embedded Level 3"),
+        "{}",
+        deep.markdown
+    );
     assert!(!deep.markdown.contains("MsgBody 4"), "{}", deep.markdown);
     assert!(!deep.markdown.contains("MsgBody 5"), "{}", deep.markdown);
     assert!(

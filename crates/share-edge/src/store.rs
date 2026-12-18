@@ -168,8 +168,8 @@ pub enum Rekeyed {
 mod certs;
 mod limits;
 mod ops;
-pub use limits::{BucketSpec, CounterCheck};
 pub use certs::{CertRow, JobRow, RevocationRow};
+pub use limits::{BucketSpec, CounterCheck};
 pub use ops::{InviteRecord, InviteRevoke, MeshDetail, hex_lower};
 
 /// Longest rekey chain followed (§5.7 rekeys are rare; a cycle cannot be written).
@@ -179,10 +179,11 @@ const MAX_CHAIN: usize = 64;
 async fn chain_end(conn: &mut sqlx::SqliteConnection, mesh: &str) -> anyhow::Result<String> {
     let mut cur = mesh.to_string();
     for _ in 0..MAX_CHAIN {
-        let next: Option<Option<String>> = sqlx::query_scalar("SELECT rekeyed_to FROM meshes WHERE mesh = ?")
-            .bind(&cur)
-            .fetch_optional(&mut *conn)
-            .await?;
+        let next: Option<Option<String>> =
+            sqlx::query_scalar("SELECT rekeyed_to FROM meshes WHERE mesh = ?")
+                .bind(&cur)
+                .fetch_optional(&mut *conn)
+                .await?;
         match next.flatten() {
             Some(n) => cur = n,
             None => break,
@@ -454,12 +455,13 @@ impl Store {
             if fresh.contains(e) || unknown.contains(e) || known.contains(e) {
                 continue;
             }
-            let row: Option<Option<i64>> =
-                sqlx::query_scalar("SELECT revoked_ms FROM mesh_engines WHERE mesh = ? AND engine = ?")
-                    .bind(mesh)
-                    .bind(e)
-                    .fetch_optional(&mut *tx)
-                    .await?;
+            let row: Option<Option<i64>> = sqlx::query_scalar(
+                "SELECT revoked_ms FROM mesh_engines WHERE mesh = ? AND engine = ?",
+            )
+            .bind(mesh)
+            .bind(e)
+            .fetch_optional(&mut *tx)
+            .await?;
             match row {
                 Some(Some(_)) => known.push(e.clone()),
                 Some(None) => fresh.push(e.clone()),
@@ -679,7 +681,11 @@ impl Store {
             .bind(from)
             .execute(&mut *tx)
             .await?;
-            anyhow::ensure!(r.rows_affected() == 1, "transfer of {} changed underneath", n.name);
+            anyhow::ensure!(
+                r.rows_affected() == 1,
+                "transfer of {} changed underneath",
+                n.name
+            );
             tx.commit().await?;
             return Ok(Claimed::Transferred);
         }
@@ -703,7 +709,11 @@ impl Store {
         .bind(n.net)
         .execute(&mut *tx)
         .await?;
-        anyhow::ensure!(r.rows_affected() == 1, "claim of {} changed underneath", n.name);
+        anyhow::ensure!(
+            r.rows_affected() == 1,
+            "claim of {} changed underneath",
+            n.name
+        );
         tx.commit().await?;
         Ok(Claimed::Granted)
     }
@@ -736,7 +746,14 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?;
         if at.is_some() {
-            certs::move_chain_to_revocations(&mut tx, domain, name, "cessation_of_operation", now_ms).await?;
+            certs::move_chain_to_revocations(
+                &mut tx,
+                domain,
+                name,
+                "cessation_of_operation",
+                now_ms,
+            )
+            .await?;
         }
         tx.commit().await?;
         Ok(at.map(|v| u64::try_from(v).unwrap_or(0)))
@@ -800,8 +817,15 @@ impl Store {
     /// open job of `old` becomes `new`'s; the engine history is copied and `revoke` *replaces* the revoke list
     /// (engines not in it are un-revoked under `new`, those in it keep their earlier revocation time or get
     /// `now`); `old` gets `rekeyed_to`/`rekeyed_ms`, the history a row.
-    pub async fn rekey(&self, old: &str, new: &str, revoke: &[String], now_ms: u64) -> anyhow::Result<Rekeyed> {
-        self.rekey_with_pq(old, None, new, None, revoke, now_ms).await
+    pub async fn rekey(
+        &self,
+        old: &str,
+        new: &str,
+        revoke: &[String],
+        now_ms: u64,
+    ) -> anyhow::Result<Rekeyed> {
+        self.rekey_with_pq(old, None, new, None, revoke, now_ms)
+            .await
     }
 
     /// Like [`Self::rekey`], enforcing `meshes.mesh_pq` pinning and anti-downgrade atomically
@@ -889,10 +913,11 @@ impl Store {
         .bind(old)
         .execute(&mut *tx)
         .await?;
-        let engines: Vec<String> = sqlx::query_scalar("SELECT engine FROM mesh_engines WHERE mesh = ?")
-            .bind(new)
-            .fetch_all(&mut *tx)
-            .await?;
+        let engines: Vec<String> =
+            sqlx::query_scalar("SELECT engine FROM mesh_engines WHERE mesh = ?")
+                .bind(new)
+                .fetch_all(&mut *tx)
+                .await?;
         for e in engines.iter().filter(|e| !revoke.contains(e)) {
             sqlx::query("UPDATE mesh_engines SET revoked_ms = NULL WHERE mesh = ? AND engine = ?")
                 .bind(new)
@@ -939,7 +964,12 @@ impl Store {
     }
 
     /// Mark (or clear) the pending rotation of a name as replacing a compromised key (§6.3).
-    pub async fn set_rotate_compromised(&self, domain: &str, name: &str, on: bool) -> anyhow::Result<()> {
+    pub async fn set_rotate_compromised(
+        &self,
+        domain: &str,
+        name: &str,
+        on: bool,
+    ) -> anyhow::Result<()> {
         sqlx::query("UPDATE names SET rotate_compromised = ? WHERE domain = ? AND name = ?")
             .bind(i64::from(on))
             .bind(domain)
@@ -1118,10 +1148,12 @@ impl Store {
 
     /// `admin pause` as last set (persisted, so a restart stays paused).
     pub async fn paused(&self) -> anyhow::Result<bool> {
-        Ok(sqlx::query_scalar::<_, String>("SELECT value FROM edge_state WHERE key = 'paused'")
-            .fetch_optional(&self.pool)
-            .await?
-            .is_some_and(|v| v == "1"))
+        Ok(
+            sqlx::query_scalar::<_, String>("SELECT value FROM edge_state WHERE key = 'paused'")
+                .fetch_optional(&self.pool)
+                .await?
+                .is_some_and(|v| v == "1"),
+        )
     }
 
     /// Persist `admin pause` / `admin resume`.

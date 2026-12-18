@@ -204,9 +204,18 @@ async fn migration_0083_crud_commands_events_and_store_journal_round_trip() {
         exit: "exited 0".to_owned(),
         raw_offset: 256,
     };
-    store.terminal_append_event(data_dir, &id, &ev1).await.unwrap();
-    store.terminal_append_event(data_dir, &id, &ev2).await.unwrap();
-    store.terminal_append_event(data_dir, &id, &ev3).await.unwrap();
+    store
+        .terminal_append_event(data_dir, &id, &ev1)
+        .await
+        .unwrap();
+    store
+        .terminal_append_event(data_dir, &id, &ev2)
+        .await
+        .unwrap();
+    store
+        .terminal_append_event(data_dir, &id, &ev3)
+        .await
+        .unwrap();
 
     let (p1, next1, eof1) = store
         .terminal_read_events(data_dir, &id, None, Some(2), VisibilityScope::Agent)
@@ -436,7 +445,11 @@ async fn fts5_search_snippets_unicode_ranges_and_list_pagination() {
     // Index full plain.txt on r1 containing text NOT in plain_summary
     let p1 = plain_txt_path(data_dir, &r1.id);
     std::fs::create_dir_all(p1.parent().unwrap()).unwrap();
-    std::fs::write(&p1, "line 1\nfull_transcript_only_keyword appeared here\nline 3\n").unwrap();
+    std::fs::write(
+        &p1,
+        "line 1\nfull_transcript_only_keyword appeared here\nline 3\n",
+    )
+    .unwrap();
     store
         .terminal_checkpoint(&r1.id, "short summary", 100, 56, 0, 0, None, &p1)
         .await
@@ -550,13 +563,15 @@ async fn read_page_plain_raw_zst_command_seq_grep_and_boundary_scrub() {
     std::fs::create_dir_all(&tdir).unwrap();
 
     // Write plain.txt with two commands' outputs
-    let plain_content = "header line\ncmd1: hello alpha\ncmd1: WARN disk slow\ncmd2: ERROR failed\ncmd2: done\n";
+    let plain_content =
+        "header line\ncmd1: hello alpha\ncmd1: WARN disk slow\ncmd2: ERROR failed\ncmd2: done\n";
     let cmd2_start = plain_content.find("cmd2:").unwrap() as u64;
     let cmd2_end = plain_content.len() as u64;
     std::fs::write(plain_txt_path(data_dir, &id), plain_content).unwrap();
 
     // Write raw.log.zst (no raw.log, forcing zstd decompression path)
-    let raw_content = "\x1b[32mraw start\x1b[0m\nmiddle payload 1234567890\n\x1b[31mraw tail end\x1b[0m\n";
+    let raw_content =
+        "\x1b[32mraw start\x1b[0m\nmiddle payload 1234567890\n\x1b[31mraw tail end\x1b[0m\n";
     {
         let f = std::fs::File::create(raw_zst_path(data_dir, &id)).unwrap();
         let mut enc = zstd::stream::Encoder::new(f, 3).unwrap();
@@ -1143,7 +1158,10 @@ async fn gc_evict_candidate_rechecks_pinned_and_running_inside_txn_before_removi
         .terminal_gc_evict_candidate(data_dir, &rec.id)
         .await
         .unwrap();
-    assert!(!evicted, "concurrently pinned candidate must not be evicted");
+    assert!(
+        !evicted,
+        "concurrently pinned candidate must not be evicted"
+    );
 
     // DB row, commands, FTS, and on-disk files MUST all survive intact.
     assert!(
@@ -1287,7 +1305,11 @@ async fn reconcile_command_fts_clears_stale_deleted_command_text_and_preserves_l
     );
     assert_eq!(
         store
-            .terminal_search("preserved_local_transcript_token", 10, VisibilityScope::Owner)
+            .terminal_search(
+                "preserved_local_transcript_token",
+                10,
+                VisibilityScope::Owner
+            )
             .await
             .unwrap()
             .hits
@@ -1373,13 +1395,12 @@ async fn reconcile_replicated_fts_recovers_missing_stale_and_orphaned_rows_after
             .len(),
         1
     );
-    let orphan_fts_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM terminal_history_fts WHERE terminal_id = ?",
-    )
-    .bind(rec_orphan.id.as_str())
-    .fetch_one(&store.read)
-    .await
-    .unwrap();
+    let orphan_fts_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM terminal_history_fts WHERE terminal_id = ?")
+            .bind(rec_orphan.id.as_str())
+            .fetch_one(&store.read)
+            .await
+            .unwrap();
     assert_eq!(orphan_fts_count, 0, "orphaned FTS row must be deleted");
 
     // Idempotent second sweep.

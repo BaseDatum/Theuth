@@ -4,7 +4,9 @@
 
 use std::io::{Cursor, Write as _};
 
-use image::{DynamicImage, GenericImageView, ImageBuffer, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
+use image::{
+    DynamicImage, GenericImageView, ImageBuffer, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage,
+};
 use imagecodecs::{Kind, decode, detect, frames};
 
 const W: u32 = 64;
@@ -42,18 +44,33 @@ fn image_crate_formats_round_trip() {
     round_trip(&encode(&img, ImageFormat::Pnm), None, Kind::Pnm, 0);
     round_trip(&encode(&img, ImageFormat::Tiff), None, Kind::Tiff, 0);
     let rgba = DynamicImage::ImageRgba16(img.to_rgba16());
-    round_trip(&encode(&rgba, ImageFormat::Farbfeld), None, Kind::Farbfeld, 0);
+    round_trip(
+        &encode(&rgba, ImageFormat::Farbfeld),
+        None,
+        Kind::Farbfeld,
+        0,
+    );
     // A TGA has no signature: without its extension (or footer) it is not claimed.
     assert_eq!(detect(&encode(&img, ImageFormat::Tga), None), None);
 }
 
 #[test]
 fn sixteen_bit_tiff_is_reduced_and_reported() {
-    let img: ImageBuffer<Rgb<u16>, Vec<u16>> =
-        ImageBuffer::from_fn(W, H, |x, y| Rgb([(x * 4) as u16 * 257, (y * 5) as u16 * 257, 128 * 257]));
-    let d = round_trip(&encode(&DynamicImage::ImageRgb16(img), ImageFormat::Tiff), None, Kind::Tiff, 1);
+    let img: ImageBuffer<Rgb<u16>, Vec<u16>> = ImageBuffer::from_fn(W, H, |x, y| {
+        Rgb([(x * 4) as u16 * 257, (y * 5) as u16 * 257, 128 * 257])
+    });
+    let d = round_trip(
+        &encode(&DynamicImage::ImageRgb16(img), ImageFormat::Tiff),
+        None,
+        Kind::Tiff,
+        1,
+    );
     assert_eq!(d.info.bits_per_channel, 16);
-    assert!(d.info.summary().contains("16-bit reduced to 8"), "{}", d.info.summary());
+    assert!(
+        d.info.summary().contains("16-bit reduced to 8"),
+        "{}",
+        d.info.summary()
+    );
     assert!(matches!(d.image, DynamicImage::ImageRgb8(_)));
 }
 
@@ -64,7 +81,8 @@ fn multi_page_tiff_counts_pages_and_renders_each() {
         let mut enc = tiff::encoder::TiffEncoder::new(&mut buf).unwrap();
         for shade in [40u8, 200] {
             let data = vec![shade; (W * H * 3) as usize];
-            enc.write_image::<tiff::encoder::colortype::RGB8>(W, H, &data).unwrap();
+            enc.write_image::<tiff::encoder::colortype::RGB8>(W, H, &data)
+                .unwrap();
         }
     }
     let bytes = buf.into_inner();
@@ -93,7 +111,11 @@ fn hdr_exr_and_pfm_are_tone_mapped() {
     let d = decode(&exr, Kind::Exr).unwrap();
     assert!(d.info.tone_mapped);
     assert_eq!(d.info.layers.len(), 1, "{:?}", d.info.layers);
-    assert!(d.info.layers[0].contains("64\u{d7}48"), "{:?}", d.info.layers);
+    assert!(
+        d.info.layers[0].contains("64\u{d7}48"),
+        "{:?}",
+        d.info.layers
+    );
 
     // PFM: little-endian (negative scale), rows bottom-up.
     let mut pfm = format!("PF\n{W} {H}\n-1.0\n").into_bytes();
@@ -140,7 +162,11 @@ fn ico_cur_and_ani_list_their_images() {
     assert_eq!(detect(&cur, None), Some(Kind::Cur));
     let d = decode(&cur, Kind::Cur).unwrap();
     assert_eq!(d.image.dimensions(), (32, 32));
-    assert!(d.info.subimages[0].label.contains("hotspot 3,5"), "{:?}", d.info.subimages);
+    assert!(
+        d.info.subimages[0].label.contains("hotspot 3,5"),
+        "{:?}",
+        d.info.subimages
+    );
 
     // ANI: RIFF ACON with an anih header and two icon frames.
     let f1 = ico_bytes(&[32]);
@@ -173,7 +199,14 @@ fn ico_cur_and_ani_list_their_images() {
     assert_eq!(detect(&ani, None), Some(Kind::Ani));
     let d = decode(&ani, Kind::Ani).unwrap();
     assert_eq!(d.info.frames, 2);
-    assert!(d.info.notes.iter().any(|n| n == "default frame time 100 ms"), "{:?}", d.info.notes);
+    assert!(
+        d.info
+            .notes
+            .iter()
+            .any(|n| n == "default frame time 100 ms"),
+        "{:?}",
+        d.info.notes
+    );
     assert_eq!(frames(&ani, Kind::Ani, 16).unwrap().len(), 2);
 }
 
@@ -230,7 +263,8 @@ fn sun_raster_rle_and_palette() {
 
 #[test]
 fn text_and_tiny_formats_from_image_extras() {
-    let xbm = "#define t_width 8\n#define t_height 2\nstatic unsigned char t_bits[] = { 0x01, 0x80 };\n";
+    let xbm =
+        "#define t_width 8\n#define t_height 2\nstatic unsigned char t_bits[] = { 0x01, 0x80 };\n";
     assert_eq!(detect(xbm.as_bytes(), None), Some(Kind::Xbm));
     let d = decode(xbm.as_bytes(), Kind::Xbm).unwrap();
     assert_eq!(d.image.dimensions(), (8, 2));
@@ -242,9 +276,16 @@ fn text_and_tiny_formats_from_image_extras() {
 
     // WBMP: type 0, fixed header 0, width 8, height 1, one row of bits.
     let wbmp = [0u8, 0, 8, 1, 0b1010_0000];
-    assert_eq!(detect(&wbmp, None), None, "no signature without the extension");
+    assert_eq!(
+        detect(&wbmp, None),
+        None,
+        "no signature without the extension"
+    );
     assert_eq!(detect(&wbmp, Some("wbmp")), Some(Kind::Wbmp));
-    assert_eq!(decode(&wbmp, Kind::Wbmp).unwrap().image.dimensions(), (8, 1));
+    assert_eq!(
+        decode(&wbmp, Kind::Wbmp).unwrap().image.dimensions(),
+        (8, 1)
+    );
 
     // SGI: verbatim, 1 byte per channel, 3 channels, rows bottom-up per channel plane.
     let g = gradient();
@@ -345,7 +386,11 @@ fn apng_reports_frames_and_renders_them() {
     assert_eq!(imagecodecs::apng_frames(&out), Some(3));
     let d = decode(&out, Kind::Png).unwrap();
     assert_eq!(d.info.frames, 3);
-    assert_eq!(d.image.to_rgba8().get_pixel(0, 0).0, [10, 0, 0, 255], "first frame");
+    assert_eq!(
+        d.image.to_rgba8().get_pixel(0, 0).0,
+        [10, 0, 0, 255],
+        "first frame"
+    );
     let all = frames(&out, Kind::Png, 16).unwrap();
     assert_eq!(all.len(), 3);
     assert_eq!(all[2].1.to_rgba8().get_pixel(0, 0).0, [240, 0, 0, 255]);

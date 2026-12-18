@@ -231,7 +231,9 @@ impl PageProfile {
         match input {
             None => Ok(Self::Standard),
             Some(PageProfileInput::Named(s)) => Self::parse(Some(&s)),
-            Some(PageProfileInput::Structured(StructuredPageProfile::Standard)) => Ok(Self::Standard),
+            Some(PageProfileInput::Structured(StructuredPageProfile::Standard)) => {
+                Ok(Self::Standard)
+            }
             Some(PageProfileInput::Structured(
                 StructuredPageProfile::Deck | StructuredPageProfile::DeckStrict,
             )) => Ok(Self::DeckStrict),
@@ -404,7 +406,10 @@ fn respond(pages: &Pages, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>
     let mut builder = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .header(header::CONTENT_SECURITY_POLICY, entry.profile.csp().as_ref())
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            entry.profile.csp().as_ref(),
+        )
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::CACHE_CONTROL, "no-store")
         .header(header::REFERRER_POLICY, "no-referrer");
@@ -668,7 +673,15 @@ mod tests {
             PageProfile::parse(Some("deck_strict")),
             Ok(PageProfile::DeckStrict)
         );
-        for bad in ["", "   ", "deck-strict", "DECK", "Standard", "relaxed", "none"] {
+        for bad in [
+            "",
+            "   ",
+            "deck-strict",
+            "DECK",
+            "Standard",
+            "relaxed",
+            "none",
+        ] {
             assert!(
                 PageProfile::parse(Some(bad)).is_err(),
                 "expected Err for unknown profile {bad:?}"

@@ -1,9 +1,9 @@
 use crate as document;
+use document::rpc_support::{doc_send, documents, member_outcome, nb_result, principal};
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use rpc_core::Server;
-use document::rpc_support::{doc_send, documents, member_outcome, nb_result, principal};
 
 /// Notebooks RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "document", descriptors = rpc_descriptors, audience = "owner")]
@@ -40,7 +40,6 @@ pub trait DocumentNotebooksApi {
 
 #[async_trait]
 impl DocumentNotebooksApiServer for Server {
-
     async fn notebook_delete_preview(
         &self,
         id: document::DocId,
@@ -98,6 +97,9 @@ impl DocumentNotebooksApiServer for Server {
 }
 
 pub(super) fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
-    rpc_core::DescribedModule::new(DocumentNotebooksApiServer::into_rpc(server), rpc_descriptors())
-        .expect("document RPC descriptors")
+    rpc_core::DescribedModule::new(
+        DocumentNotebooksApiServer::into_rpc(server),
+        rpc_descriptors(),
+    )
+    .expect("document RPC descriptors")
 }

@@ -40,13 +40,20 @@ fn gz(bytes: &[u8]) -> Vec<u8> {
 }
 
 fn fmt<'a>(r: &'a Registry, path: &Path, id: &str) -> &'a dyn Format {
-    let f = r.detect(path).unwrap_or_else(|e| panic!("detect {}: {e}", path.display()));
+    let f = r
+        .detect(path)
+        .unwrap_or_else(|e| panic!("detect {}: {e}", path.display()));
     assert_eq!(f.info().id, id, "detected format for {}", path.display());
     f
 }
 
 fn close3(v: &Value, want: [f64; 3]) {
-    let a: Vec<f64> = v.as_array().unwrap_or_else(|| panic!("not an array: {v}")).iter().map(|x| x.as_f64().unwrap()).collect();
+    let a: Vec<f64> = v
+        .as_array()
+        .unwrap_or_else(|| panic!("not an array: {v}"))
+        .iter()
+        .map(|x| x.as_f64().unwrap())
+        .collect();
     for k in 0..3 {
         assert!((a[k] - want[k]).abs() < 1e-4, "{a:?} vs {want:?}");
     }
@@ -55,24 +62,48 @@ fn close3(v: &Value, want: [f64; 3]) {
 /// Inspect, render (PNG) and convert to GLB; returns the inspect summary.
 fn roundtrip(f: &dyn Format, t: &T, p: &Path) -> Value {
     let s = f.inspect(&t.ctx, p, &json!({})).unwrap().summary;
-    let r = f.render(&t.ctx, p, &json!({"width": 300, "glb": false})).unwrap();
+    let r = f
+        .render(&t.ctx, p, &json!({"width": 300, "glb": false}))
+        .unwrap();
     let png = std::fs::read(&r.outputs[0].path).unwrap();
     assert_eq!(&png[1..4], b"PNG");
     let c = f.convert(&t.ctx, p, "glb", &json!({})).unwrap();
-    assert!(std::fs::read(&c.outputs[0].path).unwrap().starts_with(b"glTF"));
+    assert!(
+        std::fs::read(&c.outputs[0].path)
+            .unwrap()
+            .starts_with(b"glTF")
+    );
     assert!(f.info().ops.contains(&Op::Convert));
     s
 }
 
-const CUBE_V: [[f64; 3]; 8] =
-    [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]];
+const CUBE_V: [[f64; 3]; 8] = [
+    [0., 0., 0.],
+    [1., 0., 0.],
+    [1., 1., 0.],
+    [0., 1., 0.],
+    [0., 0., 1.],
+    [1., 0., 1.],
+    [1., 1., 1.],
+    [0., 1., 1.],
+];
 /// Outward quads.
-const CUBE_F: [[u32; 4]; 6] = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [2, 3, 7, 6], [0, 4, 7, 3], [1, 2, 6, 5]];
+const CUBE_F: [[u32; 4]; 6] = [
+    [0, 3, 2, 1],
+    [4, 5, 6, 7],
+    [0, 1, 5, 4],
+    [2, 3, 7, 6],
+    [0, 4, 7, 3],
+    [1, 2, 6, 5],
+];
 
 fn closed_unit_cube(s: &Value) {
     assert_eq!(s["totals"]["triangles"], 12, "{s}");
     assert_eq!(s["totals"]["watertight"], true, "{s}");
-    assert!((s["totals"]["volume"].as_f64().unwrap() - 1.0).abs() < 1e-6, "{s}");
+    assert!(
+        (s["totals"]["volume"].as_f64().unwrap() - 1.0).abs() < 1e-6,
+        "{s}"
+    );
 }
 
 #[test]
@@ -110,7 +141,12 @@ fn ply_mesh_ascii_and_binary_beat_the_point_cloud_reader() {
         }
     }
     let p = t.write("cube_bin.ply", &b);
-    closed_unit_cube(&fmt(&r, &p, "ply-mesh").inspect(&t.ctx, &p, &json!({})).unwrap().summary);
+    closed_unit_cube(
+        &fmt(&r, &p, "ply-mesh")
+            .inspect(&t.ctx, &p, &json!({}))
+            .unwrap()
+            .summary,
+    );
 
     // Vertex-only PLY is not claimed by the mesh reader.
     let p = t.write("pts.ply", b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n0 0 0\n");
@@ -135,7 +171,13 @@ fn off_cube_with_face_colours() {
     assert_eq!(sum["parts"][0]["color"], "#0000ff");
     // Truncated files are errors, not panics.
     let bad = t.write("bad.off", b"OFF\n8 6 0\n0 0 0\n");
-    assert!(reg().get("off").unwrap().inspect(&t.ctx, &bad, &json!({})).is_err());
+    assert!(
+        reg()
+            .get("off")
+            .unwrap()
+            .inspect(&t.ctx, &bad, &json!({}))
+            .is_err()
+    );
 }
 
 fn chunk(id: u16, body: &[u8]) -> Vec<u8> {
@@ -202,12 +244,18 @@ fn three_ds_objects_materials_and_hierarchy() {
 fn amf_doc(unit: &str) -> String {
     let mut v = String::new();
     for p in CUBE_V {
-        v += &format!("<vertex><coordinates><x>{}</x><y>{}</y><z>{}</z></coordinates></vertex>", p[0], p[1], p[2]);
+        v += &format!(
+            "<vertex><coordinates><x>{}</x><y>{}</y><z>{}</z></coordinates></vertex>",
+            p[0], p[1], p[2]
+        );
     }
     let mut tr = String::new();
     for f in CUBE_F {
         for t in [[f[0], f[1], f[2]], [f[0], f[2], f[3]]] {
-            tr += &format!("<triangle><v1>{}</v1><v2>{}</v2><v3>{}</v3></triangle>", t[0], t[1], t[2]);
+            tr += &format!(
+                "<triangle><v1>{}</v1><v2>{}</v2><v3>{}</v3></triangle>",
+                t[0], t[1], t[2]
+            );
         }
     }
     format!(
@@ -242,11 +290,15 @@ fn amf_plain_and_zipped_with_constellation_and_units() {
 
     // Zipped AMF in centimetres → metres.
     let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    z.start_file("cube.amf", zip::write::SimpleFileOptions::default()).unwrap();
+    z.start_file("cube.amf", zip::write::SimpleFileOptions::default())
+        .unwrap();
     z.write_all(amf_doc("centimeter").as_bytes()).unwrap();
     let zbytes = z.finish().unwrap().into_inner();
     let p = t.write("zipped.amf", &zbytes);
-    let s = fmt(&r, &p, "amf").inspect(&t.ctx, &p, &json!({})).unwrap().summary;
+    let s = fmt(&r, &p, "amf")
+        .inspect(&t.ctx, &p, &json!({}))
+        .unwrap()
+        .summary;
     assert_eq!(s["units"]["length"], "m");
     close3(&s["totals"]["bbox_max"], [0.05, 0.01, 0.01]);
 }
@@ -300,16 +352,45 @@ fn vrml97_hierarchy_primitives_and_gzip() {
     close3(&s["parts"][1]["bbox_min"], [10.0, 0.0, 5.0]);
     assert_eq!(s["parts"][1]["triangles"], 2);
     let notes = s["notes"].to_string();
-    assert!(notes.contains("PROTO") && notes.contains("ROUTE") && notes.contains("Script"), "{notes}");
-    assert!(s["hierarchy"].as_array().unwrap().iter().any(|h| h["name"] == "Root"));
-    assert!(s["hierarchy"].as_array().unwrap().iter().any(|h| h["url"] == "parts/wheel.wrl"), "{}", s["hierarchy"]);
+    assert!(
+        notes.contains("PROTO") && notes.contains("ROUTE") && notes.contains("Script"),
+        "{notes}"
+    );
+    assert!(
+        s["hierarchy"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["name"] == "Root")
+    );
+    assert!(
+        s["hierarchy"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["url"] == "parts/wheel.wrl"),
+        "{}",
+        s["hierarchy"]
+    );
 
     // Gzipped (.wrz) and X3D classic (.x3dvz) variants.
     let p = t.write("scene.wrz", &gz(WRL.as_bytes()));
-    assert_eq!(fmt(&r, &p, "vrml").inspect(&t.ctx, &p, &json!({})).unwrap().summary["part_count"], 3);
-    let x3dv = WRL.replace("#VRML V2.0 utf8", "#X3D V3.3 utf8\nPROFILE Interchange\nCOMPONENT Core:1\nMETA \"title\" \"t\"");
+    assert_eq!(
+        fmt(&r, &p, "vrml")
+            .inspect(&t.ctx, &p, &json!({}))
+            .unwrap()
+            .summary["part_count"],
+        3
+    );
+    let x3dv = WRL.replace(
+        "#VRML V2.0 utf8",
+        "#X3D V3.3 utf8\nPROFILE Interchange\nCOMPONENT Core:1\nMETA \"title\" \"t\"",
+    );
     let p = t.write("scene.x3dvz", &gz(x3dv.as_bytes()));
-    let s = fmt(&r, &p, "vrml").inspect(&t.ctx, &p, &json!({})).unwrap().summary;
+    let s = fmt(&r, &p, "vrml")
+        .inspect(&t.ctx, &p, &json!({}))
+        .unwrap()
+        .summary;
     assert_eq!(s["part_count"], 3);
     assert_eq!(s["encoding"], "X3D classic VRML");
 }
@@ -320,7 +401,10 @@ fn vrml1_separator_state() {
     let r = reg();
     let src = "#VRML V1.0 ascii\nSeparator {\n Material { diffuseColor 0 1 0 }\n Translation { translation 0 0 2 }\n Coordinate3 { point [ 0 0 0, 1 0 0, 0 1 0 ] }\n IndexedFaceSet { coordIndex [ 0, 1, 2, -1 ] }\n Cube { width 2 height 2 depth 2 }\n}\n";
     let p = t.write("old.wrl", src.as_bytes());
-    let s = fmt(&r, &p, "vrml").inspect(&t.ctx, &p, &json!({})).unwrap().summary;
+    let s = fmt(&r, &p, "vrml")
+        .inspect(&t.ctx, &p, &json!({}))
+        .unwrap()
+        .summary;
     assert_eq!(s["part_count"], 2, "{s}");
     assert_eq!(s["parts"][0]["color"], "#00ff00");
     // VRML z = 2 → Z-up y = -2.
@@ -364,7 +448,13 @@ fn x3d_xml_def_use_and_gzip() {
     close3(&s["parts"][0]["bbox_min"], [0.0, -1.0, 5.0]);
     assert_eq!(s["parts"][1]["key"], "Blue#2");
     let p = t.write("scene.x3dz", &gz(X3D.as_bytes()));
-    assert_eq!(fmt(&r, &p, "x3d").inspect(&t.ctx, &p, &json!({})).unwrap().summary["part_count"], 3);
+    assert_eq!(
+        fmt(&r, &p, "x3d")
+            .inspect(&t.ctx, &p, &json!({}))
+            .unwrap()
+            .summary["part_count"],
+        3
+    );
 }
 
 #[test]

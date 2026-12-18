@@ -34,11 +34,13 @@ impl Container {
 }
 
 fn u32_le(b: &[u8], at: usize) -> Option<u32> {
-    b.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    b.get(at..at + 4)
+        .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
 fn u32_be(b: &[u8], at: usize) -> Option<u32> {
-    b.get(at..at + 4).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+    b.get(at..at + 4)
+        .map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
 }
 
 /// The largest DOS `.COM` image (64 KiB segment minus the PSP).
@@ -59,7 +61,9 @@ pub(crate) fn detect(head: &[u8], ext: &str, file_len: u64) -> Option<Container>
     }
     // 0xcafebabe is shared with Java class files: a fat header has a small arch count, a class file has its
     // minor/major version (major >= 45) in the same word.
-    if matches!(u32_be(head, 0), Some(0xcafe_babe) | Some(0xcafe_babf)) && u32_be(head, 4).is_some_and(|n| (1..=30).contains(&n)) {
+    if matches!(u32_be(head, 0), Some(0xcafe_babe) | Some(0xcafe_babf))
+        && u32_be(head, 4).is_some_and(|n| (1..=30).contains(&n))
+    {
         return Some(Container::Fat);
     }
     if head.starts_with(b"MZ") && head.len() >= 0x40 {
@@ -84,11 +88,15 @@ pub(crate) fn detect(head: &[u8], ext: &str, file_len: u64) -> Option<Container>
 
 /// An MSVC COFF object: a known machine, a plausible section count and no optional header.
 fn is_coff_object(head: &[u8]) -> bool {
-    let Some(b) = head.get(..20) else { return false };
+    let Some(b) = head.get(..20) else {
+        return false;
+    };
     let machine = u16::from_le_bytes([b[0], b[1]]);
     let nsec = u16::from_le_bytes([b[2], b[3]]);
     let opt = u16::from_le_bytes([b[16], b[17]]);
-    matches!(machine, 0x14c | 0x8664 | 0xaa64 | 0x1c0 | 0x1c4) && (1..=4096).contains(&nsec) && opt == 0
+    matches!(machine, 0x14c | 0x8664 | 0xaa64 | 0x1c0 | 0x1c4)
+        && (1..=4096).contains(&nsec)
+        && opt == 0
 }
 
 /// Text heuristic for `.com` files that are really web pages or notes: valid UTF-8 with no control bytes besides
@@ -96,10 +104,14 @@ fn is_coff_object(head: &[u8]) -> bool {
 pub(crate) fn looks_like_text(head: &[u8]) -> bool {
     let s = match std::str::from_utf8(head) {
         Ok(s) => s,
-        Err(e) if e.valid_up_to() + 4 > head.len() => std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or(""),
+        Err(e) if e.valid_up_to() + 4 > head.len() => {
+            std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or("")
+        }
         Err(_) => return false,
     };
-    !s.is_empty() && s.chars().all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t' | '\x0c'))
+    !s.is_empty()
+        && s.chars()
+            .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t' | '\x0c'))
 }
 
 #[cfg(test)]
@@ -116,7 +128,10 @@ mod tests {
 
     #[test]
     fn com_needs_extension_and_binary_content() {
-        assert_eq!(detect(b"\xb4\x09\xba\x0d\x01\xcd\x21", "com", 7), Some(Container::Com));
+        assert_eq!(
+            detect(b"\xb4\x09\xba\x0d\x01\xcd\x21", "com", 7),
+            Some(Container::Com)
+        );
         assert_eq!(detect(b"<html>hello</html>\n", "com", 19), None);
         assert_eq!(detect(b"\xb4\x09\xba\x0d\x01\xcd\x21", "bin", 7), None);
     }

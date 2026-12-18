@@ -71,15 +71,42 @@ pub struct Rule {
 
 /// The gating table (226 §2). Plugins not listed always start.
 pub const RULES: &[Rule] = &[
-    Rule { name: "dreaming", needs: &[Need::Hub] },
-    Rule { name: "signal", needs: &[Need::Hub] },
-    Rule { name: "slack", needs: &[Need::Hub] },
-    Rule { name: "telegram", needs: &[Need::Hub] },
-    Rule { name: "whatsapp", needs: &[Need::Hub] },
-    Rule { name: "meeting", needs: &[Need::User, Need::Display] },
-    Rule { name: "voice", needs: &[Need::User] },
-    Rule { name: "talk", needs: &[Need::User] },
-    Rule { name: "computer", needs: &[Need::Display] },
+    Rule {
+        name: "dreaming",
+        needs: &[Need::Hub],
+    },
+    Rule {
+        name: "signal",
+        needs: &[Need::Hub],
+    },
+    Rule {
+        name: "slack",
+        needs: &[Need::Hub],
+    },
+    Rule {
+        name: "telegram",
+        needs: &[Need::Hub],
+    },
+    Rule {
+        name: "whatsapp",
+        needs: &[Need::Hub],
+    },
+    Rule {
+        name: "meeting",
+        needs: &[Need::User, Need::Display],
+    },
+    Rule {
+        name: "voice",
+        needs: &[Need::User],
+    },
+    Rule {
+        name: "talk",
+        needs: &[Need::User],
+    },
+    Rule {
+        name: "computer",
+        needs: &[Need::Display],
+    },
 ];
 
 /// The channel plugins: off the hub they still start, control-only (`channel: false`: the
@@ -158,13 +185,20 @@ pub fn overrides(config: &figment::Figment) -> BTreeMap<String, Override> {
 }
 
 /// Every plugin name's decision, gated ones from [`RULES`], the rest [`Decision::Start`].
-pub fn plan(names: &[&'static str], ov: &BTreeMap<String, Override>, env: &Env) -> Vec<(&'static str, Decision)> {
+pub fn plan(
+    names: &[&'static str],
+    ov: &BTreeMap<String, Override>,
+    env: &Env,
+) -> Vec<(&'static str, Decision)> {
     names
         .iter()
         .map(|&name| {
-            let d = RULES.iter().find(|r| r.name == name).map_or(Decision::Start, |r| {
-                decide(r, ov.get(name).copied().unwrap_or_default(), env)
-            });
+            let d = RULES
+                .iter()
+                .find(|r| r.name == name)
+                .map_or(Decision::Start, |r| {
+                    decide(r, ov.get(name).copied().unwrap_or_default(), env)
+                });
             (name, d)
         })
         .collect()
@@ -193,12 +227,22 @@ pub fn summary(plan: &[(&'static str, Decision)], disabled: &[&str], env: &Env) 
             Decision::FollowHub => hub.push(*name),
         }
     }
-    let none = |v: &[String]| if v.is_empty() { "-".to_owned() } else { v.join(", ") };
+    let none = |v: &[String]| {
+        if v.is_empty() {
+            "-".to_owned()
+        } else {
+            v.join(", ")
+        }
+    };
     format!(
         "subsystems: started [{}]; skipped [{}]; hub-only, following the lease [{}] (interactive={}, display={}, audio={})",
         none(&started),
         none(&skipped),
-        if hub.is_empty() { "-".to_owned() } else { hub.join(", ") },
+        if hub.is_empty() {
+            "-".to_owned()
+        } else {
+            hub.join(", ")
+        },
         env.interactive,
         env.display,
         env.audio,
@@ -327,7 +371,9 @@ fn display_available() -> bool {
             let path = if w.starts_with('/') {
                 std::path::PathBuf::from(&w)
             } else {
-                var("XDG_RUNTIME_DIR").map_or_else(std::path::PathBuf::new, std::path::PathBuf::from).join(&w)
+                var("XDG_RUNTIME_DIR")
+                    .map_or_else(std::path::PathBuf::new, std::path::PathBuf::from)
+                    .join(&w)
             };
             if path.exists() {
                 return true;
@@ -357,7 +403,10 @@ fn audio_available() -> bool {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let alsa = std::fs::read_dir("/dev/snd")
-            .map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("pcm")))
+            .map(|d| {
+                d.flatten()
+                    .any(|e| e.file_name().to_string_lossy().starts_with("pcm"))
+            })
             .unwrap_or(false);
         let server = std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| {
             let d = std::path::PathBuf::from(d);
@@ -377,10 +426,30 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const NODE: Env = Env { interactive: false, daemon: true, display: false, audio: false };
-    const DESKTOP: Env = Env { interactive: true, daemon: true, display: true, audio: true };
-    const XVFB_NODE: Env = Env { interactive: false, daemon: true, display: true, audio: false };
-    const TUI: Env = Env { interactive: true, daemon: false, display: true, audio: true };
+    const NODE: Env = Env {
+        interactive: false,
+        daemon: true,
+        display: false,
+        audio: false,
+    };
+    const DESKTOP: Env = Env {
+        interactive: true,
+        daemon: true,
+        display: true,
+        audio: true,
+    };
+    const XVFB_NODE: Env = Env {
+        interactive: false,
+        daemon: true,
+        display: true,
+        audio: false,
+    };
+    const TUI: Env = Env {
+        interactive: true,
+        daemon: false,
+        display: true,
+        audio: true,
+    };
 
     fn rule(name: &str) -> &'static Rule {
         RULES.iter().find(|r| r.name == name).unwrap()
@@ -393,18 +462,31 @@ mod tests {
     #[test]
     fn a_headless_node_runs_no_user_or_display_subsystem() {
         for name in ["meeting", "voice", "talk", "computer"] {
-            assert!(matches!(d(name, Override::Auto, &NODE), Decision::Skip(_)), "{name}");
+            assert!(
+                matches!(d(name, Override::Auto, &NODE), Decision::Skip(_)),
+                "{name}"
+            );
         }
         for name in ["dreaming", "signal", "slack", "telegram", "whatsapp"] {
-            assert_eq!(d(name, Override::Auto, &NODE), Decision::FollowHub, "{name}");
+            assert_eq!(
+                d(name, Override::Auto, &NODE),
+                Decision::FollowHub,
+                "{name}"
+            );
         }
     }
 
     #[test]
     fn a_virtual_display_enables_computer_use_but_not_meetings() {
         assert_eq!(d("computer", Override::Auto, &XVFB_NODE), Decision::Start);
-        assert!(matches!(d("meeting", Override::Auto, &XVFB_NODE), Decision::Skip(_)));
-        assert!(matches!(d("voice", Override::Auto, &XVFB_NODE), Decision::Skip(_)));
+        assert!(matches!(
+            d("meeting", Override::Auto, &XVFB_NODE),
+            Decision::Skip(_)
+        ));
+        assert!(matches!(
+            d("voice", Override::Auto, &XVFB_NODE),
+            Decision::Skip(_)
+        ));
     }
 
     #[test]
@@ -426,14 +508,26 @@ mod tests {
     fn overrides_beat_the_rule() {
         assert_eq!(d("meeting", Override::On, &NODE), Decision::Start);
         assert_eq!(d("dreaming", Override::On, &NODE), Decision::Start);
-        assert!(matches!(d("computer", Override::Off, &DESKTOP), Decision::Skip(_)));
-        assert!(matches!(d("signal", Override::Off, &DESKTOP), Decision::Skip(_)));
+        assert!(matches!(
+            d("computer", Override::Off, &DESKTOP),
+            Decision::Skip(_)
+        ));
+        assert!(matches!(
+            d("signal", Override::Off, &DESKTOP),
+            Decision::Skip(_)
+        ));
     }
 
     #[test]
     fn a_linux_box_without_audio_skips_voice_even_in_the_tui() {
-        let env = Env { audio: false, ..TUI };
-        assert!(matches!(d("voice", Override::Auto, &env), Decision::Skip(_)));
+        let env = Env {
+            audio: false,
+            ..TUI
+        };
+        assert!(matches!(
+            d("voice", Override::Auto, &env),
+            Decision::Skip(_)
+        ));
     }
 
     #[test]
@@ -482,7 +576,10 @@ mod tests {
             "fake"
         }
         async fn start(self: Box<Self>, rt: &Runtime) -> anyhow::Result<()> {
-            anyhow::ensure!(self.probe.live.load(Ordering::SeqCst) == 0, "previous scope still live");
+            anyhow::ensure!(
+                self.probe.live.load(Ordering::SeqCst) == 0,
+                "previous scope still live"
+            );
             self.probe.live.fetch_add(1, Ordering::SeqCst);
             self.probe.starts.fetch_add(1, Ordering::SeqCst);
             if self.hub {
@@ -502,7 +599,12 @@ mod tests {
         vec![HubSubsystem {
             name: "fake",
             make: Box::new(move |hub| {
-                (hub || !hub_only).then(|| Box::new(Fake { probe: p.clone(), hub }) as Box<dyn Plugin>)
+                (hub || !hub_only).then(|| {
+                    Box::new(Fake {
+                        probe: p.clone(),
+                        hub,
+                    }) as Box<dyn Plugin>
+                })
             }),
         }]
     }
@@ -527,17 +629,29 @@ mod tests {
         let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
         let (tx, rx) = watch::channel(None);
         let probe = Arc::new(Probe::default());
-        let task = tokio::spawn(follow_hub(rt.clone(), subs(&probe, true), rx, || true, FAST));
+        let task = tokio::spawn(follow_hub(
+            rt.clone(),
+            subs(&probe, true),
+            rx,
+            || true,
+            FAST,
+        ));
         // Not the hub at first: nothing runs.
         tx.send_replace(Some(false));
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(probe.starts.load(Ordering::SeqCst), 0);
         // Won the lease: started once.
         tx.send_replace(Some(true));
-        until("started on the hub", || probe.live.load(Ordering::SeqCst) == 1).await;
+        until("started on the hub", || {
+            probe.live.load(Ordering::SeqCst) == 1
+        })
+        .await;
         // Lost it: stopped, and its stop hook ran.
         tx.send_replace(Some(false));
-        until("stopped off the hub", || probe.live.load(Ordering::SeqCst) == 0).await;
+        until("stopped off the hub", || {
+            probe.live.load(Ordering::SeqCst) == 0
+        })
+        .await;
         // Won it back: started again (the stopped scope was fully released first).
         tx.send_replace(Some(true));
         until("restarted", || probe.starts.load(Ordering::SeqCst) == 2).await;
@@ -551,8 +665,17 @@ mod tests {
         let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
         let (tx, rx) = watch::channel(Some(true));
         let probe = Arc::new(Probe::default());
-        let timing = HubTiming { settle: Duration::from_millis(200), ..FAST };
-        let task = tokio::spawn(follow_hub(rt.clone(), subs(&probe, true), rx, || true, timing));
+        let timing = HubTiming {
+            settle: Duration::from_millis(200),
+            ..FAST
+        };
+        let task = tokio::spawn(follow_hub(
+            rt.clone(),
+            subs(&probe, true),
+            rx,
+            || true,
+            timing,
+        ));
         until("started", || probe.starts.load(Ordering::SeqCst) == 1).await;
         tx.send_replace(Some(false));
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -569,11 +692,23 @@ mod tests {
         let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
         let (tx, rx) = watch::channel(Some(false));
         let probe = Arc::new(Probe::default());
-        let task = tokio::spawn(follow_hub(rt.clone(), subs(&probe, false), rx, || true, FAST));
-        until("control-only start", || probe.starts.load(Ordering::SeqCst) == 1).await;
+        let task = tokio::spawn(follow_hub(
+            rt.clone(),
+            subs(&probe, false),
+            rx,
+            || true,
+            FAST,
+        ));
+        until("control-only start", || {
+            probe.starts.load(Ordering::SeqCst) == 1
+        })
+        .await;
         assert_eq!(probe.hub_phase_starts.load(Ordering::SeqCst), 0);
         tx.send_replace(Some(true));
-        until("listener start", || probe.hub_phase_starts.load(Ordering::SeqCst) == 1).await;
+        until("listener start", || {
+            probe.hub_phase_starts.load(Ordering::SeqCst) == 1
+        })
+        .await;
         assert_eq!(probe.live.load(Ordering::SeqCst), 1);
         rt.shutdown.cancel();
         task.await.unwrap();
@@ -584,8 +719,17 @@ mod tests {
         let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
         let (_tx, rx) = watch::channel(None);
         let probe = Arc::new(Probe::default());
-        let task = tokio::spawn(follow_hub(rt.clone(), subs(&probe, true), rx, || true, FAST));
-        until("fallback start", || probe.starts.load(Ordering::SeqCst) == 1).await;
+        let task = tokio::spawn(follow_hub(
+            rt.clone(),
+            subs(&probe, true),
+            rx,
+            || true,
+            FAST,
+        ));
+        until("fallback start", || {
+            probe.starts.load(Ordering::SeqCst) == 1
+        })
+        .await;
         rt.shutdown.cancel();
         task.await.unwrap();
     }

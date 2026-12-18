@@ -8,8 +8,8 @@ use std::sync::Arc;
 use base64::Engine as _;
 use common::{Tokens, client};
 use m365::tools::teams::{
-    self, ChatKind, ChatMessagesArgs, ChatsArgs, MAX_ARTIFACTS, MeetingRefArgs,
-    MeetingAttendanceArgs, MeetingLookupArgs, MeetingTranscriptArgs, TranscriptFormat,
+    self, ChatKind, ChatMessagesArgs, ChatsArgs, MAX_ARTIFACTS, MeetingAttendanceArgs,
+    MeetingLookupArgs, MeetingRefArgs, MeetingTranscriptArgs, TranscriptFormat,
 };
 use m365::{GraphError, Resource, TokenError, TokenSource};
 use serde_json::{Value, json};
@@ -121,7 +121,8 @@ fn forbidden(message: &str) -> ResponseTemplate {
 }
 
 fn not_found(message: &str) -> ResponseTemplate {
-    ResponseTemplate::new(404).set_body_json(json!({"error": {"code": "NotFound", "message": message}}))
+    ResponseTemplate::new(404)
+        .set_body_json(json!({"error": {"code": "NotFound", "message": message}}))
 }
 
 #[tokio::test]
@@ -157,8 +158,16 @@ async fn lookup_by_join_url_filters_on_the_exact_url() {
     assert_eq!(out["join_url"], JOIN);
     assert_eq!(out["join_meeting_id"], "1234567890");
     let start = chrono::DateTime::parse_from_rfc3339(out["start"].as_str().unwrap()).unwrap();
-    assert_eq!(start.with_timezone(&chrono::Utc).to_rfc3339(), "2026-05-04T09:00:00+00:00");
-    assert!(out["next"].as_str().unwrap().contains("m365_meeting_transcripts"));
+    assert_eq!(
+        start.with_timezone(&chrono::Utc).to_rfc3339(),
+        "2026-05-04T09:00:00+00:00"
+    );
+    assert!(
+        out["next"]
+            .as_str()
+            .unwrap()
+            .contains("m365_meeting_transcripts")
+    );
 }
 
 #[tokio::test]
@@ -183,7 +192,9 @@ async fn lookup_by_event_reads_the_join_url_from_outlook_then_graph() {
     Mock::given(method("GET"))
         .and(path("/graph/me/onlineMeetings"))
         .and(query_param("$filter", format!("JoinWebUrl eq '{JOIN}'")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value": [online_meeting()]})))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"value": [online_meeting()]})),
+        )
         .expect(1)
         .mount(&server)
         .await;
@@ -214,7 +225,9 @@ async fn lookup_errors_are_specific() {
         .await;
     Mock::given(method("GET"))
         .and(path("/outlook/me/events/gone"))
-        .respond_with(not_found("The specified object was not found in the store."))
+        .respond_with(not_found(
+            "The specified object was not found in the store.",
+        ))
         .mount(&server)
         .await;
     Mock::given(method("GET"))
@@ -237,30 +250,50 @@ async fn lookup_errors_are_specific() {
     assert!(e.to_string().contains("event_id"), "{e}");
     let e = lookup(Some("x"), Some(JOIN)).await.expect_err("both");
     assert!(e.to_string().contains("not both"), "{e}");
-    let e = lookup(Some("plain"), None).await.expect_err("no teams link");
+    let e = lookup(Some("plain"), None)
+        .await
+        .expect_err("no teams link");
     assert!(e.to_string().contains("Lunch"), "{e}");
     assert!(e.to_string().contains("no Teams meeting link"), "{e}");
     let e = lookup(Some("gone"), None).await.expect_err("event 404");
     assert_eq!(e.status(), Some(404));
-    assert!(e.user_message().contains("m365_calendar_view"), "{}", e.user_message());
-    let e = lookup(None, Some(JOIN)).await.expect_err("meeting not found");
+    assert!(
+        e.user_message().contains("m365_calendar_view"),
+        "{}",
+        e.user_message()
+    );
+    let e = lookup(None, Some(JOIN))
+        .await
+        .expect_err("meeting not found");
     assert_eq!(e.status(), Some(404));
-    assert!(e.user_message().contains("Not found"), "{}", e.user_message());
+    assert!(
+        e.user_message().contains("Not found"),
+        "{}",
+        e.user_message()
+    );
 }
 
 #[tokio::test]
 async fn transcripts_list_newest_first_across_pages_with_the_cap() {
     let server = MockServer::start().await;
-    let next = format!("{}/graph/me/onlineMeetings/{MEETING}/transcripts?$skiptoken=p2", server.uri());
+    let next = format!(
+        "{}/graph/me/onlineMeetings/{MEETING}/transcripts?$skiptoken=p2",
+        server.uri()
+    );
     Mock::given(method("GET"))
-        .and(path(format!("/graph/me/onlineMeetings/{MEETING}/transcripts")))
+        .and(path(format!(
+            "/graph/me/onlineMeetings/{MEETING}/transcripts"
+        )))
         .respond_with(move |r: &Request| {
             let page2 = r.url.query_pairs().any(|(k, _)| k == "$skiptoken");
             let base = if page2 { 150 } else { 0 };
             let value: Vec<Value> = (0..150)
                 .map(|i| {
                     let n = base + i;
-                    transcript(&format!("t{n}"), &format!("2026-05-{:02}T09:00:00Z", 1 + n % 28))
+                    transcript(
+                        &format!("t{n}"),
+                        &format!("2026-05-{:02}T09:00:00Z", 1 + n % 28),
+                    )
                 })
                 .collect();
             let mut body = json!({"@odata.context": "x", "value": value});
@@ -280,7 +313,9 @@ async fn transcripts_list_newest_first_across_pages_with_the_cap() {
     assert_eq!(out["truncated"], true);
     assert!(out["hint"].is_string());
     let first = out["transcripts"][0]["created"].as_str().unwrap();
-    let last = out["transcripts"][MAX_ARTIFACTS - 1]["created"].as_str().unwrap();
+    let last = out["transcripts"][MAX_ARTIFACTS - 1]["created"]
+        .as_str()
+        .unwrap();
     assert!(
         chrono::DateTime::parse_from_rfc3339(first).unwrap()
             >= chrono::DateTime::parse_from_rfc3339(last).unwrap()
@@ -292,8 +327,12 @@ async fn transcripts_list_newest_first_across_pages_with_the_cap() {
 async fn transcripts_403_names_the_missing_permission_from_the_token() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path(format!("/graph/me/onlineMeetings/{MEETING}/transcripts")))
-        .respond_with(forbidden("Insufficient privileges to complete the operation."))
+        .and(path(format!(
+            "/graph/me/onlineMeetings/{MEETING}/transcripts"
+        )))
+        .respond_with(forbidden(
+            "Insufficient privileges to complete the operation.",
+        ))
         .mount(&server)
         .await;
     let c = client(&server, Arc::new(JwtTokens(OWA_SCOPES)));
@@ -332,14 +371,19 @@ async fn transcripts_403_names_the_missing_permission_from_the_token() {
     )
     .await
     .expect_err("403");
-    assert!(e.user_message().contains("OnlineMeetingTranscript.Read.All"));
+    assert!(
+        e.user_message()
+            .contains("OnlineMeetingTranscript.Read.All")
+    );
 }
 
 #[tokio::test]
 async fn transcripts_disabled_by_the_tenant_says_so() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path(format!("/graph/me/onlineMeetings/{MEETING}/transcripts")))
+        .and(path(format!(
+            "/graph/me/onlineMeetings/{MEETING}/transcripts"
+        )))
         .respond_with(ResponseTemplate::new(403).set_body_json(json!({"error": {
             "code": "Forbidden",
             "message": "Graph API access to transcripts is disabled for this tenant.",
@@ -347,11 +391,18 @@ async fn transcripts_disabled_by_the_tenant_says_so() {
         }})))
         .mount(&server)
         .await;
-    let c = client(&server, Arc::new(JwtTokens("OnlineMeetingTranscript.Read.All")));
+    let c = client(
+        &server,
+        Arc::new(JwtTokens("OnlineMeetingTranscript.Read.All")),
+    );
     let e = teams::meeting_transcripts(&c, graph_ref(MEETING.into()))
         .await
         .expect_err("403");
-    assert!(e.user_message().contains("tenant administrator"), "{}", e.user_message());
+    assert!(
+        e.user_message().contains("tenant administrator"),
+        "{}",
+        e.user_message()
+    );
 }
 
 const VTT: &str = "WEBVTT\n\n\
@@ -369,7 +420,9 @@ const VTT: &str = "WEBVTT\n\n\
 async fn transcript_text_defaults_to_the_newest_and_windows_long_content() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path(format!("/graph/me/onlineMeetings/{MEETING}/transcripts")))
+        .and(path(format!(
+            "/graph/me/onlineMeetings/{MEETING}/transcripts"
+        )))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value": [
             transcript("old", "2026-04-27T09:00:00Z"),
             transcript("new", "2026-05-04T09:00:00Z"),
@@ -378,10 +431,16 @@ async fn transcript_text_defaults_to_the_newest_and_windows_long_content() {
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path(format!("/graph/me/onlineMeetings/{MEETING}/transcripts/new/content")))
+        .and(path(format!(
+            "/graph/me/onlineMeetings/{MEETING}/transcripts/new/content"
+        )))
         .and(query_param("$format", "text/vtt"))
         .and(header("accept", "text/vtt"))
-        .respond_with(ResponseTemplate::new(200).insert_header("content-type", "text/vtt").set_body_string(VTT))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/vtt")
+                .set_body_string(VTT),
+        )
         .expect(2)
         .mount(&server)
         .await;
@@ -435,14 +494,20 @@ async fn transcript_windows_resume_at_next_offset() {
     let server = MockServer::start().await;
     let mut vtt = String::from("WEBVTT\n\n");
     for i in 0..200u32 {
-        let speaker = if i % 2 == 0 { "Ada Lovelace" } else { "Charles Babbage" };
+        let speaker = if i % 2 == 0 {
+            "Ada Lovelace"
+        } else {
+            "Charles Babbage"
+        };
         vtt.push_str(&format!(
             "00:{:02}:{:02}.000 --> 00:{:02}:{:02}.900\n<v {speaker}>Sentence number {i} about the analytical engine.</v>\n\n",
             i / 60, i % 60, i / 60, i % 60
         ));
     }
     Mock::given(method("GET"))
-        .and(path(format!("/graph/me/onlineMeetings/{MEETING}/transcripts/t1/content")))
+        .and(path(format!(
+            "/graph/me/onlineMeetings/{MEETING}/transcripts/t1/content"
+        )))
         .respond_with(ResponseTemplate::new(200).set_body_string(vtt))
         .mount(&server)
         .await;
@@ -481,8 +546,14 @@ async fn transcript_windows_resume_at_next_offset() {
     assert!(calls > 5, "{calls}");
     let lines: Vec<&str> = joined.lines().collect();
     assert_eq!(lines.len(), 200);
-    assert_eq!(lines[0], "[00:00:00] Ada Lovelace: Sentence number 0 about the analytical engine.");
-    assert_eq!(lines[199], "[00:03:19] Charles Babbage: Sentence number 199 about the analytical engine.");
+    assert_eq!(
+        lines[0],
+        "[00:00:00] Ada Lovelace: Sentence number 0 about the analytical engine."
+    );
+    assert_eq!(
+        lines[199],
+        "[00:03:19] Charles Babbage: Sentence number 199 about the analytical engine."
+    );
 }
 
 #[tokio::test]
@@ -508,7 +579,11 @@ async fn transcript_of_an_unknown_meeting_is_a_clear_404() {
     .await
     .expect_err("404");
     assert_eq!(e.status(), Some(404));
-    assert!(e.user_message().contains("m365_meeting_lookup"), "{}", e.user_message());
+    assert!(
+        e.user_message().contains("m365_meeting_lookup"),
+        "{}",
+        e.user_message()
+    );
 }
 
 #[tokio::test]
@@ -544,7 +619,11 @@ async fn recordings_list_and_their_403() {
     let e = teams::meeting_recordings(&c, graph_ref("locked".into()))
         .await
         .expect_err("403");
-    assert!(e.user_message().contains("OnlineMeetingRecording.Read.All"), "{}", e.user_message());
+    assert!(
+        e.user_message().contains("OnlineMeetingRecording.Read.All"),
+        "{}",
+        e.user_message()
+    );
 }
 
 #[tokio::test]
@@ -611,7 +690,9 @@ async fn attendance_without_reports_and_when_forbidden() {
         .await;
     Mock::given(method("GET"))
         .and(path("/graph/me/onlineMeetings/theirs/attendanceReports"))
-        .respond_with(forbidden("Insufficient privileges to complete the operation."))
+        .respond_with(forbidden(
+            "Insufficient privileges to complete the operation.",
+        ))
         .mount(&server)
         .await;
     let c = client(&server, Arc::new(JwtTokens(OWA_SCOPES)));
@@ -637,7 +718,10 @@ async fn attendance_without_reports_and_when_forbidden() {
     .await
     .expect_err("403");
     let msg = e.user_message();
-    assert!(msg.contains("carries OnlineMeetingArtifact.Read.All"), "{msg}");
+    assert!(
+        msg.contains("carries OnlineMeetingArtifact.Read.All"),
+        "{msg}"
+    );
     assert!(msg.contains("organizer"), "{msg}");
 }
 
@@ -675,7 +759,10 @@ async fn chats_page_filter_and_shape() {
     Mock::given(method("GET"))
         .and(path("/graph/me/chats"))
         .and(query_param("$expand", "members,lastMessagePreview"))
-        .and(query_param("$orderby", "lastMessagePreview/createdDateTime desc"))
+        .and(query_param(
+            "$orderby",
+            "lastMessagePreview/createdDateTime desc",
+        ))
         .respond_with(move |_: &Request| {
             let value: Vec<Value> = (0..50)
                 .map(|i| match i % 3 {
@@ -684,22 +771,33 @@ async fn chats_page_filter_and_shape() {
                     _ => chat(i, "oneOnOne", None),
                 })
                 .collect();
-            ResponseTemplate::new(200).set_body_json(json!({"value": value, "@odata.nextLink": next.clone()}))
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"value": value, "@odata.nextLink": next.clone()}))
         })
         .mount(&server)
         .await;
     Mock::given(method("GET"))
         .and(path("/graph/me/chats"))
         .and(query_param("$skiptoken", "p2"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value": [chat(99, "meeting", Some("Q3 planning"))]})))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"value": [chat(99, "meeting", Some("Q3 planning"))]})),
+        )
         .with_priority(1)
         .mount(&server)
         .await;
     let c = client(&server, Arc::new(Tokens::default()));
 
-    let out = teams::chats(&c, ChatsArgs { top: Some(5), chat_type: None, query: None })
-        .await
-        .expect("chats");
+    let out = teams::chats(
+        &c,
+        ChatsArgs {
+            top: Some(5),
+            chat_type: None,
+            query: None,
+        },
+    )
+    .await
+    .expect("chats");
     assert_eq!(out["count"], 5);
     assert_eq!(out["truncated"], true);
     assert!(out["hint"].as_str().unwrap().contains("top"));
@@ -710,7 +808,12 @@ async fn chats_page_filter_and_shape() {
     assert_eq!(first["members"]["count"], 2);
     assert_eq!(first["last_message"]["text"], "See you tomorrow");
     assert_eq!(first["last_message"]["from"], "Person 0");
-    assert!(first["web_url"].as_str().unwrap().starts_with("https://teams.microsoft.com/l/chat/"));
+    assert!(
+        first["web_url"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://teams.microsoft.com/l/chat/")
+    );
     assert_eq!(out["chats"][2]["kind"], "one_on_one");
     assert!(out["chats"][2].get("topic").is_none());
 
@@ -755,7 +858,10 @@ async fn chats_fall_back_without_members_and_explain_403() {
     Mock::given(method("GET"))
         .and(path("/graph/me/chats"))
         .and(query_param("$expand", "lastMessagePreview"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value": [chat(1, "group", Some("Engine team"))]})))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"value": [chat(1, "group", Some("Engine team"))]})),
+        )
         .expect(1)
         .mount(&server)
         .await;
@@ -770,7 +876,9 @@ async fn chats_fall_back_without_members_and_explain_403() {
         .mount(&server)
         .await;
     let c = client(&server, Arc::new(JwtTokens("User.Read People.Read")));
-    let e = teams::chats(&c, ChatsArgs::default()).await.expect_err("403");
+    let e = teams::chats(&c, ChatsArgs::default())
+        .await
+        .expect_err("403");
     let msg = e.user_message();
     assert!(msg.contains("Chat.ReadBasic"), "{msg}");
     assert!(msg.contains("does not carry it"), "{msg}");
@@ -876,7 +984,12 @@ async fn chat_messages_newest_n_in_reading_order_with_meeting_notices() {
     assert!(last.get("text").is_none());
     let transcript = &list[list.len() - 2];
     assert_eq!(transcript["event"]["kind"], "callTranscript");
-    assert!(transcript["event"]["note"].as_str().unwrap().contains("m365_meeting_transcripts"));
+    assert!(
+        transcript["event"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("m365_meeting_transcripts")
+    );
     assert_eq!(list[list.len() - 3]["from"], "Charles Babbage");
     assert_eq!(list[list.len() - 3]["text"], "message 0");
 }
@@ -905,7 +1018,11 @@ async fn chat_messages_404_and_403() {
     .await
     .expect_err("404");
     assert_eq!(e.status(), Some(404));
-    assert!(e.user_message().contains("m365_chats"), "{}", e.user_message());
+    assert!(
+        e.user_message().contains("m365_chats"),
+        "{}",
+        e.user_message()
+    );
     // A token that is not a readable JWT: the permission is still named.
     let e = teams::chat_messages(
         &c,
@@ -919,9 +1036,15 @@ async fn chat_messages_404_and_403() {
     let msg = e.user_message();
     assert!(msg.contains("Chat.Read"), "{msg}");
     assert!(msg.contains("most likely does not carry"), "{msg}");
-    let e = teams::chat_messages(&c, ChatMessagesArgs { chat_id: "  ".into(), top: None })
-        .await
-        .expect_err("empty");
+    let e = teams::chat_messages(
+        &c,
+        ChatMessagesArgs {
+            chat_id: "  ".into(),
+            top: None,
+        },
+    )
+    .await
+    .expect_err("empty");
     assert!(e.to_string().contains("chat_id"));
 }
 
@@ -957,7 +1080,9 @@ fn recording(id: &str, start: &str, entries: Option<Value>) -> Value {
         "DocumentLink": format!("https://contoso-my.sharepoint.com/personal/ada_contoso_com/Documents/Recordings/{id}.mp4"),
     });
     if let Some(e) = entries {
-        default["TranscriptJson"] = json!({"version": "1.0.0", "type": "Transcript", "entries": e}).to_string().into();
+        default["TranscriptJson"] = json!({"version": "1.0.0", "type": "Transcript", "entries": e})
+            .to_string()
+            .into();
     }
     json!({
         "Id": id,
@@ -979,16 +1104,34 @@ fn entries() -> Value {
 async fn mount_working_set(server: &MockServer, body: Value) {
     Mock::given(method("GET"))
         .and(path("/substrate/api/beta/me/WorkingSetFiles/"))
-        .and(query_param("$filter", format!("ItemProperties/Default/MeetingThreadId eq '{THREAD}'")))
+        .and(query_param(
+            "$filter",
+            format!("ItemProperties/Default/MeetingThreadId eq '{THREAD}'"),
+        ))
         .and(query_param("$orderby", "FileCreatedTime desc"))
         .respond_with(move |r: &Request| {
-            let prefer: Vec<&str> = r.headers.get_all("prefer").iter().filter_map(|v| v.to_str().ok()).collect();
+            let prefer: Vec<&str> = r
+                .headers
+                .get_all("prefer")
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .collect();
             assert!(
-                prefer.iter().any(|p| p.contains("exchange.behavior=\"SubstrateFiles\"")),
+                prefer
+                    .iter()
+                    .any(|p| p.contains("exchange.behavior=\"SubstrateFiles\"")),
                 "{prefer:?}"
             );
-            let select = r.url.query_pairs().find(|(k, _)| k == "$select").map(|(_, v)| v.into_owned()).unwrap_or_default();
-            assert!(select.contains("ItemProperties/Default/TranscriptJson"), "{select}");
+            let select = r
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "$select")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            assert!(
+                select.contains("ItemProperties/Default/TranscriptJson"),
+                "{select}"
+            );
             ResponseTemplate::new(200).set_body_json(body.clone())
         })
         .mount(server)
@@ -1012,7 +1155,9 @@ async fn teams_route_lists_and_reads_transcripts_by_chat_id() {
         meeting_id: None,
     };
 
-    let out = teams::meeting_transcripts(&c, by_chat()).await.expect("transcripts");
+    let out = teams::meeting_transcripts(&c, by_chat())
+        .await
+        .expect("transcripts");
     assert_eq!(out["source"], "teams");
     assert_eq!(out["count"], 1);
     let t = &out["transcripts"][0];
@@ -1022,7 +1167,9 @@ async fn teams_route_lists_and_reads_transcripts_by_chat_id() {
     assert!(t["link"].as_str().unwrap().ends_with("rec-old.mp4"));
     assert!(t["recording_start"].is_string());
 
-    let out = teams::meeting_recordings(&c, by_chat()).await.expect("recordings");
+    let out = teams::meeting_recordings(&c, by_chat())
+        .await
+        .expect("recordings");
     assert_eq!(out["count"], 2);
     assert_eq!(out["recordings"][0]["has_transcript"], false);
     assert_eq!(out["recordings"][1]["has_transcript"], true);
@@ -1038,7 +1185,9 @@ async fn teams_route_lists_and_reads_transcripts_by_chat_id() {
             },
         )
     };
-    let out = read(None, TranscriptFormat::Text).await.expect("newest transcript");
+    let out = read(None, TranscriptFormat::Text)
+        .await
+        .expect("newest transcript");
     assert_eq!(out["source"], "teams");
     assert_eq!(out["transcript_id"], "rec-old");
     assert_eq!(out["chat_id"], THREAD);
@@ -1047,11 +1196,24 @@ async fn teams_route_lists_and_reads_transcripts_by_chat_id() {
         "[00:00:00] Ada Lovelace: Welcome to Q3 planning.\n[00:00:04] Charles Babbage: First item is the engine budget."
     );
     assert_eq!(out["truncated"], false);
-    let out = read(Some("rec-old"), TranscriptFormat::Vtt).await.expect("vtt");
-    assert!(out["content"].as_str().unwrap().starts_with("WEBVTT\n\n00:00:00.500 --> 00:00:04.000\n<v Ada Lovelace>"));
-    let e = read(Some("rec-new"), TranscriptFormat::Text).await.expect_err("no transcript");
+    let out = read(Some("rec-old"), TranscriptFormat::Vtt)
+        .await
+        .expect("vtt");
+    assert!(
+        out["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("WEBVTT\n\n00:00:00.500 --> 00:00:04.000\n<v Ada Lovelace>")
+    );
+    let e = read(Some("rec-new"), TranscriptFormat::Text)
+        .await
+        .expect_err("no transcript");
     assert_eq!(e.status(), Some(404));
-    assert!(e.user_message().contains("m365_meeting_transcripts"), "{}", e.user_message());
+    assert!(
+        e.user_message().contains("m365_meeting_transcripts"),
+        "{}",
+        e.user_message()
+    );
 }
 
 #[tokio::test]
@@ -1086,14 +1248,21 @@ async fn teams_route_with_nothing_indexed_says_why() {
 async fn without_a_teams_token_the_tools_say_so_and_fall_back_to_graph() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path(format!("/graph/me/onlineMeetings/{MEETING}/transcripts")))
+        .and(path(format!(
+            "/graph/me/onlineMeetings/{MEETING}/transcripts"
+        )))
         .and(query_param("$top", "100"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value": [transcript("g1", "2026-05-04T09:00:00Z")]})))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"value": [transcript("g1", "2026-05-04T09:00:00Z")]})),
+        )
         .mount(&server)
         .await;
     Mock::given(method("GET"))
         .and(path("/graph/me/onlineMeetings/locked/transcripts"))
-        .respond_with(forbidden("Insufficient privileges to complete the operation."))
+        .respond_with(forbidden(
+            "Insufficient privileges to complete the operation.",
+        ))
         .mount(&server)
         .await;
     let c = teams_client(&server, Arc::new(NoTeams(OWA_SCOPES)));
@@ -1140,7 +1309,14 @@ async fn without_a_teams_token_the_tools_say_so_and_fall_back_to_graph() {
         .await
         .expect_err("no ids");
     assert!(e.to_string().contains("chat_id"), "{e}");
-    assert!(server.received_requests().await.unwrap_or_default().iter().all(|r| !r.url.path().contains("substrate")));
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .all(|r| !r.url.path().contains("substrate"))
+    );
 }
 
 #[tokio::test]
@@ -1171,7 +1347,9 @@ async fn lookup_falls_back_to_the_chat_id_when_graph_refuses() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/graph/me/onlineMeetings"))
-        .respond_with(forbidden("Insufficient privileges to complete the operation."))
+        .respond_with(forbidden(
+            "Insufficient privileges to complete the operation.",
+        ))
         .mount(&server)
         .await;
     let c = client(&server, Arc::new(Tokens::default()));

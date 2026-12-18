@@ -5,8 +5,15 @@ use formats::FmtError;
 
 #[derive(Debug, Clone)]
 pub enum Node {
-    List { items: Vec<Node>, span: (usize, usize) },
-    Atom { text: String, quoted: bool, span: (usize, usize) },
+    List {
+        items: Vec<Node>,
+        span: (usize, usize),
+    },
+    Atom {
+        text: String,
+        quoted: bool,
+        span: (usize, usize),
+    },
 }
 
 impl Node {
@@ -70,7 +77,11 @@ impl Node {
     /// Whether a bare flag atom (e.g. `hide`, `power`, `locked`) is a direct child, or `(flag yes)` is present.
     pub fn flag(&self, name: &str) -> bool {
         self.items().iter().skip(1).any(|n| match n {
-            Node::Atom { text, quoted: false, .. } => text == name,
+            Node::Atom {
+                text,
+                quoted: false,
+                ..
+            } => text == name,
             Node::List { .. } => n.is(name) && n.str_at(1).is_none_or(|v| v == "yes"),
             _ => false,
         })
@@ -90,7 +101,9 @@ impl Node {
 
     /// `(property "Key" "Value" ...)` lookups.
     pub fn property(&self, key: &str) -> Option<&str> {
-        self.all("property").find(|p| p.str_at(1) == Some(key)).and_then(|p| p.str_at(2))
+        self.all("property")
+            .find(|p| p.str_at(1) == Some(key))
+            .and_then(|p| p.str_at(2))
     }
 }
 
@@ -109,8 +122,13 @@ pub fn parse(src: &str) -> Result<Node, FmtError> {
                 i += 1;
             }
             b')' => {
-                let (items, start) = stack.pop().ok_or_else(|| FmtError::Parse(format!("unbalanced ')' at byte {i}")))?;
-                let node = Node::List { items, span: (start, i + 1) };
+                let (items, start) = stack
+                    .pop()
+                    .ok_or_else(|| FmtError::Parse(format!("unbalanced ')' at byte {i}")))?;
+                let node = Node::List {
+                    items,
+                    span: (start, i + 1),
+                };
                 i += 1;
                 match stack.last_mut() {
                     Some((parent, _)) => parent.push(node),
@@ -128,7 +146,9 @@ pub fn parse(src: &str) -> Result<Node, FmtError> {
                 let mut seg = i;
                 loop {
                     if i >= b.len() {
-                        return Err(FmtError::Parse(format!("unterminated string at byte {start}")));
+                        return Err(FmtError::Parse(format!(
+                            "unterminated string at byte {start}"
+                        )));
                     }
                     match b[i] {
                         b'"' => break,
@@ -150,7 +170,11 @@ pub fn parse(src: &str) -> Result<Node, FmtError> {
                 }
                 s.push_str(&src[seg..i]);
                 i += 1;
-                let node = Node::Atom { text: s, quoted: true, span: (start, i) };
+                let node = Node::Atom {
+                    text: s,
+                    quoted: true,
+                    span: (start, i),
+                };
                 match stack.last_mut() {
                     Some((parent, _)) => parent.push(node),
                     None => return Err(FmtError::Parse("string outside a list".into())),
@@ -158,19 +182,31 @@ pub fn parse(src: &str) -> Result<Node, FmtError> {
             }
             _ => {
                 let start = i;
-                while i < b.len() && !matches!(b[i], b' ' | b'\t' | b'\r' | b'\n' | b'(' | b')' | b'"') {
+                while i < b.len()
+                    && !matches!(b[i], b' ' | b'\t' | b'\r' | b'\n' | b'(' | b')' | b'"')
+                {
                     i += 1;
                 }
-                let node = Node::Atom { text: src[start..i].to_string(), quoted: false, span: (start, i) };
+                let node = Node::Atom {
+                    text: src[start..i].to_string(),
+                    quoted: false,
+                    span: (start, i),
+                };
                 match stack.last_mut() {
                     Some((parent, _)) => parent.push(node),
-                    None => return Err(FmtError::Parse(format!("atom outside a list at byte {start}"))),
+                    None => {
+                        return Err(FmtError::Parse(format!(
+                            "atom outside a list at byte {start}"
+                        )))
+                    }
                 }
             }
         }
     }
     if !stack.is_empty() {
-        return Err(FmtError::Parse("unexpected end of file: unclosed '('".into()));
+        return Err(FmtError::Parse(
+            "unexpected end of file: unclosed '('".into(),
+        ));
     }
     root.ok_or_else(|| FmtError::Parse("empty file".into()))
 }

@@ -35,9 +35,18 @@ async fn family<E: WireEvent + DeserializeOwned>(
         assert_eq!(
             frame.policy,
             EventPolicy {
-                session: expected.get("session").and_then(Value::as_str).map(str::to_owned),
-                parent: expected.get("parent").and_then(Value::as_str).map(str::to_owned),
-                child: expected.get("child").and_then(Value::as_str).map(str::to_owned),
+                session: expected
+                    .get("session")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                parent: expected
+                    .get("parent")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                child: expected
+                    .get("child")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
                 ..EventPolicy::default()
             },
             "{topic}[{i}]"

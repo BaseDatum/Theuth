@@ -3,8 +3,8 @@
 //! section that does not fit continues on "(cont.)" slides.
 
 use ppt_rs::generator::{
-    AutoFit, BulletPoint, BulletStyle, BulletTextFormat, Image, SlideContent,
-    SlideLayout, Table, TableCell, TableRow, create_pptx_with_content,
+    AutoFit, BulletPoint, BulletStyle, BulletTextFormat, Image, SlideContent, SlideLayout, Table,
+    TableCell, TableRow, create_pptx_with_content,
 };
 
 use crate::Asset;
@@ -74,7 +74,11 @@ fn sections(doc_title: &str, blocks: &[Block], assets: &[Asset<'_>]) -> Vec<Sect
             }
             let t = plain(inlines).trim().to_owned();
             cur = Section {
-                title: if t.is_empty() { doc_title.to_owned() } else { t },
+                title: if t.is_empty() {
+                    doc_title.to_owned()
+                } else {
+                    t
+                },
                 chunks: Vec::new(),
             };
             continue;
@@ -165,7 +169,9 @@ fn para(
     let mut pictures = Vec::new();
     for i in inlines {
         match i {
-            Inline::Text { text: t, style: s, .. } => {
+            Inline::Text {
+                text: t, style: s, ..
+            } => {
                 bold_all &= s.bold || t.trim().is_empty();
                 text.push_str(t);
             }
@@ -266,7 +272,9 @@ fn section_slides(s: Section) -> Vec<SlideContent> {
                         slide.bullets.push(
                             BulletPoint::new(l)
                                 .with_style(BulletStyle::None)
-                                .with_format(BulletTextFormat::new().font_family(MONO).font_size(14)),
+                                .with_format(
+                                    BulletTextFormat::new().font_family(MONO).font_size(14),
+                                ),
                         );
                     }
                     slides.push(slide);

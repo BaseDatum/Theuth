@@ -845,8 +845,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs a local Stalwart: see tests/live/README.md"]
     async fn inbound_live_send_then_event_publishes() {
-        let upstream = std::env::var("MAIL_LIVE_JMAP_URL")
-            .unwrap_or_else(|_| "http://127.0.0.1:18481".into());
+        let upstream =
+            std::env::var("MAIL_LIVE_JMAP_URL").unwrap_or_else(|_| "http://127.0.0.1:18481".into());
         let url = live_proxy(upstream).await;
         let jmap_account = |name: &str| -> AccountConfig {
             serde_yaml::from_str(&format!(

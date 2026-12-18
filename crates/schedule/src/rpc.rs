@@ -75,7 +75,6 @@ pub trait RoutinesApi {
 
 #[async_trait]
 impl RoutinesApiServer for Server {
-
     async fn set_schedule_run_timeout(&self, seconds: u64) -> RpcResult<()> {
         send(&schedule()?, schedule::SetRunTimeout { seconds }).await
     }

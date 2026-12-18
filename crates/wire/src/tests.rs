@@ -401,10 +401,23 @@ async fn late_declarations_are_rejected_after_freeze_without_resetting_existing_
     let rt = runtime();
     rt.register_wire_event::<Local<0>>().await.unwrap();
     rt.freeze_wire().await.unwrap();
-    assert!(rt.register_wire_event::<Local<1>>().await.unwrap_err().to_string().contains("frozen"));
-    assert!(rt.register_wire_source::<Carrier, _>(|_| Ok(None)).await.is_err());
+    assert!(
+        rt.register_wire_event::<Local<1>>()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("frozen")
+    );
+    assert!(
+        rt.register_wire_source::<Carrier, _>(|_| Ok(None))
+            .await
+            .is_err()
+    );
     rt.register_wire_event::<Local<0>>().await.unwrap();
-    assert_eq!(rt.wire_schema().iter().map(|d| d.topic).collect::<Vec<_>>(), ["test.a"]);
+    assert_eq!(
+        rt.wire_schema().iter().map(|d| d.topic).collect::<Vec<_>>(),
+        ["test.a"]
+    );
 }
 
 /// A tagged enum with the 216 exposure consts, for `external_view`.
@@ -412,9 +425,17 @@ async fn late_declarations_are_rejected_after_freeze_without_resetting_existing_
 #[derive(Clone, Serialize, JsonSchema)]
 #[serde(tag = "type")]
 enum Exposed {
-    Kept { owner: String },
-    Secret { key: String },
-    Linked { number: String, device: String, alternatives: Vec<Value> },
+    Kept {
+        owner: String,
+    },
+    Secret {
+        key: String,
+    },
+    Linked {
+        number: String,
+        device: String,
+        alternatives: Vec<Value>,
+    },
 }
 
 impl WireEvent for Exposed {
@@ -453,14 +474,21 @@ impl WireEvent for Viewed {
 }
 
 fn frame(descriptor: Option<EventDescriptor>, event: Value) -> WireFrame {
-    WireFrame { descriptor: descriptor.map(Arc::new), policy: EventPolicy::legacy_fields(&event), event }
+    WireFrame {
+        descriptor: descriptor.map(Arc::new),
+        policy: EventPolicy::legacy_fields(&event),
+        event,
+    }
 }
 
 #[test]
 fn external_view_none_without_descriptor() {
     let legacy = frame(None, json!({"type": "Kept", "owner": "sky"}));
     assert!(legacy.external_view().is_none());
-    let private = frame(Some(EventDescriptor::of::<Hidden>()), json!({"type": "Hidden"}));
+    let private = frame(
+        Some(EventDescriptor::of::<Hidden>()),
+        json!({"type": "Hidden"}),
+    );
     assert!(private.external_view().is_none());
 }
 
@@ -469,7 +497,11 @@ fn drop_and_strip_apply() {
     let descriptor = || Some(EventDescriptor::of::<Exposed>());
     let kept = frame(descriptor(), json!({"type": "Kept", "owner": "sky"}));
     assert!(matches!(kept.external_view(), Some(Cow::Borrowed(v)) if *v == kept.event));
-    assert!(frame(descriptor(), json!({"type": "Secret", "key": "k"})).external_view().is_none());
+    assert!(
+        frame(descriptor(), json!({"type": "Secret", "key": "k"}))
+            .external_view()
+            .is_none()
+    );
     let linked = frame(
         descriptor(),
         json!({"type": "Linked", "number": "+4100", "device": "d",
@@ -482,8 +514,18 @@ fn drop_and_strip_apply() {
     // The frame itself is untouched: owner clients still see everything.
     assert_eq!(linked.event["number"], "+4100");
     let viewed = || Some(EventDescriptor::of::<Viewed>());
-    assert!(frame(viewed(), json!({"drop": true})).external_view().is_none());
-    assert_eq!(frame(viewed(), json!({"drop": false})).external_view().unwrap().into_owned(), json!({"drop": false}));
+    assert!(
+        frame(viewed(), json!({"drop": true}))
+            .external_view()
+            .is_none()
+    );
+    assert_eq!(
+        frame(viewed(), json!({"drop": false}))
+            .external_view()
+            .unwrap()
+            .into_owned(),
+        json!({"drop": false})
+    );
 }
 
 #[tokio::test]

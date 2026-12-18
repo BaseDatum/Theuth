@@ -1143,13 +1143,13 @@ impl Agents {
         }) {
             return;
         }
-        self.pause_all_held_persisted.retain(|h| {
-            !matches!(h, PersistedHeld::ParkedChild { child: c, .. } if *c == child)
-        });
-        self.pause_all_held_persisted.push(PersistedHeld::ParkedChild {
-            session: target,
-            child,
-        });
+        self.pause_all_held_persisted
+            .retain(|h| !matches!(h, PersistedHeld::ParkedChild { child: c, .. } if *c == child));
+        self.pause_all_held_persisted
+            .push(PersistedHeld::ParkedChild {
+                session: target,
+                child,
+            });
         self.persist_pause_all_held();
     }
 

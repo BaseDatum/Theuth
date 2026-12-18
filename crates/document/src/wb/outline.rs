@@ -195,12 +195,8 @@ fn extras(c: &Card) -> Vec<String> {
             section,
             snapshot_id,
         } => {
-            let clean = |s: &str| -> String {
-                s.chars()
-                    .filter(|c| !c.is_control())
-                    .take(64)
-                    .collect()
-            };
+            let clean =
+                |s: &str| -> String { s.chars().filter(|c| !c.is_control()).take(64).collect() };
             let mut v = vec![format!("deck {}", clean(deck))];
             if let Some(s) = section {
                 let s = clean(s);
@@ -496,12 +492,8 @@ pub fn source_summary(c: &Card) -> (String, Option<String>) {
             section,
             snapshot_id,
         } => {
-            let clean = |s: &str| -> String {
-                s.chars()
-                    .filter(|c| !c.is_control())
-                    .take(64)
-                    .collect()
-            };
+            let clean =
+                |s: &str| -> String { s.chars().filter(|c| !c.is_control()).take(64).collect() };
             let deck = clean(deck);
             let mut detail = format!("live Deck {deck}");
             if let Some(s) = section {

@@ -1,10 +1,10 @@
 //! Knowledge actor lookup for RPC method owners.
 
+use crate::{KNOWLEDGE_ACTOR, KnowledgeActor};
 use jsonrpsee::core::RpcResult;
 use jsonrpsee::types::ErrorObjectOwned;
 use kameo::actor::ActorRef;
-use crate::{KNOWLEDGE_ACTOR, KnowledgeActor};
-use rpc_core::{lookup, NOT_RUNNING};
+use rpc_core::{NOT_RUNNING, lookup};
 
 /// The knowledge actor; `knowledge.enabled: false` means it was never
 /// spawned (12 §9.3).

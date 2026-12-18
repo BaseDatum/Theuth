@@ -26,14 +26,14 @@ pub mod guest;
 pub mod k8s;
 pub mod record;
 pub mod release;
+/// Sandbox RPC server and client traits.
+pub mod rpc;
+pub mod rpc_support;
 pub mod ssh;
 pub mod takeover;
 pub mod tools;
 pub mod types;
 pub mod vm;
-pub mod rpc_support;
-/// Sandbox RPC server and client traits.
-pub mod rpc;
 pub use rpc::rpc_module;
 
 use std::path::PathBuf;
@@ -678,7 +678,10 @@ mod tests {
 
         let all_fail = DetectMock::new(fail.clone(), fail.clone(), fail);
         let err = detect(&all_fail, &h).await.unwrap_err();
-        assert!(format!("{err:#}").contains("exit status 1: not found"), "{err:#}");
+        assert!(
+            format!("{err:#}").contains("exit status 1: not found"),
+            "{err:#}"
+        );
     }
 
     #[tokio::test]

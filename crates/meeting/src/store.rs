@@ -737,7 +737,9 @@ fn append_project_scope(
                     .collect::<Vec<_>>()
                     .join(", ");
                 if include_unfiled {
-                    sql.push_str(&format!(" AND ({col} IN ({placeholders}) OR {col} IS NULL)"));
+                    sql.push_str(&format!(
+                        " AND ({col} IN ({placeholders}) OR {col} IS NULL)"
+                    ));
                 } else {
                     sql.push_str(&format!(" AND {col} IN ({placeholders})"));
                 }
@@ -1104,7 +1106,10 @@ mod tests {
         };
         let rows = store.list_scoped(2, &with_arch).await.unwrap();
         assert_eq!(rows.len(), 2);
-        assert!(rows.iter().all(|r| r.project.as_deref() == Some("FrozenM11")));
+        assert!(
+            rows.iter()
+                .all(|r| r.project.as_deref() == Some("FrozenM11"))
+        );
 
         tools::project_gate::set_archived_projects(Vec::<String>::new());
     }

@@ -1,11 +1,14 @@
 use crate as decision;
 use jsonrpsee::core::RpcResult;
-use rpc_core::{ask, Server};
+use rpc_core::{Server, ask};
 
 /// Decision mode operations shared by dreams and meetings.
 pub trait RpcDecisionExt {
     /// Current mode and checkpoint availability.
-    fn decision_mode<'a>(&'a self, prefix: String) -> impl std::future::Future<Output = RpcResult<decision::ModeInfo>> + Send + 'a;
+    fn decision_mode<'a>(
+        &'a self,
+        prefix: String,
+    ) -> impl std::future::Future<Output = RpcResult<decision::ModeInfo>> + Send + 'a;
     /// Persist and apply a family mode.
     fn set_decision_mode<'a>(
         &'a self,
@@ -27,5 +30,4 @@ impl RpcDecisionExt for Server {
         ask::<decision::Engine, _>(decision::DECISION_ACTOR, decision::SetMode { prefix, mode })
             .await
     }
-
 }

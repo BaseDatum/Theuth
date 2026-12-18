@@ -2,9 +2,11 @@
 //! network share, tracker machine id and extra data blocks. Nothing is resolved or launched.
 
 use crate::util;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-pub const MAGIC: [u8; 20] = [0x4c, 0, 0, 0, 0x01, 0x14, 0x02, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+pub const MAGIC: [u8; 20] = [
+    0x4c, 0, 0, 0, 0x01, 0x14, 0x02, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46,
+];
 
 struct R<'a> {
     b: &'a [u8],
@@ -50,7 +52,13 @@ fn cstr(b: &[u8], at: usize) -> Option<String> {
 
 fn wstr(b: &[u8], at: usize) -> Option<String> {
     let s = b.get(at..)?;
-    let units: Vec<u16> = s.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect();
+    let units: Vec<u16> = s
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|u| *u != 0)
+        .collect();
     Some(String::from_utf16_lossy(&units))
 }
 
@@ -96,11 +104,23 @@ fn link_info(b: &[u8]) -> Value {
             let dt = u32_at(vb, 4).unwrap_or(0);
             let serial = u32_at(vb, 8).unwrap_or(0);
             let lo = u32_at(vb, 12).unwrap_or(0) as usize;
-            let label = if lo == 0x14 { u32_at(vb, 16).and_then(|w| wstr(vb, w as usize)) } else { cstr(vb, lo) };
+            let label = if lo == 0x14 {
+                u32_at(vb, 16).and_then(|w| wstr(vb, w as usize))
+            } else {
+                cstr(vb, lo)
+            };
             v["volume"] = json!({"drive_type": drive_type(dt), "serial": format!("{:04X}-{:04X}", serial >> 16, serial & 0xffff), "label": label});
         }
-        let mut base = if unicode && off(0x1c) != 0 { wstr(b, off(0x1c)) } else { cstr(b, off(16)) };
-        let suffix = if unicode && off(0x20) != 0 { wstr(b, off(0x20)) } else { cstr(b, off(24)) };
+        let mut base = if unicode && off(0x1c) != 0 {
+            wstr(b, off(0x1c))
+        } else {
+            cstr(b, off(16))
+        };
+        let suffix = if unicode && off(0x20) != 0 {
+            wstr(b, off(0x20))
+        } else {
+            cstr(b, off(24))
+        };
         if let (Some(bp), Some(sf)) = (&mut base, &suffix) {
             bp.push_str(sf);
         }
@@ -163,7 +183,11 @@ pub fn describe(b: &[u8]) -> Result<Value, String> {
     let mut r = R { b, pos: 20 };
     let flags = r.u32().unwrap_or(0);
     let attrs = r.u32().unwrap_or(0);
-    let (ct, at, wt) = (r.u64().unwrap_or(0), r.u64().unwrap_or(0), r.u64().unwrap_or(0));
+    let (ct, at, wt) = (
+        r.u64().unwrap_or(0),
+        r.u64().unwrap_or(0),
+        r.u64().unwrap_or(0),
+    );
     let size = r.u32().unwrap_or(0);
     let icon_index = r.u32().unwrap_or(0) as i32;
     let show = r.u32().unwrap_or(0);
@@ -188,12 +212,19 @@ pub fn describe(b: &[u8]) -> Result<Value, String> {
                 s.push_str(n);
             }
         }
-        s.push(if key.is_ascii_alphanumeric() { key as char } else { '?' });
+        s.push(if key.is_ascii_alphanumeric() {
+            key as char
+        } else {
+            '?'
+        });
         v["hotkey"] = s.into();
     }
     let mut pos = 0x4c;
     if flags & 0x1 != 0 {
-        let n = b.get(pos..pos + 2).map(|s| usize::from(u16::from_le_bytes([s[0], s[1]]))).ok_or("truncated IDList")?;
+        let n = b
+            .get(pos..pos + 2)
+            .map(|s| usize::from(u16::from_le_bytes([s[0], s[1]])))
+            .ok_or("truncated IDList")?;
         let mut items = 0;
         let mut p = pos + 2;
         while p + 2 <= pos + 2 + n {
@@ -215,23 +246,43 @@ pub fn describe(b: &[u8]) -> Result<Value, String> {
         if let Some(p) = info.get("local_base_path").and_then(Value::as_str) {
             v["target"] = p.into();
         } else if let Some(s) = info.pointer("/network/share").and_then(Value::as_str) {
-            let suffix = info.get("common_path_suffix").and_then(Value::as_str).unwrap_or("");
+            let suffix = info
+                .get("common_path_suffix")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             v["target"] = format!("{s}\\{suffix}").into();
         }
         v["link_info"] = info;
         pos += n;
     }
     let unicode = flags & 0x80 != 0;
-    for (bit, key) in [(0x4, "name"), (0x8, "relative_path"), (0x10, "working_dir"), (0x20, "arguments"), (0x40, "icon_location")] {
+    for (bit, key) in [
+        (0x4, "name"),
+        (0x8, "relative_path"),
+        (0x10, "working_dir"),
+        (0x20, "arguments"),
+        (0x40, "icon_location"),
+    ] {
         if flags & bit == 0 {
             continue;
         }
-        let n = b.get(pos..pos + 2).map(|s| usize::from(u16::from_le_bytes([s[0], s[1]]))).ok_or("truncated StringData")?;
+        let n = b
+            .get(pos..pos + 2)
+            .map(|s| usize::from(u16::from_le_bytes([s[0], s[1]])))
+            .ok_or("truncated StringData")?;
         pos += 2;
         let bytes = if unicode { n * 2 } else { n };
-        let s = b.get(pos..pos + bytes).ok_or("StringData runs past the end")?;
+        let s = b
+            .get(pos..pos + bytes)
+            .ok_or("StringData runs past the end")?;
         v[key] = if unicode {
-            String::from_utf16_lossy(&s.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())
+            String::from_utf16_lossy(
+                &s.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect::<Vec<_>>(),
+            )
         } else {
             s.iter().map(|&c| c as char).collect()
         }
@@ -244,7 +295,9 @@ pub fn describe(b: &[u8]) -> Result<Value, String> {
         if sz < 8 || blocks.len() >= 64 {
             break;
         }
-        let Some(blk) = b.get(pos..pos + sz) else { break };
+        let Some(blk) = b.get(pos..pos + sz) else {
+            break;
+        };
         let sig = u32_at(blk, 4).unwrap_or(0);
         let mut e = json!({"block": block_name(sig), "bytes": sz});
         match sig {

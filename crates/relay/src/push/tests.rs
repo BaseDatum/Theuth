@@ -173,7 +173,8 @@ fn droplet_empty_env_defaults_start_cleanly() {
         push_serve: ServeMode::Open,
         ..Default::default()
     };
-    let push_prod = Push::from_config(cfg_with_prod).expect("prod key + absent sandbox key must boot cleanly");
+    let push_prod =
+        Push::from_config(cfg_with_prod).expect("prod key + absent sandbox key must boot cleanly");
     assert!(push_prod.can_push());
 }
 
@@ -187,7 +188,10 @@ fn proxy_hops_client_ip_resolution() {
     );
 
     // hops = 0 -> always TCP peer
-    assert_eq!(client_ip(&h, peer, 0), IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)));
+    assert_eq!(
+        client_ip(&h, peer, 0),
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))
+    );
     // hops = 1 -> rightmost valid IP
     assert_eq!(
         client_ip(&h, peer, 1),
@@ -204,11 +208,17 @@ fn proxy_hops_client_ip_resolution() {
         IpAddr::V4(Ipv4Addr::new(198, 51, 100, 9))
     );
     // hops = 4 -> fewer than 4 valid IPs -> fallback to peer
-    assert_eq!(client_ip(&h, peer, 4), IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)));
+    assert_eq!(
+        client_ip(&h, peer, 4),
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))
+    );
 
     // Multiple XFF headers with garbage entry
     let mut h2 = HeaderMap::new();
-    h2.append("x-forwarded-for", HeaderValue::from_static("spoofed, garbage"));
+    h2.append(
+        "x-forwarded-for",
+        HeaderValue::from_static("spoofed, garbage"),
+    );
     h2.append("x-forwarded-for", HeaderValue::from_static("203.0.113.77"));
     assert_eq!(
         client_ip(&h2, peer, 1),
@@ -404,7 +414,9 @@ async fn push_v1_discovery_validation_auth_clock_and_policy() {
         "push_upstream_ok",
     ] {
         assert!(
-            metrics_text.lines().any(|l| l.starts_with(&format!("{name} "))),
+            metrics_text
+                .lines()
+                .any(|l| l.starts_with(&format!("{name} "))),
             "missing metric {name} in:\n{metrics_text}"
         );
     }
@@ -596,7 +608,9 @@ async fn uplink_caps_old_peer_and_two_relay_chaining_with_push_gone() {
     .await;
 
     // Discovery probe sets push_upstream_ok = 1
-    edge_relay.push.spawn_background(edge_relay.shutdown.clone());
+    edge_relay
+        .push
+        .spawn_background(edge_relay.shutdown.clone());
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(edge_relay.push.upstream_ok(), 1);
 
@@ -612,7 +626,8 @@ async fn uplink_caps_old_peer_and_two_relay_chaining_with_push_gone() {
     let keys_new = snow::Builder::new(NOISE.parse().unwrap())
         .generate_keypair()
         .unwrap();
-    let (mut ws_new, relay_caps) = connect_uplink(edge_addr, &keys_new, &[frame::CAP_PUSH_GONE]).await;
+    let (mut ws_new, relay_caps) =
+        connect_uplink(edge_addr, &keys_new, &[frame::CAP_PUSH_GONE]).await;
     assert_eq!(relay_caps, frame::CAP_PUSH);
 
     // Send valid 0x05 PUSH frame -> forwarded Edge -> Main -> APNs (200) -> 204
@@ -622,17 +637,36 @@ async fn uplink_caps_old_peer_and_two_relay_chaining_with_push_gone() {
     payload.extend_from_slice(&tag1);
     payload.extend_from_slice(&raw_ok);
     ws_new
-        .send(WsMessage::Binary(frame::encode_uplink(frame::PUSH, 0, &payload)))
+        .send(WsMessage::Binary(frame::encode_uplink(
+            frame::PUSH,
+            0,
+            &payload,
+        )))
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(150)).await;
-    assert_eq!(edge_relay.metrics.push.frames.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert_eq!(
-        edge_relay.metrics.push.forwarded.load(std::sync::atomic::Ordering::Relaxed),
+        edge_relay
+            .metrics
+            .push
+            .frames
+            .load(std::sync::atomic::Ordering::Relaxed),
         1
     );
     assert_eq!(
-        main_relay.metrics.push.sent_apns.load(std::sync::atomic::Ordering::Relaxed),
+        edge_relay
+            .metrics
+            .push
+            .forwarded
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    assert_eq!(
+        main_relay
+            .metrics
+            .push
+            .sent_apns
+            .load(std::sync::atomic::Ordering::Relaxed),
         1
     );
 
@@ -640,23 +674,38 @@ async fn uplink_caps_old_peer_and_two_relay_chaining_with_push_gone() {
     let mut bad_payload = tag1.to_vec();
     bad_payload.extend_from_slice(&[99, 1, 1]); // bad version
     ws_new
-        .send(WsMessage::Binary(frame::encode_uplink(frame::PUSH, 0, &bad_payload)))
+        .send(WsMessage::Binary(frame::encode_uplink(
+            frame::PUSH,
+            0,
+            &bad_payload,
+        )))
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
-        edge_relay.metrics.push.rejected.load(std::sync::atomic::Ordering::Relaxed),
+        edge_relay
+            .metrics
+            .push
+            .rejected
+            .load(std::sync::atomic::Ordering::Relaxed),
         1
     );
 
     // APNs returns 400 BadDeviceToken -> Main returns 410 bad_token -> Edge sends 0x06 PUSH_GONE reason=2!
-    *apns_state.lock().await = (StatusCode::BAD_REQUEST, r#"{"reason":"BadDeviceToken"}"#.into());
+    *apns_state.lock().await = (
+        StatusCode::BAD_REQUEST,
+        r#"{"reason":"BadDeviceToken"}"#.into(),
+    );
     let tag2 = *b"deadtok!";
     let (_, raw_bad) = apns_record(0x20);
     let mut payload2 = tag2.to_vec();
     payload2.extend_from_slice(&raw_bad);
     ws_new
-        .send(WsMessage::Binary(frame::encode_uplink(frame::PUSH, 0, &payload2)))
+        .send(WsMessage::Binary(frame::encode_uplink(
+            frame::PUSH,
+            0,
+            &payload2,
+        )))
         .await
         .unwrap();
 
@@ -677,7 +726,11 @@ async fn uplink_caps_old_peer_and_two_relay_chaining_with_push_gone() {
 
     // Non-zero conn on 0x05 PUSH closes uplink with 1002 PROTOCOL
     ws_new
-        .send(WsMessage::Binary(frame::encode_uplink(frame::PUSH, 7, &payload)))
+        .send(WsMessage::Binary(frame::encode_uplink(
+            frame::PUSH,
+            7,
+            &payload,
+        )))
         .await
         .unwrap();
     let closed = tokio::time::timeout(Duration::from_secs(2), ws_new.next())
@@ -694,7 +747,11 @@ async fn uplink_caps_old_peer_and_two_relay_chaining_with_push_gone() {
         .unwrap();
     let (mut ws_old, _) = connect_uplink(edge_addr, &keys_old, &[]).await;
     ws_old
-        .send(WsMessage::Binary(frame::encode_uplink(frame::PUSH, 0, &payload2)))
+        .send(WsMessage::Binary(frame::encode_uplink(
+            frame::PUSH,
+            0,
+            &payload2,
+        )))
         .await
         .unwrap();
     let no_msg = tokio::time::timeout(Duration::from_millis(200), ws_old.next()).await;
@@ -1027,7 +1084,10 @@ async fn widget_push_uplink_coalesce_budget_gone_and_http() {
         assert_eq!(g.requests[0].0, "5a".repeat(64));
         assert_eq!(g.requests[0].1, "widgets");
         assert_eq!(g.requests[0].2, "io.theuth.ios.push-type.widgets");
-        assert_eq!(g.requests[0].3, json!({ "aps": { "content-changed": true } }));
+        assert_eq!(
+            g.requests[0].3,
+            json!({ "aps": { "content-changed": true } })
+        );
     }
     assert_eq!(
         relay
@@ -1125,7 +1185,9 @@ async fn widget_push_uplink_coalesce_budget_gone_and_http() {
         "widget_mailbox_gets",
     ] {
         assert!(
-            metrics_text.lines().any(|l| l.starts_with(&format!("{name} "))),
+            metrics_text
+                .lines()
+                .any(|l| l.starts_with(&format!("{name} "))),
             "missing metric {name}"
         );
     }

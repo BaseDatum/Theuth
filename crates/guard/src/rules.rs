@@ -8,9 +8,8 @@ use std::fmt;
 use std::net::IpAddr;
 
 pub use access_rules::{
-    Fence, canonicalize_ip as canonical_ip, is_localhost_name, is_loopback_ip,
-    is_metadata_ip, is_private_ip as is_private_or_metadata_ip, normalize_host,
-    private_ip_range_label,
+    Fence, canonicalize_ip as canonical_ip, is_localhost_name, is_loopback_ip, is_metadata_ip,
+    is_private_ip as is_private_or_metadata_ip, normalize_host, private_ip_range_label,
 };
 use access_rules::{HostMatcher, ParsedHostRule, ParsedHostTarget};
 
@@ -264,7 +263,12 @@ impl HostRuleSet {
     ///   requires explicit CIDR / exact IP / exact `localhost` opt-in; requires a matching
     ///   positive rule (or every resolved IP matching an explicit CIDR/exact-IP allow rule).
     #[must_use]
-    pub fn evaluate_resolved(&self, host: &str, port: u16, resolved_ips: &[IpAddr]) -> HostEvalResult {
+    pub fn evaluate_resolved(
+        &self,
+        host: &str,
+        port: u16,
+        resolved_ips: &[IpAddr],
+    ) -> HostEvalResult {
         let norm = normalize_host(host);
         if norm.is_empty() {
             return HostEvalResult {
@@ -334,10 +338,7 @@ impl HostRuleSet {
         for &raw_ip in resolved_ips {
             let ip = canonical_ip(raw_ip);
             if let Some(range) = private_ip_range_label(ip) {
-                let explicit_ip_ok = self
-                    .allows
-                    .iter()
-                    .any(|r| r.explicitly_allows_ip(ip, port));
+                let explicit_ip_ok = self.allows.iter().any(|r| r.explicitly_allows_ip(ip, port));
                 let explicit_localhost_ok = host_is_localhost
                     && is_loopback_ip(ip)
                     && self
@@ -373,7 +374,11 @@ impl HostRuleSet {
         if !resolved_ips.is_empty() {
             let mut matched_cidr: Option<String> = None;
             let all_ips_explicitly_allowed = resolved_ips.iter().all(|&ip| {
-                if let Some(r) = self.allows.iter().find(|r| r.explicitly_allows_ip(ip, port)) {
+                if let Some(r) = self
+                    .allows
+                    .iter()
+                    .find(|r| r.explicitly_allows_ip(ip, port))
+                {
                     if matched_cidr.is_none() {
                         matched_cidr = Some(r.raw.clone());
                     }
@@ -679,7 +684,10 @@ mod tests {
 
         // `*.amazonaws.com:443` matches depth >= 1 on 443, not apex, not other port, not suffix spoof.
         assert!(set.evaluate_host("sts.amazonaws.com", 443).is_allowed());
-        assert!(set.evaluate_host("s3.us-east-1.amazonaws.com", 443).is_allowed());
+        assert!(
+            set.evaluate_host("s3.us-east-1.amazonaws.com", 443)
+                .is_allowed()
+        );
         assert!(!set.evaluate_host("amazonaws.com", 443).is_allowed());
         assert!(!set.evaluate_host("evil-amazonaws.com", 443).is_allowed());
         assert!(!set.evaluate_host("sts.amazonaws.com", 80).is_allowed());
@@ -694,7 +702,10 @@ mod tests {
 
         // Mid-label `*` matches exactly one label.
         assert!(set.evaluate_host("a.foo.datadoghq.com", 443).is_allowed());
-        assert!(!set.evaluate_host("a.foo.bar.datadoghq.com", 443).is_allowed());
+        assert!(
+            !set.evaluate_host("a.foo.bar.datadoghq.com", 443)
+                .is_allowed()
+        );
         assert!(!set.evaluate_host("a.datadoghq.com", 443).is_allowed());
 
         // Explicit private CIDR opts in 10.40.0.0/16 only.
@@ -723,14 +734,11 @@ mod tests {
 
     #[test]
     fn dns_rebinding_blocked_even_behind_wildcards_and_ipv4_mapped_v6() {
-        let set = HostRuleSet::parse_all(["*", "*.example.com:443", "api.example.com:443"]).unwrap();
+        let set =
+            HostRuleSet::parse_all(["*", "*.example.com:443", "api.example.com:443"]).unwrap();
 
         // Public IP allowed.
-        let ok = set.evaluate_resolved(
-            "api.example.com",
-            443,
-            &["93.184.216.34".parse().unwrap()],
-        );
+        let ok = set.evaluate_resolved("api.example.com", 443, &["93.184.216.34".parse().unwrap()]);
         assert!(ok.is_allowed());
 
         // Rebinding to IMDS denied.
@@ -743,11 +751,8 @@ mod tests {
         assert!(imds.reason.contains("private/metadata"));
 
         // Rebinding to loopback denied even for exact host rule (non-localhost).
-        let loopback = set.evaluate_resolved(
-            "api.example.com",
-            443,
-            &["127.0.0.1".parse().unwrap()],
-        );
+        let loopback =
+            set.evaluate_resolved("api.example.com", 443, &["127.0.0.1".parse().unwrap()]);
         assert!(!loopback.is_allowed());
 
         // Dual answer (one public + one private) denied.
@@ -837,7 +842,11 @@ mod tests {
         assert!(star.evaluate_host("100.63.255.255", 443).is_allowed());
         let ts_v4 = star.evaluate_host("100.64.0.1", 443);
         assert!(!ts_v4.is_allowed());
-        assert!(ts_v4.reason.contains("100.64.0.0/10"), "reason: {}", ts_v4.reason);
+        assert!(
+            ts_v4.reason.contains("100.64.0.0/10"),
+            "reason: {}",
+            ts_v4.reason
+        );
         assert!(!star.evaluate_host("100.127.255.254", 443).is_allowed());
         assert!(star.evaluate_host("100.128.0.1", 443).is_allowed());
 
@@ -851,22 +860,20 @@ mod tests {
         );
 
         // DNS rebinding to Tailscale IP is blocked under `*`.
-        let rebind = star.evaluate_resolved(
-            "node.ts.net",
-            443,
-            &["100.100.100.100".parse().unwrap()],
-        );
+        let rebind =
+            star.evaluate_resolved("node.ts.net", 443, &["100.100.100.100".parse().unwrap()]);
         assert!(!rebind.is_allowed());
         assert!(rebind.reason.contains("100.64.0.0/10"));
 
         // Explicit CIDR opt-in allows Tailscale range.
-        let explicit = HostRuleSet::parse_all([
-            "100.64.0.0/10:443",
-            "[fd7a:115c:a1e0::/48]:443",
-        ])
-        .unwrap();
+        let explicit =
+            HostRuleSet::parse_all(["100.64.0.0/10:443", "[fd7a:115c:a1e0::/48]:443"]).unwrap();
         assert!(explicit.evaluate_host("100.100.100.100", 443).is_allowed());
-        assert!(explicit.evaluate_host("fd7a:115c:a1e0::42", 443).is_allowed());
+        assert!(
+            explicit
+                .evaluate_host("fd7a:115c:a1e0::42", 443)
+                .is_allowed()
+        );
         assert!(!explicit.evaluate_host("100.100.100.100", 80).is_allowed());
     }
 
@@ -905,8 +912,14 @@ mod tests {
             port: 9000,
             loopback: true,
         }));
-        assert!(cand.hostnames.contains(&("db.example.com".to_string(), 5432)));
-        assert!(cand.hostnames.contains(&("rebind.example.com".to_string(), 5432)));
+        assert!(
+            cand.hostnames
+                .contains(&("db.example.com".to_string(), 5432))
+        );
+        assert!(
+            cand.hostnames
+                .contains(&("rebind.example.com".to_string(), 5432))
+        );
 
         // Resolve hostnames: public IP accepted, IMDS/Tailscale rejected!
         let compiled = set.compile_direct_allows(&[
@@ -955,7 +968,11 @@ mod tests {
         assert!(!std_set.evaluate_host("fd7a:115c:a1e0::1", 443).is_allowed());
         assert!(!std_set.evaluate_host("169.254.169.254", 80).is_allowed());
         assert!(!std_set.evaluate_host("fd00:ec2::254", 80).is_allowed());
-        assert!(!std_set.evaluate_host("blocked.example.com", 443).is_allowed());
+        assert!(
+            !std_set
+                .evaluate_host("blocked.example.com", 443)
+                .is_allowed()
+        );
         assert!(std_set.evaluate_host("10.40.0.5", 5432).is_allowed());
 
         // Relay targets include exact host:port and exact ip:port, never wildcards, CIDRs, or denied metadata.

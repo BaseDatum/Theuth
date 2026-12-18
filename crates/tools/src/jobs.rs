@@ -1014,11 +1014,7 @@ impl Log {
 #[cfg(all(test, not(target_os = "ios")))]
 impl Log {
     pub(crate) fn is_open(&self) -> bool {
-        self.file.is_some()
-            || self
-                .recorder
-                .as_ref()
-                .is_some_and(|r| r.has_open_files())
+        self.file.is_some() || self.recorder.as_ref().is_some_and(|r| r.has_open_files())
     }
 }
 
@@ -1426,7 +1422,8 @@ impl TerminalOwnership {
         if let Some(label) = name
             && !label.is_empty()
         {
-            self.names.insert((session, label.to_owned()), id.to_owned());
+            self.names
+                .insert((session, label.to_owned()), id.to_owned());
         }
         if envs.is_empty() {
             self.bound_envs.remove(id);
@@ -1946,24 +1943,22 @@ impl Message<Launch<StartShell>> for Jobs {
         // Recording initialization failure must never abort spawning (degrade cleanly to unrecorded).
         let mut recorder_failed = false;
         let recorder = if !quiet && self.history_config.enabled {
-            match crate::terminal_log::TerminalRecorder::create(
-                crate::terminal_log::RecorderInit {
-                    data_dir: self.rt.data_dir.clone(),
-                    kind: crate::terminal_history::TerminalKind::ShellJob,
-                    engine: engine.clone(),
-                    session_id: Some(m.session),
-                    job_id: Some(id.0.clone()),
-                    call_id: (!m.call_id.is_empty()).then(|| m.call_id.clone()),
-                    name: None,
-                    command: shown.clone(),
-                    cwd: cwd.to_string_lossy().into_owned(),
-                    started_ms,
-                    rows: None,
-                    cols: None,
-                    config: self.history_config.clone(),
-                    journal: Arc::clone(&self.journal),
-                },
-            ) {
+            match crate::terminal_log::TerminalRecorder::create(crate::terminal_log::RecorderInit {
+                data_dir: self.rt.data_dir.clone(),
+                kind: crate::terminal_history::TerminalKind::ShellJob,
+                engine: engine.clone(),
+                session_id: Some(m.session),
+                job_id: Some(id.0.clone()),
+                call_id: (!m.call_id.is_empty()).then(|| m.call_id.clone()),
+                name: None,
+                command: shown.clone(),
+                cwd: cwd.to_string_lossy().into_owned(),
+                started_ms,
+                rows: None,
+                cols: None,
+                config: self.history_config.clone(),
+                journal: Arc::clone(&self.journal),
+            }) {
                 Ok(rec) => {
                     // 234 §2.6: one initial Input event for ShellJob at raw_offset 0.
                     rec.record_input(
@@ -2006,10 +2001,7 @@ impl Message<Launch<StartShell>> for Jobs {
                         .map_err(|e| format!("{e:#}"))?;
                 (
                     file,
-                    ShellExec::Wrapped {
-                        child,
-                        policy_file,
-                    },
+                    ShellExec::Wrapped { child, policy_file },
                     out_r,
                     err_r,
                 )
@@ -2442,9 +2434,11 @@ impl Message<JobCounts> for Jobs {
                         if owner_session == id {
                             continue;
                         }
-                        for j in s.jobs.iter().filter(|j| {
-                            j.exit.is_none() && j.on_pty && !is_cell(j.name.as_deref())
-                        }) {
+                        for j in s
+                            .jobs
+                            .iter()
+                            .filter(|j| j.exit.is_none() && j.on_pty && !is_cell(j.name.as_deref()))
+                        {
                             if crate::pty::has_local_watcher(
                                 &j.watchers,
                                 id,
@@ -2524,9 +2518,11 @@ impl Message<JobWaitingDetails> for Jobs {
                         if owner_session == id {
                             continue;
                         }
-                        for j in s.jobs.iter().filter(|j| {
-                            j.exit.is_none() && j.on_pty && !is_cell(j.name.as_deref())
-                        }) {
+                        for j in s
+                            .jobs
+                            .iter()
+                            .filter(|j| j.exit.is_none() && j.on_pty && !is_cell(j.name.as_deref()))
+                        {
                             if crate::pty::has_local_watcher(
                                 &j.watchers,
                                 id,
@@ -3644,7 +3640,14 @@ async fn run(mut j: Run) {
             // taking them changes nothing a later `wait`/`jobs` builtin could see.
             let bg = std::mem::take(&mut shell.jobs_mut().jobs);
             drop(params); // closes our pipe writers so the drains can finish
-            (exit, shell_err, killed, origin, bg, Some((put_back, *shell)))
+            (
+                exit,
+                shell_err,
+                killed,
+                origin,
+                bg,
+                Some((put_back, *shell)),
+            )
         }
         ShellExec::Wrapped {
             mut child,

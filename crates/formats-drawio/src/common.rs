@@ -5,13 +5,30 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 pub fn stem(path: &Path) -> String {
-    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("diagram");
-    let name = name.split('.').next().filter(|s| !s.is_empty()).unwrap_or(name);
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("diagram");
+    let name = name
+        .split('.')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(name);
     slug(name)
 }
 
 pub fn slug(s: &str) -> String {
-    let s: String = s.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).take(60).collect();
+    let s: String = s
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(60)
+        .collect();
     if s.is_empty() { "page".into() } else { s }
 }
 
@@ -28,7 +45,12 @@ pub fn png_width(svg: &str, args: &Value) -> u32 {
     (natural * 4.0).clamp(200.0, 1600.0) as u32
 }
 
-pub fn write_rows_csv(ctx: &Ctx, stem: &str, headers: &[&str], rows: &[Vec<String>]) -> Result<Output, FmtError> {
+pub fn write_rows_csv(
+    ctx: &Ctx,
+    stem: &str,
+    headers: &[&str],
+    rows: &[Vec<String>],
+) -> Result<Output, FmtError> {
     let out = ctx.out_path(stem, "csv");
     let h: Vec<String> = headers.iter().map(|s| s.to_string()).collect();
     formats::table::write_csv(&h, rows, &out)?;
@@ -36,7 +58,13 @@ pub fn write_rows_csv(ctx: &Ctx, stem: &str, headers: &[&str], rows: &[Vec<Strin
 }
 
 /// Rows capped at ctx.max_rows; a JSON copy of all rows is written when capped.
-pub fn rows_result(ctx: &Ctx, stem: &str, mut summary: Value, mut rows: Vec<Value>, _args: &Value) -> OpResult {
+pub fn rows_result(
+    ctx: &Ctx,
+    stem: &str,
+    mut summary: Value,
+    mut rows: Vec<Value>,
+    _args: &Value,
+) -> OpResult {
     let total = rows.len();
     let truncated = total > ctx.max_rows;
     let mut outputs = vec![];
@@ -49,5 +77,9 @@ pub fn rows_result(ctx: &Ctx, stem: &str, mut summary: Value, mut rows: Vec<Valu
     }
     summary["count"] = json!(total);
     summary["rows"] = Value::Array(rows);
-    OpResult { summary, outputs, truncated }
+    OpResult {
+        summary,
+        outputs,
+        truncated,
+    }
 }

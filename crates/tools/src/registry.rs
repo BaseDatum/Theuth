@@ -63,8 +63,9 @@ pub struct EnvAllowPattern {
 
 static SESSION_ENV_PAUSED: std::sync::RwLock<Option<HashMap<SessionId, String>>> =
     std::sync::RwLock::new(None);
-static SESSION_ENV_ALLOW_PATTERNS: std::sync::RwLock<Option<HashMap<SessionId, Vec<EnvAllowPattern>>>> =
-    std::sync::RwLock::new(None);
+static SESSION_ENV_ALLOW_PATTERNS: std::sync::RwLock<
+    Option<HashMap<SessionId, Vec<EnvAllowPattern>>>,
+> = std::sync::RwLock::new(None);
 
 /// 232 §21.3: mark `session` as paused because active environment `env_name` was archived
 /// or deleted (`None` unpauses). While paused, `ToolRegistry` refuses EVERY tool call with
@@ -109,11 +110,15 @@ pub fn add_env_allow_pattern(
         return Err("environment name must not be empty".to_owned());
     }
     if tokenize_argv(&prefix).is_none_or(|t| t.is_empty()) {
-        return Err("allow pattern prefix must be a non-empty command prefix without shell chaining".to_owned());
+        return Err(
+            "allow pattern prefix must be a non-empty command prefix without shell chaining"
+                .to_owned(),
+        );
     }
     let clamped_ttl = ttl_secs.clamp(1, MAX_ENV_ALLOW_PATTERN_TTL_SECS);
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let expires_at_ms = now_ms.saturating_add(i64::try_from(clamped_ttl * 1000).unwrap_or(i64::MAX));
+    let expires_at_ms =
+        now_ms.saturating_add(i64::try_from(clamped_ttl * 1000).unwrap_or(i64::MAX));
     let pat = EnvAllowPattern {
         id: format!("ap-{}", uuid::Uuid::now_v7().simple()),
         env,
@@ -123,7 +128,10 @@ pub fn add_env_allow_pattern(
     let mut guard = SESSION_ENV_ALLOW_PATTERNS
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let list = guard.get_or_insert_with(HashMap::new).entry(session).or_default();
+    let list = guard
+        .get_or_insert_with(HashMap::new)
+        .entry(session)
+        .or_default();
     list.retain(|p| p.expires_at_ms > now_ms);
     list.push(pat.clone());
     Ok(pat)
@@ -199,9 +207,8 @@ pub fn clear_env_allow_patterns(session: SessionId) {
 
 /// 232 §17.4 L6: standalone commands that are ALWAYS destructive and may never be waived by an
 /// allow-pattern (in addition to `mkfs.*` prefixes and `mv` onto an existing destination).
-pub const DESTRUCTIVE_STANDALONE_VERBS: &[&str] = &[
-    "sudo", "rm", "rmdir", "dd", "mkfs", "shred", "truncate",
-];
+pub const DESTRUCTIVE_STANDALONE_VERBS: &[&str] =
+    &["sudo", "rm", "rmdir", "dd", "mkfs", "shred", "truncate"];
 
 /// 232 §17.4 L6: `<tool> <subcommand>` pairs that are ALWAYS destructive and may never be waived
 /// by an allow-pattern.
@@ -215,12 +222,8 @@ pub const DESTRUCTIVE_SUBCOMMAND_VERBS: &[(&str, &[&str])] = &[
 ];
 
 /// 232 §17.4 L6: AWS CLI operation prefixes that are ALWAYS destructive.
-pub const DESTRUCTIVE_AWS_OP_PREFIXES: &[&str] = &[
-    "delete-",
-    "terminate-",
-    "remove-",
-    "deregister-",
-];
+pub const DESTRUCTIVE_AWS_OP_PREFIXES: &[&str] =
+    &["delete-", "terminate-", "remove-", "deregister-"];
 
 /// 232 §17.4 L6: AWS CLI exact operation names that are ALWAYS destructive.
 pub const DESTRUCTIVE_AWS_EXACT_OPS: &[&str] = &["put-bucket-policy"];
@@ -305,7 +308,10 @@ fn unwrap_command_head(tokens: &[String]) -> &[String] {
                         i += 1;
                         break;
                     }
-                    if matches!(t, "-u" | "--unset" | "-C" | "--chdir" | "-S" | "--split-string") {
+                    if matches!(
+                        t,
+                        "-u" | "--unset" | "-C" | "--chdir" | "-S" | "--split-string"
+                    ) {
                         i += 2;
                     } else if t.starts_with('-') || is_env_assignment(t) {
                         i += 1;
@@ -366,7 +372,10 @@ fn unwrap_command_head(tokens: &[String]) -> &[String] {
                         i += 1;
                         break;
                     }
-                    if matches!(t, "-I" | "-J" | "-L" | "-n" | "-P" | "-s" | "-d" | "-E" | "-a") {
+                    if matches!(
+                        t,
+                        "-I" | "-J" | "-L" | "-n" | "-P" | "-s" | "-d" | "-E" | "-a"
+                    ) {
                         i += 2;
                     } else {
                         i += 1;
@@ -461,7 +470,10 @@ fn mv_overwrites_existing(args: &[String], cwd: Option<&std::path::Path>) -> boo
         }
         (&operands[..], dir)
     } else if operands.len() >= 2 {
-        (&operands[..operands.len() - 1], operands[operands.len() - 1])
+        (
+            &operands[..operands.len() - 1],
+            operands[operands.len() - 1],
+        )
     } else {
         return true;
     };
@@ -613,8 +625,15 @@ pub fn command_tokens_are_destructive(tokens: &[String], cwd: Option<&std::path:
             sub == "apply" && rest.iter().any(|a| a == "-destroy" || a == "--destroy")
         }
         "pulumi" => {
-            const PULUMI_VALUE_FLAGS: &[&str] =
-                &["-C", "--cwd", "-s", "--stack", "--config-file", "-c", "--color"];
+            const PULUMI_VALUE_FLAGS: &[&str] = &[
+                "-C",
+                "--cwd",
+                "-s",
+                "--stack",
+                "--config-file",
+                "-c",
+                "--color",
+            ];
             let Some((sub, _)) = first_subcommand(args, PULUMI_VALUE_FLAGS) else {
                 return false;
             };
@@ -753,9 +772,10 @@ pub fn command_tokens_are_destructive(tokens: &[String], cwd: Option<&std::path:
                     i += 2;
                     continue;
                 }
-                if let Some(sql) = t.strip_prefix("--command=").or_else(|| {
-                    (t.starts_with("-c") && t.len() > 2).then(|| &t[2..])
-                }) && contains_sql_keyword(sql, DESTRUCTIVE_SQL_KEYWORDS)
+                if let Some(sql) = t
+                    .strip_prefix("--command=")
+                    .or_else(|| (t.starts_with("-c") && t.len() > 2).then(|| &t[2..]))
+                    && contains_sql_keyword(sql, DESTRUCTIVE_SQL_KEYWORDS)
                 {
                     return true;
                 }
@@ -776,9 +796,10 @@ pub fn command_tokens_are_destructive(tokens: &[String], cwd: Option<&std::path:
                     i += 2;
                     continue;
                 }
-                if let Some(sql) = t.strip_prefix("--execute=").or_else(|| {
-                    (t.starts_with("-e") && t.len() > 2).then(|| &t[2..])
-                }) && contains_sql_keyword(sql, DESTRUCTIVE_SQL_KEYWORDS)
+                if let Some(sql) = t
+                    .strip_prefix("--execute=")
+                    .or_else(|| (t.starts_with("-e") && t.len() > 2).then(|| &t[2..]))
+                    && contains_sql_keyword(sql, DESTRUCTIVE_SQL_KEYWORDS)
                 {
                     return true;
                 }
@@ -853,7 +874,10 @@ fn is_shell_allow_tool(name: &str) -> bool {
     matches!(name, "shell" | "start" | "start_job")
 }
 
-fn extract_shell_command_arg<'a>(name: &str, args: Option<&'a serde_json::Value>) -> Option<&'a str> {
+fn extract_shell_command_arg<'a>(
+    name: &str,
+    args: Option<&'a serde_json::Value>,
+) -> Option<&'a str> {
     if !is_shell_allow_tool(name) {
         return None;
     }
@@ -1933,7 +1957,11 @@ fn mcp_remote<'a>(name: &'a str, server: &str) -> &'a str {
 /// changes), not because they touch anything the cap protects. A `read_only`
 /// capped parent must still be able to stop its own children. The policy still
 /// runs for these.
-const CAP_EXEMPT: &[&str] = &["send_message", "stop_subagent", "archive_finished_subagents"];
+const CAP_EXEMPT: &[&str] = &[
+    "send_message",
+    "stop_subagent",
+    "archive_finished_subagents",
+];
 
 /// `tell` (183 §7.6, Z3-R2): contact sessions are default-deny — no tool exists for `session`
 /// (and its subagents) but the reply; everything else is hidden. `turn` scopes it to
@@ -2318,7 +2346,10 @@ impl Message<SetApprovalUxSettings> for ToolRegistry {
             let pairs: [(&str, String); 7] = [
                 ("group_similar", m.settings.group_similar.to_string()),
                 ("min_group_size", m.settings.min_group_size.to_string()),
-                ("collect_window_ms", m.settings.collect_window_ms.to_string()),
+                (
+                    "collect_window_ms",
+                    m.settings.collect_window_ms.to_string(),
+                ),
                 ("collapse_after", m.settings.collapse_after.to_string()),
                 ("explain_mode", m.settings.explain_mode.as_str().to_owned()),
                 ("explain_flagged", m.settings.explain_flagged.to_string()),
@@ -2413,7 +2444,8 @@ impl ToolRegistry {
                     return true;
                 }
                 // 3. Per-session single-tool override.
-                if let Some(on) = crate::effective_tools::single_tool_override_in_chain(&chain, name)
+                if let Some(on) =
+                    crate::effective_tools::single_tool_override_in_chain(&chain, name)
                 {
                     return !on;
                 }
@@ -2425,7 +2457,9 @@ impl ToolRegistry {
                     if set.contains(&on_key) {
                         return false;
                     }
-                    if set.contains(&ask_key) || builtins::set_hides_tool_by_category(set, name, group) {
+                    if set.contains(&ask_key)
+                        || builtins::set_hides_tool_by_category(set, name, group)
+                    {
                         return true;
                     }
                 }
@@ -2450,12 +2484,17 @@ impl ToolRegistry {
                     return true;
                 }
                 // 2. Per-session single-tool override.
-                if let Some(on) = crate::effective_tools::single_tool_override_in_chain(&chain, name)
+                if let Some(on) =
+                    crate::effective_tools::single_tool_override_in_chain(&chain, name)
                 {
                     return !on;
                 }
                 // 3. Per-session MCP server / category override.
-                let assigned_cat = self.categories.mcp_assignments.get(&server).map(String::as_str);
+                let assigned_cat = self
+                    .categories
+                    .mcp_assignments
+                    .get(&server)
+                    .map(String::as_str);
                 match crate::effective_tools::mcp_override_in_chain(&chain, &server, assigned_cat) {
                     crate::effective_tools::McpOverride::On => return false,
                     crate::effective_tools::McpOverride::Ask
@@ -2478,7 +2517,8 @@ impl ToolRegistry {
                 }) {
                     return true;
                 }
-                if let Some(on) = crate::effective_tools::single_tool_override_in_chain(&chain, name)
+                if let Some(on) =
+                    crate::effective_tools::single_tool_override_in_chain(&chain, name)
                 {
                     return !on;
                 }
@@ -2489,7 +2529,8 @@ impl ToolRegistry {
                     | crate::effective_tools::McpOverride::OffByCategory => return true,
                     crate::effective_tools::McpOverride::None => {}
                 }
-                loadout.is_some_and(|l| !l.is_everything && l.mcp_tool_refusal(&key, name).is_some())
+                loadout
+                    .is_some_and(|l| !l.is_everything && l.mcp_tool_refusal(&key, name).is_some())
             }
         }
     }
@@ -2513,7 +2554,11 @@ impl ToolRegistry {
                 None
             }
             ToolSource::Mcp { server, .. } => {
-                let assigned = self.categories.mcp_assignments.get(&server).map(String::as_str);
+                let assigned = self
+                    .categories
+                    .mcp_assignments
+                    .get(&server)
+                    .map(String::as_str);
                 if matches!(
                     crate::effective_tools::mcp_override_in_chain(&chain, &server, assigned),
                     crate::effective_tools::McpOverride::Ask
@@ -2530,9 +2575,7 @@ impl ToolRegistry {
                     crate::effective_tools::mcp_override_in_chain(&chain, &key, None),
                     crate::effective_tools::McpOverride::Ask
                 ) {
-                    return Some(format!(
-                        "{name} belongs to on-request plugin `mcp:{key}`"
-                    ));
+                    return Some(format!("{name} belongs to on-request plugin `mcp:{key}`"));
                 }
                 None
             }
@@ -3393,7 +3436,9 @@ impl ToolRegistry {
         }
         let tool = self.tools.get(name);
         let human_only = self.human_only(session, name, args);
-        let always = self.always_with_args(session, name, risk, forced, args).is_some();
+        let always = self
+            .always_with_args(session, name, risk, forced, args)
+            .is_some();
         if (human_only || always) && session.is_some_and(|s| self.owner_absent(s)) {
             return PolicyAction::Deny;
         }
@@ -4143,7 +4188,8 @@ impl Message<ExternalApproval> for ToolRegistry {
             }
         };
         let human_only = self.human_only(Some(m.session), &m.tool, Some(&m.args));
-        let always_ask = self.always_with_args(Some(m.session), &m.tool, m.risk, None, Some(&m.args));
+        let always_ask =
+            self.always_with_args(Some(m.session), &m.tool, m.risk, None, Some(&m.args));
         tokio::spawn(async move {
             let req = RequestApproval {
                 session: m.session,
@@ -4186,7 +4232,8 @@ impl Message<ListTools> for ToolRegistry {
             .iter()
             .filter(|(name, t)| {
                 t.model_visible()
-                    && session.is_none_or(|s| !self.is_hidden(s, name) && self.communicable(s, name))
+                    && session
+                        .is_none_or(|s| !self.is_hidden(s, name) && self.communicable(s, name))
             })
             .map(|(_, t)| t.spec_for_session(session))
             .filter(|spec| session.is_none_or(|s| self.capped(s, &spec.name, spec.risk).is_none()))
@@ -5014,12 +5061,10 @@ impl Message<LoadGroup> for ToolRegistry {
                 let tcat = categories::tool_category_key(cat_id);
                 chain.iter().any(|s| s.contains(&tcat))
             };
-            let base_included = self
-                .effective_loadout(m.session)
-                .is_none_or(|l| {
-                    l.is_everything
-                        || l.effective_group_state(norm) == crate::profiles::GroupState::Included
-                });
+            let base_included = self.effective_loadout(m.session).is_none_or(|l| {
+                l.is_everything
+                    || l.effective_group_state(norm) == crate::profiles::GroupState::Included
+            });
             let set = self.hidden.entry(m.session).or_default();
             set.remove(&ask_key);
             if cat_hidden || !base_included {
@@ -5300,25 +5345,29 @@ impl Message<SetSessionToolOverride> for ToolRegistry {
                 }
                 let group_tools = native_by_group.get(group_id).cloned().unwrap_or_default();
                 let all_base = !group_tools.is_empty()
-                    && group_tools
-                        .iter()
-                        .all(|t| crate::profiles::is_base_tool(t));
+                    && group_tools.iter().all(|t| crate::profiles::is_base_tool(t));
                 let harness_off = builtins::set_hides_group(&self.builtins_disabled, group_id)
                     || (!group_tools.is_empty()
-                        && group_tools
-                            .iter()
-                            .all(|t| builtins::set_hides_tool(&self.builtins_disabled, t, group_id)));
+                        && group_tools.iter().all(|t| {
+                            builtins::set_hides_tool(&self.builtins_disabled, t, group_id)
+                        }));
                 let never_off = !all_base
                     && loadout
                         .as_ref()
                         .is_some_and(|l| !l.is_everything && l.never_groups.contains(group_id));
-                if harness_off || never_off || (all_base && m.state != crate::profiles::GroupState::Included) {
+                if harness_off
+                    || never_off
+                    || (all_base && m.state != crate::profiles::GroupState::Included)
+                {
                     // Locked row cannot be flipped here.
                     return Ok(());
                 }
                 let cat_id = categories::default_category_for_group(group_id);
                 let tcat = categories::tool_category_key(cat_id);
-                let cat_hidden = self.hidden_chain(m.session).iter().any(|s| s.contains(&tcat));
+                let cat_hidden = self
+                    .hidden_chain(m.session)
+                    .iter()
+                    .any(|s| s.contains(&tcat));
                 let profile_state = match loadout.as_ref() {
                     None => crate::profiles::GroupState::Included,
                     Some(l) if l.is_everything => crate::profiles::GroupState::Included,
@@ -5329,10 +5378,11 @@ impl Message<SetSessionToolOverride> for ToolRegistry {
                 let set = self.hidden.entry(m.session).or_default();
                 // Expand any legacy alias covering `group_id` so toggling this group does not
                 // disturb sibling groups.
-                let matching_aliases: Vec<&'static builtins::CategoryAlias> = builtins::CATEGORY_ALIASES
-                    .iter()
-                    .filter(|a| a.groups.contains(&group_id) && set.contains(a.key))
-                    .collect();
+                let matching_aliases: Vec<&'static builtins::CategoryAlias> =
+                    builtins::CATEGORY_ALIASES
+                        .iter()
+                        .filter(|a| a.groups.contains(&group_id) && set.contains(a.key))
+                        .collect();
                 for alias in matching_aliases {
                     set.remove(alias.key);
                     for &g in alias.groups {
@@ -5383,7 +5433,9 @@ impl Message<SetSessionToolOverride> for ToolRegistry {
                 let assigned_cat = self.categories.mcp_assignments.get(bare).cloned();
                 let cat_hidden = assigned_cat.as_deref().is_some_and(|c| {
                     let tcat = categories::tool_category_key(c);
-                    self.hidden_chain(m.session).iter().any(|s| s.contains(&tcat))
+                    self.hidden_chain(m.session)
+                        .iter()
+                        .any(|s| s.contains(&tcat))
                 });
                 let profile_state = match loadout.as_ref() {
                     None => crate::profiles::GroupState::Included,
@@ -5567,11 +5619,7 @@ pub struct ResetSessionToolOverrides {
 impl Message<ResetSessionToolOverrides> for ToolRegistry {
     type Reply = ();
 
-    async fn handle(
-        &mut self,
-        m: ResetSessionToolOverrides,
-        _: &mut Context<Self, Self::Reply>,
-    ) {
+    async fn handle(&mut self, m: ResetSessionToolOverrides, _: &mut Context<Self, Self::Reply>) {
         self.hidden.remove(&m.session);
         self.hidden_epoch += 1;
         self.journal.hidden(m.session, Vec::new()).await;
@@ -6615,7 +6663,9 @@ async fn invoke(
     // host-automation gates for guarded sessions before approval cards or execution.
     let fetched_overlay = match crate::spawn_wrap::fetch_session_overlay(session).await {
         Ok(ov) => ov,
-        Err(e) => return ToolOutput::err(format!("{}: environment overlay error: {e:#}", spec.name)),
+        Err(e) => {
+            return ToolOutput::err(format!("{}: environment overlay error: {e:#}", spec.name));
+        }
     };
     if crate::guard_gate::is_process_env_tool(&spec.name) {
         let requested = crate::spawn_wrap::extract_env_names_from_json(&call.args);
@@ -6805,11 +6855,9 @@ async fn invoke(
         admitted,
         crate::egress::scope(
             effective_lan,
-            crate::approval::approved_call_scope(
-                approved,
-                approved_call_meta,
-                async move { tool.call(call.args, cx).await },
-            ),
+            crate::approval::approved_call_scope(approved, approved_call_meta, async move {
+                tool.call(call.args, cx).await
+            }),
         ),
     ));
     let key = (session, call_id.clone());
@@ -13151,18 +13199,45 @@ pub(crate) mod tests {
 
         // Bare session: no env rules -> normal no-op with approvals off.
         assert_eq!(
-            r.effective(Some(session), "echo", Risk::ReadOnly, false, &[], None, None),
+            r.effective(
+                Some(session),
+                "echo",
+                Risk::ReadOnly,
+                false,
+                &[],
+                None,
+                None
+            ),
             PolicyAction::Allow
         );
         assert_eq!(
-            r.effective(Some(session), "edit", Risk::Mutating, false, &[], None, None),
+            r.effective(
+                Some(session),
+                "edit",
+                Risk::Mutating,
+                false,
+                &[],
+                None,
+                None
+            ),
             PolicyAction::Allow
         );
         assert_eq!(
-            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, None),
+            r.effective(
+                Some(session),
+                "shell",
+                Risk::Destructive,
+                false,
+                &[],
+                None,
+                None
+            ),
             PolicyAction::Allow
         );
-        assert_eq!(r.always(Some(session), "shell", Risk::Destructive, None), None);
+        assert_eq!(
+            r.always(Some(session), "shell", Risk::Destructive, None),
+            None
+        );
 
         // ask_all active: unattributed calls run without asking; attributed calls ask even with
         // approvals off.
@@ -13188,19 +13263,49 @@ pub(crate) mod tests {
         let shell_prod = serde_json::json!({ "command": "ls", "env": ["acme-prod"] });
         let shell_prod_str = serde_json::json!({ "command": "ls", "env": "acme-prod" });
         assert_eq!(
-            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, Some(&shell_bare)),
+            r.effective(
+                Some(session),
+                "shell",
+                Risk::Destructive,
+                false,
+                &[],
+                None,
+                Some(&shell_bare)
+            ),
             PolicyAction::Allow
         );
         assert_eq!(
-            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, Some(&shell_prod)),
+            r.effective(
+                Some(session),
+                "shell",
+                Risk::Destructive,
+                false,
+                &[],
+                None,
+                Some(&shell_prod)
+            ),
             PolicyAction::Ask
         );
         assert_eq!(
-            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, Some(&shell_prod_str)),
+            r.effective(
+                Some(session),
+                "shell",
+                Risk::Destructive,
+                false,
+                &[],
+                None,
+                Some(&shell_prod_str)
+            ),
             PolicyAction::Ask
         );
         assert_eq!(
-            r.always_with_args(Some(session), "shell", Risk::Destructive, None, Some(&shell_prod)),
+            r.always_with_args(
+                Some(session),
+                "shell",
+                Risk::Destructive,
+                None,
+                Some(&shell_prod)
+            ),
             Some(AlwaysAskWhy::Environment {
                 name: "acme-prod".to_owned(),
                 envs: vec!["acme-prod".to_owned()],
@@ -13224,18 +13329,40 @@ pub(crate) mod tests {
         );
         // Loop-local tool is not forced by ask_all.
         assert_eq!(
-            r.always_with_args(Some(session), LOOP_LOCAL_TOOLS[0], Risk::ReadOnly, None, Some(&shell_prod)),
+            r.always_with_args(
+                Some(session),
+                LOOP_LOCAL_TOOLS[0],
+                Risk::ReadOnly,
+                None,
+                Some(&shell_prod)
+            ),
             None
         );
 
         // Owner absent + ask_all => Deny for attributed calls, Allow for unattributed calls.
         r.non_owner_thread.insert(session);
         assert_eq!(
-            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, Some(&shell_bare)),
+            r.effective(
+                Some(session),
+                "shell",
+                Risk::Destructive,
+                false,
+                &[],
+                None,
+                Some(&shell_bare)
+            ),
             PolicyAction::Allow
         );
         assert_eq!(
-            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, Some(&shell_prod)),
+            r.effective(
+                Some(session),
+                "shell",
+                Risk::Destructive,
+                false,
+                &[],
+                None,
+                Some(&shell_prod)
+            ),
             PolicyAction::Deny
         );
         r.non_owner_thread.remove(&session);
@@ -13261,22 +13388,52 @@ pub(crate) mod tests {
         let stage_file = serde_json::json!({ "path": "/tmp/acme-stage/app.yaml" });
         let other_file = serde_json::json!({ "path": "/tmp/other/app.yaml" });
         assert_eq!(
-            r.effective(Some(session), "read_file", Risk::ReadOnly, false, &[], None, Some(&stage_file)),
+            r.effective(
+                Some(session),
+                "read_file",
+                Risk::ReadOnly,
+                false,
+                &[],
+                None,
+                Some(&stage_file)
+            ),
             PolicyAction::Allow
         );
         assert_eq!(
-            r.effective(Some(session), "edit", Risk::Mutating, false, &[], None, Some(&stage_file)),
+            r.effective(
+                Some(session),
+                "edit",
+                Risk::Mutating,
+                false,
+                &[],
+                None,
+                Some(&stage_file)
+            ),
             PolicyAction::Ask
         );
         assert_eq!(
-            r.always_with_args(Some(session), "edit", Risk::Mutating, None, Some(&stage_file)),
+            r.always_with_args(
+                Some(session),
+                "edit",
+                Risk::Mutating,
+                None,
+                Some(&stage_file)
+            ),
             Some(AlwaysAskWhy::Environment {
                 name: "acme-stage".to_owned(),
                 envs: vec!["acme-stage".to_owned()],
             })
         );
         assert_eq!(
-            r.effective(Some(session), "edit", Risk::Mutating, false, &[], None, Some(&other_file)),
+            r.effective(
+                Some(session),
+                "edit",
+                Risk::Mutating,
+                false,
+                &[],
+                None,
+                Some(&other_file)
+            ),
             PolicyAction::Allow
         );
 
@@ -13299,11 +13456,27 @@ pub(crate) mod tests {
         crate::spawn_wrap::sync_overlay_cache(session, Some(&ro_ov));
         let ro_file = serde_json::json!({ "path": "/tmp/acme-ro/notes.txt" });
         assert_eq!(
-            r.effective(Some(session), "read_file", Risk::ReadOnly, false, &[], None, Some(&ro_file)),
+            r.effective(
+                Some(session),
+                "read_file",
+                Risk::ReadOnly,
+                false,
+                &[],
+                None,
+                Some(&ro_file)
+            ),
             PolicyAction::Allow
         );
         assert_eq!(
-            r.effective(Some(session), "write_file", Risk::Mutating, false, &[], None, Some(&ro_file)),
+            r.effective(
+                Some(session),
+                "write_file",
+                Risk::Mutating,
+                false,
+                &[],
+                None,
+                Some(&ro_file)
+            ),
             PolicyAction::Deny
         );
         assert_eq!(
@@ -13311,14 +13484,30 @@ pub(crate) mod tests {
             "environment acme-ro is read-only"
         );
         assert_eq!(
-            r.effective(Some(session), "write_file", Risk::Mutating, false, &[], None, Some(&other_file)),
+            r.effective(
+                Some(session),
+                "write_file",
+                Risk::Mutating,
+                false,
+                &[],
+                None,
+                Some(&other_file)
+            ),
             PolicyAction::Allow
         );
 
         // Clear back to bare session: returns to Allow.
         crate::spawn_wrap::sync_overlay_cache(session, None);
         assert_eq!(
-            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, Some(&shell_prod)),
+            r.effective(
+                Some(session),
+                "shell",
+                Risk::Destructive,
+                false,
+                &[],
+                None,
+                Some(&shell_prod)
+            ),
             PolicyAction::Allow
         );
     }
@@ -13437,18 +13626,40 @@ pub(crate) mod tests {
 
         // 1a. MCP: env-listed server asks, unlisted server does not.
         assert_eq!(
-            r.effective(Some(session), "k8s_get", Risk::ReadOnly, false, &[], None, Some(&serde_json::json!({}))),
+            r.effective(
+                Some(session),
+                "k8s_get",
+                Risk::ReadOnly,
+                false,
+                &[],
+                None,
+                Some(&serde_json::json!({}))
+            ),
             PolicyAction::Ask
         );
         assert_eq!(
-            r.always_with_args(Some(session), "k8s_get", Risk::ReadOnly, None, Some(&serde_json::json!({}))),
+            r.always_with_args(
+                Some(session),
+                "k8s_get",
+                Risk::ReadOnly,
+                None,
+                Some(&serde_json::json!({}))
+            ),
             Some(AlwaysAskWhy::Environment {
                 name: "prod".to_owned(),
                 envs: vec!["prod".to_owned()],
             })
         );
         assert_eq!(
-            r.effective(Some(session), "slack_list", Risk::ReadOnly, false, &[], None, Some(&serde_json::json!({}))),
+            r.effective(
+                Some(session),
+                "slack_list",
+                Risk::ReadOnly,
+                false,
+                &[],
+                None,
+                Some(&serde_json::json!({}))
+            ),
             PolicyAction::Allow
         );
 
@@ -13456,22 +13667,54 @@ pub(crate) mod tests {
         let prod_read = serde_json::json!({ "path": "/tmp/prod-data/cfg.yaml" });
         let other_read = serde_json::json!({ "path": "/tmp/unrelated/readme.md" });
         assert_eq!(
-            r.effective(Some(session), "read_file", Risk::ReadOnly, false, &[], None, Some(&prod_read)),
+            r.effective(
+                Some(session),
+                "read_file",
+                Risk::ReadOnly,
+                false,
+                &[],
+                None,
+                Some(&prod_read)
+            ),
             PolicyAction::Ask
         );
         assert_eq!(
-            r.effective(Some(session), "read_file", Risk::ReadOnly, false, &[], None, Some(&other_read)),
+            r.effective(
+                Some(session),
+                "read_file",
+                Risk::ReadOnly,
+                false,
+                &[],
+                None,
+                Some(&other_read)
+            ),
             PolicyAction::Allow
         );
 
         // 1b. read_only denies write to granted path, allows write elsewhere.
         let ro_write = serde_json::json!({ "path": "/tmp/ro-only/file.txt" });
         assert_eq!(
-            r.effective(Some(session), "write_file", Risk::Mutating, false, &[], None, Some(&ro_write)),
+            r.effective(
+                Some(session),
+                "write_file",
+                Risk::Mutating,
+                false,
+                &[],
+                None,
+                Some(&ro_write)
+            ),
             PolicyAction::Deny
         );
         assert_eq!(
-            r.effective(Some(session), "write_file", Risk::Mutating, false, &[], None, Some(&other_read)),
+            r.effective(
+                Some(session),
+                "write_file",
+                Risk::Mutating,
+                false,
+                &[],
+                None,
+                Some(&other_read)
+            ),
             PolicyAction::Allow
         );
 
@@ -13481,19 +13724,51 @@ pub(crate) mod tests {
         let deny_only_req = serde_json::json!({ "url": "https://blocked.example.com/" });
         let other_req = serde_json::json!({ "url": "https://example.org/" });
         assert_eq!(
-            r.effective(Some(session), "http_request", Risk::ReadOnly, false, &[], None, Some(&aws_req)),
+            r.effective(
+                Some(session),
+                "http_request",
+                Risk::ReadOnly,
+                false,
+                &[],
+                None,
+                Some(&aws_req)
+            ),
             PolicyAction::Ask
         );
         assert_eq!(
-            r.effective(Some(session), "http_request", Risk::ReadOnly, false, &[], None, Some(&gov_req)),
+            r.effective(
+                Some(session),
+                "http_request",
+                Risk::ReadOnly,
+                false,
+                &[],
+                None,
+                Some(&gov_req)
+            ),
             PolicyAction::Allow
         );
         assert_eq!(
-            r.effective(Some(session), "http_request", Risk::Mutating, false, &[], None, Some(&deny_only_req)),
+            r.effective(
+                Some(session),
+                "http_request",
+                Risk::Mutating,
+                false,
+                &[],
+                None,
+                Some(&deny_only_req)
+            ),
             PolicyAction::Allow
         );
         assert_eq!(
-            r.effective(Some(session), "http_request", Risk::ReadOnly, false, &[], None, Some(&other_req)),
+            r.effective(
+                Some(session),
+                "http_request",
+                Risk::ReadOnly,
+                false,
+                &[],
+                None,
+                Some(&other_req)
+            ),
             PolicyAction::Allow
         );
 
@@ -13501,29 +13776,54 @@ pub(crate) mod tests {
         let login_prod = serde_json::json!({ "env": "prod", "login": "corp-sso" });
         let login_dev = serde_json::json!({ "env": "dev", "login": "dev-sso" });
         assert_eq!(
-            r.always_with_args(Some(session), "env_login", Risk::Mutating, None, Some(&login_prod)),
+            r.always_with_args(
+                Some(session),
+                "env_login",
+                Risk::Mutating,
+                None,
+                Some(&login_prod)
+            ),
             Some(AlwaysAskWhy::Environment {
                 name: "prod".to_owned(),
                 envs: vec!["prod".to_owned()],
             })
         );
         assert_eq!(
-            r.always_with_args(Some(session), "env_login", Risk::Mutating, None, Some(&login_dev)),
+            r.always_with_args(
+                Some(session),
+                "env_login",
+                Risk::Mutating,
+                None,
+                Some(&login_dev)
+            ),
             None
         );
 
         // Two envs on one call: strictest wins & wire payload carries both in `envs`.
         let shared_read = serde_json::json!({ "path": "/tmp/shared/doc.md" });
         assert_eq!(
-            r.always_with_args(Some(session), "read_file", Risk::ReadOnly, None, Some(&shared_read)),
+            r.always_with_args(
+                Some(session),
+                "read_file",
+                Risk::ReadOnly,
+                None,
+                Some(&shared_read)
+            ),
             Some(AlwaysAskWhy::Environment {
                 name: "prod".to_owned(),
                 envs: vec!["dev".to_owned(), "prod".to_owned()],
             })
         );
-        let shell_stage_prod = serde_json::json!({ "command": "echo hi", "env": ["stage", "prod"] });
+        let shell_stage_prod =
+            serde_json::json!({ "command": "echo hi", "env": ["stage", "prod"] });
         assert_eq!(
-            r.always_with_args(Some(session), "shell", Risk::Destructive, None, Some(&shell_stage_prod)),
+            r.always_with_args(
+                Some(session),
+                "shell",
+                Risk::Destructive,
+                None,
+                Some(&shell_stage_prod)
+            ),
             Some(AlwaysAskWhy::Environment {
                 name: "prod".to_owned(),
                 envs: vec!["stage".to_owned(), "prod".to_owned()],
@@ -13531,7 +13831,15 @@ pub(crate) mod tests {
         );
         let shell_prod_ro = serde_json::json!({ "command": "echo hi", "env": ["prod", "ro"] });
         assert_eq!(
-            r.effective(Some(session), "shell", Risk::Destructive, false, &[], None, Some(&shell_prod_ro)),
+            r.effective(
+                Some(session),
+                "shell",
+                Risk::Destructive,
+                false,
+                &[],
+                None,
+                Some(&shell_prod_ro)
+            ),
             PolicyAction::Deny
         );
         assert_eq!(
@@ -13627,7 +13935,15 @@ pub(crate) mod tests {
 
         set_session_env_paused(session, None);
         assert_eq!(
-            r.effective(Some(session), "read_file", Risk::ReadOnly, false, &[], None, None),
+            r.effective(
+                Some(session),
+                "read_file",
+                Risk::ReadOnly,
+                false,
+                &[],
+                None,
+                None
+            ),
             PolicyAction::Allow
         );
     }
@@ -13653,17 +13969,14 @@ pub(crate) mod tests {
             ..SessionOverlay::default()
         };
         crate::spawn_wrap::sync_overlay_cache(session, Some(&prod_ov));
-        let pat = add_env_allow_pattern(
-            session,
-            "acme-prod".to_owned(),
-            "kubectl".to_owned(),
-            3600,
-        )
-        .unwrap();
+        let pat =
+            add_env_allow_pattern(session, "acme-prod".to_owned(), "kubectl".to_owned(), 3600)
+                .unwrap();
 
         // ShellTool / StartTool are statically Risk::Destructive: a safe command matching the
         // allow prefix AND naming the env MUST be waived.
-        let ok_args = serde_json::json!({ "command": "kubectl get pods -n default", "env": ["acme-prod"] });
+        let ok_args =
+            serde_json::json!({ "command": "kubectl get pods -n default", "env": ["acme-prod"] });
         for tool in ["shell", "start", "start_job"] {
             assert_eq!(
                 r.effective(
@@ -13844,7 +14157,10 @@ pub(crate) mod tests {
             "mv -n src.txt existing.txt",
             "mv other_new.txt dest_dir",
         ] {
-            assert!(!is_destructive(cmd), "expected safe (non-destructive): `{cmd}`");
+            assert!(
+                !is_destructive(cmd),
+                "expected safe (non-destructive): `{cmd}`"
+            );
         }
     }
 
@@ -14110,10 +14426,7 @@ pub(crate) mod tests {
         std::fs::write(allowed_dir.join("ok.txt"), "needle in allowed\n").unwrap();
         std::fs::write(denied_dir.join("secret.txt"), "needle in denied\n").unwrap();
 
-        let reg = no_prompt_registry(vec![
-            Arc::new(crate::fs::Grep),
-            Arc::new(crate::glob::Glob),
-        ]);
+        let reg = no_prompt_registry(vec![Arc::new(crate::fs::Grep), Arc::new(crate::glob::Glob)]);
 
         let guarded = SessionId::new();
         let bare = SessionId::new();
@@ -14142,7 +14455,11 @@ pub(crate) mod tests {
             .unwrap();
         assert!(!out.is_error, "grep errored: {}", out.content);
         assert!(out.content.contains("ok.txt"), "got: {}", out.content);
-        assert!(!out.content.contains("secret.txt"), "leaked: {}", out.content);
+        assert!(
+            !out.content.contains("secret.txt"),
+            "leaked: {}",
+            out.content
+        );
         assert!(!out.content.contains("denied"), "leaked: {}", out.content);
 
         // Guarded glob over parent dir returns only granted file (text + structured).
@@ -14156,7 +14473,11 @@ pub(crate) mod tests {
             .unwrap();
         assert!(!out.is_error, "glob errored: {}", out.content);
         assert!(out.content.contains("ok.txt"), "got: {}", out.content);
-        assert!(!out.content.contains("secret.txt"), "leaked: {}", out.content);
+        assert!(
+            !out.content.contains("secret.txt"),
+            "leaked: {}",
+            out.content
+        );
 
         // Bare session sees both matches.
         let out = reg
@@ -14247,7 +14568,11 @@ pub(crate) mod tests {
             )))
             .await
             .unwrap();
-        assert!(!out.is_error, "expected site_call allow, got: {}", out.content);
+        assert!(
+            !out.is_error,
+            "expected site_call allow, got: {}",
+            out.content
+        );
 
         let out = reg
             .ask(Invoke(call_with(
@@ -14345,7 +14670,11 @@ pub(crate) mod tests {
 
         // Calling the ungranted MCP tool fails as unknown/hidden.
         let out = reg
-            .ask(Invoke(call_with("gh_issues", guarded, serde_json::json!({}))))
+            .ask(Invoke(call_with(
+                "gh_issues",
+                guarded,
+                serde_json::json!({}),
+            )))
             .await
             .unwrap();
         assert!(out.is_error);
@@ -14403,7 +14732,10 @@ pub(crate) mod tests {
             ("applescript", serde_json::json!({ "script": "return 1" })),
             ("sandbox_create", serde_json::json!({})),
             ("node_shell", serde_json::json!({ "command": "id" })),
-            ("send", serde_json::json!({ "id": "remote:t1", "text": "hi" })),
+            (
+                "send",
+                serde_json::json!({ "id": "remote:t1", "text": "hi" }),
+            ),
             (
                 "spawn_subagent",
                 serde_json::json!({ "task": "hi", "agent": "claude@mac-studio" }),
@@ -14912,11 +15244,17 @@ pub(crate) mod tests {
             .into_iter()
             .map(|s| s.name)
             .collect();
-        assert!(!listed.contains(&"refresh_chart".to_owned()), "app-only leaked to ListTools");
+        assert!(
+            !listed.contains(&"refresh_chart".to_owned()),
+            "app-only leaked to ListTools"
+        );
         assert!(listed.contains(&"internal_admin".to_owned()));
 
         // LLM normal Invoke refuses `app_only`.
-        let llm_call = reg.ask(Invoke(call("refresh_chart", session))).await.unwrap();
+        let llm_call = reg
+            .ask(Invoke(call("refresh_chart", session)))
+            .await
+            .unwrap();
         assert!(llm_call.is_error, "LLM must not invoke app-only tool");
         assert_eq!(app_only_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 
@@ -14932,7 +15270,10 @@ pub(crate) mod tests {
             })
             .await
             .unwrap();
-        assert!(!ok.is_error, "app-only tool must be callable by app: {ok:?}");
+        assert!(
+            !ok.is_error,
+            "app-only tool must be callable by app: {ok:?}"
+        );
         assert_eq!(app_only_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
         let blocked = reg
@@ -14948,7 +15289,10 @@ pub(crate) mod tests {
             .unwrap();
         assert!(blocked.is_error, "model-only tool must be blocked from app");
         assert!(blocked.content.contains("not callable by MCP App"));
-        assert_eq!(model_only_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            model_only_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
     }
 
     #[tokio::test]

@@ -28,7 +28,7 @@ use kameo::reply::DelegatedReply;
 use link::LinkEvent;
 use link::conn::PairHello;
 use link::identity::{
-    Identity, MLDSA65_PK_LEN, MLKEM768_PK_LEN, b64, decode_mlkem_pub, decode_mldsa_pub, now_ms,
+    Identity, MLDSA65_PK_LEN, MLKEM768_PK_LEN, b64, decode_mldsa_pub, decode_mlkem_pub, now_ms,
 };
 use link::pairing::Parsed;
 use runtime::Runtime;
@@ -38,12 +38,12 @@ use tokio_util::sync::CancellationToken;
 pub mod client;
 pub mod conn;
 pub mod dialer;
-pub mod store;
-pub mod types;
-/// Actor lookup shared by the network RPC surface.
-pub mod rpc_support;
 /// Network RPC methods and typed client.
 pub mod rpc;
+/// Actor lookup shared by the network RPC surface.
+pub mod rpc_support;
+pub mod store;
+pub mod types;
 pub use rpc::{NetworkApiClient, rpc_module};
 
 pub use types::*;
@@ -599,10 +599,9 @@ async fn fresh_rpc(
     if conn::presence(&mut sock).await != Some(true) {
         return Err("offline".into());
     }
-    let (transport, _) =
-        conn::handshake(&mut sock, &ctx.identity, key, mlkem_pub, mldsa_pub, 0)
-            .await
-            .map_err(|e| e.to_string())?;
+    let (transport, _) = conn::handshake(&mut sock, &ctx.identity, key, mlkem_pub, mldsa_pub, 0)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(Rpc::new(Channel::new(sock, transport)))
 }
 

@@ -1408,13 +1408,10 @@ pub(crate) mod tests {
             call_id: "env-materialize".into(),
             allow_interactive_unlock: false,
         };
-        let err = tokio::time::timeout(
-            Duration::from_secs(2),
-            hook.resolve_external(&args, cx),
-        )
-        .await
-        .expect("non-interactive resolve on locked backend must not hang waiting for unlock")
-        .expect_err("locked backend must return actionable error");
+        let err = tokio::time::timeout(Duration::from_secs(2), hook.resolve_external(&args, cx))
+            .await
+            .expect("non-interactive resolve on locked backend must not hang waiting for unlock")
+            .expect_err("locked backend must return actionable error");
         assert!(
             err.contains("unlock fake/locked in Secrets"),
             "unexpected error: {err}"
@@ -1865,7 +1862,10 @@ pub(crate) mod tests {
         let gated_open = crate::seal::GatedHook::new(unsealed_gate.clone());
         gated_open.set(hook.clone());
         let fetched = gated_open.resolve_external_mcp(&aws_args).await.unwrap();
-        assert_eq!(fetched.get("{{secret:aws/prod/app/db}}"), Some("aws/prod:app/db"));
+        assert_eq!(
+            fetched.get("{{secret:aws/prod/app/db}}"),
+            Some("aws/prod:app/db")
+        );
 
         // Add a master password and reboot so the vault starts genuinely sealed.
         unsealed_gate
@@ -1881,9 +1881,18 @@ pub(crate) mod tests {
         gated_sealed.set(hook);
         // No secret placeholders → short-circuits cleanly even while sealed.
         let plain = json!(["no-secrets-here"]);
-        assert!(gated_sealed.resolve_external_mcp(&plain).await.unwrap().is_empty());
+        assert!(
+            gated_sealed
+                .resolve_external_mcp(&plain)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         // With a placeholder → refused while sealed.
-        let err = gated_sealed.resolve_external_mcp(&aws_args).await.unwrap_err();
+        let err = gated_sealed
+            .resolve_external_mcp(&aws_args)
+            .await
+            .unwrap_err();
         assert!(err.contains("sealed"), "{err}");
     }
 

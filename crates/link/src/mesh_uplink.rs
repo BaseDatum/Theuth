@@ -32,12 +32,12 @@ use crate::identity::Identity;
 use crate::identity::{PROTOCOL, params};
 use crate::state::{ConnHandle, Ctx, UplinkHandle};
 use crate::types::LinkEvent;
+#[cfg(test)]
+use crate::uplink::OP_HELLO;
 use crate::uplink::{
     CLOSE_HUB_MOVED, CLOSE_QUEUE_FULL, OP_CLOSE, OP_DATA, OP_OPEN, OP_PUSH_GONE, frame,
     hello_handshake, offered_subprotocol, parse, selected_v2,
 };
-#[cfg(test)]
-use crate::uplink::OP_HELLO;
 
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
@@ -86,7 +86,14 @@ impl MeshUplink {
             tok.cancel();
         }
         let (serve, rx) = watch::channel(true);
-        tokio::spawn(supervise(ctx, identity, relay, token.clone(), rx, generation));
+        tokio::spawn(supervise(
+            ctx,
+            identity,
+            relay,
+            token.clone(),
+            rx,
+            generation,
+        ));
         Self {
             cancel: token,
             serve,

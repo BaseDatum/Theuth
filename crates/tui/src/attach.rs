@@ -4,7 +4,6 @@ use std::fmt::Write as _;
 
 use agent::attach::parse;
 
-
 /// A user turn for the transcript: leading markers as `⎘ <title> (<kind>)`
 /// lines, then the body.
 pub fn display(text: &str) -> String {
@@ -46,10 +45,13 @@ pub fn spoken_tag(secs: u32, interrupted: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent::attach::marker;
-    use agent::{SessionSummary, attach::{AttachRef, Kind}};
-    use chrono::Utc;
     use crate::components::search_attach::attach::{date, from_session};
+    use agent::attach::marker;
+    use agent::{
+        SessionSummary,
+        attach::{AttachRef, Kind},
+    };
+    use chrono::Utc;
 
     #[test]
     fn sizes_and_display() {

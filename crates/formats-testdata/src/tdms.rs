@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::daqmx::Scaling;
 use formats::FmtError;
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 
 const TOC_META: u32 = 1 << 1;
 const TOC_NEW_OBJ_LIST: u32 = 1 << 2;
@@ -222,18 +222,30 @@ struct Cur<'a> {
 
 impl Cur<'_> {
     fn take(&mut self, n: usize) -> Result<&[u8], FmtError> {
-        let end = self.p.checked_add(n).filter(|&e| e <= self.b.len()).ok_or_else(|| perr("metadata ends early"))?;
+        let end = self
+            .p
+            .checked_add(n)
+            .filter(|&e| e <= self.b.len())
+            .ok_or_else(|| perr("metadata ends early"))?;
         let s = &self.b[self.p..end];
         self.p = end;
         Ok(s)
     }
     fn u32(&mut self) -> Result<u32, FmtError> {
         let a: [u8; 4] = self.take(4)?.try_into().unwrap();
-        Ok(if self.be { u32::from_be_bytes(a) } else { u32::from_le_bytes(a) })
+        Ok(if self.be {
+            u32::from_be_bytes(a)
+        } else {
+            u32::from_le_bytes(a)
+        })
     }
     fn u64(&mut self) -> Result<u64, FmtError> {
         let a: [u8; 8] = self.take(8)?.try_into().unwrap();
-        Ok(if self.be { u64::from_be_bytes(a) } else { u64::from_le_bytes(a) })
+        Ok(if self.be {
+            u64::from_be_bytes(a)
+        } else {
+            u64::from_le_bytes(a)
+        })
     }
     fn string(&mut self) -> Result<String, FmtError> {
         let n = self.u32()? as usize;
@@ -243,7 +255,9 @@ impl Cur<'_> {
         if t.0 == 0x20 {
             return Ok(Value::String(self.string()?));
         }
-        let size = t.size().ok_or_else(|| perr(&format!("property type 0x{:X}", t.0)))? as usize;
+        let size =
+            t.size()
+                .ok_or_else(|| perr(&format!("property type 0x{:X}", t.0)))? as usize;
         let be = self.be;
         let raw = self.take(size)?;
         Ok(match t.0 {
@@ -272,7 +286,11 @@ fn decode_one(b: &[u8], t: DType, be: bool) -> f64 {
     macro_rules! n {
         ($ty:ty, $n:expr) => {{
             let a: [u8; $n] = b[..$n].try_into().unwrap();
-            (if be { <$ty>::from_be_bytes(a) } else { <$ty>::from_le_bytes(a) }) as f64
+            (if be {
+                <$ty>::from_be_bytes(a)
+            } else {
+                <$ty>::from_le_bytes(a)
+            }) as f64
         }};
     }
     match t.0 {
@@ -287,33 +305,67 @@ fn decode_one(b: &[u8], t: DType, be: bool) -> f64 {
         8 => n!(u64, 8),
         9 | 0x19 => {
             let a: [u8; 4] = b[..4].try_into().unwrap();
-            (if be { f32::from_be_bytes(a) } else { f32::from_le_bytes(a) }) as f64
+            (if be {
+                f32::from_be_bytes(a)
+            } else {
+                f32::from_le_bytes(a)
+            }) as f64
         }
         10 | 0x1A => {
             let a: [u8; 8] = b[..8].try_into().unwrap();
-            if be { f64::from_be_bytes(a) } else { f64::from_le_bytes(a) }
+            if be {
+                f64::from_be_bytes(a)
+            } else {
+                f64::from_le_bytes(a)
+            }
         }
         0x44 => {
             // LE: u64 fraction then i64 seconds; BE: i64 seconds then u64 fraction.
-            let (fr, s) = if be { (&b[8..16], &b[0..8]) } else { (&b[0..8], &b[8..16]) };
-            let fr = if be { u64::from_be_bytes(fr.try_into().unwrap()) } else { u64::from_le_bytes(fr.try_into().unwrap()) };
-            let s = if be { i64::from_be_bytes(s.try_into().unwrap()) } else { i64::from_le_bytes(s.try_into().unwrap()) };
+            let (fr, s) = if be {
+                (&b[8..16], &b[0..8])
+            } else {
+                (&b[0..8], &b[8..16])
+            };
+            let fr = if be {
+                u64::from_be_bytes(fr.try_into().unwrap())
+            } else {
+                u64::from_le_bytes(fr.try_into().unwrap())
+            };
+            let s = if be {
+                i64::from_be_bytes(s.try_into().unwrap())
+            } else {
+                i64::from_le_bytes(s.try_into().unwrap())
+            };
             s as f64 + fr as f64 / 18_446_744_073_709_551_616.0 - LV_EPOCH_TO_UNIX
         }
         11 | 0x1B => {
             // x87 80-bit: 64-bit mantissa with explicit integer bit, then sign + 15-bit exponent.
             let (m, se) = if be {
-                (u64::from_be_bytes(b[2..10].try_into().unwrap()), u16::from_be_bytes([b[0], b[1]]))
+                (
+                    u64::from_be_bytes(b[2..10].try_into().unwrap()),
+                    u16::from_be_bytes([b[0], b[1]]),
+                )
             } else {
-                (u64::from_le_bytes(b[0..8].try_into().unwrap()), u16::from_le_bytes([b[8], b[9]]))
+                (
+                    u64::from_le_bytes(b[0..8].try_into().unwrap()),
+                    u16::from_le_bytes([b[8], b[9]]),
+                )
             };
             let exp = i32::from(se & 0x7FFF);
             let mag = if exp == 0x7FFF {
-                if m << 1 == 0 { f64::INFINITY } else { f64::NAN }
+                if m << 1 == 0 {
+                    f64::INFINITY
+                } else {
+                    f64::NAN
+                }
             } else {
                 m as f64 * 2f64.powi(exp - 16383 - 63)
             };
-            if se & 0x8000 != 0 { -mag } else { mag }
+            if se & 0x8000 != 0 {
+                -mag
+            } else {
+                mag
+            }
         }
         _ => f64::NAN,
     }
@@ -339,7 +391,12 @@ pub(crate) fn timestamp_iso(unix: f64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     let ms = (frac * 1000.0).round().min(999.0) as i64;
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{ms:03}Z", sod / 3600, sod % 3600 / 60, sod % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{ms:03}Z",
+        sod / 3600,
+        sod % 3600 / 60,
+        sod % 60
+    )
 }
 
 /// Split "/'group'/'channel'" into its parts ('' escapes a quote).
@@ -406,8 +463,18 @@ impl Tdms {
             }
             let toc = u32::from_le_bytes(lead[4..8].try_into().unwrap());
             let be = toc & TOC_BIG_ENDIAN != 0;
-            let rd = |b: &[u8]| if be { u64::from_be_bytes(b.try_into().unwrap()) } else { u64::from_le_bytes(b.try_into().unwrap()) };
-            t.version = if be { u32::from_be_bytes(lead[8..12].try_into().unwrap()) } else { u32::from_le_bytes(lead[8..12].try_into().unwrap()) };
+            let rd = |b: &[u8]| {
+                if be {
+                    u64::from_be_bytes(b.try_into().unwrap())
+                } else {
+                    u64::from_le_bytes(b.try_into().unwrap())
+                }
+            };
+            t.version = if be {
+                u32::from_be_bytes(lead[8..12].try_into().unwrap())
+            } else {
+                u32::from_le_bytes(lead[8..12].try_into().unwrap())
+            };
             let next = rd(&lead[12..20]);
             let raw_off = rd(&lead[20..28]);
             let seg_end = if next == u64::MAX || pos + LEAD_IN + next > file_len {
@@ -426,7 +493,9 @@ impl Tdms {
             if toc & TOC_META != 0 {
                 let meta_len = usize::try_from(raw_off).map_err(|_| perr("metadata too large"))?;
                 if meta_len > 256 << 20 {
-                    return Err(FmtError::TooLarge("tdms segment metadata over 256 MiB".into()));
+                    return Err(FmtError::TooLarge(
+                        "tdms segment metadata over 256 MiB".into(),
+                    ));
                 }
                 let mut meta = vec![0u8; meta_len];
                 f.read_exact(&mut meta)?;
@@ -440,7 +509,9 @@ impl Tdms {
                     let idx_len = c.u32()?;
                     let idx = match idx_len {
                         0xFFFF_FFFF => None,
-                        0 => Some(last_index.get(&opath).cloned().ok_or_else(|| perr(&format!("{opath}: reuses a raw index it never had")))?),
+                        0 => Some(last_index.get(&opath).cloned().ok_or_else(|| {
+                            perr(&format!("{opath}: reuses a raw index it never had"))
+                        })?),
                         // DAQmx raw data: the word is the index marker (format-changing scaler 0x1269, digital
                         // line scaler 0x126A; 0x1369 is documented as digital line but laid out as 0x1269).
                         0x1269 | 0x1369 | 0x126A => {
@@ -463,7 +534,9 @@ impl Tdms {
                                     c.u32()?;
                                 }
                                 let scale_id = c.u32()?;
-                                let dt = daqmx_type(code).ok_or_else(|| perr(&format!("{opath}: DAQmx scaler type {code}")))?;
+                                let dt = daqmx_type(code).ok_or_else(|| {
+                                    perr(&format!("{opath}: DAQmx scaler type {code}"))
+                                })?;
                                 scalers.push(ScalerDef {
                                     dtype: dt,
                                     buffer,
@@ -477,14 +550,24 @@ impl Tdms {
                                 return Err(perr(&format!("{opath}: {nw} DAQmx raw buffers")));
                             }
                             let widths = (0..nw).map(|_| c.u32()).collect::<Result<Vec<_>, _>>()?;
-                            Some(RawIndex { dtype, count, string_bytes: 0, daqmx: Some(std::sync::Arc::new(DaqmxIdx { scalers, widths })) })
+                            Some(RawIndex {
+                                dtype,
+                                count,
+                                string_bytes: 0,
+                                daqmx: Some(std::sync::Arc::new(DaqmxIdx { scalers, widths })),
+                            })
                         }
                         _ => {
                             let dtype = DType(c.u32()?);
                             let _dim = c.u32()?;
                             let count = c.u64()?;
                             let string_bytes = if dtype.0 == 0x20 { c.u64()? } else { 0 };
-                            Some(RawIndex { dtype, count, string_bytes, daqmx: None })
+                            Some(RawIndex {
+                                dtype,
+                                count,
+                                string_bytes,
+                                daqmx: None,
+                            })
                         }
                     };
                     if let Some(i) = &idx {
@@ -537,11 +620,22 @@ impl Tdms {
             }
 
             if toc & TOC_RAW != 0 {
-                if list.iter().any(|(_, i)| i.as_ref().is_some_and(|i| i.daqmx.is_some())) {
+                if list
+                    .iter()
+                    .any(|(_, i)| i.as_ref().is_some_and(|i| i.daqmx.is_some()))
+                {
                     t.daqmx_segments += 1;
                     t.place_daqmx(&list, &group_ix, &chan_ix, data_start, seg_end, be)?;
                 } else {
-                    t.place_raw(&list, &group_ix, &chan_ix, data_start, seg_end, toc & TOC_INTERLEAVED != 0, be)?;
+                    t.place_raw(
+                        &list,
+                        &group_ix,
+                        &chan_ix,
+                        data_start,
+                        seg_end,
+                        toc & TOC_INTERLEAVED != 0,
+                        be,
+                    )?;
                 }
             }
             if seg_end <= pos {
@@ -594,17 +688,25 @@ impl Tdms {
                 continue;
             }
             let Some(d) = &idx.daqmx else {
-                return Err(perr(&format!("{p}: standard raw data inside a DAQmx segment")));
+                return Err(perr(&format!(
+                    "{p}: standard raw data inside a DAQmx segment"
+                )));
             };
             let parts = split_path(p);
             if parts.len() < 2 {
                 continue;
             }
-            let Some(&g) = group_ix.get(&parts[0]) else { continue };
-            let Some(&c) = chan_ix.get(&(g, parts[1].clone())) else { continue };
+            let Some(&g) = group_ix.get(&parts[0]) else {
+                continue;
+            };
+            let Some(&c) = chan_ix.get(&(g, parts[1].clone())) else {
+                continue;
+            };
             objs.push(((g, c), d.clone(), idx.count));
         }
-        let Some(first) = objs.first() else { return Ok(()) };
+        let Some(first) = objs.first() else {
+            return Ok(());
+        };
         let widths: Vec<u64> = first.1.widths.iter().map(|w| u64::from(*w)).collect();
         // Rows per buffer: the largest chunk size of any object with a scaler in it.
         let mut rows = vec![0u64; widths.len()];
@@ -612,11 +714,17 @@ impl Tdms {
             for s in &d.scalers {
                 let b = s.buffer as usize;
                 if b >= widths.len() {
-                    return Err(perr(&format!("DAQmx scaler reads raw buffer {b} of {}", widths.len())));
+                    return Err(perr(&format!(
+                        "DAQmx scaler reads raw buffer {b} of {}",
+                        widths.len()
+                    )));
                 }
                 let size = s.dtype.size().unwrap_or(0);
                 if u64::from(s.byte) + size > widths[b] {
-                    return Err(perr(&format!("DAQmx scaler at byte {} ({} bytes) overruns a {}-byte row", s.byte, size, widths[b])));
+                    return Err(perr(&format!(
+                        "DAQmx scaler at byte {} ({} bytes) overruns a {}-byte row",
+                        s.byte, size, widths[b]
+                    )));
                 }
                 rows[b] = rows[b].max(*count);
             }
@@ -640,7 +748,14 @@ impl Tdms {
                                 Some(bit) => Enc::Line(s.dtype, (bit % 8) as u8),
                                 None => Enc::Scaler(s.dtype),
                             };
-                            let loc = Loc { offset: p + u64::from(s.byte), count: n, stride: w, big_endian: be, string_bytes: 0, enc };
+                            let loc = Loc {
+                                offset: p + u64::from(s.byte),
+                                count: n,
+                                stride: w,
+                                big_endian: be,
+                                string_bytes: 0,
+                                enc,
+                            };
                             self.groups[*g].channels[*c].push_scaler(s, loc);
                         }
                     }
@@ -656,7 +771,11 @@ impl Tdms {
 
     fn group_slot(&mut self, ix: &mut HashMap<String, usize>, name: &str) -> usize {
         *ix.entry(name.to_string()).or_insert_with(|| {
-            self.groups.push(Group { name: name.to_string(), props: Vec::new(), channels: Vec::new() });
+            self.groups.push(Group {
+                name: name.to_string(),
+                props: Vec::new(),
+                channels: Vec::new(),
+            });
             self.groups.len() - 1
         })
     }
@@ -683,9 +802,16 @@ impl Tdms {
             if parts.len() < 2 {
                 continue;
             }
-            let Some(&g) = group_ix.get(&parts[0]) else { continue };
-            let Some(&c) = chan_ix.get(&(g, parts[1].clone())) else { continue };
-            let size = idx.dtype.size().ok_or_else(|| perr(&format!("{p}: unknown data type 0x{:X}", idx.dtype.0)))?;
+            let Some(&g) = group_ix.get(&parts[0]) else {
+                continue;
+            };
+            let Some(&c) = chan_ix.get(&(g, parts[1].clone())) else {
+                continue;
+            };
+            let size = idx
+                .dtype
+                .size()
+                .ok_or_else(|| perr(&format!("{p}: unknown data type 0x{:X}", idx.dtype.0)))?;
             objs.push(((g, c), idx.clone(), size));
         }
         if objs.is_empty() {
@@ -700,12 +826,22 @@ impl Tdms {
             let rows = total / stride;
             let mut off = 0;
             for ((g, c), _, size) in &objs {
-                self.groups[*g].channels[*c].push_loc(Loc { offset: start + off, count: rows, stride, big_endian: be, string_bytes: 0, enc: Enc::Plain });
+                self.groups[*g].channels[*c].push_loc(Loc {
+                    offset: start + off,
+                    count: rows,
+                    stride,
+                    big_endian: be,
+                    string_bytes: 0,
+                    enc: Enc::Plain,
+                });
                 off += size;
             }
             return Ok(());
         }
-        let chunk: u64 = objs.iter().map(|(_, i, s)| if *s == 0 { i.string_bytes } else { i.count * s }).sum();
+        let chunk: u64 = objs
+            .iter()
+            .map(|(_, i, s)| if *s == 0 { i.string_bytes } else { i.count * s })
+            .sum();
         if chunk == 0 {
             return Ok(());
         }
@@ -721,13 +857,27 @@ impl Tdms {
                         p = end;
                         break;
                     }
-                    self.groups[*g].channels[*c].push_loc(Loc { offset: p, count: idx.count, stride: 0, big_endian: be, string_bytes: idx.string_bytes, enc: Enc::Plain });
+                    self.groups[*g].channels[*c].push_loc(Loc {
+                        offset: p,
+                        count: idx.count,
+                        stride: 0,
+                        big_endian: be,
+                        string_bytes: idx.string_bytes,
+                        enc: Enc::Plain,
+                    });
                     p += idx.string_bytes;
                 } else {
                     // A short final chunk holds as many whole values as fit.
                     let n = idx.count.min(left / size);
                     if n > 0 {
-                        self.groups[*g].channels[*c].push_loc(Loc { offset: p, count: n, stride: *size, big_endian: be, string_bytes: 0, enc: Enc::Plain });
+                        self.groups[*g].channels[*c].push_loc(Loc {
+                            offset: p,
+                            count: n,
+                            stride: *size,
+                            big_endian: be,
+                            string_bytes: 0,
+                            enc: Enc::Plain,
+                        });
                     }
                     p += n * size;
                     if n < idx.count {
@@ -742,40 +892,81 @@ impl Tdms {
 
     /// Numeric values `[start, end)` of a channel, every `step`-th value, scaled through the channel's NI scaling
     /// chain. Timestamps are seconds since 1970.
-    pub(crate) fn read(&self, ch: &Channel, start: u64, end: u64, step: u64) -> Result<Vec<f64>, FmtError> {
+    pub(crate) fn read(
+        &self,
+        ch: &Channel,
+        start: u64,
+        end: u64,
+        step: u64,
+    ) -> Result<Vec<f64>, FmtError> {
         self.read_part(ch, Part::Whole, start, end, step)
     }
 
     /// Like `read`; `part` picks the real or imaginary half of complex values.
-    pub(crate) fn read_part(&self, ch: &Channel, part: Part, start: u64, end: u64, step: u64) -> Result<Vec<f64>, FmtError> {
+    pub(crate) fn read_part(
+        &self,
+        ch: &Channel,
+        part: Part,
+        start: u64,
+        end: u64,
+        step: u64,
+    ) -> Result<Vec<f64>, FmtError> {
         let end = end.min(ch.len);
         let scale_err = |e: String| FmtError::Parse(format!("tdms: {}: scaling: {e}", ch.name));
         if ch.daqmx {
-            let read_scaler = |s: &ScalerData| self.read_locs(&s.locs, s.dtype, start, end, step, Part::Whole);
-            let first = ch.scalers.first().ok_or_else(|| perr(&format!("{}: DAQmx channel without scalers", ch.name)))?;
-            let Some(sc) = &ch.scaling else { return read_scaler(first) };
+            let read_scaler =
+                |s: &ScalerData| self.read_locs(&s.locs, s.dtype, start, end, step, Part::Whole);
+            let first = ch
+                .scalers
+                .first()
+                .ok_or_else(|| perr(&format!("{}: DAQmx channel without scalers", ch.name)))?;
+            let Some(sc) = &ch.scaling else {
+                return read_scaler(first);
+            };
             let (ids, wants_raw) = sc.inputs();
             let mut m = HashMap::new();
             for id in ids {
-                let s = ch.scalers.iter().find(|s| s.scale_id == id).ok_or_else(|| scale_err(format!("no raw scaler with id {id}")))?;
+                let s = ch
+                    .scalers
+                    .iter()
+                    .find(|s| s.scale_id == id)
+                    .ok_or_else(|| scale_err(format!("no raw scaler with id {id}")))?;
                 m.insert(id, read_scaler(s)?);
             }
             // A channel typed like its one scaler has that scaler's values as its raw data.
-            let raw = if wants_raw && ch.dtype.0 != 0xFFFF_FFFF { Some(read_scaler(first)?) } else { None };
+            let raw = if wants_raw && ch.dtype.0 != 0xFFFF_FFFF {
+                Some(read_scaler(first)?)
+            } else {
+                None
+            };
             return sc.apply(raw.as_deref(), &m).map_err(scale_err);
         }
         if !(ch.dtype.numeric() || (ch.dtype.complex() && part != Part::Whole)) {
-            return Err(FmtError::Unsupported(format!("channel {:?} holds {} values", ch.name, ch.dtype.name())));
+            return Err(FmtError::Unsupported(format!(
+                "channel {:?} holds {} values",
+                ch.name,
+                ch.dtype.name()
+            )));
         }
         let v = self.read_locs(&ch.locs, ch.dtype, start, end, step, part)?;
         match &ch.scaling {
-            Some(sc) if part == Part::Whole && sc.inputs().0.is_empty() => sc.apply(Some(&v), &HashMap::new()).map_err(scale_err),
+            Some(sc) if part == Part::Whole && sc.inputs().0.is_empty() => {
+                sc.apply(Some(&v), &HashMap::new()).map_err(scale_err)
+            }
             _ => Ok(v),
         }
     }
 
     /// Values `[start, end)` (in run order), every `step`-th, of runs whose plain encoding is `dtype`.
-    fn read_locs(&self, locs: &[Loc], dtype: DType, start: u64, end: u64, step: u64, part: Part) -> Result<Vec<f64>, FmtError> {
+    fn read_locs(
+        &self,
+        locs: &[Loc],
+        dtype: DType,
+        start: u64,
+        end: u64,
+        step: u64,
+        part: Part,
+    ) -> Result<Vec<f64>, FmtError> {
         let step = step.max(1);
         let mut out = Vec::with_capacity(((end.saturating_sub(start)) / step) as usize + 1);
         let mut f = File::open(&self.path)?;
@@ -788,18 +979,25 @@ impl Tdms {
             }
             // (type decoded, byte offset inside the value, digital-line bit)
             let (dt, add, bit) = match loc.enc {
-                Enc::Plain if dtype.0 == 0x08_000C => (DType(9), if part == Part::Im { 4 } else { 0 }, None),
-                Enc::Plain if dtype.0 == 0x10_000D => (DType(10), if part == Part::Im { 8 } else { 0 }, None),
+                Enc::Plain if dtype.0 == 0x08_000C => {
+                    (DType(9), if part == Part::Im { 4 } else { 0 }, None)
+                }
+                Enc::Plain if dtype.0 == 0x10_000D => {
+                    (DType(10), if part == Part::Im { 8 } else { 0 }, None)
+                }
                 Enc::Plain => (dtype, 0, None),
                 Enc::Scaler(d) => (d, 0, None),
                 Enc::Line(d, b) => (d, 0, Some(b)),
             };
-            let size = dt.size().filter(|s| *s > 0).ok_or_else(|| perr(&format!("unreadable data type 0x{:X}", dt.0)))?;
+            let size = dt
+                .size()
+                .filter(|s| *s > 0)
+                .ok_or_else(|| perr(&format!("unreadable data type 0x{:X}", dt.0)))?;
             let loc_end = base + loc.count;
             if next < loc_end {
                 let first = next - base;
                 let last = end.min(loc_end) - base; // exclusive; > first since next < both bounds
-                // Read in windows of at most 8 MiB.
+                                                    // Read in windows of at most 8 MiB.
                 let mut i = first;
                 while i < last {
                     let span_vals = ((8u64 << 20) / loc.stride.max(1)).max(1).min(last - i);
@@ -828,7 +1026,12 @@ impl Tdms {
     }
 
     /// String values `[start, start+limit)` of a string channel.
-    pub(crate) fn read_strings(&self, ch: &Channel, start: u64, limit: u64) -> Result<Vec<String>, FmtError> {
+    pub(crate) fn read_strings(
+        &self,
+        ch: &Channel,
+        start: u64,
+        limit: u64,
+    ) -> Result<Vec<String>, FmtError> {
         let mut f = File::open(&self.path)?;
         let mut out = Vec::new();
         let mut base = 0u64;
@@ -854,7 +1057,11 @@ impl Tdms {
             let mut prev = 0usize;
             for i in 0..n {
                 let e = &b[i * 4..i * 4 + 4];
-                let e = if loc.big_endian { u32::from_be_bytes(e.try_into().unwrap()) } else { u32::from_le_bytes(e.try_into().unwrap()) } as usize;
+                let e = if loc.big_endian {
+                    u32::from_be_bytes(e.try_into().unwrap())
+                } else {
+                    u32::from_le_bytes(e.try_into().unwrap())
+                } as usize;
                 let (a, z) = (table + prev, (table + e).min(b.len()));
                 if base + i as u64 >= start && (out.len() as u64) < limit {
                     out.push(String::from_utf8_lossy(&b[a.min(z)..z]).into_owned());
@@ -877,7 +1084,13 @@ impl Channel {
         let i = match self.scalers.iter().position(|d| d.scale_id == s.scale_id) {
             Some(i) => i,
             None => {
-                self.scalers.push(ScalerData { scale_id: s.scale_id, dtype: s.dtype, bit: s.bit, len: 0, locs: Vec::new() });
+                self.scalers.push(ScalerData {
+                    scale_id: s.scale_id,
+                    dtype: s.dtype,
+                    bit: s.bit,
+                    len: 0,
+                    locs: Vec::new(),
+                });
                 self.scalers.len() - 1
             }
         };
@@ -907,7 +1120,10 @@ pub(crate) fn props_json(props: &[(String, Value)]) -> Map<String, Value> {
 
 /// How a channel's samples map to time.
 enum TimeBase {
-    Waveform { offset: f64, increment: f64 },
+    Waveform {
+        offset: f64,
+        increment: f64,
+    },
     /// Relative seconds from a timestamp channel (group index, channel index) of the same length.
     Stamps(usize),
     Index,
@@ -926,7 +1142,11 @@ fn num_prop(ch: &Channel, k: &str) -> Option<f64> {
 }
 
 pub(crate) fn unit_of(ch: &Channel) -> String {
-    ch.prop("unit_string").or_else(|| ch.prop("NI_UnitDescription")).and_then(Value::as_str).unwrap_or("").to_string()
+    ch.prop("unit_string")
+        .or_else(|| ch.prop("NI_UnitDescription"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
 }
 
 impl TdmsSrc {
@@ -955,23 +1175,43 @@ impl TdmsSrc {
                     m.push((ci, Part::Whole));
                 }
             }
-            groups.push(crate::model::MGroup { name: g.name.clone(), channels: chans });
+            groups.push(crate::model::MGroup {
+                name: g.name.clone(),
+                channels: chans,
+            });
             map.push(m);
         }
-        Ok(TdmsSrc { file, meas: crate::model::Meas { groups }, map })
+        Ok(TdmsSrc {
+            file,
+            meas: crate::model::Meas { groups },
+            map,
+        })
     }
 
     /// The group's only timestamp channel, if there is exactly one.
     fn stamp_channel(g: &Group) -> Option<usize> {
-        let ts: Vec<usize> = g.channels.iter().enumerate().filter(|(_, c)| c.dtype.0 == 0x44 && c.len > 0).map(|(i, _)| i).collect();
-        if ts.len() == 1 { Some(ts[0]) } else { None }
+        let ts: Vec<usize> = g
+            .channels
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.dtype.0 == 0x44 && c.len > 0)
+            .map(|(i, _)| i)
+            .collect();
+        if ts.len() == 1 {
+            Some(ts[0])
+        } else {
+            None
+        }
     }
 
     fn time_base(&self, g: usize, c: usize) -> TimeBase {
         let grp = &self.file.groups[g];
         let ch = &grp.channels[c];
         if let Some(inc) = num_prop(ch, "wf_increment").filter(|v| *v > 0.0 && v.is_finite()) {
-            return TimeBase::Waveform { offset: num_prop(ch, "wf_start_offset").unwrap_or(0.0), increment: inc };
+            return TimeBase::Waveform {
+                offset: num_prop(ch, "wf_start_offset").unwrap_or(0.0),
+                increment: inc,
+            };
         }
         match Self::stamp_channel(grp) {
             Some(s) if s != c && grp.channels[s].len == ch.len => TimeBase::Stamps(s),
@@ -1094,16 +1334,28 @@ impl crate::model::Source for TdmsSrc {
         &self.meas
     }
 
-    fn series(&self, ctx: &formats::Ctx, g: usize, c: usize, max_points: Option<usize>) -> Result<crate::model::Series, FmtError> {
+    fn series(
+        &self,
+        ctx: &formats::Ctx,
+        g: usize,
+        c: usize,
+        max_points: Option<usize>,
+    ) -> Result<crate::model::Series, FmtError> {
         ctx.check_deadline()?;
         let (c, part) = self.map[g][c];
         let ch = &self.file.groups[g].channels[c];
-        let step = max_points.filter(|m| ch.len as usize > *m).map_or(1, |m| (ch.len as usize).div_ceil(m)) as u64;
+        let step = max_points
+            .filter(|m| ch.len as usize > *m)
+            .map_or(1, |m| (ch.len as usize).div_ceil(m)) as u64;
         let v = self.file.read_part(ch, part, 0, ch.len, step)?;
         let t: Vec<f64> = match self.time_base(g, c) {
-            TimeBase::Waveform { offset, increment } => (0..v.len()).map(|i| offset + (i as u64 * step) as f64 * increment).collect(),
+            TimeBase::Waveform { offset, increment } => (0..v.len())
+                .map(|i| offset + (i as u64 * step) as f64 * increment)
+                .collect(),
             TimeBase::Stamps(s) => {
-                let ts = self.file.read(&self.file.groups[g].channels[s], 0, ch.len, step)?;
+                let ts = self
+                    .file
+                    .read(&self.file.groups[g].channels[s], 0, ch.len, step)?;
                 let t0 = ts.first().copied().unwrap_or(0.0);
                 ts.iter().map(|x| x - t0).collect()
             }
@@ -1113,7 +1365,10 @@ impl crate::model::Source for TdmsSrc {
         let (mut t, mut v) = (t, v);
         t.truncate(n);
         v.truncate(n);
-        Ok(crate::model::Series { t: std::sync::Arc::new(t), v })
+        Ok(crate::model::Series {
+            t: std::sync::Arc::new(t),
+            v,
+        })
     }
 
     fn time_label(&self, g: usize, c: usize) -> String {
@@ -1131,12 +1386,24 @@ mod tests {
     #[test]
     fn strided_reads_cross_interleaved_and_contiguous_segments() {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/labview_structure.tdms");
-        let t = Tdms::open(&p, std::time::Instant::now() + std::time::Duration::from_secs(30)).unwrap();
+        let t = Tdms::open(
+            &p,
+            std::time::Instant::now() + std::time::Duration::from_secs(30),
+        )
+        .unwrap();
         let g = t.groups.iter().find(|g| g.name == "structure").unwrap();
         let ch2 = g.channels.iter().find(|c| c.name == "ch2").unwrap();
-        for (start, end, step) in [(0, 10000, 7), (995, 2013, 3), (1500, 1501, 1), (0, 10000, 10000)] {
+        for (start, end, step) in [
+            (0, 10000, 7),
+            (995, 2013, 3),
+            (1500, 1501, 1),
+            (0, 10000, 10000),
+        ] {
             let got = t.read(ch2, start, end, step).unwrap();
-            let want: Vec<f64> = (start..end).step_by(step as usize).map(|i| 10000.0 + i as f64).collect();
+            let want: Vec<f64> = (start..end)
+                .step_by(step as usize)
+                .map(|i| 10000.0 + i as f64)
+                .collect();
             assert_eq!(got, want, "{start}..{end} step {step}");
         }
     }
@@ -1145,7 +1412,10 @@ mod tests {
     fn timestamps_and_paths() {
         assert_eq!(timestamp_iso(0.0), "1970-01-01T00:00:00.000Z");
         assert_eq!(timestamp_iso(1_796_117_400.25), "2026-12-01T09:30:00.250Z");
-        assert_eq!(split_path("/'a''b'/'c/d'"), vec!["a'b".to_string(), "c/d".to_string()]);
+        assert_eq!(
+            split_path("/'a''b'/'c/d'"),
+            vec!["a'b".to_string(), "c/d".to_string()]
+        );
     }
 
     /// A DAQmx digital-line segment laid out as npTDMS's `test_digital_line_scaler_with_multiple_channels`
@@ -1186,9 +1456,17 @@ mod tests {
         file.extend(&data);
         let p = std::env::temp_dir().join(format!("daqmx-line-{}.tdms", std::process::id()));
         std::fs::write(&p, &file).unwrap();
-        let t = Tdms::open(&p, std::time::Instant::now() + std::time::Duration::from_secs(30)).unwrap();
+        let t = Tdms::open(
+            &p,
+            std::time::Instant::now() + std::time::Duration::from_secs(30),
+        )
+        .unwrap();
         let g = &t.groups[0];
-        let bits: Vec<Vec<f64>> = g.channels.iter().map(|c| t.read(c, 0, c.len, 1).unwrap()).collect();
+        let bits: Vec<Vec<f64>> = g
+            .channels
+            .iter()
+            .map(|c| t.read(c, 0, c.len, 1).unwrap())
+            .collect();
         std::fs::remove_file(&p).unwrap();
         assert_eq!(bits[0], vec![0.0, 1.0, 0.0, 1.0]);
         assert_eq!(bits[1], vec![0.0, 0.0, 1.0, 1.0]);

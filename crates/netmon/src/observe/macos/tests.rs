@@ -13,7 +13,10 @@ const NETTOP_PTY: &str = include_str!("../../../tests/fixtures/observe/nettop_ma
 
 fn samples(text: &str) -> Vec<Vec<NettopRow>> {
     let mut p = NettopParser::default();
-    let mut out: Vec<Vec<NettopRow>> = text.split_inclusive('\n').filter_map(|l| p.line(l)).collect();
+    let mut out: Vec<Vec<NettopRow>> = text
+        .split_inclusive('\n')
+        .filter_map(|l| p.line(l))
+        .collect();
     out.extend(p.flush());
     out
 }
@@ -24,16 +27,33 @@ fn nettop_pty_fixture_parses_into_three_samples() {
     assert_eq!(s.len(), 3);
     assert_eq!(s.iter().map(Vec::len).sum::<usize>(), 169);
     let first = &s[0];
-    assert_eq!(first[0], NettopRow { name: "launchd".into(), pid: 1, bytes_in: 0, bytes_out: 0 });
+    assert_eq!(
+        first[0],
+        NettopRow {
+            name: "launchd".into(),
+            pid: 1,
+            bytes_in: 0,
+            bytes_out: 0
+        }
+    );
     let apsd = first.iter().find(|r| r.pid == 579).unwrap();
-    assert_eq!((apsd.name.as_str(), apsd.bytes_in, apsd.bytes_out), ("apsd", 11_318_009, 4_181_747));
+    assert_eq!(
+        (apsd.name.as_str(), apsd.bytes_in, apsd.bytes_out),
+        ("apsd", 11_318_009, 4_181_747)
+    );
     let chrome = first.iter().find(|r| r.pid == 92376).unwrap();
-    assert_eq!((chrome.name.as_str(), chrome.bytes_in, chrome.bytes_out), ("Google Chrome f", 59_482, 72_096_027));
+    assert_eq!(
+        (chrome.name.as_str(), chrome.bytes_in, chrome.bytes_out),
+        ("Google Chrome f", 59_482, 72_096_027)
+    );
     // Counters are cumulative: never lower in a later sample.
     for later in &s[1..] {
         for r in later {
             if let Some(e) = first.iter().find(|e| e.pid == r.pid) {
-                assert!(r.bytes_in >= e.bytes_in && r.bytes_out >= e.bytes_out, "{r:?} < {e:?}");
+                assert!(
+                    r.bytes_in >= e.bytes_in && r.bytes_out >= e.bytes_out,
+                    "{r:?} < {e:?}"
+                );
             }
         }
     }
@@ -44,7 +64,15 @@ fn nettop_rows_split_from_the_right_and_follow_the_header() {
     let s = samples(
         "noise before any header\n,bytes_out,bytes_in,\r\nweird,name.v2.42,10,20,\r\nnot a row\nx.notapid,1,2,\n,bytes_out,bytes_in,\n",
     );
-    assert_eq!(s, vec![vec![NettopRow { name: "weird,name.v2".into(), pid: 42, bytes_in: 20, bytes_out: 10 }]]);
+    assert_eq!(
+        s,
+        vec![vec![NettopRow {
+            name: "weird,name.v2".into(),
+            pid: 42,
+            bytes_in: 20,
+            bytes_out: 10
+        }]]
+    );
     // A partial sample is only returned by flush.
     let mut p = NettopParser::default();
     assert_eq!(p.line(",bytes_in,bytes_out,"), None);
@@ -56,12 +84,43 @@ fn nettop_rows_split_from_the_right_and_follow_the_header() {
 #[test]
 fn nettop_rows_become_proc_bytes_per_pid() {
     let rows = vec![
-        NettopRow { name: "b".into(), pid: 9, bytes_in: 1, bytes_out: 2 },
-        NettopRow { name: "a".into(), pid: 3, bytes_in: 5, bytes_out: 6 },
-        NettopRow { name: "b".into(), pid: 9, bytes_in: 10, bytes_out: 20 },
+        NettopRow {
+            name: "b".into(),
+            pid: 9,
+            bytes_in: 1,
+            bytes_out: 2,
+        },
+        NettopRow {
+            name: "a".into(),
+            pid: 3,
+            bytes_in: 5,
+            bytes_out: 6,
+        },
+        NettopRow {
+            name: "b".into(),
+            pid: 9,
+            bytes_in: 10,
+            bytes_out: 20,
+        },
     ];
-    let got = to_proc_bytes(7, &rows, |pid, n| ProcRef { pid, name: format!("{n}!"), path: None, user: None });
-    let flat: Vec<_> = got.iter().map(|p| (p.ts, p.proc_.pid, p.proc_.name.as_str(), p.bytes_in, p.bytes_out)).collect();
+    let got = to_proc_bytes(7, &rows, |pid, n| ProcRef {
+        pid,
+        name: format!("{n}!"),
+        path: None,
+        user: None,
+    });
+    let flat: Vec<_> = got
+        .iter()
+        .map(|p| {
+            (
+                p.ts,
+                p.proc_.pid,
+                p.proc_.name.as_str(),
+                p.bytes_in,
+                p.bytes_out,
+            )
+        })
+        .collect();
     assert_eq!(flat, vec![(7, 3, "a!", 5, 6), (7, 9, "b!", 11, 22)]);
 }
 
@@ -72,7 +131,15 @@ fn restart_backoff_doubles_to_a_minute() {
 }
 
 /// A synthetic `socket_fdinfo` at the measured offsets.
-fn fdinfo(family: i32, kind: i32, proto: i32, vflag: u8, l: ([u8; 16], u16), f: ([u8; 16], u16), state: i32) -> [u8; 792] {
+fn fdinfo(
+    family: i32,
+    kind: i32,
+    proto: i32,
+    vflag: u8,
+    l: ([u8; 16], u16),
+    f: ([u8; 16], u16),
+    state: i32,
+) -> [u8; 792] {
     let mut b = [0u8; SOCKET_FDINFO_SIZE];
     let put = |b: &mut [u8; 792], at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
     put(&mut b, 24 + 156, &proto.to_ne_bytes());
@@ -96,29 +163,65 @@ fn v4(a: [u8; 4]) -> [u8; 16] {
 
 #[test]
 fn socket_fdinfo_offsets_decode_tcp_udp_and_v6() {
-    let tcp = fdinfo(2, 2, 6, 1, (v4([192, 168, 1, 5]), 50_123), (v4([142, 250, 74, 46]), 443), 4);
+    let tcp = fdinfo(
+        2,
+        2,
+        6,
+        1,
+        (v4([192, 168, 1, 5]), 50_123),
+        (v4([142, 250, 74, 46]), 443),
+        4,
+    );
     let (proto, local, remote, state) = parse_socket_fdinfo(&tcp).unwrap();
     assert_eq!(proto, Proto::Tcp);
     assert_eq!(local, "192.168.1.5:50123".parse::<SocketAddr>().unwrap());
     assert_eq!(remote, Some("142.250.74.46:443".parse().unwrap()));
     assert_eq!(state, Some("established"));
 
-    let six: [u8; 16] = "2a00:1450:4001:82a::200e".parse::<std::net::Ipv6Addr>().unwrap().octets();
+    let six: [u8; 16] = "2a00:1450:4001:82a::200e"
+        .parse::<std::net::Ipv6Addr>()
+        .unwrap()
+        .octets();
     let tcp6 = fdinfo(30, 2, 6, 2, ([0; 16], 8080), (six, 443), 2);
     let (_, local, remote, state) = parse_socket_fdinfo(&tcp6).unwrap();
     assert_eq!(local, "[::]:8080".parse::<SocketAddr>().unwrap());
-    assert_eq!(remote, Some("[2a00:1450:4001:82a::200e]:443".parse().unwrap()));
+    assert_eq!(
+        remote,
+        Some("[2a00:1450:4001:82a::200e]:443".parse().unwrap())
+    );
     assert_eq!(state, Some("syn_sent"));
 
     // A dual-stack socket talking IPv4 reports plain IPv4 addresses.
-    let mapped = fdinfo(30, 2, 6, 1, (v4([10, 0, 0, 2]), 5000), (v4([1, 1, 1, 1]), 853), 4);
-    assert_eq!(parse_socket_fdinfo(&mapped).unwrap().2, Some("1.1.1.1:853".parse().unwrap()));
+    let mapped = fdinfo(
+        30,
+        2,
+        6,
+        1,
+        (v4([10, 0, 0, 2]), 5000),
+        (v4([1, 1, 1, 1]), 853),
+        4,
+    );
+    assert_eq!(
+        parse_socket_fdinfo(&mapped).unwrap().2,
+        Some("1.1.1.1:853".parse().unwrap())
+    );
 
     let udp = fdinfo(2, 1, 17, 1, ([0; 16], 5353), ([0; 16], 0), 0);
-    assert_eq!(parse_socket_fdinfo(&udp), Some((Proto::Udp, "0.0.0.0:5353".parse().unwrap(), None, None)));
+    assert_eq!(
+        parse_socket_fdinfo(&udp),
+        Some((Proto::Udp, "0.0.0.0:5353".parse().unwrap(), None, None))
+    );
 
-    assert_eq!(parse_socket_fdinfo(&fdinfo(1, 0, 0, 0, ([0; 16], 0), ([0; 16], 0), 0)), None, "unix socket");
-    assert_eq!(parse_socket_fdinfo(&fdinfo(2, 1, 1, 1, ([0; 16], 0), ([0; 16], 0), 0)), None, "icmp");
+    assert_eq!(
+        parse_socket_fdinfo(&fdinfo(1, 0, 0, 0, ([0; 16], 0), ([0; 16], 0), 0)),
+        None,
+        "unix socket"
+    );
+    assert_eq!(
+        parse_socket_fdinfo(&fdinfo(2, 1, 1, 1, ([0; 16], 0), ([0; 16], 0), 0)),
+        None,
+        "icmp"
+    );
     assert_eq!(tcp_state(1), "listen");
     assert_eq!(tcp_state(10), "time_wait");
 }
@@ -136,7 +239,10 @@ fn libproc_snapshot_sees_this_process_tcp_connection() {
     let mut src = LibprocSockets::default();
     let rows = src.snapshot().unwrap();
     let me = std::process::id();
-    let mine: Vec<_> = rows.iter().filter(|r| r.proc_.as_ref().is_some_and(|p| p.pid == me)).collect();
+    let mine: Vec<_> = rows
+        .iter()
+        .filter(|r| r.proc_.as_ref().is_some_and(|p| p.pid == me))
+        .collect();
     let client = mine
         .iter()
         .find(|r| r.remote == Some(addr) && r.local == c.local_addr().unwrap())
@@ -144,10 +250,19 @@ fn libproc_snapshot_sees_this_process_tcp_connection() {
     assert_eq!(client.proto, Proto::Tcp);
     assert_eq!(client.state.as_deref(), Some("established"));
     let p = client.proc_.as_ref().unwrap();
-    assert!(p.path.as_deref().is_some_and(|x| x.starts_with('/')), "{p:?}");
-    assert!(mine.iter().any(|r| r.local == addr && r.state.as_deref() == Some("listen")));
+    assert!(
+        p.path.as_deref().is_some_and(|x| x.starts_with('/')),
+        "{p:?}"
+    );
+    assert!(
+        mine.iter()
+            .any(|r| r.local == addr && r.state.as_deref() == Some("listen"))
+    );
     // Root daemons (launchd, mDNSResponder) are invisible to a user: they show up only as a blind spot.
-    assert!(rows.iter().all(|r| r.proc_.as_ref().is_some_and(|p| p.pid != 1)));
+    assert!(
+        rows.iter()
+            .all(|r| r.proc_.as_ref().is_some_and(|p| p.pid != 1))
+    );
     assert!(src.blind_spots()[0].contains("other users or root"));
 }
 
@@ -162,7 +277,11 @@ fn nettop_source_samples_and_its_child_dies_with_it() {
         }
         std::thread::sleep(Duration::from_millis(250));
     };
-    assert!(rows.iter().any(|r| r.proc_.pid == 1 && r.proc_.name == "launchd"), "{rows:#?}");
+    assert!(
+        rows.iter()
+            .any(|r| r.proc_.pid == 1 && r.proc_.name == "launchd"),
+        "{rows:#?}"
+    );
     assert!(src.starts() >= 1);
     // The next one-shot child starts SAMPLE_EVERY after the previous start and lives for tens of milliseconds
     // (`-n`: no name resolution).
@@ -180,10 +299,16 @@ fn nettop_source_samples_and_its_child_dies_with_it() {
 #[test]
 fn interface_counters_include_loopback() {
     let rows = IfList2.poll().unwrap();
-    let lo = rows.iter().find(|r| r.name == "lo0").unwrap_or_else(|| panic!("{rows:#?}"));
+    let lo = rows
+        .iter()
+        .find(|r| r.name == "lo0")
+        .unwrap_or_else(|| panic!("{rows:#?}"));
     assert!(lo.bytes_in > 0 && lo.packets_in > 0, "{lo:?}");
     assert!(parse_iflist2(&[], 0, |_| None).is_empty());
-    assert!(parse_iflist2(&[4, 0, 5, 0x12, 9, 9], 0, |_| None).is_empty(), "truncated record");
+    assert!(
+        parse_iflist2(&[4, 0, 5, 0x12, 9, 9], 0, |_| None).is_empty(),
+        "truncated record"
+    );
 }
 
 /// Proof run (owner's 30-second sampler): `NETMON_SAMPLER_SECS=30 NETMON_SAMPLER_OUT=<file> cargo test -p netmon
@@ -191,8 +316,12 @@ fn interface_counters_include_loopback() {
 #[test]
 #[ignore = "proof run on a real Mac; writes NETMON_SAMPLER_OUT"]
 fn sampler_proof() {
-    let secs: u64 = std::env::var("NETMON_SAMPLER_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(30);
-    let out = std::env::var("NETMON_SAMPLER_OUT").unwrap_or_else(|_| "/tmp/netmon-sampler.jsonl".into());
+    let secs: u64 = std::env::var("NETMON_SAMPLER_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(30);
+    let out =
+        std::env::var("NETMON_SAMPLER_OUT").unwrap_or_else(|_| "/tmp/netmon-sampler.jsonl".into());
     let mut f = std::fs::File::create(&out).unwrap();
     let mut src = NettopSource::default();
     let mut ifs = IfList2;
@@ -208,7 +337,10 @@ fn sampler_proof() {
                 .iter()
                 .map(|r| {
                     let b = *base.entry(r.proc_.pid).or_insert((r.bytes_in, r.bytes_out));
-                    (r.bytes_in.saturating_sub(b.0) + r.bytes_out.saturating_sub(b.1), r)
+                    (
+                        r.bytes_in.saturating_sub(b.0) + r.bytes_out.saturating_sub(b.1),
+                        r,
+                    )
                 })
                 .collect();
             d.sort_by_key(|x| std::cmp::Reverse(x.0));
@@ -227,7 +359,9 @@ fn sampler_proof() {
     let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
     // SAFETY: RUSAGE_CHILDREN of this process into `ru`.
     unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &mut ru) };
-    let cpu = ru.ru_utime.tv_sec as f64 + ru.ru_stime.tv_sec as f64 + (ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) as f64 / 1e6;
+    let cpu = ru.ru_utime.tv_sec as f64
+        + ru.ru_stime.tv_sec as f64
+        + (ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) as f64 / 1e6;
     let samples: std::collections::BTreeSet<i64> = std::fs::read_to_string(&out)
         .unwrap()
         .lines()
@@ -240,5 +374,9 @@ fn sampler_proof() {
         src.blind_spots()
     );
     assert!(polls as u64 >= secs / 2, "only {polls} polls");
-    assert!(samples.len() as u64 >= secs / 6, "only {} samples", samples.len());
+    assert!(
+        samples.len() as u64 >= secs / 6,
+        "only {} samples",
+        samples.len()
+    );
 }

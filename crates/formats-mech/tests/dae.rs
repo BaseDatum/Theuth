@@ -3,11 +3,13 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use formats::{Ctx, Format, FmtError, OutputKind, Registry};
+use formats::{Ctx, FmtError, Format, OutputKind, Registry};
 use serde_json::json;
 
 fn fx(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dae").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/dae")
+        .join(name)
 }
 
 fn reg() -> Registry {
@@ -23,7 +25,9 @@ fn ctx() -> (tempfile::TempDir, Ctx) {
 }
 
 fn fmt<'a>(r: &'a Registry, path: &Path, id: &str) -> &'a dyn Format {
-    let f = r.detect(path).unwrap_or_else(|e| panic!("detect {}: {e}", path.display()));
+    let f = r
+        .detect(path)
+        .unwrap_or_else(|e| panic!("detect {}: {e}", path.display()));
     assert_eq!(f.info().id, id, "detected format for {}", path.display());
     f
 }
@@ -60,8 +64,18 @@ fn dae_inspect_hierarchy_units_colours() {
     assert_eq!(t["triangles"], 24);
     assert_eq!(t["watertight"], true);
     // Y-up cm: cube x 10..11, y 0..1, z 0..1; box x 0..2, y 5..7, z 0..2 → Z-up (x,-z,y) in metres.
-    let lo: Vec<f64> = t["bbox_min"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-    let hi: Vec<f64> = t["bbox_max"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let lo: Vec<f64> = t["bbox_min"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    let hi: Vec<f64> = t["bbox_max"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
     for (a, b) in lo.iter().zip([0.0, -0.02, 0.0]) {
         assert!(close(*a, b), "{lo:?}");
     }
@@ -69,10 +83,16 @@ fn dae_inspect_hierarchy_units_colours() {
         assert!(close(*a, b), "{hi:?}");
     }
     let parts = s["parts"].as_array().unwrap();
-    let red = parts.iter().find(|p| p["material"] == "Red").expect("red part");
+    let red = parts
+        .iter()
+        .find(|p| p["material"] == "Red")
+        .expect("red part");
     assert_eq!(red["color"], "#ff0000");
     assert_eq!(red["triangles"], 12);
-    let blue = parts.iter().find(|p| p["material"] == "Blue").expect("blue part");
+    let blue = parts
+        .iter()
+        .find(|p| p["material"] == "Blue")
+        .expect("blue part");
     assert_eq!(blue["color"], "#0000ff");
     assert_eq!(blue["triangles"], 12);
     assert!(close(blue["volume"].as_f64().unwrap(), 8e-6), "{blue}");
@@ -83,7 +103,10 @@ fn dae_inspect_hierarchy_units_colours() {
     let child = h.iter().find(|n| n["name"] == "Child").unwrap();
     assert_eq!(child["parent"], "Parent");
     assert_eq!(child["type"], "node");
-    assert!(h.iter().any(|n| n["name"] == "BoxNode" && n["parent"].is_null()));
+    assert!(
+        h.iter()
+            .any(|n| n["name"] == "BoxNode" && n["parent"].is_null())
+    );
 }
 
 #[test]
@@ -93,7 +116,11 @@ fn dae_render_and_convert_glb() {
     let p = fx("two_parts.dae");
     let f = fmt(&r, &p, "dae");
     let res = f.render(&c, &p, &json!({"width": 400})).unwrap();
-    let png = res.outputs.iter().find(|o| o.kind == OutputKind::Image).unwrap();
+    let png = res
+        .outputs
+        .iter()
+        .find(|o| o.kind == OutputKind::Image)
+        .unwrap();
     assert_eq!(png_size(&png.path).0, 400);
     let res = f.convert(&c, &p, "glb", &json!({})).unwrap();
     let b = std::fs::read(&res.outputs[0].path).unwrap();
@@ -107,5 +134,8 @@ fn dae_malformed_is_parse_error() {
     let p = d.path().join("bad.dae");
     std::fs::write(&p, "<?xml version=\"1.0\"?>\n<COLLADA version=\"1.4.1\"><asset><unit meter=\"x\"/></asset><library_geometries>").unwrap();
     let f = fmt(&r, &p, "dae");
-    assert!(matches!(f.inspect(&c, &p, &json!({})), Err(FmtError::Parse(_))));
+    assert!(matches!(
+        f.inspect(&c, &p, &json!({})),
+        Err(FmtError::Parse(_))
+    ));
 }

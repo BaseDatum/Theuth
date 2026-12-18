@@ -384,7 +384,12 @@ pub const NEED_ATTENDANCE: Need = Need {
 pub const NEED_CHATS: Need = Need {
     resource: Resource::Graph,
     what: "listing Teams chats",
-    scopes: &["Chat.ReadBasic", "Chat.Read", "Chat.ReadWrite", "Chat.ReadWrite.All"],
+    scopes: &[
+        "Chat.ReadBasic",
+        "Chat.Read",
+        "Chat.ReadWrite",
+        "Chat.ReadWrite.All",
+    ],
     instead: "Open Teams to read chats instead.",
     not_found: "Teams chats are not available for this account",
 };
@@ -431,9 +436,11 @@ pub async fn explain(c: &GraphClient, e: GraphError, need: &Need) -> GraphError 
                 Ok(t) => jwt_scopes(&t),
                 Err(_) => None,
             };
-            let has = scopes
-                .as_ref()
-                .map(|s| need.scopes.iter().any(|n| s.iter().any(|x| x.eq_ignore_ascii_case(n))));
+            let has = scopes.as_ref().map(|s| {
+                need.scopes
+                    .iter()
+                    .any(|n| s.iter().any(|x| x.eq_ignore_ascii_case(n)))
+            });
             tracing::info!(
                 target: "m365",
                 resource = %need.resource,
@@ -525,11 +532,25 @@ async fn graph_paged(
 
 /// `m365_meeting_lookup`.
 pub async fn meeting_lookup(c: &GraphClient, args: MeetingLookupArgs) -> Result<Value, GraphError> {
-    let event_id = args.event_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let join_url = args.join_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let event_id = args
+        .event_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let join_url = args
+        .join_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let (join, event) = match (event_id, join_url) {
-        (Some(_), Some(_)) => return Err(bad_arg("pass either `event_id` or `join_url`, not both")),
-        (None, None) => return Err(bad_arg("pass `event_id` (from m365_calendar_view) or `join_url`")),
+        (Some(_), Some(_)) => {
+            return Err(bad_arg("pass either `event_id` or `join_url`, not both"));
+        }
+        (None, None) => {
+            return Err(bad_arg(
+                "pass `event_id` (from m365_calendar_view) or `join_url`",
+            ));
+        }
         (None, Some(u)) => (u.to_owned(), None),
         (Some(id), None) => {
             let (join, ev) = event_join_url(c, id).await?;
@@ -548,7 +569,10 @@ pub async fn meeting_lookup(c: &GraphClient, args: MeetingLookupArgs) -> Result<
         Ok(p) => p,
         // Graph would not say: the join URL alone still names the meeting chat, which is what the
         // transcript, recording and chat tools need.
-        Err(e) if thread.is_some() && (e.status() == Some(403) || matches!(e, GraphError::Token(_))) => {
+        Err(e)
+            if thread.is_some()
+                && (e.status() == Some(403) || matches!(e, GraphError::Token(_))) =>
+        {
             tracing::info!(target: "m365", error = %e, "online meeting details unavailable; using the chat id from the join URL");
             let mut out = json!({
                 "chat_id": thread,
@@ -746,7 +770,10 @@ fn meeting_summary(m: &Value) -> Value {
     if let Some(org) = m.pointer("/participants/organizer").and_then(participant) {
         o.insert("organizer".into(), org.into());
     }
-    if let Some(list) = m.pointer("/participants/attendees").and_then(Value::as_array) {
+    if let Some(list) = m
+        .pointer("/participants/attendees")
+        .and_then(Value::as_array)
+    {
         o.insert(
             "attendees".into(),
             json!({
@@ -783,8 +810,7 @@ fn meeting_summary(m: &Value) -> Value {
 /// transcript embedded as JSON.
 pub const WORKING_SET_PATH: &str = "/api/beta/me/WorkingSetFiles/";
 /// The `Prefer` header Teams on the web sends with WorkingSetFiles queries.
-pub const SUBSTRATE_PREFER: &str =
-    "substrate.flexibleschema,outlook.data-source=\"Substrate\",exchange.behavior=\"SubstrateFiles\"";
+pub const SUBSTRATE_PREFER: &str = "substrate.flexibleschema,outlook.data-source=\"Substrate\",exchange.behavior=\"SubstrateFiles\"";
 const WORKING_SET_SELECT: &str = "SharePointItem,Visualization,\
 ItemProperties/Default/MeetingCallId,ItemProperties/Default/DriveId,\
 ItemProperties/Default/RecordingStartDateTime,ItemProperties/Default/RecordingEndDateTime,\
@@ -806,7 +832,10 @@ const TEAMS_UNAVAILABLE: &str = "reading Teams transcripts and recordings needs 
 /// The recordings of meeting thread `chat_id` in the user's working set, newest first, each
 /// with its `TranscriptJson` when Teams transcribed it.
 async fn working_set(c: &GraphClient, chat_id: &str) -> Result<Vec<Value>, GraphError> {
-    let filter = format!("ItemProperties/Default/MeetingThreadId eq {}", odata_str(chat_id));
+    let filter = format!(
+        "ItemProperties/Default/MeetingThreadId eq {}",
+        odata_str(chat_id)
+    );
     let path = format!(
         "{WORKING_SET_PATH}?$filter={}&$orderby={}&$select={}",
         enc(&filter),
@@ -862,7 +891,11 @@ fn substrate_cues(entries: &[Value]) -> Vec<Line> {
             Some(Line {
                 at: vtt_seconds(str_at(e, "/startOffset")?)?,
                 speaker: str_at(e, "/speakerDisplayName").map(str::to_owned),
-                text: e.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                text: e
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
             })
         })
         .collect()
@@ -886,7 +919,11 @@ fn substrate_vtt(entries: &[Value]) -> String {
         let (Some(start), Some(end)) = (str_at(e, "/startOffset"), str_at(e, "/endOffset")) else {
             continue;
         };
-        let text = e.get("text").and_then(Value::as_str).unwrap_or_default().trim();
+        let text = e
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
         out.push_str(&format!("\n{} --> {}\n", vtt_time(start), vtt_time(end)));
         match str_at(e, "/speakerDisplayName") {
             Some(sp) => out.push_str(&format!("<v {sp}>{text}</v>\n")),
@@ -911,7 +948,9 @@ fn recording_summary(item: &Value, transcripts: bool) -> Value {
     if let Some(t) = time_at(item, "/ItemProperties/Default/RecordingEndDateTime") {
         o.insert("recording_end".into(), t.into());
     }
-    if let Some(l) = str_at(item, "/ItemProperties/Default/DocumentLink").filter(|l| l.starts_with("https://")) {
+    if let Some(l) =
+        str_at(item, "/ItemProperties/Default/DocumentLink").filter(|l| l.starts_with("https://"))
+    {
         o.insert("link".into(), l.into());
     }
     let entries = transcript_json(item);
@@ -1101,8 +1140,8 @@ pub async fn meeting_transcripts(
     };
     let mut out = artifact_list(id, "transcripts", &items, truncated);
     if items.is_empty() {
-        out["note"] = "no transcripts: the meeting was not transcribed, or it has not ended yet"
-            .into();
+        out["note"] =
+            "no transcripts: the meeting was not transcribed, or it has not ended yet".into();
     }
     Ok(out)
 }
@@ -1117,8 +1156,7 @@ pub async fn meeting_recordings(
     if let Some(chat) = chat {
         match working_set(c, chat).await {
             Ok(items) => {
-                let list: Vec<Value> =
-                    items.iter().map(|i| recording_summary(i, false)).collect();
+                let list: Vec<Value> = items.iter().map(|i| recording_summary(i, false)).collect();
                 let mut out = json!({
                     "source": "teams",
                     "chat_id": chat,
@@ -1195,14 +1233,17 @@ async fn graph_transcript(
         Some(t) => (t.to_owned(), None),
         None => {
             let (items, _) = artifacts(c, meeting, "transcripts", &NEED_TRANSCRIPTS).await?;
-            let newest = items.first().and_then(artifact).ok_or_else(|| GraphError::Http {
-                status: 404,
-                code: Some("NotFound".into()),
-                message: "this meeting has no transcripts: it was not transcribed, or it has \
+            let newest = items
+                .first()
+                .and_then(artifact)
+                .ok_or_else(|| GraphError::Http {
+                    status: 404,
+                    code: Some("NotFound".into()),
+                    message: "this meeting has no transcripts: it was not transcribed, or it has \
                           not ended yet"
-                    .into(),
-                request_id: None,
-            })?;
+                        .into(),
+                    request_id: None,
+                })?;
             let id = newest["id"].as_str().unwrap_or_default().to_owned();
             (id, Some(newest))
         }
@@ -1261,7 +1302,11 @@ fn transcript_window(
                 }
             }
             out["speakers"] = json!(speakers);
-            lines.iter().map(Line::render).collect::<Vec<_>>().join("\n")
+            lines
+                .iter()
+                .map(Line::render)
+                .collect::<Vec<_>>()
+                .join("\n")
         }
     };
     let total = full.chars().count();
@@ -1440,9 +1485,9 @@ fn decode_entities(s: &str) -> String {
             "quot" => Some('"'),
             "apos" | "#39" => Some('\''),
             "nbsp" => Some(' '),
-            e if e.starts_with("#x") || e.starts_with("#X") => {
-                u32::from_str_radix(&e[2..], 16).ok().and_then(char::from_u32)
-            }
+            e if e.starts_with("#x") || e.starts_with("#X") => u32::from_str_radix(&e[2..], 16)
+                .ok()
+                .and_then(char::from_u32),
             e if e.starts_with('#') => e[1..].parse().ok().and_then(char::from_u32),
             _ => None,
         };
@@ -1498,7 +1543,12 @@ pub async fn meeting_attendance(
         "count": reports.len(),
         "reports": reports,
     });
-    let report_id = match args.report_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let report_id = match args
+        .report_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(r) => Some(r.to_owned()),
         None => reports
             .first()
@@ -1563,10 +1613,8 @@ fn attendance_record(r: &Value) -> Value {
 // ---------------------------------------------------------------------------------------------
 // Chats
 
-const CHATS_FULL: &str =
-    "/me/chats?$top=50&$expand=members,lastMessagePreview&$orderby=lastMessagePreview/createdDateTime%20desc";
-const CHATS_LEAN: &str =
-    "/me/chats?$top=50&$expand=lastMessagePreview&$orderby=lastMessagePreview/createdDateTime%20desc";
+const CHATS_FULL: &str = "/me/chats?$top=50&$expand=members,lastMessagePreview&$orderby=lastMessagePreview/createdDateTime%20desc";
+const CHATS_LEAN: &str = "/me/chats?$top=50&$expand=lastMessagePreview&$orderby=lastMessagePreview/createdDateTime%20desc";
 
 /// `m365_chats`.
 pub async fn chats(c: &GraphClient, args: ChatsArgs) -> Result<Value, GraphError> {
@@ -1605,7 +1653,11 @@ pub async fn chats(c: &GraphClient, args: ChatsArgs) -> Result<Value, GraphError
             words.iter().all(|w| hay.contains(w.as_str()))
         })
         .collect();
-    let list: Vec<Value> = matching.iter().take(top).map(|ch| chat_summary(ch)).collect();
+    let list: Vec<Value> = matching
+        .iter()
+        .take(top)
+        .map(|ch| chat_summary(ch))
+        .collect();
     let truncated = matching.len() > list.len() || page.truncated;
     let mut out = json!({
         "count": list.len(),
@@ -1639,7 +1691,10 @@ fn chat_haystack(ch: &Value) -> String {
     }
     if let Some(ms) = ch.get("members").and_then(Value::as_array) {
         parts.extend(ms.iter().filter_map(member_name));
-        parts.extend(ms.iter().filter_map(|m| str_at(m, "/email").map(str::to_owned)));
+        parts.extend(
+            ms.iter()
+                .filter_map(|m| str_at(m, "/email").map(str::to_owned)),
+        );
     }
     parts.join("\n").to_lowercase()
 }
@@ -1843,7 +1898,11 @@ fn message(m: &Value) -> Option<Value> {
             o.insert("attachments".into(), Value::Array(list));
         }
     }
-    if let Some(ev) = m.get("eventDetail").filter(|e| !e.is_null()).and_then(event_detail) {
+    if let Some(ev) = m
+        .get("eventDetail")
+        .filter(|e| !e.is_null())
+        .and_then(event_detail)
+    {
         o.insert("event".into(), ev);
     }
     if str_at(m, "/lastEditedDateTime").is_some() {
@@ -1951,8 +2010,10 @@ fn event_detail(e: &Value) -> Option<Value> {
         }
         "membersAdded" | "membersDeleted" | "membersJoined" | "membersLeft" => {
             if let Some(ms) = e.get("members").and_then(Value::as_array) {
-                let names: Vec<String> =
-                    ms.iter().filter_map(|m| str_at(m, "/displayName").map(str::to_owned)).collect();
+                let names: Vec<String> = ms
+                    .iter()
+                    .filter_map(|m| str_at(m, "/displayName").map(str::to_owned))
+                    .collect();
                 o.insert("members".into(), json!(names));
             }
         }
@@ -2021,7 +2082,10 @@ mod tests {
             body_text(html, Some("html")),
             "Hi @Ada,\nsee notes & slides\nthanks 🙂\n- one\n- two"
         );
-        assert_eq!(body_text("plain <b>kept</b>", Some("text")), "plain <b>kept</b>");
+        assert_eq!(
+            body_text("plain <b>kept</b>", Some("text")),
+            "plain <b>kept</b>"
+        );
     }
 
     #[test]
@@ -2029,7 +2093,9 @@ mod tests {
         let body = "Join: <https://teams.microsoft.com/l/meetup-join/19%3ameeting_X%40thread.v2/0?context=%7b%7d> \nMeeting ID: 1";
         assert_eq!(
             teams_link_in(body).as_deref(),
-            Some("https://teams.microsoft.com/l/meetup-join/19%3ameeting_X%40thread.v2/0?context=%7b%7d")
+            Some(
+                "https://teams.microsoft.com/l/meetup-join/19%3ameeting_X%40thread.v2/0?context=%7b%7d"
+            )
         );
         assert!(teams_link_in("no link").is_none());
     }
@@ -2058,7 +2124,10 @@ mod tests {
             .as_deref(),
             Some("19:meeting_NjA2MmY4@thread.v2")
         );
-        assert!(thread_from_join_url("https://teams.microsoft.com/l/chat/19%3ax%40thread.v2/0").is_none());
+        assert!(
+            thread_from_join_url("https://teams.microsoft.com/l/chat/19%3ax%40thread.v2/0")
+                .is_none()
+        );
         assert!(thread_from_join_url("https://teams.microsoft.com/l/meetup-join/%zz/0").is_none());
         assert!(thread_from_join_url("not a url").is_none());
     }
@@ -2070,7 +2139,10 @@ mod tests {
             json!({"startOffset": "00:00:05.4000000", "endOffset": "00:00:07.0000000", "speakerDisplayName": "Ada Lovelace", "text": "Budget first."}),
             json!({"startOffset": "01:02:03.5000000", "endOffset": "01:02:04.0000000", "speakerDisplayName": "", "text": "Agreed."}),
         ];
-        let lines: Vec<String> = merge_cues(substrate_cues(&entries)).iter().map(Line::render).collect();
+        let lines: Vec<String> = merge_cues(substrate_cues(&entries))
+            .iter()
+            .map(Line::render)
+            .collect();
         assert_eq!(
             lines,
             vec![
@@ -2079,7 +2151,12 @@ mod tests {
             ]
         );
         let vtt = substrate_vtt(&entries);
-        assert!(vtt.starts_with("WEBVTT\n\n00:00:03.020 --> 00:00:05.120\n<v Ada Lovelace>Good morning.</v>\n"), "{vtt}");
+        assert!(
+            vtt.starts_with(
+                "WEBVTT\n\n00:00:03.020 --> 00:00:05.120\n<v Ada Lovelace>Good morning.</v>\n"
+            ),
+            "{vtt}"
+        );
         assert_eq!(vtt_lines(&vtt).len(), 2);
         assert_eq!(vtt_time("3.5"), "00:00:03.500");
     }

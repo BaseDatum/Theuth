@@ -22,19 +22,19 @@ use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
 };
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
     TOKEN_QUERY, TokenIntegrityLevel,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow,
-    GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, SetForegroundWindow, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongW,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, SetForegroundWindow, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -140,7 +140,11 @@ fn query_token_integrity_level(token: HANDLE) -> Result<u32, HostError> {
             &mut needed,
         )
     }
-    .map_err(|e| HostError::Other(format!("GetTokenInformation(TokenIntegrityLevel) failed: {e}")))?;
+    .map_err(|e| {
+        HostError::Other(format!(
+            "GetTokenInformation(TokenIntegrityLevel) failed: {e}"
+        ))
+    })?;
 
     if buf.len() < size_of::<TOKEN_MANDATORY_LABEL>() {
         return Err(HostError::Other(
@@ -201,8 +205,9 @@ pub fn check_uipi_access(hwnd: HWND) -> Result<u32, HostError> {
         .unwrap_or(SECURITY_MANDATORY_MEDIUM_RID);
 
     // SAFETY: Opening target process with minimal `PROCESS_QUERY_LIMITED_INFORMATION`.
-    let target_proc = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, target_pid) }
-    {
+    let target_proc = match unsafe {
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, target_pid)
+    } {
         Ok(h) => h,
         Err(err) => {
             if err.code() == ERROR_ACCESS_DENIED.to_hresult() {
@@ -387,13 +392,7 @@ pub(crate) fn enumerate_win_monitors() -> Vec<WinMonitorInfo> {
         let mut info = MONITORINFOEXW::default();
         info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
         // SAFETY: `info` has valid `cbSize`.
-        let ok = unsafe {
-            GetMonitorInfoW(
-                hmon,
-                (&raw mut info.monitorInfo),
-            )
-            .as_bool()
-        };
+        let ok = unsafe { GetMonitorInfoW(hmon, (&raw mut info.monitorInfo)).as_bool() };
         if !ok {
             return BOOL(1);
         }
@@ -1004,9 +1003,7 @@ impl Host for WindowsHost {
                         Self::restore_if_matching_pid(&to_restore);
                         let _ = self.journal.remove(to_restore.native_wid, to_restore.pid);
                     }
-                    if should_reset_vdd
-                        && let Err(vdd_err) = reset_vdd()
-                    {
+                    if should_reset_vdd && let Err(vdd_err) = reset_vdd() {
                         warn!(%vdd_err, "failed to reset Windows VDD after capture start failure");
                     }
                     return Err(err);
@@ -1102,9 +1099,7 @@ impl Host for WindowsHost {
             let _ = self.journal.remove(saved.native_wid, saved.pid);
         }
 
-        if should_reset_vdd
-            && let Err(err) = reset_vdd()
-        {
+        if should_reset_vdd && let Err(err) = reset_vdd() {
             warn!(%err, "failed to reset Windows VDD on last stream close");
         }
         if remaining_streams == 0 {
@@ -1273,7 +1268,9 @@ impl Host for WindowsHost {
         mode: ControlMode,
     ) -> Result<ControlModeReply, HostError> {
         if let WindowId::Display(key) = window_id {
-            let native_id = resolve_win_monitor(key).ok().map(|m| m.descriptor.native_id);
+            let native_id = resolve_win_monitor(key)
+                .ok()
+                .map(|m| m.descriptor.native_id);
             let encoder = self
                 .inner
                 .lock()
@@ -1354,7 +1351,9 @@ impl Host for WindowsHost {
 
     async fn request_idr(&self, window_id: &WindowId) -> Result<(), HostError> {
         if let WindowId::Display(key) = window_id {
-            let native_id = resolve_win_monitor(key).ok().map(|m| m.descriptor.native_id);
+            let native_id = resolve_win_monitor(key)
+                .ok()
+                .map(|m| m.descriptor.native_id);
             if let Ok(inner) = self.inner.lock() {
                 for s in inner.streams.values().filter(|s| {
                     s.is_display
@@ -1382,7 +1381,9 @@ impl Host for WindowsHost {
         quality: QualityUpdate,
     ) -> Result<(), HostError> {
         if let WindowId::Display(key) = window_id {
-            let native_id = resolve_win_monitor(key).ok().map(|m| m.descriptor.native_id);
+            let native_id = resolve_win_monitor(key)
+                .ok()
+                .map(|m| m.descriptor.native_id);
             if let Ok(inner) = self.inner.lock() {
                 for s in inner.streams.values().filter(|s| {
                     s.is_display
@@ -1412,9 +1413,7 @@ impl Host for WindowsHost {
             }
             Self::restore_if_matching_pid(entry);
         }
-        if need_vdd_reset
-            && let Err(err) = reset_vdd()
-        {
+        if need_vdd_reset && let Err(err) = reset_vdd() {
             warn!(%err, "failed to reset Windows VDD during orphaned restore sweep");
         }
         Ok(())
@@ -1441,9 +1440,7 @@ impl Host for WindowsHost {
             Self::restore_if_matching_pid(&saved);
         }
 
-        if should_reset_vdd
-            && let Err(err) = reset_vdd()
-        {
+        if should_reset_vdd && let Err(err) = reset_vdd() {
             warn!(%err, "failed to reset Windows VDD during shutdown");
         }
 
@@ -1521,25 +1518,42 @@ mod tests {
         assert!(err.to_string().contains("UIPI"));
 
         // Medium -> Medium allowed
-        assert!(check_uipi_levels(SECURITY_MANDATORY_MEDIUM_RID, SECURITY_MANDATORY_MEDIUM_RID).is_ok());
+        assert!(
+            check_uipi_levels(SECURITY_MANDATORY_MEDIUM_RID, SECURITY_MANDATORY_MEDIUM_RID).is_ok()
+        );
         // High -> Medium allowed
-        assert!(check_uipi_levels(SECURITY_MANDATORY_HIGH_RID, SECURITY_MANDATORY_MEDIUM_RID).is_ok());
+        assert!(
+            check_uipi_levels(SECURITY_MANDATORY_HIGH_RID, SECURITY_MANDATORY_MEDIUM_RID).is_ok()
+        );
         // High -> High allowed
-        assert!(check_uipi_levels(SECURITY_MANDATORY_HIGH_RID, SECURITY_MANDATORY_HIGH_RID).is_ok());
+        assert!(
+            check_uipi_levels(SECURITY_MANDATORY_HIGH_RID, SECURITY_MANDATORY_HIGH_RID).is_ok()
+        );
     }
 
     #[test]
     fn windows_capabilities_clamp_chromium_to_hid_and_allow_win32_pid() {
-        let chrome_caps = WindowsHost::build_capabilities(false, true, EncoderBackend::Mediafoundation);
+        let chrome_caps =
+            WindowsHost::build_capabilities(false, true, EncoderBackend::Mediafoundation);
         assert_eq!(chrome_caps.platform, HostPlatform::Windows);
         assert_eq!(chrome_caps.default_control_mode(), ControlMode::Hid);
-        assert_eq!(chrome_caps.clamp_control_mode(ControlMode::Pid), ControlMode::Hid);
+        assert_eq!(
+            chrome_caps.clamp_control_mode(ControlMode::Pid),
+            ControlMode::Hid
+        );
         assert!(!chrome_caps.virtual_display);
 
-        let notepad_caps = WindowsHost::build_capabilities(true, false, EncoderBackend::Mediafoundation);
+        let notepad_caps =
+            WindowsHost::build_capabilities(true, false, EncoderBackend::Mediafoundation);
         assert_eq!(notepad_caps.default_control_mode(), ControlMode::Pid);
-        assert_eq!(notepad_caps.clamp_control_mode(ControlMode::Pid), ControlMode::Pid);
-        assert_eq!(notepad_caps.clamp_control_mode(ControlMode::Hid), ControlMode::Hid);
+        assert_eq!(
+            notepad_caps.clamp_control_mode(ControlMode::Pid),
+            ControlMode::Pid
+        );
+        assert_eq!(
+            notepad_caps.clamp_control_mode(ControlMode::Hid),
+            ControlMode::Hid
+        );
         assert!(notepad_caps.virtual_display);
     }
 

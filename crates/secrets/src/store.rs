@@ -80,7 +80,11 @@ async fn connect(opts: &SqliteConnectOptions, path: &Path) -> anyhow::Result<Sql
     let deadline = Instant::now() + OPEN_BUSY;
     let mut backoff = Duration::from_millis(5);
     loop {
-        match SqlitePoolOptions::new().max_connections(4).connect_with(opts.clone()).await {
+        match SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(opts.clone())
+            .await
+        {
             Ok(pool) => return Ok(pool),
             Err(e) if is_busy(&e) && Instant::now() < deadline => {
                 tokio::time::sleep(backoff).await;
@@ -93,8 +97,15 @@ async fn connect(opts: &SqliteConnectOptions, path: &Path) -> anyhow::Result<Sql
 
 /// `SQLITE_BUSY` (5) or `SQLITE_LOCKED` (6), extended codes included.
 fn is_busy(e: &sqlx::Error) -> bool {
-    let sqlx::Error::Database(db) = e else { return false };
-    matches!(db.code().and_then(|c| c.parse::<u32>().ok()).map(|c| c & 0xff), Some(5 | 6))
+    let sqlx::Error::Database(db) = e else {
+        return false;
+    };
+    matches!(
+        db.code()
+            .and_then(|c| c.parse::<u32>().ok())
+            .map(|c| c & 0xff),
+        Some(5 | 6)
+    )
 }
 
 /// `<name>#<version>`: the replicated primary key.

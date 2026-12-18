@@ -10,7 +10,8 @@ pub const MAX_COL: u16 = 16_383;
 /// 0-based column index of letters `A`..`XFD`.
 pub fn col_index(letters: &str) -> Result<u16, FmtError> {
     let letters = letters.trim().trim_start_matches('$');
-    if letters.is_empty() || letters.len() > 3 || !letters.bytes().all(|b| b.is_ascii_alphabetic()) {
+    if letters.is_empty() || letters.len() > 3 || !letters.bytes().all(|b| b.is_ascii_alphabetic())
+    {
         return Err(FmtError::Args(format!("bad column {letters:?}")));
     }
     let mut n: u32 = 0;
@@ -46,11 +47,15 @@ pub fn cell_name(row: u32, col: u32) -> String {
 /// 0-based (row, col) of `B7` / `$B$7`.
 pub fn cell(r: &str) -> Result<(u32, u16), FmtError> {
     let r = r.trim();
-    let split = r.find(|c: char| c.is_ascii_digit()).ok_or_else(|| FmtError::Args(format!("bad cell {r:?}")))?;
+    let split = r
+        .find(|c: char| c.is_ascii_digit())
+        .ok_or_else(|| FmtError::Args(format!("bad cell {r:?}")))?;
     let (letters, digits) = r.split_at(split);
     let letters = letters.trim_end_matches('$');
     let col = col_index(letters)?;
-    let row: u32 = digits.parse().map_err(|_| FmtError::Args(format!("bad cell {r:?}")))?;
+    let row: u32 = digits
+        .parse()
+        .map_err(|_| FmtError::Args(format!("bad cell {r:?}")))?;
     if row == 0 || row - 1 > MAX_ROW {
         return Err(FmtError::Args(format!("bad row in {r:?}")));
     }
@@ -81,7 +86,11 @@ impl Rect {
     }
     /// `A1:D9`.
     pub fn name(&self) -> String {
-        format!("{}:{}", cell_name(self.r0, self.c0.into()), cell_name(self.r1, self.c1.into()))
+        format!(
+            "{}:{}",
+            cell_name(self.r0, self.c0.into()),
+            cell_name(self.r1, self.c1.into())
+        )
     }
 }
 
@@ -90,7 +99,10 @@ pub fn split_sheet(r: &str) -> (Option<String>, &str) {
     match r.rfind('!') {
         Some(i) => {
             let s = r[..i].trim().trim_start_matches('=');
-            let s = s.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')).map(|s| s.replace("''", "'"));
+            let s = s
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+                .map(|s| s.replace("''", "'"));
             let s = s.unwrap_or_else(|| r[..i].trim().trim_start_matches('=').to_string());
             (Some(s), &r[i + 1..])
         }
@@ -104,21 +116,32 @@ pub fn rect(r: &str) -> Result<Rect, FmtError> {
     let (a, b) = r.split_once(':').unwrap_or((r, r));
     let (r0, c0) = cell(a)?;
     let (r1, c1) = cell(b)?;
-    Ok(Rect { r0: r0.min(r1), c0: c0.min(c1), r1: r0.max(r1), c1: c0.max(c1) })
+    Ok(Rect {
+        r0: r0.min(r1),
+        c0: c0.min(c1),
+        r1: r0.max(r1),
+        c1: c0.max(c1),
+    })
 }
 
 /// A column span `B` or `B:D` (also accepts a cell span's columns, `B1:D1`).
 pub fn cols(r: &str) -> Result<(u16, u16), FmtError> {
     let r = r.trim();
     let (a, b) = r.split_once(':').unwrap_or((r, r));
-    let strip = |s: &str| s.trim().trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('$').to_string();
+    let strip = |s: &str| {
+        s.trim()
+            .trim_end_matches(|c: char| c.is_ascii_digit())
+            .trim_end_matches('$')
+            .to_string()
+    };
     let (x, y) = (col_index(&strip(a))?, col_index(&strip(b))?);
     Ok((x.min(y), x.max(y)))
 }
 
 /// Quote a sheet name for a formula/chart reference when needed.
 pub fn quote_sheet(name: &str) -> String {
-    if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !name.starts_with(|c: char| c.is_ascii_digit())
+    if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !name.starts_with(|c: char| c.is_ascii_digit())
     {
         name.to_string()
     } else {
@@ -138,7 +161,10 @@ mod tests {
         assert_eq!(col_name(16_383), "XFD");
         assert_eq!(rect("D9:A1").unwrap().name(), "A1:D9");
         assert_eq!(cols("B:D").unwrap(), (1, 3));
-        assert_eq!(split_sheet("'My s''t'!A1:B2"), (Some("My s't".into()), "A1:B2"));
+        assert_eq!(
+            split_sheet("'My s''t'!A1:B2"),
+            (Some("My s't".into()), "A1:B2")
+        );
         assert!(cell("A0").is_err());
         assert!(cell("1A").is_err());
         assert!(col_index("XFE").is_err());

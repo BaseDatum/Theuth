@@ -50,7 +50,14 @@ async fn view_reads_the_range_with_the_companion_select() {
                 .find(|(k, _)| k == "$select")
                 .map(|(_, v)| v.into_owned())
                 .unwrap_or_default();
-            for f in ["Subject", "Attendees", "OnlineMeeting", "WebLink", "BodyPreview", "ShowAs"] {
+            for f in [
+                "Subject",
+                "Attendees",
+                "OnlineMeeting",
+                "WebLink",
+                "BodyPreview",
+                "ShowAs",
+            ] {
                 assert!(select.contains(f), "$select lacks {f}: {select}");
             }
             ResponseTemplate::new(200).set_body_json(json!({"value": [event(1, "Standup")]}))
@@ -72,14 +79,20 @@ async fn view_reads_the_range_with_the_companion_select() {
     assert_eq!(out["count"], 1);
     assert_eq!(out["truncated"], false);
     assert_eq!(out["events"][0]["subject"], "Standup");
-    assert_eq!(out["events"][0]["organizer"], "Ada Lovelace <ada@contoso.com>");
+    assert_eq!(
+        out["events"][0]["organizer"],
+        "Ada Lovelace <ada@contoso.com>"
+    );
     assert!(out.get("hint").is_none());
 }
 
 #[tokio::test]
 async fn view_of_another_calendar_and_the_2000_cap() {
     let server = MockServer::start().await;
-    let next = format!("{}/outlook/me/calendars/cal%2F1/calendarview?page=2", server.uri());
+    let next = format!(
+        "{}/outlook/me/calendars/cal%2F1/calendarview?page=2",
+        server.uri()
+    );
     Mock::given(method("GET"))
         .and(path("/outlook/me/calendars/cal%2F1/calendarview"))
         .respond_with(move |r: &Request| {
@@ -134,7 +147,13 @@ async fn bad_ranges_are_refused_before_any_request() {
     .await
     .expect_err("unparseable");
     assert!(err.to_string().contains("not a date"));
-    assert!(server.received_requests().await.unwrap_or_default().is_empty());
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -160,9 +179,14 @@ async fn event_reads_the_text_body_and_every_attendee() {
         .mount(&server)
         .await;
     let c = client(&server, Arc::new(Tokens::default()));
-    let out = calendar::calendar_event(&c, CalendarEventArgs { id: "AAMk==".into() })
-        .await
-        .expect("event");
+    let out = calendar::calendar_event(
+        &c,
+        CalendarEventArgs {
+            id: "AAMk==".into(),
+        },
+    )
+    .await
+    .expect("event");
     assert_eq!(out["body"], "Agenda:\n1. budget");
     assert!(out.get("preview").is_none());
     assert_eq!(out["attendees"]["count"], 15);
@@ -241,10 +265,7 @@ async fn search_matches_every_word_across_fields() {
 #[tokio::test]
 async fn the_plugin_registers_every_family_tool_read_only() {
     use runtime::Plugin as _;
-    let names: Vec<String> = m365::tools::all()
-        .iter()
-        .map(|t| t.spec().name)
-        .collect();
+    let names: Vec<String> = m365::tools::all().iter().map(|t| t.spec().name).collect();
     for n in [
         "m365_calendar_view",
         "m365_calendar_event",
@@ -260,7 +281,10 @@ async fn the_plugin_registers_every_family_tool_read_only() {
         .start(&rt)
         .await
         .expect("tools plugin");
-    Box::new(m365::M365Plugin).start(&rt).await.expect("m365 plugin");
+    Box::new(m365::M365Plugin)
+        .start(&rt)
+        .await
+        .expect("m365 plugin");
     let reg = rt
         .lookup_when::<tools::ToolRegistry>(tools::REGISTRY_ACTOR)
         .await
@@ -282,5 +306,8 @@ async fn the_plugin_registers_every_family_tool_read_only() {
         assert_eq!(s.risk, tools::Risk::ReadOnly, "{n}");
         assert_eq!(s.schema["type"], "object", "{n}");
     }
-    assert!(m365::client_handle().is_some(), "the plugin installs the client");
+    assert!(
+        m365::client_handle().is_some(),
+        "the plugin installs the client"
+    );
 }

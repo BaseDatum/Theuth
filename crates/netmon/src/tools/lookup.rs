@@ -74,7 +74,10 @@ fn seen_here(ctx: &NetmonCtx, results: &mut [LookupResult]) -> bool {
     let fill = |s: &Store, results: &mut [LookupResult]| {
         for r in results.iter_mut().filter(|r| r.error.is_none()) {
             let key = match r.kind.as_str() {
-                "ip" => r.addresses.first().map(|a| (SeenKind::Ip, a.ip.to_string())),
+                "ip" => r
+                    .addresses
+                    .first()
+                    .map(|a| (SeenKind::Ip, a.ip.to_string())),
                 "domain" => r.registrable_domain.clone().map(|d| (SeenKind::Domain, d)),
                 _ => None,
             };
@@ -119,7 +122,9 @@ pub async fn run_lookup(
     }
     let dropped = targets.len().saturating_sub(MAX_TARGETS);
     targets.truncate(MAX_TARGETS);
-    let opts = LookupOpts { rdns: a.rdns.unwrap_or(true) };
+    let opts = LookupOpts {
+        rdns: a.rdns.unwrap_or(true),
+    };
     let whois = a.whois.unwrap_or(false);
 
     let handles: Vec<_> = targets
@@ -131,7 +136,10 @@ pub async fn run_lookup(
         .collect();
     let mut results = Vec::with_capacity(handles.len());
     for (h, t) in handles.into_iter().zip(&targets) {
-        results.push(h.await.unwrap_or_else(|e| LookupResult::failed(t, format!("lookup failed: {e}"))));
+        results.push(
+            h.await
+                .unwrap_or_else(|e| LookupResult::failed(t, format!("lookup failed: {e}"))),
+        );
     }
     if whois {
         for r in &mut results {
@@ -153,21 +161,34 @@ pub async fn run_lookup(
 }
 
 fn hits_text(r: &LookupResult) -> String {
-    let (threats, doh): (Vec<&ListHit>, Vec<&ListHit>) = r.all_hits().into_iter().partition(|h| is_threat(h));
+    let (threats, doh): (Vec<&ListHit>, Vec<&ListHit>) =
+        r.all_hits().into_iter().partition(|h| is_threat(h));
     let mut parts = Vec::new();
     if !threats.is_empty() {
-        let hits: Vec<String> =
-            threats.iter().map(|h| format!("{} lists {} ({})", h.list, h.entry, h.licence)).collect();
+        let hits: Vec<String> = threats
+            .iter()
+            .map(|h| format!("{} lists {} ({})", h.list, h.entry, h.licence))
+            .collect();
         parts.push(format!("LIST HIT: {}", hits.join("; ")));
     }
     if let Some(h) = doh.first() {
-        parts.push(format!("a public DNS-over-HTTPS resolver ({} list, {})", h.list, h.licence));
+        parts.push(format!(
+            "a public DNS-over-HTTPS resolver ({} list, {})",
+            h.list, h.licence
+        ));
     }
-    if parts.is_empty() { "no list hits".into() } else { parts.join("; ") }
+    if parts.is_empty() {
+        "no list hits".into()
+    } else {
+        parts.join("; ")
+    }
 }
 
 fn scope_name(s: crate::types::AddrScope) -> String {
-    serde_json::to_value(s).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+    serde_json::to_value(s)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 fn addr_line(a: &crate::enrich::AddrReport) -> String {
@@ -190,17 +211,19 @@ fn addr_line(a: &crate::enrich::AddrReport) -> String {
 
 fn when(ms: i64) -> String {
     use chrono::TimeZone;
-    chrono::Local
-        .timestamp_millis_opt(ms)
-        .single()
-        .map_or_else(|| ms.to_string(), |t| t.format("%Y-%m-%d %H:%M").to_string())
+    chrono::Local.timestamp_millis_opt(ms).single().map_or_else(
+        || ms.to_string(),
+        |t| t.format("%Y-%m-%d %H:%M").to_string(),
+    )
 }
 
 fn seen_text(r: &LookupResult, history: bool) -> Option<String> {
     if !history || r.error.is_some() || !matches!(r.kind.as_str(), "ip" | "domain") {
         return None;
     }
-    let Some(s) = &r.seen_here else { return Some("never seen on this engine".into()) };
+    let Some(s) = &r.seen_here else {
+        return Some("never seen on this engine".into());
+    };
     let mut t = format!("seen here {} … {}", when(s.first_seen), when(s.last_seen));
     if let Some(p) = &s.first_process {
         t.push_str(&format!(", first by {p}"));
@@ -233,7 +256,11 @@ fn render(
                     "{} (registrable {}) → {}",
                     r.target,
                     r.registrable_domain.as_deref().unwrap_or("?"),
-                    if addrs.is_empty() { "no addresses".into() } else { addrs.join("; ") }
+                    if addrs.is_empty() {
+                        "no addresses".into()
+                    } else {
+                        addrs.join("; ")
+                    }
                 )
             }
             (None, "cidr") => {
@@ -255,14 +282,26 @@ fn render(
                         if a.prefixes.is_empty() {
                             String::new()
                         } else {
-                            format!(" (e.g. {})", a.prefixes.iter().take(5).cloned().collect::<Vec<_>>().join(", "))
+                            format!(
+                                " (e.g. {})",
+                                a.prefixes
+                                    .iter()
+                                    .take(5)
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )
                         }
                     ),
                     None => format!("AS{}: not in the ASN database", a.asn),
                 },
                 None => r.target.clone(),
             },
-            _ => r.addresses.first().map(addr_line).unwrap_or_else(|| r.target.clone()),
+            _ => r
+                .addresses
+                .first()
+                .map(addr_line)
+                .unwrap_or_else(|| r.target.clone()),
         };
         let mut line = format!("- {head}; {}", hits_text(r));
         if let Some(s) = seen_text(r, history) {
@@ -279,15 +318,25 @@ fn render(
                 _ => String::new(),
             };
             lines.push(format!("  {}: {body}", rd.title));
-            alerts.push(cards::alert(Tone::Info, &rd.title, &body.chars().take(400).collect::<String>()));
+            alerts.push(cards::alert(
+                Tone::Info,
+                &rd.title,
+                &body.chars().take(400).collect::<String>(),
+            ));
         }
         let hit_cell = |h: &[crate::types::ListHit]| {
-            h.iter().map(|h| format!("{}: {}", h.list, h.entry)).collect::<Vec<_>>().join(", ")
+            h.iter()
+                .map(|h| format!("{}: {}", h.list, h.entry))
+                .collect::<Vec<_>>()
+                .join(", ")
         };
         if r.addresses.is_empty() {
             let hits: Vec<crate::types::ListHit> = r.all_hits().into_iter().cloned().collect();
             let (asn, name) = r.asn.as_ref().map_or((String::new(), String::new()), |a| {
-                (format!("AS{}", a.asn), a.as_name.clone().unwrap_or_default())
+                (
+                    format!("AS{}", a.asn),
+                    a.as_name.clone().unwrap_or_default(),
+                )
             });
             rows.push(vec![
                 r.target.clone(),
@@ -320,26 +369,53 @@ fn render(
         }
         for h in r.all_hits().into_iter().filter(|h| is_threat(h)) {
             if alerts.len() < MAX_ALERTS {
-                let msg = format!("{} lists {} for {} (licence: {})", h.list, h.entry, r.target, h.licence);
+                let msg = format!(
+                    "{} lists {} for {} (licence: {})",
+                    h.list, h.entry, r.target, h.licence
+                );
                 alerts.push(cards::alert(Tone::Error, "Threat list hit", &msg));
             }
         }
     }
-    let total_hits: usize = results.iter().map(|r| r.all_hits().into_iter().filter(|h| is_threat(h)).count()).sum();
+    let total_hits: usize = results
+        .iter()
+        .map(|r| r.all_hits().into_iter().filter(|h| is_threat(h)).count())
+        .sum();
     let shows_geo = results.iter().any(LookupResult::shows_geo);
     if shows_geo {
-        lines.push(format!("Country/ASN: {} ({}).", provider.attribution(), provider.licence()));
+        lines.push(format!(
+            "Country/ASN: {} ({}).",
+            provider.attribution(),
+            provider.licence()
+        ));
     }
     if dropped > 0 {
-        lines.push(format!("{dropped} more targets were not looked up (at most {MAX_TARGETS} per call)."));
+        lines.push(format!(
+            "{dropped} more targets were not looked up (at most {MAX_TARGETS} per call)."
+        ));
     }
-    let mut parts =
-        vec![cards::table(&["target", "address", "scope", "country", "ASN", "AS name", "rDNS", "list hits"], rows)];
+    let mut parts = vec![cards::table(
+        &[
+            "target",
+            "address",
+            "scope",
+            "country",
+            "ASN",
+            "AS name",
+            "rDNS",
+            "list hits",
+        ],
+        rows,
+    )];
     parts.extend(alerts);
     if shows_geo {
         parts.push(json!({"type": "Text", "props": {"text": provider.attribution()}}));
     }
-    let title = if total_hits > 0 { format!("Lookup — {total_hits} list hit(s)") } else { "Lookup".to_owned() };
+    let title = if total_hits > 0 {
+        format!("Lookup — {total_hits} list hit(s)")
+    } else {
+        "Lookup".to_owned()
+    };
     let card = cards::card(&title, parts);
 
     let mut sources = Vec::new();
@@ -349,8 +425,13 @@ fn render(
             crate::enrich::geo::Provider::Geolite2 => "geolite2_mmdb",
         });
     }
-    let lists_loaded: Vec<String> =
-        en.lists().list().into_iter().filter(|l| l.enabled && l.entries.is_some()).map(|l| l.id).collect();
+    let lists_loaded: Vec<String> = en
+        .lists()
+        .list()
+        .into_iter()
+        .filter(|l| l.enabled && l.entries.is_some())
+        .map(|l| l.id)
+        .collect();
     if !lists_loaded.is_empty() {
         sources.push("threat_lists");
     }
@@ -372,10 +453,15 @@ fn render(
     if lists_loaded.is_empty() {
         blind.push("no threat list downloaded yet: list hits unknown".into());
     }
-    let report = SourceReport { sources: sources.into_iter().map(str::to_owned).collect(), blind_spots: blind };
+    let report = SourceReport {
+        sources: sources.into_iter().map(str::to_owned).collect(),
+        blind_spots: blind,
+    };
     let mut content = lines.join("\n");
     if whois {
-        content.push_str("\nRDAP: the targets above were sent to rdap.org (and the registry it redirects to).");
+        content.push_str(
+            "\nRDAP: the targets above were sent to rdap.org (and the registry it redirects to).",
+        );
     }
     let fields = json!({
         "results": results,
@@ -420,10 +506,24 @@ mod tests {
         assert_eq!(r[2]["asn"]["as_name"], "Cloudflare, Inc.");
         assert_eq!(r[3]["network"]["scope"], "private");
         assert_eq!(r[4]["kind"], "invalid");
-        assert!(out.content.contains("LIST HIT: feodo lists 8.8.8.8 (CC0-1.0)"), "{}", out.content);
-        assert!(out.content.contains("IP geolocation by DB-IP.com"), "{}", out.content);
+        assert!(
+            out.content
+                .contains("LIST HIT: feodo lists 8.8.8.8 (CC0-1.0)"),
+            "{}",
+            out.content
+        );
+        assert!(
+            out.content.contains("IP geolocation by DB-IP.com"),
+            "{}",
+            out.content
+        );
         assert_eq!(v["geo"]["attribution"], "IP geolocation by DB-IP.com");
-        assert!(v["sources"].as_array().unwrap().contains(&json!("dbip_lite_mmdb")));
+        assert!(
+            v["sources"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("dbip_lite_mmdb"))
+        );
         let card = v["card"].to_string();
         assert!(surface::parse(&card).is_ok(), "{card}");
         assert!(card.contains("Threat list hit") && card.contains("IP geolocation by DB-IP.com"));

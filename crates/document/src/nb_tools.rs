@@ -133,15 +133,12 @@ impl Tool for NotebookCreateTool {
 
     async fn call(&self, a: NotebookCreateArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
         anyhow::ensure!(!a.title.trim().is_empty(), "title must not be empty");
-        let project = match tools::project_gate::resolve_tool_project(
-            a.project.as_deref(),
-            cx.session,
-        )
-        .await
-        {
-            Ok(p) => p,
-            Err(e) => return Ok(ToolOutput::err(e)),
-        };
+        let project =
+            match tools::project_gate::resolve_tool_project(a.project.as_deref(), cx.session).await
+            {
+                Ok(p) => p,
+                Err(e) => return Ok(ToolOutput::err(e)),
+            };
         if let Err(e) = tools::project_gate::check_not_archived(project.as_deref()) {
             return Ok(ToolOutput::err(e));
         }
@@ -493,12 +490,9 @@ impl Tool for SourceRefreshTool {
         let id = doc_id(&a.id)?;
         if tools::spawn_wrap::cached_session_overlay(cx.session).is_some_and(|ov| ov.guarded) {
             let existing = ingest::source_get(&self.0.actor, id.clone()).await?;
-            if let Err(msg) = ingest::check_source_origin_for_session(
-                cx.session,
-                &existing.origin,
-                None,
-                None,
-            ) {
+            if let Err(msg) =
+                ingest::check_source_origin_for_session(cx.session, &existing.origin, None, None)
+            {
                 return Ok(ToolOutput::err(msg));
             }
         }

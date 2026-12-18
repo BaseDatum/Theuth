@@ -82,7 +82,10 @@ mod tests {
     #[test]
     fn guest_refused() {
         let (peer, _guard) = rpc_core::RpcPeer::open_guest([1; 32], [2; 32]);
-        assert_eq!(HumanPress::from_rpc(&ext_with(peer)).unwrap_err(), PluginsError::NotAPress);
+        assert_eq!(
+            HumanPress::from_rpc(&ext_with(peer)).unwrap_err(),
+            PluginsError::NotAPress
+        );
     }
 
     #[test]
@@ -92,7 +95,10 @@ mod tests {
         let mut ext = ext_with(peer);
         let from = serde_json::from_value(serde_json::json!("other-engine")).unwrap();
         ext.insert(agent::rpc_forward::Forwarded(from));
-        assert_eq!(HumanPress::from_rpc(&ext).unwrap_err(), PluginsError::NotAPress);
+        assert_eq!(
+            HumanPress::from_rpc(&ext).unwrap_err(),
+            PluginsError::NotAPress
+        );
     }
 
     #[test]
@@ -102,7 +108,10 @@ mod tests {
         let mut ext = ext_with(peer);
         ext.insert(rpc_core::Client("ios"));
         let press = HumanPress::from_rpc(&ext).unwrap();
-        assert_eq!((press.peer(), press.client(), press.remote()), (id, "ios", false));
+        assert_eq!(
+            (press.peer(), press.client(), press.remote()),
+            (id, "ios", false)
+        );
         // Without a client header the press reports `desktop`.
         let (peer, _guard2) = rpc_core::RpcPeer::open_remote();
         let press = HumanPress::from_rpc(&ext_with(peer)).unwrap();
@@ -113,7 +122,10 @@ mod tests {
     fn closed_peer_refused() {
         let (peer, guard) = rpc_core::RpcPeer::open();
         drop(guard);
-        assert_eq!(HumanPress::from_rpc(&ext_with(peer)).unwrap_err(), PluginsError::NotAPress);
+        assert_eq!(
+            HumanPress::from_rpc(&ext_with(peer)).unwrap_err(),
+            PluginsError::NotAPress
+        );
     }
 
     #[test]

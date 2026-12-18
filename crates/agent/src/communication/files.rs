@@ -1186,7 +1186,11 @@ mod tests {
         let partial = root.path().join(PARTIAL_DIR).join("win1");
         std::fs::create_dir_all(partial.parent().unwrap()).unwrap();
         std::fs::write(&partial, b"hello windows").unwrap();
-        let dir = root.path().join(RECEIVED_DIR).join("maya").join("2026-12-16");
+        let dir = root
+            .path()
+            .join(RECEIVED_DIR)
+            .join("maya")
+            .join("2026-12-16");
         std::fs::create_dir_all(&dir).unwrap();
         let target = disk::publish(&partial, &dir, "note.txt", "", async |_, _, _| Ok(()))
             .await
@@ -1195,6 +1199,9 @@ mod tests {
         let mut ads = target.as_os_str().to_os_string();
         ads.push(":Zone.Identifier");
         let got = std::fs::read_to_string(&ads).expect("Zone.Identifier ADS must be written");
-        assert!(got.contains("ZoneId=3"), "unexpected Zone.Identifier: {got:?}");
+        assert!(
+            got.contains("ZoneId=3"),
+            "unexpected Zone.Identifier: {got:?}"
+        );
     }
 }

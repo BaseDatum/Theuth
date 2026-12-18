@@ -165,7 +165,11 @@ pub struct Tunnel {
 
 impl Tunnel {
     /// A connection before `hello`.
-    pub fn new(conn: Connection, pre_hello: Option<OwnedSemaphorePermit>, limits: &Limits) -> Arc<Tunnel> {
+    pub fn new(
+        conn: Connection,
+        pre_hello: Option<OwnedSemaphorePermit>,
+        limits: &Limits,
+    ) -> Arc<Tunnel> {
         let (events, _) = broadcast::channel(64);
         let per_sec = NonZeroU32::new(limits.new_conns_per_tunnel_sec.max(1)).expect("nonzero");
         let burst = NonZeroU32::new(limits.new_conns_burst.max(1)).expect("nonzero");
@@ -525,7 +529,9 @@ impl Live {
 }
 
 fn per_minute<K: std::hash::Hash + Eq + Clone>(n: u32) -> DefaultKeyedRateLimiter<K> {
-    RateLimiter::keyed(Quota::per_minute(NonZeroU32::new(n.max(1)).expect("nonzero")))
+    RateLimiter::keyed(Quota::per_minute(
+        NonZeroU32::new(n.max(1)).expect("nonzero"),
+    ))
 }
 
 /// [`Edge::sweep_limiters`] every minute.

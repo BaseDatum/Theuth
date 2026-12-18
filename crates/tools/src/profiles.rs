@@ -1766,9 +1766,16 @@ mod tests {
             "root theuth desk narrowing must be refused, got: {root_err}"
         );
         assert!(
-            resolve_for_subject(tmp.path(), SessionSubject::RootTheuth, None, &[], &[], 1_000)
-                .unwrap()
-                .is_everything
+            resolve_for_subject(
+                tmp.path(),
+                SessionSubject::RootTheuth,
+                None,
+                &[],
+                &[],
+                1_000
+            )
+            .unwrap()
+            .is_everything
         );
 
         // Owner chat with no choice resolves to Everything.

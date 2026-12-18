@@ -18,6 +18,8 @@ pub mod deliver;
 pub mod error;
 pub mod interp;
 pub mod kernel;
+mod kernel_latest;
+mod kernel_rpc;
 pub mod monty;
 pub mod note;
 mod notes;
@@ -25,18 +27,16 @@ pub mod prompt;
 pub mod python;
 pub mod redact;
 pub mod render;
+/// Kernel RPC server and client traits.
+#[allow(clippy::too_many_arguments)]
+pub mod rpc;
+#[cfg(test)]
+mod rpc_test_support;
 pub mod run;
 pub mod shell;
 pub mod store;
 pub mod tools;
 pub mod types;
-#[cfg(test)]
-mod rpc_test_support;
-/// Kernel RPC server and client traits.
-#[allow(clippy::too_many_arguments)]
-pub mod rpc;
-mod kernel_rpc;
-mod kernel_latest;
 pub use rpc::rpc_module;
 
 pub use actor::{CELLS_ACTOR, Cells, CellsActor};

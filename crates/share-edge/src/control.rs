@@ -24,11 +24,11 @@ use share_proto::names::{self, HostError};
 use share_proto::version::{client_ok, edge_agent, protocol_ok};
 use share_proto::{
     Admission, CsrQuery, Delegation, EdgeIdentity, ErrorBody, ErrorCode, Hello, Info,
-    InterstitialRule, KillReason, MeshEngine, MeshStatus, NameAvailability, NameGranted, NameInfo,
-    NameKind, NameReleased, NameRequest, NameState, PROTOCOL_MAJOR, PublicKey, Rekey,
-    RekeyAccepted, RekeyEntry, RevokeRequest, RevokeResult, RouteEntry, RoutesPut,
-    SUPPORTED_MAJORS, SignedRekey, SpkiHash, StopAll, TransferAccepted, TransferRequest, Welcome,
-    WelcomeLimits, paths, LimitKind, LimitScope,
+    InterstitialRule, KillReason, LimitKind, LimitScope, MeshEngine, MeshStatus, NameAvailability,
+    NameGranted, NameInfo, NameKind, NameReleased, NameRequest, NameState, PROTOCOL_MAJOR,
+    PublicKey, Rekey, RekeyAccepted, RekeyEntry, RevokeRequest, RevokeResult, RouteEntry,
+    RoutesPut, SUPPORTED_MAJORS, SignedRekey, SpkiHash, StopAll, TransferAccepted, TransferRequest,
+    Welcome, WelcomeLimits, paths,
 };
 use tower::ServiceExt as _;
 
@@ -129,7 +129,10 @@ async fn serve_stream(
             if req.uri().path() == paths::EVENTS {
                 flag.store(true, Ordering::Relaxed);
             }
-            req.extensions_mut().insert(Ctx { edge: edge.clone(), tunnel });
+            req.extensions_mut().insert(Ctx {
+                edge: edge.clone(),
+                tunnel,
+            });
             let resp = api.oneshot(req).await.unwrap_or_else(|e| match e {});
             if let Some(Refused(b)) = resp.extensions().get::<Refused>() {
                 edge.ops.refused(b, now_ms());
@@ -294,7 +297,13 @@ async fn info(Extension(c): Extension<Ctx>) -> ApiResult {
 /// {supported}`, a client below `min_client` is `426 client_too_old` (both before anything else is read); then
 /// the delegation against this tunnel's engine key and the edge identity, `mesh != engine`, one mesh per
 /// connection.
-fn vet_delegation(c: &Ctx, v: u32, client: &str, delegation: &share_proto::Signed, now: u64) -> Result<Delegation, ApiError> {
+fn vet_delegation(
+    c: &Ctx,
+    v: u32,
+    client: &str,
+    delegation: &share_proto::Signed,
+    now: u64,
+) -> Result<Delegation, ApiError> {
     let e = &c.edge;
     if !protocol_ok(v) {
         let mut b = ErrorBody::protocol_mismatch(SUPPORTED_MAJORS.to_vec());
@@ -303,7 +312,10 @@ fn vet_delegation(c: &Ctx, v: u32, client: &str, delegation: &share_proto::Signe
     }
     if !client_ok(client, &e.cfg.min_client) {
         let mut b = ErrorBody::new(ErrorCode::ClientTooOld);
-        b.message = Some(format!("client {client:?} is older than min_client {}", e.cfg.min_client));
+        b.message = Some(format!(
+            "client {client:?} is older than min_client {}",
+            e.cfg.min_client
+        ));
         return Err(b.into());
     }
     let ident = EdgeIdentity {
@@ -311,11 +323,12 @@ fn vet_delegation(c: &Ctx, v: u32, client: &str, delegation: &share_proto::Signe
         domain: e.cfg.domain.clone(),
     };
     let max_ttl = u64::try_from(e.cfg.delegation_max_ttl.as_millis()).unwrap_or(u64::MAX);
-    let d = Delegation::verify(delegation, &c.tunnel.engine, &ident, now, max_ttl).map_err(|de| {
-        let mut b = ErrorBody::new(de.code());
-        b.now_ms = de.now_ms();
-        ApiError::from(b)
-    })?;
+    let d =
+        Delegation::verify(delegation, &c.tunnel.engine, &ident, now, max_ttl).map_err(|de| {
+            let mut b = ErrorBody::new(de.code());
+            b.now_ms = de.now_ms();
+            ApiError::from(b)
+        })?;
     if d.mesh == d.engine {
         return Err(err(ErrorCode::BadDelegation));
     }
@@ -393,7 +406,14 @@ async fn names_status(Extension(c): Extension<Ctx>, body: Bytes) -> ApiResult {
     let d = vet_delegation(&c, r.v, &r.client, &r.delegation, now)?;
     vet_mesh(&c, &d).await?;
     let names = held_name_infos(&c.edge, &d.mesh.to_string(), now).await?;
-    json(StatusCode::OK, &share_proto::NamesStatus { now_ms: now, mesh: d.mesh, names })
+    json(
+        StatusCode::OK,
+        &share_proto::NamesStatus {
+            now_ms: now,
+            mesh: d.mesh,
+            names,
+        },
+    )
 }
 
 /// `POST /v1/hello` (§5.7): protocol and client version, delegation check, bans, rekey, revoke, admission,
@@ -456,7 +476,12 @@ async fn hello(Extension(c): Extension<Ctx>, body: Bytes) -> ApiResult {
             .await?
             >= u64::from(e.live().limits.engine_keys_per_mesh_day)
     {
-        return Err(ErrorBody::limited(ErrorCode::EnginesQuota, LimitScope::Mesh, LimitKind::Engines).into());
+        return Err(ErrorBody::limited(
+            ErrorCode::EnginesQuota,
+            LimitScope::Mesh,
+            LimitKind::Engines,
+        )
+        .into());
     }
     let others = e
         .mesh_tunnels(&d.mesh)
@@ -464,7 +489,12 @@ async fn hello(Extension(c): Extension<Ctx>, body: Bytes) -> ApiResult {
         .filter(|t| t.engine != d.engine)
         .count();
     if others >= e.cfg.engines_per_mesh as usize {
-        return Err(ErrorBody::limited(ErrorCode::EnginesQuota, LimitScope::Mesh, LimitKind::Engines).into());
+        return Err(ErrorBody::limited(
+            ErrorCode::EnginesQuota,
+            LimitScope::Mesh,
+            LimitKind::Engines,
+        )
+        .into());
     }
     if let Some(b) = crate::limits::tunnels_refusal(&e, &c.tunnel.net, &d.engine) {
         return Err(b.into());
@@ -475,14 +505,7 @@ async fn hello(Extension(c): Extension<Ctx>, body: Bytes) -> ApiResult {
     let outcome = match &invite_hash {
         Some(hash) => {
             e.store
-                .attach_invited_with_pq(
-                    &mesh,
-                    mesh_pq_slice,
-                    &engine,
-                    &c.tunnel.net,
-                    hash,
-                    now,
-                )
+                .attach_invited_with_pq(&mesh, mesh_pq_slice, &engine, &c.tunnel.net, hash, now)
                 .await?
         }
         None => {
@@ -504,8 +527,8 @@ async fn hello(Extension(c): Extension<Ctx>, body: Bytes) -> ApiResult {
         }
     }
     // An edge without terms needs no acceptance.
-    let terms_ok =
-        e.live().terms_rev.is_empty() || h.terms_rev.as_deref() == Some(e.live().terms_rev.as_str());
+    let terms_ok = e.live().terms_rev.is_empty()
+        || h.terms_rev.as_deref() == Some(e.live().terms_rev.as_str());
     *c.tunnel.session.lock().expect("session lock") = Some(Session {
         mesh: d.mesh,
         expires_ms: d.expires_ms,
@@ -693,7 +716,8 @@ async fn claim(c: &Ctx, s: &Session, name: &str, kind: NameKind) -> Result<(), A
     let taken = if mine {
         crate::limits::Taken::default()
     } else {
-        let min_age = u64::try_from(e.live().limits.reserved_min_mesh_age.as_millis()).unwrap_or(u64::MAX);
+        let min_age =
+            u64::try_from(e.live().limits.reserved_min_mesh_age.as_millis()).unwrap_or(u64::MAX);
         if kind == NameKind::Reserved && min_age > 0 {
             let created = e
                 .store
@@ -702,7 +726,8 @@ async fn claim(c: &Ctx, s: &Session, name: &str, kind: NameKind) -> Result<(), A
                 .map_or(now, |m| u64::try_from(m.created_ms).unwrap_or(now));
             let ready = created.saturating_add(min_age);
             if ready > now {
-                let mut b = ErrorBody::limited(ErrorCode::Quota, LimitScope::Mesh, LimitKind::Reserved);
+                let mut b =
+                    ErrorBody::limited(ErrorCode::Quota, LimitScope::Mesh, LimitKind::Reserved);
                 b.retry_after_s = Some((ready - now).div_ceil(1000));
                 return Err(b.into());
             }
@@ -901,7 +926,9 @@ async fn put_routes(Extension(c): Extension<Ctx>, body: Bytes) -> ApiResult {
         }
     }
     if req.hosts.len() > e.live().limits.routes_per_tunnel as usize {
-        return Err(ErrorBody::limited(ErrorCode::Quota, LimitScope::Tunnel, LimitKind::Routes).into());
+        return Err(
+            ErrorBody::limited(ErrorCode::Quota, LimitScope::Tunnel, LimitKind::Routes).into(),
+        );
     }
     // §9.6: a mesh or network over its day's bytes publishes nothing new until the UTC day rolls.
     let mesh_s = s.mesh.to_string();
@@ -1073,10 +1100,12 @@ pub async fn evict_stale_routes(
             evictable.push(host);
         }
     }
-    Ok(e.drop_routes(|h, r| r.mesh != *mesh && evictable.contains(&h))
-        .into_iter()
-        .map(|(h, _)| h)
-        .collect())
+    Ok(
+        e.drop_routes(|h, r| r.mesh != *mesh && evictable.contains(&h))
+            .into_iter()
+            .map(|(h, _)| h)
+            .collect(),
+    )
 }
 
 /// `GET /v1/mesh`: the edge's current id for the session's mesh (after a rekey, the end of the chain), its
@@ -1085,7 +1114,9 @@ async fn mesh_status(Extension(c): Extension<Ctx>) -> ApiResult {
     let s = c.session()?;
     let e = &c.edge;
     let mesh = e.store.current_mesh(&s.mesh.to_string()).await?;
-    let current: PublicKey = mesh.parse().map_err(|_| anyhow::anyhow!("bad mesh id {mesh}"))?;
+    let current: PublicKey = mesh
+        .parse()
+        .map_err(|_| anyhow::anyhow!("bad mesh id {mesh}"))?;
     let attached: Vec<PublicKey> = e.mesh_tunnels(&current).iter().map(|t| t.engine).collect();
     let rows = e.store.engines(&mesh).await?;
     let revoked = rows
@@ -1158,8 +1189,14 @@ async fn mesh_revoke(Extension(c): Extension<Ctx>, body: Bytes) -> ApiResult {
     // mesh within `REVOKE_WINDOW_MS`.
     let now = now_ms();
     let since = now.saturating_sub(crate::state::REVOKE_WINDOW_MS);
-    let Some(done) = e.store.revoke(&s.mesh.to_string(), &ids, cap, since, now).await? else {
-        return Err(ErrorBody::limited(ErrorCode::Quota, LimitScope::Mesh, LimitKind::Engines).into());
+    let Some(done) = e
+        .store
+        .revoke(&s.mesh.to_string(), &ids, cap, since, now)
+        .await?
+    else {
+        return Err(
+            ErrorBody::limited(ErrorCode::Quota, LimitScope::Mesh, LimitKind::Engines).into(),
+        );
     };
     let revoked: Vec<PublicKey> = req
         .engines

@@ -242,9 +242,7 @@ impl Copy {
                     .map_err(|_| "the PQ roster signature is invalid".to_owned())?;
                 Ok(())
             }
-            (Some(_), None) | (None, Some(_)) => {
-                Err("malformed PQ roster signature fields".into())
-            }
+            (Some(_), None) | (None, Some(_)) => Err("malformed PQ roster signature fields".into()),
         }
     }
 
@@ -272,7 +270,7 @@ impl Copy {
                     let bound_pk = verify_identity_binding(&self.signer, b)?;
                     if &bound_pk != pin {
                         return Err(
-                            "roster PQ identity binding does not match the pinned key".into(),
+                            "roster PQ identity binding does not match the pinned key".into()
                         );
                     }
                 }
@@ -701,10 +699,7 @@ pub fn carried(
 
 /// 241 §3.3: populate `c.pq_bindings` from `bindings` for every signer carrying `sig_pq`
 /// in `c.chains`, dropping any bindings no longer referenced.
-pub fn attach_pq_bindings(
-    c: &mut Carried,
-    bindings: &BTreeMap<String, pqsig::IdentityBinding>,
-) {
+pub fn attach_pq_bindings(c: &mut Carried, bindings: &BTreeMap<String, pqsig::IdentityBinding>) {
     let needed: BTreeSet<&str> = c
         .chains
         .iter()
@@ -809,9 +804,8 @@ pub fn path_answer_with_bindings(
                     && !new_bindings.iter().any(|(k, _)| *k == &s.signer)
                     && let Some(b) = bindings.get(&s.signer)
                 {
-                    bind_bytes += s.signer.len()
-                        + 6
-                        + serde_json::to_vec(b).map_or(0, |raw| raw.len());
+                    bind_bytes +=
+                        s.signer.len() + 6 + serde_json::to_vec(b).map_or(0, |raw| raw.len());
                     new_bindings.push((&s.signer, b));
                 }
             }

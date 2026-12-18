@@ -23,7 +23,14 @@ pub enum Kind {
 }
 
 const READ_OPS: &[Op] = &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff];
-const ALL_OPS: &[Op] = &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff, Op::Edit];
+const ALL_OPS: &[Op] = &[
+    Op::Inspect,
+    Op::Query,
+    Op::Render,
+    Op::Convert,
+    Op::Diff,
+    Op::Edit,
+];
 const CONVERT: &[&str] = &["csv", "xlsx", "json", "png"];
 /// Biggest workbook read into memory.
 const MAX_BYTES: u64 = 256 << 20;
@@ -72,13 +79,19 @@ fn cerr<E: std::fmt::Display>(e: E) -> FmtError {
 
 /// Run a calamine call, turning a panic on malformed input into a parse error.
 fn guard<T>(f: impl FnOnce() -> Result<T, FmtError>) -> Result<T, FmtError> {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| Err(FmtError::Parse("workbook reader failed on malformed input".into())))
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        Err(FmtError::Parse(
+            "workbook reader failed on malformed input".into(),
+        ))
+    })
 }
 
 fn load(kind: Kind, path: &Path) -> Result<Loaded, FmtError> {
     let len = std::fs::metadata(path)?.len();
     if len > MAX_BYTES {
-        return Err(FmtError::TooLarge(format!("{len} bytes (limit {MAX_BYTES})")));
+        return Err(FmtError::TooLarge(format!(
+            "{len} bytes (limit {MAX_BYTES})"
+        )));
     }
     let bytes = std::fs::read(path)?;
     let parts = pkg::part_names(Cursor::new(&bytes));
@@ -97,7 +110,12 @@ fn load(kind: Kind, path: &Path) -> Result<Loaded, FmtError> {
 fn sheet_names(book: &Book) -> Vec<String> {
     book.sheets_metadata()
         .iter()
-        .filter(|s| matches!(s.typ, SheetType::WorkSheet | SheetType::MacroSheet | SheetType::DialogSheet))
+        .filter(|s| {
+            matches!(
+                s.typ,
+                SheetType::WorkSheet | SheetType::MacroSheet | SheetType::DialogSheet
+            )
+        })
         .map(|s| s.name.clone())
         .collect()
 }
@@ -144,12 +162,19 @@ pub fn cell_text(d: &Data) -> String {
 /// The used rectangle of a range in sheet coordinates.
 fn used(r: &Range<Data>) -> Option<a1::Rect> {
     let (s, e) = (r.start()?, r.end()?);
-    Some(a1::Rect { r0: s.0, c0: s.1 as u16, r1: e.0, c1: e.1 as u16 })
+    Some(a1::Rect {
+        r0: s.0,
+        c0: s.1 as u16,
+        r1: e.0,
+        c1: e.1 as u16,
+    })
 }
 
 /// Rows of `r` restricted to `want` (sheet coordinates); the window clipped to the used area.
 fn window(r: &Range<Data>, want: Option<a1::Rect>) -> (Option<a1::Rect>, Vec<Vec<Data>>) {
-    let Some(u) = used(r) else { return (want, Vec::new()) };
+    let Some(u) = used(r) else {
+        return (want, Vec::new());
+    };
     let w = match want {
         Some(w) => w,
         None => u,
@@ -161,7 +186,11 @@ fn window(r: &Range<Data>, want: Option<a1::Rect>) -> (Option<a1::Rect>, Vec<Vec
         }
         let mut out = Vec::with_capacity(usize::from(w.cols()));
         for col in w.c0..=w.c1 {
-            out.push(r.get_value((row, u32::from(col))).cloned().unwrap_or(Data::Empty));
+            out.push(
+                r.get_value((row, u32::from(col)))
+                    .cloned()
+                    .unwrap_or(Data::Empty),
+            );
         }
         rows.push(out);
     }
@@ -180,13 +209,21 @@ fn pick_sheet(names: &[String], args: &Value) -> Result<String, FmtError> {
             .as_u64()
             .and_then(|i| names.get(i as usize))
             .cloned()
-            .ok_or_else(|| FmtError::Args(format!("sheet index {n} out of range (0..{})", names.len()))),
-        _ => names.first().cloned().ok_or_else(|| FmtError::Parse("workbook has no worksheets".into())),
+            .ok_or_else(|| {
+                FmtError::Args(format!("sheet index {n} out of range (0..{})", names.len()))
+            }),
+        _ => names
+            .first()
+            .cloned()
+            .ok_or_else(|| FmtError::Parse("workbook has no worksheets".into())),
     }
 }
 
 fn arg_range(args: &Value) -> Result<Option<a1::Rect>, FmtError> {
-    args.get("range").and_then(Value::as_str).map(|r| a1::rect(a1::split_sheet(r).1)).transpose()
+    args.get("range")
+        .and_then(Value::as_str)
+        .map(|r| a1::rect(a1::split_sheet(r).1))
+        .transpose()
 }
 
 fn header_names(row: &[Data], c0: u16) -> Vec<String> {
@@ -243,8 +280,13 @@ fn table_svg(title: &str, win: a1::Rect, rows: &[Vec<Data>]) -> String {
         xml_esc(title)
     );
     // Header band.
-    s.push_str(&format!("<rect x=\"0\" y=\"{top}\" width=\"{total_w:.0}\" height=\"{ROW_H}\" fill=\"#eef1f5\"/>"));
-    s.push_str(&format!("<rect x=\"0\" y=\"{top}\" width=\"{NUM_W}\" height=\"{:.0}\" fill=\"#eef1f5\"/>", ROW_H * (rows.len() as f64 + 1.0)));
+    s.push_str(&format!(
+        "<rect x=\"0\" y=\"{top}\" width=\"{total_w:.0}\" height=\"{ROW_H}\" fill=\"#eef1f5\"/>"
+    ));
+    s.push_str(&format!(
+        "<rect x=\"0\" y=\"{top}\" width=\"{NUM_W}\" height=\"{:.0}\" fill=\"#eef1f5\"/>",
+        ROW_H * (rows.len() as f64 + 1.0)
+    ));
     let mut x = NUM_W;
     for (i, w) in widths.iter().enumerate() {
         s.push_str(&format!(
@@ -271,7 +313,11 @@ fn table_svg(title: &str, win: a1::Rect, rows: &[Vec<Data>]) -> String {
                 t = t.chars().take(39).collect::<String>() + "…";
             }
             let numeric = matches!(d, Data::Int(_) | Data::Float(_));
-            let (tx, anchor) = if numeric { (x + w - 6.0, "end") } else { (x + 6.0, "start") };
+            let (tx, anchor) = if numeric {
+                (x + w - 6.0, "end")
+            } else {
+                (x + 6.0, "start")
+            };
             s.push_str(&format!(
                 "<text x=\"{tx:.1}\" y=\"{:.1}\" text-anchor=\"{anchor}\" fill=\"#111\">{}</text>",
                 y + 15.0,
@@ -297,7 +343,10 @@ fn table_svg(title: &str, win: a1::Rect, rows: &[Vec<Data>]) -> String {
 }
 
 fn stem(path: &Path) -> String {
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or("workbook").to_string()
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("workbook")
+        .to_string()
 }
 
 impl Excel {
@@ -306,9 +355,22 @@ impl Excel {
         let names = sheet_names(&l.book);
         let sheet = pick_sheet(&names, args)?;
         let r = range_of(&mut l.book, &sheet)?;
-        let max_rows = args.get("max_rows").and_then(Value::as_u64).unwrap_or(60).clamp(1, 1000) as u32;
-        let max_cols = args.get("max_cols").and_then(Value::as_u64).unwrap_or(20).clamp(1, 200) as u16;
-        let want = arg_range(args)?.or_else(|| used(&r)).unwrap_or(a1::Rect { r0: 0, c0: 0, r1: 0, c1: 0 });
+        let max_rows = args
+            .get("max_rows")
+            .and_then(Value::as_u64)
+            .unwrap_or(60)
+            .clamp(1, 1000) as u32;
+        let max_cols = args
+            .get("max_cols")
+            .and_then(Value::as_u64)
+            .unwrap_or(20)
+            .clamp(1, 200) as u16;
+        let want = arg_range(args)?.or_else(|| used(&r)).unwrap_or(a1::Rect {
+            r0: 0,
+            c0: 0,
+            r1: 0,
+            c1: 0,
+        });
         let clipped = a1::Rect {
             r1: want.r1.min(want.r0 + max_rows - 1),
             c1: want.c1.min(want.c0 + max_cols - 1),
@@ -319,7 +381,15 @@ impl Excel {
         let width = args.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
         let out = ctx.out_path(&format!("{}-{sheet}", stem(path)), "png");
         let natural = svg_width(&svg);
-        formats::render::svg_to_png(&svg, &out, if width > 0 { width } else { (natural * 1.5) as u32 })?;
+        formats::render::svg_to_png(
+            &svg,
+            &out,
+            if width > 0 {
+                width
+            } else {
+                (natural * 1.5) as u32
+            },
+        )?;
         Ok(OpResult {
             summary: json!({"sheet": sheet, "range": clipped.name(), "rows": rows.len(), "clipped": clipped != want}),
             outputs: vec![Output::file(out)],
@@ -329,7 +399,11 @@ impl Excel {
 }
 
 fn svg_width(svg: &str) -> f64 {
-    svg.split("width=\"").nth(1).and_then(|s| s.split('"').next()).and_then(|s| s.parse().ok()).unwrap_or(800.0)
+    svg.split("width=\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(800.0)
 }
 
 /// One sheet's non-empty cells: (row, col) → (shown value, formula or "").
@@ -345,14 +419,19 @@ fn cell_map(kind: Kind, path: &Path, ctx: &Ctx) -> Result<BTreeMap<String, Sheet
         let mut m: SheetCells = HashMap::new();
         let (r0, c0) = r.start().unwrap_or((0, 0));
         for (row, col, d) in r.used_cells() {
-            m.insert((r0 + row as u32, (c0 as usize + col) as u16), (cell_text(d), String::new()));
+            m.insert(
+                (r0 + row as u32, (c0 as usize + col) as u16),
+                (cell_text(d), String::new()),
+            );
         }
         if let Ok(f) = guard(|| l.book.worksheet_formula(&name).map_err(cerr)) {
             let (f0, g0) = f.start().unwrap_or((0, 0));
             for (row, col, s) in f.used_cells() {
                 if !s.is_empty() {
                     let k = (f0 + row as u32, (g0 as usize + col) as u16);
-                    m.entry(k).or_insert_with(|| (String::new(), String::new())).1 = format!("={}", s.trim_start_matches('='));
+                    m.entry(k)
+                        .or_insert_with(|| (String::new(), String::new()))
+                        .1 = format!("={}", s.trim_start_matches('='));
                 }
             }
         }
@@ -384,7 +463,12 @@ impl Format for Excel {
             }
         }
         let mut l = load(self.0, path).map_err(|e| match e {
-            FmtError::Parse(m) if m.to_lowercase().contains("password") || m.to_lowercase().contains("encrypt") => FmtError::Encrypted(m),
+            FmtError::Parse(m)
+                if m.to_lowercase().contains("password")
+                    || m.to_lowercase().contains("encrypt") =>
+            {
+                FmtError::Encrypted(m)
+            }
             e => e,
         })?;
         let mut out = Vec::new();
@@ -405,7 +489,11 @@ impl Format for Excel {
                     break 'sheets;
                 }
                 total += t.len();
-                let loc = format!("{name}!{}{}", a1::col_name(c0 + col as u32), r0 as usize + row + 1);
+                let loc = format!(
+                    "{name}!{}{}",
+                    a1::col_name(c0 + col as u32),
+                    r0 as usize + row + 1
+                );
                 out.push(TextUnit::at(loc, t));
             }
         }
@@ -440,7 +528,9 @@ impl Format for Excel {
             Op::Convert => json!({"type": "object", "properties": {
                 "sheet": {"description": "csv/png: only this sheet (default every sheet for csv, the first for png)", "type": ["string", "integer"]},
                 "range": range}}),
-            Op::Diff => json!({"type": "object", "properties": {"sheet": {"type": "string", "description": "compare only this sheet"}}}),
+            Op::Diff => {
+                json!({"type": "object", "properties": {"sheet": {"type": "string", "description": "compare only this sheet"}}})
+            }
             Op::Edit => edit::args_schema(),
         }
     }
@@ -458,8 +548,10 @@ impl Format for Excel {
             }
             let mut o = json!({"name": m.name, "type": format!("{:?}", m.typ).to_lowercase(),
                                "visible": format!("{:?}", m.visible).to_lowercase()});
-            if matches!(m.typ, SheetType::WorkSheet | SheetType::MacroSheet | SheetType::DialogSheet)
-                && let Ok(r) = range_of(&mut l.book, &m.name)
+            if matches!(
+                m.typ,
+                SheetType::WorkSheet | SheetType::MacroSheet | SheetType::DialogSheet
+            ) && let Ok(r) = range_of(&mut l.book, &m.name)
             {
                 let u = used(&r);
                 o["dimensions"] = json!(u.map(|u| u.name()));
@@ -472,7 +564,12 @@ impl Format for Excel {
             }
             sheets.push(o);
         }
-        let names: Vec<Value> = l.book.defined_names().iter().map(|(n, r)| json!({"name": n, "refers_to": r})).collect();
+        let names: Vec<Value> = l
+            .book
+            .defined_names()
+            .iter()
+            .map(|(n, r)| json!({"name": n, "refers_to": r}))
+            .collect();
         let mut tables = Vec::new();
         if let Sheets::Xlsx(x) = &mut l.book
             && guard(|| x.load_tables().map_err(cerr)).is_ok()
@@ -487,7 +584,8 @@ impl Format for Excel {
                 tables = all.iter().map(|t| json!({"name": t})).collect();
             }
         }
-        let has_macros = pkg::has_vba(&l.parts) || guard(|| Ok(l.book.vba_project().ok().flatten().is_some())).unwrap_or(false);
+        let has_macros = pkg::has_vba(&l.parts)
+            || guard(|| Ok(l.book.vba_project().ok().flatten().is_some())).unwrap_or(false);
         let mut summary = json!({
             "format": self.info().id,
             "container": formats::ext_of(path),
@@ -501,14 +599,23 @@ impl Format for Excel {
         if let Some(core) = pkg::part(std::fs::File::open(path)?, "docProps/core.xml") {
             let core = String::from_utf8_lossy(&core);
             let mut props = Map::new();
-            for (k, tag) in [("title", "dc:title"), ("author", "dc:creator"), ("subject", "dc:subject"), ("modified", "dcterms:modified")] {
+            for (k, tag) in [
+                ("title", "dc:title"),
+                ("author", "dc:creator"),
+                ("subject", "dc:subject"),
+                ("modified", "dcterms:modified"),
+            ] {
                 if let Some(v) = xml_text(&core, tag) {
                     props.insert(k.into(), json!(v));
                 }
             }
             summary["properties"] = Value::Object(props);
         }
-        Ok(OpResult { summary, outputs: vec![], truncated })
+        Ok(OpResult {
+            summary,
+            outputs: vec![],
+            truncated,
+        })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -518,9 +625,17 @@ impl Format for Excel {
         let r = range_of(&mut l.book, &sheet)?;
         let (win, mut rows) = window(&r, arg_range(args)?);
         let header = args.get("header").and_then(Value::as_bool).unwrap_or(true);
-        let limit = args.get("limit").and_then(Value::as_u64).map_or(ctx.max_rows, |n| (n as usize).min(ctx.max_rows)).max(1);
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .map_or(ctx.max_rows, |n| (n as usize).min(ctx.max_rows))
+            .max(1);
         let c0 = win.map_or(0, |w| w.c0);
-        let columns = if header && !rows.is_empty() { header_names(&rows.remove(0), c0) } else { Vec::new() };
+        let columns = if header && !rows.is_empty() {
+            header_names(&rows.remove(0), c0)
+        } else {
+            Vec::new()
+        };
         let total = rows.len();
         let out: Vec<Value> = rows
             .iter()
@@ -548,15 +663,30 @@ impl Format for Excel {
         self.render_png(ctx, path, args)
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         match to {
             "png" => return self.render_png(ctx, path, args),
             "csv" | "json" | "xlsx" => {}
-            o => return Err(FmtError::Unsupported(format!("{} → {o}; use csv, xlsx, json or png", self.info().id))),
+            o => {
+                return Err(FmtError::Unsupported(format!(
+                    "{} → {o}; use csv, xlsx, json or png",
+                    self.info().id
+                )));
+            }
         }
         let mut l = load(self.0, path)?;
         let all = sheet_names(&l.book);
-        let names = if args.get("sheet").is_some() { vec![pick_sheet(&all, args)?] } else { all };
+        let names = if args.get("sheet").is_some() {
+            vec![pick_sheet(&all, args)?]
+        } else {
+            all
+        };
         let want = arg_range(args)?;
         let mut sheets = Vec::new();
         for n in &names {
@@ -571,8 +701,18 @@ impl Format for Excel {
         match to {
             "csv" => {
                 for (n, _, rows) in &sheets {
-                    let p = ctx.out_path(&if sheets.len() == 1 { base.clone() } else { format!("{base}-{n}") }, "csv");
-                    let text: Vec<Vec<String>> = rows.iter().map(|r| r.iter().map(cell_text).collect()).collect();
+                    let p = ctx.out_path(
+                        &if sheets.len() == 1 {
+                            base.clone()
+                        } else {
+                            format!("{base}-{n}")
+                        },
+                        "csv",
+                    );
+                    let text: Vec<Vec<String>> = rows
+                        .iter()
+                        .map(|r| r.iter().map(cell_text).collect())
+                        .collect();
                     formats::table::write_csv(&[], &text, &p)?;
                     outputs.push(Output::file(p).with_role(n.clone()));
                 }
@@ -586,7 +726,11 @@ impl Format for Excel {
                     })
                     .collect();
                 let p = ctx.out_path(&base, "json");
-                std::fs::write(&p, serde_json::to_vec_pretty(&json!({"sheets": doc})).map_err(|e| FmtError::Other(e.to_string()))?)?;
+                std::fs::write(
+                    &p,
+                    serde_json::to_vec_pretty(&json!({"sheets": doc}))
+                        .map_err(|e| FmtError::Other(e.to_string()))?,
+                )?;
                 outputs.push(Output::file(p));
             }
             _ => {
@@ -594,8 +738,13 @@ impl Format for Excel {
                 values_xlsx(&sheets, &p)?;
                 let ext = formats::ext_of(path);
                 warnings.push("values only: formulas are written as their last computed values; styles, charts, tables and defined names are not carried over".to_string());
-                if ext == "xlsm" || ext == "xltm" || pkg::has_vba(&l.parts) || guard(|| Ok(l.book.vba_project().ok().flatten().is_some())).unwrap_or(false) {
-                    warnings.push("macros (vbaProject.bin) are dropped: .xlsx cannot hold them".into());
+                if ext == "xlsm"
+                    || ext == "xltm"
+                    || pkg::has_vba(&l.parts)
+                    || guard(|| Ok(l.book.vba_project().ok().flatten().is_some())).unwrap_or(false)
+                {
+                    warnings
+                        .push("macros (vbaProject.bin) are dropped: .xlsx cannot hold them".into());
                 }
                 outputs.push(Output::file(p));
             }
@@ -639,7 +788,13 @@ impl Format for Excel {
                 }
                 count += 1;
                 if changes.len() < ctx.max_rows {
-                    let kind = if va.0.is_empty() && va.1.is_empty() { "added" } else if vb.0.is_empty() && vb.1.is_empty() { "removed" } else { "changed" };
+                    let kind = if va.0.is_empty() && va.1.is_empty() {
+                        "added"
+                    } else if vb.0.is_empty() && vb.1.is_empty() {
+                        "removed"
+                    } else {
+                        "changed"
+                    };
                     let mut c = json!({"sheet": s, "ref": a1::cell_name(k.0, k.1.into()), "change": kind, "before": va.0, "after": vb.0});
                     if va.1 != vb.1 {
                         c["formula_before"] = json!(va.1);
@@ -658,7 +813,10 @@ impl Format for Excel {
 
     fn edit(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         if self.0 != Kind::Xlsx {
-            return Err(FmtError::Unsupported(format!("{} is read-only; convert to xlsx, then edit", self.info().id)));
+            return Err(FmtError::Unsupported(format!(
+                "{} is read-only; convert to xlsx, then edit",
+                self.info().id
+            )));
         }
         edit::edit(ctx, path, args)
     }
@@ -669,7 +827,12 @@ fn xml_text(xml: &str, tag: &str) -> Option<String> {
     let open = xml.find(&format!("<{tag}"))?;
     let start = open + xml[open..].find('>')? + 1;
     let end = start + xml[start..].find(&format!("</{tag}>"))?;
-    let v = xml[start..end].replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'");
+    let v = xml[start..end]
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'");
     (!v.is_empty()).then_some(v)
 }
 
@@ -693,7 +856,9 @@ fn values_xlsx(sheets: &[SheetValues], out: &Path) -> Result<(), FmtError> {
                     Data::Int(v) => ws.write_number(r, c, *v as f64).map(|_| ()),
                     Data::Float(v) => ws.write_number(r, c, *v).map(|_| ()),
                     Data::Bool(v) => ws.write_boolean(r, c, *v).map(|_| ()),
-                    Data::DateTime(dt) => ws.write_number_with_format(r, c, dt.as_f64(), &date).map(|_| ()),
+                    Data::DateTime(dt) => ws
+                        .write_number_with_format(r, c, dt.as_f64(), &date)
+                        .map(|_| ()),
                     Data::Empty => Ok(()),
                     other => ws.write_string(r, c, cell_text(other)).map(|_| ()),
                 }
@@ -713,11 +878,25 @@ mod text_tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("t.xlsx");
         let mut wb = rust_xlsxwriter::Workbook::new();
-        wb.add_worksheet().set_name("Sheet1").unwrap().write_string(0, 0, "head").unwrap();
-        wb.add_worksheet().set_name("Sheet2").unwrap().write_string(3, 2, "needle").unwrap();
+        wb.add_worksheet()
+            .set_name("Sheet1")
+            .unwrap()
+            .write_string(0, 0, "head")
+            .unwrap();
+        wb.add_worksheet()
+            .set_name("Sheet2")
+            .unwrap()
+            .write_string(3, 2, "needle")
+            .unwrap();
         wb.save(&p).unwrap();
         let ctx = Ctx::new(dir.path().join("out"), std::time::Duration::from_secs(60)).unwrap();
         let u = Excel(Kind::Xlsx).text(&ctx, &p).unwrap();
-        assert_eq!(u, vec![TextUnit::at("Sheet1!A1", "head"), TextUnit::at("Sheet2!C4", "needle")]);
+        assert_eq!(
+            u,
+            vec![
+                TextUnit::at("Sheet1!A1", "head"),
+                TextUnit::at("Sheet2!C4", "needle")
+            ]
+        );
     }
 }

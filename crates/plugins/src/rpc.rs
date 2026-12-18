@@ -13,8 +13,8 @@ use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 use kameo::actor::ActorRef;
 use kameo::message::Message;
-use runtime::SessionId;
 use rpc_core::Server;
+use runtime::SessionId;
 
 use crate::PLUGINS_ACTOR;
 use crate::actor::PluginsActor;
@@ -31,7 +31,9 @@ const LOG_TAIL_MAX: u32 = 2000;
 /// `{"retry_after_ms": n}` and `Plugin` `{"code": n}` as data (contract §9.1).
 fn rpc_err(e: PluginsError) -> ErrorObjectOwned {
     let data = match &e {
-        PluginsError::RateLimited { retry_after_ms } => Some(serde_json::json!({ "retry_after_ms": retry_after_ms })),
+        PluginsError::RateLimited { retry_after_ms } => {
+            Some(serde_json::json!({ "retry_after_ms": retry_after_ms }))
+        }
         PluginsError::Plugin { code, .. } => Some(serde_json::json!({ "code": code })),
         _ => None,
     };
@@ -61,7 +63,10 @@ where
 
 /// `x-theuth-client` of the call, `desktop` when absent (contract §6).
 fn client(ext: &Extensions) -> String {
-    ext.get::<rpc_core::Client>().map(|c| c.0).unwrap_or("desktop").to_owned()
+    ext.get::<rpc_core::Client>()
+        .map(|c| c.0)
+        .unwrap_or("desktop")
+        .to_owned()
 }
 
 /// A folder argument: absolute, or `Invalid`.
@@ -93,16 +98,31 @@ pub trait PluginsApi {
     async fn plugin_install(&self, path: String) -> RpcResult<InstallReport>;
     /// Scaffold a new plugin from the bundled SDK template (default `py`; `raw`: no SDK). Runs nothing.
     #[method(name = "plugin_new", with_extensions)]
-    async fn plugin_new(&self, name: String, lang: Option<Lang>, raw: Option<bool>) -> RpcResult<ScaffoldReport>;
+    async fn plugin_new(
+        &self,
+        name: String,
+        lang: Option<Lang>,
+        raw: Option<bool>,
+    ) -> RpcResult<ScaffoldReport>;
     /// Approve the pending card with exactly these hashes. Human press only (216 D14).
     #[method(name = "plugin_approve", with_extensions)]
-    async fn plugin_approve(&self, name: String, manifest_sha256: String, code_sha256: Option<String>) -> RpcResult<PluginInfo>;
+    async fn plugin_approve(
+        &self,
+        name: String,
+        manifest_sha256: String,
+        code_sha256: Option<String>,
+    ) -> RpcResult<PluginInfo>;
     /// Enable (start, if a verified grant covers it) or disable (stop) a plugin.
     #[method(name = "plugin_set_enabled", with_extensions)]
     async fn plugin_set_enabled(&self, name: String, on: bool) -> RpcResult<PluginInfo>;
     /// Hide or show one placement on every client.
     #[method(name = "plugin_set_hidden", with_extensions)]
-    async fn plugin_set_hidden(&self, name: String, placement: String, hidden: bool) -> RpcResult<PluginInfo>;
+    async fn plugin_set_hidden(
+        &self,
+        name: String,
+        placement: String,
+        hidden: bool,
+    ) -> RpcResult<PluginInfo>;
     /// Reorder sidebar and status-strip items (names, first = top).
     #[method(name = "plugin_set_order", with_extensions)]
     async fn plugin_set_order(&self, order: Vec<String>) -> RpcResult<Vec<PluginInfo>>;
@@ -114,19 +134,46 @@ pub trait PluginsApi {
     async fn plugin_uninstall(&self, name: String, keep_data: Option<bool>) -> RpcResult<()>;
     /// A press on a placement (OpenUI Mutation): delivered to the plugin as `action`.
     #[method(name = "plugin_action", with_extensions)]
-    async fn plugin_action(&self, name: String, placement: String, action: String, args: serde_json::Value, session: Option<SessionId>, activation: Option<String>, form: Option<serde_json::Value>) -> RpcResult<serde_json::Value>;
+    async fn plugin_action(
+        &self,
+        name: String,
+        placement: String,
+        action: String,
+        args: serde_json::Value,
+        session: Option<SessionId>,
+        activation: Option<String>,
+        form: Option<serde_json::Value>,
+    ) -> RpcResult<serde_json::Value>;
     /// An OpenUI Query on a placement: delivered as `query`; rate-limited per plugin.
     #[method(name = "plugin_query", with_extensions)]
-    async fn plugin_query(&self, name: String, placement: String, query: String, args: serde_json::Value, session: Option<SessionId>) -> RpcResult<serde_json::Value>;
+    async fn plugin_query(
+        &self,
+        name: String,
+        placement: String,
+        query: String,
+        args: serde_json::Value,
+        session: Option<SessionId>,
+    ) -> RpcResult<serde_json::Value>;
     /// A `/plugin[:cmd]` command typed in a composer: delivered as `command`.
     #[method(name = "plugin_command", with_extensions)]
-    async fn plugin_command(&self, name: String, command: String, args: String, session: Option<SessionId>) -> RpcResult<CommandReply>;
+    async fn plugin_command(
+        &self,
+        name: String,
+        command: String,
+        args: String,
+        session: Option<SessionId>,
+    ) -> RpcResult<CommandReply>;
     /// Latest status of every placement (snapshot before following `plugins.ui`).
     #[method(name = "plugin_surfaces", with_extensions)]
     async fn plugin_surfaces(&self) -> RpcResult<Vec<SurfaceSnapshot>>;
     /// One placement's content; asks the plugin to render when none is held.
     #[method(name = "plugin_surface", with_extensions)]
-    async fn plugin_surface(&self, name: String, placement: String, session: Option<SessionId>) -> RpcResult<SurfaceContent>;
+    async fn plugin_surface(
+        &self,
+        name: String,
+        placement: String,
+        session: Option<SessionId>,
+    ) -> RpcResult<SurfaceContent>;
     /// The event catalog plugins can subscribe to (optionally one topic).
     #[method(name = "plugin_catalog", with_extensions)]
     async fn plugin_catalog(&self, topic: Option<String>) -> RpcResult<Vec<CatalogEntry>>;
@@ -149,12 +196,18 @@ impl PluginsApiServer for Server {
 
     async fn plugin_check(&self, ext: &Extensions, path: String) -> RpcResult<CheckReport> {
         rpc_core::owner(ext)?;
-        ask(CheckPath { path: abs_path(path)? }).await
+        ask(CheckPath {
+            path: abs_path(path)?,
+        })
+        .await
     }
 
     async fn plugin_install(&self, ext: &Extensions, path: String) -> RpcResult<InstallReport> {
         rpc_core::owner(ext)?;
-        ask(Install { path: abs_path(path)? }).await
+        ask(Install {
+            path: abs_path(path)?,
+        })
+        .await
     }
 
     async fn plugin_new(
@@ -191,7 +244,12 @@ impl PluginsApiServer for Server {
         .await
     }
 
-    async fn plugin_set_enabled(&self, ext: &Extensions, name: String, on: bool) -> RpcResult<PluginInfo> {
+    async fn plugin_set_enabled(
+        &self,
+        ext: &Extensions,
+        name: String,
+        on: bool,
+    ) -> RpcResult<PluginInfo> {
         rpc_core::owner(ext)?;
         ask(SetEnabled { name, on }).await
     }
@@ -204,10 +262,19 @@ impl PluginsApiServer for Server {
         hidden: bool,
     ) -> RpcResult<PluginInfo> {
         rpc_core::owner(ext)?;
-        ask(SetHidden { name, placement, hidden }).await
+        ask(SetHidden {
+            name,
+            placement,
+            hidden,
+        })
+        .await
     }
 
-    async fn plugin_set_order(&self, ext: &Extensions, order: Vec<String>) -> RpcResult<Vec<PluginInfo>> {
+    async fn plugin_set_order(
+        &self,
+        ext: &Extensions,
+        order: Vec<String>,
+    ) -> RpcResult<Vec<PluginInfo>> {
         rpc_core::owner(ext)?;
         ask(SetOrder { order }).await
     }
@@ -217,7 +284,12 @@ impl PluginsApiServer for Server {
         ask(Restart { name }).await
     }
 
-    async fn plugin_uninstall(&self, ext: &Extensions, name: String, keep_data: Option<bool>) -> RpcResult<()> {
+    async fn plugin_uninstall(
+        &self,
+        ext: &Extensions,
+        name: String,
+        keep_data: Option<bool>,
+    ) -> RpcResult<()> {
         rpc_core::owner(ext)?;
         ask(Uninstall {
             name,
@@ -317,12 +389,21 @@ impl PluginsApiServer for Server {
         .await
     }
 
-    async fn plugin_catalog(&self, ext: &Extensions, topic: Option<String>) -> RpcResult<Vec<CatalogEntry>> {
+    async fn plugin_catalog(
+        &self,
+        ext: &Extensions,
+        topic: Option<String>,
+    ) -> RpcResult<Vec<CatalogEntry>> {
         rpc_core::owner(ext)?;
         rpc_core::send(&actor()?, Catalog { topic }).await
     }
 
-    async fn plugin_logs(&self, ext: &Extensions, name: String, tail: Option<u32>) -> RpcResult<LogTail> {
+    async fn plugin_logs(
+        &self,
+        ext: &Extensions,
+        name: String,
+        tail: Option<u32>,
+    ) -> RpcResult<LogTail> {
         rpc_core::owner(ext)?;
         ask(Logs {
             name,
@@ -343,7 +424,10 @@ mod tests {
     use super::*;
 
     fn server() -> Server {
-        Server::new(runtime::Runtime::new(Default::default(), std::env::temp_dir()))
+        Server::new(runtime::Runtime::new(
+            Default::default(),
+            std::env::temp_dir(),
+        ))
     }
 
     fn internal() -> Extensions {
@@ -372,26 +456,56 @@ mod tests {
     async fn action_with_activation_from_internal_peer_refused() {
         let s = server();
         let e = s
-            .plugin_action(&internal(), "turns".into(), "turns".into(), "reset".into(), serde_json::json!({}), None, Some("a1".into()), None)
+            .plugin_action(
+                &internal(),
+                "turns".into(),
+                "turns".into(),
+                "reset".into(),
+                serde_json::json!({}),
+                None,
+                Some("a1".into()),
+                None,
+            )
             .await
             .unwrap_err();
         assert_eq!(e.code(), -32002);
         // Without an activation the internal peer passes admission (whatever the actor answers).
         let r = s
-            .plugin_action(&internal(), "turns".into(), "turns".into(), "reset".into(), serde_json::json!({}), None, None, None)
+            .plugin_action(
+                &internal(),
+                "turns".into(),
+                "turns".into(),
+                "reset".into(),
+                serde_json::json!({}),
+                None,
+                None,
+                None,
+            )
             .await;
-        assert!(r.as_ref().map_or_else(|e| e.code() != -32002, |_| true), "{r:?}");
+        assert!(
+            r.as_ref().map_or_else(|e| e.code() != -32002, |_| true),
+            "{r:?}"
+        );
     }
 
     #[test]
     fn errors_carry_data() {
-        let e = rpc_err(PluginsError::RateLimited { retry_after_ms: 250 });
+        let e = rpc_err(PluginsError::RateLimited {
+            retry_after_ms: 250,
+        });
         assert_eq!(e.code(), -32005);
         assert_eq!(e.data().unwrap().get(), r#"{"retry_after_ms":250}"#);
-        let e = rpc_err(PluginsError::Plugin { code: 7, message: "boom".into() });
+        let e = rpc_err(PluginsError::Plugin {
+            code: 7,
+            message: "boom".into(),
+        });
         assert_eq!((e.code(), e.message()), (-32000, "boom"));
         assert_eq!(e.data().unwrap().get(), r#"{"code":7}"#);
-        assert!(rpc_err(PluginsError::NotFound { name: "x".into() }).data().is_none());
+        assert!(
+            rpc_err(PluginsError::NotFound { name: "x".into() })
+                .data()
+                .is_none()
+        );
     }
 
     #[test]

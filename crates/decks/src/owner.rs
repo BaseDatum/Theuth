@@ -253,7 +253,10 @@ impl SharedDeckState {
     }
 
     /// Resolve (and initialize if unset) a Deck's authoritative persisted home engine.
-    pub async fn resolve_deck_home(&self, deck_id: &str) -> Result<(DeckRecord, String, bool), String> {
+    pub async fn resolve_deck_home(
+        &self,
+        deck_id: &str,
+    ) -> Result<(DeckRecord, String, bool), String> {
         let mut rec = self
             .store
             .ensure_deck(deck_id)
@@ -1040,11 +1043,8 @@ impl LiveEmitStreamer {
         }
         let frame_data = match emit.section.as_deref() {
             Some(sec_key) => {
-                let merged = merge_section_payload(
-                    self.merged_frame.as_ref(),
-                    sec_key,
-                    emit.data.clone(),
-                );
+                let merged =
+                    merge_section_payload(self.merged_frame.as_ref(), sec_key, emit.data.clone());
                 let encoded_len = serde_json::to_vec(&merged)
                     .map(|b| b.len())
                     .unwrap_or(usize::MAX);
@@ -3055,7 +3055,9 @@ impl Message<CreateDeckMsg> for DeckSupervisor {
                     )
                     .await?
                 }
-                "workspace-pulse" => crate::example::create_workspace_pulse_example(self, m.by).await?,
+                "workspace-pulse" => {
+                    crate::example::create_workspace_pulse_example(self, m.by).await?
+                }
                 other => return Err(format!("unknown deck template `{other}`")),
             }
         } else if m.example {
@@ -3237,10 +3239,11 @@ impl DeckSupervisor {
 
         // Reconcile Yjs mirror `doc.script_ref` with authoritative SQLite state so callers never
         // observe stale active/pending revision metadata if a previous mirror write lagged or failed.
-        let schedule = runtime_summary
-            .cron
-            .clone()
-            .or_else(|| runtime_summary.interval_secs.map(|secs| format!("every {secs}s")));
+        let schedule = runtime_summary.cron.clone().or_else(|| {
+            runtime_summary
+                .interval_secs
+                .map(|secs| format!("every {secs}s"))
+        });
         doc.script_ref = DeckScriptRef {
             active_rev: active_script.as_ref().map(|s| s.rev),
             pending_rev: pending_script.as_ref().map(|s| s.rev),
@@ -3717,8 +3720,7 @@ impl Message<ScheduleSetMsg> for DeckSupervisor {
             .lock()
             .get(&m.deck_id)
             .and_then(|c| c.next_run_at.clone());
-        let (_, last_frame_at) =
-            Self::effective_frame(last_snapshot.as_ref(), live_frame.as_ref());
+        let (_, last_frame_at) = Self::effective_frame(last_snapshot.as_ref(), live_frame.as_ref());
         let summary = Self::build_runtime_summary(
             &runtime,
             Some(&rec),
@@ -3743,11 +3745,7 @@ pub struct SetLimitsMsg {
 impl Message<SetLimitsMsg> for DeckSupervisor {
     type Reply = Result<DeckInvokeLimits, String>;
 
-    async fn handle(
-        &mut self,
-        m: SetLimitsMsg,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, m: SetLimitsMsg, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let _ = self.verify_deck_exists(&m.deck_id).await?;
         self.shared.check_deck_project_active(&m.deck_id).await?;
         let _ = self.require_home(&m.deck_id).await?;
@@ -3857,7 +3855,8 @@ pub struct ResolveArticleRefMsg {
 }
 
 impl Message<ResolveArticleRefMsg> for DeckSupervisor {
-    type Reply = Result<Result<(Option<String>, Vec<ResolvedItemBinding>), (String, String)>, String>;
+    type Reply =
+        Result<Result<(Option<String>, Vec<ResolvedItemBinding>), (String, String)>, String>;
 
     async fn handle(
         &mut self,
@@ -3865,14 +3864,9 @@ impl Message<ResolveArticleRefMsg> for DeckSupervisor {
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let (readable, all_known) = self.readable_deck_catalog().await;
-        resolve_ref_for_article_read(
-            self.shared.store.pool(),
-            &readable,
-            &all_known,
-            &m.raw_ref,
-        )
-        .await
-        .map_err(|e| format!("{e:#}"))
+        resolve_ref_for_article_read(self.shared.store.pool(), &readable, &all_known, &m.raw_ref)
+            .await
+            .map_err(|e| format!("{e:#}"))
     }
 }
 
@@ -4124,11 +4118,8 @@ impl Message<ScriptCheckMsg> for DeckSupervisor {
             .await
             .map(|out| {
                 let checked_at = out.frame.as_ref().map(|_| Utc::now().to_rfc3339());
-                let bind_report = compute_bind_report(
-                    &doc.sections,
-                    out.frame.as_ref(),
-                    checked_at.as_deref(),
-                );
+                let bind_report =
+                    compute_bind_report(&doc.sections, out.frame.as_ref(), checked_at.as_deref());
                 let ok = out.type_errors.is_empty() && out.exception.is_none();
                 ScriptCheckResult {
                     ok,
@@ -4442,7 +4433,9 @@ impl Message<SetDeckTrustMsg> for DeckSupervisor {
         // Apply ToolRegistry session approval policy immediately (`approvals=false` when trusted,
         // `approvals=true` when revoked). Non-bypassable `human_only`/`always_ask`/OS safeguards
         // remain enforced inside ToolRegistry regardless of this flag.
-        let _ = self.configure_deck_session(&m.deck_id, rec.session_id).await?;
+        let _ = self
+            .configure_deck_session(&m.deck_id, rec.session_id)
+            .await?;
 
         if trust.trusted {
             // Preserve current script activity (never silently start a paused or stopped Deck).
@@ -4473,9 +4466,7 @@ impl Message<SetDeckTrustMsg> for DeckSupervisor {
                     session: rec.session_id,
                 })
                 .await;
-            if let Ok(Some(approval)) =
-                ActorRef::<tools::Approval>::lookup(tools::APPROVAL_ACTOR)
-            {
+            if let Ok(Some(approval)) = ActorRef::<tools::Approval>::lookup(tools::APPROVAL_ACTOR) {
                 let _ = approval
                     .ask(tools::approval::ForgetSession(rec.session_id))
                     .await;
@@ -5365,7 +5356,11 @@ impl Message<IngestSourceEventMsg> for DeckSupervisor {
 
         // 6. Per-source ingest rate cap on home.
         let cap = self.shared.source_ingest_rate_cap.load(Ordering::Relaxed);
-        if !self.shared.hub.admit_source_ingest(&deck_id, &source_id, cap) {
+        if !self
+            .shared
+            .hub
+            .admit_source_ingest(&deck_id, &source_id, cap)
+        {
             return Ok(IngestSourceAck {
                 accepted: false,
                 duplicate: false,
@@ -5634,11 +5629,7 @@ pub struct MoveHomeMsg {
 impl Message<MoveHomeMsg> for DeckSupervisor {
     type Reply = Result<DeckMoveHomeResult, String>;
 
-    async fn handle(
-        &mut self,
-        m: MoveHomeMsg,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, m: MoveHomeMsg, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let doc = self.verify_deck_exists(&m.deck_id).await?;
         let target = validate_engine_id(&m.target_engine_id)?;
         if !m.confirm_cold_start {
@@ -5710,10 +5701,9 @@ impl Message<MoveHomeMsg> for DeckSupervisor {
         let _ = self
             .configure_deck_session(&m.deck_id, updated_rec.session_id)
             .await?;
-        let verified_tool_count =
-            deck_tool_specs(&self.shared.registry, updated_rec.session_id)
-                .await
-                .len();
+        let verified_tool_count = deck_tool_specs(&self.shared.registry, updated_rec.session_id)
+            .await
+            .len();
 
         // Best-effort sync of the underlying `DocKind::Deck` document home lease when mesh homes are active.
         let _ = self

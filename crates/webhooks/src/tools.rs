@@ -221,7 +221,11 @@ impl Tool for EventLogTool {
     }
 
     async fn call(&self, a: EventLogArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
-        match self.service.list_events(a.endpoint.as_deref(), a.limit).await {
+        match self
+            .service
+            .list_events(a.endpoint.as_deref(), a.limit)
+            .await
+        {
             Ok(events) => {
                 let text = if events.is_empty() {
                     "no webhook events recorded".to_owned()
@@ -323,8 +327,7 @@ impl Tool for EventReplayTool {
     type Args = EventReplayArgs;
 
     fn description(&self) -> String {
-        "Replay a stored webhook event against one named `on: event` routine."
-            .into()
+        "Replay a stored webhook event against one named `on: event` routine.".into()
     }
 
     async fn call(&self, a: EventReplayArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {

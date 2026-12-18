@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use formats_tools::office::OfficeCreateTool;
-use formats_tools::{FileConvertTool, FileEditTool, FileInspectTool, FileQueryTool, build_registry};
+use formats_tools::{
+    FileConvertTool, FileEditTool, FileInspectTool, FileQueryTool, build_registry,
+};
 use runtime::SessionId;
 use serde_json::{Value, json};
 use tools::{ErasedTool, SessionResources, ToolCx, ToolOutput};
@@ -23,9 +25,16 @@ struct Env {
 impl Env {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let out = std::env::var_os("OFFICE_EVIDENCE_DIR").map(PathBuf::from).unwrap_or_else(|| tmp.path().join("out"));
+        let out = std::env::var_os("OFFICE_EVIDENCE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| tmp.path().join("out"));
         std::fs::create_dir_all(&out).unwrap();
-        Self { _tmp: tmp, out, reg: Arc::new(build_registry()), n: 0 }
+        Self {
+            _tmp: tmp,
+            out,
+            reg: Arc::new(build_registry()),
+            n: 0,
+        }
     }
 
     async fn call(&mut self, tool: &dyn ErasedTool, args: Value) -> ToolOutput {
@@ -39,38 +48,69 @@ impl Env {
             promote_after: None,
         };
         let out = tool.call(args.clone(), cx).await.unwrap();
-        assert!(!out.is_error, "{} {args}: {}", tool.spec().name, out.content);
+        assert!(
+            !out.is_error,
+            "{} {args}: {}",
+            tool.spec().name,
+            out.content
+        );
         out
     }
 
     async fn create(&mut self, kind: &str, name: &str, spec: Value) -> (PathBuf, Value) {
         let path = self.out.join(name);
-        let out = self.call(&OfficeCreateTool, json!({"kind": kind, "spec": spec, "path": path, "overwrite": true})).await;
+        let out = self
+            .call(
+                &OfficeCreateTool,
+                json!({"kind": kind, "spec": spec, "path": path, "overwrite": true}),
+            )
+            .await;
         let v = out.structured.unwrap();
         assert_eq!(v["path"], json!(path));
-        assert!(v["warnings"].as_array().unwrap().is_empty(), "{kind} warnings: {}", v["warnings"]);
+        assert!(
+            v["warnings"].as_array().unwrap().is_empty(),
+            "{kind} warnings: {}",
+            v["warnings"]
+        );
         let bytes = std::fs::read(&path).unwrap();
         formats_office::check_package(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
         (path, v["summary"].clone())
     }
 
     async fn inspect(&mut self, p: &Path) -> Value {
-        let tool = FileInspectTool { reg: self.reg.clone() };
-        self.call(&tool, json!({"path": p})).await.structured.unwrap()
+        let tool = FileInspectTool {
+            reg: self.reg.clone(),
+        };
+        self.call(&tool, json!({"path": p}))
+            .await
+            .structured
+            .unwrap()
     }
 
     /// Convert `p` to `to`; returns the text of the first output.
     async fn convert(&mut self, p: &Path, to: &str) -> String {
-        let tool = FileConvertTool { reg: self.reg.clone() };
-        let v = self.call(&tool, json!({"path": p, "to": to})).await.structured.unwrap();
+        let tool = FileConvertTool {
+            reg: self.reg.clone(),
+        };
+        let v = self
+            .call(&tool, json!({"path": p, "to": to}))
+            .await
+            .structured
+            .unwrap();
         let out = PathBuf::from(v["outputs"][0]["path"].as_str().unwrap());
-        assert!(out.extension().is_some_and(|e| e == to), "{}", out.display());
+        assert!(
+            out.extension().is_some_and(|e| e == to),
+            "{}",
+            out.display()
+        );
         std::fs::read_to_string(out).unwrap()
     }
 }
 
 async fn markdown(p: &Path, f: tools::doc::Format) -> String {
-    tools::doc::to_markdown(std::fs::read(p).unwrap(), f).await.unwrap()
+    tools::doc::to_markdown(std::fs::read(p).unwrap(), f)
+        .await
+        .unwrap()
 }
 
 fn picture(dir: &Path) -> PathBuf {
@@ -91,12 +131,16 @@ fn picture(dir: &Path) -> PathBuf {
 }
 
 fn xlsx_spec() -> Value {
-    let regions = ["North", "South", "East", "West", "Central", "Coast", "Hills", "Islands"];
+    let regions = [
+        "North", "South", "East", "West", "Central", "Coast", "Hills", "Islands",
+    ];
     let mut rows = vec![json!(["Region", "Q1", "Q2", "Total", "Share"])];
     for (i, r) in regions.iter().enumerate() {
         let n = i + 2;
-        rows.push(json!([r, 10 + i as i64, 12.5 + i as f64, format!("=SUM(B{n}:C{n})"),
-                         {"v": format!("=D{n}/SUM($D$2:$D$9)"), "format": "0.0%"}]));
+        rows.push(
+            json!([r, 10 + i as i64, 12.5 + i as f64, format!("=SUM(B{n}:C{n})"),
+                         {"v": format!("=D{n}/SUM($D$2:$D$9)"), "format": "0.0%"}]),
+        );
     }
     json!({
         "properties": {"title": "Integration workbook", "author": "theuth"},
@@ -136,7 +180,15 @@ fn docx_spec(img: &Path) -> Value {
     })
 }
 
-const SLIDES: [&str; 7] = ["Integration deck", "Goals", "Trade-offs", "Architecture", "Budget", "Growth", "Next steps"];
+const SLIDES: [&str; 7] = [
+    "Integration deck",
+    "Goals",
+    "Trade-offs",
+    "Architecture",
+    "Budget",
+    "Growth",
+    "Next steps",
+];
 
 fn pptx_spec(img: &Path) -> Value {
     json!({
@@ -161,7 +213,9 @@ async fn acceptance_files_through_the_tools() {
     let img = picture(env._tmp.path());
 
     // xlsx: formulas, formats, a table and a chart.
-    let (x, sum) = env.create("xlsx", "integ-acceptance.xlsx", xlsx_spec()).await;
+    let (x, sum) = env
+        .create("xlsx", "integ-acceptance.xlsx", xlsx_spec())
+        .await;
     assert_eq!(sum["charts"], 1, "{sum}");
     let i = env.inspect(&x).await;
     assert_eq!(i["format"], "xlsx");
@@ -172,20 +226,40 @@ async fn acceptance_files_through_the_tools() {
     let csv = env.convert(&x, "csv").await;
     assert!(csv.starts_with("Region,Q1,Q2,Total,Share"), "{csv}");
     let q = env
-        .call(&FileQueryTool { reg: env.reg.clone() }, json!({"path": x, "args": {"sheet": "Sales", "limit": 2}}))
+        .call(
+            &FileQueryTool {
+                reg: env.reg.clone(),
+            },
+            json!({"path": x, "args": {"sheet": "Sales", "limit": 2}}),
+        )
         .await;
     assert!(q.content.contains("North"), "{}", q.content);
 
     // docx: headings, a table, an image.
-    let (d, _) = env.create("docx", "integ-acceptance.docx", docx_spec(&img)).await;
+    let (d, _) = env
+        .create("docx", "integ-acceptance.docx", docx_spec(&img))
+        .await;
     assert_eq!(env.inspect(&d).await["format"], "docx");
     let md = markdown(&d, tools::doc::Format::Docx).await;
-    for want in ["Overview", "Figures", "Appendix", "Region", "Islands", "office_create"] {
+    for want in [
+        "Overview",
+        "Figures",
+        "Appendix",
+        "Region",
+        "Islands",
+        "office_create",
+    ] {
         assert!(md.contains(want), "docx markdown lacks {want:?}:\n{md}");
     }
-    assert!(md.contains("# Overview"), "headings are Heading styles:\n{md}");
+    assert!(
+        md.contains("# Overview"),
+        "headings are Heading styles:\n{md}"
+    );
     let conv = env.convert(&d, "md").await;
-    assert!(conv.contains("Overview") && conv.contains("Islands"), "{conv}");
+    assert!(
+        conv.contains("Overview") && conv.contains("Islands"),
+        "{conv}"
+    );
 
     // file_edit on the docx: fill, delete a paragraph, append a second image. Drawing ids stay unique.
     let edited = env.out.join("integ-acceptance.edited.docx");
@@ -194,22 +268,43 @@ async fn acceptance_files_through_the_tools() {
         {"op": "delete_paragraphs", "containing": "DRAFT"},
         {"op": "append", "blocks": [{"heading": "Added", "level": 1}, {"image": {"path": img, "width_px": 200}}]}
     ]);
-    env.call(&FileEditTool { reg: env.reg.clone() }, json!({"path": d, "out": edited, "args": {"ops": ops}})).await;
+    env.call(
+        &FileEditTool {
+            reg: env.reg.clone(),
+        },
+        json!({"path": d, "out": edited, "args": {"ops": ops}}),
+    )
+    .await;
     let bytes = std::fs::read(&edited).unwrap();
     formats_office::check_package(&bytes).unwrap();
-    let doc = String::from_utf8(formats_office::xlsx::pkg::part(std::io::Cursor::new(&bytes), "word/document.xml").unwrap())
-        .unwrap();
+    let doc = String::from_utf8(
+        formats_office::xlsx::pkg::part(std::io::Cursor::new(&bytes), "word/document.xml").unwrap(),
+    )
+    .unwrap();
     let ids: Vec<&str> = doc
         .match_indices("<wp:docPr ")
-        .map(|(i, _)| doc[i..].split(" id=\"").nth(1).unwrap().split('"').next().unwrap())
+        .map(|(i, _)| {
+            doc[i..]
+                .split(" id=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+        })
         .collect();
     assert_eq!(ids.len(), 2, "{ids:?}");
     assert_ne!(ids[0], ids[1], "duplicate wp:docPr ids");
     let md = markdown(&edited, tools::doc::Format::Docx).await;
-    assert!(md.contains("for Acme") && md.contains("Added") && !md.contains("DRAFT"), "{md}");
+    assert!(
+        md.contains("for Acme") && md.contains("Added") && !md.contains("DRAFT"),
+        "{md}"
+    );
 
     // pptx: seven slides of every built-in layout.
-    let (p, _) = env.create("pptx", "integ-acceptance.pptx", pptx_spec(&img)).await;
+    let (p, _) = env
+        .create("pptx", "integ-acceptance.pptx", pptx_spec(&img))
+        .await;
     let i = env.inspect(&p).await;
     assert_eq!(i["summary"]["slides"], 7, "{i}");
     let md = markdown(&p, tools::doc::Format::Pptx).await;

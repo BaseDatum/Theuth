@@ -1,9 +1,9 @@
 use crate as web;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
+use rpc_core::{Server, ask};
 use runtime::SessionId;
 use tools::ToolRegistry;
-use rpc_core::{ask, Server};
 
 /// Settings RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "web", descriptors = rpc_descriptors, audience = "owner")]
@@ -34,7 +34,6 @@ pub trait WebSettingsApi {
 
 #[async_trait]
 impl WebSettingsApiServer for Server {
-
     async fn search_provider_test(
         &self,
         name: String,

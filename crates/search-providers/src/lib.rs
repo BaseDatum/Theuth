@@ -27,9 +27,8 @@ pub mod rpc_hub;
 
 /// Assemble this plugin's RPC methods.
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
-    rpc_core::merge_described([
-        rpc_hub::rpc_module(server),
-    ]).expect("search-providers RPC composition")
+    rpc_core::merge_described([rpc_hub::rpc_module(server)])
+        .expect("search-providers RPC composition")
 }
 
 pub mod brave;
@@ -739,10 +738,8 @@ impl runtime::Plugin for SearchProvidersPlugin {
                 x_registered: false,
             };
             state.sync().await;
-            let actor = kameo::actor::Spawn::spawn_with_mailbox(
-                state,
-                runtime::subscriber_mailbox(),
-            );
+            let actor =
+                kameo::actor::Spawn::spawn_with_mailbox(state, runtime::subscriber_mailbox());
             if let Err(e) = actor.register(SEARCH_PROVIDERS_ACTOR) {
                 tracing::error!("search-providers: registering {SEARCH_PROVIDERS_ACTOR}: {e}");
                 return;

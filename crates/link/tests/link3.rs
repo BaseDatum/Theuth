@@ -191,7 +191,10 @@ async fn send_app_record(live: &LiveConn, transport: &mut snow::TransportState, 
     }
 }
 
-async fn recv_app_json(live: &mut LiveConn, transport: &mut snow::TransportState) -> serde_json::Value {
+async fn recv_app_json(
+    live: &mut LiveConn,
+    transport: &mut snow::TransportState,
+) -> serde_json::Value {
     let (op, _, ct) = live.recv_frame().await;
     assert_eq!(op, OP_DATA);
     let mut buf = vec![0u8; MAX_MSG];
@@ -252,7 +255,8 @@ async fn v3_pairing_engine_and_mesh_live_conn() {
     );
     // Construct a raw v3 pairing msg1 omitting mldsa_pub to verify responder also rejects it.
     {
-        let (ct, ss) = link::identity::encapsulate_mlkem(parsed.mlkem_pub.as_ref().unwrap()).unwrap();
+        let (ct, ss) =
+            link::identity::encapsulate_mlkem(parsed.mlkem_pub.as_ref().unwrap()).unwrap();
         let psk2 = derive_pair_psk_v3(&parsed.secret, &ss);
         let pro = prologue_v3_for(
             &parsed.harness_pub,
@@ -315,7 +319,11 @@ async fn v3_pairing_engine_and_mesh_live_conn() {
 
     let (op, _, eng_auth_ct) = live1.recv_frame().await;
     assert_eq!(op, OP_DATA);
-    assert_eq!(eng_auth_ct.len(), 5279, "EngineAuth PK_PRESENT=1 encrypted size");
+    assert_eq!(
+        eng_auth_ct.len(),
+        5279,
+        "EngineAuth PK_PRESENT=1 encrypted size"
+    );
     let got_engine_pk = initiator::verify_engine_auth_pair(
         &mut dev1_t,
         &eng_auth_ct,
@@ -327,7 +335,11 @@ async fn v3_pairing_engine_and_mesh_live_conn() {
 
     // Device sends DeviceAuth (PK_PRESENT=0, 3327B encrypted) + pipelines `info` (nonce 1).
     let dev_auth_ct = initiator::write_device_auth(&mut dev1_t, &device1, &h1, false).unwrap();
-    assert_eq!(dev_auth_ct.len(), 3327, "DeviceAuth PK_PRESENT=0 encrypted size");
+    assert_eq!(
+        dev_auth_ct.len(),
+        3327,
+        "DeviceAuth PK_PRESENT=0 encrypted size"
+    );
     live1.send(dev_auth_ct).await;
     send_app_record(
         &live1,
@@ -342,7 +354,10 @@ async fn v3_pairing_engine_and_mesh_live_conn() {
 
     {
         let st = ctx.lock();
-        let row = st.devices.by_key(&device1.public).expect("device1 enrolled");
+        let row = st
+            .devices
+            .by_key(&device1.public)
+            .expect("device1 enrolled");
         assert_eq!(
             row.mldsa_pub.as_deref(),
             Some(device1.mldsa.as_ref().unwrap().public_b64().as_str())
@@ -731,16 +746,13 @@ async fn v3_anti_downgrade_refuses_v2_and_v1_on_both_sides() {
     // 1. Before v3_confirmed_ms: link-2 is STILL allowed so device can learn engine.mldsa_pub.
     let (hs_v2, msg1_v2) =
         initiator::session_v2(&device, &engine.public, engine.mlkem_public().unwrap(), 0).unwrap();
-    let Some(Handshake::Session {
-        msg2, v2, v3, ..
-    }) = respond_with_policy(
+    let Some(Handshake::Session { msg2, v2, v3, .. }) = respond_with_policy(
         &msg1_v2,
         &engine,
         "Engine",
         |k| devices.auth_policy(k),
         |_| None,
-    )
-    else {
+    ) else {
         panic!("unconfirmed device with mldsa_pub must still complete link-2 upgrade");
     };
     assert!(v2 && !v3);
@@ -806,7 +818,8 @@ async fn v3_anti_downgrade_refuses_v2_and_v1_on_both_sides() {
 
     // 3. Initiator with pinned mldsa_pub sends prologue_v3 msg1 which a v2-only responder
     //    cannot decrypt (never falls back or downgrades to v2/v1).
-    let engine_v2_only = Identity::from_private_and_mlkem(engine.private, engine.mlkem_seed().unwrap());
+    let engine_v2_only =
+        Identity::from_private_and_mlkem(engine.private, engine.mlkem_seed().unwrap());
     let (_, v3_msg1) = initiator::session_v3(
         &device,
         &engine.public,
@@ -886,8 +899,14 @@ async fn v3_tampered_auth_frames_and_wrong_pairing_hash_refused_before_app_bytes
     let cases = [
         ("bit flip in DeviceAuth sig", TamperKind::BitFlipSig),
         ("wrong domain tag on DeviceAuth", TamperKind::WrongTag),
-        ("cross-direction EngineAuth replayed as DeviceAuth", TamperKind::CrossDirectionReplay),
-        ("unexpected PK_PRESENT=1 flag on normal session", TamperKind::WrongPkFlag),
+        (
+            "cross-direction EngineAuth replayed as DeviceAuth",
+            TamperKind::CrossDirectionReplay,
+        ),
+        (
+            "unexpected PK_PRESENT=1 flag on normal session",
+            TamperKind::WrongPkFlag,
+        ),
         ("reserved flag bit 0x02 set", TamperKind::ReservedFlagBit),
         ("wrong auth version 0x02", TamperKind::WrongVersion),
     ];
@@ -920,7 +939,11 @@ async fn v3_tampered_auth_frames_and_wrong_pairing_hash_refused_before_app_bytes
             &eng_sig
         ));
 
-        let dev_sig = device.mldsa.as_ref().unwrap().sign_tagged(DEVICE_AUTH_TAG_V3, &h);
+        let dev_sig = device
+            .mldsa
+            .as_ref()
+            .unwrap()
+            .sign_tagged(DEVICE_AUTH_TAG_V3, &h);
         let tampered_pt = match kind {
             TamperKind::BitFlipSig => {
                 let mut bad = dev_sig;
@@ -928,7 +951,11 @@ async fn v3_tampered_auth_frames_and_wrong_pairing_hash_refused_before_app_bytes
                 encode_auth_frame(None, &bad)
             }
             TamperKind::WrongTag => {
-                let bad = device.mldsa.as_ref().unwrap().sign_tagged(ENGINE_AUTH_TAG_V3, &h);
+                let bad = device
+                    .mldsa
+                    .as_ref()
+                    .unwrap()
+                    .sign_tagged(ENGINE_AUTH_TAG_V3, &h);
                 encode_auth_frame(None, &bad)
             }
             TamperKind::CrossDirectionReplay => eng_pt,
@@ -1007,7 +1034,11 @@ async fn v3_tampered_auth_frames_and_wrong_pairing_hash_refused_before_app_bytes
     // 1. EngineAuth bit flip in signature.
     {
         let (mut init_t, mut resp_t, h) = make_pair_transports(&engine);
-        let mut sig = engine.mldsa.as_ref().unwrap().sign_tagged(ENGINE_AUTH_TAG_V3, &h);
+        let mut sig = engine
+            .mldsa
+            .as_ref()
+            .unwrap()
+            .sign_tagged(ENGINE_AUTH_TAG_V3, &h);
         sig[10] ^= 0x80;
         let pt = encode_auth_frame(engine.mldsa_public(), &sig);
         let mut buf = vec![0u8; MAX_MSG];
@@ -1027,7 +1058,11 @@ async fn v3_tampered_auth_frames_and_wrong_pairing_hash_refused_before_app_bytes
     // 2. EngineAuth signed with wrong tag (DEVICE_AUTH_TAG_V3 instead of ENGINE_AUTH_TAG_V3).
     {
         let (mut init_t, mut resp_t, h) = make_pair_transports(&engine);
-        let sig = engine.mldsa.as_ref().unwrap().sign_tagged(DEVICE_AUTH_TAG_V3, &h);
+        let sig = engine
+            .mldsa
+            .as_ref()
+            .unwrap()
+            .sign_tagged(DEVICE_AUTH_TAG_V3, &h);
         let pt = encode_auth_frame(engine.mldsa_public(), &sig);
         let mut buf = vec![0u8; MAX_MSG];
         let n = resp_t.write_message(&pt, &mut buf).unwrap();
@@ -1095,7 +1130,11 @@ async fn v3_tampered_auth_frames_and_wrong_pairing_hash_refused_before_app_bytes
             panic!("expected v3 session");
         };
         let (mut init_t, _, _) = initiator::finish_with_hash(init_hs, &msg2).unwrap();
-        let sig = engine.mldsa.as_ref().unwrap().sign_tagged(ENGINE_AUTH_TAG_V3, &h);
+        let sig = engine
+            .mldsa
+            .as_ref()
+            .unwrap()
+            .sign_tagged(ENGINE_AUTH_TAG_V3, &h);
         let mut pt = encode_auth_frame(engine.mldsa_public(), &sig);
         let mut buf = vec![0u8; MAX_MSG];
         let n = transport.write_message(&pt, &mut buf).unwrap();
@@ -1185,7 +1224,10 @@ fn v3_pairing_string_round_trip_and_qr() {
     );
 
     // Reject malformed #3. strings.
-    assert!(pairing::parse(&format!("{mesh_frag}.extra")).is_none(), "7-part v3 rejected");
+    assert!(
+        pairing::parse(&format!("{mesh_frag}.extra")).is_none(),
+        "7-part v3 rejected"
+    );
     let short_hash = format!(
         "3.{}.{}.{}.{}",
         b64(&[0u8; 64]),
@@ -1193,7 +1235,10 @@ fn v3_pairing_string_round_trip_and_qr() {
         b64(kem_pk),
         b64(&[0u8; 31])
     );
-    assert!(pairing::parse(&short_hash).is_none(), "31-byte hash rejected");
+    assert!(
+        pairing::parse(&short_hash).is_none(),
+        "31-byte hash rejected"
+    );
     let empty_pending = format!(
         "3.{}.{}.{}.{}.{}",
         b64(&[0u8; 64]),
@@ -1235,7 +1280,10 @@ async fn v3_atomic_three_key_rotation_and_migration_0006() {
     let engine = replica::engine::Engine::open(&dir.path().join("replica.sqlite"))
         .await
         .unwrap();
-    engine.attach(store.pool(), link::store::TABLES).await.unwrap();
+    engine
+        .attach(store.pool(), link::store::TABLES)
+        .await
+        .unwrap();
 
     let key = [0x44u8; 32];
     let pk1 = MlDsaIdentity::generate().public_b64();
@@ -1255,7 +1303,10 @@ async fn v3_atomic_three_key_rotation_and_migration_0006() {
         mldsa_pub: None,
         v3_confirmed_ms: None,
     };
-    store.apply(&Op::PutDevice(Box::new(row.clone()))).await.unwrap();
+    store
+        .apply(&Op::PutDevice(Box::new(row.clone())))
+        .await
+        .unwrap();
     store
         .apply(&Op::ConfirmV3 {
             id: row.id.clone(),
@@ -1274,7 +1325,11 @@ async fn v3_atomic_three_key_rotation_and_migration_0006() {
         .unwrap();
     let loaded = Devices::open(store.clone()).await;
     let r = loaded.by_id(&row.id).unwrap();
-    assert_eq!(r.mldsa_pub.as_deref(), Some(pk1.as_str()), "pinned key never overwritten");
+    assert_eq!(
+        r.mldsa_pub.as_deref(),
+        Some(pk1.as_str()),
+        "pinned key never overwritten"
+    );
     assert_eq!(r.v2_confirmed_ms, Some(500));
     assert_eq!(r.v3_confirmed_ms, Some(500));
 
@@ -1418,10 +1473,8 @@ fn run_deterministic_v3(
     // Responder Transport Record #0 (nonce 0): EngineAuth.
     let resp_mldsa = keys.resp.mldsa.as_ref().unwrap();
     let eng_sig = resp_mldsa.sign_tagged(ENGINE_AUTH_TAG_V3, &hash_resp);
-    let engine_auth_pt = encode_auth_frame(
-        engine_pk_present.then_some(&resp_mldsa.public),
-        &eng_sig,
-    );
+    let engine_auth_pt =
+        encode_auth_frame(engine_pk_present.then_some(&resp_mldsa.public), &eng_sig);
     assert_eq!(engine_auth_pt[0], AUTH_VERSION_V3);
     assert_eq!(
         engine_auth_pt[1],
@@ -1443,10 +1496,8 @@ fn run_deterministic_v3(
     // Initiator Transport Record #0 (nonce 0): DeviceAuth.
     let init_mldsa = keys.init.mldsa.as_ref().unwrap();
     let dev_sig = init_mldsa.sign_tagged(DEVICE_AUTH_TAG_V3, &hash_init);
-    let device_auth_pt = encode_auth_frame(
-        device_pk_present.then_some(&init_mldsa.public),
-        &dev_sig,
-    );
+    let device_auth_pt =
+        encode_auth_frame(device_pk_present.then_some(&init_mldsa.public), &dev_sig);
     assert_eq!(
         device_auth_pt.len(),
         if device_pk_present {
@@ -1827,7 +1878,11 @@ async fn v3_revoke_during_device_auth_window_refuses_without_mode_handler_or_onl
     }
     assert_eq!(
         live2.recv_frame().await,
-        (OP_CLOSE, 2, Bytes::from_static(&[link::uplink::CLOSE_NORMAL])),
+        (
+            OP_CLOSE,
+            2,
+            Bytes::from_static(&[link::uplink::CLOSE_NORMAL])
+        ),
         "pending_key cancellation during DeviceAuth window must close immediately"
     );
     tokio::time::sleep(Duration::from_millis(50)).await;

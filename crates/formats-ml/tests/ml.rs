@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 fn fx(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
 }
 
 fn ctx() -> (Ctx, tempfile::TempDir) {
@@ -25,11 +27,20 @@ fn inspect(name: &str) -> Value {
     let r = reg();
     let p = fx(name);
     let (c, _t) = ctx();
-    r.detect(&p).unwrap().inspect(&c, &p, &json!({})).unwrap().summary
+    r.detect(&p)
+        .unwrap()
+        .inspect(&c, &p, &json!({}))
+        .unwrap()
+        .summary
 }
 
 fn tensor<'a>(s: &'a Value, name: &str) -> &'a Value {
-    s["tensors"].as_array().unwrap().iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("no tensor {name} in {s:#}"))
+    s["tensors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == name)
+        .unwrap_or_else(|| panic!("no tensor {name} in {s:#}"))
 }
 
 #[test]
@@ -74,11 +85,21 @@ fn safetensors_table_metadata_and_stats() {
     let r = reg();
     let (c, _t) = ctx();
     let p = fx("tiny.safetensors");
-    let q = r.get("safetensors").unwrap().query(&c, &p, &json!({"name": "embed", "stats": true})).unwrap().summary;
+    let q = r
+        .get("safetensors")
+        .unwrap()
+        .query(&c, &p, &json!({"name": "embed", "stats": true}))
+        .unwrap()
+        .summary;
     assert_eq!(q["matches"], 1);
     assert_eq!(q["rows"][0]["stats"]["min"], 1.0);
     assert_eq!(q["rows"][0]["stats"]["max"], 1.0);
-    let q = r.get("safetensors").unwrap().query(&c, &p, &json!({"dtype": "f32"})).unwrap().summary;
+    let q = r
+        .get("safetensors")
+        .unwrap()
+        .query(&c, &p, &json!({"dtype": "f32"}))
+        .unwrap()
+        .summary;
     assert_eq!(q["rows"][0]["name"], "head.bias");
 }
 
@@ -92,15 +113,29 @@ fn safetensors_offsets_are_validated() {
     let p = tmp.path().join("bad.safetensors");
     std::fs::write(&p, &b).unwrap();
     let (c, _t) = ctx();
-    let s = reg().get("safetensors").unwrap().inspect(&c, &p, &json!({})).unwrap().summary;
+    let s = reg()
+        .get("safetensors")
+        .unwrap()
+        .inspect(&c, &p, &json!({}))
+        .unwrap()
+        .summary;
     let issues = s["issues"].to_string();
-    assert!(issues.contains("outside the 16-byte data section"), "{issues}");
+    assert!(
+        issues.contains("outside the 16-byte data section"),
+        "{issues}"
+    );
 
     // A header length past the end of the file is an error, not an allocation.
     let mut b = (1u64 << 40).to_le_bytes().to_vec();
     b.extend_from_slice(b"{}");
     std::fs::write(&p, &b).unwrap();
-    assert!(reg().get("safetensors").unwrap().inspect(&c, &p, &json!({})).is_err());
+    assert!(
+        reg()
+            .get("safetensors")
+            .unwrap()
+            .inspect(&c, &p, &json!({}))
+            .is_err()
+    );
 }
 
 #[test]
@@ -119,9 +154,27 @@ fn gguf_model_tokenizer_and_quantisation() {
 
     let r = reg();
     let (c, _t) = ctx();
-    let k = r.get("gguf").unwrap().query(&c, &fx("tiny.gguf"), &json!({"key": "tokenizer.chat_template"})).unwrap().summary;
+    let k = r
+        .get("gguf")
+        .unwrap()
+        .query(
+            &c,
+            &fx("tiny.gguf"),
+            &json!({"key": "tokenizer.chat_template"}),
+        )
+        .unwrap()
+        .summary;
     assert_eq!(k["value"], "{{ messages }}");
-    let k = r.get("gguf").unwrap().query(&c, &fx("tiny.gguf"), &json!({"key": "tokenizer.ggml.tokens"})).unwrap().summary;
+    let k = r
+        .get("gguf")
+        .unwrap()
+        .query(
+            &c,
+            &fx("tiny.gguf"),
+            &json!({"key": "tokenizer.ggml.tokens"}),
+        )
+        .unwrap()
+        .summary;
     assert_eq!(k["value"], json!(["<s>", "</s>", "hi"]));
 }
 
@@ -130,7 +183,10 @@ fn onnx_graph_ops_and_initializers() {
     let s = inspect("tiny.onnx");
     assert_eq!(s["producer_name"], "theuth-fixture");
     assert_eq!(s["opset_import"][0]["version"], 17);
-    assert_eq!(s["inputs"], json!([{"name": "x", "type": "float32[batch,3]"}]));
+    assert_eq!(
+        s["inputs"],
+        json!([{"name": "x", "type": "float32[batch,3]"}])
+    );
     assert_eq!(s["outputs"][0]["type"], "float32[batch,4]");
     assert_eq!(s["op_histogram"], json!({"Add": 1, "MatMul": 1, "Relu": 1}));
     assert_eq!(s["metadata_props"]["author"], "theuth");
@@ -138,7 +194,16 @@ fn onnx_graph_ops_and_initializers() {
     assert_eq!(tensor(&s, "W")["bytes"], 48);
 
     let (c, _t) = ctx();
-    let q = reg().get("onnx").unwrap().query(&c, &fx("tiny.onnx"), &json!({"what": "nodes", "op_type": "relu"})).unwrap().summary;
+    let q = reg()
+        .get("onnx")
+        .unwrap()
+        .query(
+            &c,
+            &fx("tiny.onnx"),
+            &json!({"what": "nodes", "op_type": "relu"}),
+        )
+        .unwrap()
+        .summary;
     assert_eq!(q["matches"], 1);
     assert_eq!(q["rows"][0]["inputs"], json!(["h2"]));
 }
@@ -176,7 +241,16 @@ fn npz_members() {
     assert_eq!(tensor(&s, "weights")["shape"], json!([2, 3]));
     assert_eq!(s["stats"]["bias"]["max"], 3.0);
     let (c, _t) = ctx();
-    let q = reg().get("npz").unwrap().query(&c, &fx("arrs.npz"), &json!({"name": "weights", "stats": true})).unwrap().summary;
+    let q = reg()
+        .get("npz")
+        .unwrap()
+        .query(
+            &c,
+            &fx("arrs.npz"),
+            &json!({"name": "weights", "stats": true}),
+        )
+        .unwrap()
+        .summary;
     assert_eq!(q["rows"][0]["stats"]["max"], 5.0);
 }
 
@@ -235,15 +309,28 @@ fn pickle_disassembly_and_convert() {
     let r = reg();
     let (c, _t) = ctx();
     let p = fx("evil_p0.pkl");
-    let q = r.get("pickle").unwrap().query(&c, &p, &json!({})).unwrap().summary;
+    let q = r
+        .get("pickle")
+        .unwrap()
+        .query(&c, &p, &json!({}))
+        .unwrap()
+        .summary;
     let rows = q["rows"].as_array().unwrap();
     assert_eq!(rows[0]["op"], "GLOBAL");
     assert_eq!(rows[0]["arg"], "os system");
     assert_eq!(rows.last().unwrap()["op"], "STOP");
-    let out = r.get("pickle").unwrap().convert(&c, &p, "txt", &json!({})).unwrap();
+    let out = r
+        .get("pickle")
+        .unwrap()
+        .convert(&c, &p, "txt", &json!({}))
+        .unwrap();
     let text = std::fs::read_to_string(&out.outputs[0].path).unwrap();
     assert!(text.contains("REDUCE"), "{text}");
-    let out = r.get("pickle").unwrap().convert(&c, &p, "json", &json!({})).unwrap();
+    let out = r
+        .get("pickle")
+        .unwrap()
+        .convert(&c, &p, "json", &json!({}))
+        .unwrap();
     let v: Value = serde_json::from_slice(&std::fs::read(&out.outputs[0].path).unwrap()).unwrap();
     assert_eq!(v["pickle"]["verdict"], "dangerous");
 }
@@ -252,15 +339,25 @@ fn pickle_disassembly_and_convert() {
 fn convert_csv_and_diff() {
     let r = reg();
     let (c, _t) = ctx();
-    let out = r.get("gguf").unwrap().convert(&c, &fx("tiny.gguf"), "csv", &json!({})).unwrap();
+    let out = r
+        .get("gguf")
+        .unwrap()
+        .convert(&c, &fx("tiny.gguf"), "csv", &json!({}))
+        .unwrap();
     let csv = std::fs::read_to_string(&out.outputs[0].path).unwrap();
     assert_eq!(csv.lines().count(), 4, "{csv}");
     assert!(csv.contains("blk.0.attn_q.weight,Q8_0,32x2,64,68"), "{csv}");
 
     let torch = r.get("torch").unwrap();
-    let d = torch.diff(&c, &fx("model.pt"), &fx("model.pt"), &json!({})).unwrap().summary;
+    let d = torch
+        .diff(&c, &fx("model.pt"), &fx("model.pt"), &json!({}))
+        .unwrap()
+        .summary;
     assert_eq!(d["identical_tensor_table"], true);
-    let d = torch.diff(&c, &fx("model.pt"), &fx("legacy.pth"), &json!({})).unwrap().summary;
+    let d = torch
+        .diff(&c, &fx("model.pt"), &fx("legacy.pth"), &json!({}))
+        .unwrap()
+        .summary;
     assert_eq!(d["counts"]["removed"], 4);
     assert_eq!(d["counts"]["added"], 4);
 }
@@ -278,7 +375,14 @@ fn truncated_inputs_never_panic() {
         }
         let f = r.detect(&p).unwrap();
         let bytes = std::fs::read(&p).unwrap();
-        for cut in [1, 9, 17, bytes.len() / 3, bytes.len() / 2, bytes.len().saturating_sub(1)] {
+        for cut in [
+            1,
+            9,
+            17,
+            bytes.len() / 3,
+            bytes.len() / 2,
+            bytes.len().saturating_sub(1),
+        ] {
             let q = tmp.path().join(p.file_name().unwrap());
             std::fs::write(&q, &bytes[..cut.min(bytes.len())]).unwrap();
             let _ = f.inspect(&c, &q, &json!({}));

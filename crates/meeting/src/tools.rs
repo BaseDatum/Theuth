@@ -633,7 +633,10 @@ impl agent::projects::LabelSource for MeetingLabels {
             })
             .await
         {
-            tracing::warn!(project = name, "project_delete: cal_project_memory purge failed: {e}");
+            tracing::warn!(
+                project = name,
+                "project_delete: cal_project_memory purge failed: {e}"
+            );
         }
         Ok(n)
     }

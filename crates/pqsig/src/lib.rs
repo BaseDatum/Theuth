@@ -160,8 +160,8 @@ impl VerifyingKey {
     ///
     /// Strictly requires `bytes.len() == PK_LEN` (1,952 bytes).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PqError> {
-        let enc =
-            EncodedVerifyingKey::<MlDsa65>::try_from(bytes).map_err(|_| PqError::InvalidPublicKey)?;
+        let enc = EncodedVerifyingKey::<MlDsa65>::try_from(bytes)
+            .map_err(|_| PqError::InvalidPublicKey)?;
         Ok(Self {
             inner: ml_dsa::VerifyingKey::<MlDsa65>::decode(&enc),
         })
@@ -221,9 +221,7 @@ impl Eq for Signature {}
 
 impl fmt::Debug for Signature {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Signature")
-            .field("len", &SIG_LEN)
-            .finish()
+        f.debug_struct("Signature").field("len", &SIG_LEN).finish()
     }
 }
 
@@ -515,10 +513,7 @@ fn decode_b64_flexible(s: &str) -> Result<Vec<u8>, PqError> {
 }
 
 fn extract_filename(url_or_filename: &str) -> &str {
-    let without_fragment = url_or_filename
-        .split('#')
-        .next()
-        .unwrap_or(url_or_filename);
+    let without_fragment = url_or_filename.split('#').next().unwrap_or(url_or_filename);
     let without_query = without_fragment
         .split('?')
         .next()
@@ -600,7 +595,10 @@ mod tests {
         let msg = b"canonical payload";
         let sig = sk.sign(msg);
         assert_eq!(vk.verify(msg, &sig), Ok(()));
-        assert_eq!(vk.verify(b"tampered payload", &sig), Err(PqError::VerifyFailed));
+        assert_eq!(
+            vk.verify(b"tampered payload", &sig),
+            Err(PqError::VerifyFailed)
+        );
 
         // Deterministic signing: same key + message produces identical signature.
         assert_eq!(sk.sign(msg), sig);
@@ -635,11 +633,8 @@ mod tests {
         let pq_sk = SigningKey::from_seed(&[0x33u8; SEED_LEN]);
         let pq_vk = pq_sk.verifying_key();
 
-        let binding = IdentityBinding::create(
-            &ed_pk_bytes,
-            |msg| ed_sk.sign(msg).to_bytes(),
-            &pq_sk,
-        );
+        let binding =
+            IdentityBinding::create(&ed_pk_bytes, |msg| ed_sk.sign(msg).to_bytes(), &pq_sk);
         assert_eq!(binding.v, 1);
 
         let ed_verify = |msg: &[u8], sig_bytes: &[u8; 64]| {
@@ -771,7 +766,14 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            verify_release_optional("# comment only\n", version, &url, &sha256, Some("garbage"), true),
+            verify_release_optional(
+                "# comment only\n",
+                version,
+                &url,
+                &sha256,
+                Some("garbage"),
+                true
+            ),
             Ok(())
         );
 
@@ -781,7 +783,14 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            verify_release_optional(&pubkey_txt, version, filename, &sha256, Some(&sig_b64), true),
+            verify_release_optional(
+                &pubkey_txt,
+                version,
+                filename,
+                &sha256,
+                Some(&sig_b64),
+                true
+            ),
             Ok(())
         );
 

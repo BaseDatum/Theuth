@@ -1785,7 +1785,10 @@ async fn graph_stage_state_rounds_converge_home_only_actions_and_missing_version
             assert_eq!(tb.state, TaskState::Doing);
             break;
         }
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for prepare sync");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for prepare sync"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
@@ -1850,7 +1853,10 @@ async fn graph_stage_state_rounds_converge_home_only_actions_and_missing_version
             assert!(tb.tree.is_some());
             break;
         }
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for rounds sync");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for rounds sync"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
@@ -1893,7 +1899,10 @@ stages:
         {
             break;
         }
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for custom graph task sync");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for custom graph task sync"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
@@ -2001,7 +2010,11 @@ async fn concurrent_two_node_creates_converge_to_distinct_keys() {
 
     assert_eq!(keys_a, keys_b);
     let unique: std::collections::HashSet<_> = keys_a.iter().flatten().collect();
-    assert_eq!(unique.len(), 4, "all 4 tasks must have distinct keys: {keys_a:?}");
+    assert_eq!(
+        unique.len(),
+        4,
+        "all 4 tasks must have distinct keys: {keys_a:?}"
+    );
 
     // Every converged key resolves on both nodes.
     for (id, key) in ids.iter().zip(keys_a.iter()) {
@@ -2097,14 +2110,41 @@ async fn concurrent_two_node_task_and_item_converge_to_distinct_keys() {
     assert_eq!(item_key, "T-2");
 
     // Both keys resolve on both nodes, and kind-mismatch returns clear errors.
-    assert_eq!(a.ledger.get(&TaskId(task_key.clone())).await.unwrap().id, ta.id);
-    assert_eq!(b.ledger.get(&TaskId(task_key.clone())).await.unwrap().id, ta.id);
-    assert_eq!(a.ledger.get_item(&ItemId(item_key.clone())).await.unwrap().id, ib.id);
-    assert_eq!(b.ledger.get_item(&ItemId(item_key.clone())).await.unwrap().id, ib.id);
+    assert_eq!(
+        a.ledger.get(&TaskId(task_key.clone())).await.unwrap().id,
+        ta.id
+    );
+    assert_eq!(
+        b.ledger.get(&TaskId(task_key.clone())).await.unwrap().id,
+        ta.id
+    );
+    assert_eq!(
+        a.ledger
+            .get_item(&ItemId(item_key.clone()))
+            .await
+            .unwrap()
+            .id,
+        ib.id
+    );
+    assert_eq!(
+        b.ledger
+            .get_item(&ItemId(item_key.clone()))
+            .await
+            .unwrap()
+            .id,
+        ib.id
+    );
 
     let err = a.ledger.get(&TaskId(item_key.clone())).await.unwrap_err();
-    assert!(err.contains(&format!("{item_key} is an item")), "got: {err}");
-    let err = b.ledger.get_item(&ItemId(task_key.clone())).await.unwrap_err();
+    assert!(
+        err.contains(&format!("{item_key} is an item")),
+        "got: {err}"
+    );
+    let err = b
+        .ledger
+        .get_item(&ItemId(task_key.clone()))
+        .await
+        .unwrap_err();
     assert!(err.contains(&format!("{task_key} is a task")), "got: {err}");
 
     // Subsequent task on B gets T-3 (no collision with T-1 or T-2).

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use formats::{Ctx, Format, FormatInfo, FmtError, Op, OpResult, Output, Registry, edit_target};
+use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output, Registry, edit_target};
 use serde_json::{Value, json};
 
 use crate::CreateReport;
@@ -24,12 +24,19 @@ pub fn register(reg: &mut Registry) {
 pub fn create(spec: &Value, out: &Path) -> Result<CreateReport, FmtError> {
     let (doc, b) = create::build_docx(spec)?;
     let mut buf = std::io::Cursor::new(Vec::new());
-    doc.pack(&mut buf).map_err(|e| FmtError::Other(format!("docx build: {e}")))?;
+    doc.pack(&mut buf)
+        .map_err(|e| FmtError::Other(format!("docx build: {e}")))?;
     let mut pkg = Package::from_bytes(buf.into_inner())?;
     let mut warnings = b.warnings;
     if let Some(p) = spec.get("properties").and_then(Value::as_object) {
         let mut f = Vec::new();
-        for (k, el) in [("title", "dc:title"), ("author", "dc:creator"), ("subject", "dc:subject"), ("keywords", "cp:keywords"), ("description", "dc:description")] {
+        for (k, el) in [
+            ("title", "dc:title"),
+            ("author", "dc:creator"),
+            ("subject", "dc:subject"),
+            ("keywords", "cp:keywords"),
+            ("description", "dc:description"),
+        ] {
             if let Some(v) = p.get(k).and_then(Value::as_str) {
                 f.push((el, v.to_string()));
             }
@@ -45,10 +52,15 @@ pub fn create(spec: &Value, out: &Path) -> Result<CreateReport, FmtError> {
     }
     let ext = formats::ext_of(out);
     if ext == "dotx" {
-        let ct = pkg.get_str("[Content_Types].xml").unwrap_or_default().replace(CT_DOCX, CT_DOTX);
+        let ct = pkg
+            .get_str("[Content_Types].xml")
+            .unwrap_or_default()
+            .replace(CT_DOCX, CT_DOTX);
         pkg.set("[Content_Types].xml", ct.into_bytes());
     } else if ext != "docx" {
-        warnings.push(format!("extension `.{ext}` is not docx/dotx; wrote a .docx package"));
+        warnings.push(format!(
+            "extension `.{ext}` is not docx/dotx; wrote a .docx package"
+        ));
     }
     pkg.write(out)?;
     Ok(CreateReport {
@@ -84,11 +96,19 @@ fn open(path: &Path) -> Result<(Package, read::Doc), FmtError> {
 
 fn core_props(pkg: &Package) -> Value {
     let mut m = serde_json::Map::new();
-    let Some(x) = pkg.get_str("docProps/core.xml") else { return Value::Object(m) };
-    for (el, key) in [("dc:title", "title"), ("dc:creator", "author"), ("dc:subject", "subject"), ("cp:keywords", "keywords"),
-        ("dc:description", "description"), ("cp:lastModifiedBy", "last_modified_by"), ("dcterms:created", "created"),
-        ("dcterms:modified", "modified")]
-    {
+    let Some(x) = pkg.get_str("docProps/core.xml") else {
+        return Value::Object(m);
+    };
+    for (el, key) in [
+        ("dc:title", "title"),
+        ("dc:creator", "author"),
+        ("dc:subject", "subject"),
+        ("cp:keywords", "keywords"),
+        ("dc:description", "description"),
+        ("cp:lastModifiedBy", "last_modified_by"),
+        ("dcterms:created", "created"),
+        ("dcterms:modified", "modified"),
+    ] {
         let open = format!("<{el}");
         if let Some(a) = x.find(&open) {
             let Some(gt) = x[a..].find('>') else { continue };
@@ -97,7 +117,9 @@ fn core_props(pkg: &Package) -> Value {
             }
             let s = a + gt + 1;
             if let Some(e) = x[s..].find(&format!("</{el}>")) {
-                let v = quick_xml::escape::unescape(&x[s..s + e]).map(|c| c.into_owned()).unwrap_or_default();
+                let v = quick_xml::escape::unescape(&x[s..s + e])
+                    .map(|c| c.into_owned())
+                    .unwrap_or_default();
                 if !v.is_empty() {
                     m.insert(key.into(), json!(v));
                 }
@@ -109,7 +131,8 @@ fn core_props(pkg: &Package) -> Value {
 
 fn kind(pkg: &Package) -> &'static str {
     let ct = pkg.get_str("[Content_Types].xml").unwrap_or_default();
-    if ct.contains("template.macroEnabledTemplate") || ct.contains("ms-word.template.macroEnabled") {
+    if ct.contains("template.macroEnabledTemplate") || ct.contains("ms-word.template.macroEnabled")
+    {
         "dotm"
     } else if ct.contains("document.macroEnabled") {
         "docm"
@@ -121,7 +144,9 @@ fn kind(pkg: &Package) -> &'static str {
 }
 
 fn has_macros(pkg: &Package) -> bool {
-    pkg.parts.iter().any(|p| p.name.to_ascii_lowercase().ends_with("vbaproject.bin"))
+    pkg.parts
+        .iter()
+        .any(|p| p.name.to_ascii_lowercase().ends_with("vbaproject.bin"))
 }
 
 fn cap_rows(ctx: &Ctx, rows: &mut Vec<Value>) -> bool {
@@ -146,7 +171,11 @@ impl Format for Docx {
             return 60;
         }
         // A zip whose first entries name word/ parts.
-        if head.windows(5).any(|w| w == b"word/") { 50 } else { 0 }
+        if head.windows(5).any(|w| w == b"word/") {
+            50
+        } else {
+            0
+        }
     }
 
     fn args_schema(&self, op: Op) -> Value {
@@ -157,7 +186,9 @@ impl Format for Docx {
                 "tables": {"type": "boolean", "description": "return the tables as row arrays"}}}),
             Op::Edit => edit::schema(),
             Op::Convert => json!({"type": "object", "properties": {}}),
-            Op::Diff => json!({"type": "object", "properties": {}, "description": "paragraph-level text diff"}),
+            Op::Diff => {
+                json!({"type": "object", "properties": {}, "description": "paragraph-level text diff"})
+            }
             _ => json!({"type": "object"}),
         }
     }
@@ -168,7 +199,9 @@ impl Format for Docx {
         let mut outline = Vec::new();
         for b in &doc.blocks {
             match b {
-                Block::Para { heading: Some(l), .. } => {
+                Block::Para {
+                    heading: Some(l), ..
+                } => {
                     headings += 1;
                     outline.push(json!({"level": l, "text": b.text().trim()}));
                 }
@@ -191,7 +224,11 @@ impl Format for Docx {
             "has_macros": has_macros(&pkg),
             "parts": pkg.parts.len(),
         });
-        Ok(OpResult { summary, outputs: Vec::new(), truncated })
+        Ok(OpResult {
+            summary,
+            outputs: Vec::new(),
+            truncated,
+        })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -199,11 +236,27 @@ impl Format for Docx {
         let mut blocks: Vec<&Block> = doc.blocks.iter().collect();
         if let Some(hd) = args.get("heading").and_then(Value::as_str) {
             let needle = hd.to_lowercase();
-            let start = blocks.iter().position(|b| matches!(b, Block::Para { heading: Some(_), .. }) && b.text().to_lowercase().contains(&needle));
+            let start = blocks.iter().position(|b| {
+                matches!(
+                    b,
+                    Block::Para {
+                        heading: Some(_),
+                        ..
+                    }
+                ) && b.text().to_lowercase().contains(&needle)
+            });
             let Some(start) = start else {
-                return Ok(OpResult { summary: json!({"rows": [], "count": 0, "note": format!("no heading contains {hd:?}")}), ..Default::default() });
+                return Ok(OpResult {
+                    summary: json!({"rows": [], "count": 0, "note": format!("no heading contains {hd:?}")}),
+                    ..Default::default()
+                });
             };
-            let Block::Para { heading: Some(lvl), .. } = blocks[start] else { unreachable!() };
+            let Block::Para {
+                heading: Some(lvl), ..
+            } = blocks[start]
+            else {
+                unreachable!()
+            };
             let lvl = *lvl;
             let end = blocks[start + 1..]
                 .iter()
@@ -223,7 +276,9 @@ impl Format for Docx {
                     Block::Table(t) => {
                         for (ri, r) in t.iter().enumerate() {
                             if r.join("\t").to_lowercase().contains(&needle) {
-                                rows.push(json!({"type": "table_row", "block": i, "row": ri, "cells": r}));
+                                rows.push(
+                                    json!({"type": "table_row", "block": i, "row": ri, "cells": r}),
+                                );
                             }
                         }
                     }
@@ -240,18 +295,35 @@ impl Format for Docx {
         }
         let count = rows.len();
         let truncated = cap_rows(ctx, &mut rows);
-        Ok(OpResult { summary: json!({"rows": rows, "count": count}), outputs: Vec::new(), truncated })
+        Ok(OpResult {
+            summary: json!({"rows": rows, "count": count}),
+            outputs: Vec::new(),
+            truncated,
+        })
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, _args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        _args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let (pkg, doc) = open(path)?;
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("document");
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("document");
         let to = to.trim_start_matches('.').to_ascii_lowercase();
         let body = match to.as_str() {
             "md" | "markdown" => read::to_markdown(&doc),
             "txt" | "text" => read::to_text(&doc),
             "html" | "htm" => {
-                let title = core_props(&pkg).get("title").and_then(Value::as_str).unwrap_or(stem).to_string();
+                let title = core_props(&pkg)
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or(stem)
+                    .to_string();
                 read::to_html(&doc, &title)
             }
             "json" => serde_json::to_string_pretty(&json!({
@@ -259,7 +331,11 @@ impl Format for Docx {
                 "blocks": doc.blocks.iter().map(read::block_json).collect::<Vec<_>>(),
             }))
             .map_err(|e| FmtError::Other(e.to_string()))?,
-            other => return Err(FmtError::Unsupported(format!("docx → {other} (supported: md, txt, html, json)"))),
+            other => {
+                return Err(FmtError::Unsupported(format!(
+                    "docx → {other} (supported: md, txt, html, json)"
+                )));
+            }
         };
         let ext = match to.as_str() {
             "markdown" => "md",
@@ -281,8 +357,18 @@ impl Format for Docx {
     fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, _args: &Value) -> Result<OpResult, FmtError> {
         let (_, da) = open(a)?;
         let (_, db) = open(b)?;
-        let ta: Vec<String> = da.blocks.iter().map(Block::text).filter(|t| !t.trim().is_empty()).collect();
-        let tb: Vec<String> = db.blocks.iter().map(Block::text).filter(|t| !t.trim().is_empty()).collect();
+        let ta: Vec<String> = da
+            .blocks
+            .iter()
+            .map(Block::text)
+            .filter(|t| !t.trim().is_empty())
+            .collect();
+        let tb: Vec<String> = db
+            .blocks
+            .iter()
+            .map(Block::text)
+            .filter(|t| !t.trim().is_empty())
+            .collect();
         let mut changes = paragraph_diff(&ta, &tb, ctx)?;
         let (added, removed) = (
             changes.iter().filter(|c| c["change"] == "added").count(),
@@ -298,7 +384,10 @@ impl Format for Docx {
     }
 
     fn edit(&self, _ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
-        let ops = args.get("ops").and_then(Value::as_array).ok_or_else(|| FmtError::Args("edit needs `ops` (array)".into()))?;
+        let ops = args
+            .get("ops")
+            .and_then(Value::as_array)
+            .ok_or_else(|| FmtError::Args("edit needs `ops` (array)".into()))?;
         let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(false);
         let mut pkg = Package::open(path)?;
         read::parse(&pkg)?;
@@ -319,15 +408,29 @@ impl Format for Docx {
 fn paragraph_diff(a: &[String], b: &[String], ctx: &Ctx) -> Result<Vec<Value>, FmtError> {
     let (n, m) = (a.len(), b.len());
     if n.saturating_mul(m) > 4_000_000 {
-        let mut out: Vec<Value> = a.iter().enumerate().filter(|(_, t)| !b.contains(t)).map(|(i, t)| json!({"change": "removed", "a": i, "text": t})).collect();
-        out.extend(b.iter().enumerate().filter(|(_, t)| !a.contains(t)).map(|(i, t)| json!({"change": "added", "b": i, "text": t})));
+        let mut out: Vec<Value> = a
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !b.contains(t))
+            .map(|(i, t)| json!({"change": "removed", "a": i, "text": t}))
+            .collect();
+        out.extend(
+            b.iter()
+                .enumerate()
+                .filter(|(_, t)| !a.contains(t))
+                .map(|(i, t)| json!({"change": "added", "b": i, "text": t})),
+        );
         return Ok(out);
     }
     let mut l = vec![vec![0u32; m + 1]; n + 1];
     for i in (0..n).rev() {
         ctx.check_deadline()?;
         for j in (0..m).rev() {
-            l[i][j] = if a[i] == b[j] { l[i + 1][j + 1] + 1 } else { l[i + 1][j].max(l[i][j + 1]) };
+            l[i][j] = if a[i] == b[j] {
+                l[i + 1][j + 1] + 1
+            } else {
+                l[i + 1][j].max(l[i][j + 1])
+            };
         }
     }
     let (mut i, mut j) = (0, 0);

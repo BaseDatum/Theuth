@@ -22,9 +22,7 @@ use crate::graph::engine::{
     evaluate_transitions, extract_stage_tools_profile, meet_stage_profile, render_action_command,
     render_stage_block,
 };
-use crate::graph::file::{
-    ActionCwd, Predicate, SetField, StageAction, parse_and_validate,
-};
+use crate::graph::file::{ActionCwd, Predicate, SetField, StageAction, parse_and_validate};
 use crate::graph::runner::{ActionResult, ActionRunner, PendingAction, execute_action};
 use crate::graph::store::GraphStore;
 use crate::ledger::{Ledger, stage_decision_key};
@@ -86,10 +84,7 @@ impl TeamRouter {
             ("merger-1", Some("lead"), vec!["merger"]),
         ] {
             managers.insert(name.to_owned(), mgr.map(str::to_owned));
-            roles.insert(
-                name.to_owned(),
-                rs.into_iter().map(str::to_owned).collect(),
-            );
+            roles.insert(name.to_owned(), rs.into_iter().map(str::to_owned).collect());
         }
         Arc::new(Self { managers, roles })
     }
@@ -297,16 +292,48 @@ fn d4_all_predicates_and_shell_quoting() {
     };
     assert!(eval_predicate(&Predicate::ExitOk, &t, &ok_in));
     assert!(!eval_predicate(&Predicate::ExitFail, &t, &ok_in));
-    assert!(eval_predicate(&Predicate::Exit { codes: vec![0, 2] }, &t, &ok_in));
-    assert!(!eval_predicate(&Predicate::Exit { codes: vec![1, 2] }, &t, &ok_in));
+    assert!(eval_predicate(
+        &Predicate::Exit { codes: vec![0, 2] },
+        &t,
+        &ok_in
+    ));
+    assert!(!eval_predicate(
+        &Predicate::Exit { codes: vec![1, 2] },
+        &t,
+        &ok_in
+    ));
     assert!(eval_predicate(&Predicate::Done, &t, &ok_in));
     assert!(eval_predicate(&Predicate::Accept, &t, &ok_in));
     assert!(!eval_predicate(&Predicate::SendBack, &t, &ok_in));
     assert!(eval_predicate(&Predicate::ChecksDone, &t, &ok_in));
-    assert!(eval_predicate(&Predicate::Set { field: SetField::DoneWhen }, &t, &ok_in));
-    assert!(eval_predicate(&Predicate::Set { field: SetField::External }, &t, &ok_in));
-    assert!(!eval_predicate(&Predicate::Set { field: SetField::Attachments }, &t, &ok_in));
-    assert!(eval_predicate(&Predicate::Set { field: SetField::Tree }, &t, &ok_in));
+    assert!(eval_predicate(
+        &Predicate::Set {
+            field: SetField::DoneWhen
+        },
+        &t,
+        &ok_in
+    ));
+    assert!(eval_predicate(
+        &Predicate::Set {
+            field: SetField::External
+        },
+        &t,
+        &ok_in
+    ));
+    assert!(!eval_predicate(
+        &Predicate::Set {
+            field: SetField::Attachments
+        },
+        &t,
+        &ok_in
+    ));
+    assert!(eval_predicate(
+        &Predicate::Set {
+            field: SetField::Tree
+        },
+        &t,
+        &ok_in
+    ));
     assert!(eval_predicate(&Predicate::RoundBelow { n: 2 }, &t, &ok_in));
     assert!(!eval_predicate(&Predicate::RoundBelow { n: 1 }, &t, &ok_in));
     assert!(eval_predicate(&Predicate::Approve, &t, &ok_in));
@@ -323,7 +350,11 @@ fn d4_all_predicates_and_shell_quoting() {
     };
     assert!(!eval_predicate(&Predicate::ExitOk, &t, &timeout_in));
     assert!(eval_predicate(&Predicate::ExitFail, &t, &timeout_in));
-    assert!(!eval_predicate(&Predicate::Exit { codes: vec![0] }, &t, &timeout_in));
+    assert!(!eval_predicate(
+        &Predicate::Exit { codes: vec![0] },
+        &t,
+        &timeout_in
+    ));
     assert!(eval_predicate(&Predicate::SendBack, &t, &timeout_in));
     assert!(eval_predicate(&Predicate::Refuse, &t, &timeout_in));
 
@@ -470,7 +501,13 @@ async fn builtin_simple_full_path_and_back_edge_limit() {
     r.clear_wakes().await;
     let escalated = r
         .ledger
-        .submit_verdict(&t.id, StageVerdict::SendBack, Some("still broken"), "agent:rev-1", None)
+        .submit_verdict(
+            &t.id,
+            StageVerdict::SendBack,
+            Some("still broken"),
+            "agent:rev-1",
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(escalated.stage.as_deref(), Some(STAGE_MANAGER));
@@ -485,7 +522,14 @@ async fn builtin_simple_full_path_and_back_edge_limit() {
     r.clear_wakes().await;
     let routed = r
         .ledger
-        .route_task(&t.id, "check", None, "ready to re-check", "agent:lead", None)
+        .route_task(
+            &t.id,
+            "check",
+            None,
+            "ready to re-check",
+            "agent:lead",
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(routed.stage.as_deref(), Some("check"));
@@ -494,7 +538,15 @@ async fn builtin_simple_full_path_and_back_edge_limit() {
     // `task_move review → done` maps to `accept` (D9).
     let done = r
         .ledger
-        .move_to(&t.id, TaskState::Done, Some("lgtm"), None, None, "agent:rev-1", None)
+        .move_to(
+            &t.id,
+            TaskState::Done,
+            Some("lgtm"),
+            None,
+            None,
+            "agent:rev-1",
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(done.stage.as_deref(), Some(STAGE_END));
@@ -502,7 +554,11 @@ async fn builtin_simple_full_path_and_back_edge_limit() {
 
     // Verify D13 events (`stage`, `holder`, `transition`).
     let events = r.ledger.events(&t.id).await.unwrap();
-    assert!(events.iter().any(|e| e.field == "stage" && e.after.as_deref() == Some("do")));
+    assert!(
+        events
+            .iter()
+            .any(|e| e.field == "stage" && e.after.as_deref() == Some("do"))
+    );
     assert!(events.iter().any(|e| e.field == "holder"));
     assert!(events.iter().any(|e| e.field == "transition"));
 }
@@ -513,7 +569,12 @@ async fn builtin_software_fix_and_software_feature_paths_and_limits() {
     let mut r = GraphRig::new().await;
     let params = BTreeMap::from([("repo".into(), "/tmp/repo".into())]);
     let t = r
-        .create_graph_task("software-fix", params.clone(), Some("fix verified"), "agent:lead")
+        .create_graph_task(
+            "software-fix",
+            params.clone(),
+            Some("fix verified"),
+            "agent:lead",
+        )
         .await;
     assert_eq!(t.stage.as_deref(), Some("prepare"));
     assert_eq!(t.state, TaskState::Doing);
@@ -530,7 +591,10 @@ async fn builtin_software_fix_and_software_feature_paths_and_limits() {
     assert_eq!(t.stage.as_deref(), Some("build"));
     assert_eq!(t.state, TaskState::Todo);
     assert_eq!(t.where_.as_deref(), Some("engine-1"));
-    assert_eq!(t.tree.as_ref().map(|x| x.path.as_str()), Some(tree.path.as_str()));
+    assert_eq!(
+        t.tree.as_ref().map(|x| x.path.as_str()),
+        Some(tree.path.as_str())
+    );
 
     // Drive gate exit_fail to limit 2 → 3rd fail goes to `@manager`.
     for round in 1..=2 {
@@ -589,7 +653,12 @@ async fn builtin_software_fix_and_software_feature_paths_and_limits() {
 
     // 2. software-feature full path: prepare → build → gate → review → merge → release_check → end
     let f = r
-        .create_graph_task("software-feature", params, Some("feature complete"), "agent:lead")
+        .create_graph_task(
+            "software-feature",
+            params,
+            Some("feature complete"),
+            "agent:lead",
+        )
         .await;
     let _ = r.ledger.take_pending_actions();
     let ftree = r.fake_tree("feat-1");
@@ -615,7 +684,13 @@ async fn builtin_software_fix_and_software_feature_paths_and_limits() {
     // One send_back from review → build, then forward to merge → release_check → end.
     let f = r
         .ledger
-        .submit_verdict(&f.id, StageVerdict::SendBack, Some("nit"), "agent:rev-1", None)
+        .submit_verdict(
+            &f.id,
+            StageVerdict::SendBack,
+            Some("nit"),
+            "agent:rev-1",
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(f.stage.as_deref(), Some("build"));
@@ -631,7 +706,13 @@ async fn builtin_software_fix_and_software_feature_paths_and_limits() {
         .unwrap();
     let f = r
         .ledger
-        .submit_verdict(&f.id, StageVerdict::Accept, Some("ship"), "agent:rev-1", None)
+        .submit_verdict(
+            &f.id,
+            StageVerdict::Accept,
+            Some("ship"),
+            "agent:rev-1",
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(f.stage.as_deref(), Some("merge"));
@@ -862,7 +943,14 @@ async fn d9_refusals_returned_twice_reaches_user_and_no_continuation() {
     // 5. `task_route` switches graph and clears rounds.
     let switched = r
         .ledger
-        .route_task(&t.id, "do", Some("errand"), "switch to errand", "user", None)
+        .route_task(
+            &t.id,
+            "do",
+            Some("errand"),
+            "switch to errand",
+            "user",
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(switched.graph.as_deref(), Some("errand@0"));
@@ -915,7 +1003,12 @@ stages:
         .unwrap();
 
     let t = r
-        .create_graph_task("approval-flow", BTreeMap::new(), Some("all green"), "agent:lead")
+        .create_graph_task(
+            "approval-flow",
+            BTreeMap::new(),
+            Some("all green"),
+            "agent:lead",
+        )
         .await;
     assert_eq!(t.graph.as_deref(), Some("approval-flow@1"));
 
@@ -1023,7 +1116,10 @@ async fn d11_real_worktree_run_cleanup_recovery_and_lock_exclusion() {
         assert!(st.success());
     }
     std::fs::write(repo_dir.join("hello.txt"), "hello world\n").unwrap();
-    for args in [vec!["add", "."], vec!["commit", "--no-verify", "-m", "init"]] {
+    for args in [
+        vec!["add", "."],
+        vec!["commit", "--no-verify", "-m", "init"],
+    ] {
         let st = std::process::Command::new("git")
             .current_dir(&repo_dir)
             .args(args)
@@ -1102,7 +1198,10 @@ async fn d11_real_worktree_run_cleanup_recovery_and_lock_exclusion() {
         .await;
     // Drain initial queue and simulate crash right after `action_start`.
     let _ = r.ledger.take_pending_actions();
-    r.ledger.record_action_start(&t.id, "prepare").await.unwrap();
+    r.ledger
+        .record_action_start(&t.id, "prepare")
+        .await
+        .unwrap();
     let recovered = r.ledger.recover_actions().await.unwrap();
     assert_eq!(recovered, 1);
     let queued = r.ledger.take_pending_actions();
@@ -1162,7 +1261,10 @@ async fn d11_real_worktree_run_cleanup_recovery_and_lock_exclusion() {
     );
     assert_eq!(res1.exit_code, Some(0), "res1: {res1:?}");
     assert_eq!(res2.exit_code, Some(0), "res2: {res2:?}");
-    assert!(!overlap_file.exists(), "tasks sharing lock: cargo overlapped!");
+    assert!(
+        !overlap_file.exists(),
+        "tasks sharing lock: cargo overlapped!"
+    );
 }
 
 #[test]
@@ -1183,13 +1285,8 @@ fn d16_profile_meet_narrows_and_stage_block_renders_tools_profile() {
     )
     .unwrap();
     let holder_prof = tools::profiles::load_profile(dir.path(), "holder").unwrap();
-    let holder_loadout = tools::profiles::resolve_profiles(
-        &[holder_prof],
-        &[],
-        &["browser".into()],
-        1_000,
-    )
-    .unwrap();
+    let holder_loadout =
+        tools::profiles::resolve_profiles(&[holder_prof], &[], &["browser".into()], 1_000).unwrap();
 
     let met = meet_stage_profile(dir.path(), &holder_loadout, "review", 2_000).unwrap();
     // files: min(OnRequest, Included) = OnRequest (stage cannot widen holder!)
@@ -1803,7 +1900,10 @@ async fn d_task_update_accepts_and_validates_graph_params_assign() {
         )
         .await
         .unwrap_err();
-    assert!(bad_param.contains("unknown param 'bogus'"), "got: {bad_param}");
+    assert!(
+        bad_param.contains("unknown param 'bogus'"),
+        "got: {bad_param}"
+    );
 
     let updated = r
         .ledger
@@ -1882,15 +1982,20 @@ async fn d_off_graph_move_refusals_per_d9() {
     assert_eq!(t.owner, Owner::Agent("dev-1".into()));
 
     // Check out so dev-1 is in `doing`.
-    r.ledger
-        .checkout(&t.id, "s1", "agent:dev-1")
-        .await
-        .unwrap();
+    r.ledger.checkout(&t.id, "s1", "agent:dev-1").await.unwrap();
 
     // 1. `task_move doing → review` refused with D9 text (not generic freeform move list).
     let err = r
         .ledger
-        .move_to(&t.id, TaskState::Review, None, None, None, "agent:dev-1", Some("s1"))
+        .move_to(
+            &t.id,
+            TaskState::Review,
+            None,
+            None,
+            None,
+            "agent:dev-1",
+            Some("s1"),
+        )
         .await
         .unwrap_err();
     assert!(

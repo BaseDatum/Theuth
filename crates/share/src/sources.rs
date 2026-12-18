@@ -327,7 +327,10 @@ impl DirPin {
     #[cfg(not(unix))]
     pub fn check(&self) -> io::Result<()> {
         let m = std::fs::symlink_metadata(&self.canon)?;
-        if m.file_type().is_symlink() || !m.is_dir() || std::fs::canonicalize(&self.canon)? != self.canon {
+        if m.file_type().is_symlink()
+            || !m.is_dir()
+            || std::fs::canonicalize(&self.canon)? != self.canon
+        {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "the shared folder was replaced after approval",

@@ -71,7 +71,10 @@ impl Calendar {
 
     pub fn to_json(&self) -> Value {
         const NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-        let days: Vec<&str> = (0..7).filter(|&i| self.workdays[i]).map(|i| NAMES[i]).collect();
+        let days: Vec<&str> = (0..7)
+            .filter(|&i| self.workdays[i])
+            .map(|i| NAMES[i])
+            .collect();
         let holidays: Vec<Value> = self
             .exceptions
             .iter()
@@ -263,7 +266,11 @@ pub fn at(d: NaiveDate, h: u32) -> Dt {
 
 impl Schedule {
     pub fn hours_per_day(&self) -> f64 {
-        if self.project.hours_per_day > 0.0 { self.project.hours_per_day } else { 8.0 }
+        if self.project.hours_per_day > 0.0 {
+            self.project.hours_per_day
+        } else {
+            8.0
+        }
     }
 
     /// The project's default calendar (or a Mon–Fri standard one when the file has none).
@@ -278,7 +285,11 @@ impl Schedule {
     }
 
     pub fn activity_index(&self) -> std::collections::HashMap<&str, usize> {
-        self.activities.iter().enumerate().map(|(i, a)| (a.uid.as_str(), i)).collect()
+        self.activities
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (a.uid.as_str(), i))
+            .collect()
     }
 
     /// Find an activity by uid, then display code, then exact name.
@@ -301,7 +312,11 @@ impl Schedule {
         let mut cur = by.get(id).copied();
         let mut guard = 0;
         while let Some(w) = cur {
-            parts.push(if w.code.is_empty() { w.name.clone() } else { w.code.clone() });
+            parts.push(if w.code.is_empty() {
+                w.name.clone()
+            } else {
+                w.code.clone()
+            });
             cur = w.parent.as_deref().and_then(|p| by.get(p).copied());
             guard += 1;
             if guard > 64 {
@@ -317,7 +332,9 @@ impl Schedule {
         let mut set: std::collections::HashSet<String> = self
             .wbs
             .iter()
-            .filter(|w| w.id == key || w.code == key || w.name == key || self.wbs_path(&w.id) == key)
+            .filter(|w| {
+                w.id == key || w.code == key || w.name == key || self.wbs_path(&w.id) == key
+            })
             .map(|w| w.id.clone())
             .collect();
         loop {
@@ -335,8 +352,13 @@ impl Schedule {
     }
 
     pub fn index_resources(&mut self) {
-        let names: std::collections::HashMap<&str, &str> = self.resources.iter().map(|r| (r.id.as_str(), r.name.as_str())).collect();
-        let mut m: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+        let names: std::collections::HashMap<&str, &str> = self
+            .resources
+            .iter()
+            .map(|r| (r.id.as_str(), r.name.as_str()))
+            .collect();
+        let mut m: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
         for a in &self.assignments {
             if let Some(n) = names.get(a.resource.as_str()) {
                 m.entry(a.activity.clone()).or_default().push(n.to_string());
@@ -346,7 +368,10 @@ impl Schedule {
     }
 
     pub fn resources_of(&self, uid: &str) -> &[String] {
-        self.res_by_activity.get(uid).map(|v| v.as_slice()).unwrap_or(&[])
+        self.res_by_activity
+            .get(uid)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
     }
 }
 
@@ -357,7 +382,13 @@ pub fn parse_dt(s: &str) -> Option<Dt> {
     if s.is_empty() {
         return None;
     }
-    for f in ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S%.f"] {
+    for f in [
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%dT%H:%M:%S%.f",
+    ] {
         if let Ok(d) = NaiveDateTime::parse_from_str(s, f) {
             return Some(d);
         }
@@ -369,15 +400,18 @@ pub fn parse_dt(s: &str) -> Option<Dt> {
 }
 
 pub fn fmt_dt(d: Option<Dt>) -> String {
-    d.map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+    d.map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_default()
 }
 
 pub fn fmt_date(d: Option<Dt>) -> String {
-    d.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default()
+    d.map(|d| d.format("%Y-%m-%d").to_string())
+        .unwrap_or_default()
 }
 
 pub fn jdate(d: Option<Dt>) -> Value {
-    d.map(|d| Value::String(d.format("%Y-%m-%d").to_string())).unwrap_or(Value::Null)
+    d.map(|d| Value::String(d.format("%Y-%m-%d").to_string()))
+        .unwrap_or(Value::Null)
 }
 
 pub fn round2(x: f64) -> f64 {
@@ -417,7 +451,9 @@ impl WorkIndex {
         let date = d.date();
         let base = self.days.partition_point(|x| *x < date) as f64;
         // A start stamped at the end of a working day really begins on the next one.
-        if d.time() >= NaiveTime::from_hms_opt(17, 0, 0).unwrap_or_default() && self.days.binary_search(&date).is_ok() {
+        if d.time() >= NaiveTime::from_hms_opt(17, 0, 0).unwrap_or_default()
+            && self.days.binary_search(&date).is_ok()
+        {
             base + 1.0
         } else {
             base
@@ -462,7 +498,14 @@ pub fn date_window(s: &Schedule) -> (NaiveDate, NaiveDate) {
     push(s.project.status_date);
     let mut total = 0.0;
     for a in &s.activities {
-        for d in [a.start, a.finish, a.baseline_start, a.baseline_finish, a.actual_start, a.actual_finish] {
+        for d in [
+            a.start,
+            a.finish,
+            a.baseline_start,
+            a.baseline_finish,
+            a.actual_start,
+            a.actual_finish,
+        ] {
             push(d);
         }
         if let Some((_, d)) = a.constraint {

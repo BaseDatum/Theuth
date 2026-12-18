@@ -51,7 +51,11 @@ impl Line {
         let indent = &body[..indent_len];
         let after_key = &body[indent_len + self.key.len()..];
         let sep_len = after_key.len() - after_key.trim_start().len();
-        let sep = if sep_len == 0 { " " } else { &after_key[..sep_len] };
+        let sep = if sep_len == 0 {
+            " "
+        } else {
+            &after_key[..sep_len]
+        };
         self.raw = if value.is_empty() {
             format!("{indent}{}{term}", self.key)
         } else {
@@ -72,10 +76,16 @@ impl Record {
         &self.head.key
     }
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.attrs.iter().find(|l| l.key.eq_ignore_ascii_case(key)).map(|l| l.value.as_str())
+        self.attrs
+            .iter()
+            .find(|l| l.key.eq_ignore_ascii_case(key))
+            .map(|l| l.value.as_str())
     }
     pub fn get_all<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-        self.attrs.iter().filter(move |l| l.key.eq_ignore_ascii_case(key)).map(|l| l.value.as_str())
+        self.attrs
+            .iter()
+            .filter(move |l| l.key.eq_ignore_ascii_case(key))
+            .map(|l| l.value.as_str())
     }
     pub fn has_flag(&self, key: &str) -> bool {
         self.attrs.iter().any(|l| l.key.eq_ignore_ascii_case(key))
@@ -113,14 +123,23 @@ impl Document {
             let indented = body.starts_with([' ', '\t']);
             let blank = body.trim().is_empty();
             if !indented && !blank {
-                records.push(Record { head: line, attrs: Vec::new() });
+                records.push(Record {
+                    head: line,
+                    attrs: Vec::new(),
+                });
             } else if let Some(r) = records.last_mut() {
                 r.attrs.push(line);
             } else {
                 preamble.push(line);
             }
         }
-        Document { bom, encoding, preamble, records, eol }
+        Document {
+            bom,
+            encoding,
+            preamble,
+            records,
+            eol,
+        }
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -140,7 +159,10 @@ impl Document {
         }
         match self.encoding {
             Encoding::Utf8 => out.extend_from_slice(s.as_bytes()),
-            Encoding::Latin1 => out.extend(s.chars().map(|c| if (c as u32) < 256 { c as u8 } else { b'?' })),
+            Encoding::Latin1 => out.extend(
+                s.chars()
+                    .map(|c| if (c as u32) < 256 { c as u8 } else { b'?' }),
+            ),
         }
         out
     }
@@ -149,7 +171,11 @@ impl Document {
     pub fn set_attr(&mut self, idx: usize, key: &str, value: &str) -> Option<String> {
         let eol = self.eol;
         let rec = &mut self.records[idx];
-        if let Some(line) = rec.attrs.iter_mut().find(|l| l.key.eq_ignore_ascii_case(key)) {
+        if let Some(line) = rec
+            .attrs
+            .iter_mut()
+            .find(|l| l.key.eq_ignore_ascii_case(key))
+        {
             let old = line.value.clone();
             line.set_value(value);
             return Some(old);
@@ -164,7 +190,14 @@ impl Document {
                 let il = body.len() - body.trim_start().len();
                 let after = &body[il + l.key.len()..];
                 let sl = after.len() - after.trim_start().len();
-                (body[..il].to_string(), if sl == 0 { " ".to_string() } else { after[..sl].to_string() })
+                (
+                    body[..il].to_string(),
+                    if sl == 0 {
+                        " ".to_string()
+                    } else {
+                        after[..sl].to_string()
+                    },
+                )
             })
             .unwrap_or_else(|| ("    ".to_string(), " ".to_string()));
         // The record's last line may lack a terminator (end of file): give it one before appending.
@@ -172,10 +205,25 @@ impl Document {
         if !last.raw.ends_with('\n') {
             last.raw.push_str(eol);
         }
-        let raw = if value.is_empty() { format!("{indent}{key}{eol}") } else { format!("{indent}{key}{sep}{value}{eol}") };
+        let raw = if value.is_empty() {
+            format!("{indent}{key}{eol}")
+        } else {
+            format!("{indent}{key}{sep}{value}{eol}")
+        };
         // Insert before trailing blank lines so the attribute stays attached visually.
-        let pos = rec.attrs.iter().rposition(|l| !l.key.is_empty()).map_or(0, |p| p + 1);
-        rec.attrs.insert(pos, Line { raw, key: key.to_string(), value: value.to_string() });
+        let pos = rec
+            .attrs
+            .iter()
+            .rposition(|l| !l.key.is_empty())
+            .map_or(0, |p| p + 1);
+        rec.attrs.insert(
+            pos,
+            Line {
+                raw,
+                key: key.to_string(),
+                value: value.to_string(),
+            },
+        );
         None
     }
 
@@ -293,13 +341,24 @@ pub struct Component {
 impl Component {
     /// Largest bore over the component's points.
     pub fn bore(&self) -> Option<f64> {
-        self.all_points().filter_map(|p| p.bore).filter(|b| *b > 0.0).reduce(f64::max)
+        self.all_points()
+            .filter_map(|p| p.bore)
+            .filter(|b| *b > 0.0)
+            .reduce(f64::max)
     }
     pub fn main_bore(&self) -> Option<f64> {
-        self.end_points.iter().filter_map(|p| p.bore).find(|b| *b > 0.0).or_else(|| self.bore())
+        self.end_points
+            .iter()
+            .filter_map(|p| p.bore)
+            .find(|b| *b > 0.0)
+            .or_else(|| self.bore())
     }
     pub fn all_points(&self) -> impl Iterator<Item = &EndPoint> {
-        self.end_points.iter().chain(self.branch1.iter()).chain(self.branch2.iter()).chain(self.co_ords.iter())
+        self.end_points
+            .iter()
+            .chain(self.branch1.iter())
+            .chain(self.branch2.iter())
+            .chain(self.co_ords.iter())
     }
     /// Every coordinate, centre point included.
     pub fn coords(&self) -> Vec<P3> {
@@ -313,10 +372,18 @@ impl Component {
             return None;
         }
         let n = c.len() as f64;
-        Some([c.iter().map(|p| p[0]).sum::<f64>() / n, c.iter().map(|p| p[1]).sum::<f64>() / n, c.iter().map(|p| p[2]).sum::<f64>() / n])
+        Some([
+            c.iter().map(|p| p[0]).sum::<f64>() / n,
+            c.iter().map(|p| p[1]).sum::<f64>() / n,
+            c.iter().map(|p| p[2]).sum::<f64>() / n,
+        ])
     }
     pub fn length(&self) -> f64 {
-        if self.end_points.len() >= 2 { dist(self.end_points[0].pos, self.end_points[1].pos) } else { 0.0 }
+        if self.end_points.len() >= 2 {
+            dist(self.end_points[0].pos, self.end_points[1].pos)
+        } else {
+            0.0
+        }
     }
 }
 
@@ -405,7 +472,12 @@ pub fn parse_num(s: &str) -> Option<f64> {
 /// A bore token: a number, an inch fraction, or `NPS2` / `DN50` / `2"`.
 fn parse_bore(t: &str) -> Option<f64> {
     let u = t.trim().trim_end_matches('"');
-    let u = u.strip_prefix("NPS").or_else(|| u.strip_prefix("nps")).or_else(|| u.strip_prefix("DN")).or_else(|| u.strip_prefix("dn")).unwrap_or(u);
+    let u = u
+        .strip_prefix("NPS")
+        .or_else(|| u.strip_prefix("nps"))
+        .or_else(|| u.strip_prefix("DN"))
+        .or_else(|| u.strip_prefix("dn"))
+        .unwrap_or(u);
     parse_num(u)
 }
 
@@ -423,9 +495,21 @@ fn parse_point(v: &str, want_bore: bool) -> Option<EndPoint> {
     for (i, p) in pos.iter_mut().enumerate() {
         *p = parse_num(toks[i])?;
     }
-    let bore = if want_bore { toks.get(3).and_then(|t| parse_bore(t)) } else { None };
-    let end_type = if want_bore { toks.get(4).map(|s| s.to_string()) } else { None };
-    Some(EndPoint { pos, bore, end_type })
+    let bore = if want_bore {
+        toks.get(3).and_then(|t| parse_bore(t))
+    } else {
+        None
+    };
+    let end_type = if want_bore {
+        toks.get(4).map(|s| s.to_string())
+    } else {
+        None
+    };
+    Some(EndPoint {
+        pos,
+        bore,
+        end_type,
+    })
 }
 
 fn classify(kw: &str, in_materials: bool) -> Class {
@@ -458,7 +542,13 @@ impl Pcf {
 
     pub fn from_doc(doc: Document) -> Pcf {
         let mut classes = Vec::with_capacity(doc.records.len());
-        let mut units = Units { bore: "MM".into(), coords: "MM".into(), weight: None, bolt_dia: None, bolt_length: None };
+        let mut units = Units {
+            bore: "MM".into(),
+            coords: "MM".into(),
+            weight: None,
+            bolt_dia: None,
+            bolt_length: None,
+        };
         let mut pipelines = Vec::new();
         let mut components = Vec::new();
         let mut materials: Vec<Material> = Vec::new();
@@ -475,12 +565,18 @@ impl Pcf {
                         match l.key.to_ascii_uppercase().as_str() {
                             k @ ("MATERIAL-IDENTIFIER" | "ITEM-CODE") => {
                                 let starts_new = cur.as_ref().is_some_and(|m| {
-                                    (k == "MATERIAL-IDENTIFIER" && m.material_id.is_some()) || (k == "ITEM-CODE" && m.item_code.is_some())
+                                    (k == "MATERIAL-IDENTIFIER" && m.material_id.is_some())
+                                        || (k == "ITEM-CODE" && m.item_code.is_some())
                                 });
                                 if starts_new {
                                     materials.extend(cur.take());
                                 }
-                                let m = cur.get_or_insert(Material { record: i, item_code: None, material_id: None, description: None });
+                                let m = cur.get_or_insert(Material {
+                                    record: i,
+                                    item_code: None,
+                                    material_id: None,
+                                    description: None,
+                                });
                                 if k == "ITEM-CODE" {
                                     m.item_code = Some(l.value.clone());
                                 } else {
@@ -505,25 +601,51 @@ impl Pcf {
                     "UNITS-BOLT-LENGTH" => units.bolt_length = Some(r.head.value.clone()),
                     _ => {}
                 },
-                Class::Pipeline => pipelines.push(Pipeline { record: i, reference: r.head.value.clone() }),
+                Class::Pipeline => pipelines.push(Pipeline {
+                    record: i,
+                    reference: r.head.value.clone(),
+                }),
                 Class::Material => {
                     let (item_code, material_id) = match kw.as_str() {
-                        "ITEM-CODE" => (Some(r.head.value.clone()), r.get("MATERIAL-IDENTIFIER").map(str::to_string)),
-                        "MATERIAL-IDENTIFIER" => (r.get("ITEM-CODE").map(str::to_string), Some(r.head.value.clone())),
+                        "ITEM-CODE" => (
+                            Some(r.head.value.clone()),
+                            r.get("MATERIAL-IDENTIFIER").map(str::to_string),
+                        ),
+                        "MATERIAL-IDENTIFIER" => (
+                            r.get("ITEM-CODE").map(str::to_string),
+                            Some(r.head.value.clone()),
+                        ),
                         _ => (r.get("ITEM-CODE").map(str::to_string), None),
                     };
                     materials.push(Material {
                         record: i,
                         item_code,
                         material_id,
-                        description: r.get("DESCRIPTION").or(r.get("ITEM-DESCRIPTION")).map(str::to_string),
+                        description: r
+                            .get("DESCRIPTION")
+                            .or(r.get("ITEM-DESCRIPTION"))
+                            .map(str::to_string),
                     });
                 }
                 Class::Component | Class::Other => {
                     let c = Self::component(i, r, pipelines.len().checked_sub(1));
                     // Annotations (messages, equipment, flow arrows, dimensions) carry co-ordinates but are not components.
-                    let annotation = ["MESSAGE", "EQUIPMENT", "FLOW-ARROW", "DIMENSION", "INFORMATION", "TEXT"].iter().any(|p| kw.starts_with(p));
-                    if class == Class::Component || (!annotation && (!c.end_points.is_empty() || c.co_ords.is_some() || c.branch1.is_some())) {
+                    let annotation = [
+                        "MESSAGE",
+                        "EQUIPMENT",
+                        "FLOW-ARROW",
+                        "DIMENSION",
+                        "INFORMATION",
+                        "TEXT",
+                    ]
+                    .iter()
+                    .any(|p| kw.starts_with(p));
+                    if class == Class::Component
+                        || (!annotation
+                            && (!c.end_points.is_empty()
+                                || c.co_ords.is_some()
+                                || c.branch1.is_some()))
+                    {
                         class = Class::Component;
                         components.push(c);
                     }
@@ -540,7 +662,8 @@ impl Pcf {
             c.description = materials
                 .iter()
                 .find(|m| {
-                    (c.item_code.is_some() && m.item_code == c.item_code) || (c.material_id.is_some() && m.material_id == c.material_id)
+                    (c.item_code.is_some() && m.item_code == c.item_code)
+                        || (c.material_id.is_some() && m.material_id == c.material_id)
                 })
                 .and_then(|m| m.description.clone());
             if c.item_code.is_none() {
@@ -550,7 +673,14 @@ impl Pcf {
                     .and_then(|m| m.item_code.clone());
             }
         }
-        Pcf { doc, classes, units, pipelines, components, materials }
+        Pcf {
+            doc,
+            classes,
+            units,
+            pipelines,
+            components,
+            materials,
+        }
     }
 
     fn component(i: usize, r: &Record, pipeline: Option<usize>) -> Component {
@@ -559,8 +689,14 @@ impl Pcf {
             record: i,
             kind: r.keyword().to_ascii_uppercase(),
             pipeline,
-            end_points: r.get_all("END-POINT").filter_map(|v| parse_point(v, true)).collect(),
-            centre: r.get("CENTRE-POINT").and_then(|v| parse_point(v, false)).map(|p| p.pos),
+            end_points: r
+                .get_all("END-POINT")
+                .filter_map(|v| parse_point(v, true))
+                .collect(),
+            centre: r
+                .get("CENTRE-POINT")
+                .and_then(|v| parse_point(v, false))
+                .map(|p| p.pos),
             branch1: r.get("BRANCH1-POINT").and_then(|v| parse_point(v, true)),
             branch2: r.get("BRANCH2-POINT").and_then(|v| parse_point(v, true)),
             co_ords: r.get("CO-ORDS").and_then(|v| parse_point(v, true)),
@@ -600,7 +736,11 @@ impl Pcf {
     }
 
     pub fn header_value(&self, key: &str) -> Option<&str> {
-        self.doc.records.iter().find(|r| r.keyword().eq_ignore_ascii_case(key)).map(|r| r.head.value.as_str())
+        self.doc
+            .records
+            .iter()
+            .find(|r| r.keyword().eq_ignore_ascii_case(key))
+            .map(|r| r.head.value.as_str())
     }
 
     /// Bounds over every component coordinate, in file units.
@@ -611,7 +751,12 @@ impl Pcf {
                 .iter()
                 .zip(&self.classes)
                 .filter(|(_, c)| matches!(c, Class::EndPosition | Class::EndConnection))
-                .filter_map(|(r, _)| r.get("CO-ORDS").or(r.get("END-POINT")).and_then(|v| parse_point(v, false)).map(|p| p.pos)),
+                .filter_map(|(r, _)| {
+                    r.get("CO-ORDS")
+                        .or(r.get("END-POINT"))
+                        .and_then(|v| parse_point(v, false))
+                        .map(|p| p.pos)
+                }),
         );
         let first = it.next()?;
         let (mut lo, mut hi) = (first, first);
@@ -629,10 +774,18 @@ impl Pcf {
         if self.units.bore_is_inch() {
             let whole = b.trunc();
             let frac = b - whole;
-            let frac_s = [(0.125, "1/8"), (0.25, "1/4"), (0.375, "3/8"), (0.5, "1/2"), (0.625, "5/8"), (0.75, "3/4"), (0.875, "7/8")]
-                .iter()
-                .find(|(v, _)| (frac - v).abs() < 0.01)
-                .map(|(_, s)| *s);
+            let frac_s = [
+                (0.125, "1/8"),
+                (0.25, "1/4"),
+                (0.375, "3/8"),
+                (0.5, "1/2"),
+                (0.625, "5/8"),
+                (0.75, "3/4"),
+                (0.875, "7/8"),
+            ]
+            .iter()
+            .find(|(v, _)| (frac - v).abs() < 0.01)
+            .map(|(_, s)| *s);
             match (whole as i64, frac_s) {
                 (0, Some(f)) => format!("{f}\""),
                 (w, Some(f)) => format!("{w}-{f}\""),
@@ -647,11 +800,10 @@ impl Pcf {
     }
 
     pub fn end_records(&self) -> impl Iterator<Item = (usize, &Record)> {
-        self.doc
-            .records
-            .iter()
-            .enumerate()
-            .filter(|(i, r)| matches!(self.classes[*i], Class::EndPosition | Class::EndConnection) || r.has_flag("CONTINUATION"))
+        self.doc.records.iter().enumerate().filter(|(i, r)| {
+            matches!(self.classes[*i], Class::EndPosition | Class::EndConnection)
+                || r.has_flag("CONTINUATION")
+        })
     }
 }
 
@@ -691,7 +843,10 @@ pub fn outside_diameter_mm(bore: f64, bore_inch: bool) -> f64 {
         return 0.0;
     }
     let key = |t: &(f64, f64, f64)| if bore_inch { t.0 } else { t.1 };
-    let best = T.iter().min_by(|a, b| (key(a) - bore).abs().total_cmp(&(key(b) - bore).abs())).unwrap();
+    let best = T
+        .iter()
+        .min_by(|a, b| (key(a) - bore).abs().total_cmp(&(key(b) - bore).abs()))
+        .unwrap();
     let rel = (key(best) - bore).abs() / bore;
     if rel < 0.08 {
         best.2
@@ -701,8 +856,15 @@ pub fn outside_diameter_mm(bore: f64, bore_inch: bool) -> f64 {
     } else {
         // Some exporters write the actual inside diameter in mm (e.g. 203.2 for 8"): match by inch.
         let as_inch = bore / 25.4;
-        let b2 = T.iter().min_by(|a, b| (a.0 - as_inch).abs().total_cmp(&(b.0 - as_inch).abs())).unwrap();
-        if (b2.0 - as_inch).abs() / as_inch < 0.05 { b2.2 } else { bore * 1.1 }
+        let b2 = T
+            .iter()
+            .min_by(|a, b| (a.0 - as_inch).abs().total_cmp(&(b.0 - as_inch).abs()))
+            .unwrap();
+        if (b2.0 - as_inch).abs() / as_inch < 0.05 {
+            b2.2
+        } else {
+            bore * 1.1
+        }
     }
 }
 

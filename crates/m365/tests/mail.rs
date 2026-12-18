@@ -66,12 +66,22 @@ async fn search_without_query_is_an_exact_ordered_filter() {
         .respond_with(|r: &Request| {
             // Times travel as UTC `Z` and spaces as %20, never `+` (read as a space by Graph).
             let raw = r.url.query().unwrap_or_default();
-            assert!(raw.contains("$filter=ReceivedDateTime%20ge%202026-05-01T00%3A00%3A00Z%20and"), "{raw}");
+            assert!(
+                raw.contains("$filter=ReceivedDateTime%20ge%202026-05-01T00%3A00%3A00Z%20and"),
+                "{raw}"
+            );
             assert!(!raw.contains('+'), "{raw}");
             let select = select_of(r);
             for f in [
-                "Subject", "From", "ToRecipients", "ReceivedDateTime", "IsRead", "HasAttachments",
-                "BodyPreview", "WebLink", "ConversationId",
+                "Subject",
+                "From",
+                "ToRecipients",
+                "ReceivedDateTime",
+                "IsRead",
+                "HasAttachments",
+                "BodyPreview",
+                "WebLink",
+                "ConversationId",
             ] {
                 assert!(select.contains(f), "$select lacks {f}: {select}");
             }
@@ -104,12 +114,20 @@ async fn search_without_query_is_an_exact_ordered_filter() {
     assert_eq!(m["id"], "AAMkm1");
     assert_eq!(m["subject"], "Q3 budget #1");
     assert_eq!(m["from"], "Ada Lovelace <ada@contoso.com>");
-    assert_eq!(m["to"], json!(["Bob Kelso <bob@contoso.com>", "carol@contoso.com"]));
+    assert_eq!(
+        m["to"],
+        json!(["Bob Kelso <bob@contoso.com>", "carol@contoso.com"])
+    );
     assert_eq!(m["unread"], true);
     assert_eq!(m["has_attachments"], true);
     assert_eq!(m["preview"], "Hi team, attached is the draft.");
     assert_eq!(m["conversation_id"], "AAQkconv1");
-    assert!(m["web_link"].as_str().unwrap().starts_with("https://outlook.office365.com/owa/"));
+    assert!(
+        m["web_link"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://outlook.office365.com/owa/")
+    );
     let at = chrono::DateTime::parse_from_rfc3339(m["received"].as_str().unwrap()).unwrap();
     assert_eq!(at.to_utc().to_rfc3339(), "2026-05-04T09:12:33+00:00");
     assert!(out["messages"][1].get("has_attachments").is_none());
@@ -125,7 +143,10 @@ async fn search_with_query_pages_and_truncates_at_top() {
     );
     Mock::given(method("GET"))
         .and(path("/outlook/me/messages"))
-        .and(query_param("$search", "\"budget from:\\\"Ada Lovelace\\\"\""))
+        .and(query_param(
+            "$search",
+            "\"budget from:\\\"Ada Lovelace\\\"\"",
+        ))
         .and(header("consistencylevel", "eventual"))
         .and(query_param_is_missing("$filter"))
         .and(query_param_is_missing("$orderby"))
@@ -237,8 +258,13 @@ async fn search_resolves_folder_names_and_well_known_aliases() {
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/outlook/me/MailFolders/AAMkAGI2TG93AAA%3Dprojects-folder-id-00000000000000/messages"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value": [message(5, "2026-05-01T08:00:00Z")]})))
+        .and(path(
+            "/outlook/me/MailFolders/AAMkAGI2TG93AAA%3Dprojects-folder-id-00000000000000/messages",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"value": [message(5, "2026-05-01T08:00:00Z")]})),
+        )
         .expect(1)
         .mount(&server)
         .await;
@@ -251,25 +277,38 @@ async fn search_resolves_folder_names_and_well_known_aliases() {
     let c = client(&server, Arc::new(Tokens::default()));
     let out = mail::mail_search(
         &c,
-        MailSearchArgs { folder: Some("inbox/projects".into()), ..Default::default() },
+        MailSearchArgs {
+            folder: Some("inbox/projects".into()),
+            ..Default::default()
+        },
     )
     .await
     .expect("named folder");
     assert_eq!(out["messages"][0]["id"], "AAMkm5");
     let out = mail::mail_search(
         &c,
-        MailSearchArgs { folder: Some("Sent Items".into()), ..Default::default() },
+        MailSearchArgs {
+            folder: Some("Sent Items".into()),
+            ..Default::default()
+        },
     )
     .await
     .expect("well-known folder");
     assert_eq!(out["count"], 0);
     let err = mail::mail_search(
         &c,
-        MailSearchArgs { folder: Some("Nope".into()), ..Default::default() },
+        MailSearchArgs {
+            folder: Some("Nope".into()),
+            ..Default::default()
+        },
     )
     .await
     .expect_err("unknown folder");
-    assert!(err.user_message().contains("m365_mail_folders"), "{}", err.user_message());
+    assert!(
+        err.user_message().contains("m365_mail_folders"),
+        "{}",
+        err.user_message()
+    );
 }
 
 #[tokio::test]
@@ -277,17 +316,31 @@ async fn search_403_says_access_is_refused() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/outlook/me/messages"))
-        .respond_with(graph_error(403, "ErrorAccessDenied", "Access is denied. Check credentials and try again."))
+        .respond_with(graph_error(
+            403,
+            "ErrorAccessDenied",
+            "Access is denied. Check credentials and try again.",
+        ))
         .expect(1)
         .mount(&server)
         .await;
     let c = client(&server, Arc::new(Tokens::default()));
-    let err = mail::mail_search(&c, MailSearchArgs::default()).await.expect_err("403");
+    let err = mail::mail_search(&c, MailSearchArgs::default())
+        .await
+        .expect_err("403");
     match &err {
-        GraphError::Http { status, code, request_id, .. } => {
+        GraphError::Http {
+            status,
+            code,
+            request_id,
+            ..
+        } => {
             assert_eq!(*status, 403);
             assert_eq!(code.as_deref(), Some("ErrorAccessDenied"));
-            assert_eq!(request_id.as_deref(), Some("5d1c3a0e-0000-4000-8000-000000000001"));
+            assert_eq!(
+                request_id.as_deref(),
+                Some("5d1c3a0e-0000-4000-8000-000000000001")
+            );
         }
         other => panic!("expected Http, got {other:?}"),
     }
@@ -346,9 +399,19 @@ async fn read_returns_plain_text_body_and_attachments() {
         .mount(&server)
         .await;
     let c = client(&server, Arc::new(Tokens::default()));
-    let out = mail::mail_read(&c, MailReadArgs { id: "AAMk+m1=".into() }).await.expect("read");
+    let out = mail::mail_read(
+        &c,
+        MailReadArgs {
+            id: "AAMk+m1=".into(),
+        },
+    )
+    .await
+    .expect("read");
     assert_eq!(out["id"], "AAMk+m1=");
-    assert_eq!(out["body"], "Hi team,\n\nSee the deck <https://contoso.sharepoint.com/q3>.");
+    assert_eq!(
+        out["body"],
+        "Hi team,\n\nSee the deck <https://contoso.sharepoint.com/q3>."
+    );
     assert!(out.get("preview").is_none());
     assert_eq!(out["cc"], json!(["Dan <dan@contoso.com>"]));
     assert!(out.get("bcc").is_none());
@@ -357,7 +420,10 @@ async fn read_returns_plain_text_body_and_attachments() {
     assert!(out["sent"].is_string());
     let atts = out["attachments"].as_array().unwrap();
     assert_eq!(atts.len(), 3);
-    assert_eq!(atts[0], json!({"id": "AAMkatt1", "name": "Q3.xlsx", "size": 48213, "content_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));
+    assert_eq!(
+        atts[0],
+        json!({"id": "AAMkatt1", "name": "Q3.xlsx", "size": 48213, "content_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"})
+    );
     assert_eq!(atts[1]["kind"], "email");
     assert_eq!(atts[2]["inline"], true);
 }
@@ -367,14 +433,24 @@ async fn read_404_says_not_found() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/outlook/me/messages/gone"))
-        .respond_with(graph_error(404, "ErrorItemNotFound", "The specified object was not found in the store."))
+        .respond_with(graph_error(
+            404,
+            "ErrorItemNotFound",
+            "The specified object was not found in the store.",
+        ))
         .expect(1)
         .mount(&server)
         .await;
     let c = client(&server, Arc::new(Tokens::default()));
-    let err = mail::mail_read(&c, MailReadArgs { id: "gone".into() }).await.expect_err("404");
+    let err = mail::mail_read(&c, MailReadArgs { id: "gone".into() })
+        .await
+        .expect_err("404");
     assert_eq!(err.status(), Some(404));
-    assert!(err.user_message().starts_with("Not found in Microsoft 365"), "{}", err.user_message());
+    assert!(
+        err.user_message().starts_with("Not found in Microsoft 365"),
+        "{}",
+        err.user_message()
+    );
 }
 
 #[tokio::test]
@@ -415,9 +491,14 @@ async fn thread_is_oldest_first_with_unique_bodies_and_capped() {
         .mount(&server)
         .await;
     let c = client(&server, Arc::new(Tokens::default()));
-    let out = mail::mail_thread(&c, MailThreadArgs { conversation_id: "AAQk'conv".into() })
-        .await
-        .expect("thread");
+    let out = mail::mail_thread(
+        &c,
+        MailThreadArgs {
+            conversation_id: "AAQk'conv".into(),
+        },
+    )
+    .await
+    .expect("thread");
     assert_eq!(out["count"], MAX_THREAD);
     assert_eq!(out["truncated"], true);
     assert!(out["hint"].is_string());
@@ -425,7 +506,10 @@ async fn thread_is_oldest_first_with_unique_bodies_and_capped() {
     assert_eq!(msgs[0]["body"], "reply 0\n\n-- sig");
     assert!(msgs[0].get("conversation_id").is_none());
     assert!(msgs[0].get("preview").is_none());
-    let times: Vec<&str> = msgs.iter().map(|m| m["received"].as_str().unwrap()).collect();
+    let times: Vec<&str> = msgs
+        .iter()
+        .map(|m| m["received"].as_str().unwrap())
+        .collect();
     let mut sorted = times.clone();
     sorted.sort_by_key(|t| chrono::DateTime::parse_from_rfc3339(t).unwrap());
     assert_eq!(times, sorted);
@@ -468,7 +552,10 @@ async fn folders_walk_the_tree_with_paths_and_counts() {
     let out = mail::mail_folders(&c).await.expect("folders");
     assert_eq!(out["count"], 4);
     assert_eq!(out["truncated"], false);
-    assert_eq!(out["folders"][0], json!({"id": "inbox1", "name": "Inbox", "unread": 4, "total": 120}));
+    assert_eq!(
+        out["folders"][0],
+        json!({"id": "inbox1", "name": "Inbox", "unread": 4, "total": 120})
+    );
     assert_eq!(out["folders"][3]["path"], "Inbox/Projects/Apollo");
 }
 
@@ -488,7 +575,10 @@ fn attachment_meta(kind: &str, size: u64) -> Mock {
 }
 
 fn att_args() -> MailAttachmentArgs {
-    MailAttachmentArgs { message_id: "AAMkm1".into(), attachment_id: "AAMkatt/1".into() }
+    MailAttachmentArgs {
+        message_id: "AAMkm1".into(),
+        attachment_id: "AAMkatt/1".into(),
+    }
 }
 
 #[tokio::test]
@@ -512,7 +602,9 @@ async fn attachment_is_saved_under_the_given_dir() {
         .await;
     let dir = tempfile::tempdir().unwrap();
     let c = client(&server, Arc::new(Tokens::default()));
-    let out = mail::mail_attachment(&c, att_args(), dir.path()).await.expect("saved");
+    let out = mail::mail_attachment(&c, att_args(), dir.path())
+        .await
+        .expect("saved");
     let p = std::path::PathBuf::from(out["path"].as_str().unwrap());
     assert!(p.starts_with(dir.path()));
     assert_eq!(p.file_name().unwrap(), "Q3 report.pdf");
@@ -524,7 +616,9 @@ async fn attachment_is_saved_under_the_given_dir() {
 #[tokio::test]
 async fn oversized_attachment_is_refused_before_download() {
     let server = MockServer::start().await;
-    attachment_meta("FileAttachment", 30 * 1024 * 1024).mount(&server).await;
+    attachment_meta("FileAttachment", 30 * 1024 * 1024)
+        .mount(&server)
+        .await;
     Mock::given(method("GET"))
         .and(path("/outlook/me/messages/AAMkm1/attachments/AAMkatt%2F1"))
         .and(query_param_is_missing("$select"))
@@ -534,8 +628,14 @@ async fn oversized_attachment_is_refused_before_download() {
         .await;
     let dir = tempfile::tempdir().unwrap();
     let c = client(&server, Arc::new(Tokens::default()));
-    let err = mail::mail_attachment(&c, att_args(), dir.path()).await.expect_err("too big");
-    assert!(err.user_message().contains("25 MB"), "{}", err.user_message());
+    let err = mail::mail_attachment(&c, att_args(), dir.path())
+        .await
+        .expect_err("too big");
+    assert!(
+        err.user_message().contains("25 MB"),
+        "{}",
+        err.user_message()
+    );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
@@ -544,7 +644,9 @@ async fn attached_email_is_saved_as_eml() {
     let server = MockServer::start().await;
     attachment_meta("ItemAttachment", 300).mount(&server).await;
     Mock::given(method("GET"))
-        .and(path("/outlook/me/messages/AAMkm1/attachments/AAMkatt%2F1/$value"))
+        .and(path(
+            "/outlook/me/messages/AAMkm1/attachments/AAMkatt%2F1/$value",
+        ))
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("content-type", "message/rfc822")
@@ -555,7 +657,9 @@ async fn attached_email_is_saved_as_eml() {
         .await;
     let dir = tempfile::tempdir().unwrap();
     let c = client(&server, Arc::new(Tokens::default()));
-    let out = mail::mail_attachment(&c, att_args(), dir.path()).await.expect("saved");
+    let out = mail::mail_attachment(&c, att_args(), dir.path())
+        .await
+        .expect("saved");
     assert_eq!(out["kind"], "email");
     assert!(out["path"].as_str().unwrap().ends_with("Q3 report.pdf.eml"));
     assert_eq!(out["content_type"], "message/rfc822");
@@ -566,11 +670,17 @@ async fn attachment_404_says_not_found() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/outlook/me/messages/AAMkm1/attachments/AAMkatt%2F1"))
-        .respond_with(graph_error(404, "ErrorItemNotFound", "The specified object was not found in the store."))
+        .respond_with(graph_error(
+            404,
+            "ErrorItemNotFound",
+            "The specified object was not found in the store.",
+        ))
         .mount(&server)
         .await;
     let dir = tempfile::tempdir().unwrap();
     let c = client(&server, Arc::new(Tokens::default()));
-    let err = mail::mail_attachment(&c, att_args(), dir.path()).await.expect_err("404");
+    let err = mail::mail_attachment(&c, att_args(), dir.path())
+        .await
+        .expect_err("404");
     assert_eq!(err.status(), Some(404));
 }

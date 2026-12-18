@@ -20,20 +20,36 @@ impl Component for Computer {
     type Msg = Msg;
     fn declaration(&self) -> Declaration {
         Declaration {
-            id: "computer", interests: &[], bindings: &[],
-            slash: &[("/computer", "", "computer control: permissions and displays")],
+            id: "computer",
+            interests: &[],
+            bindings: &[],
+            slash: &[(
+                "/computer",
+                "",
+                "computer control: permissions and displays",
+            )],
         }
     }
-    fn decode(&self, _: &TopicEvent, _: &CoreView<'_>) -> Option<Msg> { None }
+    fn decode(&self, _: &TopicEvent, _: &CoreView<'_>) -> Option<Msg> {
+        None
+    }
     fn update(&mut self, input: Input<'_, Msg>, cx: &mut Cx<'_, '_, Msg>) {
         match input {
-            Input::Slash { .. } => cx.spawn_request(Lane::Concurrent, Request::Status, |api, request| async move {
-                match request {
-                    Request::Status => Msg::Status(api.computer_permissions().await.map_err(crate::reason)),
-                }
-            }),
+            Input::Slash { .. } => cx.spawn_request(
+                Lane::Concurrent,
+                Request::Status,
+                |api, request| async move {
+                    match request {
+                        Request::Status => {
+                            Msg::Status(api.computer_permissions().await.map_err(crate::reason))
+                        }
+                    }
+                },
+            ),
             Input::Message(Msg::Status(Ok(status))) => {
-                if cx.core.reasoning { cx.plain(Plain::Text("\x1b[0m\n".into())); }
+                if cx.core.reasoning {
+                    cx.plain(Plain::Text("\x1b[0m\n".into()));
+                }
                 let text = computer_line(&status);
                 cx.plain(Plain::Line(text.clone()));
                 cx.core(CoreAction::Notice(text));
@@ -42,7 +58,9 @@ impl Component for Computer {
             _ => {}
         }
     }
-    fn view(&self, _: Surface<'_>, _: &ViewCx<'_>) -> Option<View> { None }
+    fn view(&self, _: Surface<'_>, _: &ViewCx<'_>) -> Option<View> {
+        None
+    }
 }
 
 /// The `/computer` reply: permission ticks and the attached displays on one

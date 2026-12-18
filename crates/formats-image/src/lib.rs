@@ -38,7 +38,10 @@ pub fn register(reg: &mut Registry) {
 fn read(path: &Path) -> Result<(Vec<u8>, Kind), FmtError> {
     let len = std::fs::metadata(path)?.len();
     if len > MAX_FILE_BYTES {
-        return Err(FmtError::TooLarge(format!("{len} bytes (limit {} MB)", MAX_FILE_BYTES >> 20)));
+        return Err(FmtError::TooLarge(format!(
+            "{len} bytes (limit {} MB)",
+            MAX_FILE_BYTES >> 20
+        )));
     }
     let bytes = std::fs::read(path)?;
     let ext = formats::ext_of(path);
@@ -52,15 +55,24 @@ fn parse(e: String) -> FmtError {
 }
 
 fn stem(path: &Path) -> String {
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or("image").to_owned()
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("image")
+        .to_owned()
 }
 
 fn arg_u32(args: &Value, key: &str, default: u32, max: u32) -> u32 {
-    args.get(key).and_then(Value::as_u64).map_or(default, |v| v.clamp(1, u64::from(max)) as u32)
+    args.get(key)
+        .and_then(Value::as_u64)
+        .map_or(default, |v| v.clamp(1, u64::from(max)) as u32)
 }
 
 fn fit_edge(img: DynamicImage, edge: u32) -> DynamicImage {
-    if img.width().max(img.height()) > edge { img.resize(edge, edge, FilterType::Triangle) } else { img }
+    if img.width().max(img.height()) > edge {
+        img.resize(edge, edge, FilterType::Triangle)
+    } else {
+        img
+    }
 }
 
 fn write(ctx: &Ctx, name: &str, ext: &str, bytes: &[u8]) -> Result<std::path::PathBuf, FmtError> {
@@ -72,7 +84,8 @@ fn write(ctx: &Ctx, name: &str, ext: &str, bytes: &[u8]) -> Result<std::path::Pa
 /// The SVG of an svgz, rasterised to a PNG of `width` px.
 fn svgz_png(ctx: &Ctx, path: &Path, bytes: &[u8], width: u32) -> Result<OpResult, FmtError> {
     let svg = imagecodecs::gunzip_svg(bytes).map_err(parse)?;
-    let svg = String::from_utf8(svg).map_err(|_| FmtError::Parse("svgz: SVG is not UTF-8".into()))?;
+    let svg =
+        String::from_utf8(svg).map_err(|_| FmtError::Parse("svgz: SVG is not UTF-8".into()))?;
     let out = ctx.out_path(&stem(path), "png");
     formats::render::svg_to_png(&svg, &out, width)?;
     Ok(OpResult {
@@ -92,7 +105,13 @@ impl Format for RasterImage {
         match imagecodecs::detect(head, Some(ext.as_str())) {
             None => 0,
             // A GeoTIFF (GeoKeyDirectory tag 34735 in the head) belongs to the gis family's `geotiff`.
-            Some(Kind::Tiff) if head.windows(2).any(|w| w == [0xAF, 0x87] || w == [0x87, 0xAF]) => 20,
+            Some(Kind::Tiff)
+                if head
+                    .windows(2)
+                    .any(|w| w == [0xAF, 0x87] || w == [0x87, 0xAF]) =>
+            {
+                20
+            }
             Some(Kind::Tiff) => 60,
             Some(_) => 90,
         }
@@ -137,8 +156,11 @@ impl Format for RasterImage {
             subs.truncate(ctx.max_rows);
             truncated = true;
         }
-        let exif: serde_json::Map<String, Value> =
-            i.exif.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
+        let exif: serde_json::Map<String, Value> = i
+            .exif
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+            .collect();
         let summary = json!({
             "format": kind.id(),
             "name": kind.name(),
@@ -160,7 +182,11 @@ impl Format for RasterImage {
             "notes": i.notes,
             "summary": i.summary(),
         });
-        Ok(OpResult { summary, outputs: Vec::new(), truncated })
+        Ok(OpResult {
+            summary,
+            outputs: Vec::new(),
+            truncated,
+        })
     }
 
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -199,17 +225,30 @@ impl Format for RasterImage {
         })
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let to = to.trim_start_matches('.').to_ascii_lowercase();
         if !matches!(to.as_str(), "png" | "jpeg" | "jpg") {
-            return Err(FmtError::Unsupported(format!("convert to {to} (png, jpeg)")));
+            return Err(FmtError::Unsupported(format!(
+                "convert to {to} (png, jpeg)"
+            )));
         }
         let (bytes, kind) = read(path)?;
         if kind == Kind::Svgz {
             if to != "png" {
                 return Err(FmtError::Unsupported("svgz converts to png only".into()));
             }
-            return svgz_png(ctx, path, &bytes, arg_u32(args, "max_edge", DEFAULT_EDGE, 20_000));
+            return svgz_png(
+                ctx,
+                path,
+                &bytes,
+                arg_u32(args, "max_edge", DEFAULT_EDGE, 20_000),
+            );
         }
         let frame = args.get("frame").and_then(Value::as_u64).unwrap_or(0) as usize;
         let img = if frame == 0 {
@@ -217,7 +256,10 @@ impl Format for RasterImage {
         } else {
             let mut all = imagecodecs::frames(&bytes, kind, frame + 1).map_err(parse)?;
             if frame >= all.len() {
-                return Err(FmtError::Args(format!("frame {frame}: the file has {} (0-based)", all.len())));
+                return Err(FmtError::Args(format!(
+                    "frame {frame}: the file has {} (0-based)",
+                    all.len()
+                )));
             }
             all.swap_remove(frame).1
         };
@@ -229,8 +271,15 @@ impl Format for RasterImage {
         let (data, ext) = if to == "png" {
             (imagecodecs::to_png(&img).map_err(FmtError::Other)?, "png")
         } else {
-            let q = args.get("quality").and_then(Value::as_u64).unwrap_or(90).clamp(1, 100) as u8;
-            (imagecodecs::to_jpeg(&img, q).map_err(FmtError::Other)?, "jpg")
+            let q = args
+                .get("quality")
+                .and_then(Value::as_u64)
+                .unwrap_or(90)
+                .clamp(1, 100) as u8;
+            (
+                imagecodecs::to_jpeg(&img, q).map_err(FmtError::Other)?,
+                "jpg",
+            )
         };
         let out = write(ctx, &stem(path), ext, &data)?;
         Ok(OpResult {

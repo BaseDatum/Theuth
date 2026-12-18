@@ -379,7 +379,10 @@ fn is_numeric_ipv4_label(label: &str) -> bool {
     if label.bytes().all(|b| b.is_ascii_digit()) {
         return true;
     }
-    if let Some(hex) = label.strip_prefix("0x").or_else(|| label.strip_prefix("0X")) {
+    if let Some(hex) = label
+        .strip_prefix("0x")
+        .or_else(|| label.strip_prefix("0X"))
+    {
         return !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit());
     }
     false
@@ -615,7 +618,9 @@ fn split_host_port(input: &str) -> Result<(&str, Option<u16>), String> {
             return Ok((inside, None));
         }
         let Some(port_str) = tail.strip_prefix(':') else {
-            return Err(format!("invalid host `{input}`: unexpected suffix `{tail}`"));
+            return Err(format!(
+                "invalid host `{input}`: unexpected suffix `{tail}`"
+            ));
         };
         let port = parse_port(port_str, input)?;
         return Ok((inside, Some(port)));
@@ -891,7 +896,9 @@ impl ParsedHostRule {
             HostMatcher::Cidr(IpNet::V4(n4)) => {
                 n4.prefix_len() >= 8 && n4.network().octets()[0] == 127
             }
-            HostMatcher::Cidr(IpNet::V6(n6)) => n6.prefix_len() == 128 && n6.network().is_loopback(),
+            HostMatcher::Cidr(IpNet::V6(n6)) => {
+                n6.prefix_len() == 128 && n6.network().is_loopback()
+            }
             _ => false,
         }
     }
@@ -961,7 +968,10 @@ pub fn explain_host_rules(
                 .iter()
                 .any(|ip| rule.matches_ip(*ip, target.port))
         {
-            return Decision::deny(Some(rule.raw.clone()), format!("denied by rule {}", rule.raw));
+            return Decision::deny(
+                Some(rule.raw.clone()),
+                format!("denied by rule {}", rule.raw),
+            );
         }
     }
 
@@ -1002,7 +1012,10 @@ pub fn explain_host_rules(
         .iter()
         .find(|r| !r.negated && r.matches_target(&target))
     {
-        return Decision::allow(Some(rule.raw.clone()), format!("allowed by rule {}", rule.raw));
+        return Decision::allow(
+            Some(rule.raw.clone()),
+            format!("allowed by rule {}", rule.raw),
+        );
     }
 
     // 4. Default deny
@@ -1151,7 +1164,10 @@ pub fn explain_host_rules_standard(
                 .iter()
                 .any(|ip| rule.matches_ip(*ip, target.port))
         {
-            return Decision::deny(Some(rule.raw.clone()), format!("denied by rule {}", rule.raw));
+            return Decision::deny(
+                Some(rule.raw.clone()),
+                format!("denied by rule {}", rule.raw),
+            );
         }
     }
 
@@ -1162,10 +1178,7 @@ pub fn explain_host_rules_standard(
             .iter()
             .find(|r| r.is_explicit_private_opt_in() && r.matches_target(&target));
         let Some(rule) = matched_opt_in else {
-            return Decision::deny(
-                None,
-                format!("implicit private/metadata deny ({range})"),
-            );
+            return Decision::deny(None, format!("implicit private/metadata deny ({range})"));
         };
         // Also validate every resolved IP (if provided) so localhost cannot rebind elsewhere.
         for &raw_ip in resolved_ips {
@@ -1220,7 +1233,10 @@ pub fn explain_host_rules_standard(
         .iter()
         .find(|r| !r.negated && r.matches_target(&target))
     {
-        return Decision::allow(Some(rule.raw.clone()), format!("allowed by rule {}", rule.raw));
+        return Decision::allow(
+            Some(rule.raw.clone()),
+            format!("allowed by rule {}", rule.raw),
+        );
     }
 
     Decision::allow(None, "allowed public host by standard fence")
@@ -1278,9 +1294,7 @@ fn expand_tilde_path(raw: &str, home: Option<&Path>) -> Result<PathBuf, String> 
     } else {
         let p = PathBuf::from(trimmed);
         if !p.is_absolute() {
-            return Err(format!(
-                "path `{raw}` must be absolute or start with `~/`"
-            ));
+            return Err(format!("path `{raw}` must be absolute or start with `~/`"));
         }
         Ok(p)
     }
@@ -1510,13 +1524,13 @@ pub fn check_path_with_home<G: PathGrantLike>(
 
     if write {
         if read_only {
-            return Decision::deny(
-                matched_rw.or(matched_ro),
-                "environment policy is read_only",
-            );
+            return Decision::deny(matched_rw.or(matched_ro), "environment policy is read_only");
         }
         if let Some(rule) = matched_rw {
-            return Decision::allow(Some(rule.clone()), format!("allowed readwrite by rule {rule}"));
+            return Decision::allow(
+                Some(rule.clone()),
+                format!("allowed readwrite by rule {rule}"),
+            );
         }
         if let Some(rule) = matched_ro {
             return Decision::deny(
@@ -1634,7 +1648,10 @@ mod tests {
 
         let denied = check_host(&rules, "sts.gov-east-1.amazonaws.com", Some(443));
         assert!(!denied.allow);
-        assert_eq!(denied.rule.as_deref(), Some("!sts.gov-east-1.amazonaws.com"));
+        assert_eq!(
+            denied.rule.as_deref(),
+            Some("!sts.gov-east-1.amazonaws.com")
+        );
     }
 
     #[test]
@@ -1896,7 +1913,10 @@ mod tests {
             "::1",
         ] {
             let d = check_host_fenced(Fence::Standard, &empty, denied, Some(443));
-            assert!(!d.allow, "expected `{denied}` denied in standard, got {d:?}");
+            assert!(
+                !d.allow,
+                "expected `{denied}` denied in standard, got {d:?}"
+            );
         }
 
         // Listed private/LAN/Tailscale allowed in standard
@@ -1930,7 +1950,10 @@ mod tests {
             "metadata.google.internal",
         ] {
             let d = check_host_fenced(Fence::Standard, &metadata_rules, meta, Some(80));
-            assert!(!d.allow, "metadata `{meta}` must ALWAYS be denied in standard");
+            assert!(
+                !d.allow,
+                "metadata `{meta}` must ALWAYS be denied in standard"
+            );
             assert!(
                 d.reason.contains("metadata"),
                 "expected metadata reason, got: {}",
@@ -2020,18 +2043,32 @@ mod tests {
         // Metadata embedded in ::/96 and 64:ff9b::/96 -> always metadata + private!
         for meta_v6 in ["::169.254.169.254", "64:ff9b::169.254.169.254"] {
             let ip: IpAddr = meta_v6.parse().unwrap();
-            assert!(is_metadata_ip(ip), "{meta_v6} must be classified as metadata");
+            assert!(
+                is_metadata_ip(ip),
+                "{meta_v6} must be classified as metadata"
+            );
             assert_eq!(private_ip_range_label(ip), Some("169.254.0.0/16"));
             assert!(!check_host(&star, meta_v6, Some(80)).allow);
             assert!(
-                !check_host_fenced(Fence::Standard, &["64:ff9b::/96".to_owned(), "::/96".to_owned()], meta_v6, Some(80))
-                    .allow,
+                !check_host_fenced(
+                    Fence::Standard,
+                    &["64:ff9b::/96".to_owned(), "::/96".to_owned()],
+                    meta_v6,
+                    Some(80)
+                )
+                .allow,
                 "{meta_v6} must ALWAYS be denied in Standard fence even if CIDR is listed"
             );
             // DNS rebinding to NAT64 / IPv4-compatible IMDS must be denied.
             assert!(
-                !check_host_fenced_with_ips(Fence::Standard, &[], "pub.example.com", Some(80), &[ip])
-                    .allow
+                !check_host_fenced_with_ips(
+                    Fence::Standard,
+                    &[],
+                    "pub.example.com",
+                    Some(80),
+                    &[ip]
+                )
+                .allow
             );
         }
 
@@ -2052,7 +2089,10 @@ mod tests {
                 Some(expected_range),
                 "wrong range for {addr}"
             );
-            assert!(!check_host(&star, addr, Some(443)).allow, "{addr} denied under `*`");
+            assert!(
+                !check_host(&star, addr, Some(443)).allow,
+                "{addr} denied under `*`"
+            );
             assert!(
                 !check_host_fenced(Fence::Standard, &[], addr, Some(443)).allow,
                 "{addr} denied in Standard fence"

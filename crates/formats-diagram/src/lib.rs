@@ -5,7 +5,12 @@
 //! operations on top of it, so inspect, query, render, convert and diff behave the same for all four.
 
 #![cfg_attr(
-    not(any(feature = "dot", feature = "mermaid", feature = "plantuml", feature = "d2")),
+    not(any(
+        feature = "dot",
+        feature = "mermaid",
+        feature = "plantuml",
+        feature = "d2"
+    )),
     allow(dead_code, unused_imports)
 )]
 
@@ -54,7 +59,9 @@ impl Theme {
         match args.get("theme").and_then(Value::as_str) {
             None | Some("light") => Ok(Theme::Light),
             Some("dark") => Ok(Theme::Dark),
-            Some(other) => Err(FmtError::Args(format!("theme must be \"light\" or \"dark\", got {other:?}"))),
+            Some(other) => Err(FmtError::Args(format!(
+                "theme must be \"light\" or \"dark\", got {other:?}"
+            ))),
         }
     }
 }
@@ -81,7 +88,10 @@ pub(crate) trait Backend: Send + Sync + 'static {
 pub(crate) fn read_text(path: &Path) -> Result<String, FmtError> {
     let bytes = std::fs::read(path)?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
-    Ok(text.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(text))
+    Ok(text
+        .strip_prefix('\u{feff}')
+        .map(str::to_string)
+        .unwrap_or(text))
 }
 
 pub(crate) struct DiagramFormat<B: Backend>(pub B);
@@ -146,11 +156,18 @@ impl<B: Backend> DiagramFormat<B> {
 }
 
 fn stem_of(path: &Path) -> String {
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or("diagram").to_string()
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("diagram")
+        .to_string()
 }
 
 fn truncate_list<T: Clone>(items: &[T], max: usize) -> (Vec<T>, bool) {
-    if items.len() > max { (items[..max].to_vec(), true) } else { (items.to_vec(), false) }
+    if items.len() > max {
+        (items[..max].to_vec(), true)
+    } else {
+        (items.to_vec(), false)
+    }
 }
 
 fn cluster_tree(g: &Graph) -> Vec<Value> {
@@ -242,15 +259,28 @@ impl<B: Backend> Format for DiagramFormat<B> {
 
     fn inspect(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let (src, g) = self.load(path, args)?;
-        let max_labels =
-            args.get("max_labels").and_then(Value::as_u64).map(|n| n as usize).unwrap_or(100).min(ctx.max_rows);
+        let max_labels = args
+            .get("max_labels")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or(100)
+            .min(ctx.max_rows);
         let mut kinds = std::collections::BTreeMap::<&str, usize>::new();
         for n in &g.nodes {
             *kinds.entry(n.kind.as_str()).or_default() += 1;
         }
-        let labels: Vec<Value> = g.nodes.iter().map(|n| json!({"id": n.id, "label": n.label, "kind": n.kind})).collect();
+        let labels: Vec<Value> = g
+            .nodes
+            .iter()
+            .map(|n| json!({"id": n.id, "label": n.label, "kind": n.kind}))
+            .collect();
         let (labels, cut_labels) = truncate_list(&labels, max_labels);
-        let edge_labels: Vec<String> = g.edges.iter().filter(|e| !e.label.is_empty()).map(|e| e.label.clone()).collect();
+        let edge_labels: Vec<String> = g
+            .edges
+            .iter()
+            .filter(|e| !e.label.is_empty())
+            .map(|e| e.label.clone())
+            .collect();
         let (edge_labels, cut_edges) = truncate_list(&edge_labels, max_labels);
         let (errors, cut_err) = truncate_list(&g.errors, ctx.max_rows);
         let mut summary = json!({
@@ -272,7 +302,11 @@ impl<B: Backend> Format for DiagramFormat<B> {
         if let Some(facts) = self.0.file_facts(path) {
             summary["file"] = facts;
         }
-        Ok(OpResult { summary, outputs: vec![], truncated: cut_labels || cut_edges || cut_err })
+        Ok(OpResult {
+            summary,
+            outputs: vec![],
+            truncated: cut_labels || cut_edges || cut_err,
+        })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -292,10 +326,24 @@ impl<B: Backend> Format for DiagramFormat<B> {
         let attrs: Vec<(String, String)> = args
             .get("attrs")
             .and_then(Value::as_object)
-            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.as_str().map(str::to_string).unwrap_or(v.to_string()))).collect())
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            v.as_str().map(str::to_string).unwrap_or(v.to_string()),
+                        )
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
-        let attrs_ok = |a: &std::collections::BTreeMap<String, String>| attrs.iter().all(|(k, v)| a.get(k) == Some(v));
-        let hit = |fields: &[&str]| re.as_ref().is_none_or(|r| fields.iter().any(|f| r.is_match(f)));
+        let attrs_ok = |a: &std::collections::BTreeMap<String, String>| {
+            attrs.iter().all(|(k, v)| a.get(k) == Some(v))
+        };
+        let hit = |fields: &[&str]| {
+            re.as_ref()
+                .is_none_or(|r| fields.iter().any(|f| r.is_match(f)))
+        };
 
         let (headers, rows): (Vec<&str>, Vec<Vec<String>>) = match what {
             "nodes" => (
@@ -347,12 +395,26 @@ impl<B: Backend> Format for DiagramFormat<B> {
                     .filter(|c| s("cluster").is_none_or(|p| c.parent.as_deref() == Some(p)))
                     .filter(|c| attrs_ok(&c.attrs))
                     .map(|c| {
-                        let n = g.nodes.iter().filter(|n| n.cluster.as_deref() == Some(c.id.as_str())).count();
-                        vec![c.id.clone(), c.label.clone(), c.parent.clone().unwrap_or_default(), n.to_string(), attrs_text(&c.attrs)]
+                        let n = g
+                            .nodes
+                            .iter()
+                            .filter(|n| n.cluster.as_deref() == Some(c.id.as_str()))
+                            .count();
+                        vec![
+                            c.id.clone(),
+                            c.label.clone(),
+                            c.parent.clone().unwrap_or_default(),
+                            n.to_string(),
+                            attrs_text(&c.attrs),
+                        ]
                     })
                     .collect(),
             ),
-            other => return Err(FmtError::Args(format!("what must be nodes, edges or clusters, got {other:?}"))),
+            other => {
+                return Err(FmtError::Args(format!(
+                    "what must be nodes, edges or clusters, got {other:?}"
+                )));
+            }
         };
         let total = rows.len();
         let mut outputs = Vec::new();
@@ -367,8 +429,12 @@ impl<B: Backend> Format for DiagramFormat<B> {
             .iter()
             .take(ctx.max_rows)
             .map(|r| {
-                let obj: serde_json::Map<String, Value> =
-                    headers.iter().zip(r).filter(|(_, v)| !v.is_empty()).map(|(h, v)| (h.to_string(), json!(v))).collect();
+                let obj: serde_json::Map<String, Value> = headers
+                    .iter()
+                    .zip(r)
+                    .filter(|(_, v)| !v.is_empty())
+                    .map(|(h, v)| (h.to_string(), json!(v)))
+                    .collect();
                 Value::Object(obj)
             })
             .collect();
@@ -385,24 +451,41 @@ impl<B: Backend> Format for DiagramFormat<B> {
         let g = self.0.parse(&src);
         let mut summary = info;
         summary["diagram_type"] = json!(g.diagram_type);
-        summary["counts"] = json!({"nodes": g.nodes.len(), "edges": g.edges.len(), "clusters": g.clusters.len()});
+        summary["counts"] =
+            json!({"nodes": g.nodes.len(), "edges": g.edges.len(), "clusters": g.clusters.len()});
         summary["errors"] = json!(g.errors);
-        Ok(OpResult { summary, outputs, truncated: false })
+        Ok(OpResult {
+            summary,
+            outputs,
+            truncated: false,
+        })
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let stem = stem_of(path);
         match to {
             "svg" | "png" => {
                 let src = self.0.source(path, args)?;
-                let (outputs, info) = self.render_files(ctx, &src, &stem, args, to == "svg", to == "png")?;
-                Ok(OpResult { summary: info, outputs, truncated: false })
+                let (outputs, info) =
+                    self.render_files(ctx, &src, &stem, args, to == "svg", to == "png")?;
+                Ok(OpResult {
+                    summary: info,
+                    outputs,
+                    truncated: false,
+                })
             }
             "json" | "dot" => {
                 let (_, g) = self.load(path, args)?;
                 let p = ctx.out_path(&stem, to);
                 let text = if to == "json" {
-                    serde_json::to_string_pretty(&g.to_json()).map_err(|e| FmtError::Other(e.to_string()))?
+                    serde_json::to_string_pretty(&g.to_json())
+                        .map_err(|e| FmtError::Other(e.to_string()))?
                 } else {
                     g.to_dot()
                 };
@@ -432,7 +515,14 @@ impl<B: Backend> Format for DiagramFormat<B> {
         let mut outputs = Vec::new();
         if args.get("images").and_then(Value::as_bool) != Some(false) {
             for (role, src, path) in [("before", &sa, a), ("after", &sb, b)] {
-                match self.render_files(ctx, src, &format!("{}-{role}", stem_of(path)), args, false, true) {
+                match self.render_files(
+                    ctx,
+                    src,
+                    &format!("{}-{role}", stem_of(path)),
+                    args,
+                    false,
+                    true,
+                ) {
                     Ok((outs, _)) => outputs.extend(outs.into_iter().map(|o| o.with_role(role))),
                     Err(FmtError::Timeout) => return Err(FmtError::Timeout),
                     Err(e) => {
@@ -441,12 +531,19 @@ impl<B: Backend> Format for DiagramFormat<B> {
                 }
             }
         }
-        Ok(OpResult { summary, outputs, truncated: false })
+        Ok(OpResult {
+            summary,
+            outputs,
+            truncated: false,
+        })
     }
 }
 
 fn attrs_text(a: &std::collections::BTreeMap<String, String>) -> String {
-    a.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ")
+    a.iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// Run a third-party layout/render call that may panic on odd input, turning the panic into an error.

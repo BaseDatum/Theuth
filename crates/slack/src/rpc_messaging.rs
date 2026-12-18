@@ -1,8 +1,8 @@
 use crate as slack;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
+use rpc_core::{Server, ask};
 use slack::{SLACK_ACTOR, Slack, SlackStatus};
-use rpc_core::{ask, Server};
 
 /// Messaging RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "slack", descriptors = rpc_descriptors, audience = "owner")]
@@ -32,7 +32,6 @@ pub trait SlackMessagingApi {
 
 #[async_trait]
 impl SlackMessagingApiServer for Server {
-
     async fn slack_manifest(&self) -> RpcResult<String> {
         Ok(slack::MANIFEST.to_owned())
     }

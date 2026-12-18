@@ -551,13 +551,8 @@ impl ArtifactArtifactsApiServer for Server {
         owner(ext)?;
         if !artifact::media_control::pending_here(&reply.request_id)
             && let Some(session) = session
-            && let Some(r) = forward::route(
-                ext,
-                session,
-                "media_control_reply",
-                (&reply, Some(session)),
-            )
-            .await?
+            && let Some(r) =
+                forward::route(ext, session, "media_control_reply", (&reply, Some(session))).await?
         {
             return Ok(r);
         }
@@ -872,7 +867,10 @@ pub(crate) fn markdown_references_attachment(markdown: &str, path: &str) -> bool
     }
     let mut rest = markdown;
     while let Some(idx) = rest.find(path) {
-        let before_ok = rest[..idx].chars().next_back().is_none_or(|c| !is_path_char(c));
+        let before_ok = rest[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_path_char(c));
         let after = &rest[idx + path.len()..];
         let after_ok = after.chars().next().is_none_or(|c| !is_path_char(c));
         if before_ok && after_ok {
@@ -965,7 +963,8 @@ pub(crate) fn mime_for_artifact_bytes(path: &std::path::Path) -> String {
         Some("flac") => "audio/flac".to_string(),
         Some("aac") => "audio/aac".to_string(),
         Some(
-            "mkv" | "avi" | "wmv" | "asf" | "m4b" | "oga" | "opus" | "aiff" | "aif" | "aifc" | "caf" | "wma",
+            "mkv" | "avi" | "wmv" | "asf" | "m4b" | "oga" | "opus" | "aiff" | "aif" | "aifc"
+            | "caf" | "wma",
         ) => {
             let kind = crate::kind::of(&path.to_string_lossy());
             crate::kind::mime(kind, &path.to_string_lossy())
@@ -1138,12 +1137,8 @@ mod tests {
         assert!(is_valid_doc_attachment_path(
             "attachments/0123456789ABCDEF.pdf"
         ));
-        assert!(is_valid_doc_attachment_path(
-            "attachments/deadbeef12345678"
-        ));
-        assert!(is_valid_doc_attachment_path(
-            "attachments/0123456789ABCDEF"
-        ));
+        assert!(is_valid_doc_attachment_path("attachments/deadbeef12345678"));
+        assert!(is_valid_doc_attachment_path("attachments/0123456789ABCDEF"));
         let too_long_hex = format!("attachments/{}", "a".repeat(65));
         for bad in [
             "",
@@ -1387,15 +1382,10 @@ mod tests {
             "artifacts/deadbeef12345678.png",
             "attachments/deadbeef12345678.png/..",
         ] {
-            let err = doc_get_attachment_with(
-                &actor,
-                &data_dir,
-                &member_ext,
-                doc_id.clone(),
-                bad.into(),
-            )
-            .await
-            .expect_err(&format!("traversal/malformed path {bad:?} must be denied"));
+            let err =
+                doc_get_attachment_with(&actor, &data_dir, &member_ext, doc_id.clone(), bad.into())
+                    .await
+                    .expect_err(&format!("traversal/malformed path {bad:?} must be denied"));
             assert!(
                 err.message().contains("invalid attachment path"),
                 "unexpected error for {bad:?}: {}",
@@ -1525,7 +1515,9 @@ mod tests {
         assert_eq!(c1.total_bytes, 26);
         assert!(!c1.eof);
         assert_eq!(
-            base64::engine::general_purpose::STANDARD.decode(&c1.bytes).unwrap(),
+            base64::engine::general_purpose::STANDARD
+                .decode(&c1.bytes)
+                .unwrap(),
             b"abcdefghij"
         );
 
@@ -1537,7 +1529,9 @@ mod tests {
         assert_eq!(c2.len, 10);
         assert!(!c2.eof);
         assert_eq!(
-            base64::engine::general_purpose::STANDARD.decode(&c2.bytes).unwrap(),
+            base64::engine::general_purpose::STANDARD
+                .decode(&c2.bytes)
+                .unwrap(),
             b"klmnopqrst"
         );
 
@@ -1549,7 +1543,9 @@ mod tests {
         assert_eq!(c3.len, 6);
         assert!(c3.eof);
         assert_eq!(
-            base64::engine::general_purpose::STANDARD.decode(&c3.bytes).unwrap(),
+            base64::engine::general_purpose::STANDARD
+                .decode(&c3.bytes)
+                .unwrap(),
             b"uvwxyz"
         );
 

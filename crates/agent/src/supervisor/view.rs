@@ -1024,10 +1024,7 @@ impl View {
             raw_rows
                 .into_iter()
                 .filter(|(_, row)| {
-                    if row
-                        .parent
-                        .is_some_and(|p| hidden_subtrees.contains(&p))
-                    {
+                    if row.parent.is_some_and(|p| hidden_subtrees.contains(&p)) {
                         hidden_subtrees.insert(row.id);
                         return false;
                     }

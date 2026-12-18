@@ -35,7 +35,10 @@ impl ByteAccum {
                 (true, Some(&(prx, ptx))) if rx >= prx && tx >= ptx => (rx - prx, tx - ptx),
                 (true, _) => (rx, tx),
             };
-            let e = self.totals.entry(p.pid).or_insert_with(|| (p.clone(), 0, 0));
+            let e = self
+                .totals
+                .entry(p.pid)
+                .or_insert_with(|| (p.clone(), 0, 0));
             if e.0.name != p.name {
                 // pid reused by another program: start over.
                 *e = (p, 0, 0);
@@ -48,7 +51,13 @@ impl ByteAccum {
         let mut out: Vec<ProcBytes> = self
             .totals
             .values()
-            .map(|(p, i, o)| ProcBytes { ts, proc_: p.clone(), bytes_in: *i, bytes_out: *o, iface: None })
+            .map(|(p, i, o)| ProcBytes {
+                ts,
+                proc_: p.clone(),
+                bytes_in: *i,
+                bytes_out: *o,
+                iface: None,
+            })
             .collect();
         out.sort_by_key(|p| p.proc_.pid);
         out

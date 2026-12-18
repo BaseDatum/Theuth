@@ -74,10 +74,8 @@ mod tests {
 
     impl DataDir {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "theuth-open-path-{}-{name}",
-                std::process::id()
-            ));
+            let dir = std::env::temp_dir()
+                .join(format!("theuth-open-path-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("plugins").join("nanolize"))
                 .expect("create the fixture data dir");
@@ -95,7 +93,10 @@ mod tests {
     fn a_plugin_directory_is_allowed() {
         let data = DataDir::new("plugin");
         let dir = data.0.join("plugins").join("nanolize");
-        assert_eq!(resolve(&dir, &data.0).expect("a plugin directory is one of ours"), dir);
+        assert_eq!(
+            resolve(&dir, &data.0).expect("a plugin directory is one of ours"),
+            dir
+        );
     }
 
     #[test]
@@ -112,7 +113,10 @@ mod tests {
         let outside = data.0.join("logs").join("desktop.log.2026-12-11");
         std::fs::create_dir_all(data.0.join("logs")).unwrap();
         let refusal = resolve(&outside, &data.0).expect_err("logs/ is not openable");
-        assert!(refusal.contains(&outside.display().to_string()), "{refusal}");
+        assert!(
+            refusal.contains(&outside.display().to_string()),
+            "{refusal}"
+        );
         for root in OPEN_ROOTS {
             assert!(
                 refusal.contains(&data.0.join(root).display().to_string()),
@@ -126,7 +130,10 @@ mod tests {
         let data = DataDir::new("sibling");
         let sibling = data.0.join("plugins-old");
         std::fs::create_dir_all(&sibling).unwrap();
-        assert!(resolve(&sibling, &data.0).is_err(), "plugins-old is not plugins/");
+        assert!(
+            resolve(&sibling, &data.0).is_err(),
+            "plugins-old is not plugins/"
+        );
     }
 
     #[test]
@@ -134,8 +141,14 @@ mod tests {
         let data = DataDir::new("elsewhere");
         let elsewhere = std::fs::canonicalize("/tmp").unwrap();
         let refusal = resolve(&elsewhere, &data.0).expect_err("/tmp is not ours");
-        assert!(refusal.contains(&elsewhere.display().to_string()), "{refusal}");
-        assert!(refusal.contains(&data.0.join("plugins").display().to_string()), "{refusal}");
+        assert!(
+            refusal.contains(&elsewhere.display().to_string()),
+            "{refusal}"
+        );
+        assert!(
+            refusal.contains(&data.0.join("plugins").display().to_string()),
+            "{refusal}"
+        );
     }
 
     /// The opener plugin's ACL is what refuses `openPath` in the webview; it must grant every root

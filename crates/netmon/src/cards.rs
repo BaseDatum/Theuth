@@ -38,7 +38,10 @@ pub enum Tone {
 pub fn card(title: &str, parts: Vec<Value>) -> Value {
     let mut elements = serde_json::Map::new();
     let ids: Vec<String> = (0..parts.len()).map(|i| format!("e{i}")).collect();
-    elements.insert("card".into(), json!({"type": "Card", "props": {"title": title}, "children": ids}));
+    elements.insert(
+        "card".into(),
+        json!({"type": "Card", "props": {"title": title}, "children": ids}),
+    );
     for (id, part) in ids.into_iter().zip(parts) {
         elements.insert(id, part);
     }
@@ -47,7 +50,10 @@ pub fn card(title: &str, parts: Vec<Value>) -> Value {
 
 /// `MetricGrid` of `(label, value)` pairs (values preformatted).
 pub fn metric_grid(items: &[(&str, String)]) -> Value {
-    let items: Vec<Value> = items.iter().map(|(l, v)| json!({"label": l, "value": v})).collect();
+    let items: Vec<Value> = items
+        .iter()
+        .map(|(l, v)| json!({"label": l, "value": v}))
+        .collect();
     json!({"type": "MetricGrid", "props": {"items": items}})
 }
 
@@ -68,7 +74,12 @@ pub fn table(columns: &[&str], rows: impl IntoIterator<Item = Vec<String>>) -> V
 /// `Sankey` of `nodes` `(id, label, stage)` and `flows` `(from, to, value)`: at most [`MAX_SANKEY_NODES`] nodes
 /// (first come first kept) and [`MAX_SANKEY_FLOWS`] flows; flows naming a dropped node, self-flows and
 /// non-positive values are left out. Callers keep the stages acyclic (app → host → country).
-pub fn sankey(title: &str, unit: &str, nodes: &[(&str, &str, usize)], flows: &[(&str, &str, f64)]) -> Value {
+pub fn sankey(
+    title: &str,
+    unit: &str,
+    nodes: &[(&str, &str, usize)],
+    flows: &[(&str, &str, f64)],
+) -> Value {
     let nodes = &nodes[..nodes.len().min(MAX_SANKEY_NODES)];
     let known = |id: &str| nodes.iter().any(|n| n.0 == id);
     let flows: Vec<Value> = flows
@@ -77,13 +88,21 @@ pub fn sankey(title: &str, unit: &str, nodes: &[(&str, &str, usize)], flows: &[(
         .take(MAX_SANKEY_FLOWS)
         .map(|(f, t, v)| json!({"from": f, "to": t, "value": v}))
         .collect();
-    let nodes: Vec<Value> = nodes.iter().map(|(id, l, s)| json!({"id": id, "label": l, "stage": s})).collect();
+    let nodes: Vec<Value> = nodes
+        .iter()
+        .map(|(id, l, s)| json!({"id": id, "label": l, "stage": s}))
+        .collect();
     json!({"type": "Sankey", "props": {"title": title, "unit": unit, "nodes": nodes, "flows": flows}})
 }
 
 /// Area chart (`LineChart` variant `area`) over `labels` with `(name, values)` series: the newest
 /// [`MAX_CHART_LABELS`] labels, at most [`MAX_CHART_SERIES`] series, each series padded/cut to the labels.
-pub fn area_chart(title: &str, unit: &str, labels: &[String], series: &[(&str, Vec<f64>)]) -> Value {
+pub fn area_chart(
+    title: &str,
+    unit: &str,
+    labels: &[String],
+    series: &[(&str, Vec<f64>)],
+) -> Value {
     let skip = labels.len().saturating_sub(MAX_CHART_LABELS);
     let labels = &labels[skip..];
     let series: Vec<Value> = series
@@ -142,27 +161,67 @@ mod tests {
         let spec = card(
             "What is using my bandwidth",
             vec![
-                metric_grid(&[("Down (5 min)", "1.9 GB".into()), ("Up (5 min)", "212 MB".into())]),
-                table(&["process", "remote", "bytes"], (0..300).map(|i| vec![format!("p{i}"), "1.1.1.1:443".into()])),
+                metric_grid(&[
+                    ("Down (5 min)", "1.9 GB".into()),
+                    ("Up (5 min)", "212 MB".into()),
+                ]),
+                table(
+                    &["process", "remote", "bytes"],
+                    (0..300).map(|i| vec![format!("p{i}"), "1.1.1.1:443".into()]),
+                ),
                 sankey(
                     "app → host → country",
                     "MB",
-                    &[("dbx", "Dropbox", 0), ("h", "dropbox.com", 1), ("us", "US", 2)],
-                    &[("dbx", "h", 1180.0), ("h", "us", 1180.0), ("h", "h", 1.0), ("x", "us", 2.0), ("dbx", "us", 0.0)],
+                    &[
+                        ("dbx", "Dropbox", 0),
+                        ("h", "dropbox.com", 1),
+                        ("us", "US", 2),
+                    ],
+                    &[
+                        ("dbx", "h", 1180.0),
+                        ("h", "us", 1180.0),
+                        ("h", "h", 1.0),
+                        ("x", "us", 2.0),
+                        ("dbx", "us", 0.0),
+                    ],
                 ),
-                area_chart("Bandwidth", "B/s", &labels, &[("in", vec![1.0; 90]), ("out", vec![2.0; 10])]),
-                timeline("Findings", &[("12:00".into(), "nxdomain_burst".into(), Some("curl".into()))]),
-                alert(Tone::Error, "Threat list hit", "Feodo Tracker lists 203.0.113.9"),
+                area_chart(
+                    "Bandwidth",
+                    "B/s",
+                    &labels,
+                    &[("in", vec![1.0; 90]), ("out", vec![2.0; 10])],
+                ),
+                timeline(
+                    "Findings",
+                    &[("12:00".into(), "nxdomain_burst".into(), Some("curl".into()))],
+                ),
+                alert(
+                    Tone::Error,
+                    "Threat list hit",
+                    "Feodo Tracker lists 203.0.113.9",
+                ),
                 attribution(),
             ],
         );
         valid(&spec);
         let e = &spec["elements"];
-        assert_eq!(e["e1"]["props"]["rows"].as_array().unwrap().len(), MAX_TABLE_ROWS);
+        assert_eq!(
+            e["e1"]["props"]["rows"].as_array().unwrap().len(),
+            MAX_TABLE_ROWS
+        );
         assert_eq!(e["e1"]["props"]["rows"][0].as_array().unwrap().len(), 3);
         assert_eq!(e["e2"]["props"]["flows"].as_array().unwrap().len(), 2);
-        assert_eq!(e["e3"]["props"]["labels"].as_array().unwrap().len(), MAX_CHART_LABELS);
+        assert_eq!(
+            e["e3"]["props"]["labels"].as_array().unwrap().len(),
+            MAX_CHART_LABELS
+        );
         assert_eq!(e["e3"]["props"]["labels"][0], "30s");
-        assert_eq!(e["e3"]["props"]["series"][1]["values"].as_array().unwrap().len(), MAX_CHART_LABELS);
+        assert_eq!(
+            e["e3"]["props"]["series"][1]["values"]
+                .as_array()
+                .unwrap()
+                .len(),
+            MAX_CHART_LABELS
+        );
     }
 }

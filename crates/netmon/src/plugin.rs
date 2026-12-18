@@ -32,21 +32,36 @@ impl runtime::Plugin for NetmonPlugin {
         let mut ctx = NetmonCtx::new(rt.data_dir.clone());
         if !cfg!(target_os = "ios") {
             // On the engine's own runtime the hook is dropped and the actor runs for the process lifetime.
-            let actor = crate::NetmonActor::with_data_dir(crate::observe::platform(), &rt.data_dir, ctx.enrich.clone());
+            let actor = crate::NetmonActor::with_data_dir(
+                crate::observe::platform(),
+                &rt.data_dir,
+                ctx.enrich.clone(),
+            );
             let handle = actor.spawn()?;
             ctx.handle = Some(handle.handle());
             rt.on_scope_stop(async move { handle.stop() });
         }
         let ctx = Arc::new(ctx);
         // What `netmon_call` runs forwarded calls with.
-        let _ = rt.extension(crate::rpc::Published::default).0.set(ctx.clone());
+        let _ = rt
+            .extension(crate::rpc::Published::default)
+            .0
+            .set(ctx.clone());
         let rt = rt.clone();
         tokio::spawn(async move {
-            if let Some(reg) = rt.lookup_when::<ToolRegistry>(::tools::REGISTRY_ACTOR).await {
+            if let Some(reg) = rt
+                .lookup_when::<ToolRegistry>(::tools::REGISTRY_ACTOR)
+                .await
+            {
                 for tool in crate::tools::all(ctx) {
                     let _ = reg.ask(RegisterTool(tool)).await;
                 }
-                let _ = reg.ask(RegisterPrompt { plugin: "netmon", text: PROMPT.to_owned() }).await;
+                let _ = reg
+                    .ask(RegisterPrompt {
+                        plugin: "netmon",
+                        text: PROMPT.to_owned(),
+                    })
+                    .await;
             }
         });
         Ok(())

@@ -418,10 +418,7 @@ impl SessionOverlay {
         if self.env_names.is_empty() {
             return Vec::new();
         }
-        let default_rules = self
-            .rules
-            .clone()
-            .unwrap_or_else(|| "normal".to_owned());
+        let default_rules = self.rules.clone().unwrap_or_else(|| "normal".to_owned());
         if self.env_names.len() == 1 {
             return vec![PerEnvOverlay {
                 name: self.env_names[0].clone(),
@@ -523,8 +520,8 @@ impl SessionOverlay {
         let mut out = BTreeMap::new();
         let mut last_dir: Option<PathBuf> = None;
         for pe in &entries {
-            let matches = pe.mcp_servers.iter().any(|s| s == server)
-                || pe.mcp_env.contains_key(server);
+            let matches =
+                pe.mcp_servers.iter().any(|s| s == server) || pe.mcp_env.contains_key(server);
             if !matches {
                 continue;
             }

@@ -386,17 +386,11 @@ impl Tool for MediaNotesAddTool {
             Ok(a) => a,
             Err(e) => return Ok(ToolOutput::err(format!("media_notes_add: {e}"))),
         };
-        let (added, all) = match append_notes(
-            &art.path,
-            &art.call_id,
-            args.notes,
-            MediaNoteAuthor::Agent,
-        )
-        .await
-        {
-            Ok(res) => res,
-            Err(e) => return Ok(ToolOutput::err(format!("media_notes_add: {e}"))),
-        };
+        let (added, all) =
+            match append_notes(&art.path, &art.call_id, args.notes, MediaNoteAuthor::Agent).await {
+                Ok(res) => res,
+                Err(e) => return Ok(ToolOutput::err(format!("media_notes_add: {e}"))),
+            };
         self.rt
             .publish(MediaNotesUpdated {
                 session: art.session,

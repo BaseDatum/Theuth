@@ -478,8 +478,7 @@ mod tests {
         )
         .unwrap();
         write_companion_settings_hidden_at(&path, false).unwrap();
-        let v: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(v["railSide"], "right");
         assert_eq!(v["islandHiddenFromCapture"], false);
         let _ = std::fs::remove_dir_all(&dir);

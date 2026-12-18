@@ -119,7 +119,11 @@ async fn caches_until_two_minutes_before_exp_and_single_flights() {
     assert_eq!(a.unwrap(), fresh);
     assert_eq!(b.unwrap(), fresh);
     assert_eq!(src.token(Resource::Graph).await.unwrap(), fresh);
-    assert_eq!(host.requests.lock().len(), 1, "one request for three callers");
+    assert_eq!(
+        host.requests.lock().len(),
+        1,
+        "one request for three callers"
+    );
     assert_eq!(host.done.load(Ordering::SeqCst), 1);
 
     // A token inside the 2-minute refresh window is fetched again every time.
@@ -158,7 +162,10 @@ async fn no_answer_is_no_host_and_a_silent_claim_is_not_signed_in() {
             client: "mac".into(),
         }]
     }));
-    let err = source(host.clone()).token(Resource::Graph).await.unwrap_err();
+    let err = source(host.clone())
+        .token(Resource::Graph)
+        .await
+        .unwrap_err();
     assert!(matches!(err, TokenError::NotSignedIn(_)), "{err:?}");
     assert_eq!(host.done.load(Ordering::SeqCst), 1);
 }
@@ -203,12 +210,15 @@ async fn failures_map_to_token_errors_and_expired_tokens_are_refused() {
     for (failure, check) in [
         (
             M365TokenFailure::NotSignedIn,
-            (|e: &TokenError| matches!(e, TokenError::NotSignedIn(m) if m == "closed")) as fn(&TokenError) -> bool,
+            (|e: &TokenError| matches!(e, TokenError::NotSignedIn(m) if m == "closed"))
+                as fn(&TokenError) -> bool,
         ),
         (M365TokenFailure::Unavailable, |e| {
             matches!(e, TokenError::Unavailable(Resource::Outlook))
         }),
-        (M365TokenFailure::Other, |e| matches!(e, TokenError::Other(_))),
+        (M365TokenFailure::Other, |e| {
+            matches!(e, TokenError::Other(_))
+        }),
     ] {
         let host = FakeHost::new(Box::new(move |_| {
             vec![M365TokenAnswer::Failed {
@@ -233,29 +243,52 @@ async fn failures_map_to_token_errors_and_expired_tokens_are_refused() {
         }]
     }));
     let err = source(host).token(Resource::Graph).await.unwrap_err();
-    assert!(err.to_string().contains("personal Microsoft account"), "{err}");
+    assert!(
+        err.to_string().contains("personal Microsoft account"),
+        "{err}"
+    );
 
     // A Graph token handed over as the Outlook token is refused; an unknown audience is not.
-    let graph = jwt_with(serde_json::json!({"exp": now_s() + 3600, "aud": "https://graph.microsoft.com"}));
+    let graph =
+        jwt_with(serde_json::json!({"exp": now_s() + 3600, "aud": "https://graph.microsoft.com"}));
     let host = FakeHost::new(Box::new(move |_| vec![token(graph.clone())]));
     assert!(source(host).token(Resource::Outlook).await.is_err());
-    let unknown = jwt_with(serde_json::json!({"exp": now_s() + 3600, "aud": "a1b2c3d4-0000-0000-0000-000000000000"}));
+    let unknown = jwt_with(
+        serde_json::json!({"exp": now_s() + 3600, "aud": "a1b2c3d4-0000-0000-0000-000000000000"}),
+    );
     let u = unknown.clone();
     let host = FakeHost::new(Box::new(move |_| vec![token(u.clone())]));
-    assert_eq!(source(host).token(Resource::Outlook).await.unwrap(), unknown);
-    let guid = jwt_with(serde_json::json!({"exp": now_s() + 3600, "aud": "00000003-0000-0000-c000-000000000000"}));
+    assert_eq!(
+        source(host).token(Resource::Outlook).await.unwrap(),
+        unknown
+    );
+    let guid = jwt_with(
+        serde_json::json!({"exp": now_s() + 3600, "aud": "00000003-0000-0000-c000-000000000000"}),
+    );
     let g = guid.clone();
     let host = FakeHost::new(Box::new(move |_| vec![token(g.clone())]));
-    assert_eq!(source(host).token(Resource::Graph).await.unwrap(), guid, "Graph's app-id audience");
+    assert_eq!(
+        source(host).token(Resource::Graph).await.unwrap(),
+        guid,
+        "Graph's app-id audience"
+    );
 }
 
 #[tokio::test]
 async fn an_account_change_drops_every_cached_token() {
     let exp = now_s() + 3600;
-    let a_graph = jwt_with(serde_json::json!({"exp": exp, "aud": "https://graph.microsoft.com", "tid": "t", "oid": "alice"}));
-    let a_outlook = jwt_with(serde_json::json!({"exp": exp, "aud": "https://outlook.office.com", "tid": "t", "oid": "alice"}));
-    let b_graph = jwt_with(serde_json::json!({"exp": exp, "aud": "https://graph.microsoft.com", "tid": "t", "oid": "bob"}));
-    let b_outlook = jwt_with(serde_json::json!({"exp": exp, "aud": "https://outlook.office.com", "tid": "t", "oid": "bob"}));
+    let a_graph = jwt_with(
+        serde_json::json!({"exp": exp, "aud": "https://graph.microsoft.com", "tid": "t", "oid": "alice"}),
+    );
+    let a_outlook = jwt_with(
+        serde_json::json!({"exp": exp, "aud": "https://outlook.office.com", "tid": "t", "oid": "alice"}),
+    );
+    let b_graph = jwt_with(
+        serde_json::json!({"exp": exp, "aud": "https://graph.microsoft.com", "tid": "t", "oid": "bob"}),
+    );
+    let b_outlook = jwt_with(
+        serde_json::json!({"exp": exp, "aud": "https://outlook.office.com", "tid": "t", "oid": "bob"}),
+    );
     let seq = Arc::new(Mutex::new(vec![
         b_outlook.clone(),
         b_graph.clone(),
@@ -313,12 +346,18 @@ impl Message<M365TokenRequest> for Desktop {
         tokio::spawn(async move {
             let claim = |c: &str| M365TokenAnswer::Claimed { client: c.into() };
             assert!(answer(&rpc, r.id, claim("mac")).await, "claim refused");
-            assert!(!answer(&stranger, r.id, claim("other")).await, "second claim taken");
+            assert!(
+                !answer(&stranger, r.id, claim("other")).await,
+                "second claim taken"
+            );
             assert!(
                 !answer(&stranger, r.id, token("not-yours".into())).await,
                 "a non-claimer's token was taken"
             );
-            assert!(answer(&rpc, r.id, token(t)).await, "claimer's token refused");
+            assert!(
+                answer(&rpc, r.id, token(t)).await,
+                "claimer's token refused"
+            );
             assert!(
                 !answer(&rpc, r.id, token("again".into())).await,
                 "a resolved request took another answer"
@@ -376,7 +415,12 @@ async fn round_trip_over_the_bus_and_rpc() {
 /// A desktop the test drives by hand: each request's answer channel is kept for the test.
 #[derive(Default)]
 struct Manual {
-    open: Mutex<Vec<(M365TokenRequest, tokio::sync::mpsc::UnboundedSender<M365TokenAnswer>)>>,
+    open: Mutex<
+        Vec<(
+            M365TokenRequest,
+            tokio::sync::mpsc::UnboundedSender<M365TokenAnswer>,
+        )>,
+    >,
 }
 
 impl Manual {
@@ -436,17 +480,25 @@ async fn signin_required_raises_one_item_cleared_by_the_token() {
         n.fetch_add(1, Ordering::SeqCst);
     });
     let (s1, s2) = (src.clone(), src.clone());
-    let graph = tokio::spawn(m365::alert::WAITER.scope(waiter("m365_calendar_view"), async move {
-        s1.token(Resource::Graph).await
-    }));
-    let outlook = tokio::spawn(m365::alert::WAITER.scope(waiter("m365_mail_search"), async move {
-        s2.token(Resource::Outlook).await
-    }));
+    let graph = tokio::spawn(
+        m365::alert::WAITER.scope(waiter("m365_calendar_view"), async move {
+            s1.token(Resource::Graph).await
+        }),
+    );
+    let outlook = tokio::spawn(
+        m365::alert::WAITER.scope(waiter("m365_mail_search"), async move {
+            s2.token(Resource::Outlook).await
+        }),
+    );
     host.wait_requests(2).await;
     host.send(0, signin("Sky's MacBook"));
     host.send(1, signin("Sky's MacBook"));
     for _ in 0..200 {
-        if alert.items().first().is_some_and(|i| i.detail.as_deref().is_some_and(|d| d.contains("1 more"))) {
+        if alert
+            .items()
+            .first()
+            .is_some_and(|i| i.detail.as_deref().is_some_and(|d| d.contains("1 more")))
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -460,10 +512,16 @@ async fn signin_required_raises_one_item_cleared_by_the_token() {
     assert!(detail.contains("Sky's MacBook"), "{detail}");
     assert!(detail.contains("m365_"), "{detail}");
     assert!(detail.contains("1 more request"), "{detail}");
-    assert_eq!(item.session.as_deref(), Some("01900000-0000-7000-8000-000000000001"));
+    assert_eq!(
+        item.session.as_deref(),
+        Some("01900000-0000-7000-8000-000000000001")
+    );
     assert_eq!(item.actions.len(), 1);
     assert_eq!(item.actions[0].method, "m365_signin_show");
-    assert_eq!(item.actions[0].params.get("machine").map(String::as_str), Some("Sky's MacBook"));
+    assert_eq!(
+        item.actions[0].params.get("machine").map(String::as_str),
+        Some("Sky's MacBook")
+    );
     assert_eq!(notified.load(Ordering::SeqCst), 1, "raised once");
 
     let t = jwt(now_s() + 3600);
@@ -472,7 +530,10 @@ async fn signin_required_raises_one_item_cleared_by_the_token() {
     assert_eq!(alert.items().len(), 1, "still one request waiting");
     host.send(1, token(t.clone()));
     assert_eq!(outlook.await.unwrap().unwrap(), t);
-    assert!(alert.items().is_empty(), "cleared once every request has its token");
+    assert!(
+        alert.items().is_empty(),
+        "cleared once every request has its token"
+    );
     assert_eq!(notified.load(Ordering::SeqCst), 2);
 }
 
@@ -516,22 +577,31 @@ async fn a_sign_in_timeout_marks_the_item_failed_with_the_retry_hint() {
         Duration::from_secs(600),
     ));
     let s = src.clone();
-    let call = tokio::spawn(m365::alert::WAITER.scope(waiter("m365_calendar_view"), async move {
-        s.token(Resource::Graph).await
-    }));
+    let call = tokio::spawn(
+        m365::alert::WAITER.scope(waiter("m365_calendar_view"), async move {
+            s.token(Resource::Graph).await
+        }),
+    );
     host.wait_requests(1).await;
     // The claim window (3 s) passes: a `signin_required` alone keeps the request alive.
     host.send(0, signin("mac"));
     let started = tokio::time::Instant::now();
     let err = call.await.unwrap().unwrap_err();
     assert!(matches!(err, TokenError::NotSignedIn(_)), "{err:?}");
-    assert!(started.elapsed() >= Duration::from_secs(599), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() >= Duration::from_secs(599),
+        "{:?}",
+        started.elapsed()
+    );
     let items = src.alert().items();
     assert_eq!(items.len(), 1);
     assert!(items[0].id.starts_with(m365::alert::FAILED_PREFIX));
     assert_eq!(items[0].title, "Microsoft 365 sign-in timed out");
     let detail = items[0].detail.as_deref().unwrap();
-    assert!(detail.contains("10 minutes") && detail.contains("retry"), "{detail}");
+    assert!(
+        detail.contains("10 minutes") && detail.contains("retry"),
+        "{detail}"
+    );
     assert!(items[0].actions.is_empty());
     assert!(items[0].expires_ms.is_some());
 }
@@ -550,7 +620,16 @@ impl Message<M365TokenRequest> for Claimer {
         self.seen.lock().push(r.timeout_ms);
         let rpc = self.rpc.clone();
         tokio::spawn(async move {
-            assert!(answer(&rpc, r.id, M365TokenAnswer::Claimed { client: "mac".into() }).await);
+            assert!(
+                answer(
+                    &rpc,
+                    r.id,
+                    M365TokenAnswer::Claimed {
+                        client: "mac".into()
+                    }
+                )
+                .await
+            );
         });
     }
 }
@@ -571,7 +650,9 @@ async fn the_wait_after_a_claim_comes_from_config() {
     let dir = std::env::temp_dir().join(format!("m365-wait-{}", uuid::Uuid::now_v7()));
     let rt = runtime::Runtime::new(cfg, dir);
     m365::declare_wire(&rt).await.expect("declare wire");
-    let mut rpc: jsonrpsee::Methods = m365::rpc_module(rpc_core::Server::new(rt.clone())).module.into();
+    let mut rpc: jsonrpsee::Methods = m365::rpc_module(rpc_core::Server::new(rt.clone()))
+        .module
+        .into();
     let (peer, _conn) = rpc_core::RpcPeer::open();
     rpc.extensions_mut().insert(peer);
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -585,6 +666,10 @@ async fn the_wait_after_a_claim_comes_from_config() {
     let started = std::time::Instant::now();
     let err = src.token(Resource::Graph).await.unwrap_err();
     assert!(matches!(err, TokenError::NotSignedIn(_)), "{err:?}");
-    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
     assert_eq!(*seen.lock(), vec![1000]);
 }

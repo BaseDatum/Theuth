@@ -256,7 +256,10 @@ impl Shim {
             }
         };
         let r: serde_json::Value = self
-            .call("send_message", rpc_params![self.session.as_str(), to, p.text])
+            .call(
+                "send_message",
+                rpc_params![self.session.as_str(), to, p.text],
+            )
             .await?;
         Ok(format!(
             "sent (id {})",
@@ -290,7 +293,10 @@ impl Shim {
 
     /// Query `list_mcp(Some(session))` to learn hidden MCP tools and the owning
     /// server name for every registered MCP tool; refreshes [`Self::mcp_servers`].
-    async fn fetch_mcp_state(&self, client: &WsClient) -> (HashSet<String>, HashMap<String, String>) {
+    async fn fetch_mcp_state(
+        &self,
+        client: &WsClient,
+    ) -> (HashSet<String>, HashMap<String, String>) {
         let mut hidden = HashSet::new();
         let mut by_tool = HashMap::new();
         let Ok(session) = self.session.parse() else {
@@ -380,11 +386,13 @@ impl ServerHandler for Shim {
         };
         let client = self.client.borrow().clone();
         // A failed or timed-out `list_tools` still lists the shim's own tools, never an error.
-        let listed =
-            tokio::time::timeout(LIST_TOOLS_TIMEOUT, ToolsToolingApiClient::list_tools(&*client))
-                .await
-                .map_err(|_| format!("no answer in {}s", LIST_TOOLS_TIMEOUT.as_secs()))
-                .and_then(Self::mapped);
+        let listed = tokio::time::timeout(
+            LIST_TOOLS_TIMEOUT,
+            ToolsToolingApiClient::list_tools(&*client),
+        )
+        .await
+        .map_err(|_| format!("no answer in {}s", LIST_TOOLS_TIMEOUT.as_secs()))
+        .and_then(Self::mapped);
         let specs = listed.unwrap_or_else(|e| {
             eprintln!("t mcp: list_tools failed: {e}");
             Vec::new()
@@ -942,7 +950,11 @@ mod tests {
             "sent (id m-peer:bob-yo)"
         );
         assert_eq!(
-            text(call("theuth_python", json!({"code": "1 + 1"})).await.unwrap()),
+            text(
+                call("theuth_python", json!({"code": "1 + 1"}))
+                    .await
+                    .unwrap()
+            ),
             "2"
         );
         assert_eq!(

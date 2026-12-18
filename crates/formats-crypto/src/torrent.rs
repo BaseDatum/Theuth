@@ -2,7 +2,7 @@
 //! info-hash (SHA-1 of the bencoded `info` dict; SHA-256 too for v2/hybrid torrents).
 
 use crate::util;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// A bencoded value; dicts keep the raw span of each value (for the info-hash).
@@ -25,8 +25,14 @@ fn parse<'a>(b: &'a [u8], depth: u32, budget: &mut usize) -> Result<(B<'a>, &'a 
     *budget -= 1;
     match b.first() {
         Some(b'i') => {
-            let end = b.iter().position(|c| *c == b'e').ok_or("unterminated integer")?;
-            let n = std::str::from_utf8(&b[1..end]).ok().and_then(|s| s.parse().ok()).ok_or("bad integer")?;
+            let end = b
+                .iter()
+                .position(|c| *c == b'e')
+                .ok_or("unterminated integer")?;
+            let n = std::str::from_utf8(&b[1..end])
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .ok_or("bad integer")?;
             Ok((B::Int(n), &b[end + 1..]))
         }
         Some(b'l') => {
@@ -44,7 +50,9 @@ fn parse<'a>(b: &'a [u8], depth: u32, budget: &mut usize) -> Result<(B<'a>, &'a 
             let mut m = BTreeMap::new();
             while rest.first() != Some(&b'e') {
                 let (k, r) = parse(rest, depth + 1, budget)?;
-                let B::Bytes(k) = k else { return Err("dictionary key is not a string".into()) };
+                let B::Bytes(k) = k else {
+                    return Err("dictionary key is not a string".into());
+                };
                 let (val, r2) = parse(r, depth + 1, budget)?;
                 let span = &r[..r.len() - r2.len()];
                 m.insert(k, (val, span));
@@ -53,8 +61,14 @@ fn parse<'a>(b: &'a [u8], depth: u32, budget: &mut usize) -> Result<(B<'a>, &'a 
             Ok((B::Dict(m), &rest[1..]))
         }
         Some(c) if c.is_ascii_digit() => {
-            let colon = b.iter().position(|c| *c == b':').ok_or("string without ':'")?;
-            let n: usize = std::str::from_utf8(&b[..colon]).ok().and_then(|s| s.parse().ok()).ok_or("bad string length")?;
+            let colon = b
+                .iter()
+                .position(|c| *c == b':')
+                .ok_or("string without ':'")?;
+            let n: usize = std::str::from_utf8(&b[..colon])
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .ok_or("bad string length")?;
             let end = colon.checked_add(1 + n).ok_or("bad string length")?;
             let s = b.get(colon + 1..end).ok_or("string runs past the end")?;
             Ok((B::Bytes(s), &b[end..]))
@@ -98,7 +112,10 @@ pub fn sniff(head: &[u8]) -> u8 {
     }
     let h = &head[..head.len().min(4096)];
     let has = |n: &[u8]| h.windows(n.len()).any(|w| w == n);
-    if head.starts_with(b"d8:announce") || head.starts_with(b"d13:announce-list") || head.starts_with(b"d4:info") {
+    if head.starts_with(b"d8:announce")
+        || head.starts_with(b"d13:announce-list")
+        || head.starts_with(b"d4:info")
+    {
         100
     } else if has(b"4:infod") && (has(b"12:piece lengthi") || has(b"6:pieces")) {
         90
@@ -126,10 +143,17 @@ fn walk_tree(t: &B<'_>, prefix: &str, out: &mut Vec<(String, u64)>, depth: u32) 
     for (k, (v, _)) in m {
         let name = String::from_utf8_lossy(k);
         if k.is_empty() {
-            out.push((prefix.to_string(), v.get("length").and_then(B::int).unwrap_or(0).max(0) as u64));
+            out.push((
+                prefix.to_string(),
+                v.get("length").and_then(B::int).unwrap_or(0).max(0) as u64,
+            ));
             continue;
         }
-        let p = if prefix.is_empty() { name.into_owned() } else { format!("{prefix}/{name}") };
+        let p = if prefix.is_empty() {
+            name.into_owned()
+        } else {
+            format!("{prefix}/{name}")
+        };
         walk_tree(v, &p, out, depth + 1);
     }
 }
@@ -138,9 +162,15 @@ fn walk_tree(t: &B<'_>, prefix: &str, out: &mut Vec<(String, u64)>, depth: u32) 
 pub fn describe(b: &[u8]) -> Result<Torrent, String> {
     let mut budget = 5_000_000usize;
     let (root, _) = parse(b, 0, &mut budget)?;
-    let B::Dict(m) = &root else { return Err("metainfo is not a dictionary".into()) };
+    let B::Dict(m) = &root else {
+        return Err("metainfo is not a dictionary".into());
+    };
     let (info, info_raw) = m.get(&b"info"[..]).ok_or("no info dictionary")?;
-    let name = info.get("name.utf-8").or(info.get("name")).and_then(B::str).unwrap_or_default();
+    let name = info
+        .get("name.utf-8")
+        .or(info.get("name"))
+        .and_then(B::str)
+        .unwrap_or_default();
     let piece_len = info.get("piece length").and_then(B::int).unwrap_or(0);
     let meta_version = info.get("meta version").and_then(B::int).unwrap_or(1);
     let mut files = Vec::new();
@@ -151,10 +181,20 @@ pub fn describe(b: &[u8]) -> Result<Torrent, String> {
             if files.len() >= 1_000_000 {
                 break;
             }
-            let p = f.get("path.utf-8").or(f.get("path")).map(|p| path_of(p.list())).unwrap_or_default();
-            let pad = f.get("attr").and_then(B::str).is_some_and(|a| a.contains('p'));
+            let p = f
+                .get("path.utf-8")
+                .or(f.get("path"))
+                .map(|p| path_of(p.list()))
+                .unwrap_or_default();
+            let pad = f
+                .get("attr")
+                .and_then(B::str)
+                .is_some_and(|a| a.contains('p'));
             if !pad {
-                files.push((format!("{name}/{p}"), f.get("length").and_then(B::int).unwrap_or(0).max(0) as u64));
+                files.push((
+                    format!("{name}/{p}"),
+                    f.get("length").and_then(B::int).unwrap_or(0).max(0) as u64,
+                ));
             }
         }
     } else if let Some(tree) = info.get("file tree") {
@@ -173,9 +213,10 @@ pub fn describe(b: &[u8]) -> Result<Torrent, String> {
         for tier in al.list() {
             for t in tier.list() {
                 if let Some(s) = t.str()
-                    && !trackers.contains(&s) {
-                        trackers.push(s);
-                    }
+                    && !trackers.contains(&s)
+                {
+                    trackers.push(s);
+                }
             }
         }
     }

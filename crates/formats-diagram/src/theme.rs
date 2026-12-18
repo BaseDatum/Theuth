@@ -11,8 +11,14 @@ const DARK_FG: &str = "#e6e6e6";
 
 /// Adds an opaque background (and, for a non-native dark theme, inverts colour lightness).
 pub fn finish(svg: &str, theme: Theme, native: bool) -> String {
-    let svg = if theme == Theme::Dark && !native { invert_lightness(svg) } else { svg.to_string() };
-    let Some((open_start, open_end)) = root_open_tag(&svg) else { return svg };
+    let svg = if theme == Theme::Dark && !native {
+        invert_lightness(svg)
+    } else {
+        svg.to_string()
+    };
+    let Some((open_start, open_end)) = root_open_tag(&svg) else {
+        return svg;
+    };
     let open = &svg[open_start..open_end];
     let (x, y, w, h) = view_box(open).unwrap_or((0.0, 0.0, 0.0, 0.0));
     let bg = match theme {
@@ -29,7 +35,9 @@ pub fn finish(svg: &str, theme: Theme, native: bool) -> String {
     let rect = if w > 0.0 && h > 0.0 {
         format!(r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{bg}" stroke="none"/>"#)
     } else {
-        format!(r#"<rect x="-50000" y="-50000" width="100000" height="100000" fill="{bg}" stroke="none"/>"#)
+        format!(
+            r#"<rect x="-50000" y="-50000" width="100000" height="100000" fill="{bg}" stroke="none"/>"#
+        )
     };
     let mut out = String::with_capacity(svg.len() + 160);
     out.push_str(&svg[..open_end]);
@@ -77,22 +85,38 @@ fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 
 fn background_of(open: &str) -> Option<&str> {
     let style = attr(open, "style")?;
-    static BG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"background(?:-color)?\s*:\s*([^;]+)").unwrap());
-    BG.captures(style).and_then(|c| c.get(1)).map(|m| m.as_str().trim())
+    static BG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"background(?:-color)?\s*:\s*([^;]+)").unwrap());
+    BG.captures(style)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().trim())
 }
 
 fn num(s: &str) -> Option<f64> {
-    s.trim().trim_end_matches("px").trim_end_matches("pt").parse().ok()
+    s.trim()
+        .trim_end_matches("px")
+        .trim_end_matches("pt")
+        .parse()
+        .ok()
 }
 
 fn view_box(open: &str) -> Option<(f64, f64, f64, f64)> {
     if let Some(vb) = attr(open, "viewBox") {
-        let v: Vec<f64> = vb.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).filter_map(num).collect();
+        let v: Vec<f64> = vb
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|s| !s.is_empty())
+            .filter_map(num)
+            .collect();
         if v.len() == 4 {
             return Some((v[0], v[1], v[2], v[3]));
         }
     }
-    Some((0.0, 0.0, num(attr(open, "width")?)?, num(attr(open, "height")?)?))
+    Some((
+        0.0,
+        0.0,
+        num(attr(open, "width")?)?,
+        num(attr(open, "height")?)?,
+    ))
 }
 
 /// The SVG's intrinsic size in user units (width/height attributes, else the viewBox).
@@ -113,7 +137,11 @@ static RGB: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)").unwrap());
 static NAMED: LazyLock<Regex> = LazyLock::new(|| {
     let names: Vec<&str> = NAMED_COLORS.iter().map(|(n, _)| *n).collect();
-    Regex::new(&format!(r#"((?:fill|stroke|color|stop-color)\s*[:=]\s*["']?)({})\b"#, names.join("|"))).unwrap()
+    Regex::new(&format!(
+        r#"((?:fill|stroke|color|stop-color)\s*[:=]\s*["']?)({})\b"#,
+        names.join("|")
+    ))
+    .unwrap()
 });
 
 const NAMED_COLORS: &[(&str, [u8; 3])] = &[
@@ -151,7 +179,11 @@ fn invert_rgb([r, g, b]: [u8; 3]) -> String {
     let (h, s) = if d == 0.0 {
         (0.0, 0.0)
     } else {
-        let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+        let s = if l > 0.5 {
+            d / (2.0 - max - min)
+        } else {
+            d / (max + min)
+        };
         let h = if max == r {
             ((g - b) / d).rem_euclid(6.0)
         } else if max == g {
@@ -182,17 +214,32 @@ fn invert_rgb([r, g, b]: [u8; 3]) -> String {
 pub fn invert_lightness(svg: &str) -> String {
     let s = HEX.replace_all(svg, |c: &Captures| {
         let h = &c[1];
-        let (rgb, alpha) = if h.len() == 8 { (&h[..6], &h[6..]) } else { (h, "") };
-        let full: String = if rgb.len() == 3 { rgb.chars().flat_map(|c| [c, c]).collect() } else { rgb.to_string() };
+        let (rgb, alpha) = if h.len() == 8 {
+            (&h[..6], &h[6..])
+        } else {
+            (h, "")
+        };
+        let full: String = if rgb.len() == 3 {
+            rgb.chars().flat_map(|c| [c, c]).collect()
+        } else {
+            rgb.to_string()
+        };
         let v = u32::from_str_radix(&full, 16).unwrap_or(0);
-        format!("{}{alpha}", invert_rgb([(v >> 16) as u8, (v >> 8) as u8, v as u8]))
+        format!(
+            "{}{alpha}",
+            invert_rgb([(v >> 16) as u8, (v >> 8) as u8, v as u8])
+        )
     });
     let s = RGB.replace_all(&s, |c: &Captures| {
         let p = |i: usize| c[i].parse::<u16>().unwrap_or(0).min(255) as u8;
         invert_rgb([p(1), p(2), p(3)])
     });
     let s = NAMED.replace_all(&s, |c: &Captures| {
-        let rgb = NAMED_COLORS.iter().find(|(n, _)| *n == &c[2]).map(|(_, v)| *v).unwrap_or([0, 0, 0]);
+        let rgb = NAMED_COLORS
+            .iter()
+            .find(|(n, _)| *n == &c[2])
+            .map(|(_, v)| *v)
+            .unwrap_or([0, 0, 0]);
         format!("{}{}", &c[1], invert_rgb(rgb))
     });
     s.into_owned()
@@ -213,9 +260,17 @@ mod tests {
     fn finish_adds_background_inside_root() {
         let svg = r#"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 20"><text>a</text></svg>"#;
         let out = finish(svg, Theme::Light, false);
-        assert!(out.contains(r##"viewBox="0 0 10 20"><rect x="0" y="0" width="10" height="20" fill="#ffffff""##), "{out}");
+        assert!(
+            out.contains(
+                r##"viewBox="0 0 10 20"><rect x="0" y="0" width="10" height="20" fill="#ffffff""##
+            ),
+            "{out}"
+        );
         assert_eq!(svg_size(&out), Some((10.0, 20.0)));
         let dark = finish(svg, Theme::Dark, false);
-        assert!(dark.contains(r##"<g fill="#e6e6e6"><text>a</text></g></svg>"##), "{dark}");
+        assert!(
+            dark.contains(r##"<g fill="#e6e6e6"><text>a</text></g></svg>"##),
+            "{dark}"
+        );
     }
 }

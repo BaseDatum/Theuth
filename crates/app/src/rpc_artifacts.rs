@@ -1,12 +1,12 @@
 use crate as app;
+use agent::rpc_support::RpcServerExt;
+use app::rpc_support::apps;
 use app::{AppDoc, AppToolResult, CallArgs, CallStatusOf, CallTool, CloseApp, PublishFromUi};
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
+use rpc_core::{Server, peer, send};
 use runtime::SessionId;
-use rpc_core::{send, peer, Server};
-use app::rpc_support::apps;
-use agent::rpc_support::RpcServerExt;
 
 /// Artifacts RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "app", descriptors = rpc_descriptors, audience = "owner")]
@@ -41,7 +41,6 @@ pub trait AppArtifactsApi {
 
 #[async_trait]
 impl AppArtifactsApiServer for Server {
-
     async fn publish_app(
         &self,
         ext: &Extensions,

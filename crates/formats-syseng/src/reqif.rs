@@ -30,7 +30,10 @@ fn parse_err(e: impl std::fmt::Display) -> FmtError {
 }
 
 fn xml_opts<'a>() -> ParsingOptions<'a> {
-    ParsingOptions { allow_dtd: true, ..ParsingOptions::default() }
+    ParsingOptions {
+        allow_dtd: true,
+        ..ParsingOptions::default()
+    }
 }
 
 /// The `.reqif` documents in the file: one for `.reqif`, every `.reqif` entry for `.reqifz`.
@@ -57,16 +60,24 @@ fn read_docs(path: &Path) -> Result<Vec<(String, String)>, FmtError> {
         Ok(out)
     } else {
         let s = String::from_utf8(bytes).map_err(|e| FmtError::Parse(format!("not UTF-8: {e}")))?;
-        Ok(vec![(path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string(), s)])
+        Ok(vec![(
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string(),
+            s,
+        )])
     }
 }
 
 fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
-    n.children().find(|c| c.is_element() && c.tag_name().name() == name)
+    n.children()
+        .find(|c| c.is_element() && c.tag_name().name() == name)
 }
 
 fn kids<'a, 'i>(n: Node<'a, 'i>, name: &'a str) -> impl Iterator<Item = Node<'a, 'i>> + 'a {
-    n.children().filter(move |c| c.is_element() && c.tag_name().name() == name)
+    n.children()
+        .filter(move |c| c.is_element() && c.tag_name().name() == name)
 }
 
 fn elems<'a, 'i>(n: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
@@ -76,7 +87,10 @@ fn elems<'a, 'i>(n: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
 /// Text of the first `*-REF` element under the named child (`TYPE`, `DEFINITION`, `OBJECT`, …).
 fn ref_of(n: Node, holder: &str) -> Option<String> {
     let h = child(n, holder)?;
-    elems(h).find(|c| c.tag_name().name().ends_with("-REF")).and_then(|c| c.text()).map(|t| t.trim().to_string())
+    elems(h)
+        .find(|c| c.tag_name().name().ends_with("-REF"))
+        .and_then(|c| c.text())
+        .map(|t| t.trim().to_string())
 }
 
 /// XHTML content as plain text: block elements become line breaks.
@@ -87,7 +101,22 @@ pub fn xhtml_text(n: Node) -> String {
                 out.push_str(c.text().unwrap_or(""));
             } else if c.is_element() {
                 let t = c.tag_name().name();
-                let block = matches!(t, "p" | "div" | "br" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "table");
+                let block = matches!(
+                    t,
+                    "p" | "div"
+                        | "br"
+                        | "li"
+                        | "tr"
+                        | "h1"
+                        | "h2"
+                        | "h3"
+                        | "h4"
+                        | "h5"
+                        | "h6"
+                        | "ul"
+                        | "ol"
+                        | "table"
+                );
                 if t == "li" {
                     out.push_str("\n- ");
                 } else if block && !out.ends_with('\n') && !out.is_empty() {
@@ -133,7 +162,12 @@ fn read_value(v: Node, t: &Types) -> Option<(String, String)> {
             .map(|vs| {
                 elems(vs)
                     .filter_map(|r| r.text())
-                    .map(|id| t.enum_values.get(id.trim()).cloned().unwrap_or_else(|| id.trim().to_string()))
+                    .map(|id| {
+                        t.enum_values
+                            .get(id.trim())
+                            .cloned()
+                            .unwrap_or_else(|| id.trim().to_string())
+                    })
                     .collect::<Vec<_>>()
                     .join(", ")
             })
@@ -150,13 +184,29 @@ pub fn object_label(long_name: Option<&str>, attrs: &BTreeMap<String, String>, i
     }
     let find = |keys: &[&str]| {
         keys.iter().find_map(|k| {
-            attrs.iter().find(|(a, v)| a.eq_ignore_ascii_case(k) && !v.trim().is_empty()).map(|(_, v)| squash(v))
+            attrs
+                .iter()
+                .find(|(a, v)| a.eq_ignore_ascii_case(k) && !v.trim().is_empty())
+                .map(|(_, v)| squash(v))
         })
     };
-    if let Some(v) = find(&["ReqIF.ChapterName", "ReqIF.Name", "Name", "Title", "Heading", "Object Heading"]) {
+    if let Some(v) = find(&[
+        "ReqIF.ChapterName",
+        "ReqIF.Name",
+        "Name",
+        "Title",
+        "Heading",
+        "Object Heading",
+    ]) {
         return v;
     }
-    if let Some(v) = find(&["ReqIF.Text", "Text", "Object Text", "Description", "ReqIF.Description"]) {
+    if let Some(v) = find(&[
+        "ReqIF.Text",
+        "Text",
+        "Object Text",
+        "Description",
+        "ReqIF.Description",
+    ]) {
         return crate::draw::fit(&v, 80);
     }
     if let Some(v) = attrs.values().find(|v| !v.trim().is_empty()) {
@@ -167,8 +217,17 @@ pub fn object_label(long_name: Option<&str>, attrs: &BTreeMap<String, String>, i
 
 /// The main text of a spec object.
 pub fn object_text(attrs: &BTreeMap<String, String>) -> Option<String> {
-    for k in ["ReqIF.Text", "Text", "Object Text", "Description", "ReqIF.Description"] {
-        if let Some((_, v)) = attrs.iter().find(|(a, v)| a.eq_ignore_ascii_case(k) && !v.trim().is_empty()) {
+    for k in [
+        "ReqIF.Text",
+        "Text",
+        "Object Text",
+        "Description",
+        "ReqIF.Description",
+    ] {
+        if let Some((_, v)) = attrs
+            .iter()
+            .find(|(a, v)| a.eq_ignore_ascii_case(k) && !v.trim().is_empty())
+        {
             return Some(v.clone());
         }
     }
@@ -180,23 +239,39 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<Model, FmtError> {
     let mut m = Model::new("/");
     for (name, text) in &docs {
         ctx.check_deadline()?;
-        let doc = Document::parse_with_options(text, xml_opts()).map_err(|e| FmtError::Parse(format!("{name}: {e}")))?;
+        let doc = Document::parse_with_options(text, xml_opts())
+            .map_err(|e| FmtError::Parse(format!("{name}: {e}")))?;
         load_doc(&mut m, &doc, name, docs.len() > 1, ctx)?;
     }
-    m.meta.insert("documents".into(), json!(docs.iter().map(|d| &d.0).collect::<Vec<_>>()));
+    m.meta.insert(
+        "documents".into(),
+        json!(docs.iter().map(|d| &d.0).collect::<Vec<_>>()),
+    );
     Ok(m)
 }
 
-fn load_doc(m: &mut Model, doc: &Document, entry: &str, multi: bool, ctx: &Ctx) -> Result<(), FmtError> {
+fn load_doc(
+    m: &mut Model,
+    doc: &Document,
+    entry: &str,
+    multi: bool,
+    ctx: &Ctx,
+) -> Result<(), FmtError> {
     let root = doc.root_element();
     if root.tag_name().name() != "REQ-IF" {
-        return Err(FmtError::Parse(format!("root element is {}, not REQ-IF", root.tag_name().name())));
+        return Err(FmtError::Parse(format!(
+            "root element is {}, not REQ-IF",
+            root.tag_name().name()
+        )));
     }
     if let Some(h) = child(root, "THE-HEADER").and_then(|h| child(h, "REQ-IF-HEADER")) {
         let mut hm = Map::new();
         hm.insert("identifier".into(), json!(h.attribute("IDENTIFIER")));
         for c in elems(h) {
-            hm.insert(c.tag_name().name().to_lowercase().replace('-', "_"), json!(c.text().unwrap_or("").trim()));
+            hm.insert(
+                c.tag_name().name().to_lowercase().replace('-', "_"),
+                json!(c.text().unwrap_or("").trim()),
+            );
         }
         if multi {
             m.meta.insert(format!("header:{entry}"), Value::Object(hm));
@@ -205,14 +280,24 @@ fn load_doc(m: &mut Model, doc: &Document, entry: &str, multi: bool, ctx: &Ctx) 
         }
     }
     let Some(content) = child(root, "CORE-CONTENT").and_then(|c| child(c, "REQ-IF-CONTENT")) else {
-        m.diagnostics.push(format!("{entry}: no CORE-CONTENT/REQ-IF-CONTENT"));
+        m.diagnostics
+            .push(format!("{entry}: no CORE-CONTENT/REQ-IF-CONTENT"));
         return Ok(());
     };
     let group = |m: &mut Model, id: &str, name: &str| -> usize {
-        let gid = if multi { format!("{entry}#{id}") } else { format!("#{id}") };
+        let gid = if multi {
+            format!("{entry}#{id}")
+        } else {
+            format!("#{id}")
+        };
         match m.index.get(&gid) {
             Some(&g) => g,
-            None => m.add(Element { id: gid, kind: "group".into(), name: name.into(), ..Default::default() }),
+            None => m.add(Element {
+                id: gid,
+                kind: "group".into(),
+                name: name.into(),
+                ..Default::default()
+            }),
         }
     };
     let mut types = Types::default();
@@ -246,7 +331,9 @@ fn load_doc(m: &mut Model, doc: &Document, entry: &str, multi: bool, ctx: &Ctx) 
                     let ln = ev.attribute("LONG-NAME").unwrap_or(&eid).to_string();
                     types.enum_values.insert(eid.clone(), ln.clone());
                     let mut attrs = BTreeMap::new();
-                    if let Some(ec) = child(ev, "PROPERTIES").and_then(|p| child(p, "EMBEDDED-VALUE")) {
+                    if let Some(ec) =
+                        child(ev, "PROPERTIES").and_then(|p| child(p, "EMBEDDED-VALUE"))
+                    {
                         if let Some(k) = ec.attribute("KEY") {
                             attrs.insert("key".into(), k.to_string());
                         }
@@ -254,7 +341,14 @@ fn load_doc(m: &mut Model, doc: &Document, entry: &str, multi: bool, ctx: &Ctx) 
                             attrs.insert("other_content".into(), o.to_string());
                         }
                     }
-                    m.add(Element { id: eid, kind: "enum-value".into(), name: ln, parent: Some(di), attrs, ..Default::default() });
+                    m.add(Element {
+                        id: eid,
+                        kind: "enum-value".into(),
+                        name: ln,
+                        parent: Some(di),
+                        attrs,
+                        ..Default::default()
+                    });
                 }
             }
         }
@@ -276,10 +370,15 @@ fn load_doc(m: &mut Model, doc: &Document, entry: &str, multi: bool, ctx: &Ctx) 
             if let Some(sa) = child(st, "SPEC-ATTRIBUTES") {
                 for ad in elems(sa) {
                     let tag = ad.tag_name().name();
-                    let vk = tag.strip_prefix("ATTRIBUTE-DEFINITION-").unwrap_or(tag).to_string();
+                    let vk = tag
+                        .strip_prefix("ATTRIBUTE-DEFINITION-")
+                        .unwrap_or(tag)
+                        .to_string();
                     let aid = ad.attribute("IDENTIFIER").unwrap_or("").to_string();
                     let ln = ad.attribute("LONG-NAME").unwrap_or(&aid).to_string();
-                    types.attr_defs.insert(aid.clone(), (ln.clone(), vk.clone()));
+                    types
+                        .attr_defs
+                        .insert(aid.clone(), (ln.clone(), vk.clone()));
                     let mut attrs = BTreeMap::new();
                     attrs.insert("type".into(), vk);
                     if let Some(e) = ad.attribute("MULTI-VALUED") {
@@ -323,7 +422,11 @@ fn load_doc(m: &mut Model, doc: &Document, entry: &str, multi: bool, ctx: &Ctx) 
             if let Some(vs) = child(so, "VALUES") {
                 for v in elems(vs) {
                     if let Some((def, val)) = read_value(v, &types) {
-                        let name = types.attr_defs.get(&def).map(|d| d.0.clone()).unwrap_or_else(|| def.clone());
+                        let name = types
+                            .attr_defs
+                            .get(&def)
+                            .map(|d| d.0.clone())
+                            .unwrap_or_else(|| def.clone());
                         have.insert(def);
                         attrs.insert(name, val);
                     }
@@ -332,7 +435,11 @@ fn load_doc(m: &mut Model, doc: &Document, entry: &str, multi: bool, ctx: &Ctx) 
             if let Some(defaults) = ty.as_ref().and_then(|t| types.type_defaults.get(t)) {
                 for (def, val) in defaults {
                     if !have.contains(def) {
-                        let name = types.attr_defs.get(def).map(|d| d.0.clone()).unwrap_or_else(|| def.clone());
+                        let name = types
+                            .attr_defs
+                            .get(def)
+                            .map(|d| d.0.clone())
+                            .unwrap_or_else(|| def.clone());
                         attrs.entry(name).or_insert_with(|| val.clone());
                     }
                 }
@@ -366,16 +473,36 @@ fn load_doc(m: &mut Model, doc: &Document, entry: &str, multi: bool, ctx: &Ctx) 
             if let Some(vs) = child(sp, "VALUES") {
                 for v in elems(vs) {
                     if let Some((def, val)) = read_value(v, &types) {
-                        attrs.insert(types.attr_defs.get(&def).map(|d| d.0.clone()).unwrap_or(def), val);
+                        attrs.insert(
+                            types
+                                .attr_defs
+                                .get(&def)
+                                .map(|d| d.0.clone())
+                                .unwrap_or(def),
+                            val,
+                        );
                     }
                 }
             }
             let name = object_label(sp.attribute("LONG-NAME"), &attrs, &id);
-            let si = m.add(Element { id, kind: "specification".into(), name, parent: Some(g), attrs, ..Default::default() });
+            let si = m.add(Element {
+                id,
+                kind: "specification".into(),
+                name,
+                parent: Some(g),
+                attrs,
+                ..Default::default()
+            });
             if let Some(t) = ref_of(sp, "TYPE") {
                 refs.push((si, "typed_by".into(), t));
             }
-            fn walk(m: &mut Model, n: Node, parent: usize, labels: &HashMap<String, String>, refs: &mut Vec<(usize, String, String)>) {
+            fn walk(
+                m: &mut Model,
+                n: Node,
+                parent: usize,
+                labels: &HashMap<String, String>,
+                refs: &mut Vec<(usize, String, String)>,
+            ) {
                 if let Some(ch) = child(n, "CHILDREN") {
                     for h in kids(ch, "SPEC-HIERARCHY") {
                         let id = h.attribute("IDENTIFIER").unwrap_or("").to_string();
@@ -391,7 +518,14 @@ fn load_doc(m: &mut Model, doc: &Document, entry: &str, multi: bool, ctx: &Ctx) 
                         if h.attribute("IS-TABLE-INTERNAL") == Some("true") {
                             attrs.insert("table_internal".into(), "true".into());
                         }
-                        let hi = m.add(Element { id, kind: "spec-hierarchy".into(), name, parent: Some(parent), attrs, ..Default::default() });
+                        let hi = m.add(Element {
+                            id,
+                            kind: "spec-hierarchy".into(),
+                            name,
+                            parent: Some(parent),
+                            attrs,
+                            ..Default::default()
+                        });
                         refs.push((hi, "object".into(), obj));
                         walk(m, h, hi, labels, refs);
                     }
@@ -410,7 +544,14 @@ fn load_doc(m: &mut Model, doc: &Document, entry: &str, multi: bool, ctx: &Ctx) 
             if let Some(vs) = child(sr, "VALUES") {
                 for v in elems(vs) {
                     if let Some((def, val)) = read_value(v, &types) {
-                        attrs.insert(types.attr_defs.get(&def).map(|d| d.0.clone()).unwrap_or(def), val);
+                        attrs.insert(
+                            types
+                                .attr_defs
+                                .get(&def)
+                                .map(|d| d.0.clone())
+                                .unwrap_or(def),
+                            val,
+                        );
                     }
                 }
             }
@@ -463,7 +604,11 @@ fn load_doc(m: &mut Model, doc: &Document, entry: &str, multi: bool, ctx: &Ctx) 
             Some(&t) => {
                 m.relate(&role, from, t, false);
             }
-            None => m.unresolved.push(Unresolved { from: m.elements[from].id.clone(), role, reference: target }),
+            None => m.unresolved.push(Unresolved {
+                from: m.elements[from].id.clone(),
+                role,
+                reference: target,
+            }),
         }
     }
     for (id, ty, src, tgt) in rel_list {
@@ -479,7 +624,11 @@ fn load_doc(m: &mut Model, doc: &Document, entry: &str, multi: bool, ctx: &Ctx) 
             }
             (s, _) => m.unresolved.push(Unresolved {
                 from: id,
-                role: if s.is_none() { "source".into() } else { "target".into() },
+                role: if s.is_none() {
+                    "source".into()
+                } else {
+                    "target".into()
+                },
                 reference: if s.is_none() { src } else { tgt },
             }),
         }
@@ -492,11 +641,32 @@ fn load_doc(m: &mut Model, doc: &Document, entry: &str, multi: bool, ctx: &Ctx) 
 fn hierarchy_rows(m: &Model) -> Vec<(usize, String, usize, usize)> {
     // (spec element, section number, depth, spec-hierarchy element)
     let mut out = Vec::new();
-    for (si, e) in m.elements.iter().enumerate().filter(|(_, e)| e.kind == "specification") {
+    for (si, e) in m
+        .elements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.kind == "specification")
+    {
         let _ = e;
-        fn walk(m: &Model, n: usize, spec: usize, prefix: &str, depth: usize, out: &mut Vec<(usize, String, usize, usize)>) {
-            for (k, &c) in m.elements[n].children.iter().filter(|&&c| m.elements[c].kind == "spec-hierarchy").enumerate() {
-                let num = if prefix.is_empty() { format!("{}", k + 1) } else { format!("{prefix}.{}", k + 1) };
+        fn walk(
+            m: &Model,
+            n: usize,
+            spec: usize,
+            prefix: &str,
+            depth: usize,
+            out: &mut Vec<(usize, String, usize, usize)>,
+        ) {
+            for (k, &c) in m.elements[n]
+                .children
+                .iter()
+                .filter(|&&c| m.elements[c].kind == "spec-hierarchy")
+                .enumerate()
+            {
+                let num = if prefix.is_empty() {
+                    format!("{}", k + 1)
+                } else {
+                    format!("{prefix}.{}", k + 1)
+                };
                 out.push((spec, num.clone(), depth, c));
                 walk(m, c, spec, &num, depth + 1, out);
             }
@@ -507,7 +677,11 @@ fn hierarchy_rows(m: &Model) -> Vec<(usize, String, usize, usize)> {
 }
 
 fn object_of(m: &Model, h: usize) -> Option<usize> {
-    m.elements[h].attrs.get("object").and_then(|o| m.index.get(o)).copied()
+    m.elements[h]
+        .attrs
+        .get("object")
+        .and_then(|o| m.index.get(o))
+        .copied()
 }
 
 fn requirements_table(m: &Model) -> (Vec<String>, Vec<Vec<String>>) {
@@ -533,8 +707,17 @@ fn requirements_table(m: &Model) -> (Vec<String>, Vec<Vec<String>>) {
             }
         }
     }
-    let mut headers: Vec<String> =
-        ["specification", "section", "level", "identifier", "type", "label"].iter().map(|s| s.to_string()).collect();
+    let mut headers: Vec<String> = [
+        "specification",
+        "section",
+        "level",
+        "identifier",
+        "type",
+        "label",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     headers.extend(attr_cols.iter().cloned());
     let type_of = |o: usize| {
         m.relations
@@ -547,7 +730,14 @@ fn requirements_table(m: &Model) -> (Vec<String>, Vec<Vec<String>>) {
         .iter()
         .map(|(spec, num, depth, o)| {
             let e = &m.elements[*o];
-            let mut r = vec![spec.clone(), num.clone(), depth.to_string(), e.id.clone(), type_of(*o), e.name.clone()];
+            let mut r = vec![
+                spec.clone(),
+                num.clone(),
+                depth.to_string(),
+                e.id.clone(),
+                type_of(*o),
+                e.name.clone(),
+            ];
             for c in &attr_cols {
                 r.push(e.attrs.get(c).cloned().unwrap_or_default());
             }
@@ -567,7 +757,11 @@ fn markdown(m: &Model, title: &str) -> String {
         .filter(|t| !t.is_empty())
         .unwrap_or(title);
     s.push_str(&format!("# {t}\n\n"));
-    let n_obj = m.elements.iter().filter(|e| e.kind == "spec-object").count();
+    let n_obj = m
+        .elements
+        .iter()
+        .filter(|e| e.kind == "spec-object")
+        .count();
     let n_rel = m.relations.iter().filter(|r| r.trace).count();
     s.push_str(&format!("_{n_obj} requirements, {n_rel} relations._\n\n"));
     let rows = hierarchy_rows(m);
@@ -580,7 +774,11 @@ fn markdown(m: &Model, title: &str) -> String {
         let Some(o) = object_of(m, *h) else { continue };
         let e = &m.elements[o];
         let level = (2 + depth).min(6);
-        s.push_str(&format!("{} {num} {}\n\n", "#".repeat(level), e.name.replace('\n', " ")));
+        s.push_str(&format!(
+            "{} {num} {}\n\n",
+            "#".repeat(level),
+            e.name.replace('\n', " ")
+        ));
         s.push_str(&format!("`{}`\n\n", e.id));
         let text = object_text(&e.attrs);
         if let Some(t) = &text {
@@ -592,12 +790,21 @@ fn markdown(m: &Model, title: &str) -> String {
         let rest: Vec<(&String, &String)> = e
             .attrs
             .iter()
-            .filter(|(k, v)| !v.is_empty() && text.as_deref() != Some(v.as_str()) && squash(v) != e.name && *k != "LAST-CHANGE")
+            .filter(|(k, v)| {
+                !v.is_empty()
+                    && text.as_deref() != Some(v.as_str())
+                    && squash(v) != e.name
+                    && *k != "LAST-CHANGE"
+            })
             .collect();
         if !rest.is_empty() {
             s.push_str("| Attribute | Value |\n|---|---|\n");
             for (k, v) in rest {
-                s.push_str(&format!("| {} | {} |\n", k.replace('|', "\\|"), v.replace('|', "\\|").replace('\n', "<br>")));
+                s.push_str(&format!(
+                    "| {} | {} |\n",
+                    k.replace('|', "\\|"),
+                    v.replace('|', "\\|").replace('\n', "<br>")
+                ));
             }
             s.push('\n');
         }
@@ -605,7 +812,12 @@ fn markdown(m: &Model, title: &str) -> String {
             .relations
             .iter()
             .filter(|r| r.trace && r.source == o)
-            .map(|r| format!("{} → {} (`{}`)", r.kind, m.elements[r.target].name, m.elements[r.target].id))
+            .map(|r| {
+                format!(
+                    "{} → {} (`{}`)",
+                    r.kind, m.elements[r.target].name, m.elements[r.target].id
+                )
+            })
             .collect();
         for l in links {
             s.push_str(&format!("- {l}\n"));
@@ -632,18 +844,25 @@ fn markdown(m: &Model, title: &str) -> String {
 // ---------------------------------------------------------------- edit
 
 fn xml_attr_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;").replace('\n', "&#10;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('"', "&quot;")
+        .replace('\n', "&#10;")
 }
 
 fn xml_text_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// The qualified tag name of `n` as written in the source.
 fn src_qname<'t>(text: &'t str, n: Node) -> &'t str {
     let r = n.range();
     let s = &text[r.start + 1..r.end];
-    let end = s.find(|c: char| c.is_whitespace() || c == '>' || c == '/').unwrap_or(s.len());
+    let end = s
+        .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+        .unwrap_or(s.len());
     &s[..end]
 }
 
@@ -655,12 +874,17 @@ fn prefix_of(qname: &str) -> &str {
 }
 
 /// Splice an attribute-value change into one ReqIF document. Returns the new text and what changed.
-fn edit_doc(text: &str, id: &str, attribute: &str, value: &str, raw_xhtml: bool) -> Result<Option<(String, Value)>, FmtError> {
+fn edit_doc(
+    text: &str,
+    id: &str,
+    attribute: &str,
+    value: &str,
+    raw_xhtml: bool,
+) -> Result<Option<(String, Value)>, FmtError> {
     let doc = Document::parse_with_options(text, xml_opts()).map_err(parse_err)?;
-    let Some(obj) = doc
-        .descendants()
-        .find(|n| n.is_element() && n.attribute("IDENTIFIER") == Some(id) && child(*n, "TYPE").is_some())
-    else {
+    let Some(obj) = doc.descendants().find(|n| {
+        n.is_element() && n.attribute("IDENTIFIER") == Some(id) && child(*n, "TYPE").is_some()
+    }) else {
         return Ok(None);
     };
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
@@ -683,7 +907,8 @@ fn edit_doc(text: &str, id: &str, attribute: &str, value: &str, raw_xhtml: bool)
             }
         }
     } else {
-        let type_id = ref_of(obj, "TYPE").ok_or_else(|| FmtError::Parse(format!("{id} has no TYPE")))?;
+        let type_id =
+            ref_of(obj, "TYPE").ok_or_else(|| FmtError::Parse(format!("{id} has no TYPE")))?;
         let defs: Vec<Node> = doc
             .descendants()
             .find(|n| n.is_element() && n.attribute("IDENTIFIER") == Some(type_id.as_str()))
@@ -693,12 +918,22 @@ fn edit_doc(text: &str, id: &str, attribute: &str, value: &str, raw_xhtml: bool)
         let def: Option<Node> = defs
             .iter()
             .find(|d| d.attribute("IDENTIFIER") == Some(attribute))
-            .or_else(|| defs.iter().find(|d| d.attribute("LONG-NAME").is_some_and(|l| l.eq_ignore_ascii_case(attribute))))
+            .or_else(|| {
+                defs.iter().find(|d| {
+                    d.attribute("LONG-NAME")
+                        .is_some_and(|l| l.eq_ignore_ascii_case(attribute))
+                })
+            })
             .copied();
         let (def_id, kind_s) = match def {
             Some(d) => {
                 let dtag = d.tag_name().name();
-                (d.attribute("IDENTIFIER").unwrap_or("").to_string(), dtag.strip_prefix("ATTRIBUTE-DEFINITION-").unwrap_or(dtag).to_string())
+                (
+                    d.attribute("IDENTIFIER").unwrap_or("").to_string(),
+                    dtag.strip_prefix("ATTRIBUTE-DEFINITION-")
+                        .unwrap_or(dtag)
+                        .to_string(),
+                )
             }
             None => {
                 // The type is not in this file (partial exports): accept a definition id the object already has a value for.
@@ -709,31 +944,50 @@ fn edit_doc(text: &str, id: &str, attribute: &str, value: &str, raw_xhtml: bool)
                         FmtError::Args(format!("type of {id} has no attribute {attribute:?}; attributes: {names:?} (or LONG-NAME/DESC)"))
                     })?;
                 let tag = v.tag_name().name();
-                (attribute.to_string(), tag.strip_prefix("ATTRIBUTE-VALUE-").unwrap_or(tag).to_string())
+                (
+                    attribute.to_string(),
+                    tag.strip_prefix("ATTRIBUTE-VALUE-")
+                        .unwrap_or(tag)
+                        .to_string(),
+                )
             }
         };
         kind = kind_s;
         // Validate typed values.
         match kind.as_str() {
             "INTEGER" => {
-                value.trim().parse::<i64>().map_err(|_| FmtError::Args(format!("{attribute} is INTEGER; {value:?} is not")))?;
+                value.trim().parse::<i64>().map_err(|_| {
+                    FmtError::Args(format!("{attribute} is INTEGER; {value:?} is not"))
+                })?;
             }
             "REAL" => {
-                value.trim().parse::<f64>().map_err(|_| FmtError::Args(format!("{attribute} is REAL; {value:?} is not")))?;
+                value.trim().parse::<f64>().map_err(|_| {
+                    FmtError::Args(format!("{attribute} is REAL; {value:?} is not"))
+                })?;
             }
             "BOOLEAN" if !matches!(value.trim(), "true" | "false") => {
-                return Err(FmtError::Args(format!("{attribute} is BOOLEAN: use true or false")));
+                return Err(FmtError::Args(format!(
+                    "{attribute} is BOOLEAN: use true or false"
+                )));
             }
             "DATE" if chrono::DateTime::parse_from_rfc3339(value.trim()).is_err() => {
-                return Err(FmtError::Args(format!("{attribute} is DATE: use xsd:dateTime like 2024-01-31T12:00:00+00:00")));
+                return Err(FmtError::Args(format!(
+                    "{attribute} is DATE: use xsd:dateTime like 2024-01-31T12:00:00+00:00"
+                )));
             }
             _ => {}
         }
-        let existing = child(obj, "VALUES").and_then(|vs| elems(vs).find(|v| ref_of(*v, "DEFINITION").as_deref() == Some(def_id.as_str())));
+        let existing = child(obj, "VALUES").and_then(|vs| {
+            elems(vs).find(|v| ref_of(*v, "DEFINITION").as_deref() == Some(def_id.as_str()))
+        });
         let types_doc = &doc;
         // Enumeration value ids.
         let enum_ids = || -> Result<Vec<String>, FmtError> {
-            let dt = def.and_then(|d| ref_of(d, "TYPE")).ok_or_else(|| FmtError::Args(format!("the enumeration definition of {attribute} is not in this file")))?;
+            let dt = def.and_then(|d| ref_of(d, "TYPE")).ok_or_else(|| {
+                FmtError::Args(format!(
+                    "the enumeration definition of {attribute} is not in this file"
+                ))
+            })?;
             let dtn = types_doc
                 .descendants()
                 .find(|n| n.is_element() && n.attribute("IDENTIFIER") == Some(dt.as_str()))
@@ -741,7 +995,12 @@ fn edit_doc(text: &str, id: &str, attribute: &str, value: &str, raw_xhtml: bool)
             let evs: Vec<(String, String)> = child(dtn, "SPECIFIED-VALUES")
                 .map(|sv| {
                     kids(sv, "ENUM-VALUE")
-                        .map(|e| (e.attribute("IDENTIFIER").unwrap_or("").to_string(), e.attribute("LONG-NAME").unwrap_or("").to_string()))
+                        .map(|e| {
+                            (
+                                e.attribute("IDENTIFIER").unwrap_or("").to_string(),
+                                e.attribute("LONG-NAME").unwrap_or("").to_string(),
+                            )
+                        })
                         .collect()
                 })
                 .unwrap_or_default();
@@ -753,7 +1012,12 @@ fn edit_doc(text: &str, id: &str, attribute: &str, value: &str, raw_xhtml: bool)
                     evs.iter()
                         .find(|(i, l)| i == v || l.eq_ignore_ascii_case(v))
                         .map(|(i, _)| i.clone())
-                        .ok_or_else(|| FmtError::Args(format!("{v:?} is not a value of {attribute}; values: {:?}", evs.iter().map(|e| &e.1).collect::<Vec<_>>())))
+                        .ok_or_else(|| {
+                            FmtError::Args(format!(
+                                "{v:?} is not a value of {attribute}; values: {:?}",
+                                evs.iter().map(|e| &e.1).collect::<Vec<_>>()
+                            ))
+                        })
                 })
                 .collect()
         };
@@ -767,14 +1031,22 @@ fn edit_doc(text: &str, id: &str, attribute: &str, value: &str, raw_xhtml: bool)
                 .map(str::to_string);
             let (open, decl) = match &xp {
                 Some(x) => (format!("{x}:"), String::new()),
-                None => ("xhtml:".to_string(), " xmlns:xhtml=\"http://www.w3.org/1999/xhtml\"".to_string()),
+                None => (
+                    "xhtml:".to_string(),
+                    " xmlns:xhtml=\"http://www.w3.org/1999/xhtml\"".to_string(),
+                ),
             };
             let inner = if raw_xhtml {
                 value.to_string()
             } else {
                 value
                     .split("\n\n")
-                    .map(|para| format!("<{open}p>{}</{open}p>", xml_text_escape(para.trim()).replace('\n', &format!("<{open}br/>"))))
+                    .map(|para| {
+                        format!(
+                            "<{open}p>{}</{open}p>",
+                            xml_text_escape(para.trim()).replace('\n', &format!("<{open}br/>"))
+                        )
+                    })
                     .collect::<String>()
             };
             format!("<{open}div{decl}>{inner}</{open}div>")
@@ -794,19 +1066,28 @@ fn edit_doc(text: &str, id: &str, attribute: &str, value: &str, raw_xhtml: bool)
                             None => {
                                 let r = v.range();
                                 let close = text[..r.end].rfind("</").unwrap_or(r.end);
-                                edits.push((close..close, format!("<{p}THE-VALUE>{new}</{p}THE-VALUE>")));
+                                edits.push((
+                                    close..close,
+                                    format!("<{p}THE-VALUE>{new}</{p}THE-VALUE>"),
+                                ));
                             }
                         }
                     }
                     "ENUMERATION" => {
                         let ids = enum_ids()?;
-                        let refs: String = ids.iter().map(|i| format!("<{p}ENUM-VALUE-REF>{i}</{p}ENUM-VALUE-REF>")).collect();
+                        let refs: String = ids
+                            .iter()
+                            .map(|i| format!("<{p}ENUM-VALUE-REF>{i}</{p}ENUM-VALUE-REF>"))
+                            .collect();
                         match child(v, "VALUES") {
-                            Some(vs) => edits.push((vs.range(), format!("<{p}VALUES>{refs}</{p}VALUES>"))),
+                            Some(vs) => {
+                                edits.push((vs.range(), format!("<{p}VALUES>{refs}</{p}VALUES>")))
+                            }
                             None => {
                                 let r = v.range();
                                 let close = text[..r.end].rfind("</").unwrap_or(r.end);
-                                edits.push((close..close, format!("<{p}VALUES>{refs}</{p}VALUES>")));
+                                edits
+                                    .push((close..close, format!("<{p}VALUES>{refs}</{p}VALUES>")));
                             }
                         }
                     }
@@ -815,7 +1096,10 @@ fn edit_doc(text: &str, id: &str, attribute: &str, value: &str, raw_xhtml: bool)
                         None => {
                             let q = src_qname(text, v);
                             let at = v.range().start + 1 + q.len();
-                            edits.push((at..at, format!(" THE-VALUE=\"{}\"", xml_attr_escape(value))));
+                            edits.push((
+                                at..at,
+                                format!(" THE-VALUE=\"{}\"", xml_attr_escape(value)),
+                            ));
                         }
                     },
                 }
@@ -841,7 +1125,9 @@ fn edit_doc(text: &str, id: &str, attribute: &str, value: &str, raw_xhtml: bool)
                         edits.push((close..close, new_val));
                     }
                     None => {
-                        let at = child(obj, "TYPE").map(|t| t.range().start).unwrap_or(obj.range().end);
+                        let at = child(obj, "TYPE")
+                            .map(|t| t.range().start)
+                            .unwrap_or(obj.range().end);
                         edits.push((at..at, format!("<{p}VALUES>{new_val}</{p}VALUES>")));
                     }
                 }
@@ -849,7 +1135,9 @@ fn edit_doc(text: &str, id: &str, attribute: &str, value: &str, raw_xhtml: bool)
         }
     }
     // Stamp LAST-CHANGE.
-    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3f+00:00").to_string();
+    let now = chrono::Utc::now()
+        .format("%Y-%m-%dT%H:%M:%S%.3f+00:00")
+        .to_string();
     if let Some(a) = obj.attributes().find(|a| a.name() == "LAST-CHANGE") {
         edits.push((a.range_value(), now.clone()));
     }
@@ -858,17 +1146,30 @@ fn edit_doc(text: &str, id: &str, attribute: &str, value: &str, raw_xhtml: bool)
     for (r, s) in edits {
         out.replace_range(r, &s);
     }
-    Ok(Some((out, json!({"identifier": id, "attribute": attribute, "attribute_type": kind, "before": before, "after": value, "last_change": now}))))
+    Ok(Some((
+        out,
+        json!({"identifier": id, "attribute": attribute, "attribute_type": kind, "before": before, "after": value, "last_change": now}),
+    )))
 }
 
 fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
-    let id = args.get("id").and_then(Value::as_str).ok_or_else(|| FmtError::Args("`id` (spec object IDENTIFIER) is required".into()))?;
-    let attribute = args.get("attribute").and_then(Value::as_str).ok_or_else(|| FmtError::Args("`attribute` is required".into()))?;
+    let id = args
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| FmtError::Args("`id` (spec object IDENTIFIER) is required".into()))?;
+    let attribute = args
+        .get("attribute")
+        .and_then(Value::as_str)
+        .ok_or_else(|| FmtError::Args("`attribute` is required".into()))?;
     let value = match args.get("value") {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Number(n)) => n.to_string(),
         Some(Value::Bool(b)) => b.to_string(),
-        _ => return Err(FmtError::Args("`value` (string, number or boolean) is required".into())),
+        _ => {
+            return Err(FmtError::Args(
+                "`value` (string, number or boolean) is required".into(),
+            ))
+        }
     };
     let raw = args.get("xhtml").and_then(Value::as_bool).unwrap_or(false);
     let target = formats::edit_target(path, args);
@@ -890,13 +1191,15 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
                 }
             }
         }
-        let (entry, text) = new_entry.ok_or_else(|| FmtError::Args(format!("no element with IDENTIFIER {id:?}")))?;
+        let (entry, text) = new_entry
+            .ok_or_else(|| FmtError::Args(format!("no element with IDENTIFIER {id:?}")))?;
         let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         for i in 0..z.len() {
             let f = z.by_index(i).map_err(parse_err)?;
             if f.name_raw() == entry.as_bytes() {
                 drop(f);
-                let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+                let opts = zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated);
                 w.start_file(entry.as_str(), opts).map_err(parse_err)?;
                 w.write_all(text.as_bytes())?;
             } else {
@@ -905,8 +1208,10 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         }
         w.finish().map_err(parse_err)?.into_inner()
     } else {
-        let text = String::from_utf8(bytes).map_err(|e| FmtError::Parse(format!("not UTF-8: {e}")))?;
-        let (t, c) = edit_doc(&text, id, attribute, &value, raw)?.ok_or_else(|| FmtError::Args(format!("no element with IDENTIFIER {id:?}")))?;
+        let text =
+            String::from_utf8(bytes).map_err(|e| FmtError::Parse(format!("not UTF-8: {e}")))?;
+        let (t, c) = edit_doc(&text, id, attribute, &value, raw)?
+            .ok_or_else(|| FmtError::Args(format!("no element with IDENTIFIER {id:?}")))?;
         change = Some(c);
         t.into_bytes()
     };
@@ -918,7 +1223,9 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         Ok(m) => m,
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
-            return Err(FmtError::Other(format!("edited file does not re-parse: {e}")));
+            return Err(FmtError::Other(format!(
+                "edited file does not re-parse: {e}"
+            )));
         }
     };
     std::fs::rename(&tmp, &target)?;
@@ -927,7 +1234,11 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         summary["element_after"] = m.element_json(i, ctx.max_text);
     }
     summary["written"] = json!(target);
-    Ok(OpResult { summary, outputs: vec![Output::file(target)], truncated: false })
+    Ok(OpResult {
+        summary,
+        outputs: vec![Output::file(target)],
+        truncated: false,
+    })
 }
 
 impl Format for ReqifFormat {
@@ -991,7 +1302,17 @@ impl Format for ReqifFormat {
             .enumerate()
             .filter(|(_, e)| e.kind.ends_with("-type"))
             .map(|(i, e)| {
-                let attrs: Vec<String> = m.elements[i].children.iter().map(|&c| format!("{} ({})", m.elements[c].name, m.elements[c].attrs.get("type").cloned().unwrap_or_default())).collect();
+                let attrs: Vec<String> = m.elements[i]
+                    .children
+                    .iter()
+                    .map(|&c| {
+                        format!(
+                            "{} ({})",
+                            m.elements[c].name,
+                            m.elements[c].attrs.get("type").cloned().unwrap_or_default()
+                        )
+                    })
+                    .collect();
                 json!({"id": e.id, "kind": e.kind, "name": e.name, "attributes": attrs})
             })
             .collect();
@@ -1008,7 +1329,9 @@ impl Format for ReqifFormat {
         let m = load(path, ctx)?;
         let mut a = args.clone();
         // Default tree: the specifications (the document structure), not the type system.
-        if a.get("element").is_none() && a.get("view").and_then(Value::as_str).unwrap_or("auto") != "trace" {
+        if a.get("element").is_none()
+            && a.get("view").and_then(Value::as_str).unwrap_or("auto") != "trace"
+        {
             if let Some(g) = m.index.get("#specifications") {
                 if a.get("view").and_then(Value::as_str).unwrap_or("auto") == "tree" {
                     a["element"] = json!(m.elements[*g].id);
@@ -1017,13 +1340,17 @@ impl Format for ReqifFormat {
                     let mut tree_args = a.clone();
                     tree_args["view"] = json!("tree");
                     tree_args["element"] = json!(m.elements[*g].id);
-                    let mut r = ops::render(ctx, &m, &tree_args, &ops::stem(path), &ops::stem(path))?;
+                    let mut r =
+                        ops::render(ctx, &m, &tree_args, &ops::stem(path), &ops::stem(path))?;
                     if m.relations.iter().any(|x| x.trace) {
                         let mut ta = args.clone();
                         ta["view"] = json!("trace");
                         let t = ops::render(ctx, &m, &ta, &ops::stem(path), &ops::stem(path))?;
                         r.outputs.extend(t.outputs);
-                        if let (Some(v), Some(w)) = (r.summary["views"].as_array_mut(), t.summary["views"].as_array()) {
+                        if let (Some(v), Some(w)) = (
+                            r.summary["views"].as_array_mut(),
+                            t.summary["views"].as_array(),
+                        ) {
                             v.extend(w.iter().cloned());
                         }
                     }
@@ -1034,7 +1361,13 @@ impl Format for ReqifFormat {
         ops::render(ctx, &m, &a, &ops::stem(path), &ops::stem(path))
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, _args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        _args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let m = load(path, ctx)?;
         let stem = ops::stem(path);
         match to {
@@ -1042,13 +1375,17 @@ impl Format for ReqifFormat {
                 let (h, rows) = requirements_table(&m);
                 let p = ctx.out_path(&format!("{stem}-requirements"), "csv");
                 formats::table::write_csv(&h, &rows, &p)?;
-                let rels: Vec<&crate::model::Relation> = m.relations.iter().filter(|r| r.trace).collect();
+                let rels: Vec<&crate::model::Relation> =
+                    m.relations.iter().filter(|r| r.trace).collect();
                 let (rh, rr) = crate::model::relation_table(&m, &rels);
                 let q = ctx.out_path(&format!("{stem}-relations"), "csv");
                 formats::table::write_csv(&rh, &rr, &q)?;
                 Ok(OpResult {
                     summary: json!({"to": "csv", "requirements": rows.len(), "columns": h, "relations": rels.len()}),
-                    outputs: vec![Output::file(p).with_role("requirements"), Output::file(q).with_role("relations")],
+                    outputs: vec![
+                        Output::file(p).with_role("requirements"),
+                        Output::file(q).with_role("relations"),
+                    ],
                     truncated: false,
                 })
             }
@@ -1078,5 +1415,9 @@ impl Format for ReqifFormat {
 }
 
 fn count_desc(m: &Model, i: usize) -> usize {
-    m.elements[i].children.iter().map(|&c| 1 + count_desc(m, c)).sum()
+    m.elements[i]
+        .children
+        .iter()
+        .map(|&c| 1 + count_desc(m, c))
+        .sum()
 }

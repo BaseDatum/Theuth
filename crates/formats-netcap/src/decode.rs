@@ -17,23 +17,56 @@ pub const ECE: u8 = 0x40;
 pub const CWR: u8 = 0x80;
 
 /// Names of the TCP flags, in bit order.
-pub const FLAG_NAMES: [(u8, &str); 8] =
-    [(FIN, "fin"), (SYN, "syn"), (RST, "rst"), (PSH, "psh"), (ACK, "ack"), (URG, "urg"), (ECE, "ece"), (CWR, "cwr")];
+pub const FLAG_NAMES: [(u8, &str); 8] = [
+    (FIN, "fin"),
+    (SYN, "syn"),
+    (RST, "rst"),
+    (PSH, "psh"),
+    (ACK, "ack"),
+    (URG, "urg"),
+    (ECE, "ece"),
+    (CWR, "cwr"),
+];
 
 /// `SYN|ACK` → "SA"-style compact flag string ("S", "SA", "FA", "R", "PA").
 pub fn flag_string(f: u8) -> String {
-    const L: [(u8, char); 8] =
-        [(SYN, 'S'), (FIN, 'F'), (RST, 'R'), (PSH, 'P'), (ACK, 'A'), (URG, 'U'), (ECE, 'E'), (CWR, 'C')];
-    L.iter().filter(|(b, _)| f & b != 0).map(|(_, c)| *c).collect()
+    const L: [(u8, char); 8] = [
+        (SYN, 'S'),
+        (FIN, 'F'),
+        (RST, 'R'),
+        (PSH, 'P'),
+        (ACK, 'A'),
+        (URG, 'U'),
+        (ECE, 'E'),
+        (CWR, 'C'),
+    ];
+    L.iter()
+        .filter(|(b, _)| f & b != 0)
+        .map(|(_, c)| *c)
+        .collect()
 }
 
 #[derive(Debug, Clone, Default)]
 pub enum L4 {
     #[default]
     None,
-    Tcp { sport: u16, dport: u16, seq: u32, ack: u32, flags: u8, win: u16 },
-    Udp { sport: u16, dport: u16 },
-    Icmp { v6: bool, typ: u8, code: u8 },
+    Tcp {
+        sport: u16,
+        dport: u16,
+        seq: u32,
+        ack: u32,
+        flags: u8,
+        win: u16,
+    },
+    Udp {
+        sport: u16,
+        dport: u16,
+    },
+    Icmp {
+        v6: bool,
+        typ: u8,
+        code: u8,
+    },
     Other(u8),
 }
 
@@ -197,11 +230,26 @@ impl Decoded {
             };
         }
         match self.l4 {
-            L4::Tcp { sport, dport, seq, ack, flags, win } => {
-                format!("{sport} → {dport} [{}] seq={seq} ack={ack} win={win} len={}", flag_string(flags), self.payload_len)
+            L4::Tcp {
+                sport,
+                dport,
+                seq,
+                ack,
+                flags,
+                win,
+            } => {
+                format!(
+                    "{sport} → {dport} [{}] seq={seq} ack={ack} win={win} len={}",
+                    flag_string(flags),
+                    self.payload_len
+                )
             }
             L4::Udp { sport, dport } => format!("{sport} → {dport} len={}", self.payload_len),
-            L4::Icmp { typ, code, v6 } => format!("{} {}", if v6 { "ICMPv6" } else { "ICMP" }, icmp_name(v6, typ, code)),
+            L4::Icmp { typ, code, v6 } => format!(
+                "{} {}",
+                if v6 { "ICMPv6" } else { "ICMP" },
+                icmp_name(v6, typ, code)
+            ),
             L4::Other(n) => format!("IP protocol {n}"),
             L4::None => self.malformed.clone().unwrap_or_default(),
         }
@@ -227,16 +275,38 @@ fn icmp_name(v6: bool, typ: u8, code: u8) -> String {
         (true, 143) => "MLDv2 report",
         _ => "",
     };
-    if n.is_empty() { format!("type={typ} code={code}") } else { format!("{n} (type={typ} code={code})") }
+    if n.is_empty() {
+        format!("type={typ} code={code}")
+    } else {
+        format!("{n} (type={typ} code={code})")
+    }
 }
 
 pub fn app_info(app: &App) -> String {
     match app {
         App::Dns(d) => {
-            let q = d.questions.first().map(|(n, t)| format!("{} {n}", rr_type(*t))).unwrap_or_default();
+            let q = d
+                .questions
+                .first()
+                .map(|(n, t)| format!("{} {n}", rr_type(*t)))
+                .unwrap_or_default();
             if d.response {
-                let a: Vec<String> = d.answers.iter().take(4).map(|(_, t, v)| format!("{} {v}", rr_type(*t))).collect();
-                format!("DNS response 0x{:04x} {q} → {}{}", d.id, rcode_name(d.rcode), if a.is_empty() { String::new() } else { format!(" {}", a.join(", ")) })
+                let a: Vec<String> = d
+                    .answers
+                    .iter()
+                    .take(4)
+                    .map(|(_, t, v)| format!("{} {v}", rr_type(*t)))
+                    .collect();
+                format!(
+                    "DNS response 0x{:04x} {q} → {}{}",
+                    d.id,
+                    rcode_name(d.rcode),
+                    if a.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {}", a.join(", "))
+                    }
+                )
             } else {
                 format!("DNS query 0x{:04x} {q}", d.id)
             }
@@ -245,7 +315,10 @@ pub fn app_info(app: &App) -> String {
             (Some(m), _) => format!(
                 "HTTP {m} {}{}",
                 h.uri.as_deref().unwrap_or(""),
-                h.host.as_ref().map(|x| format!(" Host: {x}")).unwrap_or_default()
+                h.host
+                    .as_ref()
+                    .map(|x| format!(" Host: {x}"))
+                    .unwrap_or_default()
             ),
             (None, Some(s)) => format!("HTTP {s} {}", h.reason.as_deref().unwrap_or("")),
             _ => "HTTP".into(),
@@ -264,7 +337,12 @@ pub fn app_info(app: &App) -> String {
             s
         }
         App::Dhcp(d) => {
-            let mut s = format!("DHCP {} xid=0x{:08x} client={}", dhcp_type(d.msg_type), d.xid, mac_str(&d.client_mac));
+            let mut s = format!(
+                "DHCP {} xid=0x{:08x} client={}",
+                dhcp_type(d.msg_type),
+                d.xid,
+                mac_str(&d.client_mac)
+            );
             if !d.yiaddr.is_unspecified() {
                 s.push_str(&format!(" yiaddr={}", d.yiaddr));
             }
@@ -291,7 +369,10 @@ pub fn app_info(app: &App) -> String {
 }
 
 pub fn mac_str(m: &[u8; 6]) -> String {
-    format!("{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5])
+    format!(
+        "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+        m[0], m[1], m[2], m[3], m[4], m[5]
+    )
 }
 
 pub fn rr_type(t: u16) -> String {
@@ -385,7 +466,9 @@ pub fn linktype_name(dl: DataLink) -> String {
 }
 
 fn off_of(base: &[u8], sub: &[u8]) -> usize {
-    (sub.as_ptr() as usize).saturating_sub(base.as_ptr() as usize).min(base.len())
+    (sub.as_ptr() as usize)
+        .saturating_sub(base.as_ptr() as usize)
+        .min(base.len())
 }
 
 /// Decode one captured frame of link type `dl`. `orig_len` is the on-wire length.
@@ -519,21 +602,32 @@ pub fn decode(dl: DataLink, data: &[u8], orig_len: u32) -> Decoded {
         }
         Some(TransportSlice::Udp(u)) => {
             d.stack.push("udp");
-            d.l4 = L4::Udp { sport: u.source_port(), dport: u.destination_port() };
+            d.l4 = L4::Udp {
+                sport: u.source_port(),
+                dport: u.destination_port(),
+            };
             d.l4_off = Some(off_of(data, u.slice()));
             d.payload_off = off_of(data, u.payload());
             d.payload_len = u.payload().len();
         }
         Some(TransportSlice::Icmpv4(i)) => {
             d.stack.push("icmp");
-            d.l4 = L4::Icmp { v6: false, typ: i.type_u8(), code: i.code_u8() };
+            d.l4 = L4::Icmp {
+                v6: false,
+                typ: i.type_u8(),
+                code: i.code_u8(),
+            };
             d.l4_off = Some(off_of(data, i.slice()));
             d.payload_off = off_of(data, i.payload());
             d.payload_len = i.payload().len();
         }
         Some(TransportSlice::Icmpv6(i)) => {
             d.stack.push("icmpv6");
-            d.l4 = L4::Icmp { v6: true, typ: i.type_u8(), code: i.code_u8() };
+            d.l4 = L4::Icmp {
+                v6: true,
+                typ: i.type_u8(),
+                code: i.code_u8(),
+            };
             d.l4_off = Some(off_of(data, i.slice()));
             d.payload_off = off_of(data, i.payload());
             d.payload_len = i.payload().len();
@@ -569,7 +663,14 @@ pub fn decode(dl: DataLink, data: &[u8], orig_len: u32) -> Decoded {
     if let Some(app) = decode_app(&d, payload) {
         d.stack.push(match app {
             App::Dns(_) => {
-                if matches!(d.l4, L4::Udp { sport: 5353, .. } | L4::Udp { dport: 5353, .. }) { "mdns" } else { "dns" }
+                if matches!(
+                    d.l4,
+                    L4::Udp { sport: 5353, .. } | L4::Udp { dport: 5353, .. }
+                ) {
+                    "mdns"
+                } else {
+                    "dns"
+                }
             }
             App::Http(_) => "http",
             App::Tls(_) => "tls",
@@ -617,11 +718,15 @@ pub fn internet_checksum(parts: &[&[u8]]) -> u16 {
 
 /// TCP/UDP checksum mismatch on a complete segment (UDP checksum 0 = not computed).
 fn l4_checksum_bad(d: &Decoded, data: &[u8]) -> bool {
-    let (Some(l4_off), Some(src), Some(dst)) = (d.l4_off, d.src, d.dst) else { return false };
+    let (Some(l4_off), Some(src), Some(dst)) = (d.l4_off, d.src, d.dst) else {
+        return false;
+    };
     let (proto, seg_end) = match d.l4 {
         L4::Tcp { .. } => (6u8, d.payload_off + d.payload_len),
         L4::Udp { .. } => {
-            let Some(c) = data.get(l4_off + 6..l4_off + 8) else { return false };
+            let Some(c) = data.get(l4_off + 6..l4_off + 8) else {
+                return false;
+            };
             if c == [0, 0] {
                 return false;
             }
@@ -629,7 +734,9 @@ fn l4_checksum_bad(d: &Decoded, data: &[u8]) -> bool {
         }
         _ => return false,
     };
-    let Some(seg) = data.get(l4_off..seg_end) else { return false };
+    let Some(seg) = data.get(l4_off..seg_end) else {
+        return false;
+    };
     let len = (seg.len() as u32).to_be_bytes();
     let ok = match (src, dst) {
         (IpAddr::V4(s), IpAddr::V4(t)) => {
@@ -637,7 +744,13 @@ fn l4_checksum_bad(d: &Decoded, data: &[u8]) -> bool {
             internet_checksum(&[&ph, seg]) == 0
         }
         (IpAddr::V6(s), IpAddr::V6(t)) => {
-            let ph = [&s.octets()[..], &t.octets()[..], &len[..], &[0, 0, 0, proto]].concat();
+            let ph = [
+                &s.octets()[..],
+                &t.octets()[..],
+                &len[..],
+                &[0, 0, 0, proto],
+            ]
+            .concat();
             internet_checksum(&[&ph, seg]) == 0
         }
         _ => true,
@@ -685,7 +798,12 @@ fn be16(b: &[u8], i: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*b.get(i)?, *b.get(i + 1)?]))
 }
 fn be32(b: &[u8], i: usize) -> Option<u32> {
-    Some(u32::from_be_bytes([*b.get(i)?, *b.get(i + 1)?, *b.get(i + 2)?, *b.get(i + 3)?]))
+    Some(u32::from_be_bytes([
+        *b.get(i)?,
+        *b.get(i + 1)?,
+        *b.get(i + 2)?,
+        *b.get(i + 3)?,
+    ]))
 }
 
 /// Read a (possibly compressed) DNS name at `pos`; returns the name and the position after it.
@@ -713,13 +831,21 @@ fn dns_name(msg: &[u8], mut pos: usize) -> Option<(String, usize)> {
             return None;
         }
         let l = msg.get(pos + 1..pos + 1 + len)?;
-        labels.push(l.iter().map(|&c| if c.is_ascii_graphic() { c as char } else { '?' }).collect());
+        labels.push(
+            l.iter()
+                .map(|&c| if c.is_ascii_graphic() { c as char } else { '?' })
+                .collect(),
+        );
         pos += 1 + len;
         if labels.len() > 128 {
             return None;
         }
     }
-    let name = if labels.is_empty() { ".".to_string() } else { labels.join(".") };
+    let name = if labels.is_empty() {
+        ".".to_string()
+    } else {
+        labels.join(".")
+    };
     Some((name, end.unwrap_or(pos)))
 }
 
@@ -766,11 +892,17 @@ pub fn parse_dns(p: &[u8], tcp: bool) -> Option<Dns> {
     }
     // Answers only; authority/additional are skipped for brevity (still validated while walking).
     for _ in 0..an {
-        let Some((name, np)) = dns_name(msg, pos) else { break };
-        let (Some(t), Some(rdlen)) = (be16(msg, np), be16(msg, np + 8)) else { break };
+        let Some((name, np)) = dns_name(msg, pos) else {
+            break;
+        };
+        let (Some(t), Some(rdlen)) = (be16(msg, np), be16(msg, np + 8)) else {
+            break;
+        };
         let rd_start = np + 10;
         let rd_end = rd_start + usize::from(rdlen);
-        let Some(rd) = msg.get(rd_start..rd_end) else { break };
+        let Some(rd) = msg.get(rd_start..rd_end) else {
+            break;
+        };
         let value = match t {
             1 if rd.len() == 4 => Ipv4Addr::new(rd[0], rd[1], rd[2], rd[3]).to_string(),
             28 if rd.len() == 16 => {
@@ -803,10 +935,15 @@ pub fn parse_dns(p: &[u8], tcp: bool) -> Option<Dns> {
 
 // ---------------------------------------------------------------- HTTP
 
-const HTTP_METHODS: [&str; 9] = ["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH", "CONNECT", "TRACE"];
+const HTTP_METHODS: [&str; 9] = [
+    "GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH", "CONNECT", "TRACE",
+];
 
 pub fn parse_http(p: &[u8]) -> Option<Http> {
-    let head_end = p.windows(2).position(|w| w == b"\r\n").or_else(|| p.iter().position(|&c| c == b'\n'))?;
+    let head_end = p
+        .windows(2)
+        .position(|w| w == b"\r\n")
+        .or_else(|| p.iter().position(|&c| c == b'\n'))?;
     let line = std::str::from_utf8(&p[..head_end]).ok()?;
     let mut h = Http::default();
     let mut parts = line.splitn(3, ' ');
@@ -871,7 +1008,10 @@ pub fn parse_tls(p: &[u8]) -> Option<Tls> {
     if rec_len == 0 || rec_len > 18432 {
         return None;
     }
-    let mut t = Tls { record_version: tls_version(ver), ..Default::default() };
+    let mut t = Tls {
+        record_version: tls_version(ver),
+        ..Default::default()
+    };
     t.kind = match ct {
         20 => "change_cipher_spec",
         21 => "alert",
@@ -1022,7 +1162,11 @@ pub fn parse_modbus(p: &[u8], from_server: bool) -> Option<Modbus> {
         transaction: be16(p, 0)?,
         unit: p[6],
         function: function & 0x7f,
-        exception: if function & 0x80 != 0 { p.get(8).copied() } else { None },
+        exception: if function & 0x80 != 0 {
+            p.get(8).copied()
+        } else {
+            None
+        },
         response: from_server,
     })
 }

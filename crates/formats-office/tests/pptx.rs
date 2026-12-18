@@ -10,8 +10,7 @@ use formats::{Ctx, Registry};
 use formats_office::{OfficeKind, create};
 use serde_json::{Value, json};
 
-const PNG_1X1: &str =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const PNG_1X1: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 fn fmt() -> Registry {
     let mut r = Registry::new();
@@ -25,11 +24,25 @@ fn ctx(dir: &Path) -> Ctx {
 
 fn png(dir: &Path) -> PathBuf {
     let p = dir.join("dot.png");
-    std::fs::write(&p, base64::engine::general_purpose::STANDARD.decode(PNG_1X1).unwrap()).unwrap();
+    std::fs::write(
+        &p,
+        base64::engine::general_purpose::STANDARD
+            .decode(PNG_1X1)
+            .unwrap(),
+    )
+    .unwrap();
     p
 }
 
-const TITLES: [&str; 7] = ["Plan 2027", "Goals", "Trade-offs", "Architecture", "Budget", "Growth", "Wrap-up"];
+const TITLES: [&str; 7] = [
+    "Plan 2027",
+    "Goals",
+    "Trade-offs",
+    "Architecture",
+    "Budget",
+    "Growth",
+    "Wrap-up",
+];
 
 fn acceptance_spec(img: &Path) -> Value {
     json!({
@@ -85,7 +98,10 @@ fn structure_check(bytes: &[u8]) {
     let ct = String::from_utf8(parts["[Content_Types].xml"].clone()).unwrap();
     for t in tags(&ct, "<Override ") {
         let pn = attr(t, "PartName").unwrap().trim_start_matches('/');
-        assert!(parts.contains_key(pn), "content type names missing part {pn}");
+        assert!(
+            parts.contains_key(pn),
+            "content type names missing part {pn}"
+        );
     }
     for (name, data) in &parts {
         if name.ends_with(".xml") || name.ends_with(".rels") {
@@ -102,7 +118,10 @@ fn structure_check(bytes: &[u8]) {
         }
         if let Some(src) = name.strip_suffix(".rels") {
             let src = src.replace("_rels/", "");
-            let dir = src.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
+            let dir = src
+                .rsplit_once('/')
+                .map(|(d, _)| d.to_string())
+                .unwrap_or_default();
             let xml = String::from_utf8(data.clone()).unwrap();
             for t in tags(&xml, "<Relationship ") {
                 if attr(t, "TargetMode") == Some("External") {
@@ -112,7 +131,11 @@ fn structure_check(bytes: &[u8]) {
                 let resolved = if let Some(a) = target.strip_prefix('/') {
                     a.to_string()
                 } else {
-                    let mut segs: Vec<&str> = if dir.is_empty() { vec![] } else { dir.split('/').collect() };
+                    let mut segs: Vec<&str> = if dir.is_empty() {
+                        vec![]
+                    } else {
+                        dir.split('/').collect()
+                    };
                     for s in target.split('/') {
                         match s {
                             ".." => {
@@ -124,7 +147,10 @@ fn structure_check(bytes: &[u8]) {
                     }
                     segs.join("/")
                 };
-                assert!(parts.contains_key(&resolved), "{name}: target {target} ({resolved}) is missing");
+                assert!(
+                    parts.contains_key(&resolved),
+                    "{name}: target {target} ({resolved}) is missing"
+                );
             }
         }
     }
@@ -137,13 +163,22 @@ fn validate(bytes: &[u8]) {
 }
 
 fn theuth_markdown(bytes: Vec<u8>) -> String {
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    rt.block_on(tools::doc::to_markdown(bytes, tools::doc::Format::Pptx)).unwrap()
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(tools::doc::to_markdown(bytes, tools::doc::Format::Pptx))
+        .unwrap()
 }
 
 fn inspect(path: &Path) -> Value {
     let dir = path.parent().unwrap();
-    fmt().get("pptx").unwrap().inspect(&ctx(dir), path, &json!({})).unwrap().summary
+    fmt()
+        .get("pptx")
+        .unwrap()
+        .inspect(&ctx(dir), path, &json!({}))
+        .unwrap()
+        .summary
 }
 
 fn titles(path: &Path) -> Vec<String> {
@@ -178,14 +213,20 @@ fn acceptance_deck_reads_back_everywhere() {
     let texts = ppt_rs::extract_slide_texts_from_bytes(&bytes).unwrap();
     assert_eq!(texts.len(), TITLES.len());
     for (t, s) in TITLES.iter().zip(&texts) {
-        assert!(s.iter().any(|p| p.contains(t)), "ppt-rs import: slide {t:?} not in {s:?}");
+        assert!(
+            s.iter().any(|p| p.contains(t)),
+            "ppt-rs import: slide {t:?} not in {s:?}"
+        );
     }
     // theuth's reader
     let md = theuth_markdown(bytes.clone());
     for t in TITLES {
         assert!(md.contains(t), "tools::doc::to_markdown lacks {t:?}:\n{md}");
     }
-    assert!(md.contains("Draft for Acme"), "fill did not reach the subtitle:\n{md}");
+    assert!(
+        md.contains("Draft for Acme"),
+        "fill did not reach the subtitle:\n{md}"
+    );
     // the registry format
     let s = inspect(&out);
     assert_eq!(s["slides"], 7);
@@ -203,7 +244,11 @@ fn acceptance_deck_reads_back_everywhere() {
 fn four_by_three_and_output_kinds() {
     let dir = tempfile::tempdir().unwrap();
     let spec = json!({"size": "4:3", "slides": [{"title": "One", "bullets": ["a"]}]});
-    for (ext, kind) in [("pptx", "presentation"), ("potx", "template"), ("ppsx", "slideshow")] {
+    for (ext, kind) in [
+        ("pptx", "presentation"),
+        ("potx", "template"),
+        ("ppsx", "slideshow"),
+    ] {
         let out = dir.path().join(format!("d.{ext}"));
         create(OfficeKind::Pptx, &spec, &out).unwrap();
         let bytes = std::fs::read(&out).unwrap();
@@ -222,13 +267,19 @@ fn registry_query_convert_diff() {
     let det = f.detect(&out).unwrap();
     assert_eq!(det.info().id, "pptx");
     let c = ctx(dir.path());
-    let q = det.query(&c, &out, &json!({"contains": "infra"})).unwrap().summary;
+    let q = det
+        .query(&c, &out, &json!({"contains": "infra"}))
+        .unwrap()
+        .summary;
     assert_eq!(q["slides"].as_array().unwrap().len(), 1);
     assert_eq!(q["slides"][0]["title"], "Budget");
     assert_eq!(q["slides"][0]["tables"][0][1][0], "Infra");
     assert_eq!(q["slides"][0]["notes"], "Costs are estimates.");
     let q = det.query(&c, &out, &json!({"slide": 2})).unwrap().summary;
-    assert_eq!(q["slides"][0]["text"], json!(["Ship", "Measure weekly", "Learn"]));
+    assert_eq!(
+        q["slides"][0]["text"],
+        json!(["Ship", "Measure weekly", "Learn"])
+    );
     assert!(det.query(&c, &out, &json!({"slide": 99})).is_err());
 
     let md = det.convert(&c, &out, "md", &json!({})).unwrap();
@@ -240,12 +291,21 @@ fn registry_query_convert_diff() {
     assert!(text.contains("| Infra | 10k |"));
     for to in ["txt", "json"] {
         let r = det.convert(&c, &out, to, &json!({})).unwrap();
-        assert!(std::fs::read_to_string(&r.outputs[0].path).unwrap().contains("Trade-offs"));
+        assert!(
+            std::fs::read_to_string(&r.outputs[0].path)
+                .unwrap()
+                .contains("Trade-offs")
+        );
     }
     assert!(det.convert(&c, &out, "pdf", &json!({})).is_err());
 
     let edited = dir.path().join("edited.pptx");
-    det.edit(&c, &out, &json!({"out": edited, "ops": [{"op": "replace", "find": "Ship", "replace": "Launch"}]})).unwrap();
+    det.edit(
+        &c,
+        &out,
+        &json!({"out": edited, "ops": [{"op": "replace", "find": "Ship", "replace": "Launch"}]}),
+    )
+    .unwrap();
     let d = det.diff(&c, &out, &edited, &json!({})).unwrap().summary;
     assert_eq!(d["changed"], 1);
     assert_eq!(d["changes"][0]["slide"], 2);
@@ -271,7 +331,10 @@ fn template_fill_and_placeholders() {
         .iter()
         .map(|l| l["name"].as_str().unwrap().to_string())
         .collect();
-    assert!(layouts.iter().any(|l| l == "Title and Content"), "layouts: {layouts:?}");
+    assert!(
+        layouts.iter().any(|l| l == "Title and Content"),
+        "layouts: {layouts:?}"
+    );
 
     let img = png(dir.path());
     let out = dir.path().join("from-template.pptx");
@@ -302,7 +365,16 @@ fn template_fill_and_placeholders() {
     let s = inspect(&out);
     assert_eq!(s["kind"], "presentation");
     assert_eq!(s["slides"], 5);
-    assert_eq!(titles(&out), ["Proposal for Acme", "From the template", "Columns", "Numbers", "Picture"]);
+    assert_eq!(
+        titles(&out),
+        [
+            "Proposal for Acme",
+            "From the template",
+            "Columns",
+            "Numbers",
+            "Picture"
+        ]
+    );
     assert_eq!(s["slide_list"][1]["layout"], "Title and Content");
     assert_eq!(s["tables"], 1);
     assert_eq!(s["images"], 1);
@@ -316,12 +388,21 @@ fn template_fill_and_placeholders() {
     assert_eq!(q["slides"][1]["notes"], "speak Acme");
     assert_eq!(q["slides"][2]["text"], json!(["L1", "R1", "R2"]));
     let md = theuth_markdown(bytes);
-    assert!(md.contains("From the template") && md.contains("Proposal for Acme"), "{md}");
+    assert!(
+        md.contains("From the template") && md.contains("Proposal for Acme"),
+        "{md}"
+    );
     assert!(!md.contains("{{customer}}"));
     // The template's theme and master come through unchanged.
-    let (a, b) = (zip_parts(&std::fs::read(&potx).unwrap()), zip_parts(&std::fs::read(&out).unwrap()));
+    let (a, b) = (
+        zip_parts(&std::fs::read(&potx).unwrap()),
+        zip_parts(&std::fs::read(&out).unwrap()),
+    );
     assert_eq!(a["ppt/theme/theme1.xml"], b["ppt/theme/theme1.xml"]);
-    assert_eq!(a["ppt/slideMasters/slideMaster1.xml"], b["ppt/slideMasters/slideMaster1.xml"]);
+    assert_eq!(
+        a["ppt/slideMasters/slideMaster1.xml"],
+        b["ppt/slideMasters/slideMaster1.xml"]
+    );
 
     // Without the template's own slides.
     let out2 = dir.path().join("only-new.pptx");
@@ -337,7 +418,11 @@ fn template_fill_and_placeholders() {
 
 fn edit(path: &Path, out: &Path, ops: Value) -> Result<Value, formats::FmtError> {
     let dir = path.parent().unwrap();
-    fmt().get("pptx").unwrap().edit(&ctx(dir), path, &json!({"out": out, "ops": ops})).map(|r| r.summary)
+    fmt()
+        .get("pptx")
+        .unwrap()
+        .edit(&ctx(dir), path, &json!({"out": out, "ops": ops}))
+        .map(|r| r.summary)
 }
 
 #[test]
@@ -348,7 +433,12 @@ fn edit_ops() {
     let out = dir.path().join("e.pptx");
 
     // replace keeps untouched parts byte for byte (raw entries copied).
-    let s = edit(&src, &out, json!([{"op": "replace", "find": "Fast", "replace": "Quick"}])).unwrap();
+    let s = edit(
+        &src,
+        &out,
+        json!([{"op": "replace", "find": "Fast", "replace": "Quick"}]),
+    )
+    .unwrap();
     assert_eq!(s["ops"][0]["count"], 1);
     let after = std::fs::read(&out).unwrap();
     validate(&after);
@@ -359,14 +449,30 @@ fn edit_ops() {
     {
         let mut za = zip::ZipArchive::new(std::io::Cursor::new(&before)).unwrap();
         let mut zb = zip::ZipArchive::new(std::io::Cursor::new(&after)).unwrap();
-        let (ra, rb) = (za.by_name("ppt/theme/theme1.xml").unwrap(), zb.by_name("ppt/theme/theme1.xml").unwrap());
-        assert_eq!((ra.crc32(), ra.compressed_size()), (rb.crc32(), rb.compressed_size()));
+        let (ra, rb) = (
+            za.by_name("ppt/theme/theme1.xml").unwrap(),
+            zb.by_name("ppt/theme/theme1.xml").unwrap(),
+        );
+        assert_eq!(
+            (ra.crc32(), ra.compressed_size()),
+            (rb.crc32(), rb.compressed_size())
+        );
     }
 
     // fill
     let tpl = dir.path().join("tpl.pptx");
-    create(OfficeKind::Pptx, &json!({"slides": [{"title": "Hi {{who}}", "bullets": ["{{who}} and {{what}}"]}]}), &tpl).unwrap();
-    let s = edit(&tpl, &out, json!([{"op": "fill", "values": {"who": "Ada", "what": "Bob", "nope": "x"}}])).unwrap();
+    create(
+        OfficeKind::Pptx,
+        &json!({"slides": [{"title": "Hi {{who}}", "bullets": ["{{who}} and {{what}}"]}]}),
+        &tpl,
+    )
+    .unwrap();
+    let s = edit(
+        &tpl,
+        &out,
+        json!([{"op": "fill", "values": {"who": "Ada", "what": "Bob", "nope": "x"}}]),
+    )
+    .unwrap();
     assert_eq!(s["ops"][0]["count"]["who"], 2);
     assert_eq!(s["warnings"].as_array().unwrap().len(), 1);
     assert_eq!(titles(&out), ["Hi Ada"]);
@@ -391,14 +497,24 @@ fn edit_ops() {
     assert_eq!(inspect(&out)["notes"], 1);
 
     // move_slide
-    edit(&src, &out, json!([{"op": "move_slide", "from": 1, "to": 3}])).unwrap();
+    edit(
+        &src,
+        &out,
+        json!([{"op": "move_slide", "from": 1, "to": 3}]),
+    )
+    .unwrap();
     validate(&std::fs::read(&out).unwrap());
     assert_eq!(&titles(&out)[..3], ["Goals", "Trade-offs", "Plan 2027"]);
 
     // set_notes: new notes slide and replacing existing notes
     edit(&src, &out, json!([{"op": "set_notes", "index": 2, "text": "line one\nline two"}, {"op": "set_notes", "index": 1, "text": "replaced"}])).unwrap();
     validate(&std::fs::read(&out).unwrap());
-    let q = fmt().get("pptx").unwrap().query(&ctx(dir.path()), &out, &json!({})).unwrap().summary;
+    let q = fmt()
+        .get("pptx")
+        .unwrap()
+        .query(&ctx(dir.path()), &out, &json!({}))
+        .unwrap()
+        .summary;
     assert_eq!(q["slides"][1]["notes"], "line one\nline two");
     assert_eq!(q["slides"][0]["notes"], "replaced");
 
@@ -425,7 +541,9 @@ fn pptm_macros_survive_edit() {
         }
         v
     };
-    let vba: Vec<u8> = (0..4096u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+    let vba: Vec<u8> = (0..4096u32)
+        .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
+        .collect();
     let pptm = dir.path().join("macro.pptm");
     {
         let mut w = zip::ZipWriter::new(std::fs::File::create(&pptm).unwrap());
@@ -454,7 +572,11 @@ fn pptm_macros_survive_edit() {
     edit(&pptm, &out, json!([{"op": "replace", "find": "Goals", "replace": "Aims"}, {"op": "add_slide", "slide": {"title": "More"}}])).unwrap();
     let after = zip_parts(&std::fs::read(&out).unwrap());
     assert_eq!(after["ppt/vbaProject.bin"], vba);
-    assert!(String::from_utf8(after["[Content_Types].xml"].clone()).unwrap().contains("macroEnabled.main+xml"));
+    assert!(
+        String::from_utf8(after["[Content_Types].xml"].clone())
+            .unwrap()
+            .contains("macroEnabled.main+xml")
+    );
     let s = inspect(&out);
     assert_eq!(s["has_macros"], true);
     assert_eq!(s["slides"], 8);
@@ -475,7 +597,11 @@ fn malformed_input_is_an_error() {
     let other = dir.path().join("other.pptx");
     {
         let mut w = zip::ZipWriter::new(std::fs::File::create(&other).unwrap());
-        w.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+        w.start_file(
+            "word/document.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
         w.write_all(b"<w:document/>").unwrap();
         w.finish().unwrap();
     }
@@ -494,7 +620,8 @@ fn malformed_input_is_an_error() {
             if name == "ppt/slides/slide2.xml" {
                 b = b"<p:sld><p:cSld><a:t>unclosed".to_vec();
             }
-            w.start_file(name.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+            w.start_file(name.as_str(), zip::write::SimpleFileOptions::default())
+                .unwrap();
             w.write_all(&b).unwrap();
         }
         w.finish().unwrap();
@@ -506,12 +633,45 @@ fn malformed_input_is_an_error() {
     assert!(create(OfficeKind::Pptx, &json!([]), &out).is_err());
     assert!(create(OfficeKind::Pptx, &json!({"slides": "nope"}), &out).is_err());
     assert!(create(OfficeKind::Pptx, &json!({"slides": []}), &out).is_err());
-    assert!(create(OfficeKind::Pptx, &json!({"slides": [{"chart": {"series": []}}]}), &out).is_err());
-    assert!(create(OfficeKind::Pptx, &json!({"slides": [{"title": "x"}], "size": "21:9"}), &out).is_err());
-    assert!(create(OfficeKind::Pptx, &json!({"slides": [{"title": "x"}]}), &dir.path().join("x.docx")).is_err());
-    assert!(create(OfficeKind::Pptx, &json!({"template": "/nonexistent/t.potx", "slides": []}), &out).is_err());
+    assert!(
+        create(
+            OfficeKind::Pptx,
+            &json!({"slides": [{"chart": {"series": []}}]}),
+            &out
+        )
+        .is_err()
+    );
+    assert!(
+        create(
+            OfficeKind::Pptx,
+            &json!({"slides": [{"title": "x"}], "size": "21:9"}),
+            &out
+        )
+        .is_err()
+    );
+    assert!(
+        create(
+            OfficeKind::Pptx,
+            &json!({"slides": [{"title": "x"}]}),
+            &dir.path().join("x.docx")
+        )
+        .is_err()
+    );
+    assert!(
+        create(
+            OfficeKind::Pptx,
+            &json!({"template": "/nonexistent/t.potx", "slides": []}),
+            &out
+        )
+        .is_err()
+    );
     // Unknown keys warn.
-    let r = create(OfficeKind::Pptx, &json!({"slides": [{"title": "x", "colour": "red"}], "bogus": 1}), &out).unwrap();
+    let r = create(
+        OfficeKind::Pptx,
+        &json!({"slides": [{"title": "x", "colour": "red"}], "bogus": 1}),
+        &out,
+    )
+    .unwrap();
     assert_eq!(r.warnings.len(), 2);
 }
 

@@ -460,8 +460,8 @@ fn handle_desktop_host_line(
     line: &str,
     saw_installing: &mut bool,
 ) -> anyhow::Result<Option<Outcome>> {
-    let parsed: DesktopHostLine =
-        serde_json::from_str(line).with_context(|| format!("malformed desktop host event: {line}"))?;
+    let parsed: DesktopHostLine = serde_json::from_str(line)
+        .with_context(|| format!("malformed desktop host event: {line}"))?;
     if let Some(phase) = parsed.phase.as_deref() {
         match phase {
             "checking" => ctx.emit(UpdatePhase::Checking, None, "Checking release manifest"),
@@ -612,9 +612,7 @@ impl Restarter for SystemRestarter {
                     }
                     Err(e) => {
                         let msg = format!("{e:#}");
-                        tracing::error!(
-                            "update_apply: desktop host install handoff failed: {msg}"
-                        );
+                        tracing::error!("update_apply: desktop host install handoff failed: {msg}");
                         plan.rt
                             .publish(crate::UpdateProgress {
                                 phase: crate::UpdatePhase::Failed,

@@ -11,7 +11,11 @@ const GRID: &[u8] = include_bytes!("fixtures/grid-1100x700.heic");
 const ROTATED: &[u8] = include_bytes!("fixtures/rotated-48x64.heic");
 
 fn req(backend: Backend, mode: Mode) -> Request {
-    Request { backend, mode, ..Request::default() }
+    Request {
+        backend,
+        mode,
+        ..Request::default()
+    }
 }
 
 fn px(img: &image::RgbaImage, x: u32, y: u32) -> [u8; 4] {
@@ -22,7 +26,12 @@ fn px(img: &image::RgbaImage, x: u32, y: u32) -> [u8; 4] {
 #[cfg(all(feature = "heic-rust", target_vendor = "apple"))]
 fn mad(a: &image::RgbaImage, b: &image::RgbaImage) -> f64 {
     assert_eq!(a.dimensions(), b.dimensions());
-    let sum: u64 = a.as_raw().iter().zip(b.as_raw()).map(|(x, y)| u64::from(x.abs_diff(*y))).sum();
+    let sum: u64 = a
+        .as_raw()
+        .iter()
+        .zip(b.as_raw())
+        .map(|(x, y)| u64::from(x.abs_diff(*y)))
+        .sum();
     sum as f64 / a.as_raw().len() as f64
 }
 
@@ -86,11 +95,20 @@ fn auto_uses_imageio_first_on_apple() {
 
 #[test]
 fn pixel_limit_and_deadline_are_enforced() {
-    let mut r = Request { max_pixels: 1000, ..Request::default() };
-    assert!(matches!(photocodecs::decode(GRID, Kind::Heif, &r), Err(photocodecs::Error::TooLarge(_))));
+    let mut r = Request {
+        max_pixels: 1000,
+        ..Request::default()
+    };
+    assert!(matches!(
+        photocodecs::decode(GRID, Kind::Heif, &r),
+        Err(photocodecs::Error::TooLarge(_))
+    ));
     r.max_pixels = photocodecs::DEFAULT_MAX_PIXELS;
     r.deadline = Some(Instant::now() - Duration::from_millis(1));
-    assert!(matches!(photocodecs::decode(GRID, Kind::Heif, &r), Err(photocodecs::Error::Timeout)));
+    assert!(matches!(
+        photocodecs::decode(GRID, Kind::Heif, &r),
+        Err(photocodecs::Error::Timeout)
+    ));
 }
 
 #[test]
@@ -112,8 +130,21 @@ fn synthetic_dng_sniffs_and_inspects() {
         assert_eq!(v["dng_version"], "1.4.0.0");
         assert_eq!(v["bits_per_sample"], 16);
         let previews = v["previews"].as_array().unwrap();
-        assert!(previews.iter().any(|p| p["width"] == 320 && p["encoding"] == "jpeg"), "{previews:?}");
-        assert!(v["cfa"].as_str().unwrap_or("").to_ascii_uppercase().contains("RGGB"), "cfa {}", v["cfa"]);
+        assert!(
+            previews
+                .iter()
+                .any(|p| p["width"] == 320 && p["encoding"] == "jpeg"),
+            "{previews:?}"
+        );
+        assert!(
+            v["cfa"]
+                .as_str()
+                .unwrap_or("")
+                .to_ascii_uppercase()
+                .contains("RGGB"),
+            "cfa {}",
+            v["cfa"]
+        );
     }
 }
 
@@ -121,14 +152,27 @@ fn synthetic_dng_sniffs_and_inspects() {
 #[test]
 fn dng_preview_mode_returns_the_embedded_jpeg() {
     let f = common::dng(64, 48, Some((320, 240)), 1);
-    let pic = photocodecs::decode(&f, Kind::Raw(RawKind::Dng), &req(Backend::Auto, Mode::Preview)).unwrap();
+    let pic = photocodecs::decode(
+        &f,
+        Kind::Raw(RawKind::Dng),
+        &req(Backend::Auto, Mode::Preview),
+    )
+    .unwrap();
     assert_eq!(pic.decoder, "flashraw-preview");
     assert_eq!(pic.image.dimensions(), (320, 240));
     let (left, right) = (px(&pic.image, 5, 120), px(&pic.image, 314, 120));
-    assert!(right[0] > left[0] + 80, "red rises left→right: {left:?} {right:?}");
+    assert!(
+        right[0] > left[0] + 80,
+        "red rises left→right: {left:?} {right:?}"
+    );
     // The preview is honoured as given; with orientation 6 it comes back upright (portrait).
     let f6 = common::dng(64, 48, Some((320, 240)), 6);
-    let pic = photocodecs::decode(&f6, Kind::Raw(RawKind::Dng), &req(Backend::Auto, Mode::Preview)).unwrap();
+    let pic = photocodecs::decode(
+        &f6,
+        Kind::Raw(RawKind::Dng),
+        &req(Backend::Auto, Mode::Preview),
+    )
+    .unwrap();
     assert_eq!(pic.image.dimensions(), (240, 320));
 }
 
@@ -137,8 +181,16 @@ fn dng_preview_mode_returns_the_embedded_jpeg() {
 fn small_preview_is_skipped_for_a_develop_in_auto() {
     // A 64 px thumbnail does not cover a 1568 edge: auto develops the mosaic instead (pure Rust here).
     let f = common::dng(96, 64, Some((64, 48)), 1);
-    let pic = photocodecs::decode(&f, Kind::Raw(RawKind::Dng), &Request { max_edge: Some(1568), backend: Backend::Rust, ..Request::default() })
-        .unwrap();
+    let pic = photocodecs::decode(
+        &f,
+        Kind::Raw(RawKind::Dng),
+        &Request {
+            max_edge: Some(1568),
+            backend: Backend::Rust,
+            ..Request::default()
+        },
+    )
+    .unwrap();
     assert_eq!(pic.decoder, "flashraw");
     let (w, h) = pic.image.dimensions();
     assert!((88..=96).contains(&w) && (56..=64).contains(&h), "{w}x{h}");
@@ -148,7 +200,12 @@ fn small_preview_is_skipped_for_a_develop_in_auto() {
 #[test]
 fn flashraw_develops_the_mosaic_with_the_scene_gradients() {
     let f = common::dng(96, 64, None, 1);
-    let pic = photocodecs::decode(&f, Kind::Raw(RawKind::Dng), &req(Backend::Rust, Mode::Develop)).unwrap();
+    let pic = photocodecs::decode(
+        &f,
+        Kind::Raw(RawKind::Dng),
+        &req(Backend::Rust, Mode::Develop),
+    )
+    .unwrap();
     assert_eq!(pic.decoder, "flashraw");
     let (w, h) = pic.image.dimensions();
     let (l, r) = (px(&pic.image, 4, h / 2), px(&pic.image, w - 5, h / 2));
@@ -157,7 +214,12 @@ fn flashraw_develops_the_mosaic_with_the_scene_gradients() {
     assert!(b[2] > t[2] + 40, "blue rises top→bottom: {t:?} {b:?}");
     // Orientation 6 develops upright (portrait).
     let f6 = common::dng(96, 64, None, 6);
-    let pic6 = photocodecs::decode(&f6, Kind::Raw(RawKind::Dng), &req(Backend::Rust, Mode::Develop)).unwrap();
+    let pic6 = photocodecs::decode(
+        &f6,
+        Kind::Raw(RawKind::Dng),
+        &req(Backend::Rust, Mode::Develop),
+    )
+    .unwrap();
     assert_eq!(pic6.image.dimensions(), (h, w));
 }
 
@@ -166,7 +228,12 @@ fn exif_fields_of_a_dng_include_make() {
     let f = common::dng(64, 48, None, 1);
     let fields = photocodecs::exif_fields(&f, Kind::Raw(RawKind::Dng));
     if cfg!(feature = "raw-rust") {
-        assert!(fields.iter().any(|x| x.tag == "Make" && x.value.contains("Theuth")), "{fields:?}");
+        assert!(
+            fields
+                .iter()
+                .any(|x| x.tag == "Make" && x.value.contains("Theuth")),
+            "{fields:?}"
+        );
     }
 }
 
@@ -174,7 +241,9 @@ fn exif_fields_of_a_dng_include_make() {
 /// tests/fixtures/SOURCES.md): every file sniffs, inspects with a make, and decodes through every backend.
 #[test]
 fn sample_corpus_when_present() {
-    let Some(dir) = std::env::var_os("PHOTOCODECS_SAMPLES") else { return };
+    let Some(dir) = std::env::var_os("PHOTOCODECS_SAMPLES") else {
+        return;
+    };
     let mut failures = Vec::new();
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
@@ -184,10 +253,26 @@ fn sample_corpus_when_present() {
             continue;
         };
         let v = photocodecs::inspect(&bytes, kind);
-        let mut line = format!("{} [{}] {} {}", p.display(), kind.label(), v["make"], v["model"]);
-        for (b, m) in [(Backend::Auto, Mode::Auto), (Backend::Rust, Mode::Preview), (Backend::Rust, Mode::Develop), (Backend::Os, Mode::Develop)] {
+        let mut line = format!(
+            "{} [{}] {} {}",
+            p.display(),
+            kind.label(),
+            v["make"],
+            v["model"]
+        );
+        for (b, m) in [
+            (Backend::Auto, Mode::Auto),
+            (Backend::Rust, Mode::Preview),
+            (Backend::Rust, Mode::Develop),
+            (Backend::Os, Mode::Develop),
+        ] {
             let t = Instant::now();
-            let r = Request { backend: b, mode: m, max_edge: Some(1568), ..Request::default() };
+            let r = Request {
+                backend: b,
+                mode: m,
+                max_edge: Some(1568),
+                ..Request::default()
+            };
             match photocodecs::decode(&bytes, kind, &r) {
                 Ok(pic) => line.push_str(&format!(
                     " | {b:?}/{m:?} {} {}x{} {:?}",

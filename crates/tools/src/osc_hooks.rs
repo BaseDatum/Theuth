@@ -337,10 +337,7 @@ fn write_if_changed(path: &Path, content: &str) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("rc");
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("rc");
     let tmp = parent.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
     std::fs::write(&tmp, content)?;
     #[cfg(unix)]
@@ -709,7 +706,10 @@ mod tests {
             inv.args,
             vec!["--rcfile", "/tmp/theuth-data/terminals/rc/bash.rc"]
         );
-        assert_eq!(inv.extra_env, vec![("THEUTH_BASH_LOGIN".into(), "1".into())]);
+        assert_eq!(
+            inv.extra_env,
+            vec![("THEUTH_BASH_LOGIN".into(), "1".into())]
+        );
 
         // Combined `-li` strips `l` and preserves `-i`.
         let inv2 = wrap_shell_with_env(Path::new("/bin/bash"), &["-li".into()], rc, |_| None)
@@ -744,12 +744,9 @@ mod tests {
     fn osc_wrap_zsh_preserves_orig_zdotdir() {
         let rc = Path::new("/tmp/theuth-data/terminals/rc");
 
-        let inv = wrap_shell_with_env(
-            Path::new("/bin/zsh"),
-            &["-l".into()],
-            rc,
-            |k| (k == "ZDOTDIR").then(|| "/Users/alice/.config/zsh".into()),
-        )
+        let inv = wrap_shell_with_env(Path::new("/bin/zsh"), &["-l".into()], rc, |k| {
+            (k == "ZDOTDIR").then(|| "/Users/alice/.config/zsh".into())
+        })
         .expect("zsh wrapped");
         assert_eq!(inv.args, vec!["-l"]);
         assert_eq!(
@@ -778,7 +775,11 @@ mod tests {
         assert_eq!(inv.args, vec!["-l"]);
         assert_eq!(inv.extra_env.len(), 1);
         assert_eq!(inv.extra_env[0].0, "XDG_DATA_DIRS");
-        assert!(inv.extra_env[0].1.starts_with("/tmp/theuth-data/terminals/rc/fish"));
+        assert!(
+            inv.extra_env[0]
+                .1
+                .starts_with("/tmp/theuth-data/terminals/rc/fish")
+        );
         assert!(inv.extra_env[0].1.ends_with("/opt/custom/share:/usr/share"));
     }
 
@@ -895,7 +896,10 @@ mod tests {
             "output: {combined}"
         );
         assert!(combined.contains("GUARD=1"), "output: {combined}");
-        assert!(combined.contains("PROMPT_RAW=MYPROMPT> "), "output: {combined}");
+        assert!(
+            combined.contains("PROMPT_RAW=MYPROMPT> "),
+            "output: {combined}"
+        );
         assert_eq!(
             combined.matches("133;B").count(),
             1,
@@ -906,7 +910,10 @@ mod tests {
         assert!(combined.contains("\x1b]133;D;1\x07"), "output: {combined}");
         assert!(combined.contains("\x1b]7;file://"), "output: {combined}");
         // User dotfile is byte-for-byte untouched.
-        assert_eq!(std::fs::read_to_string(&user_zshrc).unwrap(), original_zshrc);
+        assert_eq!(
+            std::fs::read_to_string(&user_zshrc).unwrap(),
+            original_zshrc
+        );
 
         // With `THEUTH_OSC_INSTALLED=1` already set, hooks are NOT registered.
         let mut nested = std::process::Command::new(zsh);
@@ -927,7 +934,10 @@ mod tests {
         }
         let out2 = nested.output().expect("run nested zsh");
         let combined2 = String::from_utf8_lossy(&out2.stdout);
-        assert!(combined2.contains("LOADED=yes"), "nested output: {combined2}");
+        assert!(
+            combined2.contains("LOADED=yes"),
+            "nested output: {combined2}"
+        );
         assert!(combined2.contains("HOOKS=0"), "nested output: {combined2}");
     }
 
@@ -945,8 +955,7 @@ mod tests {
         let fake_home = dir.path().join("home");
         std::fs::create_dir_all(&fake_home).unwrap();
         let user_profile = fake_home.join(".bash_profile");
-        let original_profile =
-            "export USER_BASH_LOADED=yes\nexport HISTFILE=\"$HOME/.my_bash_hist\"\nPS1='MYBASH$ '\n";
+        let original_profile = "export USER_BASH_LOADED=yes\nexport HISTFILE=\"$HOME/.my_bash_hist\"\nPS1='MYBASH$ '\n";
         std::fs::write(&user_profile, original_profile).unwrap();
 
         let rc = ensure_rc_files(dir.path()).unwrap();
@@ -1014,7 +1023,13 @@ mod tests {
         }
         let out2 = nested.output().expect("run nested bash");
         let combined2 = String::from_utf8_lossy(&out2.stdout);
-        assert!(combined2.contains("LOADED=yes"), "nested output: {combined2}");
-        assert!(combined2.contains("HAS_FN=none"), "nested output: {combined2}");
+        assert!(
+            combined2.contains("LOADED=yes"),
+            "nested output: {combined2}"
+        );
+        assert!(
+            combined2.contains("HAS_FN=none"),
+            "nested output: {combined2}"
+        );
     }
 }

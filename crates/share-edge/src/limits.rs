@@ -37,9 +37,13 @@ pub fn month_bounds(now_ms: u64) -> (u64, u64) {
     };
     let first = t.date().replace_day(1).expect("day 1");
     let next = first
-        .checked_add(time::Duration::days(i64::from(first.month().length(first.year()))))
+        .checked_add(time::Duration::days(i64::from(
+            first.month().length(first.year()),
+        )))
         .expect("next month");
-    let ms_of = |d: time::Date| u64::try_from(d.midnight().assume_utc().unix_timestamp()).unwrap_or(0) * 1000;
+    let ms_of = |d: time::Date| {
+        u64::try_from(d.midnight().assume_utc().unix_timestamp()).unwrap_or(0) * 1000
+    };
     let (a, b) = (ms_of(first), ms_of(next));
     (a, b - a)
 }
@@ -124,7 +128,9 @@ pub fn tiers(net: &str, l: &Limits, asn: &AsnDb) -> Vec<Tier> {
 
 /// Whether network `net` falls in tier `t` (for counting rows that store only the network).
 pub fn in_tier(net: &str, t: &Tier, l: &Limits, asn: &AsnDb) -> bool {
-    tiers(net, l, asn).iter().any(|x| x.scope == t.scope && x.key == t.key)
+    tiers(net, l, asn)
+        .iter()
+        .any(|x| x.scope == t.scope && x.key == t.key)
 }
 
 /// Origin-ASN ranges from a local file (§9.4): iptoasn.com's TSV (`start end asn …`) or `cidr asn` lines;
@@ -145,7 +151,9 @@ fn ip_u128(ip: IpAddr) -> u128 {
 impl AsnDb {
     /// Load `path`; `None` = off.
     pub fn load(path: Option<&Path>) -> anyhow::Result<AsnDb> {
-        let Some(p) = path else { return Ok(AsnDb::default()) };
+        let Some(p) = path else {
+            return Ok(AsnDb::default());
+        };
         if !p.exists() {
             tracing::warn!(path = %p.display(), "limits.asn_db missing: ASN tier off");
             return Ok(AsnDb::default());
@@ -160,10 +168,11 @@ impl AsnDb {
         for line in text.lines() {
             let f: Vec<&str> = line.split_whitespace().collect();
             let parsed = match f.as_slice() {
-                [cidr, asn, ..] if cidr.contains('/') => cidr
-                    .parse::<crate::config::Cidr>()
-                    .ok()
-                    .and_then(|c| Some((c.range(), asn.trim_start_matches("AS").parse::<u32>().ok()?))),
+                [cidr, asn, ..] if cidr.contains('/') => {
+                    cidr.parse::<crate::config::Cidr>().ok().and_then(|c| {
+                        Some((c.range(), asn.trim_start_matches("AS").parse::<u32>().ok()?))
+                    })
+                }
                 [start, end, asn, ..] => (|| {
                     let s = ip_u128(start.parse().ok()?);
                     let e = ip_u128(end.parse().ok()?);
@@ -190,13 +199,24 @@ impl AsnDb {
     }
 }
 
-fn limited(code: ErrorCode, scope: LimitScope, limit: LimitKind, retry_ms: Option<u64>) -> ErrorBody {
+fn limited(
+    code: ErrorCode,
+    scope: LimitScope,
+    limit: LimitKind,
+    retry_ms: Option<u64>,
+) -> ErrorBody {
     let mut b = ErrorBody::limited(code, scope, limit);
     b.retry_after_s = retry_ms.map(|w| w.div_ceil(1000).max(1));
     b
 }
 
-fn counters(scope: &str, tiers: &[Tier], period: &'static str, start_ms: u64, base: u32) -> Vec<CounterCheck> {
+fn counters(
+    scope: &str,
+    tiers: &[Tier],
+    period: &'static str,
+    start_ms: u64,
+    base: u32,
+) -> Vec<CounterCheck> {
     tiers
         .iter()
         .map(|t| CounterCheck {
@@ -222,7 +242,11 @@ pub fn open_names_bucket(l: &Limits) -> BucketSpec {
 
 /// `hello` of a mesh the edge has not seen, admitted open (§9.4): meshes first seen per day per network tier,
 /// or, for a relay-only engine, the paced relayed-newcomer bucket and its day cap. Invited meshes skip it.
-pub async fn new_mesh(edge: &Edge, net: &str, now_ms: u64) -> anyhow::Result<Result<(), ErrorBody>> {
+pub async fn new_mesh(
+    edge: &Edge,
+    net: &str,
+    now_ms: u64,
+) -> anyhow::Result<Result<(), ErrorBody>> {
     let l = &edge.live().limits;
     if is_relayed(net) {
         let day = CounterCheck {
@@ -232,9 +256,19 @@ pub async fn new_mesh(edge: &Edge, net: &str, now_ms: u64) -> anyhow::Result<Res
             start_ms: day_start(now_ms),
             limit: u64::from(l.relayed_new_meshes_day),
         };
-        if edge.store.counters_check(std::slice::from_ref(&day), false).await?.is_err() {
+        if edge
+            .store
+            .counters_check(std::slice::from_ref(&day), false)
+            .await?
+            .is_err()
+        {
             let wait = day_start(now_ms) + DAY_MS - now_ms;
-            return Ok(Err(limited(ErrorCode::Paced, LimitScope::Relayed, LimitKind::Meshes, Some(wait))));
+            return Ok(Err(limited(
+                ErrorCode::Paced,
+                LimitScope::Relayed,
+                LimitKind::Meshes,
+                Some(wait),
+            )));
         }
         let bucket = BucketSpec {
             name: "relayed_new_meshes".into(),
@@ -243,24 +277,44 @@ pub async fn new_mesh(edge: &Edge, net: &str, now_ms: u64) -> anyhow::Result<Res
             refill_ms: l.relayed_every.as_millis() as f64,
         };
         if let Err((_, wait)) = edge.store.buckets_take(&[bucket], now_ms).await? {
-            return Ok(Err(limited(ErrorCode::Paced, LimitScope::Relayed, LimitKind::Meshes, Some(wait))));
+            return Ok(Err(limited(
+                ErrorCode::Paced,
+                LimitScope::Relayed,
+                LimitKind::Meshes,
+                Some(wait),
+            )));
         }
         edge.store.counters_add(&[day], 1).await?;
         return Ok(Ok(()));
     }
     let t = tiers(net, l, &edge.asn);
-    let checks = counters("meshes", &t, "day", day_start(now_ms), l.new_meshes_per_net_day);
+    let checks = counters(
+        "meshes",
+        &t,
+        "day",
+        day_start(now_ms),
+        l.new_meshes_per_net_day,
+    );
     Ok(match edge.store.counters_check(&checks, true).await? {
         Ok(()) => Ok(()),
         Err(i) => {
             let wait = day_start(now_ms) + DAY_MS - now_ms;
-            Err(limited(ErrorCode::NetworkQuota, t[i].scope, LimitKind::Meshes, Some(wait)))
+            Err(limited(
+                ErrorCode::NetworkQuota,
+                t[i].scope,
+                LimitKind::Meshes,
+                Some(wait),
+            ))
         }
     })
 }
 
 /// Tunnels attached per network tier (§9.4 `tunnels_per_net`), counted over the live tunnels: the refusal, if any.
-pub fn tunnels_refusal(edge: &Edge, net: &str, engine: &share_proto::PublicKey) -> Option<ErrorBody> {
+pub fn tunnels_refusal(
+    edge: &Edge,
+    net: &str,
+    engine: &share_proto::PublicKey,
+) -> Option<ErrorBody> {
     let l = &edge.live().limits;
     let mine = tiers(net, l, &edge.asn);
     let nets: Vec<String> = edge
@@ -272,7 +326,12 @@ pub fn tunnels_refusal(edge: &Edge, net: &str, engine: &share_proto::PublicKey) 
     for t in &mine {
         let n = nets.iter().filter(|n| in_tier(n, t, l, &edge.asn)).count() as u64;
         if n >= u64::from(l.tunnels_per_net) * t.factor {
-            return Some(limited(ErrorCode::NetworkQuota, t.scope, LimitKind::Tunnels, None));
+            return Some(limited(
+                ErrorCode::NetworkQuota,
+                t.scope,
+                LimitKind::Tunnels,
+                None,
+            ));
         }
     }
     None
@@ -289,7 +348,11 @@ pub fn lookup(edge: &Edge, net: &str, engine: &share_proto::PublicKey) -> Option
         let mut b = ErrorBody::new(ErrorCode::RateLimited);
         b.scope = Some(scope);
         let wait = nu.wait_time_from(DefaultClock::default().now());
-        b.retry_after_s = Some(u64::try_from(wait.as_millis().div_ceil(1000)).unwrap_or(u64::MAX).max(1));
+        b.retry_after_s = Some(
+            u64::try_from(wait.as_millis().div_ceil(1000))
+                .unwrap_or(u64::MAX)
+                .max(1),
+        );
         b
     };
     if let Err(nu) = edge.lookup_tunnel.check_key(engine) {
@@ -358,9 +421,17 @@ pub async fn new_name(
     if kind == NameKind::Reserved {
         let held = edge.store.open_reserved_nets(domain).await?;
         for tier in &t {
-            let n = held.iter().filter(|h| in_tier(h, tier, l, &edge.asn)).count() as u64;
+            let n = held
+                .iter()
+                .filter(|h| in_tier(h, tier, l, &edge.asn))
+                .count() as u64;
             if n >= u64::from(l.reserved_per_net) * tier.factor {
-                return Ok(Err(limited(ErrorCode::NetworkQuota, tier.scope, LimitKind::Reserved, None)));
+                return Ok(Err(limited(
+                    ErrorCode::NetworkQuota,
+                    tier.scope,
+                    LimitKind::Reserved,
+                    None,
+                )));
             }
         }
     }
@@ -383,12 +454,28 @@ pub async fn new_name(
         Ok(()) => Ok(Taken {
             open_name: Some(global),
         }),
-        Err((i, wait)) if i == t.len() => Err(limited(ErrorCode::Paced, LimitScope::Global, LimitKind::Names, Some(wait))),
-        Err((i, wait)) => Err(limited(ErrorCode::NetworkQuota, t[i].scope, LimitKind::Claims, Some(wait))),
+        Err((i, wait)) if i == t.len() => Err(limited(
+            ErrorCode::Paced,
+            LimitScope::Global,
+            LimitKind::Names,
+            Some(wait),
+        )),
+        Err((i, wait)) => Err(limited(
+            ErrorCode::NetworkQuota,
+            t[i].scope,
+            LimitKind::Claims,
+            Some(wait),
+        )),
     })
 }
 
-fn cert_counters(edge: &Edge, mesh: &str, invited: bool, net: &str, now_ms: u64) -> Vec<CounterCheck> {
+fn cert_counters(
+    edge: &Edge,
+    mesh: &str,
+    invited: bool,
+    net: &str,
+    now_ms: u64,
+) -> Vec<CounterCheck> {
     let l = &edge.live().limits;
     let mut v = vec![CounterCheck {
         scope: "certs:mesh".into(),
@@ -399,7 +486,13 @@ fn cert_counters(edge: &Edge, mesh: &str, invited: bool, net: &str, now_ms: u64)
     }];
     if !invited {
         // Invited meshes leave every per-network onboarding count (F-m9).
-        v.extend(counters("certs", &tiers(net, l, &edge.asn), "week", week_start(now_ms), l.certs_per_net_week));
+        v.extend(counters(
+            "certs",
+            &tiers(net, l, &edge.asn),
+            "week",
+            week_start(now_ms),
+            l.certs_per_net_week,
+        ));
     }
     v
 }
@@ -422,10 +515,20 @@ pub async fn cert_request(
     if let Err(i) = edge.store.counters_check(&checks, false).await? {
         let wait = week_start(now_ms) + WEEK_MS - now_ms;
         return Ok(Err(if i == 0 {
-            limited(ErrorCode::Quota, LimitScope::Mesh, LimitKind::Certs, Some(wait))
+            limited(
+                ErrorCode::Quota,
+                LimitScope::Mesh,
+                LimitKind::Certs,
+                Some(wait),
+            )
         } else {
             let t = tiers(net, l, &edge.asn);
-            limited(ErrorCode::NetworkQuota, t[i - 1].scope, LimitKind::Certs, Some(wait))
+            limited(
+                ErrorCode::NetworkQuota,
+                t[i - 1].scope,
+                LimitKind::Certs,
+                Some(wait),
+            )
         }));
     }
     if !invited {
@@ -435,7 +538,12 @@ pub async fn cert_request(
                 .filter(|j| j.class == "open" && in_tier(&j.net, &tier, l, &edge.asn))
                 .count() as u64;
             if n >= u64::from(l.queued_per_net) * tier.factor {
-                return Ok(Err(limited(ErrorCode::NetworkQuota, tier.scope, LimitKind::Queued, None)));
+                return Ok(Err(limited(
+                    ErrorCode::NetworkQuota,
+                    tier.scope,
+                    LimitKind::Queued,
+                    None,
+                )));
             }
         }
     }
@@ -443,7 +551,13 @@ pub async fn cert_request(
 }
 
 /// A job got a slot: count it against its mesh's and (open meshes) its network's weekly certificates.
-pub async fn count_slot(edge: &Edge, mesh: &str, invited: bool, net: &str, now_ms: u64) -> anyhow::Result<()> {
+pub async fn count_slot(
+    edge: &Edge,
+    mesh: &str,
+    invited: bool,
+    net: &str,
+    now_ms: u64,
+) -> anyhow::Result<()> {
     let c = cert_counters(edge, mesh, invited, net, now_ms);
     edge.store.counters_add(&c, 1).await
 }
@@ -455,9 +569,14 @@ mod tests {
     #[test]
     fn tiers_cover_v4_v6_and_asn() {
         let l = Limits::default();
-        let asn = AsnDb::parse("203.0.113.0\t203.0.113.255\t64500\tZZ\tTEST\n2001:db8::/32 64501\n10.0.0.0 10.255.255.255 0 None\n");
+        let asn = AsnDb::parse(
+            "203.0.113.0\t203.0.113.255\t64500\tZZ\tTEST\n2001:db8::/32 64501\n10.0.0.0 10.255.255.255 0 None\n",
+        );
         let t = tiers("203.0.113.7", &l, &asn);
-        let keys: Vec<_> = t.iter().map(|t| (t.scope, t.key.as_str(), t.factor)).collect();
+        let keys: Vec<_> = t
+            .iter()
+            .map(|t| (t.scope, t.key.as_str(), t.factor))
+            .collect();
         assert_eq!(
             keys,
             [
@@ -467,7 +586,10 @@ mod tests {
             ]
         );
         let t = tiers("2001:db8:aa:bb::", &l, &asn);
-        let keys: Vec<_> = t.iter().map(|t| (t.scope, t.key.as_str(), t.factor)).collect();
+        let keys: Vec<_> = t
+            .iter()
+            .map(|t| (t.scope, t.key.as_str(), t.factor))
+            .collect();
         assert_eq!(
             keys,
             [
@@ -480,7 +602,11 @@ mod tests {
         // ASN 0 is "not routed": no tier. A relay has no tiers at all.
         assert_eq!(tiers("10.1.2.3", &l, &asn).len(), 2);
         assert!(tiers("relay:https://r.example/", &l, &asn).is_empty());
-        assert!(AsnDb::default().lookup("203.0.113.7".parse().unwrap()).is_none());
+        assert!(
+            AsnDb::default()
+                .lookup("203.0.113.7".parse().unwrap())
+                .is_none()
+        );
     }
 
     #[test]

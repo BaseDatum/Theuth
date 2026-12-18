@@ -32,7 +32,14 @@ pub enum Op {
 
 impl Op {
     /// Every op, in display order.
-    pub const ALL: [Op; 6] = [Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff, Op::Edit];
+    pub const ALL: [Op; 6] = [
+        Op::Inspect,
+        Op::Query,
+        Op::Render,
+        Op::Convert,
+        Op::Diff,
+        Op::Edit,
+    ];
 
     /// The snake_case name (`"inspect"`, …).
     pub fn as_str(self) -> &'static str {
@@ -100,7 +107,13 @@ impl Ctx {
     pub fn out_path(&self, stem: &str, ext: &str) -> PathBuf {
         let mut clean: String = stem
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
         clean = clean.trim_matches('.').to_string();
         if clean.is_empty() {
@@ -109,8 +122,16 @@ impl Ctx {
         clean.truncate(96);
         let ext = ext.trim_start_matches('.');
         let name = |n: u32| {
-            let s = if n == 1 { clean.clone() } else { format!("{clean}-{n}") };
-            if ext.is_empty() { s } else { format!("{s}.{ext}") }
+            let s = if n == 1 {
+                clean.clone()
+            } else {
+                format!("{clean}-{n}")
+            };
+            if ext.is_empty() {
+                s
+            } else {
+                format!("{s}.{ext}")
+            }
         };
         let mut n = 1;
         loop {
@@ -124,7 +145,11 @@ impl Ctx {
 
     /// `Err(Timeout)` when past the deadline.
     pub fn check_deadline(&self) -> Result<(), FmtError> {
-        if Instant::now() >= self.deadline { Err(FmtError::Timeout) } else { Ok(()) }
+        if Instant::now() >= self.deadline {
+            Err(FmtError::Timeout)
+        } else {
+            Ok(())
+        }
     }
 
     /// Cap `s` to `max_text` bytes on a char boundary; returns whether it was cut.
@@ -178,9 +203,18 @@ impl Output {
     /// An output with the kind and mime guessed from the extension.
     pub fn file(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         let (kind, mime) = kind_mime(&ext);
-        Self { path, kind, mime: mime.into(), role: None }
+        Self {
+            path,
+            kind,
+            mime: mime.into(),
+            role: None,
+        }
     }
 
     /// Set the role.
@@ -244,12 +278,20 @@ pub struct TextUnit {
 impl TextUnit {
     /// A unit whose lines are numbered within `loc` (a page, a slide, a message).
     pub fn lines(loc: impl Into<String>, text: impl Into<String>) -> Self {
-        Self { loc: Some(loc.into()), text: text.into(), numbered: true }
+        Self {
+            loc: Some(loc.into()),
+            text: text.into(),
+            numbered: true,
+        }
     }
 
     /// A one-value unit reported at `loc` (a cell, a row, a cue).
     pub fn at(loc: impl Into<String>, text: impl Into<String>) -> Self {
-        Self { loc: Some(loc.into()), text: text.into(), numbered: false }
+        Self {
+            loc: Some(loc.into()),
+            text: text.into(),
+            numbered: false,
+        }
     }
 }
 
@@ -329,7 +371,11 @@ pub trait Format: Send + Sync + 'static {
 /// Where `edit` writes for `input`: `args.out` if given, the input itself when `args.in_place == true`, else
 /// `<stem>.edited.<ext>` next to the input.
 pub fn edit_target(input: &Path, args: &Value) -> PathBuf {
-    if let Some(out) = args.get("out").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+    if let Some(out) = args
+        .get("out")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
         return PathBuf::from(out);
     }
     if args.get("in_place").and_then(Value::as_bool) == Some(true) {
@@ -345,7 +391,10 @@ pub fn edit_target(input: &Path, args: &Value) -> PathBuf {
 
 /// The lowercase extension of `path` (no dot), or "".
 pub fn ext_of(path: &Path) -> String {
-    path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
+    path.extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
 }
 
 /// Bytes of a file head handed to `Format::sniff`.
@@ -369,7 +418,9 @@ pub struct Registry {
 impl Registry {
     /// An empty registry.
     pub fn new() -> Self {
-        Self { formats: Vec::new() }
+        Self {
+            formats: Vec::new(),
+        }
     }
 
     /// Register a format; a later format with the same id replaces the earlier one.
@@ -382,7 +433,10 @@ impl Registry {
     /// The format with this id (case-insensitive).
     pub fn get(&self, id: &str) -> Option<&dyn Format> {
         let id = id.trim().to_ascii_lowercase();
-        self.formats.iter().find(|f| f.info().id == id).map(|f| f.as_ref())
+        self.formats
+            .iter()
+            .find(|f| f.info().id == id)
+            .map(|f| f.as_ref())
     }
 
     /// The format of `path`: every format sniffs the first 8 KiB; a format scoring 0 is out; an extension match adds
@@ -390,9 +444,15 @@ impl Registry {
     /// with an empty head, so formats recognise it from the path alone.
     pub fn detect(&self, path: &Path) -> Result<&dyn Format, FmtError> {
         if self.formats.is_empty() {
-            return Err(FmtError::Unsupported("no file formats are registered in this build".into()));
+            return Err(FmtError::Unsupported(
+                "no file formats are registered in this build".into(),
+            ));
         }
-        let head = if path.is_dir() { Vec::new() } else { read_head(path)? };
+        let head = if path.is_dir() {
+            Vec::new()
+        } else {
+            read_head(path)?
+        };
         let ext = ext_of(path);
         let mut best: Option<(u32, &dyn Format)> = None;
         for f in &self.formats {
@@ -400,7 +460,12 @@ impl Registry {
             if s == 0 {
                 continue;
             }
-            let score = u32::from(s.min(100)) + if f.info().extensions.contains(&ext.as_str()) { 30 } else { 0 };
+            let score = u32::from(s.min(100))
+                + if f.info().extensions.contains(&ext.as_str()) {
+                    30
+                } else {
+                    0
+                };
             if best.is_none_or(|(b, _)| score > b) {
                 best = Some((score, f.as_ref()));
             }
@@ -457,7 +522,10 @@ mod tests {
             if head.starts_with(b"DUM") { 90 } else { 0 }
         }
         fn inspect(&self, _c: &Ctx, path: &Path, _a: &Value) -> Result<OpResult, FmtError> {
-            Ok(OpResult { summary: serde_json::json!({"len": std::fs::metadata(path)?.len()}), ..Default::default() })
+            Ok(OpResult {
+                summary: serde_json::json!({"len": std::fs::metadata(path)?.len()}),
+                ..Default::default()
+            })
         }
     }
 
@@ -502,9 +570,16 @@ mod tests {
         assert_eq!(reg.detect(&q).unwrap().info().id, "other");
 
         let ctx = Ctx::new(dir.path().join("out"), Duration::from_secs(5)).unwrap();
-        let r = reg.get("dummy").unwrap().inspect(&ctx, &p, &Value::Null).unwrap();
+        let r = reg
+            .get("dummy")
+            .unwrap()
+            .inspect(&ctx, &p, &Value::Null)
+            .unwrap();
         assert_eq!(r.summary["len"], 5);
-        assert!(matches!(reg.get("dummy").unwrap().render(&ctx, &p, &Value::Null), Err(FmtError::Unsupported(_))));
+        assert!(matches!(
+            reg.get("dummy").unwrap().render(&ctx, &p, &Value::Null),
+            Err(FmtError::Unsupported(_))
+        ));
 
         let a = ctx.out_path("x y", "png");
         std::fs::write(&a, b"").unwrap();
@@ -512,7 +587,10 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(a.file_name().unwrap(), "x_y.png");
 
-        assert_eq!(edit_target(Path::new("/d/m.ifc"), &Value::Null), PathBuf::from("/d/m.edited.ifc"));
+        assert_eq!(
+            edit_target(Path::new("/d/m.ifc"), &Value::Null),
+            PathBuf::from("/d/m.edited.ifc")
+        );
     }
 
     struct DirFmt;
@@ -530,7 +608,11 @@ mod tests {
             &DIRFMT
         }
         fn sniff(&self, p: &Path, head: &[u8]) -> u8 {
-            if head.is_empty() && p.join("meta.json").is_file() { 80 } else { 0 }
+            if head.is_empty() && p.join("meta.json").is_file() {
+                80
+            } else {
+                0
+            }
         }
         fn inspect(&self, _c: &Ctx, _p: &Path, _a: &Value) -> Result<OpResult, FmtError> {
             Ok(OpResult::default())

@@ -21,14 +21,14 @@ pub mod input;
 pub mod native;
 mod png;
 pub mod pointer;
+/// Screens RPC server and client traits.
+pub mod rpc;
 pub mod screen;
 pub mod show_desktop;
 pub mod show_window;
 pub mod tools;
 pub mod window_hub;
 mod worker;
-/// Screens RPC server and client traits.
-pub mod rpc;
 pub use rpc::rpc_module;
 pub use show_desktop::{DisplayArg, ShowDesktopArgs};
 pub use show_window::{ComputerWindowEvent, DesktopViewingEvent, ShowWindowArgs};
@@ -59,7 +59,9 @@ pub const COMPUTER_ACTOR: &str = "computer";
 pub const NATIVE_APPS_SKILL: &str = include_str!("../native-apps.md");
 
 /// Policy governing remote owner access to live native window panes (design 240 §3.3).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum RemoteWindowPolicy {
@@ -73,7 +75,9 @@ pub enum RemoteWindowPolicy {
 }
 
 /// Windows Virtual-Display-Driver opt-in policy (design 240 §3.3).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "lowercase")]
 pub enum WindowsVddMode {
@@ -314,11 +318,7 @@ impl Message<ScreenContext> for Computer {
 impl Message<GetWindowHub> for Computer {
     type Reply = WindowHubHandle;
 
-    async fn handle(
-        &mut self,
-        _: GetWindowHub,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, _: GetWindowHub, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         WindowHubHandle(Arc::clone(&self.ctx.window_hub))
     }
 }

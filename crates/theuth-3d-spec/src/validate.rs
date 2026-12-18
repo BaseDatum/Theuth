@@ -81,7 +81,10 @@ pub fn validate_with_opts(scene: &Scene3d, opts: ValidateOpts) -> Result<(), Spe
     if scene.v != SCENE_VERSION {
         return Err(SpecError::new(
             "/v",
-            format!("unsupported scene version {} (expected {SCENE_VERSION})", scene.v),
+            format!(
+                "unsupported scene version {} (expected {SCENE_VERSION})",
+                scene.v
+            ),
         ));
     }
 
@@ -114,12 +117,18 @@ pub fn validate_with_opts(scene: &Scene3d, opts: ValidateOpts) -> Result<(), Spe
     }
 
     if scene.layers.is_empty() {
-        return Err(SpecError::new("/layers", "scene must have at least 1 layer"));
+        return Err(SpecError::new(
+            "/layers",
+            "scene must have at least 1 layer",
+        ));
     }
     if scene.layers.len() > MAX_LAYERS {
         return Err(SpecError::new(
             "/layers",
-            format!("{} layers exceeds MAX_LAYERS ({MAX_LAYERS})", scene.layers.len()),
+            format!(
+                "{} layers exceeds MAX_LAYERS ({MAX_LAYERS})",
+                scene.layers.len()
+            ),
         ));
     }
 
@@ -223,7 +232,10 @@ fn validate_points(l: &PointsLayer, base: &str) -> Result<(), SpecError> {
     if l.points.len() > MAX_POINTS {
         return Err(SpecError::new(
             format!("{base}/points"),
-            format!("{} points exceeds MAX_POINTS ({MAX_POINTS})", l.points.len()),
+            format!(
+                "{} points exceeds MAX_POINTS ({MAX_POINTS})",
+                l.points.len()
+            ),
         ));
     }
     for (i, p) in l.points.iter().enumerate() {
@@ -512,9 +524,8 @@ fn validate_color(color: &Color, at: &str) -> Result<(), SpecError> {
 
 fn validate_hex(s: &str, at: &str) -> Result<(), SpecError> {
     let bytes = s.as_bytes();
-    let valid = bytes.len() == 7
-        && bytes[0] == b'#'
-        && bytes[1..].iter().all(u8::is_ascii_hexdigit);
+    let valid =
+        bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit);
     if !valid {
         return Err(SpecError::new(
             at,
@@ -551,7 +562,7 @@ fn validate_optional_label(label: &Option<String>, at: &str) -> Result<(), SpecE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::{GraphEdge, GraphNode, Grid, ValueField, Ramp};
+    use crate::scene::{GraphEdge, GraphNode, Grid, Ramp, ValueField};
 
     fn base_camera() -> Camera {
         Camera {
@@ -653,7 +664,10 @@ mod tests {
             }],
         })];
         assert!(validate(&s).is_ok());
-        assert_eq!(validate_for_png(&s).unwrap_err().at, "/layers/0/nodes/0/pos");
+        assert_eq!(
+            validate_for_png(&s).unwrap_err().at,
+            "/layers/0/nodes/0/pos"
+        );
     }
 
     #[test]

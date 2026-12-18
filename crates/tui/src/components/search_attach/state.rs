@@ -454,11 +454,7 @@ pub fn terminal_provenance(h: &TerminalSearchHit) -> String {
 
 /// Second row `(candidate label, snippet, ranges)` for a [`TerminalSearchHit`] (234).
 pub fn terminal_snippet(h: &TerminalSearchHit) -> (&'static str, &str, &[MatchRange]) {
-    let label = if h.command_seq.is_some() {
-        "cmd: "
-    } else {
-        ""
-    };
+    let label = if h.command_seq.is_some() { "cmd: " } else { "" };
     (label, h.snippet.as_str(), h.ranges.as_slice())
 }
 
@@ -1777,7 +1773,13 @@ impl State {
         match self.rows.get(row)? {
             Row::Hit(g, i) => Some(self.groups.get(*g)?.hits.get(*i)?.key()),
             Row::Terminal(g, i) => Some(Key::Terminal(
-                self.groups.get(*g)?.terminals.get(*i)?.id.as_str().to_owned(),
+                self.groups
+                    .get(*g)?
+                    .terminals
+                    .get(*i)?
+                    .id
+                    .as_str()
+                    .to_owned(),
             )),
             Row::More(g) => Some(Key::More(self.groups.get(*g)?.category)),
             Row::Recent(i) => Some(Key::Recent(self.recent.as_ref()?.get(*i)?.id)),
@@ -2863,9 +2865,15 @@ mod tests {
         let preview = s.previews.last().unwrap();
         assert!(preview.title().contains("cargo test -p tui"));
         let rows = preview.rows(80).expect("terminal preview has wrapped rows");
-        assert!(rows.iter().any(|r| r.contains("theuth://terminals/01JFK7A000000000000000000B")));
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("theuth://terminals/01JFK7A000000000000000000B"))
+        );
         assert!(rows.iter().any(|r| r.contains("owner-only")));
-        assert!(rows.iter().any(|r| r.contains("test result: ok. 14 passed")));
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("test result: ok. 14 passed"))
+        );
 
         // Render both the preview and result list via `ui::search_box` without panicking.
         let _preview_view = super::super::ui::search_box(&s, false, None, 100, 20);

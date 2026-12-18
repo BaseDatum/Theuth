@@ -37,11 +37,17 @@ impl Drill {
 
 pub fn looks_like(head: &str) -> bool {
     let h = head.trim_start();
-    h.starts_with("M48") || h.starts_with(";") && h.contains("M48") || (h.contains("\nM48") || h.contains("\r\nM48"))
+    h.starts_with("M48")
+        || h.starts_with(";") && h.contains("M48")
+        || (h.contains("\nM48") || h.contains("\r\nM48"))
 }
 
 pub fn parse(src: &str) -> Result<Drill, FmtError> {
-    let mut d = Drill { units: "inch".into(), zeros: "LZ".into(), ..Default::default() };
+    let mut d = Drill {
+        units: "inch".into(),
+        zeros: "LZ".into(),
+        ..Default::default()
+    };
     let mut metric = false;
     let mut lz = true; // leading zeros kept → trailing suppressed
     let mut int_digits = 2u32;
@@ -151,12 +157,23 @@ pub fn parse(src: &str) -> Result<Drill, FmtError> {
         // Tool definition (header) or selection (body).
         if let Some(t) = up.strip_prefix('T') {
             let digits: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
-            let Ok(n) = digits.parse::<u32>() else { continue };
+            let Ok(n) = digits.parse::<u32>() else {
+                continue;
+            };
             let rest = &t[digits.len()..];
             if let Some(ci) = rest.find('C') {
-                let num: String = rest[ci + 1..].chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+                let num: String = rest[ci + 1..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '.')
+                    .collect();
                 if let Ok(dia) = num.parse::<f64>() {
-                    d.tools.insert(n, Tool { diameter_mm: dia * k, function: pending_fn.take() });
+                    d.tools.insert(
+                        n,
+                        Tool {
+                            diameter_mm: dia * k,
+                            function: pending_fn.take(),
+                        },
+                    );
                 }
             }
             tool = n;
@@ -187,11 +204,17 @@ pub fn parse(src: &str) -> Result<Drill, FmtError> {
                 if c == 'X' || c == 'Y' {
                     let st = i + 1;
                     let mut e = st;
-                    while e < b.len() && (b[e].is_ascii_digit() || b[e] == b'.' || b[e] == b'-' || b[e] == b'+') {
+                    while e < b.len()
+                        && (b[e].is_ascii_digit() || b[e] == b'.' || b[e] == b'-' || b[e] == b'+')
+                    {
                         e += 1;
                     }
                     let v = num(&s[st..e], lz, int_digits, dec_digits) * k;
-                    if c == 'X' { x = Some(v) } else { y = Some(v) }
+                    if c == 'X' {
+                        x = Some(v)
+                    } else {
+                        y = Some(v)
+                    }
                     i = e;
                 } else {
                     i += 1;
@@ -235,7 +258,8 @@ pub fn parse(src: &str) -> Result<Drill, FmtError> {
             continue;
         }
         if up.starts_with("G02") || up.starts_with("G03") {
-            d.warnings.push("routed arcs (G02/G03) drawn as straight slots".into());
+            d.warnings
+                .push("routed arcs (G02/G03) drawn as straight slots".into());
             let p = parse_xy(&up[up.find(['X', 'Y']).unwrap_or(up.len())..], pos);
             if route_down {
                 d.slots.push((tool, pos, p));
@@ -244,9 +268,15 @@ pub fn parse(src: &str) -> Result<Drill, FmtError> {
         }
     }
     if !seen_m48 && d.tools.is_empty() {
-        return Err(FmtError::Parse("not an Excellon file (no M48 header or tool table)".into()));
+        return Err(FmtError::Parse(
+            "not an Excellon file (no M48 header or tool table)".into(),
+        ));
     }
-    d.zeros = if lz { "LZ (leading kept)".into() } else { "TZ (trailing kept)".into() };
+    d.zeros = if lz {
+        "LZ (leading kept)".into()
+    } else {
+        "TZ (trailing kept)".into()
+    };
     d.warnings.dedup();
     let mut bb = BBox::empty();
     for (t, x, y) in &d.holes {
@@ -279,17 +309,26 @@ fn num(s: &str, lz: bool, int_digits: u32, dec_digits: u32) -> f64 {
     } else {
         digits.parse::<f64>().unwrap_or(0.0) / 10f64.powi(dec_digits as i32)
     };
-    if neg { -v } else { v }
+    if neg {
+        -v
+    } else {
+        v
+    }
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn implicit_and_slots() {
-        let src = "M48\nINCH,LZ\nT1C0.0280\nT2C0.040\n%\nT1\nX01Y02\nX-005Y0125\nT2\nX0Y0G85X01Y0\nM30\n";
+        let src =
+            "M48\nINCH,LZ\nT1C0.0280\nT2C0.040\n%\nT1\nX01Y02\nX-005Y0125\nT2\nX0Y0G85X01Y0\nM30\n";
         let d = super::parse(src).unwrap();
         assert_eq!(d.holes.len(), 2);
-        assert!((d.holes[0].1 - 25.4).abs() < 1e-9 && (d.holes[0].2 - 50.8).abs() < 1e-9, "{:?}", d.holes);
+        assert!(
+            (d.holes[0].1 - 25.4).abs() < 1e-9 && (d.holes[0].2 - 50.8).abs() < 1e-9,
+            "{:?}",
+            d.holes
+        );
         assert!((d.holes[1].1 + 12.7).abs() < 1e-9, "{:?}", d.holes);
         assert_eq!(d.slots.len(), 1);
         assert!((d.diameter(2) - 1.016).abs() < 1e-9);

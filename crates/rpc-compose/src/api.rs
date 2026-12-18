@@ -1,40 +1,40 @@
 //! Cross-plugin wire methods, contracts and typed clients.
 
-use std::collections::HashSet;
-use std::sync::Arc;
+use crate::search::SearchResponse;
+use crate::{search, topics};
 use ::search::SearchCategory;
-use wire::RuntimeWire as _;
+use agent::rpc_document::doc_forward;
 use agent::rpc_sessions::AgentSessionsApiServer;
+use agent::rpc_support::RpcServerExt;
 use agent::{Agents, PrivateTrees};
+use app::rpc_support::apps;
+use contracts::{admitted, wanted};
+use document::rpc_support::{doc_send, documents};
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, SubscriptionResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::server::{PendingSubscriptionSink, SubscriptionMessage};
 use jsonrpsee::types::ErrorObjectOwned;
 use knowledge::Get;
+use knowledge::rpc_support::knowledge;
 use link::LinkConfig;
+use roster::rpc_support::{attention_actor, mask_alerts, roster_actor};
+use rpc_core::failed;
+use rpc_core::{ASK_FAILED, Backlog, Next, PrivateMap, Server, Stream, ask, is_delta, peer, send};
 use runtime::SessionId;
+use schedule::rpc_support::schedule;
 use serde::Serialize;
+use std::collections::HashSet;
+use std::sync::Arc;
 use tokio::sync::broadcast;
 use tokio::time::Instant;
 use tools::{GetApprovals, GetPtyIdle, ToolRegistry};
-use crate::search::SearchResponse;
-use rpc_core::{is_delta, Stream, Backlog, Next, ask, send, peer, ASK_FAILED, Server, PrivateMap};
-use roster::rpc_support::{roster_actor, attention_actor, mask_alerts};
-use schedule::rpc_support::schedule;
-use wire::{WireFrame, EventPolicy};
-use app::rpc_support::apps;
-use agent::rpc_document::doc_forward;
-use document::rpc_support::{doc_send, documents};
-use knowledge::rpc_support::knowledge;
-use contracts::{admitted, wanted};
-use crate::{search, topics};
-use agent::rpc_support::RpcServerExt;
+use wire::RuntimeWire as _;
 use wire::WireEvent as _;
-use rpc_core::failed;
+use wire::{EventPolicy, WireFrame};
 
 mod contracts;
-pub use contracts::{Info, PendingPrompts, StreamControl, Lagged, ConfigFlagKey, ConfigFlag};
+pub use contracts::{ConfigFlag, ConfigFlagKey, Info, Lagged, PendingPrompts, StreamControl};
 
 /// All owner client traits for typed methods on any jsonrpsee client.
 pub mod clients;
@@ -336,7 +336,15 @@ impl CompositionApiServer for Server {
         session: Option<SessionId>,
         descendants: Option<bool>,
     ) -> SubscriptionResult {
-        subscribe(self, pending, ext, session, descendants, EventSink::Topics(topics)).await
+        subscribe(
+            self,
+            pending,
+            ext,
+            session,
+            descendants,
+            EventSink::Topics(topics),
+        )
+        .await
     }
 
     async fn set_event_focus(&self, ext: &Extensions, sessions: Vec<SessionId>) -> RpcResult<()> {
@@ -434,188 +442,197 @@ async fn peek_threshold(rt: &runtime::Runtime) -> f32 {
 }
 
 async fn subscribe(
-        server: &Server,
-        pending: PendingSubscriptionSink,
-        ext: &Extensions,
-        session: Option<SessionId>,
-        descendants: Option<bool>,
-        mode: EventSink,
-    ) -> SubscriptionResult {
-        // Subscribe before the snapshot and before accept so nothing published
-        // in between is missed; a child in both the snapshot and the feed is
-        // inserted twice, harmlessly.
-        let mut rx = server.events.subscribe();
-        let external = server.rt.wire_external_stream();
-        // Admission first; a refusal is answered as the call's error (the
-        // peer gate's `-32002`), not jsonrpsee's anonymous internal error.
-        let admit = async {
-            let peer = peer(ext)?.id();
-            // Private trees opened elsewhere (another process's server, before
-            // this map existed) become known here; the filter fails closed on
-            // every member for everyone but its owner (51 §4.2).
-            if let Ok(trees) = ask::<Agents, _>(agent::AGENT_ACTOR, PrivateTrees).await {
-                server.private.write().extend(
-                    trees
-                        .into_iter()
-                        .map(|(member, root, owner)| (member, (root, owner))),
-                );
+    server: &Server,
+    pending: PendingSubscriptionSink,
+    ext: &Extensions,
+    session: Option<SessionId>,
+    descendants: Option<bool>,
+    mode: EventSink,
+) -> SubscriptionResult {
+    // Subscribe before the snapshot and before accept so nothing published
+    // in between is missed; a child in both the snapshot and the feed is
+    // inserted twice, harmlessly.
+    let mut rx = server.events.subscribe();
+    let external = server.rt.wire_external_stream();
+    // Admission first; a refusal is answered as the call's error (the
+    // peer gate's `-32002`), not jsonrpsee's anonymous internal error.
+    let admit = async {
+        let peer = peer(ext)?.id();
+        // Private trees opened elsewhere (another process's server, before
+        // this map existed) become known here; the filter fails closed on
+        // every member for everyone but its owner (51 §4.2).
+        if let Ok(trees) = ask::<Agents, _>(agent::AGENT_ACTOR, PrivateTrees).await {
+            server.private.write().extend(
+                trees
+                    .into_iter()
+                    .map(|(member, root, owner)| (member, (root, owner))),
+            );
+        }
+        let tree: Option<HashSet<String>> = match (session, descendants) {
+            (Some(root), Some(true)) => {
+                let mut set: HashSet<String> = server
+                    .list_agents(ext, root)
+                    .await?
+                    .into_iter()
+                    .map(|a| a.id.to_string())
+                    .collect();
+                set.insert(root.to_string());
+                Some(set)
             }
-            let tree: Option<HashSet<String>> = match (session, descendants) {
-                (Some(root), Some(true)) => {
-                    let mut set: HashSet<String> = server
-                        .list_agents(ext, root)
-                        .await?
-                        .into_iter()
-                        .map(|a| a.id.to_string())
-                        .collect();
-                    set.insert(root.to_string());
-                    Some(set)
-                }
-                (Some(root), _) => {
-                    // 183 §5.6: a chat just created elsewhere streams through the
-                    // follow guard below (by id until its row lands).
-                    server.authorize_fwd(ext, root).await?;
-                    None
-                }
-                _ => None,
-            };
-            RpcResult::Ok((peer, tree))
-        };
-        let (peer, mut tree) = match admit.await {
-            Ok(v) => v,
-            Err(e) => {
-                pending.reject(e).await;
-                return Ok(());
+            (Some(root), _) => {
+                // 183 §5.6: a chat just created elsewhere streams through the
+                // follow guard below (by id until its row lands).
+                server.authorize_fwd(ext, root).await?;
+                None
             }
+            _ => None,
         };
-        let sink = pending.accept().await?;
-        // 68 §5: a session owned elsewhere streams its live events here while
-        // this subscription lives (the guard drops with the task).
-        let follow = session.and_then(sessionsync::events::follow);
-        let session = session.map(|s| s.to_string());
-        let private = server.private.clone();
-        // The snapshot goes first, always (empty too): the client replaces its
-        // pending set with it, so a card whose `*Resolved` was missed in a
-        // relay gap is dropped and one whose `*Requested` was missed appears.
-        let snapshot = mode.snapshot(peer, &private, session.as_deref(), tree.as_mut()).await;
-        if let Ok(message) = mode.control(&snapshot)
-            && sink.send(message).await.is_err()
-        {
+        RpcResult::Ok((peer, tree))
+    };
+    let (peer, mut tree) = match admit.await {
+        Ok(v) => v,
+        Err(e) => {
+            pending.reject(e).await;
             return Ok(());
         }
-        // 126 §4.4: the chips and countdowns of pending cards follow the snapshot.
-        topics::republish().await;
-        // 129 §3.1: the ring is read by one task and the sink written by
-        // another, joined by `Stream`: a client that stops reading never makes
-        // `rx.recv()` fall behind; what waits merges (deltas) or queues
-        // (`BACKLOG`, counted into `Lagged` on overflow).
-        let state = Arc::new(parking_lot::Mutex::new(Stream {
-            backlog: Backlog::default(),
-            tree,
-            closed: false,
-        }));
-        let notify = Arc::new(tokio::sync::Notify::new());
-        let focus = server.focus.clone();
-        let read = {
-            let (state, notify, session, private) = (
-                state.clone(),
-                notify.clone(),
-                session.clone(),
-                private.clone(),
-            );
-            let mode = mode.clone();
-            async move {
-                loop {
-                    match rx.recv().await {
-                        Ok(ev) => {
-                            // Enrollment precedes topic selection, including excluded families.
-                            let pass = wanted(&ev.policy, session.as_deref(), state.lock().tree.as_mut());
-                            let allowed = admitted(&ev.policy, peer, &private);
-                            if !pass || !allowed || !mode.selected(&ev) {
+    };
+    let sink = pending.accept().await?;
+    // 68 §5: a session owned elsewhere streams its live events here while
+    // this subscription lives (the guard drops with the task).
+    let follow = session.and_then(sessionsync::events::follow);
+    let session = session.map(|s| s.to_string());
+    let private = server.private.clone();
+    // The snapshot goes first, always (empty too): the client replaces its
+    // pending set with it, so a card whose `*Resolved` was missed in a
+    // relay gap is dropped and one whose `*Requested` was missed appears.
+    let snapshot = mode
+        .snapshot(peer, &private, session.as_deref(), tree.as_mut())
+        .await;
+    if let Ok(message) = mode.control(&snapshot)
+        && sink.send(message).await.is_err()
+    {
+        return Ok(());
+    }
+    // 126 §4.4: the chips and countdowns of pending cards follow the snapshot.
+    topics::republish().await;
+    // 129 §3.1: the ring is read by one task and the sink written by
+    // another, joined by `Stream`: a client that stops reading never makes
+    // `rx.recv()` fall behind; what waits merges (deltas) or queues
+    // (`BACKLOG`, counted into `Lagged` on overflow).
+    let state = Arc::new(parking_lot::Mutex::new(Stream {
+        backlog: Backlog::default(),
+        tree,
+        closed: false,
+    }));
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let focus = server.focus.clone();
+    let read = {
+        let (state, notify, session, private) = (
+            state.clone(),
+            notify.clone(),
+            session.clone(),
+            private.clone(),
+        );
+        let mode = mode.clone();
+        async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        // Enrollment precedes topic selection, including excluded families.
+                        let pass =
+                            wanted(&ev.policy, session.as_deref(), state.lock().tree.as_mut());
+                        let allowed = admitted(&ev.policy, peer, &private);
+                        if !pass || !allowed || !mode.selected(&ev) {
+                            continue;
+                        }
+                        if is_delta(&ev) {
+                            let focus = focus.read().get(&peer).cloned();
+                            if let Some(set) = focus
+                                && !ev
+                                    .policy
+                                    .session
+                                    .as_deref()
+                                    .is_some_and(|s| set.contains(s))
+                            {
                                 continue;
                             }
-                            if is_delta(&ev) {
-                                let focus = focus.read().get(&peer).cloned();
-                                if let Some(set) = focus
-                                    && !ev.policy.session.as_deref()
-                                        .is_some_and(|s| set.contains(s))
-                                {
-                                    continue;
-                                }
-                            }
-                            let now = Instant::now();
-                            state.lock().backlog.push(ev, now);
                         }
-                        Err(broadcast::error::RecvError::Lagged(n)) => {
-                            state.lock().backlog.lost += n
-                        }
-                        Err(broadcast::error::RecvError::Closed) => {
-                            state.lock().closed = true;
-                            notify.notify_one();
-                            return;
-                        }
+                        let now = Instant::now();
+                        state.lock().backlog.push(ev, now);
                     }
-                    notify.notify_one();
+                    Err(broadcast::error::RecvError::Lagged(n)) => state.lock().backlog.lost += n,
+                    Err(broadcast::error::RecvError::Closed) => {
+                        state.lock().closed = true;
+                        notify.notify_one();
+                        return;
+                    }
                 }
+                notify.notify_one();
             }
-        };
-        let frame_cache = server.rt.extension(FrameJsonCache::new);
-        let write = async move {
-            loop {
-                let now = Instant::now();
-                let next = state.lock().backlog.next(now);
-                match next {
-                    Next::Frame(ev) => {
-                        if let Ok(message) = frame_cache.frame(&mode, &ev)
-                            && sink.send(message).await.is_err()
-                        {
-                            return;
-                        }
+        }
+    };
+    let frame_cache = server.rt.extension(FrameJsonCache::new);
+    let write = async move {
+        loop {
+            let now = Instant::now();
+            let next = state.lock().backlog.next(now);
+            match next {
+                Next::Frame(ev) => {
+                    if let Ok(message) = frame_cache.frame(&mode, &ev)
+                        && sink.send(message).await.is_err()
+                    {
+                        return;
                     }
-                    Next::Lagged(n) => {
-                        // Dropped events may include a `*Resolved`: the snapshot after
-                        // `Lagged` puts the client's pending set right again.
-                        let lagged = topics::lagged(n);
-                        if let Ok(message) = mode.control(&lagged)
-                            && sink.send(message).await.is_err()
-                        {
-                            return;
-                        }
-                        // Do not hold the tree lock across snapshot actor requests.
-                        let snapshot = topics::pending(|v| {
+                }
+                Next::Lagged(n) => {
+                    // Dropped events may include a `*Resolved`: the snapshot after
+                    // `Lagged` puts the client's pending set right again.
+                    let lagged = topics::lagged(n);
+                    if let Ok(message) = mode.control(&lagged)
+                        && sink.send(message).await.is_err()
+                    {
+                        return;
+                    }
+                    // Do not hold the tree lock across snapshot actor requests.
+                    let snapshot = topics::pending(
+                        |v| {
                             let policy = EventPolicy::legacy_fields(v);
-                            let pass = wanted(&policy, session.as_deref(), state.lock().tree.as_mut());
+                            let pass =
+                                wanted(&policy, session.as_deref(), state.lock().tree.as_mut());
                             pass && admitted(&policy, peer, &private)
-                        }, |topic| mode.topic(topic)).await;
-                        if let Ok(message) = mode.control(&snapshot)
-                            && sink.send(message).await.is_err()
-                        {
-                            return;
-                        }
+                        },
+                        |topic| mode.topic(topic),
+                    )
+                    .await;
+                    if let Ok(message) = mode.control(&snapshot)
+                        && sink.send(message).await.is_err()
+                    {
+                        return;
                     }
-                    Next::Wait(at) => {
-                        let closed = state.lock().closed;
-                        if closed {
-                            return;
-                        }
-                        tokio::select! {
-                            _ = sink.closed() => return,
-                            _ = notify.notified() => {}
-                            _ = tokio::time::sleep_until(at.unwrap_or(now)), if at.is_some() => {}
-                        }
+                }
+                Next::Wait(at) => {
+                    let closed = state.lock().closed;
+                    if closed {
+                        return;
+                    }
+                    tokio::select! {
+                        _ = sink.closed() => return,
+                        _ = notify.notified() => {}
+                        _ = tokio::time::sleep_until(at.unwrap_or(now)), if at.is_some() => {}
                     }
                 }
             }
-        };
-        tokio::spawn(async move {
-            let _follow = follow;
-            let _external = external;
-            let reader = tokio::spawn(read);
-            write.await;
-            reader.abort();
-        });
-        Ok(())
-    }
+        }
+    };
+    tokio::spawn(async move {
+        let _follow = follow;
+        let _external = external;
+        let reader = tokio::spawn(read);
+        write.await;
+        reader.abort();
+    });
+    Ok(())
+}
 
 const FRAME_JSON_CACHE_CAP: usize = 512;
 
@@ -678,9 +695,10 @@ impl FrameJsonCache {
         let raw = mode.raw_frame(ev)?;
         {
             let mut guard = self.inner.lock();
-            let valid_existing = guard.entries.get(&key).is_some_and(|e| {
-                e.weak.strong_count() > 0 && std::ptr::eq(e.weak.as_ptr(), ptr)
-            });
+            let valid_existing = guard
+                .entries
+                .get(&key)
+                .is_some_and(|e| e.weak.strong_count() > 0 && std::ptr::eq(e.weak.as_ptr(), ptr));
             if valid_existing {
                 if let Some(entry) = guard.entries.get_mut(&key) {
                     if is_legacy {
@@ -737,26 +755,42 @@ impl EventSink {
 
     fn selected(&self, frame: &WireFrame) -> bool {
         matches!(self, Self::Legacy)
-            || frame.descriptor.as_ref().is_some_and(|d| self.topic(d.topic))
+            || frame
+                .descriptor
+                .as_ref()
+                .is_some_and(|d| self.topic(d.topic))
     }
 
-    fn raw<T: Serialize>(&self, topic: &str, version: u32, event: &T)
-        -> serde_json::Result<Box<serde_json::value::RawValue>>
-    {
+    fn raw<T: Serialize>(
+        &self,
+        topic: &str,
+        version: u32,
+        event: &T,
+    ) -> serde_json::Result<Box<serde_json::value::RawValue>> {
         match self {
             Self::Legacy => serde_json::value::to_raw_value(event),
-            Self::Topics(_) => serde_json::value::to_raw_value(&TopicEnvelope { topic, version, event }),
+            Self::Topics(_) => serde_json::value::to_raw_value(&TopicEnvelope {
+                topic,
+                version,
+                event,
+            }),
         }
     }
 
-    fn message<T: Serialize>(&self, topic: &str, version: u32, event: &T)
-        -> serde_json::Result<SubscriptionMessage>
-    {
+    fn message<T: Serialize>(
+        &self,
+        topic: &str,
+        version: u32,
+        event: &T,
+    ) -> serde_json::Result<SubscriptionMessage> {
         Ok(SubscriptionMessage::from(self.raw(topic, version, event)?))
     }
 
     fn raw_frame(&self, frame: &WireFrame) -> serde_json::Result<Box<serde_json::value::RawValue>> {
-        let (topic, version) = frame.descriptor.as_ref().map_or(("", 0), |d| (d.topic, d.version));
+        let (topic, version) = frame
+            .descriptor
+            .as_ref()
+            .map_or(("", 0), |d| (d.topic, d.version));
         self.raw(topic, version, &frame.event)
     }
 
@@ -775,10 +809,14 @@ impl EventSink {
         session: Option<&str>,
         mut tree: Option<&mut HashSet<String>>,
     ) -> serde_json::Value {
-        topics::pending(|v| {
-            let policy = EventPolicy::legacy_fields(v);
-            wanted(&policy, session, tree.as_deref_mut()) && admitted(&policy, peer, private)
-        }, |topic| self.topic(topic)).await
+        topics::pending(
+            |v| {
+                let policy = EventPolicy::legacy_fields(v);
+                wanted(&policy, session, tree.as_deref_mut()) && admitted(&policy, peer, private)
+            },
+            |topic| self.topic(topic),
+        )
+        .await
     }
 }
 
@@ -794,7 +832,11 @@ impl SettingsConfigExt for Server {
         use figment::providers::{Format, Yaml};
         let file = figment::Figment::from(Yaml::file_exact(self.rt.data_dir.join("config.yaml")));
         let enabled = key.read(&file);
-        let running = if key.restartless() { enabled } else { key.read(&self.rt.config) };
+        let running = if key.restartless() {
+            enabled
+        } else {
+            key.read(&self.rt.config)
+        };
         ConfigFlag {
             key,
             enabled,
@@ -802,7 +844,6 @@ impl SettingsConfigExt for Server {
             restart_required: enabled != running,
         }
     }
-
 }
 
 #[cfg(test)]

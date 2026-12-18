@@ -61,7 +61,12 @@ fn header_word(src: &str) -> Option<String> {
     }
     lines
         .find(|l| !l.is_empty() && !l.starts_with("%%"))
-        .map(|l| l.split(|c: char| c.is_whitespace() || c == '-' || c == ':').next().unwrap_or("").to_ascii_lowercase())
+        .map(|l| {
+            l.split(|c: char| c.is_whitespace() || c == '-' || c == ':')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+        })
 }
 
 /// Fenced ```mermaid blocks of a Markdown document: (first line of the body, 1-based; body).
@@ -73,16 +78,25 @@ pub(crate) fn fenced_blocks(md: &str) -> Vec<(usize, String)> {
         match &mut cur {
             None => {
                 let fence: String = t.chars().take_while(|&c| c == '`' || c == '~').collect();
-                if fence.len() >= 3 && fence.chars().all(|c| c == fence.chars().next().unwrap_or('`')) {
+                if fence.len() >= 3
+                    && fence
+                        .chars()
+                        .all(|c| c == fence.chars().next().unwrap_or('`'))
+                {
                     let info = t[fence.len()..].trim().to_ascii_lowercase();
-                    let lang = info.split(|c: char| c.is_whitespace() || c == '{').next().unwrap_or("");
+                    let lang = info
+                        .split(|c: char| c.is_whitespace() || c == '{')
+                        .next()
+                        .unwrap_or("");
                     if lang == "mermaid" || lang == "mermaid-example" {
                         cur = Some((i + 2, fence, String::new()));
                     }
                 }
             }
             Some((start, fence, body)) => {
-                if t.starts_with(fence.as_str()) && t.trim_end().chars().all(|c| c == '`' || c == '~') {
+                if t.starts_with(fence.as_str())
+                    && t.trim_end().chars().all(|c| c == '`' || c == '~')
+                {
                     out.push((*start, std::mem::take(body)));
                     cur = None;
                 } else {
@@ -109,7 +123,11 @@ impl Backend for Mermaid {
         let ext = formats::ext_of(path);
         if ext == "md" || ext == "markdown" {
             // Markdown belongs to other formats unless it carries a mermaid block.
-            return if text.contains("```mermaid") || text.contains("~~~mermaid") { 70 } else { 0 };
+            return if text.contains("```mermaid") || text.contains("~~~mermaid") {
+                70
+            } else {
+                0
+            };
         }
         let known = header_word(&text).is_some_and(|w| HEADERS.contains(&w.as_str()));
         match (ext.as_str(), known) {
@@ -128,9 +146,15 @@ impl Backend for Mermaid {
         let blocks = fenced_blocks(&text);
         let idx = args.get("block").and_then(Value::as_u64).unwrap_or(0) as usize;
         if blocks.is_empty() {
-            return Err(FmtError::Parse("no ```mermaid fenced block in this Markdown file".into()));
+            return Err(FmtError::Parse(
+                "no ```mermaid fenced block in this Markdown file".into(),
+            ));
         }
-        blocks.into_iter().nth(idx).map(|(_, b)| b).ok_or_else(|| FmtError::Args(format!("block {idx} out of range")))
+        blocks
+            .into_iter()
+            .nth(idx)
+            .map(|(_, b)| b)
+            .ok_or_else(|| FmtError::Args(format!("block {idx} out of range")))
     }
 
     fn file_facts(&self, path: &Path) -> Option<Value> {
@@ -153,12 +177,16 @@ impl Backend for Mermaid {
     }
 
     fn render_svg(&self, src: &str, theme: Theme) -> Result<(String, bool), FmtError> {
-        let src = if theme == Theme::Dark && !src.contains("%%{init") && !src.trim_start().starts_with("---") {
+        let src = if theme == Theme::Dark
+            && !src.contains("%%{init")
+            && !src.trim_start().starts_with("---")
+        {
             format!("%%{{init: {{\"theme\": \"dark\"}}}}%%\n{src}")
         } else {
             src.to_string()
         };
-        let svg = guarded("mermaid render", || RENDERER.render_svg(&src))?.map_err(|e| render_err(&src, e))?;
+        let svg = guarded("mermaid render", || RENDERER.render_svg(&src))?
+            .map_err(|e| render_err(&src, e))?;
         Ok((svg.svg().to_string(), theme == Theme::Dark))
     }
 }
@@ -171,14 +199,21 @@ static RENDERER: LazyLock<Renderer> = LazyLock::new(|| {
 });
 
 fn line_of(src: &str, byte: usize) -> usize {
-    src.as_bytes()[..byte.min(src.len())].iter().filter(|&&b| b == b'\n').count() + 1
+    src.as_bytes()[..byte.min(src.len())]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+        + 1
 }
 
 fn render_err(src: &str, e: RenderError) -> FmtError {
     match e {
         RenderError::NoDiagram => FmtError::Parse("no Mermaid diagram detected".into()),
         RenderError::Parse(d) => {
-            let line = d.terminal_diagnostic_details().span.map(|s| line_of(src, s.start));
+            let line = d
+                .terminal_diagnostic_details()
+                .span
+                .map(|s| line_of(src, s.start));
             FmtError::Parse(match line {
                 Some(l) => format!("line {l}: {}", d.terminal_safe_message()),
                 None => d.terminal_safe_message(),
@@ -190,23 +225,40 @@ fn render_err(src: &str, e: RenderError) -> FmtError {
 
 pub(crate) fn parse(src: &str) -> Graph {
     let mut g = Graph::new(&header_word(src).unwrap_or_default(), true);
-    let parsed = guarded("mermaid parse", || RENDERER.parse_semantic(src, OperationControl::new()));
+    let parsed = guarded("mermaid parse", || {
+        RENDERER.parse_semantic(src, OperationControl::new())
+    });
     let artifact = match parsed {
         Err(e) => {
-            g.errors.push(Diagnostic { line: None, message: e.to_string() });
+            g.errors.push(Diagnostic {
+                line: None,
+                message: e.to_string(),
+            });
             return g;
         }
         Ok(Err(RenderError::Parse(d))) => {
-            let line = d.terminal_diagnostic_details().span.map(|s| line_of(src, s.start));
-            g.errors.push(Diagnostic { line, message: d.terminal_safe_message() });
+            let line = d
+                .terminal_diagnostic_details()
+                .span
+                .map(|s| line_of(src, s.start));
+            g.errors.push(Diagnostic {
+                line,
+                message: d.terminal_safe_message(),
+            });
             return g;
         }
         Ok(Err(e)) => {
-            g.errors.push(Diagnostic { line: None, message: e.to_string() });
+            g.errors.push(Diagnostic {
+                line: None,
+                message: e.to_string(),
+            });
             return g;
         }
         Ok(Ok(None)) => {
-            g.errors.push(Diagnostic { line: None, message: "no Mermaid diagram detected".into() });
+            g.errors.push(Diagnostic {
+                line: None,
+                message: "no Mermaid diagram detected".into(),
+            });
             return g;
         }
         Ok(Ok(Some(a))) => a,
@@ -223,7 +275,9 @@ pub(crate) fn model_json(m: &SemanticDiagramModel) -> Value {
     let v = match m {
         SemanticDiagramModel::Flowchart(x) => serde_json::to_value(x),
         SemanticDiagramModel::Sequence(x) => serde_json::to_value(x),
-        SemanticDiagramModel::State(x) => Ok(json!({"direction": x.direction, "nodes": x.nodes, "edges": x.edges})),
+        SemanticDiagramModel::State(x) => {
+            Ok(json!({"direction": x.direction, "nodes": x.nodes, "edges": x.edges}))
+        }
         SemanticDiagramModel::Class(x) => serde_json::to_value(x),
         SemanticDiagramModel::Er(x) => serde_json::to_value(x),
         SemanticDiagramModel::Mindmap(x) => serde_json::to_value(x),
@@ -248,7 +302,11 @@ fn st(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Null => String::new(),
-        Value::Object(o) => o.get("text").or_else(|| o.get("label")).map(st).unwrap_or_default(),
+        Value::Object(o) => o
+            .get("text")
+            .or_else(|| o.get("label"))
+            .map(st)
+            .unwrap_or_default(),
         other => other.to_string(),
     }
 }
@@ -307,7 +365,14 @@ fn extract(g: &mut Graph, m: &Value) {
 fn flowchart(g: &mut Graph, m: &Value) {
     let subgraphs: Vec<&Value> = m["subgraphs"].as_array().into_iter().flatten().collect();
     let sub_ids: Vec<String> = subgraphs.iter().map(|s| st(&s["id"])).collect();
-    let members = |s: &Value| -> Vec<String> { s["nodes"].as_array().into_iter().flatten().map(st).collect() };
+    let members = |s: &Value| -> Vec<String> {
+        s["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(st)
+            .collect()
+    };
     for s in &subgraphs {
         let id = st(&s["id"]);
         // Parent: the smallest other subgraph listing this one as a member.
@@ -316,7 +381,12 @@ fn flowchart(g: &mut Graph, m: &Value) {
             .filter(|p| members(p).contains(&id))
             .min_by_key(|p| members(p).len())
             .map(|p| st(&p["id"]));
-        let mut c = crate::model::Cluster { id: id.clone(), label: st(&s["title"]), parent, ..Default::default() };
+        let mut c = crate::model::Cluster {
+            id: id.clone(),
+            label: st(&s["title"]),
+            parent,
+            ..Default::default()
+        };
         set_attr(&mut c.attrs, "direction", &s["dir"]);
         g.clusters.push(c);
     }
@@ -351,22 +421,46 @@ fn flowchart(g: &mut Graph, m: &Value) {
 /// Mermaid's sequence LINETYPE values that are messages between two participants.
 const SEQ_MESSAGES: &[i64] = &[0, 1, 3, 4, 5, 6, 24, 25, 33, 34];
 const SEQ_NOTE: i64 = 2;
-const SEQ_BLOCKS: &[(i64, &str)] =
-    &[(10, "loop"), (12, "alt"), (15, "opt"), (19, "par"), (27, "critical"), (30, "break"), (22, "rect")];
+const SEQ_BLOCKS: &[(i64, &str)] = &[
+    (10, "loop"),
+    (12, "alt"),
+    (15, "opt"),
+    (19, "par"),
+    (27, "critical"),
+    (30, "break"),
+    (22, "rect"),
+];
 
 fn sequence(g: &mut Graph, m: &Value) {
-    let order: Vec<String> = m["actorOrder"].as_array().into_iter().flatten().map(st).collect();
+    let order: Vec<String> = m["actorOrder"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(st)
+        .collect();
     for id in &order {
         let a = &m["actors"][id];
         let label = st(&a["description"]);
         let kind = st(&a["type"]);
-        let i = g.ensure_node(id, Some(&label), if kind.is_empty() { "participant" } else { &kind });
+        let i = g.ensure_node(
+            id,
+            Some(&label),
+            if kind.is_empty() {
+                "participant"
+            } else {
+                &kind
+            },
+        );
         set_attr(&mut g.nodes[i].attrs, "type", &a["type"]);
     }
     for (bi, b) in m["boxes"].as_array().into_iter().flatten().enumerate() {
         let id = format!("box{bi}");
         let label = st(&b["name"]);
-        g.clusters.push(crate::model::Cluster { id: id.clone(), label, ..Default::default() });
+        g.clusters.push(crate::model::Cluster {
+            id: id.clone(),
+            label,
+            ..Default::default()
+        });
         for a in b["actorKeys"].as_array().into_iter().flatten() {
             if let Some(n) = g.nodes.iter_mut().find(|n| n.id == st(a)) {
                 n.cluster = Some(id.clone());
@@ -388,7 +482,9 @@ fn sequence(g: &mut Graph, m: &Value) {
         if !SEQ_MESSAGES.contains(&t) {
             continue;
         }
-        let (Some(from), Some(to)) = (msg["from"].as_str(), msg["to"].as_str()) else { continue };
+        let (Some(from), Some(to)) = (msg["from"].as_str(), msg["to"].as_str()) else {
+            continue;
+        };
         seq += 1;
         let label = st(&msg["message"]);
         let e = g.add_edge(from, to, &label, true);
@@ -413,8 +509,18 @@ fn class(g: &mut Graph, m: &Value) {
             let label = st(&c["label"]);
             let i = g.ensure_node(id, Some(&label), "class");
             let node = &mut g.nodes[i];
-            let members: Vec<Value> = c["members"].as_array().into_iter().flatten().map(|x| x["displayText"].clone()).collect();
-            let methods: Vec<Value> = c["methods"].as_array().into_iter().flatten().map(|x| x["displayText"].clone()).collect();
+            let members: Vec<Value> = c["members"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|x| x["displayText"].clone())
+                .collect();
+            let methods: Vec<Value> = c["methods"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|x| x["displayText"].clone())
+                .collect();
             set_attr(&mut node.attrs, "attributes", &Value::Array(members));
             set_attr(&mut node.attrs, "methods", &Value::Array(methods));
             set_attr(&mut node.attrs, "annotations", &c["annotations"]);
@@ -422,7 +528,11 @@ fn class(g: &mut Graph, m: &Value) {
     }
     if let Some(ns) = m["namespaces"].as_object() {
         for (id, n) in ns {
-            g.clusters.push(crate::model::Cluster { id: id.clone(), label: id.clone(), ..Default::default() });
+            g.clusters.push(crate::model::Cluster {
+                id: id.clone(),
+                label: id.clone(),
+                ..Default::default()
+            });
             let members: Vec<String> = match &n["classes"] {
                 Value::Object(o) => o.keys().cloned().collect(),
                 Value::Array(a) => a.iter().map(st).collect(),
@@ -447,10 +557,34 @@ fn class(g: &mut Graph, m: &Value) {
         };
         let t1 = rel["type1"].as_i64().unwrap_or(-1);
         let t2 = rel["type2"].as_i64().unwrap_or(-1);
-        let e = g.add_edge(&st(&r["id1"]), &st(&r["id2"]), &st(&r["title"]), t1 >= 0 || t2 >= 0);
-        let k = [kind(t1), kind(t2)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/");
-        e.attrs.insert("relation".into(), if k.is_empty() { "association".into() } else { k });
-        e.attrs.insert("line".into(), if rel["lineType"].as_i64() == Some(1) { "dotted" } else { "solid" }.into());
+        let e = g.add_edge(
+            &st(&r["id1"]),
+            &st(&r["id2"]),
+            &st(&r["title"]),
+            t1 >= 0 || t2 >= 0,
+        );
+        let k = [kind(t1), kind(t2)]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("/");
+        e.attrs.insert(
+            "relation".into(),
+            if k.is_empty() {
+                "association".into()
+            } else {
+                k
+            },
+        );
+        e.attrs.insert(
+            "line".into(),
+            if rel["lineType"].as_i64() == Some(1) {
+                "dotted"
+            } else {
+                "solid"
+            }
+            .into(),
+        );
         set_attr(&mut e.attrs, "cardinality_from", &r["relationTitle1"]);
         set_attr(&mut e.attrs, "cardinality_to", &r["relationTitle2"]);
     }
@@ -465,7 +599,11 @@ fn state(g: &mut Graph, m: &Value) {
         if n["isGroup"].as_bool() == Some(true) {
             let id = st(&n["id"]);
             let label = st(&n["label"]);
-            let label = if label.is_empty() { "(concurrent region)".to_string() } else { label };
+            let label = if label.is_empty() {
+                "(concurrent region)".to_string()
+            } else {
+                label
+            };
             g.clusters.push(crate::model::Cluster {
                 id,
                 label,
@@ -509,14 +647,19 @@ fn er(g: &mut Graph, m: &Value) {
         for (name, e) in ents {
             by_internal.insert(st(&e["id"]), name.clone());
             let alias = st(&e["alias"]);
-            let label = if alias.is_empty() { name.clone() } else { alias };
+            let label = if alias.is_empty() {
+                name.clone()
+            } else {
+                alias
+            };
             let i = g.ensure_node(name, Some(&label), "entity");
             let attrs: Vec<Value> = e["attributes"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .map(|a| {
-                    let keys: Vec<String> = a["keys"].as_array().into_iter().flatten().map(st).collect();
+                    let keys: Vec<String> =
+                        a["keys"].as_array().into_iter().flatten().map(st).collect();
                     let mut s = format!("{} {}", st(&a["type"]), st(&a["name"]));
                     if !keys.is_empty() {
                         s.push_str(&format!(" [{}]", keys.join(",")));
@@ -544,16 +687,26 @@ fn mindmap(g: &mut Graph, m: &Value) {
     let nodes: Vec<&Value> = m["nodes"].as_array().into_iter().flatten().collect();
     let id_of = |n: &Value| st(&n["node_id"]);
     for n in &nodes {
-        let i = g.ensure_node(&id_of(n), Some(&st(&n["descr"])), if n["is_root"].as_bool() == Some(true) { "root" } else { "idea" });
+        let i = g.ensure_node(
+            &id_of(n),
+            Some(&st(&n["descr"])),
+            if n["is_root"].as_bool() == Some(true) {
+                "root"
+            } else {
+                "idea"
+            },
+        );
         set_attr(&mut g.nodes[i].attrs, "icon", &n["icon"]);
         set_attr(&mut g.nodes[i].attrs, "level", &n["level"]);
     }
     for n in &nodes {
         for c in n["children"].as_array().into_iter().flatten() {
-            if let Some(child) = c.as_u64().and_then(|c| nodes.iter().find(|x| x["id"].as_u64() == Some(c))) {
+            if let Some(child) = c
+                .as_u64()
+                .and_then(|c| nodes.iter().find(|x| x["id"].as_u64() == Some(c)))
+            {
                 g.add_edge(&id_of(n), &id_of(child), "", false);
             }
         }
     }
 }
-

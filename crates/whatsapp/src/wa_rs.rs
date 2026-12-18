@@ -293,8 +293,8 @@ impl WhatsAppTransport for WaRsTransport {
 
         let client = bot.client();
         let inner_cs = self.inner.clone();
-        let chatstate_sub = client.subscribe_chatstate_handler(Arc::new(
-            move |cs: ChatStateEvent| {
+        let chatstate_sub =
+            client.subscribe_chatstate_handler(Arc::new(move |cs: ChatStateEvent| {
                 if !inner_cs.is_current_session(session_gen) {
                     return;
                 }
@@ -303,8 +303,7 @@ impl WhatsAppTransport for WaRsTransport {
                     sender: cs.participant.as_ref().map(wa_jid_to_neutral),
                     state: map_chat_activity_in(cs.state),
                 }));
-            },
-        ));
+            }));
 
         // Only enter Pairing immediately when the store has no saved companion
         // identity. When a saved identity exists, wait for `Event::Connected`
@@ -370,9 +369,10 @@ impl WhatsAppTransport for WaRsTransport {
             let _ = tx.send(latest);
         }
         *lock(&self.inner.qr_sink) = Some(tx);
-        futures::stream::unfold(rx, |mut rx| async move {
-            rx.recv().await.map(|qr| (qr, rx))
-        })
+        futures::stream::unfold(
+            rx,
+            |mut rx| async move { rx.recv().await.map(|qr| (qr, rx)) },
+        )
         .boxed()
     }
 
@@ -402,9 +402,10 @@ impl WhatsAppTransport for WaRsTransport {
     fn events(&self) -> BoxStream<'static, TransportEvent> {
         let (tx, rx) = mpsc::unbounded_channel();
         *lock(&self.inner.event_sink) = Some(tx);
-        futures::stream::unfold(rx, |mut rx| async move {
-            rx.recv().await.map(|ev| (ev, rx))
-        })
+        futures::stream::unfold(
+            rx,
+            |mut rx| async move { rx.recv().await.map(|ev| (ev, rx)) },
+        )
         .boxed()
     }
 
@@ -721,7 +722,10 @@ async fn handle_wa_event(inner: &Inner, event: &Event, client: &Client) {
             tracing::warn!(rejection = ?err.rejection, error = %err.error, "whatsapp pair-code error");
         }
         Event::PairingCodeRefresh(refresh) => {
-            tracing::info!(force_manual = refresh.force_manual, "whatsapp pair-code refresh requested");
+            tracing::info!(
+                force_manual = refresh.force_manual,
+                "whatsapp pair-code refresh requested"
+            );
         }
         Event::Messages(batch) => {
             for wa_events::InboundMessage { message, info, .. } in batch.iter() {
@@ -1164,7 +1168,11 @@ fn remove_sqlite_files(db_path: &Path) -> Result<()> {
     wal.push("-wal");
     let mut shm = base.to_os_string();
     shm.push("-shm");
-    for candidate in [db_path.to_path_buf(), PathBuf::from(wal), PathBuf::from(shm)] {
+    for candidate in [
+        db_path.to_path_buf(),
+        PathBuf::from(wal),
+        PathBuf::from(shm),
+    ] {
         match std::fs::remove_file(&candidate) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -1245,7 +1253,10 @@ mod tests {
         assert_eq!(media.mime.as_deref(), Some("image/png"));
         assert_eq!(media.caption.as_deref(), Some("chart"));
         assert_eq!(media.file_length, Some(1234));
-        assert_eq!(media.media_key_b64.as_deref(), Some(B64.encode([7u8; 32]).as_str()));
+        assert_eq!(
+            media.media_key_b64.as_deref(),
+            Some(B64.encode([7u8; 32]).as_str())
+        );
 
         let reply = extract_reply_to(&msg).expect("reply context");
         assert_eq!(reply.message_id, MessageId::new("PREV-1"));
@@ -1258,14 +1269,29 @@ mod tests {
 
     #[test]
     fn receipt_types_map_cleanly() {
-        assert_eq!(map_receipt_type(&ReceiptType::Delivered), ReceiptKind::Delivered);
+        assert_eq!(
+            map_receipt_type(&ReceiptType::Delivered),
+            ReceiptKind::Delivered
+        );
         assert_eq!(map_receipt_type(&ReceiptType::Read), ReceiptKind::Read);
-        assert_eq!(map_receipt_type(&ReceiptType::ReadSelf), ReceiptKind::ReadSelf);
+        assert_eq!(
+            map_receipt_type(&ReceiptType::ReadSelf),
+            ReceiptKind::ReadSelf
+        );
         assert_eq!(map_receipt_type(&ReceiptType::Played), ReceiptKind::Played);
-        assert_eq!(map_receipt_type(&ReceiptType::PlayedSelf), ReceiptKind::Played);
+        assert_eq!(
+            map_receipt_type(&ReceiptType::PlayedSelf),
+            ReceiptKind::Played
+        );
         assert_eq!(map_receipt_type(&ReceiptType::Sent), ReceiptKind::ServerAck);
-        assert_eq!(map_receipt_type(&ReceiptType::Sender), ReceiptKind::ServerAck);
-        assert_eq!(map_receipt_type(&ReceiptType::Inactive), ReceiptKind::ServerAck);
+        assert_eq!(
+            map_receipt_type(&ReceiptType::Sender),
+            ReceiptKind::ServerAck
+        );
+        assert_eq!(
+            map_receipt_type(&ReceiptType::Inactive),
+            ReceiptKind::ServerAck
+        );
         assert_eq!(
             map_receipt_type(&ReceiptType::Other("read".into())),
             ReceiptKind::Read
@@ -1283,7 +1309,10 @@ mod tests {
     #[test]
     fn default_and_custom_device_names() {
         assert_eq!(WaRsTransport::new().device_name(), "theuth");
-        assert_eq!(WaRsTransport::with_device_name("  ").device_name(), "theuth");
+        assert_eq!(
+            WaRsTransport::with_device_name("  ").device_name(),
+            "theuth"
+        );
         assert_eq!(
             WaRsTransport::with_device_name("theuth-office").device_name(),
             "theuth-office"

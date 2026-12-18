@@ -15,8 +15,8 @@ use app::{
 };
 use kameo::actor::{ActorRef, Spawn};
 use kameo::message::{Context, Message};
-use rpc_core::RpcPeer;
 use parking_lot::Mutex;
+use rpc_core::RpcPeer;
 use runtime::{Plugin, Runtime, SessionId};
 use tools::{Invoke, Risk, Tool, ToolCall, ToolCx, ToolOutput, ToolRegistry};
 

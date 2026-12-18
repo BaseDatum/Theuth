@@ -7,7 +7,10 @@ use geo::{Distance, Haversine};
 use geo_types::{Coord, Geometry, Point, Rect};
 use std::fmt::Write;
 
-pub const PALETTE: &[&str] = &["#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948", "#b07aa1", "#ff9da7", "#9c755f", "#86bcb6", "#8cd17d", "#d37295"];
+pub const PALETTE: &[&str] = &[
+    "#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948", "#b07aa1", "#ff9da7",
+    "#9c755f", "#86bcb6", "#8cd17d", "#d37295",
+];
 
 /// Viridis sampled at 0..=1.
 pub fn ramp(t: f64) -> String {
@@ -23,7 +26,9 @@ pub fn ramp(t: f64) -> String {
     let t = t.clamp(0.0, 1.0) * (STOPS.len() - 1) as f64;
     let i = (t.floor() as usize).min(STOPS.len() - 2);
     let f = t - i as f64;
-    let c: Vec<u8> = (0..3).map(|k| (STOPS[i][k] + (STOPS[i + 1][k] - STOPS[i][k]) * f).round() as u8).collect();
+    let c: Vec<u8> = (0..3)
+        .map(|k| (STOPS[i][k] + (STOPS[i + 1][k] - STOPS[i][k]) * f).round() as u8)
+        .collect();
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
 
@@ -48,7 +53,11 @@ impl Display {
             "web_mercator" | "webmercator" | "EPSG:3857" | "3857" => Display::WebMercator,
             "wgs84" | "equirectangular" | "EPSG:4326" | "4326" => Display::Wgs84,
             "native" => Display::Native,
-            o => return Err(FmtError::Args(format!("projection {o:?}: use auto, web_mercator, wgs84 or native"))),
+            o => {
+                return Err(FmtError::Args(format!(
+                    "projection {o:?}: use auto, web_mercator, wgs84 or native"
+                )));
+            }
         })
     }
 
@@ -163,13 +172,25 @@ pub fn fit_extent(e: Rect<f64>, pad: f64) -> (Rect<f64>, f64, f64) {
     } else if h / w < FH_MIN / FW_MAX {
         h = w * FH_MIN / FW_MAX;
     }
-    let e = Rect::new(Coord { x: c.x - w / 2.0, y: c.y - h / 2.0 }, Coord { x: c.x + w / 2.0, y: c.y + h / 2.0 });
+    let e = Rect::new(
+        Coord {
+            x: c.x - w / 2.0,
+            y: c.y - h / 2.0,
+        },
+        Coord {
+            x: c.x + w / 2.0,
+            y: c.y + h / 2.0,
+        },
+    );
     let (fw, fh) = frame_size(&e);
     (e, fw, fh)
 }
 
 pub fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 struct Screen {
@@ -180,10 +201,16 @@ struct Screen {
 
 impl Screen {
     fn xy(&self, c: Coord<f64>) -> (f64, f64) {
-        (ML + (c.x - self.e.min().x) / self.e.width() * self.fw, MT + (self.e.max().y - c.y) / self.e.height() * self.fh)
+        (
+            ML + (c.x - self.e.min().x) / self.e.width() * self.fw,
+            MT + (self.e.max().y - c.y) / self.e.height() * self.fh,
+        )
     }
     fn inv(&self, x: f64, y: f64) -> Coord<f64> {
-        Coord { x: self.e.min().x + (x - ML) / self.fw * self.e.width(), y: self.e.max().y - (y - MT) / self.fh * self.e.height() }
+        Coord {
+            x: self.e.min().x + (x - ML) / self.fw * self.e.width(),
+            y: self.e.max().y - (y - MT) / self.fh * self.e.height(),
+        }
     }
 }
 
@@ -203,11 +230,21 @@ fn ring_path(s: &Screen, cs: &[Coord<f64>], close: bool, out: &mut String) {
 }
 
 fn draw_geom(s: &Screen, g: &Geometry<f64>, st: &Styled, npts: usize, out: &mut String) {
-    let r = if npts > 3000 { 2.0 } else if npts > 500 { 3.0 } else { 4.5 };
+    let r = if npts > 3000 {
+        2.0
+    } else if npts > 500 {
+        3.0
+    } else {
+        4.5
+    };
     match g {
         Geometry::Point(p) => {
             let (x, y) = s.xy(p.0);
-            let _ = write!(out, r#"<circle cx="{x:.1}" cy="{y:.1}" r="{r}" fill="{}" stroke="{}" stroke-width="1" fill-opacity="{}"/>"#, st.fill, st.stroke, st.opacity);
+            let _ = write!(
+                out,
+                r#"<circle cx="{x:.1}" cy="{y:.1}" r="{r}" fill="{}" stroke="{}" stroke-width="1" fill-opacity="{}"/>"#,
+                st.fill, st.stroke, st.opacity
+            );
         }
         Geometry::MultiPoint(m) => {
             for p in &m.0 {
@@ -219,12 +256,21 @@ fn draw_geom(s: &Screen, g: &Geometry<f64>, st: &Styled, npts: usize, out: &mut 
             match g {
                 Geometry::Line(l) => ring_path(s, &[l.start, l.end], false, &mut d),
                 Geometry::LineString(l) => ring_path(s, &l.0, false, &mut d),
-                Geometry::MultiLineString(m) => m.0.iter().for_each(|l| ring_path(s, &l.0, false, &mut d)),
+                Geometry::MultiLineString(m) => {
+                    m.0.iter().for_each(|l| ring_path(s, &l.0, false, &mut d))
+                }
                 _ => {}
             }
-            let _ = write!(out, r#"<path d="{d}" fill="none" stroke="{}" stroke-width="{}" stroke-linejoin="round" stroke-linecap="round" stroke-opacity="{}"/>"#, st.stroke, st.stroke_width, st.opacity);
+            let _ = write!(
+                out,
+                r#"<path d="{d}" fill="none" stroke="{}" stroke-width="{}" stroke-linejoin="round" stroke-linecap="round" stroke-opacity="{}"/>"#,
+                st.stroke, st.stroke_width, st.opacity
+            );
         }
-        Geometry::Polygon(_) | Geometry::MultiPolygon(_) | Geometry::Rect(_) | Geometry::Triangle(_) => {
+        Geometry::Polygon(_)
+        | Geometry::MultiPolygon(_)
+        | Geometry::Rect(_)
+        | Geometry::Triangle(_) => {
             let polys: Vec<geo_types::Polygon<f64>> = match g {
                 Geometry::Polygon(p) => vec![p.clone()],
                 Geometry::MultiPolygon(m) => m.0.clone(),
@@ -239,7 +285,11 @@ fn draw_geom(s: &Screen, g: &Geometry<f64>, st: &Styled, npts: usize, out: &mut 
                     ring_path(s, &i.0, true, &mut d);
                 }
             }
-            let _ = write!(out, r#"<path d="{d}" fill="{}" fill-opacity="{}" fill-rule="evenodd" stroke="{}" stroke-width="{}" stroke-linejoin="round"/>"#, st.fill, st.opacity, st.stroke, st.stroke_width);
+            let _ = write!(
+                out,
+                r#"<path d="{d}" fill="{}" fill-opacity="{}" fill-rule="evenodd" stroke="{}" stroke-width="{}" stroke-linejoin="round"/>"#,
+                st.fill, st.opacity, st.stroke, st.stroke_width
+            );
         }
         Geometry::GeometryCollection(gc) => {
             for g in &gc.0 {
@@ -267,7 +317,13 @@ fn nice_step(span: f64, target: f64) -> f64 {
 
 fn fmt_deg(v: f64, lat: bool, step: f64) -> String {
     let hemi = if lat {
-        if v > 0.0 { "N" } else if v < 0.0 { "S" } else { "" }
+        if v > 0.0 {
+            "N"
+        } else if v < 0.0 {
+            "S"
+        } else {
+            ""
+        }
     } else if v > 0.0 && v < 180.0 {
         "E"
     } else if v < 0.0 && v > -180.0 {
@@ -275,12 +331,20 @@ fn fmt_deg(v: f64, lat: bool, step: f64) -> String {
     } else {
         ""
     };
-    let dec = if step >= 1.0 { 0 } else { (-step.log10()).ceil() as usize };
+    let dec = if step >= 1.0 {
+        0
+    } else {
+        (-step.log10()).ceil() as usize
+    };
     format!("{:.*}°{}", dec, v.abs(), hemi)
 }
 
 fn fmt_dist(m: f64) -> String {
-    if m >= 1000.0 { format!("{} km", trim_num(m / 1000.0)) } else { format!("{} m", trim_num(m)) }
+    if m >= 1000.0 {
+        format!("{} km", trim_num(m / 1000.0))
+    } else {
+        format!("{} m", trim_num(m))
+    }
 }
 
 fn trim_num(v: f64) -> String {
@@ -305,7 +369,12 @@ pub fn fmt_num(v: f64) -> String {
 }
 
 /// Build the SVG map.
-pub fn map_svg(spec: &MapSpec, feats: &[Styled], to_wgs: Option<&Reproj>, from_wgs: Option<&Reproj>) -> String {
+pub fn map_svg(
+    spec: &MapSpec,
+    feats: &[Styled],
+    to_wgs: Option<&Reproj>,
+    from_wgs: Option<&Reproj>,
+) -> String {
     let (extent, (fw, fh)) = (spec.extent, frame_size(&spec.extent));
     let cw = ML + fw + MR;
     let s = Screen { e: extent, fw, fh };
@@ -316,15 +385,39 @@ pub fn map_svg(spec: &MapSpec, feats: &[Styled], to_wgs: Option<&Reproj>, from_w
         r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{cw:.0}" height="{h:.0}" viewBox="0 0 {cw:.0} {h:.0}" font-family="Helvetica, Arial, sans-serif">"##
     );
     let _ = write!(o, r##"<rect width="100%" height="100%" fill="#ffffff"/>"##);
-    let _ = write!(o, r##"<text x="{ML}" y="32" font-size="24" font-weight="600" fill="#1a202c">{}</text>"##, esc(&spec.title));
-    let _ = write!(o, r##"<text x="{ML}" y="54" font-size="14" fill="#4a5568">{}</text>"##, esc(&spec.subtitle));
-    let _ = write!(o, r##"<defs><clipPath id="frame"><rect x="{ML}" y="{MT}" width="{fw:.1}" height="{fh:.1}"/></clipPath></defs>"##);
-    let _ = write!(o, r##"<rect x="{ML}" y="{MT}" width="{fw:.1}" height="{fh:.1}" fill="#f4f7fa"/>"##);
+    let _ = write!(
+        o,
+        r##"<text x="{ML}" y="32" font-size="24" font-weight="600" fill="#1a202c">{}</text>"##,
+        esc(&spec.title)
+    );
+    let _ = write!(
+        o,
+        r##"<text x="{ML}" y="54" font-size="14" fill="#4a5568">{}</text>"##,
+        esc(&spec.subtitle)
+    );
+    let _ = write!(
+        o,
+        r##"<defs><clipPath id="frame"><rect x="{ML}" y="{MT}" width="{fw:.1}" height="{fh:.1}"/></clipPath></defs>"##
+    );
+    let _ = write!(
+        o,
+        r##"<rect x="{ML}" y="{MT}" width="{fw:.1}" height="{fh:.1}" fill="#f4f7fa"/>"##
+    );
     o.push_str(r#"<g clip-path="url(#frame)">"#);
     if let Some((img, r, smooth)) = &spec.image {
-        let rendering = if *smooth { "" } else { r#" image-rendering="optimizeSpeed""# };
-        let (x0, y0) = s.xy(Coord { x: r.min().x, y: r.max().y });
-        let (x1, y1) = s.xy(Coord { x: r.max().x, y: r.min().y });
+        let rendering = if *smooth {
+            ""
+        } else {
+            r#" image-rendering="optimizeSpeed""#
+        };
+        let (x0, y0) = s.xy(Coord {
+            x: r.min().x,
+            y: r.max().y,
+        });
+        let (x1, y1) = s.xy(Coord {
+            x: r.max().x,
+            y: r.min().y,
+        });
         let _ = write!(
             o,
             r#"<image x="{x0:.2}" y="{y0:.2}" width="{:.2}" height="{:.2}" preserveAspectRatio="none"{rendering} xlink:href="data:image/png;base64,{img}"/>"#,
@@ -339,35 +432,73 @@ pub fn map_svg(spec: &MapSpec, feats: &[Styled], to_wgs: Option<&Reproj>, from_w
         && let Some(geo_ext) = tw.rect(extent)
     {
         let (lo, hi) = (geo_ext.min(), geo_ext.max());
-        let (lo_x, hi_x, lo_y, hi_y) = (lo.x.max(-180.0), hi.x.min(180.0), lo.y.max(-85.0), hi.y.min(85.0));
+        let (lo_x, hi_x, lo_y, hi_y) = (
+            lo.x.max(-180.0),
+            hi.x.min(180.0),
+            lo.y.max(-85.0),
+            hi.y.min(85.0),
+        );
         let step = nice_step((hi_x - lo_x).max(hi_y - lo_y), 6.0).max(1e-6);
-        o.push_str(r##"<g stroke="#a0aec0" stroke-width="0.7" stroke-dasharray="3 4" fill="none">"##);
+        o.push_str(
+            r##"<g stroke="#a0aec0" stroke-width="0.7" stroke-dasharray="3 4" fill="none">"##,
+        );
         let mut lon = ((lo_x / step).floor() * step).max((-180.0 / step).ceil() * step);
         let n = 64;
         while lon <= hi_x + 1e-9 {
-            let pts: Vec<(f64, f64)> = (0..=n).filter_map(|i| fwg.pt(lon, lo_y + (hi_y - lo_y) * i as f64 / n as f64)).map(|(x, y)| s.xy(Coord { x, y })).collect();
-            poly_and_label(&pts, &mut o, &mut labels, false, MT + fh, (ML + fw, MT + fh), &fmt_deg(lon, false, step));
+            let pts: Vec<(f64, f64)> = (0..=n)
+                .filter_map(|i| fwg.pt(lon, lo_y + (hi_y - lo_y) * i as f64 / n as f64))
+                .map(|(x, y)| s.xy(Coord { x, y }))
+                .collect();
+            poly_and_label(
+                &pts,
+                &mut o,
+                &mut labels,
+                false,
+                MT + fh,
+                (ML + fw, MT + fh),
+                &fmt_deg(lon, false, step),
+            );
             lon += step;
         }
         let mut lat = ((lo_y / step).floor() * step).max((-90.0 / step).ceil() * step);
         while lat <= hi_y + 1e-9 {
-            let pts: Vec<(f64, f64)> = (0..=n).filter_map(|i| fwg.pt(lo_x + (hi_x - lo_x) * i as f64 / n as f64, lat)).map(|(x, y)| s.xy(Coord { x, y })).collect();
-            poly_and_label(&pts, &mut o, &mut labels, true, ML, (ML + fw, MT + fh), &fmt_deg(lat, true, step));
+            let pts: Vec<(f64, f64)> = (0..=n)
+                .filter_map(|i| fwg.pt(lo_x + (hi_x - lo_x) * i as f64 / n as f64, lat))
+                .map(|(x, y)| s.xy(Coord { x, y }))
+                .collect();
+            poly_and_label(
+                &pts,
+                &mut o,
+                &mut labels,
+                true,
+                ML,
+                (ML + fw, MT + fh),
+                &fmt_deg(lat, true, step),
+            );
             lat += step;
         }
         o.push_str("</g>");
     }
-    let npts = feats.iter().filter(|f| matches!(f.geom, Geometry::Point(_) | Geometry::MultiPoint(_))).count();
+    let npts = feats
+        .iter()
+        .filter(|f| matches!(f.geom, Geometry::Point(_) | Geometry::MultiPoint(_)))
+        .count();
     // Polygons first, then lines, then points.
     for pass in 0..3u8 {
         for f in feats {
-            if crate::model::geom_family(&f.geom).min(2) == 2 - pass || (pass == 2 && crate::model::geom_family(&f.geom) == 3) {
+            if crate::model::geom_family(&f.geom).min(2) == 2 - pass
+                || (pass == 2 && crate::model::geom_family(&f.geom) == 3)
+            {
                 draw_geom(&s, &f.geom, f, npts, &mut o);
             }
         }
     }
     // Labels.
-    let labelled: Vec<&Styled> = feats.iter().filter(|f| f.label.is_some()).take(300).collect();
+    let labelled: Vec<&Styled> = feats
+        .iter()
+        .filter(|f| f.label.is_some())
+        .take(300)
+        .collect();
     for f in labelled {
         if let Some(c) = geo::Centroid::centroid(&f.geom) {
             let (x, y) = s.xy(c.0);
@@ -380,7 +511,10 @@ pub fn map_svg(spec: &MapSpec, feats: &[Styled], to_wgs: Option<&Reproj>, from_w
         }
     }
     o.push_str("</g>");
-    let _ = write!(o, r##"<rect x="{ML}" y="{MT}" width="{fw:.1}" height="{fh:.1}" fill="none" stroke="#2d3748" stroke-width="1.2"/>"##);
+    let _ = write!(
+        o,
+        r##"<rect x="{ML}" y="{MT}" width="{fw:.1}" height="{fh:.1}" fill="none" stroke="#2d3748" stroke-width="1.2"/>"##
+    );
     o.push_str(&labels);
     // North arrow.
     // Arrow in a rounded box: dark east half, light west half, "N" above the tip.
@@ -405,7 +539,8 @@ pub fn map_svg(spec: &MapSpec, feats: &[Styled], to_wgs: Option<&Reproj>, from_w
         let a = s.inv(cx - 50.0, cy);
         let b = s.inv(cx + 50.0, cy);
         if let (Some(pa), Some(pb)) = (tw.pt(a.x, a.y), tw.pt(b.x, b.y)) {
-            let m_per_px = Haversine.distance(Point::new(pa.0, pa.1), Point::new(pb.0, pb.1)) / 100.0;
+            let m_per_px =
+                Haversine.distance(Point::new(pa.0, pa.1), Point::new(pb.0, pb.1)) / 100.0;
             if m_per_px > 0.0 && m_per_px.is_finite() {
                 let len_m = nice_step(m_per_px * fw * 0.18, 1.0);
                 let px = len_m / m_per_px;
@@ -428,46 +563,109 @@ pub fn map_svg(spec: &MapSpec, feats: &[Styled], to_wgs: Option<&Reproj>, from_w
     }
     // Legend.
     if !spec.legend.is_empty() || spec.colorbar.is_some() {
-        let rows = spec.legend.len() as f64 + if spec.legend_title.is_some() { 1.0 } else { 0.0 };
+        let rows = spec.legend.len() as f64
+            + if spec.legend_title.is_some() {
+                1.0
+            } else {
+                0.0
+            };
         let lh = rows * 22.0 + 16.0 + if spec.colorbar.is_some() { 54.0 } else { 0.0 };
         let lw = 260.0;
         let (lx, ly) = (ML + 12.0, MT + fh - lh - 12.0);
-        let _ = write!(o, r##"<rect x="{lx}" y="{ly:.1}" width="{lw}" height="{lh:.1}" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e0" rx="4"/>"##);
+        let _ = write!(
+            o,
+            r##"<rect x="{lx}" y="{ly:.1}" width="{lw}" height="{lh:.1}" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e0" rx="4"/>"##
+        );
         let mut y = ly + 20.0;
         if let Some(t) = &spec.legend_title {
-            let _ = write!(o, r##"<text x="{:.1}" y="{y:.1}" font-size="13" font-weight="600" fill="#1a202c">{}</text>"##, lx + 10.0, esc(t));
+            let _ = write!(
+                o,
+                r##"<text x="{:.1}" y="{y:.1}" font-size="13" font-weight="600" fill="#1a202c">{}</text>"##,
+                lx + 10.0,
+                esc(t)
+            );
             y += 22.0;
         }
         if let Some((name, lo, hi, stops)) = &spec.colorbar {
             o.push_str(r#"<defs><linearGradient id="cb">"#);
             for (i, c) in stops.iter().enumerate() {
-                let _ = write!(o, r#"<stop offset="{:.1}%" stop-color="{c}"/>"#, i as f64 * 100.0 / (stops.len().max(2) - 1) as f64);
+                let _ = write!(
+                    o,
+                    r#"<stop offset="{:.1}%" stop-color="{c}"/>"#,
+                    i as f64 * 100.0 / (stops.len().max(2) - 1) as f64
+                );
             }
             o.push_str("</linearGradient></defs>");
-            let _ = write!(o, r##"<rect x="{:.1}" y="{:.1}" width="200" height="12" fill="url(#cb)" stroke="#718096" stroke-width="0.5"/>"##, lx + 10.0, y - 12.0);
-            let _ = write!(o, r##"<text x="{:.1}" y="{:.1}" font-size="11" fill="#1a202c">{}</text>"##, lx + 10.0, y + 12.0, esc(&fmt_num(*lo)));
-            let _ = write!(o, r##"<text x="{:.1}" y="{:.1}" font-size="11" text-anchor="end" fill="#1a202c">{}</text>"##, lx + 210.0, y + 12.0, esc(&fmt_num(*hi)));
-            let _ = write!(o, r##"<text x="{:.1}" y="{:.1}" font-size="11" fill="#4a5568">{}</text>"##, lx + 10.0, y + 26.0, esc(name));
+            let _ = write!(
+                o,
+                r##"<rect x="{:.1}" y="{:.1}" width="200" height="12" fill="url(#cb)" stroke="#718096" stroke-width="0.5"/>"##,
+                lx + 10.0,
+                y - 12.0
+            );
+            let _ = write!(
+                o,
+                r##"<text x="{:.1}" y="{:.1}" font-size="11" fill="#1a202c">{}</text>"##,
+                lx + 10.0,
+                y + 12.0,
+                esc(&fmt_num(*lo))
+            );
+            let _ = write!(
+                o,
+                r##"<text x="{:.1}" y="{:.1}" font-size="11" text-anchor="end" fill="#1a202c">{}</text>"##,
+                lx + 210.0,
+                y + 12.0,
+                esc(&fmt_num(*hi))
+            );
+            let _ = write!(
+                o,
+                r##"<text x="{:.1}" y="{:.1}" font-size="11" fill="#4a5568">{}</text>"##,
+                lx + 10.0,
+                y + 26.0,
+                esc(name)
+            );
             y += 54.0;
         }
         for it in &spec.legend {
             let sx = lx + 12.0;
             match it.kind {
                 0 => {
-                    let _ = write!(o, r##"<circle cx="{:.1}" cy="{:.1}" r="5" fill="{}" stroke="#ffffff"/>"##, sx + 8.0, y - 4.0, it.color);
+                    let _ = write!(
+                        o,
+                        r##"<circle cx="{:.1}" cy="{:.1}" r="5" fill="{}" stroke="#ffffff"/>"##,
+                        sx + 8.0,
+                        y - 4.0,
+                        it.color
+                    );
                 }
                 1 => {
-                    let _ = write!(o, r##"<line x1="{sx:.1}" y1="{:.1}" x2="{:.1}" y2="{:.1}" stroke="{}" stroke-width="3"/>"##, y - 4.0, sx + 18.0, y - 4.0, it.color);
+                    let _ = write!(
+                        o,
+                        r##"<line x1="{sx:.1}" y1="{:.1}" x2="{:.1}" y2="{:.1}" stroke="{}" stroke-width="3"/>"##,
+                        y - 4.0,
+                        sx + 18.0,
+                        y - 4.0,
+                        it.color
+                    );
                 }
                 _ => {
-                    let _ = write!(o, r##"<rect x="{sx:.1}" y="{:.1}" width="18" height="12" fill="{}" stroke="#4a5568" stroke-width="0.6"/>"##, y - 11.0, it.color);
+                    let _ = write!(
+                        o,
+                        r##"<rect x="{sx:.1}" y="{:.1}" width="18" height="12" fill="{}" stroke="#4a5568" stroke-width="0.6"/>"##,
+                        y - 11.0,
+                        it.color
+                    );
                 }
             }
             let mut label = it.label.clone();
             if label.chars().count() > 32 {
                 label = label.chars().take(31).collect::<String>() + "…";
             }
-            let _ = write!(o, r##"<text x="{:.1}" y="{y:.1}" font-size="12" fill="#1a202c">{}</text>"##, sx + 26.0, esc(&label));
+            let _ = write!(
+                o,
+                r##"<text x="{:.1}" y="{y:.1}" font-size="12" fill="#1a202c">{}</text>"##,
+                sx + 26.0,
+                esc(&label)
+            );
             y += 22.0;
         }
     }
@@ -476,7 +674,15 @@ pub fn map_svg(spec: &MapSpec, feats: &[Styled], to_wgs: Option<&Reproj>, from_w
 }
 
 /// Draw a graticule polyline and put its label where it crosses the frame's bottom (meridians) or left edge (parallels).
-fn poly_and_label(pts: &[(f64, f64)], o: &mut String, labels: &mut String, parallel: bool, edge: f64, frame: (f64, f64), text: &str) {
+fn poly_and_label(
+    pts: &[(f64, f64)],
+    o: &mut String,
+    labels: &mut String,
+    parallel: bool,
+    edge: f64,
+    frame: (f64, f64),
+    text: &str,
+) {
     let (fright, fbottom) = frame;
     if pts.len() < 2 {
         return;
@@ -488,7 +694,9 @@ fn poly_and_label(pts: &[(f64, f64)], o: &mut String, labels: &mut String, paral
     let _ = write!(o, r#"<path d="{d}"/>"#);
     // `edge` is the frame's left x (parallels) or bottom y (meridians). Label where the line crosses that edge;
     // lines that stop short of it (data extent smaller than the frame) are labelled at their nearest point.
-    let inside = |&&(x, y): &&(f64, f64)| (ML - 0.5..=fright + 0.5).contains(&x) && (MT - 0.5..=fbottom + 0.5).contains(&y);
+    let inside = |&&(x, y): &&(f64, f64)| {
+        (ML - 0.5..=fright + 0.5).contains(&x) && (MT - 0.5..=fbottom + 0.5).contains(&y)
+    };
     let mut at: Option<f64> = None;
     for w in pts.windows(2) {
         let ((x0, y0), (x1, y1)) = (w[0], w[1]);
@@ -503,14 +711,29 @@ fn poly_and_label(pts: &[(f64, f64)], o: &mut String, labels: &mut String, paral
     }
     if at.is_none() {
         let cand = pts.iter().filter(inside);
-        at = if parallel { cand.min_by(|a, b| a.0.total_cmp(&b.0)).map(|p| p.1) } else { cand.max_by(|a, b| a.1.total_cmp(&b.1)).map(|p| p.0) };
+        at = if parallel {
+            cand.min_by(|a, b| a.0.total_cmp(&b.0)).map(|p| p.1)
+        } else {
+            cand.max_by(|a, b| a.1.total_cmp(&b.1)).map(|p| p.0)
+        };
     }
     let Some(v) = at else { return };
     if parallel {
         if v > MT + 6.0 && v < fbottom - 2.0 {
-            let _ = write!(labels, r##"<text x="{:.1}" y="{:.1}" font-size="11" text-anchor="end" fill="#4a5568">{}</text>"##, edge - 5.0, v + 4.0, esc(text));
+            let _ = write!(
+                labels,
+                r##"<text x="{:.1}" y="{:.1}" font-size="11" text-anchor="end" fill="#4a5568">{}</text>"##,
+                edge - 5.0,
+                v + 4.0,
+                esc(text)
+            );
         }
     } else if v > ML + 4.0 && v < fright - 4.0 {
-        let _ = write!(labels, r##"<text x="{v:.1}" y="{:.1}" font-size="11" text-anchor="middle" fill="#4a5568">{}</text>"##, edge + 16.0, esc(text));
+        let _ = write!(
+            labels,
+            r##"<text x="{v:.1}" y="{:.1}" font-size="11" text-anchor="middle" fill="#4a5568">{}</text>"##,
+            edge + 16.0,
+            esc(text)
+        );
     }
 }

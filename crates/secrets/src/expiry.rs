@@ -61,7 +61,10 @@ pub fn parse(text: &str, now_ms: u64) -> Result<Expiry, String> {
         )
     })?;
     if at <= now_ms as i64 {
-        return Err(format!("expires {s:?}: {} is in the past", local_time(at.max(0) as u64)));
+        return Err(format!(
+            "expires {s:?}: {} is in the past",
+            local_time(at.max(0) as u64)
+        ));
     }
     Ok(Expiry::At(at as u64))
 }
@@ -159,7 +162,10 @@ mod tests {
 
     #[test]
     fn absolute_dates_and_date_times() {
-        assert_eq!(parse("2030-01-02", NOW), Ok(Expiry::At(local_ms(2030, 1, 2, 0, 0))));
+        assert_eq!(
+            parse("2030-01-02", NOW),
+            Ok(Expiry::At(local_ms(2030, 1, 2, 0, 0)))
+        );
         assert_eq!(
             parse("2030-01-02 14:30", NOW),
             Ok(Expiry::At(local_ms(2030, 1, 2, 14, 30)))
@@ -185,14 +191,35 @@ mod tests {
 
     #[test]
     fn invalid_zero_and_past_are_errors() {
-        for bad in ["", "soon", "2w", "-1h", "1.5h", "h", "30 minutes", "2030-13-01", "99999999999999999999d"] {
+        for bad in [
+            "",
+            "soon",
+            "2w",
+            "-1h",
+            "1.5h",
+            "h",
+            "30 minutes",
+            "2030-13-01",
+            "99999999999999999999d",
+        ] {
             assert!(parse(bad, NOW).is_err(), "{bad:?} must be rejected");
         }
         assert!(parse("0m", NOW).unwrap_err().contains("more than zero"));
-        assert!(parse("2020-01-01", NOW).unwrap_err().contains("in the past"));
-        assert!(parse("2020-01-01T00:00:00Z", NOW).unwrap_err().contains("in the past"));
+        assert!(
+            parse("2020-01-01", NOW)
+                .unwrap_err()
+                .contains("in the past")
+        );
+        assert!(
+            parse("2020-01-01T00:00:00Z", NOW)
+                .unwrap_err()
+                .contains("in the past")
+        );
         let past = rfc3339(NOW);
-        assert!(parse(&past, NOW).is_err(), "now itself is not in the future");
+        assert!(
+            parse(&past, NOW).is_err(),
+            "now itself is not in the future"
+        );
     }
 
     #[test]

@@ -388,33 +388,60 @@ mod tests {
     #[test]
     fn lane_assignment_matches_design_248_section_3_1() {
         // Lane 1 — Stopped on you
-        assert_eq!(lane(&it("approval:1", K::Approval, 0)), AttentionLane::Stopped);
+        assert_eq!(
+            lane(&it("approval:1", K::Approval, 0)),
+            AttentionLane::Stopped
+        );
         assert_eq!(lane(&it("ask:1", K::Ask, 0)), AttentionLane::Stopped);
         assert_eq!(lane(&it("secret:1", K::Secret, 0)), AttentionLane::Stopped);
-        assert_eq!(lane(&it("handoff:1", K::Handoff, 0)), AttentionLane::Stopped);
-        assert_eq!(lane(&it("decision:t:d", K::Decision, 0)), AttentionLane::Stopped);
+        assert_eq!(
+            lane(&it("handoff:1", K::Handoff, 0)),
+            AttentionLane::Stopped
+        );
+        assert_eq!(
+            lane(&it("decision:t:d", K::Decision, 0)),
+            AttentionLane::Stopped
+        );
         assert_eq!(
             lane(&it("contact_first:maria:cal", K::ContactFirst, 0)),
             AttentionLane::Stopped
         );
-        assert_eq!(lane(&it("resume:s1:t1", K::Resume, 0)), AttentionLane::Stopped);
+        assert_eq!(
+            lane(&it("resume:s1:t1", K::Resume, 0)),
+            AttentionLane::Stopped
+        );
         assert_eq!(
             lane(&it("autoresearch:launch:x:1", K::Blocked, 0)),
             AttentionLane::Stopped
         );
         assert_eq!(lane(&it("node:lab", K::Home, 0)), AttentionLane::Stopped);
-        assert_eq!(lane(&it("misplaced:t1", K::Home, 0)), AttentionLane::Stopped);
+        assert_eq!(
+            lane(&it("misplaced:t1", K::Home, 0)),
+            AttentionLane::Stopped
+        );
 
         // Node with waiting tasks/blocks → Stopped; unreachable node without waiting tasks → WhenYouCan
         let mut node_blocking = it("node:studio", K::Node, 0);
         node_blocking.blocks = 1;
         assert_eq!(lane(&node_blocking), AttentionLane::Stopped);
-        assert_eq!(lane(&it("node:studio", K::Node, 0)), AttentionLane::WhenYouCan);
+        assert_eq!(
+            lane(&it("node:studio", K::Node, 0)),
+            AttentionLane::WhenYouCan
+        );
 
         // Lane 2 — When you can
-        assert_eq!(lane(&it("review:t1", K::Review, 0)), AttentionLane::WhenYouCan);
-        assert_eq!(lane(&it("hire:docs", K::Hire, 0)), AttentionLane::WhenYouCan);
-        assert_eq!(lane(&it("blocked:t1", K::Blocked, 0)), AttentionLane::WhenYouCan);
+        assert_eq!(
+            lane(&it("review:t1", K::Review, 0)),
+            AttentionLane::WhenYouCan
+        );
+        assert_eq!(
+            lane(&it("hire:docs", K::Hire, 0)),
+            AttentionLane::WhenYouCan
+        );
+        assert_eq!(
+            lane(&it("blocked:t1", K::Blocked, 0)),
+            AttentionLane::WhenYouCan
+        );
         assert_eq!(
             lane(&it("plugin:foo:a:b:1", K::Plugin, 0)),
             AttentionLane::WhenYouCan
@@ -450,10 +477,19 @@ mod tests {
         });
         assert_eq!(lane(&clean), AttentionLane::Digest);
         assert_eq!(lane(&it("show:c1", K::Show, 0)), AttentionLane::Digest);
-        assert_eq!(lane(&it("web_view:w1", K::WebView, 0)), AttentionLane::Digest);
+        assert_eq!(
+            lane(&it("web_view:w1", K::WebView, 0)),
+            AttentionLane::Digest
+        );
         assert_eq!(lane(&it("double:d1", K::Double, 0)), AttentionLane::Digest);
-        assert_eq!(lane(&it("resume:boot:123", K::Resume, 0)), AttentionLane::Digest);
-        assert_eq!(lane(&it("watchdog:s1", K::Resume, 0)), AttentionLane::Digest);
+        assert_eq!(
+            lane(&it("resume:boot:123", K::Resume, 0)),
+            AttentionLane::Digest
+        );
+        assert_eq!(
+            lane(&it("watchdog:s1", K::Resume, 0)),
+            AttentionLane::Digest
+        );
         assert_eq!(
             lane(&it("guardrail:pacer:s1", K::Budget, 0)),
             AttentionLane::Digest

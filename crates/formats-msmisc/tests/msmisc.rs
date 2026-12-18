@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
 }
 
 /// A gzipped fixture unpacked into `dir` under `name`.
@@ -49,7 +51,12 @@ fn is_png(p: &Path) -> bool {
 }
 
 fn out_path(r: &OpResult, role: Option<&str>) -> PathBuf {
-    r.outputs.iter().find(|o| o.role.as_deref() == role).unwrap().path.clone()
+    r.outputs
+        .iter()
+        .find(|o| o.role.as_deref() == role)
+        .unwrap()
+        .path
+        .clone()
 }
 
 // ---------------------------------------------------------------- detection
@@ -95,7 +102,13 @@ fn msg_inspect_and_query() {
     assert!(atts.iter().all(|a| a["size"].as_u64().unwrap() > 0), "{s}");
     assert!(s["body_kinds"].as_array().is_some());
 
-    let q = formats::Format::query(&f, &c, &fixture("attachment.msg"), &json!({"field": "subject"})).unwrap();
+    let q = formats::Format::query(
+        &f,
+        &c,
+        &fixture("attachment.msg"),
+        &json!({"field": "subject"}),
+    )
+    .unwrap();
     assert_eq!(q.summary["value"], s["subject"]);
     let all = formats::Format::query(&f, &c, &fixture("ascii.msg"), &json!({})).unwrap();
     assert!(all.summary.get("body").is_some() && all.summary.get("to").is_some());
@@ -108,15 +121,24 @@ fn msg_convert_eml_writes_mime_with_attachments() {
     let dir = tempfile::tempdir().unwrap();
     let f = formats_msmisc::msg::Msg;
     let c = ctx(&dir);
-    let r = formats::Format::convert(&f, &c, &fixture("attachment.msg"), "eml", &json!({})).unwrap();
+    let r =
+        formats::Format::convert(&f, &c, &fixture("attachment.msg"), "eml", &json!({})).unwrap();
     let eml_path = out_path(&r, None);
     let eml = std::fs::read_to_string(&eml_path).unwrap();
-    assert!(eml.contains("\r\nSubject: ") || eml.starts_with("Subject: "), "{}", &eml[..eml.len().min(400)]);
+    assert!(
+        eml.contains("\r\nSubject: ") || eml.starts_with("Subject: "),
+        "{}",
+        &eml[..eml.len().min(400)]
+    );
     assert!(eml.contains("MIME-Version: 1.0\r\n"));
     assert!(eml.contains("multipart/mixed"));
     assert!(eml.contains("Content-Disposition: "));
     assert!(eml.trim_end().ends_with("--=_theuth_mixed--"));
-    let atts: Vec<_> = r.outputs.iter().filter(|o| o.role.as_deref() == Some("attachment")).collect();
+    let atts: Vec<_> = r
+        .outputs
+        .iter()
+        .filter(|o| o.role.as_deref() == Some("attachment"))
+        .collect();
     assert!(!atts.is_empty());
     for a in &atts {
         assert!(std::fs::metadata(&a.path).unwrap().len() > 0);
@@ -147,7 +169,11 @@ fn msg_convert_md_txt_json() {
             let v: Value = serde_json::from_str(&text).unwrap();
             assert_eq!(v["subject"], json!(subject));
         } else if to != "eml" {
-            assert!(text.contains(subject.trim()), "{to}: {}", &text[..text.len().min(300)]);
+            assert!(
+                text.contains(subject.trim()),
+                "{to}: {}",
+                &text[..text.len().min(300)]
+            );
         }
         if to == "md" {
             evidence(&p, "test_email_4.md");
@@ -167,7 +193,10 @@ fn msg_malformed_is_an_error() {
     let full = std::fs::read(fixture("attachment.msg")).unwrap();
     for n in [8usize, 512, 4096, 20_000] {
         let cut = write(&dir, &format!("cut{n}.msg"), &full[..n]);
-        assert!(formats::Format::inspect(&f, &c, &cut, &json!({})).is_err(), "cut at {n}");
+        assert!(
+            formats::Format::inspect(&f, &c, &cut, &json!({})).is_err(),
+            "cut at {n}"
+        );
     }
 }
 
@@ -194,7 +223,10 @@ fn pst_inspect_query_convert() {
 
     let csv = formats::Format::convert(&f, &c, &p, "csv", &json!({})).unwrap();
     let text = std::fs::read_to_string(out_path(&csv, None)).unwrap();
-    assert!(text.starts_with("folder,subject,from,to,date,size,has_attachments"), "{text}");
+    assert!(
+        text.starts_with("folder,subject,from,to,date,size,has_attachments"),
+        "{text}"
+    );
     let js = formats::Format::convert(&f, &c, &p, "json", &json!({})).unwrap();
     let v: Value = serde_json::from_slice(&std::fs::read(out_path(&js, None)).unwrap()).unwrap();
     assert_eq!(v["folders"].as_array().unwrap().len(), folders.len());
@@ -208,7 +240,13 @@ fn pst_with_items_lists_them() {
     let p = gunzip("dist-list.pst.gz", "dist-list.pst", &dir);
     let r = formats::Format::inspect(&f, &c, &p, &json!({})).unwrap();
     assert_eq!(r.summary["message_count"], 3, "{}", r.summary);
-    let contacts = r.summary["folders"].as_array().unwrap().iter().find(|f| f["name"] == "Contacts").unwrap().clone();
+    let contacts = r.summary["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "Contacts")
+        .unwrap()
+        .clone();
     assert_eq!(contacts["messages"], 2);
 
     let q = formats::Format::query(&f, &c, &p, &json!({})).unwrap();
@@ -220,11 +258,20 @@ fn pst_with_items_lists_them() {
     assert_eq!(appt["has_attachments"], true);
     assert!(appt["size"].as_i64().unwrap() > 0);
 
-    let q = formats::Format::query(&f, &c, &p, &json!({"folder": "contacts", "contains": "DIST", "limit": 5})).unwrap();
+    let q = formats::Format::query(
+        &f,
+        &c,
+        &p,
+        &json!({"folder": "contacts", "contains": "DIST", "limit": 5}),
+    )
+    .unwrap();
     assert_eq!(q.summary["count"], 1, "{}", q.summary);
     assert_eq!(q.summary["messages"][0]["subject"], "test dist list");
     let q = formats::Format::query(&f, &c, &p, &json!({"limit": 1})).unwrap();
-    assert_eq!((q.summary["count"].as_u64(), q.summary["more"].as_bool()), (Some(1), Some(true)));
+    assert_eq!(
+        (q.summary["count"].as_u64(), q.summary["more"].as_bool()),
+        (Some(1), Some(true))
+    );
 
     let csv = formats::Format::convert(&f, &c, &p, "csv", &json!({})).unwrap();
     let text = std::fs::read_to_string(out_path(&csv, None)).unwrap();
@@ -250,7 +297,10 @@ fn pst_malformed_is_an_error() {
     let mut ost2013 = full;
     ost2013[10..12].copy_from_slice(&36u16.to_le_bytes());
     let p = write(&dir, "new.ost", &ost2013);
-    assert!(matches!(formats::Format::inspect(&f, &c, &p, &json!({})), Err(FmtError::Unsupported(_))));
+    assert!(matches!(
+        formats::Format::inspect(&f, &c, &p, &json!({})),
+        Err(FmtError::Unsupported(_))
+    ));
 }
 
 // ---------------------------------------------------------------- access
@@ -266,7 +316,10 @@ fn access_jet3_inspect_query_convert() {
     assert_eq!(s["version"], "Jet3", "{s}");
     let tables = s["tables"].as_array().unwrap();
     assert!(!tables.is_empty());
-    let t = tables.iter().find(|t| t["rows"].as_u64().unwrap_or(0) > 0).expect("a table with rows");
+    let t = tables
+        .iter()
+        .find(|t| t["rows"].as_u64().unwrap_or(0) > 0)
+        .expect("a table with rows");
     let name = t["name"].as_str().unwrap();
     let col = t["columns"][0]["name"].as_str().unwrap();
 
@@ -274,11 +327,19 @@ fn access_jet3_inspect_query_convert() {
     assert_eq!(q.summary["count"], 1);
     let row = &q.summary["rows"][0];
     let first_val = row[col].clone();
-    let q2 = formats::Format::query(&f, &c, &p, &json!({"table": name, "columns": [col], "where": {col: first_val}}))
-        .unwrap();
+    let q2 = formats::Format::query(
+        &f,
+        &c,
+        &p,
+        &json!({"table": name, "columns": [col], "where": {col: first_val}}),
+    )
+    .unwrap();
     assert!(q2.summary["count"].as_u64().unwrap() >= 1);
     assert_eq!(q2.summary["rows"][0].as_object().unwrap().len(), 1);
-    assert!(matches!(formats::Format::query(&f, &c, &p, &json!({})), Err(FmtError::Args(_))));
+    assert!(matches!(
+        formats::Format::query(&f, &c, &p, &json!({})),
+        Err(FmtError::Args(_))
+    ));
     assert!(formats::Format::query(&f, &c, &p, &json!({"table": "NoSuchTable"})).is_err());
 
     let csv = formats::Format::convert(&f, &c, &p, "csv", &json!({"table": name})).unwrap();
@@ -298,12 +359,27 @@ fn access_accdb_schema_relationships_queries() {
     let r = formats::Format::inspect(&f, &c, &p, &json!({})).unwrap();
     let s = &r.summary;
     assert_eq!(s["container"], "accdb", "{s}");
-    let names: Vec<&str> = s["tables"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    let names: Vec<&str> = s["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
     for want in ["tblCustomers", "tblProducts", "tblOrders"] {
         assert!(names.contains(&want), "{names:?}");
     }
-    assert_eq!(s["relationships"].as_array().unwrap().len(), 2, "{}", s["relationships"]);
-    let queries: Vec<&str> = s["queries"].as_array().unwrap().iter().map(|q| q["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        s["relationships"].as_array().unwrap().len(),
+        2,
+        "{}",
+        s["relationships"]
+    );
+    let queries: Vec<&str> = s["queries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|q| q["name"].as_str().unwrap())
+        .collect();
     assert!(queries.contains(&"qryMonthlySales"), "{queries:?}");
 
     let all = formats::Format::convert(&f, &c, &p, "csv", &json!({})).unwrap();
@@ -315,7 +391,11 @@ fn access_accdb_schema_relationships_queries() {
     }
     let js = formats::Format::convert(&f, &c, &p, "json", &json!({})).unwrap();
     let v: Value = serde_json::from_slice(&std::fs::read(&js.outputs[0].path).unwrap()).unwrap();
-    assert!(v["tables"]["tblCustomers"]["rows"].as_array().is_some_and(|r| !r.is_empty()));
+    assert!(
+        v["tables"]["tblCustomers"]["rows"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty())
+    );
 }
 
 #[test]
@@ -365,7 +445,11 @@ fn emf_inspect_render_convert() {
     assert!(s["bounds_px"]["right"].is_i64());
 
     let r = formats::Format::render(&f, &c, &p, &json!({"width": 400})).unwrap();
-    let svg = r.outputs.iter().find(|o| o.mime == "image/svg+xml").unwrap();
+    let svg = r
+        .outputs
+        .iter()
+        .find(|o| o.mime == "image/svg+xml")
+        .unwrap();
     let png = r.outputs.iter().find(|o| o.mime == "image/png").unwrap();
     assert!(std::fs::read_to_string(&svg.path).unwrap().contains("<svg"));
     assert!(is_png(&png.path));
@@ -390,7 +474,11 @@ fn wmf_inspect_render_convert() {
     assert!(s["records"].as_u64().unwrap() > 2, "{s}");
     assert_eq!(s["eof_seen"], true);
     let r = formats::Format::render(&f, &c, &p, &json!({})).unwrap();
-    let svg = r.outputs.iter().find(|o| o.mime == "image/svg+xml").unwrap();
+    let svg = r
+        .outputs
+        .iter()
+        .find(|o| o.mime == "image/svg+xml")
+        .unwrap();
     let png = r.outputs.iter().find(|o| o.mime == "image/png").unwrap();
     assert!(std::fs::read_to_string(&svg.path).unwrap().contains("<svg"));
     assert!(is_png(&png.path));
@@ -398,7 +486,10 @@ fn wmf_inspect_render_convert() {
     evidence(&png.path, "drawing.wmf.png");
     let r = formats::Format::convert(&f, &c, &p, "png", &json!({"width": 64})).unwrap();
     assert!(is_png(&r.outputs[0].path));
-    assert!(matches!(formats::Format::convert(&f, &c, &p, "pdf", &json!({})), Err(FmtError::Unsupported(_))));
+    assert!(matches!(
+        formats::Format::convert(&f, &c, &p, "pdf", &json!({})),
+        Err(FmtError::Unsupported(_))
+    ));
 }
 
 #[test]

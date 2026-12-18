@@ -47,7 +47,9 @@ pub fn write_glb(meshes: &[Mesh], out: &Path) -> Result<(), FmtError> {
     let mut accessors = Vec::new();
     let mut gl_meshes = Vec::new();
     let mut materials = Vec::new();
-    let mut nodes = vec![json!({"name": "root", "rotation": [-std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2], "children": []})];
+    let mut nodes = vec![
+        json!({"name": "root", "rotation": [-std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2], "children": []}),
+    ];
     let mut children = Vec::new();
 
     let mut push_view = |bin: &mut Vec<u8>, bytes: &[u8], target: u32| -> usize {
@@ -56,7 +58,9 @@ pub fn write_glb(meshes: &[Mesh], out: &Path) -> Result<(), FmtError> {
         }
         let off = bin.len();
         bin.extend_from_slice(bytes);
-        views.push(json!({"buffer": 0, "byteOffset": off, "byteLength": bytes.len(), "target": target}));
+        views.push(
+            json!({"buffer": 0, "byteOffset": off, "byteLength": bytes.len(), "target": target}),
+        );
         views.len() - 1
     };
 
@@ -67,15 +71,25 @@ pub fn write_glb(meshes: &[Mesh], out: &Path) -> Result<(), FmtError> {
             continue;
         }
         if let Some(bad) = idx.iter().find(|&&i| i as usize >= nv) {
-            return Err(FmtError::Args(format!("mesh {:?}: index {bad} out of range ({nv} vertices)", m.name)));
+            return Err(FmtError::Args(format!(
+                "mesh {:?}: index {bad} out of range ({nv} vertices)",
+                m.name
+            )));
         }
         let (lo, hi) = bounds(std::slice::from_ref(m));
-        let pos_bytes: Vec<u8> = m.positions.iter().flat_map(|p| p.iter().flat_map(|c| c.to_le_bytes())).collect();
+        let pos_bytes: Vec<u8> = m
+            .positions
+            .iter()
+            .flat_map(|p| p.iter().flat_map(|c| c.to_le_bytes()))
+            .collect();
         let normals = match &m.normals {
             Some(n) if n.len() == nv => std::borrow::Cow::Borrowed(n.as_slice()),
             _ => std::borrow::Cow::Owned(smooth_normals(&m.positions, &idx)),
         };
-        let nrm_bytes: Vec<u8> = normals.iter().flat_map(|p| p.iter().flat_map(|c| c.to_le_bytes())).collect();
+        let nrm_bytes: Vec<u8> = normals
+            .iter()
+            .flat_map(|p| p.iter().flat_map(|c| c.to_le_bytes()))
+            .collect();
         let idx_bytes: Vec<u8> = idx.iter().flat_map(|i| i.to_le_bytes()).collect();
 
         let pv = push_view(&mut bin, &pos_bytes, 34962);
@@ -83,8 +97,11 @@ pub fn write_glb(meshes: &[Mesh], out: &Path) -> Result<(), FmtError> {
         let iv = push_view(&mut bin, &idx_bytes, 34963);
         let pa = accessors.len();
         accessors.push(json!({"bufferView": pv, "componentType": 5126, "count": nv, "type": "VEC3", "min": lo, "max": hi}));
-        accessors.push(json!({"bufferView": nvw, "componentType": 5126, "count": nv, "type": "VEC3"}));
-        accessors.push(json!({"bufferView": iv, "componentType": 5125, "count": idx.len(), "type": "SCALAR"}));
+        accessors
+            .push(json!({"bufferView": nvw, "componentType": 5126, "count": nv, "type": "VEC3"}));
+        accessors.push(
+            json!({"bufferView": iv, "componentType": 5125, "count": idx.len(), "type": "SCALAR"}),
+        );
 
         let c = m.color.unwrap_or(DEFAULT_COLOR);
         let mut mat = json!({
@@ -127,7 +144,9 @@ pub fn write_glb(meshes: &[Mesh], out: &Path) -> Result<(), FmtError> {
     }
     let total = 12 + 8 + js.len() + if bin.is_empty() { 0 } else { 8 + bin.len() };
     if total > u32::MAX as usize {
-        return Err(FmtError::TooLarge(format!("glb of {total} bytes exceeds 4 GiB")));
+        return Err(FmtError::TooLarge(format!(
+            "glb of {total} bytes exceeds 4 GiB"
+        )));
     }
     let mut f = std::io::BufWriter::new(std::fs::File::create(out)?);
     use std::io::Write;
@@ -177,7 +196,11 @@ pub fn bounds(meshes: &[Mesh]) -> ([f32; 3], [f32; 3]) {
             }
         }
     }
-    if !lo[0].is_finite() { ([0.0; 3], [0.0; 3]) } else { (lo, hi) }
+    if !lo[0].is_finite() {
+        ([0.0; 3], [0.0; 3])
+    } else {
+        (lo, hi)
+    }
 }
 
 /// CPU rasteriser (z-buffer, flat/lambert shading, outlines optional). view: "iso" | "top" | "front" | "right".
@@ -226,12 +249,20 @@ pub(crate) fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 pub(crate) fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 pub(crate) fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 pub(crate) fn normalize(a: [f32; 3]) -> Option<[f32; 3]> {
     let l = dot(a, a).sqrt();
-    if l > 1e-20 && l.is_finite() { Some([a[0] / l, a[1] / l, a[2] / l]) } else { None }
+    if l > 1e-20 && l.is_finite() {
+        Some([a[0] / l, a[1] / l, a[2] / l])
+    } else {
+        None
+    }
 }

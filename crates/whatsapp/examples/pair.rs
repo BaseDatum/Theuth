@@ -42,11 +42,7 @@ fn parse_target_arg(arg: &str) -> Result<Jid, whatsapp::TransportError> {
 
 fn render_qr_block_art(payload: &str) -> Option<String> {
     let code = QrMatrix::new(payload.as_bytes()).ok()?;
-    Some(
-        code.render::<unicode::Dense1x2>()
-            .quiet_zone(true)
-            .build(),
-    )
+    Some(code.render::<unicode::Dense1x2>().quiet_zone(true).build())
 }
 
 #[tokio::main]
@@ -118,10 +114,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!("Raw QR: {}\n", qr.code);
                 }
                 TransportEvent::PairCode(pc) => {
-                    println!(
-                        "\nPair code (valid {}s): {}\n",
-                        pc.timeout_secs, pc.code
-                    );
+                    println!("\nPair code (valid {}s): {}\n", pc.timeout_secs, pc.code);
                 }
                 TransportEvent::LinkStateChanged { state } => {
                     println!("[state] {state:?}");

@@ -937,10 +937,9 @@ fn read_memory_page(
     let total = bytes.len() as u64;
     if let Some(matcher) = grep {
         let mut cursor = std::io::Cursor::new(bytes);
-        let mut page =
-            grep_stream_lines(&mut cursor, Some(total), offset, limit, matcher, &|s| {
-                tools::secrets::redact(s).into_owned()
-            })?;
+        let mut page = grep_stream_lines(&mut cursor, Some(total), offset, limit, matcher, &|s| {
+            tools::secrets::redact(s).into_owned()
+        })?;
         page.partial_remote_offline = partial_remote_offline;
         page.notice = notice;
         return Ok(page);
@@ -1139,7 +1138,11 @@ fn scrub_terminal_event_with(ev: &mut TerminalEvent, redact: &impl Fn(&str) -> S
 }
 
 /// Write an event line to `<data_dir>/terminals/<id>/events.jsonl` with 0700 dir / 0600 file perms.
-fn append_event_sync(data_dir: &Path, id: &TerminalRecordId, ev: &TerminalEvent) -> anyhow::Result<()> {
+fn append_event_sync(
+    data_dir: &Path,
+    id: &TerminalRecordId,
+    ev: &TerminalEvent,
+) -> anyhow::Result<()> {
     let dir = terminal_dir(data_dir, id);
     std::fs::create_dir_all(&dir)?;
     #[cfg(unix)]
@@ -2102,10 +2105,7 @@ impl Store {
         if let Err(e) = tokio::fs::remove_dir_all(&dir).await
             && e.kind() != std::io::ErrorKind::NotFound
         {
-            tracing::warn!(
-                "232 terminal_delete: remove {}: {e}",
-                dir.display()
-            );
+            tracing::warn!("232 terminal_delete: remove {}: {e}", dir.display());
         }
         Ok(n > 0)
     }
@@ -2327,7 +2327,10 @@ impl Store {
         .await?;
         let mut cmds_by_tid: HashMap<String, Vec<(Option<String>, String)>> = HashMap::new();
         for (tid, cmd_text, preview) in all_cmds {
-            cmds_by_tid.entry(tid).or_default().push((cmd_text, preview));
+            cmds_by_tid
+                .entry(tid)
+                .or_default()
+                .push((cmd_text, preview));
         }
 
         let mut stale_ids: Vec<String> = Vec::new();
@@ -2383,7 +2386,10 @@ impl Store {
 
         let mut cmds_by_tid: HashMap<String, Vec<(Option<String>, String)>> = HashMap::new();
         for (tid, cmd_text, preview) in all_cmds {
-            cmds_by_tid.entry(tid).or_default().push((cmd_text, preview));
+            cmds_by_tid
+                .entry(tid)
+                .or_default()
+                .push((cmd_text, preview));
         }
 
         let record_ids: BTreeSet<&str> = records.iter().map(|r| r.id.as_str()).collect();

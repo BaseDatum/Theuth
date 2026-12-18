@@ -1411,11 +1411,7 @@ impl Message<Status> for Night {
         // Never block `Night`'s mailbox on `ledger::candidates` (`uses_from_sessions`
         // full scan over `messages.body`, 6.9–13.4 s) or mesh RPCs: serve cached
         // values immediately and refresh asynchronously in the background when stale.
-        if !self.backlog_refreshing
-            && self
-                .backlog_at
-                .is_none_or(|t| t.elapsed() >= BACKLOG_TTL)
-        {
+        if !self.backlog_refreshing && self.backlog_at.is_none_or(|t| t.elapsed() >= BACKLOG_TTL) {
             self.backlog_refreshing = true;
             let data_dir = self.data_dir.clone();
             let cfg = self.cfg.clone();
@@ -1435,11 +1431,7 @@ impl Message<Status> for Night {
                 let _ = me.tell(BacklogRefreshed(backlog)).await;
             });
         }
-        if !self.runs_on_refreshing
-            && self
-                .runs_on_at
-                .is_none_or(|t| t.elapsed() >= RUNS_ON_TTL)
-        {
+        if !self.runs_on_refreshing && self.runs_on_at.is_none_or(|t| t.elapsed() >= RUNS_ON_TTL) {
             self.runs_on_refreshing = true;
             let home_engine = self.cfg.home_engine.clone();
             let engine = self.engine.clone();

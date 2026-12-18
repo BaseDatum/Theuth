@@ -1163,10 +1163,7 @@ mod tests {
                 .await
                 .unwrap();
             assert!(everything_info.loadout.is_everything);
-            let everything_tools = reg
-                .ask(ListTools(Some(everything_owner)))
-                .await
-                .unwrap();
+            let everything_tools = reg.ask(ListTools(Some(everything_owner))).await.unwrap();
 
             // 2. CreateSession for owner chat with `profiles: ["coding"]` SUCCEEDS and shrinks
             //    its resolved tool list compared to Everything.
@@ -1235,7 +1232,10 @@ mod tests {
                 })
                 .await
                 .unwrap();
-            assert_eq!(installed_sub.effective_group_state("setup"), GroupState::Off);
+            assert_eq!(
+                installed_sub.effective_group_state("setup"),
+                GroupState::Off
+            );
 
             // 4. RestartWithProfiles on an owner chat SUCCEEDS and installs the new narrow loadout.
             let restarted = agents
@@ -2629,7 +2629,11 @@ mod tests {
             assert!(eff.token_size > 0);
             assert!(!eff.token_model.is_empty());
 
-            let eng = eff.categories.iter().find(|c| c.id == "engineering").unwrap();
+            let eng = eff
+                .categories
+                .iter()
+                .find(|c| c.id == "engineering")
+                .unwrap();
             assert_eq!(eng.on_count, 1);
             assert_eq!(eng.switch_state, CategorySwitchState::Mixed);
             let shell = eng.groups.iter().find(|g| g.id == "shell").unwrap();

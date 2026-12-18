@@ -207,11 +207,7 @@ pub fn min_max(values: &[f64]) -> (f64, f64) {
             }
         }
     }
-    if lo <= hi {
-        (lo, hi)
-    } else {
-        (0.0, 1.0)
-    }
+    if lo <= hi { (lo, hi) } else { (0.0, 1.0) }
 }
 
 /// Canonical display name of a [`Ramp`].

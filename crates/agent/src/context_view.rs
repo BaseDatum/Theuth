@@ -238,7 +238,17 @@ pub(crate) fn classify_tool_group(name: &str, source: Option<&ToolSource>) -> To
             label: format!("Plugin · {plugin}"),
         },
         _ => {
-            if matches!(name, "log_describe" | "log_search" | "log_read" | "log_query" | "ledger" | "zoom" | "recall" | "date") {
+            if matches!(
+                name,
+                "log_describe"
+                    | "log_search"
+                    | "log_read"
+                    | "log_query"
+                    | "ledger"
+                    | "zoom"
+                    | "recall"
+                    | "date"
+            ) {
                 return ToolGroupKey {
                     tier: 0,
                     key: "local:memory".to_owned(),
@@ -252,7 +262,10 @@ pub(crate) fn classify_tool_group(name: &str, source: Option<&ToolSource>) -> To
                     label: "Context marks".to_owned(),
                 };
             }
-            if matches!(name, "python" | "todo" | "set_status" | "load_group" | "advise" | "consult") {
+            if matches!(
+                name,
+                "python" | "todo" | "set_status" | "load_group" | "advise" | "consult"
+            ) {
                 return ToolGroupKey {
                     tier: 0,
                     key: "local:runtime".to_owned(),
@@ -368,11 +381,7 @@ fn resolve_mark(
             .iter()
             .find(|r| s >= r.seq_from && s <= r.seq_to)
     {
-        return (
-            Some(ContextBlockMark::Trim),
-            Some(range.why.clone()),
-            true,
-        );
+        return (Some(ContextBlockMark::Trim), Some(range.why.clone()), true);
     }
 
     if content_is_stub {
@@ -524,7 +533,8 @@ fn describe_binary(part: &ContentPart, fallback_name: &str) -> (String, String, 
         format!("Attachment · {name}")
     };
     let subtitle = format!("{mime} · ~{flat} flat tok");
-    let content = format!("{name}\nMIME: {mime}\nSource: {source_desc}\nToken charge: {flat} flat tokens");
+    let content =
+        format!("{name}\nMIME: {mime}\nSource: {source_desc}\nToken charge: {flat} flat tokens");
     let raw = serde_json::to_string_pretty(&serde_json::json!({
         "type": "binary",
         "name": b.name,
@@ -604,7 +614,8 @@ pub(crate) fn assemble_context_view(input: AssembleInput) -> ContextView {
     for (group, mut tools) in grouped_tools {
         tools.sort_by_key(|a| a.name.to_string());
         let compact_json = serde_json::to_string(&tools).unwrap_or_default();
-        let pretty_json = serde_json::to_string_pretty(&tools).unwrap_or_else(|_| compact_json.clone());
+        let pretty_json =
+            serde_json::to_string_pretty(&tools).unwrap_or_else(|_| compact_json.clone());
         let bytes = compact_json.len() as u64;
         let tokens = estimate_tokens(bytes, 0, bpt);
         let count = tools.len();
@@ -686,7 +697,8 @@ pub(crate) fn assemble_context_view(input: AssembleInput) -> ContextView {
         }
         for (i, part) in bin_parts.iter().enumerate() {
             let flat = u64::from(compact::est_part(part));
-            let (label, subtitle, content, raw) = describe_binary(part, &format!("head-attachment-{}", i + 1));
+            let (label, subtitle, content, raw) =
+                describe_binary(part, &format!("head-attachment-{}", i + 1));
             blocks.push(ContextBlock {
                 id: format!("head:att-{i}"),
                 kind: ContextBlockKind::Attachment,
@@ -747,7 +759,11 @@ pub(crate) fn assemble_context_view(input: AssembleInput) -> ContextView {
                     subtitle: Some(format!(
                         "{turns} {}{}",
                         if turns == 1 { "turn" } else { "turns" },
-                        if level > 0 { format!(" · coarsened L{level}") } else { String::new() }
+                        if level > 0 {
+                            format!(" · coarsened L{level}")
+                        } else {
+                            String::new()
+                        }
                     )),
                     section_id: None,
                     group: None,
@@ -875,10 +891,7 @@ pub(crate) fn assemble_context_view(input: AssembleInput) -> ContextView {
     // 5. Verbatim conversation tail in exact request order.
     let mut call_names: HashMap<String, String> = HashMap::new();
     for (seq, msg, entered_at) in input.history {
-        let is_cached = cache_warm
-            && input
-                .last_sent_seq
-                .is_some_and(|sent| seq <= sent);
+        let is_cached = cache_warm && input.last_sent_seq.is_some_and(|sent| seq <= sent);
         let msg_cache = if is_cached {
             ContextCacheState::Cached
         } else {
@@ -985,13 +998,8 @@ pub(crate) fn assemble_context_view(input: AssembleInput) -> ContextView {
                             let raw = serde_json::to_string_pretty(other).unwrap_or_default();
                             let bytes = serde_json::to_string(other).map_or(0, |s| s.len() as u64);
                             let tokens = estimate_tokens(bytes, 0, bpt);
-                            let (mark, mark_reason, mark_applied) = resolve_mark(
-                                &input.context_marks,
-                                Some(seq),
-                                None,
-                                None,
-                                false,
-                            );
+                            let (mark, mark_reason, mark_applied) =
+                                resolve_mark(&input.context_marks, Some(seq), None, None, false);
                             blocks.push(ContextBlock {
                                 id: format!("msg:{seq}:{part_idx}"),
                                 kind: ContextBlockKind::Note,
@@ -1190,11 +1198,8 @@ pub(crate) fn assemble_context_view(input: AssembleInput) -> ContextView {
                     for (img_idx, img) in r.images.iter().enumerate() {
                         let flat = u64::from(compact::IMAGE_TOKENS);
                         let img_part = ContentPart::Binary(img.clone());
-                        let fallback = format!(
-                            "{}-image-{}",
-                            tool_name.unwrap_or(&r.call_id),
-                            img_idx + 1
-                        );
+                        let fallback =
+                            format!("{}-image-{}", tool_name.unwrap_or(&r.call_id), img_idx + 1);
                         let att_key = img.name.as_deref().unwrap_or(&fallback);
                         let (img_label, img_sub, img_content, img_raw) =
                             describe_binary(&img_part, &fallback);
@@ -1305,13 +1310,11 @@ mod tests {
     use serde_json::json;
 
     fn sample_tool(name: &str, desc: &str) -> Tool {
-        Tool::new(name)
-            .with_description(desc)
-            .with_schema(json!({
-                "type": "object",
-                "properties": { "path": { "type": "string" } },
-                "required": ["path"]
-            }))
+        Tool::new(name).with_description(desc).with_schema(json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" } },
+            "required": ["path"]
+        }))
     }
 
     #[test]
@@ -1343,10 +1346,7 @@ mod tests {
         let tool_read = sample_tool("read_file", "Read a file from disk");
         let tool_k8s = sample_tool("k8s_pods", "List Kubernetes pods");
         let direct_tools = vec![
-            (
-                tool_read.clone(),
-                classify_tool_group("read_file", None),
-            ),
+            (tool_read.clone(), classify_tool_group("read_file", None)),
             (
                 tool_k8s.clone(),
                 classify_tool_group(
@@ -1490,22 +1490,38 @@ mod tests {
             view.blocks.iter().map(|b| b.bytes).sum::<u64>(),
             view.total_bytes
         );
-        assert_eq!(view.cached_tokens + view.fresh_tokens, view.estimated_tokens);
+        assert_eq!(
+            view.cached_tokens + view.fresh_tokens,
+            view.estimated_tokens
+        );
 
         // Pin overrides trim on seq 10.
-        let user_block = view.blocks.iter().find(|b| b.kind == ContextBlockKind::User).unwrap();
+        let user_block = view
+            .blocks
+            .iter()
+            .find(|b| b.kind == ContextBlockKind::User)
+            .unwrap();
         assert_eq!(user_block.mark, Some(ContextBlockMark::Pin));
         assert_eq!(user_block.mark_reason.as_deref(), Some("user requirement"));
         assert_eq!(user_block.cache, ContextCacheState::Cached);
 
         // Trim mark attached to tool call & tool result for call_1.
-        let tr = view.blocks.iter().find(|b| b.kind == ContextBlockKind::ToolResult).unwrap();
+        let tr = view
+            .blocks
+            .iter()
+            .find(|b| b.kind == ContextBlockKind::ToolResult)
+            .unwrap();
         assert_eq!(tr.label, "Tool result · k8s_pods");
         assert_eq!(tr.mark, Some(ContextBlockMark::Trim));
         assert_eq!(tr.cache, ContextCacheState::Cached);
 
         // Fresh reply (seq 13 > last_sent_seq 12) and trailer are Fresh.
-        let last_asst = view.blocks.iter().rev().find(|b| b.kind == ContextBlockKind::Assistant).unwrap();
+        let last_asst = view
+            .blocks
+            .iter()
+            .rev()
+            .find(|b| b.kind == ContextBlockKind::Assistant)
+            .unwrap();
         assert_eq!(last_asst.cache, ContextCacheState::Fresh);
         let trailer = view.blocks.last().unwrap();
         assert_eq!(trailer.kind, ContextBlockKind::Note);
@@ -1561,8 +1577,16 @@ mod tests {
             .collect();
 
         let history_msgs = vec![
-            (1, ChatMessage::user("Explain the architecture in detail. ".repeat(40)), None),
-            (2, ChatMessage::assistant("Here is how the layers fit together. ".repeat(80)), None),
+            (
+                1,
+                ChatMessage::user("Explain the architecture in detail. ".repeat(40)),
+                None,
+            ),
+            (
+                2,
+                ChatMessage::assistant("Here is how the layers fit together. ".repeat(80)),
+                None,
+            ),
             (
                 3,
                 ChatMessage::from(vec![ToolResponse::new("c1", "output line\n".repeat(200))]),
@@ -1585,8 +1609,7 @@ mod tests {
         // Simulate realistic provider input_tokens at 2.72 B/tok.
         let (req_bytes, req_flat) = crate::tokens::request_size(&req);
         let simulated_bpt = 2.72_f64;
-        let provider_input_tokens =
-            ((req_bytes as f64 / simulated_bpt).round() as u64) + req_flat;
+        let provider_input_tokens = ((req_bytes as f64 / simulated_bpt).round() as u64) + req_flat;
 
         let view = assemble_context_view(AssembleInput {
             session,

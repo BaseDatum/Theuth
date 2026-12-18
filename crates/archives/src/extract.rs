@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::{is_cap_reached, safe_rel_path, CopyBody, Entry, EntryKind, Kind, Limits, ReadSeek, Step, Visitor};
+use crate::{
+    CopyBody, Entry, EntryKind, Kind, Limits, ReadSeek, Step, Visitor, is_cap_reached,
+    safe_rel_path,
+};
 
 /// What [`extract`] may do.
 #[derive(Clone, Debug)]
@@ -80,7 +83,10 @@ impl Extractor<'_> {
     }
 
     fn skip(&mut self, e: &Entry, reason: impl Into<String>) -> anyhow::Result<Step> {
-        self.report.skipped.push(Skipped { path: e.path.clone(), reason: reason.into() });
+        self.report.skipped.push(Skipped {
+            path: e.path.clone(),
+            reason: reason.into(),
+        });
         Ok(Step::Skip)
     }
 
@@ -93,7 +99,10 @@ impl Extractor<'_> {
             match fs::symlink_metadata(&cur) {
                 Ok(m) if m.file_type().is_dir() => {}
                 Ok(_) => {
-                    return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} is not a directory", cur.display())))
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        format!("{} is not a directory", cur.display()),
+                    ));
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     fs::create_dir(&cur)?;
@@ -124,7 +133,13 @@ impl Visitor for Extractor<'_> {
         };
         match e.kind {
             EntryKind::Symlink | EntryKind::Hardlink => {
-                return self.skip(e, format!("link to {:?}: links are never extracted", e.link.as_deref().unwrap_or("?")))
+                return self.skip(
+                    e,
+                    format!(
+                        "link to {:?}: links are never extracted",
+                        e.link.as_deref().unwrap_or("?")
+                    ),
+                );
             }
             EntryKind::Other => return self.skip(e, "not a regular file"),
             _ if e.encrypted => return self.skip(e, "encrypted; no password was given"),
@@ -137,7 +152,10 @@ impl Visitor for Extractor<'_> {
             EntryKind::File => {}
         }
         if self.report.total_bytes.saturating_add(e.size) > self.opts.max_total_bytes {
-            self.report.stopped = Some(format!("total size cap of {} bytes reached", self.opts.max_total_bytes));
+            self.report.stopped = Some(format!(
+                "total size cap of {} bytes reached",
+                self.opts.max_total_bytes
+            ));
             return Ok(Step::Stop);
         }
         if let Some(parent) = rel.parent()
@@ -147,8 +165,12 @@ impl Visitor for Extractor<'_> {
         }
         let target = self.root.join(&rel);
         match fs::symlink_metadata(&target) {
-            Ok(m) if !m.file_type().is_file() => return self.skip(e, "exists and is not a regular file"),
-            Ok(_) if !self.opts.overwrite => return self.skip(e, "exists (pass overwrite to replace)"),
+            Ok(m) if !m.file_type().is_file() => {
+                return self.skip(e, "exists and is not a regular file");
+            }
+            Ok(_) if !self.opts.overwrite => {
+                return self.skip(e, "exists (pass overwrite to replace)");
+            }
             _ => {}
         }
         self.target = Some(target);
@@ -156,7 +178,9 @@ impl Visitor for Extractor<'_> {
     }
 
     fn body(&mut self, e: &Entry, copy: &mut CopyBody<'_>) -> anyhow::Result<Step> {
-        let Some(target) = self.target.take() else { return Ok(Step::Skip) };
+        let Some(target) = self.target.take() else {
+            return Ok(Step::Skip);
+        };
         let mut o = OpenOptions::new();
         o.write(true);
         if self.opts.overwrite {
@@ -169,7 +193,11 @@ impl Visitor for Extractor<'_> {
             Err(err) => return self.skip(e, err.to_string()),
         };
         let room = self.opts.max_total_bytes - self.report.total_bytes;
-        let mut w = Budget { file, room, written: 0 };
+        let mut w = Budget {
+            file,
+            room,
+            written: 0,
+        };
         let res = copy(&mut w);
         self.report.total_bytes += w.written;
         match res {
@@ -218,10 +246,20 @@ impl Write for Budget {
 }
 
 /// Extract `src` (as `kind`) under `out_dir` (created if missing) within `opts`.
-pub fn extract(src: &mut dyn ReadSeek, kind: Kind, out_dir: &Path, opts: &ExtractOptions) -> anyhow::Result<ExtractReport> {
+pub fn extract(
+    src: &mut dyn ReadSeek,
+    kind: Kind,
+    out_dir: &Path,
+    opts: &ExtractOptions,
+) -> anyhow::Result<ExtractReport> {
     fs::create_dir_all(out_dir)?;
     let root = out_dir.canonicalize()?;
-    let mut x = Extractor { root, opts, report: ExtractReport::default(), target: None };
+    let mut x = Extractor {
+        root,
+        opts,
+        report: ExtractReport::default(),
+        target: None,
+    };
     crate::walk(src, kind, &opts.limits, &mut x)?;
     Ok(x.report)
 }

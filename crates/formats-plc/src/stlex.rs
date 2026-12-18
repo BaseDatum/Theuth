@@ -31,7 +31,19 @@ impl Tok {
     }
 }
 
-const DATEISH: &[&str] = &["D", "DATE", "DT", "DATE_AND_TIME", "TOD", "TIME_OF_DAY", "LDT", "LDATE", "LTOD", "LDATE_AND_TIME", "LTIME_OF_DAY"];
+const DATEISH: &[&str] = &[
+    "D",
+    "DATE",
+    "DT",
+    "DATE_AND_TIME",
+    "TOD",
+    "TIME_OF_DAY",
+    "LDT",
+    "LDATE",
+    "LTOD",
+    "LDATE_AND_TIME",
+    "LTIME_OF_DAY",
+];
 
 /// Tokenize `src`. Never fails: unknown bytes become single-char operator tokens.
 pub fn lex(src: &str) -> Vec<Tok> {
@@ -196,7 +208,13 @@ pub fn lex(src: &str) -> Vec<Tok> {
             i += matched.unwrap_or_else(|| rest.chars().next().map(char::len_utf8).unwrap_or(1));
             kind = Tk::Op;
         }
-        out.push(Tok { kind, text: src[start..i].to_string(), start, end: i, line: tline });
+        out.push(Tok {
+            kind,
+            text: src[start..i].to_string(),
+            start,
+            end: i,
+            line: tline,
+        });
     }
     out
 }
@@ -240,15 +258,37 @@ mod tests {
 
     #[test]
     fn lexes_literals_comments_and_pragmas() {
-        let t = lex("(* a (* nested *) *) {external} x := T#1h_2m + 16#FF; // c\n d := DT#2020-01-01-12:00:00; %IX0.1 'it$'s'");
+        let t = lex(
+            "(* a (* nested *) *) {external} x := T#1h_2m + 16#FF; // c\n d := DT#2020-01-01-12:00:00; %IX0.1 'it$'s'",
+        );
         let texts: Vec<&str> = t.iter().map(|t| t.text.as_str()).collect();
-        assert_eq!(texts, ["x", ":=", "T#1h_2m", "+", "16#FF", ";", "d", ":=", "DT#2020-01-01-12:00:00", ";", "%IX0.1", "'it$'s'"]);
+        assert_eq!(
+            texts,
+            [
+                "x",
+                ":=",
+                "T#1h_2m",
+                "+",
+                "16#FF",
+                ";",
+                "d",
+                ":=",
+                "DT#2020-01-01-12:00:00",
+                ";",
+                "%IX0.1",
+                "'it$'s'"
+            ]
+        );
         assert_eq!(t[6].line, 2);
     }
 
     #[test]
     fn rename_skips_members_and_formals() {
-        let (s, n) = rename_ident("cnt := cnt + 1; fb(cnt := cnt); x.cnt := CNT;", "cnt", "count");
+        let (s, n) = rename_ident(
+            "cnt := cnt + 1; fb(cnt := cnt); x.cnt := CNT;",
+            "cnt",
+            "count",
+        );
         assert_eq!(s, "count := count + 1; fb(cnt := count); x.cnt := count;");
         assert_eq!(n, 4);
     }

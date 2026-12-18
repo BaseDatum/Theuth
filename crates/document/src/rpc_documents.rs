@@ -1,12 +1,12 @@
 use crate as document;
+use base64::Engine as _;
+use document::rpc_support::{doc_send, documents, join_outcome, member_outcome, principal};
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, SubscriptionResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::server::{PendingSubscriptionSink, SubscriptionMessage};
 use jsonrpsee::types::ErrorObjectOwned;
-use rpc_core::{failed, peer, UNAUTHORIZED, Server};
-use document::rpc_support::{doc_send, documents, join_outcome, member_outcome, principal};
-use base64::Engine as _;
+use rpc_core::{Server, UNAUTHORIZED, failed, peer};
 
 /// Documents RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "document", descriptors = rpc_descriptors, audience = "owner")]
@@ -78,7 +78,6 @@ pub trait DocumentDocumentsApi {
 
 #[async_trait]
 impl DocumentDocumentsApiServer for Server {
-
     async fn doc_list(
         &self,
         kind: Option<document::DocKind>,
@@ -193,11 +192,7 @@ impl DocumentDocumentsApiServer for Server {
         doc: document::DocId,
         snapshot: String,
     ) -> RpcResult<String> {
-        doc_send(
-            &documents()?,
-            document::SnapshotMarkdown { doc, snapshot },
-        )
-        .await
+        doc_send(&documents()?, document::SnapshotMarkdown { doc, snapshot }).await
     }
 
     async fn documents_status(&self) -> RpcResult<document::HelperStatus> {
@@ -250,6 +245,9 @@ impl DocumentDocumentsApiServer for Server {
 }
 
 pub(super) fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
-    rpc_core::DescribedModule::new(DocumentDocumentsApiServer::into_rpc(server), rpc_descriptors())
-        .expect("document RPC descriptors")
+    rpc_core::DescribedModule::new(
+        DocumentDocumentsApiServer::into_rpc(server),
+        rpc_descriptors(),
+    )
+    .expect("document RPC descriptors")
 }

@@ -22,8 +22,16 @@ fn sysctl_iflist2() -> anyhow::Result<Vec<u8>> {
     for _ in 0..4 {
         let mut len: libc::size_t = 0;
         // SAFETY: size query with a null buffer.
-        let rc =
-            unsafe { libc::sysctl(mib.as_mut_ptr(), 6, std::ptr::null_mut(), &mut len, std::ptr::null_mut(), 0) };
+        let rc = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                6,
+                std::ptr::null_mut(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
         if rc != 0 {
             return Err(std::io::Error::last_os_error().into());
         }
@@ -31,7 +39,14 @@ fn sysctl_iflist2() -> anyhow::Result<Vec<u8>> {
         let mut got = buf.len();
         // SAFETY: `buf` is writable for `got` bytes.
         let rc = unsafe {
-            libc::sysctl(mib.as_mut_ptr(), 6, buf.as_mut_ptr().cast::<c_void>(), &mut got, std::ptr::null_mut(), 0)
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                6,
+                buf.as_mut_ptr().cast::<c_void>(),
+                &mut got,
+                std::ptr::null_mut(),
+                0,
+            )
         };
         if rc == 0 {
             buf.truncate(got);
@@ -45,7 +60,11 @@ fn sysctl_iflist2() -> anyhow::Result<Vec<u8>> {
 }
 
 /// Walk the routing messages; `RTM_IFINFO2` records become counters named by `name(ifm_index)`.
-pub(super) fn parse_iflist2(buf: &[u8], ts: i64, name: impl Fn(u16) -> Option<String>) -> Vec<IfaceCounters> {
+pub(super) fn parse_iflist2(
+    buf: &[u8],
+    ts: i64,
+    name: impl Fn(u16) -> Option<String>,
+) -> Vec<IfaceCounters> {
     let mut out = Vec::new();
     let mut at = 0usize;
     while at + 4 <= buf.len() {
@@ -55,7 +74,8 @@ pub(super) fn parse_iflist2(buf: &[u8], ts: i64, name: impl Fn(u16) -> Option<St
         }
         if buf[at + 3] as i32 == libc::RTM_IFINFO2 && len >= size_of::<libc::if_msghdr2>() {
             // SAFETY: at least `size_of::<if_msghdr2>()` bytes remain; read unaligned from the byte buffer.
-            let m: libc::if_msghdr2 = unsafe { std::ptr::read_unaligned(buf[at..].as_ptr().cast()) };
+            let m: libc::if_msghdr2 =
+                unsafe { std::ptr::read_unaligned(buf[at..].as_ptr().cast()) };
             let d = &m.ifm_data;
             out.push(IfaceCounters {
                 ts,
@@ -79,5 +99,9 @@ fn index_name(index: u16) -> Option<String> {
         return None;
     }
     // SAFETY: on success `buf` holds a NUL-terminated name.
-    Some(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned())
+    Some(
+        unsafe { CStr::from_ptr(buf.as_ptr()) }
+            .to_string_lossy()
+            .into_owned(),
+    )
 }

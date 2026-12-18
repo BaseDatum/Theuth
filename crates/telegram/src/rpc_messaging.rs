@@ -1,9 +1,9 @@
 use crate as telegram;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
-use telegram::{PairingLink, TelegramStatus};
-use rpc_core::{send, Server};
+use rpc_core::{Server, send};
 use telegram::rpc_support::telegram;
+use telegram::{PairingLink, TelegramStatus};
 
 /// Messaging RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "telegram", descriptors = rpc_descriptors, audience = "owner")]
@@ -33,7 +33,6 @@ pub trait TelegramMessagingApi {
 
 #[async_trait]
 impl TelegramMessagingApiServer for Server {
-
     async fn telegram_status(&self) -> RpcResult<TelegramStatus> {
         send(&telegram()?, telegram::Status).await
     }
@@ -60,6 +59,9 @@ impl TelegramMessagingApiServer for Server {
 }
 
 pub(super) fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
-    rpc_core::DescribedModule::new(TelegramMessagingApiServer::into_rpc(server), rpc_descriptors())
-        .expect("telegram RPC descriptors")
+    rpc_core::DescribedModule::new(
+        TelegramMessagingApiServer::into_rpc(server),
+        rpc_descriptors(),
+    )
+    .expect("telegram RPC descriptors")
 }

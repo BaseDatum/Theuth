@@ -4,10 +4,11 @@
 use std::path::Path;
 
 use docx_rs::{
-    AbstractNumbering, AlignmentType, BreakType, Docx, Footer, Header, Hyperlink, HyperlinkType, IndentLevel,
-    Level, LevelJc, LevelText, NumPages, NumberFormat, Numbering, NumberingId, PageMargin, PageNum,
-    PageOrientationType, Paragraph, Pic, Run, RunFonts, Shading, SpecialIndentType, Start, Style, StyleType, Table,
-    TableCell, TableOfContents, TableRow, WidthType,
+    AbstractNumbering, AlignmentType, BreakType, Docx, Footer, Header, Hyperlink, HyperlinkType,
+    IndentLevel, Level, LevelJc, LevelText, NumPages, NumberFormat, Numbering, NumberingId,
+    PageMargin, PageNum, PageOrientationType, Paragraph, Pic, Run, RunFonts, Shading,
+    SpecialIndentType, Start, Style, StyleType, Table, TableCell, TableOfContents, TableRow,
+    WidthType,
 };
 use formats::FmtError;
 use serde_json::{Value, json};
@@ -46,11 +47,45 @@ pub(crate) fn builtin_styles() -> Vec<Style> {
                 .outline_lvl(n - 1)
         })
         .collect();
-    v.push(Style::new("Title", StyleType::Paragraph).name("Title").based_on("Normal").next("Normal").q_format(true).size(52));
-    v.push(Style::new("Quote", StyleType::Paragraph).name("Quote").based_on("Normal").next("Normal").q_format(true).italic().color("404040"));
-    v.push(Style::new("Caption", StyleType::Paragraph).name("caption").based_on("Normal").next("Normal").q_format(true).italic().size(18).color("44546A"));
-    v.push(Style::new("ListParagraph", StyleType::Paragraph).name("List Paragraph").based_on("Normal").q_format(true));
-    v.push(Style::new("Hyperlink", StyleType::Character).name("Hyperlink").color("0563C1").underline("single"));
+    v.push(
+        Style::new("Title", StyleType::Paragraph)
+            .name("Title")
+            .based_on("Normal")
+            .next("Normal")
+            .q_format(true)
+            .size(52),
+    );
+    v.push(
+        Style::new("Quote", StyleType::Paragraph)
+            .name("Quote")
+            .based_on("Normal")
+            .next("Normal")
+            .q_format(true)
+            .italic()
+            .color("404040"),
+    );
+    v.push(
+        Style::new("Caption", StyleType::Paragraph)
+            .name("caption")
+            .based_on("Normal")
+            .next("Normal")
+            .q_format(true)
+            .italic()
+            .size(18)
+            .color("44546A"),
+    );
+    v.push(
+        Style::new("ListParagraph", StyleType::Paragraph)
+            .name("List Paragraph")
+            .based_on("Normal")
+            .q_format(true),
+    );
+    v.push(
+        Style::new("Hyperlink", StyleType::Character)
+            .name("Hyperlink")
+            .color("0563C1")
+            .underline("single"),
+    );
     v
 }
 
@@ -65,11 +100,22 @@ fn mm_to_twips(mm: f64) -> i32 {
 /// Build a whole document. Returns the `Docx` and the build counters.
 pub(crate) fn build_docx(spec: &Value) -> Result<(Docx, Build), FmtError> {
     if !spec.is_object() {
-        return Err(FmtError::Args("docx spec must be a JSON object (see spec_schema)".into()));
+        return Err(FmtError::Args(
+            "docx spec must be a JSON object (see spec_schema)".into(),
+        ));
     }
     let mut b = Build::default();
     for k in spec.as_object().into_iter().flat_map(|o| o.keys()) {
-        if !["properties", "page", "default_font", "header", "footer", "blocks"].contains(&k.as_str()) {
+        if ![
+            "properties",
+            "page",
+            "default_font",
+            "header",
+            "footer",
+            "blocks",
+        ]
+        .contains(&k.as_str())
+        {
             b.warnings.push(format!("unknown key `{k}` ignored"));
         }
     }
@@ -80,11 +126,18 @@ pub(crate) fn build_docx(spec: &Value) -> Result<(Docx, Build), FmtError> {
 
     // Page.
     let page = spec.get("page").cloned().unwrap_or(json!({}));
-    let (mut w, mut h) = match page.get("size").and_then(Value::as_str).unwrap_or("a4").to_ascii_lowercase().as_str() {
+    let (mut w, mut h) = match page
+        .get("size")
+        .and_then(Value::as_str)
+        .unwrap_or("a4")
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "letter" => (12240u32, 15840u32),
         "a4" => (11906, 16838),
         other => {
-            b.warnings.push(format!("page.size `{other}` unknown; using a4"));
+            b.warnings
+                .push(format!("page.size `{other}` unknown; using a4"));
             (11906, 16838)
         }
     };
@@ -92,9 +145,20 @@ pub(crate) fn build_docx(spec: &Value) -> Result<(Docx, Build), FmtError> {
     if landscape {
         std::mem::swap(&mut w, &mut h);
     }
-    let margin = mm_to_twips(page.get("margins_mm").and_then(Value::as_f64).unwrap_or(25.0).clamp(0.0, 100.0));
+    let margin = mm_to_twips(
+        page.get("margins_mm")
+            .and_then(Value::as_f64)
+            .unwrap_or(25.0)
+            .clamp(0.0, 100.0),
+    );
     doc = doc.page_size(w, h).page_margin(
-        PageMargin::new().top(margin).bottom(margin).left(margin).right(margin).header(708).footer(708),
+        PageMargin::new()
+            .top(margin)
+            .bottom(margin)
+            .left(margin)
+            .right(margin)
+            .header(708)
+            .footer(708),
     );
     if landscape {
         doc = doc.page_orient(PageOrientationType::Landscape);
@@ -103,7 +167,13 @@ pub(crate) fn build_docx(spec: &Value) -> Result<(Docx, Build), FmtError> {
 
     if let Some(f) = spec.get("default_font") {
         if let Some(name) = s(f, "name") {
-            doc = doc.default_fonts(RunFonts::new().ascii(&name).hi_ansi(&name).cs(&name).east_asia(&name));
+            doc = doc.default_fonts(
+                RunFonts::new()
+                    .ascii(&name)
+                    .hi_ansi(&name)
+                    .cs(&name)
+                    .east_asia(&name),
+            );
         }
         if let Some(sz) = f.get("size").and_then(Value::as_f64) {
             doc = doc.default_size((sz * 2.0).round().clamp(2.0, 3276.0) as usize);
@@ -113,7 +183,8 @@ pub(crate) fn build_docx(spec: &Value) -> Result<(Docx, Build), FmtError> {
         doc = doc.header(Header::new().add_paragraph(field_paragraph(&t)));
     }
     if let Some(t) = s(spec, "footer") {
-        doc = doc.footer(Footer::new().add_paragraph(field_paragraph(&t).align(AlignmentType::Center)));
+        doc = doc
+            .footer(Footer::new().add_paragraph(field_paragraph(&t).align(AlignmentType::Center)));
     }
 
     let blocks = match spec.get("blocks") {
@@ -135,7 +206,11 @@ pub(crate) fn add_blocks(mut doc: Docx, blocks: &[Value], b: &mut Build) -> Resu
             return Err(FmtError::Args(format!("blocks[{i}] must be an object")));
         };
         if let Some(t) = o.get("heading") {
-            let level = o.get("level").and_then(Value::as_u64).unwrap_or(1).clamp(1, 6);
+            let level = o
+                .get("level")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .clamp(1, 6);
             let p = runs_paragraph(t, b, i)?.style(&format!("Heading{level}"));
             doc = doc.add_paragraph(p);
             b.headings += 1;
@@ -161,7 +236,9 @@ pub(crate) fn add_blocks(mut doc: Docx, blocks: &[Value], b: &mut Build) -> Resu
             };
             b.next_num += 1;
             let id = b.next_num;
-            doc = doc.add_abstract_numbering(abstract_list(id, ordered)).add_numbering(Numbering::new(id, id));
+            doc = doc
+                .add_abstract_numbering(abstract_list(id, ordered))
+                .add_numbering(Numbering::new(id, id));
             let mut paras = Vec::new();
             list_items(items, id, 0, b, i, &mut paras)?;
             for p in paras {
@@ -177,16 +254,31 @@ pub(crate) fn add_blocks(mut doc: Docx, blocks: &[Value], b: &mut Build) -> Resu
                     doc = doc.add_paragraph(p.align(AlignmentType::Center));
                     b.images += 1;
                     if let Some(c) = s(im, "caption") {
-                        doc = doc.add_paragraph(Paragraph::new().style("Caption").align(AlignmentType::Center).add_run(Run::new().add_text(c)));
+                        doc = doc.add_paragraph(
+                            Paragraph::new()
+                                .style("Caption")
+                                .align(AlignmentType::Center)
+                                .add_run(Run::new().add_text(c)),
+                        );
                     }
                 }
                 Err(e) => b.warnings.push(format!("blocks[{i}] image skipped: {e}")),
             }
         } else if o.get("page_break").and_then(Value::as_bool) == Some(true) {
-            doc = doc.add_paragraph(Paragraph::new().add_run(Run::new().add_break(BreakType::Page)));
+            doc =
+                doc.add_paragraph(Paragraph::new().add_run(Run::new().add_break(BreakType::Page)));
         } else if o.get("toc").and_then(Value::as_bool) == Some(true) {
-            let depth = o.get("levels").and_then(Value::as_u64).unwrap_or(3).clamp(1, 6) as usize;
-            doc = doc.add_table_of_contents(TableOfContents::new().heading_styles_range(1, depth).alias("Table of contents").auto());
+            let depth = o
+                .get("levels")
+                .and_then(Value::as_u64)
+                .unwrap_or(3)
+                .clamp(1, 6) as usize;
+            doc = doc.add_table_of_contents(
+                TableOfContents::new()
+                    .heading_styles_range(1, depth)
+                    .alias("Table of contents")
+                    .auto(),
+            );
         } else {
             return Err(FmtError::Args(format!(
                 "blocks[{i}] has none of heading, paragraph, list, table, image, page_break, toc"
@@ -210,7 +302,11 @@ fn field_paragraph(t: &str) -> Paragraph {
                 if at > 0 {
                     p = p.add_run(Run::new().add_text(&rest[..at]));
                 }
-                p = if k == 0 { p.add_page_num(PageNum::new()) } else { p.add_num_pages(NumPages::new()) };
+                p = if k == 0 {
+                    p.add_page_num(PageNum::new())
+                } else {
+                    p.add_num_pages(NumPages::new())
+                };
                 rest = &rest[at + tok.len()..];
             }
             None => {
@@ -242,11 +338,27 @@ fn runs_paragraph(v: &Value, b: &mut Build, i: usize) -> Result<Paragraph, FmtEr
 
 fn add_run(p: Paragraph, r: &Value, b: &mut Build) -> Paragraph {
     let Some(o) = r.as_object() else {
-        let t = r.as_str().map(str::to_string).unwrap_or_else(|| r.to_string());
+        let t = r
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| r.to_string());
         return p.add_run(Run::new().add_text(t));
     };
     for k in o.keys() {
-        if !["text", "bold", "italic", "underline", "strike", "code", "color", "highlight", "size", "link"].contains(&k.as_str()) {
+        if ![
+            "text",
+            "bold",
+            "italic",
+            "underline",
+            "strike",
+            "code",
+            "color",
+            "highlight",
+            "size",
+            "link",
+        ]
+        .contains(&k.as_str())
+        {
             b.warnings.push(format!("unknown run key `{k}` ignored"));
         }
     }
@@ -265,7 +377,12 @@ fn add_run(p: Paragraph, r: &Value, b: &mut Build) -> Paragraph {
         run = run.strike();
     }
     if flag("code") {
-        run = run.fonts(RunFonts::new().ascii("Courier New").hi_ansi("Courier New").cs("Courier New"));
+        run = run.fonts(
+            RunFonts::new()
+                .ascii("Courier New")
+                .hi_ansi("Courier New")
+                .cs("Courier New"),
+        );
     }
     if let Some(c) = o.get("color").and_then(Value::as_str) {
         run = run.color(c.trim_start_matches('#'));
@@ -295,11 +412,25 @@ fn abstract_list(id: usize, ordered: bool) -> AbstractNumbering {
             let f = ["decimal", "lowerLetter", "lowerRoman"][lvl % 3];
             (f.to_string(), format!("%{}.", lvl + 1))
         } else {
-            ("bullet".to_string(), ["\u{2022}", "\u{25E6}", "\u{25AA}"][lvl % 3].to_string())
+            (
+                "bullet".to_string(),
+                ["\u{2022}", "\u{25E6}", "\u{25AA}"][lvl % 3].to_string(),
+            )
         };
         a = a.add_level(
-            Level::new(lvl, Start::new(1), NumberFormat::new(fmt), LevelText::new(text), LevelJc::new("left"))
-                .indent(Some(720 * (lvl as i32 + 1)), Some(SpecialIndentType::Hanging(360)), None, None),
+            Level::new(
+                lvl,
+                Start::new(1),
+                NumberFormat::new(fmt),
+                LevelText::new(text),
+                LevelJc::new("left"),
+            )
+            .indent(
+                Some(720 * (lvl as i32 + 1)),
+                Some(SpecialIndentType::Hanging(360)),
+                None,
+                None,
+            ),
         );
     }
     a
@@ -316,8 +447,14 @@ fn list_items(
     for it in items {
         let (content, children) = match it {
             Value::Object(o) => (
-                o.get("runs").or_else(|| o.get("text")).cloned().unwrap_or(Value::Null),
-                o.get("children").and_then(Value::as_array).cloned().unwrap_or_default(),
+                o.get("runs")
+                    .or_else(|| o.get("text"))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                o.get("children")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
             ),
             other => (other.clone(), Vec::new()),
         };
@@ -344,21 +481,35 @@ fn cell_text(v: &Value) -> String {
 fn table(t: &Value, b: &mut Build, i: usize) -> Result<Table, FmtError> {
     let rows_v = match t {
         Value::Array(_) => t,
-        _ => t.get("rows").ok_or_else(|| FmtError::Args(format!("blocks[{i}].table needs `rows`")))?,
+        _ => t
+            .get("rows")
+            .ok_or_else(|| FmtError::Args(format!("blocks[{i}].table needs `rows`")))?,
     };
     let Some(rows) = rows_v.as_array() else {
-        return Err(FmtError::Args(format!("blocks[{i}].table.rows must be an array of arrays")));
+        return Err(FmtError::Args(format!(
+            "blocks[{i}].table.rows must be an array of arrays"
+        )));
     };
     let header = t.get("header").and_then(Value::as_bool).unwrap_or(true);
-    let ncols = rows.iter().filter_map(Value::as_array).map(Vec::len).max().unwrap_or(0).max(1);
+    let ncols = rows
+        .iter()
+        .filter_map(Value::as_array)
+        .map(Vec::len)
+        .max()
+        .unwrap_or(0)
+        .max(1);
     let total = b.text_width_twips as usize;
     let widths: Vec<usize> = match t.get("widths_pct").and_then(Value::as_array) {
         Some(p) if p.len() == ncols => {
             let sum: f64 = p.iter().filter_map(Value::as_f64).sum::<f64>().max(1.0);
-            p.iter().map(|x| (x.as_f64().unwrap_or(0.0) / sum * total as f64) as usize).collect()
+            p.iter()
+                .map(|x| (x.as_f64().unwrap_or(0.0) / sum * total as f64) as usize)
+                .collect()
         }
         Some(_) => {
-            b.warnings.push(format!("blocks[{i}].table.widths_pct length differs from the column count; ignored"));
+            b.warnings.push(format!(
+                "blocks[{i}].table.widths_pct length differs from the column count; ignored"
+            ));
             vec![total / ncols; ncols]
         }
         None => vec![total / ncols; ncols],
@@ -380,7 +531,11 @@ fn table(t: &Value, b: &mut Build, i: usize) -> Result<Table, FmtError> {
         trs.push(TableRow::new(tcs));
     }
     let plain = t.get("style").and_then(Value::as_str) == Some("plain");
-    let tbl = if plain { Table::without_borders(trs) } else { Table::new(trs) };
+    let tbl = if plain {
+        Table::without_borders(trs)
+    } else {
+        Table::new(trs)
+    };
     Ok(tbl.set_grid(widths).width(total, WidthType::Dxa))
 }
 
@@ -409,13 +564,17 @@ fn image_paragraph(im: &Value, b: &mut Build) -> Result<Paragraph, String> {
             if !(buf.starts_with(&[0xFF, 0xD8, 0xFF]) || buf.starts_with(b"GIF8")) {
                 return Err(format!("{path} is not a PNG or JPEG"));
             }
-            std::panic::catch_unwind(|| Pic::new(&buf)).map_err(|_| format!("{path}: undecodable image"))?
+            std::panic::catch_unwind(|| Pic::new(&buf))
+                .map_err(|_| format!("{path}: undecodable image"))?
         }
     };
     let (nw, nh) = (pic.size.0 / EMU_PER_PX, pic.size.1 / EMU_PER_PX);
     let (nw, nh) = (nw.max(1), nh.max(1));
     let want_w = im.get("width_px").and_then(Value::as_u64).map(|v| v as u32);
-    let want_h = im.get("height_px").and_then(Value::as_u64).map(|v| v as u32);
+    let want_h = im
+        .get("height_px")
+        .and_then(Value::as_u64)
+        .map(|v| v as u32);
     let (mut w, mut h) = match (want_w, want_h) {
         (Some(w), Some(h)) => (w, h),
         (Some(w), None) => (w, (u64::from(w) * u64::from(nh) / u64::from(nw)) as u32),

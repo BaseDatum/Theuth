@@ -81,9 +81,7 @@ impl SearchScope {
 
     /// True when no project, unfiled, or archived constraint was set.
     pub fn is_default(&self) -> bool {
-        self.projects.is_none()
-            && self.include_unfiled.is_none()
-            && self.include_archived.is_none()
+        self.projects.is_none() && self.include_unfiled.is_none() && self.include_archived.is_none()
     }
 
     /// Normalized, non-empty project labels in `self.projects`, if `Some`.
@@ -98,7 +96,11 @@ impl SearchScope {
 
     /// Whether an item with `project` passes this scope, consulting `is_archived`
     /// for non-empty project labels.
-    pub fn matches_project(&self, project: Option<&str>, is_archived: impl Fn(&str) -> bool) -> bool {
+    pub fn matches_project(
+        &self,
+        project: Option<&str>,
+        is_archived: impl Fn(&str) -> bool,
+    ) -> bool {
         let project = project.map(str::trim).filter(|p| !p.is_empty());
         match project {
             None => self.include_unfiled(),
@@ -580,7 +582,10 @@ mod tests {
         assert_eq!(SearchCategory::ALL.len(), 9);
         assert_eq!(SearchCategory::ALL[8], SearchCategory::Terminals);
         assert_eq!(
-            categories(Some(vec![SearchCategory::Terminals, SearchCategory::Sessions])),
+            categories(Some(vec![
+                SearchCategory::Terminals,
+                SearchCategory::Sessions
+            ])),
             vec![SearchCategory::Sessions, SearchCategory::Terminals]
         );
     }

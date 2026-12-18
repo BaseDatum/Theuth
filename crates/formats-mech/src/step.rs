@@ -25,7 +25,10 @@ pub fn read_bytes(path: &Path) -> Result<Vec<u8>, FmtError> {
 
 pub fn sniff(head: &[u8]) -> bool {
     let h = head.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(head);
-    let start = h.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(h.len());
+    let start = h
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(h.len());
     h[start..].starts_with(b"ISO-10303-21")
 }
 
@@ -45,7 +48,9 @@ pub fn parse(bytes: &[u8]) -> Result<Exchange, FmtError> {
 /// Splits the HEADER section into `NAME(...)` record texts (quotes and nesting respected).
 fn header_records(bytes: &[u8]) -> Vec<String> {
     let text = String::from_utf8_lossy(&bytes[..bytes.len().min(1 << 20)]);
-    let Some(start) = text.find("HEADER;") else { return Vec::new() };
+    let Some(start) = text.find("HEADER;") else {
+        return Vec::new();
+    };
     let body = &text[start + 7..];
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -154,7 +159,10 @@ pub fn header(bytes: &[u8]) -> Value {
                     out.insert("schema".into(), g(0));
                 }
                 other => {
-                    out.insert(other.to_ascii_lowercase(), Value::Array(p.iter().map(pv_json).collect()));
+                    out.insert(
+                        other.to_ascii_lowercase(),
+                        Value::Array(p.iter().map(pv_json).collect()),
+                    );
                 }
             }
         }
@@ -232,7 +240,11 @@ pub fn units(x: &Exchange) -> Value {
                     label = Some(format!("{pre}{name}"));
                 }
                 "CONVERSION_BASED_UNIT" => {
-                    label = Some(pstr(r.params.first()).unwrap_or_else(|| "conversion-based".into()).to_ascii_lowercase());
+                    label = Some(
+                        pstr(r.params.first())
+                            .unwrap_or_else(|| "conversion-based".into())
+                            .to_ascii_lowercase(),
+                    );
                 }
                 _ => {}
             }
@@ -246,9 +258,15 @@ pub fn units(x: &Exchange) -> Value {
         out.insert(k.into(), json!(v.keys().cloned().collect::<Vec<_>>()));
     }
     if let Some((label, mm)) = geometry_length_unit(x) {
-        out.insert("geometry_length".into(), json!({"unit": label, "mm_per_unit": mm}));
+        out.insert(
+            "geometry_length".into(),
+            json!({"unit": label, "mm_per_unit": mm}),
+        );
     }
-    out.insert("mesh_output".into(), json!("mm (all geometry is converted to millimetres)"));
+    out.insert(
+        "mesh_output".into(),
+        json!("mm (all geometry is converted to millimetres)"),
+    );
     Value::Object(out)
 }
 
@@ -306,10 +324,17 @@ pub fn structure(x: &Exchange) -> Structure {
                         None => (String::new(), String::new(), String::new()),
                     };
                     let name = if name.is_empty() { pid.clone() } else { name };
-                    s.products.push(Product { pd: id, id: pid, name, description: desc });
+                    s.products.push(Product {
+                        pd: id,
+                        id: pid,
+                        name,
+                        description: desc,
+                    });
                 }
                 "NEXT_ASSEMBLY_USAGE_OCCURRENCE" => {
-                    let (Some(parent), Some(child)) = (pref(rec.params.get(3)), pref(rec.params.get(4))) else {
+                    let (Some(parent), Some(child)) =
+                        (pref(rec.params.get(3)), pref(rec.params.get(4)))
+                    else {
                         continue;
                     };
                     let occ = pstr(rec.params.get(5))
@@ -323,7 +348,12 @@ pub fn structure(x: &Exchange) -> Structure {
             }
         }
     }
-    s.roots = s.products.iter().map(|p| p.pd).filter(|pd| !is_child.contains(pd)).collect();
+    s.roots = s
+        .products
+        .iter()
+        .map(|p| p.pd)
+        .filter(|pd| !is_child.contains(pd))
+        .collect();
     s
 }
 
@@ -360,11 +390,21 @@ impl Structure {
     pub fn tree(&self, max_nodes: usize) -> (Value, bool) {
         let mut budget = max_nodes;
         let mut truncated = false;
-        fn node(s: &Structure, pd: u64, count: usize, depth: usize, budget: &mut usize, trunc: &mut bool) -> Value {
+        fn node(
+            s: &Structure,
+            pd: u64,
+            count: usize,
+            depth: usize,
+            budget: &mut usize,
+            trunc: &mut bool,
+        ) -> Value {
             *budget = budget.saturating_sub(1);
             let p = s.product(pd);
             let mut o = Map::new();
-            o.insert("name".into(), json!(p.map(|p| p.name.as_str()).unwrap_or("?")));
+            o.insert(
+                "name".into(),
+                json!(p.map(|p| p.name.as_str()).unwrap_or("?")),
+            );
             if let Some(p) = p
                 && !p.id.is_empty()
                 && p.id != p.name
@@ -423,20 +463,31 @@ impl MeshOpts {
     pub fn from_args(args: &Value, size_mm: Option<f64>) -> Result<Self, FmtError> {
         let num = |k: &str| args.get(k).and_then(Value::as_f64);
         let o = MeshOpts {
-            linear_deflection: num("linear_deflection").unwrap_or_else(|| default_deflection(size_mm)),
+            linear_deflection: num("linear_deflection")
+                .unwrap_or_else(|| default_deflection(size_mm)),
             angular_deflection: num("angular_deflection").unwrap_or(0.35),
-            max_triangles: args.get("max_triangles").and_then(Value::as_u64).unwrap_or(5_000_000) as usize,
+            max_triangles: args
+                .get("max_triangles")
+                .and_then(Value::as_u64)
+                .unwrap_or(5_000_000) as usize,
             max_boundary_gap: match args.get("max_boundary_gap") {
                 Some(Value::Null) => None,
-                Some(v) => Some(v.as_f64().ok_or_else(|| FmtError::Args("max_boundary_gap must be a number or null".into()))?),
+                Some(v) => Some(v.as_f64().ok_or_else(|| {
+                    FmtError::Args("max_boundary_gap must be a number or null".into())
+                })?),
                 None => Some(0.5),
             },
         };
         if o.linear_deflection.is_nan() || o.linear_deflection <= 0.0 {
             return Err(FmtError::Args("linear_deflection must be > 0 (mm)".into()));
         }
-        if o.angular_deflection.is_nan() || o.angular_deflection <= 0.0 || o.angular_deflection > std::f64::consts::PI {
-            return Err(FmtError::Args("angular_deflection must be in (0, pi] radians".into()));
+        if o.angular_deflection.is_nan()
+            || o.angular_deflection <= 0.0
+            || o.angular_deflection > std::f64::consts::PI
+        {
+            return Err(FmtError::Args(
+                "angular_deflection must be in (0, pi] radians".into(),
+            ));
         }
         Ok(o)
     }
@@ -444,7 +495,9 @@ impl MeshOpts {
 
 /// 1/5000 of the model diagonal, between 0.01 mm and 2 mm.
 fn default_deflection(size_mm: Option<f64>) -> f64 {
-    size_mm.map(|d| (d / 5000.0).clamp(0.01, 2.0)).unwrap_or(0.05)
+    size_mm
+        .map(|d| (d / 5000.0).clamp(0.01, 2.0))
+        .unwrap_or(0.05)
 }
 
 /// Bounding-box diagonal of the B-rep vertices (VERTEX_POINT; every CARTESIAN_POINT when there are none), in mm
@@ -455,7 +508,12 @@ pub fn size_mm(x: &Exchange) -> Option<f64> {
     let vertex_points: Vec<u64> = x
         .entities
         .values()
-        .filter_map(|e| e.records.first().filter(|r| r.name == "VERTEX_POINT").and_then(|r| pref(r.params.get(1))))
+        .filter_map(|e| {
+            e.records
+                .first()
+                .filter(|r| r.name == "VERTEX_POINT")
+                .and_then(|r| pref(r.params.get(1)))
+        })
         .collect();
     let points: Box<dyn Iterator<Item = &stepmesh::p21::Entity>> = if vertex_points.is_empty() {
         Box::new(x.entities.values())
@@ -463,8 +521,12 @@ pub fn size_mm(x: &Exchange) -> Option<f64> {
         Box::new(vertex_points.iter().filter_map(|id| x.entities.get(id)))
     };
     for e in points {
-        let Some(r) = e.records.first().filter(|r| r.name == "CARTESIAN_POINT") else { continue };
-        let Some(PV::List(c)) = r.params.get(1) else { continue };
+        let Some(r) = e.records.first().filter(|r| r.name == "CARTESIAN_POINT") else {
+            continue;
+        };
+        let Some(PV::List(c)) = r.params.get(1) else {
+            continue;
+        };
         for (i, v) in c.iter().take(3).enumerate() {
             let v = match v {
                 PV::Real(f) => *f,
@@ -475,7 +537,11 @@ pub fn size_mm(x: &Exchange) -> Option<f64> {
             hi[i] = hi[i].max(v);
         }
     }
-    let d: f64 = (0..3).filter(|&i| hi[i] >= lo[i]).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt();
+    let d: f64 = (0..3)
+        .filter(|&i| hi[i] >= lo[i])
+        .map(|i| (hi[i] - lo[i]).powi(2))
+        .sum::<f64>()
+        .sqrt();
     if !(d > 0.0 && d.is_finite()) {
         return None;
     }
@@ -503,7 +569,9 @@ fn unit_label_mm(x: &Exchange, unit: u64) -> Option<(String, f64)> {
                 return Some((format!("{}m", si_prefix(pre)), f));
             }
             "CONVERSION_BASED_UNIT" => {
-                let name = pstr(r.params.first()).unwrap_or_default().to_ascii_lowercase();
+                let name = pstr(r.params.first())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
                 let f = match name.as_str() {
                     "inch" | "in" => 25.4,
                     "foot" | "ft" => 304.8,
@@ -529,10 +597,17 @@ pub fn geometry_length_unit(x: &Exchange) -> Option<(String, f64)> {
         .entities
         .iter()
         .filter_map(|(&id, e)| {
-            let g = e.records.iter().find(|r| r.name == "GLOBAL_UNIT_ASSIGNED_CONTEXT")?;
-            let PV::List(units) = g.params.first()? else { return None };
+            let g = e
+                .records
+                .iter()
+                .find(|r| r.name == "GLOBAL_UNIT_ASSIGNED_CONTEXT")?;
+            let PV::List(units) = g.params.first()? else {
+                return None;
+            };
             let len = units.iter().filter_map(|u| pref(Some(u))).find(|u| {
-                x.entities.get(u).is_some_and(|e| e.records.iter().any(|r| r.name == "LENGTH_UNIT"))
+                x.entities
+                    .get(u)
+                    .is_some_and(|e| e.records.iter().any(|r| r.name == "LENGTH_UNIT"))
             })?;
             Some((id, len))
         })
@@ -554,7 +629,9 @@ pub fn geometry_length_unit(x: &Exchange) -> Option<(String, f64)> {
             }
         }
     }
-    let (_, unit) = contexts.iter().max_by_key(|(c, _)| (uses[c], std::cmp::Reverse(*c)))?;
+    let (_, unit) = contexts
+        .iter()
+        .max_by_key(|(c, _)| (uses[c], std::cmp::Reverse(*c)))?;
     unit_label_mm(x, *unit).filter(|(_, f)| f.is_finite())
 }
 
@@ -585,11 +662,15 @@ pub fn mesh(bytes: &[u8], opts: &MeshOpts, ctx: &Ctx) -> Result<Scene, FmtError>
             let _ = tx.send(mesh_now(&owned, &opts));
         })
         .map_err(FmtError::Io)?;
-    let wait = ctx.deadline.saturating_duration_since(std::time::Instant::now());
+    let wait = ctx
+        .deadline
+        .saturating_duration_since(std::time::Instant::now());
     match rx.recv_timeout(wait) {
         Ok(r) => r,
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(FmtError::Timeout),
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(FmtError::Other("STEP tessellation worker panicked".into())),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err(FmtError::Other("STEP tessellation worker panicked".into()))
+        }
     }
 }
 
@@ -604,7 +685,8 @@ fn mesh_err(e: stepmesh::Error) -> FmtError {
 }
 
 fn part_name(name: Option<String>, i: usize) -> String {
-    name.filter(|n| !n.is_empty()).unwrap_or_else(|| format!("solid {}", i + 1))
+    name.filter(|n| !n.is_empty())
+        .unwrap_or_else(|| format!("solid {}", i + 1))
 }
 
 /// Advanced B-rep solids through stepmesh; FACETED_BREP solids through [`stepgeom::mesh_faceted`]. Colours from
@@ -624,7 +706,10 @@ fn mesh_now(bytes: &[u8], opts: &MeshOpts) -> Result<Scene, FmtError> {
         };
         let m = stepmesh::read_step(bytes, &o).map_err(mesh_err)?;
         // Same traversal as read_step: solid i is placement i. Without a match, no file colours.
-        let placed = stepgeom::placements(&x).ok().filter(|p| p.len() == m.solids.len()).unwrap_or_default();
+        let placed = stepgeom::placements(&x)
+            .ok()
+            .filter(|p| p.len() == m.solids.len())
+            .unwrap_or_default();
         for (i, s) in m.solids.into_iter().enumerate() {
             parts.push(Part {
                 name: part_name(s.name, i),
@@ -649,7 +734,10 @@ fn mesh_now(bytes: &[u8], opts: &MeshOpts) -> Result<Scene, FmtError> {
                 .into_iter()
                 .map(|brep| stepgeom::Placed {
                     brep,
-                    units: stepmesh::internals::Units { length_mm: 1.0, angle_rad: 1.0 },
+                    units: stepmesh::internals::Units {
+                        length_mm: 1.0,
+                        angle_rad: 1.0,
+                    },
                     transform: stepmesh::internals::Transform::identity(),
                     name: None,
                 })
@@ -674,7 +762,10 @@ fn mesh_now(bytes: &[u8], opts: &MeshOpts) -> Result<Scene, FmtError> {
             };
             total += tris.len();
             if total > opts.max_triangles {
-                return Err(FmtError::TooLarge(format!("{total}+ triangles exceed max_triangles {}", opts.max_triangles)));
+                return Err(FmtError::TooLarge(format!(
+                    "{total}+ triangles exceed max_triangles {}",
+                    opts.max_triangles
+                )));
             }
             parts.push(Part {
                 name: part_name(p.name, i),
@@ -693,7 +784,10 @@ pub fn overview(bytes: &[u8], x: &Exchange, max_nodes: usize) -> (Map<String, Va
     let mut out = Map::new();
     out.insert("header".into(), header(bytes));
     out.insert("schema".into(), json!(x.schemas));
-    out.insert("application_protocol".into(), json!(application_protocol(&x.schemas)));
+    out.insert(
+        "application_protocol".into(),
+        json!(application_protocol(&x.schemas)),
+    );
     out.insert("declared_units".into(), units(x));
     out.insert("entity_count".into(), json!(x.entities.len()));
     let mut census: HashMap<&str, usize> = HashMap::new();
@@ -706,13 +800,23 @@ pub fn overview(bytes: &[u8], x: &Exchange, max_nodes: usize) -> (Map<String, Va
     top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     let solids: usize = top
         .iter()
-        .filter(|(n, _)| matches!(*n, "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" | "FACETED_BREP"))
+        .filter(|(n, _)| {
+            matches!(
+                *n,
+                "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" | "FACETED_BREP"
+            )
+        })
         .map(|(_, c)| c)
         .sum();
     out.insert("brep_solids_defined".into(), json!(solids));
     out.insert(
         "top_entities".into(),
-        Value::Object(top.iter().take(15).map(|(n, c)| (n.to_string(), json!(c))).collect()),
+        Value::Object(
+            top.iter()
+                .take(15)
+                .map(|(n, c)| (n.to_string(), json!(c)))
+                .collect(),
+        ),
     );
     let s = structure(x);
     let counts = s.instance_counts();

@@ -108,7 +108,9 @@ mod tests {
         let mut seed = 7u64;
         let mut t = 0u32;
         for i in 0..500 {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let x = o[0] + (i as f64 * 0.75).sin() * 300.0 + (seed >> 40) as f64 / 1e6;
             let y = o[1] + i as f64 * 0.5;
             t += 4 * ((seed >> 60) as u32 + 1);

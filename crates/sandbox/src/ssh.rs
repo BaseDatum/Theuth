@@ -317,7 +317,9 @@ pub fn decode_powershell_command(cmd_line: &str) -> Option<String> {
 pub fn is_windows_path(path: &str) -> bool {
     path.contains('\\')
         || path.contains('%')
-        || (path.len() >= 2 && path.as_bytes()[0].is_ascii_alphabetic() && path.as_bytes()[1] == b':')
+        || (path.len() >= 2
+            && path.as_bytes()[0].is_ascii_alphabetic()
+            && path.as_bytes()[1] == b':')
 }
 
 /// Build the POSIX atomic `put` command (writes `<path>.new`, `chmod`, `mv -f` to avoid `ETXTBSY`).
@@ -547,7 +549,10 @@ mod tests {
         assert!(!p.line.contains("sudo"));
 
         let w = windows_put_cmd(r"%USERPROFILE%\.local\bin\t.exe", Bytes::from_static(b"MZ"));
-        assert!(w.line.starts_with("powershell -NoProfile -NonInteractive -EncodedCommand "));
+        assert!(
+            w.line
+                .starts_with("powershell -NoProfile -NonInteractive -EncodedCommand ")
+        );
         let decoded = decode_powershell_command(&w.line).unwrap();
         assert!(decoded.contains("WriteAllBytes"));
         assert!(decoded.contains(r"%USERPROFILE%\.local\bin\t.exe"));

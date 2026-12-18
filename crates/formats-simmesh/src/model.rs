@@ -109,11 +109,28 @@ impl Kind {
             Kind::Tri3 | Kind::Tri6 => &[&[0, 1, 2]],
             Kind::Quad4 | Kind::Quad8 | Kind::Quad9 => &[&[0, 1, 2, 3]],
             Kind::Tet4 | Kind::Tet10 => &[&[0, 2, 1], &[0, 1, 3], &[1, 2, 3], &[0, 3, 2]],
-            Kind::Hex8 | Kind::Hex20 | Kind::Hex27 => {
-                &[&[0, 3, 2, 1], &[4, 5, 6, 7], &[0, 1, 5, 4], &[1, 2, 6, 5], &[2, 3, 7, 6], &[3, 0, 4, 7]]
-            }
-            Kind::Wedge6 | Kind::Wedge15 => &[&[0, 1, 2], &[3, 5, 4], &[0, 3, 4, 1], &[1, 4, 5, 2], &[2, 5, 3, 0]],
-            Kind::Pyr5 | Kind::Pyr13 => &[&[0, 3, 2, 1], &[0, 1, 4], &[1, 2, 4], &[2, 3, 4], &[3, 0, 4]],
+            Kind::Hex8 | Kind::Hex20 | Kind::Hex27 => &[
+                &[0, 3, 2, 1],
+                &[4, 5, 6, 7],
+                &[0, 1, 5, 4],
+                &[1, 2, 6, 5],
+                &[2, 3, 7, 6],
+                &[3, 0, 4, 7],
+            ],
+            Kind::Wedge6 | Kind::Wedge15 => &[
+                &[0, 1, 2],
+                &[3, 5, 4],
+                &[0, 3, 4, 1],
+                &[1, 4, 5, 2],
+                &[2, 5, 3, 0],
+            ],
+            Kind::Pyr5 | Kind::Pyr13 => &[
+                &[0, 3, 2, 1],
+                &[0, 1, 4],
+                &[1, 2, 4],
+                &[2, 3, 4],
+                &[3, 0, 4],
+            ],
             _ => &[],
         }
     }
@@ -139,8 +156,27 @@ impl Kind {
                 [2, 6],
                 [3, 7],
             ],
-            Kind::Wedge6 | Kind::Wedge15 => &[[0, 1], [1, 2], [2, 0], [3, 4], [4, 5], [5, 3], [0, 3], [1, 4], [2, 5]],
-            Kind::Pyr5 | Kind::Pyr13 => &[[0, 1], [1, 2], [2, 3], [3, 0], [0, 4], [1, 4], [2, 4], [3, 4]],
+            Kind::Wedge6 | Kind::Wedge15 => &[
+                [0, 1],
+                [1, 2],
+                [2, 0],
+                [3, 4],
+                [4, 5],
+                [5, 3],
+                [0, 3],
+                [1, 4],
+                [2, 5],
+            ],
+            Kind::Pyr5 | Kind::Pyr13 => &[
+                [0, 1],
+                [1, 2],
+                [2, 3],
+                [3, 0],
+                [0, 4],
+                [1, 4],
+                [2, 4],
+                [3, 4],
+            ],
             _ => &[],
         }
     }
@@ -236,7 +272,11 @@ pub type NodeKey = (u32, u64);
 
 impl Model {
     pub fn new(format: &'static str) -> Self {
-        Model { format, parts: vec![String::new()], ..Default::default() }
+        Model {
+            format,
+            parts: vec![String::new()],
+            ..Default::default()
+        }
     }
 
     pub fn part_index(&mut self, name: &str) -> u32 {
@@ -252,7 +292,11 @@ impl Model {
     }
 
     pub fn node_index(&self) -> HashMap<NodeKey, u32> {
-        self.nodes.iter().enumerate().map(|(i, n)| ((n.part, n.id), i as u32)).collect()
+        self.nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| ((n.part, n.id), i as u32))
+            .collect()
     }
 
     pub fn warn(&mut self, msg: impl Into<String>) {
@@ -278,7 +322,11 @@ impl Model {
         let tf = self.transforms();
         let mut out = Vec::with_capacity(self.nodes.len());
         for (i, n) in self.nodes.iter().enumerate() {
-            for t in tf.get(&n.part).map(Vec::as_slice).unwrap_or(&[Transform::IDENTITY]) {
+            for t in tf
+                .get(&n.part)
+                .map(Vec::as_slice)
+                .unwrap_or(&[Transform::IDENTITY])
+            {
                 out.push((i, t.apply(n.xyz)));
             }
         }
@@ -289,7 +337,9 @@ impl Model {
     pub fn transforms(&self) -> HashMap<u32, Vec<Transform>> {
         let mut m: HashMap<u32, Vec<Transform>> = HashMap::new();
         for inst in &self.instances {
-            m.entry(inst.part).or_default().push(Transform::from_instance(inst));
+            m.entry(inst.part)
+                .or_default()
+                .push(Transform::from_instance(inst));
         }
         m
     }
@@ -312,11 +362,15 @@ impl Model {
     }
 
     pub fn find_elem_set(&self, name: &str) -> Option<&Set> {
-        self.elem_sets.iter().find(|s| s.name.eq_ignore_ascii_case(name))
+        self.elem_sets
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(name))
     }
 
     pub fn find_node_set(&self, name: &str) -> Option<&Set> {
-        self.node_sets.iter().find(|s| s.name.eq_ignore_ascii_case(name))
+        self.node_sets
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(name))
     }
 
     /// Distinct (group, count) in first-seen order.
@@ -344,11 +398,17 @@ pub struct Transform {
 }
 
 impl Transform {
-    pub const IDENTITY: Transform = Transform { r: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], t: [0.0; 3] };
+    pub const IDENTITY: Transform = Transform {
+        r: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        t: [0.0; 3],
+    };
 
     /// Abaqus instance placement: translate first, then rotate about the axis a→b.
     pub fn from_instance(inst: &Instance) -> Transform {
-        let mut tf = Transform { t: inst.translate, ..Transform::IDENTITY };
+        let mut tf = Transform {
+            t: inst.translate,
+            ..Transform::IDENTITY
+        };
         if let Some((a, b, deg)) = inst.rotate {
             let ax = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
             let l = (ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]).sqrt();
@@ -362,9 +422,16 @@ impl Transform {
                     [z * x * cc - y * s, z * y * cc + x * s, c + z * z * cc],
                 ];
                 // p' = R (p + t - a) + a
-                let shift = [inst.translate[0] - a[0], inst.translate[1] - a[1], inst.translate[2] - a[2]];
+                let shift = [
+                    inst.translate[0] - a[0],
+                    inst.translate[1] - a[1],
+                    inst.translate[2] - a[2],
+                ];
                 let rs = mat_vec(&r, shift);
-                tf = Transform { r, t: [rs[0] + a[0], rs[1] + a[1], rs[2] + a[2]] };
+                tf = Transform {
+                    r,
+                    t: [rs[0] + a[0], rs[1] + a[1], rs[2] + a[2]],
+                };
             }
         }
         tf
@@ -388,7 +455,11 @@ pub fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 pub fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 pub fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -464,10 +535,12 @@ pub fn quality_stats(m: &Model) -> Value {
         if !ok {
             continue;
         }
-        let Some((size, aspect)) = element_quality(e.kind, &pts) else { continue };
-        let s = per
-            .entry(e.kind)
-            .or_insert((0, f64::INFINITY, 0.0, 0.0, f64::INFINITY, 0.0, 0, 0, 0));
+        let Some((size, aspect)) = element_quality(e.kind, &pts) else {
+            continue;
+        };
+        let s =
+            per.entry(e.kind)
+                .or_insert((0, f64::INFINITY, 0.0, 0.0, f64::INFINITY, 0.0, 0, 0, 0));
         s.0 += 1;
         if size < s.1 {
             s.1 = size;

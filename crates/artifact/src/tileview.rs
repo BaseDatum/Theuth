@@ -152,7 +152,16 @@ impl Tool for ShowPtyTool {
                     Some(c) => tools::seat::resolve(cx.session, c),
                     None => tools::seat::cwd(cx.session)?,
                 };
-                match start(&cx, &command, name.as_deref(), &cwd, login, args.env.as_ref()).await {
+                match start(
+                    &cx,
+                    &command,
+                    name.as_deref(),
+                    &cwd,
+                    login,
+                    args.env.as_ref(),
+                )
+                .await
+                {
                     Ok(job) => (job, Some(Spawned { command, name, cwd })),
                     Err(msg) => return Ok(ToolOutput::err(format!("show_pty: {msg}"))),
                 }
@@ -1310,7 +1319,8 @@ mod tests {
         crate::declare_wire(&rt).await.unwrap();
         let mut rx = rt.wire_events();
 
-        let (jobs, spawned_jobs) = match ActorRef::<Jobs>::lookup(tools::JOBS_ACTOR).ok().flatten() {
+        let (jobs, spawned_jobs) = match ActorRef::<Jobs>::lookup(tools::JOBS_ACTOR).ok().flatten()
+        {
             Some(existing) => (existing, false),
             None => {
                 let actor = Jobs::spawn(Jobs::new(

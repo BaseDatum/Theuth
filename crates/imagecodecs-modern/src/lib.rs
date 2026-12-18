@@ -81,7 +81,10 @@ pub fn sniff(b: &[u8]) -> Option<Kind> {
         let major = &b[8..12];
         let compat = |want: &[u8]| brands.as_chunks::<4>().0.iter().any(|c| c == want);
         // A HEIC with an AVIF compatible brand stays HEIC; only the major brand or an AVIF-only file counts.
-        if major == b"avif" || major == b"avis" || (compat(b"avif") && !compat(b"heic") && !compat(b"heix")) {
+        if major == b"avif"
+            || major == b"avis"
+            || (compat(b"avif") && !compat(b"heic") && !compat(b"heix"))
+        {
             return Some(Kind::Avif);
         }
         return None;
@@ -101,11 +104,17 @@ pub fn sniff(b: &[u8]) -> Option<Kind> {
     }
     if b.len() >= 4 && b[0] == b's' && b[1] == b'B' {
         // .basis: u16 sig 0x4273 ('sB' little-endian) then u16 version 0x13 and u16 header size 77.
-        if b.len() >= 6 && u16::from_le_bytes([b[2], b[3]]) == 0x13 && u16::from_le_bytes([b[4], b[5]]) == 77 {
+        if b.len() >= 6
+            && u16::from_le_bytes([b[2], b[3]]) == 0x13
+            && u16::from_le_bytes([b[4], b[5]]) == 77
+        {
             return Some(Kind::Basis);
         }
     }
-    if b.len() >= 128 && b.starts_with(b"DDS ") && u32::from_le_bytes([b[4], b[5], b[6], b[7]]) == 124 {
+    if b.len() >= 128
+        && b.starts_with(b"DDS ")
+        && u32::from_le_bytes([b[4], b[5], b[6], b[7]]) == 124
+    {
         return Some(Kind::Dds);
     }
     None
@@ -153,7 +162,8 @@ pub(crate) fn check_size(w: u32, h: u32) -> Result<()> {
 
 /// Run a third-party decoder; a panic in it is a parse error, not a crash.
 pub(crate) fn guarded<T>(what: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| Err(Error::Parse(format!("{what} decoder failed"))))
+    catch_unwind(AssertUnwindSafe(f))
+        .unwrap_or_else(|_| Err(Error::Parse(format!("{what} decoder failed"))))
 }
 
 /// Decode `bytes` (of `kind`, from [`sniff`]) to its main picture: the first frame, the PSD composite, mip 0 of
@@ -197,7 +207,9 @@ pub fn encode_png(img: &RgbaImage) -> Result<Vec<u8>> {
     let mut out = std::io::Cursor::new(Vec::new());
     let opaque = img.pixels().all(|p| p.0[3] == 255);
     let res = if opaque {
-        image::DynamicImage::ImageRgba8(img.clone()).to_rgb8().write_to(&mut out, image::ImageFormat::Png)
+        image::DynamicImage::ImageRgba8(img.clone())
+            .to_rgb8()
+            .write_to(&mut out, image::ImageFormat::Png)
     } else {
         img.write_to(&mut out, image::ImageFormat::Png)
     };

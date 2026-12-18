@@ -41,7 +41,9 @@ pub fn url(target: &Target) -> String {
 fn vcard_name(entity: &Value) -> Option<String> {
     entity["vcardArray"][1].as_array()?.iter().find_map(|prop| {
         let p = prop.as_array()?;
-        (p.first()?.as_str()? == "fn").then(|| p.get(3)?.as_str().map(str::to_owned)).flatten()
+        (p.first()?.as_str()? == "fn")
+            .then(|| p.get(3)?.as_str().map(str::to_owned))
+            .flatten()
     })
 }
 
@@ -106,13 +108,25 @@ pub async fn query(target: &Target, shown: &str) -> RdapReport {
     let title = format!("sent to RDAP: {shown}");
     let client = super::http_client();
     let result = async {
-        let bytes = super::download(&client, &url, MAX_RDAP_BYTES).await?.ok_or("RDAP has no record (404)")?;
+        let bytes = super::download(&client, &url, MAX_RDAP_BYTES)
+            .await?
+            .ok_or("RDAP has no record (404)")?;
         serde_json::from_slice::<Value>(&bytes).map_err(|e| format!("RDAP answer is not JSON: {e}"))
     }
     .await;
     match result {
-        Ok(v) => RdapReport { title, url, summary: Some(summarize(&v)), error: None },
-        Err(e) => RdapReport { title, url, summary: None, error: Some(e) },
+        Ok(v) => RdapReport {
+            title,
+            url,
+            summary: Some(summarize(&v)),
+            error: None,
+        },
+        Err(e) => RdapReport {
+            title,
+            url,
+            summary: None,
+            error: Some(e),
+        },
     }
 }
 
@@ -122,9 +136,18 @@ mod tests {
 
     #[test]
     fn urls_per_target_kind() {
-        assert_eq!(url(&Target::Ip("1.1.1.1".parse().unwrap())), "https://rdap.org/ip/1.1.1.1");
-        assert_eq!(url(&Target::Cidr("10.0.0.0/8".parse().unwrap())), "https://rdap.org/ip/10.0.0.0/8");
-        assert_eq!(url(&Target::Domain("www.github.com".into())), "https://rdap.org/domain/github.com");
+        assert_eq!(
+            url(&Target::Ip("1.1.1.1".parse().unwrap())),
+            "https://rdap.org/ip/1.1.1.1"
+        );
+        assert_eq!(
+            url(&Target::Cidr("10.0.0.0/8".parse().unwrap())),
+            "https://rdap.org/ip/10.0.0.0/8"
+        );
+        assert_eq!(
+            url(&Target::Domain("www.github.com".into())),
+            "https://rdap.org/domain/github.com"
+        );
         assert_eq!(url(&Target::Asn(13335)), "https://rdap.org/autnum/13335");
     }
 

@@ -2492,12 +2492,11 @@ impl Store {
         &self,
         id: SessionId,
     ) -> anyhow::Result<Option<crate::identity::SessionIdentity>> {
-        let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT role, mission FROM session_identity WHERE session_id = ?1",
-        )
-        .bind(id.to_string())
-        .fetch_optional(&self.read)
-        .await?;
+        let row: Option<(Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT role, mission FROM session_identity WHERE session_id = ?1")
+                .bind(id.to_string())
+                .fetch_optional(&self.read)
+                .await?;
         Ok(row.map(|(role, mission)| crate::identity::SessionIdentity { role, mission }))
     }
 

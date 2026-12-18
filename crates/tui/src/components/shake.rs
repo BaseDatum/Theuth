@@ -1,15 +1,27 @@
 //! Active context category picker/review; core retains mutation and reload transactions.
-use std::collections::BTreeSet;
+use super::*;
 use agent::{ContextItem, ContextKind, ContextSnapshot, ContextTarget};
 use rpc_compose::api::clients::TurnsApiClient;
-use super::*;
+use std::collections::BTreeSet;
 
 #[derive(Default)]
-pub(crate) struct ShakePanel { pub menu: Option<Box<Shake>> }
+pub(crate) struct ShakePanel {
+    pub menu: Option<Box<Shake>>,
+}
 #[derive(Clone)]
-pub(crate) enum Request { ContextItems { session: SessionId, category: Option<ShakeCategory> } }
-pub(crate) enum Msg { Loaded { session: SessionId, category: Option<ShakeCategory>, result: Result<ContextSnapshot, String> } }
-
+pub(crate) enum Request {
+    ContextItems {
+        session: SessionId,
+        category: Option<ShakeCategory>,
+    },
+}
+pub(crate) enum Msg {
+    Loaded {
+        session: SessionId,
+        category: Option<ShakeCategory>,
+        result: Result<ContextSnapshot, String>,
+    },
+}
 
 /// The `/shake` argument: which category the picker opens on (197 §7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -328,7 +340,6 @@ impl Shake {
     }
 }
 impl ShakePanel {
-
     /// `/shake [images|documents|surfaces|tools|notes|agents|messages|summary]`
     /// (48 §2.1, 197 §7): ask the
     /// server for the whole active inventory; the reply opens the picker.
@@ -345,10 +356,17 @@ impl ShakePanel {
             },
         };
         match cx.core.session {
-            Some(session) => cx.spawn_request(Lane::Concurrent, Request::ContextItems { session, category },
+            Some(session) => cx.spawn_request(
+                Lane::Concurrent,
+                Request::ContextItems { session, category },
                 |api, Request::ContextItems { session, category }| async move {
-                    Msg::Loaded { session, category, result: api.context_items(session).await.map_err(crate::reason) }
-                }),
+                    Msg::Loaded {
+                        session,
+                        category,
+                        result: api.context_items(session).await.map_err(crate::reason),
+                    }
+                },
+            ),
             None => cx.core(CoreAction::Notice("no session".into())),
         }
     }
@@ -367,8 +385,16 @@ impl ShakePanel {
         if cx.core.session != Some(session) || cx.core.inspecting {
             return;
         }
-        cx.core(CoreAction::ContextState { session, revision: snapshot.revision.clone(), editable: snapshot.editable,
-            reason: if snapshot.editable { None } else { snapshot.reason.clone() } });
+        cx.core(CoreAction::ContextState {
+            session,
+            revision: snapshot.revision.clone(),
+            editable: snapshot.editable,
+            reason: if snapshot.editable {
+                None
+            } else {
+                snapshot.reason.clone()
+            },
+        });
         if !snapshot.editable {
             cx.core(CoreAction::Notice(format!(
                 "shake: {}",
@@ -431,7 +457,10 @@ impl ShakePanel {
                 s.stage = ShakeStage::Pick;
                 s.cursor = 0;
             }
-            (KeyCode::Esc, ShakeStage::Pick) => { self.menu = None; cx.close(); },
+            (KeyCode::Esc, ShakeStage::Pick) => {
+                self.menu = None;
+                cx.close();
+            }
             (KeyCode::Enter, ShakeStage::Review) => {
                 let cmd = CoreAction::EditContext {
                     session: s.session,
@@ -453,40 +482,86 @@ pub const SHAKE_USAGE: &str =
 impl Component for ShakePanel {
     type Msg = Msg;
     fn declaration(&self) -> Declaration {
-        Declaration { id: "shake", interests: &[], bindings: &[],
-            slash: &[("/shake", "[images|documents|surfaces|tools|notes|agents|messages|summary]", "remove images, diagrams, tool output, notes, messages or the summary from the model's context")] }
+        Declaration {
+            id: "shake",
+            interests: &[],
+            bindings: &[],
+            slash: &[(
+                "/shake",
+                "[images|documents|surfaces|tools|notes|agents|messages|summary]",
+                "remove images, diagrams, tool output, notes, messages or the summary from the model's context",
+            )],
+        }
     }
-    fn decode(&self, _: &TopicEvent, _: &CoreView<'_>) -> Option<Msg> { None }
+    fn decode(&self, _: &TopicEvent, _: &CoreView<'_>) -> Option<Msg> {
+        None
+    }
     fn update(&mut self, input: Input<'_, Msg>, cx: &mut Cx<'_, '_, Msg>) {
         match input {
             Input::Slash { args, .. } if !cx.core.inspecting => self.shake_cmd(args, cx),
-            Input::Message(Msg::Loaded { session, category, result }) => match result {
+            Input::Message(Msg::Loaded {
+                session,
+                category,
+                result,
+            }) => match result {
                 Err(error) => cx.error(error),
                 Ok(snapshot) => {
                     use std::fmt::Write;
-                    let mut text = if cx.core.reasoning { "\x1b[0m\nmenus need a TTY\n".into() } else { "menus need a TTY\n".to_owned() };
+                    let mut text = if cx.core.reasoning {
+                        "\x1b[0m\nmenus need a TTY\n".into()
+                    } else {
+                        "menus need a TTY\n".to_owned()
+                    };
                     for item in &snapshot.items {
-                        let _ = writeln!(text, "{} {}{}", kind_group(item.kind, &item.group), item.label,
-                            match item.remove_with.len() { 0 => String::new(), n => format!(" · +{n} message(s)") });
+                        let _ = writeln!(
+                            text,
+                            "{} {}{}",
+                            kind_group(item.kind, &item.group),
+                            item.label,
+                            match item.remove_with.len() {
+                                0 => String::new(),
+                                n => format!(" · +{n} message(s)"),
+                            }
+                        );
                     }
                     cx.plain(Plain::Text(text));
                     self.open_shake(session, category, snapshot, cx);
                 }
             },
-            Input::Key(key) if self.menu.is_some() && !cx.core.inspecting => { self.shake_key(key.code, cx); cx.consume_key(); }
-            Input::Lifecycle(Lifecycle::SessionReset | Lifecycle::FocusLost) => { self.menu = None; cx.close(); }
+            Input::Key(key) if self.menu.is_some() && !cx.core.inspecting => {
+                self.shake_key(key.code, cx);
+                cx.consume_key();
+            }
+            Input::Lifecycle(Lifecycle::SessionReset | Lifecycle::FocusLost) => {
+                self.menu = None;
+                cx.close();
+            }
             Input::Lifecycle(Lifecycle::History(_)) if self.menu.take().is_some() => {
                 cx.close();
-                cx.core(CoreAction::Notice("context changed — /shake again to review".into()));
+                cx.core(CoreAction::Notice(
+                    "context changed — /shake again to review".into(),
+                ));
             }
             _ => {}
         }
     }
     fn view(&self, at: Surface<'_>, cx: &ViewCx<'_>) -> Option<View> {
-        if !matches!(at, Surface::Modal) || cx.core.inspecting { return None; }
+        if !matches!(at, Surface::Modal) || cx.core.inspecting {
+            return None;
+        }
         let menu = self.menu.as_ref()?;
         let rows = menu.rows();
-        Some(View::IntrinsicElement { rows: rows.len().min(10) + 3, replace: false,
-            element: crate::ui::menu_view(menu.title(), rows, menu.cursor, cx.width as u16, cx.height as u16, false) })
+        Some(View::IntrinsicElement {
+            rows: rows.len().min(10) + 3,
+            replace: false,
+            element: crate::ui::menu_view(
+                menu.title(),
+                rows,
+                menu.cursor,
+                cx.width as u16,
+                cx.height as u16,
+                false,
+            ),
+        })
     }
 }

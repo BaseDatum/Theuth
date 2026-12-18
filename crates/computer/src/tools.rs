@@ -125,10 +125,7 @@ pub(crate) fn drives_self(
 /// frontmost window, or the window under `at` (global logical point), is theuth's
 /// ([`is_own`]). The agent must not press its own Allow button. One approval-actor round trip
 /// otherwise.
-pub(crate) async fn guard_self(
-    origins: &OwnOrigins,
-    at: Option<(i32, i32)>,
-) -> Result<(), String> {
+pub(crate) async fn guard_self(origins: &OwnOrigins, at: Option<(i32, i32)>) -> Result<(), String> {
     if !tools::pending_human_only().await {
         return Ok(());
     }
@@ -826,14 +823,16 @@ pub(crate) mod tests {
         // 240 §3.2, §6.1: WindowHub mutating ops also refuse while human-only approval is pending.
         let mock_dir = tempfile::tempdir().unwrap();
         let mock_host = crate::window_hub::test_support::MockHost::macos_default();
-        mock_host.windows.lock().await.push(
-            crate::window_hub::test_support::sample_window(
+        mock_host
+            .windows
+            .lock()
+            .await
+            .push(crate::window_hub::test_support::sample_window(
                 winstream::WindowId::MacOs(42),
                 "TextEdit",
                 "Doc",
                 5000,
-            ),
-        );
+            ));
         let mock_hub = crate::window_hub::WindowHub::with_host(
             runtime::Runtime::new(figment::Figment::new(), mock_dir.path().to_path_buf()),
             &ComputerConfig::default(),

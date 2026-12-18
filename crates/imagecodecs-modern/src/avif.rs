@@ -62,20 +62,38 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded> {
         let img = dec.to_image().map_err(err)?;
         let notes = Vec::new();
         let out = match img {
-            avif_decode::Image::Rgb8(i) => from_iter(i.width(), i.height(), i.pixels().map(|p| [p.r, p.g, p.b, 255])),
-            avif_decode::Image::Rgba8(i) => from_iter(i.width(), i.height(), i.pixels().map(|p| [p.r, p.g, p.b, p.a])),
-            avif_decode::Image::Gray8(i) => {
-                from_iter(i.width(), i.height(), i.pixels().map(|p| [p.value(), p.value(), p.value(), 255]))
-            }
+            avif_decode::Image::Rgb8(i) => from_iter(
+                i.width(),
+                i.height(),
+                i.pixels().map(|p| [p.r, p.g, p.b, 255]),
+            ),
+            avif_decode::Image::Rgba8(i) => from_iter(
+                i.width(),
+                i.height(),
+                i.pixels().map(|p| [p.r, p.g, p.b, p.a]),
+            ),
+            avif_decode::Image::Gray8(i) => from_iter(
+                i.width(),
+                i.height(),
+                i.pixels().map(|p| [p.value(), p.value(), p.value(), 255]),
+            ),
             avif_decode::Image::Rgb16(i) => from_iter(
                 i.width(),
                 i.height(),
-                i.pixels().map(|p| [to8(p.r, max16), to8(p.g, max16), to8(p.b, max16), 255]),
+                i.pixels()
+                    .map(|p| [to8(p.r, max16), to8(p.g, max16), to8(p.b, max16), 255]),
             ),
             avif_decode::Image::Rgba16(i) => from_iter(
                 i.width(),
                 i.height(),
-                i.pixels().map(|p| [to8(p.r, max16), to8(p.g, max16), to8(p.b, max16), to8(p.a, max16)]),
+                i.pixels().map(|p| {
+                    [
+                        to8(p.r, max16),
+                        to8(p.g, max16),
+                        to8(p.b, max16),
+                        to8(p.a, max16),
+                    ]
+                }),
             ),
             avif_decode::Image::Gray16(i) => from_iter(
                 i.width(),
@@ -91,7 +109,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded> {
 }
 
 fn from_iter(w: usize, h: usize, px: impl Iterator<Item = [u8; 4]>) -> Result<RgbaImage> {
-    let (w, h) = (u32::try_from(w).map_err(err)?, u32::try_from(h).map_err(err)?);
+    let (w, h) = (
+        u32::try_from(w).map_err(err)?,
+        u32::try_from(h).map_err(err)?,
+    );
     check_size(w, h)?;
     let buf: Vec<u8> = px.flatten().collect();
     RgbaImage::from_raw(w, h, buf).ok_or_else(|| Error::Parse("AVIF: pixel count mismatch".into()))

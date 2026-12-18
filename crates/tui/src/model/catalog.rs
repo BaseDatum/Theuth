@@ -1,9 +1,6 @@
 use super::*;
 
-
 impl Model {
-
-
     /// `/model <id>` or a picker pick (148 R1): `SetModel` for the shown
     /// session only; with none yet the draft's model, shown in the header.
     pub(super) fn pick_model(&mut self, model: String) {
@@ -47,7 +44,6 @@ impl Model {
         }
     }
 
-
     /// The draft's options for a command that opens the session (148 R1):
     /// `Some` only while a pick is pending and no session is shown.
     pub(super) fn draft_options(&self) -> Option<CreateSessionOptions> {
@@ -55,12 +51,10 @@ impl Model {
     }
 
     /// Borrow the same picks without cloning on every component dispatch.
-    pub(super) fn draft_options_ref(draft: Option<&CreateSessionOptions>, session: Option<SessionId>) -> Option<&CreateSessionOptions> {
+    pub(super) fn draft_options_ref(
+        draft: Option<&CreateSessionOptions>,
+        session: Option<SessionId>,
+    ) -> Option<&CreateSessionOptions> {
         draft.filter(|d| session.is_none() && (d.model.is_some() || d.effort.is_some()))
     }
 }
-
-
-
-
-

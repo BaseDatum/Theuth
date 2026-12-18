@@ -167,9 +167,10 @@ impl RenderVisualTool {
         };
 
         let body = match args.kind {
-            RenderKind::JsonRender | RenderKind::Mermaid | RenderKind::Openui | RenderKind::Typst => {
-                strip_surrounding_fence(&raw_source).to_owned()
-            }
+            RenderKind::JsonRender
+            | RenderKind::Mermaid
+            | RenderKind::Openui
+            | RenderKind::Typst => strip_surrounding_fence(&raw_source).to_owned(),
             RenderKind::Html | RenderKind::Svg => raw_source,
         };
         if body.trim().is_empty() {
@@ -230,10 +231,9 @@ impl RenderVisualTool {
         match args.kind {
             RenderKind::Svg => {
                 let svg_bytes = prepared.as_bytes().to_vec();
-                let raster =
-                    tokio::task::spawn_blocking(move || crate::svg::rasterize(&svg_bytes))
-                        .await
-                        .map_err(|e| anyhow::anyhow!("svg rasterize task failed: {e}"))?;
+                let raster = tokio::task::spawn_blocking(move || crate::svg::rasterize(&svg_bytes))
+                    .await
+                    .map_err(|e| anyhow::anyhow!("svg rasterize task failed: {e}"))?;
                 let raster = match raster {
                     Ok(r) => r,
                     Err(e) => return Ok(ToolOutput::err(format!("render_visual: {e:#}"))),
@@ -284,7 +284,10 @@ impl RenderVisualTool {
                 )
                 .await
             }
-            RenderKind::JsonRender | RenderKind::Mermaid | RenderKind::Openui | RenderKind::Html => {
+            RenderKind::JsonRender
+            | RenderKind::Mermaid
+            | RenderKind::Openui
+            | RenderKind::Html => {
                 if !live {
                     return Ok(ToolOutput::err(NO_RENDERER_MSG));
                 }
@@ -301,14 +304,7 @@ impl RenderVisualTool {
                     bypass_cache: cx.resources.is_private(),
                 };
                 let outcome = snapshot::render_with_options_gated(
-                    live,
-                    &self.rt,
-                    lang,
-                    &prepared,
-                    width,
-                    appearance,
-                    scale,
-                    opts,
+                    live, &self.rt, lang, &prepared, width, appearance, scale, opts,
                 )
                 .await;
                 match outcome {
@@ -443,7 +439,9 @@ async fn load_source(
     source_path: Option<PathBuf>,
 ) -> Result<String, String> {
     match (source, source_path) {
-        (Some(_), Some(_)) => Err("render_visual: pass either source or source_path, not both".into()),
+        (Some(_), Some(_)) => {
+            Err("render_visual: pass either source or source_path, not both".into())
+        }
         (None, None) => Err("render_visual: pass source or source_path".into()),
         (Some(s), None) => Ok(s),
         (None, Some(path)) => {
@@ -481,7 +479,10 @@ pub(crate) fn strip_surrounding_fence(raw: &str) -> &str {
     } else {
         return raw;
     };
-    let open_len = trimmed.bytes().take_while(|&b| b == fence_char as u8).count();
+    let open_len = trimmed
+        .bytes()
+        .take_while(|&b| b == fence_char as u8)
+        .count();
     let Some(first_nl) = trimmed.find('\n') else {
         return raw;
     };
@@ -645,7 +646,10 @@ mod tests {
 
     #[test]
     fn name_sanitization_bounds_and_charset() {
-        assert_eq!(sanitize_name("My Architecture Diagram!"), "my-architecture-diagram");
+        assert_eq!(
+            sanitize_name("My Architecture Diagram!"),
+            "my-architecture-diagram"
+        );
         assert_eq!(sanitize_name("foo_bar-baz_01"), "foo_bar-baz_01");
         assert_eq!(sanitize_name("  ../../etc/passwd  "), "etc-passwd");
         assert_eq!(sanitize_name("!!!"), "");
@@ -672,9 +676,15 @@ mod tests {
             "root = Card([])"
         );
         // Plain body without fences passes through untouched.
-        assert_eq!(strip_surrounding_fence("graph LR\n  A --> B"), "graph LR\n  A --> B");
+        assert_eq!(
+            strip_surrounding_fence("graph LR\n  A --> B"),
+            "graph LR\n  A --> B"
+        );
         // Unclosed fence is not mangled.
-        assert_eq!(strip_surrounding_fence("```mermaid\ngraph LR"), "```mermaid\ngraph LR");
+        assert_eq!(
+            strip_surrounding_fence("```mermaid\ngraph LR"),
+            "```mermaid\ngraph LR"
+        );
     }
 
     #[tokio::test]
@@ -871,8 +881,18 @@ mod tests {
             .unwrap();
         assert!(!out2.is_error);
         let s2 = out2.structured.unwrap();
-        assert!(s2["png_path"].as_str().unwrap().ends_with("box-chart-2.png"));
-        assert!(s2["svg_path"].as_str().unwrap().ends_with("box-chart-2.svg"));
+        assert!(
+            s2["png_path"]
+                .as_str()
+                .unwrap()
+                .ends_with("box-chart-2.png")
+        );
+        assert!(
+            s2["svg_path"]
+                .as_str()
+                .unwrap()
+                .ends_with("box-chart-2.svg")
+        );
 
         // `source_path` works too; `format: "svg"` writes only `.svg` and keeps `files` empty.
         let src_file = dir.path().join("input.svg");
@@ -921,7 +941,11 @@ mod tests {
             name: Some("eq".into()),
         };
         let out = tool
-            .call_gated(args("```typst\n$ e^(i pi) + 1 = 0 $\n```"), cx.clone(), false)
+            .call_gated(
+                args("```typst\n$ e^(i pi) + 1 = 0 $\n```"),
+                cx.clone(),
+                false,
+            )
             .await
             .unwrap();
         assert!(!out.is_error, "{}", out.content);
@@ -937,7 +961,11 @@ mod tests {
 
         let bad = tool.call_gated(args("#nope"), cx, false).await.unwrap();
         assert!(bad.is_error);
-        assert!(bad.content.contains("1:2: error: unknown variable: nope"), "{}", bad.content);
+        assert!(
+            bad.content.contains("1:2: error: unknown variable: nope"),
+            "{}",
+            bad.content
+        );
     }
 
     #[tokio::test]
@@ -977,7 +1005,9 @@ mod tests {
             .call_gated(
                 RenderVisualArgs {
                     kind: RenderKind::JsonRender,
-                    source: Some("```json-render\n{\"root\":\"missing\",\"elements\":{}}\n```".into()),
+                    source: Some(
+                        "```json-render\n{\"root\":\"missing\",\"elements\":{}}\n```".into(),
+                    ),
                     source_path: None,
                     format: None,
                     width: None,

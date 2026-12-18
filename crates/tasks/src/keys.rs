@@ -138,10 +138,7 @@ async fn load_project_keys(
     Ok(rows.into_iter().map(|(p, k, n)| (p, (k, n))).collect())
 }
 
-async fn max_used_num_for_prefix(
-    conn: &mut SqliteConnection,
-    prefix: &str,
-) -> anyhow::Result<u64> {
+async fn max_used_num_for_prefix(conn: &mut SqliteConnection, prefix: &str) -> anyhow::Result<u64> {
     let like = format!("{prefix}-%");
     let task_keys: Vec<String> = sqlx::query_scalar("SELECT key FROM tasks WHERE key LIKE ?")
         .bind(&like)
@@ -245,14 +242,12 @@ impl Store {
     /// creation-order sequence (`created_ms ASC, id ASC, kind ASC`) per project. Idempotent and
     /// fast when nothing is missing.
     pub async fn backfill_keys(&self) -> anyhow::Result<u64> {
-        let missing_tasks: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM tasks WHERE key IS NULL")
-                .fetch_one(self.pool())
-                .await?;
-        let missing_items: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM items WHERE key IS NULL")
-                .fetch_one(self.pool())
-                .await?;
+        let missing_tasks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tasks WHERE key IS NULL")
+            .fetch_one(self.pool())
+            .await?;
+        let missing_items: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM items WHERE key IS NULL")
+            .fetch_one(self.pool())
+            .await?;
         if missing_tasks == 0 && missing_items == 0 {
             return Ok(0);
         }
@@ -316,7 +311,10 @@ impl Store {
             let (prefix, stored_next) =
                 ensure_project_key_in_tx(self, &mut tx, &slot, None, now).await?;
             let max_used = max_used_num_for_prefix(&mut tx, &prefix).await?;
-            counters.insert(slot, (prefix, (stored_next.max(1) as u64).max(max_used + 1)));
+            counters.insert(
+                slot,
+                (prefix, (stored_next.max(1) as u64).max(max_used + 1)),
+            );
         }
 
         let mut changed = 0u64;
@@ -331,8 +329,12 @@ impl Store {
             let prev_hlc = prev_hlc_text.as_deref().and_then(replica::Hlc::parse);
             let next_hlc = self.stamp_hlc(now, prev_hlc.as_ref());
             let sql = match kind {
-                EntityKind::Task => "UPDATE tasks SET key = ?, hlc = ? WHERE id = ? AND key IS NULL",
-                EntityKind::Item => "UPDATE items SET key = ?, hlc = ? WHERE id = ? AND key IS NULL",
+                EntityKind::Task => {
+                    "UPDATE tasks SET key = ?, hlc = ? WHERE id = ? AND key IS NULL"
+                }
+                EntityKind::Item => {
+                    "UPDATE items SET key = ?, hlc = ? WHERE id = ? AND key IS NULL"
+                }
             };
             sqlx::query(sql)
                 .bind(&key)
@@ -779,14 +781,15 @@ impl Store {
                 continue;
             }
             // 3. Task alias (moved project).
-            if let Some((id, current_key, title)) = sqlx::query_as::<_, (String, Option<String>, String)>(
-                "SELECT t.id, t.key, t.title FROM key_aliases a \
+            if let Some((id, current_key, title)) =
+                sqlx::query_as::<_, (String, Option<String>, String)>(
+                    "SELECT t.id, t.key, t.title FROM key_aliases a \
                  INNER JOIN tasks t ON t.id = a.target_id \
                  WHERE a.kind = 'task' AND a.key = ? LIMIT 1",
-            )
-            .bind(&norm)
-            .fetch_optional(self.pool())
-            .await?
+                )
+                .bind(&norm)
+                .fetch_optional(self.pool())
+                .await?
             {
                 out.insert(
                     trimmed.to_owned(),
@@ -800,14 +803,15 @@ impl Store {
                 continue;
             }
             // 4. Item alias (moved project).
-            if let Some((id, current_key, name)) = sqlx::query_as::<_, (String, Option<String>, String)>(
-                "SELECT i.id, i.key, i.name FROM key_aliases a \
+            if let Some((id, current_key, name)) =
+                sqlx::query_as::<_, (String, Option<String>, String)>(
+                    "SELECT i.id, i.key, i.name FROM key_aliases a \
                  INNER JOIN items i ON i.id = a.target_id \
                  WHERE a.kind = 'item' AND a.key = ? LIMIT 1",
-            )
-            .bind(&norm)
-            .fetch_optional(self.pool())
-            .await?
+                )
+                .bind(&norm)
+                .fetch_optional(self.pool())
+                .await?
             {
                 out.insert(
                     trimmed.to_owned(),
@@ -903,15 +907,8 @@ impl Store {
                     .bind(&id)
                     .execute(&mut *tx)
                     .await?;
-                upsert_project_key_row(
-                    self,
-                    &mut tx,
-                    slot,
-                    &prefix,
-                    (next_num + 1) as i64,
-                    now_ms,
-                )
-                .await?;
+                upsert_project_key_row(self, &mut tx, slot, &prefix, (next_num + 1) as i64, now_ms)
+                    .await?;
                 changed += 1;
             }
         }
@@ -931,7 +928,9 @@ mod tests {
     use crate::config::TasksConfig;
     use crate::ledger::Ledger;
     use crate::thread::Thread;
-    use crate::types::{ItemCreate, ItemPatch, Owner, TaskCreate, TaskPatch, TaskState, WakeReason};
+    use crate::types::{
+        ItemCreate, ItemPatch, Owner, TaskCreate, TaskPatch, TaskState, WakeReason,
+    };
 
     struct NoopThread;
 
@@ -1004,12 +1003,42 @@ mod tests {
         //   2500: task-2 -> T-4
         //   3000: task-3 -> T-5
         let rows = [
-            ("01900000-0000-7000-8000-000000000003", "Theuth third", Some("Theuth"), 3_000i64),
-            ("01900000-0000-7000-8000-000000000001", "Theuth first", Some("Theuth"), 1_500i64),
-            ("01900000-0000-7000-8000-000000000002", "Theuth second", Some("Theuth"), 2_500i64),
-            ("01900000-0000-7000-8000-000000000005", "Alpha second", Some("Alpha"), 5_000i64),
-            ("01900000-0000-7000-8000-000000000004", "Alpha first", Some("Alpha"), 4_000i64),
-            ("01900000-0000-7000-8000-000000000006", "Unfiled one", None, 6_000i64),
+            (
+                "01900000-0000-7000-8000-000000000003",
+                "Theuth third",
+                Some("Theuth"),
+                3_000i64,
+            ),
+            (
+                "01900000-0000-7000-8000-000000000001",
+                "Theuth first",
+                Some("Theuth"),
+                1_500i64,
+            ),
+            (
+                "01900000-0000-7000-8000-000000000002",
+                "Theuth second",
+                Some("Theuth"),
+                2_500i64,
+            ),
+            (
+                "01900000-0000-7000-8000-000000000005",
+                "Alpha second",
+                Some("Alpha"),
+                5_000i64,
+            ),
+            (
+                "01900000-0000-7000-8000-000000000004",
+                "Alpha first",
+                Some("Alpha"),
+                4_000i64,
+            ),
+            (
+                "01900000-0000-7000-8000-000000000006",
+                "Unfiled one",
+                None,
+                6_000i64,
+            ),
         ];
         for (id, title, proj, created_ms) in rows {
             sqlx::query(
@@ -1034,8 +1063,16 @@ mod tests {
         }
         // Also insert two legacy items with key = NULL interleaved in creation order.
         for (id, name, created_ms) in [
-            ("01900000-0000-7000-8000-100000000002", "Second item", 2_000i64),
-            ("01900000-0000-7000-8000-100000000001", "First item", 1_000i64),
+            (
+                "01900000-0000-7000-8000-100000000002",
+                "Second item",
+                2_000i64,
+            ),
+            (
+                "01900000-0000-7000-8000-100000000001",
+                "First item",
+                1_000i64,
+            ),
         ] {
             sqlx::query(
                 "INSERT INTO items (id, key, project, name, outcome, owner, is_upkeep, created_ms, updated_ms) \
@@ -1140,11 +1177,21 @@ mod tests {
         let (ledger, _dir, _) = test_ledger().await;
         // First task in "Theuth" auto-creates Upkeep (T-1), then gets T-2.
         let t1 = ledger
-            .create(mk_create("one", Some("Theuth")), "user", None, WakeReason::Assigned)
+            .create(
+                mk_create("one", Some("Theuth")),
+                "user",
+                None,
+                WakeReason::Assigned,
+            )
             .await
             .unwrap();
         let t2 = ledger
-            .create(mk_create("two", Some("Theuth")), "user", None, WakeReason::Assigned)
+            .create(
+                mk_create("two", Some("Theuth")),
+                "user",
+                None,
+                WakeReason::Assigned,
+            )
             .await
             .unwrap();
         let item = ledger
@@ -1160,7 +1207,12 @@ mod tests {
             .await
             .unwrap();
         let t3 = ledger
-            .create(mk_create("three", Some("Theuth")), "user", None, WakeReason::Assigned)
+            .create(
+                mk_create("three", Some("Theuth")),
+                "user",
+                None,
+                WakeReason::Assigned,
+            )
             .await
             .unwrap();
         assert_eq!(t1.key.as_deref(), Some("T-2"));
@@ -1176,7 +1228,12 @@ mod tests {
             .unwrap();
 
         let t4 = ledger
-            .create(mk_create("four", Some("Theuth")), "user", None, WakeReason::Assigned)
+            .create(
+                mk_create("four", Some("Theuth")),
+                "user",
+                None,
+                WakeReason::Assigned,
+            )
             .await
             .unwrap();
         assert_eq!(t4.key.as_deref(), Some("T-6"));
@@ -1204,7 +1261,11 @@ mod tests {
         assert_eq!(ledger.get(&TaskId("T-1".into())).await.unwrap().id, t1.id);
         assert_eq!(ledger.get(&TaskId("t-1".into())).await.unwrap().id, t1.id);
         assert_eq!(
-            ledger.get(&TaskId("theuth://tasks/T-1".into())).await.unwrap().id,
+            ledger
+                .get(&TaskId("theuth://tasks/T-1".into()))
+                .await
+                .unwrap()
+                .id,
             t1.id
         );
         assert_eq!(ledger.get(&t1.id).await.unwrap().id, t1.id);
@@ -1227,7 +1288,15 @@ mod tests {
         assert_eq!(child.blockers, vec![t2.id.0.clone()]);
 
         let moved = ledger
-            .move_to(&TaskId("T-1".into()), TaskState::Doing, None, None, None, "user", None)
+            .move_to(
+                &TaskId("T-1".into()),
+                TaskState::Doing,
+                None,
+                None,
+                None,
+                "user",
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(moved.id, t1.id);
@@ -1276,9 +1345,15 @@ mod tests {
             .resolve_keys_batch(&["T-1".into(), "O-1".into(), "NOPE-9".into()])
             .await
             .unwrap();
-        assert_eq!(batch.get("T-1").map(|r| r.id.as_str()), Some(t.id.0.as_str()));
+        assert_eq!(
+            batch.get("T-1").map(|r| r.id.as_str()),
+            Some(t.id.0.as_str())
+        );
         assert_eq!(batch.get("T-1").map(|r| r.key.as_str()), Some("O-1"));
-        assert_eq!(batch.get("O-1").map(|r| r.id.as_str()), Some(t.id.0.as_str()));
+        assert_eq!(
+            batch.get("O-1").map(|r| r.id.as_str()),
+            Some(t.id.0.as_str())
+        );
         assert!(!batch.contains_key("NOPE-9"));
     }
 
@@ -1300,19 +1375,37 @@ mod tests {
         assert_eq!(item.key.as_deref(), Some("T-1"));
 
         // Item resolves by key, lowercase key, theuth://items/ and theuth://tasks/ links, UUID, and >=8-char prefix.
-        assert_eq!(ledger.get_item(&ItemId("T-1".into())).await.unwrap().id, item.id);
-        assert_eq!(ledger.get_item(&ItemId("t-1".into())).await.unwrap().id, item.id);
         assert_eq!(
-            ledger.get_item(&ItemId("theuth://items/T-1".into())).await.unwrap().id,
+            ledger.get_item(&ItemId("T-1".into())).await.unwrap().id,
             item.id
         );
         assert_eq!(
-            ledger.get_item(&ItemId("theuth://tasks/T-1".into())).await.unwrap().id,
+            ledger.get_item(&ItemId("t-1".into())).await.unwrap().id,
+            item.id
+        );
+        assert_eq!(
+            ledger
+                .get_item(&ItemId("theuth://items/T-1".into()))
+                .await
+                .unwrap()
+                .id,
+            item.id
+        );
+        assert_eq!(
+            ledger
+                .get_item(&ItemId("theuth://tasks/T-1".into()))
+                .await
+                .unwrap()
+                .id,
             item.id
         );
         let prefix = &item.id.0[..18];
         assert_eq!(
-            ledger.get_item(&ItemId(prefix.to_owned())).await.unwrap().id,
+            ledger
+                .get_item(&ItemId(prefix.to_owned()))
+                .await
+                .unwrap()
+                .id,
             item.id
         );
 
@@ -1339,8 +1432,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(moved.key.as_deref(), Some("O-1"));
-        assert_eq!(ledger.get_item(&ItemId("T-1".into())).await.unwrap().id, item.id);
-        assert_eq!(ledger.get_item(&ItemId("O-1".into())).await.unwrap().id, item.id);
+        assert_eq!(
+            ledger.get_item(&ItemId("T-1".into())).await.unwrap().id,
+            item.id
+        );
+        assert_eq!(
+            ledger.get_item(&ItemId("O-1".into())).await.unwrap().id,
+            item.id
+        );
 
         let batch = ledger
             .store
@@ -1348,9 +1447,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(batch.get("T-1").map(|r| r.kind.as_str()), Some("item"));
-        assert_eq!(batch.get("O-1").map(|r| r.id.as_str()), Some(item.id.0.as_str()));
+        assert_eq!(
+            batch.get("O-1").map(|r| r.id.as_str()),
+            Some(item.id.0.as_str())
+        );
         assert_eq!(batch.get("T-2").map(|r| r.kind.as_str()), Some("task"));
-        assert_eq!(batch.get("T-2").map(|r| r.id.as_str()), Some(task.id.0.as_str()));
+        assert_eq!(
+            batch.get("T-2").map(|r| r.id.as_str()),
+            Some(task.id.0.as_str())
+        );
     }
 
     #[tokio::test]
@@ -1396,7 +1501,10 @@ mod tests {
         );
 
         // Item lookup given a task key returns a clear "<KEY> is a task" error.
-        let err = ledger.get_item(&ItemId(task_key.clone())).await.unwrap_err();
+        let err = ledger
+            .get_item(&ItemId(task_key.clone()))
+            .await
+            .unwrap_err();
         assert!(
             err.contains(&format!("{task_key} is a task")),
             "expected '{task_key} is a task' error, got: {err}"

@@ -59,7 +59,10 @@ pub async fn call<T: DeserializeOwned>(
         .flatten()
         .context("the mesh transport is not up")?;
     let peer = replica::PeerId(peer.to_owned());
-    anyhow::ensure!(transport.peers().contains(&peer), "the lease holder {peer} is not connected");
+    anyhow::ensure!(
+        transport.peers().contains(&peer),
+        "the lease holder {peer} is not connected"
+    );
     let exchange = async {
         let stream = transport.open(&peer, replica::ALPN_RPC).await?;
         let (read, mut write) = tokio::io::split(stream);
@@ -70,8 +73,14 @@ pub async fn call<T: DeserializeOwned>(
         write.write_all(line.as_bytes()).await?;
         write.flush().await?;
         let mut reply = String::new();
-        BufReader::new(read).take(MAX_LINE).read_line(&mut reply).await?;
-        anyhow::ensure!(!reply.is_empty(), "{peer} closed the stream without answering");
+        BufReader::new(read)
+            .take(MAX_LINE)
+            .read_line(&mut reply)
+            .await?;
+        anyhow::ensure!(
+            !reply.is_empty(),
+            "{peer} closed the stream without answering"
+        );
         Ok::<_, anyhow::Error>(reply)
     };
     let reply = tokio::time::timeout(FORWARD_TIMEOUT, exchange)
@@ -84,5 +93,7 @@ pub async fn call<T: DeserializeOwned>(
             e.get("message").and_then(|m| m.as_str()).unwrap_or("error")
         );
     }
-    Ok(serde_json::from_value(v.get("result").cloned().unwrap_or_default())?)
+    Ok(serde_json::from_value(
+        v.get("result").cloned().unwrap_or_default(),
+    )?)
 }

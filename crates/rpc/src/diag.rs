@@ -201,7 +201,9 @@ mod tests {
         )
         .await;
         assert!(anon.get("error").is_some(), "{anon}");
-        methods.extensions_mut().insert(rpc_core::RpcPeer::internal());
+        methods
+            .extensions_mut()
+            .insert(rpc_core::RpcPeer::internal());
         for level in ["info", "warn", "debug"] {
             let req = format!(
                 r#"{{"jsonrpc":"2.0","method":"client_log","params":["{level}","Bad Source","hi"],"id":1}}"#

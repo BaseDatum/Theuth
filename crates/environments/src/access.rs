@@ -594,7 +594,9 @@ pub(crate) fn primitives_contain_item(
     match kind {
         "vault_secret" | "external_secret" => {
             let ref_body = strip_secret_wrapper(name);
-            primitives.iter().any(|p| primitive_references_secret(p, ref_body))
+            primitives
+                .iter()
+                .any(|p| primitive_references_secret(p, ref_body))
         }
         "mcp_server" => primitives
             .iter()
@@ -620,9 +622,7 @@ pub(crate) fn primitives_contain_item(
                 content,
                 env,
                 ..
-            } if is_aws_file(filename, env.as_deref()) => {
-                aws_file_has_profile(content, name)
-            }
+            } if is_aws_file(filename, env.as_deref()) => aws_file_has_profile(content, name),
             _ => false,
         }),
         "kube_context" => primitives.iter().any(|p| match p {
@@ -631,9 +631,7 @@ pub(crate) fn primitives_contain_item(
                 content,
                 env,
                 ..
-            } if is_kube_file(filename, env.as_deref()) => {
-                kube_file_has_context(content, name)
-            }
+            } if is_kube_file(filename, env.as_deref()) => kube_file_has_context(content, name),
             _ => false,
         }),
         "env_secret" => primitives.iter().any(|p| match p {
@@ -922,8 +920,8 @@ fn env_satisfies_primitive(env: &Environment, add: &Primitive) -> bool {
                     _ => None,
                 })
                 .collect();
-            let norm = access_rules::normalize_path_with_home(glob, None)
-                .unwrap_or_else(|_| glob.clone());
+            let norm =
+                access_rules::normalize_path_with_home(glob, None).unwrap_or_else(|_| glob.clone());
             if grants.iter().any(|g| {
                 let gn = access_rules::normalize_path_with_home(&g.glob, None)
                     .unwrap_or_else(|_| g.glob.clone());
@@ -932,8 +930,14 @@ fn env_satisfies_primitive(env: &Environment, add: &Primitive) -> bool {
                 return true;
             }
             let sample = norm.replace("**", "a/b").replace('*', "x");
-            access_rules::check_path_with_home(&grants, std::path::Path::new(&sample), want_write, None, false)
-                .allow
+            access_rules::check_path_with_home(
+                &grants,
+                std::path::Path::new(&sample),
+                want_write,
+                None,
+                false,
+            )
+            .allow
         }
         Primitive::File {
             filename,
@@ -1188,12 +1192,9 @@ pub fn resolve_items_to_primitives(
             }
             "aws_profile" => {
                 // Prefer copying an existing sanitized stanza from an ancestor or approved env.
-                let stanza = find_aws_profile_stanza_in_envs(
-                    chain_top_down,
-                    &sources.environments,
-                    &name,
-                )
-                .unwrap_or_else(|| format!("[profile {name}]\n"));
+                let stanza =
+                    find_aws_profile_stanza_in_envs(chain_top_down, &sources.environments, &name)
+                        .unwrap_or_else(|| format!("[profile {name}]\n"));
                 let detail = inv_item
                     .map(|it| it.detail.trim().to_owned())
                     .filter(|d| !d.is_empty())
@@ -1254,11 +1255,7 @@ pub fn resolve_items_to_primitives(
                     .map(|it| it.detail.trim().to_owned())
                     .filter(|d| !d.is_empty())
                     .unwrap_or_else(|| format!("secret env var ${key}"));
-                resolved_items.push(AccessRequestItem {
-                    kind,
-                    name,
-                    detail,
-                });
+                resolved_items.push(AccessRequestItem { kind, name, detail });
                 adds.push(Primitive::Secret {
                     key,
                     secret_ref: placeholder,
@@ -1272,7 +1269,10 @@ pub fn resolve_items_to_primitives(
                     .ok_or_else(|| {
                         StoreError::NotFound(format!("approved environment `{name}`"))
                     })?;
-                let detail = format!("primitives from approved environment `{}` ({})", other.name, other.title);
+                let detail = format!(
+                    "primitives from approved environment `{}` ({})",
+                    other.name, other.title
+                );
                 resolved_items.push(AccessRequestItem {
                     kind,
                     name: other.name.clone(),
@@ -1312,11 +1312,7 @@ pub fn resolve_items_to_primitives(
                     .map(|it| it.detail.trim().to_owned())
                     .filter(|d| !d.is_empty())
                     .unwrap_or_else(|| format!("{other_kind} `{name}`"));
-                resolved_items.push(AccessRequestItem {
-                    kind,
-                    name,
-                    detail,
-                });
+                resolved_items.push(AccessRequestItem { kind, name, detail });
                 adds.extend(added_paths);
             }
         }
@@ -1341,7 +1337,11 @@ fn find_aws_profile_stanza_in_envs(
     all_envs: &[Environment],
     profile: &str,
 ) -> Option<String> {
-    for env in chain.iter().rev().chain(all_envs.iter().filter(|e| e.status == EnvStatus::Approved)) {
+    for env in chain
+        .iter()
+        .rev()
+        .chain(all_envs.iter().filter(|e| e.status == EnvStatus::Approved))
+    {
         for prim in &env.primitives {
             if let Primitive::File {
                 filename,
@@ -1364,7 +1364,11 @@ fn find_kube_context_in_envs(
     all_envs: &[Environment],
     context: &str,
 ) -> Option<String> {
-    for env in chain.iter().rev().chain(all_envs.iter().filter(|e| e.status == EnvStatus::Approved)) {
+    for env in chain
+        .iter()
+        .rev()
+        .chain(all_envs.iter().filter(|e| e.status == EnvStatus::Approved))
+    {
         for prim in &env.primitives {
             if let Primitive::File {
                 filename,
@@ -1437,11 +1441,9 @@ pub fn merge_primitives_into_env(env: &mut Environment, adds: &[Primitive]) {
                 }
             }
             Primitive::Path { glob, access } => {
-                if let Some(Primitive::Path { access: a, .. }) = env
-                    .primitives
-                    .iter_mut()
-                    .find(|p| matches!(p, Primitive::Path { glob: g, .. } if g.trim() == glob.trim()))
-                {
+                if let Some(Primitive::Path { access: a, .. }) = env.primitives.iter_mut().find(
+                    |p| matches!(p, Primitive::Path { glob: g, .. } if g.trim() == glob.trim()),
+                ) {
                     if *access == PathAccess::Readwrite {
                         *a = PathAccess::Readwrite;
                     }
@@ -1557,11 +1559,10 @@ pub async fn create_or_dedupe_access_request(
 
     let store = service.store().clone();
     let target_for_chain = target_env.clone();
-    let chain = tokio::task::spawn_blocking(move || {
-        parent_chain_top_down(&store, &target_for_chain)
-    })
-    .await
-    .map_err(|e| StoreError::Io(format!("join parent_chain_top_down: {e}")))??;
+    let chain =
+        tokio::task::spawn_blocking(move || parent_chain_top_down(&store, &target_for_chain))
+            .await
+            .map_err(|e| StoreError::Io(format!("join parent_chain_top_down: {e}")))??;
 
     let sources = collect_search_sources(service, session, None).await;
     let (resolved_items, adds) = resolve_items_to_primitives(&items, &chain, &sources)?;
@@ -1569,11 +1570,10 @@ pub async fn create_or_dedupe_access_request(
 
     // Check existing requests for this session + env for pending dedupe or prior denial.
     let store = service.store().clone();
-    let existing = tokio::task::spawn_blocking(move || {
-        store.list_access_requests(Some(session), false)
-    })
-    .await
-    .map_err(|e| StoreError::Io(format!("join list_access_requests: {e}")))??;
+    let existing =
+        tokio::task::spawn_blocking(move || store.list_access_requests(Some(session), false))
+            .await
+            .map_err(|e| StoreError::Io(format!("join list_access_requests: {e}")))??;
     if let Some(pending) = existing.iter().find(|r| {
         r.env == target_env
             && r.status == AccessRequestStatus::Pending
@@ -1651,9 +1651,7 @@ pub async fn resolve_access_request(
         return Ok(req);
     }
 
-    let clean_note = note
-        .map(|n| n.trim().to_owned())
-        .filter(|n| !n.is_empty());
+    let clean_note = note.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
     let now_ms = Utc::now().timestamp_millis();
 
     match decision {
@@ -1846,11 +1844,7 @@ pub fn attention_item_for_request(req: &AccessRequest) -> AttentionItem {
         .join(", ");
     let title = format!("Access request for {}: {items_summary}", req.env);
     let detail = if req.widens.len() > 1 {
-        format!(
-            "{} · widens {}",
-            req.reason,
-            req.widens.join(" -> ")
-        )
+        format!("{} · widens {}", req.reason, req.widens.join(" -> "))
     } else {
         req.reason.clone()
     };
@@ -1887,12 +1881,14 @@ impl Source for AccessRequestAttentionSource {
             return Vec::new();
         };
         let store = svc.store().clone();
-        tokio::task::spawn_blocking(move || store.list_access_requests(None, true).unwrap_or_default())
-            .await
-            .unwrap_or_default()
-            .iter()
-            .map(attention_item_for_request)
-            .collect()
+        tokio::task::spawn_blocking(move || {
+            store.list_access_requests(None, true).unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(attention_item_for_request)
+        .collect()
     }
 }
 
@@ -2029,13 +2025,8 @@ mod tests {
         };
 
         // 1. Discoverable = true (default): sees everything with accurate `where` and `in_session`.
-        let hits = search_access_with_sources(
-            &sources,
-            &["prod-readonly".to_owned()],
-            &[],
-            None,
-            None,
-        );
+        let hits =
+            search_access_with_sources(&sources, &["prod-readonly".to_owned()], &[], None, None);
         let serialized = serde_json::to_string(&hits).unwrap();
         assert!(!serialized.contains(secret_sentinel));
 

@@ -20,9 +20,19 @@ pub(crate) struct Xf {
 }
 
 impl Xf {
-    pub const ID: Xf = Xf { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+    pub const ID: Xf = Xf {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0,
+        e: 0.0,
+        f: 0.0,
+    };
     pub fn apply(&self, p: Pt) -> Pt {
-        (self.a * p.0 + self.c * p.1 + self.e, self.b * p.0 + self.d * p.1 + self.f)
+        (
+            self.a * p.0 + self.c * p.1 + self.e,
+            self.b * p.0 + self.d * p.1 + self.f,
+        )
     }
     /// `self ∘ o` (apply `o` first).
     pub fn then_after(&self, o: &Xf) -> Xf {
@@ -36,7 +46,11 @@ impl Xf {
         }
     }
     fn translate(x: f64, y: f64) -> Xf {
-        Xf { e: x, f: y, ..Xf::ID }
+        Xf {
+            e: x,
+            f: y,
+            ..Xf::ID
+        }
     }
     /// IPC-2581 Xform: mirror (about Y), rotate CCW, scale, then offset.
     fn from_xform(n: Option<Node>) -> Xf {
@@ -46,7 +60,14 @@ impl Xf {
         let s = attr_f(n, "scale").unwrap_or(1.0);
         let (sn, cs) = rot.sin_cos();
         let m = if mirror { -1.0 } else { 1.0 };
-        Xf { a: cs * s * m, b: sn * s * m, c: -sn * s, d: cs * s, e: attr_f(n, "xOffset").unwrap_or(0.0), f: attr_f(n, "yOffset").unwrap_or(0.0) }
+        Xf {
+            a: cs * s * m,
+            b: sn * s * m,
+            c: -sn * s,
+            d: cs * s,
+            e: attr_f(n, "xOffset").unwrap_or(0.0),
+            f: attr_f(n, "yOffset").unwrap_or(0.0),
+        }
     }
     pub fn scale_factor(&self) -> f64 {
         (self.a * self.d - self.b * self.c).abs().sqrt()
@@ -56,10 +77,18 @@ impl Xf {
 #[derive(Clone, Debug)]
 pub(crate) enum Geom {
     /// Open or closed polyline.
-    Path { pts: Vec<Pt>, closed: bool },
+    Path {
+        pts: Vec<Pt>,
+        closed: bool,
+    },
     /// Filled region: outer ring then cutouts (even-odd).
-    Area { rings: Vec<Vec<Pt>> },
-    Circle { c: Pt, r: f64 },
+    Area {
+        rings: Vec<Vec<Pt>>,
+    },
+    Circle {
+        c: Pt,
+        r: f64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,7 +237,8 @@ fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
 }
 
 fn children<'a, 'i>(n: Node<'a, 'i>, name: &'static str) -> impl Iterator<Item = Node<'a, 'i>> {
-    n.children().filter(move |c| c.is_element() && tag(c) == name)
+    n.children()
+        .filter(move |c| c.is_element() && tag(c) == name)
 }
 
 /// Arc from `p0` to `p1` around `c`, excluding `p0`.
@@ -234,11 +264,12 @@ fn arc_pts(p0: Pt, p1: Pt, c: Pt, cw: bool, out: &mut Vec<Pt>) {
 }
 
 fn circle_pts(c: Pt, r: f64, n: usize) -> Vec<Pt> {
-    (0..n).map(|i| {
-        let a = 2.0 * PI * i as f64 / n as f64;
-        (c.0 + r * a.cos(), c.1 + r * a.sin())
-    })
-    .collect()
+    (0..n)
+        .map(|i| {
+            let a = 2.0 * PI * i as f64 / n as f64;
+            (c.0 + r * a.cos(), c.1 + r * a.sin())
+        })
+        .collect()
 }
 
 /// PolyBegin / PolyStepSegment / PolyStepCurve sequence.
@@ -250,7 +281,10 @@ fn poly_steps(n: Node) -> Vec<Pt> {
             "PolyBegin" => pts.push(p),
             "PolyStepSegment" => pts.push(p),
             "PolyStepCurve" => {
-                let c0 = (attr_f(c, "centerX").unwrap_or(0.0), attr_f(c, "centerY").unwrap_or(0.0));
+                let c0 = (
+                    attr_f(c, "centerX").unwrap_or(0.0),
+                    attr_f(c, "centerY").unwrap_or(0.0),
+                );
                 let cw = c.attribute("clockwise") == Some("true");
                 let from = pts.last().copied().unwrap_or(p);
                 arc_pts(from, p, c0, cw, &mut pts);
@@ -275,19 +309,31 @@ impl Dicts<'_, '_> {
         if let Some(ld) = child(n, "LineDesc") {
             return attr_f(ld, "lineWidth");
         }
-        child(n, "LineDescRef").and_then(|r| r.attribute("id")).and_then(|id| self.line.get(id).copied())
+        child(n, "LineDescRef")
+            .and_then(|r| r.attribute("id"))
+            .and_then(|id| self.line.get(id).copied())
     }
     /// `Some(false)` for HOLLOW/VOID, `Some(true)` for FILL, `None` when unspecified.
     fn fill_of(&self, n: Node) -> Option<bool> {
         if let Some(fd) = child(n, "FillDesc") {
-            return Some(!matches!(fd.attribute("fillProperty"), Some("HOLLOW") | Some("VOID")));
+            return Some(!matches!(
+                fd.attribute("fillProperty"),
+                Some("HOLLOW") | Some("VOID")
+            ));
         }
-        child(n, "FillDescRef").and_then(|r| r.attribute("id")).and_then(|id| self.fill.get(id).copied())
+        child(n, "FillDescRef")
+            .and_then(|r| r.attribute("id"))
+            .and_then(|id| self.fill.get(id).copied())
     }
 }
 
 fn rect(w: f64, h: f64) -> Vec<Pt> {
-    vec![(-w / 2.0, -h / 2.0), (w / 2.0, -h / 2.0), (w / 2.0, h / 2.0), (-w / 2.0, h / 2.0)]
+    vec![
+        (-w / 2.0, -h / 2.0),
+        (w / 2.0, -h / 2.0),
+        (w / 2.0, h / 2.0),
+        (-w / 2.0, h / 2.0),
+    ]
 }
 
 fn rounded_rect(w: f64, h: f64, r: f64) -> Vec<Pt> {
@@ -296,7 +342,12 @@ fn rounded_rect(w: f64, h: f64, r: f64) -> Vec<Pt> {
         return rect(w, h);
     }
     let mut pts = Vec::new();
-    let corners = [(w / 2.0 - r, h / 2.0 - r, 0.0), (-w / 2.0 + r, h / 2.0 - r, 90.0), (-w / 2.0 + r, -h / 2.0 + r, 180.0), (w / 2.0 - r, -h / 2.0 + r, 270.0)];
+    let corners = [
+        (w / 2.0 - r, h / 2.0 - r, 0.0),
+        (-w / 2.0 + r, h / 2.0 - r, 90.0),
+        (-w / 2.0 + r, -h / 2.0 + r, 180.0),
+        (w / 2.0 - r, -h / 2.0 + r, 270.0),
+    ];
     for (cx, cy, a0) in corners {
         for i in 0..=6 {
             let a = (a0 + 90.0 * i as f64 / 6.0f64).to_radians();
@@ -307,14 +358,30 @@ fn rounded_rect(w: f64, h: f64, r: f64) -> Vec<Pt> {
 }
 
 /// Expand a geometry element (primitive, reference or path) into shapes, transformed by `xf`.
-fn geom_of(n: Node, d: &Dicts, xf: &Xf, kind: ShapeKind, net: &Option<String>, out: &mut Vec<Shape>, depth: usize) {
+fn geom_of(
+    n: Node,
+    d: &Dicts,
+    xf: &Xf,
+    kind: ShapeKind,
+    net: &Option<String>,
+    out: &mut Vec<Shape>,
+    depth: usize,
+) {
     if depth > 8 {
         return;
     }
     let width = d.width_of(n).unwrap_or(0.0);
     let fill = d.fill_of(n);
     let sw = width * xf.scale_factor();
-    let push = |out: &mut Vec<Shape>, g: Geom, fill: bool, width: f64| out.push(Shape { g, fill, width, kind, net: net.clone() });
+    let push = |out: &mut Vec<Shape>, g: Geom, fill: bool, width: f64| {
+        out.push(Shape {
+            g,
+            fill,
+            width,
+            kind,
+            net: net.clone(),
+        })
+    };
     let tp = |pts: Vec<Pt>| -> Vec<Pt> { pts.into_iter().map(|p| xf.apply(p)).collect() };
     let fill_area = fill.unwrap_or(true);
     match tag(&n) {
@@ -327,74 +394,229 @@ fn geom_of(n: Node, d: &Dicts, xf: &Xf, kind: ShapeKind, net: &Option<String>, o
         }
         "UserPrimitiveRef" => {
             if let Some(p) = n.attribute("id").and_then(|id| d.user.get(id)) {
-                for c in p.descendants().filter(|c| c.is_element() && tag(c) == "UserSpecial") {
+                for c in p
+                    .descendants()
+                    .filter(|c| c.is_element() && tag(c) == "UserSpecial")
+                {
                     for g in c.children().filter(Node::is_element) {
                         geom_of(g, d, xf, kind, net, out, depth + 1);
                     }
                 }
-                for c in p.children().filter(|c| c.is_element() && tag(c) != "UserSpecial") {
+                for c in p
+                    .children()
+                    .filter(|c| c.is_element() && tag(c) != "UserSpecial")
+                {
                     geom_of(c, d, xf, kind, net, out, depth + 1);
                 }
             }
         }
         "Circle" => {
             let r = attr_f(n, "diameter").unwrap_or(0.0) / 2.0;
-            push(out, Geom::Circle { c: xf.apply((0.0, 0.0)), r: r * xf.scale_factor() }, fill_area, sw);
+            push(
+                out,
+                Geom::Circle {
+                    c: xf.apply((0.0, 0.0)),
+                    r: r * xf.scale_factor(),
+                },
+                fill_area,
+                sw,
+            );
         }
-        "RectCenter" => push(out, Geom::Path { pts: tp(rect(attr_f(n, "width").unwrap_or(0.0), attr_f(n, "height").unwrap_or(0.0))), closed: true }, fill_area, sw),
+        "RectCenter" => push(
+            out,
+            Geom::Path {
+                pts: tp(rect(
+                    attr_f(n, "width").unwrap_or(0.0),
+                    attr_f(n, "height").unwrap_or(0.0),
+                )),
+                closed: true,
+            },
+            fill_area,
+            sw,
+        ),
         "RectRound" => {
-            let (w, h) = (attr_f(n, "width").unwrap_or(0.0), attr_f(n, "height").unwrap_or(0.0));
-            push(out, Geom::Path { pts: tp(rounded_rect(w, h, attr_f(n, "radius").unwrap_or(0.0))), closed: true }, fill_area, sw)
+            let (w, h) = (
+                attr_f(n, "width").unwrap_or(0.0),
+                attr_f(n, "height").unwrap_or(0.0),
+            );
+            push(
+                out,
+                Geom::Path {
+                    pts: tp(rounded_rect(w, h, attr_f(n, "radius").unwrap_or(0.0))),
+                    closed: true,
+                },
+                fill_area,
+                sw,
+            )
         }
         "RectCham" => {
-            let (w, h, c) = (attr_f(n, "width").unwrap_or(0.0), attr_f(n, "height").unwrap_or(0.0), attr_f(n, "chamfer").unwrap_or(0.0));
+            let (w, h, c) = (
+                attr_f(n, "width").unwrap_or(0.0),
+                attr_f(n, "height").unwrap_or(0.0),
+                attr_f(n, "chamfer").unwrap_or(0.0),
+            );
             let (x, y) = (w / 2.0, h / 2.0);
-            let pts = vec![(-x + c, -y), (x - c, -y), (x, -y + c), (x, y - c), (x - c, y), (-x + c, y), (-x, y - c), (-x, -y + c)];
-            push(out, Geom::Path { pts: tp(pts), closed: true }, fill_area, sw)
+            let pts = vec![
+                (-x + c, -y),
+                (x - c, -y),
+                (x, -y + c),
+                (x, y - c),
+                (x - c, y),
+                (-x + c, y),
+                (-x, y - c),
+                (-x, -y + c),
+            ];
+            push(
+                out,
+                Geom::Path {
+                    pts: tp(pts),
+                    closed: true,
+                },
+                fill_area,
+                sw,
+            )
         }
         "RectCorner" => {
-            let (x0, y0) = (attr_f(n, "lowerLeftX").unwrap_or(0.0), attr_f(n, "lowerLeftY").unwrap_or(0.0));
-            let (x1, y1) = (attr_f(n, "upperRightX").unwrap_or(0.0), attr_f(n, "upperRightY").unwrap_or(0.0));
-            push(out, Geom::Path { pts: tp(vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)]), closed: true }, fill_area, sw)
+            let (x0, y0) = (
+                attr_f(n, "lowerLeftX").unwrap_or(0.0),
+                attr_f(n, "lowerLeftY").unwrap_or(0.0),
+            );
+            let (x1, y1) = (
+                attr_f(n, "upperRightX").unwrap_or(0.0),
+                attr_f(n, "upperRightY").unwrap_or(0.0),
+            );
+            push(
+                out,
+                Geom::Path {
+                    pts: tp(vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)]),
+                    closed: true,
+                },
+                fill_area,
+                sw,
+            )
         }
         "Oval" => {
-            let (w, h) = (attr_f(n, "width").unwrap_or(0.0), attr_f(n, "height").unwrap_or(0.0));
-            push(out, Geom::Path { pts: tp(rounded_rect(w, h, w.min(h) / 2.0)), closed: true }, fill_area, sw)
+            let (w, h) = (
+                attr_f(n, "width").unwrap_or(0.0),
+                attr_f(n, "height").unwrap_or(0.0),
+            );
+            push(
+                out,
+                Geom::Path {
+                    pts: tp(rounded_rect(w, h, w.min(h) / 2.0)),
+                    closed: true,
+                },
+                fill_area,
+                sw,
+            )
         }
         "Ellipse" => {
-            let (w, h) = (attr_f(n, "width").unwrap_or(0.0), attr_f(n, "height").unwrap_or(0.0));
-            let pts: Vec<Pt> = circle_pts((0.0, 0.0), 1.0, 48).into_iter().map(|(x, y)| (x * w / 2.0, y * h / 2.0)).collect();
-            push(out, Geom::Path { pts: tp(pts), closed: true }, fill_area, sw)
+            let (w, h) = (
+                attr_f(n, "width").unwrap_or(0.0),
+                attr_f(n, "height").unwrap_or(0.0),
+            );
+            let pts: Vec<Pt> = circle_pts((0.0, 0.0), 1.0, 48)
+                .into_iter()
+                .map(|(x, y)| (x * w / 2.0, y * h / 2.0))
+                .collect();
+            push(
+                out,
+                Geom::Path {
+                    pts: tp(pts),
+                    closed: true,
+                },
+                fill_area,
+                sw,
+            )
         }
         "Diamond" => {
-            let (w, h) = (attr_f(n, "width").unwrap_or(0.0) / 2.0, attr_f(n, "height").unwrap_or(0.0) / 2.0);
-            push(out, Geom::Path { pts: tp(vec![(0.0, -h), (w, 0.0), (0.0, h), (-w, 0.0)]), closed: true }, fill_area, sw)
+            let (w, h) = (
+                attr_f(n, "width").unwrap_or(0.0) / 2.0,
+                attr_f(n, "height").unwrap_or(0.0) / 2.0,
+            );
+            push(
+                out,
+                Geom::Path {
+                    pts: tp(vec![(0.0, -h), (w, 0.0), (0.0, h), (-w, 0.0)]),
+                    closed: true,
+                },
+                fill_area,
+                sw,
+            )
         }
         "Hexagon" | "Octagon" => {
             let k = if tag(&n) == "Hexagon" { 6 } else { 8 };
             let r = attr_f(n, "length").unwrap_or(0.0) / 2.0 / (PI / k as f64).cos();
-            let pts: Vec<Pt> = (0..k).map(|i| {
-                let a = PI / k as f64 + 2.0 * PI * i as f64 / k as f64;
-                (r * a.cos(), r * a.sin())
-            }).collect();
-            push(out, Geom::Path { pts: tp(pts), closed: true }, fill_area, sw)
+            let pts: Vec<Pt> = (0..k)
+                .map(|i| {
+                    let a = PI / k as f64 + 2.0 * PI * i as f64 / k as f64;
+                    (r * a.cos(), r * a.sin())
+                })
+                .collect();
+            push(
+                out,
+                Geom::Path {
+                    pts: tp(pts),
+                    closed: true,
+                },
+                fill_area,
+                sw,
+            )
         }
         "Triangle" => {
-            let (b, h) = (attr_f(n, "base").unwrap_or(0.0), attr_f(n, "height").unwrap_or(0.0));
-            push(out, Geom::Path { pts: tp(vec![(-b / 2.0, -h / 2.0), (b / 2.0, -h / 2.0), (0.0, h / 2.0)]), closed: true }, fill_area, sw)
+            let (b, h) = (
+                attr_f(n, "base").unwrap_or(0.0),
+                attr_f(n, "height").unwrap_or(0.0),
+            );
+            push(
+                out,
+                Geom::Path {
+                    pts: tp(vec![
+                        (-b / 2.0, -h / 2.0),
+                        (b / 2.0, -h / 2.0),
+                        (0.0, h / 2.0),
+                    ]),
+                    closed: true,
+                },
+                fill_area,
+                sw,
+            )
         }
         "Donut" | "Thermal" => {
             let ro = attr_f(n, "outerDiameter").unwrap_or(0.0) / 2.0;
             let ri = attr_f(n, "innerDiameter").unwrap_or(0.0) / 2.0;
             let shape = n.attribute("shape").unwrap_or("ROUND");
             let ring = |r: f64| -> Vec<Pt> {
-                if shape == "SQUARE" { rect(2.0 * r, 2.0 * r) } else { circle_pts((0.0, 0.0), r, 48) }
+                if shape == "SQUARE" {
+                    rect(2.0 * r, 2.0 * r)
+                } else {
+                    circle_pts((0.0, 0.0), r, 48)
+                }
             };
-            push(out, Geom::Area { rings: vec![tp(ring(ro)), tp(ring(ri))] }, true, sw)
+            push(
+                out,
+                Geom::Area {
+                    rings: vec![tp(ring(ro)), tp(ring(ri))],
+                },
+                true,
+                sw,
+            )
         }
         "Butterfly" | "Moire" => {
-            let r = attr_f(n, "diameter").or_else(|| attr_f(n, "outerDiameter")).or_else(|| attr_f(n, "size")).unwrap_or(0.0) / 2.0;
-            push(out, Geom::Circle { c: xf.apply((0.0, 0.0)), r: r * xf.scale_factor() }, fill_area, sw)
+            let r = attr_f(n, "diameter")
+                .or_else(|| attr_f(n, "outerDiameter"))
+                .or_else(|| attr_f(n, "size"))
+                .unwrap_or(0.0)
+                / 2.0;
+            push(
+                out,
+                Geom::Circle {
+                    c: xf.apply((0.0, 0.0)),
+                    r: r * xf.scale_factor(),
+                },
+                fill_area,
+                sw,
+            )
         }
         "Contour" => {
             let mut rings = Vec::new();
@@ -410,26 +632,81 @@ fn geom_of(n: Node, d: &Dicts, xf: &Xf, kind: ShapeKind, net: &Option<String>, o
         }
         "Polygon" => {
             let f = d.fill_of(n).unwrap_or(true);
-            push(out, Geom::Path { pts: tp(poly_steps(n)), closed: true }, f, sw);
+            push(
+                out,
+                Geom::Path {
+                    pts: tp(poly_steps(n)),
+                    closed: true,
+                },
+                f,
+                sw,
+            );
         }
         "Outline" => {
             if let Some(p) = child(n, "Polygon") {
-                push(out, Geom::Path { pts: tp(poly_steps(p)), closed: true }, false, sw.max(1e-9));
+                push(
+                    out,
+                    Geom::Path {
+                        pts: tp(poly_steps(p)),
+                        closed: true,
+                    },
+                    false,
+                    sw.max(1e-9),
+                );
             }
         }
-        "Polyline" => push(out, Geom::Path { pts: tp(poly_steps(n)), closed: false }, false, sw),
+        "Polyline" => push(
+            out,
+            Geom::Path {
+                pts: tp(poly_steps(n)),
+                closed: false,
+            },
+            false,
+            sw,
+        ),
         "Line" => {
-            let a = (attr_f(n, "startX").unwrap_or(0.0), attr_f(n, "startY").unwrap_or(0.0));
-            let b = (attr_f(n, "endX").unwrap_or(0.0), attr_f(n, "endY").unwrap_or(0.0));
-            push(out, Geom::Path { pts: tp(vec![a, b]), closed: false }, false, sw)
+            let a = (
+                attr_f(n, "startX").unwrap_or(0.0),
+                attr_f(n, "startY").unwrap_or(0.0),
+            );
+            let b = (
+                attr_f(n, "endX").unwrap_or(0.0),
+                attr_f(n, "endY").unwrap_or(0.0),
+            );
+            push(
+                out,
+                Geom::Path {
+                    pts: tp(vec![a, b]),
+                    closed: false,
+                },
+                false,
+                sw,
+            )
         }
         "Arc" => {
-            let a = (attr_f(n, "startX").unwrap_or(0.0), attr_f(n, "startY").unwrap_or(0.0));
-            let b = (attr_f(n, "endX").unwrap_or(0.0), attr_f(n, "endY").unwrap_or(0.0));
-            let c = (attr_f(n, "centerX").unwrap_or(0.0), attr_f(n, "centerY").unwrap_or(0.0));
+            let a = (
+                attr_f(n, "startX").unwrap_or(0.0),
+                attr_f(n, "startY").unwrap_or(0.0),
+            );
+            let b = (
+                attr_f(n, "endX").unwrap_or(0.0),
+                attr_f(n, "endY").unwrap_or(0.0),
+            );
+            let c = (
+                attr_f(n, "centerX").unwrap_or(0.0),
+                attr_f(n, "centerY").unwrap_or(0.0),
+            );
             let mut pts = vec![a];
             arc_pts(a, b, c, n.attribute("clockwise") == Some("true"), &mut pts);
-            push(out, Geom::Path { pts: tp(pts), closed: false }, false, sw)
+            push(
+                out,
+                Geom::Path {
+                    pts: tp(pts),
+                    closed: false,
+                },
+                false,
+                sw,
+            )
         }
         _ => {}
     }
@@ -437,18 +714,51 @@ fn geom_of(n: Node, d: &Dicts, xf: &Xf, kind: ShapeKind, net: &Option<String>, o
 
 /// Location + Xform of an element carrying them as children.
 fn placed(n: Node, base: &Xf) -> Xf {
-    let loc = child(n, "Location").map(|l| (attr_f(l, "x").unwrap_or(0.0), attr_f(l, "y").unwrap_or(0.0))).unwrap_or((0.0, 0.0));
+    let loc = child(n, "Location")
+        .map(|l| (attr_f(l, "x").unwrap_or(0.0), attr_f(l, "y").unwrap_or(0.0)))
+        .unwrap_or((0.0, 0.0));
     let x = Xf::from_xform(child(n, "Xform"));
     base.then_after(&Xf::translate(loc.0, loc.1)).then_after(&x)
 }
 
 const GEOM_TAGS: &[&str] = &[
-    "StandardPrimitiveRef", "UserPrimitiveRef", "Circle", "RectCenter", "RectRound", "RectCham", "RectCorner", "Oval", "Ellipse", "Diamond",
-    "Hexagon", "Octagon", "Triangle", "Donut", "Thermal", "Butterfly", "Moire", "Contour", "Polygon", "Outline", "Polyline", "Line", "Arc",
+    "StandardPrimitiveRef",
+    "UserPrimitiveRef",
+    "Circle",
+    "RectCenter",
+    "RectRound",
+    "RectCham",
+    "RectCorner",
+    "Oval",
+    "Ellipse",
+    "Diamond",
+    "Hexagon",
+    "Octagon",
+    "Triangle",
+    "Donut",
+    "Thermal",
+    "Butterfly",
+    "Moire",
+    "Contour",
+    "Polygon",
+    "Outline",
+    "Polyline",
+    "Line",
+    "Arc",
 ];
 
-fn shapes_in(n: Node, d: &Dicts, xf: &Xf, kind: ShapeKind, net: &Option<String>, out: &mut Vec<Shape>) {
-    for c in n.children().filter(|c| c.is_element() && GEOM_TAGS.contains(&tag(c))) {
+fn shapes_in(
+    n: Node,
+    d: &Dicts,
+    xf: &Xf,
+    kind: ShapeKind,
+    net: &Option<String>,
+    out: &mut Vec<Shape>,
+) {
+    for c in n
+        .children()
+        .filter(|c| c.is_element() && GEOM_TAGS.contains(&tag(c)))
+    {
         let k = match (kind, tag(&c)) {
             (ShapeKind::Other, "Polyline" | "Line" | "Arc") => ShapeKind::Trace,
             (ShapeKind::Other, "Contour") => ShapeKind::Area,
@@ -460,16 +770,31 @@ fn shapes_in(n: Node, d: &Dicts, xf: &Xf, kind: ShapeKind, net: &Option<String>,
 
 /// Parse an IPC-2581 document.
 pub(crate) fn parse(text: &str, ctx: &Ctx) -> Result<Board, FmtError> {
-    let doc = roxmltree::Document::parse_with_options(text, roxmltree::ParsingOptions { allow_dtd: true, nodes_limit: u32::MAX, ..Default::default() })
-        .map_err(|e| FmtError::Parse(format!("xml: {e}")))?;
+    let doc = roxmltree::Document::parse_with_options(
+        text,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            nodes_limit: u32::MAX,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| FmtError::Parse(format!("xml: {e}")))?;
     let root = doc.root_element();
     if tag(&root) != "IPC-2581" {
-        return Err(FmtError::Parse(format!("root element is <{}>, not <IPC-2581>", tag(&root))));
+        return Err(FmtError::Parse(format!(
+            "root element is <{}>, not <IPC-2581>",
+            tag(&root)
+        )));
     }
-    let mut b = Board { revision: attr_s(root, "revision"), ..Default::default() };
+    let mut b = Board {
+        revision: attr_s(root, "revision"),
+        ..Default::default()
+    };
     let mut d = Dicts::default();
     if let Some(content) = child(root, "Content") {
-        b.function_mode = child(content, "FunctionMode").map(|f| attr_s(f, "mode")).unwrap_or_default();
+        b.function_mode = child(content, "FunctionMode")
+            .map(|f| attr_s(f, "mode"))
+            .unwrap_or_default();
         for dc in content.children().filter(Node::is_element) {
             match tag(&dc) {
                 "DictionaryStandard" => {
@@ -492,7 +817,13 @@ pub(crate) fn parse(text: &str, ctx: &Ctx) -> Result<Board, FmtError> {
                 "DictionaryFillDesc" => {
                     for e in children(dc, "EntryFillDesc") {
                         if let Some(fd) = child(e, "FillDesc") {
-                            d.fill.insert(attr_s(e, "id"), !matches!(fd.attribute("fillProperty"), Some("HOLLOW") | Some("VOID")));
+                            d.fill.insert(
+                                attr_s(e, "id"),
+                                !matches!(
+                                    fd.attribute("fillProperty"),
+                                    Some("HOLLOW") | Some("VOID")
+                                ),
+                            );
                         }
                     }
                 }
@@ -500,7 +831,10 @@ pub(crate) fn parse(text: &str, ctx: &Ctx) -> Result<Board, FmtError> {
                     for e in children(dc, "EntryColor") {
                         if let Some(c) = child(e, "Color") {
                             let g = |k| attr_f(c, k).unwrap_or(0.0).clamp(0.0, 255.0) as u8;
-                            b.colors.insert(attr_s(e, "id"), format!("#{:02X}{:02X}{:02X}", g("r"), g("g"), g("b")));
+                            b.colors.insert(
+                                attr_s(e, "id"),
+                                format!("#{:02X}{:02X}{:02X}", g("r"), g("g"), g("b")),
+                            );
                         }
                     }
                 }
@@ -521,8 +855,20 @@ pub(crate) fn parse(text: &str, ctx: &Ctx) -> Result<Board, FmtError> {
     }
     if let Some(h) = child(root, "HistoryRecord") {
         b.history = Some((attr_s(h, "origination"), attr_s(h, "lastChange")));
-        for sp in h.descendants().filter(|n| n.is_element() && tag(n) == "SoftwarePackage") {
-            b.software.push(format!("{} {} ({})", attr_s(sp, "name"), attr_s(sp, "revision"), attr_s(sp, "vendor")).trim().to_string());
+        for sp in h
+            .descendants()
+            .filter(|n| n.is_element() && tag(n) == "SoftwarePackage")
+        {
+            b.software.push(
+                format!(
+                    "{} {} ({})",
+                    attr_s(sp, "name"),
+                    attr_s(sp, "revision"),
+                    attr_s(sp, "vendor")
+                )
+                .trim()
+                .to_string(),
+            );
         }
     }
     if let Some(bom) = child(root, "Bom") {
@@ -539,10 +885,26 @@ pub(crate) fn parse(text: &str, ctx: &Ctx) -> Result<Board, FmtError> {
             let chars = it
                 .descendants()
                 .filter(|n| n.is_element() && tag(n) == "Textual")
-                .map(|t| (attr_s(t, "textualCharacteristicName"), attr_s(t, "textualCharacteristicValue")))
-                .chain(it.descendants().filter(|n| n.is_element() && tag(n) == "Measured").map(|t| {
-                    (attr_s(t, "measuredCharacteristicName"), format!("{}{}", attr_s(t, "measuredCharacteristicValue"), attr_s(t, "engineeringUnitOfMeasure")))
-                }))
+                .map(|t| {
+                    (
+                        attr_s(t, "textualCharacteristicName"),
+                        attr_s(t, "textualCharacteristicValue"),
+                    )
+                })
+                .chain(
+                    it.descendants()
+                        .filter(|n| n.is_element() && tag(n) == "Measured")
+                        .map(|t| {
+                            (
+                                attr_s(t, "measuredCharacteristicName"),
+                                format!(
+                                    "{}{}",
+                                    attr_s(t, "measuredCharacteristicValue"),
+                                    attr_s(t, "engineeringUnitOfMeasure")
+                                ),
+                            )
+                        }),
+                )
                 .collect();
             b.bom.push(BomItem {
                 oem: attr_s(it, "OEMDesignNumberRef"),
@@ -555,14 +917,17 @@ pub(crate) fn parse(text: &str, ctx: &Ctx) -> Result<Board, FmtError> {
         }
     }
     let Some(ecad) = child(root, "Ecad") else {
-        b.warnings.push("no <Ecad> section (BOM-only or logistic file)".into());
+        b.warnings
+            .push("no <Ecad> section (BOM-only or logistic file)".into());
         return Ok(b);
     };
     let Some(cad) = child(ecad, "CadData") else {
         b.warnings.push("no <CadData>".into());
         return Ok(b);
     };
-    b.units = child(ecad, "CadHeader").map(|h| attr_s(h, "units")).unwrap_or_default();
+    b.units = child(ecad, "CadHeader")
+        .map(|h| attr_s(h, "units"))
+        .unwrap_or_default();
     let mut spec_material: HashMap<String, (Option<String>, Option<f64>)> = HashMap::new();
     if let Some(h) = child(ecad, "CadHeader") {
         for sp in children(h, "Spec") {
@@ -571,7 +936,9 @@ pub(crate) fn parse(text: &str, ctx: &Ctx) -> Result<Board, FmtError> {
             for g in sp.children().filter(Node::is_element) {
                 let ty = attr_s(g, "type");
                 if tag(&g) == "General" && ty == "MATERIAL" {
-                    mat = child(g, "Property").map(|p| attr_s(p, "text")).filter(|s| !s.is_empty());
+                    mat = child(g, "Property")
+                        .map(|p| attr_s(p, "text"))
+                        .filter(|s| !s.is_empty());
                 }
                 if tag(&g) == "Dielectric" && ty == "DIELECTRIC_CONSTANT" {
                     dk = child(g, "Property").and_then(|p| attr_f(p, "value"));
@@ -581,7 +948,12 @@ pub(crate) fn parse(text: &str, ctx: &Ctx) -> Result<Board, FmtError> {
         }
     }
     for l in children(cad, "Layer") {
-        b.layers.push(Layer { name: attr_s(l, "name"), function: attr_s(l, "layerFunction"), side: attr_s(l, "side"), polarity: attr_s(l, "polarity") });
+        b.layers.push(Layer {
+            name: attr_s(l, "name"),
+            function: attr_s(l, "layerFunction"),
+            side: attr_s(l, "side"),
+            polarity: attr_s(l, "polarity"),
+        });
     }
     if let Some(st) = child(cad, "Stackup") {
         b.stackup_name = st.attribute("name").map(str::to_string);
@@ -592,7 +964,9 @@ pub(crate) fn parse(text: &str, ctx: &Ctx) -> Result<Board, FmtError> {
             }
             for sl in children(g, "StackupLayer") {
                 let spec = child(sl, "SpecRef").map(|s| attr_s(s, "id"));
-                let (material, dk) = spec.and_then(|s| spec_material.get(&s).cloned()).unwrap_or((None, None));
+                let (material, dk) = spec
+                    .and_then(|s| spec_material.get(&s).cloned())
+                    .unwrap_or((None, None));
                 b.stackup.push(StackLayer {
                     layer: attr_s(sl, "layerOrGroupRef"),
                     thickness: attr_f(sl, "thickness"),
@@ -611,16 +985,35 @@ pub(crate) fn parse(text: &str, ctx: &Ctx) -> Result<Board, FmtError> {
         return Ok(b);
     };
     b.step = attr_s(step, "name");
-    b.datum = child(step, "Datum").map(|n| (attr_f(n, "x").unwrap_or(0.0), attr_f(n, "y").unwrap_or(0.0)));
+    b.datum = child(step, "Datum")
+        .map(|n| (attr_f(n, "x").unwrap_or(0.0), attr_f(n, "y").unwrap_or(0.0)));
     for c in step.children().filter(Node::is_element) {
         ctx.check_deadline()?;
         match tag(&c) {
             "Profile" => {
                 for p in children(c, "Polygon") {
-                    b.profile.push(Shape { g: Geom::Path { pts: poly_steps(p), closed: true }, fill: false, width: 0.0, kind: ShapeKind::Other, net: None });
+                    b.profile.push(Shape {
+                        g: Geom::Path {
+                            pts: poly_steps(p),
+                            closed: true,
+                        },
+                        fill: false,
+                        width: 0.0,
+                        kind: ShapeKind::Other,
+                        net: None,
+                    });
                 }
                 for p in children(c, "Cutout") {
-                    b.profile.push(Shape { g: Geom::Path { pts: poly_steps(p), closed: true }, fill: false, width: 0.0, kind: ShapeKind::Other, net: None });
+                    b.profile.push(Shape {
+                        g: Geom::Path {
+                            pts: poly_steps(p),
+                            closed: true,
+                        },
+                        fill: false,
+                        width: 0.0,
+                        kind: ShapeKind::Other,
+                        net: None,
+                    });
                 }
             }
             "PadStackDef" => b.padstack_defs += 1,
@@ -638,17 +1031,33 @@ pub(crate) fn parse(text: &str, ctx: &Ctx) -> Result<Board, FmtError> {
                 }
                 let pins = children(c, "Pin")
                     .map(|p| {
-                        let at = child(p, "Location").map(|l| (attr_f(l, "x").unwrap_or(0.0), attr_f(l, "y").unwrap_or(0.0))).unwrap_or((0.0, 0.0));
-                        Pin { number: attr_s(p, "number"), at }
+                        let at = child(p, "Location")
+                            .map(|l| (attr_f(l, "x").unwrap_or(0.0), attr_f(l, "y").unwrap_or(0.0)))
+                            .unwrap_or((0.0, 0.0));
+                        Pin {
+                            number: attr_s(p, "number"),
+                            at,
+                        }
                     })
                     .collect();
-                b.packages.push(Package { name: attr_s(c, "name"), ptype: attr_s(c, "type"), height: attr_f(c, "height"), outline, pins });
+                b.packages.push(Package {
+                    name: attr_s(c, "name"),
+                    ptype: attr_s(c, "type"),
+                    height: attr_f(c, "height"),
+                    outline,
+                    pins,
+                });
             }
             "Component" => {
-                let loc = child(c, "Location").map(|l| (attr_f(l, "x").unwrap_or(0.0), attr_f(l, "y").unwrap_or(0.0))).unwrap_or((0.0, 0.0));
+                let loc = child(c, "Location")
+                    .map(|l| (attr_f(l, "x").unwrap_or(0.0), attr_f(l, "y").unwrap_or(0.0)))
+                    .unwrap_or((0.0, 0.0));
                 let xform = child(c, "Xform");
                 let value = children(c, "NonstandardAttribute")
-                    .find(|a| a.attribute("name").is_some_and(|n| n.eq_ignore_ascii_case("VALUE")))
+                    .find(|a| {
+                        a.attribute("name")
+                            .is_some_and(|n| n.eq_ignore_ascii_case("VALUE"))
+                    })
                     .map(|a| attr_s(a, "value"));
                 b.components.push(Component {
                     refdes: attr_s(c, "refDes"),
@@ -664,21 +1073,32 @@ pub(crate) fn parse(text: &str, ctx: &Ctx) -> Result<Board, FmtError> {
                 });
             }
             "LogicalNet" => {
-                let pins = children(c, "PinRef").map(|p| (attr_s(p, "componentRef"), attr_s(p, "pin"))).collect();
-                b.nets.push(LNet { name: attr_s(c, "name"), pins });
+                let pins = children(c, "PinRef")
+                    .map(|p| (attr_s(p, "componentRef"), attr_s(p, "pin")))
+                    .collect();
+                b.nets.push(LNet {
+                    name: attr_s(c, "name"),
+                    pins,
+                });
             }
             "PhyNetGroup" => b.phy_nets += children(c, "PhyNet").count(),
             "LayerFeature" => {
                 let layer = attr_s(c, "layerRef");
-                let mut lf = LayerFeat { layer: layer.clone(), ..Default::default() };
+                let mut lf = LayerFeat {
+                    layer: layer.clone(),
+                    ..Default::default()
+                };
                 for set in children(c, "Set") {
                     let net = set.attribute("net").map(str::to_string);
                     if let Some(cr) = child(set, "ColorRef").and_then(|r| r.attribute("id"))
                         && let Some(col) = b.colors.get(cr)
                     {
-                        b.layer_colors.entry(layer.clone()).or_insert_with(|| col.clone());
+                        b.layer_colors
+                            .entry(layer.clone())
+                            .or_insert_with(|| col.clone());
                     }
-                    let is_via = set.attribute("padUsage") == Some("VIA") || set.attribute("geometry") == Some("VIA");
+                    let is_via = set.attribute("padUsage") == Some("VIA")
+                        || set.attribute("geometry") == Some("VIA");
                     for item in set.children().filter(Node::is_element) {
                         match tag(&item) {
                             "Features" => {
@@ -704,11 +1124,24 @@ pub(crate) fn parse(text: &str, ctx: &Ctx) -> Result<Board, FmtError> {
                             }
                             "Hole" => {
                                 let r = attr_f(item, "diameter").unwrap_or(0.0) / 2.0;
-                                let at = (attr_f(item, "x").unwrap_or(0.0), attr_f(item, "y").unwrap_or(0.0));
-                                lf.shapes.push(Shape { g: Geom::Circle { c: at, r }, fill: true, width: 0.0, kind: ShapeKind::Hole, net: net.clone() });
+                                let at = (
+                                    attr_f(item, "x").unwrap_or(0.0),
+                                    attr_f(item, "y").unwrap_or(0.0),
+                                );
+                                lf.shapes.push(Shape {
+                                    g: Geom::Circle { c: at, r },
+                                    fill: true,
+                                    width: 0.0,
+                                    kind: ShapeKind::Hole,
+                                    net: net.clone(),
+                                });
                                 lf.holes += 1;
                                 let dia = (r * 2.0 * 1e6).round() / 1e6;
-                                match b.drill_sizes.iter_mut().find(|(d0, _)| (*d0 - dia).abs() < 1e-9) {
+                                match b
+                                    .drill_sizes
+                                    .iter_mut()
+                                    .find(|(d0, _)| (*d0 - dia).abs() < 1e-9)
+                                {
                                     Some(e) => e.1 += 1,
                                     None => b.drill_sizes.push((dia, 1)),
                                 }
@@ -745,7 +1178,11 @@ impl Board {
             Some("TOP") => "TOP",
             _ => {
                 let u = c.layer.to_ascii_uppercase();
-                if u.contains("BOT") || c.mirror { "BOTTOM" } else { "TOP" }
+                if u.contains("BOT") || c.mirror {
+                    "BOTTOM"
+                } else {
+                    "TOP"
+                }
             }
         }
     }
@@ -783,7 +1220,11 @@ impl Board {
                 bb.add(c.at);
             }
         }
-        if bb.empty() { None } else { Some((bb.lo, bb.hi)) }
+        if bb.empty() {
+            None
+        } else {
+            Some((bb.lo, bb.hi))
+        }
     }
 }
 
@@ -795,7 +1236,10 @@ pub(crate) struct Bbox {
 
 impl Default for Bbox {
     fn default() -> Self {
-        Bbox { lo: (f64::INFINITY, f64::INFINITY), hi: (f64::NEG_INFINITY, f64::NEG_INFINITY) }
+        Bbox {
+            lo: (f64::INFINITY, f64::INFINITY),
+            hi: (f64::NEG_INFINITY, f64::NEG_INFINITY),
+        }
     }
 }
 

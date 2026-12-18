@@ -56,9 +56,7 @@ pub fn issue_maybe_v2(
     live: bool,
 ) -> anyhow::Result<Signed> {
     anyhow::ensure!(live, "engine {engine} is not a live member of this mesh");
-    if sig_v2
-        && let Some(pq) = mesh_pq_key
-    {
+    if sig_v2 && let Some(pq) = mesh_pq_key {
         let d = Delegation::new_v2(
             domain.to_owned(),
             edge,
@@ -70,7 +68,15 @@ pub fn issue_maybe_v2(
         );
         return Ok(d.sign_v2(mesh_key, pq)?);
     }
-    issue(mesh_key, engine, edge, domain, edge_now_ms, own_now_ms, live)
+    issue(
+        mesh_key,
+        engine,
+        edge,
+        domain,
+        edge_now_ms,
+        own_now_ms,
+        live,
+    )
 }
 
 /// When to renew a delegation issued at `issued_ms`: 12 h in, minus up to
@@ -183,7 +189,16 @@ mod tests {
         let engine = crate::rekey::fresh_secret().public();
         let edge = crate::rekey::fresh_secret().public();
         // Holder ahead of the edge: issued at the edge's time, never not-yet-valid.
-        let s = issue(&k, engine, edge, "tun.zip", 1_000_000, 1_000_000 + 600_000, true).unwrap();
+        let s = issue(
+            &k,
+            engine,
+            edge,
+            "tun.zip",
+            1_000_000,
+            1_000_000 + 600_000,
+            true,
+        )
+        .unwrap();
         let d = Delegation::open(&s).unwrap();
         assert_eq!(d.issued_ms, 1_000_000);
         assert_eq!(d.expires_ms, 1_000_000 + limits::DELEGATION_TTL_MS);
@@ -192,7 +207,9 @@ mod tests {
         assert_eq!(Delegation::open(&s).unwrap().issued_ms, 1_500_000);
         assert!(issue(&k, engine, edge, "tun.zip", 1, 1, false).is_err());
         let at = renew_at(0, 7);
-        assert!(at <= limits::DELEGATION_RENEW_MS && at > limits::DELEGATION_RENEW_MS - RENEW_JITTER_MS);
+        assert!(
+            at <= limits::DELEGATION_RENEW_MS && at > limits::DELEGATION_RENEW_MS - RENEW_JITTER_MS
+        );
     }
 
     #[test]
@@ -201,8 +218,14 @@ mod tests {
         let b = SpkiHash([2; 32]);
         assert_eq!(csr_heal(Some(&a), &a, None, 5, 10), CsrHeal::InSync);
         assert_eq!(csr_heal(None, &a, None, 5, 10), CsrHeal::InSync);
-        assert_eq!(csr_heal(Some(&b), &a, None, 5, 10), CsrHeal::Wait { since: 5 });
-        assert_eq!(csr_heal(Some(&b), &a, Some(5), 14, 10), CsrHeal::Wait { since: 5 });
+        assert_eq!(
+            csr_heal(Some(&b), &a, None, 5, 10),
+            CsrHeal::Wait { since: 5 }
+        );
+        assert_eq!(
+            csr_heal(Some(&b), &a, Some(5), 14, 10),
+            CsrHeal::Wait { since: 5 }
+        );
         assert_eq!(csr_heal(Some(&b), &a, Some(5), 15, 10), CsrHeal::Rotate);
     }
 }

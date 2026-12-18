@@ -1,8 +1,8 @@
 //! Predictor state and controls; core approvals and asks stay in the transcript model.
-use std::collections::HashMap;
-use ::double::{DoublePredicted, DoubleAnswered};
-use rpc_compose::api::clients::DreamsApiClient;
 use super::*;
+use ::double::{DoubleAnswered, DoublePredicted};
+use rpc_compose::api::clients::DreamsApiClient;
+use std::collections::HashMap;
 
 #[derive(Default)]
 pub(crate) struct Double {
@@ -21,31 +21,62 @@ impl Double {
         }
     }
     fn prediction(&self) -> Option<&DoublePredicted> {
-        self.shown.as_ref().and_then(|(_, id)| self.predictions.get(id))
+        self.shown
+            .as_ref()
+            .and_then(|(_, id)| self.predictions.get(id))
     }
     pub(crate) fn chip(&self) -> Option<String> {
-        self.prediction().map(|prediction| double_chip(prediction, crate::model::now_ms()))
+        self.prediction()
+            .map(|prediction| double_chip(prediction, crate::model::now_ms()))
     }
     fn plain(text: String, cx: &mut Cx<'_, '_, Msg>) {
-        if cx.core.reasoning { cx.plain(Plain::Text("\x1b[0m\n".into())); }
+        if cx.core.reasoning {
+            cx.plain(Plain::Text("\x1b[0m\n".into()));
+        }
         cx.plain(Plain::Line(text));
     }
 }
 impl Component for Double {
     type Msg = Msg;
     fn declaration(&self) -> Declaration {
-        Declaration { id: "double", bindings: &[],
-            slash: &[("/double", "[status|off|pause [off]|train [a|b] [venue]|rollback <version>|cap <class> <rung> [opt-in]]", "the owner's double (126): its numbers, learning on/off, a training run, caps")],
+        Declaration {
+            id: "double",
+            bindings: &[],
+            slash: &[(
+                "/double",
+                "[status|off|pause [off]|train [a|b] [venue]|rollback <version>|cap <class> <rung> [opt-in]]",
+                "the owner's double (126): its numbers, learning on/off, a training run, caps",
+            )],
             interests: &[
-                Interest { topic: "double.predicted", version: 1, variants: &["DoublePredicted"] },
-                Interest { topic: "double.answered", version: 1, variants: &["DoubleAnswered"] },
+                Interest {
+                    topic: "double.predicted",
+                    version: 1,
+                    variants: &["DoublePredicted"],
+                },
+                Interest {
+                    topic: "double.answered",
+                    version: 1,
+                    variants: &["DoubleAnswered"],
+                },
             ],
         }
     }
     fn decode(&self, event: &TopicEvent, _: &CoreView<'_>) -> Option<Msg> {
-        match (event.topic(), event.version(), event.event()["type"].as_str()) {
-            (Some("double.predicted"), Some(1), _) | (None, _, Some("DoublePredicted")) => serde::Deserialize::deserialize(event.event()).ok().map(Msg::Predicted),
-            (Some("double.answered"), Some(1), _) | (None, _, Some("DoubleAnswered")) => serde::Deserialize::deserialize(event.event()).ok().map(Msg::Answered),
+        match (
+            event.topic(),
+            event.version(),
+            event.event()["type"].as_str(),
+        ) {
+            (Some("double.predicted"), Some(1), _) | (None, _, Some("DoublePredicted")) => {
+                serde::Deserialize::deserialize(event.event())
+                    .ok()
+                    .map(Msg::Predicted)
+            }
+            (Some("double.answered"), Some(1), _) | (None, _, Some("DoubleAnswered")) => {
+                serde::Deserialize::deserialize(event.event())
+                    .ok()
+                    .map(Msg::Answered)
+            }
             _ => None,
         }
     }
@@ -54,33 +85,54 @@ impl Component for Double {
         match input {
             Input::Slash { args, .. } => match DoubleCmd::parse(args) {
                 None => cx.core(CoreAction::Reject(DoubleCmd::USAGE.into())),
-                Some(command) => cx.spawn_request(Lane::Concurrent, command, |api, command| async move { Msg::Done(execute(&api, command).await) }),
+                Some(command) => {
+                    cx.spawn_request(Lane::Concurrent, command, |api, command| async move {
+                        Msg::Done(execute(&api, command).await)
+                    })
+                }
             },
             Input::Message(Msg::Predicted(prediction)) => {
                 Self::plain(double_chip(&prediction, crate::model::now_ms()), cx);
-                self.predictions.insert(prediction.question_id.clone(), prediction);
+                self.predictions
+                    .insert(prediction.question_id.clone(), prediction);
             }
             Input::Message(Msg::Answered(answer)) => {
                 self.predictions.remove(&answer.question_id);
                 let text = ::double::chip::answered(&answer);
-                if answer.session.is_none_or(|session| cx.core.session == Some(session) || cx.core.members.member(session).is_some()) {
+                if answer.session.is_none_or(|session| {
+                    cx.core.session == Some(session) || cx.core.members.member(session).is_some()
+                }) {
                     cx.core(CoreAction::Notice(text.clone()));
                 }
                 Self::plain(text, cx);
             }
             Input::Message(Msg::Done(result)) => match result {
-                Ok(text) => { Self::plain(text.clone(), cx); cx.core(CoreAction::Notice(text)); }
+                Ok(text) => {
+                    Self::plain(text.clone(), cx);
+                    cx.core(CoreAction::Notice(text));
+                }
                 Err(error) => cx.error(error),
             },
-            Input::Lifecycle(Lifecycle::PromptChanged { resolved: Some(id) }) => { self.predictions.remove(&id.to_string()); }
-            Input::Lifecycle(Lifecycle::Prompts(_)) => self.predictions.retain(|id, _| cx.core.prompts.contains(id)),
+            Input::Lifecycle(Lifecycle::PromptChanged { resolved: Some(id) }) => {
+                self.predictions.remove(&id.to_string());
+            }
+            Input::Lifecycle(Lifecycle::Prompts(_)) => self
+                .predictions
+                .retain(|id, _| cx.core.prompts.contains(id)),
             Input::Lifecycle(Lifecycle::SessionReset) => *self = Self::default(),
             _ => {}
         }
     }
-    fn animating(&self) -> bool { self.prediction().is_some_and(|prediction| prediction.will_act_at.is_some()) }
+    fn animating(&self) -> bool {
+        self.prediction()
+            .is_some_and(|prediction| prediction.will_act_at.is_some())
+    }
     fn view(&self, at: Surface<'_>, _: &ViewCx<'_>) -> Option<View> {
-        if matches!(at, Surface::PromptBadge) { self.chip().map(View::Text) } else { None }
+        if matches!(at, Surface::PromptBadge) {
+            self.chip().map(View::Text)
+        } else {
+            None
+        }
     }
 }
 /// One `/double` subcommand (126 §10).
@@ -173,49 +225,57 @@ pub fn double_chip(p: &DoublePredicted, now_ms: u64) -> String {
 
 async fn execute(api: &rpc::client::Engine, cmd: DoubleCmd) -> Result<String, String> {
     Ok(match cmd {
-            DoubleCmd::Status => double_status_line(&api.double_status().await.map_err(crate::reason)?),
-            DoubleCmd::Off => {
-                let mut cfg = api.double_settings_get().await.map_err(crate::reason)?;
-                cfg.enabled = false;
-                api.double_settings_set(cfg).await.map_err(crate::reason)?;
-                "double: disabled in config.yaml — takes effect at the next engine start".into()
-            }
-            DoubleCmd::Pause(on) => {
-                let s = api.double_pause(on).await.map_err(crate::reason)?;
-                format!(
-                    "double: learning {}; {}",
-                    if s.paused { "paused" } else { "resumed" },
-                    double_status_line(&s)
-                )
-            }
-            DoubleCmd::Train { tier, venue } => format!(
-                "double: training run {} started (tier {}, venue {})",
-                api.double_train(tier, venue.clone()).await.map_err(crate::reason)?.0,
-                tier.as_str(),
-                venue.as_config()
-            ),
-            DoubleCmd::Rollback(v) => double_status_line(&api.double_rollback(v).await.map_err(crate::reason)?),
-            DoubleCmd::Cap {
-                class,
-                rung,
-                opt_in,
-            } => {
-                let c = api.double_set_cap(class, rung, opt_in).await.map_err(crate::reason)?;
-                format!(
-                    "double: {} cap L{}{}{}",
-                    c.key,
-                    c.cap,
-                    c.cap_reason
-                        .as_deref()
-                        .map(|r| format!(" ({r})"))
-                        .unwrap_or_default(),
-                    if c.mutating_opt_in {
-                        " · mutating opt-in"
-                    } else {
-                        ""
-                    }
-                )
-            }
+        DoubleCmd::Status => double_status_line(&api.double_status().await.map_err(crate::reason)?),
+        DoubleCmd::Off => {
+            let mut cfg = api.double_settings_get().await.map_err(crate::reason)?;
+            cfg.enabled = false;
+            api.double_settings_set(cfg).await.map_err(crate::reason)?;
+            "double: disabled in config.yaml — takes effect at the next engine start".into()
+        }
+        DoubleCmd::Pause(on) => {
+            let s = api.double_pause(on).await.map_err(crate::reason)?;
+            format!(
+                "double: learning {}; {}",
+                if s.paused { "paused" } else { "resumed" },
+                double_status_line(&s)
+            )
+        }
+        DoubleCmd::Train { tier, venue } => format!(
+            "double: training run {} started (tier {}, venue {})",
+            api.double_train(tier, venue.clone())
+                .await
+                .map_err(crate::reason)?
+                .0,
+            tier.as_str(),
+            venue.as_config()
+        ),
+        DoubleCmd::Rollback(v) => {
+            double_status_line(&api.double_rollback(v).await.map_err(crate::reason)?)
+        }
+        DoubleCmd::Cap {
+            class,
+            rung,
+            opt_in,
+        } => {
+            let c = api
+                .double_set_cap(class, rung, opt_in)
+                .await
+                .map_err(crate::reason)?;
+            format!(
+                "double: {} cap L{}{}{}",
+                c.key,
+                c.cap,
+                c.cap_reason
+                    .as_deref()
+                    .map(|r| format!(" ({r})"))
+                    .unwrap_or_default(),
+                if c.mutating_opt_in {
+                    " · mutating opt-in"
+                } else {
+                    ""
+                }
+            )
+        }
     })
 }
 
@@ -254,20 +314,78 @@ fn empty_pending_approvals_removes_its_prediction_without_resolving_the_ask() {
     model.components = Registry::empty();
     model.components.register(Double::default()).unwrap();
     model.mount_components(&tx);
-    model.apply(UiEvent::Approval(tools::ApprovalRequested { id: approval, session, tool: "shell".into(), args: json!({"command":"echo hi"}), risk: tools::Risk::ReadOnly, human_only: false, always_ask: false, always_ask_why: None, secret_reads: Vec::new(), root_session: None, deadline_ms: None, requested_by: None }));
-    model.apply(UiEvent::Ask(tools::AskRequested { id: ask, session, questions: vec![tools::Question { id: "q".into(), question: "Which?".into(), options: vec![], recommended: None, if_yes: None, if_no: None }] }));
-    for (id, kind, choice) in [(approval.0, ::double::CardKind::Approval, "Allow"), (ask.0, ::double::CardKind::Ask, "Wait")] {
-        let prediction = DoublePredicted { question_id: id.to_string(), session: Some(session), kind, class: "test".into(), choice: choice.into(), index: None, p: 0.9, probs: vec![], rung: 1, will_act_at: None, version: "baseline".into(), explain: Default::default(), group_id: None, member_ids: Vec::new(), member_choices: Vec::new() };
-        model.apply(UiEvent::Wire(super::tests::topic("double.predicted", 1, serde_json::to_value(prediction).unwrap())));
+    model.apply(UiEvent::Approval(tools::ApprovalRequested {
+        id: approval,
+        session,
+        tool: "shell".into(),
+        args: json!({"command":"echo hi"}),
+        risk: tools::Risk::ReadOnly,
+        human_only: false,
+        always_ask: false,
+        always_ask_why: None,
+        secret_reads: Vec::new(),
+        root_session: None,
+        deadline_ms: None,
+        requested_by: None,
+    }));
+    model.apply(UiEvent::Ask(tools::AskRequested {
+        id: ask,
+        session,
+        questions: vec![tools::Question {
+            id: "q".into(),
+            question: "Which?".into(),
+            options: vec![],
+            recommended: None,
+            if_yes: None,
+            if_no: None,
+        }],
+    }));
+    for (id, kind, choice) in [
+        (approval.0, ::double::CardKind::Approval, "Allow"),
+        (ask.0, ::double::CardKind::Ask, "Wait"),
+    ] {
+        let prediction = DoublePredicted {
+            question_id: id.to_string(),
+            session: Some(session),
+            kind,
+            class: "test".into(),
+            choice: choice.into(),
+            index: None,
+            p: 0.9,
+            probs: vec![],
+            rung: 1,
+            will_act_at: None,
+            version: "baseline".into(),
+            explain: Default::default(),
+            group_id: None,
+            member_ids: Vec::new(),
+            member_choices: Vec::new(),
+        };
+        model.apply(UiEvent::Wire(super::tests::topic(
+            "double.predicted",
+            1,
+            serde_json::to_value(prediction).unwrap(),
+        )));
     }
-    assert_eq!(model.component_text(Surface::PromptBadge), "double: Allow 90 % · L1");
-    model.apply(UiEvent::Wire(TopicEvent::control(json!({"type":"PendingPrompts", "approvals":[]}))));
+    assert_eq!(
+        model.component_text(Surface::PromptBadge),
+        "double: Allow 90 % · L1"
+    );
+    model.apply(UiEvent::Wire(TopicEvent::control(
+        json!({"type":"PendingPrompts", "approvals":[]}),
+    )));
     let owner = model.components.get::<Double>().unwrap();
     assert!(!owner.predictions.contains_key(&approval.0.to_string()));
     assert!(owner.predictions.contains_key(&ask.0.to_string()));
-    assert_eq!(model.component_text(Surface::PromptBadge), "double: Wait 90 % · L1");
+    assert_eq!(
+        model.component_text(Surface::PromptBadge),
+        "double: Wait 90 % · L1"
+    );
     assert_eq!(model.asks.front().unwrap().req.id, ask);
     assert_eq!(model.asks.front().unwrap().current, 0);
     assert!(model.approvals.is_empty());
-    assert!(rx.try_recv().is_err(), "snapshot reconciliation must not answer another prompt");
+    assert!(
+        rx.try_recv().is_err(),
+        "snapshot reconciliation must not answer another prompt"
+    );
 }

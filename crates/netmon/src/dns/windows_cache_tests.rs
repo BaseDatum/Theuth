@@ -1,6 +1,9 @@
 use super::*;
 
-const CACHE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/windows/dns_client_cache.json"));
+const CACHE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/windows/dns_client_cache.json"
+));
 
 fn rows() -> Vec<CacheRow> {
     serde_json::from_str(CACHE).expect("Get-DnsClientCache JSON recorded on P50")
@@ -16,7 +19,10 @@ fn find<'a>(evs: &'a [DnsEvent], name: &str, qtype: &str) -> &'a DnsEvent {
 fn snapshot_groups_by_entry_and_type() {
     let evs = cache_events(&rows(), 1000);
     assert_eq!(evs.len(), 12, "{evs:#?}");
-    assert!(evs.iter().all(|e| e.ts == 1000 && e.source == NAME && e.proc_.is_none()));
+    assert!(
+        evs.iter()
+            .all(|e| e.ts == 1000 && e.source == NAME && e.proc_.is_none())
+    );
 
     let a = find(&evs, "daily-cloudcode-pa.googleapis.com", "A");
     assert_eq!(a.answers.len(), 8);
@@ -72,10 +78,22 @@ fn seen_entries_report_once_until_expiry() {
     assert!(seen.fresh(snap.clone(), 2000).is_empty());
     // After 8 s the 8-s entries (daily-cloudcode A) come back as new lookups; the 4-s AAAA placeholders too.
     let again = seen.fresh(snap, 9000);
-    let names: Vec<_> = again.iter().map(|e| (e.name.clone().unwrap(), e.qtype.clone().unwrap())).collect();
-    assert!(names.contains(&("daily-cloudcode-pa.googleapis.com".into(), "A".into())), "{names:?}");
-    assert!(names.contains(&("github.com".into(), "AAAA".into())), "{names:?}");
-    assert!(!names.contains(&("example.com".into(), "A".into())), "76-s entry still fresh: {names:?}");
+    let names: Vec<_> = again
+        .iter()
+        .map(|e| (e.name.clone().unwrap(), e.qtype.clone().unwrap()))
+        .collect();
+    assert!(
+        names.contains(&("daily-cloudcode-pa.googleapis.com".into(), "A".into())),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&("github.com".into(), "AAAA".into())),
+        "{names:?}"
+    );
+    assert!(
+        !names.contains(&("example.com".into(), "A".into())),
+        "76-s entry still fresh: {names:?}"
+    );
 }
 
 #[test]

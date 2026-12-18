@@ -1,8 +1,8 @@
 //! Versioned pinned todo card, disclosure and scroll ownership.
-use std::collections::HashMap;
+use super::*;
 use agent::todo::{Status as TodoStatus, TodoSnapshot, TodoSource};
 use rpc_compose::api::clients::TurnsApiClient;
-use super::*;
+use std::collections::HashMap;
 
 #[derive(Default)]
 pub(crate) struct Todos {
@@ -14,7 +14,9 @@ pub(crate) struct Todos {
     session: Option<SessionId>,
 }
 #[derive(Clone)]
-pub(crate) enum Request { GetTodos(SessionId) }
+pub(crate) enum Request {
+    GetTodos(SessionId),
+}
 pub(crate) enum Msg {
     Changed(SessionId, TodoSnapshot),
     Loaded(SessionId, Result<Option<TodoSnapshot>, String>),
@@ -87,7 +89,6 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 }
 
 impl Todos {
-
     /// `Loaded.todos` (47 §5.4): a snapshot applies by version; none means the
     /// read failed — the plan on screen stays, labelled stale, never emptied.
     fn loaded_todos(&mut self, todos: Option<TodoSnapshot>) {
@@ -122,9 +123,10 @@ impl Todos {
 }
 
 impl Todos {
-
     /// Core prompts and modals suspend capture without losing disclosure/focus.
-    pub(crate) fn focused(&self, blocked: bool) -> bool { self.focus && !blocked }
+    pub(crate) fn focused(&self, blocked: bool) -> bool {
+        self.focus && !blocked
+    }
 
     /// The shown session's disclosure choice; collapsed until F2 (47 §6.1).
     pub(crate) fn todo_expanded(&self) -> bool {
@@ -144,9 +146,19 @@ impl Todos {
         self.open.insert(session, open);
         self.focus = open;
         if open {
-            cx.spawn_request(Lane::Concurrent, Request::GetTodos(session), |api, Request::GetTodos(session)| async move {
-                Msg::Loaded(session, api.get_todos(session).await.map(Some).map_err(crate::reason))
-            });
+            cx.spawn_request(
+                Lane::Concurrent,
+                Request::GetTodos(session),
+                |api, Request::GetTodos(session)| async move {
+                    Msg::Loaded(
+                        session,
+                        api.get_todos(session)
+                            .await
+                            .map(Some)
+                            .map_err(crate::reason),
+                    )
+                },
+            );
         }
     }
 
@@ -348,8 +360,8 @@ impl Todos {
 /// body rows in view and the overflow indicator. Session chrome beside the
 /// board, never a transcript entry; F2 gives it the keys.
 fn render(c: TodoCard) -> AnyElement<'static> {
+    use crate::ui::{BONE, BONE_DIM, FAIENCE, OCHRE, SAND};
     use iocraft::prelude::*;
-    use crate::ui::{OCHRE, SAND, BONE, BONE_DIM, FAIENCE};
     let border = if c.focused { OCHRE } else { SAND };
     let head = if c.focused { BONE } else { BONE_DIM };
     let paint = |s: Option<TodoStatus>| match s {
@@ -373,41 +385,70 @@ fn render(c: TodoCard) -> AnyElement<'static> {
 impl Component for Todos {
     type Msg = Msg;
     fn declaration(&self) -> Declaration {
-        Declaration { id: "todos", interests: &[Interest { topic: "agent.events", version: 1, variants: &["TodoChanged"] }],
+        Declaration {
+            id: "todos",
+            interests: &[Interest {
+                topic: "agent.events",
+                version: 1,
+                variants: &["TodoChanged"],
+            }],
             slash: &[("/todos", "", "show or hide the plan card (F2)")],
-            bindings: &[Binding { class: FocusClass::Pinned, code: KeyCode::F(2), modifiers: KeyModifiers::NONE }] }
+            bindings: &[Binding {
+                class: FocusClass::Pinned,
+                code: KeyCode::F(2),
+                modifiers: KeyModifiers::NONE,
+            }],
+        }
     }
     fn decode(&self, event: &TopicEvent, core: &CoreView<'_>) -> Option<Msg> {
-        if event.event()["type"].as_str() != Some("TodoChanged") { return None; }
+        if event.event()["type"].as_str() != Some("TodoChanged") {
+            return None;
+        }
         match core.agent? {
-            agent::AgentEvent::TodoChanged { session, snapshot } => Some(Msg::Changed(*session, snapshot.clone())),
+            agent::AgentEvent::TodoChanged { session, snapshot } => {
+                Some(Msg::Changed(*session, snapshot.clone()))
+            }
             _ => None,
         }
     }
     fn update(&mut self, input: Input<'_, Msg>, cx: &mut Cx<'_, '_, Msg>) {
         self.session = cx.core.session;
         match input {
-            Input::Message(Msg::Changed(session, snapshot)) if Some(session) == self.session => self.set_todos(snapshot),
+            Input::Message(Msg::Changed(session, snapshot)) if Some(session) == self.session => {
+                self.set_todos(snapshot)
+            }
             Input::Message(Msg::Loaded(session, result)) => {
-                let mut text = if cx.core.reasoning { "\x1b[0m\n".to_owned() } else { String::new() };
+                let mut text = if cx.core.reasoning {
+                    "\x1b[0m\n".to_owned()
+                } else {
+                    String::new()
+                };
                 if let Ok(Some(snapshot)) = &result {
                     use std::fmt::Write;
                     for item in &snapshot.items {
                         let _ = writeln!(text, "[{}] {}", status_label(item.status), item.text);
-                        if let Some(reason) = &item.reason { let _ = writeln!(text, "    {reason}"); }
+                        if let Some(reason) = &item.reason {
+                            let _ = writeln!(text, "    {reason}");
+                        }
                     }
                 }
-                if !text.is_empty() { cx.plain(Plain::Text(text)); }
+                if !text.is_empty() {
+                    cx.plain(Plain::Text(text));
+                }
                 match result {
                     Ok(snapshot) if Some(session) == self.session => self.loaded_todos(snapshot),
                     Err(error) => {
-                        if Some(session) == self.session { self.loaded_todos(None); }
+                        if Some(session) == self.session {
+                            self.loaded_todos(None);
+                        }
                         cx.error(error);
                     }
                     _ => {}
                 }
             }
-            Input::Lifecycle(Lifecycle::SessionRead(loaded)) => self.loaded_todos(loaded.todos.clone()),
+            Input::Lifecycle(Lifecycle::SessionRead(loaded)) => {
+                self.loaded_todos(loaded.todos.clone())
+            }
             Input::Lifecycle(Lifecycle::SessionReset) => {
                 self.todos = None;
                 self.todos_stale = false;
@@ -417,21 +458,35 @@ impl Component for Todos {
             }
             Input::Slash { .. } => self.toggle(cx),
             Input::Key(key) if cx.core.prompt.is_none() && !cx.core.modal_open => {
-                if key.code == KeyCode::F(2) { self.toggle(cx); cx.consume_key(); }
-                else if self.focus && self.todo_key(key.code, cx.core.width, cx.core.terminal_height) { cx.consume_key(); }
+                if key.code == KeyCode::F(2) {
+                    self.toggle(cx);
+                    cx.consume_key();
+                } else if self.focus
+                    && self.todo_key(key.code, cx.core.width, cx.core.terminal_height)
+                {
+                    cx.consume_key();
+                }
             }
             _ => {}
         }
     }
-    fn captures(&self, class: FocusClass) -> bool { class == FocusClass::Pinned && self.focus }
+    fn captures(&self, class: FocusClass) -> bool {
+        class == FocusClass::Pinned && self.focus
+    }
     fn view(&self, at: Surface<'_>, cx: &ViewCx<'_>) -> Option<View> {
         let blocked = cx.core.prompt.is_some() || cx.core.modal_open;
         match at {
             Surface::Pinned => {
                 let card = self.todo_card(cx.width, cx.height, blocked)?;
-                Some(View::IntrinsicElement { rows: card.height(), element: render(card), replace: false })
+                Some(View::IntrinsicElement {
+                    rows: card.height(),
+                    element: render(card),
+                    replace: false,
+                })
             }
-            Surface::Status(StatusSlot::Pinned) if self.focused(blocked) => Some(View::Text("  ·  todos: ↑↓ scroll · esc closes · tab editor".into())),
+            Surface::Status(StatusSlot::Pinned) if self.focused(blocked) => Some(View::Text(
+                "  ·  todos: ↑↓ scroll · esc closes · tab editor".into(),
+            )),
             _ => None,
         }
     }

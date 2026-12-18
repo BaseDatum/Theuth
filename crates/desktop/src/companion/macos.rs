@@ -183,7 +183,8 @@ fn watch(app: &AppHandle) {
         let mut delay = POLL;
         loop {
             tokio::time::sleep(delay).await;
-            let Ok(now_alive) = tauri::async_runtime::spawn_blocking(|| !running().is_empty()).await
+            let Ok(now_alive) =
+                tauri::async_runtime::spawn_blocking(|| !running().is_empty()).await
             else {
                 return;
             };
@@ -209,8 +210,14 @@ mod tests {
     #[test]
     fn poll_backs_off_when_steady_and_resets_on_change() {
         assert_eq!(next_poll(POLL, false, false), Duration::from_secs(4));
-        assert_eq!(next_poll(Duration::from_secs(16), false, false), POLL_IDLE_MAX);
-        assert_eq!(next_poll(Duration::from_secs(8), true, false), POLL_ALIVE_MAX);
+        assert_eq!(
+            next_poll(Duration::from_secs(16), false, false),
+            POLL_IDLE_MAX
+        );
+        assert_eq!(
+            next_poll(Duration::from_secs(8), true, false),
+            POLL_ALIVE_MAX
+        );
         assert_eq!(next_poll(POLL_IDLE_MAX, true, true), POLL);
         assert_eq!(next_poll(POLL_ALIVE_MAX, false, true), POLL);
     }

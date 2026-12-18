@@ -1,20 +1,31 @@
 //! Frozen, audience-specific discovery data shared by every transport.
 
-use std::sync::{Arc, OnceLock};
+use crate::{Audience, Discovery};
 use anyhow::{Result, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
 use sha2::{Digest, Sha256};
-use crate::{Audience, Discovery};
+use std::sync::{Arc, OnceLock};
 
 /// The document-member methods admitted by the mode-2 transport, plus discovery.
 /// Membership/role checks remain in the document owner; discovery grants nothing.
 pub const GUEST_METHODS: [&str; 15] = [
-    "doc_join", "doc_open", "doc_subscribe", "doc_unsubscribe", "doc_update",
-    "doc_awareness", "doc_set_name", "doc_get_attachment", "notebook_get",
-    "notebook_items_list", "source_get", "cite_resolve", "cell_latest",
-    "rpc.capabilities", "rpc.discover",
+    "doc_join",
+    "doc_open",
+    "doc_subscribe",
+    "doc_unsubscribe",
+    "doc_update",
+    "doc_awareness",
+    "doc_set_name",
+    "doc_get_attachment",
+    "notebook_get",
+    "notebook_items_list",
+    "source_get",
+    "cite_resolve",
+    "cell_latest",
+    "rpc.capabilities",
+    "rpc.discover",
 ];
 
 /// Authenticated visibility, independent of admission and live readiness.
@@ -76,8 +87,17 @@ pub struct DiscoveryDocument {
 pub fn canonical_document(document: &Value) -> Result<Vec<u8>> {
     fn sorted(value: &mut Value) {
         match value {
-            Value::Object(map) => { map.sort_keys(); for child in map.values_mut() { sorted(child); } }
-            Value::Array(array) => { for child in array { sorted(child); } }
+            Value::Object(map) => {
+                map.sort_keys();
+                for child in map.values_mut() {
+                    sorted(child);
+                }
+            }
+            Value::Array(array) => {
+                for child in array {
+                    sorted(child);
+                }
+            }
             _ => {}
         }
     }
@@ -100,18 +120,35 @@ impl Discovery {
             DiscoveryView::Guest => GUEST_METHODS.contains(&name),
         };
         let mut projected = self.clone();
-        projected.descriptors.methods.retain(|m| visible(m.name, m.audience));
-        projected.descriptors.subscriptions.retain(|s| visible(s.subscribe, s.audience) && visible(s.unsubscribe, s.audience));
+        projected
+            .descriptors
+            .methods
+            .retain(|m| visible(m.name, m.audience));
+        projected
+            .descriptors
+            .subscriptions
+            .retain(|s| visible(s.subscribe, s.audience) && visible(s.unsubscribe, s.audience));
         if view == DiscoveryView::Guest {
-            for method in &mut projected.descriptors.methods { method.aliases.retain(|name| GUEST_METHODS.contains(name)); }
+            for method in &mut projected.descriptors.methods {
+                method.aliases.retain(|name| GUEST_METHODS.contains(name));
+            }
             for stream in &mut projected.descriptors.subscriptions {
                 stream.aliases.retain(|name| GUEST_METHODS.contains(name));
-                stream.unsubscribe_aliases.retain(|name| GUEST_METHODS.contains(name));
+                stream
+                    .unsubscribe_aliases
+                    .retain(|name| GUEST_METHODS.contains(name));
             }
             projected.events.clear();
-            let owners: std::collections::BTreeSet<_> = projected.descriptors.methods.iter().map(|m| m.owner)
-                .chain(projected.descriptors.subscriptions.iter().map(|s| s.owner)).collect();
-            projected.plugins.retain(|name| owners.contains(name.as_str()));
+            let owners: std::collections::BTreeSet<_> = projected
+                .descriptors
+                .methods
+                .iter()
+                .map(|m| m.owner)
+                .chain(projected.descriptors.subscriptions.iter().map(|s| s.owner))
+                .collect();
+            projected
+                .plugins
+                .retain(|name| owners.contains(name.as_str()));
         }
         projected.document()
     }
@@ -123,12 +160,21 @@ impl DiscoveryDocument {
         let document = discovery.document_for(view)?;
         let bytes = canonical_document(&document)?;
         let schema_hash = hex::encode(Sha256::digest(&bytes));
-        let plugins = document["x-theuth"]["plugins"].as_array().expect("declared plugins").iter()
-            .map(|name| DeclaredPlugin { name: name.as_str().expect("plugin name").to_owned() }).collect();
+        let plugins = document["x-theuth"]["plugins"]
+            .as_array()
+            .expect("declared plugins")
+            .iter()
+            .map(|name| DeclaredPlugin {
+                name: name.as_str().expect("plugin name").to_owned(),
+            })
+            .collect();
         Ok(Self {
             document: OpenRpcDocument(serde_json::from_slice(&bytes)?),
             capabilities: Arc::new(Capabilities {
-                server_version: server_version.to_owned(), protocol_version: ProtocolVersion { major: 1, minor: 0 }, schema_hash, plugins,
+                server_version: server_version.to_owned(),
+                protocol_version: ProtocolVersion { major: 1, minor: 0 },
+                schema_hash,
+                plugins,
             }),
         })
     }
@@ -139,26 +185,52 @@ type Slot = Arc<OnceLock<FrozenDiscovery>>;
 
 /// Seal all audience documents in the Runtime's private typed extension slot.
 /// A second installation is rejected; a frozen hash can never conceal new declarations.
-pub fn freeze_discovery(rt: &runtime::Runtime, discovery: &Discovery, server_version: &str) -> Result<()> {
+pub fn freeze_discovery(
+    rt: &runtime::Runtime,
+    discovery: &Discovery,
+    server_version: &str,
+) -> Result<()> {
     let slot: Slot = rt.extension(Slot::default);
     ensure!(slot.get().is_none(), "RPC declarations are frozen");
-    let documents = [DiscoveryView::Owner, DiscoveryView::Guest, DiscoveryView::Mesh]
-        .map(|view| DiscoveryDocument::new(discovery, view, server_version));
+    let documents = [
+        DiscoveryView::Owner,
+        DiscoveryView::Guest,
+        DiscoveryView::Mesh,
+    ]
+    .map(|view| DiscoveryDocument::new(discovery, view, server_version));
     let [owner, guest, mesh] = documents;
-    ensure!(slot.set(FrozenDiscovery([owner?, guest?, mesh?])).is_ok(), "RPC declarations are frozen");
+    ensure!(
+        slot.set(FrozenDiscovery([owner?, guest?, mesh?])).is_ok(),
+        "RPC declarations are frozen"
+    );
     Ok(())
 }
 
 /// Borrow a shared frozen response. No schema generation runs on a request path.
 pub fn discovery_document(rt: &runtime::Runtime, view: DiscoveryView) -> Result<DiscoveryDocument> {
     let slot: Slot = rt.extension(Slot::default);
-    let frozen = slot.get().ok_or_else(|| anyhow::anyhow!("RPC declarations are not frozen"))?;
-    Ok(frozen.0[match view { DiscoveryView::Owner => 0, DiscoveryView::Guest => 1, DiscoveryView::Mesh => 2 }].clone())
+    let frozen = slot
+        .get()
+        .ok_or_else(|| anyhow::anyhow!("RPC declarations are not frozen"))?;
+    Ok(frozen.0[match view {
+        DiscoveryView::Owner => 0,
+        DiscoveryView::Guest => 1,
+        DiscoveryView::Mesh => 2,
+    }]
+    .clone())
 }
 
 /// Resolve visibility only from transport-injected identity, never request params.
 pub fn discovery_view(ext: &jsonrpsee::Extensions) -> jsonrpsee::core::RpcResult<DiscoveryView> {
     let peer = crate::peer(ext)?;
-    if peer.guest().is_some() { return Ok(DiscoveryView::Guest); }
-    Ok(if ext.get::<DiscoveryView>() == Some(&DiscoveryView::Mesh) { DiscoveryView::Mesh } else { DiscoveryView::Owner })
+    if peer.guest().is_some() {
+        return Ok(DiscoveryView::Guest);
+    }
+    Ok(
+        if ext.get::<DiscoveryView>() == Some(&DiscoveryView::Mesh) {
+            DiscoveryView::Mesh
+        } else {
+            DiscoveryView::Owner
+        },
+    )
 }

@@ -227,14 +227,8 @@ impl Agents {
         if self.private_member.contains_key(&m.session) {
             return Err("cannot fork stream from private session".into());
         }
-        let db_max = self
-            .store
-            .max_stream_num(m.session)
-            .await
-            .unwrap_or(0);
-        let label = self
-            .streams
-            .next_label(m.session, db_max.saturating_add(1));
+        let db_max = self.store.max_stream_num(m.session).await.unwrap_or(0);
+        let label = self.streams.next_label(m.session, db_max.saturating_add(1));
         let (stream_id, desk_agent) = self.fork_stream_core(m.session, &label).await?;
         let start_cost_usd = self.session_cost_usd_direct(stream_id).await;
         self.streams.register_stream(
@@ -249,9 +243,7 @@ impl Agents {
         let notice = self
             .streams
             .notice_for(stream_id, &extra)
-            .unwrap_or_else(|| {
-                crate::streams::stream_notice(None, &label, m.session, &[])
-            });
+            .unwrap_or_else(|| crate::streams::stream_notice(None, &label, m.session, &[]));
         let stream_text = format!("{notice}\n\n{}", m.text);
         if let Err(e) = self
             .human_input_with_origin(

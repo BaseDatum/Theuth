@@ -296,8 +296,10 @@ async fn run_once(ctx: &Arc<Ctx>, cancel: &CancellationToken) -> anyhow::Result<
         )
     };
     let mut req = url.as_str().into_client_request()?;
-    req.headers_mut()
-        .insert("Sec-WebSocket-Protocol", offered_subprotocol(&identity).parse()?);
+    req.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        offered_subprotocol(&identity).parse()?,
+    );
     let (ws, resp) = tokio::select! {
         _ = cancel.cancelled() => return Ok(()),
         r = tokio::time::timeout(DIAL_TIMEOUT, tokio_tungstenite::connect_async(req)) => r??,
@@ -314,13 +316,14 @@ async fn run_once(ctx: &Arc<Ctx>, cancel: &CancellationToken) -> anyhow::Result<
         let _ = sink.close().await;
     });
 
-    let relay_caps = match hello_handshake(&identity, use_v2, &relay_url, &out, &mut stream, cancel).await {
-        Ok(caps) => caps,
-        Err(e) => {
-            writer.abort();
-            return Err(e);
-        }
-    };
+    let relay_caps =
+        match hello_handshake(&identity, use_v2, &relay_url, &out, &mut stream, cancel).await {
+            Ok(caps) => caps,
+            Err(e) => {
+                writer.abort();
+                return Err(e);
+            }
+        };
     let handle = UplinkHandle {
         out: out.clone(),
         caps: relay_caps,

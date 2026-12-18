@@ -306,7 +306,10 @@ mod tests {
 
     #[tokio::test]
     async fn status_on_reports_only_this_engines_active_mcp_share() {
-        let dir = tempfile::Builder::new().prefix("mcp-status").tempdir().unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("mcp-status")
+            .tempdir()
+            .unwrap();
         let store = crate::store::Store::open(&dir.path().join("share.sqlite"))
             .await
             .unwrap();

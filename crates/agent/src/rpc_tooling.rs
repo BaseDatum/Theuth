@@ -552,10 +552,7 @@ impl AgentToolingApiServer for Server {
             return Ok(r);
         }
         let mcp_servers = match rpc_core::lookup::<Mcp>(tools::MCP_ACTOR) {
-            Ok(mcp) => mcp
-                .ask(ListServers { session })
-                .await
-                .unwrap_or_default(),
+            Ok(mcp) => mcp.ask(ListServers { session }).await.unwrap_or_default(),
             Err(_) => Vec::new(),
         };
         let plugin_prompts = ask::<ToolRegistry, _>(tools::REGISTRY_ACTOR, ListPrompts).await?;
@@ -591,9 +588,8 @@ impl AgentToolingApiServer for Server {
 
         // New-chat draft preview (`session == None`).
         let draft = draft.unwrap_or_default();
-        let has_narrowing = draft.profiles.is_some()
-            || !draft.tools_extra.is_empty()
-            || !draft.never.is_empty();
+        let has_narrowing =
+            draft.profiles.is_some() || !draft.tools_extra.is_empty() || !draft.never.is_empty();
         let loadout = if has_narrowing {
             tools::profiles::resolve_for_subject(
                 &self.rt.data_dir,
@@ -604,17 +600,12 @@ impl AgentToolingApiServer for Server {
                 0,
             )
             .map_err(|e| {
-                ErrorObjectOwned::owned(
-                    jsonrpsee::types::error::INVALID_PARAMS_CODE,
-                    e,
-                    None::<()>,
-                )
+                ErrorObjectOwned::owned(jsonrpsee::types::error::INVALID_PARAMS_CODE, e, None::<()>)
             })?
         } else {
             tools::SessionLoadout::everything(0)
         };
-        let cfg =
-            ask::<Agents, _>(agent::AGENT_ACTOR, agent::GetProfileMeasureConfig).await?;
+        let cfg = ask::<Agents, _>(agent::AGENT_ACTOR, agent::GetProfileMeasureConfig).await?;
         let computed = ask::<ToolRegistry, _>(
             tools::REGISTRY_ACTOR,
             ComputeEffectiveTools {
@@ -701,11 +692,7 @@ impl AgentToolingApiServer for Server {
         {
             return Ok(r);
         }
-        ask::<ToolRegistry, _>(
-            tools::REGISTRY_ACTOR,
-            ResetSessionToolOverrides { session },
-        )
-        .await
+        ask::<ToolRegistry, _>(tools::REGISTRY_ACTOR, ResetSessionToolOverrides { session }).await
     }
 
     async fn upsert_tool_category(
@@ -1067,11 +1054,7 @@ impl AgentToolingApiServer for Server {
         }
         let validated_mode =
             agent::store::project_envs::validate_mode(mode.as_deref()).map_err(|e| {
-                ErrorObjectOwned::owned(
-                    jsonrpsee::types::error::INVALID_PARAMS_CODE,
-                    e,
-                    None::<()>,
-                )
+                ErrorObjectOwned::owned(jsonrpsee::types::error::INVALID_PARAMS_CODE, e, None::<()>)
             })?;
         if on {
             if let Some(ov) = tools::spawn_wrap::env_overlay() {
@@ -1386,11 +1369,8 @@ async fn apply_session_env_change(
         let _ = reg.tell(tools::BumpHiddenEpoch).await;
     }
     if teardown {
-        let _ = ask::<agent::Agents, _>(
-            agent::AGENT_ACTOR,
-            agent::TeardownEnvSession { session },
-        )
-        .await;
+        let _ = ask::<agent::Agents, _>(agent::AGENT_ACTOR, agent::TeardownEnvSession { session })
+            .await;
         if next.is_empty()
             && let Some(wrap) = tools::spawn_wrap::spawn_wrap()
         {
@@ -2066,15 +2046,10 @@ mod tests {
             .unwrap();
 
         // 1. Not expired yet (expires_at_ms > now_ms) -> refused, store untouched.
-        let err = auto_off_session_environment_with_store(
-            &store,
-            session,
-            "prod-temp",
-            2_000,
-            1_000,
-        )
-        .await
-        .expect_err("unexpired auto_off must be refused");
+        let err =
+            auto_off_session_environment_with_store(&store, session, "prod-temp", 2_000, 1_000)
+                .await
+                .expect_err("unexpired auto_off must be refused");
         assert!(err.to_string().contains("not expired yet"), "{err}");
         assert_eq!(
             store.session_environments(session).await.unwrap(),
@@ -2082,31 +2057,25 @@ mod tests {
         );
 
         // 2. Expired (expires_at_ms <= now_ms) -> removes prod-temp from DurableStore with NO card.
-        let removed = auto_off_session_environment_with_store(
-            &store,
-            session,
-            "prod-temp",
-            1_000,
-            1_000,
-        )
-        .await
-        .expect("expired auto_off must succeed without approval card");
+        let removed =
+            auto_off_session_environment_with_store(&store, session, "prod-temp", 1_000, 1_000)
+                .await
+                .expect("expired auto_off must succeed without approval card");
         assert!(removed);
         assert!(
-            store.session_environments(session).await.unwrap().is_empty(),
+            store
+                .session_environments(session)
+                .await
+                .unwrap()
+                .is_empty(),
             "expired env must be persisted as removed"
         );
 
         // 3. Re-running auto_off for an already-removed env is a no-op returning Ok(false).
-        let again = auto_off_session_environment_with_store(
-            &store,
-            session,
-            "prod-temp",
-            1_000,
-            2_000,
-        )
-        .await
-        .unwrap();
+        let again =
+            auto_off_session_environment_with_store(&store, session, "prod-temp", 1_000, 2_000)
+                .await
+                .unwrap();
         assert!(!again);
     }
 }

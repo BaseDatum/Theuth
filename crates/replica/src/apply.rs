@@ -1367,10 +1367,8 @@ async fn apply_row(
                         None => read_column_value(attached, table, pk, ctx_col, tx)
                             .await?
                             .map(|v| {
-                                let clk = clocks
-                                    .get(ctx_col)
-                                    .cloned()
-                                    .unwrap_or_else(Hlc::stand_in);
+                                let clk =
+                                    clocks.get(ctx_col).cloned().unwrap_or_else(Hlc::stand_in);
                                 (clk, v)
                             }),
                     };

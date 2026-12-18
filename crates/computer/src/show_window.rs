@@ -13,8 +13,8 @@ use runtime::SessionId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tools::{Risk, Tool, ToolCx, ToolOutput};
-use wire::RuntimeWire as _;
 use winstream::{WindowId, WindowInfo, WindowSummary, split_engine_prefix};
+use wire::RuntimeWire as _;
 
 use crate::tools::Ctx;
 use crate::window_hub::{EngineTarget, SELF_WINDOW_REFUSED};
@@ -212,11 +212,7 @@ pub fn resolve_from_local_list(
         .as_deref()
         .map(clean_title)
         .filter(|s| !s.is_empty());
-    let app_filter = args
-        .app
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let app_filter = args.app.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
     if let Some(wid) = &parsed.window_id {
         if wid.is_wayland_pick() {
@@ -277,10 +273,8 @@ pub fn resolve_from_local_list(
         app_ok && title_ok
     };
 
-    let matched_all: Vec<&(WindowInfo, bool)> = windows
-        .iter()
-        .filter(|(w, _)| matches_filter(w))
-        .collect();
+    let matched_all: Vec<&(WindowInfo, bool)> =
+        windows.iter().filter(|(w, _)| matches_filter(w)).collect();
     if matched_all.is_empty() {
         return Err(
             "show_window: no matching window found; call `computer_windows` to see open windows"
@@ -489,12 +483,7 @@ impl Tool for ShowWindowTool {
         {
             resolve_from_local_list(&parsed, &args, &[])
         } else {
-            let windows = match self
-                .0
-                .window_hub
-                .list_windows_with_self_flag(None)
-                .await
-            {
+            let windows = match self.0.window_hub.list_windows_with_self_flag(None).await {
                 Ok(list) => list,
                 Err(e) => return Ok(ToolOutput::err(format!("show_window: {e}"))),
             };
@@ -537,8 +526,8 @@ impl Tool for ShowWindowTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::window_hub::test_support::{MockHost, sample_window};
     use crate::window_hub::WindowHub;
+    use crate::window_hub::test_support::{MockHost, sample_window};
     use crate::{ComputerConfig, a11y::A11y, clipboard::Clipboard, input};
     use browser::OwnOrigins;
     use kameo::actor::Spawn;
@@ -554,7 +543,12 @@ mod tests {
             ("w-42", None, None, Some(WindowId::MacOs(42))),
             ("hwnd-1a04f2", None, None, Some(WindowId::Windows(0x1a04f2))),
             ("x11-2400007", None, None, Some(WindowId::X11(2_400_007))),
-            ("wl-12", None, None, Some(WindowId::Wayland("12".to_owned()))),
+            (
+                "wl-12",
+                None,
+                None,
+                Some(WindowId::Wayland("12".to_owned())),
+            ),
             ("wl-pick", None, None, Some(WindowId::WaylandPick)),
             (
                 "p50:hwnd-1a04f2",
@@ -636,7 +630,10 @@ mod tests {
     #[test]
     fn resolve_enforces_self_refusal_and_ambiguity() {
         let windows = vec![
-            (sample_window(WindowId::MacOs(10), "Theuth", "Main", 100), true),
+            (
+                sample_window(WindowId::MacOs(10), "Theuth", "Main", 100),
+                true,
+            ),
             (
                 sample_window(WindowId::MacOs(42), "TextEdit", "Notes.txt", 200),
                 false,

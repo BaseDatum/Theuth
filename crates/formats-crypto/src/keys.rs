@@ -3,9 +3,9 @@
 //! Private material is redacted here, at the format layer: a summary names the algorithm, size, encryption and the
 //! public half (fingerprint + public PEM), and never contains a private scalar, prime or seed.
 
-use crate::util::{self, Tlv, CONTEXT, T_BITSTR, T_INT, T_OCTETS, T_OID, T_SEQ, UNIVERSAL};
+use crate::util::{self, CONTEXT, T_BITSTR, T_INT, T_OCTETS, T_OID, T_SEQ, Tlv, UNIVERSAL};
 use base64::Engine;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub const REDACTED: &str = "redacted: private key material is never shown";
 
@@ -42,18 +42,21 @@ pub fn spki(raw: &[u8]) -> Value {
     match dotted.as_str() {
         "1.2.840.113549.1.1.1" | "1.2.840.113549.1.1.10" => {
             if let Ok((rsa, _)) = Tlv::parse(key)
-                && let (Some(n), Some(e)) = (rsa.child(0), rsa.child(1)) {
-                    v["bits"] = util::int_bits(n.content).into();
-                    if let Some(e) = util::int_u64(e.content) {
-                        v["exponent"] = e.into();
-                    }
+                && let (Some(n), Some(e)) = (rsa.child(0), rsa.child(1))
+            {
+                v["bits"] = util::int_bits(n.content).into();
+                if let Some(e) = util::int_u64(e.content) {
+                    v["exponent"] = e.into();
                 }
+            }
         }
         "1.2.840.10045.2.1" => {
             if let Some(c) = alg.child(1).filter(|p| p.is(UNIVERSAL, T_OID)) {
                 let cd = util::oid_str(c.content);
                 v["curve"] = util::oid_name(c.content).into();
-                v["bits"] = curve_bits(&cd).unwrap_or(key.len().saturating_sub(1) / 2 * 8).into();
+                v["bits"] = curve_bits(&cd)
+                    .unwrap_or(key.len().saturating_sub(1) / 2 * 8)
+                    .into();
             }
         }
         "1.2.840.10040.4.1" => {
@@ -77,10 +80,15 @@ fn with_public(mut summary: Value, spki_der: Option<Vec<u8>>) -> Key {
     if let Some(s) = &spki_der {
         summary["public_key"] = spki(s);
         summary["public_key_pem"] = crate::pem::encode("PUBLIC KEY", s).into();
-    } else if summary.get("private").and_then(Value::as_bool) == Some(true) && summary.get("encrypted").is_none() {
+    } else if summary.get("private").and_then(Value::as_bool) == Some(true)
+        && summary.get("encrypted").is_none()
+    {
         summary["public_key"] = "not stored in this encoding".into();
     }
-    Key { summary, spki: spki_der }
+    Key {
+        summary,
+        spki: spki_der,
+    }
 }
 
 fn spki_der(alg_oid: &[u8], params: Option<&[u8]>, key_bits: &[u8]) -> Vec<u8> {
@@ -106,7 +114,10 @@ pub fn rsa_private(t: &Tlv<'_>, format: &str) -> Key {
     let mut s = json!({"kind": "private key", "format": format, "private": true, "algorithm": "rsaEncryption", "private_material": REDACTED});
     let (Some(n), Some(e)) = (ints.get(1), ints.get(2)) else {
         s["error"] = "malformed RSAPrivateKey".into();
-        return Key { summary: s, spki: None };
+        return Key {
+            summary: s,
+            spki: None,
+        };
     };
     s["bits"] = util::int_bits(n.content).into();
     if let Some(x) = util::int_u64(e.content) {
@@ -131,18 +142,21 @@ pub fn ec_private(t: &Tlv<'_>, format: &str, outer_curve: Option<&[u8]>) -> Key 
             if let Some(o) = c.child(0).filter(|o| o.is(UNIVERSAL, T_OID)) {
                 curve = Some(o.raw.to_vec());
             }
-        } else if c.class == CONTEXT && c.tag == 1
-            && let Some(b) = c.child(0).filter(|b| b.is(UNIVERSAL, T_BITSTR)) {
-                pubkey = b.content.get(1..);
-            }
+        } else if c.class == CONTEXT
+            && c.tag == 1
+            && let Some(b) = c.child(0).filter(|b| b.is(UNIVERSAL, T_BITSTR))
+        {
+            pubkey = b.content.get(1..);
+        }
     }
     if let Some(cv) = &curve
-        && let Ok((o, _)) = Tlv::parse(cv) {
-            s["curve"] = util::oid_name(o.content).into();
-            if let Some(b) = curve_bits(&util::oid_str(o.content)) {
-                s["bits"] = b.into();
-            }
+        && let Ok((o, _)) = Tlv::parse(cv)
+    {
+        s["curve"] = util::oid_name(o.content).into();
+        if let Some(b) = curve_bits(&util::oid_str(o.content)) {
+            s["bits"] = b.into();
         }
+    }
     let spki = match (&curve, pubkey) {
         (Some(c), Some(p)) => Some(spki_der(EC_OID, Some(c), p)),
         _ => None,
@@ -156,7 +170,10 @@ pub fn dsa_private(t: &Tlv<'_>) -> Key {
     let mut s = json!({"kind": "private key", "format": "OpenSSL DSA", "private": true, "algorithm": "dsa", "private_material": REDACTED});
     if ints.len() < 6 {
         s["error"] = "malformed DSA private key".into();
-        return Key { summary: s, spki: None };
+        return Key {
+            summary: s,
+            spki: None,
+        };
     }
     s["bits"] = util::int_bits(ints[1].content).into();
     let mut params = Vec::new();
@@ -173,17 +190,26 @@ pub fn pkcs8(t: &Tlv<'_>) -> Key {
     let mut s = json!({"kind": "private key", "format": "PKCS#8", "private": true, "private_material": REDACTED});
     let (Some(alg), Some(pk)) = (kids.get(1), kids.get(2)) else {
         s["error"] = "malformed PrivateKeyInfo".into();
-        return Key { summary: s, spki: None };
+        return Key {
+            summary: s,
+            spki: None,
+        };
     };
     let Some(oid) = alg.child(0).filter(|o| o.is(UNIVERSAL, T_OID)) else {
         s["error"] = "malformed AlgorithmIdentifier".into();
-        return Key { summary: s, spki: None };
+        return Key {
+            summary: s,
+            spki: None,
+        };
     };
     let inner = pk.octets();
-    let pubkey = kids.iter().find(|c| c.class == CONTEXT && c.tag == 1).map(|c| {
-        // [1] IMPLICIT BIT STRING: content = unused-bits byte + key
-        c.content.get(1..).unwrap_or_default().to_vec()
-    });
+    let pubkey = kids
+        .iter()
+        .find(|c| c.class == CONTEXT && c.tag == 1)
+        .map(|c| {
+            // [1] IMPLICIT BIT STRING: content = unused-bits byte + key
+            c.content.get(1..).unwrap_or_default().to_vec()
+        });
     match util::oid_str(oid.content).as_str() {
         "1.2.840.113549.1.1.1" | "1.2.840.113549.1.1.10" => match Tlv::parse(&inner) {
             Ok((r, _)) => {
@@ -193,14 +219,20 @@ pub fn pkcs8(t: &Tlv<'_>) -> Key {
             }
             Err(e) => {
                 s["error"] = format!("inner RSA key: {e}").into();
-                Key { summary: s, spki: None }
+                Key {
+                    summary: s,
+                    spki: None,
+                }
             }
         },
         "1.2.840.10045.2.1" => match Tlv::parse(&inner) {
             Ok((r, _)) => ec_private(&r, "PKCS#8", alg.child(1).map(|c| c.raw)),
             Err(e) => {
                 s["error"] = format!("inner EC key: {e}").into();
-                Key { summary: s, spki: None }
+                Key {
+                    summary: s,
+                    spki: None,
+                }
             }
         },
         "1.2.840.10040.4.1" => {
@@ -257,7 +289,10 @@ pub fn pbe_params(alg: &Tlv<'_>) -> Value {
                             v["kdf"]["prf"] = util::alg_id(&c)["name"].clone();
                         }
                     }
-                    if v["kdf"].get("prf").is_none() && util::oid_str(kdf.child(0).map(|o| o.content).unwrap_or_default()) == "1.2.840.113549.1.5.12" {
+                    if v["kdf"].get("prf").is_none()
+                        && util::oid_str(kdf.child(0).map(|o| o.content).unwrap_or_default())
+                            == "1.2.840.113549.1.5.12"
+                    {
                         v["kdf"]["prf"] = "hmacWithSHA1".into();
                     }
                 }
@@ -268,9 +303,10 @@ pub fn pbe_params(alg: &Tlv<'_>) -> Value {
         }
         _ => {
             if let Some(p) = params
-                && let Some(it) = p.child(1).filter(|i| i.is(UNIVERSAL, T_INT)) {
-                    v["iterations"] = util::int_u64(it.content).into();
-                }
+                && let Some(it) = p.child(1).filter(|i| i.is(UNIVERSAL, T_INT))
+            {
+                v["iterations"] = util::int_u64(it.content).into();
+            }
         }
     }
     v
@@ -283,7 +319,10 @@ pub fn encrypted_pkcs8(t: &Tlv<'_>) -> Key {
     if let Some(alg) = t.child(0) {
         s["encryption"] = pbe_params(&alg);
     }
-    Key { summary: s, spki: None }
+    Key {
+        summary: s,
+        spki: None,
+    }
 }
 
 /// Which key structure a DER SEQUENCE is, if any.
@@ -307,10 +346,18 @@ pub fn classify(t: &Tlv<'_>) -> Option<DerKey> {
     let c0 = k.first()?;
     let c1 = k.get(1)?;
     let is_int = |x: &Tlv<'_>| x.is(UNIVERSAL, T_INT);
-    let alg_like = |x: &Tlv<'_>| x.is_seq() && x.children_lenient().next().is_some_and(|o| o.is(UNIVERSAL, T_OID));
+    let alg_like = |x: &Tlv<'_>| {
+        x.is_seq()
+            && x.children_lenient()
+                .next()
+                .is_some_and(|o| o.is(UNIVERSAL, T_OID))
+    };
     if is_int(c0) {
         let v = util::int_u64(c0.content);
-        if alg_like(c1) && k.get(2).is_some_and(|o| o.is(UNIVERSAL, T_OCTETS)) && matches!(v, Some(0 | 1)) {
+        if alg_like(c1)
+            && k.get(2).is_some_and(|o| o.is(UNIVERSAL, T_OCTETS))
+            && matches!(v, Some(0 | 1))
+        {
             return Some(DerKey::Pkcs8);
         }
         if v == Some(1) && c1.is(UNIVERSAL, T_OCTETS) {
@@ -352,13 +399,19 @@ pub fn describe(kind: DerKey, t: &Tlv<'_>) -> Key {
             s["kind"] = "public key".into();
             s["format"] = "SubjectPublicKeyInfo".into();
             s["private"] = false.into();
-            Key { summary: s, spki: Some(t.raw.to_vec()) }
+            Key {
+                summary: s,
+                spki: Some(t.raw.to_vec()),
+            }
         }
         DerKey::Pkcs1Public => {
             let spki = spki_der(RSA_OID, None, t.raw);
             let mut s = spki_summary_as("PKCS#1 RSAPublicKey", &spki);
             s["private"] = false.into();
-            Key { summary: s, spki: Some(spki) }
+            Key {
+                summary: s,
+                spki: Some(spki),
+            }
         }
     }
 }
@@ -372,7 +425,10 @@ fn spki_summary_as(format: &str, spki_der: &[u8]) -> Value {
 
 /// A legacy OpenSSL-encrypted PEM key (Proc-Type: 4,ENCRYPTED).
 pub fn legacy_encrypted(label: &str, headers: &[(String, String)]) -> Value {
-    let cipher = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("DEK-Info")).map(|(_, v)| v.split(',').next().unwrap_or("").to_string());
+    let cipher = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("DEK-Info"))
+        .map(|(_, v)| v.split(',').next().unwrap_or("").to_string());
     json!({"kind": "private key", "format": format!("{label} (legacy OpenSSL encryption)"), "private": true, "encrypted": true,
         "encryption": {"cipher": cipher, "kdf": "EVP_BytesToKey (MD5)"}, "private_material": REDACTED})
 }
@@ -397,13 +453,18 @@ impl<'a> Wire<'a> {
 
 /// `SHA256:<base64>` as `ssh-keygen -l` prints it.
 pub fn ssh_fingerprint(blob: &[u8]) -> String {
-    format!("SHA256:{}", base64::engine::general_purpose::STANDARD_NO_PAD.encode(util::sha256(blob)))
+    format!(
+        "SHA256:{}",
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode(util::sha256(blob))
+    )
 }
 
 /// Describe an SSH public key blob (RFC 4253 wire format).
 pub fn ssh_blob(blob: &[u8]) -> Value {
     let mut w = Wire(blob);
-    let Some(ty) = w.string() else { return json!({"error": "malformed SSH key blob"}) };
+    let Some(ty) = w.string() else {
+        return json!({"error": "malformed SSH key blob"});
+    };
     let ty = String::from_utf8_lossy(ty).into_owned();
     let mut v = json!({"algorithm": ty, "fingerprint": ssh_fingerprint(blob)});
     let base = ty.trim_end_matches("-cert-v01@openssh.com");
@@ -446,7 +507,15 @@ pub fn ssh_blob(blob: &[u8]) -> Value {
     v
 }
 
-const SSH_TYPES: &[&str] = &["ssh-rsa", "ssh-dss", "ssh-ed25519", "ssh-ed448", "ecdsa-sha2-", "sk-ssh-ed25519", "sk-ecdsa-sha2-"];
+const SSH_TYPES: &[&str] = &[
+    "ssh-rsa",
+    "ssh-dss",
+    "ssh-ed25519",
+    "ssh-ed448",
+    "ecdsa-sha2-",
+    "sk-ssh-ed25519",
+    "sk-ecdsa-sha2-",
+];
 
 /// Whether `token` names an SSH public key type.
 pub fn is_ssh_type(token: &str) -> bool {
@@ -465,9 +534,13 @@ pub fn ssh_public_lines(text: &str, max: usize) -> Vec<Value> {
             continue;
         }
         let toks: Vec<&str> = line.split_whitespace().collect();
-        let Some(i) = toks.iter().position(|t| is_ssh_type(t)) else { continue };
+        let Some(i) = toks.iter().position(|t| is_ssh_type(t)) else {
+            continue;
+        };
         let Some(b64) = toks.get(i + 1) else { continue };
-        let Ok(blob) = base64::engine::general_purpose::STANDARD.decode(b64) else { continue };
+        let Ok(blob) = base64::engine::general_purpose::STANDARD.decode(b64) else {
+            continue;
+        };
         let mut v = ssh_blob(&blob);
         v["kind"] = "public key".into();
         v["format"] = "OpenSSH public key".into();
@@ -537,17 +610,24 @@ pub fn openssh_private(der: &[u8]) -> Value {
         return s;
     };
     let mut w = Wire(rest);
-    let cipher = w.string().map(|c| String::from_utf8_lossy(c).into_owned()).unwrap_or_default();
-    let kdf = w.string().map(|c| String::from_utf8_lossy(c).into_owned()).unwrap_or_default();
+    let cipher = w
+        .string()
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .unwrap_or_default();
+    let kdf = w
+        .string()
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .unwrap_or_default();
     let kdf_opts = w.string().unwrap_or_default();
     s["encrypted"] = (cipher != "none").into();
     if cipher != "none" {
         let mut enc = json!({"cipher": cipher, "kdf": kdf});
         let mut o = Wire(kdf_opts);
         if o.string().is_some()
-            && let Some(r) = o.u32() {
-                enc["rounds"] = r.into();
-            }
+            && let Some(r) = o.u32()
+        {
+            enc["rounds"] = r.into();
+        }
         s["encryption"] = enc;
     }
     let n = w.u32().unwrap_or(0).min(64);

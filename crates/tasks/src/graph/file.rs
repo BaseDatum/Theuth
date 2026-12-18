@@ -371,9 +371,7 @@ pub fn validate_name(name: &str) -> Result<(), String> {
         .bytes()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     {
-        return Err(format!(
-            "graph name {name:?}: expected [a-z0-9-]{{1,32}}"
-        ));
+        return Err(format!("graph name {name:?}: expected [a-z0-9-]{{1,32}}"));
     }
     Ok(())
 }
@@ -542,7 +540,10 @@ where
             Ok(Vec::new())
         }
 
-        fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut map: M,
+        ) -> Result<Self::Value, M::Error> {
             let mut out: Vec<(String, RawStage)> = Vec::new();
             while let Some((k, v)) = map.next_entry::<String, RawStage>()? {
                 if out.iter().any(|(existing, _)| existing == &k) {
@@ -670,9 +671,7 @@ fn convert_predicate(stage_id: &str, raw: RawPredicate) -> Result<Predicate, Str
             "approve" => Ok(Predicate::Approve),
             "refuse" => Ok(Predicate::Refuse),
             "always" => Ok(Predicate::Always),
-            other => Err(format!(
-                "stage '{stage_id}': unknown predicate {other:?}"
-            )),
+            other => Err(format!("stage '{stage_id}': unknown predicate {other:?}")),
         },
         RawPredicate::Map(m) => {
             let count = usize::from(m.exit.is_some())
@@ -720,8 +719,8 @@ pub fn parse(name: &str, text: &str) -> Result<GraphSpec, String> {
     }
     // Deserialize directly from the extracted YAML string with `serde_yaml` so
     // `stages:` mapping order is preserved (gray_matter's `Pod::Hash` uses a HashMap).
-    let fm: RawFrontMatter = serde_yaml::from_str(&parsed.matter)
-        .map_err(|e| format!("front matter: {e}"))?;
+    let fm: RawFrontMatter =
+        serde_yaml::from_str(&parsed.matter).map_err(|e| format!("front matter: {e}"))?;
     let body = parsed.content.trim().to_owned();
 
     let title = match fm.title.as_deref().map(str::trim) {
@@ -755,10 +754,7 @@ pub fn parse(name: &str, text: &str) -> Result<GraphSpec, String> {
             .action
             .map(|a| convert_action(&id, a))
             .transpose()?;
-        let tree = raw_stage
-            .tree
-            .map(|t| convert_tree(&id, t))
-            .transpose()?;
+        let tree = raw_stage.tree.map(|t| convert_tree(&id, t)).transpose()?;
         let mut next = Vec::with_capacity(raw_stage.next.len());
         for raw_tr in raw_stage.next {
             let preds = match raw_tr.when {
@@ -898,11 +894,7 @@ pub fn render(g: &GraphSpec) -> String {
         }
     }
     if !g.requires.is_empty() {
-        let items: Vec<String> = g
-            .requires
-            .iter()
-            .map(|r| yaml_ident_or_quoted(r))
-            .collect();
+        let items: Vec<String> = g.requires.iter().map(|r| yaml_ident_or_quoted(r)).collect();
         s.push_str(&format!("requires: [{}]\n", items.join(", ")));
     }
     if let Some(lock) = &g.lock {
@@ -1122,10 +1114,7 @@ pub fn to_mermaid(g: &GraphSpec) -> String {
                 .map(Predicate::display_label)
                 .collect::<Vec<_>>()
                 .join(" & ");
-            let limit = tr
-                .limit
-                .map(|n| format!(" ≤{n}"))
-                .unwrap_or_default();
+            let limit = tr.limit.map(|n| format!(" ≤{n}")).unwrap_or_default();
             out.push_str(&format!("  {} --> {to}: {when}{limit}\n", st.id));
         }
         if st.role.as_deref() == Some(ROLE_USER) {
@@ -1145,6 +1134,9 @@ pub fn unified_diff(name: &str, old: &str, new: &str) -> String {
     similar::TextDiff::from_lines(old, new)
         .unified_diff()
         .context_radius(3)
-        .header(&format!("{name}.md (approved)"), &format!("{name}.md (pending)"))
+        .header(
+            &format!("{name}.md (approved)"),
+            &format!("{name}.md (pending)"),
+        )
         .to_string()
 }

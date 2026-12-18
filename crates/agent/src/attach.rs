@@ -263,8 +263,7 @@ fn quoted(s: &str) -> Option<(String, &str)> {
 /// Details appended to a server-injected `[attached terminal …]` marker so the
 /// model knows this terminal was attached to the session and should be read
 /// with `screen()` for context.
-pub const ATTACHED_TERMINAL_META: &str =
-    "attached to this session; read with screen() for context";
+pub const ATTACHED_TERMINAL_META: &str = "attached to this session; read with screen() for context";
 
 /// Metadata for a terminal attached to a session, used to format
 /// `[attached terminal <id> "<title>" · <details>]` markers.
@@ -316,11 +315,7 @@ fn sanitize_meta(s: &str) -> String {
 /// round-trips through [`parse_line`] and tells the model to inspect it with
 /// `screen()`.
 pub fn terminal_attach_ref(term: &AttachedTerminal) -> AttachRef {
-    let id = term
-        .id
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join("_");
+    let id = term.id.split_whitespace().collect::<Vec<_>>().join("_");
     let node = term
         .node
         .as_deref()
@@ -549,7 +544,10 @@ pub fn install_media_feedback_resolver(f: MediaFeedbackResolver) {
 
 /// Parse a `[media feedback <card> · <N> note(s)]` marker line.
 pub fn parse_media_feedback_line(line: &str) -> Option<(String, usize)> {
-    let inner = line.trim().strip_prefix("[media feedback ")?.strip_suffix(']')?;
+    let inner = line
+        .trim()
+        .strip_prefix("[media feedback ")?
+        .strip_suffix(']')?;
     let (card_part, rest) = inner
         .split_once(" · ")
         .or_else(|| inner.split_once(" - "))?;
@@ -898,10 +896,7 @@ mod tests {
         assert_eq!(r.kind, Kind::Terminal);
         assert_eq!(r.id, "xeus:main");
         assert_eq!(r.title, "Build \"shell\" prod");
-        assert_eq!(
-            r.meta,
-            format!("Xeus · {ATTACHED_TERMINAL_META}")
-        );
+        assert_eq!(r.meta, format!("Xeus · {ATTACHED_TERMINAL_META}"));
         let line = marker(&r);
         assert_eq!(parse_line(&line), Some(r));
 
@@ -915,11 +910,8 @@ mod tests {
 
         // Prepending adds the marker before existing attachments and preserves leading `<time/>`.
         let with_note = "[attached note n1 \"Plan\"]\nwhat's going on here?";
-        let injected = prepend_attached_terminals(
-            with_note,
-            std::slice::from_ref(&same_node),
-            Some("mac-1"),
-        );
+        let injected =
+            prepend_attached_terminals(with_note, std::slice::from_ref(&same_node), Some("mac-1"));
         let parsed = parse(&injected);
         assert_eq!(parsed.refs.len(), 2);
         assert_eq!(parsed.refs[0].kind, Kind::Terminal);
@@ -931,7 +923,9 @@ mod tests {
         let stamped = "<time now=\"2026-11-30 12:00 +00:00 (Mon)\"/>\nwhat's going on here?";
         let stamped_injected =
             prepend_attached_terminals(stamped, std::slice::from_ref(&same_node), Some("mac-1"));
-        assert!(stamped_injected.starts_with("<time now=\"2026-11-30 12:00 +00:00 (Mon)\"/>\n[attached terminal xeus:main "));
+        assert!(stamped_injected.starts_with(
+            "<time now=\"2026-11-30 12:00 +00:00 (Mon)\"/>\n[attached terminal xeus:main "
+        ));
         assert_eq!(terminal_ids(&stamped_injected), vec!["xeus:main"]);
 
         // Already present (exact or local spelling equivalence) is never duplicated.
@@ -980,10 +974,13 @@ mod tests {
             .expect("header parsed");
         assert_eq!(h.card, "toolu_abc123");
         assert_eq!(h.count, 3);
-        assert_eq!(&"[media feedback toolu_abc123 · 3 notes]\nPlease fix these."[h.line_end..], "\nPlease fix these.");
+        assert_eq!(
+            &"[media feedback toolu_abc123 · 3 notes]\nPlease fix these."[h.line_end..],
+            "\nPlease fix these."
+        );
 
-        let singular = parse_media_feedback("[media feedback card_1 · 1 note]")
-            .expect("singular note parsed");
+        let singular =
+            parse_media_feedback("[media feedback card_1 · 1 note]").expect("singular note parsed");
         assert_eq!(singular.card, "card_1");
         assert_eq!(singular.count, 1);
 

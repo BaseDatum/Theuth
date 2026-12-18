@@ -197,8 +197,8 @@ pub fn build_overlay_svg_styled(
     if let Some(title) = &scene.title
         && !title.trim().is_empty()
     {
-        let pill_w = (title.chars().count() as f64 * font_lg * 0.58 + 20.0 * scale)
-            .min(w - pad * 2.0);
+        let pill_w =
+            (title.chars().count() as f64 * font_lg * 0.58 + 20.0 * scale).min(w - pad * 2.0);
         let pill_h = font_lg * 1.75;
         let _ = writeln!(
             body,
@@ -223,7 +223,8 @@ pub fn build_overlay_svg_styled(
             .map(|(l, _)| l.chars().count())
             .max()
             .unwrap_or(6);
-        let box_w = (max_chars as f64 * font_sm * 0.60 + 36.0 * scale).clamp(90.0 * scale, w * 0.42);
+        let box_w =
+            (max_chars as f64 * font_sm * 0.60 + 36.0 * scale).clamp(90.0 * scale, w * 0.42);
         let box_h = legend_items.len() as f64 * row_h + 14.0 * scale;
         let lx = (w - pad - box_w).max(pad);
         let ly = pad;
@@ -255,7 +256,10 @@ pub fn build_overlay_svg_styled(
     // 5. Colorbar (bottom-right) if any layer uses a continuous ramp.
     if let Some((ramp, field_label, lo, hi)) = first_ramp_info(scene) {
         let grad_id = "theuth_ramp_grad";
-        let _ = writeln!(defs, r#"<linearGradient id="{grad_id}" x1="0%" y1="0%" x2="100%" y2="0%">"#);
+        let _ = writeln!(
+            defs,
+            r#"<linearGradient id="{grad_id}" x1="0%" y1="0%" x2="100%" y2="0%">"#
+        );
         for i in 0..=8 {
             let t = f64::from(i) / 8.0;
             let hex = format_hex(sample_ramp_u8(ramp, t));
@@ -312,8 +316,7 @@ pub fn build_overlay_svg_styled(
     if let Some(caption) = &scene.caption
         && !caption.trim().is_empty()
     {
-        let pill_w = (caption.chars().count() as f64 * font_sm * 0.56 + 18.0 * scale)
-            .min(w * 0.56);
+        let pill_w = (caption.chars().count() as f64 * font_sm * 0.56 + 18.0 * scale).min(w * 0.56);
         let pill_h = font_sm * 1.8;
         let cy = (h - pad - pill_h).max(pad);
         let _ = writeln!(
@@ -370,7 +373,8 @@ pub fn composite_overlay(
         ));
     }
 
-    let raster = artifact::svg::rasterize(svg.as_bytes()).map_err(|e| format!("rasterize svg: {e}"))?;
+    let raster =
+        artifact::svg::rasterize(svg.as_bytes()).map_err(|e| format!("rasterize svg: {e}"))?;
     let (ov_w, ov_h, ov_rgba) = decode_png_rgba(&raster.png)?;
     if ov_w == 0 || ov_h == 0 {
         return Ok(());
@@ -394,7 +398,13 @@ pub fn composite_overlay(
                     ov_rgba[idx + 3],
                 ]
             } else {
-                sample_bilinear(&ov_rgba, sw, sh, (x as f32 + 0.5) * (sw as f32 / w as f32) - 0.5, (y as f32 + 0.5) * (sh as f32 / h as f32) - 0.5)
+                sample_bilinear(
+                    &ov_rgba,
+                    sw,
+                    sh,
+                    (x as f32 + 0.5) * (sw as f32 / w as f32) - 0.5,
+                    (y as f32 + 0.5) * (sh as f32 / h as f32) - 0.5,
+                )
             };
 
             if sa == 0 {
@@ -539,11 +549,8 @@ fn first_ramp_info(scene: &Scene3d) -> Option<(Ramp, &'static str, f64, f64)> {
         match layer {
             Layer::Points(l) => {
                 if let Color::ByValue { by, ramp } = l.color {
-                    let vals: Vec<f64> = l
-                        .points
-                        .iter()
-                        .map(|&p| scalar_for_point(p, by))
-                        .collect();
+                    let vals: Vec<f64> =
+                        l.points.iter().map(|&p| scalar_for_point(p, by)).collect();
                     let (lo, hi) = min_max(&vals);
                     return Some((ramp, value_field_name(by), lo, hi));
                 }
@@ -650,9 +657,15 @@ mod tests {
                 fov: Some(42.0),
             },
             axes: Some(Axes {
-                x: Some(AxisLabel { label: "x (m)".into() }),
-                y: Some(AxisLabel { label: "y (m)".into() }),
-                z: Some(AxisLabel { label: "z (m)".into() }),
+                x: Some(AxisLabel {
+                    label: "x (m)".into(),
+                }),
+                y: Some(AxisLabel {
+                    label: "y (m)".into(),
+                }),
+                z: Some(AxisLabel {
+                    label: "z (m)".into(),
+                }),
                 grid: Some(true),
                 ticks: Some(4),
             }),

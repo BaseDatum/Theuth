@@ -1,10 +1,10 @@
 //! Typed synchronous components; only registry storage and local replies erase Msg.
-use std::{any::Any, future::Future, sync::Arc};
+use crate::{model::UiEvent, topics::TopicEvent};
 use futures::future::BoxFuture;
-use iocraft::{KeyCode, KeyEvent, KeyModifiers, AnyElement};
+use iocraft::{AnyElement, KeyCode, KeyEvent, KeyModifiers};
 use rpc::client::Engine;
 use runtime::SessionId;
-use crate::{model::UiEvent, topics::TopicEvent};
+use std::{any::Any, future::Future, sync::Arc};
 
 mod registry;
 pub mod update;
@@ -12,34 +12,34 @@ pub mod update;
 // Step-11 group t1 (network and prompts): add modules below, in this block only.
 #[cfg(feature = "computer")]
 pub mod computer;
-pub mod sandboxes;
-pub mod link;
-pub mod nodes;
-pub mod mesh_devices;
-pub mod secrets;
-pub mod peers;
 pub mod files;
+pub mod link;
+pub mod mesh_devices;
+pub mod nodes;
+pub mod peers;
+pub mod sandboxes;
+pub mod secrets;
 pub mod share;
 
 // Step-11 group t2 (boards, costs and artifacts): add modules below, in this block only.
-pub mod tasks;
-pub mod roster;
-pub mod routines;
+pub mod artifacts_apps;
 pub mod autoresearch;
 pub mod costs;
-pub mod web_progress;
-pub mod artifacts_apps;
 pub mod double;
-pub mod todos;
+pub mod roster;
+pub mod routines;
 pub mod shake;
+pub mod tasks;
+pub mod todos;
+pub mod web_progress;
 
 // Step-11 group t3 (jobs, terminals, speech and search): add modules below, in this block only.
-pub mod jobs;
-pub mod terminals;
 pub mod broadcast;
+pub mod jobs;
 pub mod knowledge;
 pub mod mcp;
 pub mod search_attach;
+pub mod terminals;
 // Dictation and read-aloud call the speech RPCs `talk` serves.
 #[cfg(feature = "talk")]
 pub mod dictation_voice;
@@ -47,14 +47,14 @@ pub mod dictation_voice;
 pub mod talk;
 
 // Model-picker panels (after design 194): add modules below, in this block only.
-pub mod models;
-pub mod aws;
-pub mod vision_settings;
-pub mod advisor;
-pub mod skills_prompt;
 pub mod acp;
-pub mod providers_login;
+pub mod advisor;
 pub mod agents_board;
+pub mod aws;
+pub mod models;
+pub mod providers_login;
+pub mod skills_prompt;
+pub mod vision_settings;
 // 216: external plugins (`/plugins`, status segments, plugin commands).
 pub mod plugins;
 pub use registry::{Registry, builtin, builtin_with, configured};
@@ -89,7 +89,10 @@ pub struct AddressedMessage {
 }
 impl std::fmt::Debug for LocalReply {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LocalReply").field("to", &self.to).field("engine_epoch", &self.engine_epoch).finish_non_exhaustive()
+        f.debug_struct("LocalReply")
+            .field("to", &self.to)
+            .field("engine_epoch", &self.engine_epoch)
+            .finish_non_exhaustive()
     }
 }
 
@@ -111,7 +114,9 @@ pub struct Effect {
     request: Option<Box<dyn Any + Send>>,
 }
 impl std::fmt::Debug for Effect {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Effect { .. }") }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Effect { .. }")
+    }
 }
 #[cfg(test)]
 impl Effect {
@@ -248,7 +253,6 @@ pub struct CoreView<'a> {
     /// Membership in accepted core prompt queues, independent of shown identity.
     pub prompts: &'a dyn PromptIds,
 
-
     /// Full terminal height; distinct from the transcript row budget.
     pub terminal_height: usize,
 
@@ -318,16 +322,25 @@ pub trait PromptIds: Sync {
 impl CoreView<'_> {
     /// Whether this view owns the session's private export capability.
     pub fn private_member(&self, id: SessionId) -> bool {
-        self.private_root == Some(id) || self.private_members.is_some_and(|members| members.contains(&id))
+        self.private_root == Some(id)
+            || self
+                .private_members
+                .is_some_and(|members| members.contains(&id))
     }
     /// Core markdown width and fence hook, computed only when requested by an owner.
-    pub fn markdown_options(&self) -> markdown::Options { crate::model::markdown_options(self.width) }
+    pub fn markdown_options(&self) -> markdown::Options {
+        crate::model::markdown_options(self.width)
+    }
 
     /// Only the newest card in a named replacement group may keep updating.
     pub fn card_current(&self, group: &str, key: uuid::Uuid) -> bool {
         self.entries.iter().rev().find_map(|entry| match entry {
             crate::model::Entry::Card {
-                kind: crate::model::CardKind::Component { group: old, key, .. }, ..
+                kind:
+                    crate::model::CardKind::Component {
+                        group: old, key, ..
+                    },
+                ..
             } if *old == group => Some(*key),
             _ => None,
         }) == Some(key)
@@ -383,7 +396,6 @@ pub enum Lifecycle<'a> {
 
     /// Selected-session read, including a snapshot whose transcript reload is refused.
     SessionRead(&'a agent::Loaded),
-
     // Step-11 group t3 Lifecycle variants: add below, in this block only.
 }
 /// Existing per-entry operations, dispatched at their original core input boundaries.
@@ -437,7 +449,8 @@ impl<'a, M> Input<'a, M> {
     fn without_message<N>(self) -> Option<Input<'a, N>> {
         Some(match self {
             Self::Message(_) => return None,
-            Self::Key(key) => Input::Key(key), Self::Paste { text, caret } => Input::Paste { text, caret },
+            Self::Key(key) => Input::Key(key),
+            Self::Paste { text, caret } => Input::Paste { text, caret },
             Self::Submit(text) => Input::Submit(text),
             Self::Slash { name, args } => Input::Slash { name, args },
             Self::EntryAction { key, operation } => Input::EntryAction { key, operation },
@@ -446,7 +459,6 @@ impl<'a, M> Input<'a, M> {
         })
     }
 }
-
 
 /// Stable header geometry, independent of registry composition order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -468,8 +480,15 @@ pub enum HeaderSlot {
 }
 impl HeaderSlot {
     /// The existing left-to-right header order.
-    pub const ALL: [Self; 7] = [Self::Costs, Self::Advisor, Self::Approvals,
-        Self::Communication, Self::Link, Self::Nodes, Self::Update];
+    pub const ALL: [Self; 7] = [
+        Self::Costs,
+        Self::Advisor,
+        Self::Approvals,
+        Self::Communication,
+        Self::Link,
+        Self::Nodes,
+        Self::Update,
+    ];
 }
 /// Status contributions occupy fixed positions among retained core segments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -560,18 +579,26 @@ pub struct ViewCx<'a> {
 }
 impl ViewCx<'_> {
     /// Current spinner glyph, on the shared core animation clock.
-    pub fn spinner(&self) -> &'static str { spinner(self.frame) }
+    pub fn spinner(&self) -> &'static str {
+        spinner(self.frame)
+    }
     /// Compose the existing session badge suffix at its measured row boundary.
     pub fn session_badge(&self, session: SessionId) -> String {
-        self.session_badge.map_or_else(String::new, |project| project(session))
+        self.session_badge
+            .map_or_else(String::new, |project| project(session))
     }
     /// Typed widget callback; neither editor handles nor mutable core state escape.
-    pub fn callback<M: Send + 'static>(&self, make: impl Fn(String) -> M + Send + Sync + 'static) -> Option<impl Fn(String) + 'static> {
+    pub fn callback<M: Send + 'static>(
+        &self,
+        make: impl Fn(String) -> M + Send + Sync + 'static,
+    ) -> Option<impl Fn(String) + 'static> {
         let commands = self.commands?.clone();
         let (to, engine_epoch) = self.endpoint?;
         Some(move |value| {
             let _ = commands.send(crate::model::Command::ComponentInput(LocalReply {
-                to, engine_epoch, body: Box::new(make(value)),
+                to,
+                engine_epoch,
+                body: Box::new(make(value)),
             }));
         })
     }
@@ -704,9 +731,16 @@ impl From<TranscriptCard> for crate::model::Entry {
     fn from(card: TranscriptCard) -> Self {
         Self::Card {
             entry_key: card.entry_key,
-            kind: crate::model::CardKind::Component { group: card.group, key: card.key,
-                glyph: card.glyph, color: card.color, plain: card.plain },
-            title: card.title, text: Box::new(card.body), expanded: card.expanded,
+            kind: crate::model::CardKind::Component {
+                group: card.group,
+                key: card.key,
+                glyph: card.glyph,
+                color: card.color,
+                plain: card.plain,
+            },
+            title: card.title,
+            text: Box::new(card.body),
+            expanded: card.expanded,
         }
     }
 }
@@ -754,7 +788,6 @@ pub enum CoreAction {
     ResumeSession(SessionId),
 
     // Step-11 group t2 CoreAction variants: add below, in this block only.
-
     /// Apply authoritative revision/editability metadata without retaining an inventory.
     ContextState {
         /// Selected session whose context was read.
@@ -792,8 +825,13 @@ pub enum CoreAction {
         width: usize,
     },
     /// Reset the old frame, build with its retained registry, then deliver the typed receipt.
-    #[expect(clippy::type_complexity, reason = "The one-shot owner callback stays beside its sole action.")]
-    PresentTranscript(Box<dyn FnOnce(&mut Registry) -> (TranscriptPresentation, LocalReply) + Send>),
+    #[expect(
+        clippy::type_complexity,
+        reason = "The one-shot owner callback stays beside its sole action."
+    )]
+    PresentTranscript(
+        Box<dyn FnOnce(&mut Registry) -> (TranscriptPresentation, LocalReply) + Send>,
+    ),
     /// Change only the core historical-frame input/admission mode.
     SetReadOnly(bool),
     /// Deliver owner input synchronously after preceding core operations.
@@ -862,49 +900,76 @@ pub struct Cx<'a, 'core, M> {
 }
 impl Outbox {
     /// A handled key must stop at this recipient.
-    pub fn consumed(&self) -> bool { self.consumed }
+    pub fn consumed(&self) -> bool {
+        self.consumed
+    }
 }
 impl<M: Send + 'static> Cx<'_, '_, M> {
     /// Schedule a typed completion, fenced by slot and engine epoch.
     pub fn spawn<F, Fut>(&mut self, lane: Lane, work: F)
-    where F: FnOnce(Arc<Engine>) -> Fut + Send + 'static,
-          Fut: Future<Output = M> + Send + 'static,
+    where
+        F: FnOnce(Arc<Engine>) -> Fut + Send + 'static,
+        Fut: Future<Output = M> + Send + 'static,
     {
         let (to, engine_epoch) = (self.token, self.epoch);
         self.out.effects.push(Effect {
             #[cfg(test)]
             request: None,
-            lane, work: Box::new(move |engine| Box::pin(async move {
-                LocalReply { to, engine_epoch, body: Box::new(work(engine).await) }
-            }))
+            lane,
+            work: Box::new(move |engine| {
+                Box::pin(async move {
+                    LocalReply {
+                        to,
+                        engine_epoch,
+                        body: Box::new(work(engine).await),
+                    }
+                })
+            }),
         });
     }
     /// Carry an owner-typed request into its effect; tests can inspect the same value.
     pub fn spawn_request<R, F, Fut>(&mut self, lane: Lane, request: R, work: F)
-    where R: Clone + Send + 'static,
-          F: FnOnce(Arc<Engine>, R) -> Fut + Send + 'static,
-          Fut: Future<Output = M> + Send + 'static,
+    where
+        R: Clone + Send + 'static,
+        F: FnOnce(Arc<Engine>, R) -> Fut + Send + 'static,
+        Fut: Future<Output = M> + Send + 'static,
     {
         #[cfg(test)]
         let observed = request.clone();
         self.spawn(lane, move |engine| work(engine, request));
         #[cfg(test)]
-        { self.out.effects.last_mut().unwrap().request = Some(Box::new(observed)); }
+        {
+            self.out.effects.last_mut().unwrap().request = Some(Box::new(observed));
+        }
     }
     /// Stop propagation of this key/paste/submit.
-    pub fn consume_key(&mut self) { self.out.consumed = true; }
+    pub fn consume_key(&mut self) {
+        self.out.consumed = true;
+    }
     /// Exclusively focus this component at an existing input boundary.
-    pub fn focus(&mut self, class: FocusClass) { self.out.focus = Some((self.token, Some(class))); }
+    pub fn focus(&mut self, class: FocusClass) {
+        self.out.focus = Some((self.token, Some(class)));
+    }
     /// Release this component's focus without discarding its cache.
-    pub fn close(&mut self) { self.out.focus = Some((self.token, None)); }
+    pub fn close(&mut self) {
+        self.out.focus = Some((self.token, None));
+    }
     /// Queue a core-only operation.
-    pub fn core(&mut self, action: CoreAction) { self.out.actions.push(action); }
+    pub fn core(&mut self, action: CoreAction) {
+        self.out.actions.push(action);
+    }
     /// Keep transcript interjection ordering under core control.
-    pub fn interject(&mut self, text: String) { self.core(CoreAction::Interject(text)); }
+    pub fn interject(&mut self, text: String) {
+        self.core(CoreAction::Interject(text));
+    }
     /// Retain generic-error side effects instead of isolating requests silently.
-    pub fn error(&mut self, text: String) { self.core(CoreAction::Error(text)); }
+    pub fn error(&mut self, text: String) {
+        self.core(CoreAction::Error(text));
+    }
     /// Format against pre-event state before mutating component state.
-    pub fn plain(&mut self, text: Plain) { self.out.plain.push(text); }
+    pub fn plain(&mut self, text: Plain) {
+        self.out.plain.push(text);
+    }
 
     // Step-11 group t1 Cx helpers: add below, in this block only.
 
@@ -913,44 +978,66 @@ impl<M: Send + 'static> Cx<'_, '_, M> {
     // Step-11 group t3 Cx helpers: add below, in this block only.
     /// Project through the same registry/history helper as ordinary core reloads.
     pub fn present_transcript<F>(&mut self, build: F)
-    where F: FnOnce(&mut Registry) -> (TranscriptPresentation, M) + Send + 'static,
+    where
+        F: FnOnce(&mut Registry) -> (TranscriptPresentation, M) + Send + 'static,
     {
         let (to, engine_epoch) = (self.token, self.epoch);
         self.core(CoreAction::PresentTranscript(Box::new(move |registry| {
             let (presentation, message) = build(registry);
-            (presentation, LocalReply { to, engine_epoch, body: Box::new(message) })
+            (
+                presentation,
+                LocalReply {
+                    to,
+                    engine_epoch,
+                    body: Box::new(message),
+                },
+            )
         })));
     }
     /// Continue after queued core mutations, retaining the slot/engine fence.
     pub fn post(&mut self, message: M) {
         self.core(CoreAction::Post(LocalReply {
-            to: self.token, engine_epoch: self.epoch, body: Box::new(message),
+            to: self.token,
+            engine_epoch: self.epoch,
+            body: Box::new(message),
         }));
     }
     /// Send a typed message to another registered owner without exposing mutable peers.
     pub fn send_to<C: Component>(&mut self, message: C::Msg) {
         self.core(CoreAction::PostTo(AddressedMessage {
-            owner: std::any::TypeId::of::<C>(), engine_epoch: self.epoch, body: Box::new(message),
+            owner: std::any::TypeId::of::<C>(),
+            engine_epoch: self.epoch,
+            body: Box::new(message),
         }));
     }
     /// Keep an error inline after the core's existing generic failure transitions.
-    pub fn claim_error(&mut self) { self.out.error_claimed = true; }
+    pub fn claim_error(&mut self) {
+        self.out.error_claimed = true;
+    }
     /// Own this event's plain output without bypassing core admission/bookkeeping.
-    pub fn claim_plain(&mut self) { self.out.plain_claimed = true; }
+    pub fn claim_plain(&mut self) {
+        self.out.plain_claimed = true;
+    }
     /// Run owner work after core adopts a session, sharing any creation in flight.
     pub fn ensure_session<F, Fut, E>(&mut self, work: F, on_fail: E)
-    where F: FnOnce(Arc<Engine>, SessionId) -> Fut + Send + 'static,
-          Fut: Future<Output = M> + Send + 'static,
-          E: FnOnce(String) -> M + Send + 'static,
+    where
+        F: FnOnce(Arc<Engine>, SessionId) -> Fut + Send + 'static,
+        Fut: Future<Output = M> + Send + 'static,
+        E: FnOnce(String) -> M + Send + 'static,
     {
-        self.ensure_session_request((), move |engine, session, ()| work(engine, session), on_fail);
+        self.ensure_session_request(
+            (),
+            move |engine, session, ()| work(engine, session),
+            on_fail,
+        );
     }
     /// Carry the owner's typed request on the effect released after session adoption.
     pub fn ensure_session_request<R, F, Fut, E>(&mut self, request: R, work: F, on_fail: E)
-    where R: Clone + Send + 'static,
-          F: FnOnce(Arc<Engine>, SessionId, R) -> Fut + Send + 'static,
-          Fut: Future<Output = M> + Send + 'static,
-          E: FnOnce(String) -> M + Send + 'static,
+    where
+        R: Clone + Send + 'static,
+        F: FnOnce(Arc<Engine>, SessionId, R) -> Fut + Send + 'static,
+        Fut: Future<Output = M> + Send + 'static,
+        E: FnOnce(String) -> M + Send + 'static,
     {
         let (to, engine_epoch) = (self.token, self.epoch);
         self.core(CoreAction::EnsureSession(SessionContinuation {
@@ -961,12 +1048,22 @@ impl<M: Send + 'static> Cx<'_, '_, M> {
                     lane: Lane::Concurrent,
                     #[cfg(test)]
                     request: Some(Box::new(observed)),
-                    work: Box::new(move |engine| Box::pin(async move {
-                        LocalReply { to, engine_epoch, body: Box::new(work(engine, session, request).await) }
-                    })),
+                    work: Box::new(move |engine| {
+                        Box::pin(async move {
+                            LocalReply {
+                                to,
+                                engine_epoch,
+                                body: Box::new(work(engine, session, request).await),
+                            }
+                        })
+                    }),
                 }
             }),
-            fail: Box::new(move |error| LocalReply { to, engine_epoch, body: Box::new(on_fail(error)) }),
+            fail: Box::new(move |error| LocalReply {
+                to,
+                engine_epoch,
+                body: Box::new(on_fail(error)),
+            }),
         }));
     }
 }
@@ -984,57 +1081,114 @@ pub trait Component: Send + Sync + 'static {
     /// Return owned presentation for a fixed layout slot.
     fn view(&self, at: Surface<'_>, cx: &ViewCx<'_>) -> Option<View>;
     /// Composer-backed prompt configuration for the focused owner.
-    fn editor(&self) -> Option<Editor> { None }
+    fn editor(&self) -> Option<Editor> {
+        None
+    }
     /// Exact additional rows for an owner decoration; shared by layout and view.
-    fn entry_rows(&self, _key: &str) -> usize { 0 }
+    fn entry_rows(&self, _key: &str) -> usize {
+        0
+    }
     /// Next Unix-millisecond deadline; idle components do not wake the loop.
-    fn wake(&self) -> Option<u64> { None }
+    fn wake(&self) -> Option<u64> {
+        None
+    }
 
     // Step-11 group t1 Component methods (with defaults): add below, in this block only.
     /// Exclusively owned protocol tags; duplicate registrations are rejected.
-    fn wrapper_tags(&self) -> &'static [&'static str] { &[] }
+    fn wrapper_tags(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// Project one borrowed wrapper for accepted history and live rows alike.
-    fn wrapper(&self, _row: Wrapper<'_>) -> WrapperView { WrapperView::Fallback }
+    fn wrapper(&self, _row: Wrapper<'_>) -> WrapperView {
+        WrapperView::Fallback
+    }
 
     // Step-11 group t2 Component methods (with defaults): add below, in this block only.
     /// Total replacement height at this width; None keeps the core/raw entry.
-    fn entry_height(&self, _key: &str, _width: usize) -> Option<usize> { None }
+    fn entry_height(&self, _key: &str, _width: usize) -> Option<usize> {
+        None
+    }
     /// This owner can open a local representation of the stable entry.
-    fn entry_openable(&self, _key: &str) -> bool { false }
+    fn entry_openable(&self, _key: &str) -> bool {
+        false
+    }
     /// Keep a command routable while omitting it from help/completion.
-    fn slash_visible(&self, _name: &str) -> bool { true }
+    fn slash_visible(&self, _name: &str) -> bool {
+        true
+    }
 
     // Step-11 group t3 Component methods (with defaults): add below, in this block only.
     /// Intrinsic capture precedes exclusive focus and bound keys at this class.
-    fn captures(&self, _class: FocusClass) -> bool { false }
+    fn captures(&self, _class: FocusClass) -> bool {
+        false
+    }
     /// Request core animation frames while an owner operation remains active.
-    fn animating(&self) -> bool { false }
+    fn animating(&self) -> bool {
+        false
+    }
     /// The focused view owns a separate widget, not the composer-backed Editor.
-    fn separate_editor(&self) -> bool { false }
+    fn separate_editor(&self) -> bool {
+        false
+    }
     /// Presentation of the still-mounted shell editor.
-    fn composer_mode(&self) -> ComposerMode { ComposerMode::Default }
+    fn composer_mode(&self) -> ComposerMode {
+        ComposerMode::Default
+    }
 
     // Model-picker panels: neutral core admission and presentation queries.
     /// Hide an owner's linked session from ordinary child admission.
-    fn session_hidden(&self, _session: SessionId) -> bool { false }
+    fn session_hidden(&self, _session: SessionId) -> bool {
+        false
+    }
     /// Suppress the echoed input of an already presented turn.
-    fn turn_hidden(&self, _seq: i64) -> bool { false }
+    fn turn_hidden(&self, _seq: i64) -> bool {
+        false
+    }
     /// Override disclosure eligibility for an owned entry; None keeps core policy.
-    fn entry_toggleable(&self, _key: &str) -> Option<bool> { None }
+    fn entry_toggleable(&self, _key: &str) -> Option<bool> {
+        None
+    }
     /// Consume an owned history row, or return it unchanged for the next owner/core.
-    #[expect(clippy::result_large_err, reason = "Returning unclaimed history by value avoids a per-owner allocation.")]
-    fn history_entry(&mut self, row: agent::HistoryEntry, _opts: &markdown::Options) -> Result<Vec<crate::model::Entry>, agent::HistoryEntry> { Err(row) }
+    #[expect(
+        clippy::result_large_err,
+        reason = "Returning unclaimed history by value avoids a per-owner allocation."
+    )]
+    fn history_entry(
+        &mut self,
+        row: agent::HistoryEntry,
+        _opts: &markdown::Options,
+    ) -> Result<Vec<crate::model::Entry>, agent::HistoryEntry> {
+        Err(row)
+    }
     /// Plain projection of a canonical row; None preserves core formatting.
-    fn history_plain(&self, _row: &agent::HistoryEntry) -> Option<Vec<String>> { None }
+    fn history_plain(&self, _row: &agent::HistoryEntry) -> Option<Vec<String>> {
+        None
+    }
     /// Claim an otherwise unhandled slash word after all explicit routes.
-    fn slash_fallback(&self, _name: &str) -> bool { false }
+    fn slash_fallback(&self, _name: &str) -> bool {
+        false
+    }
 }
 
 trait ErasedComponent: Send + Sync {
     fn declaration(&self) -> Declaration;
-    fn wire(&mut self, event: &TopicEvent, core: &CoreView<'_>, token: ComponentToken, epoch: u64, out: &mut Outbox);
+    fn wire(
+        &mut self,
+        event: &TopicEvent,
+        core: &CoreView<'_>,
+        token: ComponentToken,
+        epoch: u64,
+        out: &mut Outbox,
+    );
     fn reply(&mut self, reply: LocalReply, core: &CoreView<'_>, out: &mut Outbox);
-    fn input(&mut self, input: Input<'_, ()>, core: &CoreView<'_>, token: ComponentToken, epoch: u64, out: &mut Outbox);
+    fn input(
+        &mut self,
+        input: Input<'_, ()>,
+        core: &CoreView<'_>,
+        token: ComponentToken,
+        epoch: u64,
+        out: &mut Outbox,
+    );
     fn view(&self, at: Surface<'_>, cx: &ViewCx<'_>) -> Option<View>;
     fn editor(&self) -> Option<Editor>;
     fn captures(&self, class: FocusClass) -> bool;
@@ -1051,8 +1205,15 @@ trait ErasedComponent: Send + Sync {
     fn session_hidden(&self, session: SessionId) -> bool;
     fn turn_hidden(&self, seq: i64) -> bool;
     fn entry_toggleable(&self, key: &str) -> Option<bool>;
-    #[expect(clippy::result_large_err, reason = "Erasure preserves the allocation-free owned-history handoff.")]
-    fn history_entry(&mut self, row: agent::HistoryEntry, opts: &markdown::Options) -> Result<Vec<crate::model::Entry>, agent::HistoryEntry>;
+    #[expect(
+        clippy::result_large_err,
+        reason = "Erasure preserves the allocation-free owned-history handoff."
+    )]
+    fn history_entry(
+        &mut self,
+        row: agent::HistoryEntry,
+        opts: &markdown::Options,
+    ) -> Result<Vec<crate::model::Entry>, agent::HistoryEntry>;
     fn history_plain(&self, row: &agent::HistoryEntry) -> Option<Vec<String>>;
     fn as_any(&self) -> &dyn Any;
     #[cfg(test)]
@@ -1060,43 +1221,130 @@ trait ErasedComponent: Send + Sync {
 }
 struct Mounted<C>(C);
 impl<C: Component> ErasedComponent for Mounted<C> {
-    fn declaration(&self) -> Declaration { self.0.declaration() }
-    fn wire(&mut self, event: &TopicEvent, core: &CoreView<'_>, token: ComponentToken, epoch: u64, out: &mut Outbox) {
+    fn declaration(&self) -> Declaration {
+        self.0.declaration()
+    }
+    fn wire(
+        &mut self,
+        event: &TopicEvent,
+        core: &CoreView<'_>,
+        token: ComponentToken,
+        epoch: u64,
+        out: &mut Outbox,
+    ) {
         if let Some(message) = self.0.decode(event, core) {
-            self.0.update(Input::Message(message), &mut Cx { core, token, epoch, out, message: std::marker::PhantomData });
+            self.0.update(
+                Input::Message(message),
+                &mut Cx {
+                    core,
+                    token,
+                    epoch,
+                    out,
+                    message: std::marker::PhantomData,
+                },
+            );
         }
     }
     fn reply(&mut self, reply: LocalReply, core: &CoreView<'_>, out: &mut Outbox) {
         if let Ok(message) = reply.body.downcast::<C::Msg>() {
-            self.0.update(Input::Message(*message), &mut Cx { core, token: reply.to, epoch: reply.engine_epoch, out, message: std::marker::PhantomData });
+            self.0.update(
+                Input::Message(*message),
+                &mut Cx {
+                    core,
+                    token: reply.to,
+                    epoch: reply.engine_epoch,
+                    out,
+                    message: std::marker::PhantomData,
+                },
+            );
         }
     }
-    fn input(&mut self, input: Input<'_, ()>, core: &CoreView<'_>, token: ComponentToken, epoch: u64, out: &mut Outbox) {
+    fn input(
+        &mut self,
+        input: Input<'_, ()>,
+        core: &CoreView<'_>,
+        token: ComponentToken,
+        epoch: u64,
+        out: &mut Outbox,
+    ) {
         if let Some(input) = input.without_message() {
-            self.0.update(input, &mut Cx { core, token, epoch, out, message: std::marker::PhantomData });
+            self.0.update(
+                input,
+                &mut Cx {
+                    core,
+                    token,
+                    epoch,
+                    out,
+                    message: std::marker::PhantomData,
+                },
+            );
         }
     }
-    fn view(&self, at: Surface<'_>, cx: &ViewCx<'_>) -> Option<View> { self.0.view(at, cx) }
-    fn editor(&self) -> Option<Editor> { self.0.editor() }
-    fn captures(&self, class: FocusClass) -> bool { self.0.captures(class) }
-    fn wrapper(&self, row: Wrapper<'_>) -> WrapperView { self.0.wrapper(row) }
-    fn wake(&self) -> Option<u64> { self.0.wake() }
-    fn animating(&self) -> bool { self.0.animating() }
-    fn separate_editor(&self) -> bool { self.0.separate_editor() }
-    fn composer_mode(&self) -> ComposerMode { self.0.composer_mode() }
-    fn entry_rows(&self, key: &str) -> usize { self.0.entry_rows(key) }
-    fn entry_height(&self, key: &str, width: usize) -> Option<usize> { self.0.entry_height(key, width) }
-    fn entry_openable(&self, key: &str) -> bool { self.0.entry_openable(key) }
-    fn slash_visible(&self, name: &str) -> bool { self.0.slash_visible(name) }
-    fn slash_fallback(&self, name: &str) -> bool { self.0.slash_fallback(name) }
-    fn session_hidden(&self, session: SessionId) -> bool { self.0.session_hidden(session) }
-    fn turn_hidden(&self, seq: i64) -> bool { self.0.turn_hidden(seq) }
-    fn entry_toggleable(&self, key: &str) -> Option<bool> { self.0.entry_toggleable(key) }
-    fn history_entry(&mut self, row: agent::HistoryEntry, opts: &markdown::Options) -> Result<Vec<crate::model::Entry>, agent::HistoryEntry> { self.0.history_entry(row, opts) }
-    fn history_plain(&self, row: &agent::HistoryEntry) -> Option<Vec<String>> { self.0.history_plain(row) }
-    fn as_any(&self) -> &dyn Any { &self.0 }
+    fn view(&self, at: Surface<'_>, cx: &ViewCx<'_>) -> Option<View> {
+        self.0.view(at, cx)
+    }
+    fn editor(&self) -> Option<Editor> {
+        self.0.editor()
+    }
+    fn captures(&self, class: FocusClass) -> bool {
+        self.0.captures(class)
+    }
+    fn wrapper(&self, row: Wrapper<'_>) -> WrapperView {
+        self.0.wrapper(row)
+    }
+    fn wake(&self) -> Option<u64> {
+        self.0.wake()
+    }
+    fn animating(&self) -> bool {
+        self.0.animating()
+    }
+    fn separate_editor(&self) -> bool {
+        self.0.separate_editor()
+    }
+    fn composer_mode(&self) -> ComposerMode {
+        self.0.composer_mode()
+    }
+    fn entry_rows(&self, key: &str) -> usize {
+        self.0.entry_rows(key)
+    }
+    fn entry_height(&self, key: &str, width: usize) -> Option<usize> {
+        self.0.entry_height(key, width)
+    }
+    fn entry_openable(&self, key: &str) -> bool {
+        self.0.entry_openable(key)
+    }
+    fn slash_visible(&self, name: &str) -> bool {
+        self.0.slash_visible(name)
+    }
+    fn slash_fallback(&self, name: &str) -> bool {
+        self.0.slash_fallback(name)
+    }
+    fn session_hidden(&self, session: SessionId) -> bool {
+        self.0.session_hidden(session)
+    }
+    fn turn_hidden(&self, seq: i64) -> bool {
+        self.0.turn_hidden(seq)
+    }
+    fn entry_toggleable(&self, key: &str) -> Option<bool> {
+        self.0.entry_toggleable(key)
+    }
+    fn history_entry(
+        &mut self,
+        row: agent::HistoryEntry,
+        opts: &markdown::Options,
+    ) -> Result<Vec<crate::model::Entry>, agent::HistoryEntry> {
+        self.0.history_entry(row, opts)
+    }
+    fn history_plain(&self, row: &agent::HistoryEntry) -> Option<Vec<String>> {
+        self.0.history_plain(row)
+    }
+    fn as_any(&self) -> &dyn Any {
+        &self.0
+    }
     #[cfg(test)]
-    fn as_any_mut(&mut self) -> &mut dyn Any { &mut self.0 }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        &mut self.0
+    }
 }
 
 /// Fixed generic effect envelope, never a feature-specific Command or reply.

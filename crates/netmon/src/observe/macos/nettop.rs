@@ -94,7 +94,12 @@ fn parse_row(line: &str, i: usize, o: usize, n: usize) -> Option<NettopRow> {
     parts.reverse();
     let (name, pid) = parts[0].rsplit_once('.')?;
     let num = |k: usize| parts[1 + k].trim().parse::<u64>().ok();
-    Some(NettopRow { name: name.to_owned(), pid: pid.parse().ok()?, bytes_in: num(i)?, bytes_out: num(o)? })
+    Some(NettopRow {
+        name: name.to_owned(),
+        pid: pid.parse().ok()?,
+        bytes_in: num(i)?,
+        bytes_out: num(o)?,
+    })
 }
 
 /// State shared between the source and its supervisor thread.
@@ -126,7 +131,9 @@ impl Shared {
     fn watchdog(&self) {
         let child = *self.child.lock().unwrap_or_else(|e| e.into_inner());
         let Some((pid, started)) = child else { return };
-        let cpu = proc::cpu_ns(pid as i32).map(Duration::from_nanos).unwrap_or_default();
+        let cpu = proc::cpu_ns(pid as i32)
+            .map(Duration::from_nanos)
+            .unwrap_or_default();
         if started.elapsed() > MAX_CHILD_WALL || cpu > MAX_CHILD_CPU {
             tracing::warn!(pid, ?cpu, wall = ?started.elapsed(), "netmon: nettop stuck or spinning; killing it");
             self.killed.fetch_add(1, Ordering::SeqCst);
@@ -146,7 +153,9 @@ impl NettopSource {
     fn start(&mut self) -> anyhow::Result<()> {
         let shared = Arc::new(Shared::default());
         let s = shared.clone();
-        let join = std::thread::Builder::new().name("netmon-nettop".into()).spawn(move || supervise(&s))?;
+        let join = std::thread::Builder::new()
+            .name("netmon-nettop".into())
+            .spawn(move || supervise(&s))?;
         self.run = Some((shared, join));
         Ok(())
     }
@@ -161,28 +170,48 @@ impl ProcBytesSource for NettopSource {
         if self.run.is_none() {
             self.start()?;
         }
-        let Some((shared, _)) = &self.run else { return Ok(Vec::new()) };
+        let Some((shared, _)) = &self.run else {
+            return Ok(Vec::new());
+        };
         shared.watchdog();
-        let latest = shared.latest.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let latest = shared
+            .latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let Some((ts, rows)) = latest else {
-            if let Some(e) = shared.error.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            if let Some(e) = shared
+                .error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+            {
                 anyhow::bail!("nettop: {e}");
             }
             return Ok(Vec::new());
         };
         let alive: std::collections::HashSet<u32> = rows.iter().map(|r| r.pid).collect();
         self.names.retain(|p| alive.contains(&p));
-        Ok(to_proc_bytes(ts, &rows, |pid, name| self.names.get(pid, Some(name))))
+        Ok(to_proc_bytes(ts, &rows, |pid, name| {
+            self.names.get(pid, Some(name))
+        }))
     }
 
     fn blind_spots(&self) -> Vec<String> {
         let mut v = vec![
-            "bytes per remote host (nettop counts per process; per-host bytes need a capture)".to_owned(),
-            "processes that started and exited between two nettop samples (one every ~5 s)".to_owned(),
+            "bytes per remote host (nettop counts per process; per-host bytes need a capture)"
+                .to_owned(),
+            "processes that started and exited between two nettop samples (one every ~5 s)"
+                .to_owned(),
         ];
-        let killed = self.run.as_ref().map_or(0, |(s, _)| s.killed.load(Ordering::SeqCst));
+        let killed = self
+            .run
+            .as_ref()
+            .map_or(0, |(s, _)| s.killed.load(Ordering::SeqCst));
         if killed > 0 {
-            v.push(format!("gaps while nettop was restarted ({killed} watchdog kills)"));
+            v.push(format!(
+                "gaps while nettop was restarted ({killed} watchdog kills)"
+            ));
         }
         v
     }
@@ -213,7 +242,13 @@ pub(super) fn to_proc_bytes(
     }
     let mut out: Vec<ProcBytes> = by_pid
         .into_iter()
-        .map(|(pid, (i, o, n))| ProcBytes { ts, proc_: name(pid, n), bytes_in: i, bytes_out: o, iface: None })
+        .map(|(pid, (i, o, n))| ProcBytes {
+            ts,
+            proc_: name(pid, n),
+            bytes_in: i,
+            bytes_out: o,
+            iface: None,
+        })
         .collect();
     out.sort_by_key(|p| p.proc_.pid);
     out
@@ -292,12 +327,17 @@ fn run_once(shared: &Shared) -> anyhow::Result<Vec<NettopRow>> {
         // SAFETY: zeroed siginfo is a valid out-buffer; WNOWAIT leaves the child waitable.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
         // SAFETY: waits on our own child pid.
-        let rc = unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) };
+        let rc =
+            unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) };
         if rc == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
             break;
         }
     }
-    shared.child.lock().unwrap_or_else(|e| e.into_inner()).take();
+    shared
+        .child
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
     let status = child.wait()?;
     match parser.flush().or(sample) {
         Some(s) if status.success() => Ok(s),
@@ -309,11 +349,15 @@ fn run_once(shared: &Shared) -> anyhow::Result<Vec<NettopRow>> {
 impl NettopSource {
     /// Children started so far (tests).
     pub(super) fn starts(&self) -> u32 {
-        self.run.as_ref().map_or(0, |(s, _)| s.starts.load(Ordering::SeqCst))
+        self.run
+            .as_ref()
+            .map_or(0, |(s, _)| s.starts.load(Ordering::SeqCst))
     }
 
     /// The running child's pid (tests).
     pub(super) fn child_pid(&self) -> Option<u32> {
-        self.run.as_ref().and_then(|(s, _)| s.child.lock().unwrap().map(|c| c.0))
+        self.run
+            .as_ref()
+            .and_then(|(s, _)| s.child.lock().unwrap().map(|c| c.0))
     }
 }

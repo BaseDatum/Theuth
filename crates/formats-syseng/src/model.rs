@@ -84,7 +84,10 @@ pub struct Model {
 
 impl Model {
     pub fn new(sep: &'static str) -> Self {
-        Self { sep, ..Default::default() }
+        Self {
+            sep,
+            ..Default::default()
+        }
     }
 
     /// Add an element under `parent`; a duplicate id gets a `#n` suffix.
@@ -106,13 +109,28 @@ impl Model {
         i
     }
 
-    pub fn relate(&mut self, kind: &str, source: usize, target: usize, trace: bool) -> &mut Relation {
-        self.relations.push(Relation { kind: kind.into(), source, target, id: None, label: None, trace });
+    pub fn relate(
+        &mut self,
+        kind: &str,
+        source: usize,
+        target: usize,
+        trace: bool,
+    ) -> &mut Relation {
+        self.relations.push(Relation {
+            kind: kind.into(),
+            source,
+            target,
+            id: None,
+            label: None,
+            trace,
+        });
         self.relations.last_mut().expect("just pushed")
     }
 
     pub fn roots(&self) -> Vec<usize> {
-        (0..self.elements.len()).filter(|&i| self.elements[i].parent.is_none()).collect()
+        (0..self.elements.len())
+            .filter(|&i| self.elements[i].parent.is_none())
+            .collect()
     }
 
     /// Display path: names from the root down.
@@ -121,7 +139,11 @@ impl Model {
         let mut cur = Some(i);
         while let Some(c) = cur {
             let e = &self.elements[c];
-            parts.push(if e.name.is_empty() { e.id.as_str() } else { e.name.as_str() });
+            parts.push(if e.name.is_empty() {
+                e.id.as_str()
+            } else {
+                e.name.as_str()
+            });
             cur = e.parent;
         }
         parts.reverse();
@@ -149,10 +171,14 @@ impl Model {
         if let Some(i) = (0..self.elements.len()).find(|&i| norm(&self.path(i)) == nk) {
             return Ok(i);
         }
-        let exact: Vec<usize> = (0..self.elements.len()).filter(|&i| self.elements[i].name == key).collect();
+        let exact: Vec<usize> = (0..self.elements.len())
+            .filter(|&i| self.elements[i].name == key)
+            .collect();
         let cands = if exact.is_empty() {
             let lk = key.to_lowercase();
-            (0..self.elements.len()).filter(|&i| self.elements[i].name.to_lowercase() == lk).collect()
+            (0..self.elements.len())
+                .filter(|&i| self.elements[i].name.to_lowercase() == lk)
+                .collect()
         } else {
             exact
         };
@@ -164,7 +190,9 @@ impl Model {
                     .take(8)
                     .map(|i| self.elements[i].id.clone())
                     .collect();
-                Err(formats::FmtError::Args(format!("no element {key:?}; similar ids: {sugg:?}")))
+                Err(formats::FmtError::Args(format!(
+                    "no element {key:?}; similar ids: {sugg:?}"
+                )))
             }
             1 => Ok(cands[0]),
             _ => {
@@ -208,8 +236,11 @@ impl Model {
             o.insert("layer".into(), json!(l));
         }
         if !e.attrs.is_empty() {
-            let a: Map<String, Value> =
-                e.attrs.iter().map(|(k, v)| (k.clone(), json!(cap(v, max_text.min(2000))))).collect();
+            let a: Map<String, Value> = e
+                .attrs
+                .iter()
+                .map(|(k, v)| (k.clone(), json!(cap(v, max_text.min(2000)))))
+                .collect();
             o.insert("attrs".into(), Value::Object(a));
         }
         if let Some(d) = &e.doc {
@@ -282,8 +313,16 @@ impl Model {
     }
 }
 
-pub const TRACE_HEADERS: [&str; 8] =
-    ["relation", "source_id", "source_name", "source_kind", "target_id", "target_name", "target_kind", "relation_id"];
+pub const TRACE_HEADERS: [&str; 8] = [
+    "relation",
+    "source_id",
+    "source_name",
+    "source_kind",
+    "target_id",
+    "target_name",
+    "target_kind",
+    "relation_id",
+];
 
 pub fn cap(s: &str, n: usize) -> String {
     if s.len() <= n {
@@ -320,7 +359,11 @@ pub fn overview(m: &Model, args: &Value, max_rows: usize) -> (Value, bool) {
     }
     let mut ext: Vec<(&String, &usize)> = m.external.iter().collect();
     ext.sort_by(|a, b| b.1.cmp(a.1));
-    let ext: Map<String, Value> = ext.into_iter().take(40).map(|(k, v)| (k.clone(), json!(v))).collect();
+    let ext: Map<String, Value> = ext
+        .into_iter()
+        .take(40)
+        .map(|(k, v)| (k.clone(), json!(v)))
+        .collect();
     let reqs = m.elements.iter().filter(|e| e.requirement).count();
     let mut s = json!({
         "elements": m.elements.len(),
@@ -347,20 +390,38 @@ pub fn overview(m: &Model, args: &Value, max_rows: usize) -> (Value, bool) {
 
 /// Elements matching the query filters.
 pub fn filter_elements(m: &Model, args: &Value) -> Result<Vec<usize>, formats::FmtError> {
-    let lc = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_lowercase).filter(|s| !s.is_empty());
+    let lc = |k: &str| {
+        args.get(k)
+            .and_then(Value::as_str)
+            .map(str::to_lowercase)
+            .filter(|s| !s.is_empty())
+    };
     let kind = lc("kind");
     let name = lc("name");
-    let path = args.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()).map(|s| s.replace("::", "/"));
+    let path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.replace("::", "/"));
     let layer = lc("layer");
     let text = lc("text");
-    let req_only = args.get("requirements_only").and_then(Value::as_bool).unwrap_or(false);
+    let req_only = args
+        .get("requirements_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let within = match args.get("within").and_then(Value::as_str) {
         Some(w) if !w.is_empty() => Some(m.find(w)?),
         _ => None,
     };
     let attr = args.get("attribute").and_then(Value::as_object);
-    let attr_name = attr.and_then(|a| a.get("name")).and_then(Value::as_str).map(str::to_lowercase);
-    let attr_val = attr.and_then(|a| a.get("contains")).and_then(Value::as_str).map(str::to_lowercase);
+    let attr_name = attr
+        .and_then(|a| a.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_lowercase);
+    let attr_val = attr
+        .and_then(|a| a.get("contains"))
+        .and_then(Value::as_str)
+        .map(str::to_lowercase);
     let mut out = Vec::new();
     for (i, e) in m.elements.iter().enumerate() {
         if let Some(k) = &kind {
@@ -413,7 +474,9 @@ pub fn filter_elements(m: &Model, args: &Value) -> Result<Vec<usize>, formats::F
         if attr_name.is_some() || attr_val.is_some() {
             let hit = e.attrs.iter().any(|(k, v)| {
                 attr_name.as_ref().is_none_or(|n| k.to_lowercase() == *n)
-                    && attr_val.as_ref().is_none_or(|t| v.to_lowercase().contains(t.as_str()))
+                    && attr_val
+                        .as_ref()
+                        .is_none_or(|t| v.to_lowercase().contains(t.as_str()))
             });
             if !hit {
                 continue;
@@ -446,8 +509,10 @@ pub fn element_table(m: &Model, which: &[usize]) -> (Vec<String>, Vec<Vec<String
         attr_cols.sort_by(|a, b| freq[b.as_str()].cmp(&freq[a.as_str()]).then(a.cmp(b)));
         attr_cols.truncate(40);
     }
-    let mut headers: Vec<String> =
-        ["id", "kind", "name", "path", "parent_id", "layer", "doc"].iter().map(|s| s.to_string()).collect();
+    let mut headers: Vec<String> = ["id", "kind", "name", "path", "parent_id", "layer", "doc"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     headers.extend(attr_cols.iter().cloned());
     let rows = which
         .iter()
@@ -458,7 +523,9 @@ pub fn element_table(m: &Model, which: &[usize]) -> (Vec<String>, Vec<Vec<String
                 e.kind.clone(),
                 e.name.clone(),
                 m.path(i),
-                e.parent.map(|p| m.elements[p].id.clone()).unwrap_or_default(),
+                e.parent
+                    .map(|p| m.elements[p].id.clone())
+                    .unwrap_or_default(),
                 e.layer.clone().unwrap_or_default(),
                 e.doc.clone().unwrap_or_default(),
             ];
@@ -472,11 +539,21 @@ pub fn element_table(m: &Model, which: &[usize]) -> (Vec<String>, Vec<Vec<String
 }
 
 pub fn relation_table(m: &Model, rels: &[&Relation]) -> (Vec<String>, Vec<Vec<String>>) {
-    let headers =
-        ["kind", "source_id", "source_name", "source_kind", "target_id", "target_name", "target_kind", "id", "label", "trace"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+    let headers = [
+        "kind",
+        "source_id",
+        "source_name",
+        "source_kind",
+        "target_id",
+        "target_name",
+        "target_kind",
+        "id",
+        "label",
+        "trace",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     let rows = rels
         .iter()
         .map(|r| {
@@ -501,7 +578,9 @@ pub fn relation_table(m: &Model, rels: &[&Relation]) -> (Vec<String>, Vec<Vec<St
 
 /// The whole model as JSON.
 pub fn model_json(m: &Model) -> Value {
-    let elements: Vec<Value> = (0..m.elements.len()).map(|i| m.element_json(i, usize::MAX)).collect();
+    let elements: Vec<Value> = (0..m.elements.len())
+        .map(|i| m.element_json(i, usize::MAX))
+        .collect();
     let relations: Vec<Value> = m.relations.iter().map(|r| m.relation_json(r)).collect();
     let links: Vec<Value> = m
         .links
@@ -512,8 +591,11 @@ pub fn model_json(m: &Model) -> Value {
                    "b": {"block": m.elements[l.b.block].id, "port": l.b.port}})
         })
         .collect();
-    let unresolved: Vec<Value> =
-        m.unresolved.iter().map(|u| json!({"from": u.from, "role": u.role, "reference": u.reference})).collect();
+    let unresolved: Vec<Value> = m
+        .unresolved
+        .iter()
+        .map(|u| json!({"from": u.from, "role": u.role, "reference": u.reference}))
+        .collect();
     json!({
         "meta": m.meta,
         "elements": elements,
@@ -528,7 +610,10 @@ pub fn model_json(m: &Model) -> Value {
 fn rel_key(m: &Model, r: &Relation) -> String {
     match &r.id {
         Some(id) => format!("{}|{id}", r.kind),
-        None => format!("{}|{}|{}", r.kind, m.elements[r.source].id, m.elements[r.target].id),
+        None => format!(
+            "{}|{}|{}",
+            r.kind, m.elements[r.source].id, m.elements[r.target].id
+        ),
     }
 }
 
@@ -543,7 +628,13 @@ pub struct ModelDiff {
 }
 
 pub fn diff_models(a: &Model, b: &Model) -> ModelDiff {
-    let mut d = ModelDiff { added: vec![], removed: vec![], changed: vec![], rel_added: vec![], rel_removed: vec![] };
+    let mut d = ModelDiff {
+        added: vec![],
+        removed: vec![],
+        changed: vec![],
+        rel_added: vec![],
+        rel_removed: vec![],
+    };
     for (i, e) in a.elements.iter().enumerate() {
         match b.index.get(&e.id) {
             None => d.removed.push(i),
@@ -564,7 +655,8 @@ pub fn diff_models(a: &Model, b: &Model) -> ModelDiff {
                 if e.doc != f.doc {
                     ch.push(json!({"field": "doc", "before": e.doc.as_deref().map(|s| cap(s, 300)), "after": f.doc.as_deref().map(|s| cap(s, 300))}));
                 }
-                let keys: std::collections::BTreeSet<&String> = e.attrs.keys().chain(f.attrs.keys()).collect();
+                let keys: std::collections::BTreeSet<&String> =
+                    e.attrs.keys().chain(f.attrs.keys()).collect();
                 for k in keys {
                     let (x, y) = (e.attrs.get(k), f.attrs.get(k));
                     if x != y {
@@ -584,8 +676,12 @@ pub fn diff_models(a: &Model, b: &Model) -> ModelDiff {
     }
     let ka: HashSet<String> = a.relations.iter().map(|r| rel_key(a, r)).collect();
     let kb: HashSet<String> = b.relations.iter().map(|r| rel_key(b, r)).collect();
-    d.rel_removed = (0..a.relations.len()).filter(|&i| !kb.contains(&rel_key(a, &a.relations[i]))).collect();
-    d.rel_added = (0..b.relations.len()).filter(|&i| !ka.contains(&rel_key(b, &b.relations[i]))).collect();
+    d.rel_removed = (0..a.relations.len())
+        .filter(|&i| !kb.contains(&rel_key(a, &a.relations[i])))
+        .collect();
+    d.rel_added = (0..b.relations.len())
+        .filter(|&i| !ka.contains(&rel_key(b, &b.relations[i])))
+        .collect();
     d
 }
 
@@ -613,8 +709,18 @@ pub fn diff_summary(a: &Model, b: &Model, d: &ModelDiff, max_rows: usize) -> (Va
             })
             .collect(),
     );
-    let ra = take(d.rel_added.iter().map(|&i| b.relation_json(&b.relations[i])).collect());
-    let rr = take(d.rel_removed.iter().map(|&i| a.relation_json(&a.relations[i])).collect());
+    let ra = take(
+        d.rel_added
+            .iter()
+            .map(|&i| b.relation_json(&b.relations[i]))
+            .collect(),
+    );
+    let rr = take(
+        d.rel_removed
+            .iter()
+            .map(|&i| a.relation_json(&a.relations[i]))
+            .collect(),
+    );
     let s = json!({
         "counts": {
             "elements_added": d.added.len(), "elements_removed": d.removed.len(), "elements_changed": d.changed.len(),

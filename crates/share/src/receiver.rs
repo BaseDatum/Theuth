@@ -404,7 +404,9 @@ mod tests {
 
         assert!(OwnerPress::from_rpc(&ext(None), "settings").is_err());
         assert!(OwnerPress::from_rpc(&ext(Some(guest)), "settings").is_err());
-        assert!(OwnerPress::from_rpc(&ext(Some(rpc_core::RpcPeer::internal())), "settings").is_err());
+        assert!(
+            OwnerPress::from_rpc(&ext(Some(rpc_core::RpcPeer::internal())), "settings").is_err()
+        );
         assert!(OwnerPress::from_rpc(&ext(Some(closed)), "settings").is_err());
     }
 
@@ -449,7 +451,10 @@ mod tests {
 
     #[tokio::test]
     async fn status_on_reports_only_this_engines_receiver() {
-        let dir = tempfile::Builder::new().prefix("rx-status").tempdir().unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("rx-status")
+            .tempdir()
+            .unwrap();
         let store = crate::store::Store::open(&dir.path().join("share.sqlite"))
             .await
             .unwrap();

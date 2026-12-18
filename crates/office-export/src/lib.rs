@@ -18,11 +18,19 @@ pub struct Asset<'a> {
 }
 
 /// A note or board as a Word document.
-pub fn markdown_to_docx(title: &str, markdown: &str, assets: &[Asset<'_>]) -> Result<Vec<u8>, String> {
+pub fn markdown_to_docx(
+    title: &str,
+    markdown: &str,
+    assets: &[Asset<'_>],
+) -> Result<Vec<u8>, String> {
     docx::write(title, &ir::parse(markdown), assets)
 }
 
 /// A note or board as a PowerPoint deck (one slide per `##` section).
-pub fn markdown_to_pptx(title: &str, markdown: &str, assets: &[Asset<'_>]) -> Result<Vec<u8>, String> {
+pub fn markdown_to_pptx(
+    title: &str,
+    markdown: &str,
+    assets: &[Asset<'_>],
+) -> Result<Vec<u8>, String> {
     pptx::write(title, &ir::parse(markdown), assets)
 }

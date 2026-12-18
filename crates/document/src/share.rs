@@ -114,9 +114,8 @@ impl DocumentActor {
                     if cached_home.is_none() {
                         homes_read.push((id.clone(), meta.home.clone()));
                     }
-                    let eligible = all
-                        || serves
-                        || meta.home.as_ref().is_some_and(|h| me.as_ref() == Some(h));
+                    let eligible =
+                        all || serves || meta.home.as_ref().is_some_and(|h| me.as_ref() == Some(h));
                     if eligible && reseal_links(&vault_bg, &mut meta.links) {
                         to_write.push(meta);
                     }

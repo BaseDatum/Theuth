@@ -1,7 +1,7 @@
 //! Document actor lookup, hub refusals and guest membership admission for RPC calls.
 
 use crate as document;
-use std::fmt::Display;
+use base64::Engine as _;
 use jsonrpsee::Extensions;
 use jsonrpsee::core::RpcResult;
 use jsonrpsee::types::ErrorObjectOwned;
@@ -9,8 +9,8 @@ use kameo::actor::ActorRef;
 use kameo::error::SendError;
 use kameo::message::Message;
 use kameo::reply::Reply;
-use rpc_core::{lookup, failed, peer, NOT_RUNNING};
-use base64::Engine as _;
+use rpc_core::{NOT_RUNNING, failed, lookup, peer};
+use std::fmt::Display;
 
 /// The document principal behind a call (59 §8.3): a mode-2 guest conn is `Member{pub, device}`,
 /// everything else the owner on `device`. Returned with the peer so the caller can mark a guest

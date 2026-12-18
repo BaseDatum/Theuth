@@ -108,16 +108,14 @@ async fn read_block_ids(docs: &Docs, doc: &str, session: uuid::Uuid) -> Vec<Stri
 async fn read_markdown(docs: &Docs, doc: &str, session: uuid::Uuid) -> String {
     let out = ReadTool(docs.clone())
         .call(
-            serde_json::from_value(serde_json::json!({ "doc": doc, "format": "markdown" })).unwrap(),
+            serde_json::from_value(serde_json::json!({ "doc": doc, "format": "markdown" }))
+                .unwrap(),
             cx_for(session),
         )
         .await
         .unwrap();
     assert!(!out.is_error, "{}", out.content);
-    out.structured.unwrap()["text"]
-        .as_str()
-        .unwrap()
-        .to_owned()
+    out.structured.unwrap()["text"].as_str().unwrap().to_owned()
 }
 
 #[test]
@@ -208,7 +206,10 @@ async fn doc_list_filters_kind_project_query_limit_newest_first() {
 
     // No query required: returns all notes + boards, newest first.
     let all = ListTool(docs.clone())
-        .call(serde_json::from_value(serde_json::json!({})).unwrap(), cx_for(session))
+        .call(
+            serde_json::from_value(serde_json::json!({})).unwrap(),
+            cx_for(session),
+        )
         .await
         .unwrap();
     assert!(!all.is_error, "{}", all.content);
@@ -356,7 +357,11 @@ async fn doc_snapshots_create_read_and_restore_round_trip() {
         .await
         .unwrap();
     assert!(!ins.is_error, "{}", ins.content);
-    assert!(read_markdown(&docs, &doc_id, session).await.contains("edited addition"));
+    assert!(
+        read_markdown(&docs, &doc_id, session)
+            .await
+            .contains("edited addition")
+    );
 
     // List snapshots -> includes v1-baseline with {name, label, created, bytes}.
     let list = SnapshotsTool(docs.clone())
@@ -412,7 +417,10 @@ async fn doc_snapshots_create_read_and_restore_round_trip() {
     let rv = restored.structured.unwrap();
     assert_eq!(rv["restored"], snap_name);
     let before_restore = rv["before_restore"].as_str().unwrap().to_owned();
-    assert!(before_restore.ends_with("-before-restore"), "{before_restore}");
+    assert!(
+        before_restore.ends_with("-before-restore"),
+        "{before_restore}"
+    );
 
     let live_md = read_markdown(&docs, &doc_id, session).await;
     assert!(live_md.contains("original paragraph"), "{live_md}");
@@ -488,7 +496,11 @@ async fn doc_undo_reverts_own_edit_and_refuses_others() {
         .await
         .unwrap();
     assert!(!ins_a.is_error, "{}", ins_a.content);
-    assert!(read_markdown(&docs, &doc_id, session_a).await.contains("from session A"));
+    assert!(
+        read_markdown(&docs, &doc_id, session_a)
+            .await
+            .contains("from session A")
+    );
 
     let undo_a = UndoTool(docs.clone())
         .call(
@@ -499,7 +511,11 @@ async fn doc_undo_reverts_own_edit_and_refuses_others() {
         .unwrap();
     assert!(!undo_a.is_error, "{}", undo_a.content);
     assert_eq!(undo_a.structured.unwrap()["undone"], true);
-    assert!(!read_markdown(&docs, &doc_id, session_a).await.contains("from session A"));
+    assert!(
+        !read_markdown(&docs, &doc_id, session_a)
+            .await
+            .contains("from session A")
+    );
 
     // Second undo by session A refuses.
     let again = UndoTool(docs.clone())
@@ -548,7 +564,11 @@ async fn doc_undo_reverts_own_edit_and_refuses_others() {
         )
         .await
         .unwrap();
-    assert!(refused_a.is_error, "expected refusal: {}", refused_a.content);
+    assert!(
+        refused_a.is_error,
+        "expected refusal: {}",
+        refused_a.content
+    );
     let rv = refused_a.structured.unwrap();
     assert_eq!(rv["undone"], false);
     assert!(
@@ -793,7 +813,10 @@ async fn auto_safety_before_agent_edit_snapshot_threshold_and_pruning() {
         .filter(|s| s["label"] == "before-agent-edit")
         .count();
     let manual_count = arr.iter().filter(|s| s["label"] == "keep-me").count();
-    assert_eq!(auto_count, 1, "older before-agent-edit should be pruned: {arr:?}");
+    assert_eq!(
+        auto_count, 1,
+        "older before-agent-edit should be pruned: {arr:?}"
+    );
     assert_eq!(manual_count, 1, "manual snapshot must be kept: {arr:?}");
 
     // 2. Large doc (50 body blocks): deleting 20 blocks (40%, == 20) does NOT snapshot;
@@ -813,10 +836,7 @@ async fn auto_safety_before_agent_edit_snapshot_threshold_and_pruning() {
         )
         .await
         .unwrap();
-    let big_id = big.structured.unwrap()["doc"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let big_id = big.structured.unwrap()["doc"].as_str().unwrap().to_owned();
     let ids = read_block_ids(&docs, &big_id, session).await;
     assert_eq!(ids.len(), 50);
 
@@ -871,7 +891,11 @@ async fn auto_safety_before_agent_edit_snapshot_threshold_and_pruning() {
         .unwrap();
     let arr = snaps.structured.unwrap();
     let arr = arr.as_array().unwrap();
-    assert_eq!(arr.len(), 1, "21 of 50 blocks must trigger before-agent-edit: {arr:?}");
+    assert_eq!(
+        arr.len(),
+        1,
+        "21 of 50 blocks must trigger before-agent-edit: {arr:?}"
+    );
     assert_eq!(arr[0]["label"], "before-agent-edit");
 }
 
@@ -1070,7 +1094,10 @@ async fn restore_not_skipped_when_snapshot_matches_last_export() {
         })
         .await
         .unwrap();
-    assert!(file_echo.skipped, "Principal::File echo must remain skipped");
+    assert!(
+        file_echo.skipped,
+        "Principal::File echo must remain skipped"
+    );
 
     // Restoring v1 (`Principal::Owner`, `ImportMode::Diff`) MUST NOT be skipped!
     let outcome = actor
@@ -1226,7 +1253,11 @@ async fn doc_undo_refuses_intervening_edit_during_pending_update() {
         .unwrap()
         .to_owned();
     let doc_id = DocId::parse(&doc_id_str).unwrap();
-    assert!(read_markdown(&docs, &doc_id_str, session).await.contains("base"));
+    assert!(
+        read_markdown(&docs, &doc_id_str, session)
+            .await
+            .contains("base")
+    );
 
     // Hold `HelperEvent::Update` so `EditDone` records `pending_req = Some(req)`.
     gate.send(false).unwrap();
@@ -1342,7 +1373,11 @@ async fn doc_undo_concurrent_edit_refused_and_never_clobbered() {
         .await
         .unwrap();
     assert!(!ins_a.is_error, "{}", ins_a.content);
-    assert!(read_markdown(&docs, &doc_id_str, session_a).await.contains("from A1"));
+    assert!(
+        read_markdown(&docs, &doc_id_str, session_a)
+            .await
+            .contains("from A1")
+    );
 
     gate.send(false).unwrap();
     let ins_b = InsertTool(docs.clone())
@@ -1402,7 +1437,11 @@ async fn doc_undo_concurrent_edit_refused_and_never_clobbered() {
         .await
         .unwrap();
     assert!(!ins_a2.is_error, "{}", ins_a2.content);
-    assert!(read_markdown(&docs, &doc_id_str, session_a).await.contains("from A2"));
+    assert!(
+        read_markdown(&docs, &doc_id_str, session_a)
+            .await
+            .contains("from A2")
+    );
 
     let undo_req = actor.ask(UndoSessionEdit {
         doc: doc_id.clone(),
@@ -1448,7 +1487,11 @@ async fn doc_undo_concurrent_edit_refused_and_never_clobbered() {
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(read_markdown(&docs, &doc_id_str, session_a).await.contains("from A3"));
+    assert!(
+        read_markdown(&docs, &doc_id_str, session_a)
+            .await
+            .contains("from A3")
+    );
 
     let edit_b3 = actor.ask(Edit {
         doc: doc_id.clone(),
@@ -1467,7 +1510,10 @@ async fn doc_undo_concurrent_edit_refused_and_never_clobbered() {
     match (b3_res.is_ok(), undo_a3_res.is_ok()) {
         (true, false) => {
             assert!(md.contains("from B3"), "B3 must survive: {md}");
-            assert!(!md.contains("base"), "stale undo must not restore base: {md}");
+            assert!(
+                !md.contains("base"),
+                "stale undo must not restore base: {md}"
+            );
         }
         (false, true) => {
             assert!(md.contains("base"), "undo must restore base: {md}");

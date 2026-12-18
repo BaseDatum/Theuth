@@ -41,7 +41,13 @@ struct PNode {
 enum Item {
     Prop(PProp),
     DelProp(String),
-    Child { name: String, labels: Vec<String>, items: Vec<Item>, loc: Loc, omit: bool },
+    Child {
+        name: String,
+        labels: Vec<String>,
+        items: Vec<Item>,
+        loc: Loc,
+        omit: bool,
+    },
     DelNode(String),
 }
 
@@ -67,7 +73,11 @@ pub struct Compiled {
 
 impl Compiled {
     pub fn loc_str(&self, l: Loc) -> String {
-        let f = self.files.get(l.file as usize).map(|p| p.display().to_string()).unwrap_or_default();
+        let f = self
+            .files
+            .get(l.file as usize)
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
         format!("{f}:{}", l.line)
     }
 }
@@ -98,7 +108,11 @@ pub fn auto_include_dirs(path: &Path) -> Vec<PathBuf> {
         if dts.is_dir() {
             push(dts.clone());
             if let Ok(rd) = std::fs::read_dir(&dts) {
-                let mut subs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+                let mut subs: Vec<PathBuf> = rd
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect();
                 subs.sort();
                 subs.into_iter().for_each(&mut push);
             }
@@ -187,11 +201,17 @@ impl<'a> Parser<'a> {
     }
     fn where_(&self) -> String {
         let l = self.loc();
-        let f = self.files.get(l.file as usize).map(|p| p.display().to_string()).unwrap_or_default();
+        let f = self
+            .files
+            .get(l.file as usize)
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
         format!("{f}:{}", l.line)
     }
     fn err(&self, msg: impl std::fmt::Display) -> FmtError {
-        let near: String = String::from_utf8_lossy(&self.s[self.i..(self.i + 30).min(self.s.len())]).replace('\n', " ");
+        let near: String =
+            String::from_utf8_lossy(&self.s[self.i..(self.i + 30).min(self.s.len())])
+                .replace('\n', " ");
         FmtError::Parse(format!("{}: {msg} (near `{}`)", self.where_(), near.trim()))
     }
     fn warn(&mut self, msg: impl std::fmt::Display) {
@@ -241,7 +261,10 @@ impl<'a> Parser<'a> {
             if !self.s.get(self.i).is_some_and(|&c| is_ident_start(c)) {
                 return v;
             }
-            let n = self.s[self.i..].iter().take_while(|&&c| is_ident(c)).count();
+            let n = self.s[self.i..]
+                .iter()
+                .take_while(|&&c| is_ident(c))
+                .count();
             if self.s.get(self.i + n) == Some(&b':') {
                 v.push(String::from_utf8_lossy(&self.s[st..st + n]).into_owned());
                 self.i += n + 1;
@@ -321,18 +344,22 @@ impl<'a> Parser<'a> {
                 }
             }
             Some(b'\'') => {
-                let (v, n) = dtspp::parse_char(rest).ok_or_else(|| self.err("bad character literal"))?;
+                let (v, n) =
+                    dtspp::parse_char(rest).ok_or_else(|| self.err("bad character literal"))?;
                 self.i += n;
                 Ok(v)
             }
             Some(c) if c.is_ascii_digit() => {
-                let (v, n) = dtspp::parse_int(rest).ok_or_else(|| self.err("bad integer literal"))?;
+                let (v, n) =
+                    dtspp::parse_int(rest).ok_or_else(|| self.err("bad integer literal"))?;
                 self.i += n;
                 Ok(v)
             }
             Some(c) if is_ident_start(*c) => {
                 let name = self.take_while(is_ident);
-                self.warn(format!("undefined macro `{name}` taken as 0 (missing #include or include_dirs?)"));
+                self.warn(format!(
+                    "undefined macro `{name}` taken as 0 (missing #include or include_dirs?)"
+                ));
                 Ok(0)
             }
             _ => Err(self.err("expected an integer")),
@@ -349,7 +376,8 @@ impl<'a> Parser<'a> {
                     return Ok(out);
                 }
                 _ => {
-                    let (b, n) = dtspp::unescape_one(&self.s[self.i..]).ok_or_else(|| self.err("bad escape"))?;
+                    let (b, n) = dtspp::unescape_one(&self.s[self.i..])
+                        .ok_or_else(|| self.err("bad escape"))?;
                     out.push(b);
                     self.i += n;
                 }
@@ -379,7 +407,11 @@ impl<'a> Parser<'a> {
                 None => return Err(self.err("unterminated `<`")),
                 _ => {
                     let v = self.int_prim()?;
-                    let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+                    let mask = if bits == 64 {
+                        u64::MAX
+                    } else {
+                        (1u64 << bits) - 1
+                    };
                     let hi = if bits == 64 { 0 } else { v >> bits };
                     if hi != 0 && hi != u64::MAX >> bits {
                         self.warn(format!("value {v:#x} truncated to {bits} bits"));
@@ -445,11 +477,19 @@ impl<'a> Parser<'a> {
                         len = Some(self.int_prim()?);
                     }
                     self.expect(")")?;
-                    let here = self.files.get(self.loc().file as usize).and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_default();
+                    let here = self
+                        .files
+                        .get(self.loc().file as usize)
+                        .and_then(|p| p.parent())
+                        .map(Path::to_path_buf)
+                        .unwrap_or_default();
                     let p = here.join(&name);
-                    let data = std::fs::read(&p).map_err(|e| self.err(format!("/incbin/ {}: {e}", p.display())))?;
+                    let data = std::fs::read(&p)
+                        .map_err(|e| self.err(format!("/incbin/ {}: {e}", p.display())))?;
                     let st = (off as usize).min(data.len());
-                    let en = len.map(|l| (st + l as usize).min(data.len())).unwrap_or(data.len());
+                    let en = len
+                        .map(|l| (st + l as usize).min(data.len()))
+                        .unwrap_or(data.len());
                     pieces.push(Piece::Bytes(data[st..en].to_vec()));
                 }
                 _ => return Err(self.err("expected a property value")),
@@ -497,17 +537,33 @@ impl<'a> Parser<'a> {
                 Some(b'{') => {
                     let sub = self.body()?;
                     self.expect(";")?;
-                    items.push(Item::Child { name, labels, items: sub, loc, omit });
+                    items.push(Item::Child {
+                        name,
+                        labels,
+                        items: sub,
+                        loc,
+                        omit,
+                    });
                 }
                 Some(b'=') => {
                     self.i += 1;
                     let pieces = self.value()?;
                     self.expect(";")?;
-                    items.push(Item::Prop(PProp { name, pieces, loc, deleted: false }));
+                    items.push(Item::Prop(PProp {
+                        name,
+                        pieces,
+                        loc,
+                        deleted: false,
+                    }));
                 }
                 Some(b';') => {
                     self.i += 1;
-                    items.push(Item::Prop(PProp { name, pieces: vec![], loc, deleted: false }));
+                    items.push(Item::Prop(PProp {
+                        name,
+                        pieces: vec![],
+                        loc,
+                        deleted: false,
+                    }));
                 }
                 _ => return Err(self.err(format!("expected `{{`, `=` or `;` after `{name}`"))),
             }
@@ -533,11 +589,21 @@ fn apply(dst: &mut PNode, items: Vec<Item>) {
                     delete(c);
                 }
             }
-            Item::Child { name, labels, items, loc, omit } => {
+            Item::Child {
+                name,
+                labels,
+                items,
+                loc,
+                omit,
+            } => {
                 let idx = match dst.children.iter().position(|c| c.name == name) {
                     Some(i) => i,
                     None => {
-                        dst.children.push(PNode { name, loc, ..Default::default() });
+                        dst.children.push(PNode {
+                            name,
+                            loc,
+                            ..Default::default()
+                        });
                         dst.children.len() - 1
                     }
                 };
@@ -645,10 +711,28 @@ fn path_of(root: &PNode, at: &[usize]) -> String {
     }
 }
 
-fn parse_into(st: &mut State, pp: &Preprocessed, files: &[PathBuf], ctx: &Ctx) -> Result<(), FmtError> {
+fn parse_into(
+    st: &mut State,
+    pp: &Preprocessed,
+    files: &[PathBuf],
+    ctx: &Ctx,
+) -> Result<(), FmtError> {
     let s = pp.text.as_bytes();
-    let nl: Vec<usize> = s.iter().enumerate().filter(|(_, &c)| c == b'\n').map(|(i, _)| i).collect();
-    let mut p = Parser { s, i: 0, nl, pp, files, ctx, warnings: vec![] };
+    let nl: Vec<usize> = s
+        .iter()
+        .enumerate()
+        .filter(|(_, &c)| c == b'\n')
+        .map(|(i, _)| i)
+        .collect();
+    let mut p = Parser {
+        s,
+        i: 0,
+        nl,
+        pp,
+        files,
+        ctx,
+        warnings: vec![],
+    };
     loop {
         ctx.check_deadline()?;
         if p.peek().is_none() {
@@ -708,7 +792,11 @@ fn parse_into(st: &mut State, pp: &Preprocessed, files: &[PathBuf], ctx: &Ctx) -
                 let loc = p.loc();
                 let items = p.body()?;
                 p.expect(";")?;
-                let target = if st.plugin && r.starts_with('/') { None } else { lookup(&st.root, &r) };
+                let target = if st.plugin && r.starts_with('/') {
+                    None
+                } else {
+                    lookup(&st.root, &r)
+                };
                 match target {
                     Some(at) => {
                         let n = node_at_mut(&mut st.root, &at);
@@ -725,11 +813,21 @@ fn parse_into(st: &mut State, pp: &Preprocessed, files: &[PathBuf], ctx: &Ctx) -
                         } else {
                             ("target", vec![Piece::Phandle(r.clone())])
                         };
-                        let mut ov = PNode { name: "__overlay__".into(), labels, loc, ..Default::default() };
+                        let mut ov = PNode {
+                            name: "__overlay__".into(),
+                            labels,
+                            loc,
+                            ..Default::default()
+                        };
                         apply(&mut ov, items);
                         st.root.children.push(PNode {
                             name: name.clone(),
-                            props: vec![PProp { name: tprop.into(), pieces: bytes, loc, deleted: false }],
+                            props: vec![PProp {
+                                name: tprop.into(),
+                                pieces: bytes,
+                                loc,
+                                deleted: false,
+                            }],
                             children: vec![ov],
                             loc,
                             ..Default::default()
@@ -841,7 +939,9 @@ fn resolve(mut st: State, symbols: bool, ctx: &Ctx) -> Result<Compiled, FmtError
                         let offset = bytes.len();
                         match lookup(&st.root, r) {
                             Some(t) => {
-                                let ph = match explicit_phandle(node_at(&st.root, &t)).or_else(|| assigned.get(&t).copied()) {
+                                let ph = match explicit_phandle(node_at(&st.root, &t))
+                                    .or_else(|| assigned.get(&t).copied())
+                                {
                                     Some(v) => v,
                                     None => {
                                         while used.contains(&next) {
@@ -855,15 +955,30 @@ fn resolve(mut st: State, symbols: bool, ctx: &Ctx) -> Result<Compiled, FmtError
                                 };
                                 bytes.extend_from_slice(&ph.to_be_bytes());
                                 if st.plugin {
-                                    fixups.push(Fixup { node: at.clone(), prop: p.name.clone(), offset, target: r.clone(), local: true });
+                                    fixups.push(Fixup {
+                                        node: at.clone(),
+                                        prop: p.name.clone(),
+                                        offset,
+                                        target: r.clone(),
+                                        local: true,
+                                    });
                                 }
                             }
                             None => {
                                 bytes.extend_from_slice(&u32::MAX.to_be_bytes());
                                 if st.plugin {
-                                    fixups.push(Fixup { node: at.clone(), prop: p.name.clone(), offset, target: r.clone(), local: false });
+                                    fixups.push(Fixup {
+                                        node: at.clone(),
+                                        prop: p.name.clone(),
+                                        offset,
+                                        target: r.clone(),
+                                        local: false,
+                                    });
                                 } else {
-                                    unresolved.push((r.clone(), format!("{}:{}", path_of(&st.root, at), p.name)));
+                                    unresolved.push((
+                                        r.clone(),
+                                        format!("{}:{}", path_of(&st.root, at), p.name),
+                                    ));
                                 }
                             }
                         }
@@ -874,7 +989,8 @@ fn resolve(mut st: State, symbols: bool, ctx: &Ctx) -> Result<Compiled, FmtError
                             bytes.push(0);
                         }
                         None => {
-                            unresolved.push((r.clone(), format!("{}:{}", path_of(&st.root, at), p.name)));
+                            unresolved
+                                .push((r.clone(), format!("{}:{}", path_of(&st.root, at), p.name)));
                             bytes.push(0);
                         }
                     },
@@ -884,7 +1000,9 @@ fn resolve(mut st: State, symbols: bool, ctx: &Ctx) -> Result<Compiled, FmtError
         }
     }
     for (r, at) in &unresolved {
-        warnings.push(format!("reference &{r} (in {at}) does not resolve to any label or path"));
+        warnings.push(format!(
+            "reference &{r} (in {at}) does not resolve to any label or path"
+        ));
     }
     // Build the output tree.
     let labels_of = |root: &PNode| {
@@ -924,13 +1042,24 @@ fn resolve(mut st: State, symbols: bool, ctx: &Ctx) -> Result<Compiled, FmtError
         }
     }
     let new_set: HashSet<Vec<usize>> = new_phandle_nodes.into_iter().collect();
-    fn build(n: &PNode, at: &mut Vec<usize>, values: &HashMap<(Vec<usize>, usize), Vec<u8>>, assigned: &HashMap<Vec<usize>, u32>, new_set: &HashSet<Vec<usize>>) -> Node {
+    fn build(
+        n: &PNode,
+        at: &mut Vec<usize>,
+        values: &HashMap<(Vec<usize>, usize), Vec<u8>>,
+        assigned: &HashMap<Vec<usize>, u32>,
+        new_set: &HashSet<Vec<usize>>,
+    ) -> Node {
         let mut props: Vec<(String, Vec<u8>)> = n
             .props
             .iter()
             .enumerate()
             .filter(|(_, p)| !p.deleted)
-            .map(|(i, p)| (p.name.clone(), values.get(&(at.clone(), i)).cloned().unwrap_or_default()))
+            .map(|(i, p)| {
+                (
+                    p.name.clone(),
+                    values.get(&(at.clone(), i)).cloned().unwrap_or_default(),
+                )
+            })
             .collect();
         if new_set.contains(at) && !props.iter().any(|(k, _)| k == "phandle") {
             props.push(("phandle".into(), assigned[at].to_be_bytes().to_vec()));
@@ -941,7 +1070,11 @@ fn resolve(mut st: State, symbols: bool, ctx: &Ctx) -> Result<Compiled, FmtError
             children.push(build(c, at, values, assigned, new_set));
             at.pop();
         }
-        Node { name: n.name.clone(), props, children }
+        Node {
+            name: n.name.clone(),
+            props,
+            children,
+        }
     }
     let mut root = build(&st.root, &mut vec![], &values, &assigned, &new_set);
     root.name = String::new();
@@ -976,7 +1109,11 @@ fn resolve(mut st: State, symbols: bool, ctx: &Ctx) -> Result<Compiled, FmtError
         }
     }
     if fixups.iter().any(|f| f.local) {
-        let mut lf = Node { name: "__local_fixups__".into(), props: vec![], children: vec![] };
+        let mut lf = Node {
+            name: "__local_fixups__".into(),
+            props: vec![],
+            children: vec![],
+        };
         for f in fixups.iter().filter(|f| f.local) {
             let mut cur = &mut lf;
             let mut n = &st.root;
@@ -993,7 +1130,14 @@ fn resolve(mut st: State, symbols: bool, ctx: &Ctx) -> Result<Compiled, FmtError
         root.children.retain(|c| c.name != "__local_fixups__");
         root.children.push(lf);
     }
-    let fdt = Fdt { version: 17, last_comp_version: 16, boot_cpuid: 0, total_size: 0, reserved: st.reserved, root };
+    let fdt = Fdt {
+        version: 17,
+        last_comp_version: 16,
+        boot_cpuid: 0,
+        total_size: 0,
+        reserved: st.reserved,
+        root,
+    };
     Ok(Compiled {
         fdt,
         plugin: st.plugin,
@@ -1014,7 +1158,11 @@ fn upsert_child<'n>(n: &'n mut Node, name: &str) -> &'n mut Node {
     let i = match n.children.iter().position(|c| c.name == name) {
         Some(i) => i,
         None => {
-            n.children.push(Node { name: name.into(), props: vec![], children: vec![] });
+            n.children.push(Node {
+                name: name.into(),
+                props: vec![],
+                children: vec![],
+            });
             n.children.len() - 1
         }
     };
@@ -1024,11 +1172,27 @@ fn upsert_child<'n>(n: &'n mut Node, name: &str) -> &'n mut Node {
 /// Parse a standalone DTS property value (`"okay"`, `<0x1 0x2>`, `[01 02]`, `"a", "b"`) to bytes.
 /// References are not allowed (they need a tree).
 pub fn parse_value(text: &str, ctx: &Ctx) -> Result<Vec<u8>, FmtError> {
-    let pp = Preprocessed { text: text.to_string(), lines: vec![], files: vec![], includes: vec![], warnings: vec![], macro_count: 0 };
-    let mut p = Parser { s: pp.text.as_bytes(), i: 0, nl: vec![], pp: &pp, files: &[], ctx, warnings: vec![] };
+    let pp = Preprocessed {
+        text: text.to_string(),
+        lines: vec![],
+        files: vec![],
+        includes: vec![],
+        warnings: vec![],
+        macro_count: 0,
+    };
+    let mut p = Parser {
+        s: pp.text.as_bytes(),
+        i: 0,
+        nl: vec![],
+        pp: &pp,
+        files: &[],
+        ctx,
+        warnings: vec![],
+    };
     let pieces = p.value()?;
     p.ws();
-    if p.i < p.s.len() && !(p.s[p.i] == b';' && p.s[p.i + 1..].iter().all(u8::is_ascii_whitespace)) {
+    if p.i < p.s.len() && !(p.s[p.i] == b';' && p.s[p.i + 1..].iter().all(u8::is_ascii_whitespace))
+    {
         return Err(p.err("trailing text after value"));
     }
     if let Some(w) = p.warnings.first() {
@@ -1039,7 +1203,9 @@ pub fn parse_value(text: &str, ctx: &Ctx) -> Result<Vec<u8>, FmtError> {
         match pc {
             Piece::Bytes(b) => out.extend(b),
             Piece::Phandle(r) | Piece::PathRef(r) => {
-                return Err(FmtError::Args(format!("`&{r}`: references need a source tree; edit the .dts instead")));
+                return Err(FmtError::Args(format!(
+                    "`&{r}`: references need a source tree; edit the .dts instead"
+                )));
             }
         }
     }
@@ -1068,7 +1234,11 @@ pub fn options(args: &Value) -> Result<Options, FmtError> {
             Some(Value::String(s)) => Ok(vec![PathBuf::from(s)]),
             Some(Value::Array(a)) => a
                 .iter()
-                .map(|v| v.as_str().map(PathBuf::from).ok_or_else(|| FmtError::Args(format!("`{k}` entries must be strings"))))
+                .map(|v| {
+                    v.as_str()
+                        .map(PathBuf::from)
+                        .ok_or_else(|| FmtError::Args(format!("`{k}` entries must be strings")))
+                })
                 .collect(),
             Some(_) => Err(FmtError::Args(format!("`{k}` must be a list of paths"))),
         }
@@ -1077,16 +1247,43 @@ pub fn options(args: &Value) -> Result<Options, FmtError> {
         None | Some(Value::Null) => vec![],
         Some(Value::Object(m)) => m
             .iter()
-            .map(|(k, v)| (k.clone(), v.as_str().map(str::to_string).unwrap_or_else(|| if v.is_null() { "1".into() } else { v.to_string() })))
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    v.as_str().map(str::to_string).unwrap_or_else(|| {
+                        if v.is_null() {
+                            "1".into()
+                        } else {
+                            v.to_string()
+                        }
+                    }),
+                )
+            })
             .collect(),
         Some(Value::Array(a)) => a
             .iter()
             .filter_map(Value::as_str)
-            .map(|s| s.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())).unwrap_or((s.to_string(), "1".into())))
+            .map(|s| {
+                s.split_once('=')
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .unwrap_or((s.to_string(), "1".into()))
+            })
             .collect(),
-        Some(_) => return Err(FmtError::Args("`defines` is an object NAME -> value or a list of \"NAME=value\"".into())),
+        Some(_) => {
+            return Err(FmtError::Args(
+                "`defines` is an object NAME -> value or a list of \"NAME=value\"".into(),
+            ))
+        }
     };
-    Ok(Options { include_dirs: paths("include_dirs")?, defines, overlays: paths("overlays")?, symbols: args.get("symbols").and_then(Value::as_bool).unwrap_or(false) })
+    Ok(Options {
+        include_dirs: paths("include_dirs")?,
+        defines,
+        overlays: paths("overlays")?,
+        symbols: args
+            .get("symbols")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
 }
 
 fn source_schema() -> serde_json::Map<String, Value> {
@@ -1118,7 +1315,10 @@ fn labels_by_path(c: &Compiled) -> HashMap<String, Vec<String>> {
 
 fn rel(c: &Compiled, p: &Path) -> String {
     let base = c.files.first().and_then(|f| f.parent());
-    base.and_then(|b| p.strip_prefix(b).ok()).unwrap_or(p).display().to_string()
+    base.and_then(|b| p.strip_prefix(b).ok())
+        .unwrap_or(p)
+        .display()
+        .to_string()
 }
 
 fn inspect(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -1147,15 +1347,27 @@ fn inspect(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     });
     s["plugin"] = json!(c.plugin);
     if !c.fragments.is_empty() {
-        s["fragments"] = json!(c.fragments.iter().map(|(f, t)| json!({"fragment": f, "target": format!("&{t}")})).collect::<Vec<_>>());
+        s["fragments"] = json!(c
+            .fragments
+            .iter()
+            .map(|(f, t)| json!({"fragment": f, "target": format!("&{t}")}))
+            .collect::<Vec<_>>());
     }
     s["label_count"] = json!(c.labels.len());
     s["labels"] = json!(labels);
-    s["unresolved_references"] = json!(c.unresolved.iter().map(|(r, at)| json!({"ref": format!("&{r}"), "used_in": at})).collect::<Vec<_>>());
+    s["unresolved_references"] = json!(c
+        .unresolved
+        .iter()
+        .map(|(r, at)| json!({"ref": format!("&{r}"), "used_in": at}))
+        .collect::<Vec<_>>());
     s["warnings"] = json!(c.warnings.iter().take(50).collect::<Vec<_>>());
     s["warning_count"] = json!(c.warnings.len());
     s["dtb_size"] = json!(dtb::serialize(&c.fdt).len());
-    Ok(OpResult { summary: s, outputs: vec![], truncated: truncated || c.labels.len() > ctx.max_rows })
+    Ok(OpResult {
+        summary: s,
+        outputs: vec![],
+        truncated: truncated || c.labels.len() > ctx.max_rows,
+    })
 }
 
 fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
@@ -1185,25 +1397,53 @@ fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, F
         }
         "csv" => {
             let mut rows = Vec::new();
-            dtb::walk(&c.fdt.root, "/", (2, 1), &mut |n, p, _, _| {
-                for (k, v) in &n.props {
-                    let at = c.prop_locs.get(&(p.to_string(), k.clone())).map(|l| c.loc_str(*l)).unwrap_or_default();
-                    rows.push(vec![p.to_string(), k.clone(), dtb::value_dts(v), at]);
-                }
-            }, 0);
+            dtb::walk(
+                &c.fdt.root,
+                "/",
+                (2, 1),
+                &mut |n, p, _, _| {
+                    for (k, v) in &n.props {
+                        let at = c
+                            .prop_locs
+                            .get(&(p.to_string(), k.clone()))
+                            .map(|l| c.loc_str(*l))
+                            .unwrap_or_default();
+                        rows.push(vec![p.to_string(), k.clone(), dtb::value_dts(v), at]);
+                    }
+                },
+                0,
+            );
             let out = ctx.out_path(&stem, "csv");
             let n = rows.len();
-            formats::table::write_csv(&["path".into(), "property".into(), "value".into(), "source".into()], &rows, &out)?;
-            Ok(OpResult { summary: json!({"written": out.display().to_string(), "rows": n}), outputs: vec![Output::file(out)], truncated: false })
+            formats::table::write_csv(
+                &[
+                    "path".into(),
+                    "property".into(),
+                    "value".into(),
+                    "source".into(),
+                ],
+                &rows,
+                &out,
+            )?;
+            Ok(OpResult {
+                summary: json!({"written": out.display().to_string(), "rows": n}),
+                outputs: vec![Output::file(out)],
+                truncated: false,
+            })
         }
-        other => Err(FmtError::Unsupported(format!("convert DTS to `{other}`; use dtb, dts or csv"))),
+        other => Err(FmtError::Unsupported(format!(
+            "convert DTS to `{other}`; use dtb, dts or csv"
+        ))),
     }
 }
 
 /// Exact path of a node given a path (unit address optional), alias or `&label`.
 fn target_ref(c: &Compiled, p: &str) -> Result<(String, String), FmtError> {
     if let Some(l) = p.strip_prefix('&') {
-        let path = c.labels.get(l).ok_or_else(|| FmtError::Args(format!("no label `{l}`")))?;
+        let path = c
+            .labels
+            .get(l)
+            .ok_or_else(|| FmtError::Args(format!("no label `{l}`")))?;
         return Ok((p.to_string(), path.clone()));
     }
     let abs = if p.starts_with('/') {
@@ -1218,7 +1458,8 @@ fn target_ref(c: &Compiled, p: &str) -> Result<(String, String), FmtError> {
             .map(|(_, v)| dtb::split_strings(v).into_iter().next().unwrap_or_default())
             .ok_or_else(|| FmtError::Args(format!("`{p}` is not a path, alias or &label")))?
     };
-    let exact = dtb::find_path(&c.fdt.root, &abs).ok_or_else(|| FmtError::Args(format!("no node {abs}")))?;
+    let exact = dtb::find_path(&c.fdt.root, &abs)
+        .ok_or_else(|| FmtError::Args(format!("no node {abs}")))?;
     Ok((format!("&{{{exact}}}"), exact))
 }
 
@@ -1229,7 +1470,11 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     // Overlays target nodes of a base tree that isn't here: emit references unchecked.
     let resolve = |p: &str| -> Result<(String, String), FmtError> {
         if c.plugin {
-            Ok(if p.starts_with('&') { (p.to_string(), p.to_string()) } else { (format!("&{{{p}}}"), p.to_string()) })
+            Ok(if p.starts_with('&') {
+                (p.to_string(), p.to_string())
+            } else {
+                (format!("&{{{p}}}"), p.to_string())
+            })
         } else {
             target_ref(&c, p)
         }
@@ -1241,9 +1486,15 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     };
     let mut new_nodes: Vec<String> = Vec::new();
     for p in &e.add_node {
-        let (parent, name) = p.rsplit_once('/').ok_or_else(|| FmtError::Args(format!("`add_node` needs an absolute path, got {p}")))?;
+        let (parent, name) = p
+            .rsplit_once('/')
+            .ok_or_else(|| FmtError::Args(format!("`add_node` needs an absolute path, got {p}")))?;
         let (r, abs) = resolve(if parent.is_empty() { "/" } else { parent })?;
-        if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b",._+-@".contains(&b)) || name.is_empty() {
+        if !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b",._+-@".contains(&b))
+            || name.is_empty()
+        {
             return Err(FmtError::Args(format!("bad node name `{name}`")));
         }
         new_nodes.push(dtb::child_path(&abs, name));
@@ -1258,15 +1509,30 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let mut planned = Vec::new();
     for (p, k, v) in &e.set {
         let (r, abs) = node_ref(p)?;
-        if !k.bytes().all(|b| b.is_ascii_alphanumeric() || b",._+*#?@-".contains(&b)) || k.is_empty() {
+        if !k
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b",._+*#?@-".contains(&b))
+            || k.is_empty()
+        {
             return Err(FmtError::Args(format!("bad property name `{k}`")));
         }
-        push(r, if v.is_empty() { format!("\t{k};") } else { format!("\t{k} = {v};") });
+        push(
+            r,
+            if v.is_empty() {
+                format!("\t{k};")
+            } else {
+                format!("\t{k} = {v};")
+            },
+        );
         planned.push((abs, k.clone()));
     }
     for (p, k) in &e.delete_property {
         let (r, abs) = node_ref(p)?;
-        if !c.plugin && dtb::find_path(&c.fdt.root, &abs).and_then(|x| dtb::prop_of(&c.fdt.root, &x, k)).is_none() {
+        if !c.plugin
+            && dtb::find_path(&c.fdt.root, &abs)
+                .and_then(|x| dtb::prop_of(&c.fdt.root, &x, k))
+                .is_none()
+        {
             return Err(FmtError::Args(format!("{abs} has no property `{k}`")));
         }
         push(r, format!("\t/delete-property/ {k};"));
@@ -1288,12 +1554,19 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let scratch = ctx.out_path("edit-check", &crate::lower_ext(path));
     std::fs::write(&scratch, &text)?;
     // Includes resolve as they would next to the original.
-    opts.include_dirs = path.parent().map(Path::to_path_buf).into_iter().chain(c.include_dirs.iter().cloned()).collect();
+    opts.include_dirs = path
+        .parent()
+        .map(Path::to_path_buf)
+        .into_iter()
+        .chain(c.include_dirs.iter().cloned())
+        .collect();
     let check = compile(ctx, &scratch, &opts);
     let _ = std::fs::remove_file(&scratch);
     let check = check.map_err(|e| FmtError::Args(format!("edit would not compile: {e}")))?;
     if let Some((r, at)) = check.unresolved.iter().find(|u| !c.unresolved.contains(u)) {
-        return Err(FmtError::Args(format!("edit references &{r} (in {at}), which resolves to no label or path")));
+        return Err(FmtError::Args(format!(
+            "edit references &{r} (in {at}), which resolves to no label or path"
+        )));
     }
     std::fs::write(&out, &text)?;
     let after: Vec<Value> = planned
@@ -1327,7 +1600,9 @@ impl Format for DtsFormat {
         let ext = crate::lower_ext(path);
         if t.contains("/dts-v1/") {
             95
-        } else if matches!(ext.as_str(), "dts" | "dtsi" | "dtso") && (t.contains('{') || t.contains("#include")) {
+        } else if matches!(ext.as_str(), "dts" | "dtsi" | "dtso")
+            && (t.contains('{') || t.contains("#include"))
+        {
             70
         } else {
             0
@@ -1335,22 +1610,28 @@ impl Format for DtsFormat {
     }
     fn args_schema(&self, op: Op) -> Value {
         let mut s = match op {
-            Op::Inspect => json!({"type": "object", "description": "Preprocess and compile the source: tree overview, includes, labels, overlay fragments, warnings", "properties": {
-                "max_depth": {"type": "integer", "default": 8, "description": "Deepest node level listed in `tree`"}
-            }}),
-            Op::Query => json!({"type": "object", "description": "Nodes matching every given filter, with decoded properties, labels and the file:line each property was set at", "properties": {
-                "path": {"type": "string", "description": "Absolute node path (\"/soc/serial@9000000\"; the @unit may be omitted), an alias (\"serial0\") or a label (\"&uart0\")"},
-                "label": {"type": "string", "description": "Node with this label (\"uart0\")"},
-                "recursive": {"type": "boolean", "default": false, "description": "With `path`: include every descendant"},
-                "compatible": {"type": "string", "description": "Nodes whose compatible list contains this string (substring match)"},
-                "property": {"type": "string", "description": "Nodes that have this property"},
-                "phandle": {"type": ["string", "integer"], "description": "The node with this phandle (after phandle assignment)"},
-                "status": {"type": "string", "description": "\"okay\" (enabled, including no status), \"disabled\", or an exact status value"}
-            }}),
+            Op::Inspect => {
+                json!({"type": "object", "description": "Preprocess and compile the source: tree overview, includes, labels, overlay fragments, warnings", "properties": {
+                    "max_depth": {"type": "integer", "default": 8, "description": "Deepest node level listed in `tree`"}
+                }})
+            }
+            Op::Query => {
+                json!({"type": "object", "description": "Nodes matching every given filter, with decoded properties, labels and the file:line each property was set at", "properties": {
+                    "path": {"type": "string", "description": "Absolute node path (\"/soc/serial@9000000\"; the @unit may be omitted), an alias (\"serial0\") or a label (\"&uart0\")"},
+                    "label": {"type": "string", "description": "Node with this label (\"uart0\")"},
+                    "recursive": {"type": "boolean", "default": false, "description": "With `path`: include every descendant"},
+                    "compatible": {"type": "string", "description": "Nodes whose compatible list contains this string (substring match)"},
+                    "property": {"type": "string", "description": "Nodes that have this property"},
+                    "phandle": {"type": ["string", "integer"], "description": "The node with this phandle (after phandle assignment)"},
+                    "status": {"type": "string", "description": "\"okay\" (enabled, including no status), \"disabled\", or an exact status value"}
+                }})
+            }
             Op::Render => dtb::render_schema(),
-            Op::Convert => json!({"type": "object", "description": "to=dtb: compile like dtc (a .dtbo with __fixups__/__local_fixups__ for /plugin/ overlays); to=dts: flattened single-file source with labels; to=csv: every property with its source file:line", "properties": {
-                "symbols": {"type": "boolean", "default": false, "description": "to=dtb: add a __symbols__ node (dtc -@) so overlays can be applied later"}
-            }}),
+            Op::Convert => {
+                json!({"type": "object", "description": "to=dtb: compile like dtc (a .dtbo with __fixups__/__local_fixups__ for /plugin/ overlays); to=dts: flattened single-file source with labels; to=csv: every property with its source file:line", "properties": {
+                    "symbols": {"type": "boolean", "default": false, "description": "to=dtb: add a __symbols__ node (dtc -@) so overlays can be applied later"}
+                }})
+            }
             Op::Diff => return dtb::diff_schema(true),
             Op::Edit => {
                 let mut e = dtb::edit_schema();
@@ -1372,13 +1653,25 @@ impl Format for DtsFormat {
         let c = compile(ctx, path, &options(args)?)?;
         dtb::render_fdt(ctx, &c.fdt, &crate::file_stem(path), args)
     }
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         convert(ctx, path, to, args)
     }
     fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let (fa, _) = dtb::load_any(ctx, a, args)?;
         let (fb, _) = dtb::load_any(ctx, b, args)?;
-        dtb::diff_fdt(ctx, &fa, &fb, (&dtb::file_name(a), &dtb::file_name(b)), args)
+        dtb::diff_fdt(
+            ctx,
+            &fa,
+            &fb,
+            (&dtb::file_name(a), &dtb::file_name(b)),
+            args,
+        )
     }
     fn edit(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         edit(ctx, path, args)

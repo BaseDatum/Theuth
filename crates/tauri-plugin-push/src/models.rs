@@ -77,7 +77,10 @@ fn non_empty_str(raw: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn json_string_field(obj: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<String> {
+fn json_string_field(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Option<String> {
     match obj.get(key)? {
         serde_json::Value::String(s) => non_empty_str(Some(s.as_str())),
         serde_json::Value::Number(n) => Some(n.to_string()),
@@ -294,7 +297,11 @@ mod tests {
             encoded,
             "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
         );
-        assert!(encoded.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        assert!(
+            encoded
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        );
 
         assert_eq!(encode_apns_token(&[]), None);
         assert_eq!(encode_apns_token(&[0xaa; 31]), None);
@@ -314,11 +321,8 @@ mod tests {
             "attention": "attn-9",
             "engine": "eng-abc"
         });
-        let call_me = parse_push_tap_payload(
-            Some(ACTION_CALL_ME),
-            Some(CATEGORY_NEEDS_YOU),
-            Some(&meta),
-        );
+        let call_me =
+            parse_push_tap_payload(Some(ACTION_CALL_ME), Some(CATEGORY_NEEDS_YOU), Some(&meta));
         round_trip(
             &call_me,
             json!({

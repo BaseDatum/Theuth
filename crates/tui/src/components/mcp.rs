@@ -1,10 +1,12 @@
 //! MCP inventory, session visibility, risk policy and connection status.
 use super::*;
-use std::collections::BTreeSet;
-use serde::Deserialize;
-use tools::{AlwaysAskState, Gate, McpAuth, McpProgress, McpServer, McpToolInfo, PolicyAction, RepoInfo};
-use tools::git::SyncResult;
 use rpc_compose::api::clients::*;
+use serde::Deserialize;
+use std::collections::BTreeSet;
+use tools::git::SyncResult;
+use tools::{
+    AlwaysAskState, Gate, McpAuth, McpProgress, McpServer, McpToolInfo, PolicyAction, RepoInfo,
+};
 
 #[derive(Default)]
 pub(crate) struct Mcp {
@@ -24,20 +26,44 @@ pub(crate) struct Menu {
 }
 #[derive(Clone, Debug)]
 pub(crate) enum Request {
-    ListMcp(Option<SessionId>), McpStatus,
-    SetGate { server: String, tool: Option<String>, gate: Option<Gate>, session: Option<SessionId> },
-    SetHidden { session: Option<SessionId>, tools: Vec<String>, hidden: bool, draft: Option<Box<agent::CreateSessionOptions>> },
-    AddMcp { name: String, entry: serde_json::Value }, AddMcpRepo(String), SyncMcp,
-    Login(String), Logout(String),
+    ListMcp(Option<SessionId>),
+    McpStatus,
+    SetGate {
+        server: String,
+        tool: Option<String>,
+        gate: Option<Gate>,
+        session: Option<SessionId>,
+    },
+    SetHidden {
+        session: Option<SessionId>,
+        tools: Vec<String>,
+        hidden: bool,
+        draft: Option<Box<agent::CreateSessionOptions>>,
+    },
+    AddMcp {
+        name: String,
+        entry: serde_json::Value,
+    },
+    AddMcpRepo(String),
+    SyncMcp,
+    Login(String),
+    Logout(String),
     GetAlwaysAsk(Option<SessionId>),
-    SetAlwaysAsk { session: SessionId, tool: String, on: bool },
+    SetAlwaysAsk {
+        session: SessionId,
+        tool: String,
+        on: bool,
+    },
 }
 pub(crate) enum Msg {
     Mcp(Result<Vec<McpServer>, String>),
     Progress(Result<McpProgress, String>),
-    Added(Result<McpServer, String>), Repo(Result<RepoInfo, String>),
-    Synced(Result<Vec<SyncResult>, String>), Info(Result<String, String>),
-    Created(SessionId, Request), Mutate(Request),
+    Added(Result<McpServer, String>),
+    Repo(Result<RepoInfo, String>),
+    Synced(Result<Vec<SyncResult>, String>),
+    Info(Result<String, String>),
+    Created(SessionId, Request),
+    Mutate(Request),
     /// `get_always_ask` for the markers; an engine without the method (-32601) reads as nothing marked, any other error
     /// is shown and keeps the markers as they were.
     AlwaysAsk(Result<AlwaysAskState, String>),
@@ -47,44 +73,105 @@ pub(crate) enum Msg {
 fn send(cx: &mut Cx<'_, '_, Msg>, request: Request) {
     cx.spawn_request(Lane::Concurrent, request, |api, request| async move {
         match request {
-            Request::ListMcp(session) => Msg::Mcp(api.list_mcp(session).await.map_err(crate::reason)),
-            Request::McpStatus => Msg::Progress(api.mcp_status().await.map_err(crate::reason)),
-            Request::GetAlwaysAsk(session) => Msg::AlwaysAsk(match api.get_always_ask(session).await {
-                Err(jsonrpsee::core::client::Error::Call(e)) if e.code() == -32601 => Ok(AlwaysAskState::default()),
-                result => result.map_err(crate::reason),
-            }),
-            Request::SetAlwaysAsk { session, tool, on } => {
-                Msg::AlwaysAskSet(api.set_always_ask(Some(session), tool, on).await.map_err(crate::reason))
+            Request::ListMcp(session) => {
+                Msg::Mcp(api.list_mcp(session).await.map_err(crate::reason))
             }
-            Request::SetGate { server, tool, gate, session } => Msg::Mcp(async {
-                api.set_mcp_gate(server, tool, gate).await.map_err(crate::reason)?;
-                api.list_mcp(session).await.map_err(crate::reason)
-            }.await),
-            Request::AddMcp { name, entry } => Msg::Added(api.add_mcp_server(name, entry).await.map_err(crate::reason)),
-            Request::AddMcpRepo(url) => Msg::Repo(api.add_mcp_repo(url, None).await.map_err(crate::reason)),
+            Request::McpStatus => Msg::Progress(api.mcp_status().await.map_err(crate::reason)),
+            Request::GetAlwaysAsk(session) => {
+                Msg::AlwaysAsk(match api.get_always_ask(session).await {
+                    Err(jsonrpsee::core::client::Error::Call(e)) if e.code() == -32601 => {
+                        Ok(AlwaysAskState::default())
+                    }
+                    result => result.map_err(crate::reason),
+                })
+            }
+            Request::SetAlwaysAsk { session, tool, on } => Msg::AlwaysAskSet(
+                api.set_always_ask(Some(session), tool, on)
+                    .await
+                    .map_err(crate::reason),
+            ),
+            Request::SetGate {
+                server,
+                tool,
+                gate,
+                session,
+            } => Msg::Mcp(
+                async {
+                    api.set_mcp_gate(server, tool, gate)
+                        .await
+                        .map_err(crate::reason)?;
+                    api.list_mcp(session).await.map_err(crate::reason)
+                }
+                .await,
+            ),
+            Request::AddMcp { name, entry } => {
+                Msg::Added(api.add_mcp_server(name, entry).await.map_err(crate::reason))
+            }
+            Request::AddMcpRepo(url) => {
+                Msg::Repo(api.add_mcp_repo(url, None).await.map_err(crate::reason))
+            }
             Request::SyncMcp => Msg::Synced(api.sync_mcp().await.map_err(crate::reason)),
-            Request::Login(name) => Msg::Info(async {
-                let url = if oauth::provider(&name).is_some() { api.login(name).await } else { api.mcp_login(name).await }.map_err(crate::reason)?;
-                Ok(format!("login: open {url}"))
-            }.await),
-            Request::Logout(name) => Msg::Info(async {
-                if oauth::provider(&name).is_some() { api.logout(name.clone()).await } else { api.mcp_logout(name.clone()).await }.map_err(crate::reason)?;
-                Ok(format!("logged out of {name}"))
-            }.await),
-            Request::SetHidden { session: None, tools, hidden, draft } => {
+            Request::Login(name) => Msg::Info(
+                async {
+                    let url = if oauth::provider(&name).is_some() {
+                        api.login(name).await
+                    } else {
+                        api.mcp_login(name).await
+                    }
+                    .map_err(crate::reason)?;
+                    Ok(format!("login: open {url}"))
+                }
+                .await,
+            ),
+            Request::Logout(name) => Msg::Info(
+                async {
+                    if oauth::provider(&name).is_some() {
+                        api.logout(name.clone()).await
+                    } else {
+                        api.mcp_logout(name.clone()).await
+                    }
+                    .map_err(crate::reason)?;
+                    Ok(format!("logged out of {name}"))
+                }
+                .await,
+            ),
+            Request::SetHidden {
+                session: None,
+                tools,
+                hidden,
+                draft,
+            } => {
                 let result = match draft {
                     Some(draft) => api.create_session(*draft).await.map(|open| open.session),
                     None => api.new_session().await,
                 };
                 match result {
-                    Ok(session) => Msg::Created(session, Request::SetHidden { session: Some(session), tools, hidden, draft: None }),
+                    Ok(session) => Msg::Created(
+                        session,
+                        Request::SetHidden {
+                            session: Some(session),
+                            tools,
+                            hidden,
+                            draft: None,
+                        },
+                    ),
                     Err(error) => Msg::Mcp(Err(crate::reason(error))),
                 }
             }
-            Request::SetHidden { session: Some(session), tools, hidden, .. } => Msg::Mcp(async {
-                api.set_mcp_hidden(session, tools, hidden).await.map_err(crate::reason)?;
-                api.list_mcp(Some(session)).await.map_err(crate::reason)
-            }.await),
+            Request::SetHidden {
+                session: Some(session),
+                tools,
+                hidden,
+                ..
+            } => Msg::Mcp(
+                async {
+                    api.set_mcp_hidden(session, tools, hidden)
+                        .await
+                        .map_err(crate::reason)?;
+                    api.list_mcp(Some(session)).await.map_err(crate::reason)
+                }
+                .await,
+            ),
         }
     });
 }
@@ -193,7 +280,9 @@ impl Row<'_> {
     /// Whether any scope marks this row always ask (its `!` marker).
     fn always_ask(&self, state: &AlwaysAskState) -> bool {
         let key = self.always_key();
-        [&state.global, &state.session, &state.inherited].iter().any(|names| names.contains(&key))
+        [&state.global, &state.session, &state.inherited]
+            .iter()
+            .any(|names| names.contains(&key))
     }
 }
 
@@ -228,9 +317,10 @@ fn next_gate(g: Option<Gate>) -> Option<Gate> {
 }
 
 impl Mcp {
-
     pub(crate) fn mcp_connecting(&self) -> bool {
-        self.progress.as_ref().is_some_and(|p| !p.connecting.is_empty())
+        self.progress
+            .as_ref()
+            .is_some_and(|p| !p.connecting.is_empty())
     }
 
     /// Bottom-right status: MCP servers connecting (with a spinner and the
@@ -266,7 +356,6 @@ impl Mcp {
 }
 
 impl Mcp {
-
     /// `/mcp add <url|json>` | `sync`.
     pub(crate) fn mcp_cmd(&mut self, arg: &str, tx: &mut Cx<'_, '_, Msg>) {
         let (sub, rest) = arg
@@ -279,13 +368,14 @@ impl Mcp {
                 Ok((name, entry)) => send(tx, Request::AddMcp { name, entry }),
                 Err(e) => tx.core(CoreAction::Reject(format!("/mcp add: {e}"))),
             },
-            _ => tx.core(CoreAction::Reject("usage: /mcp [add <url|json> | sync]".into())),
+            _ => tx.core(CoreAction::Reject(
+                "usage: /mcp [add <url|json> | sync]".into(),
+            )),
         }
     }
 }
 
 impl Mcp {
-
     /// `/mcp` menu rows: every server, then the tools of expanded ones.
     pub fn mcp_rows(&self) -> Vec<Row<'_>> {
         let Some(Menu {
@@ -306,7 +396,6 @@ impl Mcp {
 }
 
 impl Mcp {
-
     pub(crate) fn mcp_key(&mut self, code: KeyCode, tx: &mut Cx<'_, '_, Msg>) {
         enum Act {
             Move(usize),
@@ -470,37 +559,69 @@ impl Component for Mcp {
     fn declaration(&self) -> Declaration {
         Declaration {
             id: "mcp",
-            interests: &[Interest { topic: "tools.mcp-progress", version: 1, variants: &["McpProgress"] }],
+            interests: &[Interest {
+                topic: "tools.mcp-progress",
+                version: 1,
+                variants: &["McpProgress"],
+            }],
             slash: &[
-                ("/mcp", "[add <url|json>|sync]", "MCP servers: on/off (this session or always), risk lines"),
+                (
+                    "/mcp",
+                    "[add <url|json>|sync]",
+                    "MCP servers: on/off (this session or always), risk lines",
+                ),
                 ("/tools", "[add <url|json>|sync]", "same as /mcp"),
             ],
             bindings: &[],
         }
     }
     fn decode(&self, event: &TopicEvent, _: &CoreView<'_>) -> Option<Msg> {
-        if event.topic().is_some() && (event.topic() != Some("tools.mcp-progress") || event.version() != Some(1)) {
+        if event.topic().is_some()
+            && (event.topic() != Some("tools.mcp-progress") || event.version() != Some(1))
+        {
             return None;
         }
-        if event.event()["type"] != "McpProgress" { return None; }
-        McpProgress::deserialize(event.event()).ok().map(|progress| Msg::Progress(Ok(progress)))
+        if event.event()["type"] != "McpProgress" {
+            return None;
+        }
+        McpProgress::deserialize(event.event())
+            .ok()
+            .map(|progress| Msg::Progress(Ok(progress)))
     }
     fn update(&mut self, input: Input<'_, Msg>, cx: &mut Cx<'_, '_, Msg>) {
-        if cx.core.reasoning && matches!(&input, Input::Message(Msg::Mcp(Ok(_)) | Msg::Progress(Ok(_)) | Msg::Added(Ok(_)) | Msg::Repo(Ok(_)) | Msg::Synced(Ok(_)) | Msg::Info(Ok(_)))) {
+        if cx.core.reasoning
+            && matches!(
+                &input,
+                Input::Message(
+                    Msg::Mcp(Ok(_))
+                        | Msg::Progress(Ok(_))
+                        | Msg::Added(Ok(_))
+                        | Msg::Repo(Ok(_))
+                        | Msg::Synced(Ok(_))
+                        | Msg::Info(Ok(_))
+                )
+            )
+        {
             cx.plain(Plain::Text("\x1b[0m\n".into()));
         }
         match input {
-            Input::Lifecycle(Lifecycle::Mount | Lifecycle::EngineChanged | Lifecycle::Resync) => send(cx, Request::McpStatus),
+            Input::Lifecycle(Lifecycle::Mount | Lifecycle::EngineChanged | Lifecycle::Resync) => {
+                send(cx, Request::McpStatus)
+            }
             Input::Slash { args: "", .. } => {
                 self.awaiting = true;
                 send(cx, Request::ListMcp(cx.core.session));
-                if let Some(session) = cx.core.session { send(cx, Request::GetAlwaysAsk(Some(session))); }
+                if let Some(session) = cx.core.session {
+                    send(cx, Request::GetAlwaysAsk(Some(session)));
+                }
             }
             Input::Slash { args, .. } => self.mcp_cmd(args, cx),
             Input::Key(key) if self.menu.is_some() => {
                 self.mcp_key(key.code, cx);
                 cx.consume_key();
-                if self.menu.is_none() { cx.close(); }
+                if self.menu.is_none() {
+                    cx.close();
+                }
             }
             Input::Message(Msg::Created(session, request)) => {
                 cx.core(CoreAction::SessionCreated(session));
@@ -513,7 +634,12 @@ impl Component for Mcp {
                     Some(Menu { servers, .. }) => *servers = list,
                     _ if self.awaiting => {
                         self.awaiting = false;
-                        self.menu = Some(Menu { servers: list, cursor: 0, expanded: BTreeSet::new(), pending: None });
+                        self.menu = Some(Menu {
+                            servers: list,
+                            cursor: 0,
+                            expanded: BTreeSet::new(),
+                            pending: None,
+                        });
                         cx.focus(FocusClass::Modal);
                     }
                     _ => {}
@@ -521,27 +647,51 @@ impl Component for Mcp {
             }
             Input::Message(Msg::Progress(Ok(progress))) => {
                 if progress.connecting.is_empty() {
-                    cx.plain(Plain::Line(format!("mcp: {} connected{}", progress.connected.len(), match progress.failed.as_slice() {
-                        [] => String::new(), failed => format!(", failed: {}", failed.join(", ")),
-                    })));
+                    cx.plain(Plain::Line(format!(
+                        "mcp: {} connected{}",
+                        progress.connected.len(),
+                        match progress.failed.as_slice() {
+                            [] => String::new(),
+                            failed => format!(", failed: {}", failed.join(", ")),
+                        }
+                    )));
                 }
-                if self.progress.as_ref() != Some(&progress) && self.menu.is_some() { self.refresh = true; }
+                if self.progress.as_ref() != Some(&progress) && self.menu.is_some() {
+                    self.refresh = true;
+                }
                 self.progress = Some(progress);
             }
             Input::Message(Msg::Added(Ok(server))) => {
-                cx.plain(Plain::Line(format!("{}  {} tools", server.name, server.tools.len())));
+                cx.plain(Plain::Line(format!(
+                    "{}  {} tools",
+                    server.name,
+                    server.tools.len()
+                )));
                 cx.core(CoreAction::Notice(format!(
-                    "{}  {} tools  {}", server.name, server.tools.len(), if server.connected { "connected" } else { "not connected" }
+                    "{}  {} tools  {}",
+                    server.name,
+                    server.tools.len(),
+                    if server.connected {
+                        "connected"
+                    } else {
+                        "not connected"
+                    }
                 )));
             }
             Input::Message(Msg::Repo(Ok(repo))) => {
-                cx.plain(Plain::Line(format!("cloned {} → {}\n{}", repo.name, repo.path, repo.readme)));
+                cx.plain(Plain::Line(format!(
+                    "cloned {} → {}\n{}",
+                    repo.name, repo.path, repo.readme
+                )));
                 cx.core(CoreAction::Notice(format!(
-                    "cloned {} → {}  (build it, then `/mcp add {{...\"cwd\": ...}}`)", repo.name, repo.path
+                    "cloned {} → {}  (build it, then `/mcp add {{...\"cwd\": ...}}`)",
+                    repo.name, repo.path
                 )));
             }
             Input::Message(Msg::Synced(Ok(results))) => {
-                if results.is_empty() { cx.core(CoreAction::Notice("no repos".into())); }
+                if results.is_empty() {
+                    cx.core(CoreAction::Notice("no repos".into()));
+                }
                 for result in results {
                     let line = format!("{}  {}", result.name, result.status);
                     cx.plain(Plain::Line(line.clone()));
@@ -549,20 +699,35 @@ impl Component for Mcp {
                 }
             }
             Input::Message(Msg::Info(Ok(text))) => {
-                cx.plain(Plain::Line(text.clone())); cx.core(CoreAction::Notice(text));
+                cx.plain(Plain::Line(text.clone()));
+                cx.core(CoreAction::Notice(text));
             }
             Input::Message(Msg::AlwaysAsk(Ok(state))) => self.always = state,
             Input::Message(Msg::AlwaysAskSet(Ok(state))) => {
                 cx.core(CoreAction::Notice(crate::model::always_ask_line(&state)));
                 self.always = state;
             }
-            Input::Message(Msg::Mcp(Err(error)) | Msg::Progress(Err(error)) | Msg::Added(Err(error)) | Msg::Repo(Err(error)) | Msg::Synced(Err(error)) | Msg::Info(Err(error)) | Msg::AlwaysAsk(Err(error)) | Msg::AlwaysAskSet(Err(error))) => cx.error(error),
+            Input::Message(
+                Msg::Mcp(Err(error))
+                | Msg::Progress(Err(error))
+                | Msg::Added(Err(error))
+                | Msg::Repo(Err(error))
+                | Msg::Synced(Err(error))
+                | Msg::Info(Err(error))
+                | Msg::AlwaysAsk(Err(error))
+                | Msg::AlwaysAskSet(Err(error)),
+            ) => cx.error(error),
             Input::Tick { .. } if std::mem::take(&mut self.refresh) => {
                 send(cx, Request::ListMcp(cx.core.session));
-                if let Some(session) = cx.core.session { send(cx, Request::GetAlwaysAsk(Some(session))); }
+                if let Some(session) = cx.core.session {
+                    send(cx, Request::GetAlwaysAsk(Some(session)));
+                }
             }
             Input::Lifecycle(Lifecycle::FocusLost) => self.menu = None,
-            Input::Lifecycle(Lifecycle::SessionReset) => { *self = Self::default(); cx.close(); }
+            Input::Lifecycle(Lifecycle::SessionReset) => {
+                *self = Self::default();
+                cx.close();
+            }
             _ => {}
         }
     }
@@ -570,7 +735,12 @@ impl Component for Mcp {
         match at {
             Surface::Status(StatusSlot::Right) => Some(View::Text(self.mcp_status(cx.spinner()))),
             Surface::Modal => {
-                let Menu { cursor, expanded, pending, .. } = self.menu.as_ref()?;
+                let Menu {
+                    cursor,
+                    expanded,
+                    pending,
+                    ..
+                } = self.menu.as_ref()?;
                 let title = match pending {
                     Some(t) => format!(
                         "turn off {}{}?   press  s = this session only  ·  a = always (all sessions, saved to mcp/config.yaml)  ·  esc = cancel",
@@ -580,39 +750,83 @@ impl Component for Mcp {
                 };
                 // 219 §6.2: the always-ask marker is the first column, apart from the ▸/▾ expander.
                 let mark = |r: &Row<'_>| if r.always_ask(&self.always) { "!" } else { " " };
-                let rows: Vec<_> = self.mcp_rows().iter().map(|r| match r {
-                    Row::Server(s) => format!(
-                        "{} {} {:<16} {:>2} tools   {:<20} {:<18} {}{}",
-                        mark(r), if expanded.contains(&s.name) { "▾" } else { "▸" }, s.name,
-                        if s.connected { s.tools.len().to_string() } else { "–".to_owned() },
-                        r.switch().label(),
-                        match s.gate {
-                            None | Some(Gate::Off) => "risk: annotations".to_owned(),
-                            Some(g) => format!("risk: {}", gate_name(g)),
-                        },
-                        match (r.switch(), s.connected, s.auth) {
-                            (Switch::OffAlways, ..) => "○ off", (_, true, _) => "● connected",
-                            (_, false, McpAuth::Required) => "○ login required", (_, false, _) => "○ not connected",
-                        },
-                        s.repo.as_deref().map_or_else(String::new, |r| format!("   ⟳ {r}")),
+                let rows: Vec<_> = self
+                    .mcp_rows()
+                    .iter()
+                    .map(|r| match r {
+                        Row::Server(s) => format!(
+                            "{} {} {:<16} {:>2} tools   {:<20} {:<18} {}{}",
+                            mark(r),
+                            if expanded.contains(&s.name) {
+                                "▾"
+                            } else {
+                                "▸"
+                            },
+                            s.name,
+                            if s.connected {
+                                s.tools.len().to_string()
+                            } else {
+                                "–".to_owned()
+                            },
+                            r.switch().label(),
+                            match s.gate {
+                                None | Some(Gate::Off) => "risk: annotations".to_owned(),
+                                Some(g) => format!("risk: {}", gate_name(g)),
+                            },
+                            match (r.switch(), s.connected, s.auth) {
+                                (Switch::OffAlways, ..) => "○ off",
+                                (_, true, _) => "● connected",
+                                (_, false, McpAuth::Required) => "○ login required",
+                                (_, false, _) => "○ not connected",
+                            },
+                            s.repo
+                                .as_deref()
+                                .map_or_else(String::new, |r| format!("   ⟳ {r}")),
+                        ),
+                        Row::Tool(_, t) => format!(
+                            "{}     {:<24} {:<20} {:<22}{}",
+                            mark(r),
+                            t.name,
+                            r.switch().label(),
+                            match t.gate {
+                                Some(Gate::Off) => String::new(),
+                                Some(_) => format!(
+                                    "{}* ({})",
+                                    crate::ui::risk_name(t.risk),
+                                    action_name(t.action)
+                                ),
+                                None => format!(
+                                    "{} ({})",
+                                    crate::ui::risk_name(t.risk),
+                                    action_name(t.action)
+                                ),
+                            },
+                            t.registered
+                                .as_deref()
+                                .filter(|n| *n != t.name)
+                                .map_or_else(String::new, |n| format!("  as {n}")),
+                        ),
+                    })
+                    .collect();
+                Some(View::IntrinsicElement {
+                    rows: rows.len().min(10) + 3,
+                    replace: false,
+                    element: crate::ui::menu_view(
+                        title,
+                        rows,
+                        *cursor,
+                        cx.width as u16,
+                        cx.height as u16,
+                        false,
                     ),
-                    Row::Tool(_, t) => format!(
-                        "{}     {:<24} {:<20} {:<22}{}", mark(r), t.name, r.switch().label(),
-                        match t.gate {
-                            Some(Gate::Off) => String::new(),
-                            Some(_) => format!("{}* ({})", crate::ui::risk_name(t.risk), action_name(t.action)),
-                            None => format!("{} ({})", crate::ui::risk_name(t.risk), action_name(t.action)),
-                        },
-                        t.registered.as_deref().filter(|n| *n != t.name).map_or_else(String::new, |n| format!("  as {n}")),
-                    ),
-                }).collect();
-                Some(View::IntrinsicElement { rows: rows.len().min(10) + 3, replace: false,
-                    element: crate::ui::menu_view(title, rows, *cursor, cx.width as u16, cx.height as u16, false) })
+                })
             }
             _ => None,
         }
     }
-    fn animating(&self) -> bool { self.mcp_connecting() }
+    fn animating(&self) -> bool {
+        self.mcp_connecting()
+    }
 }
 
 #[cfg(test)]
@@ -622,70 +836,132 @@ async fn close_reopen_pending_hidden_mutation_relists_original_target_without_se
     type Calls = Arc<parking_lot::Mutex<Vec<(String, SessionId)>>>;
     fn inventory(hidden: bool) -> McpServer {
         McpServer {
-            name: "fs".into(), connected: true, repo: None, auth: McpAuth::None,
-            home: None, home_name: None, home_here: true, everywhere: false,
-            state: tools::McpState::Running, reason: None, gate: None,
+            name: "fs".into(),
+            connected: true,
+            repo: None,
+            auth: McpAuth::None,
+            home: None,
+            home_name: None,
+            home_here: true,
+            everywhere: false,
+            state: tools::McpState::Running,
+            reason: None,
+            gate: None,
             tools: vec![McpToolInfo {
-                name: "read".into(), description: String::new(), gate: None,
-                risk: tools::Risk::Mutating, action: PolicyAction::Ask,
-                registered: Some("read".into()), hidden,
+                name: "read".into(),
+                description: String::new(),
+                gate: None,
+                risk: tools::Risk::Mutating,
+                action: PolicyAction::Ask,
+                registered: Some("read".into()),
+                hidden,
             }],
         }
     }
     fn module(server: rpc_core::Server) -> jsonrpsee::RpcModule<rpc_core::Server> {
         let mut module = jsonrpsee::RpcModule::new(server);
-        module.register_method("new_session", |_, server, _| {
-            let target = SessionId::new();
-            server.rt.extension::<Calls>(Default::default).lock().push(("create".into(), target));
-            Ok::<_, jsonrpsee::types::ErrorObjectOwned>(target)
-        }).unwrap();
-        module.register_method("set_mcp_hidden", |params, server, _| {
-            let (session, tools, hidden): (SessionId, Vec<String>, bool) = params.parse()?;
-            assert_eq!(tools, ["read"]);
-            assert!(hidden);
-            server.rt.extension::<Calls>(Default::default).lock().push(("hide".into(), session));
-            Ok::<_, jsonrpsee::types::ErrorObjectOwned>(())
-        }).unwrap();
-        module.register_method("list_mcp", |params, server, _| {
-            let (session,): (Option<SessionId>,) = params.parse()?;
-            server.rt.extension::<Calls>(Default::default).lock().push(("list".into(), session.unwrap()));
-            Ok::<_, jsonrpsee::types::ErrorObjectOwned>(vec![inventory(true)])
-        }).unwrap();
+        module
+            .register_method("new_session", |_, server, _| {
+                let target = SessionId::new();
+                server
+                    .rt
+                    .extension::<Calls>(Default::default)
+                    .lock()
+                    .push(("create".into(), target));
+                Ok::<_, jsonrpsee::types::ErrorObjectOwned>(target)
+            })
+            .unwrap();
+        module
+            .register_method("set_mcp_hidden", |params, server, _| {
+                let (session, tools, hidden): (SessionId, Vec<String>, bool) = params.parse()?;
+                assert_eq!(tools, ["read"]);
+                assert!(hidden);
+                server
+                    .rt
+                    .extension::<Calls>(Default::default)
+                    .lock()
+                    .push(("hide".into(), session));
+                Ok::<_, jsonrpsee::types::ErrorObjectOwned>(())
+            })
+            .unwrap();
+        module
+            .register_method("list_mcp", |params, server, _| {
+                let (session,): (Option<SessionId>,) = params.parse()?;
+                server
+                    .rt
+                    .extension::<Calls>(Default::default)
+                    .lock()
+                    .push(("list".into(), session.unwrap()));
+                Ok::<_, jsonrpsee::types::ErrorObjectOwned>(vec![inventory(true)])
+            })
+            .unwrap();
         module
     }
     fn inject(model: &mut Model, message: Msg) {
         model.apply(UiEvent::Component(LocalReply {
-            to: model.components.token("mcp"), engine_epoch: 0, body: Box::new(message),
+            to: model.components.token("mcp"),
+            engine_epoch: 0,
+            body: Box::new(message),
         }));
     }
     fn key(model: &mut Model, code: KeyCode) {
-        model.component_key(FocusClass::Modal, &KeyEvent::new(iocraft::KeyEventKind::Press, code));
+        model.component_key(
+            FocusClass::Modal,
+            &KeyEvent::new(iocraft::KeyEventKind::Press, code),
+        );
     }
     let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
     let mut model = Model::new(String::new(), true);
     model.submit("/mcp", &tx);
-    assert!(matches!(commands.try_recv(), Ok(Command::Component(effect)) if matches!(effect.request::<Request>(), Some(Request::ListMcp(None)))));
+    assert!(
+        matches!(commands.try_recv(), Ok(Command::Component(effect)) if matches!(effect.request::<Request>(), Some(Request::ListMcp(None))))
+    );
     inject(&mut model, Msg::Mcp(Ok(vec![inventory(false)])));
     key(&mut model, KeyCode::Enter);
     key(&mut model, KeyCode::Char('s'));
-    let Command::Component(creation) = commands.try_recv().unwrap() else { panic!("independent creation") };
-    assert!(matches!(creation.request::<Request>(), Some(Request::SetHidden { session: None, hidden: true, .. })));
+    let Command::Component(creation) = commands.try_recv().unwrap() else {
+        panic!("independent creation")
+    };
+    assert!(matches!(
+        creation.request::<Request>(),
+        Some(Request::SetHidden {
+            session: None,
+            hidden: true,
+            ..
+        })
+    ));
     key(&mut model, KeyCode::Esc);
     assert!(model.components.get::<Mcp>().unwrap().menu.is_none());
     model.submit("/mcp", &tx);
-    assert!(matches!(commands.try_recv(), Ok(Command::Component(effect)) if matches!(effect.request::<Request>(), Some(Request::ListMcp(None)))));
+    assert!(
+        matches!(commands.try_recv(), Ok(Command::Component(effect)) if matches!(effect.request::<Request>(), Some(Request::ListMcp(None))))
+    );
     assert!(commands.try_recv().is_err());
     let rt = runtime::Runtime::new(Default::default(), std::env::temp_dir());
     let calls = rt.extension::<Calls>(Default::default);
     let engine = Arc::new(Engine::Local(rpc::client::Local::new(rt.clone(), module)));
     model.apply(super::execute(creation, engine.clone()).await);
     let target = model.session.unwrap();
-    let Command::Component(effect) = commands.try_recv().unwrap() else { panic!("hidden mutation") };
-    assert!(matches!(effect.request::<Request>(), Some(Request::SetHidden { session: Some(session), hidden: true, .. }) if *session == target));
+    let Command::Component(effect) = commands.try_recv().unwrap() else {
+        panic!("hidden mutation")
+    };
+    assert!(
+        matches!(effect.request::<Request>(), Some(Request::SetHidden { session: Some(session), hidden: true, .. }) if *session == target)
+    );
     model.session = Some(SessionId::new());
     model.apply(super::execute(effect, engine).await);
-    assert_eq!(*calls.lock(), [("create".into(), target), ("hide".into(), target), ("list".into(), target)]);
-    assert_eq!(model.components.get::<Mcp>().unwrap().mcp_rows()[0].switch(), Switch::OffSession);
+    assert_eq!(
+        *calls.lock(),
+        [
+            ("create".into(), target),
+            ("hide".into(), target),
+            ("list".into(), target)
+        ]
+    );
+    assert_eq!(
+        model.components.get::<Mcp>().unwrap().mcp_rows()[0].switch(),
+        Switch::OffSession
+    );
     assert!(commands.try_recv().is_err());
     rt.shutdown.cancel();
 }

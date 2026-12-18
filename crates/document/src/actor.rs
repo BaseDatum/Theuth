@@ -3952,7 +3952,12 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(s.project.as_deref(), Some("Frozen"));
         assert_eq!(
-            actor.ask(ProjectOf { doc: note_id.clone() }).await.unwrap(),
+            actor
+                .ask(ProjectOf {
+                    doc: note_id.clone()
+                })
+                .await
+                .unwrap(),
             Some("Frozen".into())
         );
 

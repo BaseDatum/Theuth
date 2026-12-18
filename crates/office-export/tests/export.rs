@@ -46,7 +46,9 @@ Text after the deep heading.
 "#;
 
 fn png(w: u32, h: u32) -> Vec<u8> {
-    let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 128]));
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+    });
     let mut out = Vec::new();
     img.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
         .unwrap();
@@ -62,7 +64,9 @@ fn jpeg(w: u32, h: u32) -> Vec<u8> {
 }
 
 async fn read_back(bytes: &[u8], format: Format) -> tools::doc::Converted {
-    convert_any(bytes.to_vec(), Kind::Doc(format)).await.unwrap()
+    convert_any(bytes.to_vec(), Kind::Doc(format))
+        .await
+        .unwrap()
 }
 
 fn unzip(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
@@ -131,10 +135,15 @@ fn structure_check(bytes: &[u8]) {
             }
         }
     }
-    let ct = parts.get("[Content_Types].xml").expect("[Content_Types].xml");
+    let ct = parts
+        .get("[Content_Types].xml")
+        .expect("[Content_Types].xml");
     for (part, _) in attrs(ct, "Override", "PartName") {
         let p = part.trim_start_matches('/');
-        assert!(parts.contains_key(p), "content type override for missing part {part}");
+        assert!(
+            parts.contains_key(p),
+            "content type override for missing part {part}"
+        );
     }
     for (rels, b) in parts.iter().filter(|(n, _)| n.ends_with(".rels")) {
         // `word/_rels/document.xml.rels` → base dir `word/`; `_rels/.rels` → package root.
@@ -174,7 +183,15 @@ fn structure_check(bytes: &[u8]) {
 #[tokio::test]
 async fn docx_keeps_headings_lists_tables_code_links_and_pictures() {
     let pic = png(1600, 400);
-    let bytes = markdown_to_docx("Field Notes", MD, &[Asset { name: "diagram.png", bytes: &pic }]).unwrap();
+    let bytes = markdown_to_docx(
+        "Field Notes",
+        MD,
+        &[Asset {
+            name: "diagram.png",
+            bytes: &pic,
+        }],
+    )
+    .unwrap();
     structure_check(&bytes);
     docx_rs::read_docx(&bytes).expect("docx-rs reads its own output");
 
@@ -182,7 +199,10 @@ async fn docx_keeps_headings_lists_tables_code_links_and_pictures() {
     let doc = String::from_utf8(parts["word/document.xml"].clone()).unwrap();
     let styles = String::from_utf8(parts["word/styles.xml"].clone()).unwrap();
     for n in 1..=6 {
-        assert!(styles.contains(&format!("w:styleId=\"Heading{n}\"")), "Heading{n} style defined");
+        assert!(
+            styles.contains(&format!("w:styleId=\"Heading{n}\"")),
+            "Heading{n} style defined"
+        );
     }
     assert!(doc.contains("w:val=\"Heading2\""), "## uses Heading2");
     assert!(doc.contains("w:val=\"Heading3\""), "### uses Heading3");
@@ -197,7 +217,10 @@ async fn docx_keeps_headings_lists_tables_code_links_and_pictures() {
     let cy: u64 = a["cy"].parse().unwrap();
     assert!(cx <= 5_734_050 && cx > 5_000_000, "cx {cx}");
     assert!((cx as f64 / cy as f64 - 4.0).abs() < 0.01, "{cx}x{cy}");
-    assert!(parts.keys().any(|k| k.starts_with("word/media/")), "picture embedded");
+    assert!(
+        parts.keys().any(|k| k.starts_with("word/media/")),
+        "picture embedded"
+    );
     let rels = String::from_utf8(parts["word/_rels/document.xml.rels"].clone()).unwrap();
     assert!(rels.contains("https://example.com/page"));
 
@@ -218,14 +241,19 @@ async fn docx_keeps_headings_lists_tables_code_links_and_pictures() {
         "A quoted thought.",
         "inline code",
     ] {
-        assert!(text.contains(want), "{want:?} missing from read-back:\n{text}");
+        assert!(
+            text.contains(want),
+            "{want:?} missing from read-back:\n{text}"
+        );
     }
     assert!(
-        text.lines().any(|l| l.starts_with('#') && l.contains("Overview")),
+        text.lines()
+            .any(|l| l.starts_with('#') && l.contains("Overview")),
         "Overview is a heading in the read-back:\n{text}"
     );
     assert!(
-        text.lines().any(|l| l.trim_start().starts_with("- ") || l.trim_start().starts_with("* ")
+        text.lines().any(|l| l.trim_start().starts_with("- ")
+            || l.trim_start().starts_with("* ")
             || l.trim_start().starts_with("1.")),
         "list items read back as a list:\n{text}"
     );
@@ -239,28 +267,67 @@ async fn docx_keeps_headings_lists_tables_code_links_and_pictures() {
 #[tokio::test]
 async fn pptx_has_a_title_slide_and_a_slide_per_section() {
     let pic = jpeg(800, 600);
-    let bytes = markdown_to_pptx("Field Notes", MD, &[Asset { name: "diagram.png", bytes: &pic }]).unwrap();
+    let bytes = markdown_to_pptx(
+        "Field Notes",
+        MD,
+        &[Asset {
+            name: "diagram.png",
+            bytes: &pic,
+        }],
+    )
+    .unwrap();
     structure_check(&bytes);
     let report = ppt_rs::validate_package_bytes(&bytes);
     assert!(report.is_valid(), "{:?}", report.issues);
 
     let slides = ppt_rs::extract_slide_texts_from_bytes(&bytes).unwrap();
-    let firsts: Vec<&str> = slides.iter().filter_map(|s| s.first().map(String::as_str)).collect();
+    let firsts: Vec<&str> = slides
+        .iter()
+        .filter_map(|s| s.first().map(String::as_str))
+        .collect();
     assert_eq!(firsts.first(), Some(&"Field Notes"), "{slides:?}");
     assert!(firsts.contains(&"Overview"), "{slides:?}");
     assert!(firsts.contains(&"Pictures"), "{slides:?}");
-    assert!(firsts.iter().any(|t| t.starts_with("Overview (cont.)")), "table/code continue: {slides:?}");
+    assert!(
+        firsts.iter().any(|t| t.starts_with("Overview (cont.)")),
+        "table/code continue: {slides:?}"
+    );
     let all: Vec<&str> = slides.iter().flatten().map(String::as_str).collect();
-    for want in ["first item", "nested item", "step one", "A quoted thought.", "Deep heading"] {
-        assert!(all.iter().any(|t| t.contains(want)), "{want:?} missing: {slides:?}");
+    for want in [
+        "first item",
+        "nested item",
+        "step one",
+        "A quoted thought.",
+        "Deep heading",
+    ] {
+        assert!(
+            all.iter().any(|t| t.contains(want)),
+            "{want:?} missing: {slides:?}"
+        );
     }
     let parts = unzip(&bytes);
-    assert!(parts.keys().any(|k| k.starts_with("ppt/media/")), "picture embedded");
+    assert!(
+        parts.keys().any(|k| k.starts_with("ppt/media/")),
+        "picture embedded"
+    );
 
     let md = read_back(&bytes, Format::Pptx).await;
     let text = &md.markdown;
-    for want in ["Field Notes", "Overview", "Pictures", "first item", "nested item", "Apples", "Pears", "Qty", "println!"] {
-        assert!(text.contains(want), "{want:?} missing from read-back:\n{text}");
+    for want in [
+        "Field Notes",
+        "Overview",
+        "Pictures",
+        "first item",
+        "nested item",
+        "Apples",
+        "Pears",
+        "Qty",
+        "println!",
+    ] {
+        assert!(
+            text.contains(want),
+            "{want:?} missing from read-back:\n{text}"
+        );
     }
     assert!(
         !md.images.is_empty() && text.contains("theuth-image:"),
@@ -277,11 +344,17 @@ async fn long_sections_continue_on_more_slides() {
     let bytes = markdown_to_pptx("Deck", &md, &[]).unwrap();
     structure_check(&bytes);
     let slides = ppt_rs::extract_slide_texts_from_bytes(&bytes).unwrap();
-    let titles: Vec<&str> = slides.iter().filter_map(|s| s.first().map(String::as_str)).collect();
+    let titles: Vec<&str> = slides
+        .iter()
+        .filter_map(|s| s.first().map(String::as_str))
+        .collect();
     // 30 bullets / 9 per slide = 4, 25 rows / 10 = 3, 40 code lines / 16 = 3, plus the title slide.
     assert_eq!(titles.len(), 1 + 4 + 3 + 3, "{titles:?}");
     assert_eq!(titles[1], "Long");
-    assert!(titles[2..].iter().all(|t| *t == "Long (cont.)"), "{titles:?}");
+    assert!(
+        titles[2..].iter().all(|t| *t == "Long (cont.)"),
+        "{titles:?}"
+    );
     let all: Vec<&str> = slides.iter().flatten().map(String::as_str).collect();
     assert!(all.iter().any(|t| t.contains("point number 30")));
     // The header row repeats on every table slide (ppt-rs's extractor skips tables; theuth's reads them).
@@ -294,13 +367,19 @@ async fn long_sections_continue_on_more_slides() {
 async fn missing_and_unsupported_pictures_print_as_text() {
     let gif = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;".to_vec();
     let md = "## S\n\n![a missing one](nope.png)\n\n![a gif](anim.gif)\n";
-    let assets = [Asset { name: "anim.gif", bytes: &gif }];
+    let assets = [Asset {
+        name: "anim.gif",
+        bytes: &gif,
+    }];
     let d = markdown_to_docx("T", md, &assets).unwrap();
     let text = read_back(&d, Format::Docx).await.markdown;
     assert!(text.contains("[image: a missing one]"), "{text}");
     assert!(text.contains("[image: a gif]"), "{text}");
     let p = markdown_to_pptx("T", md, &assets).unwrap();
-    let all = ppt_rs::extract_slide_texts_from_bytes(&p).unwrap().concat().join("\n");
+    let all = ppt_rs::extract_slide_texts_from_bytes(&p)
+        .unwrap()
+        .concat()
+        .join("\n");
     assert!(all.contains("[image: a missing one]"), "{all}");
 }
 
@@ -310,11 +389,20 @@ fn assets_match_by_percent_decoded_path_and_file_name() {
     let (pic, other) = (png(10, 10), png(12, 10));
     let md = "![x](/tmp/scratch/my%20diagram.png)\n\n![y](other/dir/plain.png)\n";
     let assets = [
-        Asset { name: "/tmp/scratch/my diagram.png", bytes: &pic },
-        Asset { name: "plain.png", bytes: &other },
+        Asset {
+            name: "/tmp/scratch/my diagram.png",
+            bytes: &pic,
+        },
+        Asset {
+            name: "plain.png",
+            bytes: &other,
+        },
     ];
     let d = markdown_to_docx("T", md, &assets).unwrap();
-    let media = unzip(&d).keys().filter(|k| k.starts_with("word/media/")).count();
+    let media = unzip(&d)
+        .keys()
+        .filter(|k| k.starts_with("word/media/"))
+        .count();
     assert_eq!(media, 2);
 }
 

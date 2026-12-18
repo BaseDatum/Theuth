@@ -553,8 +553,14 @@ mod tests {
         ));
 
         // 2nd and 3rd pushes spaced >= 15s succeed, exhausting daily cap of 3.
-        assert_eq!(b.check_and_record(tok, t0 + Duration::from_secs(15)), Ok(()));
-        assert_eq!(b.check_and_record(tok, t0 + Duration::from_secs(30)), Ok(()));
+        assert_eq!(
+            b.check_and_record(tok, t0 + Duration::from_secs(15)),
+            Ok(())
+        );
+        assert_eq!(
+            b.check_and_record(tok, t0 + Duration::from_secs(30)),
+            Ok(())
+        );
         assert!(matches!(
             b.check_and_record(tok, t0 + Duration::from_secs(60)),
             Err(WidgetBudgetDrop::BudgetExceeded(r)) if r >= 1

@@ -96,7 +96,8 @@ unsafe extern "C-unwind" fn view_for_zooming(
             let responds: Bool =
                 unsafe { msg_send![owner, respondsToSelector: sel!(viewForZoomingInScrollView:)] };
             if responds.as_bool() {
-                let view: *mut AnyObject = unsafe { msg_send![owner, viewForZoomingInScrollView: scroll_view] };
+                let view: *mut AnyObject =
+                    unsafe { msg_send![owner, viewForZoomingInScrollView: scroll_view] };
                 return view;
             }
         }

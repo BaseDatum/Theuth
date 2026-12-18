@@ -1,6 +1,8 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 
-use windows_sys::Win32::NetworkManagement::IpHelper::{MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
+};
 
 use super::ifaces::wanted;
 use super::proc::{ProcTable, short_name};
@@ -44,9 +46,15 @@ fn tcp_states_map_to_names() {
 
 #[test]
 fn table_addresses_decode() {
-    assert_eq!(v4(addr([192, 168, 8, 53]), port(443)), "192.168.8.53:443".parse::<SocketAddr>().unwrap());
+    assert_eq!(
+        v4(addr([192, 168, 8, 53]), port(443)),
+        "192.168.8.53:443".parse::<SocketAddr>().unwrap()
+    );
     // Only the low 16 bits are the port.
-    assert_eq!(v4(addr([10, 0, 0, 1]), port(80) | 0xabcd_0000), "10.0.0.1:80".parse::<SocketAddr>().unwrap());
+    assert_eq!(
+        v4(addr([10, 0, 0, 1]), port(80) | 0xabcd_0000),
+        "10.0.0.1:80".parse::<SocketAddr>().unwrap()
+    );
     assert_eq!(remote(v4(0, 0)), None);
     assert!(remote(v4(addr([1, 1, 1, 1]), port(53))).is_some());
 }
@@ -105,24 +113,45 @@ fn live_table_has_this_process_sockets() {
 
     let mut src = IpHelperSockets::new();
     let rows = src.snapshot().unwrap();
-    let mine: Vec<_> = rows.iter().filter(|r| r.proc_.as_ref().is_some_and(|p| p.pid == me)).collect();
+    let mine: Vec<_> = rows
+        .iter()
+        .filter(|r| r.proc_.as_ref().is_some_and(|p| p.pid == me))
+        .collect();
 
-    let listen = mine.iter().find(|r| r.local == laddr && r.proto == Proto::Tcp).expect("listener row");
+    let listen = mine
+        .iter()
+        .find(|r| r.local == laddr && r.proto == Proto::Tcp)
+        .expect("listener row");
     assert_eq!(listen.state.as_deref(), Some("listen"));
     assert_eq!(listen.remote, None);
     let conn = mine.iter().find(|r| r.local == caddr).expect("client row");
     assert_eq!(conn.state.as_deref(), Some("established"));
     assert_eq!(conn.remote, Some(laddr));
     let u = mine.iter().find(|r| r.local == uaddr).expect("udp row");
-    assert_eq!((u.proto, u.state.as_deref(), u.remote), (Proto::Udp, None, None));
+    assert_eq!(
+        (u.proto, u.state.as_deref(), u.remote),
+        (Proto::Udp, None, None)
+    );
 
     let p = listen.proc_.as_ref().unwrap();
     let exe = std::env::current_exe().unwrap();
     assert_eq!(p.name, exe.file_stem().unwrap().to_string_lossy());
-    assert!(p.path.as_deref().is_some_and(|path| path.eq_ignore_ascii_case(&exe.to_string_lossy())), "{p:?}");
+    assert!(
+        p.path
+            .as_deref()
+            .is_some_and(|path| path.eq_ignore_ascii_case(&exe.to_string_lossy())),
+        "{p:?}"
+    );
     assert!(p.user.as_deref().is_some_and(|u| u.contains('\\')), "{p:?}");
-    assert!(src.blind_spots().iter().any(|b| b.contains("bytes per socket")));
-    assert!(rows.iter().any(|r| r.remote.is_some_and(|a| a.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST))));
+    assert!(
+        src.blind_spots()
+            .iter()
+            .any(|b| b.contains("bytes per socket"))
+    );
+    assert!(rows.iter().any(|r| {
+        r.remote
+            .is_some_and(|a| a.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST))
+    }));
     drop((listener, client, udp));
 }
 
@@ -167,25 +196,49 @@ fn windows_proof() {
     let rows = o.sockets[0].snapshot().unwrap();
     let mut by_proc: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
     for r in &rows {
-        let name = r.proc_.as_ref().map_or("(none)".to_owned(), |p| p.name.clone());
+        let name = r
+            .proc_
+            .as_ref()
+            .map_or("(none)".to_owned(), |p| p.name.clone());
         let e = by_proc.entry(name).or_default();
         e.0 += 1;
         if r.remote.is_some() {
             e.1 += 1;
         }
     }
-    println!("sockets: {} rows; per process (sockets, with remote): {}", rows.len(), serde_json::to_string(&by_proc).unwrap());
+    println!(
+        "sockets: {} rows; per process (sockets, with remote): {}",
+        rows.len(),
+        serde_json::to_string(&by_proc).unwrap()
+    );
     let browser: Vec<_> = rows
         .iter()
-        .filter(|r| r.proc_.as_ref().is_some_and(|p| p.name.starts_with("firefox") || p.name.starts_with("msedge")))
+        .filter(|r| {
+            r.proc_
+                .as_ref()
+                .is_some_and(|p| p.name.starts_with("firefox") || p.name.starts_with("msedge"))
+        })
         .take(15)
         .collect();
-    println!("browser rows (first 15): {}", serde_json::to_string_pretty(&browser).unwrap());
+    println!(
+        "browser rows (first 15): {}",
+        serde_json::to_string_pretty(&browser).unwrap()
+    );
     let ifaces = o.ifaces[0].poll().unwrap();
-    println!("interfaces: {}", serde_json::to_string_pretty(&ifaces).unwrap());
+    println!(
+        "interfaces: {}",
+        serde_json::to_string_pretty(&ifaces).unwrap()
+    );
     for d in &mut o.dns {
         let first = d.poll();
-        println!("dns source {}: first poll {:?}", d.name(), first.map(|v| v.len()));
+        println!(
+            "dns source {}: first poll {:?}",
+            d.name(),
+            first.map(|v| v.len())
+        );
     }
-    println!("blind_spots: {}", serde_json::to_string_pretty(&o.blind_spots()).unwrap());
+    println!(
+        "blind_spots: {}",
+        serde_json::to_string_pretty(&o.blind_spots()).unwrap()
+    );
 }

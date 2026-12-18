@@ -28,7 +28,10 @@ pub fn order<'a>(jobs: &'a [JobRow], class: &str) -> Vec<&'a JobRow> {
         // Keys in order of their oldest job (BTreeMap keyed by first-seen index), FIFO lists per key.
         let mut seen: HashMap<String, usize> = HashMap::new();
         let mut lanes: BTreeMap<usize, Vec<&JobRow>> = BTreeMap::new();
-        for j in jobs.iter().filter(|j| j.class == class && (j.first_of_mesh != 0) == (first == 1)) {
+        for j in jobs
+            .iter()
+            .filter(|j| j.class == class && (j.first_of_mesh != 0) == (first == 1))
+        {
             let n = seen.len();
             let idx = *seen.entry(wide_key(&j.net)).or_insert(n);
             lanes.entry(idx).or_default().push(j);
@@ -47,7 +50,11 @@ pub fn bucket(edge: &Edge, ca: &str, class: &str) -> BucketSpec {
     let per_week = f64::from(edge.cfg.acme.cas.letsencrypt.new_certs_per_week.max(2));
     let share = edge.live().invite_share.clamp(0.0, 1.0);
     let invited = (per_week * share).ceil().clamp(1.0, per_week - 1.0);
-    let cap = if class == "invited" { invited } else { per_week - invited };
+    let cap = if class == "invited" {
+        invited
+    } else {
+        per_week - invited
+    };
     BucketSpec {
         name: format!("{ca}_{class}"),
         cap,
@@ -92,7 +99,13 @@ fn whole(t: f64) -> u32 {
 }
 
 /// The view of `class` over `jobs` (as from [`crate::store::Store::slot_jobs`]).
-pub async fn view(edge: &Edge, ca: &str, class: &str, jobs: &[JobRow], now_ms: u64) -> anyhow::Result<ClassView> {
+pub async fn view(
+    edge: &Edge,
+    ca: &str,
+    class: &str,
+    jobs: &[JobRow],
+    now_ms: u64,
+) -> anyhow::Result<ClassView> {
     let b = bucket(edge, ca, class);
     let own = edge.store.bucket_tokens(&b, now_ms).await?;
     let mut tokens = whole(own);
@@ -123,7 +136,10 @@ pub async fn view(edge: &Edge, ca: &str, class: &str, jobs: &[JobRow], now_ms: u
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let refill_s = (b.refill_ms / 1000.0).ceil() as u64;
     Ok(ClassView {
-        ids: order(jobs, class).into_iter().map(|j| j.id.clone()).collect(),
+        ids: order(jobs, class)
+            .into_iter()
+            .map(|j| j.id.clone())
+            .collect(),
         tokens,
         refill_s,
         next_token_s,
@@ -147,7 +163,12 @@ pub enum Slot {
 
 /// Give `job` a slot if its turn has come (§6.5) and `names_max` allows (§9.4): at `names_max` evict one name
 /// never live `evict_unpublished_after` after allocation, else mark the edge full and wait.
-pub async fn try_slot(edge: &Arc<Edge>, ca: &str, job: &JobRow, now_ms: u64) -> anyhow::Result<Slot> {
+pub async fn try_slot(
+    edge: &Arc<Edge>,
+    ca: &str,
+    job: &JobRow,
+    now_ms: u64,
+) -> anyhow::Result<Slot> {
     let domain = edge.cfg.domain.as_str();
     let jobs = edge.store.slot_jobs(domain).await?;
     let v = view(edge, ca, &job.class, &jobs, now_ms).await?;
@@ -164,12 +185,19 @@ pub async fn try_slot(edge: &Arc<Edge>, ca: &str, job: &JobRow, now_ms: u64) -> 
     let wait = |p: QueuePos, v: &ClassView| {
         let ahead_short = u64::from(p.position.saturating_sub(v.tokens.max(1)));
         let retry = (v.next_token_s + ahead_short * v.refill_s).max(1) * 1000;
-        Slot::Wait { pos: p, retry_ms: retry }
+        Slot::Wait {
+            pos: p,
+            retry_ms: retry,
+        }
     };
     if pos.position > v.tokens {
         return Ok(wait(pos, &v));
     }
-    let from = if v.spill { "invited" } else { job.class.as_str() };
+    let from = if v.spill {
+        "invited"
+    } else {
+        job.class.as_str()
+    };
     let b = bucket(edge, ca, from);
     if edge.store.buckets_take(&[b], now_ms).await?.is_err() {
         return Ok(wait(pos, &v));
@@ -189,9 +217,15 @@ pub async fn has_room(edge: &Arc<Edge>, now_ms: u64) -> anyhow::Result<bool> {
         edge.set_full(false);
         return Ok(true);
     }
-    let after = u64::try_from(edge.live().limits.evict_unpublished_after.as_millis()).unwrap_or(u64::MAX);
-    for name in edge.store.unpublished_names(domain, now_ms.saturating_sub(after)).await? {
-        if evict(edge, &name, true, now_ms).await? && edge.store.slotted_count(domain).await? < max {
+    let after =
+        u64::try_from(edge.live().limits.evict_unpublished_after.as_millis()).unwrap_or(u64::MAX);
+    for name in edge
+        .store
+        .unpublished_names(domain, now_ms.saturating_sub(after))
+        .await?
+    {
+        if evict(edge, &name, true, now_ms).await? && edge.store.slotted_count(domain).await? < max
+        {
             edge.set_full(false);
             return Ok(true);
         }
@@ -201,7 +235,12 @@ pub async fn has_room(edge: &Arc<Edge>, now_ms: u64) -> anyhow::Result<bool> {
 }
 
 /// Evict a name (§9.4): row deleted (no cooldown), chain revoked, records and routes removed.
-pub async fn evict(edge: &Arc<Edge>, name: &str, only_unpublished: bool, now_ms: u64) -> anyhow::Result<bool> {
+pub async fn evict(
+    edge: &Arc<Edge>,
+    name: &str,
+    only_unpublished: bool,
+    now_ms: u64,
+) -> anyhow::Result<bool> {
     let Some(owner) = edge
         .store
         .evict(&edge.cfg.domain, name, only_unpublished, now_ms)
@@ -217,13 +256,25 @@ pub async fn evict(edge: &Arc<Edge>, name: &str, only_unpublished: bool, now_ms:
 }
 
 /// Position and ETA of a job waiting for a slot, if it is one.
-pub async fn position(edge: &Edge, ca: &str, job: &JobRow, now_ms: u64) -> anyhow::Result<Option<QueuePos>> {
+pub async fn position(
+    edge: &Edge,
+    ca: &str,
+    job: &JobRow,
+    now_ms: u64,
+) -> anyhow::Result<Option<QueuePos>> {
     let jobs = edge.store.slot_jobs(&edge.cfg.domain).await?;
-    Ok(view(edge, ca, &job.class, &jobs, now_ms).await?.pos(&job.id))
+    Ok(view(edge, ca, &job.class, &jobs, now_ms)
+        .await?
+        .pos(&job.id))
 }
 
 /// Positions of every waiting name of `mesh` (for `welcome.names[].queue`).
-pub async fn mesh_positions(edge: &Edge, ca: &str, mesh: &str, now_ms: u64) -> anyhow::Result<HashMap<String, QueuePos>> {
+pub async fn mesh_positions(
+    edge: &Edge,
+    ca: &str,
+    mesh: &str,
+    now_ms: u64,
+) -> anyhow::Result<HashMap<String, QueuePos>> {
     let jobs = edge.store.slot_jobs(&edge.cfg.domain).await?;
     let mut out = HashMap::new();
     for class in ["invited", "open"] {
@@ -265,11 +316,16 @@ pub async fn announce(
             .filter(|(j, p)| last.get(&j.id) != Some(&p.position))
             .map(|(j, p)| (*j, *p))
             .collect();
-        *last = now_pos.iter().map(|(id, (_, p))| (id.clone(), p.position)).collect();
+        *last = now_pos
+            .iter()
+            .map(|(id, (_, p))| (id.clone(), p.position))
+            .collect();
         out
     };
     for (j, p) in changed {
-        let Ok(mesh) = j.mesh.parse::<PublicKey>() else { continue };
+        let Ok(mesh) = j.mesh.parse::<PublicKey>() else {
+            continue;
+        };
         for t in edge.mesh_tunnels(&mesh) {
             t.send(Event::Queue(QueueEvent {
                 name: j.name.clone(),
@@ -288,14 +344,29 @@ pub async fn announce(
 pub async fn housekeeping(edge: &Arc<Edge>, now_ms: u64) -> anyhow::Result<()> {
     let l = &edge.live().limits;
     let ttl = u64::try_from(l.allocated_ttl.as_millis()).unwrap_or(u64::MAX);
-    for name in edge.store.stale_allocated(&edge.cfg.domain, now_ms.saturating_sub(ttl)).await? {
+    for name in edge
+        .store
+        .stale_allocated(&edge.cfg.domain, now_ms.saturating_sub(ttl))
+        .await?
+    {
         evict(edge, &name, false, now_ms).await?;
     }
     let idle = u64::try_from(l.unattached_expiry.as_millis()).unwrap_or(u64::MAX);
-    let attached: std::collections::HashSet<String> =
-        edge.tunnels.iter().filter_map(|t| t.mesh().map(|m| m.to_string())).collect();
-    for name in edge.store.unattached_names(&edge.cfg.domain, now_ms.saturating_sub(idle)).await? {
-        let owner = edge.store.name(&edge.cfg.domain, &name).await?.and_then(|r| r.owner);
+    let attached: std::collections::HashSet<String> = edge
+        .tunnels
+        .iter()
+        .filter_map(|t| t.mesh().map(|m| m.to_string()))
+        .collect();
+    for name in edge
+        .store
+        .unattached_names(&edge.cfg.domain, now_ms.saturating_sub(idle))
+        .await?
+    {
+        let owner = edge
+            .store
+            .name(&edge.cfg.domain, &name)
+            .await?
+            .and_then(|r| r.owner);
         if owner.is_some_and(|o| attached.contains(&o)) {
             continue;
         }
@@ -303,7 +374,10 @@ pub async fn housekeeping(edge: &Arc<Edge>, now_ms: u64) -> anyhow::Result<()> {
         evict(edge, &name, false, now_ms).await?;
     }
     let keep = u64::try_from(l.conn_log_retention.as_millis()).unwrap_or(u64::MAX);
-    let n = edge.store.purge_conn_log(now_ms.saturating_sub(keep)).await?;
+    let n = edge
+        .store
+        .purge_conn_log(now_ms.saturating_sub(keep))
+        .await?;
     if n > 0 {
         tracing::debug!(rows = n, "conn_log purged");
     }
@@ -356,7 +430,10 @@ mod tests {
         // Firsts: lanes 203.0.113/24 [f1], 2001:db8:1/48 [f2, f3]. Then additional: 203.0.113/24 [a1 a2 a3],
         // 198.51.100/24 [b1] → a1 b1 a2 a3.
         assert_eq!(ids, ["f1", "f2", "f3", "a1", "b1", "a2", "a3"]);
-        let ids: Vec<&str> = order(&jobs, "invited").iter().map(|j| j.id.as_str()).collect();
+        let ids: Vec<&str> = order(&jobs, "invited")
+            .iter()
+            .map(|j| j.id.as_str())
+            .collect();
         assert_eq!(ids, ["i1"]);
     }
 
@@ -369,7 +446,13 @@ mod tests {
             next_token_s: 100,
             spill: false,
         };
-        assert_eq!(v.pos("x"), Some(QueuePos { position: 1, eta_s: 0 }));
+        assert_eq!(
+            v.pos("x"),
+            Some(QueuePos {
+                position: 1,
+                eta_s: 0
+            })
+        );
         // y: one short → next token, plus one order ahead.
         assert_eq!(v.pos("y").unwrap().eta_s, 100 + 180);
         // z: two short → next token + one refill, plus two orders ahead.

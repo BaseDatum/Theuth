@@ -20,7 +20,10 @@ fn proto_code(proto: Proto) -> Option<u8> {
 /// The IANA service name registered for `port` over `proto`, if any.
 pub fn name(port: u16, proto: Proto) -> Option<&'static str> {
     let code = proto_code(proto)?;
-    SERVICES.binary_search_by(|(p, c, _)| (*p, *c).cmp(&(port, code))).ok().map(|i| SERVICES[i].2)
+    SERVICES
+        .binary_search_by(|(p, c, _)| (*p, *c).cmp(&(port, code)))
+        .ok()
+        .map(|i| SERVICES[i].2)
 }
 
 /// Number of `(port, proto)` entries in the table.
@@ -31,7 +34,12 @@ pub fn len() -> usize {
 /// Best service guess for a connection between `local` and `remote` ports. `outgoing`: `Some(true)` when this
 /// host opened the connection (the remote port is the server's), `Some(false)` for an accepted one, `None`
 /// when unknown. Ties go to the remote port.
-pub fn guess(local: u16, remote: u16, proto: Proto, outgoing: Option<bool>) -> Option<&'static str> {
+pub fn guess(
+    local: u16,
+    remote: u16,
+    proto: Proto,
+    outgoing: Option<bool>,
+) -> Option<&'static str> {
     let score = |port: u16, server_side: bool| {
         name(port, proto).map(|n| (if port < 1024 { 3 } else { 1 } + u8::from(server_side), n))
     };
@@ -52,11 +60,19 @@ mod tests {
         assert_eq!(name(443, Proto::Tcp), Some("https"));
         assert_eq!(name(53, Proto::Udp), Some("domain"));
         assert_eq!(name(22, Proto::Tcp), Some("ssh"));
-        assert_eq!(name(80, Proto::Tcp), Some("http"), "first registration wins over www / www-http");
+        assert_eq!(
+            name(80, Proto::Tcp),
+            Some("http"),
+            "first registration wins over www / www-http"
+        );
         assert_eq!(name(5353, Proto::Udp), Some("mdns"));
         assert_eq!(name(443, Proto::Other(132)), Some("https"), "sctp");
         assert_eq!(name(443, Proto::Icmp), None);
-        assert_eq!(name(0, Proto::Tcp), None, "reserved rows have no service name");
+        assert_eq!(
+            name(0, Proto::Tcp),
+            None,
+            "reserved rows have no service name"
+        );
         // A range row (x11 6000-6063) is expanded.
         assert_eq!(name(6010, Proto::Tcp), Some("x11"));
         assert!(len() > 10_000, "{}", len());
@@ -64,7 +80,11 @@ mod tests {
 
     #[test]
     fn table_is_sorted_and_unique() {
-        assert!(SERVICES.windows(2).all(|w| (w[0].0, w[0].1) < (w[1].0, w[1].1)));
+        assert!(
+            SERVICES
+                .windows(2)
+                .all(|w| (w[0].0, w[0].1) < (w[1].0, w[1].1))
+        );
     }
 
     #[test]

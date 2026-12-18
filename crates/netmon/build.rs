@@ -28,7 +28,9 @@ fn main() {
         let (Some(name), Some(port), Some(proto)) = (cols.next(), cols.next(), cols.next()) else {
             continue;
         };
-        let Some(proto) = proto_code(proto) else { continue };
+        let Some(proto) = proto_code(proto) else {
+            continue;
+        };
         let (lo, hi) = match port.split_once('-') {
             Some((a, b)) => (a.parse::<u16>(), b.parse::<u16>()),
             None => (port.parse::<u16>(), port.parse::<u16>()),

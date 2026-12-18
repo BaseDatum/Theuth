@@ -339,9 +339,9 @@ pub fn parse_bytes(name: &str, bytes: &[u8]) -> Result<Endpoint, String> {
         ));
     }
     let sha256 = sha256_hex(bytes);
-    let text = std::str::from_utf8(bytes).map_err(|e| format!("endpoint file is not UTF-8: {e}"))?;
-    let raw: EndpointFile =
-        serde_yaml::from_str(text).map_err(|e| format!("invalid YAML: {e}"))?;
+    let text =
+        std::str::from_utf8(bytes).map_err(|e| format!("endpoint file is not UTF-8: {e}"))?;
+    let raw: EndpointFile = serde_yaml::from_str(text).map_err(|e| format!("invalid YAML: {e}"))?;
     validate_file(name, sha256, raw)
 }
 
@@ -480,8 +480,8 @@ pub fn rewrite_enabled_bytes(
     prev_bytes: &[u8],
     enabled: bool,
 ) -> Result<(Vec<u8>, Endpoint), String> {
-    let text = std::str::from_utf8(prev_bytes)
-        .map_err(|e| format!("endpoint file is not UTF-8: {e}"))?;
+    let text =
+        std::str::from_utf8(prev_bytes).map_err(|e| format!("endpoint file is not UTF-8: {e}"))?;
     let mut raw: EndpointFile =
         serde_yaml::from_str(text).map_err(|e| format!("invalid YAML: {e}"))?;
     raw.enabled = enabled;

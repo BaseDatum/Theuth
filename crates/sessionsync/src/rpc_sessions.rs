@@ -1,14 +1,14 @@
 use crate as sessionsync;
 use agent::rpc_forward as forward;
+use agent::rpc_support::RpcServerExt;
 use agent::{Agents, ListSessions};
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
+use rpc_core::{Server, ask};
 use runtime::SessionId;
 use sessionsync::types::{PeerSync, SessionOwner, SessionsStatus};
-use rpc_core::{ask, Server};
-use agent::rpc_support::RpcServerExt;
 
 /// Sessions RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "sessionsync", descriptors = rpc_descriptors, audience = "owner")]
@@ -35,7 +35,6 @@ pub trait SessionsyncSessionsApi {
 
 #[async_trait]
 impl SessionsyncSessionsApiServer for Server {
-
     async fn session_take(
         &self,
         ext: &Extensions,
@@ -90,6 +89,9 @@ impl SessionsyncSessionsApiServer for Server {
 }
 
 pub(super) fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
-    rpc_core::DescribedModule::new(SessionsyncSessionsApiServer::into_rpc(server), rpc_descriptors())
-        .expect("sessionsync RPC descriptors")
+    rpc_core::DescribedModule::new(
+        SessionsyncSessionsApiServer::into_rpc(server),
+        rpc_descriptors(),
+    )
+    .expect("sessionsync RPC descriptors")
 }

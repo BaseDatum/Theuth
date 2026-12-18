@@ -201,15 +201,19 @@ impl ChildDefaults {
                     )
                 }
             }
-            None => format!("{} ({})", self.model, source_noun(self.model_source, "model")),
+            None => format!(
+                "{} ({})",
+                self.model,
+                source_noun(self.model_source, "model")
+            ),
         }
     }
 
     /// The `Subagent default ...` header line (without leading `\n`) for the system prompt.
     pub fn prompt_line(&self) -> Option<String> {
         if !self.is_desk {
-            let model = (self.model_source == ChildDefaultSource::Subagent)
-                .then_some(self.model.as_str());
+            let model =
+                (self.model_source == ChildDefaultSource::Subagent).then_some(self.model.as_str());
             let effort = (self.effort_source == Some(ChildDefaultSource::Subagent))
                 .then_some(self.effort.as_deref())
                 .flatten();
@@ -1273,7 +1277,11 @@ pub fn baseline_parts(
         },
         &header,
     );
-    push("core.standing", "Standing instructions (prompt.md)", &standing);
+    push(
+        "core.standing",
+        "Standing instructions (prompt.md)",
+        &standing,
+    );
     push("skills.always", "Always-inlined skills", &always_skills);
     push("skills.index", "Skills index", &skills_index);
     push("core.peers", "Peers", peer_line);
@@ -1609,7 +1617,9 @@ mod tests {
             "{prompt}"
         );
         assert!(
-            prompt.contains("Leave its `model` and `effort` unset: the user's subagent defaults apply."),
+            prompt.contains(
+                "Leave its `model` and `effort` unset: the user's subagent defaults apply."
+            ),
             "{prompt}"
         );
     }

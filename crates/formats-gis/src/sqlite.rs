@@ -97,19 +97,27 @@ impl Db {
             return Err(err("only UTF-8 databases are supported"));
         }
         let usable = page_size - data[20] as usize;
-        Ok(Self { data, page_size, usable })
+        Ok(Self {
+            data,
+            page_size,
+            usable,
+        })
     }
 
     /// Whether a non-empty `-wal` file sits next to the database (its changes are not read).
     pub fn has_wal(path: &std::path::Path) -> bool {
         let mut p = path.as_os_str().to_owned();
         p.push("-wal");
-        std::fs::metadata(std::path::PathBuf::from(p)).map(|m| m.len() > 0).unwrap_or(false)
+        std::fs::metadata(std::path::PathBuf::from(p))
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
     }
 
     fn page(&self, n: u32) -> Result<&[u8], FmtError> {
         let start = (n as usize).checked_sub(1).ok_or_else(|| err("page 0"))? * self.page_size;
-        self.data.get(start..start + self.page_size).ok_or_else(|| err(format!("page {n} beyond end of file")))
+        self.data
+            .get(start..start + self.page_size)
+            .ok_or_else(|| err(format!("page {n} beyond end of file")))
     }
 
     /// Payload bytes of a leaf cell (following overflow pages).
@@ -117,14 +125,22 @@ impl Db {
         let u = self.usable;
         let x = u - 35;
         if len <= x {
-            return page.get(at..at + len).map(|s| s.to_vec()).ok_or_else(|| err("cell out of page"));
+            return page
+                .get(at..at + len)
+                .map(|s| s.to_vec())
+                .ok_or_else(|| err("cell out of page"));
         }
         let m = ((u - 12) * 32 / 255) - 23;
         let k = m + ((len - m) % (u - 4));
         let local = if k <= x { k } else { m };
         let mut out = Vec::with_capacity(len);
-        out.extend_from_slice(page.get(at..at + local).ok_or_else(|| err("cell out of page"))?);
-        let mut next = be(page.get(at + local..at + local + 4).ok_or_else(|| err("overflow pointer"))?) as u32;
+        out.extend_from_slice(
+            page.get(at..at + local)
+                .ok_or_else(|| err("cell out of page"))?,
+        );
+        let mut next = be(page
+            .get(at + local..at + local + 4)
+            .ok_or_else(|| err("overflow pointer"))?) as u32;
         let mut guard = 0usize;
         while out.len() < len {
             if next == 0 || guard > self.data.len() / self.page_size {
@@ -154,7 +170,8 @@ impl Db {
                     let right = be(&page[h + 8..h + 12]) as u32;
                     let mut kids = Vec::with_capacity(ncells + 1);
                     for c in 0..ncells {
-                        let off = u16::from_be_bytes([page[h + 12 + 2 * c], page[h + 13 + 2 * c]]) as usize;
+                        let off = u16::from_be_bytes([page[h + 12 + 2 * c], page[h + 13 + 2 * c]])
+                            as usize;
                         kids.push(be(&page[off..off + 4]) as u32);
                     }
                     kids.push(right);
@@ -163,7 +180,11 @@ impl Db {
                     }
                 }
                 0x0d => order.push(n),
-                k => return Err(err(format!("page {n}: not a table b-tree page (type {k:#x})"))),
+                k => {
+                    return Err(err(format!(
+                        "page {n}: not a table b-tree page (type {k:#x})"
+                    )));
+                }
             }
             if order.len() > 1_000_000 {
                 return Err(err("table too large"));
@@ -174,7 +195,8 @@ impl Db {
                 let h = if leaf == 1 { 100 } else { 0 };
                 let ncells = u16::from_be_bytes([page[h + 3], page[h + 4]]) as usize;
                 for c in 0..ncells {
-                    let off = u16::from_be_bytes([page[h + 8 + 2 * c], page[h + 9 + 2 * c]]) as usize;
+                    let off =
+                        u16::from_be_bytes([page[h + 8 + 2 * c], page[h + 9 + 2 * c]]) as usize;
                     let (len, i) = varint(page, off)?;
                     let (rowid, i) = varint(page, i)?;
                     let p = self.payload(page, i, len as usize)?;
@@ -203,7 +225,11 @@ impl Db {
             let int = |b: &[u8]| -> i64 {
                 let v = be(b);
                 let bits = b.len() * 8;
-                if bits == 64 { v as i64 } else { ((v << (64 - bits)) as i64) >> (64 - bits) }
+                if bits == 64 {
+                    v as i64
+                } else {
+                    ((v << (64 - bits)) as i64) >> (64 - bits)
+                }
             };
             let (v, n) = match t {
                 0 => (Val::Null, 0),
@@ -238,12 +264,25 @@ impl Db {
         self.scan(1, &mut |_, p| {
             let r = Self::record(p)?;
             if r.first().and_then(Val::as_str) == Some("table")
-                && let (Some(name), Some(root), Some(sql)) = (r.get(1).and_then(Val::as_str), r.get(3).and_then(Val::as_i64), r.get(4).and_then(Val::as_str))
+                && let (Some(name), Some(root), Some(sql)) = (
+                    r.get(1).and_then(Val::as_str),
+                    r.get(3).and_then(Val::as_i64),
+                    r.get(4).and_then(Val::as_str),
+                )
                 && root > 0
             {
                 let (columns, types, rowid_col) = parse_columns(sql);
                 if !sql.to_ascii_uppercase().contains("WITHOUT ROWID") {
-                    out.insert(name.to_string(), Table { name: name.to_string(), columns, types, rowid_col, root: root as u32 });
+                    out.insert(
+                        name.to_string(),
+                        Table {
+                            name: name.to_string(),
+                            columns,
+                            types,
+                            rowid_col,
+                            root: root as u32,
+                        },
+                    );
                 }
             }
             Ok(true)
@@ -252,7 +291,12 @@ impl Db {
     }
 
     /// Rows of a table as column-name → value maps (rowid alias filled in), up to `limit`.
-    pub fn rows(&self, t: &Table, limit: usize, f: &mut dyn FnMut(i64, Vec<Val>) -> Result<(), FmtError>) -> Result<(), FmtError> {
+    pub fn rows(
+        &self,
+        t: &Table,
+        limit: usize,
+        f: &mut dyn FnMut(i64, Vec<Val>) -> Result<(), FmtError>,
+    ) -> Result<(), FmtError> {
         let mut n = 0usize;
         self.scan(t.root, &mut |rowid, p| {
             let mut vals = Self::record(p)?;
@@ -273,7 +317,12 @@ impl Db {
 fn unquote(s: &str) -> String {
     let s = s.trim();
     let b = s.as_bytes();
-    if b.len() >= 2 && ((b[0] == b'"' && b[b.len() - 1] == b'"') || (b[0] == b'`' && b[b.len() - 1] == b'`') || (b[0] == b'[' && b[b.len() - 1] == b']') || (b[0] == b'\'' && b[b.len() - 1] == b'\'')) {
+    if b.len() >= 2
+        && ((b[0] == b'"' && b[b.len() - 1] == b'"')
+            || (b[0] == b'`' && b[b.len() - 1] == b'`')
+            || (b[0] == b'[' && b[b.len() - 1] == b']')
+            || (b[0] == b'\'' && b[b.len() - 1] == b'\''))
+    {
         s[1..s.len() - 1].replace("\"\"", "\"")
     } else {
         s.to_string()
@@ -300,7 +349,9 @@ fn first_token(def: &str) -> (String, &str) {
 
 /// Column names, declared types and the INTEGER PRIMARY KEY column from a CREATE TABLE statement.
 pub fn parse_columns(sql: &str) -> (Vec<String>, Vec<String>, Option<usize>) {
-    let Some(open) = sql.find('(') else { return (vec![], vec![], None) };
+    let Some(open) = sql.find('(') else {
+        return (vec![], vec![], None);
+    };
     let body = &sql[open + 1..sql.rfind(')').unwrap_or(sql.len())];
     let mut parts = Vec::new();
     let (mut depth, mut start, mut quote) = (0i32, 0usize, None::<char>);
@@ -323,7 +374,10 @@ pub fn parse_columns(sql: &str) -> (Vec<String>, Vec<String>, Option<usize>) {
     let (mut cols, mut types, mut pk) = (vec![], vec![], None);
     for p in parts {
         let up = p.trim().to_ascii_uppercase();
-        let kw = up.split(|c: char| c.is_whitespace() || c == '(').next().unwrap_or("");
+        let kw = up
+            .split(|c: char| c.is_whitespace() || c == '(')
+            .next()
+            .unwrap_or("");
         if ["CONSTRAINT", "PRIMARY", "UNIQUE", "CHECK", "FOREIGN"].contains(&kw) {
             continue;
         }
@@ -348,7 +402,9 @@ mod tests {
 
     #[test]
     fn create_table_columns() {
-        let (c, t, pk) = parse_columns(r#"CREATE TABLE "poly" ( "fid" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, "geom" POLYGON, "AREA" REAL, "PRFEDEA" TEXT(16), CONSTRAINT x UNIQUE (fid, "AREA"))"#);
+        let (c, t, pk) = parse_columns(
+            r#"CREATE TABLE "poly" ( "fid" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, "geom" POLYGON, "AREA" REAL, "PRFEDEA" TEXT(16), CONSTRAINT x UNIQUE (fid, "AREA"))"#,
+        );
         assert_eq!(c, ["fid", "geom", "AREA", "PRFEDEA"]);
         assert_eq!(t, ["INTEGER", "POLYGON", "REAL", "TEXT(16)"]);
         assert_eq!(pk, Some(0));

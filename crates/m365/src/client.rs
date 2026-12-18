@@ -257,7 +257,14 @@ impl GraphClient {
     ) -> Result<Value, GraphError> {
         let url = self.resolve(res, path_or_url)?;
         let resp = self
-            .send(res, reqwest::Method::GET, url, None, "application/json", headers)
+            .send(
+                res,
+                reqwest::Method::GET,
+                url,
+                None,
+                "application/json",
+                headers,
+            )
             .await?;
         json_body(resp).await
     }
@@ -334,7 +341,12 @@ impl GraphClient {
 
     /// Read a collection: `value` arrays across `@odata.nextLink` pages, at most `max_items`.
     /// A next link is followed only on the origin that served the page it came with.
-    pub async fn paged(&self, res: Resource, path: &str, max_items: usize) -> Result<Paged, GraphError> {
+    pub async fn paged(
+        &self,
+        res: Resource,
+        path: &str,
+        max_items: usize,
+    ) -> Result<Paged, GraphError> {
         self.paged_with(res, path, max_items, &[]).await
     }
 
@@ -350,7 +362,14 @@ impl GraphClient {
         let mut out = Paged::default();
         loop {
             let resp = self
-                .send(res, reqwest::Method::GET, url.clone(), None, "application/json", headers)
+                .send(
+                    res,
+                    reqwest::Method::GET,
+                    url.clone(),
+                    None,
+                    "application/json",
+                    headers,
+                )
                 .await?;
             let page = json_body(resp).await?;
             let values = match page.get("value") {
@@ -393,8 +412,8 @@ impl GraphClient {
     fn resolve(&self, res: Resource, path_or_url: &str) -> Result<Url, GraphError> {
         let base = self.base(res);
         if path_or_url.starts_with("https://") || path_or_url.starts_with("http://") {
-            let url = Url::parse(path_or_url)
-                .map_err(|e| GraphError::Other(format!("bad URL: {e}")))?;
+            let url =
+                Url::parse(path_or_url).map_err(|e| GraphError::Other(format!("bad URL: {e}")))?;
             if self.allowed(res, &url) {
                 return Ok(url);
             }
@@ -441,7 +460,8 @@ impl GraphClient {
         // Only GET (and `post_json_read_only`) may be resent after a 503/504 or a transport error:
         // Microsoft may already have acted on anything else. 429 means it did not.
         let idempotent = method == reqwest::Method::GET;
-        self.send_inner(res, method, url, body, accept, extra, idempotent).await
+        self.send_inner(res, method, url, body, accept, extra, idempotent)
+            .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -469,8 +489,7 @@ impl GraphClient {
             let mut headers = HeaderMap::new();
             headers.insert(
                 reqwest::header::ACCEPT,
-                HeaderValue::from_str(accept)
-                    .unwrap_or_else(|_| HeaderValue::from_static("*/*")),
+                HeaderValue::from_str(accept).unwrap_or_else(|_| HeaderValue::from_static("*/*")),
             );
             let mut auth = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
                 GraphError::Token(TokenError::Other("the captured token is malformed".into()))
@@ -498,12 +517,18 @@ impl GraphClient {
                     HeaderValue::from_static("eventual"),
                 );
             }
-            for (k, v) in extra.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("prefer")) {
+            for (k, v) in extra
+                .iter()
+                .filter(|(k, _)| !k.eq_ignore_ascii_case("prefer"))
+            {
                 if let (Ok(k), Ok(v)) = (HeaderName::try_from(*k), HeaderValue::from_str(v)) {
                     headers.append(k, v);
                 }
             }
-            let mut req = self.http.request(method.clone(), url.clone()).headers(headers);
+            let mut req = self
+                .http
+                .request(method.clone(), url.clone())
+                .headers(headers);
             if let Some(b) = body {
                 req = req.json(b);
             }
@@ -518,7 +543,9 @@ impl GraphClient {
                         continue;
                     }
                     tracing::warn!(target: "m365", %res, %method, path = %log_path, error = %e, "request failed");
-                    return Err(GraphError::Other(format!("could not reach Microsoft 365: {e}")));
+                    return Err(GraphError::Other(format!(
+                        "could not reach Microsoft 365: {e}"
+                    )));
                 }
             };
             let status = resp.status().as_u16();
@@ -585,7 +612,9 @@ impl GraphClient {
                     "request failed"
                 );
                 if *status == 403 && !scopes.is_empty() {
-                    message.push_str(&format!(" (the token Outlook on the web holds for {res} carries: {scopes})"));
+                    message.push_str(&format!(
+                        " (the token Outlook on the web holds for {res} carries: {scopes})"
+                    ));
                 }
             }
             return Err(err);

@@ -24,7 +24,10 @@ pub fn register(reg: &mut Registry) {
 pub(crate) const OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
 /// Run a third-party parser, turning a panic inside it into `FmtError::Parse` (formats must not panic on bad input).
-pub(crate) fn guarded<T>(what: &str, f: impl FnOnce() -> Result<T, FmtError>) -> Result<T, FmtError> {
+pub(crate) fn guarded<T>(
+    what: &str,
+    f: impl FnOnce() -> Result<T, FmtError>,
+) -> Result<T, FmtError> {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(r) => r,
         Err(p) => {
@@ -33,14 +36,19 @@ pub(crate) fn guarded<T>(what: &str, f: impl FnOnce() -> Result<T, FmtError>) ->
                 .map(|s| (*s).to_string())
                 .or_else(|| p.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "panic".into());
-            Err(FmtError::Parse(format!("{what}: the file is malformed ({msg})")))
+            Err(FmtError::Parse(format!(
+                "{what}: the file is malformed ({msg})"
+            )))
         }
     }
 }
 
 /// `args[key]` as a non-empty string.
 pub(crate) fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
-    args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 /// `args[key]` as a positive count.
@@ -61,7 +69,10 @@ pub(crate) fn ext_of_is(path: &Path, ext: &str) -> bool {
 
 /// The file stem of `path` for output names.
 pub(crate) fn stem(path: &Path) -> String {
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or("out").to_string()
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("out")
+        .to_string()
 }
 
 /// Write pretty JSON to `out`.
@@ -96,7 +107,12 @@ pub(crate) fn unix_iso(secs: i64) -> Option<String> {
     if !(1..=9999).contains(&y) {
         return None;
     }
-    Some(format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60))
+    Some(format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    ))
 }
 
 /// True when `hay` contains `needle`, ASCII case-insensitively.
@@ -109,8 +125,14 @@ mod tests {
     #[test]
     fn iso_dates() {
         assert_eq!(super::unix_iso(0).unwrap(), "1970-01-01T00:00:00Z");
-        assert_eq!(super::unix_iso(951_782_400).unwrap(), "2000-02-29T00:00:00Z");
-        assert_eq!(super::filetime_iso(116_444_736_000_000_000).unwrap(), "1970-01-01T00:00:00Z");
+        assert_eq!(
+            super::unix_iso(951_782_400).unwrap(),
+            "2000-02-29T00:00:00Z"
+        );
+        assert_eq!(
+            super::filetime_iso(116_444_736_000_000_000).unwrap(),
+            "1970-01-01T00:00:00Z"
+        );
         assert!(super::filetime_iso(0).is_none());
     }
 }

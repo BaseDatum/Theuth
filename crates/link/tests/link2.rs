@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
-use link::conn::{Handshake, MAX_MSG, PairHello, V2_KIND_PAIR, V2_KIND_SESSION, V2_MIN_MSG1_LEN, respond};
+use link::conn::{
+    Handshake, MAX_MSG, PairHello, V2_KIND_PAIR, V2_KIND_SESSION, V2_MIN_MSG1_LEN, respond,
+};
 use link::devices::{Devices, Row, device_id};
 use link::identity::{
     Identity, MLKEM768_CT_LEN, MLKEM768_PK_LEN, MLKEM768_SEED_LEN, MlKemIdentity, PROTOCOL,
@@ -111,12 +113,16 @@ fn v2_pairing_handshake_round_trip() {
 
         // Bidirectional transport messages under hybrid PQ + X25519 keys.
         let mut buf = vec![0u8; MAX_MSG];
-        let n = dev_transport.write_message(b"\x01hello-engine", &mut buf).unwrap();
+        let n = dev_transport
+            .write_message(b"\x01hello-engine", &mut buf)
+            .unwrap();
         let ct = buf[..n].to_vec();
         let n = transport.read_message(&ct, &mut buf).unwrap();
         assert_eq!(&buf[..n], b"\x01hello-engine");
 
-        let n = transport.write_message(b"\x01hello-device", &mut buf).unwrap();
+        let n = transport
+            .write_message(b"\x01hello-device", &mut buf)
+            .unwrap();
         let ct = buf[..n].to_vec();
         let n = dev_transport.read_message(&ct, &mut buf).unwrap();
         assert_eq!(&buf[..n], b"\x01hello-device");
@@ -275,8 +281,7 @@ fn v2_tampered_ct_fails_handshake() {
     );
 
     // 3. Wire tampering on msg1 itself is rejected by conn::respond.
-    let (_, mut valid_msg1) =
-        initiator::session_v2(&device, &harness.public, resp_pk, 0).unwrap();
+    let (_, mut valid_msg1) = initiator::session_v2(&device, &harness.public, resp_pk, 0).unwrap();
     valid_msg1[100] ^= 0x01;
     assert!(
         respond(
@@ -350,7 +355,8 @@ fn v1_initiator_against_mlkem_responder_receives_mlkem_pub() {
     let advertised = hello["mlkem_pub"]
         .as_str()
         .expect("link-1 SessionHello from ML-KEM responder must include mlkem_pub");
-    let decoded = decode_mlkem_pub(advertised).expect("advertised mlkem_pub must be valid FIPS 203");
+    let decoded =
+        decode_mlkem_pub(advertised).expect("advertised mlkem_pub must be valid FIPS 203");
     assert_eq!(&decoded, harness.mlkem_public().unwrap());
 
     // Transport still works on the link-1 session.
@@ -432,7 +438,10 @@ fn responder_refuses_link1_for_v2_confirmed_device_but_allows_unconfirmed_with_m
 
     // 2. Once v2_confirmed_ms is set, link-1 IK is refused (CLOSE 3 path).
     assert!(devices.confirm_v2(&device.public, 200));
-    assert!(!devices.confirm_v2(&device.public, 300), "confirm_v2 writes once");
+    assert!(
+        !devices.confirm_v2(&device.public, 300),
+        "confirm_v2 writes once"
+    );
     assert!(devices.is_v2_confirmed(&device.public));
 
     let (_, downgrade_msg1) = initiator::session(&device, &harness.public, 0).unwrap();
@@ -589,7 +598,10 @@ fn identity_mlkem_persists_across_reload_and_upgrades_v1_dir() {
     // Fresh directory: creates both identity (32B) and identity.mlkem (64B).
     let a = Identity::load_or_create(dir.path()).unwrap();
     assert!(a.mlkem.is_some());
-    assert_eq!(std::fs::read(dir.path().join("identity")).unwrap().len(), 32);
+    assert_eq!(
+        std::fs::read(dir.path().join("identity")).unwrap().len(),
+        32
+    );
     assert_eq!(
         std::fs::read(dir.path().join("identity.mlkem"))
             .unwrap()
@@ -626,7 +638,10 @@ async fn devices_store_persists_mlkem_pub_and_v2_confirmed() {
     let engine = replica::engine::Engine::open(&dir.path().join("replica.sqlite"))
         .await
         .unwrap();
-    engine.attach(store.pool(), link::store::TABLES).await.unwrap();
+    engine
+        .attach(store.pool(), link::store::TABLES)
+        .await
+        .unwrap();
 
     let key = [7u8; 32];
     let pk_b64 = MlKemIdentity::generate().public_b64();
@@ -645,7 +660,10 @@ async fn devices_store_persists_mlkem_pub_and_v2_confirmed() {
         mldsa_pub: None,
         v3_confirmed_ms: None,
     };
-    store.apply(&Op::PutDevice(Box::new(row.clone()))).await.unwrap();
+    store
+        .apply(&Op::PutDevice(Box::new(row.clone())))
+        .await
+        .unwrap();
     let devices = Devices::open(store.clone()).await;
     let loaded = devices.by_id(&row.id).unwrap();
     assert_eq!(loaded.mlkem_pub.as_deref(), Some(pk_b64.as_str()));

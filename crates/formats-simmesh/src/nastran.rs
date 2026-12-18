@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 
 use crate::model::{Element, Kind, Model, Node, Set, cross, dot, sub};
 
-const HEX20: &[usize] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, 17, 18, 19, 12, 13, 14, 15];
+const HEX20: &[usize] = &[
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, 17, 18, 19, 12, 13, 14, 15,
+];
 const WEDGE15: &[usize] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 14, 9, 10, 11];
 
 pub fn sniff(head: &[u8]) -> u8 {
@@ -19,7 +21,10 @@ pub fn sniff(head: &[u8]) -> u8 {
     if s.contains("BEGIN BULK") {
         score += 50;
     }
-    for card in ["\nGRID", "\nCQUAD4", "\nCTRIA3", "\nCHEXA", "\nCTETRA", "\nPSHELL", "\nPSOLID", "\nMAT1", "\nSOL ", "\nCEND"] {
+    for card in [
+        "\nGRID", "\nCQUAD4", "\nCTRIA3", "\nCHEXA", "\nCTETRA", "\nPSHELL", "\nPSOLID", "\nMAT1",
+        "\nSOL ", "\nCEND",
+    ] {
         if s.contains(card) || s.starts_with(&card[1..]) {
             score += 15;
         }
@@ -89,11 +94,19 @@ fn expand_tabs(s: &str) -> String {
 }
 
 fn slice(s: &str, a: usize, b: usize) -> String {
-    s.chars().skip(a).take(b.saturating_sub(a)).collect::<String>()
+    s.chars()
+        .skip(a)
+        .take(b.saturating_sub(a))
+        .collect::<String>()
 }
 
 /// Read `path` with INCLUDE statements expanded (relative to the including file).
-pub fn load_lines(path: &Path, includes: &mut Vec<String>, warnings: &mut Vec<String>, depth: u32) -> Result<Vec<String>, FmtError> {
+pub fn load_lines(
+    path: &Path,
+    includes: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+    depth: u32,
+) -> Result<Vec<String>, FmtError> {
     let text = String::from_utf8_lossy(&std::fs::read(path)?).into_owned();
     let mut out = Vec::new();
     let mut lines = text.lines();
@@ -111,7 +124,9 @@ pub fn load_lines(path: &Path, includes: &mut Vec<String>, warnings: &mut Vec<St
             let name = spec.trim().trim_matches('\'').trim().to_string();
             let p = path.parent().unwrap_or(Path::new(".")).join(&name);
             if depth > 16 {
-                return Err(FmtError::Parse("INCLUDE nested deeper than 16 levels".into()));
+                return Err(FmtError::Parse(
+                    "INCLUDE nested deeper than 16 levels".into(),
+                ));
             }
             if !p.exists() {
                 warnings.push(format!("included file not found: {name}"));
@@ -133,7 +148,14 @@ pub fn load_lines(path: &Path, includes: &mut Vec<String>, warnings: &mut Vec<St
 pub fn cards(lines: &[String]) -> (usize, Vec<Card>) {
     let bulk_start = lines
         .iter()
-        .position(|l| l.trim_start().to_ascii_uppercase().starts_with("BEGIN BULK") || l.trim_start().to_ascii_uppercase().starts_with("BEGIN SUPER"))
+        .position(|l| {
+            l.trim_start()
+                .to_ascii_uppercase()
+                .starts_with("BEGIN BULK")
+                || l.trim_start()
+                    .to_ascii_uppercase()
+                    .starts_with("BEGIN SUPER")
+        })
         .map(|i| i + 1)
         .unwrap_or(0);
     let mut out: Vec<Card> = Vec::new();
@@ -147,7 +169,11 @@ pub fn cards(lines: &[String]) -> (usize, Vec<Card>) {
         if line.trim().is_empty() {
             continue;
         }
-        if line.trim_start().to_ascii_uppercase().starts_with("ENDDATA") {
+        if line
+            .trim_start()
+            .to_ascii_uppercase()
+            .starts_with("ENDDATA")
+        {
             break;
         }
         let (head, data, wide): (String, Vec<String>, bool) = if line.contains(',') {
@@ -155,7 +181,11 @@ pub fn cards(lines: &[String]) -> (usize, Vec<Card>) {
             let head = toks[0].clone();
             let per = if head.ends_with('*') { 4 } else { 8 };
             let mut data: Vec<String> = toks[1..].to_vec();
-            if data.len() > per && (data[per].is_empty() || data[per].starts_with('+') || data[per].starts_with('*')) {
+            if data.len() > per
+                && (data[per].is_empty()
+                    || data[per].starts_with('+')
+                    || data[per].starts_with('*'))
+            {
                 data.remove(per);
             }
             let wide = data.iter().any(|d| d.len() > 8);
@@ -163,9 +193,21 @@ pub fn cards(lines: &[String]) -> (usize, Vec<Card>) {
         } else {
             let head = slice(&line, 0, 8).trim().to_string();
             if head.ends_with('*') || head.starts_with('*') {
-                (head, (0..4).map(|k| slice(&line, 8 + 16 * k, 24 + 16 * k).trim().to_string()).collect(), true)
+                (
+                    head,
+                    (0..4)
+                        .map(|k| slice(&line, 8 + 16 * k, 24 + 16 * k).trim().to_string())
+                        .collect(),
+                    true,
+                )
             } else {
-                (head, (0..8).map(|k| slice(&line, 8 + 8 * k, 16 + 8 * k).trim().to_string()).collect(), false)
+                (
+                    head,
+                    (0..8)
+                        .map(|k| slice(&line, 8 + 8 * k, 16 + 8 * k).trim().to_string())
+                        .collect(),
+                    false,
+                )
             }
         };
         let is_cont = head.is_empty() || head.starts_with('+') || head.starts_with('*');
@@ -187,7 +229,13 @@ pub fn cards(lines: &[String]) -> (usize, Vec<Card>) {
         let mut fields = vec![name.clone()];
         fields.extend(data);
         let per = if head.ends_with('*') { 4 } else { 8 };
-        out.push(Card { name, fields, lines: ln..ln + 1, wide, per });
+        out.push(Card {
+            name,
+            fields,
+            lines: ln..ln + 1,
+            wide,
+            per,
+        });
     }
     for c in &mut out {
         while c.fields.len() > 1 && c.fields.last().is_some_and(|f| f.is_empty()) {
@@ -207,7 +255,11 @@ struct Cord {
 
 fn norm(v: [f64; 3]) -> [f64; 3] {
     let l = dot(v, v).sqrt();
-    if l > 0.0 { [v[0] / l, v[1] / l, v[2] / l] } else { v }
+    if l > 0.0 {
+        [v[0] / l, v[1] / l, v[2] / l]
+    } else {
+        v
+    }
 }
 
 /// Transform a point given in system `cid` into the basic system.
@@ -256,7 +308,9 @@ fn elem_layout(name: &str) -> Option<(&'static str, usize, usize, bool)> {
         "CHEXA" => ("hex", 3, 20, true),
         "CPENTA" => ("wedge", 3, 15, true),
         "CPYRAM" | "CPYRA" => ("pyr", 3, 13, true),
-        "CBAR" | "CBEAM" | "CROD" | "CBUSH" | "CTUBE" | "CVISC" | "CGAP" | "CBEND" => ("line", 3, 2, true),
+        "CBAR" | "CBEAM" | "CROD" | "CBUSH" | "CTUBE" | "CVISC" | "CGAP" | "CBEND" => {
+            ("line", 3, 2, true)
+        }
         "CONROD" => ("line", 2, 2, false),
         _ => return None,
     })
@@ -276,11 +330,18 @@ pub fn parse(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
     // Units declared in header comments ("$   Length m", "... consistent SI_K unit system").
     let mut units = serde_json::Map::new();
     for l in lines.iter().take(400) {
-        let Some(c) = l.trim().strip_prefix('$') else { continue };
+        let Some(c) = l.trim().strip_prefix('$') else {
+            continue;
+        };
         let t: Vec<&str> = c.split_whitespace().collect();
-        if t.len() == 2 && ["length", "mass", "time", "force", "temperature"].contains(&t[0].to_ascii_lowercase().as_str()) {
+        if t.len() == 2
+            && ["length", "mass", "time", "force", "temperature"]
+                .contains(&t[0].to_ascii_lowercase().as_str())
+        {
             units.insert(t[0].to_ascii_lowercase(), json!(t[1]));
-        } else if c.to_ascii_lowercase().contains("unit system") || c.trim_end().to_ascii_lowercase().ends_with(" unit") {
+        } else if c.to_ascii_lowercase().contains("unit system")
+            || c.trim_end().to_ascii_lowercase().ends_with(" unit")
+        {
             units.entry("system").or_insert(json!(c.trim()));
         }
     }
@@ -300,7 +361,9 @@ pub fn parse(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
             subcases += 1;
         } else if let Some((k, v)) = t.split_once('=') {
             let k = k.trim();
-            if ["SPC", "LOAD", "MPC", "METHOD", "TITLE", "SUBTITLE"].contains(&k) && !case.contains_key(&k.to_ascii_lowercase()) {
+            if ["SPC", "LOAD", "MPC", "METHOD", "TITLE", "SUBTITLE"].contains(&k)
+                && !case.contains_key(&k.to_ascii_lowercase())
+            {
                 case.insert(k.to_ascii_lowercase(), json!(v.trim()));
             }
         }
@@ -310,7 +373,8 @@ pub fn parse(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
         m.meta.insert("case_control".into(), Value::Object(case));
     }
     m.meta.insert("bulk_only".into(), json!(bulk_start == 0));
-    m.meta.insert("wide_fields".into(), json!(cards.iter().any(|c| c.wide)));
+    m.meta
+        .insert("wide_fields".into(), json!(cards.iter().any(|c| c.wide)));
 
     let mut cords: HashMap<i64, Cord> = HashMap::new();
     let mut grids: Vec<(u64, i64, [f64; 3])> = Vec::new();
@@ -329,7 +393,11 @@ pub fn parse(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
                     m.warn(format!("GRID without id: {:?}", c.fields));
                     continue;
                 };
-                let x = [c.real(3).unwrap_or(0.0), c.real(4).unwrap_or(0.0), c.real(5).unwrap_or(0.0)];
+                let x = [
+                    c.real(3).unwrap_or(0.0),
+                    c.real(4).unwrap_or(0.0),
+                    c.real(5).unwrap_or(0.0),
+                ];
                 grids.push((id as u64, c.int(2).unwrap_or(0), x));
             }
             "CORD2R" | "CORD2C" | "CORD2S" => {
@@ -356,7 +424,8 @@ pub fn parse(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
                 };
                 m.materials.insert(format!("{name} {mid}"), v);
             }
-            "PSHELL" | "PSOLID" | "PBAR" | "PBARL" | "PBEAM" | "PBEAML" | "PROD" | "PTUBE" | "PSHEAR" | "PCOMP" | "PCOMPG" | "PBUSH" | "PELAS" | "PGAP" => {
+            "PSHELL" | "PSOLID" | "PBAR" | "PBARL" | "PBEAM" | "PBEAML" | "PROD" | "PTUBE"
+            | "PSHEAR" | "PCOMP" | "PCOMPG" | "PBUSH" | "PELAS" | "PGAP" => {
                 let Some(pid) = c.int(1) else { continue };
                 let mid = match name {
                     "PCOMP" => c.int(9),
@@ -373,9 +442,23 @@ pub fn parse(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
                         v["type"] = json!(c.f(4));
                     }
                     // PCOMP: ply slots of 4 fields (MID T THETA SOUT) from field 9, unused when MID and T are blank.
-                    "PCOMP" => v["plies"] = json!((9..c.fields.len()).step_by(4).filter(|&k| !c.f(k).is_empty() || !c.f(k + 1).is_empty()).count()),
+                    "PCOMP" => {
+                        v["plies"] = json!(
+                            (9..c.fields.len())
+                                .step_by(4)
+                                .filter(|&k| !c.f(k).is_empty() || !c.f(k + 1).is_empty())
+                                .count()
+                        )
+                    }
                     // PCOMPG: one 8-field line per ply (GPLYID MID T THETA SOUT).
-                    "PCOMPG" => v["plies"] = json!((9..c.fields.len()).step_by(8).filter(|&k| !c.f(k).is_empty()).count()),
+                    "PCOMPG" => {
+                        v["plies"] = json!(
+                            (9..c.fields.len())
+                                .step_by(8)
+                                .filter(|&k| !c.f(k).is_empty())
+                                .count()
+                        )
+                    }
                     _ => {}
                 }
                 if let Some(mid) = mid {
@@ -385,7 +468,11 @@ pub fn parse(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
             }
             "SET1" | "SPC1" | "SPC" | "SPCD" => {
                 let Some(sid) = c.int(1) else { continue };
-                let key = if name == "SET1" { format!("SET1 {sid}") } else { format!("SPC {sid}") };
+                let key = if name == "SET1" {
+                    format!("SET1 {sid}")
+                } else {
+                    format!("SPC {sid}")
+                };
                 let ids = node_list(c, name);
                 node_sets.entry(key).or_default().extend(ids);
             }
@@ -412,25 +499,59 @@ pub fn parse(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
         m.warn(format!("{bad_cp} GRIDs reference coordinate systems that are not CORD2R/C/S; their coordinates are left local"));
     }
     if !cords.is_empty() {
-        m.meta.insert("coordinate_systems".into(), json!(cords.len()));
+        m.meta
+            .insert("coordinate_systems".into(), json!(cords.len()));
     }
     // Elements.
     let mut pid_sets: BTreeMap<i64, Vec<u64>> = BTreeMap::new();
     for c in &cards {
         let name = c.name.as_str();
-        let Some(eid) = c.int(1).filter(|&e| e > 0).map(|e| e as u64) else { continue };
+        let Some(eid) = c.int(1).filter(|&e| e > 0).map(|e| e as u64) else {
+            continue;
+        };
         if let Some((shape, first, max, has_pid)) = elem_layout(name) {
-            let pid = if has_pid { c.int(2).unwrap_or(eid as i64) } else { 0 };
-            let raw_nodes: Vec<Option<u64>> = (first..first + max).map(|k| c.int(k).filter(|&g| g > 0).map(|g| g as u64)).collect();
+            let pid = if has_pid {
+                c.int(2).unwrap_or(eid as i64)
+            } else {
+                0
+            };
+            let raw_nodes: Vec<Option<u64>> = (first..first + max)
+                .map(|k| c.int(k).filter(|&g| g > 0).map(|g| g as u64))
+                .collect();
             let present = raw_nodes.iter().filter(|g| g.is_some()).count();
             let (corners, kind) = match shape {
-                "tet" => (4, Kind::solid_by_count(shape, if present == 10 { 10 } else { 4 })),
-                "hex" => (8, Kind::solid_by_count(shape, if present == 20 { 20 } else { 8 })),
-                "wedge" => (6, Kind::solid_by_count(shape, if present == 15 { 15 } else { 6 })),
-                "pyr" => (5, Kind::solid_by_count(shape, if present == 13 { 13 } else { 5 })),
-                "quad" => (4, Kind::solid_by_count(shape, if present == 8 { 8 } else { 4 })),
-                "tri" => (3, Kind::solid_by_count(shape, if present == 6 { 6 } else { 3 })),
-                _ => (2, if raw_nodes.get(1).copied().flatten().is_some() { Some(Kind::Line2) } else { Some(Kind::Point1) }),
+                "tet" => (
+                    4,
+                    Kind::solid_by_count(shape, if present == 10 { 10 } else { 4 }),
+                ),
+                "hex" => (
+                    8,
+                    Kind::solid_by_count(shape, if present == 20 { 20 } else { 8 }),
+                ),
+                "wedge" => (
+                    6,
+                    Kind::solid_by_count(shape, if present == 15 { 15 } else { 6 }),
+                ),
+                "pyr" => (
+                    5,
+                    Kind::solid_by_count(shape, if present == 13 { 13 } else { 5 }),
+                ),
+                "quad" => (
+                    4,
+                    Kind::solid_by_count(shape, if present == 8 { 8 } else { 4 }),
+                ),
+                "tri" => (
+                    3,
+                    Kind::solid_by_count(shape, if present == 6 { 6 } else { 3 }),
+                ),
+                _ => (
+                    2,
+                    if raw_nodes.get(1).copied().flatten().is_some() {
+                        Some(Kind::Line2)
+                    } else {
+                        Some(Kind::Point1)
+                    },
+                ),
             };
             let Some(kind) = kind else { continue };
             let n = kind.nodes().unwrap_or(corners);
@@ -452,17 +573,45 @@ pub fn parse(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
             } else {
                 (name.to_string(), c.int(4).map(|mid| format!("MAT {mid}")))
             };
-            m.elements.push(Element { id: eid, part: 0, kind, raw: name.to_string(), nodes, group, prop });
+            m.elements.push(Element {
+                id: eid,
+                part: 0,
+                kind,
+                raw: name.to_string(),
+                nodes,
+                group,
+                prop,
+            });
         } else if let Some(nodes) = rigid_nodes(c) {
-            m.elements.push(Element { id: eid, part: 0, kind: Kind::Rigid, raw: name.to_string(), nodes, group: name.to_string(), prop: None });
+            m.elements.push(Element {
+                id: eid,
+                part: 0,
+                kind: Kind::Rigid,
+                raw: name.to_string(),
+                nodes,
+                group: name.to_string(),
+                prop: None,
+            });
         } else if matches!(name, "CONM2" | "CONM1" | "CMASS1")
             && let Some(g) = c.int(if name == "CMASS1" { 3 } else { 2 })
         {
-            m.elements.push(Element { id: eid, part: 0, kind: Kind::Point1, raw: name.to_string(), nodes: vec![g as u64], group: name.to_string(), prop: None });
+            m.elements.push(Element {
+                id: eid,
+                part: 0,
+                kind: Kind::Point1,
+                raw: name.to_string(),
+                nodes: vec![g as u64],
+                group: name.to_string(),
+                prop: None,
+            });
         }
     }
     for (pid, ids) in pid_sets {
-        m.elem_sets.push(Set { name: format!("PID {pid}"), part: 0, ids });
+        m.elem_sets.push(Set {
+            name: format!("PID {pid}"),
+            part: 0,
+            ids,
+        });
     }
     for (name, ids) in node_sets {
         m.node_sets.push(Set { name, part: 0, ids });
@@ -587,17 +736,32 @@ pub fn format_card(fields: &[String]) -> String {
 pub fn write(m: &Model, warnings: &mut Vec<String>) -> String {
     let mut s = String::new();
     let _ = writeln!(s, "$ Converted by theuth formats from {} mesh", m.format);
-    let _ = writeln!(s, "$ Property ids map element groups; property and material cards are not invented.");
+    let _ = writeln!(
+        s,
+        "$ Property ids map element groups; property and material cards are not invented."
+    );
     let mut pids: BTreeMap<String, i64> = BTreeMap::new();
     for e in &m.elements {
         let next = pids.len() as i64 + 1;
-        pids.entry(e.group.clone()).or_insert_with(|| e.group.strip_prefix("PID ").and_then(|p| p.parse().ok()).unwrap_or(next));
+        pids.entry(e.group.clone()).or_insert_with(|| {
+            e.group
+                .strip_prefix("PID ")
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(next)
+        });
     }
     for (g, p) in &pids {
         let _ = writeln!(s, "$ PID {p}: {g}");
     }
     for n in &m.nodes {
-        let f = vec!["GRID".to_string(), n.id.to_string(), String::new(), real16(n.xyz[0]), real16(n.xyz[1]), real16(n.xyz[2])];
+        let f = vec![
+            "GRID".to_string(),
+            n.id.to_string(),
+            String::new(),
+            real16(n.xyz[0]),
+            real16(n.xyz[1]),
+            real16(n.xyz[2]),
+        ];
         s.push_str(&format_card(&f));
         s.push('\n');
     }
@@ -613,7 +777,11 @@ pub fn write(m: &Model, warnings: &mut Vec<String>) -> String {
             Kind::Wedge6 | Kind::Wedge15 => "CPENTA",
             Kind::Pyr5 | Kind::Pyr13 => "CPYRAM",
             Kind::Line2 => {
-                if matches!(e.raw.as_str(), "CBAR" | "CBEAM") { "CBAR" } else { "CROD" }
+                if matches!(e.raw.as_str(), "CBAR" | "CBEAM") {
+                    "CBAR"
+                } else {
+                    "CROD"
+                }
             }
             Kind::Rigid if e.raw == "RBE2" && m.format == "nastran" => "RBE2",
             _ => {
@@ -664,7 +832,11 @@ pub fn write(m: &Model, warnings: &mut Vec<String>) -> String {
                 s.push_str(&format_card(&f));
                 s.push('\n');
             } else if v["card"] == "PSOLID" {
-                let f = vec!["PSOLID".into(), v["pid"].to_string(), v["mid"].as_i64().map(|x| x.to_string()).unwrap_or_default()];
+                let f = vec![
+                    "PSOLID".into(),
+                    v["pid"].to_string(),
+                    v["mid"].as_i64().map(|x| x.to_string()).unwrap_or_default(),
+                ];
                 s.push_str(&format_card(&f));
                 s.push('\n');
             }
@@ -672,7 +844,17 @@ pub fn write(m: &Model, warnings: &mut Vec<String>) -> String {
         for v in m.materials.values() {
             if v["card"] == "MAT1" {
                 let r = |k: &str| v[k].as_f64().map(real16).unwrap_or_default();
-                let f = vec!["MAT1".into(), v["mid"].to_string(), r("E"), r("G"), r("NU"), r("RHO"), r("A"), r("TREF"), r("GE")];
+                let f = vec![
+                    "MAT1".into(),
+                    v["mid"].to_string(),
+                    r("E"),
+                    r("G"),
+                    r("NU"),
+                    r("RHO"),
+                    r("A"),
+                    r("TREF"),
+                    r("GE"),
+                ];
                 s.push_str(&format_card(&f));
                 s.push('\n');
             }
@@ -708,11 +890,17 @@ pub fn edit_lines(lines: &[String], ed: &Edit) -> Result<(Vec<String>, Vec<Value
         }
     };
     let rename_of = |kind: &str, id: i64| -> Option<i64> {
-        ed.rename.iter().find(|(k, _)| {
-            let mut it = k.split_whitespace();
-            let (a, b) = (it.next().unwrap_or(""), it.next().and_then(|v| v.parse::<i64>().ok()));
-            a.eq_ignore_ascii_case(kind) && b == Some(id)
-        }).map(|r| r.1)
+        ed.rename
+            .iter()
+            .find(|(k, _)| {
+                let mut it = k.split_whitespace();
+                let (a, b) = (
+                    it.next().unwrap_or(""),
+                    it.next().and_then(|v| v.parse::<i64>().ok()),
+                );
+                a.eq_ignore_ascii_case(kind) && b == Some(id)
+            })
+            .map(|r| r.1)
     };
     // card index by first line
     let mut replace: HashMap<usize, (usize, String)> = HashMap::new();
@@ -788,7 +976,9 @@ pub fn edit_lines(lines: &[String], ed: &Edit) -> Result<(Vec<String>, Vec<Value
                         shift(&mut f[k], ed.node_offset);
                     }
                     if name == "SET1" {
-                        *not_renumbered.entry("SET1 (assumed grid ids)".into()).or_insert(0) += 1;
+                        *not_renumbered
+                            .entry("SET1 (assumed grid ids)".into())
+                            .or_insert(0) += 1;
                     }
                 }
                 "SPC" | "SPCD" => {
@@ -807,7 +997,11 @@ pub fn edit_lines(lines: &[String], ed: &Edit) -> Result<(Vec<String>, Vec<Value
                     if f.len() > 2 {
                         shift(&mut f[2], ed.elem_offset);
                     }
-                    if name == "PLOAD4" && f.get(7).is_some_and(|t| t.trim().eq_ignore_ascii_case("THRU")) && f.len() > 8 {
+                    if name == "PLOAD4"
+                        && f.get(7)
+                            .is_some_and(|t| t.trim().eq_ignore_ascii_case("THRU"))
+                        && f.len() > 8
+                    {
                         shift(&mut f[8], ed.elem_offset);
                     } else if name == "PLOAD4" {
                         for k in [7, 8] {
@@ -823,8 +1017,27 @@ pub fn edit_lines(lines: &[String], ed: &Edit) -> Result<(Vec<String>, Vec<Value
                         for k in first..(first + max).min(f.len()) {
                             shift(&mut f[k], ed.node_offset);
                         }
-                    } else if (name.starts_with('C') || name.starts_with('R') || name.starts_with('M') || name.starts_with("PLOAD") || name == "TEMP")
-                        && !matches!(name, "CORD2R" | "CORD2C" | "CORD2S" | "CORD1R" | "CORD1C" | "CORD1S" | "MAT1" | "MAT2" | "MAT8" | "MAT9" | "MAT4" | "MAT5" | "MDLPRM")
+                    } else if (name.starts_with('C')
+                        || name.starts_with('R')
+                        || name.starts_with('M')
+                        || name.starts_with("PLOAD")
+                        || name == "TEMP")
+                        && !matches!(
+                            name,
+                            "CORD2R"
+                                | "CORD2C"
+                                | "CORD2S"
+                                | "CORD1R"
+                                | "CORD1C"
+                                | "CORD1S"
+                                | "MAT1"
+                                | "MAT2"
+                                | "MAT8"
+                                | "MAT9"
+                                | "MAT4"
+                                | "MAT5"
+                                | "MDLPRM"
+                        )
                     {
                         *not_renumbered.entry(name.to_string()).or_insert(0) += 1;
                     }
@@ -832,7 +1045,24 @@ pub fn edit_lines(lines: &[String], ed: &Edit) -> Result<(Vec<String>, Vec<Value
             }
         }
         // property material / element property reassignment / renames
-        let is_prop = name.starts_with('P') && matches!(name, "PSHELL" | "PSOLID" | "PBAR" | "PBARL" | "PBEAM" | "PBEAML" | "PROD" | "PTUBE" | "PSHEAR" | "PCOMP" | "PCOMPG" | "PBUSH" | "PELAS" | "PGAP");
+        let is_prop = name.starts_with('P')
+            && matches!(
+                name,
+                "PSHELL"
+                    | "PSOLID"
+                    | "PBAR"
+                    | "PBARL"
+                    | "PBEAM"
+                    | "PBEAML"
+                    | "PROD"
+                    | "PTUBE"
+                    | "PSHEAR"
+                    | "PCOMP"
+                    | "PCOMPG"
+                    | "PBUSH"
+                    | "PELAS"
+                    | "PGAP"
+            );
         if is_prop {
             let pid = c.int(1).unwrap_or(0);
             if let Some(&(_, mid)) = ed.prop_material.iter().find(|(p, _)| *p == pid) {
@@ -842,7 +1072,9 @@ pub fn edit_lines(lines: &[String], ed: &Edit) -> Result<(Vec<String>, Vec<Value
                     _ => 2,
                 };
                 if matches!(name, "PBUSH" | "PELAS" | "PGAP") {
-                    return Err(FmtError::Args(format!("{name} {pid} has no material field")));
+                    return Err(FmtError::Args(format!(
+                        "{name} {pid} has no material field"
+                    )));
                 }
                 while f.len() <= k {
                     f.push(String::new());
@@ -871,7 +1103,12 @@ pub fn edit_lines(lines: &[String], ed: &Edit) -> Result<(Vec<String>, Vec<Value
             && let Some(new) = rename_of(if name == "SET1" { "SET1" } else { "SPC" }, sid)
         {
             f[1] = new.to_string();
-            *hits.entry(format!("{} {sid}", if name == "SET1" { "SET1" } else { "SPC" })).or_insert(0) += 1;
+            *hits
+                .entry(format!(
+                    "{} {sid}",
+                    if name == "SET1" { "SET1" } else { "SPC" }
+                ))
+                .or_insert(0) += 1;
         }
         if name == "SPCADD" {
             // SPCADD SID S1 S2 ...: the combined set and its members are all SPC set ids.
@@ -894,7 +1131,9 @@ pub fn edit_lines(lines: &[String], ed: &Edit) -> Result<(Vec<String>, Vec<Value
     for &(o, n) in ed.reassign {
         let k = hits.get(&format!("re{o}")).copied().unwrap_or(0);
         if k == 0 {
-            return Err(FmtError::Args(format!("no element references property {o}")));
+            return Err(FmtError::Args(format!(
+                "no element references property {o}"
+            )));
         }
         changes.push(json!({"change": "reassign_property", "from": o, "to": n, "elements": k}));
     }
@@ -904,10 +1143,16 @@ pub fn edit_lines(lines: &[String], ed: &Edit) -> Result<(Vec<String>, Vec<Value
         }
     }
     for (k, v) in ed.rename {
-        let key = k.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase();
+        let key = k
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_uppercase();
         let n = hits.get(&key).copied().unwrap_or(0);
         if n == 0 {
-            return Err(FmtError::Args(format!("set {k:?} not found (use \"PID n\", \"SPC n\" or \"SET1 n\")")));
+            return Err(FmtError::Args(format!(
+                "set {k:?} not found (use \"PID n\", \"SPC n\" or \"SET1 n\")"
+            )));
         }
         changes.push(json!({"change": "rename_set", "from": k, "to": v, "cards": n}));
     }

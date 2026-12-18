@@ -95,25 +95,46 @@ impl MediaInfo {
 
     /// Whether WKWebView/Safari plays this inline, and why not when it does not.
     pub fn inline_playback(&self) -> (bool, &'static str) {
-        let codecs: Vec<String> = self.tracks.iter().map(|t| t.codec.to_ascii_lowercase()).collect();
+        let codecs: Vec<String> = self
+            .tracks
+            .iter()
+            .map(|t| t.codec.to_ascii_lowercase())
+            .collect();
         let has = |p: &str| codecs.iter().any(|c| c.contains(p));
         match self.container {
-            Container::Aiff | Container::Aifc | Container::Wav | Container::Flac | Container::Mp3 => {
-                (true, "plays inline")
-            }
+            Container::Aiff
+            | Container::Aifc
+            | Container::Wav
+            | Container::Flac
+            | Container::Mp3 => (true, "plays inline"),
             Container::Caf => (true, "plays inline (Core Audio)"),
             Container::Mp4 => {
                 if has("opus") || has("ac-3") || has("ec-3") || has("ac3") {
-                    (false, "MP4 with a codec WKWebView does not decode; metadata only")
+                    (
+                        false,
+                        "MP4 with a codec WKWebView does not decode; metadata only",
+                    )
                 } else {
                     (true, "plays inline")
                 }
             }
-            Container::WebM => (true, "plays inline on recent macOS/iOS (VP8/VP9/AV1/Opus/Vorbis)"),
-            Container::Ogg => (false, "Ogg (Opus/Vorbis) is not reliably played by WKWebView; metadata only"),
+            Container::WebM => (
+                true,
+                "plays inline on recent macOS/iOS (VP8/VP9/AV1/Opus/Vorbis)",
+            ),
+            Container::Ogg => (
+                false,
+                "Ogg (Opus/Vorbis) is not reliably played by WKWebView; metadata only",
+            ),
             Container::Matroska => (false, "Matroska is not played by WKWebView; metadata only"),
-            Container::Avi => (false, "AVI is not played by WKWebView; metadata only (no decoder, no poster frame)"),
-            Container::Asf => (false, "Windows Media (ASF/WMA/WMV) is not played by WKWebView; metadata only"),
+            Container::Avi => (
+                false,
+                "AVI is not played by WKWebView; metadata only (no decoder, no poster frame)",
+            ),
+            Container::Asf => (
+                false,
+                "Windows Media (ASF/WMA/WMV) is not played by WKWebView; metadata only",
+            ),
         }
     }
 

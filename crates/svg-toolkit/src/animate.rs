@@ -283,8 +283,7 @@ pub fn validate_morph_paths(paths: &[String]) -> anyhow::Result<Vec<BezPath>> {
         .iter()
         .enumerate()
         .map(|(i, d)| {
-            BezPath::from_svg(d)
-                .map_err(|e| anyhow!("path_morph paths[{i}] invalid SVG path: {e}"))
+            BezPath::from_svg(d).map_err(|e| anyhow!("path_morph paths[{i}] invalid SVG path: {e}"))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
 
@@ -567,7 +566,10 @@ pub fn animate_svg(svg: &str, spec: &SvgAnimateSpec) -> anyhow::Result<AnimateOu
 
     let mut header_inject = String::new();
     if !css_blocks.is_empty() {
-        writeln!(header_inject, "\n  <style><![CDATA[\n{css_blocks}  ]]></style>")?;
+        writeln!(
+            header_inject,
+            "\n  <style><![CDATA[\n{css_blocks}  ]]></style>"
+        )?;
     }
     writeln!(
         header_inject,
@@ -619,7 +621,10 @@ fn default_viewbox_center(root: &roxmltree::Node<'_, '_>) -> [f64; 2] {
     [w * 0.5, h * 0.5]
 }
 
-fn estimate_elem_geometry(node: &roxmltree::Node<'_, '_>, fallback_center: [f64; 2]) -> (f64, [f64; 2]) {
+fn estimate_elem_geometry(
+    node: &roxmltree::Node<'_, '_>,
+    fallback_center: [f64; 2],
+) -> (f64, [f64; 2]) {
     let attr_f = |k: &str| node.attribute(k).and_then(|s| s.trim().parse::<f64>().ok());
     let bp_opt = match node.tag_name().name() {
         "path" => node.attribute("d").and_then(|d| BezPath::from_svg(d).ok()),
@@ -874,7 +879,8 @@ fn build_smil_element(
 /// Linearly interpolate between two structurally compatible [`BezPath`]s at `t` in `0.0..=1.0`.
 pub fn interpolate_bezpaths(a: &BezPath, b: &BezPath, t: f64) -> BezPath {
     let lerp = |u: f64, v: f64| u + (v - u) * t;
-    let lerp_pt = |p: kurbo::Point, q: kurbo::Point| kurbo::Point::new(lerp(p.x, q.x), lerp(p.y, q.y));
+    let lerp_pt =
+        |p: kurbo::Point, q: kurbo::Point| kurbo::Point::new(lerp(p.x, q.x), lerp(p.y, q.y));
     let mut out = BezPath::new();
     for (ea, eb) in a.elements().iter().zip(b.elements().iter()) {
         match (ea, eb) {

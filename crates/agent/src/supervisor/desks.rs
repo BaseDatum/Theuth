@@ -5,7 +5,6 @@
 
 use super::*;
 
-
 impl Message<PinSession> for Agents {
     type Reply = Result<(), String>;
 
@@ -370,11 +369,7 @@ impl Message<AcpFallbackRequest> for Agents {
 impl Message<CompleteAcpFallbackSwitch> for Agents {
     type Reply = ();
 
-    async fn handle(
-        &mut self,
-        m: CompleteAcpFallbackSwitch,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) {
+    async fn handle(&mut self, m: CompleteAcpFallbackSwitch, ctx: &mut Context<Self, Self::Reply>) {
         self.self_ref.get_or_insert_with(|| ctx.actor_ref().clone());
         // Detach the stopping ACP actor cleanly without disturbing a replacement.
         if self
@@ -386,11 +381,7 @@ impl Message<CompleteAcpFallbackSwitch> for Agents {
             live.actor.stop().await;
             self.running.remove(&m.session);
             self.running_turn_seq.remove(&m.session);
-            if let Some(timer) = self
-                .child_turns
-                .remove(&m.session)
-                .and_then(|ct| ct.timer)
-            {
+            if let Some(timer) = self.child_turns.remove(&m.session).and_then(|ct| ct.timer) {
                 timer.abort();
             }
             self.release_stopped_actor_ledger(m.session, true).await;
@@ -485,7 +476,10 @@ impl Message<CompleteAcpFallbackSwitch> for Agents {
                         .await;
                     return;
                 }
-                match self.session(Some(m.session), None, None, (None, None)).await {
+                match self
+                    .session(Some(m.session), None, None, (None, None))
+                    .await
+                {
                     Ok((_, LiveActor::Native(actor))) => {
                         // Seed the native actor with only the remaining fallback entries
                         // so any subsequent usage limit continues down the list without
@@ -504,9 +498,9 @@ impl Message<CompleteAcpFallbackSwitch> for Agents {
                                 primary: Some(resolved.id.clone()),
                             })
                             .await;
-                        let text = m.original_input.unwrap_or_else(|| {
-                            crate::acp_child::USAGE_LIMIT_CONTINUE.to_owned()
-                        });
+                        let text = m
+                            .original_input
+                            .unwrap_or_else(|| crate::acp_child::USAGE_LIMIT_CONTINUE.to_owned());
                         let _ = actor
                             .tell(crate::loop_::ContinueFallback { text, allow_paused })
                             .await;

@@ -58,11 +58,19 @@ pub(crate) fn text_width(s: &str, size: f64, bold: bool) -> f64 {
 }
 
 pub(crate) fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
-    args.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
 }
 
 /// Write an SVG and its PNG rendering; returns `[png, svg]` outputs (roles `<role>` and `<role>-svg`).
-pub(crate) fn write_svg_png(ctx: &Ctx, stem: &str, svg: &str, width_px: u32, role: Option<&str>) -> Result<Vec<Output>, FmtError> {
+pub(crate) fn write_svg_png(
+    ctx: &Ctx,
+    stem: &str,
+    svg: &str,
+    width_px: u32,
+    role: Option<&str>,
+) -> Result<Vec<Output>, FmtError> {
     let svg_path = ctx.out_path(stem, "svg");
     std::fs::write(&svg_path, svg)?;
     let png_path = ctx.out_path(stem, "png");
@@ -78,7 +86,13 @@ pub(crate) fn write_svg_png(ctx: &Ctx, stem: &str, svg: &str, width_px: u32, rol
 
 /// Rows as JSON objects capped at `ctx.max_rows`; a CSV output with every row when there are more than 50 rows,
 /// the cap was hit, or `always_csv`.
-pub(crate) fn rows_result(ctx: &Ctx, stem: &str, headers: &[&str], rows: Vec<Vec<String>>, always_csv: bool) -> Result<(Value, Vec<Output>, bool), FmtError> {
+pub(crate) fn rows_result(
+    ctx: &Ctx,
+    stem: &str,
+    headers: &[&str],
+    rows: Vec<Vec<String>>,
+    always_csv: bool,
+) -> Result<(Value, Vec<Output>, bool), FmtError> {
     let truncated = rows.len() > ctx.max_rows;
     let mut outputs = Vec::new();
     if truncated || always_csv || rows.len() > 50 {

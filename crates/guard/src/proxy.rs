@@ -177,9 +177,7 @@ impl UpstreamProxy {
         if self.port != p {
             return false;
         }
-        self.host == "localhost"
-            || self.host == "127.0.0.1"
-            || self.host == "::1"
+        self.host == "localhost" || self.host == "127.0.0.1" || self.host == "::1"
     }
 }
 
@@ -188,8 +186,16 @@ fn encode_base64(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = u32::from(chunk[0]);
-        let b1 = if chunk.len() > 1 { u32::from(chunk[1]) } else { 0 };
-        let b2 = if chunk.len() > 2 { u32::from(chunk[2]) } else { 0 };
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
         let triple = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
         out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
@@ -360,11 +366,7 @@ impl Drop for SessionProxy {
     }
 }
 
-async fn accept_loop(
-    listener: TcpListener,
-    state: Arc<ProxyState>,
-    shutdown: CancellationToken,
-) {
+async fn accept_loop(listener: TcpListener, state: Arc<ProxyState>, shutdown: CancellationToken) {
     loop {
         tokio::select! {
             biased;
@@ -585,19 +587,12 @@ async fn authorize_and_connect(
     let upstream_proxy = state.upstream.read().clone();
     let host = normalize_host(raw_host);
 
-    let resolved_ips = match authorize_target(
-        state,
-        raw_host,
-        port,
-        protocol,
-        upstream_proxy.is_some(),
-    )
-    .await
-    {
-        AuthDecision::Allowed { resolved_ips } => resolved_ips,
-        AuthDecision::Denied(eval) => return ConnectOutcome::Denied(eval),
-        AuthDecision::DnsFailed(msg) => return ConnectOutcome::DnsFailed(msg),
-    };
+    let resolved_ips =
+        match authorize_target(state, raw_host, port, protocol, upstream_proxy.is_some()).await {
+            AuthDecision::Allowed { resolved_ips } => resolved_ips,
+            AuthDecision::Denied(eval) => return ConnectOutcome::Denied(eval),
+            AuthDecision::DnsFailed(msg) => return ConnectOutcome::DnsFailed(msg),
+        };
 
     if let Some(up) = upstream_proxy {
         if plain_http_forward {
@@ -780,7 +775,13 @@ async fn handle_http(
             return Ok(());
         }
         if buf.len() >= MAX_HTTP_HEADER_BYTES {
-            write_http_error(&mut client, 431, "Request Header Fields Too Large", "headers too large").await?;
+            write_http_error(
+                &mut client,
+                431,
+                "Request Header Fields Too Large",
+                "headers too large",
+            )
+            .await?;
             return Ok(());
         }
         let mut chunk = [0u8; 2048];
@@ -832,7 +833,13 @@ async fn handle_http(
         return Ok(());
     }
     if !version.starts_with("HTTP/1.") {
-        write_http_error(&mut client, 505, "HTTP Version Not Supported", "only HTTP/1.x supported").await?;
+        write_http_error(
+            &mut client,
+            505,
+            "HTTP Version Not Supported",
+            "only HTTP/1.x supported",
+        )
+        .await?;
         return Ok(());
     }
 
@@ -890,8 +897,13 @@ async fn handle_http(
             continue;
         }
         let Some((name, val)) = line.split_once(':') else {
-            write_http_error(&mut client, 400, "Bad Request", "malformed HTTP header line")
-                .await?;
+            write_http_error(
+                &mut client,
+                400,
+                "Bad Request",
+                "malformed HTTP header line",
+            )
+            .await?;
             return Ok(());
         };
         if name.is_empty() || !name.bytes().all(is_http_token_byte) {
@@ -919,8 +931,13 @@ async fn handle_http(
                 return Ok(());
             }
             let Ok(parsed_len) = trimmed.parse::<u64>() else {
-                write_http_error(&mut client, 400, "Bad Request", "Content-Length out of range")
-                    .await?;
+                write_http_error(
+                    &mut client,
+                    400,
+                    "Bad Request",
+                    "Content-Length out of range",
+                )
+                .await?;
                 return Ok(());
             };
             if content_length.is_some() {
@@ -1067,7 +1084,9 @@ async fn forward_fixed_body(
     len: u64,
     upstream: &mut TcpStream,
 ) -> std::io::Result<()> {
-    let from_leftover = usize::try_from(len).unwrap_or(usize::MAX).min(leftover.len());
+    let from_leftover = usize::try_from(len)
+        .unwrap_or(usize::MAX)
+        .min(leftover.len());
     if from_leftover > 0 {
         upstream.write_all(&leftover[..from_leftover]).await?;
     }
@@ -1141,7 +1160,9 @@ async fn forward_chunked_body(
                 }
                 buf.extend_from_slice(&tmp[..n]);
             }
-            let take = usize::try_from(remaining).unwrap_or(usize::MAX).min(buf.len());
+            let take = usize::try_from(remaining)
+                .unwrap_or(usize::MAX)
+                .min(buf.len());
             upstream.write_all(&buf[..take]).await?;
             buf.drain(..take);
             remaining -= take as u64;
@@ -1192,8 +1213,20 @@ fn is_http_token_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric()
         || matches!(
             b,
-            b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_'
-                | b'`' | b'|' | b'~'
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
         )
 }
 
@@ -1383,9 +1416,11 @@ mod tests {
 
         // 1. DNS rebinding (`rebind.example.com:443` -> `169.254.169.254`) must return 403!
         let mut s = TcpStream::connect(proxy.local_addr()).await.unwrap();
-        s.write_all(b"CONNECT rebind.example.com:443 HTTP/1.1\r\nHost: rebind.example.com:443\r\n\r\n")
-            .await
-            .unwrap();
+        s.write_all(
+            b"CONNECT rebind.example.com:443 HTTP/1.1\r\nHost: rebind.example.com:443\r\n\r\n",
+        )
+        .await
+        .unwrap();
         let mut resp = String::new();
         s.read_to_string(&mut resp).await.unwrap();
         assert!(resp.starts_with("HTTP/1.1 403 Forbidden"), "got: {resp}");
@@ -1442,7 +1477,10 @@ mod tests {
         let denials = proxy.recent_denials();
         assert_eq!(denials.len(), 3);
         assert_eq!(denials[0].host, "rebind.example.com");
-        assert_eq!(denials[0].resolved_ips, vec!["169.254.169.254".parse::<IpAddr>().unwrap()]);
+        assert_eq!(
+            denials[0].resolved_ips,
+            vec!["169.254.169.254".parse::<IpAddr>().unwrap()]
+        );
 
         proxy.shutdown();
     }
@@ -1588,7 +1626,10 @@ mod tests {
         let mut resp = String::new();
         s.read_to_string(&mut resp).await.unwrap();
         assert!(resp.starts_with("HTTP/1.1 403 Forbidden"), "got: {resp}");
-        assert!(seen.lock().is_empty(), "denied host must not touch upstream proxy");
+        assert!(
+            seen.lock().is_empty(),
+            "denied host must not touch upstream proxy"
+        );
 
         // 2. Allowed CONNECT chains through upstream proxy with Proxy-Authorization.
         let mut s = TcpStream::connect(proxy.local_addr()).await.unwrap();
@@ -1607,7 +1648,10 @@ mod tests {
             .unwrap();
         let mut body = String::new();
         s.read_to_string(&mut body).await.unwrap();
-        assert!(body.contains("tunneled:GET /v1/data HTTP/1.1"), "got: {body}");
+        assert!(
+            body.contains("tunneled:GET /v1/data HTTP/1.1"),
+            "got: {body}"
+        );
 
         // 3. Allowed plain HTTP chains absolute-URI request through upstream proxy.
         let mut s = TcpStream::connect(proxy.local_addr()).await.unwrap();
@@ -1644,14 +1688,13 @@ mod tests {
                 let seen_conn = seen_bg.clone();
                 tokio::spawn(async move {
                     let mut all = Vec::new();
-                    let _ = tokio::time::timeout(
-                        Duration::from_millis(300),
-                        s.read_to_end(&mut all),
-                    )
-                    .await;
+                    let _ =
+                        tokio::time::timeout(Duration::from_millis(300), s.read_to_end(&mut all))
+                            .await;
                     let req = String::from_utf8_lossy(&all).into_owned();
                     seen_conn.lock().push(req);
-                    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+                    let resp =
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
                     let _ = s.write_all(resp.as_bytes()).await;
                     let _ = s.shutdown().await;
                 });
@@ -1723,7 +1766,11 @@ mod tests {
         // Verify what the upstream proxy actually received: ONLY request #1, with overwritten Host,
         // Connection: close, and ZERO smuggled bytes!
         let recorded = seen.lock().clone();
-        assert_eq!(recorded.len(), 1, "only the first request should reach upstream: {recorded:?}");
+        assert_eq!(
+            recorded.len(),
+            1,
+            "only the first request should reach upstream: {recorded:?}"
+        );
         assert!(
             recorded[0].contains("Host: api.example.com\r\n"),
             "Host must be overwritten with checked authority: {:?}",

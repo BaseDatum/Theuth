@@ -1737,9 +1737,7 @@ pub(crate) fn resolve_watcher_peer(
     local_engine: &str,
 ) -> Option<String> {
     let eng = session_engine.map(str::trim).filter(|e| !e.is_empty())?;
-    if eng.eq_ignore_ascii_case("local")
-        || (!local_engine.is_empty() && eng == local_engine)
-    {
+    if eng.eq_ignore_ascii_case("local") || (!local_engine.is_empty() && eng == local_engine) {
         return None;
     }
     match mesh {
@@ -2479,24 +2477,22 @@ impl Message<Launch<LaunchPty>> for Jobs {
         let shown = crate::secrets::redact(&m.args.command).into_owned();
         let mut recorder_failed = false;
         let recorder = if !cell && self.history_config.enabled {
-            match crate::terminal_log::TerminalRecorder::create(
-                crate::terminal_log::RecorderInit {
-                    data_dir: self.rt.data_dir.clone(),
-                    kind: crate::terminal_history::TerminalKind::AgentPty,
-                    engine: self.local_engine(),
-                    session_id: Some(m.session),
-                    job_id: Some(id.0.clone()),
-                    call_id: (!m.call_id.is_empty()).then(|| m.call_id.clone()),
-                    name: m.args.name.clone(),
-                    command: shown.clone(),
-                    cwd: m.cwd.to_string_lossy().into_owned(),
-                    started_ms,
-                    rows: Some(ROWS),
-                    cols: Some(COLS),
-                    config: self.history_config.clone(),
-                    journal: Arc::clone(&self.journal),
-                },
-            ) {
+            match crate::terminal_log::TerminalRecorder::create(crate::terminal_log::RecorderInit {
+                data_dir: self.rt.data_dir.clone(),
+                kind: crate::terminal_history::TerminalKind::AgentPty,
+                engine: self.local_engine(),
+                session_id: Some(m.session),
+                job_id: Some(id.0.clone()),
+                call_id: (!m.call_id.is_empty()).then(|| m.call_id.clone()),
+                name: m.args.name.clone(),
+                command: shown.clone(),
+                cwd: m.cwd.to_string_lossy().into_owned(),
+                started_ms,
+                rows: Some(ROWS),
+                cols: Some(COLS),
+                config: self.history_config.clone(),
+                journal: Arc::clone(&self.journal),
+            }) {
                 Ok(rec) => Some(rec),
                 Err(e) => {
                     tracing::warn!(
@@ -2954,24 +2950,22 @@ impl Message<OpenOwnerTerminal> for Jobs {
         // 234 §2.2: record owner terminals under `<data_dir>/terminals/<ulid>/` with `agent_visible: false`.
         // Recording initialization failure must never abort opening an owner terminal.
         let recorder = if self.history_config.enabled {
-            match crate::terminal_log::TerminalRecorder::create(
-                crate::terminal_log::RecorderInit {
-                    data_dir: self.rt.data_dir.clone(),
-                    kind: crate::terminal_history::TerminalKind::OwnerPty,
-                    engine: self.local_engine(),
-                    session_id: None,
-                    job_id: Some(id.clone()),
-                    call_id: None,
-                    name: m.name.clone(),
-                    command: command.clone(),
-                    cwd: cwd.to_string_lossy().into_owned(),
-                    started_ms,
-                    rows: Some(m.rows),
-                    cols: Some(m.cols),
-                    config: self.history_config.clone(),
-                    journal: Arc::clone(&self.journal),
-                },
-            ) {
+            match crate::terminal_log::TerminalRecorder::create(crate::terminal_log::RecorderInit {
+                data_dir: self.rt.data_dir.clone(),
+                kind: crate::terminal_history::TerminalKind::OwnerPty,
+                engine: self.local_engine(),
+                session_id: None,
+                job_id: Some(id.clone()),
+                call_id: None,
+                name: m.name.clone(),
+                command: command.clone(),
+                cwd: cwd.to_string_lossy().into_owned(),
+                started_ms,
+                rows: Some(m.rows),
+                cols: Some(m.cols),
+                config: self.history_config.clone(),
+                journal: Arc::clone(&self.journal),
+            }) {
                 Ok(rec) => Some(rec),
                 Err(e) => {
                     tracing::warn!(
@@ -3646,7 +3640,12 @@ impl Message<ListTerminals> for Jobs {
                         continue;
                     }
                     if let Some(p) = &j.pty
-                        && has_local_watcher(&j.watchers, session, self.mesh.as_ref(), &local_engine)
+                        && has_local_watcher(
+                            &j.watchers,
+                            session,
+                            self.mesh.as_ref(),
+                            &local_engine,
+                        )
                         && seen.insert(j.id.0.clone())
                     {
                         let (rows, cols) = p.size();
@@ -4865,16 +4864,7 @@ async fn run_owner(mut o: OwnerRun) {
         .await;
 
     let id = JobId(o.id);
-    publish_screen_to_watchers(
-        &o.rt,
-        &o.watchers,
-        &o.mesh_cell,
-        &[],
-        &id,
-        &rows,
-        cursor,
-    )
-    .await;
+    publish_screen_to_watchers(&o.rt, &o.watchers, &o.mesh_cell, &[], &id, &rows, cursor).await;
 
     // Deliver `<job_result>` to attached sessions (excluding a session that
     // explicitly cancelled this terminal via `cancel_job` and got the tool reply;
@@ -7261,7 +7251,8 @@ mod tests {
         .unwrap();
         let (_, screen, _) = finished(&fx).await;
         assert!(screen.lines().any(|l| l == "1;1"), "{}", out.content);
-        let log = String::from_utf8_lossy(&read_log_maybe_zst(&list(&fx).await[0].log)).into_owned();
+        let log =
+            String::from_utf8_lossy(&read_log_maybe_zst(&list(&fx).await[0].log)).into_owned();
         assert!(!log.contains("1;1R"), "{log:?}");
     }
 
@@ -8188,9 +8179,7 @@ mod tests {
             String::from_utf8_lossy(&read_log_maybe_zst(&rows[3].log)),
             "pipe 3\n"
         );
-        assert!(
-            String::from_utf8_lossy(&read_log_maybe_zst(&rows[8].log)).contains("pty 2")
-        );
+        assert!(String::from_utf8_lossy(&read_log_maybe_zst(&rows[8].log)).contains("pty 2"));
     }
 
     /// D3: rows a drain leaves `lost` (`KillSession`) hold nothing either.

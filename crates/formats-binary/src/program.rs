@@ -4,7 +4,9 @@
 use crate::container::Container;
 use crate::{demangle, hex};
 use formats::FmtError;
-use object::{Object, ObjectKind, ObjectSection, ObjectSymbol, RelocationTarget, SectionKind, SymbolKind};
+use object::{
+    Object, ObjectKind, ObjectSection, ObjectSymbol, RelocationTarget, SectionKind, SymbolKind,
+};
 use std::collections::{BTreeMap, HashMap};
 
 /// An instruction set the disassembler handles (or not).
@@ -85,7 +87,9 @@ fn section_kind(k: SectionKind) -> &'static str {
     match k {
         SectionKind::Text => "code",
         SectionKind::Data | SectionKind::Tls => "data",
-        SectionKind::ReadOnlyData | SectionKind::ReadOnlyString | SectionKind::ReadOnlyDataWithRel => "rodata",
+        SectionKind::ReadOnlyData
+        | SectionKind::ReadOnlyString
+        | SectionKind::ReadOnlyDataWithRel => "rodata",
         SectionKind::UninitializedData | SectionKind::UninitializedTls => "bss",
         SectionKind::Debug | SectionKind::DebugString => "debug",
         SectionKind::Linker | SectionKind::Metadata | SectionKind::Note => "metadata",
@@ -96,7 +100,12 @@ fn section_kind(k: SectionKind) -> &'static str {
 /// Whether a thin Mach-O image (`data` starts at its header) has an `LC_MAIN` load command.
 fn macho_has_lc_main(data: &[u8]) -> bool {
     const LC_MAIN: u32 = 0x8000_0028;
-    let Some(magic) = data.get(..4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) else { return false };
+    let Some(magic) = data
+        .get(..4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    else {
+        return false;
+    };
     let (le, header) = match magic {
         0xfeed_face => (true, 28),
         0xfeed_facf => (true, 32),
@@ -107,13 +116,21 @@ fn macho_has_lc_main(data: &[u8]) -> bool {
     let u32_at = |o: usize| {
         data.get(o..o + 4).map(|b| {
             let b = [b[0], b[1], b[2], b[3]];
-            if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+            if le {
+                u32::from_le_bytes(b)
+            } else {
+                u32::from_be_bytes(b)
+            }
         })
     };
-    let Some(ncmds) = u32_at(16) else { return false };
+    let Some(ncmds) = u32_at(16) else {
+        return false;
+    };
     let mut at = header;
     for _ in 0..ncmds.min(4096) {
-        let (Some(cmd), Some(size)) = (u32_at(at), u32_at(at + 4)) else { return false };
+        let (Some(cmd), Some(size)) = (u32_at(at), u32_at(at + 4)) else {
+            return false;
+        };
         if cmd == LC_MAIN {
             return true;
         }
@@ -127,29 +144,40 @@ fn macho_has_lc_main(data: &[u8]) -> bool {
 
 /// Fat Mach-O slices: (arch name, offset, size).
 pub(crate) fn fat_slices(data: &[u8]) -> Result<Vec<(String, u64, u64)>, FmtError> {
-    let multi = goblin::mach::MultiArch::new(data).map_err(|e| FmtError::Parse(format!("fat Mach-O: {e}")))?;
-    let arches = multi.arches().map_err(|e| FmtError::Parse(format!("fat Mach-O: {e}")))?;
+    let multi = goblin::mach::MultiArch::new(data)
+        .map_err(|e| FmtError::Parse(format!("fat Mach-O: {e}")))?;
+    let arches = multi
+        .arches()
+        .map_err(|e| FmtError::Parse(format!("fat Mach-O: {e}")))?;
     Ok(arches
         .iter()
         .map(|a| {
-            let name = goblin::mach::constants::cputype::get_arch_name_from_types(a.cputype, a.cpusubtype)
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("cpu{:#x}", a.cputype));
+            let name =
+                goblin::mach::constants::cputype::get_arch_name_from_types(a.cputype, a.cpusubtype)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("cpu{:#x}", a.cputype));
             (name, u64::from(a.offset), u64::from(a.size))
         })
         .collect())
 }
 
 /// Pick a fat slice by name (`arm64`, `x86_64`, ...; default the first).
-pub(crate) fn pick_slice<'d>(data: &'d [u8], want: Option<&str>) -> Result<(&'d [u8], u64, String), FmtError> {
+pub(crate) fn pick_slice<'d>(
+    data: &'d [u8],
+    want: Option<&str>,
+) -> Result<(&'d [u8], u64, String), FmtError> {
     let slices = fat_slices(data)?;
     let names: Vec<&str> = slices.iter().map(|s| s.0.as_str()).collect();
     let pick = match want {
         Some(w) => slices
             .iter()
             .find(|s| s.0.eq_ignore_ascii_case(w) || (w == "aarch64" && s.0.starts_with("arm64")))
-            .ok_or_else(|| FmtError::Args(format!("no `{w}` slice; slices: {}", names.join(", "))))?,
-        None => slices.first().ok_or_else(|| FmtError::Parse("fat Mach-O with no slices".into()))?,
+            .ok_or_else(|| {
+                FmtError::Args(format!("no `{w}` slice; slices: {}", names.join(", ")))
+            })?,
+        None => slices
+            .first()
+            .ok_or_else(|| FmtError::Parse("fat Mach-O with no slices".into()))?,
     };
     let (off, size) = (pick.1 as usize, pick.2 as usize);
     let bytes = data
@@ -160,7 +188,11 @@ pub(crate) fn pick_slice<'d>(data: &'d [u8], want: Option<&str>) -> Result<(&'d 
 
 impl<'d> Program<'d> {
     /// Load `data` (a whole file) as `container`; `slice` picks a fat Mach-O architecture.
-    pub(crate) fn load(data: &'d [u8], container: Container, slice: Option<&str>) -> Result<Program<'d>, FmtError> {
+    pub(crate) fn load(
+        data: &'d [u8],
+        container: Container,
+        slice: Option<&str>,
+    ) -> Result<Program<'d>, FmtError> {
         match container {
             Container::Com => Ok(Self::raw16(data, container, 0x100, 0, data.len() as u64, Some(0x100))),
             Container::Mz => Self::mz(data),
@@ -178,7 +210,14 @@ impl<'d> Program<'d> {
         }
     }
 
-    fn raw16(data: &'d [u8], container: Container, addr: u64, off: u64, len: u64, entry: Option<u64>) -> Self {
+    fn raw16(
+        data: &'d [u8],
+        container: Container,
+        addr: u64,
+        off: u64,
+        len: u64,
+        entry: Option<u64>,
+    ) -> Self {
         Program {
             data,
             base_off: 0,
@@ -189,7 +228,11 @@ impl<'d> Program<'d> {
             entry,
             sections: vec![Section {
                 index: 0,
-                name: if container == Container::Com { ".com".into() } else { ".load".into() },
+                name: if container == Container::Com {
+                    ".com".into()
+                } else {
+                    ".load".into()
+                },
                 addr,
                 size: len,
                 file: Some((off, len)),
@@ -206,20 +249,38 @@ impl<'d> Program<'d> {
 
     /// DOS MZ without PE: the load module starts after the header; addresses are offsets into it.
     fn mz(data: &'d [u8]) -> Result<Program<'d>, FmtError> {
-        let w = |at: usize| data.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as u64).unwrap_or(0);
+        let w = |at: usize| {
+            data.get(at..at + 2)
+                .map(|b| u16::from_le_bytes([b[0], b[1]]) as u64)
+                .unwrap_or(0)
+        };
         let hdr = w(8) * 16;
         let (cblp, cp) = (w(2), w(4));
-        let image_end = if cp == 0 { data.len() as u64 } else { (cp * 512 - if cblp == 0 { 0 } else { 512 - cblp }).min(data.len() as u64) };
+        let image_end = if cp == 0 {
+            data.len() as u64
+        } else {
+            (cp * 512 - if cblp == 0 { 0 } else { 512 - cblp }).min(data.len() as u64)
+        };
         if hdr >= image_end {
-            return Err(FmtError::Parse("DOS MZ header larger than the image".into()));
+            return Err(FmtError::Parse(
+                "DOS MZ header larger than the image".into(),
+            ));
         }
         let (ip, cs) = (w(0x14), w(0x16));
         let entry = ((cs << 4) + ip) & 0xF_FFFF;
-        Ok(Self::raw16(data, Container::Mz, 0, hdr, image_end - hdr, Some(entry)))
+        Ok(Self::raw16(
+            data,
+            Container::Mz,
+            0,
+            hdr,
+            image_end - hdr,
+            Some(entry),
+        ))
     }
 
     fn object(data: &'d [u8], container: Container) -> Result<Program<'d>, FmtError> {
-        let f = object::File::parse(data).map_err(|e| FmtError::Parse(format!("{}: {e}", container.as_str())))?;
+        let f = object::File::parse(data)
+            .map_err(|e| FmtError::Parse(format!("{}: {e}", container.as_str())))?;
         let arch = match f.architecture() {
             object::Architecture::X86_64 => Arch::X86_64,
             object::Architecture::I386 => Arch::X86_32,
@@ -256,7 +317,9 @@ impl<'d> Program<'d> {
             let mut addr = sym.address();
             if arch == Arch::Arm || arch == Arch::A64 {
                 if let Some(m) = name.strip_prefix('$').and_then(|r| r.chars().next()) {
-                    if matches!(m, 't' | 'a' | 'd' | 'x') && (name.len() == 2 || name.as_bytes().get(2) == Some(&b'.')) {
+                    if matches!(m, 't' | 'a' | 'd' | 'x')
+                        && (name.len() == 2 || name.as_bytes().get(2) == Some(&b'.'))
+                    {
                         arm_map.insert(addr, if m == 'x' { 'a' } else { m });
                         continue;
                     }
@@ -277,7 +340,15 @@ impl<'d> Program<'d> {
             if !seen.insert((name.to_string(), addr, section)) {
                 continue;
             }
-            symbols.push(Symbol { demangled: demangle(name), name: name.to_string(), addr, size: sym.size(), section, kind, thumb });
+            symbols.push(Symbol {
+                demangled: demangle(name),
+                name: name.to_string(),
+                addr,
+                size: sym.size(),
+                section,
+                kind,
+                thumb,
+            });
         }
         let mut addr_names = BTreeMap::new();
         if container == Container::Pe {
@@ -285,13 +356,31 @@ impl<'d> Program<'d> {
                 for e in &pe.exports {
                     let Some(n) = e.name else { continue };
                     let addr = pe.image_base + e.rva as u64;
-                    if e.reexport.is_none() && !symbols.iter().any(|s: &Symbol| s.addr == addr && s.name == n) {
-                        let section = sections.iter().find(|s| s.addr <= addr && addr < s.addr + s.size.max(1)).map(|s| s.index);
-                        symbols.push(Symbol { name: n.into(), demangled: demangle(n), addr, size: 0, section, kind: "function", thumb: false });
+                    if e.reexport.is_none()
+                        && !symbols
+                            .iter()
+                            .any(|s: &Symbol| s.addr == addr && s.name == n)
+                    {
+                        let section = sections
+                            .iter()
+                            .find(|s| s.addr <= addr && addr < s.addr + s.size.max(1))
+                            .map(|s| s.index);
+                        symbols.push(Symbol {
+                            name: n.into(),
+                            demangled: demangle(n),
+                            addr,
+                            size: 0,
+                            section,
+                            kind: "function",
+                            thumb: false,
+                        });
                     }
                 }
                 for i in &pe.imports {
-                    addr_names.insert(pe.image_base + i.rva as u64, format!("{}!{}", i.dll, i.name));
+                    addr_names.insert(
+                        pe.image_base + i.rva as u64,
+                        format!("{}!{}", i.dll, i.name),
+                    );
                 }
             }
         }
@@ -305,13 +394,22 @@ impl<'d> Program<'d> {
             if let (true, Some(plt)) = (header > 0, f.section_by_name(".plt")) {
                 let mut k = 0u64;
                 for (_, r) in f.dynamic_relocations().into_iter().flatten() {
-                    let object::RelocationFlags::Elf { r_type } = r.flags() else { continue };
+                    let object::RelocationFlags::Elf { r_type } = r.flags() else {
+                        continue;
+                    };
                     if r_type != object::elf::RelocationType(slot_type) {
                         continue;
                     }
                     if let RelocationTarget::Symbol(si) = r.target() {
-                        if let Some(n) = f.dynamic_symbol_table().and_then(|t| object::ObjectSymbolTable::symbol_by_index(&t, si).ok()).and_then(|s| s.name().ok()) {
-                            addr_names.insert(plt.address() + header + 16 * k, format!("{}@plt", demangle(n)));
+                        if let Some(n) = f
+                            .dynamic_symbol_table()
+                            .and_then(|t| object::ObjectSymbolTable::symbol_by_index(&t, si).ok())
+                            .and_then(|s| s.name().ok())
+                        {
+                            addr_names.insert(
+                                plt.address() + header + 16 * k,
+                                format!("{}@plt", demangle(n)),
+                            );
                         }
                     }
                     k += 1;
@@ -322,21 +420,37 @@ impl<'d> Program<'d> {
         if relocatable {
             for s in f.sections().filter(|s| s.kind() == SectionKind::Text) {
                 for (off, r) in s.relocations() {
-                    let RelocationTarget::Symbol(si) = r.target() else { continue };
-                    let Ok(t) = f.symbol_by_index(si) else { continue };
+                    let RelocationTarget::Symbol(si) = r.target() else {
+                        continue;
+                    };
+                    let Ok(t) = f.symbol_by_index(si) else {
+                        continue;
+                    };
                     let n = match t.name() {
                         Ok(n) if !n.is_empty() => demangle(n),
-                        _ => t.section_index().and_then(|i| f.section_by_index(i).ok()).and_then(|s| s.name().ok().map(str::to_string)).unwrap_or_default(),
+                        _ => t
+                            .section_index()
+                            .and_then(|i| f.section_by_index(i).ok())
+                            .and_then(|s| s.name().ok().map(str::to_string))
+                            .unwrap_or_default(),
                     };
                     if !n.is_empty() {
-                        let n = if r.addend() != 0 && !matches!(r.addend(), -4 | -8) { format!("{n}{:+}", r.addend()) } else { n };
+                        let n = if r.addend() != 0 && !matches!(r.addend(), -4 | -8) {
+                            format!("{n}{:+}", r.addend())
+                        } else {
+                            n
+                        };
                         relocs.insert((s.index().0, off), n);
                     }
                 }
             }
         }
         symbols.sort_by(|a, b| a.addr.cmp(&b.addr).then_with(|| a.name.cmp(&b.name)));
-        let mut entry = if relocatable { None } else { Some(f.entry()).filter(|&e| e != 0) };
+        let mut entry = if relocatable {
+            None
+        } else {
+            Some(f.entry()).filter(|&e| e != 0)
+        };
         // Mach-O LC_MAIN gives `entryoff`, a file offset (object returns it as is); LC_UNIXTHREAD gives the pc.
         // Map the offset to its VM address through the segment that holds it.
         if f.format() == object::BinaryFormat::MachO && macho_has_lc_main(data) {
@@ -380,7 +494,9 @@ impl<'d> Program<'d> {
             let (addr, sec) = (self.symbols[i].addr, self.symbols[i].section);
             let next = self.symbols[i + 1..]
                 .iter()
-                .filter(|s| s.section == sec && s.addr > addr && matches!(s.kind, "function" | "label"))
+                .filter(|s| {
+                    s.section == sec && s.addr > addr && matches!(s.kind, "function" | "label")
+                })
                 .map(|s| s.addr)
                 .next();
             let end = next.or_else(|| self.section_of(sec, addr).map(|s| s.addr + s.size));
@@ -398,28 +514,40 @@ impl<'d> Program<'d> {
             }
         }
         let inside = |s: &&Section| s.file.is_some() && s.addr <= addr && addr < s.addr + s.size;
-        self.sections.iter().filter(inside).find(|s| s.exec).or_else(|| self.sections.iter().find(inside))
+        self.sections
+            .iter()
+            .filter(inside)
+            .find(|s| s.exec)
+            .or_else(|| self.sections.iter().find(inside))
     }
 
     /// Bytes from `addr` to the end of section `sec` (empty for unbacked sections).
     pub(crate) fn bytes_from(&self, sec: &Section, addr: u64) -> &'d [u8] {
-        let Some((off, len)) = sec.file else { return &[] };
+        let Some((off, len)) = sec.file else {
+            return &[];
+        };
         let rel = addr.saturating_sub(sec.addr);
         if rel >= len {
             return &[];
         }
         let start = (off + rel) as usize;
         let end = (off + len) as usize;
-        self.data.get(start..end.min(self.data.len())).unwrap_or(&[])
+        self.data
+            .get(start..end.min(self.data.len()))
+            .unwrap_or(&[])
     }
 
     /// Map a file offset (within the whole file) to (section, address).
     pub(crate) fn addr_of_offset(&self, file_off: u64) -> Option<(&Section, u64)> {
         let off = file_off.checked_sub(self.base_off)?;
-        self.sections.iter().filter(|s| s.exec).chain(self.sections.iter().filter(|s| !s.exec)).find_map(|s| {
-            let (o, l) = s.file?;
-            (o <= off && off < o + l).then(|| (s, s.addr + (off - o)))
-        })
+        self.sections
+            .iter()
+            .filter(|s| s.exec)
+            .chain(self.sections.iter().filter(|s| !s.exec))
+            .find_map(|s| {
+                let (o, l) = s.file?;
+                (o <= off && off < o + l).then(|| (s, s.addr + (off - o)))
+            })
     }
 
     /// File offset (within the whole file) of an address in a section.
@@ -434,18 +562,35 @@ impl<'d> Program<'d> {
         let exact: Vec<&Symbol> = self
             .symbols
             .iter()
-            .filter(|s| s.name == name || s.demangled == name || s.name.strip_prefix('_') == Some(name))
+            .filter(|s| {
+                s.name == name || s.demangled == name || s.name.strip_prefix('_') == Some(name)
+            })
             .collect();
-        if let Some(s) = exact.iter().find(|s| s.kind == "function").or(exact.first()) {
+        if let Some(s) = exact
+            .iter()
+            .find(|s| s.kind == "function")
+            .or(exact.first())
+        {
             return Ok(s);
         }
-        let partial: Vec<&Symbol> = self.symbols.iter().filter(|s| s.kind == "function" && s.demangled.contains(name)).collect();
+        let partial: Vec<&Symbol> = self
+            .symbols
+            .iter()
+            .filter(|s| s.kind == "function" && s.demangled.contains(name))
+            .collect();
         match partial.len() {
             1 => Ok(partial[0]),
-            0 => Err(FmtError::Args(format!("no symbol named {name:?}; list them with query kind `functions`"))),
+            0 => Err(FmtError::Args(format!(
+                "no symbol named {name:?}; list them with query kind `functions`"
+            ))),
             n => Err(FmtError::Args(format!(
                 "{n} functions match {name:?}: {}{}",
-                partial.iter().take(8).map(|s| s.demangled.as_str()).collect::<Vec<_>>().join(", "),
+                partial
+                    .iter()
+                    .take(8)
+                    .map(|s| s.demangled.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 if n > 8 { ", ..." } else { "" }
             ))),
         }
@@ -470,12 +615,21 @@ impl<'d> Program<'d> {
         if let Some(n) = self.addr_names.get(&addr) {
             return Some(n.clone());
         }
-        self.symbol_at(addr, sec).map(|(s, off)| if off == 0 { s.demangled.clone() } else { format!("{}+{}", s.demangled, hex(off)) })
+        self.symbol_at(addr, sec).map(|(s, off)| {
+            if off == 0 {
+                s.demangled.clone()
+            } else {
+                format!("{}+{}", s.demangled, hex(off))
+            }
+        })
     }
 
     /// Function-like symbols in address order.
     pub(crate) fn functions(&self) -> Vec<&Symbol> {
-        self.symbols.iter().filter(|s| s.kind == "function").collect()
+        self.symbols
+            .iter()
+            .filter(|s| s.kind == "function")
+            .collect()
     }
 
     /// ARM: is code at `addr` Thumb? Symbol flag first, then mapping symbols, then the ELF entry bit.

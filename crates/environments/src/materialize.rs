@@ -29,7 +29,9 @@ pub fn default_runtime_root() -> PathBuf {
 /// Directory `<runtime_root>/env/<session>/` for one session's materialized state.
 #[must_use]
 pub fn session_env_dir(runtime_root: &Path, session: SessionId) -> PathBuf {
-    runtime_root.join(RUNTIME_ENV_SUBDIR).join(session.to_string())
+    runtime_root
+        .join(RUNTIME_ENV_SUBDIR)
+        .join(session.to_string())
 }
 
 /// Directory `<runtime_root>/env/<session>/envs/<env_name>/` for one active environment's
@@ -49,8 +51,8 @@ pub fn explicit_path_grants(env: &Environment) -> Vec<tools::spawn_wrap::GuardPa
     let mut grants = Vec::new();
     let mut seen: BTreeSet<(String, bool)> = BTreeSet::new();
     let mut push = |glob: &str, write: bool| {
-        let expanded = access_rules::normalize_path_with_home(glob, None)
-            .unwrap_or_else(|_| glob.to_owned());
+        let expanded =
+            access_rules::normalize_path_with_home(glob, None).unwrap_or_else(|_| glob.to_owned());
         if seen.insert((expanded.clone(), write)) {
             grants.push(tools::spawn_wrap::GuardPathGrant {
                 glob: expanded,
@@ -65,7 +67,9 @@ pub fn explicit_path_grants(env: &Environment) -> Vec<tools::spawn_wrap::GuardPa
     for prim in &env.primitives {
         match prim {
             Primitive::Path { glob, access } => push(glob, *access == PathAccess::Readwrite),
-            Primitive::Login { grants: lgrants, .. } => {
+            Primitive::Login {
+                grants: lgrants, ..
+            } => {
                 for g in lgrants {
                     push(&g.glob, g.access == PathAccess::Readwrite);
                 }
@@ -223,8 +227,8 @@ impl MergedPolicy {
     pub fn overlay_path_grants(&self) -> Vec<tools::spawn_wrap::GuardPathGrant> {
         let mut grants = Vec::with_capacity(self.paths.len() + self.presets.len() * 14);
         for (glob, access) in &self.paths {
-            let expanded = access_rules::normalize_path_with_home(glob, None)
-                .unwrap_or_else(|_| glob.clone());
+            let expanded =
+                access_rules::normalize_path_with_home(glob, None).unwrap_or_else(|_| glob.clone());
             grants.push(tools::spawn_wrap::GuardPathGrant {
                 glob: expanded,
                 write: *access == PathAccess::Readwrite,
@@ -232,8 +236,7 @@ impl MergedPolicy {
         }
         for preset in &self.presets {
             for (glob, write) in access_rules::preset_paths(preset) {
-                let expanded = access_rules::normalize_path_with_home(&glob, None)
-                    .unwrap_or(glob);
+                let expanded = access_rules::normalize_path_with_home(&glob, None).unwrap_or(glob);
                 grants.push(tools::spawn_wrap::GuardPathGrant {
                     glob: expanded,
                     write,
@@ -813,8 +816,8 @@ pub async fn materialize_in(
             match prim {
                 Primitive::Var { key, value } => {
                     let resolved = resolve_env_file_refs(value, config_dir)?;
-                    for r in scan_secret_placeholders(&resolved)
-                        .map_err(|e| anyhow::anyhow!("{e}"))?
+                    for r in
+                        scan_secret_placeholders(&resolved).map_err(|e| anyhow::anyhow!("{e}"))?
                     {
                         unique_refs.insert(r);
                     }
@@ -836,8 +839,8 @@ pub async fn materialize_in(
                     env_var_owners.insert(key.clone(), env.name.clone());
                 }
                 Primitive::Secret { key, secret_ref } => {
-                    for r in scan_secret_placeholders(secret_ref)
-                        .map_err(|e| anyhow::anyhow!("{e}"))?
+                    for r in
+                        scan_secret_placeholders(secret_ref).map_err(|e| anyhow::anyhow!("{e}"))?
                     {
                         unique_refs.insert(r);
                     }
@@ -872,8 +875,9 @@ pub async fn materialize_in(
                     }
                     let file_mode = mode.unwrap_or(0o600);
                     if env_key.as_deref() == Some("KUBECONFIG") || filename == "kubeconfig" {
-                        let target_name =
-                            kube_filename.get_or_insert_with(|| filename.clone()).clone();
+                        let target_name = kube_filename
+                            .get_or_insert_with(|| filename.clone())
+                            .clone();
                         kube_sources.push((env.name.clone(), content.clone(), file_mode));
                         if let Some(k) = env_key {
                             env_vars.insert(
@@ -977,7 +981,11 @@ pub async fn materialize_in(
 
     // L2: Merge collected kubeconfigs into one file.
     if let Some(fname) = kube_filename {
-        let mode = kube_sources.iter().map(|(_, _, m)| *m).min().unwrap_or(0o600);
+        let mode = kube_sources
+            .iter()
+            .map(|(_, _, m)| *m)
+            .min()
+            .unwrap_or(0o600);
         let merged = if kube_sources.len() == 1 {
             kube_sources[0].1.clone()
         } else {
@@ -1148,8 +1156,7 @@ fn merge_kubeconfigs(sources: &[(String, String, u32)]) -> anyhow::Result<String
         serde_yaml::Value::String("users".to_owned()),
         serde_yaml::Value::Sequence(users),
     );
-    serde_yaml::to_string(&serde_yaml::Value::Mapping(map))
-        .context("serialize merged kubeconfig")
+    serde_yaml::to_string(&serde_yaml::Value::Mapping(map)).context("serialize merged kubeconfig")
 }
 
 fn merge_kube_section(
@@ -1437,7 +1444,10 @@ mod tests {
             .await
             .expect("materialize");
 
-        assert_eq!(mat.env.get("SHARED").map(String::as_str), Some("same-value"));
+        assert_eq!(
+            mat.env.get("SHARED").map(String::as_str),
+            Some("same-value")
+        );
         assert_eq!(mat.env.get("ONLY_A").map(String::as_str), Some("a"));
         assert_eq!(
             mat.env.get("DD_API_KEY").map(String::as_str),
@@ -1451,7 +1461,10 @@ mod tests {
         );
         assert_eq!(mat.files, vec![expected_kube.clone()]);
         let kube_text = std::fs::read_to_string(&expected_kube).unwrap();
-        assert!(kube_text.contains("ctx-a") && kube_text.contains("ctx-b"), "{kube_text}");
+        assert!(
+            kube_text.contains("ctx-a") && kube_text.contains("ctx-b"),
+            "{kube_text}"
+        );
         assert!(kube_text.contains("bearer-secret-12345678"), "{kube_text}");
 
         // Mode 0600 on Unix
@@ -1515,8 +1528,20 @@ mod tests {
         };
 
         // 1. Plain var clash -> error
-        let a = make_env("a", vec![Primitive::Var { key: "STAGE".into(), value: "dev".into() }]);
-        let b = make_env("b", vec![Primitive::Var { key: "STAGE".into(), value: "prod".into() }]);
+        let a = make_env(
+            "a",
+            vec![Primitive::Var {
+                key: "STAGE".into(),
+                value: "dev".into(),
+            }],
+        );
+        let b = make_env(
+            "b",
+            vec![Primitive::Var {
+                key: "STAGE".into(),
+                value: "prod".into(),
+            }],
+        );
         let err = materialize_in(&config_dir, session, &[&a, &b], &expander)
             .await
             .unwrap_err()
@@ -1546,7 +1571,10 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("kubeconfig") && err.contains("shared"), "{err}");
+        assert!(
+            err.contains("kubeconfig") && err.contains("shared"),
+            "{err}"
+        );
 
         // 3. AWS config merge succeeds for distinct profiles, fails on colliding profile
         let aa = make_env(
@@ -1586,7 +1614,10 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("profile dev") && err.contains("clash"), "{err}");
+        assert!(
+            err.contains("profile dev") && err.contains("clash"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -1742,10 +1773,15 @@ mod tests {
             guard: GuardMode::Off,
             hidden_paths: Vec::new(),
         };
-        let err = materialize_in(&config_dir, session, &[&mcp_a, &mcp_b], &MapSecretExpander::new(&[]))
-            .await
-            .unwrap_err()
-            .to_string();
+        let err = materialize_in(
+            &config_dir,
+            session,
+            &[&mcp_a, &mcp_b],
+            &MapSecretExpander::new(&[]),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(
             err.contains("kubernetes") && err.contains("NAMESPACE") && err.contains("clash"),
             "{err}"
@@ -1795,7 +1831,10 @@ mod tests {
                     kind: "kube_context".to_owned(),
                     name: "rwx".to_owned(),
                     detail: String::new(),
-                    paths: vec!["~/.kube/config".to_owned(), "~/.kube/rwx/cluster.yaml".to_owned()],
+                    paths: vec![
+                        "~/.kube/config".to_owned(),
+                        "~/.kube/rwx/cluster.yaml".to_owned(),
+                    ],
                 },
                 crate::model::InventoryItem {
                     kind: "gcloud_config".to_owned(),
@@ -1831,6 +1870,9 @@ mod tests {
         let (machine_guard, machine_hidden) =
             compute_effective_confinement(&machine, Some(&inv), &data_dir, Some(home));
         assert_eq!(machine_guard, GuardMode::Off);
-        assert!(machine_hidden.is_empty(), "machine must hide nothing: {machine_hidden:?}");
+        assert!(
+            machine_hidden.is_empty(),
+            "machine must hide nothing: {machine_hidden:?}"
+        );
     }
 }

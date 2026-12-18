@@ -121,14 +121,9 @@ impl Ctx {
             let mine = rosters::membership(&members, &pins);
             let mut copies = records::chain_copies_with_net(r, &c.id, Some(&net));
             if let Some(v) = rosters::decide(&copies, &mine, &me, &pins, &added) {
-                let copy = rosters::sign_with_pq(
-                    &c.id,
-                    v,
-                    &mine,
-                    &me,
-                    &|m| net.sign(m),
-                    &|m| net.sign_pq(m),
-                );
+                let copy = rosters::sign_with_pq(&c.id, v, &mine, &me, &|m| net.sign(m), &|m| {
+                    net.sign_pq(m)
+                });
                 tracing::info!(record = %c.id, version = v, members = mine.len(), "191: roster signed");
                 w.push(records::roster_row(&copy));
                 copies.push(copy);

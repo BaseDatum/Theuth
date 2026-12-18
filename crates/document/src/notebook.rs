@@ -1413,8 +1413,7 @@ mod tests {
         let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
         let store = crate::store::Store::open(dir.path()).await.unwrap();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let helper =
-            crate::helper::Helper::new(tx, rt.shutdown.clone());
+        let helper = crate::helper::Helper::new(tx, rt.shutdown.clone());
         let actor = DocumentActor::spawn(DocumentActor::new(
             store.clone(),
             helper,

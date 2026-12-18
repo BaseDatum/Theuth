@@ -1,7 +1,7 @@
 //! Pure talk state, subtitle reduction, orb frames and owner-local simulation.
 
-use runtime::SessionId;
 use ::talk::{EndReason, State, TalkEvent, TalkId};
+use runtime::SessionId;
 use voice::{SpeechId, VoiceEvent};
 
 use super::Msg;

@@ -2,7 +2,9 @@
 //! METHOD / ACTION(S) / TYPE / VAR_GLOBAL / CONFIGURATION) into the shared model, and statements + expressions into
 //! a small AST that the analyzer walks for variable reads/writes and calls. Errors recover at the next `;`.
 
-use crate::model::{Access, Body, Call, Configuration, DataType, Instance, Pou, Project, Resource, Task, Var, Xref};
+use crate::model::{
+    Access, Body, Call, Configuration, DataType, Instance, Pou, Project, Resource, Task, Var, Xref,
+};
 use crate::stlex::{Tk, Tok, lex};
 
 #[derive(Debug, Clone)]
@@ -49,9 +51,28 @@ struct P<'a> {
 type R<T> = Result<T, String>;
 
 const STMT_END: &[&str] = &[
-    "END_PROGRAM", "END_FUNCTION_BLOCK", "END_FUNCTION", "END_METHOD", "END_ACTION", "END_ACTIONS", "END_CLASS",
-    "END_IF", "ELSIF", "ELSE", "END_CASE", "END_FOR", "END_WHILE", "UNTIL", "END_REPEAT", "METHOD", "ACTION",
-    "END_TRANSITION", "END_STEP", "PROPERTY", "END_PROPERTY", "END_INTERFACE",
+    "END_PROGRAM",
+    "END_FUNCTION_BLOCK",
+    "END_FUNCTION",
+    "END_METHOD",
+    "END_ACTION",
+    "END_ACTIONS",
+    "END_CLASS",
+    "END_IF",
+    "ELSIF",
+    "ELSE",
+    "END_CASE",
+    "END_FOR",
+    "END_WHILE",
+    "UNTIL",
+    "END_REPEAT",
+    "METHOD",
+    "ACTION",
+    "END_TRANSITION",
+    "END_STEP",
+    "PROPERTY",
+    "END_PROPERTY",
+    "END_INTERFACE",
 ];
 
 impl<'a> P<'a> {
@@ -91,12 +112,19 @@ impl<'a> P<'a> {
     }
     fn err<T>(&self, what: &str) -> R<T> {
         match self.peek() {
-            Some(t) => Err(format!("line {}: expected {what}, found `{}`", t.line, t.text)),
+            Some(t) => Err(format!(
+                "line {}: expected {what}, found `{}`",
+                t.line, t.text
+            )),
             None => Err(format!("expected {what}, found end of file")),
         }
     }
     fn expect_op(&mut self, op: &str) -> R<()> {
-        if self.eat_op(op) { Ok(()) } else { self.err(&format!("`{op}`")) }
+        if self.eat_op(op) {
+            Ok(())
+        } else {
+            self.err(&format!("`{op}`"))
+        }
     }
     fn ident(&mut self) -> R<String> {
         match self.peek() {
@@ -125,7 +153,10 @@ impl<'a> P<'a> {
         }
         let s = self.t[a].start;
         let e = self.t[b - 1].end;
-        self.src[s..e].split_whitespace().collect::<Vec<_>>().join(" ")
+        self.src[s..e]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
     /// Skip to just past the next `;` (or to a stop keyword).
     fn recover(&mut self, stops: &[&str]) {
@@ -166,7 +197,13 @@ impl<'a> P<'a> {
         }
         let mut l = self.bin(level + 1)?;
         while let Some(t) = self.peek() {
-            let hit = LEVELS[level].iter().find(|op| if op.chars().all(|c| c.is_ascii_alphabetic() || c == '_') { t.is(op) } else { t.op(op) });
+            let hit = LEVELS[level].iter().find(|op| {
+                if op.chars().all(|c| c.is_ascii_alphabetic() || c == '_') {
+                    t.is(op)
+                } else {
+                    t.op(op)
+                }
+            });
             let Some(op) = hit else { break };
             let op = op.to_string();
             self.i += 1;
@@ -192,7 +229,11 @@ impl<'a> P<'a> {
     fn postfix(&mut self) -> R<Expr> {
         let mut e = self.primary()?;
         loop {
-            if self.at_op(".") && self.peek_at(1).is_some_and(|t| t.kind == Tk::Ident || t.kind == Tk::Lit) {
+            if self.at_op(".")
+                && self
+                    .peek_at(1)
+                    .is_some_and(|t| t.kind == Tk::Ident || t.kind == Tk::Lit)
+            {
                 self.i += 1;
                 let m = self.t[self.i].text.clone();
                 self.i += 1;
@@ -240,7 +281,10 @@ impl<'a> P<'a> {
                 self.i += 1;
                 // Empty output binding `Q => ,` is legal.
                 if output && (self.at_op(",") || self.at_op(close)) {
-                    args.push(Arg { output, value: Expr::Lit(String::new()) });
+                    args.push(Arg {
+                        output,
+                        value: Expr::Lit(String::new()),
+                    });
                 } else {
                     let value = self.expr()?;
                     args.push(Arg { output, value });
@@ -248,7 +292,10 @@ impl<'a> P<'a> {
             } else {
                 let value = self.expr()?;
                 // Repetition in array initialisers: `3(0)`.
-                args.push(Arg { output: false, value });
+                args.push(Arg {
+                    output: false,
+                    value,
+                });
             }
             if self.eat_op(",") {
                 continue;
@@ -259,7 +306,9 @@ impl<'a> P<'a> {
     }
 
     fn primary(&mut self) -> R<Expr> {
-        let Some(t) = self.peek().cloned() else { return self.err("expression") };
+        let Some(t) = self.peek().cloned() else {
+            return self.err("expression");
+        };
         match t.kind {
             Tk::Lit | Tk::Str => {
                 self.i += 1;
@@ -270,7 +319,12 @@ impl<'a> P<'a> {
                     self.i += 1;
                     return Ok(Expr::Lit(t.text.to_ascii_uppercase()));
                 }
-                if STMT_END.iter().any(|k| t.is(k)) || t.is("THEN") || t.is("DO") || t.is("OF") || t.is("END_VAR") {
+                if STMT_END.iter().any(|k| t.is(k))
+                    || t.is("THEN")
+                    || t.is("DO")
+                    || t.is("OF")
+                    || t.is("END_VAR")
+                {
                     return self.err("expression");
                 }
                 self.i += 1;
@@ -279,13 +333,17 @@ impl<'a> P<'a> {
             Tk::Op if t.text == "(" => {
                 self.i += 1;
                 // Parenthesised expression or struct initialiser `(a := 1, b := 2)`.
-                let is_struct = self.peek().is_some_and(|x| x.kind == Tk::Ident) && self.peek_at(1).is_some_and(|x| x.op(":="));
+                let is_struct = self.peek().is_some_and(|x| x.kind == Tk::Ident)
+                    && self.peek_at(1).is_some_and(|x| x.op(":="));
                 if is_struct {
                     return Ok(Expr::List(self.args(")")?));
                 }
                 let e = self.expr()?;
                 if self.eat_op(",") {
-                    let mut items = vec![Arg { output: false, value: e }];
+                    let mut items = vec![Arg {
+                        output: false,
+                        value: e,
+                    }];
                     items.extend(self.args(")")?);
                     return Ok(Expr::List(items));
                 }
@@ -389,7 +447,11 @@ impl<'a> P<'a> {
                 // Statements run until the next label (`expr :` / `expr ..`), ELSE or END_CASE.
                 let mut body = Vec::new();
                 while let Some(t) = self.peek() {
-                    if t.is("ELSE") || t.is("END_CASE") || STMT_END.iter().any(|s| t.is(s)) || self.at_case_label() {
+                    if t.is("ELSE")
+                        || t.is("END_CASE")
+                        || STMT_END.iter().any(|s| t.is(s))
+                        || self.at_case_label()
+                    {
                         break;
                     }
                     if t.op(";") {
@@ -420,7 +482,11 @@ impl<'a> P<'a> {
                 return self.err("TO");
             }
             let to = self.expr()?;
-            let by = if self.eat("BY") { Some(self.expr()?) } else { None };
+            let by = if self.eat("BY") {
+                Some(self.expr()?)
+            } else {
+                None
+            };
             if !self.eat("DO") {
                 return self.err("DO");
             }
@@ -446,7 +512,11 @@ impl<'a> P<'a> {
             self.end("END_REPEAT")?;
             return Ok(Stmt::Repeat(body, c));
         }
-        for (kw, s) in [("EXIT", Stmt::Exit), ("CONTINUE", Stmt::Continue), ("RETURN", Stmt::Return)] {
+        for (kw, s) in [
+            ("EXIT", Stmt::Exit),
+            ("CONTINUE", Stmt::Continue),
+            ("RETURN", Stmt::Return),
+        ] {
             if self.eat(kw) {
                 self.eat_op(";");
                 return Ok(s);
@@ -499,7 +569,10 @@ impl<'a> P<'a> {
                 return false;
             } else if depth == 0 && t.op(":") {
                 return true;
-            } else if depth == 0 && t.kind == Tk::Ident && (t.is("THEN") || t.is("DO") || STMT_END.iter().any(|s| t.is(s))) {
+            } else if depth == 0
+                && t.kind == Tk::Ident
+                && (t.is("THEN") || t.is("DO") || STMT_END.iter().any(|s| t.is(s)))
+            {
                 return false;
             }
             k += 1;
@@ -525,7 +598,8 @@ impl<'a> P<'a> {
                 depth += 1;
             } else if t.op(")") || t.op("]") {
                 depth -= 1;
-            } else if depth <= 0 && (t.op(":=") || t.op(";") || t.is("END_VAR") || t.is("END_TYPE")) {
+            } else if depth <= 0 && (t.op(":=") || t.op(";") || t.is("END_VAR") || t.is("END_TYPE"))
+            {
                 break;
             }
             self.i += 1;
@@ -548,7 +622,11 @@ impl<'a> P<'a> {
             }
         }
         if self.qname().is_ok() && (self.at_op("[") || self.at_op("(")) {
-            let (o, c) = if self.at_op("[") { ("[", "]") } else { ("(", ")") };
+            let (o, c) = if self.at_op("[") {
+                ("[", "]")
+            } else {
+                ("(", ")")
+            };
             self.balanced(o, c);
         }
         self.text(a, self.i)
@@ -581,12 +659,18 @@ impl<'a> P<'a> {
                 depth += 1;
             } else if t.op(")") || t.op("]") {
                 depth -= 1;
-            } else if depth <= 0 && (t.op(";") || t.is("END_VAR") || t.is("END_TYPE") || t.is("END_STRUCT")) {
+            } else if depth <= 0
+                && (t.op(";") || t.is("END_VAR") || t.is("END_TYPE") || t.is("END_STRUCT"))
+            {
                 break;
             }
             self.i += 1;
         }
-        let span = if self.i > a { (self.t[a].start, self.t[self.i - 1].end) } else { (self.pos(), self.pos()) };
+        let span = if self.i > a {
+            (self.t[a].start, self.t[self.i - 1].end)
+        } else {
+            (self.pos(), self.pos())
+        };
         (self.text(a, self.i), span)
     }
 
@@ -656,7 +740,10 @@ impl<'a> P<'a> {
                 self.i += 1;
             }
             if !self.eat_op(":") {
-                self.diags.push(format!("line {line}: expected `:` after {}", names.join(", ")));
+                self.diags.push(format!(
+                    "line {line}: expected `:` after {}",
+                    names.join(", ")
+                ));
                 self.recover(&["END_VAR"]);
                 continue;
             }
@@ -687,7 +774,8 @@ impl<'a> P<'a> {
     }
 
     fn at_var_block(&self) -> bool {
-        self.peek().is_some_and(|t| t.kind == Tk::Ident && t.text.to_ascii_uppercase().starts_with("VAR"))
+        self.peek()
+            .is_some_and(|t| t.kind == Tk::Ident && t.text.to_ascii_uppercase().starts_with("VAR"))
     }
 
     /// PROGRAM / FUNCTION_BLOCK / FUNCTION / CLASS / INTERFACE / METHOD, the keyword current.
@@ -705,11 +793,25 @@ impl<'a> P<'a> {
             _ => ("method", "END_METHOD"),
         };
         // Access / modifier keywords.
-        while self.at_any(&["PUBLIC", "PRIVATE", "PROTECTED", "INTERNAL", "ABSTRACT", "FINAL", "OVERRIDE"]) {
+        while self.at_any(&[
+            "PUBLIC",
+            "PRIVATE",
+            "PROTECTED",
+            "INTERNAL",
+            "ABSTRACT",
+            "FINAL",
+            "OVERRIDE",
+        ]) {
             self.i += 1;
         }
         let name = self.ident()?;
-        let mut pou = Pou { name: name.clone(), kind: kind.into(), line: Some(line), lang: "ST".into(), ..Default::default() };
+        let mut pou = Pou {
+            name: name.clone(),
+            kind: kind.into(),
+            line: Some(line),
+            lang: "ST".into(),
+            ..Default::default()
+        };
         if let Some(p) = parent {
             pou.parent = Some(p.to_string());
             pou.name = format!("{p}.{name}");
@@ -736,12 +838,21 @@ impl<'a> P<'a> {
         let mut children = Vec::new();
         let body_start = self.pos();
         let stmts = self.stmts(&[]);
-        let body_end = self.t.get(self.i.saturating_sub(1)).map(|t| t.end).unwrap_or(body_start).max(body_start);
+        let body_end = self
+            .t
+            .get(self.i.saturating_sub(1))
+            .map(|t| t.end)
+            .unwrap_or(body_start)
+            .max(body_start);
         let body_text = self.src[body_start..body_end].trim().to_string();
         if !body_text.is_empty() {
             pou.body = Some(body_text);
         } else {
-            pou.lang = if kind == "interface" { "none".into() } else { "ST".into() };
+            pou.lang = if kind == "interface" {
+                "none".into()
+            } else {
+                "ST".into()
+            };
         }
         let pname = pou.name.clone();
         loop {
@@ -764,7 +875,10 @@ impl<'a> P<'a> {
                 // Stray terminator: record and skip.
                 let t = self.peek().cloned();
                 if let Some(t) = t {
-                    self.diags.push(format!("line {}: unexpected `{}` in {}", t.line, t.text, pname));
+                    self.diags.push(format!(
+                        "line {}: unexpected `{}` in {}",
+                        t.line, t.text, pname
+                    ));
                 }
                 self.i += 1;
                 let more = self.stmts(&[]);
@@ -774,10 +888,19 @@ impl<'a> P<'a> {
             break;
         }
         if !self.eat(end_kw) {
-            self.diags.push(format!("line {}: missing {end_kw} for {pname}", self.line()));
+            self.diags.push(format!(
+                "line {}: missing {end_kw} for {pname}",
+                self.line()
+            ));
         }
         self.eat_op(";");
-        pou.span = Some((start, self.t.get(self.i.saturating_sub(1)).map(|t| t.end).unwrap_or(self.src.len())));
+        pou.span = Some((
+            start,
+            self.t
+                .get(self.i.saturating_sub(1))
+                .map(|t| t.end)
+                .unwrap_or(self.src.len()),
+        ));
         analyze(&mut pou, &stmts, "body");
         out.push(pou);
         out.extend(children);
@@ -802,15 +925,28 @@ impl<'a> P<'a> {
         self.eat_op(":");
         let start = self.pos();
         let stmts = self.stmts(&[]);
-        let end = self.t.get(self.i.saturating_sub(1)).map(|t| t.end).unwrap_or(start).max(start);
+        let end = self
+            .t
+            .get(self.i.saturating_sub(1))
+            .map(|t| t.end)
+            .unwrap_or(start)
+            .max(start);
         let text = self.src[start..end].trim().to_string();
         if !self.eat("END_ACTION") {
-            self.diags.push(format!("line {}: missing END_ACTION for {name}", self.line()));
+            self.diags.push(format!(
+                "line {}: missing END_ACTION for {name}",
+                self.line()
+            ));
         }
         self.eat_op(";");
         let short = name.rsplit('.').next().unwrap_or(&name).to_string();
         analyze(pou, &stmts, &short);
-        pou.actions.push(Body { name: short, lang: "ST".into(), body: Some(text), network: None });
+        pou.actions.push(Body {
+            name: short,
+            lang: "ST".into(),
+            body: Some(text),
+            network: None,
+        });
         Ok(())
     }
 
@@ -829,14 +965,22 @@ impl<'a> P<'a> {
                 continue;
             };
             if !self.eat_op(":") {
-                self.diags.push(format!("line {}: expected `:` in TYPE {name}", self.line()));
+                self.diags
+                    .push(format!("line {}: expected `:` in TYPE {name}", self.line()));
                 self.recover(&["END_TYPE"]);
                 continue;
             }
-            let mut dt = DataType { name, ..Default::default() };
+            let mut dt = DataType {
+                name,
+                ..Default::default()
+            };
             if self.at("STRUCT") || self.at("UNION") {
                 dt.kind = if self.at("STRUCT") { "struct" } else { "union" }.into();
-                let end = if self.at("STRUCT") { "END_STRUCT" } else { "END_UNION" };
+                let end = if self.at("STRUCT") {
+                    "END_STRUCT"
+                } else {
+                    "END_UNION"
+                };
                 self.i += 1;
                 if self.eat("EXTENDS") {
                     dt.base = self.qname().unwrap_or_default();
@@ -870,7 +1014,15 @@ impl<'a> P<'a> {
                     };
                     self.eat_op(";");
                     for n in names {
-                        dt.members.push(Var { name: n, section: "member".into(), type_name: ty.clone(), init: init.clone(), line: Some(line), init_span: span, ..Default::default() });
+                        dt.members.push(Var {
+                            name: n,
+                            section: "member".into(),
+                            type_name: ty.clone(),
+                            init: init.clone(),
+                            line: Some(line),
+                            init_span: span,
+                            ..Default::default()
+                        });
                     }
                 }
                 self.eat(end);
@@ -893,7 +1045,11 @@ impl<'a> P<'a> {
                     }
                 }
                 // Typed enum `(a, b) INT`.
-                if self.peek().is_some_and(|t| t.kind == Tk::Ident && !t.is("END_TYPE")) && !self.at_op(":=") {
+                if self
+                    .peek()
+                    .is_some_and(|t| t.kind == Tk::Ident && !t.is("END_TYPE"))
+                    && !self.at_op(":=")
+                {
                     dt.base = self.type_spec();
                 }
             } else {
@@ -934,7 +1090,10 @@ impl<'a> P<'a> {
     /// `CONFIGURATION name … END_CONFIGURATION`.
     fn configuration(&mut self) -> R<Configuration> {
         self.i += 1;
-        let mut cfg = Configuration { name: self.ident()?, ..Default::default() };
+        let mut cfg = Configuration {
+            name: self.ident()?,
+            ..Default::default()
+        };
         let mut default_res: Option<Resource> = None;
         while let Some(t) = self.peek().cloned() {
             if t.is("END_CONFIGURATION") {
@@ -946,7 +1105,10 @@ impl<'a> P<'a> {
                 cfg.globals.extend(self.var_block());
             } else if t.is("RESOURCE") {
                 self.i += 1;
-                let mut res = Resource { name: self.ident()?, ..Default::default() };
+                let mut res = Resource {
+                    name: self.ident()?,
+                    ..Default::default()
+                };
                 if self.eat("ON") {
                     res.on = Some(self.ident()?);
                 }
@@ -966,7 +1128,10 @@ impl<'a> P<'a> {
                 }
                 cfg.resources.push(res);
             } else {
-                let res = default_res.get_or_insert_with(|| Resource { name: String::new(), ..Default::default() });
+                let res = default_res.get_or_insert_with(|| Resource {
+                    name: String::new(),
+                    ..Default::default()
+                });
                 let mut r = std::mem::take(res);
                 let ok = self.config_item(&mut r)?;
                 *default_res.as_mut().expect("set above") = r;
@@ -988,7 +1153,10 @@ impl<'a> P<'a> {
             return Ok(true);
         }
         if self.eat("TASK") {
-            let mut task = Task { name: self.ident()?, ..Default::default() };
+            let mut task = Task {
+                name: self.ident()?,
+                ..Default::default()
+            };
             if self.eat_op("(") {
                 loop {
                     if self.at_op(")") {
@@ -1038,7 +1206,11 @@ impl<'a> P<'a> {
                 self.args(")")?;
             }
             self.eat_op(";");
-            res.instances.push(Instance { name, type_name: ty, task });
+            res.instances.push(Instance {
+                name,
+                type_name: ty,
+                task,
+            });
             return Ok(true);
         }
         Ok(false)
@@ -1047,10 +1219,24 @@ impl<'a> P<'a> {
 
 /// Parse a complete ST source file.
 pub fn parse_file(src: &str, name: &str) -> Project {
-    let mut p = P { src, t: lex(src), i: 0, diags: Vec::new() };
-    let mut proj = Project { name: name.to_string(), format: "st", ..Default::default() };
+    let mut p = P {
+        src,
+        t: lex(src),
+        i: 0,
+        diags: Vec::new(),
+    };
+    let mut proj = Project {
+        name: name.to_string(),
+        format: "st",
+        ..Default::default()
+    };
     while let Some(t) = p.peek().cloned() {
-        let r = if t.is("PROGRAM") || t.is("FUNCTION_BLOCK") || t.is("FUNCTION") || t.is("CLASS") || t.is("INTERFACE") {
+        let r = if t.is("PROGRAM")
+            || t.is("FUNCTION_BLOCK")
+            || t.is("FUNCTION")
+            || t.is("CLASS")
+            || t.is("INTERFACE")
+        {
             p.pou(&mut proj.pous, None)
         } else if t.is("TYPE") {
             p.type_block(&mut proj.data_types);
@@ -1063,11 +1249,28 @@ pub fn parse_file(src: &str, name: &str) -> Project {
             p.configuration().map(|c| proj.configurations.push(c))
         } else if t.is("ACTIONS") {
             p.i += 1;
-            let owner = if p.peek().is_some_and(|t| t.kind == Tk::Ident && !t.is("ACTION")) { p.ident().ok() } else { None };
+            let owner = if p
+                .peek()
+                .is_some_and(|t| t.kind == Tk::Ident && !t.is("ACTION"))
+            {
+                p.ident().ok()
+            } else {
+                None
+            };
             p.eat_op(";");
-            let owner = owner.or_else(|| proj.pous.iter().rev().find(|q| q.parent.is_none()).map(|q| q.name.clone()));
+            let owner = owner.or_else(|| {
+                proj.pous
+                    .iter()
+                    .rev()
+                    .find(|q| q.parent.is_none())
+                    .map(|q| q.name.clone())
+            });
             while p.at("ACTION") {
-                let idx = owner.as_ref().and_then(|o| proj.pous.iter().position(|q| q.name.eq_ignore_ascii_case(o)));
+                let idx = owner.as_ref().and_then(|o| {
+                    proj.pous
+                        .iter()
+                        .position(|q| q.name.eq_ignore_ascii_case(o))
+                });
                 let r = match idx {
                     Some(k) => p.action(&mut proj.pous[k]),
                     None => {
@@ -1086,10 +1289,19 @@ pub fn parse_file(src: &str, name: &str) -> Project {
         } else if t.is("ACTION") {
             // `ACTION owner.name … END_ACTION` at top level.
             let owner = p.peek_at(1).map(|t| t.text.clone()).unwrap_or_default();
-            match proj.pous.iter().position(|q| q.name.eq_ignore_ascii_case(&owner)) {
+            match proj
+                .pous
+                .iter()
+                .position(|q| q.name.eq_ignore_ascii_case(&owner))
+            {
                 Some(k) => p.action(&mut proj.pous[k]),
                 None => {
-                    let mut tmp = Pou { name: owner, kind: "action".into(), lang: "ST".into(), ..Default::default() };
+                    let mut tmp = Pou {
+                        name: owner,
+                        kind: "action".into(),
+                        lang: "ST".into(),
+                        ..Default::default()
+                    };
                     let r = p.action(&mut tmp);
                     proj.pous.push(tmp);
                     r
@@ -1097,11 +1309,22 @@ pub fn parse_file(src: &str, name: &str) -> Project {
             }
         } else {
             p.i += 1;
-            Err(format!("line {}: unexpected `{}` at top level", t.line, t.text))
+            Err(format!(
+                "line {}: unexpected `{}` at top level",
+                t.line, t.text
+            ))
         };
         if let Err(e) = r {
             p.diags.push(e);
-            p.recover(&["PROGRAM", "FUNCTION_BLOCK", "FUNCTION", "TYPE", "CONFIGURATION", "VAR_GLOBAL", "ACTIONS"]);
+            p.recover(&[
+                "PROGRAM",
+                "FUNCTION_BLOCK",
+                "FUNCTION",
+                "TYPE",
+                "CONFIGURATION",
+                "VAR_GLOBAL",
+                "ACTIONS",
+            ]);
         }
     }
     resolve_calls(&mut proj);
@@ -1112,13 +1335,19 @@ pub fn parse_file(src: &str, name: &str) -> Project {
 /// Parse a standalone ST body (statements only), as found in PLCopen `<ST>` elements. Returns statements and
 /// diagnostics.
 pub fn parse_body(src: &str) -> (Vec<Stmt>, Vec<String>) {
-    let mut p = P { src, t: lex(src), i: 0, diags: Vec::new() };
+    let mut p = P {
+        src,
+        t: lex(src),
+        i: 0,
+        diags: Vec::new(),
+    };
     let mut all = Vec::new();
     while p.peek().is_some() {
         all.extend(p.stmts(&[]));
         if p.peek().is_some() {
             let t = p.peek().cloned().expect("peeked");
-            p.diags.push(format!("line {}: unexpected `{}`", t.line, t.text));
+            p.diags
+                .push(format!("line {}: unexpected `{}`", t.line, t.text));
             p.i += 1;
         }
     }
@@ -1127,7 +1356,12 @@ pub fn parse_body(src: &str) -> (Vec<Stmt>, Vec<String>) {
 
 /// Parse a single expression (SFC transition conditions).
 pub fn parse_expr(src: &str) -> Option<Expr> {
-    let mut p = P { src, t: lex(src), i: 0, diags: Vec::new() };
+    let mut p = P {
+        src,
+        t: lex(src),
+        i: 0,
+        diags: Vec::new(),
+    };
     let e = p.expr().ok()?;
     if p.peek().is_some_and(|t| !t.op(";")) {
         return None;
@@ -1148,7 +1382,14 @@ pub fn path_text(e: &Expr) -> String {
         Expr::Lit(s) => s.clone(),
         Expr::Unary(op, x) => format!("{op} {}", path_text(x)),
         Expr::Binary(op, a, b) => format!("{} {op} {}", path_text(a), path_text(b)),
-        Expr::List(items) => format!("[{}]", items.iter().map(|a| path_text(&a.value)).collect::<Vec<_>>().join(", ")),
+        Expr::List(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(|a| path_text(&a.value))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 
@@ -1169,7 +1410,13 @@ struct Walker<'a> {
 impl Walker<'_> {
     fn access(&mut self, e: &Expr, acc: Access) {
         if let Some((n, l)) = root(e) {
-            self.refs.push(Xref { var: n.to_string(), path: path_text(e), access: acc, context: self.ctx.to_string(), line: Some(l) });
+            self.refs.push(Xref {
+                var: n.to_string(),
+                path: path_text(e),
+                access: acc,
+                context: self.ctx.to_string(),
+                line: Some(l),
+            });
         }
         self.indices(e);
     }
@@ -1189,13 +1436,26 @@ impl Walker<'_> {
     fn expr(&mut self, e: &Expr) {
         match e {
             Expr::Lit(_) => {}
-            Expr::Name(..) | Expr::Member(..) | Expr::Index(..) | Expr::Deref(..) => self.access(e, Access::Read),
+            Expr::Name(..) | Expr::Member(..) | Expr::Index(..) | Expr::Deref(..) => {
+                self.access(e, Access::Read)
+            }
             Expr::Call(target, args, line) => {
                 let callee = path_text(target);
                 // Instance/method call: record an access on the root too (resolved later).
-                self.calls.push(Call { callee, instance: None, context: self.ctx.to_string(), line: Some(*line) });
+                self.calls.push(Call {
+                    callee,
+                    instance: None,
+                    context: self.ctx.to_string(),
+                    line: Some(*line),
+                });
                 if let Some((n, l)) = root(target) {
-                    self.refs.push(Xref { var: n.to_string(), path: path_text(target), access: Access::Call, context: self.ctx.to_string(), line: Some(l) });
+                    self.refs.push(Xref {
+                        var: n.to_string(),
+                        path: path_text(target),
+                        access: Access::Call,
+                        context: self.ctx.to_string(),
+                        line: Some(l),
+                    });
                 }
                 self.indices(target);
                 for a in args {
@@ -1267,7 +1527,11 @@ impl Walker<'_> {
 
 /// Add the reads, writes and calls of `stmts` to `pou` under `ctx`.
 pub fn analyze(pou: &mut Pou, stmts: &[Stmt], ctx: &str) {
-    let mut w = Walker { ctx, refs: Vec::new(), calls: Vec::new() };
+    let mut w = Walker {
+        ctx,
+        refs: Vec::new(),
+        calls: Vec::new(),
+    };
     w.stmts(stmts);
     pou.refs.extend(w.refs);
     pou.calls.extend(w.calls);
@@ -1275,7 +1539,11 @@ pub fn analyze(pou: &mut Pou, stmts: &[Stmt], ctx: &str) {
 
 /// Add the reads/calls of one expression (an SFC transition condition).
 pub fn analyze_expr(pou: &mut Pou, e: &Expr, ctx: &str) {
-    let mut w = Walker { ctx, refs: Vec::new(), calls: Vec::new() };
+    let mut w = Walker {
+        ctx,
+        refs: Vec::new(),
+        calls: Vec::new(),
+    };
     w.expr(e);
     pou.refs.extend(w.refs);
     pou.calls.extend(w.calls);
@@ -1288,18 +1556,40 @@ pub fn resolve_calls(proj: &mut Project) {
         .globals
         .iter()
         .cloned()
-        .chain(proj.configurations.iter().flat_map(|c| c.globals.iter().cloned().chain(c.resources.iter().flat_map(|r| r.globals.clone()))))
+        .chain(proj.configurations.iter().flat_map(|c| {
+            c.globals
+                .iter()
+                .cloned()
+                .chain(c.resources.iter().flat_map(|r| r.globals.clone()))
+        }))
         .collect();
     let pou_names: Vec<String> = proj.pous.iter().map(|p| p.name.clone()).collect();
-    let find_pou = |n: &str| pou_names.iter().find(|p| p.eq_ignore_ascii_case(n)).cloned();
+    let find_pou = |n: &str| {
+        pou_names
+            .iter()
+            .find(|p| p.eq_ignore_ascii_case(n))
+            .cloned()
+    };
     for k in 0..proj.pous.len() {
         let (vars, actions, parent) = {
             let p = &proj.pous[k];
-            (p.vars.clone(), p.actions.iter().map(|a| a.name.clone()).collect::<Vec<_>>(), p.parent.clone())
+            (
+                p.vars.clone(),
+                p.actions.iter().map(|a| a.name.clone()).collect::<Vec<_>>(),
+                p.parent.clone(),
+            )
         };
-        let parent_vars: Vec<Var> = parent.as_ref().and_then(|pn| proj.pous.iter().find(|q| &q.name == pn)).map(|q| q.vars.clone()).unwrap_or_default();
+        let parent_vars: Vec<Var> = parent
+            .as_ref()
+            .and_then(|pn| proj.pous.iter().find(|q| &q.name == pn))
+            .map(|q| q.vars.clone())
+            .unwrap_or_default();
         let lookup = |n: &str| {
-            vars.iter().chain(parent_vars.iter()).chain(globals.iter()).find(|v| v.name.eq_ignore_ascii_case(n)).map(|v| v.type_name.clone())
+            vars.iter()
+                .chain(parent_vars.iter())
+                .chain(globals.iter())
+                .find(|v| v.name.eq_ignore_ascii_case(n))
+                .map(|v| v.type_name.clone())
         };
         let self_name = proj.pous[k].name.clone();
         for c in &mut proj.pous[k].calls {
@@ -1370,11 +1660,28 @@ END_CONFIGURATION
         assert_eq!(ctl.vars[1].init.as_deref(), Some("3"));
         let callees: Vec<&str> = ctl.calls.iter().map(|c| c.callee.as_str()).collect();
         assert_eq!(callees, ["TON", "Scale"]);
-        assert!(ctl.refs.iter().any(|r| r.var == "q_done" && r.access == Access::Write));
-        assert!(ctl.refs.iter().any(|r| r.var == "arr" && r.access == Access::Write));
-        assert!(ctl.refs.iter().any(|r| r.var == "i" && r.access == Access::Read));
+        assert!(
+            ctl.refs
+                .iter()
+                .any(|r| r.var == "q_done" && r.access == Access::Write)
+        );
+        assert!(
+            ctl.refs
+                .iter()
+                .any(|r| r.var == "arr" && r.access == Access::Write)
+        );
+        assert!(
+            ctl.refs
+                .iter()
+                .any(|r| r.var == "i" && r.access == Access::Read)
+        );
         let tasks = p.tasks();
         assert_eq!(tasks[0].2.interval_ms, Some(10.0));
-        assert_eq!(p.configurations[0].resources[0].instances[0].task.as_deref(), Some("fast"));
+        assert_eq!(
+            p.configurations[0].resources[0].instances[0]
+                .task
+                .as_deref(),
+            Some("fast")
+        );
     }
 }

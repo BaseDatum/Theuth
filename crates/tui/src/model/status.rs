@@ -26,7 +26,6 @@ pub fn k(n: u32) -> String {
 }
 
 impl Model {
-
     /// Some assistant text is still typing out.
     pub fn revealing(&self) -> bool {
         self.entries
@@ -49,7 +48,6 @@ impl Model {
 }
 
 impl Model {
-
     /// What the shown session is doing right now, for the status line and
     /// the trailing activity row; `None` when idle. A background harvest is
     /// named only when the session is otherwise idle.
@@ -71,11 +69,15 @@ impl Model {
         // Parallel calls: a running card need not be the last entry.
         let busy = self.entries.iter().rev().find_map(|e| match e {
             Entry::Tool {
-                name,
-                result: None,
-                ..
-            } => Some(self.entry_summary(e).unwrap_or_else(|| format!("running {name}…"))),
-            Entry::Pending { name, .. } => Some(self.entry_summary(e).unwrap_or_else(|| format!("preparing {name}…"))),
+                name, result: None, ..
+            } => Some(
+                self.entry_summary(e)
+                    .unwrap_or_else(|| format!("running {name}…")),
+            ),
+            Entry::Pending { name, .. } => Some(
+                self.entry_summary(e)
+                    .unwrap_or_else(|| format!("preparing {name}…")),
+            ),
             _ => None,
         });
         if busy.is_some() {
@@ -97,7 +99,10 @@ impl Model {
     /// The trailing activity row's text: the agent's status while its turn
     /// runs (212 §12), else `thinking…` while waiting on the model.
     pub fn trailing(&self) -> Option<String> {
-        if self.streaming && !self.compacting && let Some(s) = &self.status {
+        if self.streaming
+            && !self.compacting
+            && let Some(s) = &self.status
+        {
             return Some(s.clone());
         }
         self.waiting().then(|| "thinking…".to_owned())
@@ -127,7 +132,6 @@ impl Model {
 }
 
 impl Model {
-
     /// One-line status: session, streaming state, last usage, idle
     /// subagents (while the board is hidden; it has the live ones), queue.
     pub fn status(&self) -> String {
@@ -280,7 +284,6 @@ impl Model {
         text
     }
 
-
     fn approvals_tag(&self) -> &'static str {
         if !self.approvals_global || self.approvals_off {
             "  ·  approvals off"
@@ -288,12 +291,7 @@ impl Model {
             ""
         }
     }
-
-
-
-
 }
-
 
 /// Running time: `48s`, `1m32s`, `2h05m`.
 pub(crate) fn elapsed(d: chrono::Duration) -> String {

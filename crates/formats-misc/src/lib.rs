@@ -23,7 +23,10 @@ pub fn register(reg: &mut Registry) {
 pub(crate) fn read_capped(path: &Path, max: u64) -> Result<Vec<u8>, FmtError> {
     let len = std::fs::metadata(path)?.len();
     if len > max {
-        return Err(FmtError::TooLarge(format!("{} is {len} bytes; this format reads at most {max} bytes", path.display())));
+        return Err(FmtError::TooLarge(format!(
+            "{} is {len} bytes; this format reads at most {max} bytes",
+            path.display()
+        )));
     }
     Ok(std::fs::read(path)?)
 }
@@ -43,13 +46,17 @@ pub(crate) fn clip(s: &str, max: usize) -> String {
 /// Lowercase hex of `b`.
 pub(crate) fn hex(b: &[u8]) -> String {
     use std::fmt::Write as _;
-    b.iter().fold(String::with_capacity(b.len() * 2), |mut s, x| {
-        let _ = write!(s, "{x:02x}");
-        s
-    })
+    b.iter()
+        .fold(String::with_capacity(b.len() * 2), |mut s, x| {
+            let _ = write!(s, "{x:02x}");
+            s
+        })
 }
 
 /// Unsigned integer `args[key]`, else `default`, at most `max`.
 pub(crate) fn arg_usize(args: &serde_json::Value, key: &str, default: usize, max: usize) -> usize {
-    args.get(key).and_then(serde_json::Value::as_u64).map_or(default, |v| usize::try_from(v).unwrap_or(max)).min(max)
+    args.get(key)
+        .and_then(serde_json::Value::as_u64)
+        .map_or(default, |v| usize::try_from(v).unwrap_or(max))
+        .min(max)
 }

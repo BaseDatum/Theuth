@@ -168,7 +168,11 @@ pub(crate) async fn fetch_models(
     if models.is_empty() {
         return Err("codex models endpoint returned no models".into());
     }
-    models.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.slug.cmp(&b.slug)));
+    models.sort_by(|a, b| {
+        a.priority
+            .cmp(&b.priority)
+            .then_with(|| a.slug.cmp(&b.slug))
+    });
     Ok(models)
 }
 
@@ -319,7 +323,11 @@ pub(crate) fn pick_default(
     let tier = CodexPlanTier::from_raw(plan_raw);
     if let Some(models) = live {
         let mut visible: Vec<&CodexModel> = models.iter().filter(|m| m.visible()).collect();
-        visible.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.slug.cmp(&b.slug)));
+        visible.sort_by(|a, b| {
+            a.priority
+                .cmp(&b.priority)
+                .then_with(|| a.slug.cmp(&b.slug))
+        });
         let picked = match tier {
             CodexPlanTier::Pro => visible.first().copied(),
             CodexPlanTier::Free => visible
@@ -406,7 +414,10 @@ mod tests {
         assert_eq!(CodexPlanTier::from_raw(Some("go")), CodexPlanTier::Free);
         assert_eq!(CodexPlanTier::from_raw(Some("plus")), CodexPlanTier::Plus);
         assert_eq!(CodexPlanTier::from_raw(Some("team")), CodexPlanTier::Plus);
-        assert_eq!(CodexPlanTier::from_raw(Some("business")), CodexPlanTier::Plus);
+        assert_eq!(
+            CodexPlanTier::from_raw(Some("business")),
+            CodexPlanTier::Plus
+        );
         assert_eq!(CodexPlanTier::from_raw(Some("pro")), CodexPlanTier::Pro);
         assert_eq!(CodexPlanTier::from_raw(Some("promax")), CodexPlanTier::Pro);
         assert_eq!(
@@ -449,10 +460,7 @@ mod tests {
         // Offline (no live list): never gpt-5.4 for any plan.
         for plan in [None, Some("free"), Some("plus"), Some("pro")] {
             let picked = pick_default("openai", None, plan, &cat);
-            assert!(
-                !picked.contains("gpt-5.4"),
-                "plan {plan:?} picked {picked}"
-            );
+            assert!(!picked.contains("gpt-5.4"), "plan {plan:?} picked {picked}");
         }
     }
 
@@ -501,6 +509,9 @@ mod tests {
             .await
             .unwrap();
         let slugs: Vec<&str> = got.iter().map(|m| m.slug.as_str()).collect();
-        assert_eq!(slugs, vec!["codex-auto-review", "gpt-6.2-sol", "gpt-6-luna"]);
+        assert_eq!(
+            slugs,
+            vec!["codex-auto-review", "gpt-6.2-sol", "gpt-6-luna"]
+        );
     }
 }

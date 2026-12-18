@@ -1,11 +1,14 @@
 //! Advisor selection, linked-session chrome and advisory transcript cards.
 use super::*;
-use std::collections::{BTreeSet, HashMap};
-use agent::{AdvisorDefaults, AdvisorSeverity, AdvisorState, AdvisorStatus, Advisory, AdvisoryKind, HistoryEntry};
 use crate::components::costs::cost_short;
 use crate::model::{Entry, k};
 use crate::ui::{CARNELIAN, FAIENCE, OCHRE, SAND};
+use agent::{
+    AdvisorDefaults, AdvisorSeverity, AdvisorState, AdvisorStatus, Advisory, AdvisoryKind,
+    HistoryEntry,
+};
 use rpc_compose::api::clients::AgentSettingsApiClient;
+use std::collections::{BTreeSet, HashMap};
 
 /// Advisory metadata and disclosure belong to the owner, not core history.
 pub struct Card {
@@ -79,44 +82,81 @@ pub enum Msg {
 impl Advisor {
     /// Preserve the fullscreen boot default; the old line printer starts unseeded.
     pub fn configured(info: Option<&rpc_compose::api::Info>, interactive: bool) -> Self {
-        Self { defaults: info.filter(|_| interactive).map(|info| info.advisor.clone()).unwrap_or_default(), ..Self::default() }
+        Self {
+            defaults: info
+                .filter(|_| interactive)
+                .map(|info| info.advisor.clone())
+                .unwrap_or_default(),
+            ..Self::default()
+        }
     }
     fn request(request: Request, cx: &mut Cx<'_, '_, Msg>) {
         cx.spawn_request(Lane::Concurrent, request, |api, request| async move {
             let result = match request {
-                Request::SetAdvisor { session, model, effort } => api.set_advisor(session, model, effort).await.map(Msg::Status),
-                Request::AdvisorStatus(session) => api.advisor_status(session).await.map(Msg::Status),
-                Request::SetAdvisorMaxConsults(n) => api.set_advisor_max_consults(n).await.map(|defaults| Msg::Consults(defaults.max_consults)),
+                Request::SetAdvisor {
+                    session,
+                    model,
+                    effort,
+                } => api
+                    .set_advisor(session, model, effort)
+                    .await
+                    .map(Msg::Status),
+                Request::AdvisorStatus(session) => {
+                    api.advisor_status(session).await.map(Msg::Status)
+                }
+                Request::SetAdvisorMaxConsults(n) => api
+                    .set_advisor_max_consults(n)
+                    .await
+                    .map(|defaults| Msg::Consults(defaults.max_consults)),
             };
             result.unwrap_or_else(|error| Msg::Failed(crate::reason(error)))
         });
     }
     fn command(&mut self, arg: &str, cx: &mut Cx<'_, '_, Msg>) {
         if cx.core.harness.is_some() {
-            cx.core(CoreAction::Reject("/advisor: not available for an external harness session".into()));
+            cx.core(CoreAction::Reject(
+                "/advisor: not available for an external harness session".into(),
+            ));
             return;
         }
         if arg.is_empty() {
             let session = cx.core.session;
             let (to, engine_epoch) = (cx.token, cx.epoch);
             let selection = models::Selection::external(
-                "advisor".into(), self.status.model.clone(), self.status.effort.clone(), true, false, true,
-                Box::new(move |pick| Some(CoreAction::Post(LocalReply {
-                    to, engine_epoch, body: Box::new(Msg::Picked { session, pick }),
-                }))),
+                "advisor".into(),
+                self.status.model.clone(),
+                self.status.effort.clone(),
+                true,
+                false,
+                true,
+                Box::new(move |pick| {
+                    Some(CoreAction::Post(LocalReply {
+                        to,
+                        engine_epoch,
+                        body: Box::new(Msg::Picked { session, pick }),
+                    }))
+                }),
             );
-            cx.send_to::<models::Models>(models::Msg::Open { selection, chips: false });
+            cx.send_to::<models::Models>(models::Msg::Open {
+                selection,
+                chips: false,
+            });
             return;
         }
         if let Some(n) = arg.strip_prefix("consults") {
             match n.trim().parse::<u8>() {
                 Ok(n) if n <= 32 => Self::request(Request::SetAdvisorMaxConsults(n), cx),
-                _ => cx.core(CoreAction::Reject(format!("/advisor consults: expected a number 0-32, got {:?}", n.trim()))),
+                _ => cx.core(CoreAction::Reject(format!(
+                    "/advisor consults: expected a number 0-32, got {:?}",
+                    n.trim()
+                ))),
             }
             return;
         }
         let Some(session) = cx.core.session else {
-            cx.core(CoreAction::Reject("no session yet: send a message first".into()));
+            cx.core(CoreAction::Reject(
+                "no session yet: send a message first".into(),
+            ));
             return;
         };
         let (model, effort) = match arg {
@@ -129,7 +169,9 @@ impl Advisor {
             "on" => match self.defaults.model.clone() {
                 Some(model) => (Some(model), self.defaults.effort.clone()),
                 None => {
-                    cx.core(CoreAction::Reject("/advisor on: no remembered advisor model — pick one with /advisor".into()));
+                    cx.core(CoreAction::Reject(
+                        "/advisor on: no remembered advisor model — pick one with /advisor".into(),
+                    ));
                     return;
                 }
             },
@@ -137,41 +179,76 @@ impl Advisor {
         };
         self.set_advisor(session, model, effort, cx);
     }
-    fn set_advisor(&mut self, session: SessionId, model: Option<String>, effort: Option<String>, cx: &mut Cx<'_, '_, Msg>) {
+    fn set_advisor(
+        &mut self,
+        session: SessionId,
+        model: Option<String>,
+        effort: Option<String>,
+        cx: &mut Cx<'_, '_, Msg>,
+    ) {
         self.awaiting_status = false;
-        Self::request(Request::SetAdvisor { session, model, effort }, cx);
+        Self::request(
+            Request::SetAdvisor {
+                session,
+                model,
+                effort,
+            },
+            cx,
+        );
     }
     fn install(&mut self, status: AdvisorStatus, cx: &mut Cx<'_, '_, Msg>) {
         let off = |s: &AdvisorStatus| s.state == AdvisorState::Off || s.model.is_none();
         let changed = status.model != self.status.model || off(&status) != off(&self.status);
-        let warn = status.warning.is_some() && !off(&status) && (changed || status.warning != self.status.warning);
+        let warn = status.warning.is_some()
+            && !off(&status)
+            && (changed || status.warning != self.status.warning);
         if status.model.is_some() {
             self.defaults.model.clone_from(&status.model);
             self.defaults.effort.clone_from(&status.effort);
         }
         self.status = status;
         cx.send_to::<models::Models>(models::Msg::Current {
-            noun: "advisor".into(), model: self.status.model.clone(), effort: self.status.effort.clone(),
+            noun: "advisor".into(),
+            model: self.status.model.clone(),
+            effort: self.status.effort.clone(),
         });
-        if changed { cx.interject(advisor_changed_line(&self.status)); }
+        if changed {
+            cx.interject(advisor_changed_line(&self.status));
+        }
         if let Some(warning) = self.status.warning.as_deref().filter(|_| warn) {
             cx.interject(format!("advisor: {warning}"));
         }
     }
     fn fence(cx: &mut Cx<'_, '_, Msg>) {
-        if cx.core.reasoning { cx.plain(Plain::Text("\x1b[0m\n".into())); }
+        if cx.core.reasoning {
+            cx.plain(Plain::Text("\x1b[0m\n".into()));
+        }
     }
     /// Join an owner's card state to its existing stable core entry identity.
-    pub fn card(&self, entry: &Entry) -> Option<&Card> { self.cards.get(entry.key()?) }
+    pub fn card(&self, entry: &Entry) -> Option<&Card> {
+        self.cards.get(entry.key()?)
+    }
     /// Consume a receipt once; generic core retains only its rendered fallback.
     fn advisory_card(&mut self, advisory: Advisory, key: uuid::Uuid) -> TranscriptCard {
         let entry_key = format!("advisor:{key}");
         let card = TranscriptCard {
-            group: "advisor", key, entry_key: Some(entry_key.clone()), glyph: ADVISOR_GLYPH,
-            color: severity_color(advisory_severity(&advisory)), title: advisory_title(&advisory),
-            body: markdown::Text::complete(&advisory_lines(&advisory).join("\n")), expanded: false, plain: true,
+            group: "advisor",
+            key,
+            entry_key: Some(entry_key.clone()),
+            glyph: ADVISOR_GLYPH,
+            color: severity_color(advisory_severity(&advisory)),
+            title: advisory_title(&advisory),
+            body: markdown::Text::complete(&advisory_lines(&advisory).join("\n")),
+            expanded: false,
+            plain: true,
         };
-        self.cards.insert(entry_key, Card { advisory, expanded: false });
+        self.cards.insert(
+            entry_key,
+            Card {
+                advisory,
+                expanded: false,
+            },
+        );
         card
     }
     /// Exact original state segment, on the shared animation clock.
@@ -188,13 +265,36 @@ impl Advisor {
 impl Component for Advisor {
     type Msg = Msg;
     fn declaration(&self) -> Declaration {
-        Declaration { id: "advisor", slash: &[("/advisor", "[off|on|status|consults <n>|<provider/model>]", "a second model that reviews this session and answers its consults (picker without argument)")], bindings: &[],
-            interests: &[Interest { topic: "agent.events", version: 1, variants: &["AdvisorChanged", "AdvisoryAdded"] }] }
+        Declaration {
+            id: "advisor",
+            slash: &[(
+                "/advisor",
+                "[off|on|status|consults <n>|<provider/model>]",
+                "a second model that reviews this session and answers its consults (picker without argument)",
+            )],
+            bindings: &[],
+            interests: &[Interest {
+                topic: "agent.events",
+                version: 1,
+                variants: &["AdvisorChanged", "AdvisoryAdded"],
+            }],
+        }
     }
     fn decode(&self, _: &TopicEvent, core: &CoreView<'_>) -> Option<Msg> {
         match core.agent? {
-            agent::AgentEvent::AdvisorChanged { session, status } => Some(Msg::Changed { session: *session, status: status.clone() }),
-            agent::AgentEvent::AdvisoryAdded { session, seq, advisory } => Some(Msg::Added { session: *session, seq: *seq, advisory: advisory.clone() }),
+            agent::AgentEvent::AdvisorChanged { session, status } => Some(Msg::Changed {
+                session: *session,
+                status: status.clone(),
+            }),
+            agent::AgentEvent::AdvisoryAdded {
+                session,
+                seq,
+                advisory,
+            } => Some(Msg::Added {
+                session: *session,
+                seq: *seq,
+                advisory: advisory.clone(),
+            }),
             _ => None,
         }
     }
@@ -202,32 +302,59 @@ impl Component for Advisor {
         match input {
             Input::Slash { args, .. } => self.command(args, cx),
             Input::Message(Msg::Picked { session, pick }) => match (session, pick) {
-                (Some(session), models::Pick::Model(model, effort)) |
-                (Some(session), models::Pick::Effort(model @ Some(_), effort)) => self.set_advisor(session, model, effort, cx),
-                (None, _) => cx.core(CoreAction::Reject("no session yet: send a message first".into())),
+                (Some(session), models::Pick::Model(model, effort))
+                | (Some(session), models::Pick::Effort(model @ Some(_), effort)) => {
+                    self.set_advisor(session, model, effort, cx)
+                }
+                (None, _) => cx.core(CoreAction::Reject(
+                    "no session yet: send a message first".into(),
+                )),
                 _ => {}
             },
             Input::Message(Msg::Status(status)) => {
                 Self::fence(cx);
-                for line in advisor_status_lines(&status) { cx.plain(Plain::Line(line)); }
-                if cx.core.session.is_some_and(|session| session != status.session) { return; }
+                for line in advisor_status_lines(&status) {
+                    cx.plain(Plain::Line(line));
+                }
+                if cx
+                    .core
+                    .session
+                    .is_some_and(|session| session != status.session)
+                {
+                    return;
+                }
                 let show = std::mem::take(&mut self.awaiting_status);
                 self.install(status, cx);
-                if show { for line in advisor_status_lines(&self.status) { cx.core(CoreAction::Notice(line)); } }
+                if show {
+                    for line in advisor_status_lines(&self.status) {
+                        cx.core(CoreAction::Notice(line));
+                    }
+                }
             }
             Input::Message(Msg::Changed { session, status }) => {
                 cx.claim_plain();
                 Self::fence(cx);
                 cx.plain(Plain::Line(advisor_changed_line(&status)));
-                if cx.core.session == Some(session) { self.install(status, cx); }
+                if cx.core.session == Some(session) {
+                    self.install(status, cx);
+                }
             }
-            Input::Message(Msg::Added { session, seq, advisory }) => {
+            Input::Message(Msg::Added {
+                session,
+                seq,
+                advisory,
+            }) => {
                 cx.claim_plain();
                 Self::fence(cx);
                 cx.plain(Plain::Line(advisory_title(&advisory)));
-                for line in advisory_lines(&advisory) { cx.plain(Plain::Line(line)); }
+                for line in advisory_lines(&advisory) {
+                    cx.plain(Plain::Line(line));
+                }
                 if cx.core.session == Some(session) && self.advisory_seqs.insert(seq) {
-                    cx.core(CoreAction::InterjectCard(self.advisory_card(advisory, uuid::Uuid::from_u128((1_u128 << 127) | u128::from(seq as u64)))));
+                    cx.core(CoreAction::InterjectCard(self.advisory_card(
+                        advisory,
+                        uuid::Uuid::from_u128((1_u128 << 127) | u128::from(seq as u64)),
+                    )));
                 }
             }
             Input::Message(Msg::Consults(n)) => {
@@ -245,13 +372,23 @@ impl Component for Advisor {
                 self.history_cards = 0;
                 self.advisory_seqs.clear();
             }
-            Input::Lifecycle(Lifecycle::TranscriptReplaced) => { self.cards.clear(); self.history_cards = 0; },
+            Input::Lifecycle(Lifecycle::TranscriptReplaced) => {
+                self.cards.clear();
+                self.history_cards = 0;
+            }
             Input::Lifecycle(Lifecycle::SessionRead(_)) => self.refresh = true,
             Input::Lifecycle(Lifecycle::Resync) => self.refresh = cx.core.session.is_some(),
             Input::Tick { .. } if std::mem::take(&mut self.refresh) => {
-                if cx.core.interactive && let Some(session) = cx.core.session { Self::request(Request::AdvisorStatus(session), cx); }
+                if cx.core.interactive
+                    && let Some(session) = cx.core.session
+                {
+                    Self::request(Request::AdvisorStatus(session), cx);
+                }
             }
-            Input::EntryAction { key, operation: EntryOperation::Toggle } => {
+            Input::EntryAction {
+                key,
+                operation: EntryOperation::Toggle,
+            } => {
                 if let Some(card) = self.cards.get_mut(key) {
                     card.expanded = !card.expanded;
                     cx.consume_key();
@@ -268,39 +405,69 @@ impl Component for Advisor {
             },
             Surface::Status(StatusSlot::AfterCore) => {
                 use iocraft::prelude::*;
-                self.segment(cx.frame).map(|(text, state)| super::View::IntrinsicElement {
-                    element: element!(Text(content: text, color: advisor_color(state))).into_any(), rows: 1, replace: false,
-                })
-            },
+                self.segment(cx.frame)
+                    .map(|(text, state)| super::View::IntrinsicElement {
+                        element: element!(Text(content: text, color: advisor_color(state)))
+                            .into_any(),
+                        rows: 1,
+                        replace: false,
+                    })
+            }
             Surface::Entry { key, .. } => {
                 let card = self.cards.get(key)?;
-                Some(View::Element { element: render_card(&card.advisory, card.expanded), rows: card_height(card), replace: true })
+                Some(View::Element {
+                    element: render_card(&card.advisory, card.expanded),
+                    rows: card_height(card),
+                    replace: true,
+                })
             }
             _ => None,
         }
     }
-    fn wake(&self) -> Option<u64> { self.refresh.then_some(0) }
-    fn animating(&self) -> bool { self.status.state == AdvisorState::Reviewing }
-    fn session_hidden(&self, session: SessionId) -> bool { self.status.advisor == Some(session) }
-    fn turn_hidden(&self, seq: i64) -> bool { self.advisory_seqs.contains(&seq) }
-    fn wrapper_tags(&self) -> &'static [&'static str] { &["advisory"] }
-    fn wrapper(&self, _: Wrapper<'_>) -> WrapperView { WrapperView::Hidden }
-    fn entry_height(&self, key: &str, _: usize) -> Option<usize> { self.cards.get(key).map(card_height) }
-    fn entry_toggleable(&self, key: &str) -> Option<bool> {
-        self.cards.get(key).map(|card| advisory_row_count(&card.advisory) > ADVISORY_COLLAPSED)
+    fn wake(&self) -> Option<u64> {
+        self.refresh.then_some(0)
     }
-    fn history_entry(&mut self, row: HistoryEntry, _: &markdown::Options) -> Result<Vec<Entry>, HistoryEntry> {
+    fn animating(&self) -> bool {
+        self.status.state == AdvisorState::Reviewing
+    }
+    fn session_hidden(&self, session: SessionId) -> bool {
+        self.status.advisor == Some(session)
+    }
+    fn turn_hidden(&self, seq: i64) -> bool {
+        self.advisory_seqs.contains(&seq)
+    }
+    fn wrapper_tags(&self) -> &'static [&'static str] {
+        &["advisory"]
+    }
+    fn wrapper(&self, _: Wrapper<'_>) -> WrapperView {
+        WrapperView::Hidden
+    }
+    fn entry_height(&self, key: &str, _: usize) -> Option<usize> {
+        self.cards.get(key).map(card_height)
+    }
+    fn entry_toggleable(&self, key: &str) -> Option<bool> {
+        self.cards
+            .get(key)
+            .map(|card| advisory_row_count(&card.advisory) > ADVISORY_COLLAPSED)
+    }
+    fn history_entry(
+        &mut self,
+        row: HistoryEntry,
+        _: &markdown::Options,
+    ) -> Result<Vec<Entry>, HistoryEntry> {
         match row {
             HistoryEntry::Advisory { advisory, .. } => {
                 let key = uuid::Uuid::from_u128(self.history_cards as u128);
                 self.history_cards += 1;
                 Ok(vec![self.advisory_card(advisory, key).into()])
-            },
+            }
             row => Err(row),
         }
     }
     fn history_plain(&self, row: &HistoryEntry) -> Option<Vec<String>> {
-        let HistoryEntry::Advisory { advisory, .. } = row else { return None };
+        let HistoryEntry::Advisory { advisory, .. } = row else {
+            return None;
+        };
         let mut lines = vec![advisory_title(advisory)];
         lines.extend(advisory_lines(advisory));
         Some(lines)
@@ -308,7 +475,11 @@ impl Component for Advisor {
 }
 fn card_height(card: &Card) -> usize {
     let n = advisory_row_count(&card.advisory);
-    if card.expanded { 4 + n } else { 4 + n.min(ADVISORY_COLLAPSED) + usize::from(n > ADVISORY_COLLAPSED) }
+    if card.expanded {
+        4 + n
+    } else {
+        4 + n.min(ADVISORY_COLLAPSED) + usize::from(n > ADVISORY_COLLAPSED)
+    }
 }
 
 /// Notes an [`Card`] shows before Ctrl+O (125 §7.4).
@@ -463,13 +634,16 @@ pub fn advisor_status_lines(s: &AdvisorStatus) -> Vec<String> {
     out
 }
 
-
 pub(crate) fn render_card(advisory: &Advisory, expanded: bool) -> AnyElement<'static> {
     use iocraft::prelude::*;
     let color = severity_color(advisory_severity(advisory));
     let all = advisory_rows(advisory);
     let n = all.len();
-    let shown = if expanded { n } else { n.min(ADVISORY_COLLAPSED) };
+    let shown = if expanded {
+        n
+    } else {
+        n.min(ADVISORY_COLLAPSED)
+    };
     let title = advisory_title(advisory);
     let header = if n <= ADVISORY_COLLAPSED {
         title
@@ -482,10 +656,16 @@ pub(crate) fn render_card(advisory: &Advisory, expanded: bool) -> AnyElement<'st
         .iter()
         .take(shown)
         .map(|(sev, text)| match sev {
-            Some(sev) => element!(MixedText(contents: vec![
-                MixedTextContent::new(format!("[{}]", severity_name(*sev))).color(severity_color(*sev)),
-                MixedTextContent::new(format!(" {text}")),
-            ], wrap: TextWrap::Wrap))
+            Some(sev) => element!(
+                MixedText(
+                    contents: vec![
+                        MixedTextContent::new(format!("[{}]", severity_name(*sev)))
+                            .color(severity_color(*sev)),
+                        MixedTextContent::new(format!(" {text}")),
+                    ],
+                    wrap: TextWrap::Wrap,
+                )
+            )
             .into_any(),
             None => element!(Text(content: (*text).to_owned(), wrap: TextWrap::Wrap)).into_any(),
         })
@@ -527,4 +707,3 @@ fn advisor_color(s: AdvisorState) -> iocraft::Color {
         AdvisorState::Halted => CARNELIAN,
     }
 }
-

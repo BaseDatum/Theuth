@@ -231,8 +231,12 @@ pub async fn execute_action(
                 None => None,
             };
             let cmd_str = render_action_command(run, params);
-            run_shell_command(&cmd_str, resolved_cwd.as_deref(), Duration::from_secs(*timeout_secs))
-                .await
+            run_shell_command(
+                &cmd_str,
+                resolved_cwd.as_deref(),
+                Duration::from_secs(*timeout_secs),
+            )
+            .await
         }
         StageAction::Worktree { repo, git_ref } => {
             let repo_path = render_raw_params(repo, params);

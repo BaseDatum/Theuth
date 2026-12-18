@@ -220,7 +220,14 @@ fn obj_y_up(args: &Value) -> bool {
 
 impl Mech {
     /// `tessellate=false` (STEP only) skips meshing; `require_mesh` turns a meshing failure into an error.
-    fn load(&self, ctx: &Ctx, path: &Path, args: &Value, tessellate: bool, require_mesh: bool) -> Result<Loaded, FmtError> {
+    fn load(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        args: &Value,
+        tessellate: bool,
+        require_mesh: bool,
+    ) -> Result<Loaded, FmtError> {
         match self.0 {
             Kind::Step => {
                 let bytes = step::read_bytes(path)?;
@@ -228,12 +235,18 @@ impl Mech {
                 let (mut meta, truncated) = step::overview(&bytes, &x, ctx.max_rows);
                 let size = step::size_mm(&x);
                 drop(x);
-                let mut scene = Scene { parts: Vec::new(), units: "mm" };
+                let mut scene = Scene {
+                    parts: Vec::new(),
+                    units: "mm",
+                };
                 if tessellate {
                     let opts = step::MeshOpts::from_args(args, size)?;
                     match step::mesh(&bytes, &opts, ctx) {
                         Ok(s) => scene = s,
-                        Err(e) if !require_mesh && !matches!(e, FmtError::Timeout | FmtError::Args(_)) => {
+                        Err(e)
+                            if !require_mesh
+                                && !matches!(e, FmtError::Timeout | FmtError::Args(_)) =>
+                        {
                             meta.insert("mesh_error".into(), json!(e.to_string()));
                         }
                         Err(e) => return Err(e),
@@ -244,23 +257,43 @@ impl Mech {
                                "max_boundary_gap_mm": opts.max_boundary_gap}),
                     );
                 }
-                Ok(Loaded { scene, meta, truncated })
+                Ok(Loaded {
+                    scene,
+                    meta,
+                    truncated,
+                })
             }
             Kind::Gltf => {
                 let (scene, info) = meshio::load_gltf(path, ctx)?;
-                Ok(Loaded { scene, meta: info.meta, truncated: false })
+                Ok(Loaded {
+                    scene,
+                    meta: info.meta,
+                    truncated: false,
+                })
             }
             Kind::Obj => {
                 let (scene, meta) = meshio::load_obj(path, ctx, obj_y_up(args))?;
-                Ok(Loaded { scene, meta, truncated: false })
+                Ok(Loaded {
+                    scene,
+                    meta,
+                    truncated: false,
+                })
             }
             Kind::Stl => {
                 let (scene, meta) = meshio::load_stl(path, ctx)?;
-                Ok(Loaded { scene, meta, truncated: false })
+                Ok(Loaded {
+                    scene,
+                    meta,
+                    truncated: false,
+                })
             }
             Kind::ThreeMf => {
                 let (scene, meta) = meshio::load_3mf(path, ctx)?;
-                Ok(Loaded { scene, meta, truncated: false })
+                Ok(Loaded {
+                    scene,
+                    meta,
+                    truncated: false,
+                })
             }
             k => {
                 let (scene, meta) = match k {
@@ -273,9 +306,15 @@ impl Mech {
                     Kind::Usd => usd::load(path, ctx)?,
                     Kind::Vrml => vrml::load_classic(path, ctx)?,
                     Kind::X3d => vrml::load_xml(path, ctx)?,
-                    Kind::Step | Kind::Gltf | Kind::Obj | Kind::Stl | Kind::ThreeMf => unreachable!("handled above"),
+                    Kind::Step | Kind::Gltf | Kind::Obj | Kind::Stl | Kind::ThreeMf => {
+                        unreachable!("handled above")
+                    }
                 };
-                Ok(Loaded { scene, meta, truncated: false })
+                Ok(Loaded {
+                    scene,
+                    meta,
+                    truncated: false,
+                })
             }
         }
     }
@@ -285,7 +324,10 @@ impl Mech {
 
 fn select<'a>(scene: &'a Scene, args: &Value) -> Result<Vec<(String, &'a Part)>, FmtError> {
     let keys = part_keys(&scene.parts);
-    let name = args.get("name").and_then(Value::as_str).map(str::to_lowercase);
+    let name = args
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_lowercase);
     let exact = args.get("exact").and_then(Value::as_bool).unwrap_or(false);
     let sel: Vec<(String, &Part)> = keys
         .into_iter()
@@ -297,8 +339,16 @@ fn select<'a>(scene: &'a Scene, args: &Value) -> Result<Vec<(String, &'a Part)>,
         })
         .collect();
     if sel.is_empty() && name.is_some() {
-        let names: BTreeSet<&str> = scene.parts.iter().map(|p| p.name.as_str()).take(50).collect();
-        return Err(FmtError::Args(format!("no part matches name {:?}; parts include {names:?}", name.unwrap_or_default())));
+        let names: BTreeSet<&str> = scene
+            .parts
+            .iter()
+            .map(|p| p.name.as_str())
+            .take(50)
+            .collect();
+        return Err(FmtError::Args(format!(
+            "no part matches name {:?}; parts include {names:?}",
+            name.unwrap_or_default()
+        )));
     }
     Ok(sel)
 }
@@ -324,7 +374,12 @@ fn metres_per_unit(units: &str) -> f32 {
 }
 
 /// Meshes for `formats::mesh`; `flat` unwelds every triangle with its face normal (crisp CAD edges).
-fn to_meshes(parts: &[&Part], cols: &[[f32; 4]], scale: f32, flat: bool) -> Vec<formats::mesh::Mesh> {
+fn to_meshes(
+    parts: &[&Part],
+    cols: &[[f32; 4]],
+    scale: f32,
+    flat: bool,
+) -> Vec<formats::mesh::Mesh> {
     parts
         .iter()
         .zip(cols)
@@ -337,13 +392,27 @@ fn to_meshes(parts: &[&Part], cols: &[[f32; 4]], scale: f32, flat: bool) -> Vec<
                     let v = t.map(pos);
                     let a = formats_sub(v[1], v[0]);
                     let b = formats_sub(v[2], v[0]);
-                    let n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+                    let n = [
+                        a[1] * b[2] - a[2] * b[1],
+                        a[2] * b[0] - a[0] * b[2],
+                        a[0] * b[1] - a[1] * b[0],
+                    ];
                     let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-                    let n = if l > 0.0 { n.map(|x| x / l) } else { [0.0, 0.0, 1.0] };
+                    let n = if l > 0.0 {
+                        n.map(|x| x / l)
+                    } else {
+                        [0.0, 0.0, 1.0]
+                    };
                     positions.extend_from_slice(&v);
                     normals.extend_from_slice(&[n, n, n]);
                 }
-                formats::mesh::Mesh { name: p.name.clone(), positions, normals: Some(normals), indices: Vec::new(), color: Some(*c) }
+                formats::mesh::Mesh {
+                    name: p.name.clone(),
+                    positions,
+                    normals: Some(normals),
+                    indices: Vec::new(),
+                    color: Some(*c),
+                }
             } else {
                 formats::mesh::Mesh {
                     name: p.name.clone(),
@@ -365,11 +434,17 @@ fn formats_sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 const FLAT_GLB_LIMIT: usize = 3_000_000;
 
 fn stem(path: &Path) -> String {
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or("model").to_string()
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("model")
+        .to_string()
 }
 
 fn width(args: &Value) -> u32 {
-    args.get("width").and_then(Value::as_u64).map(|w| w.clamp(200, 4096) as u32).unwrap_or(1600)
+    args.get("width")
+        .and_then(Value::as_u64)
+        .map(|w| w.clamp(200, 4096) as u32)
+        .unwrap_or(1600)
 }
 
 fn views(args: &Value) -> Result<Vec<String>, FmtError> {
@@ -378,12 +453,22 @@ fn views(args: &Value) -> Result<Vec<String>, FmtError> {
         None | Some(Value::Null) => vec!["iso".to_string()],
         Some(Value::String(s)) if s == "all" => all.iter().map(|s| s.to_string()).collect(),
         Some(Value::String(s)) => vec![s.clone()],
-        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-        Some(_) => return Err(FmtError::Args("view must be a string or an array of strings".into())),
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
+        Some(_) => {
+            return Err(FmtError::Args(
+                "view must be a string or an array of strings".into(),
+            ));
+        }
     };
     for s in &v {
         if !all.contains(&s.as_str()) {
-            return Err(FmtError::Args(format!("unknown view {s:?}; use iso, top, front, right or all")));
+            return Err(FmtError::Args(format!(
+                "unknown view {s:?}; use iso, top, front, right or all"
+            )));
         }
     }
     Ok(v)
@@ -404,8 +489,26 @@ fn part_row(key: &str, p: &Part, s: &Stats, count: Option<usize>) -> Value {
 }
 
 const CSV_HEADERS: [&str; 20] = [
-    "key", "name", "instances", "material", "vertices", "triangles", "min_x", "min_y", "min_z", "max_x", "max_y", "max_z",
-    "size_x", "size_y", "size_z", "surface_area", "volume", "centroid_x", "centroid_y", "centroid_z",
+    "key",
+    "name",
+    "instances",
+    "material",
+    "vertices",
+    "triangles",
+    "min_x",
+    "min_y",
+    "min_z",
+    "max_x",
+    "max_y",
+    "max_z",
+    "size_x",
+    "size_y",
+    "size_z",
+    "surface_area",
+    "volume",
+    "centroid_x",
+    "centroid_y",
+    "centroid_z",
 ];
 
 fn csv_row(v: &Value) -> Vec<String> {
@@ -414,12 +517,33 @@ fn csv_row(v: &Value) -> Vec<String> {
         Some(Value::String(s)) => s.clone(),
         Some(x) => x.to_string(),
     };
-    let a = |k: &str, i: usize| v.get(k).and_then(|x| x.get(i)).map(|x| x.to_string()).unwrap_or_default();
+    let a = |k: &str, i: usize| {
+        v.get(k)
+            .and_then(|x| x.get(i))
+            .map(|x| x.to_string())
+            .unwrap_or_default()
+    };
     vec![
-        s("key"), s("name"), s("instances"), s("material"), s("vertices"), s("triangles"),
-        a("bbox_min", 0), a("bbox_min", 1), a("bbox_min", 2), a("bbox_max", 0), a("bbox_max", 1), a("bbox_max", 2),
-        a("size", 0), a("size", 1), a("size", 2), s("surface_area"), s("volume"),
-        a("centroid", 0), a("centroid", 1), a("centroid", 2),
+        s("key"),
+        s("name"),
+        s("instances"),
+        s("material"),
+        s("vertices"),
+        s("triangles"),
+        a("bbox_min", 0),
+        a("bbox_min", 1),
+        a("bbox_min", 2),
+        a("bbox_max", 0),
+        a("bbox_max", 1),
+        a("bbox_max", 2),
+        a("size", 0),
+        a("size", 1),
+        a("size", 2),
+        s("surface_area"),
+        s("volume"),
+        a("centroid", 0),
+        a("centroid", 1),
+        a("centroid", 2),
     ]
 }
 
@@ -564,7 +688,12 @@ impl Format for Mech {
             }
             Kind::Obj => {
                 let t = String::from_utf8_lossy(head);
-                let hits = t.lines().filter(|l| l.starts_with("v ") || l.starts_with("f ") || l.starts_with("mtllib ")).count();
+                let hits = t
+                    .lines()
+                    .filter(|l| {
+                        l.starts_with("v ") || l.starts_with("f ") || l.starts_with("mtllib ")
+                    })
+                    .count();
                 match (ext == "obj", hits > 0) {
                     (true, true) => 95,
                     (true, false) => 40,
@@ -575,7 +704,9 @@ impl Format for Mech {
             Kind::ThreeMf => {
                 if ext == "3mf" && head.starts_with(b"PK") {
                     95
-                } else if head.starts_with(b"PK") && String::from_utf8_lossy(head).contains("3D/3dmodel.model") {
+                } else if head.starts_with(b"PK")
+                    && String::from_utf8_lossy(head).contains("3D/3dmodel.model")
+                {
                     80
                 } else {
                     0
@@ -650,7 +781,10 @@ impl Format for Mech {
     }
 
     fn inspect(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
-        let tess = args.get("tessellate").and_then(Value::as_bool).unwrap_or(true);
+        let tess = args
+            .get("tessellate")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         let l = self.load(ctx, path, args, tess, false)?;
         let mut summary = Map::new();
         summary.insert("format".into(), json!(self.info().id));
@@ -673,7 +807,10 @@ impl Format for Mech {
                 ),
             );
             if args.get("parts").and_then(Value::as_bool).unwrap_or(true) {
-                let sel: Vec<(String, &Part)> = part_keys(&l.scene.parts).into_iter().zip(l.scene.parts.iter()).collect();
+                let sel: Vec<(String, &Part)> = part_keys(&l.scene.parts)
+                    .into_iter()
+                    .zip(l.scene.parts.iter())
+                    .collect();
                 let cap = ctx.max_rows.min(sel.len());
                 truncated |= sel.len() > cap;
                 let mut parts = Vec::new();
@@ -694,38 +831,71 @@ impl Format for Mech {
                 summary.insert("parts".into(), Value::Array(parts));
             }
         }
-        Ok(OpResult { summary: Value::Object(summary), outputs: Vec::new(), truncated })
+        Ok(OpResult {
+            summary: Value::Object(summary),
+            outputs: Vec::new(),
+            truncated,
+        })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let l = self.load(ctx, path, args, true, true)?;
         let sel = select(&l.scene, args)?;
-        let group_by = args.get("group_by").and_then(Value::as_str).unwrap_or("part");
+        let group_by = args
+            .get("group_by")
+            .and_then(Value::as_str)
+            .unwrap_or("part");
         let mut rows = match group_by {
             "part" => rows(&sel, false, ctx)?,
             "name" => rows(&sel, true, ctx)?,
             "total" => {
                 let parts: Vec<&Part> = sel.iter().map(|(_, p)| *p).collect();
                 let s = stats(&parts);
-                let mut row = merge(json!({"key": "total", "name": format!("{} parts", parts.len()), "instances": parts.len()}), s.to_json());
-                row["volume_sum_of_closed_parts"] = json!(r(parts.iter().filter_map(|p| stats(&[p]).volume).sum::<f64>()));
+                let mut row = merge(
+                    json!({"key": "total", "name": format!("{} parts", parts.len()), "instances": parts.len()}),
+                    s.to_json(),
+                );
+                row["volume_sum_of_closed_parts"] = json!(r(parts
+                    .iter()
+                    .filter_map(|p| stats(&[p]).volume)
+                    .sum::<f64>()));
                 vec![row]
             }
-            other => return Err(FmtError::Args(format!("group_by {other:?}: use part, name or total"))),
+            other => {
+                return Err(FmtError::Args(format!(
+                    "group_by {other:?}: use part, name or total"
+                )));
+            }
         };
         let num = |v: &Value, k: &str| -> f64 {
             if k == "size" {
                 let s = v.get("size").and_then(Value::as_array);
-                return s.map(|a| a.iter().filter_map(Value::as_f64).map(|x| x * x).sum::<f64>().sqrt()).unwrap_or(0.0);
+                return s
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_f64)
+                            .map(|x| x * x)
+                            .sum::<f64>()
+                            .sqrt()
+                    })
+                    .unwrap_or(0.0);
             }
-            v.get(k).and_then(Value::as_f64).unwrap_or(f64::NEG_INFINITY)
+            v.get(k)
+                .and_then(Value::as_f64)
+                .unwrap_or(f64::NEG_INFINITY)
         };
-        match args.get("sort_by").and_then(Value::as_str).unwrap_or("file") {
+        match args
+            .get("sort_by")
+            .and_then(Value::as_str)
+            .unwrap_or("file")
+        {
             "file" => {}
             "name" => rows.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str())),
-            k @ ("volume" | "surface_area" | "triangles" | "size") => {
-                rows.sort_by(|a, b| num(b, k).partial_cmp(&num(a, k)).unwrap_or(std::cmp::Ordering::Equal))
-            }
+            k @ ("volume" | "surface_area" | "triangles" | "size") => rows.sort_by(|a, b| {
+                num(b, k)
+                    .partial_cmp(&num(a, k))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }),
             other => return Err(FmtError::Args(format!("unknown sort_by {other:?}"))),
         }
         let mut outputs = Vec::new();
@@ -748,7 +918,12 @@ impl Format for Mech {
         let l = self.load(ctx, path, args, true, true)?;
         let sel = select(&l.scene, args)?;
         let parts: Vec<&Part> = sel.iter().map(|(_, p)| *p).collect();
-        let cols = colors(&parts, args.get("color_by").and_then(Value::as_str).unwrap_or("file"));
+        let cols = colors(
+            &parts,
+            args.get("color_by")
+                .and_then(Value::as_str)
+                .unwrap_or("file"),
+        );
         let mut outputs = Vec::new();
         let w = width(args);
         let base = stem(path);
@@ -763,7 +938,15 @@ impl Format for Mech {
         if args.get("glb").and_then(Value::as_bool).unwrap_or(true) {
             let tris: usize = parts.iter().map(|p| p.triangles.len()).sum();
             let out = ctx.out_path(&base, "glb");
-            formats::mesh::write_glb(&to_meshes(&parts, &cols, metres_per_unit(l.scene.units), tris <= FLAT_GLB_LIMIT), &out)?;
+            formats::mesh::write_glb(
+                &to_meshes(
+                    &parts,
+                    &cols,
+                    metres_per_unit(l.scene.units),
+                    tris <= FLAT_GLB_LIMIT,
+                ),
+                &out,
+            )?;
             outputs.push(Output::file(out));
         }
         let legend: Vec<Value> = sel
@@ -783,26 +966,50 @@ impl Format for Mech {
         })
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let to = to.trim_start_matches('.').to_ascii_lowercase();
         if to == "png" {
             return self.render(ctx, path, &merge(args.clone(), json!({"glb": false})));
         }
         if !CONVERT_TO.contains(&to.as_str()) {
-            return Err(FmtError::Unsupported(format!("convert to {to}; targets: {CONVERT_TO:?}")));
+            return Err(FmtError::Unsupported(format!(
+                "convert to {to}; targets: {CONVERT_TO:?}"
+            )));
         }
         let l = self.load(ctx, path, args, true, true)?;
         let sel = select(&l.scene, args)?;
         let parts: Vec<&Part> = sel.iter().map(|(_, p)| *p).collect();
-        let cols = colors(&parts, args.get("color_by").and_then(Value::as_str).unwrap_or("file"));
+        let cols = colors(
+            &parts,
+            args.get("color_by")
+                .and_then(Value::as_str)
+                .unwrap_or("file"),
+        );
         let base = stem(path);
         let out = ctx.out_path(&base, &to);
-        let sub = Scene { parts: parts.iter().map(|p| (*p).clone()).collect(), units: l.scene.units };
+        let sub = Scene {
+            parts: parts.iter().map(|p| (*p).clone()).collect(),
+            units: l.scene.units,
+        };
         let mut outputs = Vec::new();
         match to.as_str() {
             "glb" => {
                 let tris: usize = parts.iter().map(|p| p.triangles.len()).sum();
-                formats::mesh::write_glb(&to_meshes(&parts, &cols, metres_per_unit(l.scene.units), tris <= FLAT_GLB_LIMIT), &out)?
+                formats::mesh::write_glb(
+                    &to_meshes(
+                        &parts,
+                        &cols,
+                        metres_per_unit(l.scene.units),
+                        tris <= FLAT_GLB_LIMIT,
+                    ),
+                    &out,
+                )?
             }
             "stl" => meshio::write_stl(&sub, &out)?,
             "obj" => {
@@ -835,16 +1042,44 @@ impl Format for Mech {
         let all_a: Vec<&Part> = la.scene.parts.iter().collect();
         let all_b: Vec<&Part> = lb.scene.parts.iter().collect();
         let (ta, tb) = (stats(&all_a), stats(&all_b));
-        let diag = |s: &Stats| s.bbox.map(|(lo, hi)| ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt()).unwrap_or(0.0);
+        let diag = |s: &Stats| {
+            s.bbox
+                .map(|(lo, hi)| {
+                    ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2))
+                        .sqrt()
+                })
+                .unwrap_or(0.0)
+        };
         let len_tol = rel_tol * diag(&ta).max(diag(&tb)).max(f64::MIN_POSITIVE);
 
-        let map_b: BTreeMap<&str, &Part> = kb.iter().map(String::as_str).zip(lb.scene.parts.iter()).collect();
+        let map_b: BTreeMap<&str, &Part> = kb
+            .iter()
+            .map(String::as_str)
+            .zip(lb.scene.parts.iter())
+            .collect();
         let set_a: BTreeSet<&str> = ka.iter().map(String::as_str).collect();
-        let map_a: BTreeMap<&str, &Part> = ka.iter().map(String::as_str).zip(la.scene.parts.iter()).collect();
-        let mut removed: Vec<&str> = ka.iter().map(String::as_str).filter(|k| !map_b.contains_key(k)).collect();
-        let mut added: Vec<&str> = kb.iter().map(String::as_str).filter(|k| !set_a.contains(k)).collect();
+        let map_a: BTreeMap<&str, &Part> = ka
+            .iter()
+            .map(String::as_str)
+            .zip(la.scene.parts.iter())
+            .collect();
+        let mut removed: Vec<&str> = ka
+            .iter()
+            .map(String::as_str)
+            .filter(|k| !map_b.contains_key(k))
+            .collect();
+        let mut added: Vec<&str> = kb
+            .iter()
+            .map(String::as_str)
+            .filter(|k| !set_a.contains(k))
+            .collect();
         // Matched by key; leftovers of equal count are paired in file order as renames.
-        let mut pairs: Vec<(&str, &str)> = ka.iter().map(String::as_str).filter(|k| map_b.contains_key(k)).map(|k| (k, k)).collect();
+        let mut pairs: Vec<(&str, &str)> = ka
+            .iter()
+            .map(String::as_str)
+            .filter(|k| map_b.contains_key(k))
+            .map(|k| (k, k))
+            .collect();
         let renamed = !removed.is_empty() && removed.len() == added.len();
         if renamed {
             pairs.extend(removed.iter().copied().zip(added.iter().copied()));
@@ -865,14 +1100,21 @@ impl Format for Mech {
                 d.insert("triangles".into(), json!({"before": sa.triangles, "after": sb.triangles, "delta": sb.triangles as i64 - sa.triangles as i64}));
             }
             if let (Some((alo, ahi)), Some((blo, bhi))) = (sa.bbox, sb.bbox) {
-                let moved = (0..3).any(|i| (alo[i] - blo[i]).abs() > len_tol || (ahi[i] - bhi[i]).abs() > len_tol);
+                let moved = (0..3).any(|i| {
+                    (alo[i] - blo[i]).abs() > len_tol || (ahi[i] - bhi[i]).abs() > len_tol
+                });
                 if moved {
-                    d.insert("bbox".into(), json!({"before": [r3(alo), r3(ahi)], "after": [r3(blo), r3(bhi)],
+                    d.insert(
+                        "bbox".into(),
+                        json!({"before": [r3(alo), r3(ahi)], "after": [r3(blo), r3(bhi)],
                         "size_delta": r3([0, 1, 2].map(|i| (bhi[i] - blo[i]) - (ahi[i] - alo[i]))),
-                        "min_shift": r3([0, 1, 2].map(|i| blo[i] - alo[i]))}));
+                        "min_shift": r3([0, 1, 2].map(|i| blo[i] - alo[i]))}),
+                    );
                 }
             }
-            let rel = |x: f64, y: f64| (x - y).abs() > rel_tol * x.abs().max(y.abs()).max(f64::MIN_POSITIVE);
+            let rel = |x: f64, y: f64| {
+                (x - y).abs() > rel_tol * x.abs().max(y.abs()).max(f64::MIN_POSITIVE)
+            };
             match (sa.volume, sb.volume) {
                 (Some(va), Some(vb)) if rel(va, vb) => {
                     d.insert("volume".into(), json!({"before": r(va), "after": r(vb), "delta": r(vb - va), "percent": r((vb - va) / va * 100.0)}));
@@ -897,7 +1139,10 @@ impl Format for Mech {
             added.clear();
         }
         let mut summary = Map::new();
-        summary.insert("units".into(), json!({"before": units_label(la.scene.units), "after": units_label(lb.scene.units)}));
+        summary.insert(
+            "units".into(),
+            json!({"before": units_label(la.scene.units), "after": units_label(lb.scene.units)}),
+        );
         summary.insert("renamed".into(), Value::Array(renames));
         summary.insert("parts".into(), json!({"before": la.scene.parts.len(), "after": lb.scene.parts.len(),
             "added": added.len(), "removed": removed.len(), "changed": changed.len(), "unchanged": unchanged}));
@@ -911,8 +1156,14 @@ impl Format for Mech {
         }));
         let cap = ctx.max_rows;
         let truncated = added.len() > cap || removed.len() > cap || changed.len() > cap;
-        summary.insert("added".into(), json!(added.iter().take(cap).collect::<Vec<_>>()));
-        summary.insert("removed".into(), json!(removed.iter().take(cap).collect::<Vec<_>>()));
+        summary.insert(
+            "added".into(),
+            json!(added.iter().take(cap).collect::<Vec<_>>()),
+        );
+        summary.insert(
+            "removed".into(),
+            json!(removed.iter().take(cap).collect::<Vec<_>>()),
+        );
         changed.truncate(cap);
         summary.insert("changed".into(), Value::Array(changed));
         // Product-structure and header changes for STEP pairs.
@@ -921,7 +1172,12 @@ impl Format for Mech {
                 v.as_array()
                     .into_iter()
                     .flatten()
-                    .map(|p| (p["name"].as_str().unwrap_or("").to_string(), p["instances"].as_u64().unwrap_or(0)))
+                    .map(|p| {
+                        (
+                            p["name"].as_str().unwrap_or("").to_string(),
+                            p["instances"].as_u64().unwrap_or(0),
+                        )
+                    })
                     .collect()
             };
             let (na, nb) = (names(pa), names(pb));
@@ -929,11 +1185,17 @@ impl Format for Mech {
             let prod_removed: Vec<&String> = na.keys().filter(|k| !nb.contains_key(*k)).collect();
             let count_changed: Vec<Value> = na
                 .iter()
-                .filter_map(|(k, ca)| nb.get(k).filter(|cb| *cb != ca).map(|cb| json!({"product": k, "before": ca, "after": cb})))
+                .filter_map(|(k, ca)| {
+                    nb.get(k)
+                        .filter(|cb| *cb != ca)
+                        .map(|cb| json!({"product": k, "before": ca, "after": cb}))
+                })
                 .collect();
             summary.insert("products".into(), json!({"added": prod_added, "removed": prod_removed, "instance_count_changed": count_changed}));
             let mut hdr = Map::new();
-            if let (Some(Value::Object(ha)), Some(Value::Object(hb))) = (la.meta.get("header"), lb.meta.get("header")) {
+            if let (Some(Value::Object(ha)), Some(Value::Object(hb))) =
+                (la.meta.get("header"), lb.meta.get("header"))
+            {
                 for (k, va) in ha {
                     if hb.get(k) != Some(va) {
                         hdr.insert(k.clone(), json!({"before": va, "after": hb.get(k)}));
@@ -946,7 +1208,10 @@ impl Format for Mech {
         let mut outputs = Vec::new();
         if args.get("images").and_then(Value::as_bool).unwrap_or(true) {
             let w = width(args);
-            let view = views(args)?.into_iter().next().unwrap_or_else(|| "iso".into());
+            let view = views(args)?
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| "iso".into());
             // One key -> colour map across both sides so the same part has the same colour.
             let mut key_color: BTreeMap<&str, [f32; 4]> = BTreeMap::new();
             for k in ka.iter().chain(kb.iter()) {
@@ -962,16 +1227,33 @@ impl Format for Mech {
                 let cols: Vec<[f32; 4]> = keys
                     .iter()
                     .zip(parts.iter())
-                    .map(|(k, p)| if by_part { key_color[k.as_str()] } else { p.color.unwrap_or(key_color[k.as_str()]) })
+                    .map(|(k, p)| {
+                        if by_part {
+                            key_color[k.as_str()]
+                        } else {
+                            p.color.unwrap_or(key_color[k.as_str()])
+                        }
+                    })
                     .collect();
                 let meshes = to_meshes(parts, &cols, 1.0, false);
-                let out = ctx.out_path(&format!("{}-{role}", stem(if role == "before" { a } else { b })), "png");
-                let frame = lo.iter().chain(&hi).all(|v| v.is_finite()).then_some((lo, hi));
+                let out = ctx.out_path(
+                    &format!("{}-{role}", stem(if role == "before" { a } else { b })),
+                    "png",
+                );
+                let frame = lo
+                    .iter()
+                    .chain(&hi)
+                    .all(|v| v.is_finite())
+                    .then_some((lo, hi));
                 formats::mesh::render_png_framed(&meshes, &out, &view, w, frame)?;
                 outputs.push(Output::file(out).with_role(role));
             }
         }
-        Ok(OpResult { summary: Value::Object(summary), outputs, truncated })
+        Ok(OpResult {
+            summary: Value::Object(summary),
+            outputs,
+            truncated,
+        })
     }
 }
 
@@ -997,5 +1279,10 @@ fn mech_for(path: &Path) -> Result<Mech, FmtError> {
         .filter(|(s, _)| *s > 0)
         .max_by_key(|(s, _)| *s)
         .map(|(_, m)| m)
-        .ok_or_else(|| FmtError::Unsupported(format!("{} is not a mesh or scene file this crate reads", path.display())))
+        .ok_or_else(|| {
+            FmtError::Unsupported(format!(
+                "{} is not a mesh or scene file this crate reads",
+                path.display()
+            ))
+        })
 }

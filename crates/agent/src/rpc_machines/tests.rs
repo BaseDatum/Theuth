@@ -177,7 +177,10 @@ fn no_allowlisted_name_matches_the_deny_patterns() {
         "list_logins",
         "mcp_login",
     ] {
-        assert!(!forwardable(denied_login), "{denied_login} must stay denied");
+        assert!(
+            !forwardable(denied_login),
+            "{denied_login} must stay denied"
+        );
     }
     let hits: Vec<_> = SETTINGS_FORWARDABLE
         .iter()

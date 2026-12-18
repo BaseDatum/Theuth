@@ -1,27 +1,27 @@
 //! External plugins (design doc 216): a folder with `plugin.yaml` and a `run:` command in any
 //! language, spawned as a child process speaking JSON-RPC 2.0 over stdin/stdout.
-mod actor;      // B1: PluginsActor and the Message impls (§5.2)
-mod attention;  // B1: roster::attention::Source — install / widen / code-changed cards, notify items
-mod broker;     // B1: plugin → host requests: call (headless session), input, notify, catalog, ping
-mod catalog;    // B1: dynamic catalog — exposed wire topics split per `type` + plugin events
-mod grants;     // B1: grants.yaml read/write, HMAC-SHA256 under the vault row plugins/grants-key
-mod host;       // B1: boot (orphan reap, scan, start), per-plugin supervisors, lifecycle state machine
-mod logs;       // B1: per-plugin redacted log files, tail
-mod proc;       // B1: spawn under ProcessTree, two-lane writer, stdout reader, backoff, .pgids reaper
-mod ptools;     // B1: manifest tools → tools::DynTool (ToolSource::Plugin)
-mod route;      // B1: wire feed → external_view → grants → session filters → redaction → event lane
-mod ui;         // B1: placement surfaces, ui validation (app::helper, surface::parse), rate limits
-mod watch;      // B1: notify watcher on plugins/, 300 ms debounce, widening detection
-mod atools;     // B2: agent-facing plugin_* tools (§7.1)
-mod rpc;        // B2: PluginsApi (§6)
+mod actor; // B1: PluginsActor and the Message impls (§5.2)
+mod atools; // B2: agent-facing plugin_* tools (§7.1)
+mod attention; // B1: roster::attention::Source — install / widen / code-changed cards, notify items
+mod broker; // B1: plugin → host requests: call (headless session), input, notify, catalog, ping
+mod catalog; // B1: dynamic catalog — exposed wire topics split per `type` + plugin events
 pub mod config; // B0, frozen
-pub mod error;  // B0, frozen
+pub mod error; // B0, frozen
 pub mod events; // B0, frozen
+mod grants; // B1: grants.yaml read/write, HMAC-SHA256 under the vault row plugins/grants-key
+mod host; // B1: boot (orphan reap, scan, start), per-plugin supervisors, lifecycle state machine
+mod logs; // B1: per-plugin redacted log files, tail
 pub mod manifest; // B1 — pub only for check_offline / check_name (§3.4)
 pub mod messages; // B0, frozen
-pub mod press;  // B2 (B0 writes it complete)
+pub mod press; // B2 (B0 writes it complete)
+mod proc; // B1: spawn under ProcessTree, two-lane writer, stdout reader, backoff, .pgids reaper
+mod ptools; // B1: manifest tools → tools::DynTool (ToolSource::Plugin)
+mod route; // B1: wire feed → external_view → grants → session filters → redaction → event lane
+mod rpc; // B2: PluginsApi (§6)
 pub mod scaffold; // B2 — pub for new_plugin (§3.4)
-pub mod types;  // B0, frozen
+pub mod types;
+mod ui; // B1: placement surfaces, ui validation (app::helper, surface::parse), rate limits
+mod watch; // B1: notify watcher on plugins/, 300 ms debounce, widening detection // B0, frozen
 
 pub use actor::PluginsActor;
 pub use config::PluginsConfig;
@@ -29,8 +29,8 @@ pub use error::PluginsError;
 pub use events::{PluginEvent, PluginUi};
 pub use messages::*;
 pub use press::HumanPress;
-pub use types::*;
 pub use rpc::rpc_module;
+pub use types::*;
 
 /// Registered actor name.
 pub const PLUGINS_ACTOR: &str = "plugins";
@@ -130,7 +130,10 @@ mod tests {
     #[test]
     fn wire_json_shapes() {
         let ev = PluginUi::PluginsChanged;
-        assert_eq!(serde_json::to_value(&ev).unwrap(), serde_json::json!({"type": "PluginsChanged"}));
+        assert_eq!(
+            serde_json::to_value(&ev).unwrap(),
+            serde_json::json!({"type": "PluginsChanged"})
+        );
         let st = PluginUi::PluginStatus {
             plugin: "turns".into(),
             placement: "turns".into(),

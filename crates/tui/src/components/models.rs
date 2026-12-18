@@ -1,8 +1,8 @@
 //! Standard model catalog picker, effort chips, favorites and title settings.
 use super::*;
-use agent::{AgentEvent, ModelInfo};
 use crate::components::search_attach::state as search;
 use crate::model::k;
+use agent::{AgentEvent, ModelInfo};
 use rpc_compose::api::clients::AgentSettingsApiClient;
 
 /// A completed picker choice; the requesting owner supplies its destination.
@@ -33,7 +33,9 @@ pub struct Selection {
     pub(crate) native: Option<Option<SessionId>>,
 }
 impl std::fmt::Debug for Selection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Selection { .. }") }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Selection { .. }")
+    }
 }
 /// One mounted catalog menu.
 #[derive(Debug)]
@@ -172,8 +174,12 @@ impl Models {
     /// Seed persistent favorites from the single boot info read, with config fallback.
     pub fn configured(info: Option<&rpc_compose::api::Info>, runtime: &runtime::Runtime) -> Self {
         Self {
-            favorite_models: info.map(|i| i.favorite_models.clone()).unwrap_or_else(||
-                runtime.section::<agent::AgentConfig>("agent").unwrap_or_default().favorite_models),
+            favorite_models: info.map(|i| i.favorite_models.clone()).unwrap_or_else(|| {
+                runtime
+                    .section::<agent::AgentConfig>("agent")
+                    .unwrap_or_default()
+                    .favorite_models
+            }),
             ..Self::default()
         }
     }
@@ -181,43 +187,105 @@ impl Models {
         let session = cx.core.session;
         let (to, engine_epoch) = (cx.token, cx.epoch);
         Selection {
-            noun: "model".into(), model: Some(cx.core.model_id.into()),
-            effort: if session.is_some() { cx.core.effort.map(str::to_owned) } else { cx.core.draft_options.and_then(|d| d.effort.clone()) },
-            off: false, required: false, favorites: true, native: Some(session),
-            complete: Box::new(move |pick| Some(CoreAction::Post(LocalReply {
-                to, engine_epoch, body: Box::new(Msg::Picked { session, pick }),
-            }))),
+            noun: "model".into(),
+            model: Some(cx.core.model_id.into()),
+            effort: if session.is_some() {
+                cx.core.effort.map(str::to_owned)
+            } else {
+                cx.core.draft_options.and_then(|d| d.effort.clone())
+            },
+            off: false,
+            required: false,
+            favorites: true,
+            native: Some(session),
+            complete: Box::new(move |pick| {
+                Some(CoreAction::Post(LocalReply {
+                    to,
+                    engine_epoch,
+                    body: Box::new(Msg::Picked { session, pick }),
+                }))
+            }),
         }
     }
 }
 impl Selection {
     /// An external setting uses the same standard picker without a central target enum.
-    pub fn external(noun: String, model: Option<String>, effort: Option<String>, off: bool, required: bool, favorites: bool, complete: Completion) -> Self {
-        Self { noun, model, effort, off, required, favorites, complete, native: None }
+    pub fn external(
+        noun: String,
+        model: Option<String>,
+        effort: Option<String>,
+        off: bool,
+        required: bool,
+        favorites: bool,
+        complete: Completion,
+    ) -> Self {
+        Self {
+            noun,
+            model,
+            effort,
+            off,
+            required,
+            favorites,
+            complete,
+            native: None,
+        }
     }
 }
 impl Models {
     /// Model marked current by this picker, using live applied session metadata.
     pub fn pick_current<'a>(&'a self, core: &'a CoreView<'_>) -> Option<&'a str> {
         let selection = &self.menu.as_ref()?.selection;
-        if selection.native.is_some() { Some(core.model_id) } else { selection.model.as_deref() }
+        if selection.native.is_some() {
+            Some(core.model_id)
+        } else {
+            selection.model.as_deref()
+        }
     }
     /// Standard provider/search rows with effort chips under the current model.
     pub fn rows(&self, core: &CoreView<'_>) -> Vec<ModelRow<'_>> {
-        let Some(Picker { items, filter, provider, selection, .. }) = &self.menu else { return Vec::new() };
+        let Some(Picker {
+            items,
+            filter,
+            provider,
+            selection,
+            ..
+        }) = &self.menu
+        else {
+            return Vec::new();
+        };
         let picked = self.pick_current(core);
         let current = items.iter().find(|m| Some(m.id.as_str()) == picked);
-        let favorites: &[String] = if selection.favorites { &self.favorite_models } else { &[] };
+        let favorites: &[String] = if selection.favorites {
+            &self.favorite_models
+        } else {
+            &[]
+        };
         let mut rows = Vec::new();
-        if filter.is_empty() && selection.off { rows.push(ModelRow::Off { current: picked.is_none() }); }
+        if filter.is_empty() && selection.off {
+            rows.push(ModelRow::Off {
+                current: picked.is_none(),
+            });
+        }
         if !filter.is_empty() {
             rows.extend(current.map(ModelRow::Current));
-            rows.extend(rank_models(items, filter).into_iter().filter(|m| Some(m.id.as_str()) != picked).map(ModelRow::Model));
+            rows.extend(
+                rank_models(items, filter)
+                    .into_iter()
+                    .filter(|m| Some(m.id.as_str()) != picked)
+                    .map(ModelRow::Model),
+            );
         } else if let Some(p) = provider {
             rows.extend(provider_models(items, p).into_iter().map(ModelRow::Model));
         } else {
-            rows.extend(favorites.iter().filter_map(|f| items.iter().find(|m| m.id == *f)).map(ModelRow::Favorite));
-            if !picked.is_some_and(|p| favorites.iter().any(|f| f == p)) { rows.extend(current.map(ModelRow::Current)); }
+            rows.extend(
+                favorites
+                    .iter()
+                    .filter_map(|f| items.iter().find(|m| m.id == *f))
+                    .map(ModelRow::Favorite),
+            );
+            if !picked.is_some_and(|p| favorites.iter().any(|f| f == p)) {
+                rows.extend(current.map(ModelRow::Current));
+            }
             let now = current.map(|c| c.provider.as_str());
             rows.extend(providers(items).into_iter().map(|(id, count)| {
                 let current = now == Some(id.as_str());
@@ -226,11 +294,24 @@ impl Models {
         }
         if let Some(current) = current.filter(|c| !c.efforts.is_empty()) {
             let effort = if selection.native.is_some() {
-                if core.session.is_some() { core.effort } else { core.draft_options.and_then(|d| d.effort.as_deref()) }
-            } else { selection.effort.as_deref() };
-            let levels: Vec<Option<String>> = (!selection.required).then_some(None).into_iter().chain(current.efforts.iter().cloned().map(Some)).collect();
+                if core.session.is_some() {
+                    core.effort
+                } else {
+                    core.draft_options.and_then(|d| d.effort.as_deref())
+                }
+            } else {
+                selection.effort.as_deref()
+            };
+            let levels: Vec<Option<String>> = (!selection.required)
+                .then_some(None)
+                .into_iter()
+                .chain(current.efforts.iter().cloned().map(Some))
+                .collect();
             let active = levels.iter().position(|l| l.as_deref() == effort);
-            if let Some(at) = rows.iter().position(|r| r.model().is_some_and(|m| Some(m.id.as_str()) == picked)) {
+            if let Some(at) = rows
+                .iter()
+                .position(|r| r.model().is_some_and(|m| Some(m.id.as_str()) == picked))
+            {
                 rows.insert(at + 1, ModelRow::Efforts(EffortChips { levels, active }));
             }
         }
@@ -238,240 +319,588 @@ impl Models {
     }
     fn home(&mut self, core: &CoreView<'_>) {
         let rows = self.rows(core);
-        let lead = rows.iter().take_while(|r| matches!(r, ModelRow::Off { .. } | ModelRow::Current(_) | ModelRow::Efforts(_))).count();
+        let lead = rows
+            .iter()
+            .take_while(|r| {
+                matches!(
+                    r,
+                    ModelRow::Off { .. } | ModelRow::Current(_) | ModelRow::Efforts(_)
+                )
+            })
+            .count();
         let home = if rows.len() > lead { lead } else { 0 };
-        if let Some(menu) = &mut self.menu { menu.cursor = home; }
+        if let Some(menu) = &mut self.menu {
+            menu.cursor = home;
+        }
     }
     /// Open already-read catalog rows at their normal browse level.
-    pub fn show(&mut self, items: Vec<ModelInfo>, selection: Selection, chips: bool, core: &CoreView<'_>) {
-        let provider = match providers(&items).as_slice() { [(p, _)] => Some(p.clone()), _ => None };
-        self.menu = Some(Picker { items, filter: String::new(), cursor: 0, chip: 0, provider, selection });
-        self.home(core);
-        let at = self.rows(core).iter().enumerate().find_map(|(i, r)| match r {
-            ModelRow::Efforts(c) if chips => Some((i, c.active.unwrap_or(0))), _ => None,
+    pub fn show(
+        &mut self,
+        items: Vec<ModelInfo>,
+        selection: Selection,
+        chips: bool,
+        core: &CoreView<'_>,
+    ) {
+        let provider = match providers(&items).as_slice() {
+            [(p, _)] => Some(p.clone()),
+            _ => None,
+        };
+        self.menu = Some(Picker {
+            items,
+            filter: String::new(),
+            cursor: 0,
+            chip: 0,
+            provider,
+            selection,
         });
-        if let (Some((row, active)), Some(menu)) = (at, &mut self.menu) { menu.cursor = row; menu.chip = active; }
+        self.home(core);
+        let at = self
+            .rows(core)
+            .iter()
+            .enumerate()
+            .find_map(|(i, r)| match r {
+                ModelRow::Efforts(c) if chips => Some((i, c.active.unwrap_or(0))),
+                _ => None,
+            });
+        if let (Some((row, active)), Some(menu)) = (at, &mut self.menu) {
+            menu.cursor = row;
+            menu.chip = active;
+        }
     }
     fn favorites(&mut self, models: Vec<String>, core: &CoreView<'_>) {
         self.favorite_models = models;
         let len = self.rows(core).len();
-        if let Some(menu) = &mut self.menu { menu.cursor = menu.cursor.min(len.saturating_sub(1)); }
+        if let Some(menu) = &mut self.menu {
+            menu.cursor = menu.cursor.min(len.saturating_sub(1));
+        }
     }
     fn list(&mut self, selection: Selection, chips: bool, cx: &mut Cx<'_, '_, Msg>) {
         self.serial = self.serial.wrapping_add(1);
         let serial = self.serial;
         self.pending = Some((selection, chips));
-        cx.spawn_request(Lane::Concurrent, Request::ListModels, move |api, _| async move {
-            Msg::Loaded { serial, result: api.list_models(None).await.map_err(crate::reason) }
-        });
+        cx.spawn_request(
+            Lane::Concurrent,
+            Request::ListModels,
+            move |api, _| async move {
+                Msg::Loaded {
+                    serial,
+                    result: api.list_models(None).await.map_err(crate::reason),
+                }
+            },
+        );
     }
     fn request(request: Request, cx: &mut Cx<'_, '_, Msg>) {
         cx.spawn_request(Lane::Concurrent, request, |api, request| async move {
             let result = async {
                 Ok(match request {
-                    Request::SetModel { session, model } => Msg::ModelSet(api.set_model(Some(session), model, None).await.map_err(crate::reason)?),
+                    Request::SetModel { session, model } => Msg::ModelSet(
+                        api.set_model(Some(session), model, None)
+                            .await
+                            .map_err(crate::reason)?,
+                    ),
                     Request::SetEffort { session, effort } => {
-                        api.set_effort(Some(session), effort.clone(), None).await.map_err(crate::reason)?;
+                        api.set_effort(Some(session), effort.clone(), None)
+                            .await
+                            .map_err(crate::reason)?;
                         Msg::EffortSet(effort)
                     }
-                    Request::SetModelFavorite { model, favorite } => Msg::FavoriteModels(api.set_model_favorite(model, favorite).await.map_err(crate::reason)?),
-                    Request::HarnessOptions(session) => Msg::HarnessOptions { session, chips: false, options: api.harness_options(session).await.map_err(crate::reason)? },
-                    Request::SetHarnessOption { session, config_id, value } => {
-                        let result = api.set_harness_option(session, config_id.clone(), value.clone()).await.map_err(crate::reason)?;
+                    Request::SetModelFavorite { model, favorite } => Msg::FavoriteModels(
+                        api.set_model_favorite(model, favorite)
+                            .await
+                            .map_err(crate::reason)?,
+                    ),
+                    Request::HarnessOptions(session) => Msg::HarnessOptions {
+                        session,
+                        chips: false,
+                        options: api.harness_options(session).await.map_err(crate::reason)?,
+                    },
+                    Request::SetHarnessOption {
+                        session,
+                        config_id,
+                        value,
+                    } => {
+                        let result = api
+                            .set_harness_option(session, config_id.clone(), value.clone())
+                            .await
+                            .map_err(crate::reason)?;
                         Msg::HarnessOptionSet(config_id, value, result)
                     }
-                    Request::GetTitleModel => Msg::TitleModel(api.title_model().await.map_err(crate::reason)?),
-                    Request::SetTitleModel(model) => Msg::TitleModel(api.set_title_model(model).await.map_err(crate::reason)?),
+                    Request::GetTitleModel => {
+                        Msg::TitleModel(api.title_model().await.map_err(crate::reason)?)
+                    }
+                    Request::SetTitleModel(model) => {
+                        Msg::TitleModel(api.set_title_model(model).await.map_err(crate::reason)?)
+                    }
                     Request::ListModels => unreachable!("catalog requests carry their destination"),
                 })
-            }.await;
+            }
+            .await;
             result.unwrap_or_else(Msg::Failed)
         });
     }
     fn picked(session: Option<SessionId>, pick: Pick, cx: &mut Cx<'_, '_, Msg>) {
         match (session, pick) {
-            (Some(session), Pick::Model(Some(model), _)) => Self::request(Request::SetModel { session, model }, cx),
+            (Some(session), Pick::Model(Some(model), _)) => {
+                Self::request(Request::SetModel { session, model }, cx)
+            }
             (Some(session), Pick::Effort(_, effort)) => {
                 cx.core(CoreAction::AwaitingEffort(true));
                 Self::request(Request::SetEffort { session, effort }, cx);
             }
-            (None, Pick::Model(Some(model), _)) if cx.core.session.is_none() => cx.core(CoreAction::PickModel(model)),
-            (None, Pick::Effort(_, effort)) if cx.core.session.is_none() => cx.core(CoreAction::SetEffort(effort)),
+            (None, Pick::Model(Some(model), _)) if cx.core.session.is_none() => {
+                cx.core(CoreAction::PickModel(model))
+            }
+            (None, Pick::Effort(_, effort)) if cx.core.session.is_none() => {
+                cx.core(CoreAction::SetEffort(effort))
+            }
             _ => {}
         }
     }
     fn key(&mut self, code: KeyCode, cx: &mut Cx<'_, '_, Msg>) {
-        enum Hit { Provider(String), Model(String, Vec<String>), Off, Chips(Vec<Option<String>>) }
+        enum Hit {
+            Provider(String),
+            Model(String, Vec<String>),
+            Off,
+            Chips(Vec<Option<String>>),
+        }
         let Some(menu) = &self.menu else { return };
         let many = providers(&menu.items).len() > 1;
         let favorites = menu.selection.favorites;
         let current_model = self.pick_current(cx.core).map(str::to_owned);
         let current_effort = if menu.selection.native.is_some() {
-            if cx.core.session.is_some() { cx.core.effort.map(str::to_owned) } else { cx.core.draft_options.and_then(|d| d.effort.clone()) }
-        } else { menu.selection.effort.clone() };
+            if cx.core.session.is_some() {
+                cx.core.effort.map(str::to_owned)
+            } else {
+                cx.core.draft_options.and_then(|d| d.effort.clone())
+            }
+        } else {
+            menu.selection.effort.clone()
+        };
         let rows = self.rows(cx.core);
         let len = rows.len();
         let at = menu.cursor.min(len.saturating_sub(1));
         let hit = match rows.get(at) {
-            Some(ModelRow::Current(m) | ModelRow::Favorite(m) | ModelRow::Model(m)) => Some(Hit::Model(m.id.clone(), m.efforts.clone())),
+            Some(ModelRow::Current(m) | ModelRow::Favorite(m) | ModelRow::Model(m)) => {
+                Some(Hit::Model(m.id.clone(), m.efforts.clone()))
+            }
             Some(ModelRow::Provider { id, .. }) => Some(Hit::Provider(id.clone())),
             Some(ModelRow::Off { .. }) => Some(Hit::Off),
-            Some(ModelRow::Efforts(c)) => Some(Hit::Chips(c.levels.clone())), None => None,
+            Some(ModelRow::Efforts(c)) => Some(Hit::Chips(c.levels.clone())),
+            None => None,
         };
-        let chips_at = rows.iter().enumerate().find_map(|(i, r)| match r { ModelRow::Efforts(c) => Some((i, c.active.unwrap_or(0))), _ => None });
+        let chips_at = rows.iter().enumerate().find_map(|(i, r)| match r {
+            ModelRow::Efforts(c) => Some((i, c.active.unwrap_or(0))),
+            _ => None,
+        });
         let Some(menu) = &mut self.menu else { return };
         menu.cursor = at;
         let mut home = false;
         let mut pick = None;
         match code {
             KeyCode::Up | KeyCode::Down => {
-                menu.cursor = if code == KeyCode::Up { menu.cursor.saturating_sub(1) } else { (menu.cursor + 1).min(len.saturating_sub(1)) };
-                if let Some((row, active)) = chips_at && row == menu.cursor { menu.chip = active; }
+                menu.cursor = if code == KeyCode::Up {
+                    menu.cursor.saturating_sub(1)
+                } else {
+                    (menu.cursor + 1).min(len.saturating_sub(1))
+                };
+                if let Some((row, active)) = chips_at
+                    && row == menu.cursor
+                {
+                    menu.chip = active;
+                }
             }
-            KeyCode::Char(c) => { menu.filter.push(c); home = true; }
+            KeyCode::Char(c) => {
+                menu.filter.push(c);
+                home = true;
+            }
             KeyCode::Backspace => {
-                if menu.filter.pop().is_some() { home = true; }
-                else if many && menu.provider.is_some() { menu.provider = None; home = true; }
+                if menu.filter.pop().is_some() {
+                    home = true;
+                } else if many && menu.provider.is_some() {
+                    menu.provider = None;
+                    home = true;
+                }
             }
             KeyCode::Left => match hit {
                 Some(Hit::Chips(_)) => menu.chip = menu.chip.saturating_sub(1),
-                _ if menu.filter.is_empty() && many && menu.provider.is_some() => { menu.provider = None; home = true; }
+                _ if menu.filter.is_empty() && many && menu.provider.is_some() => {
+                    menu.provider = None;
+                    home = true;
+                }
                 _ => {}
             },
             KeyCode::Right => match hit {
-                Some(Hit::Chips(levels)) => menu.chip = (menu.chip + 1).min(levels.len().saturating_sub(1)),
-                Some(Hit::Provider(p)) => { menu.provider = Some(p); home = true; } _ => {}
+                Some(Hit::Chips(levels)) => {
+                    menu.chip = (menu.chip + 1).min(levels.len().saturating_sub(1))
+                }
+                Some(Hit::Provider(p)) => {
+                    menu.provider = Some(p);
+                    home = true;
+                }
+                _ => {}
             },
             KeyCode::Enter => match hit {
-                Some(Hit::Provider(p)) => { menu.provider = Some(p); home = true; }
-                Some(Hit::Chips(levels)) => pick = levels.get(menu.chip).cloned().map(|effort| Pick::Effort(current_model, effort)),
-                Some(Hit::Model(model, efforts)) => pick = Some(Pick::Model(Some(model), current_effort.filter(|e| efforts.contains(e)))),
-                Some(Hit::Off) => pick = Some(Pick::Model(None, None)), None => {}
+                Some(Hit::Provider(p)) => {
+                    menu.provider = Some(p);
+                    home = true;
+                }
+                Some(Hit::Chips(levels)) => {
+                    pick = levels
+                        .get(menu.chip)
+                        .cloned()
+                        .map(|effort| Pick::Effort(current_model, effort))
+                }
+                Some(Hit::Model(model, efforts)) => {
+                    pick = Some(Pick::Model(
+                        Some(model),
+                        current_effort.filter(|e| efforts.contains(e)),
+                    ))
+                }
+                Some(Hit::Off) => pick = Some(Pick::Model(None, None)),
+                None => {}
             },
-            KeyCode::Esc => { self.menu = None; cx.close(); }
-            KeyCode::Tab => if let Some(Hit::Model(model, _)) = hit && favorites {
-                let favorite = !self.favorite_models.contains(&model);
-                Self::request(Request::SetModelFavorite { model, favorite }, cx);
-            },
+            KeyCode::Esc => {
+                self.menu = None;
+                cx.close();
+            }
+            KeyCode::Tab => {
+                if let Some(Hit::Model(model, _)) = hit
+                    && favorites
+                {
+                    let favorite = !self.favorite_models.contains(&model);
+                    Self::request(Request::SetModelFavorite { model, favorite }, cx);
+                }
+            }
             _ => {}
         }
-        if let Some(pick) = pick && let Some(menu) = self.menu.take() {
+        if let Some(pick) = pick
+            && let Some(menu) = self.menu.take()
+        {
             cx.close();
-            if let Some(action) = (menu.selection.complete)(pick) { cx.core(action); }
+            if let Some(action) = (menu.selection.complete)(pick) {
+                cx.core(action);
+            }
         }
-        if home { self.home(cx.core); }
+        if home {
+            self.home(cx.core);
+        }
     }
 }
 impl Component for Models {
     type Msg = Msg;
     fn declaration(&self) -> Declaration {
-        Declaration { id: "models", interests: &[Interest { topic: "agent.events", version: 1, variants: &["FavoriteModelsChanged"] }],
+        Declaration {
+            id: "models",
+            interests: &[Interest {
+                topic: "agent.events",
+                version: 1,
+                variants: &["FavoriteModelsChanged"],
+            }],
             slash: &[
                 ("/model", "[id]", "switch model (picker without id)"),
-                ("/title", "[model|off]", "model that names sessions in the history list (off = the session's model)"),
-                ("/effort", "[level|clear]", "reasoning effort (picker without arg)"),
-            ], bindings: &[] }
+                (
+                    "/title",
+                    "[model|off]",
+                    "model that names sessions in the history list (off = the session's model)",
+                ),
+                (
+                    "/effort",
+                    "[level|clear]",
+                    "reasoning effort (picker without arg)",
+                ),
+            ],
+            bindings: &[],
+        }
     }
     fn decode(&self, event: &TopicEvent, core: &CoreView<'_>) -> Option<Msg> {
-        if !((event.topic() == Some("agent.events") && event.version() == Some(1)) || event.topic().is_none()) { return None; }
-        if let Some(AgentEvent::FavoriteModelsChanged { models }) = core.agent { return Some(Msg::FavoriteModels(models.clone())); }
-        if event.event()["type"] != "FavoriteModelsChanged" { return None; }
+        if !((event.topic() == Some("agent.events") && event.version() == Some(1))
+            || event.topic().is_none())
+        {
+            return None;
+        }
+        if let Some(AgentEvent::FavoriteModelsChanged { models }) = core.agent {
+            return Some(Msg::FavoriteModels(models.clone()));
+        }
+        if event.event()["type"] != "FavoriteModelsChanged" {
+            return None;
+        }
         use serde::Deserialize;
-        match AgentEvent::deserialize(event.event()).ok()? { AgentEvent::FavoriteModelsChanged { models } => Some(Msg::FavoriteModels(models)), _ => None }
+        match AgentEvent::deserialize(event.event()).ok()? {
+            AgentEvent::FavoriteModelsChanged { models } => Some(Msg::FavoriteModels(models)),
+            _ => None,
+        }
     }
     fn update(&mut self, input: Input<'_, Msg>, cx: &mut Cx<'_, '_, Msg>) {
-        if cx.core.reasoning && matches!(&input, Input::Message(Msg::ModelSet(_) | Msg::EffortSet(_) | Msg::TitleModel(_) | Msg::HarnessOptions { .. } | Msg::HarnessOptionSet(..))) {
+        if cx.core.reasoning
+            && matches!(
+                &input,
+                Input::Message(
+                    Msg::ModelSet(_)
+                        | Msg::EffortSet(_)
+                        | Msg::TitleModel(_)
+                        | Msg::HarnessOptions { .. }
+                        | Msg::HarnessOptionSet(..)
+                )
+            )
+        {
             cx.plain(Plain::Text("\x1b[0m\n".into()));
         }
         match input {
-            Input::Slash { name: "/title", args } => Self::request(if args.is_empty() { Request::GetTitleModel } else { Request::SetTitleModel((args != "off" && args != "clear").then(|| args.to_owned())) }, cx),
+            Input::Slash {
+                name: "/title",
+                args,
+            } => Self::request(
+                if args.is_empty() {
+                    Request::GetTitleModel
+                } else {
+                    Request::SetTitleModel(
+                        (args != "off" && args != "clear").then(|| args.to_owned()),
+                    )
+                },
+                cx,
+            ),
             Input::Slash { name, args } if name == "/model" || name == "/effort" => {
                 let chips = name == "/effort";
                 if cx.core.harness.is_some() {
                     if let Some(session) = cx.core.session {
                         if args.is_empty() {
                             self.serial = self.serial.wrapping_add(1);
-                            cx.spawn_request(Lane::Concurrent, Request::HarnessOptions(session), move |api, _| async move {
-                                match api.harness_options(session).await { Ok(options) => Msg::HarnessOptions { session, chips, options }, Err(e) => Msg::Failed(crate::reason(e)) }
-                            });
-                        } else { Self::request(Request::SetHarnessOption { session, config_id: name[1..].to_owned(), value: args.to_owned() }, cx); }
+                            cx.spawn_request(
+                                Lane::Concurrent,
+                                Request::HarnessOptions(session),
+                                move |api, _| async move {
+                                    match api.harness_options(session).await {
+                                        Ok(options) => Msg::HarnessOptions {
+                                            session,
+                                            chips,
+                                            options,
+                                        },
+                                        Err(e) => Msg::Failed(crate::reason(e)),
+                                    }
+                                },
+                            );
+                        } else {
+                            Self::request(
+                                Request::SetHarnessOption {
+                                    session,
+                                    config_id: name[1..].to_owned(),
+                                    value: args.to_owned(),
+                                },
+                                cx,
+                            );
+                        }
                     }
                 } else if !args.is_empty() {
-                    let pick = if chips { Pick::Effort(Some(cx.core.model_id.into()), (args != "clear").then(|| args.to_owned())) } else { Pick::Model(Some(args.to_owned()), None) };
+                    let pick = if chips {
+                        Pick::Effort(
+                            Some(cx.core.model_id.into()),
+                            (args != "clear").then(|| args.to_owned()),
+                        )
+                    } else {
+                        Pick::Model(Some(args.to_owned()), None)
+                    };
                     Self::picked(cx.core.session, pick, cx);
-                } else if chips && !cx.core.catalog.and_then(|c| c.closest(cx.core.model_id)).is_some_and(|m| !m.efforts().is_empty()) {
-                    cx.core(CoreAction::Notice(format!("{} has no reasoning effort levels", cx.core.model_id)));
-                } else { self.list(Self::native(cx), chips, cx); }
+                } else if chips
+                    && !cx
+                        .core
+                        .catalog
+                        .and_then(|c| c.closest(cx.core.model_id))
+                        .is_some_and(|m| !m.efforts().is_empty())
+                {
+                    cx.core(CoreAction::Notice(format!(
+                        "{} has no reasoning effort levels",
+                        cx.core.model_id
+                    )));
+                } else {
+                    self.list(Self::native(cx), chips, cx);
+                }
             }
             Input::Message(Msg::Open { selection, chips }) => self.list(selection, chips, cx),
-            Input::Message(Msg::Current { noun, model, effort }) => {
-                if let Some((selection, _)) = &mut self.pending && selection.noun == noun {
-                    selection.model = model.clone(); selection.effort = effort.clone();
+            Input::Message(Msg::Current {
+                noun,
+                model,
+                effort,
+            }) => {
+                if let Some((selection, _)) = &mut self.pending
+                    && selection.noun == noun
+                {
+                    selection.model = model.clone();
+                    selection.effort = effort.clone();
                 }
-                if let Some(menu) = &mut self.menu && menu.selection.noun == noun {
-                    menu.selection.model = model; menu.selection.effort = effort;
+                if let Some(menu) = &mut self.menu
+                    && menu.selection.noun == noun
+                {
+                    menu.selection.model = model;
+                    menu.selection.effort = effort;
                 }
             }
             Input::Message(Msg::Loaded { serial, result }) => {
-                if serial != self.serial { return; }
-                let Some((selection, chips)) = self.pending.take() else { return };
+                if serial != self.serial {
+                    return;
+                }
+                let Some((selection, chips)) = self.pending.take() else {
+                    return;
+                };
                 if result.is_ok() {
-                    if cx.core.reasoning { cx.plain(Plain::Text("\x1b[0m\n".into())); }
+                    if cx.core.reasoning {
+                        cx.plain(Plain::Text("\x1b[0m\n".into()));
+                    }
                     cx.plain(Plain::TtyRequired("menus need a TTY".into()));
                 }
                 match result {
-                    Ok(items) if items.is_empty() => cx.core(CoreAction::Reject("no models: no provider is configured".into())),
-                    Ok(items) => { self.show(items, selection, chips, cx.core); cx.focus(FocusClass::Modal); }
+                    Ok(items) if items.is_empty() => cx.core(CoreAction::Reject(
+                        "no models: no provider is configured".into(),
+                    )),
+                    Ok(items) => {
+                        self.show(items, selection, chips, cx.core);
+                        cx.focus(FocusClass::Modal);
+                    }
                     Err(error) => cx.error(error),
                 }
             }
             Input::Message(Msg::Picked { session, pick }) => Self::picked(session, pick, cx),
-            Input::Message(Msg::ModelSet(info)) => { cx.plain(Plain::Line(format!("model → {}", info.id))); cx.core(CoreAction::ModelApplied(info.id)); }
+            Input::Message(Msg::ModelSet(info)) => {
+                cx.plain(Plain::Line(format!("model → {}", info.id)));
+                cx.core(CoreAction::ModelApplied(info.id));
+            }
             Input::Message(Msg::EffortSet(effort)) => {
-                cx.plain(Plain::Line(match &effort { Some(e) => format!("effort: {e}"), None => "effort cleared".into() }));
+                cx.plain(Plain::Line(match &effort {
+                    Some(e) => format!("effort: {e}"),
+                    None => "effort cleared".into(),
+                }));
                 cx.core(CoreAction::EffortApplied(effort));
             }
             Input::Message(Msg::FavoriteModels(models)) => {
-                if cx.core.agent.is_none() { if cx.core.reasoning { cx.plain(Plain::Text("\x1b[0m\n".into())); } cx.plain(Plain::Line(format!("favorites → {} models", models.len()))); }
+                if cx.core.agent.is_none() {
+                    if cx.core.reasoning {
+                        cx.plain(Plain::Text("\x1b[0m\n".into()));
+                    }
+                    cx.plain(Plain::Line(format!("favorites → {} models", models.len())));
+                }
                 self.favorites(models, cx.core);
             }
-            Input::Message(Msg::TitleModel(model)) => { let text = title_model_line(model.as_ref()); cx.plain(Plain::Line(text.clone())); cx.core(CoreAction::Notice(text)); }
-            Input::Message(Msg::HarnessOptions { session, chips, options }) => {
-                for line in harness_options_lines(&options) { cx.plain(Plain::Line(line)); }
+            Input::Message(Msg::TitleModel(model)) => {
+                let text = title_model_line(model.as_ref());
+                cx.plain(Plain::Line(text.clone()));
+                cx.core(CoreAction::Notice(text));
+            }
+            Input::Message(Msg::HarnessOptions {
+                session,
+                chips,
+                options,
+            }) => {
+                for line in harness_options_lines(&options) {
+                    cx.plain(Plain::Line(line));
+                }
                 let harness = cx.core.harness.unwrap_or("harness");
                 match harness_groups(&options) {
-                    (_, None) if chips => cx.core(CoreAction::Notice(format!("{harness} has no reasoning effort levels"))),
-                    (None, None) => for line in harness_options_lines(&options) { cx.core(CoreAction::Notice(line)); },
+                    (_, None) if chips => cx.core(CoreAction::Notice(format!(
+                        "{harness} has no reasoning effort levels"
+                    ))),
+                    (None, None) => {
+                        for line in harness_options_lines(&options) {
+                            cx.core(CoreAction::Notice(line));
+                        }
+                    }
                     (model, effort) => {
-                        let current = model.map(|o| o.current.clone()).or_else(|| Some(cx.core.harness_model.unwrap_or(cx.core.model_id).to_owned()));
+                        let current = model.map(|o| o.current.clone()).or_else(|| {
+                            Some(cx.core.harness_model.unwrap_or(cx.core.model_id).to_owned())
+                        });
                         let selected_effort = effort.map(|o| o.current.clone());
                         let model_option = model.map(|o| o.id.clone());
                         let effort_option = effort.map(|o| o.id.clone());
                         let (to, engine_epoch) = (cx.token, cx.epoch);
-                        let complete = Box::new(move |pick| Some(CoreAction::Post(LocalReply { to, engine_epoch, body: Box::new(Msg::HarnessPick { session, model_option: model_option.clone(), effort_option: effort_option.clone(), pick }) })));
-                        let selection = Selection::external(harness.into(), current, selected_effort, false, true, false, complete);
-                        let items = harness_models(&options, harness, cx.core.harness_model.unwrap_or(cx.core.model_id));
-                        self.show(items, selection, chips, cx.core); cx.focus(FocusClass::Modal);
+                        let complete = Box::new(move |pick| {
+                            Some(CoreAction::Post(LocalReply {
+                                to,
+                                engine_epoch,
+                                body: Box::new(Msg::HarnessPick {
+                                    session,
+                                    model_option: model_option.clone(),
+                                    effort_option: effort_option.clone(),
+                                    pick,
+                                }),
+                            }))
+                        });
+                        let selection = Selection::external(
+                            harness.into(),
+                            current,
+                            selected_effort,
+                            false,
+                            true,
+                            false,
+                            complete,
+                        );
+                        let items = harness_models(
+                            &options,
+                            harness,
+                            cx.core.harness_model.unwrap_or(cx.core.model_id),
+                        );
+                        self.show(items, selection, chips, cx.core);
+                        cx.focus(FocusClass::Modal);
                     }
                 }
             }
-            Input::Message(Msg::HarnessPick { session, model_option, effort_option, pick }) => {
-                let pair = match pick { Pick::Model(value, _) => model_option.zip(value), Pick::Effort(_, value) => effort_option.zip(value) };
-                if let Some((config_id, value)) = pair { Self::request(Request::SetHarnessOption { session, config_id, value }, cx); }
+            Input::Message(Msg::HarnessPick {
+                session,
+                model_option,
+                effort_option,
+                pick,
+            }) => {
+                let pair = match pick {
+                    Pick::Model(value, _) => model_option.zip(value),
+                    Pick::Effort(_, value) => effort_option.zip(value),
+                };
+                if let Some((config_id, value)) = pair {
+                    Self::request(
+                        Request::SetHarnessOption {
+                            session,
+                            config_id,
+                            value,
+                        },
+                        cx,
+                    );
+                }
             }
-            Input::Message(Msg::HarnessOptionSet(key, value, result)) => { let line = harness_option_set_line(&key, &value, &result); cx.plain(Plain::Line(line.clone())); cx.core(CoreAction::Notice(line)); }
+            Input::Message(Msg::HarnessOptionSet(key, value, result)) => {
+                let line = harness_option_set_line(&key, &value, &result);
+                cx.plain(Plain::Line(line.clone()));
+                cx.core(CoreAction::Notice(line));
+            }
             Input::Message(Msg::Failed(error)) => cx.error(error),
-            Input::Key(key) if self.menu.is_some() => { self.key(key.code, cx); cx.consume_key(); }
-            Input::Lifecycle(Lifecycle::FocusLost | Lifecycle::SessionReset | Lifecycle::EngineChanged) => { self.menu = None; self.pending = None; self.serial = self.serial.wrapping_add(1); }
+            Input::Key(key) if self.menu.is_some() => {
+                self.key(key.code, cx);
+                cx.consume_key();
+            }
+            Input::Lifecycle(
+                Lifecycle::FocusLost | Lifecycle::SessionReset | Lifecycle::EngineChanged,
+            ) => {
+                self.menu = None;
+                self.pending = None;
+                self.serial = self.serial.wrapping_add(1);
+            }
             Input::Lifecycle(Lifecycle::CommandFailed(_)) => self.pending = None,
             _ => {}
         }
     }
     fn view(&self, at: Surface<'_>, cx: &ViewCx<'_>) -> Option<View> {
-        if !matches!(at, Surface::Modal) { return None; }
+        if !matches!(at, Surface::Modal) {
+            return None;
+        }
         self.menu.as_ref()?;
         let (title, rows, cursor) = self.presentation(cx.core, cx.width as u16);
-        Some(View::IntrinsicElement { element: crate::ui::menu_view(title, rows, cursor, cx.width as u16, cx.height as u16, false), rows: 0, replace: true })
+        Some(View::IntrinsicElement {
+            element: crate::ui::menu_view(
+                title,
+                rows,
+                cursor,
+                cx.width as u16,
+                cx.height as u16,
+                false,
+            ),
+            rows: 0,
+            replace: true,
+        })
     }
 }
 /// A `/model` picker row (124 §3).
@@ -626,85 +1055,106 @@ pub fn title_model_line(m: Option<&ModelInfo>) -> String {
 impl Models {
     /// Existing title and model/chip row formatting, before shared modal geometry.
     pub fn presentation(&self, core: CoreView<'_>, width: u16) -> (String, Vec<String>, usize) {
-        let Some(Picker { items, filter, cursor, chip, provider, selection }) = &self.menu else { return (String::new(), Vec::new(), 0) };
+        let Some(Picker {
+            items,
+            filter,
+            cursor,
+            chip,
+            provider,
+            selection,
+        }) = &self.menu
+        else {
+            return (String::new(), Vec::new(), 0);
+        };
         let noun = selection.noun.as_str();
-            let rows = self.rows(&core);
-            let star = selection.favorites.then(|| "⇥ ★ favorite".to_owned());
-            let on_chips = matches!(rows.get(*cursor), Some(ModelRow::Efforts(_)));
-            let mut title: Vec<String> = Vec::new();
-            if on_chips {
-                title.extend([format!("{noun} › effort"), "←→ choose".into(), "⏎ set".into()]);
-            } else if !filter.is_empty() {
-                title.extend([format!("{noun}  search: {filter}▏"), "⏎ set".into()]);
-                title.extend(star);
-            } else if let Some(p) = provider {
-                let models = rows.iter().filter(|r| matches!(r, ModelRow::Model(_))).count();
-                title.extend([format!("{noun} › {p} ({models})"), "⏎ set".into()]);
-                title.extend(star);
-                if providers(items).len() > 1 {
-                    title.push("←/⌫ back".into());
+        let rows = self.rows(&core);
+        let star = selection.favorites.then(|| "⇥ ★ favorite".to_owned());
+        let on_chips = matches!(rows.get(*cursor), Some(ModelRow::Efforts(_)));
+        let mut title: Vec<String> = Vec::new();
+        if on_chips {
+            title.extend([
+                format!("{noun} › effort"),
+                "←→ choose".into(),
+                "⏎ set".into(),
+            ]);
+        } else if !filter.is_empty() {
+            title.extend([format!("{noun}  search: {filter}▏"), "⏎ set".into()]);
+            title.extend(star);
+        } else if let Some(p) = provider {
+            let models = rows
+                .iter()
+                .filter(|r| matches!(r, ModelRow::Model(_)))
+                .count();
+            title.extend([format!("{noun} › {p} ({models})"), "⏎ set".into()]);
+            title.extend(star);
+            if providers(items).len() > 1 {
+                title.push("←/⌫ back".into());
+            }
+        } else {
+            title.extend([noun.to_owned(), "⏎ open provider".into()]);
+            title.extend(star);
+            title.push("type to search all models".into());
+        }
+        title.push("esc close".into());
+        let none = rows
+            .iter()
+            .all(|r| matches!(r, ModelRow::Current(_) | ModelRow::Efforts(_)));
+        if !on_chips && !filter.is_empty() && none {
+            title.push("no match".into());
+        }
+        // 194 D6: the title never wraps; hints that do not fit drop whole.
+        let title = fit_title(&title, usize::from(width).saturating_sub(5));
+        // Two-char marker column (127 §3): `●` current, `★` favorite.
+        let marks = |on: bool, fav: bool| {
+            format!(
+                "{}{}",
+                if on { "●" } else { " " },
+                if fav { "★" } else { " " }
+            )
+        };
+        let model_row = |on: bool, i: &agent::ModelInfo| {
+            format!(
+                "{} {:<44} {:<32} {}{}{}",
+                // The harness picker stars nothing (⇥ is off there).
+                marks(
+                    on,
+                    selection.favorites && self.favorite_models.contains(&i.id)
+                ),
+                i.id,
+                i.name,
+                // A harness row has no catalog facts.
+                if i.context > 0 {
+                    k(i.context)
+                } else {
+                    String::new()
+                },
+                if i.image { " · vision" } else { "" },
+                if i.local { " · local" } else { "" }
+            )
+        };
+        let picked = self.pick_current(&core);
+        let rows = rows
+            .iter()
+            .enumerate()
+            .map(|(n, r)| match r {
+                ModelRow::Off { current } => {
+                    format!("{} {:<44} no advisor", marks(*current, false), "Off")
                 }
-            } else {
-                title.extend([noun.to_owned(), "⏎ open provider".into()]);
-                title.extend(star);
-                title.push("type to search all models".into());
-            }
-            title.push("esc close".into());
-            let none = rows
-                .iter()
-                .all(|r| matches!(r, ModelRow::Current(_) | ModelRow::Efforts(_)));
-            if !on_chips && !filter.is_empty() && none {
-                title.push("no match".into());
-            }
-            // 194 D6: the title never wraps; hints that do not fit drop whole.
-            let title = fit_title(&title, usize::from(width).saturating_sub(5));
-            // Two-char marker column (127 §3): `●` current, `★` favorite.
-            let marks = |on: bool, fav: bool| {
-                format!(
-                    "{}{}",
-                    if on { "●" } else { " " },
-                    if fav { "★" } else { " " }
-                )
-            };
-            let model_row = |on: bool, i: &agent::ModelInfo| {
-                format!(
-                    "{} {:<44} {:<32} {}{}{}",
-                    // The harness picker stars nothing (⇥ is off there).
-                    marks(
-                        on,
-                        selection.favorites && self.favorite_models.contains(&i.id)
-                    ),
-                    i.id,
-                    i.name,
-                    // A harness row has no catalog facts.
-                    if i.context > 0 { k(i.context) } else { String::new() },
-                    if i.image { " · vision" } else { "" },
-                    if i.local { " · local" } else { "" }
-                )
-            };
-            let picked = self.pick_current(&core);
-            let rows = rows
-                .iter()
-                .enumerate()
-                .map(|(n, r)| match r {
-                    ModelRow::Off { current } => {
-                        format!("{} {:<44} no advisor", marks(*current, false), "Off")
-                    }
-                    ModelRow::Current(i) => model_row(true, i),
-                    ModelRow::Favorite(i) | ModelRow::Model(i) => {
-                        model_row(Some(i.id.as_str()) == picked, i)
-                    }
-                    ModelRow::Provider { id, count, current } => {
-                        format!("{} {id:<24} {count:>4} models", marks(*current, false))
-                    }
-                    ModelRow::Efforts(c) => effort_chips_row(
-                        c,
-                        (n == *cursor).then_some(*chip),
-                        usize::from(width).saturating_sub(7),
-                    ),
-                })
-                .collect();
-            (title, rows, *cursor)
+                ModelRow::Current(i) => model_row(true, i),
+                ModelRow::Favorite(i) | ModelRow::Model(i) => {
+                    model_row(Some(i.id.as_str()) == picked, i)
+                }
+                ModelRow::Provider { id, count, current } => {
+                    format!("{} {id:<24} {count:>4} models", marks(*current, false))
+                }
+                ModelRow::Efforts(c) => effort_chips_row(
+                    c,
+                    (n == *cursor).then_some(*chip),
+                    usize::from(width).saturating_sub(7),
+                ),
+            })
+            .collect();
+        (title, rows, *cursor)
     }
 }
 /// `parts` joined by two spaces within `room` cells: the first always

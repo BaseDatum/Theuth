@@ -23,13 +23,22 @@ mod util;
 mod x509;
 
 use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output, Registry};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 use util::Tlv;
 
 /// Register every format of this crate.
 pub fn register(reg: &mut Registry) {
-    for k in [Kind::Cert, Kind::Key, Kind::Pkcs7, Kind::Pkcs12, Kind::Provision, Kind::Pgp, Kind::Lnk, Kind::Torrent] {
+    for k in [
+        Kind::Cert,
+        Kind::Key,
+        Kind::Pkcs7,
+        Kind::Pkcs12,
+        Kind::Provision,
+        Kind::Pgp,
+        Kind::Lnk,
+        Kind::Torrent,
+    ] {
         reg.add(Box::new(Crypto(k)));
     }
 }
@@ -130,7 +139,14 @@ static TORRENT: FormatInfo = FormatInfo {
     convert_to: &["csv"],
 };
 
-const CERT_LABELS: &[&str] = &["CERTIFICATE", "X509 CERTIFICATE", "TRUSTED CERTIFICATE", "CERTIFICATE REQUEST", "NEW CERTIFICATE REQUEST", "X509 CRL"];
+const CERT_LABELS: &[&str] = &[
+    "CERTIFICATE",
+    "X509 CERTIFICATE",
+    "TRUSTED CERTIFICATE",
+    "CERTIFICATE REQUEST",
+    "NEW CERTIFICATE REQUEST",
+    "X509 CRL",
+];
 const KEY_LABELS: &[&str] = &[
     "PRIVATE KEY",
     "RSA PRIVATE KEY",
@@ -177,7 +193,9 @@ fn text_head(head: &[u8]) -> Option<&str> {
     // Text formats here are ASCII; tolerate a cut multi-byte char at the 8 KiB boundary.
     match std::str::from_utf8(head) {
         Ok(s) => Some(s),
-        Err(e) if e.valid_up_to() + 4 >= head.len() => std::str::from_utf8(&head[..e.valid_up_to()]).ok(),
+        Err(e) if e.valid_up_to() + 4 >= head.len() => {
+            std::str::from_utf8(&head[..e.valid_up_to()]).ok()
+        }
         Err(_) => None,
     }
 }
@@ -214,7 +232,12 @@ fn sniff_kind(head: &[u8]) -> Option<(Kind, u8)> {
                 return Some((Kind::Pkcs7, 100));
             }
         }
-        if text.contains("---- BEGIN SSH2 PUBLIC KEY ----") || text.lines().take(50).any(|l| l.split_whitespace().take(8).any(keys::is_ssh_type) && !keys::ssh_public_lines(l, 1).is_empty()) {
+        if text.contains("---- BEGIN SSH2 PUBLIC KEY ----")
+            || text.lines().take(50).any(|l| {
+                l.split_whitespace().take(8).any(keys::is_ssh_type)
+                    && !keys::ssh_public_lines(l, 1).is_empty()
+            })
+        {
             return Some((Kind::Key, 100));
         }
     }
@@ -246,7 +269,11 @@ struct Described {
 }
 
 fn item_from_der(der: &[u8], full: bool, max: usize) -> (Value, Item, bool) {
-    let none = Item { label: "", der: None, spki: None };
+    let none = Item {
+        label: "",
+        der: None,
+        spki: None,
+    };
     let (t, rest) = match Tlv::parse(der) {
         Ok(x) => x,
         Err(e) => return (json!({"error": format!("not DER: {e}")}), none, false),
@@ -255,13 +282,23 @@ fn item_from_der(der: &[u8], full: bool, max: usize) -> (Value, Item, bool) {
     let mut item = none;
     let mut truncated = false;
     if pkcs12::sniff(&t) {
-        v = pkcs12::walk(&t, None, max, std::time::Instant::now() + std::time::Duration::from_secs(30)).0;
+        v = pkcs12::walk(
+            &t,
+            None,
+            max,
+            std::time::Instant::now() + std::time::Duration::from_secs(30),
+        )
+        .0;
     } else if let Some(ct) = pkcs7::content_type(&t) {
         let _ = ct;
         match pkcs7::content_info(&t, max) {
             Ok(s) => {
                 v = s.summary;
-                item = Item { label: "PKCS7", der: Some(t.raw.to_vec()), spki: None };
+                item = Item {
+                    label: "PKCS7",
+                    der: Some(t.raw.to_vec()),
+                    spki: None,
+                };
             }
             Err(e) => v = json!({"kind": "pkcs7", "error": e}),
         }
@@ -270,24 +307,40 @@ fn item_from_der(der: &[u8], full: bool, max: usize) -> (Value, Item, bool) {
             x509::Signed::Cert => {
                 v = x509::cert(t.raw, full);
                 let spki = x509::spki_of(t.raw);
-                item = Item { label: "CERTIFICATE", der: Some(t.raw.to_vec()), spki };
+                item = Item {
+                    label: "CERTIFICATE",
+                    der: Some(t.raw.to_vec()),
+                    spki,
+                };
             }
             x509::Signed::Csr => {
                 v = x509::csr(t.raw);
-                item = Item { label: "CERTIFICATE REQUEST", der: Some(t.raw.to_vec()), spki: None };
+                item = Item {
+                    label: "CERTIFICATE REQUEST",
+                    der: Some(t.raw.to_vec()),
+                    spki: None,
+                };
             }
             x509::Signed::Crl => {
                 let (c, cut) = x509::crl(t.raw, max);
                 v = c;
                 truncated = cut;
-                item = Item { label: "X509 CRL", der: Some(t.raw.to_vec()), spki: None };
+                item = Item {
+                    label: "X509 CRL",
+                    der: Some(t.raw.to_vec()),
+                    spki: None,
+                };
             }
         }
     } else if let Some(k) = keys::classify(&t) {
         let key = keys::describe(k, &t);
         v = key.summary;
         let public = matches!(k, keys::DerKey::Spki | keys::DerKey::Pkcs1Public);
-        item = Item { label: if public { "PUBLIC KEY" } else { "" }, der: public.then(|| key.spki.clone()).flatten(), spki: key.spki };
+        item = Item {
+            label: if public { "PUBLIC KEY" } else { "" },
+            der: public.then(|| key.spki.clone()).flatten(),
+            spki: key.spki,
+        };
     } else {
         v = json!({"error": "unrecognised DER structure (not a certificate, CSR, CRL, key, PKCS#7 or PKCS#12)"});
     }
@@ -299,21 +352,73 @@ fn item_from_der(der: &[u8], full: bool, max: usize) -> (Value, Item, bool) {
 
 fn pem_item(b: &pem::Block, full: bool, max: usize) -> (Value, Item, bool) {
     let label = b.label.as_str();
-    let encrypted_legacy = b.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("Proc-Type") && v.contains("ENCRYPTED"));
+    let encrypted_legacy = b
+        .headers
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("Proc-Type") && v.contains("ENCRYPTED"));
     let (mut v, item, cut) = if encrypted_legacy {
-        (keys::legacy_encrypted(label, &b.headers), Item { label: "", der: None, spki: None }, false)
+        (
+            keys::legacy_encrypted(label, &b.headers),
+            Item {
+                label: "",
+                der: None,
+                spki: None,
+            },
+            false,
+        )
     } else if label == "OPENSSH PRIVATE KEY" {
-        (keys::openssh_private(&b.der), Item { label: "", der: None, spki: None }, false)
+        (
+            keys::openssh_private(&b.der),
+            Item {
+                label: "",
+                der: None,
+                spki: None,
+            },
+            false,
+        )
     } else if label == "EC PARAMETERS" {
-        let curve = Tlv::parse(&b.der).ok().filter(|(t, _)| t.is(util::UNIVERSAL, util::T_OID)).map(|(t, _)| util::oid_name(t.content));
-        (json!({"kind": "ec parameters", "curve": curve}), Item { label: "", der: None, spki: None }, false)
+        let curve = Tlv::parse(&b.der)
+            .ok()
+            .filter(|(t, _)| t.is(util::UNIVERSAL, util::T_OID))
+            .map(|(t, _)| util::oid_name(t.content));
+        (
+            json!({"kind": "ec parameters", "curve": curve}),
+            Item {
+                label: "",
+                der: None,
+                spki: None,
+            },
+            false,
+        )
     } else if label == "DH PARAMETERS" {
-        let bits = Tlv::parse(&b.der).ok().and_then(|(t, _)| t.child(0)).map(|p| util::int_bits(p.content));
-        (json!({"kind": "dh parameters", "bits": bits}), Item { label: "", der: None, spki: None }, false)
-    } else if CERT_LABELS.contains(&label) || KEY_LABELS.contains(&label) || P7_LABELS.contains(&label) {
+        let bits = Tlv::parse(&b.der)
+            .ok()
+            .and_then(|(t, _)| t.child(0))
+            .map(|p| util::int_bits(p.content));
+        (
+            json!({"kind": "dh parameters", "bits": bits}),
+            Item {
+                label: "",
+                der: None,
+                spki: None,
+            },
+            false,
+        )
+    } else if CERT_LABELS.contains(&label)
+        || KEY_LABELS.contains(&label)
+        || P7_LABELS.contains(&label)
+    {
         item_from_der(&b.der, full, max)
     } else {
-        (json!({"kind": "unknown PEM block", "bytes": b.der.len()}), Item { label: "", der: None, spki: None }, false)
+        (
+            json!({"kind": "unknown PEM block", "bytes": b.der.len()}),
+            Item {
+                label: "",
+                der: None,
+                spki: None,
+            },
+            false,
+        )
     };
     v["pem_label"] = label.into();
     v["line"] = b.line.into();
@@ -323,7 +428,13 @@ fn pem_item(b: &pem::Block, full: bool, max: usize) -> (Value, Item, bool) {
 fn describe(ctx: &Ctx, path: &Path, full: bool) -> Result<Described, FmtError> {
     let bytes = util::read_capped(path)?;
     let max = ctx.max_rows;
-    let mut d = Described { encoding: "DER", items: Vec::new(), exports: Vec::new(), errors: Vec::new(), truncated: false };
+    let mut d = Described {
+        encoding: "DER",
+        items: Vec::new(),
+        exports: Vec::new(),
+        errors: Vec::new(),
+        truncated: false,
+    };
     let text = std::str::from_utf8(&bytes).ok();
     if let Some(text) = text.filter(|t| t.contains("-----BEGIN ")) {
         d.encoding = "PEM";
@@ -353,7 +464,14 @@ fn describe(ctx: &Ctx, path: &Path, full: bool) -> Result<Described, FmtError> {
         if !keys.is_empty() {
             d.encoding = "OpenSSH";
             d.truncated = util::cap_rows(&mut keys, max);
-            d.exports = keys.iter().map(|_| Item { label: "", der: None, spki: None }).collect();
+            d.exports = keys
+                .iter()
+                .map(|_| Item {
+                    label: "",
+                    der: None,
+                    spki: None,
+                })
+                .collect();
             d.items = keys;
             return Ok(d);
         }
@@ -368,7 +486,8 @@ fn describe(ctx: &Ctx, path: &Path, full: bool) -> Result<Described, FmtError> {
                 if d.items.is_empty() {
                     return Err(bad(format!("neither PEM, OpenSSH nor DER: {e}")));
                 }
-                d.errors.push(format!("{} trailing bytes are not DER", rest.len()));
+                d.errors
+                    .push(format!("{} trailing bytes are not DER", rest.len()));
                 break;
             }
         };
@@ -389,19 +508,28 @@ fn describe(ctx: &Ctx, path: &Path, full: bool) -> Result<Described, FmtError> {
 
 fn bundle_summary(d: Described, kind: Kind) -> OpResult {
     let mut s = json!({"format": if kind == Kind::Key { "key" } else if kind == Kind::Pkcs7 { "pkcs7" } else { "cert" }, "encoding": d.encoding, "count": d.items.len()});
-    let certs: Vec<Vec<u8>> = d.exports.iter().filter(|i| i.label == "CERTIFICATE").filter_map(|i| i.der.clone()).collect();
+    let certs: Vec<Vec<u8>> = d
+        .exports
+        .iter()
+        .filter(|i| i.label == "CERTIFICATE")
+        .filter_map(|i| i.der.clone())
+        .collect();
     if certs.len() > 1 {
         s["chain"] = x509::chain(&certs);
     }
     let mut kinds: Vec<String> = Vec::new();
     for i in &d.items {
         if let Some(k) = i.get("kind").and_then(Value::as_str)
-            && !kinds.iter().any(|x| x == k) {
-                kinds.push(k.to_string());
-            }
+            && !kinds.iter().any(|x| x == k)
+        {
+            kinds.push(k.to_string());
+        }
     }
     s["contains"] = kinds.into();
-    if d.items.iter().any(|i| i.get("private").and_then(Value::as_bool) == Some(true)) {
+    if d.items
+        .iter()
+        .any(|i| i.get("private").and_then(Value::as_bool) == Some(true))
+    {
         s["warning"] = "This file holds a PRIVATE KEY. Its material is redacted here; do not paste or upload the file.".into();
     }
     s["items"] = d.items.into();
@@ -409,13 +537,20 @@ fn bundle_summary(d: Described, kind: Kind) -> OpResult {
         s["errors"] = d.errors.into();
     }
     s["note"] = x509::NO_VERIFY.into();
-    OpResult { summary: s, outputs: Vec::new(), truncated: d.truncated }
+    OpResult {
+        summary: s,
+        outputs: Vec::new(),
+        truncated: d.truncated,
+    }
 }
 
 fn index_arg(args: &Value) -> Result<Option<usize>, FmtError> {
     match args.get("index") {
         None | Some(Value::Null) => Ok(None),
-        Some(v) => v.as_u64().map(|i| Some(i as usize)).ok_or_else(|| FmtError::Args("`index` must be a non-negative integer".into())),
+        Some(v) => v
+            .as_u64()
+            .map(|i| Some(i as usize))
+            .ok_or_else(|| FmtError::Args("`index` must be a non-negative integer".into())),
     }
 }
 
@@ -430,7 +565,11 @@ fn convert_bundle(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpRe
     let d = describe(ctx, path, false)?;
     let index = index_arg(args)?;
     let pick = |i: usize| index.is_none_or(|x| x == i);
-    let skipped_private = d.items.iter().filter(|i| i.get("private").and_then(Value::as_bool) == Some(true)).count();
+    let skipped_private = d
+        .items
+        .iter()
+        .filter(|i| i.get("private").and_then(Value::as_bool) == Some(true))
+        .count();
     let (body, ext, n) = match to {
         "pem" => {
             let mut s = String::new();
@@ -456,16 +595,30 @@ fn convert_bundle(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpRe
             (s.into_bytes(), "pub.pem", n)
         }
         "der" => {
-            let cands: Vec<_> = d.exports.iter().enumerate().filter(|(i, it)| pick(*i) && it.der.is_some() && !it.label.is_empty()).collect();
+            let cands: Vec<_> = d
+                .exports
+                .iter()
+                .enumerate()
+                .filter(|(i, it)| pick(*i) && it.der.is_some() && !it.label.is_empty())
+                .collect();
             let Some((_, it)) = cands.first() else {
-                return Err(FmtError::Unsupported("nothing exportable as DER (private keys are never exported)".into()));
+                return Err(FmtError::Unsupported(
+                    "nothing exportable as DER (private keys are never exported)".into(),
+                ));
             };
             if cands.len() > 1 {
-                return Err(FmtError::Args(format!("{} exportable items; pass `index` to pick one", cands.len())));
+                return Err(FmtError::Args(format!(
+                    "{} exportable items; pass `index` to pick one",
+                    cands.len()
+                )));
             }
             (it.der.clone().unwrap_or_default(), "der", 1)
         }
-        other => return Err(FmtError::Unsupported(format!("convert to {other:?}; use pem, der or pub"))),
+        other => {
+            return Err(FmtError::Unsupported(format!(
+                "convert to {other:?}; use pem, der or pub"
+            )));
+        }
     };
     if n == 0 {
         return Err(FmtError::Unsupported("nothing to export (private keys are never exported; pub needs a certificate or a key whose public half is stored)".into()));
@@ -475,7 +628,11 @@ fn convert_bundle(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpRe
     if skipped_private > 0 {
         s["private_keys_skipped"] = skipped_private.into();
     }
-    Ok(OpResult { summary: s, outputs: vec![out], truncated: false })
+    Ok(OpResult {
+        summary: s,
+        outputs: vec![out],
+        truncated: false,
+    })
 }
 
 // ------------------------------------------------------------------ Format
@@ -512,15 +669,23 @@ impl Format for Crypto {
     fn args_schema(&self, op: Op) -> Value {
         let index = json!({"type": "integer", "minimum": 0, "description": "Item index (from inspect `items`); default all."});
         match (self.0, op) {
-            (Kind::Cert | Kind::Key | Kind::Pkcs7, Op::Inspect) => {
-                schema(json!({"full": {"type": "boolean", "default": false, "description": "Every extension with its value (AIA, CRL DPs, policies, SCTs)."}}))
-            }
+            (Kind::Cert | Kind::Key | Kind::Pkcs7, Op::Inspect) => schema(
+                json!({"full": {"type": "boolean", "default": false, "description": "Every extension with its value (AIA, CRL DPs, policies, SCTs)."}}),
+            ),
             (Kind::Cert | Kind::Key | Kind::Pkcs7, Op::Query) => schema(json!({"index": index})),
             (Kind::Cert | Kind::Key | Kind::Pkcs7, Op::Convert) => schema(json!({"index": index})),
-            (Kind::Pkcs12, _) => schema(json!({"password": {"type": "string", "description": "PFX password. Pass a {{secret:NAME}} placeholder (ask the user with secret_request), never a literal. Without it only clear safes are listed."}})),
-            (Kind::Provision, Op::Query) => schema(json!({"what": {"type": "string", "enum": ["devices", "entitlements", "plist"], "default": "devices", "description": "devices: provisioned UDIDs; entitlements: the full entitlements dict; plist: the whole payload as JSON."}, "offset": {"type": "integer", "default": 0}})),
-            (Kind::Pgp, Op::Query) => schema(json!({"offset": {"type": "integer", "default": 0, "description": "First packet."}, "tag": {"type": "integer", "description": "Only packets with this tag (2 signature, 6 public key, 13 user id, 14 subkey, …)."}})),
-            (Kind::Torrent, Op::Query) => schema(json!({"contains": {"type": "string", "description": "Case-insensitive substring of the file path."}, "offset": {"type": "integer", "default": 0}, "sort": {"type": "string", "enum": ["path", "size"], "default": "path"}})),
+            (Kind::Pkcs12, _) => schema(
+                json!({"password": {"type": "string", "description": "PFX password. Pass a {{secret:NAME}} placeholder (ask the user with secret_request), never a literal. Without it only clear safes are listed."}}),
+            ),
+            (Kind::Provision, Op::Query) => schema(
+                json!({"what": {"type": "string", "enum": ["devices", "entitlements", "plist"], "default": "devices", "description": "devices: provisioned UDIDs; entitlements: the full entitlements dict; plist: the whole payload as JSON."}, "offset": {"type": "integer", "default": 0}}),
+            ),
+            (Kind::Pgp, Op::Query) => schema(
+                json!({"offset": {"type": "integer", "default": 0, "description": "First packet."}, "tag": {"type": "integer", "description": "Only packets with this tag (2 signature, 6 public key, 13 user id, 14 subkey, …)."}}),
+            ),
+            (Kind::Torrent, Op::Query) => schema(
+                json!({"contains": {"type": "string", "description": "Case-insensitive substring of the file path."}, "offset": {"type": "integer", "default": 0}, "sort": {"type": "string", "enum": ["path", "size"], "default": "path"}}),
+            ),
             _ => schema(json!({})),
         }
     }
@@ -535,7 +700,10 @@ impl Format for Crypto {
                 let bytes = util::read_capped(path)?;
                 let pw = args.get("password").and_then(Value::as_str);
                 if pw.is_some_and(|p| p.contains("{{secret:")) {
-                    return Err(FmtError::Args("the password placeholder was not expanded (no secret vault in this build)".into()));
+                    return Err(FmtError::Args(
+                        "the password placeholder was not expanded (no secret vault in this build)"
+                            .into(),
+                    ));
                 }
                 let (t, _) = Tlv::parse(&bytes).map_err(bad)?;
                 if !pkcs12::sniff(&t) {
@@ -543,14 +711,23 @@ impl Format for Crypto {
                 }
                 let (mut s, _) = pkcs12::walk(&t, pw, ctx.max_rows, ctx.deadline);
                 s["format"] = "pkcs12".into();
-                let truncated = s["certificate_count"].as_u64().unwrap_or(0) as usize > ctx.max_rows;
-                Ok(OpResult { summary: s, outputs: Vec::new(), truncated })
+                let truncated =
+                    s["certificate_count"].as_u64().unwrap_or(0) as usize > ctx.max_rows;
+                Ok(OpResult {
+                    summary: s,
+                    outputs: Vec::new(),
+                    truncated,
+                })
             }
             Kind::Provision => {
                 let bytes = util::read_capped(path)?;
                 let mut p = provision::describe(&bytes, ctx.max_rows).map_err(bad)?;
                 p.summary["format"] = "provision".into();
-                Ok(OpResult { summary: p.summary, outputs: Vec::new(), truncated: false })
+                Ok(OpResult {
+                    summary: p.summary,
+                    outputs: Vec::new(),
+                    truncated: false,
+                })
             }
             Kind::Pgp => {
                 let (parsed, armored) = pgp_load(ctx, path, ctx.max_rows.max(2000))?;
@@ -567,14 +744,24 @@ impl Format for Crypto {
                 if parsed.kind == "secret key" {
                     s["warning"] = "This file holds OpenPGP SECRET keys. Their material is redacted here; do not paste or upload the file.".into();
                 }
-                s["note"] = "Packets are listed only: nothing is decrypted, decompressed or verified.".into();
-                Ok(OpResult { summary: s, outputs: Vec::new(), truncated: cut || parsed.truncated })
+                s["note"] =
+                    "Packets are listed only: nothing is decrypted, decompressed or verified."
+                        .into();
+                Ok(OpResult {
+                    summary: s,
+                    outputs: Vec::new(),
+                    truncated: cut || parsed.truncated,
+                })
             }
             Kind::Lnk => {
                 let bytes = util::read_capped(path)?;
                 let mut s = lnk::describe(&bytes).map_err(bad)?;
                 s["format"] = "lnk".into();
-                Ok(OpResult { summary: s, outputs: Vec::new(), truncated: false })
+                Ok(OpResult {
+                    summary: s,
+                    outputs: Vec::new(),
+                    truncated: false,
+                })
             }
             Kind::Torrent => {
                 let bytes = util::read_capped(path)?;
@@ -582,11 +769,25 @@ impl Format for Crypto {
                 let mut s = t.summary;
                 s["format"] = "torrent".into();
                 let n = ctx.max_rows.min(50);
-                s["files"] = t.files.iter().take(n).map(|(p, l)| json!({"path": p, "size": l})).collect::<Vec<_>>().into();
+                s["files"] = t
+                    .files
+                    .iter()
+                    .take(n)
+                    .map(|(p, l)| json!({"path": p, "size": l}))
+                    .collect::<Vec<_>>()
+                    .into();
                 if t.files.len() > n {
-                    s["files_note"] = format!("first {n} of {} files; file_query lists them all", t.files.len()).into();
+                    s["files_note"] = format!(
+                        "first {n} of {} files; file_query lists them all",
+                        t.files.len()
+                    )
+                    .into();
                 }
-                Ok(OpResult { summary: s, outputs: Vec::new(), truncated: t.files.len() > n })
+                Ok(OpResult {
+                    summary: s,
+                    outputs: Vec::new(),
+                    truncated: t.files.len() > n,
+                })
             }
         }
     }
@@ -598,8 +799,14 @@ impl Format for Crypto {
                 let mut d = describe(ctx, path, true)?;
                 match index_arg(args)? {
                     Some(i) => {
-                        let item = d.items.get(i).cloned().ok_or_else(|| FmtError::Args(format!("index {i} out of range (0..{})", d.items.len())))?;
-                        Ok(OpResult { summary: json!({"index": i, "item": item}), outputs: Vec::new(), truncated: false })
+                        let item = d.items.get(i).cloned().ok_or_else(|| {
+                            FmtError::Args(format!("index {i} out of range (0..{})", d.items.len()))
+                        })?;
+                        Ok(OpResult {
+                            summary: json!({"index": i, "item": item}),
+                            outputs: Vec::new(),
+                            truncated: false,
+                        })
                     }
                     None => {
                         d.items.drain(..offset.min(d.items.len()));
@@ -610,27 +817,53 @@ impl Format for Crypto {
             Kind::Provision => {
                 let bytes = util::read_capped(path)?;
                 let p = provision::describe(&bytes, ctx.max_rows).map_err(bad)?;
-                let what = args.get("what").and_then(Value::as_str).unwrap_or("devices");
+                let what = args
+                    .get("what")
+                    .and_then(Value::as_str)
+                    .unwrap_or("devices");
                 let pl = plist::Value::from_reader(std::io::Cursor::new(&p.plist)).map_err(bad)?;
                 let to_json = |v: &plist::Value| serde_json::to_value(v).unwrap_or(Value::Null);
                 let summary = match what {
                     "devices" => {
                         let all = provision::devices(&p.plist);
-                        let rows: Vec<_> = all.iter().skip(offset).take(ctx.max_rows).cloned().collect();
+                        let rows: Vec<_> = all
+                            .iter()
+                            .skip(offset)
+                            .take(ctx.max_rows)
+                            .cloned()
+                            .collect();
                         let cut = offset + rows.len() < all.len();
-                        return Ok(OpResult { summary: json!({"total": all.len(), "offset": offset, "devices": rows}), outputs: Vec::new(), truncated: cut });
+                        return Ok(OpResult {
+                            summary: json!({"total": all.len(), "offset": offset, "devices": rows}),
+                            outputs: Vec::new(),
+                            truncated: cut,
+                        });
                     }
-                    "entitlements" => json!({"entitlements": pl.as_dictionary().and_then(|d| d.get("Entitlements")).map(to_json)}),
+                    "entitlements" => {
+                        json!({"entitlements": pl.as_dictionary().and_then(|d| d.get("Entitlements")).map(to_json)})
+                    }
                     "plist" => {
                         let mut v = to_json(&pl);
                         if let Some(o) = v.as_object_mut() {
-                            o.insert("DeveloperCertificates".into(), json!(format!("{} certificates (see inspect)", p.summary["developer_certificates"].as_array().map_or(0, Vec::len))));
+                            o.insert(
+                                "DeveloperCertificates".into(),
+                                json!(format!(
+                                    "{} certificates (see inspect)",
+                                    p.summary["developer_certificates"]
+                                        .as_array()
+                                        .map_or(0, Vec::len)
+                                )),
+                            );
                         }
                         v
                     }
                     other => return Err(FmtError::Args(format!("unknown `what` {other:?}"))),
                 };
-                Ok(OpResult { summary, outputs: Vec::new(), truncated: false })
+                Ok(OpResult {
+                    summary,
+                    outputs: Vec::new(),
+                    truncated: false,
+                })
             }
             Kind::Pgp => {
                 let (parsed, _) = pgp_load(ctx, path, offset + ctx.max_rows)?;
@@ -647,7 +880,11 @@ impl Format for Crypto {
                         p
                     })
                     .collect();
-                Ok(OpResult { summary: json!({"offset": offset, "packets": rows}), outputs: Vec::new(), truncated: parsed.truncated })
+                Ok(OpResult {
+                    summary: json!({"offset": offset, "packets": rows}),
+                    outputs: Vec::new(),
+                    truncated: parsed.truncated,
+                })
             }
             Kind::Torrent => {
                 let bytes = util::read_capped(path)?;
@@ -662,15 +899,31 @@ impl Format for Crypto {
                     t.files.sort();
                 }
                 let total = t.files.len();
-                let rows: Vec<_> = t.files.iter().skip(offset).take(ctx.max_rows).map(|(p, l)| json!({"path": p, "size": l})).collect();
+                let rows: Vec<_> = t
+                    .files
+                    .iter()
+                    .skip(offset)
+                    .take(ctx.max_rows)
+                    .map(|(p, l)| json!({"path": p, "size": l}))
+                    .collect();
                 let cut = offset + rows.len() < total;
-                Ok(OpResult { summary: json!({"matched": total, "offset": offset, "files": rows}), outputs: Vec::new(), truncated: cut })
+                Ok(OpResult {
+                    summary: json!({"matched": total, "offset": offset, "files": rows}),
+                    outputs: Vec::new(),
+                    truncated: cut,
+                })
             }
             _ => Err(FmtError::Unsupported("query".into())),
         }
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let to = to.to_ascii_lowercase();
         match self.0 {
             Kind::Cert | Kind::Key | Kind::Pkcs7 => convert_bundle(ctx, path, &to, args),
@@ -680,13 +933,27 @@ impl Format for Crypto {
                 if !pkcs12::sniff(&t) {
                     return Err(bad("not a PKCS#12 PFX"));
                 }
-                let (_, certs) = pkcs12::walk(&t, args.get("password").and_then(Value::as_str), ctx.max_rows, ctx.deadline);
+                let (_, certs) = pkcs12::walk(
+                    &t,
+                    args.get("password").and_then(Value::as_str),
+                    ctx.max_rows,
+                    ctx.deadline,
+                );
                 if certs.is_empty() {
-                    return Err(FmtError::Unsupported("no certificates visible (encrypted safes need `password`)".into()));
+                    return Err(FmtError::Unsupported(
+                        "no certificates visible (encrypted safes need `password`)".into(),
+                    ));
                 }
-                let body: String = certs.iter().map(|c| pem::encode("CERTIFICATE", c)).collect();
+                let body: String = certs
+                    .iter()
+                    .map(|c| pem::encode("CERTIFICATE", c))
+                    .collect();
                 let out = write_text(ctx, path, "pem", body.as_bytes())?;
-                Ok(OpResult { summary: json!({"written": out.path.display().to_string(), "certificates": certs.len(), "private_keys": "never exported"}), outputs: vec![out], truncated: false })
+                Ok(OpResult {
+                    summary: json!({"written": out.path.display().to_string(), "certificates": certs.len(), "private_keys": "never exported"}),
+                    outputs: vec![out],
+                    truncated: false,
+                })
             }
             Kind::Provision if to == "plist" || to == "json" => {
                 let bytes = util::read_capped(path)?;
@@ -694,11 +961,16 @@ impl Format for Crypto {
                 let body = if to == "plist" {
                     p.plist
                 } else {
-                    let pl = plist::Value::from_reader(std::io::Cursor::new(&p.plist)).map_err(bad)?;
+                    let pl =
+                        plist::Value::from_reader(std::io::Cursor::new(&p.plist)).map_err(bad)?;
                     serde_json::to_vec_pretty(&pl).map_err(bad)?
                 };
                 let out = write_text(ctx, path, &to, &body)?;
-                Ok(OpResult { summary: json!({"written": out.path.display().to_string(), "bytes": body.len()}), outputs: vec![out], truncated: false })
+                Ok(OpResult {
+                    summary: json!({"written": out.path.display().to_string(), "bytes": body.len()}),
+                    outputs: vec![out],
+                    truncated: false,
+                })
             }
             Kind::Torrent if to == "csv" => {
                 let bytes = util::read_capped(path)?;
@@ -709,22 +981,36 @@ impl Format for Crypto {
                     s.push_str(&format!("\"{q}\",{l}\n"));
                 }
                 let out = write_text(ctx, path, "csv", s.as_bytes())?;
-                Ok(OpResult { summary: json!({"written": out.path.display().to_string(), "rows": t.files.len()}), outputs: vec![out], truncated: false })
+                Ok(OpResult {
+                    summary: json!({"written": out.path.display().to_string(), "rows": t.files.len()}),
+                    outputs: vec![out],
+                    truncated: false,
+                })
             }
-            _ => Err(FmtError::Unsupported(format!("convert to {to:?}; supported: {}", self.info().convert_to.join(", ")))),
+            _ => Err(FmtError::Unsupported(format!(
+                "convert to {to:?}; supported: {}",
+                self.info().convert_to.join(", ")
+            ))),
         }
     }
 }
 
 fn pgp_load(ctx: &Ctx, path: &Path, max_packets: usize) -> Result<(pgp::Parsed, bool), FmtError> {
     let bytes = util::read_capped(path)?;
-    let text = std::str::from_utf8(&bytes).ok().filter(|t| t.contains("-----BEGIN PGP "));
+    let text = std::str::from_utf8(&bytes)
+        .ok()
+        .filter(|t| t.contains("-----BEGIN PGP "));
     if let Some(text) = text {
         let blocks = pgp::dearmor(text);
         if blocks.is_empty() {
             return Err(bad("armour found but no block decoded"));
         }
-        let mut all = pgp::Parsed { packets: Vec::new(), keys: Vec::new(), kind: "OpenPGP data", truncated: false };
+        let mut all = pgp::Parsed {
+            packets: Vec::new(),
+            keys: Vec::new(),
+            kind: "OpenPGP data",
+            truncated: false,
+        };
         for (kind, bin) in blocks {
             if kind == "SIGNED MESSAGE" {
                 all.kind = "cleartext signed message";
@@ -741,7 +1027,9 @@ fn pgp_load(ctx: &Ctx, path: &Path, max_packets: usize) -> Result<(pgp::Parsed, 
         return Ok((all, true));
     }
     if !pgp::sniff_binary(&bytes) {
-        return Err(bad("not OpenPGP data (no armour and no valid first packet)"));
+        return Err(bad(
+            "not OpenPGP data (no armour and no valid first packet)",
+        ));
     }
     Ok((pgp::parse(&bytes, max_packets, ctx.deadline), false))
 }

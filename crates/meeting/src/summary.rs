@@ -347,7 +347,11 @@ async fn finish(store: &Store, m: &mut Manifest) -> Result<String, String> {
     // an Unfiled meeting, writes uid/title memory, updates session project, and
     // marks `project_source = "inferred"`.
     if m.project.is_none() && inference.is_some() {
-        let active: Vec<String> = active_projects().await.into_iter().map(|(n, _)| n).collect();
+        let active: Vec<String> = active_projects()
+            .await
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
         if let Some(project) = apply_inference(m, inference.as_ref(), &active) {
             if let Err(e) = crate::calendar::prebrief::remember(
                 store,
@@ -504,7 +508,9 @@ mod tests {
 
     #[tokio::test]
     async fn post_meeting_inference_only_files_on_high_confidence_active_project() {
-        let _gate_guard = crate::calendar::prebrief::PROJECT_GATE_TEST_LOCK.lock().await;
+        let _gate_guard = crate::calendar::prebrief::PROJECT_GATE_TEST_LOCK
+            .lock()
+            .await;
         tools::project_gate::set_archived_projects(Vec::<String>::new());
         let mut m = Manifest::new(
             crate::MeetingId::new(),
@@ -538,7 +544,8 @@ mod tests {
         );
 
         // Fenced trailing JSON block also parsed & stripped cleanly.
-        let fenced = "# Notes\nBody\n```json\n{\"project\": \"Beta\", \"confidence\": \"low\"}\n```";
+        let fenced =
+            "# Notes\nBody\n```json\n{\"project\": \"Beta\", \"confidence\": \"low\"}\n```";
         let (clean_fenced, inf_low) = parse_project_inference(fenced);
         assert_eq!(clean_fenced, "# Notes\nBody");
         assert_eq!(
@@ -552,7 +559,10 @@ mod tests {
         let active_names = vec!["Alpha".to_owned(), "Beta".to_owned()];
 
         // Low confidence leaves Unfiled.
-        assert_eq!(apply_inference(&mut m, inf_low.as_ref(), &active_names), None);
+        assert_eq!(
+            apply_inference(&mut m, inf_low.as_ref(), &active_names),
+            None
+        );
         assert_eq!(m.project, None);
         assert_eq!(m.project_source, None);
 
@@ -561,7 +571,10 @@ mod tests {
             project: None,
             confidence: InferenceConfidence::None,
         };
-        assert_eq!(apply_inference(&mut m, Some(&inf_none), &active_names), None);
+        assert_eq!(
+            apply_inference(&mut m, Some(&inf_none), &active_names),
+            None
+        );
         assert_eq!(m.project, None);
 
         // High confidence on unknown or archived project leaves Unfiled.
@@ -592,7 +605,10 @@ mod tests {
             project: Some("Beta".into()),
             confidence: InferenceConfidence::High,
         };
-        assert_eq!(apply_inference(&mut m, Some(&inf_beta), &active_names), None);
+        assert_eq!(
+            apply_inference(&mut m, Some(&inf_beta), &active_names),
+            None
+        );
         assert_eq!(m.project.as_deref(), Some("Alpha"));
     }
 
@@ -627,7 +643,9 @@ mod tests {
             }
         }
 
-        let _gate_guard = crate::calendar::prebrief::PROJECT_GATE_TEST_LOCK.lock().await;
+        let _gate_guard = crate::calendar::prebrief::PROJECT_GATE_TEST_LOCK
+            .lock()
+            .await;
         tools::project_gate::set_archived_projects(Vec::<String>::new());
 
         let asked_meeting = Arc::new(AtomicBool::new(false));

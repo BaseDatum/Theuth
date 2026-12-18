@@ -37,9 +37,17 @@ pub struct ChartSpec {
 impl ChartSpec {
     /// The chart's data as a table (header = categories).
     pub fn as_table(&self) -> Vec<Vec<String>> {
-        let mut rows = vec![std::iter::once(String::new()).chain(self.categories.iter().cloned()).collect()];
+        let mut rows = vec![
+            std::iter::once(String::new())
+                .chain(self.categories.iter().cloned())
+                .collect(),
+        ];
         for (name, vals) in &self.series {
-            rows.push(std::iter::once(name.clone()).chain(vals.iter().map(|v| v.to_string())).collect());
+            rows.push(
+                std::iter::once(name.clone())
+                    .chain(vals.iter().map(|v| v.to_string()))
+                    .collect(),
+            );
         }
         rows
     }
@@ -72,18 +80,32 @@ fn bullets(v: Option<&Value>, warn: &mut Vec<String>, at: &str) -> Vec<(u32, Str
                 }),
             })
             .collect(),
-        other => text_of(other).map(|t| t.lines().map(|l| (0, l.to_string())).collect()).unwrap_or_default(),
+        other => text_of(other)
+            .map(|t| t.lines().map(|l| (0, l.to_string())).collect())
+            .unwrap_or_default(),
     }
 }
 
 const SLIDE_KEYS: &[&str] = &[
-    "layout", "title", "subtitle", "bullets", "left", "right", "image", "table", "chart", "placeholders", "notes",
+    "layout",
+    "title",
+    "subtitle",
+    "bullets",
+    "left",
+    "right",
+    "image",
+    "table",
+    "chart",
+    "placeholders",
+    "notes",
 ];
 
 impl SlideSpec {
     /// Parse one slide object; unknown keys warn.
     pub fn parse(v: &Value, at: &str, warn: &mut Vec<String>) -> Result<Self, FmtError> {
-        let o = v.as_object().ok_or_else(|| FmtError::Args(format!("{at} must be an object")))?;
+        let o = v
+            .as_object()
+            .ok_or_else(|| FmtError::Args(format!("{at} must be an object")))?;
         for k in o.keys() {
             if !SLIDE_KEYS.contains(&k.as_str()) {
                 warn.push(format!("{at}: unknown key `{k}` ignored"));
@@ -95,18 +117,28 @@ impl SlideSpec {
             Some(Value::Array(rows)) => Some(
                 rows.iter()
                     .map(|r| match r {
-                        Value::Array(c) => Ok(c.iter().map(|x| text_of(x).unwrap_or_default()).collect()),
-                        _ => Err(FmtError::Args(format!("{at}.table must be an array of rows (arrays)"))),
+                        Value::Array(c) => {
+                            Ok(c.iter().map(|x| text_of(x).unwrap_or_default()).collect())
+                        }
+                        _ => Err(FmtError::Args(format!(
+                            "{at}.table must be an array of rows (arrays)"
+                        ))),
                     })
                     .collect::<Result<Vec<Vec<String>>, _>>()?,
             ),
-            Some(_) => return Err(FmtError::Args(format!("{at}.table must be an array of rows"))),
+            Some(_) => {
+                return Err(FmtError::Args(format!(
+                    "{at}.table must be an array of rows"
+                )));
+            }
         };
         let chart = match o.get("chart") {
             None | Some(Value::Null) => None,
             Some(Value::Object(c)) => {
-                let categories =
-                    c.get("categories").and_then(Value::as_array).map(|a| a.iter().filter_map(text_of).collect());
+                let categories = c
+                    .get("categories")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(text_of).collect());
                 let series = c
                     .get("series")
                     .and_then(Value::as_array)
@@ -114,8 +146,10 @@ impl SlideSpec {
                         a.iter()
                             .enumerate()
                             .map(|(i, s)| {
-                                let name =
-                                    s.get("name").and_then(text_of).unwrap_or_else(|| format!("Series {}", i + 1));
+                                let name = s
+                                    .get("name")
+                                    .and_then(text_of)
+                                    .unwrap_or_else(|| format!("Series {}", i + 1));
                                 let vals = s
                                     .get("values")
                                     .and_then(Value::as_array)
@@ -127,10 +161,16 @@ impl SlideSpec {
                     })
                     .unwrap_or_default();
                 if series.is_empty() {
-                    return Err(FmtError::Args(format!("{at}.chart needs `series`: [{{name, values}}]")));
+                    return Err(FmtError::Args(format!(
+                        "{at}.chart needs `series`: [{{name, values}}]"
+                    )));
                 }
                 Some(ChartSpec {
-                    kind: c.get("type").and_then(Value::as_str).unwrap_or("column").to_string(),
+                    kind: c
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("column")
+                        .to_string(),
                     title: c.get("title").and_then(text_of),
                     categories: categories.unwrap_or_default(),
                     series,
@@ -139,9 +179,16 @@ impl SlideSpec {
             Some(_) => return Err(FmtError::Args(format!("{at}.chart must be an object"))),
         };
         let placeholders = match o.get("placeholders") {
-            Some(Value::Object(m)) => m.iter().map(|(k, v)| (k.clone(), bullets(Some(v), warn, at))).collect(),
+            Some(Value::Object(m)) => m
+                .iter()
+                .map(|(k, v)| (k.clone(), bullets(Some(v), warn, at)))
+                .collect(),
             Some(Value::Null) | None => Vec::new(),
-            Some(_) => return Err(FmtError::Args(format!("{at}.placeholders must be an object"))),
+            Some(_) => {
+                return Err(FmtError::Args(format!(
+                    "{at}.placeholders must be an object"
+                )));
+            }
         };
         let mut spec = SlideSpec {
             layout: s("layout").unwrap_or_default(),
@@ -193,23 +240,39 @@ pub fn layouts(pkg: &mut Pkg) -> Vec<Layout> {
     let mut names: Vec<String> = pkg
         .part_names()
         .into_iter()
-        .filter(|n| n.starts_with("ppt/slideLayouts/") && n.ends_with(".xml") && !n.contains("/_rels/"))
+        .filter(|n| {
+            n.starts_with("ppt/slideLayouts/") && n.ends_with(".xml") && !n.contains("/_rels/")
+        })
         .collect();
     names.sort_by_key(|n| {
-        n.trim_start_matches("ppt/slideLayouts/slideLayout").trim_end_matches(".xml").parse::<u32>().unwrap_or(u32::MAX)
+        n.trim_start_matches("ppt/slideLayouts/slideLayout")
+            .trim_end_matches(".xml")
+            .parse::<u32>()
+            .unwrap_or(u32::MAX)
     });
     names
         .into_iter()
         .filter_map(|part| {
             let xml = pkg.try_str(&part)?;
-            let typ = pkg::elements(&xml, "sldLayout").first().and_then(|t| pkg::attr(t, "type")).unwrap_or("cust");
-            Some(Layout { name: read::layout_name(&xml).unwrap_or_default(), typ: typ.to_string(), part })
+            let typ = pkg::elements(&xml, "sldLayout")
+                .first()
+                .and_then(|t| pkg::attr(t, "type"))
+                .unwrap_or("cust");
+            Some(Layout {
+                name: read::layout_name(&xml).unwrap_or_default(),
+                typ: typ.to_string(),
+                part,
+            })
         })
         .collect()
 }
 
 /// Pick a layout by built-in kind or by name.
-pub fn pick_layout<'a>(all: &'a [Layout], want: &str, warn: &mut Vec<String>) -> Result<&'a Layout, FmtError> {
+pub fn pick_layout<'a>(
+    all: &'a [Layout],
+    want: &str,
+    warn: &mut Vec<String>,
+) -> Result<&'a Layout, FmtError> {
     if all.is_empty() {
         return Err(FmtError::Parse("the deck has no slide layouts".into()));
     }
@@ -222,7 +285,9 @@ pub fn pick_layout<'a>(all: &'a [Layout], want: &str, warn: &mut Vec<String>) ->
         "bullets" | "content" => (&["obj", "tx"], &["title and content"]),
         "two_column" => (&["twoObj", "twoTxTwoObj"], &["two content", "comparison"]),
         "section" => (&["secHead"], &["section header"]),
-        "image" | "table" | "chart" | "title_only" => (&["titleOnly", "obj"], &["title only", "title and content"]),
+        "image" | "table" | "chart" | "title_only" => {
+            (&["titleOnly", "obj"], &["title only", "title and content"])
+        }
         "blank" => (&["blank"], &["blank"]),
         _ => (&[], &[]),
     };
@@ -240,7 +305,10 @@ pub fn pick_layout<'a>(all: &'a [Layout], want: &str, warn: &mut Vec<String>) ->
     warn.push(format!(
         "layout `{want}` not found; used `{}` (layouts: {})",
         fallback.name,
-        all.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join(", ")
+        all.iter()
+            .map(|l| l.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     ));
     Ok(fallback)
 }
@@ -258,19 +326,32 @@ fn layout_placeholders(xml: &str) -> Vec<Ph> {
     let mut i = 0;
     while let Some(off) = xml[i..].find("<p:sp>").or_else(|| xml[i..].find("<p:sp ")) {
         let s = i + off;
-        let Some(e) = xml[s..].find("</p:sp>").map(|e| e + s + 7) else { break };
+        let Some(e) = xml[s..].find("</p:sp>").map(|e| e + s + 7) else {
+            break;
+        };
         let sp = &xml[s..e];
         i = e;
-        let Some(tag) = pkg::elements(sp, "ph").into_iter().next() else { continue };
+        let Some(tag) = pkg::elements(sp, "ph").into_iter().next() else {
+            continue;
+        };
         let typ = pkg::attr(tag, "type").unwrap_or("obj").to_string();
         if matches!(typ.as_str(), "dt" | "ftr" | "sldNum" | "hdr") {
             continue;
         }
-        let name = pkg::elements(sp, "cNvPr").first().and_then(|t| pkg::attr(t, "name")).unwrap_or("").to_string();
+        let name = pkg::elements(sp, "cNvPr")
+            .first()
+            .and_then(|t| pkg::attr(t, "name"))
+            .unwrap_or("")
+            .to_string();
         // Normalise the tag to an empty element.
         let mut t = tag.trim_end_matches('>').trim_end_matches('/').to_string();
         t.push_str("/>");
-        out.push(Ph { idx: pkg::attr(tag, "idx").map(str::to_string), typ, name: pkg::xml_unescape(&name), tag: t });
+        out.push(Ph {
+            idx: pkg::attr(tag, "idx").map(str::to_string),
+            typ,
+            name: pkg::xml_unescape(&name),
+            tag: t,
+        });
     }
     out
 }
@@ -372,7 +453,12 @@ fn table_xml(id: u32, rows: &[Vec<String>], x: u64, y: u64, cx: u64) -> String {
 }
 
 /// Add a slide built from a layout of `pkg` at 1-based position `at` (None = end). Returns the slide part.
-pub fn add_slide(pkg: &mut Pkg, spec: &SlideSpec, at: Option<usize>, warn: &mut Vec<String>) -> Result<String, FmtError> {
+pub fn add_slide(
+    pkg: &mut Pkg,
+    spec: &SlideSpec,
+    at: Option<usize>,
+    warn: &mut Vec<String>,
+) -> Result<String, FmtError> {
     let all = layouts(pkg);
     let layout = pick_layout(&all, &spec.layout, warn)?.clone();
     let lxml = pkg.read_str(&layout.part)?;
@@ -391,7 +477,10 @@ pub fn add_slide(pkg: &mut Pkg, spec: &SlideSpec, at: Option<usize>, warn: &mut 
     if let Some(t) = &spec.title {
         match phs.iter().position(is_title) {
             Some(i) => values[i] = Some(vec![(0, t.clone())]),
-            None => warn.push(format!("layout `{}` has no title placeholder; title skipped", layout.name)),
+            None => warn.push(format!(
+                "layout `{}` has no title placeholder; title skipped",
+                layout.name
+            )),
         }
     }
     let mut next_body = 0usize;
@@ -403,7 +492,10 @@ pub fn add_slide(pkg: &mut Pkg, spec: &SlideSpec, at: Option<usize>, warn: &mut 
         });
         match slot {
             Some(i) => values[i] = Some(vec![(0, sub.clone())]),
-            None => warn.push(format!("layout `{}` has no subtitle placeholder; subtitle skipped", layout.name)),
+            None => warn.push(format!(
+                "layout `{}` has no subtitle placeholder; subtitle skipped",
+                layout.name
+            )),
         }
     }
     for list in [&spec.bullets, &spec.left, &spec.right] {
@@ -412,7 +504,10 @@ pub fn add_slide(pkg: &mut Pkg, spec: &SlideSpec, at: Option<usize>, warn: &mut 
         }
         match body_slots.get(next_body) {
             Some(&i) => values[i] = Some(list.clone()),
-            None => warn.push(format!("layout `{}` has no free body placeholder; text skipped", layout.name)),
+            None => warn.push(format!(
+                "layout `{}` has no free body placeholder; text skipped",
+                layout.name
+            )),
         }
         next_body += 1;
     }
@@ -435,7 +530,10 @@ pub fn add_slide(pkg: &mut Pkg, spec: &SlideSpec, at: Option<usize>, warn: &mut 
             None => warn.push(format!(
                 "placeholder `{key}` not in layout `{}` (placeholders: {})",
                 layout.name,
-                phs.iter().map(|p| format!("{}[{}]", p.name, p.typ)).collect::<Vec<_>>().join(", ")
+                phs.iter()
+                    .map(|p| format!("{}[{}]", p.name, p.typ))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )),
         }
     }
@@ -477,7 +575,10 @@ pub fn add_slide(pkg: &mut Pkg, spec: &SlideSpec, at: Option<usize>, warn: &mut 
                     ));
                     id += 1;
                 }
-                None => warn.push(format!("image {} is not PNG/JPEG/GIF; skipped", path.display())),
+                None => warn.push(format!(
+                    "image {} is not PNG/JPEG/GIF; skipped",
+                    path.display()
+                )),
             },
             Err(e) => warn.push(format!("image {}: {e}; skipped", path.display())),
         }
@@ -497,11 +598,17 @@ pub fn add_slide(pkg: &mut Pkg, spec: &SlideSpec, at: Option<usize>, warn: &mut 
     pkg.write(&part, xml);
 
     // Register in presentation.xml.
-    let rid = pkg.add_rel("ppt/presentation.xml", pkg::REL_SLIDE, &pkg::relative("ppt/presentation.xml", &part));
+    let rid = pkg.add_rel(
+        "ppt/presentation.xml",
+        pkg::REL_SLIDE,
+        &pkg::relative("ppt/presentation.xml", &part),
+    );
     let list = pkg.slides()?;
     let next_id = list.iter().map(|s| s.0).max().unwrap_or(255).max(255) + 1;
     let mut entries: Vec<(u32, String)> = list.into_iter().map(|(i, r, _)| (i, r)).collect();
-    let pos = at.map(|a| a.saturating_sub(1).min(entries.len())).unwrap_or(entries.len());
+    let pos = at
+        .map(|a| a.saturating_sub(1).min(entries.len()))
+        .unwrap_or(entries.len());
     entries.insert(pos, (next_id, rid));
     pkg.set_slide_list(&entries)?;
     pkg.normalize_presentation_rels()?;
@@ -513,19 +620,31 @@ pub fn add_slide(pkg: &mut Pkg, spec: &SlideSpec, at: Option<usize>, warn: &mut 
 }
 
 /// Set (or create) the speaker notes of a slide part.
-pub fn set_notes(pkg: &mut Pkg, slide: &str, text: &str, warn: &mut Vec<String>) -> Result<(), FmtError> {
+pub fn set_notes(
+    pkg: &mut Pkg,
+    slide: &str,
+    text: &str,
+    warn: &mut Vec<String>,
+) -> Result<(), FmtError> {
     let items: Vec<(u32, String)> = text.lines().map(|l| (0, l.to_string())).collect();
-    let body = format!("<p:txBody><a:bodyPr/><a:lstStyle/>{}</p:txBody>", paras_xml(&items));
+    let body = format!(
+        "<p:txBody><a:bodyPr/><a:lstStyle/>{}</p:txBody>",
+        paras_xml(&items)
+    );
     if let Some(np) = pkg.rel_target(slide, pkg::REL_NOTES).filter(|n| pkg.has(n)) {
         let xml = pkg.read_str(&np)?;
         // The body placeholder's shape.
         let mut i = 0;
         while let Some(off) = xml[i..].find("<p:sp>").or_else(|| xml[i..].find("<p:sp ")) {
             let s = i + off;
-            let Some(e) = xml[s..].find("</p:sp>").map(|e| e + s) else { break };
+            let Some(e) = xml[s..].find("</p:sp>").map(|e| e + s) else {
+                break;
+            };
             let sp = &xml[s..e];
             i = e + 7;
-            let is_body = pkg::elements(sp, "ph").first().is_some_and(|t| pkg::attr(t, "type") == Some("body"));
+            let is_body = pkg::elements(sp, "ph")
+                .first()
+                .is_some_and(|t| pkg::attr(t, "type") == Some("body"));
             if !is_body {
                 continue;
             }
@@ -536,7 +655,9 @@ pub fn set_notes(pkg: &mut Pkg, slide: &str, text: &str, warn: &mut Vec<String>)
             pkg.write(&np, format!("{}{}{}", &xml[..s], new_sp, &xml[e..]));
             return Ok(());
         }
-        warn.push(format!("notes of {slide} have no body placeholder; notes not set"));
+        warn.push(format!(
+            "notes of {slide} have no body placeholder; notes not set"
+        ));
         return Ok(());
     }
     let Some(master) = pkg.rel_target("ppt/presentation.xml", pkg::REL_NOTES_MASTER) else {
@@ -559,11 +680,18 @@ pub fn set_notes(pkg: &mut Pkg, slide: &str, text: &str, warn: &mut Vec<String>)
 pub fn remove_slide(pkg: &mut Pkg, index: usize) -> Result<String, FmtError> {
     let list = pkg.slides()?;
     if index == 0 || index > list.len() {
-        return Err(FmtError::Args(format!("slide {index} does not exist (the deck has {})", list.len())));
+        return Err(FmtError::Args(format!(
+            "slide {index} does not exist (the deck has {})",
+            list.len()
+        )));
     }
     let (_, rid, part) = list[index - 1].clone();
-    let entries: Vec<(u32, String)> =
-        list.iter().enumerate().filter(|(i, _)| *i != index - 1).map(|(_, (i, r, _))| (*i, r.clone())).collect();
+    let entries: Vec<(u32, String)> = list
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != index - 1)
+        .map(|(_, (i, r, _))| (*i, r.clone()))
+        .collect();
     pkg.set_slide_list(&entries)?;
     pkg.remove_rel("ppt/presentation.xml", &rid);
     if let Some(np) = pkg.rel_target(&part, pkg::REL_NOTES) {
@@ -583,7 +711,9 @@ pub fn move_slide(pkg: &mut Pkg, from: usize, to: usize) -> Result<(), FmtError>
     let list = pkg.slides()?;
     let n = list.len();
     if from == 0 || from > n || to == 0 || to > n {
-        return Err(FmtError::Args(format!("move_slide {from} → {to}: the deck has {n} slides")));
+        return Err(FmtError::Args(format!(
+            "move_slide {from} → {to}: the deck has {n} slides"
+        )));
     }
     let mut entries: Vec<(u32, String)> = list.into_iter().map(|(i, r, _)| (i, r)).collect();
     let e = entries.remove(from - 1);
@@ -592,7 +722,13 @@ pub fn move_slide(pkg: &mut Pkg, from: usize, to: usize) -> Result<(), FmtError>
 }
 
 /// Apply `replace` to every slide and notes slide; returns the count.
-pub fn replace_all(pkg: &mut Pkg, find: &str, rep: &str, all: bool, match_case: bool) -> Result<usize, FmtError> {
+pub fn replace_all(
+    pkg: &mut Pkg,
+    find: &str,
+    rep: &str,
+    all: bool,
+    match_case: bool,
+) -> Result<usize, FmtError> {
     let mut total = 0;
     for (_, _, part) in pkg.slides()? {
         let mut parts = vec![part.clone()];

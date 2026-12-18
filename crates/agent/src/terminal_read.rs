@@ -308,19 +308,11 @@ pub(crate) async fn execute(
                 command_seq,
                 grep: grep.clone(),
             };
-            let mut page = match fetch_page(
-                backend,
-                fetcher,
-                data_dir,
-                &rec,
-                &page_req,
-                from_remote,
-            )
-            .await
-            {
-                Ok(p) => p,
-                Err(msg) => return Ok(ToolOutput::err(msg)),
-            };
+            let mut page =
+                match fetch_page(backend, fetcher, data_dir, &rec, &page_req, from_remote).await {
+                    Ok(p) => p,
+                    Err(msg) => return Ok(ToolOutput::err(msg)),
+                };
             // If a `#L<line>` anchor was given in plain mode with no explicit offset/command_seq,
             // slice from that 1-based line within the returned plain page when possible.
             if args.mode == TerminalReadMode::Plain
@@ -364,7 +356,13 @@ pub(crate) async fn execute(
                     Ok(p) => p,
                     Err(msg) => return Ok(ToolOutput::err(msg)),
                 };
-                build_page_result(&rec, TerminalReadMode::Commands, from_remote, page, Some(matched))
+                build_page_result(
+                    &rec,
+                    TerminalReadMode::Commands,
+                    from_remote,
+                    page,
+                    Some(matched),
+                )
             } else if rec.has_shell_integration || !commands.is_empty() {
                 TerminalReadResult {
                     id: rec.id.clone(),
@@ -546,7 +544,9 @@ async fn fetch_page(
                         page_req.grep.as_deref(),
                         rec.raw_truncated_bytes,
                     );
-                    p.notice = Some(format!("local transcript unavailable ({msg}); showing summary"));
+                    p.notice = Some(format!(
+                        "local transcript unavailable ({msg}); showing summary"
+                    ));
                     Ok(p)
                 } else {
                     Err(msg)
@@ -583,7 +583,13 @@ async fn fetch_events(
         }
     } else {
         match backend
-            .terminal_read_events(data_dir, &rec.id, after_index, limit, VisibilityScope::Agent)
+            .terminal_read_events(
+                data_dir,
+                &rec.id,
+                after_index,
+                limit,
+                VisibilityScope::Agent,
+            )
             .await
         {
             Ok((events, next_index, eof)) => Ok((events, next_index, eof, false)),
@@ -662,11 +668,7 @@ pub fn render_result(res: &TerminalReadResult) -> String {
         let _ = writeln!(s, "notice: {notice}");
     }
     if res.truncated_middle_bytes > 0 {
-        let _ = writeln!(
-            s,
-            "truncated_middle_bytes: {}",
-            res.truncated_middle_bytes
-        );
+        let _ = writeln!(s, "truncated_middle_bytes: {}", res.truncated_middle_bytes);
     }
     if let Some(cmds) = &res.commands
         && !cmds.is_empty()
@@ -975,7 +977,11 @@ mod tests {
             parsed.text.as_deref(),
             Some("error: failed test\nline four\n")
         );
-        assert!(cmd2_out.content.contains(&format!("theuth://terminals/{ID_AGENT}")));
+        assert!(
+            cmd2_out
+                .content
+                .contains(&format!("theuth://terminals/{ID_AGENT}"))
+        );
 
         // Resolve via session job id (`j3`) with grep regex.
         let grep_out = execute(
@@ -1134,7 +1140,8 @@ mod tests {
                 _: Option<u64>,
                 _: Option<u32>,
                 _: bool,
-            ) -> Result<crate::rpc_terminals::TerminalHistoryEventsResp, RemoteFetchError> {
+            ) -> Result<crate::rpc_terminals::TerminalHistoryEventsResp, RemoteFetchError>
+            {
                 Err(RemoteFetchError::Remote("terminal not found".into()))
             }
 

@@ -148,9 +148,7 @@ impl RunLoopWorker {
                 let _ = reply_tx.send(f());
             }))
             .map_err(|_| {
-                VDisplayError::Unavailable(
-                    "winstream-vdisplay-rl worker channel closed".to_owned(),
-                )
+                VDisplayError::Unavailable("winstream-vdisplay-rl worker channel closed".to_owned())
             })?;
         reply_rx.recv().map_err(|_| {
             VDisplayError::Unavailable(
@@ -207,11 +205,7 @@ impl SerialQueue {
     fn new(label: &CStr) -> Option<Self> {
         // SAFETY: `label` is a valid NUL-terminated C string; null attr = serial queue.
         let ptr = unsafe { dispatch_queue_create(label.as_ptr(), ptr::null()) };
-        if ptr.is_null() {
-            None
-        } else {
-            Some(Self(ptr))
-        }
+        if ptr.is_null() { None } else { Some(Self(ptr)) }
     }
 
     fn as_ptr(&self) -> *mut c_void {
@@ -242,17 +236,12 @@ impl SendObj {
     }
 
     fn as_ref(&self) -> &AnyObject {
-        self.0
-            .as_deref()
-            .expect("SendObj accessed after drop")
+        self.0.as_deref().expect("SendObj accessed after drop")
     }
 
     fn clone_retained(&self) -> Self {
         Self(Some(
-            self.0
-                .as_ref()
-                .expect("SendObj cloned after drop")
-                .clone(),
+            self.0.as_ref().expect("SendObj cloned after drop").clone(),
         ))
     }
 }
@@ -444,7 +433,10 @@ impl VirtualDisplay {
     /// `CGDirectDisplayID` of this virtual display.
     #[must_use]
     pub fn display_id(&self) -> CGDirectDisplayID {
-        self.info.lock().unwrap_or_else(|e| e.into_inner()).display_id
+        self.info
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .display_id
     }
 
     /// Dynamically expand the virtual display via `applySettings:` if a window resize
@@ -486,7 +478,8 @@ impl VirtualDisplay {
         }
 
         // Re-verify diagonal placement & main display invariant after mode switch.
-        let (diag_x, diag_y) = compute_diagonal_origin_excluding(self.orig_main_display, cur.display_id);
+        let (diag_x, diag_y) =
+            compute_diagonal_origin_excluding(self.orig_main_display, cur.display_id);
         let _ = configure_diagonal_and_keep_main(
             cur.display_id,
             self.orig_main_display,
@@ -579,8 +572,9 @@ fn check_selector(obj: &AnyObject, selector: Sel, name: &str) -> Result<(), VDis
 fn create_on_thread(
     queue_ptr: usize,
 ) -> Result<(SendObj, CGDirectDisplayID, u32, u32, bool), VDisplayError> {
-    let desc_cls = AnyClass::get(c"CGVirtualDisplayDescriptor")
-        .ok_or_else(|| VDisplayError::Unavailable("missing CGVirtualDisplayDescriptor".to_owned()))?;
+    let desc_cls = AnyClass::get(c"CGVirtualDisplayDescriptor").ok_or_else(|| {
+        VDisplayError::Unavailable("missing CGVirtualDisplayDescriptor".to_owned())
+    })?;
     let disp_cls = AnyClass::get(c"CGVirtualDisplay")
         .ok_or_else(|| VDisplayError::Unavailable("missing CGVirtualDisplay".to_owned()))?;
 
@@ -693,7 +687,9 @@ fn create_on_thread(
         };
 
         let Some(disp) = disp else {
-            last_err = format!("CGVirtualDisplay initWithDescriptor returned nil for {max_px_w}x{max_px_h}");
+            last_err = format!(
+                "CGVirtualDisplay initWithDescriptor returned nil for {max_px_w}x{max_px_h}"
+            );
             continue;
         };
 
@@ -824,7 +820,10 @@ fn apply_display_settings(
 /// Never fails stream creation if the private class or selector is absent.
 fn probe_mirroring_manager_extend(display_id: CGDirectDisplayID) {
     let Some(cls) = AnyClass::get(c"SLWindowMirroringManager") else {
-        tracing::debug!(display_id, "SLWindowMirroringManager not loaded; skipping probe");
+        tracing::debug!(
+            display_id,
+            "SLWindowMirroringManager not loaded; skipping probe"
+        );
         return;
     };
     // SAFETY: Probing `respondsToSelector:` before invoking any private selector.
@@ -1019,7 +1018,10 @@ mod tests {
         let main = CGMainDisplayID();
         if main != 0 {
             let (x, y) = compute_diagonal_origin(main);
-            assert!(x > 0 && y > 0, "expected positive diagonal origin, got ({x}, {y})");
+            assert!(
+                x > 0 && y > 0,
+                "expected positive diagonal origin, got ({x}, {y})"
+            );
         }
     }
 
@@ -1062,8 +1064,9 @@ mod tests {
                     height: 1080u32,
                     refreshRate: 60.0f64
                 ];
-                let mode: Retained<AnyObject> = Retained::from_raw(init_mode)
-                    .expect("CGVirtualDisplayMode initWithWidth:height:refreshRate: should succeed");
+                let mode: Retained<AnyObject> = Retained::from_raw(init_mode).expect(
+                    "CGVirtualDisplayMode initWithWidth:height:refreshRate: should succeed",
+                );
                 let w: u32 = msg_send![&*mode, width];
                 let h: u32 = msg_send![&*mode, height];
                 assert_eq!((w, h), (1920, 1080));
@@ -1210,7 +1213,11 @@ mod tests {
         let info = vdisp.info();
         assert_ne!(info.display_id, 0);
         assert_ne!(info.display_id, orig_main);
-        assert_eq!(CGMainDisplayID(), orig_main, "main display must be preserved");
+        assert_eq!(
+            CGMainDisplayID(),
+            orig_main,
+            "main display must be preserved"
+        );
         assert!(info.origin_x >= 1.0 && info.origin_y >= 1.0);
         assert!(info.logical_w >= 1000.0 && info.logical_h >= 600.0);
         assert!(

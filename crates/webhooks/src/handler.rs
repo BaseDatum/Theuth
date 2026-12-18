@@ -311,10 +311,9 @@ impl WebhookHandler {
             body: &body_bytes,
         };
         match self.service.store().record_or_dedupe(&new_ev).await {
-            Ok(InsertOutcome::Duplicate) => json_response(
-                StatusCode::OK,
-                serde_json::json!({ "duplicate": true }),
-            ),
+            Ok(InsertOutcome::Duplicate) => {
+                json_response(StatusCode::OK, serde_json::json!({ "duplicate": true }))
+            }
             Ok(InsertOutcome::Inserted) => {
                 let _ = self
                     .service
@@ -353,10 +352,7 @@ impl WebhookHandler {
                     }
                 });
 
-                json_response(
-                    StatusCode::ACCEPTED,
-                    serde_json::json!({ "id": event_id }),
-                )
+                json_response(StatusCode::ACCEPTED, serde_json::json!({ "id": event_id }))
             }
             Err(e) => {
                 tracing::error!(endpoint = %endpoint.name, error = %e, "webhooks: store insert failed");

@@ -24,7 +24,16 @@ pub fn esc(s: &str) -> String {
 
 /// Rough text width in px for a sans font.
 pub fn text_w(s: &str, size: f32) -> f32 {
-    s.chars().map(|c| if c.is_uppercase() || c == 'm' || c == 'w' { 0.68 } else { 0.55 }).sum::<f32>() * size
+    s.chars()
+        .map(|c| {
+            if c.is_uppercase() || c == 'm' || c == 'w' {
+                0.68
+            } else {
+                0.55
+            }
+        })
+        .sum::<f32>()
+        * size
 }
 
 pub fn fit(s: &str, max_chars: usize) -> String {
@@ -40,19 +49,23 @@ pub fn fit(s: &str, max_chars: usize) -> String {
 /// Stable pastel colour per kind.
 pub fn kind_color(kind: &str) -> &'static str {
     const P: [&str; 12] = [
-        "#dbeafe", "#dcfce7", "#fef3c7", "#fce7f3", "#ede9fe", "#ccfbf1", "#ffedd5", "#e0e7ff", "#f3f4f6", "#fae8ff",
-        "#ecfccb", "#cffafe",
+        "#dbeafe", "#dcfce7", "#fef3c7", "#fce7f3", "#ede9fe", "#ccfbf1", "#ffedd5", "#e0e7ff",
+        "#f3f4f6", "#fae8ff", "#ecfccb", "#cffafe",
     ];
     let k = kind.to_lowercase();
     if k.contains("requirement") || k.contains("spec-object") {
         return "#fee2e2";
     }
-    let h = k.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
+    let h = k
+        .bytes()
+        .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
     P[(h % P.len() as u32) as usize]
 }
 
 pub fn edge_color(kind: &str) -> &'static str {
-    const P: [&str; 8] = ["#2563eb", "#16a34a", "#d97706", "#db2777", "#7c3aed", "#0d9488", "#dc2626", "#4b5563"];
+    const P: [&str; 8] = [
+        "#2563eb", "#16a34a", "#d97706", "#db2777", "#7c3aed", "#0d9488", "#dc2626", "#4b5563",
+    ];
     let k = kind.to_lowercase();
     if k.contains("satisf") {
         return "#16a34a";
@@ -63,7 +76,9 @@ pub fn edge_color(kind: &str) -> &'static str {
     if k.contains("alloc") {
         return "#d97706";
     }
-    let h = k.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
+    let h = k
+        .bytes()
+        .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
     P[(h % P.len() as u32) as usize]
 }
 
@@ -124,19 +139,27 @@ pub fn tree_svg(m: &Model, o: &TreeOpts) -> (String, usize) {
     }
     let row_h = 26.0f32;
     let indent = 20.0f32;
-    let per_col = 48usize.max((rows.len() as f32 / 4.0).ceil() as usize).min(70);
+    let per_col = 48usize
+        .max((rows.len() as f32 / 4.0).ceil() as usize)
+        .min(70);
     let ncols = rows.len().div_ceil(per_col).max(1);
     // Column widths from content.
     let mut col_w = vec![200.0f32; ncols];
     for (k, &(i, d)) in rows.iter().enumerate() {
         let e = &m.elements[i];
-        let w = 16.0 + d as f32 * indent + text_w(&fit(&e.kind, 28), 10.0) + 14.0 + text_w(&fit(&e.name, 48), 13.0) + 24.0;
+        let w = 16.0
+            + d as f32 * indent
+            + text_w(&fit(&e.kind, 28), 10.0)
+            + 14.0
+            + text_w(&fit(&e.name, 48), 13.0)
+            + 24.0;
         let c = k / per_col;
         col_w[c] = col_w[c].max(w);
     }
     let top = 56.0;
     let width = col_w.iter().sum::<f32>() + 24.0 * ncols as f32 + 24.0;
-    let height = top + per_col.min(rows.len()).max(1) as f32 * row_h + if hidden > 0 { 40.0 } else { 20.0 };
+    let height =
+        top + per_col.min(rows.len()).max(1) as f32 * row_h + if hidden > 0 { 40.0 } else { 20.0 };
     let mut s = header(width, height);
     let _ = writeln!(
         s,
@@ -147,7 +170,13 @@ pub fn tree_svg(m: &Model, o: &TreeOpts) -> (String, usize) {
     let mut pos: HashMap<usize, (f32, f32, usize)> = HashMap::new(); // elem -> (x, y, col)
     for (c, cw) in col_w.iter().enumerate() {
         if c > 0 {
-            let _ = writeln!(s, "<line x1=\"{:.1}\" y1=\"{top}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#e5e7eb\"/>", x0 - 12.0, x0 - 12.0, height - 10.0);
+            let _ = writeln!(
+                s,
+                "<line x1=\"{:.1}\" y1=\"{top}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#e5e7eb\"/>",
+                x0 - 12.0,
+                x0 - 12.0,
+                height - 10.0
+            );
         }
         for (k, &(i, d)) in rows.iter().enumerate().skip(c * per_col).take(per_col) {
             let y = top + (k - c * per_col) as f32 * row_h;
@@ -171,8 +200,16 @@ pub fn tree_svg(m: &Model, o: &TreeOpts) -> (String, usize) {
             }
             let kind = fit(&e.kind, 28);
             let kw = text_w(&kind, 10.0) + 10.0;
-            let fill = o.highlight.get(&i).copied().unwrap_or_else(|| kind_color(&e.kind));
-            let stroke = if o.highlight.contains_key(&i) { "#111827" } else { "#cbd5e1" };
+            let fill = o
+                .highlight
+                .get(&i)
+                .copied()
+                .unwrap_or_else(|| kind_color(&e.kind));
+            let stroke = if o.highlight.contains_key(&i) {
+                "#111827"
+            } else {
+                "#cbd5e1"
+            };
             let _ = writeln!(
                 s,
                 "<rect x=\"{x:.1}\" y=\"{:.1}\" width=\"{kw:.1}\" height=\"18\" rx=\"4\" fill=\"{fill}\" stroke=\"{stroke}\"/><text x=\"{:.1}\" y=\"{:.1}\" font-size=\"10\" fill=\"#374151\">{}</text>",
@@ -181,7 +218,11 @@ pub fn tree_svg(m: &Model, o: &TreeOpts) -> (String, usize) {
                 y + 15.0,
                 esc(&kind)
             );
-            let name = if e.name.is_empty() { fit(&e.id, 48) } else { fit(&e.name, 48) };
+            let name = if e.name.is_empty() {
+                fit(&e.id, 48)
+            } else {
+                fit(&e.name, 48)
+            };
             let more = if d >= o.max_depth && !e.children.is_empty() {
                 format!("  (+{})", e.children.len())
             } else {
@@ -241,7 +282,9 @@ pub fn block_svg(m: &Model, owner: usize, blocks: &[usize], title: &str) -> (Str
     }
     let mut edges: Vec<E> = Vec::new();
     for l in &m.links {
-        let (Some((a, va)), Some((b, vb))) = (lift(l.a.block), lift(l.b.block)) else { continue };
+        let (Some((a, va)), Some((b, vb))) = (lift(l.a.block), lift(l.b.block)) else {
+            continue;
+        };
         if a == b {
             continue;
         }
@@ -249,9 +292,20 @@ pub fn block_svg(m: &Model, owner: usize, blocks: &[usize], title: &str) -> (Str
             if let Some(p) = p {
                 v.push(p.clone());
             }
-            if v.is_empty() { None } else { Some(v.join(".")) }
+            if v.is_empty() {
+                None
+            } else {
+                Some(v.join("."))
+            }
         };
-        edges.push(E { a, b, pa: join(va, &l.a.port), pb: join(vb, &l.b.port), kind: l.kind.clone(), label: l.label.clone() });
+        edges.push(E {
+            a,
+            b,
+            pa: join(va, &l.a.port),
+            pb: join(vb, &l.b.port),
+            kind: l.kind.clone(),
+            label: l.label.clone(),
+        });
     }
     // Order blocks: BFS over connectivity from the most connected block, isolated blocks last.
     let mut deg: HashMap<usize, usize> = HashMap::new();
@@ -284,7 +338,11 @@ pub fn block_svg(m: &Model, owner: usize, blocks: &[usize], title: &str) -> (Str
     }
     let n = order.len().max(1);
     let cols = ((n as f32 * 1.6).sqrt().ceil() as usize).clamp(1, 6);
-    let grid: HashMap<usize, (usize, usize)> = order.iter().enumerate().map(|(k, &b)| (b, (k / cols, k % cols))).collect();
+    let grid: HashMap<usize, (usize, usize)> = order
+        .iter()
+        .enumerate()
+        .map(|(k, &b)| (b, (k / cols, k % cols)))
+        .collect();
     // Ports per block, placed on the side facing the blocks they connect to.
     let mut votes: HashMap<(usize, String), i32> = HashMap::new();
     let mut seq: Vec<(usize, String)> = Vec::new();
@@ -330,7 +388,15 @@ pub fn block_svg(m: &Model, owner: usize, blocks: &[usize], title: &str) -> (Str
         let (r, c) = (k / cols, k % cols);
         let y = top + 30.0 + rows_h[..r].iter().sum::<f32>() + r as f32 * gy;
         let x = margin + 30.0 + c as f32 * (bw + gx);
-        pos.insert(b, BoxPos { x, y, w: bw, h: rows_h[r] });
+        pos.insert(
+            b,
+            BoxPos {
+                x,
+                y,
+                w: bw,
+                h: rows_h[r],
+            },
+        );
     }
     let width = margin * 2.0 + 60.0 + cols.min(n) as f32 * (bw + gx) - gx;
     let inner_h = rows_h.iter().sum::<f32>() + (rows_h.len().saturating_sub(1)) as f32 * gy + 60.0;
@@ -363,7 +429,10 @@ pub fn block_svg(m: &Model, owner: usize, blocks: &[usize], title: &str) -> (Str
             port_xy.insert((b, name.clone()), (p.x, p.y + 50.0 + k as f32 * 22.0, -1.0));
         }
         for (k, name) in right.iter().enumerate() {
-            port_xy.insert((b, name.clone()), (p.x + p.w, p.y + 50.0 + k as f32 * 22.0, 1.0));
+            port_xy.insert(
+                (b, name.clone()),
+                (p.x + p.w, p.y + 50.0 + k as f32 * 22.0, 1.0),
+            );
         }
     }
     // Anchor on the box border (or its port) with the outward direction (dx, dy).
@@ -377,7 +446,11 @@ pub fn block_svg(m: &Model, owner: usize, blocks: &[usize], title: &str) -> (Str
         let (cx, cy) = (p.x + p.w / 2.0, p.y + p.h / 2.0);
         let (dx, dy) = (toward.0 - cx, toward.1 - cy);
         if dx.abs() * p.h > dy.abs() * p.w {
-            if dx > 0.0 { (p.x + p.w, cy, 1.0, 0.0) } else { (p.x, cy, -1.0, 0.0) }
+            if dx > 0.0 {
+                (p.x + p.w, cy, 1.0, 0.0)
+            } else {
+                (p.x, cy, -1.0, 0.0)
+            }
         } else if dy > 0.0 {
             (cx, p.y + p.h, 0.0, 1.0)
         } else {
@@ -396,10 +469,17 @@ pub fn block_svg(m: &Model, owner: usize, blocks: &[usize], title: &str) -> (Str
         let (x2, y2, dx2, dy2) = anchor(e.b, &e.pb, ca);
         let key = (e.a.min(e.b), e.a.max(e.b));
         let k = *pair_n.entry(key).and_modify(|v| *v += 1).or_insert(0);
-        let off = if k == 0 { 0.0 } else { (k as f32).copysign(if k.is_multiple_of(2) { 1.0 } else { -1.0 }) * 18.0 };
+        let off = if k == 0 {
+            0.0
+        } else {
+            (k as f32).copysign(if k.is_multiple_of(2) { 1.0 } else { -1.0 }) * 18.0
+        };
         let col = edge_color(&e.kind);
         let reach = ((x2 - x1).abs() / 2.0).clamp(50.0, 220.0);
-        let (mut c1, mut c2) = ((x1 + dx1 * reach, y1 + dy1 * reach), (x2 + dx2 * reach, y2 + dy2 * reach));
+        let (mut c1, mut c2) = (
+            (x1 + dx1 * reach, y1 + dy1 * reach),
+            (x2 + dx2 * reach, y2 + dy2 * reach),
+        );
         // Same row, not neighbours: arc over the boxes in between.
         let (ga, gb) = (grid[&e.a], grid[&e.b]);
         let skip_row = ga.0 == gb.0 && ga.1.abs_diff(gb.1) > 1;
@@ -455,7 +535,11 @@ pub fn block_svg(m: &Model, owner: usize, blocks: &[usize], title: &str) -> (Str
         let p = &pos[b];
         let right = (*x - (p.x + p.w)).abs() < 0.5;
         let t = fit(name, 22);
-        let (tx, anchor) = if right { (x - 9.0, "end") } else { (x + 9.0, "start") };
+        let (tx, anchor) = if right {
+            (x - 9.0, "end")
+        } else {
+            (x + 9.0, "start")
+        };
         let _ = writeln!(
             s,
             "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"10\" height=\"10\" fill=\"#ffffff\" stroke=\"#1f2937\" stroke-width=\"1.3\"/><text x=\"{tx:.1}\" y=\"{:.1}\" font-size=\"10\" text-anchor=\"{anchor}\" fill=\"#1f2937\">{}</text>",
@@ -489,13 +573,21 @@ pub fn block_svg(m: &Model, owner: usize, blocks: &[usize], title: &str) -> (Str
 }
 
 /// Layered left-to-right graph of `rels` (trace graph).
-pub fn graph_svg(m: &Model, rels: &[&Relation], title: &str, max_nodes: usize) -> (String, usize, bool) {
+pub fn graph_svg(
+    m: &Model,
+    rels: &[&Relation],
+    title: &str,
+    max_nodes: usize,
+) -> (String, usize, bool) {
     let mut nodes: Vec<usize> = Vec::new();
     let mut seen = HashSet::new();
     let mut kept: Vec<&Relation> = Vec::new();
     let mut truncated = false;
     for r in rels {
-        let new = [r.source, r.target].iter().filter(|n| !seen.contains(*n)).count();
+        let new = [r.source, r.target]
+            .iter()
+            .filter(|n| !seen.contains(*n))
+            .count();
         if nodes.len() + new > max_nodes {
             truncated = true;
             continue;
@@ -547,7 +639,11 @@ pub fn graph_svg(m: &Model, rels: &[&Relation], title: &str, max_nodes: usize) -
                         .filter(|r| r.target == n && r.source != n)
                         .filter_map(|r| idx.get(&r.source).copied())
                         .collect();
-                    let k = if ps.is_empty() { idx[&n] } else { ps.iter().sum::<f32>() / ps.len() as f32 };
+                    let k = if ps.is_empty() {
+                        idx[&n]
+                    } else {
+                        ps.iter().sum::<f32>() / ps.len() as f32
+                    };
                     (k, n)
                 })
                 .collect();
@@ -570,14 +666,24 @@ pub fn graph_svg(m: &Model, rels: &[&Relation], title: &str, max_nodes: usize) -
     for (li, l) in layers.iter().enumerate() {
         let off = (inner_h - col_h(l.len())) / 2.0;
         for (k, &n) in l.iter().enumerate() {
-            pos.insert(n, (40.0 + li as f32 * (bw + gx), top + off + k as f32 * (bh + gy)));
+            pos.insert(
+                n,
+                (
+                    40.0 + li as f32 * (bw + gx),
+                    top + off + k as f32 * (bh + gy),
+                ),
+            );
         }
     }
     let kinds: BTreeMap<String, ()> = kept.iter().map(|r| (r.kind.clone(), ())).collect();
     let width = (80.0 + nl as f32 * (bw + gx) - gx).max(700.0);
     let height = top + inner_h + 50.0 + 20.0 * kinds.len().div_ceil(3) as f32;
     let mut s = header(width, height);
-    let _ = writeln!(s, "<text x=\"40\" y=\"38\" font-size=\"20\" font-weight=\"bold\" fill=\"#111827\">{}</text>", esc(title));
+    let _ = writeln!(
+        s,
+        "<text x=\"40\" y=\"38\" font-size=\"20\" font-weight=\"bold\" fill=\"#111827\">{}</text>",
+        esc(title)
+    );
     s.push_str("<defs>");
     for k in kinds.keys() {
         let c = edge_color(k);
@@ -600,7 +706,11 @@ pub fn graph_svg(m: &Model, rels: &[&Relation], title: &str, max_nodes: usize) -
         } else {
             (sx + bw, sy + bh / 2.0, tx + bw, ty + bh / 2.0)
         };
-        let dx = if (x1 - x2).abs() < 1.0 { 80.0 } else { (x2 - x1) / 2.0 };
+        let dx = if (x1 - x2).abs() < 1.0 {
+            80.0
+        } else {
+            (x2 - x1) / 2.0
+        };
         let _ = writeln!(
             s,
             "<path d=\"M{x1:.1} {y1:.1} C{:.1} {y1:.1} {:.1} {y2:.1} {x2:.1} {y2:.1}\" fill=\"none\" stroke=\"{c}\" stroke-width=\"1.6\" marker-end=\"url(#a{})\"/>",
@@ -609,7 +719,10 @@ pub fn graph_svg(m: &Model, rels: &[&Relation], title: &str, max_nodes: usize) -
             &c[1..]
         );
         let t = fit(r.label.as_deref().unwrap_or(&r.kind), 22);
-        let (mx, my) = ((x1 + x2) / 2.0 + if (x1 - x2).abs() < 1.0 { 60.0 } else { 0.0 }, (y1 + y2) / 2.0);
+        let (mx, my) = (
+            (x1 + x2) / 2.0 + if (x1 - x2).abs() < 1.0 { 60.0 } else { 0.0 },
+            (y1 + y2) / 2.0,
+        );
         let tw = text_w(&t, 10.0) + 6.0;
         let _ = writeln!(
             labels,

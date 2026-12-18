@@ -1513,7 +1513,12 @@ fn render_on(s: &mut String, on: &OnEventConfig) {
         let items: Vec<String> = on.pass.iter().map(|p| yaml_str(p.trim())).collect();
         s.push_str(&format!("  pass: [{}]\n", items.join(", ")));
     }
-    if let Some(d) = on.debounce.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+    if let Some(d) = on
+        .debounce
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
         s.push_str(&format!("  debounce: {}\n", yaml_str(d)));
     }
     if let Some(k) = on.key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
@@ -2770,7 +2775,10 @@ mod tests {
         assert!(
             parse(
                 "x",
-                &md("on:\n  event: hook\n  match:\n    a: { regex: \".*\" }", "p")
+                &md(
+                    "on:\n  event: hook\n  match:\n    a: { regex: \".*\" }",
+                    "p"
+                )
             )
             .unwrap_err()
             .contains("unknown operator")
@@ -2779,7 +2787,10 @@ mod tests {
 
     #[test]
     fn environments_front_matter_parses_and_round_trips() {
-        let text = md("every: 1h\nenvironments: [acme-staging, metrics-ro]", "Check metrics.");
+        let text = md(
+            "every: 1h\nenvironments: [acme-staging, metrics-ro]",
+            "Check metrics.",
+        );
         let spec = parse("health", &text).expect("parse environments front matter");
         assert_eq!(spec.environments, vec!["acme-staging", "metrics-ro"]);
 

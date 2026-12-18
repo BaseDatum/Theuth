@@ -1,17 +1,17 @@
 use crate as link;
+use agent::rpc_document::doc_forward;
+use base64::Engine as _;
+use document::rpc_support::{doc_send, documents};
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 use link::LinkStatus;
-use rpc_core::{send, failed, owner, ASK_FAILED, Server};
+use link::rpc_sharing::{LINK_OFF, doc_link_create_in_mesh, link_ids, link_origin};
 use link::rpc_support::link;
 use mesh::rpc_support::mesh_actor;
+use rpc_core::{ASK_FAILED, Server, failed, owner, send};
 use secrets::rpc_support::secrets;
-use link::rpc_sharing::{LINK_OFF, doc_link_create_in_mesh, link_ids, link_origin};
-use agent::rpc_document::doc_forward;
-use document::rpc_support::{doc_send, documents};
-use base64::Engine as _;
 
 /// Hub RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "link", descriptors = rpc_descriptors, audience = "owner")]

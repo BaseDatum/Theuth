@@ -5,7 +5,7 @@ use std::io::{self, Read};
 
 use serde::Serialize;
 
-use crate::{is_cap_reached, CappedBuf, Codec, Limits};
+use crate::{CappedBuf, Codec, Limits, is_cap_reached};
 
 /// Most bytes a Unix `.Z` stream is decoded to (its decoder is whole-buffer, not streaming).
 const COMPRESS_MAX: u64 = 256 << 20;
@@ -17,13 +17,21 @@ pub fn decoder<'a>(codec: Codec, r: Box<dyn Read + 'a>) -> io::Result<Box<dyn Re
         Codec::Bzip2 => Box::new(bzip2::read::MultiBzDecoder::new(r)),
         Codec::Xz => Box::new(lzma_rust2::XzReader::new(r, true)),
         // 1 GiB dictionary ceiling: a forged header cannot make the decoder allocate more.
-        Codec::Lzma => Box::new(lzma_rust2::LzmaReader::new_mem_limit(r, 1 << 20, None).map_err(io::Error::other)?),
-        Codec::Zstd => Box::new(ruzstd::decoding::StreamingDecoder::new(r).map_err(io::Error::other)?),
+        Codec::Lzma => Box::new(
+            lzma_rust2::LzmaReader::new_mem_limit(r, 1 << 20, None).map_err(io::Error::other)?,
+        ),
+        Codec::Zstd => {
+            Box::new(ruzstd::decoding::StreamingDecoder::new(r).map_err(io::Error::other)?)
+        }
         Codec::Compress => {
             let mut input = Vec::new();
             r.take(COMPRESS_MAX).read_to_end(&mut input)?;
-            let mut arc = unarc_rs::z::ZArchive::new(io::Cursor::new(input)).map_err(io::Error::other)?;
-            Box::new(io::Cursor::new(arc.read_with_limit(Some(COMPRESS_MAX)).map_err(io::Error::other)?))
+            let mut arc =
+                unarc_rs::z::ZArchive::new(io::Cursor::new(input)).map_err(io::Error::other)?;
+            Box::new(io::Cursor::new(
+                arc.read_with_limit(Some(COMPRESS_MAX))
+                    .map_err(io::Error::other)?,
+            ))
         }
     })
 }
@@ -40,7 +48,12 @@ pub struct Guard<'a> {
 impl<'a> Guard<'a> {
     /// Guard `inner`, whose compressed input is `input_len` bytes.
     pub fn new(inner: Box<dyn Read + 'a>, limits: Limits, input_len: u64) -> Self {
-        Guard { inner, limits, input_len, out: 0 }
+        Guard {
+            inner,
+            limits,
+            input_len,
+            out: 0,
+        }
     }
 }
 
@@ -78,7 +91,13 @@ pub struct Decoded {
 }
 
 /// Decode `src` (`input_len` compressed bytes) as `codec`, keeping the first `cap` bytes.
-pub fn decompress(src: &mut dyn Read, codec: Codec, input_len: u64, cap: usize, limits: &Limits) -> anyhow::Result<Decoded> {
+pub fn decompress(
+    src: &mut dyn Read,
+    codec: Codec,
+    input_len: u64,
+    cap: usize,
+    limits: &Limits,
+) -> anyhow::Result<Decoded> {
     let mut g = Guard::new(decoder(codec, Box::new(src))?, limits.clone(), input_len);
     let mut w = CappedBuf::new(cap);
     let truncated = match io::copy(&mut g, &mut w) {
@@ -86,5 +105,9 @@ pub fn decompress(src: &mut dyn Read, codec: Codec, input_len: u64, cap: usize, 
         Err(e) if is_cap_reached(&e) => true,
         Err(e) => return Err(anyhow::anyhow!("{} stream: {e}", codec.name())),
     };
-    Ok(Decoded { truncated: truncated || w.seen > cap as u64, unpacked: w.seen, bytes: w.buf })
+    Ok(Decoded {
+        truncated: truncated || w.seen > cap as u64,
+        unpacked: w.seen,
+        bytes: w.buf,
+    })
 }

@@ -32,10 +32,7 @@ use globset::GlobBuilder;
 use nono::{AccessMode, CapabilitySet, NetworkMode, UnixSocketCapability, UnixSocketMode};
 use tools::spawn_wrap::{GuardPathGrant, GuardProfile};
 
-use crate::policy::{
-    DirectAllow, GuardPolicy, POLICY_VERSION, default_data_dir,
-    protected_paths,
-};
+use crate::policy::{DirectAllow, GuardPolicy, POLICY_VERSION, default_data_dir, protected_paths};
 use crate::presets::expand_preset;
 use crate::rules::HostRuleSet;
 use crate::seatbelt::{is_known_credential_file, path_variants};
@@ -149,8 +146,9 @@ pub fn compile_policy(policy: &GuardPolicy) -> anyhow::Result<CompiledPolicy> {
         if let Some(diag) = crate::linux_ns::probe_linux_userns_diagnostic() {
             diagnostics.push(diag);
         }
-        let seatbelt_profile =
-            Some(crate::seatbelt::generate_permissive_seatbelt_profile(policy)?);
+        let seatbelt_profile = Some(crate::seatbelt::generate_permissive_seatbelt_profile(
+            policy,
+        )?);
         return Ok(CompiledPolicy {
             caps,
             seatbelt_profile,
@@ -300,11 +298,8 @@ pub fn compile_policy(policy: &GuardPolicy) -> anyhow::Result<CompiledPolicy> {
         .or_else(|| policy.tmp_dir.clone())
         .or_else(|| Some(std::env::temp_dir()));
     for preset_name in &policy.presets {
-        let Some(grants) = expand_preset(
-            preset_name,
-            home.as_deref(),
-            effective_tmpdir.as_deref(),
-        ) else {
+        let Some(grants) = expand_preset(preset_name, home.as_deref(), effective_tmpdir.as_deref())
+        else {
             tracing::warn!(preset = %preset_name, "ignoring unknown guard preset");
             continue;
         };
@@ -374,7 +369,10 @@ pub fn compile_policy(policy: &GuardPolicy) -> anyhow::Result<CompiledPolicy> {
     // 7. Session cwd (`readwrite` unless `read_only`) + B8 git worktree common dir grants.
     //    Never grant `cwd` if `cwd` itself is equal to or inside a protected path
     //    unless explicitly named by a grant.
-    let mut granted_roots: Vec<PathBuf> = explicit_user_grants.iter().map(|(p, _)| p.clone()).collect();
+    let mut granted_roots: Vec<PathBuf> = explicit_user_grants
+        .iter()
+        .map(|(p, _)| p.clone())
+        .collect();
     for tmp in system_tmp_dirs() {
         if !overlaps_protected(&tmp, &protected, home.as_deref()) {
             granted_roots.push(tmp);
@@ -507,7 +505,13 @@ fn apply_keychain_grants(
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        let _ = (caps, policy, home, expanded_grants, explicitly_granted_paths);
+        let _ = (
+            caps,
+            policy,
+            home,
+            expanded_grants,
+            explicitly_granted_paths,
+        );
     }
 
     Ok(())
@@ -780,10 +784,7 @@ pub fn seatbelt_direct_allow_rule(entry: &DirectAllow) -> String {
             entry.port
         )
     } else {
-        format!(
-            "(allow network-outbound (remote tcp \"*:{}\"))",
-            entry.port
-        )
+        format!("(allow network-outbound (remote tcp \"*:{}\"))", entry.port)
     }
 }
 
@@ -877,9 +878,7 @@ fn add_git_common_dir_grants(
     let worktrees_root = git.common_dir.join("worktrees");
     let is_linked_worktree =
         git.git_dir != git.common_dir && git.git_dir.starts_with(&worktrees_root);
-    if is_linked_worktree
-        && let Some(canon) = try_add_existing(caps, &git.git_dir, rw_mode)
-    {
+    if is_linked_worktree && let Some(canon) = try_add_existing(caps, &git.git_dir, rw_mode) {
         expanded_grants.push((canon.clone(), rw_mode));
         explicitly_granted_paths.push(canon);
     }
@@ -1055,13 +1054,8 @@ fn darwin_confstr_dir(name: libc::c_int) -> Option<PathBuf> {
     }
     let mut buf = vec![0u8; len];
     // SAFETY: `buf` is valid for `len` bytes as returned by `confstr`.
-    let written = unsafe {
-        libc::confstr(
-            name,
-            buf.as_mut_ptr().cast::<libc::c_char>(),
-            buf.len(),
-        )
-    };
+    let written =
+        unsafe { libc::confstr(name, buf.as_mut_ptr().cast::<libc::c_char>(), buf.len()) };
     if written == 0 {
         return None;
     }
@@ -1139,10 +1133,7 @@ fn add_macos_xcrun_db_rules(
 }
 
 fn system_tmp_dirs() -> Vec<PathBuf> {
-    let mut dirs = vec![
-        PathBuf::from("/tmp"),
-        PathBuf::from("/var/tmp"),
-    ];
+    let mut dirs = vec![PathBuf::from("/tmp"), PathBuf::from("/var/tmp")];
     #[cfg(target_os = "macos")]
     {
         dirs.push(PathBuf::from("/private/tmp"));
@@ -1269,10 +1260,7 @@ fn is_denied_or_protected_ca_path(
     // Reject anything under `<runtime>/guard-policies/` or `~/Library/Keychains` (when !keychain).
     let policies_dir = policy.effective_policy_dir();
     for pv in path_variants(&policies_dir) {
-        if cand_variants
-            .iter()
-            .any(|cv| paths_overlap(cv, &pv))
-        {
+        if cand_variants.iter().any(|cv| paths_overlap(cv, &pv)) {
             return true;
         }
     }
@@ -1412,9 +1400,7 @@ fn add_macos_protected_denies(
             };
             if let Ok(matches) = expand_glob_grant(&grant, home) {
                 for m in matches {
-                    if is_ssh_id_glob
-                        && m.extension().and_then(|e| e.to_str()) == Some("pub")
-                    {
+                    if is_ssh_id_glob && m.extension().and_then(|e| e.to_str()) == Some("pub") {
                         continue;
                     }
                     deny_targets.push(m);
@@ -1486,8 +1472,9 @@ fn add_macos_protected_denies(
                 let pub_re = glob_to_seatbelt_regex(&pub_glob)?;
                 let allow_pub = format!("(allow file-read* (regex \"{pub_re}\"))");
                 if emitted_rules.insert(allow_pub.clone()) {
-                    caps.add_platform_rule(allow_pub)
-                        .with_context(|| format!("add macOS Seatbelt ssh .pub allow for {full_str}"))?;
+                    caps.add_platform_rule(allow_pub).with_context(|| {
+                        format!("add macOS Seatbelt ssh .pub allow for {full_str}")
+                    })?;
                 }
             }
         }
@@ -1601,15 +1588,13 @@ pub fn expand_glob_grant(
 
     // If pattern ends with `/**`, we can also short-circuit matching directories so
     // Landlock/Seatbelt gets one recursive directory capability per matching subtree.
-    let subtree_matcher = expanded
-        .strip_suffix("/**")
-        .and_then(|p| {
-            GlobBuilder::new(p)
-                .literal_separator(true)
-                .build()
-                .ok()
-                .map(|g| g.compile_matcher())
-        });
+    let subtree_matcher = expanded.strip_suffix("/**").and_then(|p| {
+        GlobBuilder::new(p)
+            .literal_separator(true)
+            .build()
+            .ok()
+            .map(|g| g.compile_matcher())
+    });
 
     let mut results = BTreeSet::new();
     let mut visited = 0usize;
@@ -1625,9 +1610,7 @@ pub fn expand_glob_grant(
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
-        let mut children: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .collect();
+        let mut children: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
         children.sort();
         for child in children {
             visited += 1;
@@ -1761,9 +1744,18 @@ mod tests {
                 .any(|c| c.resolved == target && c.access == mode)
         };
 
-        assert!(has_cap(&canon_cfg, AccessMode::Read), "config_dir must be Read");
-        assert!(has_cap(&canon_cwd, AccessMode::ReadWrite), "cwd must be ReadWrite");
-        assert!(has_cap(&canon_tmp, AccessMode::ReadWrite), "tmp_dir must be ReadWrite");
+        assert!(
+            has_cap(&canon_cfg, AccessMode::Read),
+            "config_dir must be Read"
+        );
+        assert!(
+            has_cap(&canon_cwd, AccessMode::ReadWrite),
+            "cwd must be ReadWrite"
+        );
+        assert!(
+            has_cap(&canon_tmp, AccessMode::ReadWrite),
+            "tmp_dir must be ReadWrite"
+        );
 
         // Now verify read_only caps cwd to Read.
         let mut ro_policy = policy;
@@ -1841,7 +1833,10 @@ mod tests {
         assert!(!covers(&canon_home), "HOME must not be implicitly granted");
         assert!(!covers(&canon_aws), "~/.aws must not be implicitly granted");
         assert!(!covers(&canon_ssh), "~/.ssh must not be implicitly granted");
-        assert!(!covers(&canon_data), "theuth data_dir must not be implicitly granted");
+        assert!(
+            !covers(&canon_data),
+            "theuth data_dir must not be implicitly granted"
+        );
         assert!(
             compiled
                 .caps
@@ -1864,7 +1859,15 @@ mod tests {
         let proj_a = home.join("projects/alpha/cfg");
         let proj_b = home.join("projects/beta/cfg");
 
-        for d in [&home, &config_dir, &cwd, &data_dir, &sso_cache, &proj_a, &proj_b] {
+        for d in [
+            &home,
+            &config_dir,
+            &cwd,
+            &data_dir,
+            &sso_cache,
+            &proj_a,
+            &proj_b,
+        ] {
             std::fs::create_dir_all(d).unwrap();
         }
         std::fs::write(&aws_creds, "dummy").unwrap();
@@ -1909,14 +1912,18 @@ mod tests {
                 .caps
                 .fs_capabilities()
                 .iter()
-                .any(|c| c.resolved == canon_a_yaml && c.access == AccessMode::ReadWrite && c.is_file)
+                .any(|c| c.resolved == canon_a_yaml
+                    && c.access == AccessMode::ReadWrite
+                    && c.is_file)
         );
         assert!(
             compiled
                 .caps
                 .fs_capabilities()
                 .iter()
-                .any(|c| c.resolved == canon_b_yaml && c.access == AccessMode::ReadWrite && c.is_file)
+                .any(|c| c.resolved == canon_b_yaml
+                    && c.access == AccessMode::ReadWrite
+                    && c.is_file)
         );
     }
 
@@ -1931,7 +1938,16 @@ mod tests {
         let cargo_reg = home.join(".cargo/registry");
         let rustup = home.join(".rustup");
         let uv_cache = home.join(".local/share/uv");
-        for d in [&home, &config_dir, &cwd, &data_dir, &cache, &cargo_reg, &rustup, &uv_cache] {
+        for d in [
+            &home,
+            &config_dir,
+            &cwd,
+            &data_dir,
+            &cache,
+            &cargo_reg,
+            &rustup,
+            &uv_cache,
+        ] {
             std::fs::create_dir_all(d).unwrap();
         }
 
@@ -2065,12 +2081,30 @@ mod tests {
         #[cfg(target_os = "macos")]
         {
             let rules = compiled.caps.platform_rules();
-            assert!(rules.contains(&"(allow network-outbound (remote tcp \"localhost:5432\"))".to_string()));
-            assert!(rules.contains(&"(allow network-outbound (remote tcp \"*:6379\"))".to_string()));
-            assert!(rules.contains(&"(allow network-bind (local tcp \"localhost:3000\"))".to_string()));
-            assert!(rules.contains(&"(allow network-inbound (local tcp \"localhost:3000\"))".to_string()));
-            assert!(rules.contains(&"(allow network-bind (local tcp \"localhost:8080\"))".to_string()));
-            assert!(rules.contains(&"(allow network-inbound (local tcp \"localhost:8080\"))".to_string()));
+            assert!(
+                rules.contains(
+                    &"(allow network-outbound (remote tcp \"localhost:5432\"))".to_string()
+                )
+            );
+            assert!(
+                rules.contains(&"(allow network-outbound (remote tcp \"*:6379\"))".to_string())
+            );
+            assert!(
+                rules.contains(&"(allow network-bind (local tcp \"localhost:3000\"))".to_string())
+            );
+            assert!(
+                rules.contains(
+                    &"(allow network-inbound (local tcp \"localhost:3000\"))".to_string()
+                )
+            );
+            assert!(
+                rules.contains(&"(allow network-bind (local tcp \"localhost:8080\"))".to_string())
+            );
+            assert!(
+                rules.contains(
+                    &"(allow network-inbound (local tcp \"localhost:8080\"))".to_string()
+                )
+            );
         }
 
         #[cfg(target_os = "linux")]
@@ -2346,12 +2380,20 @@ mod tests {
         assert!(compiled.seatbelt_profile.is_none());
         #[cfg(target_os = "macos")]
         {
-            assert!(compiled.caps.platform_rules().iter().any(|r| {
-                r == "(allow network-outbound (remote tcp \"localhost:44222\"))"
-            }));
-            assert!(compiled.caps.platform_rules().iter().any(|r| {
-                r == "(allow network-outbound (remote tcp \"*:6379\"))"
-            }));
+            assert!(
+                compiled
+                    .caps
+                    .platform_rules()
+                    .iter()
+                    .any(|r| { r == "(allow network-outbound (remote tcp \"localhost:44222\"))" })
+            );
+            assert!(
+                compiled
+                    .caps
+                    .platform_rules()
+                    .iter()
+                    .any(|r| { r == "(allow network-outbound (remote tcp \"*:6379\"))" })
+            );
         }
         assert!(
             compiled
@@ -2449,11 +2491,26 @@ mod tests {
                 .any(|c| c.resolved == canon)
         };
 
-        assert!(!has_cap(&aws_creds), "CA file ~/.aws/credentials must be rejected");
-        assert!(!has_cap(&ssh_key), "CA file ~/.ssh/id_ed25519 must be rejected");
-        assert!(!has_cap(&vault_file), "CA file inside data_dir must be rejected");
-        assert!(!has_cap(&denied_file), "CA file inside deny_paths must be rejected");
-        assert!(has_cap(&safe_ca), "legitimate corp CA file outside protected areas must be allowed");
+        assert!(
+            !has_cap(&aws_creds),
+            "CA file ~/.aws/credentials must be rejected"
+        );
+        assert!(
+            !has_cap(&ssh_key),
+            "CA file ~/.ssh/id_ed25519 must be rejected"
+        );
+        assert!(
+            !has_cap(&vault_file),
+            "CA file inside data_dir must be rejected"
+        );
+        assert!(
+            !has_cap(&denied_file),
+            "CA file inside deny_paths must be rejected"
+        );
+        assert!(
+            has_cap(&safe_ca),
+            "legitimate corp CA file outside protected areas must be allowed"
+        );
     }
 
     #[test]
@@ -2505,24 +2562,29 @@ mod tests {
 
             let deny_aws_idx = rules
                 .iter()
-                .position(|r| r == &format!("(deny file-read* (subpath \"{}\"))", canon_aws.display()))
+                .position(|r| {
+                    r == &format!("(deny file-read* (subpath \"{}\"))", canon_aws.display())
+                })
                 .expect("must deny ~/.aws even when ~/.aws/sso/cache is granted");
             let allow_sso_idx = rules
                 .iter()
-                .position(|r| r == &format!("(allow file-read* (literal \"{}\"))", canon_sso.display()))
+                .position(|r| {
+                    r == &format!("(allow file-read* (literal \"{}\"))", canon_sso.display())
+                })
                 .expect("must carve back narrow ~/.aws/sso/cache/<sha1>.json");
             let allow_cli_idx = rules
                 .iter()
-                .position(|r| r == &format!("(allow file-read* (subpath \"{}\"))", canon_cli.display()))
+                .position(|r| {
+                    r == &format!("(allow file-read* (subpath \"{}\"))", canon_cli.display())
+                })
                 .expect("must carve back narrow ~/.aws/cli/cache");
             assert!(
                 allow_sso_idx > deny_aws_idx && allow_cli_idx > deny_aws_idx,
                 "narrow carve-backs must appear AFTER ~/.aws deny"
             );
             assert!(
-                !rules
-                    .iter()
-                    .any(|r| r.starts_with("(allow ") && r.contains(&canon_creds.to_string_lossy().to_string())),
+                !rules.iter().any(|r| r.starts_with("(allow ")
+                    && r.contains(&canon_creds.to_string_lossy().to_string())),
                 "credential file must never be carved back"
             );
 

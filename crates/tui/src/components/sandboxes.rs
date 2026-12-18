@@ -24,11 +24,19 @@ impl Component for Sandboxes {
     type Msg = Msg;
     fn declaration(&self) -> Declaration {
         Declaration {
-            id: "sandboxes", interests: &[], bindings: &[],
-            slash: &[("/sandbox", "[desktop <name>]", "sandbox VMs on this engine (design doc 79); `desktop` prints the noVNC URL")],
+            id: "sandboxes",
+            interests: &[],
+            bindings: &[],
+            slash: &[(
+                "/sandbox",
+                "[desktop <name>]",
+                "sandbox VMs on this engine (design doc 79); `desktop` prints the noVNC URL",
+            )],
         }
     }
-    fn decode(&self, _: &TopicEvent, _: &CoreView<'_>) -> Option<Msg> { None }
+    fn decode(&self, _: &TopicEvent, _: &CoreView<'_>) -> Option<Msg> {
+        None
+    }
     fn update(&mut self, input: Input<'_, Msg>, cx: &mut Cx<'_, '_, Msg>) {
         match input {
             Input::Slash { args, .. } => {
@@ -39,24 +47,41 @@ impl Component for Sandboxes {
                     ("" | "ls" | "list", _) => Request::List,
                     ("desktop", name) if !name.is_empty() => Request::Desktop(name.to_owned()),
                     _ => {
-                        cx.core(CoreAction::Reject("usage: /sandbox [desktop <name>]".into()));
+                        cx.core(CoreAction::Reject(
+                            "usage: /sandbox [desktop <name>]".into(),
+                        ));
                         return;
                     }
                 };
                 cx.spawn_request(Lane::Concurrent, request, |api, request| async move {
                     match request {
-                        Request::List => Msg::List(api.sandboxes_list().await.map_err(crate::reason)),
-                        Request::Desktop(name) => Msg::Desktop(name.clone(), api.sandbox_desktop_access(name).await.map_err(crate::reason)),
+                        Request::List => {
+                            Msg::List(api.sandboxes_list().await.map_err(crate::reason))
+                        }
+                        Request::Desktop(name) => Msg::Desktop(
+                            name.clone(),
+                            api.sandbox_desktop_access(name)
+                                .await
+                                .map_err(crate::reason),
+                        ),
                     }
                 });
             }
             Input::Message(Msg::List(Ok(list))) => {
-                if cx.core.reasoning { cx.plain(Plain::Text("\x1b[0m\n".into())); }
-                if list.is_empty() { line(cx, "sandboxes: none".into()); }
-                for item in list { line(cx, sandbox_line(&item)); }
+                if cx.core.reasoning {
+                    cx.plain(Plain::Text("\x1b[0m\n".into()));
+                }
+                if list.is_empty() {
+                    line(cx, "sandboxes: none".into());
+                }
+                for item in list {
+                    line(cx, sandbox_line(&item));
+                }
             }
             Input::Message(Msg::Desktop(name, Ok(desktop))) => {
-                if cx.core.reasoning { cx.plain(Plain::Text("\x1b[0m\n".into())); }
+                if cx.core.reasoning {
+                    cx.plain(Plain::Text("\x1b[0m\n".into()));
+                }
                 cx.plain(Plain::Line(format!("{name} desktop: {}", desktop.http_url)));
                 cx.core(CoreAction::Notice(format!(
                     "{name} desktop: {} (password in the vault as sandbox/{name}/vnc; `t sandbox desktop {name}` prints it)",
@@ -67,7 +92,9 @@ impl Component for Sandboxes {
             _ => {}
         }
     }
-    fn view(&self, _: Surface<'_>, _: &ViewCx<'_>) -> Option<View> { None }
+    fn view(&self, _: Surface<'_>, _: &ViewCx<'_>) -> Option<View> {
+        None
+    }
 }
 fn line(cx: &mut Cx<'_, '_, Msg>, text: String) {
     cx.plain(Plain::Line(text.clone()));
@@ -108,13 +135,18 @@ fn desktop_password_never_reaches_output_transcript_or_debug() {
     let mut model = Model::default();
     model.components.register(Sandboxes).unwrap();
     let reply = LocalReply {
-        to: model.components.token("sandboxes"), engine_epoch: 0,
-        body: Box::new(Msg::Desktop("dev".into(), Ok(sandbox::types::DesktopAccess {
-            ws_url: "ws://localhost/websockify".into(),
-            http_url: "http://localhost/vnc.html".into(),
-            password: "never-render-this-vnc-password".into(),
-            geometry: "1280x720".into(), host_engine: "engine".into(),
-        }))),
+        to: model.components.token("sandboxes"),
+        engine_epoch: 0,
+        body: Box::new(Msg::Desktop(
+            "dev".into(),
+            Ok(sandbox::types::DesktopAccess {
+                ws_url: "ws://localhost/websockify".into(),
+                http_url: "http://localhost/vnc.html".into(),
+                password: "never-render-this-vnc-password".into(),
+                geometry: "1280x720".into(),
+                host_engine: "engine".into(),
+            }),
+        )),
     };
     assert!(!format!("{reply:?}").contains("never-render-this-vnc-password"));
     let mut output = Vec::new();
@@ -122,7 +154,9 @@ fn desktop_password_never_reaches_output_transcript_or_debug() {
         crate::print_output(&mut output, event);
     });
     assert_eq!(output, b"dev desktop: http://localhost/vnc.html\n");
-    assert!(matches!(model.entries.last(), Some(Entry::Info(text)) if text ==
-        "dev desktop: http://localhost/vnc.html (password in the vault as sandbox/dev/vnc; `t sandbox desktop dev` prints it)"));
+    assert!(
+        matches!(model.entries.last(), Some(Entry::Info(text)) if text ==
+        "dev desktop: http://localhost/vnc.html (password in the vault as sandbox/dev/vnc; `t sandbox desktop dev` prints it)")
+    );
     assert!(!format!("{:?}", model.entries).contains("never-render-this-vnc-password"));
 }

@@ -10,11 +10,11 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use crate as cells;
+use base64::Engine as _;
 use cells::{
     CellLatest, CellRef, CellRun, CellsError, DocId, Interpreter, KernelId, OutputPage,
     RunAllRequest, RunGet, RunId, RunMode, RunRequest, Scope, SessionId, StateReply,
 };
-use base64::Engine as _;
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, SubscriptionResult};
 use jsonrpsee::server::{PendingSubscriptionSink, SubscriptionMessage};
@@ -22,8 +22,8 @@ use jsonrpsee::types::ErrorObjectOwned;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use rpc_core::Server;
 use agent::rpc_support::RpcServerExt;
+use rpc_core::Server;
 use rpc_core::{NOT_RUNNING, UNAUTHORIZED};
 
 #[path = "cells_guard.rs"]
@@ -350,7 +350,9 @@ pub(crate) async fn attach(
             // 183 §4.3 (W-1): a run forwarded to the chat's owner streams there only.
             if let Some(Scope::Session(s)) = forwarded_scope(&run) {
                 let owner = agent::rpc_forward::owner_peer(s).await.map(|p| p.0);
-                return Err(agent::rpc_forward::runs_elsewhere(owner.unwrap_or_default()));
+                return Err(agent::rpc_forward::runs_elsewhere(
+                    owner.unwrap_or_default(),
+                ));
             }
             return Err(cells_err(CellsError::NotFound(run.0.clone())));
         };
@@ -424,10 +426,9 @@ pub(crate) async fn state(
 async fn host_of(scope: &Scope) -> Option<String> {
     let id = match scope {
         Scope::Session(s) => {
-            let store =
-                rpc_core::ask::<agent::Agents, _>(agent::AGENT_ACTOR, agent::DurableStore)
-                    .await
-                    .ok()?;
+            let store = rpc_core::ask::<agent::Agents, _>(agent::AGENT_ACTOR, agent::DurableStore)
+                .await
+                .ok()?;
             store
                 .owner(*s)
                 .await

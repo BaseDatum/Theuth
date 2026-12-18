@@ -5,7 +5,6 @@
 
 use super::*;
 
-
 /// Internal trigger: run automatic single-approval explanation after reading settings
 /// (and optional group-burst debounce when `explain_mode == Group`).
 struct AutoExplainApproval {

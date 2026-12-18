@@ -220,7 +220,13 @@ mod apple_build {
         println!("cargo:rustc-link-search=native={}", lib_dir.display());
         println!("cargo:rustc-link-lib=static=VoiceAppleShim");
 
-        for fw in ["Speech", "AVFoundation", "CoreMedia", "Accelerate", "CoreML"] {
+        for fw in [
+            "Speech",
+            "AVFoundation",
+            "CoreMedia",
+            "Accelerate",
+            "CoreML",
+        ] {
             println!("cargo:rustc-link-lib=framework={fw}");
         }
         println!("cargo:rustc-link-lib=c++");

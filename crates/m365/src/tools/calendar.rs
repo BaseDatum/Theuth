@@ -113,7 +113,12 @@ impl Tool for CalendarViewTool {
     }
 
     async fn call(&self, args: CalendarViewArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
-        Ok(super::run(&cx, Self::NAME, |c| async move { calendar_view(&c, args).await }).await)
+        Ok(super::run(
+            &cx,
+            Self::NAME,
+            |c| async move { calendar_view(&c, args).await },
+        )
+        .await)
     }
 }
 
@@ -133,7 +138,10 @@ impl Tool for CalendarEventTool {
     }
 
     async fn call(&self, args: CalendarEventArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
-        Ok(super::run(&cx, Self::NAME, |c| async move { calendar_event(&c, args).await }).await)
+        Ok(super::run(&cx, Self::NAME, |c| async move {
+            calendar_event(&c, args).await
+        })
+        .await)
     }
 }
 
@@ -175,7 +183,10 @@ impl Tool for CalendarSearchTool {
     }
 
     async fn call(&self, args: CalendarSearchArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
-        Ok(super::run(&cx, Self::NAME, |c| async move { calendar_search(&c, args).await }).await)
+        Ok(super::run(&cx, Self::NAME, |c| async move {
+            calendar_search(&c, args).await
+        })
+        .await)
     }
 }
 
@@ -207,7 +218,9 @@ fn range(
     let s = parse_time_arg(start).map_err(bad_arg)?;
     let e = parse_time_arg(end).map_err(bad_arg)?;
     if e <= s {
-        return Err(bad_arg(format!("`end` ({end}) must be after `start` ({start})")));
+        return Err(bad_arg(format!(
+            "`end` ({end}) must be after `start` ({start})"
+        )));
     }
     Ok((s, e))
 }
@@ -409,8 +422,16 @@ fn str_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
 fn person(v: Option<&Value>) -> Option<String> {
     let v = v?;
     let v = v.get("EmailAddress").unwrap_or(v);
-    let name = v.get("Name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
-    let addr = v.get("Address").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let name = v
+        .get("Name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let addr = v
+        .get("Address")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     match (name, addr) {
         (Some(n), Some(a)) if !n.eq_ignore_ascii_case(a) => Some(format!("{n} <{a}>")),
         (Some(n), _) => Some(n.to_owned()),
@@ -437,8 +458,11 @@ fn attendee(a: &Value) -> Value {
 fn safe_link(s: Option<&str>) -> Option<String> {
     let s = s?.trim();
     let u = url::Url::parse(s).ok()?;
-    (u.scheme() == "https" && u.username().is_empty() && u.password().is_none() && u.host().is_some())
-        .then(|| s.to_owned())
+    (u.scheme() == "https"
+        && u.username().is_empty()
+        && u.password().is_none()
+        && u.host().is_some())
+    .then(|| s.to_owned())
 }
 
 /// Outlook's `WebLink` (`/owa/?itemid=X&exvsurl=1&path=/calendar/item`, which 404s in today's
@@ -451,12 +475,14 @@ fn calendar_item_url(link: Option<&str>) -> Option<String> {
     if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() {
         return Some(s.to_owned());
     }
-    let item = u.query_pairs().find(|(k, _)| k == "itemid").map(|(_, v)| v.into_owned());
+    let item = u
+        .query_pairs()
+        .find(|(k, _)| k == "itemid")
+        .map(|(_, v)| v.into_owned());
     match (item, u.host_str()) {
-        (Some(id), Some(host)) if !id.is_empty() => Some(format!(
-            "https://{host}/calendar/item/{}",
-            enc(&id)
-        )),
+        (Some(id), Some(host)) if !id.is_empty() => {
+            Some(format!("https://{host}/calendar/item/{}", enc(&id)))
+        }
         _ => Some(s.to_owned()),
     }
 }
@@ -533,13 +559,20 @@ fn event_summary(e: &Value, list: bool) -> Value {
     {
         o.insert("recurring".into(), true.into());
     }
-    if let Some(cats) = e.get("Categories").and_then(Value::as_array).filter(|c| !c.is_empty()) {
+    if let Some(cats) = e
+        .get("Categories")
+        .and_then(Value::as_array)
+        .filter(|c| !c.is_empty())
+    {
         o.insert("categories".into(), Value::Array(cats.clone()));
     }
     if let Some(l) = calendar_item_url(str_at(e, &["WebLink"])) {
         o.insert("web_link".into(), l.into());
     }
-    if let Some(p) = str_at(e, &["BodyPreview"]).map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(p) = str_at(e, &["BodyPreview"])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let p = if list && p.chars().count() > PREVIEW_CHARS {
             let cut: String = p.chars().take(PREVIEW_CHARS).collect();
             format!("{}…", cut.trim_end())
@@ -603,12 +636,18 @@ mod tests {
         let s = event_summary(&e, true);
         assert_eq!(s["subject"], "Design review");
         let start = chrono::DateTime::parse_from_rfc3339(s["start"].as_str().unwrap()).unwrap();
-        assert_eq!(start.with_timezone(&Utc).to_rfc3339(), "2026-05-04T09:00:00+00:00");
+        assert_eq!(
+            start.with_timezone(&Utc).to_rfc3339(),
+            "2026-05-04T09:00:00+00:00"
+        );
         assert_eq!(s["organizer"], "Ada <ada@contoso.com>");
         assert_eq!(s["attendees"]["count"], 12);
         assert_eq!(s["attendees"]["first"].as_array().unwrap().len(), 10);
         assert_eq!(s["attendees"]["first"][0]["response"], "Accepted");
-        assert_eq!(s["join_url"], "https://teams.microsoft.com/l/meetup-join/abc");
+        assert_eq!(
+            s["join_url"],
+            "https://teams.microsoft.com/l/meetup-join/abc"
+        );
         assert_eq!(
             s["web_link"],
             "https://outlook.office365.com/calendar/item/AAMk%2B1"

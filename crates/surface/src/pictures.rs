@@ -227,7 +227,12 @@ pub fn picture_fallback(lang: PictureLang, body: &str, width: usize) -> String {
             if let Some(t) = s.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
                 line = format!("{t} · {line}");
             }
-            if let Some(c) = s.caption.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+            if let Some(c) = s
+                .caption
+                .as_deref()
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+            {
                 line.push_str(&format!("\n{c}"));
             }
             line

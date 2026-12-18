@@ -194,11 +194,12 @@ pub struct Call {
 
 /// IEC 61131-3 standard functions and function blocks (used to tag call-graph nodes as library calls).
 pub const STD_LIB: &[&str] = &[
-    "ADD", "SUB", "MUL", "DIV", "MOD", "EXPT", "MOVE", "ABS", "SQRT", "LN", "LOG", "EXP", "SIN", "COS", "TAN", "ASIN",
-    "ACOS", "ATAN", "ATAN2", "SEL", "MAX", "MIN", "LIMIT", "MUX", "GT", "GE", "EQ", "LE", "LT", "NE", "AND", "OR",
-    "XOR", "NOT", "SHL", "SHR", "ROL", "ROR", "LEN", "LEFT", "RIGHT", "MID", "CONCAT", "INSERT", "DELETE", "REPLACE",
-    "FIND", "TON", "TOF", "TP", "CTU", "CTD", "CTUD", "R_TRIG", "F_TRIG", "SR", "RS", "TRUNC", "ROUND", "SIZEOF",
-    "ADR", "REF", "printf",
+    "ADD", "SUB", "MUL", "DIV", "MOD", "EXPT", "MOVE", "ABS", "SQRT", "LN", "LOG", "EXP", "SIN",
+    "COS", "TAN", "ASIN", "ACOS", "ATAN", "ATAN2", "SEL", "MAX", "MIN", "LIMIT", "MUX", "GT", "GE",
+    "EQ", "LE", "LT", "NE", "AND", "OR", "XOR", "NOT", "SHL", "SHR", "ROL", "ROR", "LEN", "LEFT",
+    "RIGHT", "MID", "CONCAT", "INSERT", "DELETE", "REPLACE", "FIND", "TON", "TOF", "TP", "CTU",
+    "CTD", "CTUD", "R_TRIG", "F_TRIG", "SR", "RS", "TRUNC", "ROUND", "SIZEOF", "ADR", "REF",
+    "printf",
 ];
 
 pub fn is_std(name: &str) -> bool {
@@ -266,14 +267,20 @@ impl Project {
         let mut lib = BTreeSet::new();
         for p in &self.pous {
             for c in &p.calls {
-                let callee = self.pou(&c.callee).map(|q| q.name.clone()).unwrap_or_else(|| c.callee.clone());
+                let callee = self
+                    .pou(&c.callee)
+                    .map(|q| q.name.clone())
+                    .unwrap_or_else(|| c.callee.clone());
                 if self.pou(&callee).is_none() {
                     lib.insert(callee.clone());
                 }
                 *edges.entry((p.name.clone(), callee)).or_default() += 1;
             }
         }
-        (edges.into_iter().map(|((a, b), n)| (a, b, n)).collect(), lib)
+        (
+            edges.into_iter().map(|((a, b), n)| (a, b, n)).collect(),
+            lib,
+        )
     }
 }
 

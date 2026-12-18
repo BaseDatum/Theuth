@@ -7624,12 +7624,9 @@ mod tests {
             }
         });
         let service = Arc::new(
-            rmcp::ServiceExt::serve(
-                client::McpClientHandler::new("demo".into()),
-                cli_transport,
-            )
-            .await
-            .unwrap(),
+            rmcp::ServiceExt::serve(client::McpClientHandler::new("demo".into()), cli_transport)
+                .await
+                .unwrap(),
         );
         let remote = service.list_all_tools().await.unwrap();
 
@@ -7695,7 +7692,10 @@ mod tests {
             })
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("disabled"), "expected disabled error: {err}");
+        assert!(
+            err.to_string().contains("disabled"),
+            "expected disabled error: {err}"
+        );
 
         // Server-wide Gate::Off -> blocked even after clearing per-tool gate.
         actor
@@ -7721,7 +7721,10 @@ mod tests {
             })
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("disabled"), "expected server disabled error: {err}");
+        assert!(
+            err.to_string().contains("disabled"),
+            "expected server disabled error: {err}"
+        );
         srv_task.abort();
     }
 

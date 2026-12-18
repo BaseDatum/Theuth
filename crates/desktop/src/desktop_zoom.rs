@@ -98,7 +98,10 @@ pub fn is_zoomable_window(label: &str) -> bool {
 }
 
 fn config_path(app: &AppHandle) -> Option<PathBuf> {
-    app.path().app_config_dir().ok().map(|dir| dir.join(FILENAME))
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|dir| dir.join(FILENAME))
 }
 
 pub(crate) fn load_from(path: &Path) -> f64 {
@@ -113,8 +116,8 @@ pub(crate) fn save_to(path: &Path, level: f64) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let body = serde_json::to_string(&Persisted { zoom: clamp(level) })
-        .map_err(std::io::Error::other)?;
+    let body =
+        serde_json::to_string(&Persisted { zoom: clamp(level) }).map_err(std::io::Error::other)?;
     let tmp = path.with_extension("json.tmp");
     if std::fs::write(&tmp, &body).is_ok() && std::fs::rename(&tmp, path).is_ok() {
         return Ok(());
@@ -227,11 +230,7 @@ pub fn apply_action_on_focused(app: &AppHandle, action: Action) {
 }
 
 #[tauri::command]
-pub fn desktop_zoom(
-    app: AppHandle,
-    window: WebviewWindow,
-    action: Action,
-) -> Result<f64, String> {
+pub fn desktop_zoom(app: AppHandle, window: WebviewWindow, action: Action) -> Result<f64, String> {
     apply_action(&app, &window, action)
 }
 
@@ -290,10 +289,8 @@ mod tests {
 
     #[test]
     fn persistence_round_trips_and_clamps() {
-        let dir = std::env::temp_dir().join(format!(
-            "theuth-desktop-zoom-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("theuth-desktop-zoom-test-{}", std::process::id()));
         let path = dir.join("zoom.json");
         let _ = std::fs::remove_dir_all(&dir);
 

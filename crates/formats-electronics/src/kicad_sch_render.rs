@@ -123,14 +123,28 @@ impl W {
         );
     }
 
-    fn poly(&mut self, pts: &[(f64, f64)], closed: bool, w: f64, stroke: Option<&str>, fill: Option<&str>, dash: &str) {
+    fn poly(
+        &mut self,
+        pts: &[(f64, f64)],
+        closed: bool,
+        w: f64,
+        stroke: Option<&str>,
+        fill: Option<&str>,
+        dash: &str,
+    ) {
         if pts.len() < 2 {
             return;
         }
         let mut d = String::new();
         for (i, p) in pts.iter().enumerate() {
             self.bb.add(*p);
-            let _ = write!(d, "{}{} {}", if i == 0 { "M" } else { " L" }, f(p.0), f(p.1));
+            let _ = write!(
+                d,
+                "{}{} {}",
+                if i == 0 { "M" } else { " L" },
+                f(p.0),
+                f(p.1)
+            );
         }
         if closed {
             d.push_str(" Z");
@@ -190,7 +204,10 @@ impl W {
             _ => -(n - 1.0) * ls,
         };
         // Extent estimate (text-local), for the content box.
-        let wmax = lines.iter().map(|l| text_width(l, size)).fold(0.0, f64::max);
+        let wmax = lines
+            .iter()
+            .map(|l| text_width(l, size))
+            .fold(0.0, f64::max);
         let x0 = match a.h {
             -1 => 0.0,
             0 => -wmax / 2.0,
@@ -198,7 +215,11 @@ impl W {
         };
         let y0 = first - size;
         for (lx, ly) in [(x0, y0), (x0 + wmax, y0 + block)] {
-            let q = if a.vertical { (p.0 + ly, p.1 - lx) } else { (p.0 + lx, p.1 + ly) };
+            let q = if a.vertical {
+                (p.0 + ly, p.1 - lx)
+            } else {
+                (p.0 + lx, p.1 + ly)
+            };
             self.bb.add(q);
         }
         let anchor = match a.h {
@@ -213,11 +234,24 @@ impl W {
             f(p.0),
             f(p.1),
             f(size * 1.36),
-            if font.bold { r#" font-weight="bold""# } else { "" },
-            if font.italic { r#" font-style="italic""# } else { "" },
+            if font.bold {
+                r#" font-weight="bold""#
+            } else {
+                ""
+            },
+            if font.italic {
+                r#" font-style="italic""#
+            } else {
+                ""
+            },
         );
         for (i, l) in lines.iter().enumerate() {
-            let _ = write!(self.o, r#"<tspan x="0" y="{}">{}</tspan>"#, f(first + i as f64 * ls), markup(l));
+            let _ = write!(
+                self.o,
+                r#"<tspan x="0" y="{}">{}</tspan>"#,
+                f(first + i as f64 * ls),
+                markup(l)
+            );
         }
         self.o.push_str("</text>");
     }
@@ -305,21 +339,44 @@ fn markup(s: &str) -> String {
 
 fn color_of(n: Option<&Node>) -> Option<String> {
     let c = n?;
-    let (r, g, b, a) = (c.f64_at(1)?, c.f64_at(2)?, c.f64_at(3)?, c.f64_at(4).unwrap_or(1.0));
+    let (r, g, b, a) = (
+        c.f64_at(1)?,
+        c.f64_at(2)?,
+        c.f64_at(3)?,
+        c.f64_at(4).unwrap_or(1.0),
+    );
     if a <= 0.0 {
         return None;
     }
-    Some(format!("rgba({},{},{},{})", r.round() as u8, g.round() as u8, b.round() as u8, f(a.min(1.0))))
+    Some(format!(
+        "rgba({},{},{},{})",
+        r.round() as u8,
+        g.round() as u8,
+        b.round() as u8,
+        f(a.min(1.0))
+    ))
 }
 
 /// `(stroke (width w) (type t) (color r g b a))` → (width, explicit colour, dash attribute).
 fn stroke_of(n: &Node, default_w: f64) -> (f64, Option<String>, String) {
-    let Some(s) = n.get("stroke") else { return (default_w, None, String::new()) };
+    let Some(s) = n.get("stroke") else {
+        return (default_w, None, String::new());
+    };
     let w = s.val_f64("width").filter(|w| *w > 0.0).unwrap_or(default_w);
     let dash = match s.val("type") {
-        Some("dash") => format!(r#" stroke-dasharray="{} {}""#, f(w * 5.0 + 0.5), f(w * 3.0 + 0.3)),
+        Some("dash") => format!(
+            r#" stroke-dasharray="{} {}""#,
+            f(w * 5.0 + 0.5),
+            f(w * 3.0 + 0.3)
+        ),
         Some("dot") => format!(r#" stroke-dasharray="{} {}""#, f(0.01), f(w * 2.5 + 0.3)),
-        Some("dash_dot") => format!(r#" stroke-dasharray="{} {} {} {}""#, f(w * 5.0 + 0.5), f(w * 2.5 + 0.3), f(0.01), f(w * 2.5 + 0.3)),
+        Some("dash_dot") => format!(
+            r#" stroke-dasharray="{} {} {} {}""#,
+            f(w * 5.0 + 0.5),
+            f(w * 2.5 + 0.3),
+            f(0.01),
+            f(w * 2.5 + 0.3)
+        ),
         Some("dash_dot_dot") => format!(
             r#" stroke-dasharray="{} {} {} {} {} {}""#,
             f(w * 5.0 + 0.5),
@@ -349,9 +406,23 @@ fn fill_of(n: &Node, outline: &str, background: &str) -> Option<String> {
 
 /// `(effects (font (size h w) bold italic) (justify ...) hide)` → (font, h, v, hidden).
 fn effects(n: &Node) -> (Font, i8, i8, bool) {
-    let Some(e) = n.get("effects") else { return (Font { size: 1.27, bold: false, italic: false }, 0, 0, false) };
+    let Some(e) = n.get("effects") else {
+        return (
+            Font {
+                size: 1.27,
+                bold: false,
+                italic: false,
+            },
+            0,
+            0,
+            false,
+        );
+    };
     let font = e.get("font");
-    let size = font.and_then(|ft| ft.get("size")).and_then(|s| s.f64_at(1)).unwrap_or(1.27);
+    let size = font
+        .and_then(|ft| ft.get("size"))
+        .and_then(|s| s.f64_at(1))
+        .unwrap_or(1.27);
     let bold = font.is_some_and(|ft| ft.flag("bold"));
     let italic = font.is_some_and(|ft| ft.flag("italic"));
     let (mut h, mut v) = (0, 0);
@@ -366,7 +437,12 @@ fn effects(n: &Node) -> (Font, i8, i8, bool) {
             }
         }
     }
-    (Font { size, bold, italic }, h, v, e.flag("hide") || n.flag("hide"))
+    (
+        Font { size, bold, italic },
+        h,
+        v,
+        e.flag("hide") || n.flag("hide"),
+    )
 }
 
 fn sign(v: f64) -> i8 {
@@ -387,15 +463,28 @@ fn is_vertical(angle: f64) -> bool {
 /// Display alignment of a symbol field or library text: the text box (justified `jh`/`jv` at text angle `angle`)
 /// is built in the symbol frame and carried through the placement's rotation/mirror, as KiCad does, then the
 /// anchor's side of the transformed box gives the display alignment.
-fn transformed_align(angle: f64, jh: i8, jv: i8, at: (f64, f64, f64), mirror: Option<&str>) -> Align {
+fn transformed_align(
+    angle: f64,
+    jh: i8,
+    jv: i8,
+    at: (f64, f64, f64),
+    mirror: Option<&str>,
+) -> Align {
     let c = (-(jh as f64), -(jv as f64));
     let t = angle.to_radians();
-    let r = (c.0 * t.cos() + c.1 * t.sin(), -c.0 * t.sin() + c.1 * t.cos());
+    let r = (
+        c.0 * t.cos() + c.1 * t.sin(),
+        -c.0 * t.sin() + c.1 * t.cos(),
+    );
     // `place` maps library (Y-up) points; feed it the Y-down vector flipped back.
     let v = place((r.0, -r.1), (0.0, 0.0, at.2), mirror);
     let swaps = is_vertical(at.2);
     let vertical = is_vertical(angle) != swaps;
-    let (dx, dy) = if vertical { ((0.0, -1.0), (1.0, 0.0)) } else { ((1.0, 0.0), (0.0, 1.0)) };
+    let (dx, dy) = if vertical {
+        ((0.0, -1.0), (1.0, 0.0))
+    } else {
+        ((1.0, 0.0), (0.0, 1.0))
+    };
     let h = sign(-(v.0 * dx.0 + v.1 * dx.1));
     let vv = sign(-(v.0 * dy.0 + v.1 * dy.1));
     Align { vertical, h, v: vv }
@@ -418,8 +507,14 @@ fn lib_gfx<'a>(libs: &HashMap<&'a str, &'a Node>, key: &str) -> Option<LibGfx<'a
     let node = *libs.get(key)?;
     let mut src = node;
     if let Some(parent) = node.val("extends") {
-        let prefix = key.split_once(':').map(|(l, _)| format!("{l}:")).unwrap_or_default();
-        if let Some(p) = libs.get(format!("{prefix}{parent}").as_str()).or_else(|| libs.get(parent)) {
+        let prefix = key
+            .split_once(':')
+            .map(|(l, _)| format!("{l}:"))
+            .unwrap_or_default();
+        if let Some(p) = libs
+            .get(format!("{prefix}{parent}").as_str())
+            .or_else(|| libs.get(parent))
+        {
             src = p;
         }
     }
@@ -458,11 +553,25 @@ fn unit_suffix(u: u32) -> String {
 }
 
 fn pts_of(n: &Node) -> Vec<(f64, f64)> {
-    n.get("pts").map(|p| p.all("xy").filter_map(|xy| Some((xy.f64_at(1)?, xy.f64_at(2)?))).collect()).unwrap_or_default()
+    n.get("pts")
+        .map(|p| {
+            p.all("xy")
+                .filter_map(|xy| Some((xy.f64_at(1)?, xy.f64_at(2)?)))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Shared shape drawing for library graphics (points through `tf`) and sheet-level graphics (identity).
-fn draw_shape(w: &mut W, n: &Node, tf: &dyn Fn((f64, f64)) -> (f64, f64), stroke_c: &str, fill_outline: &str, fill_bg: &str, default_w: f64) {
+fn draw_shape(
+    w: &mut W,
+    n: &Node,
+    tf: &dyn Fn((f64, f64)) -> (f64, f64),
+    stroke_c: &str,
+    fill_outline: &str,
+    fill_bg: &str,
+    default_w: f64,
+) {
     let (sw, sc, dash) = stroke_of(n, default_w);
     let sc = sc.unwrap_or_else(|| stroke_c.to_string());
     let fill = fill_of(n, &sc, fill_bg).map(|c| if c == fill_outline { sc.clone() } else { c });
@@ -474,16 +583,25 @@ fn draw_shape(w: &mut W, n: &Node, tf: &dyn Fn((f64, f64)) -> (f64, f64), stroke
             w.poly(&pts, closed, sw, Some(&sc), fill, &dash);
         }
         Some("rectangle") => {
-            let (Some(a), Some(b)) = (n.xy("start"), n.xy("end")) else { return };
-            let pts: Vec<(f64, f64)> = [(a.0, a.1), (b.0, a.1), (b.0, b.1), (a.0, b.1)].into_iter().map(tf).collect();
+            let (Some(a), Some(b)) = (n.xy("start"), n.xy("end")) else {
+                return;
+            };
+            let pts: Vec<(f64, f64)> = [(a.0, a.1), (b.0, a.1), (b.0, b.1), (a.0, b.1)]
+                .into_iter()
+                .map(tf)
+                .collect();
             w.poly(&pts, true, sw, Some(&sc), fill, &dash);
         }
         Some("circle") => {
-            let (Some(c), Some(r)) = (n.xy("center"), n.val_f64("radius")) else { return };
+            let (Some(c), Some(r)) = (n.xy("center"), n.val_f64("radius")) else {
+                return;
+            };
             w.circle(tf(c), r, sw, Some(&sc), fill);
         }
         Some("arc") => {
-            let (Some(a), Some(m), Some(b)) = (n.xy("start"), n.xy("mid"), n.xy("end")) else { return };
+            let (Some(a), Some(m), Some(b)) = (n.xy("start"), n.xy("mid"), n.xy("end")) else {
+                return;
+            };
             let (a, m, b) = (tf(a), tf(m), tf(b));
             w.bb.add(a);
             w.bb.add(m);
@@ -501,7 +619,17 @@ fn draw_shape(w: &mut W, n: &Node, tf: &dyn Fn((f64, f64)) -> (f64, f64), stroke
                 for q in &p {
                     w.bb.add(*q);
                 }
-                let d = format!("M{} {} C{} {} {} {} {} {}", f(p[0].0), f(p[0].1), f(p[1].0), f(p[1].1), f(p[2].0), f(p[2].1), f(p[3].0), f(p[3].1));
+                let d = format!(
+                    "M{} {} C{} {} {} {} {} {}",
+                    f(p[0].0),
+                    f(p[0].1),
+                    f(p[1].0),
+                    f(p[1].1),
+                    f(p[2].0),
+                    f(p[2].1),
+                    f(p[3].0),
+                    f(p[3].1)
+                );
                 w.path(&d, sw, Some(&sc), fill, &dash);
             }
         }
@@ -520,20 +648,35 @@ fn draw_pin_line(w: &mut W, s: (f64, f64), e: (f64, f64), style: &str) {
     let pw = 0.1524;
     let r = 0.635_f64.min(len / 2.0);
     let inverted = style.contains("inverted");
-    let end = if inverted { (e.0 - d.0 * 2.0 * r, e.1 - d.1 * 2.0 * r) } else { e };
+    let end = if inverted {
+        (e.0 - d.0 * 2.0 * r, e.1 - d.1 * 2.0 * r)
+    } else {
+        e
+    };
     w.line(s, end, pw, C_PIN, "");
     if inverted {
         w.circle((e.0 - d.0 * r, e.1 - d.1 * r), r, pw, Some(C_PIN), None);
     }
     if style.contains("clock") {
         let c = 0.635;
-        let pts = [(e.0 + nrm.0 * c, e.1 + nrm.1 * c), (e.0 + d.0 * c, e.1 + d.1 * c), (e.0 - nrm.0 * c, e.1 - nrm.1 * c)];
+        let pts = [
+            (e.0 + nrm.0 * c, e.1 + nrm.1 * c),
+            (e.0 + d.0 * c, e.1 + d.1 * c),
+            (e.0 - nrm.0 * c, e.1 - nrm.1 * c),
+        ];
         w.poly(&pts, false, pw, Some(C_PIN), None, "");
     }
     if style.ends_with("_low") || style == "edge_clock_high" {
         // Active-low wedge outside the body: up from the body edge, back down to the pin line.
         let c = 0.635;
-        let pts = [e, (e.0 + nrm.0 * c - d.0 * 2.0 * c, e.1 + nrm.1 * c - d.1 * 2.0 * c), (e.0 - d.0 * 2.0 * c, e.1 - d.1 * 2.0 * c)];
+        let pts = [
+            e,
+            (
+                e.0 + nrm.0 * c - d.0 * 2.0 * c,
+                e.1 + nrm.1 * c - d.1 * 2.0 * c,
+            ),
+            (e.0 - d.0 * 2.0 * c, e.1 - d.1 * 2.0 * c),
+        ];
         w.poly(&pts, false, pw, Some(C_PIN), None, "");
     }
     if style == "non_logic" {
@@ -543,15 +686,30 @@ fn draw_pin_line(w: &mut W, s: (f64, f64), e: (f64, f64), style: &str) {
     }
 }
 
-fn draw_symbol(w: &mut W, item: &Node, libs: &HashMap<&str, &Node>, refs: &HashMap<String, String>) -> Option<Drawn> {
+fn draw_symbol(
+    w: &mut W,
+    item: &Node,
+    libs: &HashMap<&str, &Node>,
+    refs: &HashMap<String, String>,
+) -> Option<Drawn> {
     let lib_id = item.val("lib_id").unwrap_or("");
     let key = item.val("lib_name").unwrap_or(lib_id);
     let at = item.at()?;
     let mirror = item.val("mirror");
-    let unit = item.val("unit").and_then(|u| u.parse().ok()).unwrap_or(1u32);
-    let style = item.val("convert").or_else(|| item.val("body_style")).and_then(|u| u.parse().ok()).unwrap_or(1u32);
+    let unit = item
+        .val("unit")
+        .and_then(|u| u.parse().ok())
+        .unwrap_or(1u32);
+    let style = item
+        .val("convert")
+        .or_else(|| item.val("body_style"))
+        .and_then(|u| u.parse().ok())
+        .unwrap_or(1u32);
     let uuid = item.val("uuid").unwrap_or("").to_string();
-    let ref_base = refs.get(&uuid).cloned().unwrap_or_else(|| item.property("Reference").unwrap_or("?").to_string());
+    let ref_base = refs
+        .get(&uuid)
+        .cloned()
+        .unwrap_or_else(|| item.property("Reference").unwrap_or("?").to_string());
     let mut reference = ref_base.clone();
     let tf = |p: (f64, f64)| place(p, at, mirror);
     let gfx = lib_gfx(libs, key);
@@ -561,7 +719,12 @@ fn draw_symbol(w: &mut W, item: &Node, libs: &HashMap<&str, &Node>, refs: &HashM
         if g.units > 1 && !g.power {
             reference.push_str(&unit_suffix(unit));
         }
-        let parts: Vec<&Node> = g.parts.iter().filter(|(u, s, _)| (*u == 0 || *u == unit) && (*s == 0 || *s == style)).map(|(_, _, n)| *n).collect();
+        let parts: Vec<&Node> = g
+            .parts
+            .iter()
+            .filter(|(u, s, _)| (*u == 0 || *u == unit) && (*s == 0 || *s == style))
+            .map(|(_, _, n)| *n)
+            .collect();
         // Fills first so outlines and pins stay on top.
         for pass in 0..2 {
             for part in &parts {
@@ -595,7 +758,19 @@ fn draw_symbol(w: &mut W, item: &Node, libs: &HashMap<&str, &Node>, refs: &HashM
     } else {
         // Unknown symbol: a dashed placeholder box so the placement stays visible.
         let b = 2.54;
-        w.poly(&[(at.0 - b, at.1 - b), (at.0 + b, at.1 - b), (at.0 + b, at.1 + b), (at.0 - b, at.1 + b)], true, 0.2, Some(C_BODY), None, r#" stroke-dasharray="0.6 0.4""#);
+        w.poly(
+            &[
+                (at.0 - b, at.1 - b),
+                (at.0 + b, at.1 - b),
+                (at.0 + b, at.1 + b),
+                (at.0 - b, at.1 + b),
+            ],
+            true,
+            0.2,
+            Some(C_BODY),
+            None,
+            r#" stroke-dasharray="0.6 0.4""#,
+        );
     }
     let body = std::mem::replace(&mut w.bb, outer);
     w.bb.union(&body);
@@ -603,13 +778,20 @@ fn draw_symbol(w: &mut W, item: &Node, libs: &HashMap<&str, &Node>, refs: &HashM
     // Fields.
     for p in item.all("property") {
         let (font, jh, jv, hidden) = effects(p);
-        let (Some(name), Some(val), Some((x, y, ang))) = (p.str_at(1), p.str_at(2), p.at()) else { continue };
+        let (Some(name), Some(val), Some((x, y, ang))) = (p.str_at(1), p.str_at(2), p.at()) else {
+            continue;
+        };
         if hidden || val.is_empty() || val == "~" {
             continue;
         }
         let shown = match name {
             "Reference" => reference.clone(),
-            _ if p.get("show_name").is_some_and(|s| s.str_at(1).is_none_or(|v| v == "yes")) => format!("{name}: {val}"),
+            _ if p
+                .get("show_name")
+                .is_some_and(|s| s.str_at(1).is_none_or(|v| v == "yes")) =>
+            {
+                format!("{name}: {val}")
+            }
             _ => val.to_string(),
         };
         let color = match name {
@@ -622,15 +804,34 @@ fn draw_symbol(w: &mut W, item: &Node, libs: &HashMap<&str, &Node>, refs: &HashM
     }
     if dnp && body.valid() {
         let m = 0.3;
-        w.line((body.min.0 - m, body.min.1 - m), (body.max.0 + m, body.max.1 + m), 0.4, C_DNP, "");
-        w.line((body.min.0 - m, body.max.1 + m), (body.max.0 + m, body.min.1 - m), 0.4, C_DNP, "");
+        w.line(
+            (body.min.0 - m, body.min.1 - m),
+            (body.max.0 + m, body.max.1 + m),
+            0.4,
+            C_DNP,
+            "",
+        );
+        w.line(
+            (body.min.0 - m, body.max.1 + m),
+            (body.max.0 + m, body.min.1 - m),
+            0.4,
+            C_DNP,
+            "",
+        );
     }
     Some(Drawn {
         reference,
         ref_base,
         at,
         mirror: mirror.unwrap_or("").to_string(),
-        bbox: if body.valid() { body } else { BBox { min: (at.0 - 1.27, at.1 - 1.27), max: (at.0 + 1.27, at.1 + 1.27) } },
+        bbox: if body.valid() {
+            body
+        } else {
+            BBox {
+                min: (at.0 - 1.27, at.1 - 1.27),
+                max: (at.0 + 1.27, at.1 + 1.27),
+            }
+        },
     })
 }
 
@@ -648,35 +849,90 @@ fn draw_lib_pin(w: &mut W, n: &Node, g: &LibGfx, at: (f64, f64, f64), mirror: Op
     let d = ((e.0 - s.0) / l, (e.1 - s.1) / l);
     let vertical = d.1.abs() > d.0.abs();
     let mid = ((s.0 + e.0) / 2.0, (s.1 + e.1) / 2.0);
-    let text_of = |k: &str| n.get(k).map(|t| (t.str_at(1).unwrap_or("").to_string(), effects(t)));
+    let text_of = |k: &str| {
+        n.get(k)
+            .map(|t| (t.str_at(1).unwrap_or("").to_string(), effects(t)))
+    };
     let name = text_of("name").filter(|(t, _)| !t.is_empty() && t != "~" && !g.pin_names_hidden);
     let number = text_of("number").filter(|(t, _)| !t.is_empty() && !g.pin_numbers_hidden);
     let gap = 0.254;
     // Text-local "above the pin line": -y horizontally, -x for vertical (rotated) text.
-    let above = |m: (f64, f64), k: f64| if vertical { (m.0 - k, m.1) } else { (m.0, m.1 - k) };
-    let below = |m: (f64, f64), k: f64| if vertical { (m.0 + k, m.1) } else { (m.0, m.1 + k) };
+    let above = |m: (f64, f64), k: f64| {
+        if vertical {
+            (m.0 - k, m.1)
+        } else {
+            (m.0, m.1 - k)
+        }
+    };
+    let below = |m: (f64, f64), k: f64| {
+        if vertical {
+            (m.0 + k, m.1)
+        } else {
+            (m.0, m.1 + k)
+        }
+    };
     if g.pin_name_offset > 0.0 {
         if let Some((t, (font, _, _, hidden))) = &name {
             if !hidden {
                 let p = (e.0 + d.0 * g.pin_name_offset, e.1 + d.1 * g.pin_name_offset);
                 let forward = if vertical { -d.1 > 0.0 } else { d.0 > 0.0 };
-                w.text(t, p, Align { vertical, h: if forward { -1 } else { 1 }, v: 0 }, *font, C_PIN_NAME);
+                w.text(
+                    t,
+                    p,
+                    Align {
+                        vertical,
+                        h: if forward { -1 } else { 1 },
+                        v: 0,
+                    },
+                    *font,
+                    C_PIN_NAME,
+                );
             }
         }
         if let Some((t, (font, _, _, hidden))) = &number {
             if !hidden {
-                w.text(t, above(mid, gap), Align { vertical, h: 0, v: 1 }, *font, C_PIN_NUM);
+                w.text(
+                    t,
+                    above(mid, gap),
+                    Align {
+                        vertical,
+                        h: 0,
+                        v: 1,
+                    },
+                    *font,
+                    C_PIN_NUM,
+                );
             }
         }
     } else {
         if let Some((t, (font, _, _, hidden))) = &name {
             if !hidden {
-                w.text(t, above(mid, gap), Align { vertical, h: 0, v: 1 }, *font, C_PIN_NAME);
+                w.text(
+                    t,
+                    above(mid, gap),
+                    Align {
+                        vertical,
+                        h: 0,
+                        v: 1,
+                    },
+                    *font,
+                    C_PIN_NAME,
+                );
             }
         }
         if let Some((t, (font, _, _, hidden))) = &number {
             if !hidden {
-                w.text(t, below(mid, gap), Align { vertical, h: 0, v: -1 }, *font, C_PIN_NUM);
+                w.text(
+                    t,
+                    below(mid, gap),
+                    Align {
+                        vertical,
+                        h: 0,
+                        v: -1,
+                    },
+                    *font,
+                    C_PIN_NUM,
+                );
             }
         }
     }
@@ -694,12 +950,32 @@ fn draw_text_box(w: &mut W, n: &Node, tf: &dyn Fn((f64, f64)) -> (f64, f64), col
     let fill = fill_of(n, color, C_BODY_BG);
     let sc = sc.unwrap_or_else(|| color.to_string());
     let pts = [(a.0, a.1), (b.0, a.1), (b.0, b.1), (a.0, b.1)];
-    let has_border = n.get("stroke").and_then(|s| s.val_f64("width")).is_none_or(|w| w >= 0.0);
-    w.poly(&pts, true, sw, has_border.then_some(sc.as_str()), fill.as_deref(), &dash);
+    let has_border = n
+        .get("stroke")
+        .and_then(|s| s.val_f64("width"))
+        .is_none_or(|w| w >= 0.0);
+    w.poly(
+        &pts,
+        true,
+        sw,
+        has_border.then_some(sc.as_str()),
+        fill.as_deref(),
+        &dash,
+    );
     if !hidden {
         let m = n.val_f64("margins").unwrap_or(font.size * 0.4);
         let p = (a.0.min(b.0) + m, a.1.min(b.1) + m);
-        w.text(n.str_at(1).unwrap_or(""), p, Align { vertical: false, h: -1, v: -1 }, font, color);
+        w.text(
+            n.str_at(1).unwrap_or(""),
+            p,
+            Align {
+                vertical: false,
+                h: -1,
+                v: -1,
+            },
+            font,
+            color,
+        );
     }
 }
 
@@ -709,14 +985,27 @@ fn draw_text_box(w: &mut W, n: &Node, tf: &dyn Fn((f64, f64)) -> (f64, f64), col
 /// Unit direction of a label at `angle` (0 → +x, 90 → up the sheet).
 fn dir_of(angle: f64) -> (f64, f64) {
     let t = angle.to_radians();
-    ((t.cos() * 1e6).round() / 1e6, (-t.sin() * 1e6).round() / 1e6)
+    (
+        (t.cos() * 1e6).round() / 1e6,
+        (-t.sin() * 1e6).round() / 1e6,
+    )
 }
 
 /// Text placed along `u` starting at `p` (readable: horizontal or bottom-to-top), centred across.
 fn text_along(w: &mut W, s: &str, p: (f64, f64), u: (f64, f64), font: Font, color: &str) {
     let vertical = u.1.abs() > u.0.abs();
     let forward = if vertical { u.1 < 0.0 } else { u.0 > 0.0 };
-    w.text(s, p, Align { vertical, h: if forward { -1 } else { 1 }, v: 0 }, font, color);
+    w.text(
+        s,
+        p,
+        Align {
+            vertical,
+            h: if forward { -1 } else { 1 },
+            v: 0,
+        },
+        font,
+        color,
+    );
 }
 
 fn flag_glyph(shape: &str, s: f64, reverse: bool) -> Vec<(f64, f64)> {
@@ -727,7 +1016,11 @@ fn flag_glyph(shape: &str, s: f64, reverse: bool) -> Vec<(f64, f64)> {
         "bidirectional" | "tri_state" => (true, true),
         _ => (false, false),
     };
-    let (tip_near, tip_far) = if reverse { (tip_far, tip_near) } else { (tip_near, tip_far) };
+    let (tip_near, tip_far) = if reverse {
+        (tip_far, tip_near)
+    } else {
+        (tip_near, tip_far)
+    };
     let mut v = Vec::new();
     if tip_near {
         v.push((0.0, 0.0));
@@ -770,8 +1063,22 @@ fn draw_label(w: &mut W, n: &Node) {
             // Text sits just above the wire.
             let lift = font.size * 0.25;
             let vertical = is_vertical(ang);
-            let q = if vertical { (p.0 - lift, p.1) } else { (p.0, p.1 - lift) };
-            w.text(text, q, Align { vertical, h: if jh == 0 { -1 } else { jh }, v: if jv == 0 { 1 } else { jv } }, font, C_LABEL);
+            let q = if vertical {
+                (p.0 - lift, p.1)
+            } else {
+                (p.0, p.1 - lift)
+            };
+            w.text(
+                text,
+                q,
+                Align {
+                    vertical,
+                    h: if jh == 0 { -1 } else { jh },
+                    v: if jv == 0 { 1 } else { jv },
+                },
+                font,
+                C_LABEL,
+            );
         }
         Some("global_label") => {
             let shape = n.val("shape").unwrap_or("passive");
@@ -800,20 +1107,46 @@ fn draw_label(w: &mut W, n: &Node) {
             let pts: Vec<(f64, f64)> = loc.into_iter().map(|q| local_to_sheet(p, u, q)).collect();
             w.poly(&pts, true, 0.1524, Some(C_GLABEL), None, "");
             let c = local_to_sheet(p, u, ((x0 + x1) / 2.0, 0.0));
-            w.text(text, c, Align { vertical: is_vertical(ang), h: 0, v: 0 }, font, C_GLABEL);
+            w.text(
+                text,
+                c,
+                Align {
+                    vertical: is_vertical(ang),
+                    h: 0,
+                    v: 0,
+                },
+                font,
+                C_GLABEL,
+            );
             // Visible fields keep their stored placement. Intersheet references need the other sheets' labels
             // and are left out.
-            for prop in n.all("property").filter(|p| p.str_at(1) != Some("Intersheetrefs")) {
+            for prop in n
+                .all("property")
+                .filter(|p| p.str_at(1) != Some("Intersheetrefs"))
+            {
                 let (pf, pjh, pjv, ph) = effects(prop);
                 if let (false, Some(v), Some((px, py, pa))) = (ph, prop.str_at(2), prop.at()) {
-                    w.text(v, (px, py), Align { vertical: is_vertical(pa), h: pjh, v: pjv }, pf, C_FIELD);
+                    w.text(
+                        v,
+                        (px, py),
+                        Align {
+                            vertical: is_vertical(pa),
+                            h: pjh,
+                            v: pjv,
+                        },
+                        pf,
+                        C_FIELD,
+                    );
                 }
             }
         }
         Some("hierarchical_label") => {
             let shape = n.val("shape").unwrap_or("passive");
             let s = font.size;
-            let pts: Vec<(f64, f64)> = flag_glyph(shape, s, false).into_iter().map(|q| local_to_sheet(p, u, q)).collect();
+            let pts: Vec<(f64, f64)> = flag_glyph(shape, s, false)
+                .into_iter()
+                .map(|q| local_to_sheet(p, u, q))
+                .collect();
             w.poly(&pts, true, 0.1524, Some(C_HLABEL), None, "");
             if !hidden {
                 let tp = (p.0 + u.0 * s * 1.3, p.1 + u.1 * s * 1.3);
@@ -826,21 +1159,49 @@ fn draw_label(w: &mut W, n: &Node) {
             w.line(p, tip, 0.1524, C_LABEL, "");
             let r = font.size * 0.4;
             match n.val("shape") {
-                Some("dot") => w.circle((tip.0 + u.0 * r, tip.1 + u.1 * r), r, 0.1524, Some(C_LABEL), Some(C_LABEL)),
-                Some("round") => w.circle((tip.0 + u.0 * r, tip.1 + u.1 * r), r, 0.1524, Some(C_LABEL), None),
+                Some("dot") => w.circle(
+                    (tip.0 + u.0 * r, tip.1 + u.1 * r),
+                    r,
+                    0.1524,
+                    Some(C_LABEL),
+                    Some(C_LABEL),
+                ),
+                Some("round") => w.circle(
+                    (tip.0 + u.0 * r, tip.1 + u.1 * r),
+                    r,
+                    0.1524,
+                    Some(C_LABEL),
+                    None,
+                ),
                 Some("diamond") => {
-                    let pts: Vec<(f64, f64)> = [(0.0, 0.0), (r, -r), (2.0 * r, 0.0), (r, r)].into_iter().map(|q| local_to_sheet(tip, u, q)).collect();
+                    let pts: Vec<(f64, f64)> = [(0.0, 0.0), (r, -r), (2.0 * r, 0.0), (r, r)]
+                        .into_iter()
+                        .map(|q| local_to_sheet(tip, u, q))
+                        .collect();
                     w.poly(&pts, true, 0.1524, Some(C_LABEL), None, "");
                 }
                 _ => {
-                    let pts: Vec<(f64, f64)> = [(0.0, -r * 1.5), (0.0, r * 1.5), (r * 1.5, 0.0)].into_iter().map(|q| local_to_sheet(tip, u, q)).collect();
+                    let pts: Vec<(f64, f64)> = [(0.0, -r * 1.5), (0.0, r * 1.5), (r * 1.5, 0.0)]
+                        .into_iter()
+                        .map(|q| local_to_sheet(tip, u, q))
+                        .collect();
                     w.poly(&pts, true, 0.1524, Some(C_LABEL), None, "");
                 }
             }
             for prop in n.all("property") {
                 let (pf, pjh, pjv, ph) = effects(prop);
                 if let (false, Some(v), Some((px, py, pa))) = (ph, prop.str_at(2), prop.at()) {
-                    w.text(v, (px, py), Align { vertical: is_vertical(pa), h: pjh, v: pjv }, pf, C_FIELD);
+                    w.text(
+                        v,
+                        (px, py),
+                        Align {
+                            vertical: is_vertical(pa),
+                            h: pjh,
+                            v: pjv,
+                        },
+                        pf,
+                        C_FIELD,
+                    );
                 }
             }
         }
@@ -849,14 +1210,25 @@ fn draw_label(w: &mut W, n: &Node) {
 }
 
 fn draw_sheet(w: &mut W, n: &Node) {
-    let (Some((x, y, _)), Some((sx, sy))) = (n.at(), n.xy("size")) else { return };
+    let (Some((x, y, _)), Some((sx, sy))) = (n.at(), n.xy("size")) else {
+        return;
+    };
     let (sw, sc, dash) = stroke_of(n, 0.1524);
     let sc = sc.unwrap_or_else(|| C_SHEET.to_string());
     let fill = n.get("fill").and_then(|fl| color_of(fl.get("color")));
-    w.poly(&[(x, y), (x + sx, y), (x + sx, y + sy), (x, y + sy)], true, sw, Some(&sc), fill.as_deref(), &dash);
+    w.poly(
+        &[(x, y), (x + sx, y), (x + sx, y + sy), (x, y + sy)],
+        true,
+        sw,
+        Some(&sc),
+        fill.as_deref(),
+        &dash,
+    );
     for p in n.all("property") {
         let (font, jh, jv, hidden) = effects(p);
-        let (Some(k), Some(v), Some((px, py, pa))) = (p.str_at(1), p.str_at(2), p.at()) else { continue };
+        let (Some(k), Some(v), Some((px, py, pa))) = (p.str_at(1), p.str_at(2), p.at()) else {
+            continue;
+        };
         if hidden {
             continue;
         }
@@ -865,17 +1237,32 @@ fn draw_sheet(w: &mut W, n: &Node) {
             "Sheetfile" | "Sheet file" => (format!("File: {v}"), C_SHEET_FILE),
             _ => (v.to_string(), C_FIELD),
         };
-        w.text(&shown, (px, py), Align { vertical: is_vertical(pa), h: jh, v: jv }, font, color);
+        w.text(
+            &shown,
+            (px, py),
+            Align {
+                vertical: is_vertical(pa),
+                h: jh,
+                v: jv,
+            },
+            font,
+            color,
+        );
     }
     for pin in n.all("pin") {
-        let (Some(name), Some((px, py, pa))) = (pin.str_at(1), pin.at()) else { continue };
+        let (Some(name), Some((px, py, pa))) = (pin.str_at(1), pin.at()) else {
+            continue;
+        };
         let (font, _, _, hidden) = effects(pin);
         // The pin's angle points out of the box; the glyph and text go inward.
         let out = dir_of(pa);
         let inward = (-out.0, -out.1);
         let s = font.size;
         let shape = pin.str_at(2).unwrap_or("passive");
-        let pts: Vec<(f64, f64)> = flag_glyph(shape, s, true).into_iter().map(|q| local_to_sheet((px, py), inward, q)).collect();
+        let pts: Vec<(f64, f64)> = flag_glyph(shape, s, true)
+            .into_iter()
+            .map(|q| local_to_sheet((px, py), inward, q))
+            .collect();
         w.poly(&pts, true, 0.1524, Some(C_HLABEL), None, "");
         if !hidden {
             let tp = (px + inward.0 * s * 1.3, py + inward.1 * s * 1.3);
@@ -889,7 +1276,9 @@ fn draw_sheet(w: &mut W, n: &Node) {
 
 /// Paper size (mm, landscape unless `portrait`).
 pub(super) fn paper_size(root: &Node) -> (f64, f64) {
-    let Some(p) = root.get("paper") else { return (297.0, 210.0) };
+    let Some(p) = root.get("paper") else {
+        return (297.0, 210.0);
+    };
     let name = p.str_at(1).unwrap_or("A4");
     let (w, h) = match name {
         "A5" => (210.0, 148.0),
@@ -919,8 +1308,21 @@ fn draw_frame(w: &mut W, root: &Node, opts: &Opts, page: (f64, f64)) {
     let m = 10.0;
     let strip = 2.0;
     let lw = 0.15;
-    let small = Font { size: 1.27, bold: false, italic: false };
-    let rect = |w: &mut W, a: (f64, f64), b: (f64, f64)| w.poly(&[a, (b.0, a.1), b, (a.0, b.1)], true, lw, Some(C_FRAME), None, "");
+    let small = Font {
+        size: 1.27,
+        bold: false,
+        italic: false,
+    };
+    let rect = |w: &mut W, a: (f64, f64), b: (f64, f64)| {
+        w.poly(
+            &[a, (b.0, a.1), b, (a.0, b.1)],
+            true,
+            lw,
+            Some(C_FRAME),
+            None,
+            "",
+        )
+    };
     rect(w, (m, m), (pw - m, ph - m));
     rect(w, (m + strip, m + strip), (pw - m - strip, ph - m - strip));
     // Grid references: columns numbered, rows lettered, every 50 mm.
@@ -933,9 +1335,25 @@ fn draw_frame(w: &mut W, root: &Node, opts: &Opts, page: (f64, f64)) {
             w.line((x0, m), (x0, m + strip), lw, C_FRAME, "");
             w.line((x0, ph - m - strip), (x0, ph - m), lw, C_FRAME, "");
         }
-        let c = Align { vertical: false, h: 0, v: 0 };
-        w.text(&(i + 1).to_string(), ((x0 + x1) / 2.0, m + strip / 2.0), c, small, C_FRAME);
-        w.text(&(i + 1).to_string(), ((x0 + x1) / 2.0, ph - m - strip / 2.0), c, small, C_FRAME);
+        let c = Align {
+            vertical: false,
+            h: 0,
+            v: 0,
+        };
+        w.text(
+            &(i + 1).to_string(),
+            ((x0 + x1) / 2.0, m + strip / 2.0),
+            c,
+            small,
+            C_FRAME,
+        );
+        w.text(
+            &(i + 1).to_string(),
+            ((x0 + x1) / 2.0, ph - m - strip / 2.0),
+            c,
+            small,
+            C_FRAME,
+        );
     }
     let rows = ((ph - 2.0 * m) / step).ceil() as usize;
     for i in 0..rows {
@@ -945,15 +1363,39 @@ fn draw_frame(w: &mut W, root: &Node, opts: &Opts, page: (f64, f64)) {
             w.line((m, y0), (m + strip, y0), lw, C_FRAME, "");
             w.line((pw - m - strip, y0), (pw - m, y0), lw, C_FRAME, "");
         }
-        let c = Align { vertical: false, h: 0, v: 0 };
+        let c = Align {
+            vertical: false,
+            h: 0,
+            v: 0,
+        };
         let letter = ((b'A' + (i % 26) as u8) as char).to_string();
-        w.text(&letter, (m + strip / 2.0, (y0 + y1) / 2.0), c, small, C_FRAME);
-        w.text(&letter, (pw - m - strip / 2.0, (y0 + y1) / 2.0), c, small, C_FRAME);
+        w.text(
+            &letter,
+            (m + strip / 2.0, (y0 + y1) / 2.0),
+            c,
+            small,
+            C_FRAME,
+        );
+        w.text(
+            &letter,
+            (pw - m - strip / 2.0, (y0 + y1) / 2.0),
+            c,
+            small,
+            C_FRAME,
+        );
     }
     // Title block (KiCad default layout, simplified): bottom-right of the inner frame.
     let tb = root.get("title_block");
     let get = |k: &str| tb.and_then(|t| t.val(k)).unwrap_or("").to_string();
-    let comment = |i: &str| tb.and_then(|t| t.all("comment").find(|c| c.str_at(1) == Some(i)).and_then(|c| c.str_at(2))).unwrap_or("").to_string();
+    let comment = |i: &str| {
+        tb.and_then(|t| {
+            t.all("comment")
+                .find(|c| c.str_at(1) == Some(i))
+                .and_then(|c| c.str_at(2))
+        })
+        .unwrap_or("")
+        .to_string()
+    };
     let x1 = pw - m - strip;
     let y1 = ph - m - strip;
     let x0 = x1 - 110.0;
@@ -963,16 +1405,42 @@ fn draw_frame(w: &mut W, root: &Node, opts: &Opts, page: (f64, f64)) {
     rect(w, (x0, y0), (x1, y1));
     let mut y = y0;
     let tx = x0 + 1.0;
-    let left = Align { vertical: false, h: -1, v: 0 };
+    let left = Align {
+        vertical: false,
+        h: -1,
+        v: 0,
+    };
     let company = get("company");
     let lines: [(String, Font); 8] = [
-        (company, Font { size: 1.5, bold: true, italic: false }),
+        (
+            company,
+            Font {
+                size: 1.5,
+                bold: true,
+                italic: false,
+            },
+        ),
         (comment("1"), small),
         (comment("2"), small),
         (format!("Sheet: {}", opts.sheet_path), small),
-        (format!("Title: {}", get("title")), Font { size: 2.0, bold: true, italic: false }),
+        (
+            format!("Title: {}", get("title")),
+            Font {
+                size: 2.0,
+                bold: true,
+                italic: false,
+            },
+        ),
         (format!("File: {}", opts.file_name), small),
-        (format!("Size: {}    Date: {}    Rev: {}", root.val("paper").unwrap_or("A4"), get("date"), get("rev")), small),
+        (
+            format!(
+                "Size: {}    Date: {}    Rev: {}",
+                root.val("paper").unwrap_or("A4"),
+                get("date"),
+                get("rev")
+            ),
+            small,
+        ),
         (format!("Id: {}/{}", opts.page, opts.pages), small),
     ];
     for (i, (t, font)) in lines.iter().enumerate() {
@@ -998,9 +1466,21 @@ pub(super) fn scene(root: &Node, refs: &HashMap<String, String>, opts: &Opts) ->
         ("DATE".to_string(), tbv("date")),
         ("COMPANY".to_string(), tbv("company")),
         ("SHEETPATH".to_string(), opts.sheet_path.clone()),
-        ("SHEETNAME".to_string(), opts.sheet_path.trim_end_matches('/').rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or("Root").to_string()),
+        (
+            "SHEETNAME".to_string(),
+            opts.sheet_path
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Root")
+                .to_string(),
+        ),
         ("FILENAME".to_string(), opts.file_name.clone()),
-        ("PAPER".to_string(), root.val("paper").unwrap_or("A4").to_string()),
+        (
+            "PAPER".to_string(),
+            root.val("paper").unwrap_or("A4").to_string(),
+        ),
         ("#".to_string(), opts.page.clone()),
         ("##".to_string(), opts.pages.to_string()),
     ];
@@ -1009,8 +1489,19 @@ pub(super) fn scene(root: &Node, refs: &HashMap<String, String>, opts: &Opts) ->
             vars.push((format!("COMMENT{i}"), v.to_string()));
         }
     }
-    let mut w = W { o: String::new(), bb: BBox::empty(), vars };
-    let libs: HashMap<&str, &Node> = root.get("lib_symbols").map(|ls| ls.all("symbol").filter_map(|s| Some((s.str_at(1)?, s))).collect()).unwrap_or_default();
+    let mut w = W {
+        o: String::new(),
+        bb: BBox::empty(),
+        vars,
+    };
+    let libs: HashMap<&str, &Node> = root
+        .get("lib_symbols")
+        .map(|ls| {
+            ls.all("symbol")
+                .filter_map(|s| Some((s.str_at(1)?, s)))
+                .collect()
+        })
+        .unwrap_or_default();
     let page = paper_size(root);
     let ident = |p: (f64, f64)| p;
     let mut symbols = Vec::new();
@@ -1018,13 +1509,27 @@ pub(super) fn scene(root: &Node, refs: &HashMap<String, String>, opts: &Opts) ->
     let items = root.items();
     for n in items {
         match n.head() {
-            Some("polyline" | "rectangle" | "circle" | "arc" | "bezier") => draw_shape(&mut w, n, &ident, C_NOTE, C_NOTE, C_BODY_BG, 0.1524),
+            Some("polyline" | "rectangle" | "circle" | "arc" | "bezier") => {
+                draw_shape(&mut w, n, &ident, C_NOTE, C_NOTE, C_BODY_BG, 0.1524)
+            }
             Some("sheet") => draw_sheet(&mut w, n),
             Some("image") => {
                 // Bitmaps are not decoded; mark their position.
                 if let Some((x, y, _)) = n.at() {
                     let s = 2.54;
-                    w.poly(&[(x - s, y - s), (x + s, y - s), (x + s, y + s), (x - s, y + s)], true, 0.1, Some("#A0A0A0"), None, r#" stroke-dasharray="0.5 0.5""#);
+                    w.poly(
+                        &[
+                            (x - s, y - s),
+                            (x + s, y - s),
+                            (x + s, y + s),
+                            (x - s, y + s),
+                        ],
+                        true,
+                        0.1,
+                        Some("#A0A0A0"),
+                        None,
+                        r#" stroke-dasharray="0.5 0.5""#,
+                    );
                 }
             }
             _ => {}
@@ -1035,17 +1540,37 @@ pub(super) fn scene(root: &Node, refs: &HashMap<String, String>, opts: &Opts) ->
             Some("wire") => {
                 let (sw, sc, dash) = stroke_of(n, 0.1524);
                 let pts = pts_of(n);
-                w.poly(&pts, false, sw, Some(sc.as_deref().unwrap_or(C_WIRE)), None, &dash);
+                w.poly(
+                    &pts,
+                    false,
+                    sw,
+                    Some(sc.as_deref().unwrap_or(C_WIRE)),
+                    None,
+                    &dash,
+                );
             }
             Some("bus") => {
                 let (sw, sc, dash) = stroke_of(n, 0.3048);
                 let pts = pts_of(n);
-                w.poly(&pts, false, sw.max(0.3), Some(sc.as_deref().unwrap_or(C_BUS)), None, &dash);
+                w.poly(
+                    &pts,
+                    false,
+                    sw.max(0.3),
+                    Some(sc.as_deref().unwrap_or(C_BUS)),
+                    None,
+                    &dash,
+                );
             }
             Some("bus_entry") => {
                 if let (Some((x, y, _)), Some((dx, dy))) = (n.at(), n.xy("size")) {
                     let (sw, sc, _) = stroke_of(n, 0.1524);
-                    w.line((x, y), (x + dx, y + dy), sw, sc.as_deref().unwrap_or(C_WIRE), "");
+                    w.line(
+                        (x, y),
+                        (x + dx, y + dy),
+                        sw,
+                        sc.as_deref().unwrap_or(C_WIRE),
+                        "",
+                    );
                 }
             }
             _ => {}
@@ -1072,11 +1597,24 @@ pub(super) fn scene(root: &Node, refs: &HashMap<String, String>, opts: &Opts) ->
                     w.line((x - s, y + s), (x + s, y - s), 0.1524, C_NOCONNECT, "");
                 }
             }
-            Some("label" | "global_label" | "hierarchical_label" | "directive_label" | "netclass_flag") => draw_label(&mut w, n),
+            Some(
+                "label" | "global_label" | "hierarchical_label" | "directive_label"
+                | "netclass_flag",
+            ) => draw_label(&mut w, n),
             Some("text") => {
                 let (font, jh, jv, hidden) = effects(n);
                 if let (false, Some((x, y, a))) = (hidden, n.at()) {
-                    w.text(n.str_at(1).unwrap_or(""), (x, y), Align { vertical: is_vertical(a), h: jh, v: jv }, font, C_NOTE);
+                    w.text(
+                        n.str_at(1).unwrap_or(""),
+                        (x, y),
+                        Align {
+                            vertical: is_vertical(a),
+                            h: jh,
+                            v: jv,
+                        },
+                        font,
+                        C_NOTE,
+                    );
                 }
             }
             Some("text_box") => draw_text_box(&mut w, n, &ident, C_NOTE),
@@ -1087,7 +1625,12 @@ pub(super) fn scene(root: &Node, refs: &HashMap<String, String>, opts: &Opts) ->
     if opts.page_frame {
         draw_frame(&mut w, root, opts, page);
     }
-    Scene { body: w.o, symbols, content, page }
+    Scene {
+        body: w.o,
+        symbols,
+        content,
+        page,
+    }
 }
 
 /// The default view box: the page (if framed) united with the content.
@@ -1098,7 +1641,10 @@ pub(super) fn view_box(sc: &Scene, page_frame: bool) -> BBox {
         bb.add(sc.page);
     }
     if !bb.valid() {
-        bb = BBox { min: (0.0, 0.0), max: sc.page };
+        bb = BBox {
+            min: (0.0, 0.0),
+            max: sc.page,
+        };
     }
     bb
 }
@@ -1106,7 +1652,11 @@ pub(super) fn view_box(sc: &Scene, page_frame: bool) -> BBox {
 /// Finish a scene into an SVG document over `frame` (sheet mm), with diff marks on top.
 pub(super) fn svg(sc: &Scene, frame: BBox, page_frame: bool, marks: &[Mark]) -> String {
     let mut bb = frame;
-    let m = if page_frame { 2.0 } else { (bb.w().max(bb.h()) * 0.03).max(2.0) };
+    let m = if page_frame {
+        2.0
+    } else {
+        (bb.w().max(bb.h()) * 0.03).max(2.0)
+    };
     bb.min = (bb.min.0 - m, bb.min.1 - m);
     bb.max = (bb.max.0 + m, bb.max.1 + m);
     let mut o = String::with_capacity(sc.body.len() + 1024);
@@ -1142,11 +1692,29 @@ pub(super) fn svg(sc: &Scene, frame: BBox, page_frame: bool, marks: &[Mark]) -> 
                     c = mk.color
                 );
                 if !mk.label.is_empty() {
-                    let _ = write!(o, r#"<text x="{}" y="{}" font-family="{FONT}" font-size="{}" font-weight="bold" fill="{}" stroke="{BG}" stroke-width="{}" paint-order="stroke">{}</text>"#, f(b.min.0 - pad), f(b.min.1 - pad - fs * 0.3), f(fs), mk.color, f(fs * 0.15), xml(&mk.label));
+                    let _ = write!(
+                        o,
+                        r#"<text x="{}" y="{}" font-family="{FONT}" font-size="{}" font-weight="bold" fill="{}" stroke="{BG}" stroke-width="{}" paint-order="stroke">{}</text>"#,
+                        f(b.min.0 - pad),
+                        f(b.min.1 - pad - fs * 0.3),
+                        f(fs),
+                        mk.color,
+                        f(fs * 0.15),
+                        xml(&mk.label)
+                    );
                 }
             }
             MarkShape::Seg(a, b) => {
-                let _ = write!(o, r#"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="{}" stroke-opacity="0.55" stroke-width="{}" stroke-linecap="round"/>"#, f(a.0), f(a.1), f(b.0), f(b.1), mk.color, f(sw * 3.0));
+                let _ = write!(
+                    o,
+                    r#"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="{}" stroke-opacity="0.55" stroke-width="{}" stroke-linecap="round"/>"#,
+                    f(a.0),
+                    f(a.1),
+                    f(b.0),
+                    f(b.1),
+                    mk.color,
+                    f(sw * 3.0)
+                );
             }
         }
     }
@@ -1161,9 +1729,23 @@ mod tests {
     #[test]
     fn field_alignment_follows_rotation_and_mirror() {
         // Left-justified horizontal field on an unrotated symbol: starts at the anchor.
-        assert_eq!(transformed_align(0.0, -1, 0, (0.0, 0.0, 0.0), None), Align { vertical: false, h: -1, v: 0 });
+        assert_eq!(
+            transformed_align(0.0, -1, 0, (0.0, 0.0, 0.0), None),
+            Align {
+                vertical: false,
+                h: -1,
+                v: 0
+            }
+        );
         // Mirrored about the Y axis, the same field ends at the anchor.
-        assert_eq!(transformed_align(0.0, -1, 0, (0.0, 0.0, 0.0), Some("y")), Align { vertical: false, h: 1, v: 0 });
+        assert_eq!(
+            transformed_align(0.0, -1, 0, (0.0, 0.0, 0.0), Some("y")),
+            Align {
+                vertical: false,
+                h: 1,
+                v: 0
+            }
+        );
         // Rotated 90°: a horizontal field turns vertical.
         assert!(transformed_align(0.0, -1, 0, (0.0, 0.0, 90.0), None).vertical);
         // Vertical field on a symbol rotated 90° reads horizontally again.

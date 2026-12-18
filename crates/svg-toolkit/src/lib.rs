@@ -34,10 +34,7 @@ sheet before handing off with `show{path}`.";
 
 /// Register all SVG & image toolkit runtime tools on the engine's [`ToolRegistry`].
 pub async fn register(rt: &Runtime) {
-    if let Some(reg) = rt
-        .lookup_when::<ToolRegistry>(tools::REGISTRY_ACTOR)
-        .await
-    {
+    if let Some(reg) = rt.lookup_when::<ToolRegistry>(tools::REGISTRY_ACTOR).await {
         register_on(&reg).await;
     }
 }
@@ -51,9 +48,7 @@ pub async fn register_on(reg: &ActorRef<ToolRegistry>) {
     let _ = reg
         .ask(RegisterTool(Arc::new(animate::SvgAnimateTool)))
         .await;
-    let _ = reg
-        .ask(RegisterTool(Arc::new(frames::SvgFramesTool)))
-        .await;
+    let _ = reg.ask(RegisterTool(Arc::new(frames::SvgFramesTool))).await;
     let _ = reg
         .ask(RegisterTool(Arc::new(image_edit::ImageEditTool)))
         .await;

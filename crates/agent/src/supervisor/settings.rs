@@ -5,7 +5,6 @@
 
 use super::*;
 
-
 impl Message<SetToolset> for Agents {
     type Reply = Result<(), String>;
 

@@ -129,7 +129,6 @@ pub trait ResearchApi {
 
 #[async_trait]
 impl ResearchApiServer for Server {
-
     // 140 §12.5: every method asks the `autoresearch` actor through `autoresearch::rpc_impl`
     // (`dreaming_err` maps "is not running" to `NOT_RUNNING`); `list` is empty and
     // `settings.get` / `settings.set` answer from the section when the plugin is disabled, so
@@ -343,7 +342,6 @@ impl ResearchConfigExt for Server {
     fn autoresearch_config(&self) -> autoresearch::AutoresearchConfig {
         self.rt.section("autoresearch").unwrap_or_default()
     }
-
 }
 
 /// Build this domain's RPC module.

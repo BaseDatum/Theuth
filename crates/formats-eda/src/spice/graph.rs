@@ -35,9 +35,15 @@ fn kind_color(k: char) -> &'static str {
 }
 
 /// Lay out and draw the graph for one scope.
-pub(crate) fn render_svg(nl: &Netlist, opts: &GraphOpts, ctx: &Ctx) -> Result<(String, GraphStats), FmtError> {
+pub(crate) fn render_svg(
+    nl: &Netlist,
+    opts: &GraphOpts,
+    ctx: &Ctx,
+) -> Result<(String, GraphStats), FmtError> {
     let all_nets = nets(nl);
-    let els: Vec<usize> = (0..nl.elements.len()).filter(|&i| nl.elements[i].scope == opts.scope).collect();
+    let els: Vec<usize> = (0..nl.elements.len())
+        .filter(|&i| nl.elements[i].scope == opts.scope)
+        .collect();
     if els.is_empty() {
         return Err(FmtError::Args(match &opts.scope {
             Some(s) => format!("subcircuit {s:?} has no elements"),
@@ -118,9 +124,16 @@ pub(crate) fn render_svg(nl: &Netlist, opts: &GraphOpts, ctx: &Ctx) -> Result<(S
     let margin = 90.0;
     let span_x = (maxx - minx).max(1e-6);
     let span_y = (maxy - miny).max(1e-6);
-    let scale = ((w - 2.0 * margin) / span_x).min(1400.0 / span_y).min(160.0);
+    let scale = ((w - 2.0 * margin) / span_x)
+        .min(1400.0 / span_y)
+        .min(160.0);
     let h = (span_y * scale + 2.0 * margin + 60.0).max(400.0);
-    let px = |p: (f64, f64)| (margin + (p.0 - minx) * scale, margin + 50.0 + (p.1 - miny) * scale);
+    let px = |p: (f64, f64)| {
+        (
+            margin + (p.0 - minx) * scale,
+            margin + 50.0 + (p.1 - miny) * scale,
+        )
+    };
 
     let mut s = String::new();
     let _ = write!(
@@ -131,7 +144,11 @@ pub(crate) fn render_svg(nl: &Netlist, opts: &GraphOpts, ctx: &Ctx) -> Result<(S
     );
     let title = match &opts.scope {
         Some(sc) => format!("subckt {sc}"),
-        None => nl.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| "top level".into()),
+        None => nl
+            .title
+            .clone()
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "top level".into()),
     };
     let _ = write!(
         s,
@@ -150,7 +167,14 @@ pub(crate) fn render_svg(nl: &Netlist, opts: &GraphOpts, ctx: &Ctx) -> Result<(S
     for &(a, b) in &edges {
         let (x1, y1) = px(pos[a]);
         let (x2, y2) = px(pos[b]);
-        let _ = write!(s, r##"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="#9aa4b1" stroke-width="1.6"/>"##, f(x1), f(y1), f(x2), f(y2));
+        let _ = write!(
+            s,
+            r##"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="#9aa4b1" stroke-width="1.6"/>"##,
+            f(x1),
+            f(y1),
+            f(x2),
+            f(y2)
+        );
     }
     // Rail tags: short stub with label, fanned around the element.
     let mut tag_count: HashMap<usize, usize> = HashMap::new();
@@ -161,11 +185,25 @@ pub(crate) fn render_svg(nl: &Netlist, opts: &GraphOpts, ctx: &Ctx) -> Result<(S
         *k += 1;
         let (tx, ty) = (x + ang.cos() * 46.0, y + ang.sin() * 40.0);
         let is_gnd = canon(name) == "0";
-        let _ = write!(s, r##"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="#9aa4b1" stroke-width="1.4"/>"##, f(x), f(y), f(tx), f(ty));
+        let _ = write!(
+            s,
+            r##"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="#9aa4b1" stroke-width="1.4"/>"##,
+            f(x),
+            f(y),
+            f(tx),
+            f(ty)
+        );
         if is_gnd {
             for (i, wdt) in [14.0, 9.0, 4.0].iter().enumerate() {
                 let yy = ty + i as f64 * 3.5;
-                let _ = write!(s, r##"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="#333" stroke-width="1.6"/>"##, f(tx - wdt), f(yy), f(tx + wdt), f(yy));
+                let _ = write!(
+                    s,
+                    r##"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="#333" stroke-width="1.6"/>"##,
+                    f(tx - wdt),
+                    f(yy),
+                    f(tx + wdt),
+                    f(yy)
+                );
             }
         } else {
             let tw = 8.0 + name.chars().count() as f64 * 7.0;
@@ -186,14 +224,24 @@ pub(crate) fn render_svg(nl: &Netlist, opts: &GraphOpts, ctx: &Ctx) -> Result<(S
         if is_el {
             let el = &nl.elements[i];
             let sub = match &el.value {
-                Some(v) if v.len() > 10 && v.chars().all(|c| c.is_ascii_digit() || ".eE+-".contains(c)) => {
-                    v.parse::<f64>().map(crate::eng).unwrap_or_else(|_| v.clone())
+                Some(v)
+                    if v.len() > 10
+                        && v.chars().all(|c| c.is_ascii_digit() || ".eE+-".contains(c)) =>
+                {
+                    v.parse::<f64>()
+                        .map(crate::eng)
+                        .unwrap_or_else(|_| v.clone())
                 }
                 Some(v) => v.clone(),
                 None => el.model.clone().unwrap_or_default(),
             };
-            let sub: String = if sub.chars().count() > 18 { format!("{}…", sub.chars().take(17).collect::<String>()) } else { sub };
-            let tw = (el.name.chars().count().max(sub.chars().count()) as f64 * 7.2 + 16.0).max(44.0);
+            let sub: String = if sub.chars().count() > 18 {
+                format!("{}…", sub.chars().take(17).collect::<String>())
+            } else {
+                sub
+            };
+            let tw =
+                (el.name.chars().count().max(sub.chars().count()) as f64 * 7.2 + 16.0).max(44.0);
             let _ = write!(
                 s,
                 r##"<g><title>{} ({})</title><rect x="{}" y="{}" width="{}" height="36" rx="6" fill="{}" stroke="#1f2933" stroke-width="0.8"/><text x="{}" y="{}" font-size="13" font-weight="bold" text-anchor="middle" fill="#fff">{}</text><text x="{}" y="{}" font-size="11" text-anchor="middle" fill="#f3f4f6">{}</text></g>"##,
@@ -229,7 +277,16 @@ pub(crate) fn render_svg(nl: &Netlist, opts: &GraphOpts, ctx: &Ctx) -> Result<(S
     // Legend.
     let mut lx = 24.0;
     let ly = h - 22.0;
-    for (k, label) in [('R', "R"), ('C', "C"), ('L', "L"), ('D', "D"), ('M', "Q/M/J"), ('V', "V/I"), ('E', "E/F/G/H/B"), ('X', "X subckt")] {
+    for (k, label) in [
+        ('R', "R"),
+        ('C', "C"),
+        ('L', "L"),
+        ('D', "D"),
+        ('M', "Q/M/J"),
+        ('V', "V/I"),
+        ('E', "E/F/G/H/B"),
+        ('X', "X subckt"),
+    ] {
         let _ = write!(
             s,
             r##"<rect x="{}" y="{}" width="14" height="14" rx="3" fill="{}"/><text x="{}" y="{}" font-size="12" fill="#444">{}</text>"##,
@@ -257,7 +314,14 @@ pub(crate) fn render_svg(nl: &Netlist, opts: &GraphOpts, ctx: &Ctx) -> Result<(S
     s.push_str("</svg>");
     let mut rail_names: Vec<String> = rails.iter().map(|&i| all_nets[i].name.clone()).collect();
     rail_names.sort();
-    Ok((s, GraphStats { elements: els.len(), nets: scope_nets.len(), rails: rail_names }))
+    Ok((
+        s,
+        GraphStats {
+            elements: els.len(),
+            nets: scope_nets.len(),
+            rails: rail_names,
+        },
+    ))
 }
 
 /// Deterministic Fruchterman–Reingold layout with initial positions on a spiral; disconnected components drift
@@ -308,7 +372,9 @@ fn layout(n: usize, edges: &[(usize, usize)], ctx: &Ctx) -> Result<Vec<(f64, f64
             // Gravity toward the origin.
             disp[i].0 -= p[i].0 * 0.08;
             disp[i].1 -= p[i].1 * 0.08;
-            let d = (disp[i].0 * disp[i].0 + disp[i].1 * disp[i].1).sqrt().max(1e-9);
+            let d = (disp[i].0 * disp[i].0 + disp[i].1 * disp[i].1)
+                .sqrt()
+                .max(1e-9);
             let m = d.min(temp);
             p[i].0 += disp[i].0 / d * m;
             p[i].1 += disp[i].1 / d * m;

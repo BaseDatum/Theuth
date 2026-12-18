@@ -54,7 +54,10 @@ impl MemImage {
     }
 
     pub fn end_addr(&self) -> Option<u64> {
-        self.chunks.iter().next_back().map(|(a, d)| a + d.len() as u64)
+        self.chunks
+            .iter()
+            .next_back()
+            .map(|(a, d)| a + d.len() as u64)
     }
 
     pub fn crc32(&self) -> u32 {
@@ -66,7 +69,11 @@ impl MemImage {
     }
 
     pub fn byte_sum(&self) -> u64 {
-        self.chunks.values().flat_map(|d| d.iter()).map(|&b| b as u64).sum()
+        self.chunks
+            .values()
+            .flat_map(|d| d.iter())
+            .map(|&b| b as u64)
+            .sum()
     }
 
     pub fn read_u32_le(&self, addr: u64) -> Option<u32> {
@@ -117,14 +124,19 @@ impl MemImage {
             }
             let s = (*a).max(from);
             let e = end.min(to);
-            out[(s - from) as usize..(e - from) as usize].copy_from_slice(&d[(s - a) as usize..(e - a) as usize]);
+            out[(s - from) as usize..(e - from) as usize]
+                .copy_from_slice(&d[(s - a) as usize..(e - a) as usize]);
         }
         out
     }
 
     /// Restrict to `[from, to)`.
     pub fn clip(&self, from: u64, to: u64) -> MemImage {
-        let mut out = MemImage { start: self.start, header: self.header.clone(), ..Default::default() };
+        let mut out = MemImage {
+            start: self.start,
+            header: self.header.clone(),
+            ..Default::default()
+        };
         for (a, d) in &self.chunks {
             let end = a + d.len() as u64;
             if end <= from || *a >= to {
@@ -132,7 +144,8 @@ impl MemImage {
             }
             let s = (*a).max(from);
             let e = end.min(to);
-            out.chunks.insert(s, d[(s - a) as usize..(e - a) as usize].to_vec());
+            out.chunks
+                .insert(s, d[(s - a) as usize..(e - a) as usize].to_vec());
         }
         out
     }
@@ -142,7 +155,10 @@ fn hex_bytes(s: &str) -> Option<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
         return None;
     }
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect()
 }
 
 /// Parse Intel HEX text. Bad lines (checksum, syntax) are recorded, not fatal, unless no record parses.
@@ -158,15 +174,24 @@ pub fn parse_ihex(text: &str) -> Result<MemImage, FmtError> {
             continue;
         }
         let Some(body) = line.strip_prefix(':') else {
-            img.bad.push(BadRecord { line: line_no, reason: "line does not start with ':'".into() });
+            img.bad.push(BadRecord {
+                line: line_no,
+                reason: "line does not start with ':'".into(),
+            });
             continue;
         };
         let Some(b) = hex_bytes(body) else {
-            img.bad.push(BadRecord { line: line_no, reason: "invalid hex digits".into() });
+            img.bad.push(BadRecord {
+                line: line_no,
+                reason: "invalid hex digits".into(),
+            });
             continue;
         };
         if b.len() < 5 || b.len() != b[0] as usize + 5 {
-            img.bad.push(BadRecord { line: line_no, reason: "record length mismatch".into() });
+            img.bad.push(BadRecord {
+                line: line_no,
+                reason: "record length mismatch".into(),
+            });
             continue;
         }
         let sum = b.iter().fold(0u8, |a, &x| a.wrapping_add(x));
@@ -203,11 +228,17 @@ pub fn parse_ihex(text: &str) -> Result<MemImage, FmtError> {
                 "ext_linear"
             }
             0x05 if n == 4 => {
-                img.start = Some(Start::Linear(u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as u64));
+                img.start =
+                    Some(Start::Linear(
+                        u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as u64,
+                    ));
                 "start_linear"
             }
             t => {
-                img.bad.push(BadRecord { line: line_no, reason: format!("unknown or malformed record type {t:#04x}") });
+                img.bad.push(BadRecord {
+                    line: line_no,
+                    reason: format!("unknown or malformed record type {t:#04x}"),
+                });
                 continue;
             }
         };
@@ -238,23 +269,36 @@ pub fn parse_srec(text: &str) -> Result<MemImage, FmtError> {
         }
         let bytes = line.as_bytes();
         if bytes.len() < 4 || bytes[0] != b'S' || !bytes[1].is_ascii_digit() {
-            img.bad.push(BadRecord { line: line_no, reason: "line does not start with S0-S9".into() });
+            img.bad.push(BadRecord {
+                line: line_no,
+                reason: "line does not start with S0-S9".into(),
+            });
             continue;
         }
         let t = bytes[1] - b'0';
         let Some(b) = hex_bytes(&line[2..]) else {
-            img.bad.push(BadRecord { line: line_no, reason: "invalid hex digits".into() });
+            img.bad.push(BadRecord {
+                line: line_no,
+                reason: "invalid hex digits".into(),
+            });
             continue;
         };
         if b.is_empty() || b.len() != b[0] as usize + 1 {
-            img.bad.push(BadRecord { line: line_no, reason: "record length mismatch".into() });
+            img.bad.push(BadRecord {
+                line: line_no,
+                reason: "record length mismatch".into(),
+            });
             continue;
         }
         let sum = b[..b.len() - 1].iter().fold(0u8, |a, &x| a.wrapping_add(x));
         if !sum != b[b.len() - 1] {
             img.bad.push(BadRecord {
                 line: line_no,
-                reason: format!("checksum mismatch (expected {:#04x}, found {:#04x})", !sum, b[b.len() - 1]),
+                reason: format!(
+                    "checksum mismatch (expected {:#04x}, found {:#04x})",
+                    !sum,
+                    b[b.len() - 1]
+                ),
             });
             continue;
         }
@@ -263,19 +307,33 @@ pub fn parse_srec(text: &str) -> Result<MemImage, FmtError> {
             2 | 6 | 8 => 3,
             3 | 7 => 4,
             _ => {
-                img.bad.push(BadRecord { line: line_no, reason: format!("reserved record type S{t}") });
+                img.bad.push(BadRecord {
+                    line: line_no,
+                    reason: format!("reserved record type S{t}"),
+                });
                 continue;
             }
         };
         if b.len() < 2 + alen {
-            img.bad.push(BadRecord { line: line_no, reason: "record too short for its address".into() });
+            img.bad.push(BadRecord {
+                line: line_no,
+                reason: "record too short for its address".into(),
+            });
             continue;
         }
         seen_valid = true;
-        let addr = b[1..1 + alen].iter().fold(0u64, |a, &x| (a << 8) | x as u64);
+        let addr = b[1..1 + alen]
+            .iter()
+            .fold(0u64, |a, &x| (a << 8) | x as u64);
         let data = &b[1 + alen..b.len() - 1];
         match t {
-            0 => img.header = Some(String::from_utf8_lossy(data).trim_end_matches('\0').to_string()),
+            0 => {
+                img.header = Some(
+                    String::from_utf8_lossy(data)
+                        .trim_end_matches('\0')
+                        .to_string(),
+                )
+            }
             1..=3 => recs.push((addr, data.to_vec())),
             5 | 6 => img.declared_count = Some(addr),
             _ => img.start = Some(Start::Linear(addr)),
@@ -319,7 +377,9 @@ fn push_ihex(out: &mut String, kind: u8, off: u16, data: &[u8]) {
 pub fn write_ihex(img: &MemImage, record_len: usize) -> Result<String, FmtError> {
     let record_len = record_len.clamp(1, 255);
     if img.end_addr().unwrap_or(0) > 0x1_0000_0000 {
-        return Err(FmtError::Unsupported("Intel HEX addresses are limited to 32 bits".into()));
+        return Err(FmtError::Unsupported(
+            "Intel HEX addresses are limited to 32 bits".into(),
+        ));
     }
     let mut out = String::new();
     let mut upper: Option<u64> = None;
@@ -371,7 +431,11 @@ fn push_srec(out: &mut String, t: u8, addr: u64, alen: usize, data: &[u8]) {
 
 /// Write Motorola S-records, picking S1/S2/S3 by the highest address.
 pub fn write_srec(img: &MemImage, record_len: usize, header: &str) -> Result<String, FmtError> {
-    let max = img.end_addr().unwrap_or(0).saturating_sub(1).max(img.start.map(Start::linear).unwrap_or(0));
+    let max = img
+        .end_addr()
+        .unwrap_or(0)
+        .saturating_sub(1)
+        .max(img.start.map(Start::linear).unwrap_or(0));
     let (dt, alen, term) = if max <= 0xFFFF {
         (1u8, 2usize, 9u8)
     } else if max <= 0xFF_FFFF {
@@ -379,7 +443,9 @@ pub fn write_srec(img: &MemImage, record_len: usize, header: &str) -> Result<Str
     } else if max <= 0xFFFF_FFFF {
         (3, 4, 7)
     } else {
-        return Err(FmtError::Unsupported("S-record addresses are limited to 32 bits".into()));
+        return Err(FmtError::Unsupported(
+            "S-record addresses are limited to 32 bits".into(),
+        ));
     };
     let record_len = record_len.clamp(1, 255 - alen - 1);
     let mut out = String::new();
@@ -396,7 +462,13 @@ pub fn write_srec(img: &MemImage, record_len: usize, header: &str) -> Result<Str
     } else if count <= 0xFF_FFFF {
         push_srec(&mut out, 6, count, 3, &[]);
     }
-    push_srec(&mut out, term, img.start.map(Start::linear).unwrap_or(0), alen, &[]);
+    push_srec(
+        &mut out,
+        term,
+        img.start.map(Start::linear).unwrap_or(0),
+        alen,
+        &[],
+    );
     Ok(out)
 }
 
@@ -473,7 +545,9 @@ pub fn diff_images(a: &MemImage, b: &MemImage) -> Vec<(u64, u64, Change)> {
 /// First `n` bytes at `addr` as hex, for diff previews.
 pub fn preview(img: &MemImage, addr: u64, len: u64, n: usize) -> String {
     let n = (len as usize).min(n);
-    let Some((base, d)) = img.chunks.range(..=addr).next_back() else { return String::new() };
+    let Some((base, d)) = img.chunks.range(..=addr).next_back() else {
+        return String::new();
+    };
     let off = (addr - base) as usize;
     match d.get(off..off + n) {
         Some(b) => {
@@ -494,9 +568,16 @@ mod tests {
 
     #[test]
     fn ihex_round_trip_with_gaps_and_boundaries() {
-        let recs = vec![(0x0000_FFF8u64, (0u8..32).collect::<Vec<_>>()), (0x2000_0000, vec![0xAA; 5])];
+        let recs = vec![
+            (0x0000_FFF8u64, (0u8..32).collect::<Vec<_>>()),
+            (0x2000_0000, vec![0xAA; 5]),
+        ];
         let (chunks, _) = MemImage::from_records(recs);
-        let img = MemImage { chunks, start: Some(Start::Linear(0x0800_0101)), ..Default::default() };
+        let img = MemImage {
+            chunks,
+            start: Some(Start::Linear(0x0800_0101)),
+            ..Default::default()
+        };
         let text = write_ihex(&img, 16).unwrap();
         let back = parse_ihex(&text).unwrap();
         assert_eq!(back.chunks, img.chunks);
@@ -523,6 +604,13 @@ mod tests {
         b.chunks.get_mut(&0x100).unwrap().truncate(4);
         b.chunks.insert(0x200, vec![7, 7]);
         let d = diff_images(&a, &b);
-        assert_eq!(d, vec![(0x102, 1, Change::Changed), (0x104, 2, Change::Removed), (0x200, 2, Change::Added)]);
+        assert_eq!(
+            d,
+            vec![
+                (0x102, 1, Change::Changed),
+                (0x104, 2, Change::Removed),
+                (0x200, 2, Change::Added)
+            ]
+        );
     }
 }

@@ -40,7 +40,11 @@ impl PeerCall for Via {
                     .map(|r| Some(serde_json::to_value(r).unwrap()))
                     .map_err(|e| e.to_string()),
                 "vault_peer_grant" => {
-                    self.net.grants.lock().unwrap().push((peer.to_owned(), params.clone()));
+                    self.net
+                        .grants
+                        .lock()
+                        .unwrap()
+                        .push((peer.to_owned(), params.clone()));
                     g.on_grant(&self.me, &s(0), &s(1), &s(2), &s(3))
                         .await
                         .map(|()| Some(serde_json::Value::Null))
@@ -53,11 +57,21 @@ impl PeerCall for Via {
 }
 
 async fn engine(net: &Arc<Net>, id: &str, dir: &Path, ks: KeyStore) -> Arc<Gate> {
-    let g = Gate::boot_with(dir, ks, &MemKeychain { fail: true, ..Default::default() })
-        .await
-        .unwrap();
+    let g = Gate::boot_with(
+        dir,
+        ks,
+        &MemKeychain {
+            fail: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     g.set_identity(id, id);
-    g.set_peers(Arc::new(Via { me: id.to_owned(), net: net.clone() }));
+    g.set_peers(Arc::new(Via {
+        me: id.to_owned(),
+        net: net.clone(),
+    }));
     net.gates.lock().unwrap().insert(id.to_owned(), g.clone());
     g
 }
@@ -85,16 +99,32 @@ async fn file_key_engine_migrates_warns_then_a_password_replaces_the_file() {
     assert_eq!(s.state, "unsealed");
     assert_eq!(s.unsealed_by.as_deref(), Some("file"));
     assert!(s.warning.unwrap().contains("unprotected on disk"));
-    g.require().unwrap().set("API", "sekrit-value-123", None, "test").await.unwrap();
+    g.require()
+        .unwrap()
+        .set("API", "sekrit-value-123", None, "test")
+        .await
+        .unwrap();
 
-    assert!(matches!(g.add_password(pw("short")).await, Err(SealError::Refused(_))));
+    assert!(matches!(
+        g.add_password(pw("short")).await,
+        Err(SealError::Refused(_))
+    ));
     g.add_password(pw(PW)).await.unwrap();
     let s = g.status();
     assert!(s.warning.is_none(), "{:?}", s.warning);
     assert!(s.password_set);
     assert_eq!(s.methods.len(), 1, "the file method went");
-    assert!(!dir.path().join(crate::key::FILE).exists(), "secrets.key shredded");
-    assert!(matches!(g.remove_method("password").await, Err(SealError::Refused(_))), "never the last");
+    assert!(
+        !dir.path().join(crate::key::FILE).exists(),
+        "secrets.key shredded"
+    );
+    assert!(
+        matches!(
+            g.remove_method("password").await,
+            Err(SealError::Refused(_))
+        ),
+        "never the last"
+    );
 
     // Restart: sealed, reads refused with the typed error, the password opens it.
     drop(g);
@@ -106,9 +136,15 @@ async fn file_key_engine_migrates_warns_then_a_password_replaces_the_file() {
         other => panic!("{other:?}"),
     }
     assert_eq!(g.status().state, "sealed");
-    assert_eq!(g.unseal_password(pw("not the password!!")).await, Err(SealError::WrongPassword));
+    assert_eq!(
+        g.unseal_password(pw("not the password!!")).await,
+        Err(SealError::WrongPassword)
+    );
     g.unseal_password(pw(PW)).await.unwrap();
-    assert_eq!(g.require().unwrap().get("API", 0).unwrap().as_str(), "sekrit-value-123");
+    assert_eq!(
+        g.require().unwrap().get("API", 0).unwrap().as_str(),
+        "sekrit-value-123"
+    );
     assert_eq!(g.status().unsealed_by.as_deref(), Some("password"));
 }
 
@@ -119,9 +155,15 @@ async fn wrong_passwords_are_throttled() {
     envelope::init_password(dir.path(), PW).unwrap();
     let g = engine(&net, "node", dir.path(), KeyStore::Auto).await;
     for _ in 0..FREE_ATTEMPTS {
-        assert_eq!(g.unseal_password(pw("wrong password here")).await, Err(SealError::WrongPassword));
+        assert_eq!(
+            g.unseal_password(pw("wrong password here")).await,
+            Err(SealError::WrongPassword)
+        );
     }
-    assert!(matches!(g.unseal_password(pw(PW)).await, Err(SealError::Throttled(_))));
+    assert!(matches!(
+        g.unseal_password(pw(PW)).await,
+        Err(SealError::Throttled(_))
+    ));
 }
 
 #[tokio::test]
@@ -131,15 +173,25 @@ async fn change_password_needs_the_current_one() {
     let g = engine(&net, "node", dir.path(), KeyStore::Sealed).await;
     assert!(g.status().warning.unwrap().contains("memory only"));
     g.add_password(pw(PW)).await.unwrap();
-    assert!(matches!(g.add_password(pw(PW)).await, Err(SealError::Refused(_))));
+    assert!(matches!(
+        g.add_password(pw(PW)).await,
+        Err(SealError::Refused(_))
+    ));
     assert_eq!(
-        g.change_password(pw("not the current one"), pw("a brand new password")).await,
+        g.change_password(pw("not the current one"), pw("a brand new password"))
+            .await,
         Err(SealError::WrongPassword)
     );
-    g.change_password(pw(PW), pw("a brand new password")).await.unwrap();
+    g.change_password(pw(PW), pw("a brand new password"))
+        .await
+        .unwrap();
     let f = envelope::load(dir.path()).unwrap().unwrap();
     assert!(envelope::open_password(&f, PW).unwrap().is_none());
-    assert!(envelope::open_password(&f, "a brand new password").unwrap().is_some());
+    assert!(
+        envelope::open_password(&f, "a brand new password")
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[tokio::test]
@@ -147,10 +199,15 @@ async fn seal_and_unseal_a_running_vault() {
     let net = Arc::new(Net::default());
     let dir = tempfile::tempdir().unwrap();
     let g = engine(&net, "node", dir.path(), KeyStore::File).await;
-    assert!(matches!(g.seal(), Err(SealError::Refused(_))), "nothing could unlock it");
+    assert!(
+        matches!(g.seal(), Err(SealError::Refused(_))),
+        "nothing could unlock it"
+    );
     g.add_password(pw(PW)).await.unwrap();
     let v = g.require().unwrap();
-    v.set("TOKEN", "a-long-token-value", None, "test").await.unwrap();
+    v.set("TOKEN", "a-long-token-value", None, "test")
+        .await
+        .unwrap();
     g.seal().unwrap();
     assert!(g.is_sealed());
     // A reader that kept the Arc gets nothing, and expansion fails with the sealed text.
@@ -169,17 +226,31 @@ async fn device_unlock_end_to_end_with_prompt_then_automatic() {
     let owner = engine(&net, "owner", od.path(), KeyStore::Sealed).await;
     owner.add_password(pw(PW)).await.unwrap();
     let node = engine(&net, "node", nd.path(), KeyStore::File).await;
-    node.require().unwrap().set("API", "node-secret-value", None, "test").await.unwrap();
+    node.require()
+        .unwrap()
+        .set("API", "node-secret-value", None, "test")
+        .await
+        .unwrap();
 
     // Outside the pairing grace an enrolment prompts on the owner.
     assert!(!node.add_device("owner").await.unwrap(), "pending");
     let req = owner.requests();
     assert_eq!(req.len(), 1);
-    assert_eq!((req[0].purpose.as_str(), req[0].node.as_str()), ("enroll", "node"));
+    assert_eq!(
+        (req[0].purpose.as_str(), req[0].node.as_str()),
+        ("enroll", "node")
+    );
     assert!(owner.answer(&req[0].id, true, false).await.unwrap());
-    assert!(!owner.answer(&req[0].id, true, false).await.unwrap(), "answered once");
+    assert!(
+        !owner.answer(&req[0].id, true, false).await.unwrap(),
+        "answered once"
+    );
     let s = node.status();
-    assert!(s.methods.iter().any(|m| m.kind == Kind::Device && m.id == "owner" && m.label == "Unlock from owner"));
+    assert!(
+        s.methods
+            .iter()
+            .any(|m| m.kind == Kind::Device && m.id == "owner" && m.label == "Unlock from owner")
+    );
     assert!(s.warning.is_none(), "device method replaced the key file");
     assert_eq!(owner.unlock_devices().await.unwrap()[0].node, "node");
 
@@ -195,7 +266,10 @@ async fn device_unlock_end_to_end_with_prompt_then_automatic() {
     assert_eq!(req[0].purpose, "unlock");
     assert!(owner.answer(&req[0].id, true, true).await.unwrap());
     assert!(!node.is_sealed());
-    assert_eq!(node.require().unwrap().get("API", 0).unwrap().as_str(), "node-secret-value");
+    assert_eq!(
+        node.require().unwrap().get("API", 0).unwrap().as_str(),
+        "node-secret-value"
+    );
     assert_eq!(node.status().unsealed_by.as_deref(), Some("device"));
     asker.await.unwrap();
 
@@ -213,7 +287,10 @@ async fn device_unlock_end_to_end_with_prompt_then_automatic() {
     assert!(node.is_sealed());
     // A grant for a live nonce from the wrong engine is refused, and burns nothing for the owner.
     let nonce = node.mint_ask("owner", "unlock");
-    assert!(matches!(node.on_grant("mallory", &nonce, "unlock", &s(2), "").await, Err(SealError::Refused(_))));
+    assert!(matches!(
+        node.on_grant("mallory", &nonce, "unlock", &s(2), "").await,
+        Err(SealError::Refused(_))
+    ));
 
     // "Always": the next ask is answered without a prompt.
     assert!(node.ask("owner", "unlock").await.unwrap());
@@ -224,7 +301,10 @@ async fn device_unlock_end_to_end_with_prompt_then_automatic() {
     owner.forget_node("node").await.unwrap();
     let node2 = tempfile::tempdir().unwrap();
     let other = engine(&net, "node", node2.path(), KeyStore::File).await;
-    assert!(matches!(other.ask("owner", "unlock").await, Err(SealError::Refused(_))));
+    assert!(matches!(
+        other.ask("owner", "unlock").await,
+        Err(SealError::Refused(_))
+    ));
 }
 
 #[tokio::test]
@@ -235,7 +315,10 @@ async fn pairing_pre_approves_enrolment_and_a_sealed_owner_answers_sealed() {
     owner.add_password(pw(PW)).await.unwrap();
     let node = engine(&net, "node", nd.path(), KeyStore::Sealed).await;
     lock(&owner.paired).insert("node".into(), now_ms());
-    assert!(node.add_device("owner").await.unwrap(), "approved inside the pairing grace");
+    assert!(
+        node.add_device("owner").await.unwrap(),
+        "approved inside the pairing grace"
+    );
     assert!(owner.requests().is_empty());
     assert_eq!(node.status().methods.len(), 1);
 

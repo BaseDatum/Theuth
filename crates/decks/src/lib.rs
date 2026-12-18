@@ -16,6 +16,8 @@ pub mod binding;
 pub mod example;
 pub mod frontpage;
 pub mod frontpage_template;
+#[cfg(test)]
+mod frontpage_tests;
 pub mod hub;
 pub mod mesh;
 pub mod model;
@@ -26,8 +28,6 @@ pub mod runtime;
 pub mod store;
 pub mod tools;
 pub mod triggers;
-#[cfg(test)]
-mod frontpage_tests;
 
 use ::runtime::Runtime;
 use ::tools::{ApprovalRequested, ApprovalResolved, ToolRegistry};
@@ -64,7 +64,8 @@ pub use tools::DECKS_SKILL;
 pub async fn declare_wire(rt: &Runtime) -> anyhow::Result<()> {
     use wire::RuntimeWire as _;
     rt.register_wire_event::<DeckChanged>().await?;
-    rt.register_wire_event::<render::DeckRenderRequested>().await?;
+    rt.register_wire_event::<render::DeckRenderRequested>()
+        .await?;
     rt.register_wire_event::<render::DeckRenderResolved>().await
 }
 
@@ -1375,7 +1376,7 @@ async def on_action(action, args, ctx):
                     args: json!({"env": "staging"}),
                     expected_rev: Some(1),
                     timeout_ms: Some(10_000),
-                allow_mutating: true,
+                    allow_mutating: true,
                 })
                 .send()
                 .await
@@ -2882,7 +2883,7 @@ async def on_step():
                     args: json!({}),
                     expected_rev: None,
                     timeout_ms: None,
-                allow_mutating: true,
+                    allow_mutating: true,
                 })
                 .send()
                 .await
@@ -3646,7 +3647,10 @@ async def on_action(action, args, ctx):
                 None,
             )
             .await;
-        assert!(oversized_rpc.is_err(), "RPC must reject >64 KiB openui section");
+        assert!(
+            oversized_rpc.is_err(),
+            "RPC must reject >64 KiB openui section"
+        );
 
         // 2. Verify tool docs & add openui section via agent tool deck_section_add.
         let specs = h.registry.ask(ListTools(None)).send().await.unwrap();
@@ -3881,7 +3885,11 @@ async def on_action(action, args, ctx):
             .send()
             .await
             .unwrap();
-        assert!(!agent_out.is_error, "agent_out error: {:?}", agent_out.content);
+        assert!(
+            !agent_out.is_error,
+            "agent_out error: {:?}",
+            agent_out.content
+        );
         let structured = agent_out.structured.unwrap();
         assert_eq!(structured["ok"], true);
         assert_eq!(structured["result"]["count"], 7);
@@ -4726,7 +4734,11 @@ async def on_step():
             .await
             .unwrap();
         assert!(bad_width.is_error);
-        assert!(bad_width.content.contains("240–1600"), "{}", bad_width.content);
+        assert!(
+            bad_width.content.contains("240–1600"),
+            "{}",
+            bad_width.content
+        );
 
         // 2. Disconnected -> fails fast with "no renderer connected".
         crate::render::set_test_feed_override(Some(false));
@@ -4788,7 +4800,9 @@ async def on_step():
                         title: sec.title.clone(),
                         kind: document::deck::SectionKind::JsonRender,
                         height: 210,
-                        png_base64: Some(base64::engine::general_purpose::STANDARD.encode(TINY_PNG)),
+                        png_base64: Some(
+                            base64::engine::general_purpose::STANDARD.encode(TINY_PNG)
+                        ),
                         errors: vec![],
                         bind_status: crate::model::BindStatus::Static,
                     }],
@@ -4809,7 +4823,6 @@ async def on_step():
         assert_eq!(structured["sections"][0]["image_index"], 1);
         assert!(structured["runtime_summary"]["state"].is_string());
     }
-
 
     // =========================================================================
     // Native Mesh Decks tests (single authoritative home + multi-source nodes)
@@ -5096,8 +5109,16 @@ async def on_step():
         assert_eq!(mesh.home_engine_id, "engine-home");
         assert!(mesh.is_home);
         assert_eq!(mesh.sources.len(), 2);
-        let alpha = mesh.sources.iter().find(|s| s.source_id == "node-alpha").unwrap();
-        let beta = mesh.sources.iter().find(|s| s.source_id == "node-beta").unwrap();
+        let alpha = mesh
+            .sources
+            .iter()
+            .find(|s| s.source_id == "node-alpha")
+            .unwrap();
+        let beta = mesh
+            .sources
+            .iter()
+            .find(|s| s.source_id == "node-beta")
+            .unwrap();
         assert_eq!((alpha.last_epoch, alpha.last_seq), (2, 1));
         assert_eq!((beta.last_epoch, beta.last_seq), (5, 1));
         evict_actor::<DeckSupervisor>(crate::DECKS_ACTOR).await;
@@ -5207,7 +5228,11 @@ async def on_step():
         assert!(matches!(
             bp,
             SourceEmitOutcome::Backpressured {
-                error: SpoolError::Backpressure { depth: 3, max_events: 3, .. }
+                error: SpoolError::Backpressure {
+                    depth: 3,
+                    max_events: 3,
+                    ..
+                }
             }
         ));
         assert!(runtime.is_backpressured());
@@ -5540,7 +5565,10 @@ async def on_action(action, args, ctx):
         assert!(!mesh.is_home);
         assert!(!mesh.home_online);
         assert_eq!(mesh.home_engine_id, "engine-home");
-        assert_eq!(mesh.execution_paused_reason.as_deref(), Some("home_offline"));
+        assert_eq!(
+            mesh.execution_paused_reason.as_deref(),
+            Some("home_offline")
+        );
 
         // Non-home MUST refuse: ingest, runtime control, source registration, interact, and boot auto-resume!
         let ingest_err = h
@@ -5766,7 +5794,13 @@ async def on_action(action, args, ctx):
         let snap_text = snap.data.to_string();
         assert!(!snap_text.contains("tok-deck-secret-99999"));
         assert!(snap_text.contains("[REDACTED:DECK_TOKEN]"));
-        assert!(!snap.section.as_deref().unwrap_or("").contains("tok-deck-secret-99999"));
+        assert!(
+            !snap
+                .section
+                .as_deref()
+                .unwrap_or("")
+                .contains("tok-deck-secret-99999")
+        );
 
         // 2. Oversized payload cap rejected.
         let big_payload = "x".repeat(MAX_SOURCE_PAYLOAD_BYTES + 128);
@@ -5854,9 +5888,7 @@ async def on_action(action, args, ctx):
         );
 
         // 5. Per-source rate limit enforced on home.
-        h.shared
-            .source_ingest_rate_cap
-            .store(1, Ordering::Relaxed);
+        h.shared.source_ingest_rate_cap.store(1, Ordering::Relaxed);
         // Seq 1 already consumed 1 slot in the current 1s window, so seq 2 hits rate limit!
         let rl_ack = h
             .sup
@@ -6144,7 +6176,11 @@ async def on_step():
             assert_eq!(ack.source_health, SourceHealthState::Replaying);
             assert!(!ack.trigger_dispatched);
         }
-        assert_eq!(rec.snapshot().len(), 0, "replay must never dispatch routines");
+        assert_eq!(
+            rec.snapshot().len(),
+            0,
+            "replay must never dispatch routines"
+        );
 
         // 3. Heartbeat carrying high cpu MUST NOT open/advance/fire sustained threshold.
         let hb_ack = h
@@ -6266,7 +6302,11 @@ async def on_step():
             .send()
             .await
             .unwrap();
-        assert!(swept.iter().any(|s| s.source_id == "node-a" && s.health == SourceHealthState::Stale));
+        assert!(
+            swept
+                .iter()
+                .any(|s| s.source_id == "node-a" && s.health == SourceHealthState::Stale)
+        );
 
         // First fresh reading after stale recovery starts a NEW sustained window (does NOT bridge t+30s!).
         let t_fresh_1 = t0 + chrono::Duration::seconds(100);
@@ -6354,7 +6394,10 @@ async def on_step():
             .send()
             .await
             .unwrap();
-        assert!(ack_fire.trigger_dispatched, "confirming fresh sample must fire routine");
+        assert!(
+            ack_fire.trigger_dispatched,
+            "confirming fresh sample must fire routine"
+        );
         let dedup_key = ack_fire
             .trigger_dedup_key
             .clone()
@@ -6363,8 +6406,14 @@ async def on_step():
         let fired = rec.snapshot();
         assert_eq!(fired.len(), 1, "routine must be dispatched once");
         assert_eq!(fired[0].0, "ops-alert");
-        assert!(fired[0].2.contains("\"source_id\":\"node-a\"") || fired[0].2.contains("\"source_id\": \"node-a\""));
-        assert!(!fired[0].2.contains("tok-deck-secret-99999"), "trigger meta must be redacted");
+        assert!(
+            fired[0].2.contains("\"source_id\":\"node-a\"")
+                || fired[0].2.contains("\"source_id\": \"node-a\"")
+        );
+        assert!(
+            !fired[0].2.contains("tok-deck-secret-99999"),
+            "trigger meta must be redacted"
+        );
 
         // Duplicate retry returns exact deduped receipt and MUST NOT dispatch a second routine run!
         let ack_dup = h
@@ -6380,7 +6429,11 @@ async def on_step():
         assert_eq!(ack_dup.status, IngestStatus::Duplicate);
         assert!(ack_dup.trigger_dispatched);
         assert_eq!(ack_dup.trigger_dedup_key, Some(dedup_key));
-        assert_eq!(rec.snapshot().len(), 1, "duplicate ingest must not double-dispatch");
+        assert_eq!(
+            rec.snapshot().len(),
+            1,
+            "duplicate ingest must not double-dispatch"
+        );
 
         // 7. Per-source state isolation on unscoped trigger (`healthy == false`, min_samples=2):
         //    1 sample from node-a + 1 sample from node-b must NOT combine to 2; a 2nd from node-b DOES fire!
@@ -6408,7 +6461,10 @@ async def on_step():
                 .send()
                 .await
                 .unwrap();
-            assert!(!ack.trigger_dispatched, "single sample per source must not cross-contaminate");
+            assert!(
+                !ack.trigger_dispatched,
+                "single sample per source must not cross-contaminate"
+            );
         }
         assert_eq!(rec.snapshot().len(), 1);
 
@@ -6509,7 +6565,10 @@ async def on_step():
         match &out1[0] {
             SourceEmitOutcome::Delivered(ack) => {
                 assert!(ack.accepted);
-                assert!(!ack.trigger_dispatched, "epoch restart must reset in-progress streak");
+                assert!(
+                    !ack.trigger_dispatched,
+                    "epoch restart must reset in-progress streak"
+                );
             }
             other => panic!("expected Delivered, got {other:?}"),
         }
@@ -6521,7 +6580,10 @@ async def on_step():
         match &out2[0] {
             SourceEmitOutcome::Delivered(ack) => {
                 assert!(ack.accepted);
-                assert!(ack.trigger_dispatched, "2nd fresh deck_metric sample on node-b must fire");
+                assert!(
+                    ack.trigger_dispatched,
+                    "2nd fresh deck_metric sample on node-b must fire"
+                );
                 assert!(ack.trigger_dedup_key.is_some());
             }
             other => panic!("expected Delivered, got {other:?}"),
@@ -7313,7 +7375,9 @@ async def on_action(action, args, ctx):
             .sup
             .ask(ProposeScriptMsg {
                 deck_id: deck_id.clone(),
-                code: "async def on_step():\n    deck_emit({'phase': 'last-good-v1'}, durable=True)\n".into(),
+                code:
+                    "async def on_step():\n    deck_emit({'phase': 'last-good-v1'}, durable=True)\n"
+                        .into(),
                 declared_actions: vec![],
                 triggers: vec![],
                 mode: ScriptMode::Oneshot,
@@ -7605,7 +7669,11 @@ async def on_action(action, args, ctx):
                 .send()
                 .await
                 .unwrap();
-            if det.last_snapshot.as_ref().is_some_and(|s| s.data["rev"] == 3) {
+            if det
+                .last_snapshot
+                .as_ref()
+                .is_some_and(|s| s.data["rev"] == 3)
+            {
                 saw_rev3 = true;
                 break;
             }
@@ -7749,7 +7817,12 @@ async def on_action(action, args, ctx):
 
         // Node B requires its own explicit local owner grant.
         let trust_b = store_b
-            .set_trust(&deck_id, true, "owner:node-b", Some("node-b local grant".into()))
+            .set_trust(
+                &deck_id,
+                true,
+                "owner:node-b",
+                Some("node-b local grant".into()),
+            )
             .await
             .unwrap();
         assert!(trust_b.trusted);
@@ -8364,7 +8437,11 @@ async def on_step():
             .last_error
             .as_ref()
             .expect("structured last_error");
-        assert!(le.message.contains("upstream 503 failure"), "{}", le.message);
+        assert!(
+            le.message.contains("upstream 503 failure"),
+            "{}",
+            le.message
+        );
         assert!(!le.at.is_empty());
         assert!(le.line.is_some(), "expected source line in {:?}", le);
 
@@ -9303,8 +9380,11 @@ mod unit_tests {
         ));
 
         // Emit frames for s1 (seq 1, superseded by seq 3) and s2 (seq 2) before subscriber drains.
-        for (sec, seq, val) in [("s1", 1, "old_s1"), ("s2", 2, "latest_s2"), ("s1", 3, "latest_s1")]
-        {
+        for (sec, seq, val) in [
+            ("s1", 1, "old_s1"),
+            ("s2", 2, "latest_s2"),
+            ("s1", 3, "latest_s1"),
+        ] {
             hub.broadcast(
                 "d_sec",
                 DeckRuntimeEvent::LiveFrame {
@@ -9343,11 +9423,15 @@ mod unit_tests {
             .collect();
         // Both s1 and s2 must be delivered (not clobbered by each other); s1 must hold its latest value.
         assert!(
-            frames.iter().any(|(s, _, v)| s.as_deref() == Some("s2") && v == "latest_s2"),
+            frames
+                .iter()
+                .any(|(s, _, v)| s.as_deref() == Some("s2") && v == "latest_s2"),
             "missing s2 frame in {frames:?}"
         );
         assert!(
-            frames.iter().any(|(s, _, v)| s.as_deref() == Some("s1") && v == "latest_s1"),
+            frames
+                .iter()
+                .any(|(s, _, v)| s.as_deref() == Some("s1") && v == "latest_s1"),
             "missing latest s1 frame in {frames:?}"
         );
 

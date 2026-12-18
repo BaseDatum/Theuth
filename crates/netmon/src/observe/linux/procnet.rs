@@ -20,7 +20,10 @@ pub(super) struct RawSock {
 
 /// Parse a `/proc/net/{tcp,udp}{,6}` table (header line skipped, bad lines ignored).
 pub(super) fn parse_proc_net(text: &str, proto: Proto) -> Vec<RawSock> {
-    text.lines().skip(1).filter_map(|l| parse_line(l, proto)).collect()
+    text.lines()
+        .skip(1)
+        .filter_map(|l| parse_line(l, proto))
+        .collect()
 }
 
 fn parse_line(line: &str, proto: Proto) -> Option<RawSock> {
@@ -45,7 +48,11 @@ fn parse_line(line: &str, proto: Proto) -> Option<RawSock> {
 pub(super) fn parse_addr(s: &str) -> Option<SocketAddr> {
     let (a, p) = s.split_once(':')?;
     let port = u16::from_str_radix(p, 16).ok()?;
-    let word = |i: usize| u32::from_str_radix(a.get(i * 8..i * 8 + 8)?, 16).ok().map(u32::to_ne_bytes);
+    let word = |i: usize| {
+        u32::from_str_radix(a.get(i * 8..i * 8 + 8)?, 16)
+            .ok()
+            .map(u32::to_ne_bytes)
+    };
     let ip = match a.len() {
         8 => IpAddr::V4(Ipv4Addr::from(word(0)?)),
         32 => {
@@ -83,14 +90,24 @@ pub(super) fn tcp_state(st: u8) -> &'static str {
 /// `socket:[inode]` links of every readable `<root>/<pid>/fd/*` → the owning process (first pid wins).
 pub(super) fn inode_owners(root: &Path) -> HashMap<u64, ProcRef> {
     let mut map = HashMap::new();
-    let Ok(dir) = std::fs::read_dir(root) else { return map };
+    let Ok(dir) = std::fs::read_dir(root) else {
+        return map;
+    };
     for e in dir.flatten() {
-        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
-        let Ok(fds) = std::fs::read_dir(e.path().join("fd")) else { continue };
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Ok(fds) = std::fs::read_dir(e.path().join("fd")) else {
+            continue;
+        };
         let mut proc_: Option<ProcRef> = None;
         for fd in fds.flatten() {
-            let Ok(target) = std::fs::read_link(fd.path()) else { continue };
-            let Some(inode) = socket_inode(&target.to_string_lossy()) else { continue };
+            let Ok(target) = std::fs::read_link(fd.path()) else {
+                continue;
+            };
+            let Some(inode) = socket_inode(&target.to_string_lossy()) else {
+                continue;
+            };
             let p = proc_.get_or_insert_with(|| proc_ref(&e.path(), pid));
             map.entry(inode).or_insert_with(|| p.clone());
         }
@@ -100,19 +117,33 @@ pub(super) fn inode_owners(root: &Path) -> HashMap<u64, ProcRef> {
 
 /// `socket:[123]` → 123.
 pub(super) fn socket_inode(link: &str) -> Option<u64> {
-    link.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()
+    link.strip_prefix("socket:[")?
+        .strip_suffix(']')?
+        .parse()
+        .ok()
 }
 
 /// The process at `<root>/<pid>`: name from `comm`, path from the `exe` link.
 fn proc_ref(dir: &Path, pid: u32) -> ProcRef {
-    let path = std::fs::read_link(dir.join("exe")).ok().map(|p| p.to_string_lossy().into_owned());
+    let path = std::fs::read_link(dir.join("exe"))
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned());
     let name = std::fs::read_to_string(dir.join("comm"))
         .ok()
         .map(|s| s.trim_end().to_owned())
         .filter(|s| !s.is_empty())
-        .or_else(|| path.as_deref().and_then(|p| p.rsplit('/').next()).map(str::to_owned))
+        .or_else(|| {
+            path.as_deref()
+                .and_then(|p| p.rsplit('/').next())
+                .map(str::to_owned)
+        })
         .unwrap_or_else(|| format!("pid {pid}"));
-    ProcRef { pid, name, path, user: None }
+    ProcRef {
+        pid,
+        name,
+        path,
+        user: None,
+    }
 }
 
 /// `/proc/net/dev` → counters (`rx bytes`, `rx packets` are columns 0–1, `tx bytes`, `tx packets` 8–9).
@@ -120,7 +151,10 @@ pub(super) fn parse_proc_net_dev(text: &str, ts: i64) -> Vec<IfaceCounters> {
     text.lines()
         .filter_map(|l| {
             let (name, rest) = l.split_once(':')?;
-            let n: Vec<u64> = rest.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            let n: Vec<u64> = rest
+                .split_whitespace()
+                .filter_map(|x| x.parse().ok())
+                .collect();
             if n.len() < 10 {
                 return None;
             }

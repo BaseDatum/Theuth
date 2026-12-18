@@ -59,10 +59,9 @@ pub mod rpc_support {
 
     /// The share engine; `NOT_RUNNING` when the plugin is not started.
     pub fn engine() -> RpcResult<Arc<crate::Engine>> {
-        super::ENGINE
-            .get()
-            .cloned()
-            .ok_or_else(|| ErrorObjectOwned::owned(NOT_RUNNING, "sharing is not running", None::<()>))
+        super::ENGINE.get().cloned().ok_or_else(|| {
+            ErrorObjectOwned::owned(NOT_RUNNING, "sharing is not running", None::<()>)
+        })
     }
 }
 
@@ -136,7 +135,14 @@ impl runtime::Plugin for SharePlugin {
         if let Some(dialer) = hooks.dialer.clone() {
             tokio::spawn(duties::run(store.clone(), rt.data_dir.clone(), dialer));
         }
-        let engine = Engine::new(cfg, store, rt.data_dir.clone(), engine_id, hooks, Some(rt.clone()))?;
+        let engine = Engine::new(
+            cfg,
+            store,
+            rt.data_dir.clone(),
+            engine_id,
+            hooks,
+            Some(rt.clone()),
+        )?;
         engine.start().await?;
         let _ = ENGINE.set(engine.clone());
         if let Some(h) = replica {
@@ -150,9 +156,9 @@ impl runtime::Plugin for SharePlugin {
                 .await
             {
                 let _ = reg
-                    .ask(::tools::RegisterTool(Arc::new(tools::SharePublishTool::new(
-                        engine.clone(),
-                    ))))
+                    .ask(::tools::RegisterTool(Arc::new(
+                        tools::SharePublishTool::new(engine.clone()),
+                    )))
                     .await;
                 let _ = reg
                     .ask(::tools::RegisterTool(Arc::new(tools::ShareStopTool {
@@ -160,7 +166,9 @@ impl runtime::Plugin for SharePlugin {
                     })))
                     .await;
                 let _ = reg
-                    .ask(::tools::RegisterTool(Arc::new(tools::ShareListTool { engine })))
+                    .ask(::tools::RegisterTool(Arc::new(tools::ShareListTool {
+                        engine,
+                    })))
                     .await;
             }
         });

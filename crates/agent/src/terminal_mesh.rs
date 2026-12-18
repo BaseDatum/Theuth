@@ -323,7 +323,11 @@ impl MeshTerminalFetcher {
         }
 
         // Oldest / least-recently-used first (lowest rank, then oldest mtime, then id).
-        dirs.sort_by(|a, b| a.3.cmp(&b.3).then_with(|| a.4.cmp(&b.4)).then_with(|| a.0.cmp(&b.0)));
+        dirs.sort_by(|a, b| {
+            a.3.cmp(&b.3)
+                .then_with(|| a.4.cmp(&b.4))
+                .then_with(|| a.0.cmp(&b.0))
+        });
 
         for (name, path, size, _, _) in dirs {
             if total <= self.max_cache_bytes {
@@ -658,7 +662,11 @@ fn filter_lines(text: &str, pattern: &str) -> String {
 fn page_cache_key(req: &TerminalHistoryReadReq) -> String {
     let mut h = Sha256::new();
     h.update(b"page|");
-    h.update(if req.agent_scope { b"agent|" } else { b"owner|" });
+    h.update(if req.agent_scope {
+        b"agent|"
+    } else {
+        b"owner|"
+    });
     h.update(match req.page.stream {
         ReadStream::Plain => b"plain|".as_slice(),
         ReadStream::Raw => b"raw|".as_slice(),

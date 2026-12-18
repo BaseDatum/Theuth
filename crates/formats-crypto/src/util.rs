@@ -14,7 +14,9 @@ pub const MAX_FILE: u64 = 64 << 20;
 pub fn read_capped(path: &Path) -> Result<Vec<u8>, FmtError> {
     let len = std::fs::metadata(path)?.len();
     if len > MAX_FILE {
-        return Err(FmtError::TooLarge(format!("{len} bytes; the limit for this format is {MAX_FILE}")));
+        return Err(FmtError::TooLarge(format!(
+            "{len} bytes; the limit for this format is {MAX_FILE}"
+        )));
     }
     Ok(std::fs::read(path)?)
 }
@@ -55,12 +57,18 @@ impl<'a> Tlv<'a> {
 
     /// Children of a constructed TLV (stops at the first malformed or EOC child).
     pub fn children(&self) -> Children<'a> {
-        Children { rest: if self.constructed { self.content } else { &[] }, lenient: false }
+        Children {
+            rest: if self.constructed { self.content } else { &[] },
+            lenient: false,
+        }
     }
 
     /// Children, tolerating a truncated last child.
     pub fn children_lenient(&self) -> Children<'a> {
-        Children { rest: if self.constructed { self.content } else { &[] }, lenient: true }
+        Children {
+            rest: if self.constructed { self.content } else { &[] },
+            lenient: true,
+        }
     }
 
     pub fn is(&self, class: u8, tag: u32) -> bool {
@@ -159,19 +167,43 @@ fn parse_at(input: &[u8], lenient: bool, depth: u32) -> Result<(Tlv<'_>, &[u8]),
         loop {
             if pos + 2 > input.len() {
                 if lenient {
-                    return Ok((Tlv { class, constructed, tag, content: &input[start..], raw: input }, &[]));
+                    return Ok((
+                        Tlv {
+                            class,
+                            constructed,
+                            tag,
+                            content: &input[start..],
+                            raw: input,
+                        },
+                        &[],
+                    ));
                 }
                 return Err("missing end-of-contents".into());
             }
             if input[pos] == 0 && input[pos + 1] == 0 {
-                let t = Tlv { class, constructed, tag, content: &input[start..pos], raw: &input[..pos + 2] };
+                let t = Tlv {
+                    class,
+                    constructed,
+                    tag,
+                    content: &input[start..pos],
+                    raw: &input[..pos + 2],
+                };
                 return Ok((t, &input[pos + 2..]));
             }
             match parse_at(&input[pos..], lenient, depth + 1) {
                 Ok((_, rest)) => pos = input.len() - rest.len(),
                 Err(e) if lenient => {
                     let _ = e;
-                    return Ok((Tlv { class, constructed, tag, content: &input[start..], raw: input }, &[]));
+                    return Ok((
+                        Tlv {
+                            class,
+                            constructed,
+                            tag,
+                            content: &input[start..],
+                            raw: input,
+                        },
+                        &[],
+                    ));
                 }
                 Err(e) => return Err(e),
             }
@@ -194,11 +226,29 @@ fn parse_at(input: &[u8], lenient: bool, depth: u32) -> Result<(Tlv<'_>, &[u8]),
     let end = i.checked_add(len).ok_or("length overflow")?;
     if end > input.len() {
         if lenient {
-            return Ok((Tlv { class, constructed, tag, content: &input[i..], raw: input }, &[]));
+            return Ok((
+                Tlv {
+                    class,
+                    constructed,
+                    tag,
+                    content: &input[i..],
+                    raw: input,
+                },
+                &[],
+            ));
         }
         return Err(format!("length {len} runs past the end of the data"));
     }
-    Ok((Tlv { class, constructed, tag, content: &input[i..end], raw: &input[..end] }, &input[end..]))
+    Ok((
+        Tlv {
+            class,
+            constructed,
+            tag,
+            content: &input[i..end],
+            raw: &input[..end],
+        },
+        &input[end..],
+    ))
 }
 
 /// A DER TLV with a short-form tag byte.
@@ -364,7 +414,12 @@ pub fn rfc3339(ts: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", secs / 3600, secs % 3600 / 60, secs % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
 }
 
 /// UTCTime / GeneralizedTime content ("YYMMDDHHMMSSZ" / "YYYYMMDDHHMMSSZ") as a Unix timestamp.
@@ -386,7 +441,10 @@ pub fn asn1_time(tag: u32, content: &[u8]) -> Option<i64> {
 }
 
 pub fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// Text of an ASN.1 string type (UTF8, Printable, IA5, T61, BMP).
@@ -399,8 +457,15 @@ pub fn asn1_string(t: &Tlv<'_>) -> Option<String> {
 }
 
 pub fn utf16_be(b: &[u8]) -> String {
-    let u: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
-    String::from_utf16_lossy(&u).trim_end_matches('\0').to_string()
+    let u: Vec<u16> = b
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+        .collect();
+    String::from_utf16_lossy(&u)
+        .trim_end_matches('\0')
+        .to_string()
 }
 
 /// `{name, oid, params?}` of an AlgorithmIdentifier SEQUENCE.
@@ -411,9 +476,10 @@ pub fn alg_id(t: &Tlv<'_>) -> serde_json::Value {
     };
     let mut v = serde_json::json!({"name": oid_name(oid.content), "oid": oid_str(oid.content)});
     if let Some(p) = it.next()
-        && p.is(UNIVERSAL, T_OID) {
-            v["params"] = oid_name(p.content).into();
-        }
+        && p.is(UNIVERSAL, T_OID)
+    {
+        v["params"] = oid_name(p.content).into();
+    }
     v
 }
 
@@ -443,7 +509,10 @@ mod tests {
     #[test]
     fn indefinite_lengths_and_truncation() {
         // SEQ(indef){ INT 5, OCTETS(constructed, indef){ "ab", "c" } } EOC
-        let b = [0x30, 0x80, 0x02, 0x01, 0x05, 0x24, 0x80, 0x04, 0x02, b'a', b'b', 0x04, 0x01, b'c', 0, 0, 0, 0, 0xff];
+        let b = [
+            0x30, 0x80, 0x02, 0x01, 0x05, 0x24, 0x80, 0x04, 0x02, b'a', b'b', 0x04, 0x01, b'c', 0,
+            0, 0, 0, 0xff,
+        ];
         let (t, rest) = Tlv::parse(&b).unwrap();
         assert_eq!(rest, &[0xff]);
         let kids: Vec<_> = t.children().collect();

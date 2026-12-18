@@ -3599,7 +3599,10 @@ mod tests {
         let atts = attachments(ContextOwner::Message { seq: 1 }, &msg, &Mask::default());
         assert_eq!(atts.len(), 1);
         assert_eq!(atts[0].name, "Q4 (final) report.docx");
-        assert_eq!(atts[0].path, Some(PathBuf::from("/work/Q4 (final) report.docx")));
+        assert_eq!(
+            atts[0].path,
+            Some(PathBuf::from("/work/Q4 (final) report.docx"))
+        );
         assert_eq!(
             atts[0].mime,
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document"

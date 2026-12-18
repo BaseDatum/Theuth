@@ -211,7 +211,9 @@ pub fn build_avcc_box(sps_list: &[&[u8]], pps_list: &[&[u8]]) -> Result<Vec<u8>,
         return Err(AvccError::MissingPps);
     }
     if sps_list.len() > 31 {
-        return Err(AvccError::TooManyParameterSets("more than 31 H.264 SPS NALs"));
+        return Err(AvccError::TooManyParameterSets(
+            "more than 31 H.264 SPS NALs",
+        ));
     }
     if pps_list.len() > 255 {
         return Err(AvccError::TooManyParameterSets(
@@ -236,7 +238,8 @@ pub fn build_avcc_box(sps_list: &[&[u8]], pps_list: &[&[u8]]) -> Result<Vec<u8>,
         if sps.is_empty() {
             return Err(AvccError::MalformedParameterSet("empty H.264 SPS"));
         }
-        let len = u16::try_from(sps.len()).map_err(|_| AvccError::ParameterSetTooLarge(sps.len()))?;
+        let len =
+            u16::try_from(sps.len()).map_err(|_| AvccError::ParameterSetTooLarge(sps.len()))?;
         out.extend_from_slice(&len.to_be_bytes());
         out.extend_from_slice(sps);
     }
@@ -245,7 +248,8 @@ pub fn build_avcc_box(sps_list: &[&[u8]], pps_list: &[&[u8]]) -> Result<Vec<u8>,
         if pps.is_empty() {
             return Err(AvccError::MalformedParameterSet("empty H.264 PPS"));
         }
-        let len = u16::try_from(pps.len()).map_err(|_| AvccError::ParameterSetTooLarge(pps.len()))?;
+        let len =
+            u16::try_from(pps.len()).map_err(|_| AvccError::ParameterSetTooLarge(pps.len()))?;
         out.extend_from_slice(&len.to_be_bytes());
         out.extend_from_slice(pps);
     }
@@ -355,45 +359,38 @@ fn parse_hevc_sps(sps: &[u8]) -> Result<HevcSpsInfo, AvccError> {
     }
     let rbsp = ebsp_to_rbsp(&sps[2..]);
     let mut br = BitReader::new(&rbsp);
-    let _vps_id = br
-        .read_bits(4)
-        .ok_or(AvccError::MalformedParameterSet("HEVC SPS truncated at vps_id"))?;
-    let max_sub_layers_minus1 = br
-        .read_bits(3)
-        .ok_or(AvccError::MalformedParameterSet("HEVC SPS truncated at max_sub_layers"))?
-        as u8;
-    let temporal_id_nested = br
-        .read_bits(1)
-        .ok_or(AvccError::MalformedParameterSet("HEVC SPS truncated at temporal_id_nesting"))?
-        as u8;
+    let _vps_id = br.read_bits(4).ok_or(AvccError::MalformedParameterSet(
+        "HEVC SPS truncated at vps_id",
+    ))?;
+    let max_sub_layers_minus1 = br.read_bits(3).ok_or(AvccError::MalformedParameterSet(
+        "HEVC SPS truncated at max_sub_layers",
+    ))? as u8;
+    let temporal_id_nested = br.read_bits(1).ok_or(AvccError::MalformedParameterSet(
+        "HEVC SPS truncated at temporal_id_nesting",
+    ))? as u8;
 
     // profile_tier_level(1, max_sub_layers_minus1)
-    let general_profile_space = br
-        .read_bits(2)
-        .ok_or(AvccError::MalformedParameterSet("HEVC SPS truncated at profile_space"))?
-        as u8;
-    let general_tier_flag = br
-        .read_bits(1)
-        .ok_or(AvccError::MalformedParameterSet("HEVC SPS truncated at tier_flag"))?
-        as u8;
-    let general_profile_idc = br
-        .read_bits(5)
-        .ok_or(AvccError::MalformedParameterSet("HEVC SPS truncated at profile_idc"))?
-        as u8;
-    let general_profile_compatibility_flags = br
-        .read_bits(32)
-        .ok_or(AvccError::MalformedParameterSet("HEVC SPS truncated at compat_flags"))?;
+    let general_profile_space = br.read_bits(2).ok_or(AvccError::MalformedParameterSet(
+        "HEVC SPS truncated at profile_space",
+    ))? as u8;
+    let general_tier_flag = br.read_bits(1).ok_or(AvccError::MalformedParameterSet(
+        "HEVC SPS truncated at tier_flag",
+    ))? as u8;
+    let general_profile_idc = br.read_bits(5).ok_or(AvccError::MalformedParameterSet(
+        "HEVC SPS truncated at profile_idc",
+    ))? as u8;
+    let general_profile_compatibility_flags = br.read_bits(32).ok_or(
+        AvccError::MalformedParameterSet("HEVC SPS truncated at compat_flags"),
+    )?;
     let mut general_constraint_indicator_flags = [0u8; 6];
     for slot in &mut general_constraint_indicator_flags {
-        *slot = br
-            .read_bits(8)
-            .ok_or(AvccError::MalformedParameterSet("HEVC SPS truncated at constraint_flags"))?
-            as u8;
+        *slot = br.read_bits(8).ok_or(AvccError::MalformedParameterSet(
+            "HEVC SPS truncated at constraint_flags",
+        ))? as u8;
     }
-    let general_level_idc = br
-        .read_bits(8)
-        .ok_or(AvccError::MalformedParameterSet("HEVC SPS truncated at level_idc"))?
-        as u8;
+    let general_level_idc = br.read_bits(8).ok_or(AvccError::MalformedParameterSet(
+        "HEVC SPS truncated at level_idc",
+    ))? as u8;
 
     // Default 4:2:0 8-bit values if optional tail fields are omitted in synthetic SPS test data.
     let mut chroma_format_idc = 1u8;
@@ -465,7 +462,11 @@ pub fn hvc1_codec_string(sps: &[u8]) -> Result<String, AvccError> {
         _ => "",
     };
     let compat_rev = info.general_profile_compatibility_flags.reverse_bits();
-    let tier = if info.general_tier_flag != 0 { 'H' } else { 'L' };
+    let tier = if info.general_tier_flag != 0 {
+        'H'
+    } else {
+        'L'
+    };
     let mut s = format!(
         "hvc1.{space}{}.{compat_rev:X}.{tier}{}",
         info.general_profile_idc, info.general_level_idc
@@ -523,9 +524,7 @@ pub fn build_hvcc_box(
     out.push(0xF8 | (info.bit_depth_chroma_minus8 & 0x07));
     out.extend_from_slice(&0u16.to_be_bytes()); // avgFrameRate = 0
     out.push(
-        ((info.num_temporal_layers & 0x07) << 3)
-            | ((info.temporal_id_nested & 0x01) << 2)
-            | 0x03, // lengthSizeMinusOne = 3 (4-byte lengths)
+        ((info.num_temporal_layers & 0x07) << 3) | ((info.temporal_id_nested & 0x01) << 2) | 0x03, // lengthSizeMinusOne = 3 (4-byte lengths)
     );
     out.push(arrays.len() as u8);
 
@@ -783,10 +782,7 @@ mod tests {
             pps.len() as u16
         );
         assert_eq!(&avcc[pps_idx + 3..pps_idx + 3 + pps.len()], pps);
-        assert_eq!(
-            &avcc[pps_idx + 3 + pps.len()..],
-            &[0xFD, 0xF8, 0xF8, 0x00]
-        );
+        assert_eq!(&avcc[pps_idx + 3 + pps.len()..], &[0xFD, 0xF8, 0xF8, 0x00]);
 
         // Baseline profile (0x42 = 66): no High-profile extension bytes.
         let base_sps: &[u8] = &[0x67, 0x42, 0xE0, 0x28, 0xDA];
@@ -824,7 +820,9 @@ mod tests {
         let mut framer = AnnexBFramer::new(CodecKind::Avc1).unwrap();
         let framed_idr = framer.push_annex_b(&idr_au).unwrap();
         assert!(framed_idr.is_keyframe);
-        let cfg = framed_idr.config.expect("expected VideoConfig on first IDR");
+        let cfg = framed_idr
+            .config
+            .expect("expected VideoConfig on first IDR");
         assert_eq!(cfg.codec, "avc1.42E028");
         assert_eq!(cfg.extradata, build_avcc_box(&[sps], &[pps]).unwrap());
         assert_eq!(

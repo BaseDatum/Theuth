@@ -20,10 +20,22 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 pub fn register(reg: &mut Registry) {
-    reg.add(Box::new(Ifc { info: &INFO, kind: Kind::Step }));
-    reg.add(Box::new(Ifc { info: &INFO_IFCX, kind: Kind::Ifcx }));
-    reg.add(Box::new(Ifc { info: &INFO_IFCJSON, kind: Kind::IfcJson }));
-    reg.add(Box::new(Ifc { info: &INFO_IFCXML, kind: Kind::IfcXml }));
+    reg.add(Box::new(Ifc {
+        info: &INFO,
+        kind: Kind::Step,
+    }));
+    reg.add(Box::new(Ifc {
+        info: &INFO_IFCX,
+        kind: Kind::Ifcx,
+    }));
+    reg.add(Box::new(Ifc {
+        info: &INFO_IFCJSON,
+        kind: Kind::IfcJson,
+    }));
+    reg.add(Box::new(Ifc {
+        info: &INFO_IFCXML,
+        kind: Kind::IfcXml,
+    }));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,7 +57,14 @@ static INFO: FormatInfo = FormatInfo {
     family: "bim",
     extensions: &["ifc", "ifczip"],
     used_for: "openBIM building/infrastructure models (IFC2x3, IFC4, IFC4.3): spatial tree, elements, property sets, quantities, 3D geometry",
-    ops: &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff, Op::Edit],
+    ops: &[
+        Op::Inspect,
+        Op::Query,
+        Op::Render,
+        Op::Convert,
+        Op::Diff,
+        Op::Edit,
+    ],
     convert_to: &["glb", "csv", "json", "ifcjson"],
 };
 
@@ -80,7 +99,8 @@ static INFO_IFCXML: FormatInfo = FormatInfo {
 };
 
 fn contains(head: &[u8], needle: &[u8]) -> bool {
-    head.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
+    head.windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
 }
 
 const FRAME_DOC: &str = "Camera framing of the PNGs. auto: the dense cluster of physical elements (annotations, grids and virtual elements never widen it; elements far from the rest, such as survey markers or north arrows, are left out and listed in summary.off_frame with their distance). all: fit every drawn element. The GLB always holds everything.";
@@ -138,10 +158,13 @@ impl Format for Ifc {
         match self.kind {
             Kind::Step => {
                 let step = head.windows(12).any(|w| w == b"ISO-10303-21");
-                let ifc_schema = head.windows(11).position(|w| w == b"FILE_SCHEMA").is_some_and(|p| {
-                    let tail = &head[p..head.len().min(p + 64)];
-                    tail.windows(5).any(|w| w.eq_ignore_ascii_case(b"('IFC"))
-                });
+                let ifc_schema = head
+                    .windows(11)
+                    .position(|w| w == b"FILE_SCHEMA")
+                    .is_some_and(|p| {
+                        let tail = &head[p..head.len().min(p + 64)];
+                        tail.windows(5).any(|w| w.eq_ignore_ascii_case(b"('IFC"))
+                    });
                 match (step, ifc_schema, ext.as_str()) {
                     (true, true, _) => 100,
                     (true, false, "ifc") => 80,
@@ -155,7 +178,10 @@ impl Format for Ifc {
                 (false, true) => 50,
                 _ => 0,
             },
-            Kind::IfcJson => match (contains(head, b"\"ifcJSON\"") || contains(head, b"\"schemaIdentifier\""), ext == "ifcjson") {
+            Kind::IfcJson => match (
+                contains(head, b"\"ifcJSON\"") || contains(head, b"\"schemaIdentifier\""),
+                ext == "ifcjson",
+            ) {
                 (true, _) => 100,
                 (false, true) => 50,
                 _ => 0,
@@ -227,7 +253,13 @@ impl Format for Ifc {
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         ops::render(ctx, path, args)
     }
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         ops::convert(ctx, path, to, args)
     }
     fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {

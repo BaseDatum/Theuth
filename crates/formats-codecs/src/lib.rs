@@ -71,11 +71,26 @@ struct Codec {
 
 /// Register jxl, jpeg2000, avif, psd and gpu_texture.
 pub fn register(reg: &mut Registry) {
-    reg.add(Box::new(Codec { info: &JXL, kinds: &[Kind::Jxl] }));
-    reg.add(Box::new(Codec { info: &JPEG2000, kinds: &[Kind::Jpeg2000] }));
-    reg.add(Box::new(Codec { info: &AVIF, kinds: &[Kind::Avif] }));
-    reg.add(Box::new(Codec { info: &PSD, kinds: &[Kind::Psd, Kind::Psb] }));
-    reg.add(Box::new(Codec { info: &TEXTURE, kinds: &[Kind::Dds, Kind::Ktx, Kind::Ktx2, Kind::Basis] }));
+    reg.add(Box::new(Codec {
+        info: &JXL,
+        kinds: &[Kind::Jxl],
+    }));
+    reg.add(Box::new(Codec {
+        info: &JPEG2000,
+        kinds: &[Kind::Jpeg2000],
+    }));
+    reg.add(Box::new(Codec {
+        info: &AVIF,
+        kinds: &[Kind::Avif],
+    }));
+    reg.add(Box::new(Codec {
+        info: &PSD,
+        kinds: &[Kind::Psd, Kind::Psb],
+    }));
+    reg.add(Box::new(Codec {
+        info: &TEXTURE,
+        kinds: &[Kind::Dds, Kind::Ktx, Kind::Ktx2, Kind::Basis],
+    }));
 }
 
 fn err(e: codecs::Error) -> FmtError {
@@ -122,7 +137,9 @@ fn fit(img: RgbaImage, edge: u32) -> RgbaImage {
     if img.width().max(img.height()) <= edge {
         return img;
     }
-    image::DynamicImage::ImageRgba8(img).resize(edge, edge, FilterType::Triangle).to_rgba8()
+    image::DynamicImage::ImageRgba8(img)
+        .resize(edge, edge, FilterType::Triangle)
+        .to_rgba8()
 }
 
 /// Tiles left to right in rows no wider than `max_w`, on a checkerboard so alpha shows. Returns the sheet and each
@@ -144,7 +161,11 @@ fn sheet(tiles: &[RgbaImage], max_w: u32) -> (RgbaImage, Vec<[u32; 4]>) {
     }
     let h = y + row_h + GAP;
     let mut out = RgbaImage::from_fn(w.max(1), h.max(1), |px, py| {
-        let c = if ((px / 8) + (py / 8)) % 2 == 0 { 230 } else { 200 };
+        let c = if ((px / 8) + (py / 8)) % 2 == 0 {
+            230
+        } else {
+            200
+        };
         image::Rgba([c, c, c, 255])
     });
     for (t, p) in tiles.iter().zip(&pos) {
@@ -164,12 +185,19 @@ impl Codec {
         ctx.check_deadline()?;
         let len = std::fs::metadata(path)?.len();
         if len > MAX_FILE {
-            return Err(FmtError::TooLarge(format!("{len} bytes (limit {MAX_FILE})")));
+            return Err(FmtError::TooLarge(format!(
+                "{len} bytes (limit {MAX_FILE})"
+            )));
         }
         let bytes = std::fs::read(path)?;
         let kind = codecs::sniff(&bytes)
             .filter(|k| self.kinds.contains(k))
-            .ok_or_else(|| FmtError::Parse(format!("not a {} file (magic bytes do not match)", self.info.name)))?;
+            .ok_or_else(|| {
+                FmtError::Parse(format!(
+                    "not a {} file (magic bytes do not match)",
+                    self.info.name
+                ))
+            })?;
         Ok((bytes, kind))
     }
 
@@ -182,16 +210,26 @@ impl Codec {
     }
 
     /// The picture `convert`/`render` start from: the composite, one PSD layer, or one texture level.
-    fn picture(&self, bytes: &[u8], kind: Kind, args: &Value) -> Result<(RgbaImage, Vec<String>), FmtError> {
+    fn picture(
+        &self,
+        bytes: &[u8],
+        kind: Kind,
+        args: &Value,
+    ) -> Result<(RgbaImage, Vec<String>), FmtError> {
         if let Some(layer) = u32_arg(args, "layer")?.filter(|_| self.is_psd()) {
             let img = codecs::layer_image(bytes, layer as usize)
                 .map_err(err)?
-                .ok_or_else(|| FmtError::Args(format!("layer {layer} has no pixels (group or empty)")))?;
+                .ok_or_else(|| {
+                    FmtError::Args(format!("layer {layer} has no pixels (group or empty)"))
+                })?;
             return Ok((img, vec![format!("layer {layer}")]));
         }
         if let Some(level) = u32_arg(args, "level")?.filter(|_| self.is_texture()) {
             let s = codecs::surfaces(bytes, kind, level as usize + 1).map_err(err)?;
-            let s = s.into_iter().find(|s| s.level == level).ok_or_else(|| FmtError::Args(format!("no mip level {level}")))?;
+            let s = s
+                .into_iter()
+                .find(|s| s.level == level)
+                .ok_or_else(|| FmtError::Args(format!("no mip level {level}")))?;
             return Ok((s.image, vec![format!("mip level {level}")]));
         }
         let d = codecs::decode(bytes, kind).map_err(err)?;
@@ -259,19 +297,28 @@ impl Format for Codec {
             }
         }
         ctx.check_deadline()?;
-        Ok(OpResult { summary, outputs: Vec::new(), truncated })
+        Ok(OpResult {
+            summary,
+            outputs: Vec::new(),
+            truncated,
+        })
     }
 
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let (bytes, kind) = self.read(ctx, path)?;
-        let edge = u32_arg(args, "max_edge")?.unwrap_or(RENDER_EDGE).clamp(16, 8000);
+        let edge = u32_arg(args, "max_edge")?
+            .unwrap_or(RENDER_EDGE)
+            .clamp(16, 8000);
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
         let mut outputs = Vec::new();
         let mut summary = serde_json::Map::new();
         if self.is_texture() && args.get("mips").and_then(Value::as_bool) == Some(true) {
             let surfaces = codecs::surfaces(&bytes, kind, 16).map_err(err)?;
             ctx.check_deadline()?;
-            let tiles: Vec<RgbaImage> = surfaces.iter().map(|s| fit(s.image.clone(), edge)).collect();
+            let tiles: Vec<RgbaImage> = surfaces
+                .iter()
+                .map(|s| fit(s.image.clone(), edge))
+                .collect();
             let (img, pos) = sheet(&tiles, edge.max(256));
             let out = ctx.out_path(&format!("{stem}-mips"), "png");
             save_png(&fit(img, edge), &out)?;
@@ -314,10 +361,20 @@ impl Format for Codec {
             }
             summary.insert("layer_tiles".into(), Value::Array(listed));
         }
-        Ok(OpResult { summary: Value::Object(summary), outputs, truncated: false })
+        Ok(OpResult {
+            summary: Value::Object(summary),
+            outputs,
+            truncated: false,
+        })
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let to = to.trim_start_matches('.').to_ascii_lowercase();
         let (bytes, kind) = self.read(ctx, path)?;
         let (img, notes) = self.picture(&bytes, kind, args)?;
@@ -334,7 +391,11 @@ impl Format for Codec {
                 save_jpeg(&img, &out)?;
                 out
             }
-            other => return Err(FmtError::Unsupported(format!("convert to {other} (png, jpg)"))),
+            other => {
+                return Err(FmtError::Unsupported(format!(
+                    "convert to {other} (png, jpg)"
+                )));
+            }
         };
         Ok(OpResult {
             summary: json!({"width": img.width(), "height": img.height(), "to": to, "notes": notes}),

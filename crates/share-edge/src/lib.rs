@@ -59,9 +59,8 @@ pub fn load_or_create_key(path: &Path) -> anyhow::Result<SecretKey> {
 
 /// Read an existing endpoint key file (32 raw bytes); never creates one.
 pub fn read_key(path: &Path) -> anyhow::Result<SecretKey> {
-    let bytes = Zeroizing::new(
-        std::fs::read(path).with_context(|| format!("read {}", path.display()))?,
-    );
+    let bytes =
+        Zeroizing::new(std::fs::read(path).with_context(|| format!("read {}", path.display()))?);
     key_from_bytes(path, &bytes)
 }
 
@@ -96,9 +95,8 @@ pub fn load_or_create_pq_key(path: &Path) -> anyhow::Result<pqsig::SigningKey> {
 
 /// Read an existing ML-DSA-65 seed file (32 raw bytes); never creates one.
 pub fn read_pq_key(path: &Path) -> anyhow::Result<pqsig::SigningKey> {
-    let bytes = Zeroizing::new(
-        std::fs::read(path).with_context(|| format!("read {}", path.display()))?,
-    );
+    let bytes =
+        Zeroizing::new(std::fs::read(path).with_context(|| format!("read {}", path.display()))?);
     pq_key_from_bytes(path, &bytes)
 }
 
@@ -114,11 +112,10 @@ fn read_pq_key_if_exists(path: &Path) -> anyhow::Result<Option<pqsig::SigningKey
 }
 
 fn pq_key_from_bytes(path: &Path, bytes: &[u8]) -> anyhow::Result<pqsig::SigningKey> {
-    let seed = Zeroizing::new(
-        <[u8; pqsig::SEED_LEN]>::try_from(bytes).map_err(|_| {
+    let seed =
+        Zeroizing::new(<[u8; pqsig::SEED_LEN]>::try_from(bytes).map_err(|_| {
             anyhow::anyhow!("{}: expected {} bytes", path.display(), pqsig::SEED_LEN)
-        })?,
-    );
+        })?);
     Ok(pqsig::SigningKey::from_seed(&seed))
 }
 
@@ -177,7 +174,10 @@ pub fn standby_ticket(cfg: &Config) -> anyhow::Result<ShareEdgeTicket> {
 /// The standby public key an edge running on `live` announces (`status.standby`), checked at start. With
 /// `standby_public`: no secret is created; a standby secret still on the volume is a warning when it matches and
 /// an error when it does not. Without: the on-volume standby key (and its ML-DSA-65 sibling), created at first start.
-pub fn standby_key(cfg: &Config, live: &share_proto::PublicKey) -> anyhow::Result<share_proto::PublicKey> {
+pub fn standby_key(
+    cfg: &Config,
+    live: &share_proto::PublicKey,
+) -> anyhow::Result<share_proto::PublicKey> {
     let path = cfg.standby_key_path();
     let Some(public) = cfg.standby_public else {
         let k = load_or_create_key(&path)?;
@@ -214,12 +214,17 @@ pub fn retire(cfg: &Config, now_ms: u64) -> anyhow::Result<share_proto::Signed> 
         "standby_public is set: the standby secret is offline; use `retire --standby-key <path>`"
     );
     let standby_path = cfg.standby_key_path();
-    anyhow::ensure!(standby_path.exists(), "no standby key at {}", standby_path.display());
+    anyhow::ensure!(
+        standby_path.exists(),
+        "no standby key at {}",
+        standby_path.display()
+    );
     let standby = read_key(&standby_path)?;
     let standby_pq_path = cfg.standby_pq_key_path();
     let standby_pq = read_pq_key_if_exists(&standby_pq_path)?;
     let signed = promote(&cfg.key_path(), &standby, standby_pq.as_ref(), now_ms)?;
-    std::fs::remove_file(&standby_path).with_context(|| format!("remove {}", standby_path.display()))?;
+    std::fs::remove_file(&standby_path)
+        .with_context(|| format!("remove {}", standby_path.display()))?;
     if standby_pq.is_some() {
         let _ = std::fs::remove_file(&standby_pq_path);
     }
@@ -261,7 +266,10 @@ fn promote(
     now_ms: u64,
 ) -> anyhow::Result<share_proto::Signed> {
     let live = read_key(edge_key)?;
-    anyhow::ensure!(live.public() != standby.public(), "the standby key is already the live key");
+    anyhow::ensure!(
+        live.public() != standby.public(),
+        "the standby key is already the live key"
+    );
     let signed = match standby_pq {
         Some(spq) => share_proto::Retire::new_v2(
             standby.public(),
@@ -275,7 +283,10 @@ fn promote(
             .sign(standby)
             .map_err(|e| anyhow::anyhow!("{e}"))?,
     };
-    let dir = edge_key.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = edge_key
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     let name = edge_key
         .file_name()
         .ok_or_else(|| anyhow::anyhow!("{}: not a file path", edge_key.display()))?
@@ -341,9 +352,12 @@ fn load_retire(
 /// Drain (§5.3, §5.9): refuse `hello`, send `drain {secs}` to every tunnel and wait until they have left or
 /// `secs` passed. Returns the tunnels still attached at the deadline.
 pub async fn drain(edge: &Edge, secs: u64) -> usize {
-    edge.draining.store(true, std::sync::atomic::Ordering::Relaxed);
+    edge.draining
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     for t in edge.tunnels.iter() {
-        t.send(share_proto::Event::Drain(share_proto::events::DrainEvent { secs }));
+        t.send(share_proto::Event::Drain(share_proto::events::DrainEvent {
+            secs,
+        }));
     }
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
     while !edge.tunnels.is_empty() && tokio::time::Instant::now() < deadline {
@@ -374,7 +388,12 @@ impl Running {
         self.tasks.abort_all();
         let _ = self.router.shutdown().await;
         // Today's bytes and the month's egress survive the restart (§9.6).
-        let tunnels: Vec<_> = self.edge.tunnels.iter().map(|t| t.value().clone()).collect();
+        let tunnels: Vec<_> = self
+            .edge
+            .tunnels
+            .iter()
+            .map(|t| t.value().clone())
+            .collect();
         for t in &tunnels {
             self.edge.meter.fold_tunnel(&self.edge, t);
         }
@@ -394,7 +413,10 @@ pub async fn start(cfg: Config, secrets: Secrets) -> anyhow::Result<Running> {
         );
     };
     if cfg.dns.provider != "porkbun" {
-        anyhow::bail!("dns.provider {}: only `porkbun` is built (§6.4)", cfg.dns.provider);
+        anyhow::bail!(
+            "dns.provider {}: only `porkbun` is built (§6.4)",
+            cfg.dns.provider
+        );
     }
     let zone = Arc::new(dns::PorkbunZone::new(cfg.dns_zone(), cred)?);
     let ca = acme::load_cas(&cfg).await?.remove(0);
@@ -464,9 +486,12 @@ pub async fn start_with(
     // FIX4-EDGE #18: `admin pause` survives a restart.
     if edge.store.paused().await? {
         tracing::warn!("starting paused (admin pause); `admin resume` re-opens");
-        edge.paused.store(true, std::sync::atomic::Ordering::Relaxed);
+        edge.paused
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    let _ = edge.certs.set(certs::Certs::new(&backends, store, &edge.cfg));
+    let _ = edge
+        .certs
+        .set(certs::Certs::new(&backends, store, &edge.cfg));
     let _ = edge.standby.set(standby);
     let _ = edge.pq_binding.set(pq_binding);
     if let Some(r) = retire {
@@ -562,7 +587,11 @@ async fn k8s_manager(_: &Config) -> anyhow::Result<Arc<k8s::K8s>> {
 
 /// `run`: start, wait for the stop signal (SIGTERM/SIGINT), drain, shut down. `config_path` is what
 /// `admin reload` re-reads.
-pub async fn run(cfg: Config, secrets: Secrets, config_path: std::path::PathBuf) -> anyhow::Result<()> {
+pub async fn run(
+    cfg: Config,
+    secrets: Secrets,
+    config_path: std::path::PathBuf,
+) -> anyhow::Result<()> {
     let running = start(cfg, secrets).await?;
     let _ = running.edge.config_path.set(config_path);
     platform::process::stop_signal().await?;

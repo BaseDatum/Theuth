@@ -10,7 +10,11 @@ pub fn crc32(bytes: &[u8]) -> u32 {
     for &b in bytes {
         crc ^= u32::from(b);
         for _ in 0..8 {
-            crc = if crc & 1 == 1 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
         }
     }
     !crc
@@ -103,7 +107,11 @@ pub fn tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
 #[must_use]
 pub fn gzip(data: &[u8]) -> Vec<u8> {
     let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
-    let chunks: Vec<&[u8]> = if data.is_empty() { vec![&[][..]] } else { data.chunks(65_535).collect() };
+    let chunks: Vec<&[u8]> = if data.is_empty() {
+        vec![&[][..]]
+    } else {
+        data.chunks(65_535).collect()
+    };
     for (i, chunk) in chunks.iter().enumerate() {
         out.push(u8::from(i + 1 == chunks.len()));
         let len = chunk.len() as u16;
@@ -117,7 +125,9 @@ pub fn gzip(data: &[u8]) -> Vec<u8> {
 }
 
 fn pdf_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)")
+    s.replace('\\', "\\\\")
+        .replace('(', "\\(")
+        .replace(')', "\\)")
 }
 
 /// A PDF with one page per entry; each line of an entry is a Helvetica text line.
@@ -129,7 +139,10 @@ pub fn pdf(pages: &[&str]) -> Vec<u8> {
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         format!(
             "<< /Type /Pages /Kids [{}] /Count {n} >>",
-            (0..n).map(|i| format!("{} 0 R", 4 + 2 * i)).collect::<Vec<_>>().join(" ")
+            (0..n)
+                .map(|i| format!("{} 0 R", 4 + 2 * i))
+                .collect::<Vec<_>>()
+                .join(" ")
         ),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
     ];
@@ -143,7 +156,10 @@ pub fn pdf(pages: &[&str]) -> Vec<u8> {
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
             5 + 2 * i
         ));
-        objs.push(format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()));
+        objs.push(format!(
+            "<< /Length {} >>\nstream\n{stream}\nendstream",
+            stream.len()
+        ));
     }
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
@@ -157,7 +173,11 @@ pub fn pdf(pages: &[&str]) -> Vec<u8> {
         out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
     }
     out.extend_from_slice(
-        format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes(),
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .as_bytes(),
     );
     out
 }
@@ -170,7 +190,9 @@ fn content_types(overrides: &[(String, &str)]) -> String {
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>"#,
     );
     for (part, ty) in overrides {
-        s.push_str(&format!(r#"<Override PartName="{part}" ContentType="{ty}"/>"#));
+        s.push_str(&format!(
+            r#"<Override PartName="{part}" ContentType="{ty}"/>"#
+        ));
     }
     s.push_str("</Types>");
     s
@@ -183,7 +205,9 @@ fn root_rels(target: &str) -> String {
 }
 
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// A Word document with one paragraph per entry.
@@ -219,14 +243,23 @@ pub fn pptx(slides: &[&str]) -> Vec<u8> {
     let mut rels = String::new();
     for (i, text) in slides.iter().enumerate() {
         let n = i + 1;
-        ids.push_str(&format!(r#"<p:sldId id="{}" r:id="rId{}"/>"#, 255 + n, n + 1));
+        ids.push_str(&format!(
+            r#"<p:sldId id="{}" r:id="rId{}"/>"#,
+            255 + n,
+            n + 1
+        ));
         rels.push_str(&format!(
             r#"<Relationship Id="rId{}" Type="{DOC_REL}/slide" Target="slides/slide{n}.xml"/>"#,
             n + 1
         ));
         let paras: String = text
             .lines()
-            .map(|l| format!("<a:p><a:r><a:rPr lang=\"en-US\"/><a:t>{}</a:t></a:r></a:p>", xml_escape(l)))
+            .map(|l| {
+                format!(
+                    "<a:p><a:r><a:rPr lang=\"en-US\"/><a:t>{}</a:t></a:r></a:p>",
+                    xml_escape(l)
+                )
+            })
             .collect();
         parts.push((
             format!("ppt/slides/slide{n}.xml"),
@@ -242,7 +275,9 @@ pub fn pptx(slides: &[&str]) -> Vec<u8> {
     let pres = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="{DOC_REL}"><p:sldIdLst>{ids}</p:sldIdLst></p:presentation>"#
     );
-    let pres_rels = format!(r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="{RELS_NS}">{rels}</Relationships>"#);
+    let pres_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="{RELS_NS}">{rels}</Relationships>"#
+    );
     let ct = content_types(&overrides);
     let rr = root_rels("ppt/presentation.xml");
     let mut entries: Vec<(&str, &[u8])> = vec![
@@ -274,19 +309,28 @@ pub fn xlsx(cells: &[(&str, &str, &str)]) -> Vec<u8> {
     let mut parts = Vec::new();
     for (i, name) in sheets.iter().enumerate() {
         let n = i + 1;
-        sheet_list.push_str(&format!(r#"<sheet name="{}" sheetId="{n}" r:id="rId{n}"/>"#, xml_escape(name)));
+        sheet_list.push_str(&format!(
+            r#"<sheet name="{}" sheetId="{n}" r:id="rId{n}"/>"#,
+            xml_escape(name)
+        ));
         rels.push_str(&format!(
             r#"<Relationship Id="rId{n}" Type="{DOC_REL}/worksheet" Target="worksheets/sheet{n}.xml"/>"#
         ));
         let mut rows: std::collections::BTreeMap<u32, String> = std::collections::BTreeMap::new();
         for (_, cell, text) in cells.iter().filter(|(s, _, _)| s == name) {
-            let row: u32 = cell.trim_start_matches(|c: char| c.is_ascii_alphabetic()).parse().unwrap_or(1);
+            let row: u32 = cell
+                .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+                .parse()
+                .unwrap_or(1);
             rows.entry(row).or_default().push_str(&format!(
                 r#"<c r="{cell}" t="inlineStr"><is><t>{}</t></is></c>"#,
                 xml_escape(text)
             ));
         }
-        let data: String = rows.iter().map(|(r, c)| format!(r#"<row r="{r}">{c}</row>"#)).collect();
+        let data: String = rows
+            .iter()
+            .map(|(r, c)| format!(r#"<row r="{r}">{c}</row>"#))
+            .collect();
         parts.push((
             format!("xl/worksheets/sheet{n}.xml"),
             format!(r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="{ns}"><sheetData>{data}</sheetData></worksheet>"#),
@@ -299,7 +343,9 @@ pub fn xlsx(cells: &[(&str, &str, &str)]) -> Vec<u8> {
     let wb = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="{ns}" xmlns:r="{DOC_REL}"><sheets>{sheet_list}</sheets></workbook>"#
     );
-    let wb_rels = format!(r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="{RELS_NS}">{rels}</Relationships>"#);
+    let wb_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="{RELS_NS}">{rels}</Relationships>"#
+    );
     let ct = content_types(&overrides);
     let rr = root_rels("xl/workbook.xml");
     let mut entries: Vec<(&str, &[u8])> = vec![
@@ -321,9 +367,14 @@ pub fn epub(chapters: &[&str]) -> Vec<u8> {
     let mut docs = Vec::new();
     for (i, text) in chapters.iter().enumerate() {
         let n = i + 1;
-        manifest.push_str(&format!(r#"<item id="c{n}" href="ch{n}.xhtml" media-type="application/xhtml+xml"/>"#));
+        manifest.push_str(&format!(
+            r#"<item id="c{n}" href="ch{n}.xhtml" media-type="application/xhtml+xml"/>"#
+        ));
         spine.push_str(&format!(r#"<itemref idref="c{n}"/>"#));
-        let paras: String = text.lines().map(|l| format!("<p>{}</p>", xml_escape(l))).collect();
+        let paras: String = text
+            .lines()
+            .map(|l| format!("<p>{}</p>", xml_escape(l)))
+            .collect();
         docs.push((
             format!("OEBPS/ch{n}.xhtml"),
             format!(
@@ -357,7 +408,12 @@ pub fn eml(subject: &str, body: &str) -> String {
 pub fn mbox(messages: &[(&str, &str)]) -> String {
     messages
         .iter()
-        .map(|(s, b)| format!("From ada@example.com Mon Jan  1 10:00:00 2024\n{}\n", eml(s, b).replace("\r\n", "\n")))
+        .map(|(s, b)| {
+            format!(
+                "From ada@example.com Mon Jan  1 10:00:00 2024\n{}\n",
+                eml(s, b).replace("\r\n", "\n")
+            )
+        })
         .collect()
 }
 
@@ -373,24 +429,59 @@ pub fn ipynb(cells: &[(&str, &str)]) -> String {
             })
         })
         .collect();
-    serde_json::json!({"cells": cells, "metadata": {}, "nbformat": 4, "nbformat_minor": 5}).to_string()
+    serde_json::json!({"cells": cells, "metadata": {}, "nbformat": 4, "nbformat_minor": 5})
+        .to_string()
 }
 
 /// The document corpus `grep` tests search: every core format once, the word `needle` at a known spot
 /// in each, and `bundle.zip!inner/docs.tar.gz!deep/report.pdf` holding it on page 2.
 pub fn corpus(dir: &Path) -> std::io::Result<()> {
-    let report = pdf(&["Quarterly report\nnothing here", "Results\nthe needle is on page two"]);
-    let tgz = gzip(&tar(&[("deep/report.pdf", &report), ("deep/notes.txt", b"plain\nneedle in a tar\n")]));
+    let report = pdf(&[
+        "Quarterly report\nnothing here",
+        "Results\nthe needle is on page two",
+    ]);
+    let tgz = gzip(&tar(&[
+        ("deep/report.pdf", &report),
+        ("deep/notes.txt", b"plain\nneedle in a tar\n"),
+    ]));
     let files: Vec<(&str, Vec<u8>)> = vec![
         ("readme.txt", b"intro\nplain needle line\n".to_vec()),
         ("report.pdf", report.clone()),
-        ("memo.docx", docx(&["Memo", "Second paragraph", "a needle in Word"])),
-        ("deck.pptx", pptx(&["Title slide", "Agenda\nnothing", "Findings\nneedle on slide three"])),
-        ("book.epub", epub(&["Chapter one text", "Chapter two\nthe needle chapter"])),
-        ("note.eml", eml("Launch", "Hello,\nthe needle ships today.").into_bytes()),
-        ("inbox.mbox", mbox(&[("First", "nothing to see"), ("Second", "a needle in mail")]).into_bytes()),
-        ("analysis.ipynb", ipynb(&[("x = 1", "1"), ("print('needle')", "needle")]).into_bytes()),
-        ("bundle.zip", zip(&[("inner/docs.tar.gz", &tgz), ("inner/readme.md", b"no match\n")])),
+        (
+            "memo.docx",
+            docx(&["Memo", "Second paragraph", "a needle in Word"]),
+        ),
+        (
+            "deck.pptx",
+            pptx(&[
+                "Title slide",
+                "Agenda\nnothing",
+                "Findings\nneedle on slide three",
+            ]),
+        ),
+        (
+            "book.epub",
+            epub(&["Chapter one text", "Chapter two\nthe needle chapter"]),
+        ),
+        (
+            "note.eml",
+            eml("Launch", "Hello,\nthe needle ships today.").into_bytes(),
+        ),
+        (
+            "inbox.mbox",
+            mbox(&[("First", "nothing to see"), ("Second", "a needle in mail")]).into_bytes(),
+        ),
+        (
+            "analysis.ipynb",
+            ipynb(&[("x = 1", "1"), ("print('needle')", "needle")]).into_bytes(),
+        ),
+        (
+            "bundle.zip",
+            zip(&[
+                ("inner/docs.tar.gz", &tgz),
+                ("inner/readme.md", b"no match\n"),
+            ]),
+        ),
     ];
     for (name, bytes) in files {
         std::fs::write(dir.join(name), bytes)?;

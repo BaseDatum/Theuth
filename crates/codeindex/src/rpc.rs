@@ -1,14 +1,14 @@
-use std::path::PathBuf;
 use crate as codeindex;
-use codeindex::{
-    ChangeLens, FitLens, HereLens, IndexStats, LensMeta, LocateAnchor, Located,
-    MapElement, MapExport, MapHit, MapIndex, MapJob,
-};
 use codeindex::rpc_support::codeindex;
+use codeindex::{
+    ChangeLens, FitLens, HereLens, IndexStats, LensMeta, LocateAnchor, Located, MapElement,
+    MapExport, MapHit, MapIndex, MapJob,
+};
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use rpc_core::{Server, send};
 use runtime::SessionId;
+use std::path::PathBuf;
 
 #[rpc_core_macros::rpc_descriptors(owner = "codeindex", descriptors = rpc_descriptors, audience = "owner")]
 #[rpc(server, client)]
@@ -108,7 +108,6 @@ pub trait CodemapApi {
 
 #[async_trait]
 impl CodemapApiServer for Server {
-
     async fn codeindex_stats(&self, root: Option<String>) -> RpcResult<IndexStats> {
         send(
             &codeindex()?,

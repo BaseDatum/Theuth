@@ -4,14 +4,20 @@
 
 use crate::util;
 use base64::Engine;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Decode every ASCII-armoured block (`-----BEGIN PGP …-----`), returning (block type, binary) pairs.
 pub fn dearmor(text: &str) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     let mut lines = text.lines();
     while let Some(l) = lines.next() {
-        let Some(kind) = l.trim().strip_prefix("-----BEGIN PGP ").and_then(|r| r.strip_suffix("-----")) else { continue };
+        let Some(kind) = l
+            .trim()
+            .strip_prefix("-----BEGIN PGP ")
+            .and_then(|r| r.strip_suffix("-----"))
+        else {
+            continue;
+        };
         let mut in_headers = true;
         let mut body = String::new();
         for l in lines.by_ref() {
@@ -60,8 +66,16 @@ fn packet(b: &[u8]) -> Option<(u8, Vec<u8>, &[u8], bool)> {
             let o1 = usize::from(*b.get(i)?);
             let (len, hl, more) = match o1 {
                 0..=191 => (o1, 1, false),
-                192..=223 => (((o1 - 192) << 8) + usize::from(*b.get(i + 1)?) + 192, 2, false),
-                255 => (u32::from_be_bytes(b.get(i + 1..i + 5)?.try_into().ok()?) as usize, 5, false),
+                192..=223 => (
+                    ((o1 - 192) << 8) + usize::from(*b.get(i + 1)?) + 192,
+                    2,
+                    false,
+                ),
+                255 => (
+                    u32::from_be_bytes(b.get(i + 1..i + 5)?.try_into().ok()?) as usize,
+                    5,
+                    false,
+                ),
                 _ => (1usize << (o1 & 0x1f), 1, true),
             };
             i += hl;
@@ -79,7 +93,10 @@ fn packet(b: &[u8]) -> Option<(u8, Vec<u8>, &[u8], bool)> {
         let (len, hl): (usize, usize) = match h & 3 {
             0 => (usize::from(*b.get(1)?), 2),
             1 => (usize::from(u16::from_be_bytes([*b.get(1)?, *b.get(2)?])), 3),
-            2 => (u32::from_be_bytes(b.get(1..5)?.try_into().ok()?) as usize, 5),
+            2 => (
+                u32::from_be_bytes(b.get(1..5)?.try_into().ok()?) as usize,
+                5,
+            ),
             _ => (b.len() - 1, 1),
         };
         let end = hl.checked_add(len)?;
@@ -93,7 +110,11 @@ pub fn sniff_binary(head: &[u8]) -> bool {
     if h & 0x80 == 0 {
         return false;
     }
-    let tag = if h & 0x40 != 0 { h & 0x3f } else { (h >> 2) & 0x0f };
+    let tag = if h & 0x40 != 0 {
+        h & 0x3f
+    } else {
+        (h >> 2) & 0x0f
+    };
     let hl = if h & 0x40 != 0 {
         match head.get(1) {
             Some(0..=191) => 2,
@@ -202,7 +223,8 @@ impl<'a> R<'a> {
         self.take(1).map(|b| b[0])
     }
     fn u32(&mut self) -> Option<u32> {
-        self.take(4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+        self.take(4)
+            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
     }
     /// An MPI; returns its bit count.
     fn mpi(&mut self) -> Option<usize> {
@@ -225,7 +247,11 @@ fn public_key(body: &[u8]) -> Option<(Value, usize)> {
     let algo = r.u8()?;
     v["algorithm"] = pk_algo(algo).into();
     let material_start = body.len() - r.0.len();
-    let declared = if matches!(ver, 5 | 6) { Some(r.u32()? as usize) } else { None };
+    let declared = if matches!(ver, 5 | 6) {
+        Some(r.u32()? as usize)
+    } else {
+        None
+    };
     let key_start = body.len() - r.0.len();
     match algo {
         1..=3 => {
@@ -317,20 +343,36 @@ fn subpackets(mut b: &[u8], out: &mut Value) {
                 None => return,
             },
         };
-        let Some(sp) = b.get(hl..hl + len) else { return };
+        let Some(sp) = b.get(hl..hl + len) else {
+            return;
+        };
         b = &b[hl + len..];
-        let Some((&ty, data)) = sp.split_first() else { continue };
-        let u32v = || data.get(..4).map(|x| u32::from_be_bytes([x[0], x[1], x[2], x[3]]));
+        let Some((&ty, data)) = sp.split_first() else {
+            continue;
+        };
+        let u32v = || {
+            data.get(..4)
+                .map(|x| u32::from_be_bytes([x[0], x[1], x[2], x[3]]))
+        };
         match ty & 0x7f {
             2 => out["created"] = u32v().map(|t| util::rfc3339(i64::from(t))).into(),
             3 => out["signature_expires_after_s"] = u32v().into(),
             9 => out["key_expires_after_s"] = u32v().into(),
             16 => out["issuer_key_id"] = hex::encode_upper(data).into(),
-            33 => out["issuer_fingerprint"] = hex::encode_upper(data.get(1..).unwrap_or_default()).into(),
+            33 => {
+                out["issuer_fingerprint"] =
+                    hex::encode_upper(data.get(1..).unwrap_or_default()).into()
+            }
             27 => {
                 let f = data.first().copied().unwrap_or(0);
                 let mut fl = Vec::new();
-                for (bit, n) in [(1, "certify"), (2, "sign"), (4, "encrypt communications"), (8, "encrypt storage"), (0x20, "authenticate")] {
+                for (bit, n) in [
+                    (1, "certify"),
+                    (2, "sign"),
+                    (4, "encrypt communications"),
+                    (8, "encrypt storage"),
+                    (0x20, "authenticate"),
+                ] {
                     if f & bit != 0 {
                         fl.push(n);
                     }
@@ -362,7 +404,9 @@ fn sig_type(t: u8) -> &'static str {
 
 fn signature(body: &[u8]) -> Value {
     let mut r = R(body);
-    let Some(ver) = r.u8() else { return json!({"error": "empty signature"}) };
+    let Some(ver) = r.u8() else {
+        return json!({"error": "empty signature"});
+    };
     let mut v = json!({"version": ver});
     match ver {
         3 => {
@@ -382,7 +426,8 @@ fn signature(body: &[u8]) -> Value {
             v["hash"] = r.u8().map(hash_algo).into();
             let len = |r: &mut R<'_>| -> Option<usize> {
                 if ver == 4 {
-                    r.take(2).map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
+                    r.take(2)
+                        .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
                 } else {
                     r.u32().map(|n| n as usize)
                 }
@@ -422,7 +467,10 @@ const TAG_NAMES: &[(u8, &str)] = &[
 ];
 
 fn tag_name(t: u8) -> &'static str {
-    TAG_NAMES.iter().find(|(n, _)| *n == t).map_or("unknown/private", |(_, s)| s)
+    TAG_NAMES
+        .iter()
+        .find(|(n, _)| *n == t)
+        .map_or("unknown/private", |(_, s)| s)
 }
 
 /// Every packet (flat list) and a per-key summary.
@@ -465,9 +513,12 @@ pub fn parse(mut b: &[u8], max_packets: usize, deadline: std::time::Instant) -> 
                             0 => "present, unencrypted (redacted)".into(),
                             253..=255 => {
                                 let sym = body.get(end + 1).copied().unwrap_or(0);
-                                format!("present, encrypted with {} (redacted)", sym_algo(sym)).into()
+                                format!("present, encrypted with {} (redacted)", sym_algo(sym))
+                                    .into()
                             }
-                            s => format!("present, encrypted with {} (redacted)", sym_algo(s)).into(),
+                            s => {
+                                format!("present, encrypted with {} (redacted)", sym_algo(s)).into()
+                            }
                         };
                     }
                     p["key"] = k.clone();
@@ -478,10 +529,11 @@ pub fn parse(mut b: &[u8], max_packets: usize, deadline: std::time::Instant) -> 
                         keys.push(k);
                         current_sub = None;
                     } else if let Some(pk) = keys.last_mut()
-                        && let Some(a) = pk["subkeys"].as_array_mut() {
-                            a.push(k);
-                            current_sub = Some(a.len() - 1);
-                        }
+                        && let Some(a) = pk["subkeys"].as_array_mut()
+                    {
+                        a.push(k);
+                        current_sub = Some(a.len() - 1);
+                    }
                 }
             }
             13 => {
@@ -495,9 +547,11 @@ pub fn parse(mut b: &[u8], max_packets: usize, deadline: std::time::Instant) -> 
                 let s = signature(&body);
                 // Self-signature expiry/flags onto the key or subkey it binds.
                 if let Some(k) = keys.last_mut() {
-                    let own = s.get("issuer_fingerprint").or(s.get("issuer_key_id")).and_then(Value::as_str).is_some_and(|i| {
-                        k["fingerprint"].as_str().is_some_and(|f| f.ends_with(i))
-                    });
+                    let own = s
+                        .get("issuer_fingerprint")
+                        .or(s.get("issuer_key_id"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|i| k["fingerprint"].as_str().is_some_and(|f| f.ends_with(i)));
                     let ty = s["sig_type_code"].as_u64().unwrap_or(0);
                     let target = match (current_sub, ty) {
                         (Some(i), 0x18) => k["subkeys"].get_mut(i),
@@ -505,7 +559,9 @@ pub fn parse(mut b: &[u8], max_packets: usize, deadline: std::time::Instant) -> 
                         _ => None,
                     };
                     if let Some(t) = target {
-                        if let (Some(exp), Some(created)) = (s["key_expires_after_s"].as_u64(), t["created"].as_str()) {
+                        if let (Some(exp), Some(created)) =
+                            (s["key_expires_after_s"].as_u64(), t["created"].as_str())
+                        {
                             let _ = created;
                             t["expires_after_s"] = exp.into();
                         }
@@ -533,7 +589,10 @@ pub fn parse(mut b: &[u8], max_packets: usize, deadline: std::time::Instant) -> 
                     p["algorithm"] = r.u8().map(pk_algo).into();
                 } else if ver == 6 {
                     let n = usize::from(r.u8().unwrap_or(0));
-                    p["recipient_fingerprint"] = r.take(n).map(|f| hex::encode_upper(f.get(1..).unwrap_or_default())).into();
+                    p["recipient_fingerprint"] = r
+                        .take(n)
+                        .map(|f| hex::encode_upper(f.get(1..).unwrap_or_default()))
+                        .into();
                 }
             }
             3 => {
@@ -568,7 +627,10 @@ pub fn parse(mut b: &[u8], max_packets: usize, deadline: std::time::Instant) -> 
                 let fmt = r.u8().unwrap_or(0);
                 let n = usize::from(r.u8().unwrap_or(0));
                 p["format"] = (fmt as char).to_string().into();
-                p["filename"] = r.take(n).map(|f| String::from_utf8_lossy(f).into_owned()).into();
+                p["filename"] = r
+                    .take(n)
+                    .map(|f| String::from_utf8_lossy(f).into_owned())
+                    .into();
                 p["date"] = r.u32().map(|t| util::rfc3339(i64::from(t))).into();
                 p["data_bytes"] = r.0.len().into();
             }
@@ -596,17 +658,25 @@ pub fn parse(mut b: &[u8], max_packets: usize, deadline: std::time::Instant) -> 
     } else {
         "OpenPGP data"
     };
-    Parsed { packets, keys, kind, truncated }
+    Parsed {
+        packets,
+        keys,
+        kind,
+        truncated,
+    }
 }
 
 fn finalize_expiry(k: &mut Value) {
-    let created = k["created"].as_str().and_then(|c| util::asn1_time(24, c.replace(['-', ':', 'T'], "").as_bytes()));
+    let created = k["created"]
+        .as_str()
+        .and_then(|c| util::asn1_time(24, c.replace(['-', ':', 'T'], "").as_bytes()));
     if let (Some(c), Some(e)) = (created, k.get("expires_after_s").and_then(Value::as_u64))
-        && e > 0 {
-            let exp = c + e as i64;
-            k["expires"] = util::rfc3339(exp).into();
-            k["expired"] = (util::now() > exp).into();
-        }
+        && e > 0
+    {
+        let exp = c + e as i64;
+        k["expires"] = util::rfc3339(exp).into();
+        k["expired"] = (util::now() > exp).into();
+    }
     if let Some(o) = k.as_object_mut() {
         o.remove("expires_after_s");
     }

@@ -34,7 +34,13 @@ pub(crate) enum Node {
     /// A global reference (module, qualified name). Never imported.
     Global(String, String),
     /// A recorded call (REDUCE / NEWOBJ / OBJ / INST) and what later opcodes did to the result.
-    Call { callee: Id, args: Id, items: Vec<(Id, Id)>, list: Vec<Id>, state: Option<Id> },
+    Call {
+        callee: Id,
+        args: Id,
+        items: Vec<(Id, Id)>,
+        list: Vec<Id>,
+        state: Option<Id>,
+    },
     /// A persistent id (torch storages).
     PersId(Id),
     /// An extension-registry code (EXT1/2/4).
@@ -50,7 +56,8 @@ pub(crate) trait Src: Read {
 
 impl Src for BufReader<File> {
     fn skip(&mut self, n: u64) -> io::Result<()> {
-        let n = i64::try_from(n).map_err(|_| io::Error::new(io::ErrorKind::UnexpectedEof, "skip too large"))?;
+        let n = i64::try_from(n)
+            .map_err(|_| io::Error::new(io::ErrorKind::UnexpectedEof, "skip too large"))?;
         // Seeking past EOF succeeds silently; the next read reports the truncation.
         self.seek_relative(n)
     }
@@ -68,7 +75,11 @@ impl<R: Read> Read for Streamed<R> {
 impl<R: Read> Src for Streamed<R> {
     fn skip(&mut self, n: u64) -> io::Result<()> {
         let got = io::copy(&mut (&mut self.0).take(n), &mut io::sink())?;
-        if got < n { Err(io::ErrorKind::UnexpectedEof.into()) } else { Ok(()) }
+        if got < n {
+            Err(io::ErrorKind::UnexpectedEof.into())
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -86,7 +97,12 @@ pub(crate) struct Limits {
 
 impl Limits {
     pub(crate) fn new(deadline: Instant) -> Self {
-        Self { max_nodes: 2_000_000, max_edges: 8_000_000, disasm: None, deadline }
+        Self {
+            max_nodes: 2_000_000,
+            max_edges: 8_000_000,
+            disasm: None,
+            deadline,
+        }
     }
 }
 
@@ -181,7 +197,10 @@ impl<R: Src> Rd<'_, R> {
                 return Ok(v);
             }
             if v.len() >= LINE_MAX {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "text argument longer than 64 KiB"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "text argument longer than 64 KiB",
+                ));
             }
             v.push(b);
         }
@@ -287,7 +306,11 @@ fn le_signed(b: &[u8]) -> i64 {
 }
 
 fn short(s: &str, n: usize) -> String {
-    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(n).collect::<String>())
+    }
 }
 
 /// Scan consecutive pickles from `r` (positioned at byte `base`) until a STOP is followed by something that is not
@@ -336,7 +359,9 @@ pub(crate) fn scan<R: Src>(r: &mut R, base: u64, max_pickles: usize, lim: Limits
 impl Scan {
     fn new_node(&mut self, n: Node) -> Id {
         let small_str = matches!(&n, Node::Str(t) if t.len() <= 256);
-        if self.nodes.len() >= self.lim.max_nodes && !(small_str && self.nodes.len() < self.lim.max_nodes * 2) {
+        if self.nodes.len() >= self.lim.max_nodes
+            && !(small_str && self.nodes.len() < self.lim.max_nodes * 2)
+        {
             self.truncated = true;
             return 0;
         }
@@ -354,11 +379,21 @@ impl Scan {
     }
 
     fn import(&mut self, module: &str, name: &str, offset: u64, via: &'static str) {
-        if let Some(i) = self.imports.iter_mut().find(|i| i.module == module && i.name == name) {
+        if let Some(i) = self
+            .imports
+            .iter_mut()
+            .find(|i| i.module == module && i.name == name)
+        {
             i.count += 1;
             return;
         }
-        self.imports.push(Import { module: module.into(), name: name.into(), offset, count: 1, via });
+        self.imports.push(Import {
+            module: module.into(),
+            name: name.into(),
+            offset,
+            count: 1,
+            via,
+        });
     }
 
     fn str_of(&self, id: Id) -> Option<&str> {
@@ -406,7 +441,9 @@ impl Scan {
             let at = if op0.is_some() { rd.pos - 1 } else { rd.pos };
             let op = match op0.take() {
                 Some(b) => b,
-                None => rd.u8().map_err(|_| format!("truncated at offset {at}: no STOP"))?,
+                None => rd
+                    .u8()
+                    .map_err(|_| format!("truncated at offset {at}: no STOP"))?,
             };
             let Some(name) = opname(op) else {
                 return Err(format!("unknown opcode 0x{op:02x} at offset {at}"));
@@ -415,7 +452,10 @@ impl Scan {
             self.opcount += 1;
             *self.ops.entry(name).or_default() += 1;
             let mut arg = String::new();
-            let rec = self.lim.disasm.is_some_and(|(start, n)| index >= start && index < start + n as u64);
+            let rec = self
+                .lim
+                .disasm
+                .is_some_and(|(start, n)| index >= start && index < start + n as u64);
             macro_rules! rd {
                 ($e:expr) => {
                     $e.map_err(|e| io(e, at))?
@@ -435,13 +475,20 @@ impl Scan {
                     let root = pop(&mut stack, at)?;
                     self.roots.push(root);
                     if rec {
-                        self.disasm.push(DisRow { index, offset: at, op: name, arg });
+                        self.disasm.push(DisRow {
+                            index,
+                            offset: at,
+                            op: name,
+                            arg,
+                        });
                     }
                     return Ok(());
                 }
                 b'(' => stack.push(None),
                 b'0' => {
-                    stack.pop().ok_or_else(|| format!("stack underflow at offset {at}"))?;
+                    stack
+                        .pop()
+                        .ok_or_else(|| format!("stack underflow at offset {at}"))?;
                 }
                 b'1' => {
                     pop_mark(&mut stack, at)?;
@@ -488,7 +535,8 @@ impl Scan {
                         u64::from(rd!(rd.u8()))
                     } else {
                         let n = i32::from_le_bytes(rd!(rd.arr::<4>()));
-                        u64::try_from(n).map_err(|_| format!("negative LONG4 length at offset {at}"))?
+                        u64::try_from(n)
+                            .map_err(|_| format!("negative LONG4 length at offset {at}"))?
                     };
                     let id = if n <= 8 {
                         let b = rd!(rd.take(n, 8));
@@ -526,7 +574,11 @@ impl Scan {
                     let l = rd!(rd.line());
                     let l = text(&l);
                     let t = l.trim();
-                    let inner = if t.len() >= 2 && (t.starts_with('\'') || t.starts_with('"')) { &t[1..t.len() - 1] } else { t };
+                    let inner = if t.len() >= 2 && (t.starts_with('\'') || t.starts_with('"')) {
+                        &t[1..t.len() - 1]
+                    } else {
+                        t
+                    };
                     let s: String = inner.chars().take(STR_KEEP).collect();
                     arg = format!("{:?}", short(&s, 80));
                     let id = self.new_node(Node::Str(s));
@@ -543,14 +595,19 @@ impl Scan {
                     let n = match op {
                         b'T' => {
                             let n = i32::from_le_bytes(rd!(rd.arr::<4>()));
-                            u64::try_from(n).map_err(|_| format!("negative BINSTRING length at offset {at}"))?
+                            u64::try_from(n)
+                                .map_err(|_| format!("negative BINSTRING length at offset {at}"))?
                         }
                         b'U' | 0x8c => u64::from(rd!(rd.u8())),
                         b'X' => u64::from(u32::from_le_bytes(rd!(rd.arr::<4>()))),
                         _ => u64::from_le_bytes(rd!(rd.arr::<8>())),
                     };
                     let b = rd!(rd.take(n, STR_KEEP));
-                    let s = if matches!(op, b'T' | b'U') { latin1(&b) } else { text(&b) };
+                    let s = if matches!(op, b'T' | b'U') {
+                        latin1(&b)
+                    } else {
+                        text(&b)
+                    };
                     arg = format!("{:?}", short(&s, 80));
                     let id = self.new_node(Node::Str(s));
                     stack.push(Some(id));
@@ -612,13 +669,22 @@ impl Scan {
                 }
                 b'd' => {
                     let v = pop_mark(&mut stack, at)?;
-                    let pairs: Vec<(Id, Id)> = v.as_chunks::<2>().0.iter().map(|&[k, x]| (k, x)).collect();
-                    let pairs = if self.edge_ok(pairs.len() * 2) { pairs } else { Vec::new() };
+                    let pairs: Vec<(Id, Id)> =
+                        v.as_chunks::<2>().0.iter().map(|&[k, x]| (k, x)).collect();
+                    let pairs = if self.edge_ok(pairs.len() * 2) {
+                        pairs
+                    } else {
+                        Vec::new()
+                    };
                     let id = self.new_node(Node::Dict(pairs));
                     stack.push(Some(id));
                 }
                 b'a' | b'e' => {
-                    let items = if op == b'a' { vec![pop(&mut stack, at)?] } else { pop_mark(&mut stack, at)? };
+                    let items = if op == b'a' {
+                        vec![pop(&mut stack, at)?]
+                    } else {
+                        pop_mark(&mut stack, at)?
+                    };
                     let t = top(&stack, at)?;
                     if self.edge_ok(items.len()) {
                         match &mut self.nodes[t as usize] {
@@ -633,7 +699,12 @@ impl Scan {
                         let k = pop(&mut stack, at)?;
                         vec![(k, v)]
                     } else {
-                        pop_mark(&mut stack, at)?.as_chunks::<2>().0.iter().map(|&[k, x]| (k, x)).collect()
+                        pop_mark(&mut stack, at)?
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|&[k, x]| (k, x))
+                            .collect()
                     };
                     let t = top(&stack, at)?;
                     if self.edge_ok(pairs.len() * 2) {
@@ -662,10 +733,20 @@ impl Scan {
                         stack.push(Some(g));
                     } else {
                         let args = pop_mark(&mut stack, at)?;
-                        let args = if self.edge_ok(args.len()) { args } else { Vec::new() };
+                        let args = if self.edge_ok(args.len()) {
+                            args
+                        } else {
+                            Vec::new()
+                        };
                         let a = self.new_node(Node::Tuple(args));
                         self.calls += 1;
-                        let id = self.new_node(Node::Call { callee: g, args: a, items: vec![], list: vec![], state: None });
+                        let id = self.new_node(Node::Call {
+                            callee: g,
+                            args: a,
+                            items: vec![],
+                            list: vec![],
+                            state: None,
+                        });
                         stack.push(Some(id));
                     }
                 }
@@ -714,7 +795,13 @@ impl Scan {
                         }
                     };
                     self.calls += 1;
-                    let id = self.new_node(Node::Call { callee, args, items: vec![], list: vec![], state: None });
+                    let id = self.new_node(Node::Call {
+                        callee,
+                        args,
+                        items: vec![],
+                        list: vec![],
+                        state: None,
+                    });
                     stack.push(Some(id));
                 }
                 b'b' => {
@@ -740,17 +827,25 @@ impl Scan {
                 }
                 b'g' | b'h' | b'j' => {
                     let k = match op {
-                        b'g' => text(&rd!(rd.line())).trim().parse::<u64>().map_err(|_| format!("bad GET key at offset {at}"))?,
+                        b'g' => text(&rd!(rd.line()))
+                            .trim()
+                            .parse::<u64>()
+                            .map_err(|_| format!("bad GET key at offset {at}"))?,
                         b'h' => u64::from(rd!(rd.u8())),
                         _ => u64::from(u32::from_le_bytes(rd!(rd.arr::<4>()))),
                     };
                     arg = k.to_string();
-                    let id = *memo.get(&k).ok_or_else(|| format!("memo key {k} missing at offset {at}"))?;
+                    let id = *memo
+                        .get(&k)
+                        .ok_or_else(|| format!("memo key {k} missing at offset {at}"))?;
                     stack.push(Some(id));
                 }
                 b'p' | b'q' | b'r' | 0x94 => {
                     let k = match op {
-                        b'p' => text(&rd!(rd.line())).trim().parse::<u64>().map_err(|_| format!("bad PUT key at offset {at}"))?,
+                        b'p' => text(&rd!(rd.line()))
+                            .trim()
+                            .parse::<u64>()
+                            .map_err(|_| format!("bad PUT key at offset {at}"))?,
                         b'q' => u64::from(rd!(rd.u8())),
                         b'r' => u64::from(u32::from_le_bytes(rd!(rd.arr::<4>()))),
                         _ => memo.len() as u64,
@@ -762,7 +857,12 @@ impl Scan {
                 _ => return Err(format!("unhandled opcode {name} at offset {at}")),
             }
             if rec {
-                self.disasm.push(DisRow { index, offset: at, op: name, arg });
+                self.disasm.push(DisRow {
+                    index,
+                    offset: at,
+                    op: name,
+                    arg,
+                });
             }
         }
     }
@@ -790,7 +890,11 @@ impl Scan {
             if depth == 0 {
                 return json!(format!("<{} items>", v.len()));
             }
-            let mut out: Vec<Value> = v.iter().take(20).map(|&x| s.preview(x, depth - 1, budget)).collect();
+            let mut out: Vec<Value> = v
+                .iter()
+                .take(20)
+                .map(|&x| s.preview(x, depth - 1, budget))
+                .collect();
             if v.len() > 20 {
                 out.push(json!(format!("… {} more", v.len() - 20)));
             }
@@ -820,14 +924,22 @@ impl Scan {
             Node::Bool(b) => json!(b),
             Node::Int(i) => json!(i),
             Node::BigInt(n) => json!(format!("<int, {n} bytes>")),
-            Node::Float(f) => serde_json::Number::from_f64(*f).map_or_else(|| json!(f.to_string()), Value::Number),
+            Node::Float(f) => {
+                serde_json::Number::from_f64(*f).map_or_else(|| json!(f.to_string()), Value::Number)
+            }
             Node::Str(s) => json!(short(s, 200)),
             Node::Bytes(n) => json!(format!("<bytes, {n}>")),
             Node::Tuple(v) | Node::List(v) => list(self, v, budget),
             Node::Set(v) => json!({"$set": list(self, v, budget)}),
             Node::Dict(v) => pairs(self, v, budget),
             Node::Global(m, n) => json!({"$global": format!("{m}.{n}")}),
-            Node::Call { callee, args, items, list: l, state } => {
+            Node::Call {
+                callee,
+                args,
+                items,
+                list: l,
+                state,
+            } => {
                 let mut m = Map::new();
                 let callee_name = self.global_name(*callee).unwrap_or_else(|| "<expr>".into());
                 m.insert("$call".into(), json!(callee_name));
@@ -848,7 +960,9 @@ impl Scan {
                 }
                 Value::Object(m)
             }
-            Node::PersId(p) => json!({"$persid": self.preview(*p, depth.saturating_sub(1), budget)}),
+            Node::PersId(p) => {
+                json!({"$persid": self.preview(*p, depth.saturating_sub(1), budget)})
+            }
             Node::Ext(c) => json!({"$ext": c}),
             Node::Buffer => json!("<out-of-band buffer>"),
         }
@@ -875,51 +989,195 @@ impl Class {
 
 /// Modules whose every global can run code, touch the OS or load more code.
 const DANGEROUS_MODULES: &[&str] = &[
-    "os", "posix", "nt", "posixpath", "ntpath", "subprocess", "_posixsubprocess", "sys", "socket", "shutil", "runpy",
-    "pty", "pdb", "bdb", "commands", "webbrowser", "ctypes", "importlib", "imp", "code", "codeop", "multiprocessing",
-    "asyncio", "pip", "setuptools", "distutils", "http", "httplib", "urllib", "urllib2", "requests", "aiohttp", "ssl",
-    "telnetlib", "ftplib", "smtplib", "signal", "tempfile", "io", "_io", "pathlib", "types", "marshal", "pickle",
-    "_pickle", "cPickle", "dill", "cloudpickle", "joblib", "timeit", "trace", "profile", "cProfile", "platform",
-    "glob", "zipimport", "pydoc", "venv", "ensurepip", "threading", "_thread", "gc",
-    "numpy.testing", "numpy.f2py", "torch.hub", "torch.jit", "torch.package", "torch.serialization", "torch.utils.cpp_extension",
+    "os",
+    "posix",
+    "nt",
+    "posixpath",
+    "ntpath",
+    "subprocess",
+    "_posixsubprocess",
+    "sys",
+    "socket",
+    "shutil",
+    "runpy",
+    "pty",
+    "pdb",
+    "bdb",
+    "commands",
+    "webbrowser",
+    "ctypes",
+    "importlib",
+    "imp",
+    "code",
+    "codeop",
+    "multiprocessing",
+    "asyncio",
+    "pip",
+    "setuptools",
+    "distutils",
+    "http",
+    "httplib",
+    "urllib",
+    "urllib2",
+    "requests",
+    "aiohttp",
+    "ssl",
+    "telnetlib",
+    "ftplib",
+    "smtplib",
+    "signal",
+    "tempfile",
+    "io",
+    "_io",
+    "pathlib",
+    "types",
+    "marshal",
+    "pickle",
+    "_pickle",
+    "cPickle",
+    "dill",
+    "cloudpickle",
+    "joblib",
+    "timeit",
+    "trace",
+    "profile",
+    "cProfile",
+    "platform",
+    "glob",
+    "zipimport",
+    "pydoc",
+    "venv",
+    "ensurepip",
+    "threading",
+    "_thread",
+    "gc",
+    "numpy.testing",
+    "numpy.f2py",
+    "torch.hub",
+    "torch.jit",
+    "torch.package",
+    "torch.serialization",
+    "torch.utils.cpp_extension",
 ];
 
 /// `builtins` / `__builtin__` names that execute, import or reach arbitrary attributes.
 const DANGEROUS_BUILTINS: &[&str] = &[
-    "eval", "exec", "execfile", "compile", "open", "__import__", "getattr", "setattr", "delattr", "globals", "locals",
-    "vars", "input", "breakpoint", "apply", "file", "reload", "memoryview", "help", "exit", "quit",
+    "eval",
+    "exec",
+    "execfile",
+    "compile",
+    "open",
+    "__import__",
+    "getattr",
+    "setattr",
+    "delattr",
+    "globals",
+    "locals",
+    "vars",
+    "input",
+    "breakpoint",
+    "apply",
+    "file",
+    "reload",
+    "memoryview",
+    "help",
+    "exit",
+    "quit",
 ];
 
 /// Specific globals that are dangerous outside the module list.
 const DANGEROUS_GLOBALS: &[&str] = &[
-    "operator.attrgetter", "operator.methodcaller", "_operator.attrgetter", "_operator.methodcaller",
-    "functools.reduce", "numpy.load", "numpy.fromfile", "numpy.lib.npyio.load", "torch.load",
-    "torch.storage._load_from_bytes", "torch._C._jit_set_profiling_executor",
+    "operator.attrgetter",
+    "operator.methodcaller",
+    "_operator.attrgetter",
+    "_operator.methodcaller",
+    "functools.reduce",
+    "numpy.load",
+    "numpy.fromfile",
+    "numpy.lib.npyio.load",
+    "torch.load",
+    "torch.storage._load_from_bytes",
+    "torch._C._jit_set_profiling_executor",
 ];
 
 /// Globals ordinary data, numpy and PyTorch checkpoints need.
 const SAFE_GLOBALS: &[&str] = &[
-    "collections.OrderedDict", "collections.defaultdict", "collections.deque", "collections.Counter",
-    "copyreg._reconstructor", "copy_reg._reconstructor", "_codecs.encode", "datetime.datetime", "datetime.date",
-    "datetime.time", "datetime.timedelta", "datetime.timezone", "decimal.Decimal", "fractions.Fraction", "uuid.UUID",
-    "argparse.Namespace", "pathlib.PosixPath", "pathlib.WindowsPath", "pathlib.PurePosixPath", "pathlib.PureWindowsPath",
-    "numpy.ndarray", "numpy.dtype", "numpy.core.multiarray._reconstruct", "numpy._core.multiarray._reconstruct",
-    "numpy.core.multiarray.scalar", "numpy._core.multiarray.scalar", "numpy.ma.core._mareconstruct",
-    "torch._utils._rebuild_tensor", "torch._utils._rebuild_tensor_v2", "torch._utils._rebuild_tensor_v3",
-    "torch._utils._rebuild_parameter", "torch._utils._rebuild_parameter_with_state", "torch._utils._rebuild_qtensor",
-    "torch._utils._rebuild_sparse_tensor", "torch._utils._rebuild_nested_tensor",
-    "torch._utils._rebuild_device_tensor_from_numpy", "torch._utils._rebuild_meta_tensor_no_storage",
-    "torch._utils._rebuild_wrapper_subclass", "torch._tensor._rebuild_from_type_v2", "torch._tensor._rebuild_from_type",
-    "torch.Size", "torch.device", "torch.Tensor", "torch.nn.parameter.Parameter", "torch.storage.UntypedStorage",
-    "torch.storage.TypedStorage", "torch.serialization._get_layout", "torch.per_tensor_affine",
-    "torch.per_channel_affine", "torch.strided", "torch.sparse_coo", "torch.contiguous_format",
-    "torch.channels_last", "torch.preserve_format",
+    "collections.OrderedDict",
+    "collections.defaultdict",
+    "collections.deque",
+    "collections.Counter",
+    "copyreg._reconstructor",
+    "copy_reg._reconstructor",
+    "_codecs.encode",
+    "datetime.datetime",
+    "datetime.date",
+    "datetime.time",
+    "datetime.timedelta",
+    "datetime.timezone",
+    "decimal.Decimal",
+    "fractions.Fraction",
+    "uuid.UUID",
+    "argparse.Namespace",
+    "pathlib.PosixPath",
+    "pathlib.WindowsPath",
+    "pathlib.PurePosixPath",
+    "pathlib.PureWindowsPath",
+    "numpy.ndarray",
+    "numpy.dtype",
+    "numpy.core.multiarray._reconstruct",
+    "numpy._core.multiarray._reconstruct",
+    "numpy.core.multiarray.scalar",
+    "numpy._core.multiarray.scalar",
+    "numpy.ma.core._mareconstruct",
+    "torch._utils._rebuild_tensor",
+    "torch._utils._rebuild_tensor_v2",
+    "torch._utils._rebuild_tensor_v3",
+    "torch._utils._rebuild_parameter",
+    "torch._utils._rebuild_parameter_with_state",
+    "torch._utils._rebuild_qtensor",
+    "torch._utils._rebuild_sparse_tensor",
+    "torch._utils._rebuild_nested_tensor",
+    "torch._utils._rebuild_device_tensor_from_numpy",
+    "torch._utils._rebuild_meta_tensor_no_storage",
+    "torch._utils._rebuild_wrapper_subclass",
+    "torch._tensor._rebuild_from_type_v2",
+    "torch._tensor._rebuild_from_type",
+    "torch.Size",
+    "torch.device",
+    "torch.Tensor",
+    "torch.nn.parameter.Parameter",
+    "torch.storage.UntypedStorage",
+    "torch.storage.TypedStorage",
+    "torch.serialization._get_layout",
+    "torch.per_tensor_affine",
+    "torch.per_channel_affine",
+    "torch.strided",
+    "torch.sparse_coo",
+    "torch.contiguous_format",
+    "torch.channels_last",
+    "torch.preserve_format",
 ];
 
 /// Safe builtins (constructors of plain data).
 const SAFE_BUILTINS: &[&str] = &[
-    "set", "frozenset", "list", "dict", "tuple", "bytearray", "bytes", "slice", "complex", "int", "float", "str", "bool",
-    "range", "object", "NoneType", "Ellipsis", "NotImplemented",
+    "set",
+    "frozenset",
+    "list",
+    "dict",
+    "tuple",
+    "bytearray",
+    "bytes",
+    "slice",
+    "complex",
+    "int",
+    "float",
+    "str",
+    "bool",
+    "range",
+    "object",
+    "NoneType",
+    "Ellipsis",
+    "NotImplemented",
 ];
 
 /// Module prefixes whose classes only hold data (module classes are rebuilt with `__setstate__`, no code runs).
@@ -933,50 +1191,109 @@ fn in_module(module: &str, m: &str) -> bool {
 pub(crate) fn classify(module: &str, name: &str) -> (Class, String) {
     let full = format!("{module}.{name}");
     if module == "?" {
-        return (Class::Suspicious, "STACK_GLOBAL with operands the scanner could not resolve to strings".into());
+        return (
+            Class::Suspicious,
+            "STACK_GLOBAL with operands the scanner could not resolve to strings".into(),
+        );
     }
     if module == "<extension registry>" {
-        return (Class::Suspicious, "copyreg extension code: the target depends on the loading process".into());
+        return (
+            Class::Suspicious,
+            "copyreg extension code: the target depends on the loading process".into(),
+        );
     }
     if matches!(module, "builtins" | "__builtin__" | "__builtins__") {
         let base = name.split('.').next().unwrap_or(name);
         if DANGEROUS_BUILTINS.contains(&base) {
-            return (Class::Dangerous, format!("builtin `{name}` can execute code or reach arbitrary attributes"));
+            return (
+                Class::Dangerous,
+                format!("builtin `{name}` can execute code or reach arbitrary attributes"),
+            );
         }
         if SAFE_BUILTINS.contains(&name) {
             return (Class::Safe, "plain data constructor".into());
         }
-        return (Class::Suspicious, format!("builtin `{name}` is not on the data allowlist"));
+        return (
+            Class::Suspicious,
+            format!("builtin `{name}` is not on the data allowlist"),
+        );
     }
     if DANGEROUS_GLOBALS.contains(&full.as_str()) {
-        return (Class::Dangerous, format!("`{full}` can call arbitrary code or load further pickles"));
+        return (
+            Class::Dangerous,
+            format!("`{full}` can call arbitrary code or load further pickles"),
+        );
     }
     // Exact allowlisted names win over their module's blanket rule (`pathlib.PosixPath`, `torch.serialization._get_layout`).
     if SAFE_GLOBALS.contains(&full.as_str()) {
-        return (Class::Safe, "known data / checkpoint rebuild function".into());
+        return (
+            Class::Safe,
+            "known data / checkpoint rebuild function".into(),
+        );
     }
     if let Some(m) = DANGEROUS_MODULES.iter().find(|m| in_module(module, m)) {
-        return (Class::Dangerous, format!("module `{m}` can run commands, touch files or load code"));
+        return (
+            Class::Dangerous,
+            format!("module `{m}` can run commands, touch files or load code"),
+        );
     }
     if module == "torch" && (name.ends_with("Storage") || is_torch_dtype(name)) {
         return (Class::Safe, "torch storage type or dtype".into());
     }
     if SAFE_PREFIXES.iter().any(|p| full.starts_with(p)) {
-        return (Class::Safe, "data-only class (rebuilt via __setstate__)".into());
+        return (
+            Class::Safe,
+            "data-only class (rebuilt via __setstate__)".into(),
+        );
     }
     if module == "__main__" {
-        return (Class::Suspicious, "class from the saving script: loading imports user code".into());
+        return (
+            Class::Suspicious,
+            "class from the saving script: loading imports user code".into(),
+        );
     }
-    (Class::Suspicious, "not on the allowlist: loading imports this module (review it)".into())
+    (
+        Class::Suspicious,
+        "not on the allowlist: loading imports this module (review it)".into(),
+    )
 }
 
 fn is_torch_dtype(name: &str) -> bool {
     matches!(
         name,
-        "float32" | "float" | "float64" | "double" | "float16" | "half" | "bfloat16" | "int8" | "uint8" | "int16" | "short"
-            | "int32" | "int" | "int64" | "long" | "bool" | "complex64" | "complex128" | "cfloat" | "cdouble"
-            | "uint16" | "uint32" | "uint64" | "qint8" | "quint8" | "qint32" | "quint4x2" | "float8_e4m3fn"
-            | "float8_e5m2" | "float8_e4m3fnuz" | "float8_e5m2fnuz" | "float8_e8m0fnu" | "float4_e2m1fn_x2"
+        "float32"
+            | "float"
+            | "float64"
+            | "double"
+            | "float16"
+            | "half"
+            | "bfloat16"
+            | "int8"
+            | "uint8"
+            | "int16"
+            | "short"
+            | "int32"
+            | "int"
+            | "int64"
+            | "long"
+            | "bool"
+            | "complex64"
+            | "complex128"
+            | "cfloat"
+            | "cdouble"
+            | "uint16"
+            | "uint32"
+            | "uint64"
+            | "qint8"
+            | "quint8"
+            | "qint32"
+            | "quint4x2"
+            | "float8_e4m3fn"
+            | "float8_e5m2"
+            | "float8_e4m3fnuz"
+            | "float8_e5m2fnuz"
+            | "float8_e8m0fnu"
+            | "float4_e2m1fn_x2"
     )
 }
 
@@ -1002,7 +1319,11 @@ pub(crate) fn verdict(scans: &[(&str, &Scan)]) -> Value {
             imports.push(row);
         }
         if let Some(e) = &s.error {
-            errors.push(if label.is_empty() { e.clone() } else { format!("{label}: {e}") });
+            errors.push(if label.is_empty() {
+                e.clone()
+            } else {
+                format!("{label}: {e}")
+            });
         }
     }
     let v = match worst {
@@ -1012,7 +1333,8 @@ pub(crate) fn verdict(scans: &[(&str, &Scan)]) -> Value {
         Class::Safe => "safe",
     };
     if v == "unparsed" {
-        reasons.push("the opcode walk stopped early; globals after that point were not seen".into());
+        reasons
+            .push("the opcode walk stopped early; globals after that point were not seen".into());
     }
     let mut out = json!({
         "verdict": v,
@@ -1102,7 +1424,10 @@ mod tests {
     #[test]
     fn plain_data_is_safe_and_previewed() {
         // {'a': [1, 'x']} protocol 2
-        let b = [0x80, 2, b'}', b'q', 0, b'U', 1, b'a', b']', b'q', 1, b'(', b'K', 1, b'U', 1, b'x', b'e', b's', b'.'];
+        let b = [
+            0x80, 2, b'}', b'q', 0, b'U', 1, b'a', b']', b'q', 1, b'(', b'K', 1, b'U', 1, b'x',
+            b'e', b's', b'.',
+        ];
         let s = run(&b);
         assert!(s.error.is_none(), "{:?}", s.error);
         assert_eq!(verdict(&[("", &s)])["verdict"], "safe");
@@ -1122,7 +1447,10 @@ mod tests {
 
     #[test]
     fn classify_examples() {
-        assert_eq!(classify("torch._utils", "_rebuild_tensor_v2").0, Class::Safe);
+        assert_eq!(
+            classify("torch._utils", "_rebuild_tensor_v2").0,
+            Class::Safe
+        );
         assert_eq!(classify("torch", "FloatStorage").0, Class::Safe);
         assert_eq!(classify("builtins", "getattr").0, Class::Dangerous);
         assert_eq!(classify("os.path", "join").0, Class::Dangerous);

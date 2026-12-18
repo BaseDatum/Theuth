@@ -8,7 +8,12 @@ use super::{Extractor, Skip, TextSource, Unit};
 use crate::fs::{Documents, GrepQuery, grep_run};
 
 fn run(root: &Path, pattern: &str, documents: Documents, x: &Extractor) -> String {
-    let q = GrepQuery { pattern, glob: None, limit: 200, documents };
+    let q = GrepQuery {
+        pattern,
+        glob: None,
+        limit: 200,
+        documents,
+    };
     grep_run(root, root, None, &q, x).unwrap()
 }
 
@@ -23,7 +28,12 @@ fn corpus() -> (tempfile::TempDir, PathBuf) {
 #[test]
 fn every_core_format_reports_its_location() {
     let (_g, root) = corpus();
-    let out = run(&root, "needle", Documents::Auto, &Extractor::new(Vec::new(), None));
+    let out = run(
+        &root,
+        "needle",
+        Documents::Auto,
+        &Extractor::new(Vec::new(), None),
+    );
     assert_eq!(
         out,
         [
@@ -51,19 +61,42 @@ fn plain_text_output_is_unchanged() {
     std::fs::create_dir(root.join("sub")).unwrap();
     std::fs::write(root.join("sub/b.txt"), "x\nhit here\nhit again\n").unwrap();
     std::fs::write(root.join("bin.dat"), b"hit\0binary").unwrap();
-    let auto = run(root, "hit", Documents::Auto, &Extractor::new(Vec::new(), None));
-    let off = run(root, "hit", Documents::Off, &Extractor::new(Vec::new(), None));
+    let auto = run(
+        root,
+        "hit",
+        Documents::Auto,
+        &Extractor::new(Vec::new(), None),
+    );
+    let off = run(
+        root,
+        "hit",
+        Documents::Off,
+        &Extractor::new(Vec::new(), None),
+    );
     assert_eq!(auto, off);
-    assert_eq!(auto, "a.rs:1: fn hit() {}\nsub/b.txt:2: hit here\nsub/b.txt:3: hit again");
+    assert_eq!(
+        auto,
+        "a.rs:1: fn hit() {}\nsub/b.txt:2: hit here\nsub/b.txt:3: hit again"
+    );
 }
 
 #[test]
 fn only_and_off_select_what_is_searched() {
     let (_g, root) = corpus();
-    let only = run(&root, "needle", Documents::Only, &Extractor::new(Vec::new(), None));
+    let only = run(
+        &root,
+        "needle",
+        Documents::Only,
+        &Extractor::new(Vec::new(), None),
+    );
     assert!(!only.contains("readme.txt"), "{only}");
     assert!(only.contains("report.pdf:page 2, line 1:"), "{only}");
-    let off = run(&root, "needle", Documents::Off, &Extractor::new(Vec::new(), None));
+    let off = run(
+        &root,
+        "needle",
+        Documents::Off,
+        &Extractor::new(Vec::new(), None),
+    );
     // The notebook, mailbox and email are text: searched raw when documents are off.
     assert!(off.contains("readme.txt:2: plain needle line"), "{off}");
     // No document locations, no archive members.
@@ -84,19 +117,27 @@ fn second_search_comes_from_the_cache_until_the_file_changes() {
     let second = Extractor::new(Vec::new(), Some(cache.clone()));
     let b = run(&root, "needle", Documents::Auto, &second);
     assert_eq!(a, b);
-    assert_eq!(second.stats.extracted.load(Relaxed), 0, "no extraction on a repeat search");
+    assert_eq!(
+        second.stats.extracted.load(Relaxed),
+        0,
+        "no extraction on a repeat search"
+    );
     assert_eq!(second.stats.cache_hits.load(Relaxed), 8);
 
     // A changed file (new content, new mtime) is extracted again; the rest still hit.
     let pdf = root.join("report.pdf");
     std::fs::write(&pdf, fixtures::pdf(&["fresh needle on page one"])).unwrap();
     let f = std::fs::File::options().append(true).open(&pdf).unwrap();
-    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
     let third = Extractor::new(Vec::new(), Some(cache));
     let c = run(&root, "needle", Documents::Auto, &third);
     assert_eq!(third.stats.extracted.load(Relaxed), 1);
     assert_eq!(third.stats.cache_hits.load(Relaxed), 7);
-    assert!(c.contains("report.pdf:page 1, line 1: ## fresh needle on page one"), "{c}");
+    assert!(
+        c.contains("report.pdf:page 1, line 1: ## fresh needle on page one"),
+        "{c}"
+    );
     assert!(!c.contains("\nreport.pdf:page 2"), "{c}");
 }
 
@@ -105,7 +146,10 @@ fn cache_evicts_least_recently_used_past_its_cap() {
     use super::cache::{CAP_BYTES, Cache};
     let dir = crate::test_dir("grep-docs-lru");
     let entry = super::Extracted {
-        docs: vec![super::Doc { suffix: String::new(), units: vec![Unit::whole("x".repeat(4096))] }],
+        docs: vec![super::Doc {
+            suffix: String::new(),
+            units: vec![Unit::whole("x".repeat(4096))],
+        }],
         skips: Vec::new(),
     };
     let c = Cache::new(dir.path().to_path_buf(), CAP_BYTES);
@@ -113,8 +157,12 @@ fn cache_evicts_least_recently_used_past_its_cap() {
     c.put("b", &entry);
     let size = std::fs::metadata(c.path("a")).unwrap().len();
     let age = |key: &str, secs: u64| {
-        let f = std::fs::File::options().append(true).open(c.path(key)).unwrap();
-        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+        let f = std::fs::File::options()
+            .append(true)
+            .open(c.path(key))
+            .unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
     };
     age("a", 1_000);
     age("b", 2_000);
@@ -145,7 +193,12 @@ fn archive_bombs_are_bounded() {
     std::fs::write(root.join("deep.zip"), nested_zips(3, b"needle\n")).unwrap();
     // Within depth: found.
     std::fs::write(root.join("ok.zip"), nested_zips(2, b"needle\n")).unwrap();
-    let out = run(root, "needle", Documents::Auto, &Extractor::new(Vec::new(), None));
+    let out = run(
+        root,
+        "needle",
+        Documents::Auto,
+        &Extractor::new(Vec::new(), None),
+    );
     assert_eq!(
         out,
         "ok.zip!level1.zip!level0.zip!deep.txt:1: needle\n[skipped: 1 over archive limits]"
@@ -153,8 +206,13 @@ fn archive_bombs_are_bounded() {
 
     let dir = crate::test_dir("grep-docs-bombs2");
     let root = dir.path();
-    let members: Vec<(String, Vec<u8>)> = (0..6).map(|i| (format!("m{i}.txt"), b"needle\n".to_vec())).collect();
-    let refs: Vec<(&str, &[u8])> = members.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+    let members: Vec<(String, Vec<u8>)> = (0..6)
+        .map(|i| (format!("m{i}.txt"), b"needle\n".to_vec()))
+        .collect();
+    let refs: Vec<(&str, &[u8])> = members
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
     std::fs::write(root.join("many.zip"), fixtures::zip(&refs)).unwrap();
     let mut x = Extractor::new(Vec::new(), None);
     x.bounds.members = 3;
@@ -168,14 +226,21 @@ fn archive_bombs_are_bounded() {
     let mut x = Extractor::new(Vec::new(), None);
     x.bounds.unpacked = 20;
     let out = run(root, "needle", Documents::Auto, &x);
-    assert!(out.ends_with("many.zip!m1.txt:1: needle\n[skipped: 1 over archive limits]"), "{out}");
+    assert!(
+        out.ends_with("many.zip!m1.txt:1: needle\n[skipped: 1 over archive limits]"),
+        "{out}"
+    );
 
     // Per-member size cap: an oversized PDF member is counted, not read.
     let dir = crate::test_dir("grep-docs-bombs3");
     let root = dir.path();
     let pdf = fixtures::pdf(&["needle"]);
     std::fs::write(root.join("big.zip"), fixtures::zip(&[("big.pdf", &pdf)])).unwrap();
-    std::fs::write(root.join("big.tar.gz"), fixtures::gzip(&fixtures::tar(&[("big.pdf", &pdf)]))).unwrap();
+    std::fs::write(
+        root.join("big.tar.gz"),
+        fixtures::gzip(&fixtures::tar(&[("big.pdf", &pdf)])),
+    )
+    .unwrap();
     let mut x = Extractor::new(Vec::new(), None);
     x.bounds.doc_bytes = 64;
     let out = run(root, "needle", Documents::Auto, &x);
@@ -186,11 +251,20 @@ fn archive_bombs_are_bounded() {
 fn encrypted_and_unsupported_files_are_counted() {
     let dir = crate::test_dir("grep-docs-skips");
     let root = dir.path();
-    std::fs::write(root.join("locked.zip"), fixtures::zip_with(&[("secret.txt", b"needle\n")], true)).unwrap();
+    std::fs::write(
+        root.join("locked.zip"),
+        fixtures::zip_with(&[("secret.txt", b"needle\n")], true),
+    )
+    .unwrap();
     std::fs::write(root.join("app.sqlite"), b"SQLite format 3\0needle").unwrap();
     std::fs::write(root.join("broken.pdf"), b"%PDF-1.4\n\0\0 not a real body").unwrap();
     std::fs::write(root.join("plain.txt"), "needle\n").unwrap();
-    let out = run(root, "needle", Documents::Auto, &Extractor::new(Vec::new(), None));
+    let out = run(
+        root,
+        "needle",
+        Documents::Auto,
+        &Extractor::new(Vec::new(), None),
+    );
     assert_eq!(
         out,
         "plain.txt:1: needle\n[skipped: 1 encrypted, 1 unsupported in this build, 1 unreadable]"
@@ -204,12 +278,21 @@ impl TextSource for Cells {
         ext == "cells"
     }
 
-    fn extract(&self, path: &Path, _deadline: Instant, _max_text: usize) -> Result<Vec<Unit>, Skip> {
+    fn extract(
+        &self,
+        path: &Path,
+        _deadline: Instant,
+        _max_text: usize,
+    ) -> Result<Vec<Unit>, Skip> {
         let text = std::fs::read_to_string(path).map_err(|_| Skip::Unreadable)?;
         Ok(text
             .lines()
             .enumerate()
-            .map(|(i, l)| Unit { loc: Some(format!("Sheet1!B{}", i + 1)), text: l.to_owned(), numbered: false })
+            .map(|(i, l)| Unit {
+                loc: Some(format!("Sheet1!B{}", i + 1)),
+                text: l.to_owned(),
+                numbered: false,
+            })
             .collect())
     }
 }
@@ -219,16 +302,31 @@ fn registered_sources_read_files_and_archive_members() {
     let dir = crate::test_dir("grep-docs-source");
     let root = dir.path();
     std::fs::write(root.join("book.cells"), "a\nneedle\n").unwrap();
-    std::fs::write(root.join("pack.zip"), fixtures::zip(&[("in/book.cells", b"needle\nb\n")])).unwrap();
+    std::fs::write(
+        root.join("pack.zip"),
+        fixtures::zip(&[("in/book.cells", b"needle\nb\n")]),
+    )
+    .unwrap();
     let x = Extractor::new(vec![Arc::new(Cells)], None);
     let out = run(root, "needle", Documents::Auto, &x);
-    assert_eq!(out, "book.cells:Sheet1!B2: needle\npack.zip!in/book.cells:Sheet1!B1: needle");
+    assert_eq!(
+        out,
+        "book.cells:Sheet1!B2: needle\npack.zip!in/book.cells:Sheet1!B1: needle"
+    );
 }
 
 #[test]
 fn limit_caps_document_matches() {
     let (_g, root) = corpus();
-    let q = GrepQuery { pattern: "needle", glob: Some("*.pdf"), limit: 1, documents: Documents::Auto };
+    let q = GrepQuery {
+        pattern: "needle",
+        glob: Some("*.pdf"),
+        limit: 1,
+        documents: Documents::Auto,
+    };
     let out = grep_run(&root, &root, None, &q, &Extractor::new(Vec::new(), None)).unwrap();
-    assert_eq!(out, "report.pdf:page 2, line 1: Results the needle is on page two\n[… limit 1 reached]");
+    assert_eq!(
+        out,
+        "report.pdf:page 2, line 1: Results the needle is on page two\n[… limit 1 reached]"
+    );
 }

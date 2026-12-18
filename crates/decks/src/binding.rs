@@ -213,8 +213,7 @@ fn evaluate_json_render(
     }
 
     let template_paths = extract_template_paths(&sec.content);
-    let has_any_binding =
-        bind.is_some() || !element_defs.is_empty() || !template_paths.is_empty();
+    let has_any_binding = bind.is_some() || !element_defs.is_empty() || !template_paths.is_empty();
 
     if !has_any_binding {
         return SectionBindReport {
@@ -377,10 +376,7 @@ fn evaluate_json_render(
         } else {
             (
                 BindStatus::MissingKey,
-                Some(format!(
-                    "missing template path(s): {}",
-                    missing.join(", ")
-                )),
+                Some(format!("missing template path(s): {}", missing.join(", "))),
             )
         };
         return SectionBindReport {
@@ -599,7 +595,10 @@ fn evaluate_note(
             bind,
             status: BindStatus::Bound,
             last_frame_at,
-            detail: Some(format!("{} {{{{path}}}} placeholder(s) resolved", paths.len())),
+            detail: Some(format!(
+                "{} {{{{path}}}} placeholder(s) resolved",
+                paths.len()
+            )),
             binds: Vec::new(),
         }
     } else {
@@ -640,7 +639,9 @@ fn evaluate_html(
                 bind: None,
                 status: BindStatus::Static,
                 last_frame_at,
-                detail: Some("static html section (does not subscribe to window.theuthDeck)".into()),
+                detail: Some(
+                    "static html section (does not subscribe to window.theuthDeck)".into(),
+                ),
                 binds: Vec::new(),
             };
         };
@@ -1169,7 +1170,11 @@ pub fn parse_type_errors(diag: &str) -> Vec<ScriptTypeError> {
                     }
                     if let Some(c) = parts
                         .next()
-                        .map(|s| s.chars().take_while(char::is_ascii_digit).collect::<String>())
+                        .map(|s| {
+                            s.chars()
+                                .take_while(char::is_ascii_digit)
+                                .collect::<String>()
+                        })
                         .and_then(|s| s.parse::<u32>().ok())
                     {
                         src_col = Some(c);
@@ -1320,7 +1325,12 @@ mod tests {
             }
         })
         .to_string();
-        let sec = make_sec("jr_scoped", SectionKind::JsonRender, &content, Some("summary"));
+        let sec = make_sec(
+            "jr_scoped",
+            SectionKind::JsonRender,
+            &content,
+            Some("summary"),
+        );
         let frame = json!({ "summary": { "count": 99 } });
         let report = compute_bind_report(&[sec], Some(&frame), None);
         assert_eq!(report[0].status, BindStatus::Bound);
@@ -1403,7 +1413,13 @@ mod tests {
             "arr": [1, 2, 3]
         });
         let report = compute_bind_report(
-            &[oui_bound, oui_missing, html_bound, html_unsupported, jr_unsupported],
+            &[
+                oui_bound,
+                oui_missing,
+                html_bound,
+                html_unsupported,
+                jr_unsupported,
+            ],
             Some(&frame),
             Some("2026-11-30T10:00:00Z"),
         );
@@ -1416,7 +1432,12 @@ mod tests {
 
         // No frame emitted yet -> NoFrame for dynamic sections.
         let no_frame_report = compute_bind_report(
-            &[make_sec("h3", SectionKind::Html, "<script>window.theuthDeck.onData(()=>{})</script>", None)],
+            &[make_sec(
+                "h3",
+                SectionKind::Html,
+                "<script>window.theuthDeck.onData(()=>{})</script>",
+                None,
+            )],
             None,
             None,
         );
@@ -1426,11 +1447,15 @@ mod tests {
     #[test]
     fn extract_line_and_parse_type_errors_work() {
         assert_eq!(
-            extract_error_line("Traceback (most recent call last):\n  File \"main.py\", line 14, in on_step\nRuntimeError: boom"),
+            extract_error_line(
+                "Traceback (most recent call last):\n  File \"main.py\", line 14, in on_step\nRuntimeError: boom"
+            ),
             Some(14)
         );
         assert_eq!(
-            extract_error_line("error[unsupported-operator]: Operator `+` is not supported\n --> main.py:7:12"),
+            extract_error_line(
+                "error[unsupported-operator]: Operator `+` is not supported\n --> main.py:7:12"
+            ),
             Some(7)
         );
         let errs = parse_type_errors(
@@ -1500,7 +1525,11 @@ mod tests {
         assert_eq!(r3[0].status, BindStatus::Bound, "{:?}", r3[0].detail);
 
         // 5. Missing template path -> MissingKey.
-        let r4 = compute_bind_report(std::slice::from_ref(&sec), Some(&json!({ "data": { "run": "1" } })), None);
+        let r4 = compute_bind_report(
+            std::slice::from_ref(&sec),
+            Some(&json!({ "data": { "run": "1" } })),
+            None,
+        );
         assert_eq!(r4[0].status, BindStatus::MissingKey);
     }
 }

@@ -643,7 +643,9 @@ async fn mcp_app_http_and_stdio_bridge_parity() {
         .unwrap();
     assert_eq!(http_read.contents, stdio_read.contents);
     match &stdio_read.contents[0] {
-        ResourceContents::TextResourceContents { text, mime_type, .. } => {
+        ResourceContents::TextResourceContents {
+            text, mime_type, ..
+        } => {
             assert_eq!(mime_type.as_deref(), Some(catalog::MCP_APP_MIME_TYPE));
             assert_eq!(text, catalog::JSON_RENDER_HTML);
         }

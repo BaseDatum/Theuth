@@ -184,7 +184,9 @@ pub struct App {
 impl App {
     /// Construct a minimal in-process relay [`App`] for integration tests (with push + widget mailbox).
     #[doc(hidden)]
-    pub fn for_inproc_test(push_cfg: PushConfig) -> anyhow::Result<(Self, Arc<Relay>, Arc<widgets::WidgetMailboxes>)> {
+    pub fn for_inproc_test(
+        push_cfg: PushConfig,
+    ) -> anyhow::Result<(Self, Arc<Relay>, Arc<widgets::WidgetMailboxes>)> {
         let push = Arc::new(Push::from_config(push_cfg)?);
         let relay = Arc::new(Relay::with_push(64, push));
         let widgets = Arc::new(widgets::WidgetMailboxes::default());

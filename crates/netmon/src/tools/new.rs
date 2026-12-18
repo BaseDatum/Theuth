@@ -80,7 +80,8 @@ impl Tool for NetNewTool {
             let since = parse_since(&since_text, chrono::Local::now())?;
             let kind = a.kind.unwrap_or(NewKind::Destinations);
             let ctx = self.ctx.clone();
-            let found = tokio::task::spawn_blocking(move || new_things(&ctx, since, kind)).await??;
+            let found =
+                tokio::task::spawn_blocking(move || new_things(&ctx, since, kind)).await??;
             Ok(render(&since_text, since, kind, found))
         })
         .await
@@ -106,7 +107,12 @@ pub fn parse_since(s: &str, now: chrono::DateTime<chrono::Local>) -> anyhow::Res
             .earliest()
             .map(|t| t.timestamp_millis())
     };
-    let local = |t: NaiveDateTime| chrono::Local.from_local_datetime(&t).earliest().map(|t| t.timestamp_millis());
+    let local = |t: NaiveDateTime| {
+        chrono::Local
+            .from_local_datetime(&t)
+            .earliest()
+            .map(|t| t.timestamp_millis())
+    };
     let today = now.date_naive();
     let v = match s.to_ascii_lowercase().as_str() {
         "" | "today" => midnight(today),
@@ -123,7 +129,9 @@ pub fn parse_since(s: &str, now: chrono::DateTime<chrono::Local>) -> anyhow::Res
             } else if let Ok(w) = super::window_ms(s) {
                 Some(now.timestamp_millis() - w)
             } else {
-                anyhow::bail!("since `{s}`: use today, yesterday, a window like 24h, or an ISO date/time")
+                anyhow::bail!(
+                    "since `{s}`: use today, yesterday, a window like 24h, or an ISO date/time"
+                )
             }
         }
     };
@@ -142,7 +150,10 @@ fn kind_name(k: NewKind) -> &'static str {
 
 fn new_things(ctx: &NetmonCtx, since: i64, kind: NewKind) -> anyhow::Result<Found> {
     let sk = crate::actor::seen_kind(kind);
-    let mut src = SourceReport { sources: vec!["netmon.sqlite".into()], blind_spots: Vec::new() };
+    let mut src = SourceReport {
+        sources: vec!["netmon.sqlite".into()],
+        blind_spots: Vec::new(),
+    };
     let run = |s: &crate::store::Store| -> anyhow::Result<(Vec<NewThing>, usize, Option<i64>)> {
         Ok((
             crate::actor::new_since(s, ctx.enrich.as_ref(), since, kind, MAX_ROWS)?,
@@ -154,16 +165,30 @@ fn new_things(ctx: &NetmonCtx, since: i64, kind: NewKind) -> anyhow::Result<Foun
         let st = h.status();
         src.sources.extend(st.sources);
         src.blind_spots.extend(st.blind_spots);
-        h.with_store(run).unwrap_or_else(|| anyhow::bail!("the netmon store is not available"))?
+        h.with_store(run)
+            .unwrap_or_else(|| anyhow::bail!("the netmon store is not available"))?
     } else {
-        src.blind_spots.push("the monitor is not running in this process: only what it stored earlier is known".into());
+        src.blind_spots.push(
+            "the monitor is not running in this process: only what it stored earlier is known"
+                .into(),
+        );
         let path = crate::store::db_path(&ctx.data_dir);
-        if path.exists() { run(&crate::store::Store::open(&path)?)? } else { (Vec::new(), 0, None) }
+        if path.exists() {
+            run(&crate::store::Store::open(&path)?)?
+        } else {
+            (Vec::new(), 0, None)
+        }
     };
     if matches!(kind, NewKind::Countries | NewKind::Asns) && history_since.is_some() && total == 0 {
-        src.blind_spots.push("countries and ASNs need the DB-IP database (downloaded on first use)".into());
+        src.blind_spots
+            .push("countries and ASNs need the DB-IP database (downloaded on first use)".into());
     }
-    Ok(Found { items, total, history_since, src })
+    Ok(Found {
+        items,
+        total,
+        history_since,
+        src,
+    })
 }
 
 fn when(ms: i64) -> String {
@@ -205,7 +230,10 @@ fn render(since_text: &str, since: i64, kind: NewKind, f: Found) -> ToolOutput {
     }
     let truncated = f.total > f.items.len();
     if truncated {
-        text.push_str(&format!("\n… {} more (oldest {MAX_ROWS} listed)", f.total - f.items.len()));
+        text.push_str(&format!(
+            "\n… {} more (oldest {MAX_ROWS} listed)",
+            f.total - f.items.len()
+        ));
     }
     let rows = f.items.iter().map(|t| {
         vec![
@@ -214,10 +242,17 @@ fn render(since_text: &str, since: i64, kind: NewKind, f: Found) -> ToolOutput {
             t.first_process.clone().unwrap_or_default(),
             b(t.bytes_in),
             b(t.bytes_out),
-            t.list_hits.iter().map(|h| h.list.clone()).collect::<Vec<_>>().join(", "),
+            t.list_hits
+                .iter()
+                .map(|h| h.list.clone())
+                .collect::<Vec<_>>()
+                .join(", "),
         ]
     });
-    let mut parts = vec![cards::table(&[k, "first seen", "first process", "in", "out", "lists"], rows)];
+    let mut parts = vec![cards::table(
+        &[k, "first seen", "first process", "in", "out", "lists"],
+        rows,
+    )];
     if matches!(kind, NewKind::Countries | NewKind::Asns) {
         parts.push(cards::attribution());
     }
@@ -244,13 +279,27 @@ mod tests {
 
     #[test]
     fn since_forms() {
-        let now = chrono::Local.with_ymd_and_hms(2026, 12, 17, 15, 30, 0).unwrap();
-        let midnight = chrono::Local.with_ymd_and_hms(2026, 12, 17, 0, 0, 0).unwrap().timestamp_millis();
+        let now = chrono::Local
+            .with_ymd_and_hms(2026, 12, 17, 15, 30, 0)
+            .unwrap();
+        let midnight = chrono::Local
+            .with_ymd_and_hms(2026, 12, 17, 0, 0, 0)
+            .unwrap()
+            .timestamp_millis();
         assert_eq!(parse_since("today", now).unwrap(), midnight);
         assert_eq!(parse_since("2026-12-17", now).unwrap(), midnight);
-        assert_eq!(parse_since("yesterday", now).unwrap(), midnight - 86_400_000);
-        assert_eq!(parse_since("2h", now).unwrap(), now.timestamp_millis() - 7_200_000);
-        assert_eq!(parse_since("2026-12-17T10:00:00Z", now).unwrap(), 1_797_501_600_000);
+        assert_eq!(
+            parse_since("yesterday", now).unwrap(),
+            midnight - 86_400_000
+        );
+        assert_eq!(
+            parse_since("2h", now).unwrap(),
+            now.timestamp_millis() - 7_200_000
+        );
+        assert_eq!(
+            parse_since("2026-12-17T10:00:00Z", now).unwrap(),
+            1_797_501_600_000
+        );
         assert!(parse_since("last tuesday", now).is_err());
     }
 
@@ -273,7 +322,11 @@ mod tests {
         };
         let out = render("today", 0, NewKind::Domains, f);
         assert!(out.content.contains("History starts"), "{}", out.content);
-        assert!(out.content.contains("example.com") && out.content.contains("by curl"), "{}", out.content);
+        assert!(
+            out.content.contains("example.com") && out.content.contains("by curl"),
+            "{}",
+            out.content
+        );
         let v = out.structured.unwrap();
         assert_eq!(v["items"][0]["key"], "example.com");
         surface::parse(&v["card"].to_string()).unwrap();

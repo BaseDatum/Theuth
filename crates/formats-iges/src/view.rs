@@ -21,7 +21,11 @@ pub fn camera(view: &str) -> Result<(V3, V3), FmtError> {
         "back" => ([-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
         "right" => ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
         "left" => ([0.0, -1.0, 0.0], [0.0, 0.0, 1.0]),
-        v => return Err(FmtError::Args(format!("view {v:?}: expected iso, top, front, right, bottom, back or left"))),
+        v => {
+            return Err(FmtError::Args(format!(
+                "view {v:?}: expected iso, top, front, right, bottom, back or left"
+            )));
+        }
     })
 }
 
@@ -42,7 +46,13 @@ type EdgeKey = ([i64; 3], [i64; 3]);
 
 /// Boundary edges (used by one triangle) of each surface: face outlines for the wireframe.
 fn outline_edges(pos: &[V3], idx: &[u32]) -> Vec<[V3; 2]> {
-    let key = |p: V3| [(p[0] * 1e6).round() as i64, (p[1] * 1e6).round() as i64, (p[2] * 1e6).round() as i64];
+    let key = |p: V3| {
+        [
+            (p[0] * 1e6).round() as i64,
+            (p[1] * 1e6).round() as i64,
+            (p[2] * 1e6).round() as i64,
+        ]
+    };
     let mut count: HashMap<EdgeKey, (usize, [V3; 2])> = HashMap::new();
     for t in idx.as_chunks::<3>().0 {
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
@@ -52,12 +62,23 @@ fn outline_edges(pos: &[V3], idx: &[u32]) -> Vec<[V3; 2]> {
             count.entry(k).or_insert((0, [pa, pb])).0 += 1;
         }
     }
-    count.into_values().filter(|(n, _)| *n == 1).map(|(_, e)| e).collect()
+    count
+        .into_values()
+        .filter(|(n, _)| *n == 1)
+        .map(|(_, e)| e)
+        .collect()
 }
 
 /// Projected wireframe: curves, points, and surface outlines when `outlines`. `frame` fixes the 3D box (shared
 /// extent for diff pairs).
-pub fn wire_svg(sc: &Scene, view: &str, width: u32, frame: Option<(V3, V3)>, title: &str, outlines: bool) -> Result<String, FmtError> {
+pub fn wire_svg(
+    sc: &Scene,
+    view: &str,
+    width: u32,
+    frame: Option<(V3, V3)>,
+    title: &str,
+    outlines: bool,
+) -> Result<String, FmtError> {
     let (r, u) = camera(view)?;
     let proj = |p: V3| [d(p, r), -d(p, u)];
     let mut polys: Vec<(String, Vec<[f64; 2]>)> = Vec::new();
@@ -77,7 +98,11 @@ pub fn wire_svg(sc: &Scene, view: &str, width: u32, frame: Option<(V3, V3)>, tit
             let mut lo = [f64::INFINITY; 2];
             let mut hi = [f64::NEG_INFINITY; 2];
             for i in 0..8 {
-                let c = [if i & 1 == 0 { a[0] } else { b[0] }, if i & 2 == 0 { a[1] } else { b[1] }, if i & 4 == 0 { a[2] } else { b[2] }];
+                let c = [
+                    if i & 1 == 0 { a[0] } else { b[0] },
+                    if i & 2 == 0 { a[1] } else { b[1] },
+                    if i & 4 == 0 { a[2] } else { b[2] },
+                ];
                 let q = proj(c);
                 for k in 0..2 {
                     lo[k] = lo[k].min(q[k]);
@@ -86,7 +111,11 @@ pub fn wire_svg(sc: &Scene, view: &str, width: u32, frame: Option<(V3, V3)>, tit
             }
             (lo, hi)
         }
-        None => return Err(FmtError::Args("nothing to draw: no curves, points or surfaces".into())),
+        None => {
+            return Err(FmtError::Args(
+                "nothing to draw: no curves, points or surfaces".into(),
+            ));
+        }
     };
     let w = f64::from(width.clamp(200, 8000));
     let margin = 40.0;
@@ -112,7 +141,10 @@ pub fn wire_svg(sc: &Scene, view: &str, width: u32, frame: Option<(V3, V3)>, tit
         r##"<text x="{margin}" y="26" font-family="Helvetica, Arial, sans-serif" font-size="16" fill="#334155">{}</text>"##,
         xml_escape(title)
     );
-    let _ = write!(s, r#"<g fill="none" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round">"#);
+    let _ = write!(
+        s,
+        r#"<g fill="none" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round">"#
+    );
     for (col, pts) in &polys {
         if pts.len() < 2 {
             continue;
@@ -138,7 +170,9 @@ pub fn wire_svg(sc: &Scene, view: &str, width: u32, frame: Option<(V3, V3)>, tit
 }
 
 pub fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn lin(c: u8) -> f32 {
@@ -151,7 +185,10 @@ pub fn meshes(sc: &Scene) -> Vec<Mesh> {
         .iter()
         .map(|(de, t, c, pos, idx)| Mesh {
             name: format!("{} #{de}", crate::parse::type_name(*t)),
-            positions: pos.iter().map(|p| [p[0] as f32, p[1] as f32, p[2] as f32]).collect(),
+            positions: pos
+                .iter()
+                .map(|p| [p[0] as f32, p[1] as f32, p[2] as f32])
+                .collect(),
             normals: None,
             indices: idx.clone(),
             color: c
@@ -172,15 +209,27 @@ pub fn write_stl(sc: &Scene, out: &Path) -> Result<usize, FmtError> {
     let h = b"theuth formats-iges STL export";
     header[..h.len()].copy_from_slice(h);
     buf.extend_from_slice(&header);
-    buf.extend_from_slice(&u32::try_from(n).map_err(|_| FmtError::TooLarge("triangle count".into()))?.to_le_bytes());
+    buf.extend_from_slice(
+        &u32::try_from(n)
+            .map_err(|_| FmtError::TooLarge("triangle count".into()))?
+            .to_le_bytes(),
+    );
     for (_, _, _, pos, idx) in &sc.surfaces {
         for t in idx.as_chunks::<3>().0 {
             let (a, b, c) = (pos[t[0] as usize], pos[t[1] as usize], pos[t[2] as usize]);
             let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
             let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-            let nrm = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            let nrm = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
             let l = d(nrm, nrm).sqrt();
-            let nrm = if l > 0.0 { [nrm[0] / l, nrm[1] / l, nrm[2] / l] } else { [0.0; 3] };
+            let nrm = if l > 0.0 {
+                [nrm[0] / l, nrm[1] / l, nrm[2] / l]
+            } else {
+                [0.0; 3]
+            };
             for p in [nrm, a, b, c] {
                 for k in p {
                     buf.extend_from_slice(&(k as f32).to_le_bytes());
@@ -200,17 +249,31 @@ pub fn write_obj(sc: &Scene, out: &Path) -> Result<(), FmtError> {
     writeln!(w, "# theuth formats-iges OBJ export")?;
     let mut base = 1usize;
     for (de, t, _, pos, idx) in &sc.surfaces {
-        writeln!(w, "o {}_{de}", crate::parse::type_name(*t).replace(' ', "_"))?;
+        writeln!(
+            w,
+            "o {}_{de}",
+            crate::parse::type_name(*t).replace(' ', "_")
+        )?;
         for p in pos {
             writeln!(w, "v {} {} {}", p[0], p[1], p[2])?;
         }
         for f in idx.as_chunks::<3>().0 {
-            writeln!(w, "f {} {} {}", f[0] as usize + base, f[1] as usize + base, f[2] as usize + base)?;
+            writeln!(
+                w,
+                "f {} {} {}",
+                f[0] as usize + base,
+                f[1] as usize + base,
+                f[2] as usize + base
+            )?;
         }
         base += pos.len();
     }
     for (de, t, _, pts) in &sc.curves {
-        writeln!(w, "o {}_{de}", crate::parse::type_name(*t).replace(' ', "_"))?;
+        writeln!(
+            w,
+            "o {}_{de}",
+            crate::parse::type_name(*t).replace(' ', "_")
+        )?;
         for p in pts {
             writeln!(w, "v {} {} {}", p[0], p[1], p[2])?;
         }

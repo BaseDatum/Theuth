@@ -9,10 +9,10 @@ use lofty::tag::ItemValue;
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::well_known::*;
 use symphonia::core::codecs::audio::{AudioCodecId, AudioDecoderOptions};
+use symphonia::core::common::Limit;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader};
 use symphonia::core::io::MediaSourceStream;
-use symphonia::core::common::Limit;
 use symphonia::core::meta::{ChapterGroup, ChapterGroupItem, MetadataOptions, RawValue, Visual};
 
 use crate::model::{Chapter, MediaInfo, Picture, Track};
@@ -84,10 +84,16 @@ fn raw_to_string(v: &RawValue) -> Option<String> {
 }
 
 fn visual_picture(v: &Visual) -> Picture {
-    let role = v.usage.map(|u| snake(&format!("{u:?}"))).unwrap_or_else(|| "picture".into());
+    let role = v
+        .usage
+        .map(|u| snake(&format!("{u:?}")))
+        .unwrap_or_else(|| "picture".into());
     Picture {
         role,
-        mime: v.media_type.clone().unwrap_or_else(|| sniff_image_mime(&v.data).into()),
+        mime: v
+            .media_type
+            .clone()
+            .unwrap_or_else(|| sniff_image_mime(&v.data).into()),
         description: None,
         name: None,
         bytes: v.data.len() as u64,
@@ -136,7 +142,12 @@ fn flatten_chapters(g: &ChapterGroup, out: &mut Vec<Chapter>, depth: usize) {
                 let title = c
                     .tags
                     .iter()
-                    .find_map(|t| raw_to_string(&t.raw.value).filter(|_| t.raw.key.to_ascii_lowercase().contains("title") || t.raw.key.to_ascii_lowercase().contains("name")))
+                    .find_map(|t| {
+                        raw_to_string(&t.raw.value).filter(|_| {
+                            t.raw.key.to_ascii_lowercase().contains("title")
+                                || t.raw.key.to_ascii_lowercase().contains("name")
+                        })
+                    })
                     .or_else(|| c.tags.first().and_then(|t| raw_to_string(&t.raw.value)))
                     .unwrap_or_default();
                 out.push(Chapter {
@@ -155,14 +166,28 @@ pub fn probe(path: &Path, container: Container, ctx: &Ctx) -> Result<MediaInfo, 
     match open_reader(path) {
         Ok(mut reader) => {
             for t in reader.tracks() {
-                let mut tr = Track { id: Some(u64::from(t.id)), language: t.language.clone(), ..Track::default() };
-                let secs = |n: u64| t.time_base.and_then(|tb| tb.calc_time(symphonia::core::units::Timestamp::new(n as i64))).map(|x| x.as_nanos() as f64 / 1e9);
+                let mut tr = Track {
+                    id: Some(u64::from(t.id)),
+                    language: t.language.clone(),
+                    ..Track::default()
+                };
+                let secs = |n: u64| {
+                    t.time_base
+                        .and_then(|tb| {
+                            tb.calc_time(symphonia::core::units::Timestamp::new(n as i64))
+                        })
+                        .map(|x| x.as_nanos() as f64 / 1e9)
+                };
                 match &t.codec_params {
                     Some(CodecParameters::Audio(p)) => {
                         tr.kind = "audio".into();
                         tr.codec = codec_name(p.codec);
                         tr.sample_rate = p.sample_rate;
-                        tr.channels = p.channels.as_ref().map(|c| c.count() as u32).filter(|&c| c > 0);
+                        tr.channels = p
+                            .channels
+                            .as_ref()
+                            .map(|c| c.count() as u32)
+                            .filter(|&c| c > 0);
                         tr.bits_per_sample = p.bits_per_sample;
                         tr.frames = t.num_frames;
                         tr.duration_s = match (t.num_frames, p.sample_rate) {
@@ -199,7 +224,11 @@ pub fn probe(path: &Path, container: Container, ctx: &Ctx) -> Result<MediaInfo, 
             if let Some(rev) = rev {
                 for t in &rev.media.tags {
                     if let Some(v) = raw_to_string(&t.raw.value) {
-                        let key = t.std.as_ref().map(|s| std_key(&format!("{s:?}"))).unwrap_or_else(|| t.raw.key.clone());
+                        let key = t
+                            .std
+                            .as_ref()
+                            .map(|s| std_key(&format!("{s:?}")))
+                            .unwrap_or_else(|| t.raw.key.clone());
                         info.tag(key, v);
                     }
                 }
@@ -207,7 +236,8 @@ pub fn probe(path: &Path, container: Container, ctx: &Ctx) -> Result<MediaInfo, 
                     info.pictures.push(visual_picture(v));
                 }
             }
-            info.extra.insert("demuxer".into(), reader.format_info().long_name.into());
+            info.extra
+                .insert("demuxer".into(), reader.format_info().long_name.into());
         }
         Err(e) => info.notes.push(format!("symphonia: {e}")),
     }
@@ -217,7 +247,11 @@ pub fn probe(path: &Path, container: Container, ctx: &Ctx) -> Result<MediaInfo, 
     }
     lofty_fill(path, &mut info);
     if info.duration_s.is_none() {
-        info.duration_s = info.tracks.iter().filter_map(|t| t.duration_s).fold(None, |a: Option<f64>, d| Some(a.map_or(d, |a| a.max(d))));
+        info.duration_s = info
+            .tracks
+            .iter()
+            .filter_map(|t| t.duration_s)
+            .fold(None, |a: Option<f64>, d| Some(a.map_or(d, |a| a.max(d))));
     }
     if info.bitrate_kbps.is_none()
         && let (Some(d), Ok(m)) = (info.duration_s, std::fs::metadata(path))
@@ -226,7 +260,10 @@ pub fn probe(path: &Path, container: Container, ctx: &Ctx) -> Result<MediaInfo, 
         info.bitrate_kbps = Some(m.len() as f64 * 8.0 / d / 1000.0);
     }
     if info.tracks.is_empty() && info.tags.is_empty() {
-        return Err(FmtError::Parse(format!("no tracks found in this {} file", container.name())));
+        return Err(FmtError::Parse(format!(
+            "no tracks found in this {} file",
+            container.name()
+        )));
     }
     Ok(info)
 }
@@ -238,7 +275,9 @@ fn std_key(debug: &str) -> String {
 
 /// Durations, bitrates, tags and pictures from lofty (AIFF, MP4, Ogg, WAV, FLAC, MP3; not CAF/ASF/MKV).
 fn lofty_fill(path: &Path, info: &mut MediaInfo) {
-    let Ok(probe) = lofty::probe::Probe::open(path).and_then(|p| Ok(p.guess_file_type()?)) else { return };
+    let Ok(probe) = lofty::probe::Probe::open(path).and_then(|p| Ok(p.guess_file_type()?)) else {
+        return;
+    };
     let Ok(tf) = probe.read() else { return };
     let props = tf.properties();
     let d = props.duration().as_secs_f64();
@@ -274,8 +313,14 @@ fn lofty_fill(path: &Path, info: &mut MediaInfo) {
                 let data = p.data();
                 info.pictures.push(Picture {
                     role: snake(&format!("{:?}", p.pic_type())),
-                    mime: p.mime_type().map(|m| m.as_str().to_string()).unwrap_or_else(|| sniff_image_mime(data).into()),
-                    description: p.description().map(str::to_string).filter(|s| !s.is_empty()),
+                    mime: p
+                        .mime_type()
+                        .map(|m| m.as_str().to_string())
+                        .unwrap_or_else(|| sniff_image_mime(data).into()),
+                    description: p
+                        .description()
+                        .map(str::to_string)
+                        .filter(|s| !s.is_empty()),
                     name: None,
                     bytes: data.len() as u64,
                     data: (data.len() <= MAX_PICTURE_BYTES).then(|| data.to_vec()),
@@ -288,7 +333,12 @@ fn lofty_fill(path: &Path, info: &mut MediaInfo) {
 
 /// Peaks of the first decodable audio track: `buckets` `[min, max]` pairs over the decoded span, plus seconds
 /// decoded. Stops at `max_seconds` or the deadline.
-pub fn waveform(path: &Path, buckets: usize, max_seconds: f64, ctx: &Ctx) -> Result<(Vec<[f32; 2]>, f64, u32), FmtError> {
+pub fn waveform(
+    path: &Path,
+    buckets: usize,
+    max_seconds: f64,
+    ctx: &Ctx,
+) -> Result<(Vec<[f32; 2]>, f64, u32), FmtError> {
     let mut reader = open_reader(path)?;
     let (track_id, params) = reader
         .tracks()
@@ -300,7 +350,9 @@ pub fn waveform(path: &Path, buckets: usize, max_seconds: f64, ctx: &Ctx) -> Res
         .ok_or_else(|| FmtError::Unsupported("no audio track".into()))?;
     let mut dec = symphonia::default::get_codecs()
         .make_audio_decoder(&params, &AudioDecoderOptions::default())
-        .map_err(|e| FmtError::Unsupported(format!("no decoder for {}: {e}", codec_name(params.codec))))?;
+        .map_err(|e| {
+            FmtError::Unsupported(format!("no decoder for {}: {e}", codec_name(params.codec)))
+        })?;
     // Fine buckets at 200/s, folded to `buckets` at the end.
     const FINE_PER_S: f64 = 200.0;
     let mut fine: Vec<[f32; 2]> = Vec::new();
@@ -356,9 +408,15 @@ pub fn waveform(path: &Path, buckets: usize, max_seconds: f64, ctx: &Ctx) -> Res
         .map(|i| {
             let a = i * fine.len() / buckets;
             let b = ((i + 1) * fine.len() / buckets).max(a + 1);
-            fine[a..b].iter().fold([1.0f32, -1.0f32], |acc, p| [acc[0].min(p[0]), acc[1].max(p[1])])
+            fine[a..b].iter().fold([1.0f32, -1.0f32], |acc, p| {
+                [acc[0].min(p[0]), acc[1].max(p[1])]
+            })
         })
         .collect();
-    let secs = if rate > 0 { frames as f64 / f64::from(rate) } else { 0.0 };
+    let secs = if rate > 0 {
+        frames as f64 / f64::from(rate)
+    } else {
+        0.0
+    };
     Ok((out, secs, rate))
 }

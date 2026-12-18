@@ -377,7 +377,10 @@ fn gate<'a>(
             (StatusCode::SERVICE_UNAVAILABLE, NOT_CONFIGURED).into_response()
         }));
     };
-    if !app.relay.allow(crate::client_ip(headers, addr, app.proxy_hops)) {
+    if !app
+        .relay
+        .allow(crate::client_ip(headers, addr, app.proxy_hops))
+    {
         return Err(Box::new(StatusCode::TOO_MANY_REQUESTS.into_response()));
     }
     Ok(cfg)

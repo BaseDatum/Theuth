@@ -808,7 +808,9 @@ mod tests {
                 reply(0, "key: file\n")
             } else if check.contains("--install-service") {
                 reply(0, "service installed: user")
-            } else if check.contains("mesh pair") || (check.contains("'mesh'") && check.contains("'pair'")) {
+            } else if check.contains("mesh pair")
+                || (check.contains("'mesh'") && check.contains("'pair'"))
+            {
                 if self.pair_fail_first && n == 1 {
                     reply(1, "no harness on 127.0.0.1:7777")
                 } else {

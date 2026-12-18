@@ -45,7 +45,10 @@ use crate::push::limits::{
     WIDGET_PROVIDER_429_COOLDOWN_SECS, WidgetBudget, WidgetBudgetDrop, load_callers_file,
 };
 use crate::push::upstream::{Upstream, UpstreamOutcome};
-use crate::record::{self, DecodeError, FAMILY_APNS, FAMILY_FCM, FLAG_APNS_SANDBOX, MAX_RECORD_LEN, MAX_RECORD_LEN_V2, Record, VERSION};
+use crate::record::{
+    self, DecodeError, FAMILY_APNS, FAMILY_FCM, FLAG_APNS_SANDBOX, MAX_RECORD_LEN,
+    MAX_RECORD_LEN_V2, Record, VERSION,
+};
 use crate::relay::{Metrics, UpOut};
 
 /// Maximum HTTP body bytes accepted on `POST /push/v1` (stream cap).
@@ -337,11 +340,9 @@ impl Push {
         let apns_sandbox_team = non_empty(cfg.apns_sandbox_team);
 
         if let Some(raw_key) = apns_key {
-            if let Some(pem) = load_inline_or_optional_file(
-                &raw_key,
-                |s| s.contains("-----BEGIN "),
-                "APNs key",
-            )? {
+            if let Some(pem) =
+                load_inline_or_optional_file(&raw_key, |s| s.contains("-----BEGIN "), "APNs key")?
+            {
                 let Some(kid) = apns_key_id else {
                     bail!("--apns-key requires --apns-key-id, --apns-team, and --apns-topic");
                 };
@@ -402,9 +403,7 @@ impl Push {
                 }
             }
         } else if !fcm_packages.is_empty() {
-            tracing::warn!(
-                "--fcm-package set without --fcm-credentials; FCM push route disabled"
-            );
+            tracing::warn!("--fcm-package set without --fcm-credentials; FCM push route disabled");
         }
 
         // --- Upstream setup ---
@@ -412,7 +411,10 @@ impl Push {
         let upstream = if upstream_raw.is_empty() || upstream_raw.eq_ignore_ascii_case("none") {
             None
         } else {
-            Some(Arc::new(Upstream::new(upstream_raw, Arc::clone(&identity))?))
+            Some(Arc::new(Upstream::new(
+                upstream_raw,
+                Arc::clone(&identity),
+            )?))
         };
 
         // --- Caller allowlist ---
@@ -700,10 +702,7 @@ impl Push {
         let bytes = match axum::body::to_bytes(body, MAX_HTTP_BODY_BYTES).await {
             Ok(b) => b,
             Err(_) => {
-                return finish_served(
-                    pm,
-                    json_reason(StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
-                );
+                return finish_served(pm, json_reason(StatusCode::PAYLOAD_TOO_LARGE, "too_large"));
             }
         };
         let max_record = if bytes.first().copied() == Some(VERSION) {
@@ -852,7 +851,11 @@ impl Push {
                         pm.rate_limited.fetch_add(1, Ordering::Relaxed);
                         return finish_served(
                             pm,
-                            json_reason_retry(StatusCode::TOO_MANY_REQUESTS, "widget_coalesced", ra),
+                            json_reason_retry(
+                                StatusCode::TOO_MANY_REQUESTS,
+                                "widget_coalesced",
+                                ra,
+                            ),
                         );
                     }
                     Err(WidgetBudgetDrop::BudgetExceeded(ra)) => {
@@ -1141,7 +1144,7 @@ mod unit_tests {
             flags: FLAG_APNS_SANDBOX,
             app: "io.theuth.ios".into(),
             token: vec![0xab; 32],
-        meta: None,
+            meta: None,
         };
         let raw = Bytes::from(rec.encode().unwrap());
         push.dispatch_uplink(*b"12345678", rec, raw, None, Arc::clone(&metrics));
@@ -1229,7 +1232,7 @@ mod unit_tests {
             flags: FLAG_APNS_SANDBOX,
             app: "io.theuth.ios".into(),
             token: vec![0xcd; 32],
-        meta: None,
+            meta: None,
         };
         let raw = rec.encode().unwrap();
         // Signed assuming HTTPS default-port stripping: `relay.example:443` -> `relay.example`.

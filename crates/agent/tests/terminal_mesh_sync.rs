@@ -22,18 +22,20 @@ use agent::rpc_terminals::{
     VisibilityScope,
 };
 use agent::store::Store;
-use tools::terminal_history::plain_txt_path;
 use agent::terminal_mesh::{
     Actor, MeshTerminalFetcher, ReadStream, RemoteFetchError, ReplicatedTerminalInfo,
     TerminalEvent, TerminalHistoryEventsResp, TerminalHistoryReadReq, TerminalReadPage,
     TerminalReadPageReq, TerminalRecordId, TerminalRemoteFetcher, TerminalRemoteLookup,
 };
-use agent::terminal_read::{TerminalReadArgs, TerminalReadMode, TerminalReadResult, TerminalReadTool};
+use agent::terminal_read::{
+    TerminalReadArgs, TerminalReadMode, TerminalReadResult, TerminalReadTool,
+};
 use jsonrpsee::Methods;
 use parking_lot::Mutex;
 use replica::{ByteStream, PeerEvent, PeerId, Transport};
 use runtime::{Runtime, SessionId};
 use tokio::sync::{broadcast, mpsc};
+use tools::terminal_history::plain_txt_path;
 use tools::{SessionResources, Tool, ToolCx};
 
 type Inbound = (PeerId, Box<dyn ByteStream>);
@@ -143,10 +145,7 @@ impl Transport for LoopTransport {
             "peer {} is offline",
             peer
         );
-        anyhow::ensure!(
-            self.switch.nodes.lock().contains_key(peer),
-            "no such peer"
-        );
+        anyhow::ensure!(self.switch.nodes.lock().contains_key(peer), "no such peer");
         let (mine, theirs) = tokio::io::duplex(1 << 20);
         let (tx, _) = self.switch.channel(peer, alpn);
         tx.send((self.me.clone(), Box::new(theirs)))
@@ -354,12 +353,9 @@ async fn mesh_fetches_full_transcript_events_and_delete_over_alpn_rpc() {
         backend.rpc_methods(),
     ));
 
-    let fetcher = MeshTerminalFetcher::with_transport(
-        dir.path().join("local"),
-        "engine-a",
-        local_tp,
-    )
-    .with_lookup(lookup);
+    let fetcher =
+        MeshTerminalFetcher::with_transport(dir.path().join("local"), "engine-a", local_tp)
+            .with_lookup(lookup);
 
     // 1. Plain read over ALPN_RPC returns full transcript (not summary).
     let plain = fetcher
@@ -491,12 +487,9 @@ async fn mesh_read_through_cache_lru_and_privacy_isolation() {
         backend.rpc_methods(),
     ));
 
-    let fetcher = MeshTerminalFetcher::with_transport(
-        dir.path().join("local"),
-        "engine-a",
-        local_tp,
-    )
-    .with_lookup(Arc::clone(&lookup) as Arc<dyn TerminalRemoteLookup>);
+    let fetcher =
+        MeshTerminalFetcher::with_transport(dir.path().join("local"), "engine-a", local_tp)
+            .with_lookup(Arc::clone(&lookup) as Arc<dyn TerminalRemoteLookup>);
 
     // Owner fetches private terminal while online => populates owner-scoped cache.
     let owner_live = fetcher
@@ -525,7 +518,10 @@ async fn mesh_read_through_cache_lru_and_privacy_isolation() {
         )
         .await
         .unwrap_err();
-    assert_eq!(agent_err, RemoteFetchError::Remote("terminal not found".into()));
+    assert_eq!(
+        agent_err,
+        RemoteFetchError::Remote("terminal not found".into())
+    );
 
     // Fetch running terminal while online (not cached).
     let live_running = fetcher

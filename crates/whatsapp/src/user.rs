@@ -99,8 +99,7 @@ mod tests {
     async fn fixture() -> (tempfile::TempDir, MockTransport, Handle) {
         let dir = tempfile::tempdir().unwrap();
         let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
-        let transport =
-            MockTransport::new().with_saved_session(Jid::parse(BOT_PN).unwrap());
+        let transport = MockTransport::new().with_saved_session(Jid::parse(BOT_PN).unwrap());
         transport.connect(&dir.path().join("wa.db")).await.unwrap();
         transport.clear_ops();
         let cfg = WhatsAppConfig {

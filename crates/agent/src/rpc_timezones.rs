@@ -59,7 +59,11 @@ impl TimezonesApiServer for Server {
     }
 
     async fn timezones_set(&self, zones: Vec<String>) -> RpcResult<TimezonesResponse> {
-        let zones = store().await?.set_timezones(&zones).await.map_err(stub_err)?;
+        let zones = store()
+            .await?
+            .set_timezones(&zones)
+            .await
+            .map_err(stub_err)?;
         Ok(TimezonesResponse { zones })
     }
 }

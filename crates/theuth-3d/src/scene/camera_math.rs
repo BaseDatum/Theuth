@@ -316,10 +316,8 @@ fn mat4_mul(a: [[f64; 4]; 4], b: [[f64; 4]; 4]) -> [[f64; 4]; 4] {
     let mut out = [[0.0; 4]; 4];
     for c in 0..4 {
         for r in 0..4 {
-            out[c][r] = a[0][r] * b[c][0]
-                + a[1][r] * b[c][1]
-                + a[2][r] * b[c][2]
-                + a[3][r] * b[c][3];
+            out[c][r] =
+                a[0][r] * b[c][0] + a[1][r] * b[c][1] + a[2][r] * b[c][2] + a[3][r] * b[c][3];
         }
     }
     out
@@ -363,7 +361,8 @@ mod tests {
             pitch: 30.0,
             fov: None,
         };
-        let (px, _z) = project_world_to_pixel([0.0, 0.0, 0.0], &cam, 1024.0, 1024.0).expect("visible");
+        let (px, _z) =
+            project_world_to_pixel([0.0, 0.0, 0.0], &cam, 1024.0, 1024.0).expect("visible");
         assert!((px[0] - 512.0).abs() < 1e-6);
         assert!((px[1] - 512.0).abs() < 1e-6);
     }

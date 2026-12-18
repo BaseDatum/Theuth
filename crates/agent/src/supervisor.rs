@@ -30,10 +30,10 @@ use tokio_util::sync::CancellationToken;
 use tools::{
     ActivitySink, Admission, Admit, ApprovalId, ApprovalRequested, ApprovalResolved,
     DefaultHiddenCategories, HiddenGroups, InstallCommunicationAccess, JOBS_ACTOR, JobEvent,
-    JobExit, JobId,
-    JobKind, Jobs, ListPrompts, ListTools, Notice, REGISTRY_ACTOR, RearmReminder, RegisterActivity,
-    RegisterPrompt, RegisterTool, ReminderEvent, RestoreAlwaysAsk, RestoreApprovals, RestoreHidden,
-    Risk, SetCap, SetParent, SetPromoteAfter, Settle, ToolRegistry,
+    JobExit, JobId, JobKind, Jobs, ListPrompts, ListTools, Notice, REGISTRY_ACTOR, RearmReminder,
+    RegisterActivity, RegisterPrompt, RegisterTool, ReminderEvent, RestoreAlwaysAsk,
+    RestoreApprovals, RestoreHidden, Risk, SetCap, SetParent, SetPromoteAfter, Settle,
+    ToolRegistry,
 };
 use uuid::Uuid;
 
@@ -71,10 +71,10 @@ use crate::loop_::{
     AllowedPeerInput, AllowedUserInput, CancelPeerScope, CancelTurn, CatalogChanged, CompactNow,
     CompactionOverride, ContextBreakdownNow, ContextHistoryNow, ContextItemsNow, GetToolset,
     HarvestNow, IsRunning, PEER_INTAKE, PassiveNote, PeerInput, PromoteFence, QueuedInputs,
-    QuietInput, RedoTurn, ReleaseHeld, RemoveContextNow, ResetRuntimeNow, RestartTurn, ResumedTurn, Session,
-    SessionState, SetBudgetNow, SetCompactionOverride, SetMemoryNow, SetPendingEffort, SetTalking,
-    SetTitlePin, SetToolsetOverride, SuppressPeerInputs, SwitchModel, TrimTurn, UndoTurn,
-    UserInput, WithdrawInput, prompt_blocks, text_of, user_text_of,
+    QuietInput, RedoTurn, ReleaseHeld, RemoveContextNow, ResetRuntimeNow, RestartTurn, ResumedTurn,
+    Session, SessionState, SetBudgetNow, SetCompactionOverride, SetMemoryNow, SetPendingEffort,
+    SetTalking, SetTitlePin, SetToolsetOverride, SuppressPeerInputs, SwitchModel, TrimTurn,
+    UndoTurn, UserInput, WithdrawInput, prompt_blocks, text_of, user_text_of,
 };
 use crate::peers::{
     ArchiveFinishedSubagentsTool, DiscoverPeersTool, ListModelsTool, Nodes, PeerMessageTool,
@@ -103,13 +103,12 @@ use crate::{
     RefreshProviderModels, RefreshedModels, Regenerate, RemoveContext, RemoveProvider, RemoveSkill,
     RenameSession, ResetRuntime, ResolveModel, SearchRefresh, SearchSessionPage, SendInput,
     SessionActivity, SessionContextBreakdown, SessionContextView, SessionModel, SessionRead,
-    SessionSummary,
-    SetCompactStyle, SetCompaction, SetDeskFallback, SetDeskModel, SetDeskSuggestions, SetEffort,
-    SetEscalateModel, SetMaxSalvages, SetMaxToolRounds, SetModel, SetPeerChainLimit, SetStreamIdle,
-    SetSubagentModel, SetSubagentTimeout, SetTalk, SetTitleModel, SetToolset, SetVisionModel,
-    ShowPrompt, SideCall, SideCallable, SideReply, SkillBody, SkillMeta, Steer, TALK_COALESCE_MS,
-    TALK_PARK_CAP_MS, TalkLive, TrimAssistant, Undo, UseSkill, UserRenameSession, Withdraw,
-    cost::CallKind, effort_of,
+    SessionSummary, SetCompactStyle, SetCompaction, SetDeskFallback, SetDeskModel,
+    SetDeskSuggestions, SetEffort, SetEscalateModel, SetMaxSalvages, SetMaxToolRounds, SetModel,
+    SetPeerChainLimit, SetStreamIdle, SetSubagentModel, SetSubagentTimeout, SetTalk, SetTitleModel,
+    SetToolset, SetVisionModel, ShowPrompt, SideCall, SideCallable, SideReply, SkillBody,
+    SkillMeta, Steer, TALK_COALESCE_MS, TALK_PARK_CAP_MS, TalkLive, TrimAssistant, Undo, UseSkill,
+    UserRenameSession, Withdraw, cost::CallKind, effort_of,
 };
 #[cfg(not(target_os = "ios"))]
 use crate::{
@@ -158,11 +157,10 @@ mod resume;
 pub mod transfer; // 139 W2
 mod view; // 176 E1
 pub(crate) use view::observed_state; // 208: the graph's node state
-mod waits;
 pub mod keep_warm;
+mod waits;
 pub use keep_warm::{KeepWarmSweep, RegisterTaskWakeProbe, TaskWakeProbe};
 pub mod watchdog;
-pub use watchdog::{WatchdogRecovered, WatchdogSweep};
 #[cfg(not(target_os = "ios"))]
 pub use acp_resume::LastBootPass; // 146 D4
 pub use drain::{
@@ -175,41 +173,42 @@ pub use pause::{
 #[cfg(test)]
 pub(crate) use resume::RunResumeScan;
 pub use resume::{OpenTurn, ResumeTurn, TakeoverPending};
-pub use transfer::{DrainSession, SessionDrainReport}; // 139 C
+pub use transfer::{DrainSession, SessionDrainReport};
+pub use watchdog::{WatchdogRecovered, WatchdogSweep}; // 139 C
 // 109 W3: what a resumed human-wait / peer-wait call asks the supervisor for.
 pub(crate) use waits::{ResumeQuestion, ResumeWait, remaining};
 
 // Split by domain (pure move; each module holds its lines verbatim).
-mod turns;
-mod sessions;
-mod desks;
-mod children;
-mod delivery;
-mod peers;
-mod role_models;
-mod providers;
-mod compact;
 mod approvals;
+mod children;
+mod compact;
+mod delivery;
+mod desks;
 mod jobs;
-mod skill_ops;
+mod peers;
+mod providers;
+mod role_models;
 mod roster;
+mod sessions;
 mod settings;
+mod skill_ops;
 mod startup;
 mod streams;
+mod turns;
 
 // Every moved item stays reachable at `supervisor::<Name>` (glue only).
-pub(crate) use turns::*;
-pub use sessions::*;
-#[cfg(not(target_os = "ios"))]
-pub(crate) use desks::*;
 pub use children::*;
 pub use delivery::*;
+#[cfg(not(target_os = "ios"))]
+pub(crate) use desks::*;
+pub use jobs::*;
 pub use peers::*;
 pub use providers::*;
-pub use jobs::*;
-pub use roster::*;
-pub use startup::*;
 pub use role_models::{DeckInvokeSpend, QueryDeckInvokeSpend, local_day_bounds};
+pub use roster::*;
+pub use sessions::*;
+pub use startup::*;
+pub(crate) use turns::*;
 
 /// The supervisor actor. Look up with `ActorRef::<Agents>::lookup(AGENT_ACTOR)`.
 #[derive(kameo::Actor)]
@@ -869,7 +868,6 @@ const INTERIM_DIGEST_MAX_BYTES: usize = 2048;
 /// turn runs (10 minutes).
 const SUPPRESSED_IDLE_FLUSH_AFTER: Duration = Duration::from_secs(10 * 60);
 
-
 impl Drop for SuppressedCandidate {
     fn drop(&mut self) {
         if let Some(timer) = self.timer.take() {
@@ -1016,7 +1014,6 @@ struct OwnedChild {
     cancelled: bool,
 }
 
-
 /// `tell` (internal): a queued child's permit was acquired; run its first
 /// turn from the [`QueuedSpawn`] entry (gone = dropped meanwhile: the permit
 /// is released untouched).
@@ -1036,7 +1033,6 @@ const NOUNS: [&str; 8] = [
     "otter", "heron", "fox", "lynx", "finch", "hare", "wren", "elk",
 ];
 
-
 /// Root metadata and initial environment inputs applied inside `acp_session` BEFORE
 /// `inherit_approvals`, overlay materialization, and `AcpChild` spawn (joint review #4).
 #[cfg(not(target_os = "ios"))]
@@ -1048,7 +1044,6 @@ struct AcpInitialRoot {
     workspace: Option<String>,
     environments: Option<Vec<String>>,
 }
-
 
 /// The theuth MCP shim for an ACP child's `session/new.mcpServers` (75 §9):
 /// this binary as `--data-dir <dir> mcp --session <id>`, a stdio MCP server
@@ -1128,12 +1123,10 @@ impl LiveActor {
     }
 }
 
-
 /// `tell` (internal): the tool registry acknowledged [`RegisterActivity`];
 /// from here every invocation/job/command is admitted before it runs, so a
 /// zero-entry ledger is evidence (47 §4.2 rule 7). Never certified before.
 struct ActivityRegistered;
-
 
 fn wake_default() -> bool {
     true
@@ -1152,8 +1145,6 @@ mod harness_deliver_tests {
         assert!(m.wake);
     }
 }
-
-
 
 /// Per session, the job ids whose `JobEvent::Started` carried a [`CELL_JOB_PREFIX`] name:
 /// user-cell kernels, whose end or silence is never model input (`<job_result>`,
@@ -1211,10 +1202,6 @@ struct CellJobWatch {
     agents: kameo::actor::WeakActorRef<Agents>,
 }
 
-
-
-
-
 /// XML attribute escape.
 fn attr(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -1223,17 +1210,11 @@ fn attr(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-
-
 #[derive(Clone, Debug)]
 struct TrackedTerminal {
     terminal: crate::attach::AttachedTerminal,
     announced: bool,
 }
-
-
-
-
 
 /// 194: `agent.vision_effort`.
 const VISION_EFFORT: RoleEffortKey = ("agent", "vision_effort", |r| &mut r.vision);
@@ -1254,8 +1235,6 @@ fn resolved_effort_model(slot: &RwLock<Option<Resolved>>) -> Option<Resolved> {
     slot.read().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
-
-
 #[cfg(not(target_os = "ios"))]
 fn refused(why: impl Into<String>) -> PolishReply {
     PolishReply {
@@ -1263,14 +1242,6 @@ fn refused(why: impl Into<String>) -> PolishReply {
         ..PolishReply::default()
     }
 }
-
-
-
-
-
-
-
-
 
 /// 238 D9: a desk stream (`SessionKind::Stream`) shares its parent desk's
 /// subagent depth budget (`depth.saturating_sub(1)`).
@@ -1282,15 +1253,10 @@ pub(crate) fn effective_depth(depth: u8, kind: SessionKind) -> u8 {
     }
 }
 
-
 /// The first eight hex digits of a session id, as log lines name a tree.
 fn short_id(id: SessionId) -> String {
     id.to_string()[..8].to_owned()
 }
-
-
-
-
 
 /// A store refusal as the sender reads it; unknown and unauthorized are one answer.
 fn comm_err(e: anyhow::Error) -> String {
@@ -1308,7 +1274,6 @@ fn comm_err(e: anyhow::Error) -> String {
     }
 }
 
-
 /// 183 §6.3: what [`Agents::deliver_step`] leaves to do: nothing, or the network leg to the
 /// recipient's owner on another engine.
 enum Step {
@@ -1317,10 +1282,6 @@ enum Step {
     /// A retry of a `request_id` whose network leg is still in flight.
     InFlight(Uuid),
 }
-
-
-
-
 
 /// [`ListPeers`] after the policy walk: the directory rows and the contacts to list.
 struct PeerPlan {
@@ -1624,7 +1585,6 @@ impl PeerRead {
     }
 }
 
-
 /// 200 (D7): the I/O of one member listing, off the mailbox: this engine's own rows that
 /// pass the row half, the lineages the policy lacks, their job counts.
 struct FullAccessRead {
@@ -1633,7 +1593,6 @@ struct FullAccessRead {
     counts: HashMap<SessionId, (u16, u16)>,
     details: HashMap<SessionId, tools::SessionWaitingDetails>,
 }
-
 
 /// [`SessionActivity`] as a directory row shows it (62 §3.4): liveness
 /// detail without `Awaiting { from }` / `Approval { tool }` content. `Stored`
@@ -1744,13 +1703,10 @@ fn arrange(
     hidden
 }
 
-
 /// Short session id for a nameless peer row: the first 8 hex chars.
 fn short(id: SessionId) -> String {
     id.to_string().chars().take(8).collect()
 }
-
-
 
 /// 183 Z3-R2 (M4): the cap a child spawned now gets as its own: for a native child the
 /// stricter of what the spawner asked for and the spawner's ceiling at that moment (its own,
@@ -1784,8 +1740,6 @@ fn write_config_atomic(path: &Path, section: &str, key: &str, value: &str) -> st
     std::fs::rename(&tmp, path)
 }
 
-
-
 /// A session doing work of its own (62 §0.2): state `Running | Awaiting |
 /// Approval`, or owning a running job or PTY. The desktop's `active`.
 fn broadcast_active(a: &SessionActivity) -> bool {
@@ -1817,7 +1771,6 @@ fn running_roots(
         .collect()
 }
 
-
 /// First non-empty line of `text`, trimmed, cut to 80 chars with `…`.
 fn first_line(text: &str) -> String {
     let line = text
@@ -1833,7 +1786,6 @@ fn first_line(text: &str) -> String {
         line.to_owned()
     }
 }
-
 
 /// 137 §8.1 (D4): what an active endless session's next turn opens with
 /// besides system prompt and tools — its view blocks, no head, no carried
@@ -2017,11 +1969,6 @@ fn ext_of(mime: &str) -> Option<&'static str> {
     })
 }
 
-
-
-
-
-
 /// OpenCode Go's free-tier models (`*-free`) answer 403 to every client but
 /// OpenCode itself, key or not: they are left out of the picker and the count.
 fn go_free(provider: &str, id: &str) -> bool {
@@ -2070,7 +2017,6 @@ fn cursor_sibling<'a>(catalog: &'a Catalog, id: &str) -> Option<&'a models::Mode
     catalog.closest(&format!("cursor/{id}"))
 }
 
-
 /// Keep `models` as Cursor account `name`'s last listing; the ids it added and
 /// removed against the previous one, sorted.
 fn keep_cursor_listing(
@@ -2089,13 +2035,6 @@ fn keep_cursor_listing(
     )
 }
 
-
-
-
-
-
-
-
 /// 176 A1: how often idle ACP children are looked for.
 #[cfg(not(target_os = "ios"))]
 const PARK_EVERY: Duration = Duration::from_secs(60);
@@ -2111,13 +2050,9 @@ struct ParkRound(Vec<(SessionId, kameo::actor::ActorId, bool)>);
 /// on the built-in `google` row and listed by Refresh.
 const GOOGLE_ENDPOINT: &str = "https://generativelanguage.googleapis.com/v1beta/";
 
-
-
 use crate::{
     ApplyProviders, ExportProviders, ExportedProviders, ProviderSyncResult, ProviderSyncStatus,
 };
-
-
 
 impl ModelInfo {
     pub(crate) fn new(provider: &str, m: &models::Model) -> Self {
@@ -2339,7 +2274,6 @@ impl Auth {
     }
 }
 
-
 /// Read `[voice]`'s polish model/effort/enabled settings identically on every platform.
 fn voice_polish_config(rt: &Runtime) -> (Option<String>, Option<String>, bool) {
     #[cfg(not(target_os = "ios"))]
@@ -2487,8 +2421,6 @@ fn resolve_role_models(
     }
 }
 
-
-
 /// Rejects missing or non-regular files. There is no size cap: theuth keeps an
 /// attachment as the user gave it, an image over a provider's limit is
 /// downscaled when the request is built (`wire_images`), and audio or any
@@ -2550,7 +2482,6 @@ fn vision_candidate(
     }
     Ok(resolved)
 }
-
 
 /// The `agent:` section: absent = defaults; present but malformed (a
 /// wrongly typed `vision_model`, say) is an error, not a silent reset of
@@ -2638,10 +2569,6 @@ struct PrivateClosed {
     ok: bool,
     detail: Option<String>,
 }
-
-
-
-
 
 /// Fail closed before spawning any ACP/external harness child when environment restoration or
 /// guard configuration failed and marked `id` paused (232 R6 #3).
@@ -2846,6 +2773,4 @@ pub(crate) mod tests {
     include!("supervisor/tests_body.rs");
 }
 
-
 include!("supervisor/core/mod.rs");
-

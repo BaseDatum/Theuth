@@ -250,10 +250,7 @@ pub(crate) struct AgySessionGuard {
 #[cfg(not(target_os = "ios"))]
 impl Drop for AgySessionGuard {
     fn drop(&mut self) {
-        self.hub
-            .inner
-            .agy_sessions
-            .fetch_sub(1, Ordering::Relaxed);
+        self.hub.inner.agy_sessions.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -1427,15 +1424,14 @@ impl State {
                 continue;
             }
             let (status, message) = Self::status(row, now);
-            let source = row.source_override.as_deref().unwrap_or(match (
-                row.headers,
-                row.poll_every_ms.is_some(),
-            ) {
-                (true, true) => "headers + usage endpoint",
-                (true, false) => "response headers",
-                (false, true) => "usage endpoint",
-                (false, false) => "none",
-            });
+            let source = row.source_override.as_deref().unwrap_or(
+                match (row.headers, row.poll_every_ms.is_some()) {
+                    (true, true) => "headers + usage endpoint",
+                    (true, false) => "response headers",
+                    (false, true) => "usage endpoint",
+                    (false, false) => "none",
+                },
+            );
             providers.push(ProviderLimits {
                 id: id.clone(),
                 provider: row.provider.clone(),

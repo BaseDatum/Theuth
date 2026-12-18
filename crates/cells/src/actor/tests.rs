@@ -2057,7 +2057,9 @@ async fn dead_worker_channel_respawns_and_dispatches_queued_run() {
     }
     let cwd = format!("#| cwd: {}", dir.display());
     let text = format!("#| name: py-respawn\n{cwd}\nprint('dispatched')");
-    note::set_docs(Arc::new(Blocks([("py-respawn".to_owned(), text.clone())].into())));
+    note::set_docs(Arc::new(Blocks(
+        [("py-respawn".to_owned(), text.clone())].into(),
+    )));
     let doc = DocId("d-respawn".into());
     let scope = Scope::Doc(doc.clone());
     let cell = CellRef::Note {
@@ -2117,7 +2119,10 @@ async fn dead_worker_channel_respawns_and_dispatches_queued_run() {
         {
             break cur;
         }
-        assert!(Instant::now() < deadline, "run stayed queued on dead worker");
+        assert!(
+            Instant::now() < deadline,
+            "run stayed queued on dead worker"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     assert_eq!(done.state, RunState::Done);
@@ -2173,7 +2178,9 @@ async fn wedged_kernel_that_never_starts_does_not_stay_queued_forever() {
     cells.inner.state.lock().start_timeout = Some(Duration::from_millis(150));
     let cwd = format!("#| cwd: {}", dir.display());
     let text = format!("#| name: py-wedged\n{cwd}\nprint('after-reset')");
-    note::set_docs(Arc::new(Blocks([("py-wedged".to_owned(), text.clone())].into())));
+    note::set_docs(Arc::new(Blocks(
+        [("py-wedged".to_owned(), text.clone())].into(),
+    )));
     let doc = DocId("d-wedged".into());
     let scope = Scope::Doc(doc.clone());
     let cell = CellRef::Note {
@@ -2458,10 +2465,7 @@ async fn shell_kernel_initial_size_attach_resize_and_render_cols() {
         Some(PtyChunk::Reset { rows, cols, .. }) => assert_eq!((rows, cols), (25, 170)),
         other => panic!("expected Reset(25, 170), got {other:?}"),
     }
-    cells
-        .resize(RunId("r_sz3".into()), 26, 180)
-        .await
-        .unwrap();
+    cells.resize(RunId("r_sz3".into()), 26, 180).await.unwrap();
     cells
         .input(RunId("r_sz3".into()), b"\n".to_vec())
         .await
@@ -2472,10 +2476,7 @@ async fn shell_kernel_initial_size_attach_resize_and_render_cols() {
     assert!(out3.contains("26 180"), "expected 26 180, got {out3:?}");
 
     // Finished run resize is a benign no-op; unknown run returns NotFound.
-    cells
-        .resize(RunId("r_sz3".into()), 20, 100)
-        .await
-        .unwrap();
+    cells.resize(RunId("r_sz3".into()), 20, 100).await.unwrap();
     assert!(matches!(
         cells.resize(RunId("r_missing".into()), 20, 100).await,
         Err(CellsError::NotFound(_))

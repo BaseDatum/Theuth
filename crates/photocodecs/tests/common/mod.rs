@@ -12,25 +12,48 @@ struct Entry {
 }
 
 fn short(tag: u16, v: &[u16]) -> Entry {
-    Entry { tag, typ: 3, count: v.len() as u32, data: v.iter().flat_map(|x| x.to_le_bytes()).collect() }
+    Entry {
+        tag,
+        typ: 3,
+        count: v.len() as u32,
+        data: v.iter().flat_map(|x| x.to_le_bytes()).collect(),
+    }
 }
 fn long(tag: u16, v: &[u32]) -> Entry {
-    Entry { tag, typ: 4, count: v.len() as u32, data: v.iter().flat_map(|x| x.to_le_bytes()).collect() }
+    Entry {
+        tag,
+        typ: 4,
+        count: v.len() as u32,
+        data: v.iter().flat_map(|x| x.to_le_bytes()).collect(),
+    }
 }
 fn byte(tag: u16, v: &[u8]) -> Entry {
-    Entry { tag, typ: 1, count: v.len() as u32, data: v.to_vec() }
+    Entry {
+        tag,
+        typ: 1,
+        count: v.len() as u32,
+        data: v.to_vec(),
+    }
 }
 fn ascii(tag: u16, s: &str) -> Entry {
     let mut d = s.as_bytes().to_vec();
     d.push(0);
-    Entry { tag, typ: 2, count: d.len() as u32, data: d }
+    Entry {
+        tag,
+        typ: 2,
+        count: d.len() as u32,
+        data: d,
+    }
 }
 fn rational(tag: u16, typ: u16, v: &[(i32, i32)]) -> Entry {
     Entry {
         tag,
         typ,
         count: v.len() as u32,
-        data: v.iter().flat_map(|(n, d)| n.to_le_bytes().into_iter().chain(d.to_le_bytes())).collect(),
+        data: v
+            .iter()
+            .flat_map(|(n, d)| n.to_le_bytes().into_iter().chain(d.to_le_bytes()))
+            .collect(),
     }
 }
 
@@ -41,7 +64,9 @@ struct Tiff {
 
 impl Tiff {
     fn new() -> Self {
-        Self { buf: b"II*\0\0\0\0\0".to_vec() }
+        Self {
+            buf: b"II*\0\0\0\0\0".to_vec(),
+        }
     }
     fn append(&mut self, bytes: &[u8]) -> u32 {
         if self.buf.len() % 2 == 1 {
@@ -57,13 +82,18 @@ impl Tiff {
         // Out-of-line values first.
         let mut offs = Vec::new();
         for e in &entries {
-            offs.push(if e.data.len() > 4 { Some(self.append(&e.data)) } else { None });
+            offs.push(if e.data.len() > 4 {
+                Some(self.append(&e.data))
+            } else {
+                None
+            });
         }
         if self.buf.len() % 2 == 1 {
             self.buf.push(0);
         }
         let at = self.buf.len() as u32;
-        self.buf.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        self.buf
+            .extend_from_slice(&(entries.len() as u16).to_le_bytes());
         for (e, off) in entries.iter().zip(offs) {
             self.buf.extend_from_slice(&e.tag.to_le_bytes());
             self.buf.extend_from_slice(&e.typ.to_le_bytes());
@@ -93,10 +123,17 @@ pub fn scene(x: u32, y: u32, w: u32, h: u32) -> [f32; 3] {
 pub fn scene_jpeg(w: u32, h: u32) -> Vec<u8> {
     let img = image::RgbImage::from_fn(w, h, |x, y| {
         let c = scene(x, y, w, h);
-        image::Rgb([(c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8])
+        image::Rgb([
+            (c[0] * 255.0) as u8,
+            (c[1] * 255.0) as u8,
+            (c[2] * 255.0) as u8,
+        ])
     });
     let mut out = Vec::new();
-    img.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)).unwrap();
+    img.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
+        &mut out, 90,
+    ))
+    .unwrap();
     out
 }
 
@@ -146,7 +183,21 @@ pub fn dng(rw: u32, rh: u32, preview: Option<(u32, u32)>, orientation: u16) -> V
             byte(0xC613, &[1, 1, 0, 0]),
             ascii(0xC614, "Theuth Synthetic DNG"),
             // ColorMatrix1 = identity (XYZ→camera), illuminant D65, as-shot neutral = 1,1,1.
-            rational(0xC621, 10, &[(1, 1), (0, 1), (0, 1), (0, 1), (1, 1), (0, 1), (0, 1), (0, 1), (1, 1)]),
+            rational(
+                0xC621,
+                10,
+                &[
+                    (1, 1),
+                    (0, 1),
+                    (0, 1),
+                    (0, 1),
+                    (1, 1),
+                    (0, 1),
+                    (0, 1),
+                    (0, 1),
+                    (1, 1),
+                ],
+            ),
             short(0xC65A, &[21]),
             rational(0xC628, 5, &[(1, 1), (1, 1), (1, 1)]),
         ]);

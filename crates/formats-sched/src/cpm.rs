@@ -36,10 +36,16 @@ pub struct Cpm {
 
 impl Cpm {
     pub fn tf(&self, i: usize) -> Option<f64> {
-        self.nodes.get(i).and_then(|n| n.as_ref()).and_then(|n| n.tf)
+        self.nodes
+            .get(i)
+            .and_then(|n| n.as_ref())
+            .and_then(|n| n.tf)
     }
     pub fn is_critical(&self, i: usize) -> bool {
-        self.nodes.get(i).and_then(|n| n.as_ref()).is_some_and(|n| n.critical)
+        self.nodes
+            .get(i)
+            .and_then(|n| n.as_ref())
+            .is_some_and(|n| n.critical)
     }
 }
 
@@ -50,9 +56,17 @@ pub fn run(s: &Schedule) -> Cpm {
     let wi = WorkIndex::new(&cal, lo, hi);
     let n = s.activities.len();
     let idx = s.activity_index();
-    let mut out = Cpm { nodes: vec![None; n], calendar: cal.name.clone(), ..Default::default() };
+    let mut out = Cpm {
+        nodes: vec![None; n],
+        calendar: cal.name.clone(),
+        ..Default::default()
+    };
 
-    let in_net: Vec<bool> = s.activities.iter().map(|a| matches!(a.kind, Kind::Task | Kind::Milestone)).collect();
+    let in_net: Vec<bool> = s
+        .activities
+        .iter()
+        .map(|a| matches!(a.kind, Kind::Task | Kind::Milestone))
+        .collect();
     out.excluded = (0..n).filter(|&i| !in_net[i]).collect();
 
     // Adjacency (only relations between network activities).
@@ -83,13 +97,16 @@ pub fn run(s: &Schedule) -> Cpm {
         }
     }
     let ordered: HashSet<usize> = order.iter().copied().collect();
-    out.cycles = (0..n).filter(|&i| in_net[i] && !ordered.contains(&i)).collect();
+    out.cycles = (0..n)
+        .filter(|&i| in_net[i] && !ordered.contains(&i))
+        .collect();
 
-    let data_date = s
-        .project
-        .status_date
-        .or(s.project.start)
-        .or_else(|| s.activities.iter().filter_map(|a| a.actual_start.or(a.start)).min());
+    let data_date = s.project.status_date.or(s.project.start).or_else(|| {
+        s.activities
+            .iter()
+            .filter_map(|a| a.actual_start.or(a.start))
+            .min()
+    });
     out.data_date = data_date.map(|d| d.date());
     let dd = data_date.map(|d| wi.start_idx(d)).unwrap_or(0.0);
 
@@ -97,7 +114,11 @@ pub fn run(s: &Schedule) -> Cpm {
         .activities
         .iter()
         .map(|a| {
-            let full = if a.kind == Kind::Milestone { 0.0 } else { a.duration.max(0.0) };
+            let full = if a.kind == Kind::Milestone {
+                0.0
+            } else {
+                a.duration.max(0.0)
+            };
             match a.status() {
                 "complete" => full,
                 "in_progress" => a.remaining.unwrap_or(full * (1.0 - a.pct / 100.0)).max(0.0),
@@ -113,8 +134,16 @@ pub fn run(s: &Schedule) -> Cpm {
         let d = dur[i];
         match a.status() {
             "complete" => {
-                let st = a.actual_start.or(a.start).map(|x| wi.start_idx(x)).unwrap_or(dd);
-                let fi = a.actual_finish.or(a.finish).map(|x| wi.finish_idx(x)).unwrap_or(st + d);
+                let st = a
+                    .actual_start
+                    .or(a.start)
+                    .map(|x| wi.start_idx(x))
+                    .unwrap_or(dd);
+                let fi = a
+                    .actual_finish
+                    .or(a.finish)
+                    .map(|x| wi.finish_idx(x))
+                    .unwrap_or(st + d);
                 es[i] = st;
                 ef[i] = fi.max(st);
                 continue;
@@ -141,7 +170,11 @@ pub fn run(s: &Schedule) -> Cpm {
                 }
                 if a.status() == "in_progress" {
                     // Remaining work starts at the data date or later; the started portion is history.
-                    let act = a.actual_start.or(a.start).map(|x| wi.start_idx(x)).unwrap_or(dd);
+                    let act = a
+                        .actual_start
+                        .or(a.start)
+                        .map(|x| wi.start_idx(x))
+                        .unwrap_or(dd);
                     es[i] = act;
                     ef[i] = start.max(dd) + d;
                 } else {
@@ -151,7 +184,10 @@ pub fn run(s: &Schedule) -> Cpm {
             }
         }
     }
-    let pf = order.iter().map(|&i| ef[i]).fold(f64::NEG_INFINITY, f64::max);
+    let pf = order
+        .iter()
+        .map(|&i| ef[i])
+        .fold(f64::NEG_INFINITY, f64::max);
     if order.is_empty() {
         return out;
     }
@@ -209,9 +245,17 @@ pub fn run(s: &Schedule) -> Cpm {
             ff: ff.map(round2),
             critical,
             early_start: Some(wi.date_at_start(es[i])),
-            early_finish: Some(if ms { wi.date_at_start(ef[i]) } else { wi.date_at_finish(ef[i]) }),
+            early_finish: Some(if ms {
+                wi.date_at_start(ef[i])
+            } else {
+                wi.date_at_finish(ef[i])
+            }),
             late_start: Some(wi.date_at_start(ls[i])),
-            late_finish: Some(if ms { wi.date_at_start(lf[i]) } else { wi.date_at_finish(lf[i]) }),
+            late_finish: Some(if ms {
+                wi.date_at_start(lf[i])
+            } else {
+                wi.date_at_finish(lf[i])
+            }),
         });
         if critical {
             out.critical.push(i);
@@ -221,7 +265,11 @@ pub fn run(s: &Schedule) -> Cpm {
 
     // Longest path: walk back from the activities that finish last through driving predecessors.
     let mut lp: HashSet<usize> = HashSet::new();
-    let mut stack: Vec<usize> = order.iter().copied().filter(|&i| (ef[i] - pf).abs() <= EPS).collect();
+    let mut stack: Vec<usize> = order
+        .iter()
+        .copied()
+        .filter(|&i| (ef[i] - pf).abs() <= EPS)
+        .collect();
     while let Some(i) = stack.pop() {
         if !lp.insert(i) {
             continue;
@@ -241,7 +289,8 @@ pub fn run(s: &Schedule) -> Cpm {
     let mut lpv: Vec<usize> = lp.into_iter().collect();
     lpv.sort_by(|a, b| es[*a].total_cmp(&es[*b]).then(ef[*a].total_cmp(&ef[*b])));
     out.longest_path = lpv;
-    out.critical.sort_by(|a, b| es[*a].total_cmp(&es[*b]).then(ef[*a].total_cmp(&ef[*b])));
+    out.critical
+        .sort_by(|a, b| es[*a].total_cmp(&es[*b]).then(ef[*a].total_cmp(&ef[*b])));
     out.crosscheck = crosscheck(s, &out, 1.0);
     out
 }
@@ -286,19 +335,31 @@ pub fn crosscheck(s: &Schedule, c: &Cpm, tol_days: f64) -> Value {
 }
 
 fn ids(s: &Schedule, v: &[usize], cap: usize) -> Value {
-    Value::Array(v.iter().take(cap).map(|&i| Value::String(label(s, i))).collect())
+    Value::Array(
+        v.iter()
+            .take(cap)
+            .map(|&i| Value::String(label(s, i)))
+            .collect(),
+    )
 }
 
 pub fn label(s: &Schedule, i: usize) -> String {
     let a = &s.activities[i];
-    if a.code.is_empty() { a.uid.clone() } else { a.code.clone() }
+    if a.code.is_empty() {
+        a.uid.clone()
+    } else {
+        a.code.clone()
+    }
 }
 
 /// DCMA-14 style checks. Each check: count, the population it was measured on, percentage, threshold, pass, ids.
 pub fn quality(s: &Schedule, c: &Cpm, high_float_days: f64, high_duration_days: f64) -> Value {
     let idx = s.activity_index();
     let incomplete: Vec<usize> = (0..s.activities.len())
-        .filter(|&i| matches!(s.activities[i].kind, Kind::Task | Kind::Milestone) && s.activities[i].status() != "complete")
+        .filter(|&i| {
+            matches!(s.activities[i].kind, Kind::Task | Kind::Milestone)
+                && s.activities[i].status() != "complete"
+        })
         .collect();
     let pop = incomplete.len().max(1) as f64;
     let mut has_pred: HashSet<usize> = HashSet::new();
@@ -309,8 +370,16 @@ pub fn quality(s: &Schedule, c: &Cpm, high_float_days: f64, high_duration_days: 
             has_pred.insert(q);
         }
     }
-    let no_pred: Vec<usize> = incomplete.iter().copied().filter(|i| !has_pred.contains(i)).collect();
-    let no_succ: Vec<usize> = incomplete.iter().copied().filter(|i| !has_succ.contains(i)).collect();
+    let no_pred: Vec<usize> = incomplete
+        .iter()
+        .copied()
+        .filter(|i| !has_pred.contains(i))
+        .collect();
+    let no_succ: Vec<usize> = incomplete
+        .iter()
+        .copied()
+        .filter(|i| !has_succ.contains(i))
+        .collect();
     let mut missing: Vec<usize> = no_pred.iter().chain(no_succ.iter()).copied().collect();
     missing.sort_unstable();
     missing.dedup();
@@ -318,7 +387,10 @@ pub fn quality(s: &Schedule, c: &Cpm, high_float_days: f64, high_duration_days: 
     let rel_pop: Vec<&crate::model::Relation> = s
         .relations
         .iter()
-        .filter(|r| idx.get(r.succ.as_str()).is_some_and(|q| inc.contains(q)) || idx.get(r.pred.as_str()).is_some_and(|q| inc.contains(q)))
+        .filter(|r| {
+            idx.get(r.succ.as_str()).is_some_and(|q| inc.contains(q))
+                || idx.get(r.pred.as_str()).is_some_and(|q| inc.contains(q))
+        })
         .collect();
     let rp = rel_pop.len().max(1) as f64;
     let rel_ids = |f: &dyn Fn(&crate::model::Relation) -> bool| -> (usize, Value) {
@@ -326,8 +398,14 @@ pub fn quality(s: &Schedule, c: &Cpm, high_float_days: f64, high_duration_days: 
             .iter()
             .filter(|r| f(r))
             .map(|r| {
-                let p = idx.get(r.pred.as_str()).map(|&i| label(s, i)).unwrap_or(r.pred.clone());
-                let q = idx.get(r.succ.as_str()).map(|&i| label(s, i)).unwrap_or(r.succ.clone());
+                let p = idx
+                    .get(r.pred.as_str())
+                    .map(|&i| label(s, i))
+                    .unwrap_or(r.pred.clone());
+                let q = idx
+                    .get(r.succ.as_str())
+                    .map(|&i| label(s, i))
+                    .unwrap_or(r.succ.clone());
                 Value::String(format!("{p}->{q} {}{:+}d", r.kind.label(), round2(r.lag)))
             })
             .collect();
@@ -342,20 +420,32 @@ pub fn quality(s: &Schedule, c: &Cpm, high_float_days: f64, high_duration_days: 
         .copied()
         .filter(|&i| s.activities[i].constraint.is_some_and(|(k, _)| k.is_hard()))
         .collect();
-    let high_float: Vec<usize> = incomplete.iter().copied().filter(|&i| c.tf(i).is_some_and(|t| t > high_float_days)).collect();
-    let neg_float: Vec<usize> = incomplete.iter().copied().filter(|&i| c.tf(i).is_some_and(|t| t < -EPS)).collect();
+    let high_float: Vec<usize> = incomplete
+        .iter()
+        .copied()
+        .filter(|&i| c.tf(i).is_some_and(|t| t > high_float_days))
+        .collect();
+    let neg_float: Vec<usize> = incomplete
+        .iter()
+        .copied()
+        .filter(|&i| c.tf(i).is_some_and(|t| t < -EPS))
+        .collect();
     let high_dur: Vec<usize> = incomplete
         .iter()
         .copied()
-        .filter(|&i| s.activities[i].kind == Kind::Task && s.activities[i].duration > high_duration_days)
+        .filter(|&i| {
+            s.activities[i].kind == Kind::Task && s.activities[i].duration > high_duration_days
+        })
         .collect();
     let dd = c.data_date;
     let invalid: Vec<usize> = (0..s.activities.len())
         .filter(|&i| {
             let a = &s.activities[i];
             let Some(dd) = dd else { return false };
-            let future_actual = a.actual_start.is_some_and(|d| d.date() > dd) || a.actual_finish.is_some_and(|d| d.date() > dd);
-            let past_forecast = a.status() == "not_started" && a.start.is_some_and(|d| d.date() < dd);
+            let future_actual = a.actual_start.is_some_and(|d| d.date() > dd)
+                || a.actual_finish.is_some_and(|d| d.date() > dd);
+            let past_forecast =
+                a.status() == "not_started" && a.start.is_some_and(|d| d.date() < dd);
             future_actual || past_forecast
         })
         .collect();
@@ -365,22 +455,43 @@ pub fn quality(s: &Schedule, c: &Cpm, high_float_days: f64, high_duration_days: 
         incomplete
             .iter()
             .copied()
-            .filter(|&i| s.activities[i].kind == Kind::Task && s.activities[i].duration > 0.0 && !assigned.contains(s.activities[i].uid.as_str()))
+            .filter(|&i| {
+                s.activities[i].kind == Kind::Task
+                    && s.activities[i].duration > 0.0
+                    && !assigned.contains(s.activities[i].uid.as_str())
+            })
             .collect()
     } else {
         Vec::new()
     };
     let due: Vec<usize> = (0..s.activities.len())
-        .filter(|&i| s.activities[i].baseline_finish.zip(dd).is_some_and(|(b, d)| b.date() <= d))
+        .filter(|&i| {
+            s.activities[i]
+                .baseline_finish
+                .zip(dd)
+                .is_some_and(|(b, d)| b.date() <= d)
+        })
         .collect();
-    let missed: Vec<usize> = due.iter().copied().filter(|&i| s.activities[i].status() != "complete").collect();
-    let done_count = s.activities.iter().filter(|a| a.status() == "complete").count();
+    let missed: Vec<usize> = due
+        .iter()
+        .copied()
+        .filter(|&i| s.activities[i].status() != "complete")
+        .collect();
+    let done_count = s
+        .activities
+        .iter()
+        .filter(|a| a.status() == "complete")
+        .count();
 
     let check = |name: &str, n: usize, base: f64, thresh: f64, ids: Value, desc: &str| {
         let pct = round2(100.0 * n as f64 / base);
         json!({"check": name, "count": n, "percent": pct, "threshold_percent": thresh, "pass": pct <= thresh, "ids": ids, "description": desc})
     };
-    let bei = if due.is_empty() { Value::Null } else { json!(round2(done_count as f64 / due.len() as f64)) };
+    let bei = if due.is_empty() {
+        Value::Null
+    } else {
+        json!(round2(done_count as f64 / due.len() as f64))
+    };
     json!({
         "population_incomplete_activities": incomplete.len(),
         "population_relationships": rel_pop.len(),
@@ -415,10 +526,14 @@ pub fn trace(s: &Schedule, start: usize, dir: &str, levels: usize) -> Vec<(usize
     let mut adj: HashMap<&str, Vec<(&str, &'static str, &crate::model::Relation)>> = HashMap::new();
     for r in &s.relations {
         if dir == "predecessors" || dir == "both" {
-            adj.entry(r.succ.as_str()).or_default().push((r.pred.as_str(), "predecessor", r));
+            adj.entry(r.succ.as_str())
+                .or_default()
+                .push((r.pred.as_str(), "predecessor", r));
         }
         if dir == "successors" || dir == "both" {
-            adj.entry(r.pred.as_str()).or_default().push((r.succ.as_str(), "successor", r));
+            adj.entry(r.pred.as_str())
+                .or_default()
+                .push((r.succ.as_str(), "successor", r));
         }
     }
     let mut seen: HashSet<usize> = HashSet::new();
@@ -428,11 +543,19 @@ pub fn trace(s: &Schedule, start: usize, dir: &str, levels: usize) -> Vec<(usize
     for level in 1..=levels {
         let mut next = Vec::new();
         for &i in &frontier {
-            for &(other, side, r) in adj.get(s.activities[i].uid.as_str()).map(|v| v.as_slice()).unwrap_or(&[]) {
+            for &(other, side, r) in adj
+                .get(s.activities[i].uid.as_str())
+                .map(|v| v.as_slice())
+                .unwrap_or(&[])
+            {
                 if let Some(&j) = idx.get(other)
                     && seen.insert(j)
                 {
-                    out.push((j, level, format!("{side} {}{:+}d", r.kind.label(), round2(r.lag))));
+                    out.push((
+                        j,
+                        level,
+                        format!("{side} {}{:+}d", r.kind.label(), round2(r.lag)),
+                    ));
                     next.push(j);
                 }
             }

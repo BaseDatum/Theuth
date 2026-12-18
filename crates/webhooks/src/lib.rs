@@ -31,7 +31,9 @@ use kameo::actor::Spawn as _;
 use kameo::message::{Context, Message};
 
 pub use attention::{ApprovalCard, SharedInbox};
-pub use endpoint::{Endpoint, EndpointFile, FieldSource, HmacAlgo, HmacConfig, HmacEncoding, Scheme};
+pub use endpoint::{
+    Endpoint, EndpointFile, FieldSource, HmacAlgo, HmacConfig, HmacEncoding, Scheme,
+};
 pub use grants::{GRANTS_KEY_NAME, Grant};
 pub use handler::{RateLimitConfig, RespBody, WebhookHandler};
 pub use press::HumanPress;
@@ -77,11 +79,7 @@ impl WebhooksActor {
 impl Message<GetService> for WebhooksActor {
     type Reply = ServiceHandle;
 
-    async fn handle(
-        &mut self,
-        _: GetService,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, _: GetService, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         ServiceHandle(self.service.clone())
     }
 }

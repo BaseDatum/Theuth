@@ -503,7 +503,10 @@ mod tests {
             mldsa_pub: None,
             v3_confirmed_ms: None,
         };
-        store.apply(&Op::PutDevice(Box::new(row.clone()))).await.unwrap();
+        store
+            .apply(&Op::PutDevice(Box::new(row.clone())))
+            .await
+            .unwrap();
         assert_eq!(store.devices().await.unwrap(), std::slice::from_ref(&row));
         store
             .apply(&Op::Rename {
@@ -570,7 +573,10 @@ mod tests {
             mldsa_pub: None,
             v3_confirmed_ms: None,
         };
-        store.apply(&Op::PutDevice(Box::new(row.clone()))).await.unwrap();
+        store
+            .apply(&Op::PutDevice(Box::new(row.clone())))
+            .await
+            .unwrap();
 
         let reg = PushReg {
             family: 1,
@@ -753,7 +759,10 @@ mod tests {
             mldsa_pub: None,
             v3_confirmed_ms: None,
         };
-        store.apply(&Op::PutDevice(Box::new(row.clone()))).await.unwrap();
+        store
+            .apply(&Op::PutDevice(Box::new(row.clone())))
+            .await
+            .unwrap();
 
         let wreg = WidgetPushReg {
             token: "ab".repeat(64),

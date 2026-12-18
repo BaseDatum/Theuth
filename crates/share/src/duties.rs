@@ -117,7 +117,9 @@ impl DialedEdges {
         };
         match control.hello(&hello).await {
             Ok(_) => Ok(Ok(control)),
-            Err(EdgeError::Http { body, .. }) if body.code == ErrorCode::MeshRekeyed && body.to.is_some() => {
+            Err(EdgeError::Http { body, .. })
+                if body.code == ErrorCode::MeshRekeyed && body.to.is_some() =>
+            {
                 Ok(Err(body.to.expect("checked")))
             }
             Err(err) => Err(err.into()),
@@ -220,10 +222,17 @@ pub async fn run(store: Store, data_dir: std::path::PathBuf, dialer: Arc<dyn Edg
                 },
             },
         };
-        let (Some(net), Some(engine)) = (mesh::net(), mesh::self_id()) else { continue };
-        let (Some(vault), Ok(engine)) = (net.vault(), engine.parse::<PublicKey>()) else { continue };
+        let (Some(net), Some(engine)) = (mesh::net(), mesh::self_id()) else {
+            continue;
+        };
+        let (Some(vault), Ok(engine)) = (net.vault(), engine.parse::<PublicKey>()) else {
+            continue;
+        };
         let keys = VaultMeshKeys(vault);
-        let edges = DialedEdges { dialer: dialer.clone(), engine };
+        let edges = DialedEdges {
+            dialer: dialer.clone(),
+            engine,
+        };
         let rk = Rekeyer {
             store: &store,
             stash: &stash,
@@ -239,7 +248,12 @@ pub async fn run(store: Store, data_dir: std::path::PathBuf, dialer: Arc<dyn Edg
     }
 }
 
-async fn tick_once(rk: &Rekeyer<'_>, removed_now: Vec<String>, was_holder: &mut bool, now: u64) -> anyhow::Result<()> {
+async fn tick_once(
+    rk: &Rekeyer<'_>,
+    removed_now: Vec<String>,
+    was_holder: &mut bool,
+    now: u64,
+) -> anyhow::Result<()> {
     let holder = mesh::share::is_lease_holder().await;
     let gained = holder && !*was_holder;
     *was_holder = holder;
@@ -278,8 +292,13 @@ mod tests {
         let [a, b, other] = [1u8, 2, 3].map(|n| SecretKey::from_bytes(&[n; 32]).public());
         let answer = |revoked: Vec<PublicKey>| share_proto::RevokeResult { revoked };
         revoke_covers(&[a, b], &answer(vec![other, b, a])).unwrap();
-        let err = revoke_covers(&[a, b], &answer(vec![a, other])).unwrap_err().to_string();
-        assert!(err.contains(&b.to_string()) && err.contains("1 of the 2"), "{err}");
+        let err = revoke_covers(&[a, b], &answer(vec![a, other]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(&b.to_string()) && err.contains("1 of the 2"),
+            "{err}"
+        );
         assert!(revoke_covers(&[a], &answer(vec![])).is_err());
     }
 }

@@ -471,12 +471,23 @@ mod tests {
     fn routes_put_published_ms_and_old_json() {
         let old: RoutesPut = serde_json::from_str(r#"{"hosts":["a.sky.tun.zip"]}"#).unwrap();
         assert!(old.published_ms.is_empty());
-        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"hosts":["a.sky.tun.zip"]}"#);
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"hosts":["a.sky.tun.zip"]}"#
+        );
         assert!(old.stopped_hosts(u64::MAX).is_empty());
 
         let r = RoutesPut {
-            hosts: vec!["a.sky.tun.zip".into(), "b.sky.tun.zip".into(), "c.sky.tun.zip".into()],
-            published_ms: [("a.sky.tun.zip".to_owned(), 100), ("b.sky.tun.zip".to_owned(), 200)].into(),
+            hosts: vec![
+                "a.sky.tun.zip".into(),
+                "b.sky.tun.zip".into(),
+                "c.sky.tun.zip".into(),
+            ],
+            published_ms: [
+                ("a.sky.tun.zip".to_owned(), 100),
+                ("b.sky.tun.zip".to_owned(), 200),
+            ]
+            .into(),
         };
         let j = serde_json::to_string(&r).unwrap();
         assert_eq!(serde_json::from_str::<RoutesPut>(&j).unwrap(), r);
@@ -519,7 +530,13 @@ mod tests {
         assert_eq!((w.limits.tunnel_mbit, w.limits.throttle_mbit), (50, 2));
         assert_eq!(w.limits.interstitial, InterstitialRule::Required);
         let n = &w.names[0];
-        assert_eq!(n.queue, Some(QueuePos { position: 2, eta_s: 60 }));
+        assert_eq!(
+            n.queue,
+            Some(QueuePos {
+                position: 2,
+                eta_s: 60
+            })
+        );
         assert_eq!((n.transfer_to, n.transfer_until_ms), (None, None));
 
         let mut w2 = w.clone();
@@ -539,7 +556,13 @@ mod tests {
         let q: CsrQuery = serde_json::from_str(r#"{"rotate":true}"#).unwrap();
         assert!(q.rotate && !q.compromised);
         assert_eq!(
-            crate::paths::name_csr_query("sky", &CsrQuery { rotate: true, compromised: true }),
+            crate::paths::name_csr_query(
+                "sky",
+                &CsrQuery {
+                    rotate: true,
+                    compromised: true
+                }
+            ),
             "/v1/names/sky/csr?rotate=true&compromised=true"
         );
         assert_eq!(

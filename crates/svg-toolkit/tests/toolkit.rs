@@ -660,7 +660,9 @@ async fn image_edit_pipeline_composite_grid_palette_and_formats() {
     assert!(pal.len() >= 2, "expected red + blue in palette: {pal:?}");
 
     // Corner pixel (0, 0) should be transparent after background removal + transparent pad.
-    let edited = image::open(st["path"].as_str().unwrap()).unwrap().to_rgba8();
+    let edited = image::open(st["path"].as_str().unwrap())
+        .unwrap()
+        .to_rgba8();
     assert_eq!(edited.get_pixel(0, 0)[3], 0);
 
     // Format conversions: JPEG, WebP, ICO.

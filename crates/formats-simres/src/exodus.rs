@@ -27,9 +27,18 @@ pub fn exo_shape(etype: &str, npe: usize, dim: usize) -> Shape {
         Shape::Tri
     } else if t.starts_with("QUAD") || t.starts_with("SHELL") {
         Shape::Quad
-    } else if t.starts_with("BAR") || t.starts_with("BEAM") || t.starts_with("TRUSS") || t.starts_with("EDGE") || t.starts_with("ROD") {
+    } else if t.starts_with("BAR")
+        || t.starts_with("BEAM")
+        || t.starts_with("TRUSS")
+        || t.starts_with("EDGE")
+        || t.starts_with("ROD")
+    {
         Shape::Line
-    } else if t.starts_with("SPHERE") || t.starts_with("CIRCLE") || t.starts_with("POINT") || t == "NODE" {
+    } else if t.starts_with("SPHERE")
+        || t.starts_with("CIRCLE")
+        || t.starts_with("POINT")
+        || t == "NODE"
+    {
         Shape::Vertex
     } else if t.starts_with("NSIDED") {
         Shape::Polygon
@@ -51,10 +60,29 @@ pub fn exo_shape(etype: &str, npe: usize, dim: usize) -> Shape {
 /// Exodus side numbering → local corner indices of the side.
 fn side_nodes(shape: Shape, side: usize) -> Option<&'static [usize]> {
     let s: &[&[usize]] = match shape {
-        Shape::Hex => &[&[0, 1, 5, 4], &[1, 2, 6, 5], &[2, 3, 7, 6], &[0, 4, 7, 3], &[0, 3, 2, 1], &[4, 5, 6, 7]],
+        Shape::Hex => &[
+            &[0, 1, 5, 4],
+            &[1, 2, 6, 5],
+            &[2, 3, 7, 6],
+            &[0, 4, 7, 3],
+            &[0, 3, 2, 1],
+            &[4, 5, 6, 7],
+        ],
         Shape::Tet => &[&[0, 1, 3], &[1, 2, 3], &[0, 3, 2], &[0, 2, 1]],
-        Shape::Wedge => &[&[0, 1, 4, 3], &[1, 2, 5, 4], &[0, 3, 5, 2], &[0, 2, 1], &[3, 4, 5]],
-        Shape::Pyramid => &[&[0, 1, 4], &[1, 2, 4], &[2, 3, 4], &[3, 0, 4], &[0, 3, 2, 1]],
+        Shape::Wedge => &[
+            &[0, 1, 4, 3],
+            &[1, 2, 5, 4],
+            &[0, 3, 5, 2],
+            &[0, 2, 1],
+            &[3, 4, 5],
+        ],
+        Shape::Pyramid => &[
+            &[0, 1, 4],
+            &[1, 2, 4],
+            &[2, 3, 4],
+            &[3, 0, 4],
+            &[0, 3, 2, 1],
+        ],
         Shape::Quad => &[&[0, 1], &[1, 2], &[2, 3], &[3, 0]],
         Shape::Tri => &[&[0, 1], &[1, 2], &[2, 0]],
         _ => return None,
@@ -83,16 +111,26 @@ fn has_var(f: &NcFile, name: &str) -> bool {
 
 fn names(f: &NcFile, var: &str) -> Vec<String> {
     f.read_variable_as_strings(var)
-        .map(|v| v.into_iter().map(|s| s.trim_end_matches('\0').trim().to_string()).collect())
+        .map(|v| {
+            v.into_iter()
+                .map(|s| s.trim_end_matches('\0').trim().to_string())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
 fn ints(f: &NcFile, var: &str) -> Vec<i64> {
-    f.read_variable_as_f64(var).map(|a| a.iter().map(|&x| x as i64).collect()).unwrap_or_default()
+    f.read_variable_as_f64(var)
+        .map(|a| a.iter().map(|&x| x as i64).collect())
+        .unwrap_or_default()
 }
 
 fn f64s(f: &NcFile, var: &str) -> Result<Vec<f64>, FmtError> {
-    Ok(f.read_variable_as_f64(var).map_err(perr)?.iter().copied().collect())
+    Ok(f.read_variable_as_f64(var)
+        .map_err(perr)?
+        .iter()
+        .copied()
+        .collect())
 }
 
 fn attr_text(a: &NcAttrValue) -> Value {
@@ -114,7 +152,11 @@ fn attr_text(a: &NcAttrValue) -> Value {
 fn slice_step(step: usize, ndim: usize) -> NcSliceInfo {
     let mut sel = vec![NcSliceInfoElem::Index(step as u64)];
     for _ in 1..ndim {
-        sel.push(NcSliceInfoElem::Slice { start: 0, end: u64::MAX, step: 1 });
+        sel.push(NcSliceInfoElem::Slice {
+            start: 0,
+            end: u64::MAX,
+            step: 1,
+        });
     }
     NcSliceInfo { selections: sel }
 }
@@ -131,13 +173,22 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
     let dim = dim_size(&f, "num_dim").max(1);
     let nnodes = dim_size(&f, "num_nodes");
     if !has_var(&f, "coordx") && !has_var(&f, "coord") && nnodes > 0 {
-        return Err(FmtError::Parse("not an Exodus II file: netCDF without coordx/coord".into()));
+        return Err(FmtError::Parse(
+            "not an Exodus II file: netCDF without coordx/coord".into(),
+        ));
     }
-    let mut mesh = Mesh { dim, ..Default::default() };
+    let mut mesh = Mesh {
+        dim,
+        ..Default::default()
+    };
     // Coordinates.
     let mut pts = vec![[0.0f64; 3]; nnodes];
     if has_var(&f, "coordx") {
-        for (k, n) in ["coordx", "coordy", "coordz"].iter().enumerate().take(dim.min(3)) {
+        for (k, n) in ["coordx", "coordy", "coordz"]
+            .iter()
+            .enumerate()
+            .take(dim.min(3))
+        {
             if has_var(&f, n) {
                 for (p, v) in pts.iter_mut().zip(f64s(&f, n)?) {
                     p[k] = v;
@@ -168,7 +219,12 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
         let etype = f
             .variable(&cname)
             .ok()
-            .and_then(|v| v.attributes.iter().find(|a| a.name == "elem_type").map(|a| attr_text(&a.value)))
+            .and_then(|v| {
+                v.attributes
+                    .iter()
+                    .find(|a| a.name == "elem_type")
+                    .map(|a| attr_text(&a.value))
+            })
             .and_then(|v| v.as_str().map(str::to_string))
             .unwrap_or_else(|| "NULL".into());
         let shape = exo_shape(&etype, npe, dim);
@@ -176,7 +232,11 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
         if n > 0 && npe > 0 && has_var(&f, &cname) {
             let conn = f.read_variable_as_f64(&cname).map_err(perr)?;
             let conn: Vec<f64> = conn.iter().copied().collect();
-            let corners = if shape.corners() == 0 { npe } else { shape.corners().min(npe) };
+            let corners = if shape.corners() == 0 {
+                npe
+            } else {
+                shape.corners().min(npe)
+            };
             let mut tmp = Vec::with_capacity(corners);
             for e in 0..n {
                 tmp.clear();
@@ -187,8 +247,19 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
             }
         }
         let id = blk_ids.get(b - 1).copied().unwrap_or(b as i64);
-        let name = blk_names.get(b - 1).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("block_{id}"));
-        mesh.blocks.push(Block { name, id, etype, start, end: mesh.ncells(), zone: String::new() });
+        let name = blk_names
+            .get(b - 1)
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("block_{id}"));
+        mesh.blocks.push(Block {
+            name,
+            id,
+            etype,
+            start,
+            end: mesh.ncells(),
+            zone: String::new(),
+        });
         blocks.push((b, n, start));
         ctx.check_deadline()?;
     }
@@ -198,12 +269,25 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
     let ns_names = names(&f, "ns_names");
     for s in 1..=dim_size(&f, "num_node_sets") {
         let v = format!("node_ns{s}");
-        let mut nodes: Vec<u32> = ints(&f, &v).into_iter().map(|x| (x - 1).max(0) as u32).collect();
+        let mut nodes: Vec<u32> = ints(&f, &v)
+            .into_iter()
+            .map(|x| (x - 1).max(0) as u32)
+            .collect();
         nodes.sort_unstable();
         nodes.dedup();
         let id = ns_ids.get(s - 1).copied().unwrap_or(s as i64);
-        let name = ns_names.get(s - 1).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| format!("nodeset_{id}"));
-        mesh.sets.push(Set { name, kind: "node_set".into(), id, nodes, ..Default::default() });
+        let name = ns_names
+            .get(s - 1)
+            .filter(|n| !n.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("nodeset_{id}"));
+        mesh.sets.push(Set {
+            name,
+            kind: "node_set".into(),
+            id,
+            nodes,
+            ..Default::default()
+        });
     }
     // Side sets.
     let ss_ids = ints(&f, "ss_prop1");
@@ -221,7 +305,10 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
             }
             cells.push(c as u32);
             let cn = mesh.cell(c);
-            if let Some(loc) = sides.get(i).and_then(|&sd| side_nodes(mesh.shapes[c], sd as usize)) {
+            if let Some(loc) = sides
+                .get(i)
+                .and_then(|&sd| side_nodes(mesh.shapes[c], sd as usize))
+            {
                 let f: Vec<u32> = loc.iter().filter_map(|&k| cn.get(k).copied()).collect();
                 nodes.extend_from_slice(&f);
                 if f.len() >= 3 {
@@ -232,22 +319,53 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
         nodes.sort_unstable();
         nodes.dedup();
         let id = ss_ids.get(s - 1).copied().unwrap_or(s as i64);
-        let name = ss_names.get(s - 1).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| format!("sideset_{id}"));
-        mesh.sets.push(Set { name, kind: "side_set".into(), id, nodes, faces: elems.len(), cells, face_list, ..Default::default() });
+        let name = ss_names
+            .get(s - 1)
+            .filter(|n| !n.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("sideset_{id}"));
+        mesh.sets.push(Set {
+            name,
+            kind: "side_set".into(),
+            id,
+            nodes,
+            faces: elems.len(),
+            cells,
+            face_list,
+            ..Default::default()
+        });
     }
 
     // Time and variables.
     let nsteps = dim_size(&f, "time_step");
-    let times = if nsteps > 0 && has_var(&f, "time_whole") { f64s(&f, "time_whole")? } else { (0..nsteps).map(|i| i as f64).collect() };
+    let times = if nsteps > 0 && has_var(&f, "time_whole") {
+        f64s(&f, "time_whole")?
+    } else {
+        (0..nsteps).map(|i| i as f64).collect()
+    };
     let all_steps: Vec<usize> = (0..times.len()).collect();
     let mut vars = Vec::new();
     let mut var_src = Vec::new();
     for (j, n) in names(&f, "name_nod_var").into_iter().enumerate() {
-        vars.push(Var { name: n, loc: Loc::Node, ncomp: 1, steps: all_steps.clone(), units: None, class: None });
+        vars.push(Var {
+            name: n,
+            loc: Loc::Node,
+            ncomp: 1,
+            steps: all_steps.clone(),
+            units: None,
+            class: None,
+        });
         var_src.push((j + 1, Loc::Node));
     }
     for (j, n) in names(&f, "name_elem_var").into_iter().enumerate() {
-        vars.push(Var { name: n, loc: Loc::Cell, ncomp: 1, steps: all_steps.clone(), units: None, class: None });
+        vars.push(Var {
+            name: n,
+            loc: Loc::Cell,
+            ncomp: 1,
+            steps: all_steps.clone(),
+            units: None,
+            class: None,
+        });
         var_src.push((j + 1, Loc::Cell));
     }
     let old_nodal = !has_var(&f, "vals_nod_var1") && has_var(&f, "vals_nod_var");
@@ -257,7 +375,12 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
         let g = f64s(&f, "vals_glo_var")?;
         let ng = gnames.len();
         for (k, n) in gnames.into_iter().enumerate() {
-            globals.push((n, (0..times.len()).map(|t| g.get(t * ng + k).copied().unwrap_or(f64::NAN)).collect()));
+            globals.push((
+                n,
+                (0..times.len())
+                    .map(|t| g.get(t * ng + k).copied().unwrap_or(f64::NAN))
+                    .collect(),
+            ));
         }
     }
 
@@ -282,11 +405,18 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
     let mut set_vars = Vec::new();
     let mut set_src = Vec::new();
     let nns = dim_size(&f, "num_node_sets");
-    for (kind, names_v, prefix, short, set_base) in [("node_set", "name_nset_var", "vals_nset_var", "ns", 0usize), ("side_set", "name_sset_var", "vals_sset_var", "ss", nns)] {
+    for (kind, names_v, prefix, short, set_base) in [
+        ("node_set", "name_nset_var", "vals_nset_var", "ns", 0usize),
+        ("side_set", "name_sset_var", "vals_sset_var", "ss", nns),
+    ] {
         for (j, n) in names(&f, names_v).into_iter().enumerate() {
             let mut sets = Vec::new();
             let mut src = Vec::new();
-            let count = if kind == "node_set" { nns } else { dim_size(&f, "num_side_sets") };
+            let count = if kind == "node_set" {
+                nns
+            } else {
+                dim_size(&f, "num_side_sets")
+            };
             for i in 1..=count {
                 let v = format!("{prefix}{}{short}{i}", j + 1);
                 if has_var(&f, &v) {
@@ -294,22 +424,62 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
                     src.push(v);
                 }
             }
-            set_vars.push(SetVar { name: n, kind: kind.into(), sets });
+            set_vars.push(SetVar {
+                name: n,
+                kind: kind.into(),
+                sets,
+            });
             set_src.push(src);
         }
     }
-    let reader = ExoReader { file: f, blocks, var_src, old_nodal, set_src };
-    Ok(Sim { format: "exodus", mesh, step_labels: times.iter().map(|t| format!("t={t}")).collect(), times, vars, globals, set_vars, meta, reader: Box::new(reader) })
+    let reader = ExoReader {
+        file: f,
+        blocks,
+        var_src,
+        old_nodal,
+        set_src,
+    };
+    Ok(Sim {
+        format: "exodus",
+        mesh,
+        step_labels: times.iter().map(|t| format!("t={t}")).collect(),
+        times,
+        vars,
+        globals,
+        set_vars,
+        meta,
+        reader: Box::new(reader),
+    })
 }
 
 impl Reader for ExoReader {
-    fn read_set(&self, sim: &Sim, var: usize, set: usize, step: usize) -> Result<Vec<f64>, FmtError> {
+    fn read_set(
+        &self,
+        sim: &Sim,
+        var: usize,
+        set: usize,
+        step: usize,
+    ) -> Result<Vec<f64>, FmtError> {
         let sv = &sim.set_vars[var];
         let k = sv.sets.iter().position(|&s| s == set).ok_or_else(|| {
-            FmtError::Args(format!("set variable {} is not stored on set {}", sv.name, sim.mesh.sets.get(set).map(|s| s.name.as_str()).unwrap_or("?")))
+            FmtError::Args(format!(
+                "set variable {} is not stored on set {}",
+                sv.name,
+                sim.mesh
+                    .sets
+                    .get(set)
+                    .map(|s| s.name.as_str())
+                    .unwrap_or("?")
+            ))
         })?;
         let name = &self.set_src[var][k];
-        Ok(self.file.read_variable_slice_as_f64(name, &slice_step(step, 2)).map_err(perr)?.iter().copied().collect())
+        Ok(self
+            .file
+            .read_variable_slice_as_f64(name, &slice_step(step, 2))
+            .map_err(perr)?
+            .iter()
+            .copied()
+            .collect())
     }
 
     fn read(&self, sim: &Sim, var: usize, step: usize, ctx: &Ctx) -> Result<Field, FmtError> {
@@ -326,7 +496,11 @@ impl Reader for ExoReader {
                                 selections: vec![
                                     NcSliceInfoElem::Index(step as u64),
                                     NcSliceInfoElem::Index(j as u64 - 1),
-                                    NcSliceInfoElem::Slice { start: 0, end: u64::MAX, step: 1 },
+                                    NcSliceInfoElem::Slice {
+                                        start: 0,
+                                        end: u64::MAX,
+                                        step: 1,
+                                    },
                                 ],
                             },
                         )
@@ -334,7 +508,12 @@ impl Reader for ExoReader {
                     all.iter().copied().collect()
                 } else {
                     let name = format!("vals_nod_var{j}");
-                    let mut v: Vec<f64> = f.read_variable_slice_as_f64(&name, &slice_step(step, 2)).map_err(perr)?.iter().copied().collect();
+                    let mut v: Vec<f64> = f
+                        .read_variable_slice_as_f64(&name, &slice_step(step, 2))
+                        .map_err(perr)?
+                        .iter()
+                        .copied()
+                        .collect();
                     v.resize(n, f64::NAN);
                     v
                 }
@@ -347,7 +526,9 @@ impl Reader for ExoReader {
                     if n == 0 || f.variable(&name).is_err() {
                         continue;
                     }
-                    let v = f.read_variable_slice_as_f64(&name, &slice_step(step, 2)).map_err(perr)?;
+                    let v = f
+                        .read_variable_slice_as_f64(&name, &slice_step(step, 2))
+                        .map_err(perr)?;
                     for (k, x) in v.iter().take(n).enumerate() {
                         if start + k < out.len() {
                             out[start + k] = *x;
@@ -357,6 +538,10 @@ impl Reader for ExoReader {
                 out
             }
         };
-        Ok(Field { ncomp: 1, data, patches: Default::default() })
+        Ok(Field {
+            ncomp: 1,
+            data,
+            patches: Default::default(),
+        })
     }
 }

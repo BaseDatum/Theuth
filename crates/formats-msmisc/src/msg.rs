@@ -42,9 +42,13 @@ const FIELDS: &[&str] = &[
 fn open(path: &Path) -> Result<Outlook, FmtError> {
     let bytes = std::fs::read(path)?;
     if !bytes.starts_with(&OLE_MAGIC) {
-        return Err(FmtError::Parse("not an Outlook .msg: no OLE compound-file signature".into()));
+        return Err(FmtError::Parse(
+            "not an Outlook .msg: no OLE compound-file signature".into(),
+        ));
     }
-    guarded("msg", || Outlook::from_slice(&bytes).map_err(|e| FmtError::Parse(format!("msg: {e}"))))
+    guarded("msg", || {
+        Outlook::from_slice(&bytes).map_err(|e| FmtError::Parse(format!("msg: {e}")))
+    })
 }
 
 fn person(p: &Person) -> Value {
@@ -66,15 +70,23 @@ fn addr(p: &Person) -> String {
 }
 
 fn addrs(v: &[Person]) -> String {
-    v.iter().map(addr).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+    v.iter()
+        .map(addr)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The message date (submit time, else delivery, else creation), ISO 8601 as msg_parser gives it.
 fn date(m: &Outlook) -> &str {
-    [&m.client_submit_time, &m.message_delivery_time, &m.creation_time]
-        .into_iter()
-        .find(|s| !s.is_empty())
-        .map_or("", String::as_str)
+    [
+        &m.client_submit_time,
+        &m.message_delivery_time,
+        &m.creation_time,
+    ]
+    .into_iter()
+    .find(|s| !s.is_empty())
+    .map_or("", String::as_str)
 }
 
 /// The attachment's file name: long name, short name, display name, else `attachment-<n>`.
@@ -85,7 +97,11 @@ fn att_name(a: &Attachment, i: usize) -> String {
         .find(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| format!("attachment-{}", i + 1));
-    if a.is_embedded_message() && !base.to_ascii_lowercase().ends_with(".msg") { format!("{base}.msg") } else { base }
+    if a.is_embedded_message() && !base.to_ascii_lowercase().ends_with(".msg") {
+        format!("{base}.msg")
+    } else {
+        base
+    }
 }
 
 fn att_mime(a: &Attachment, name: &str) -> String {
@@ -95,7 +111,10 @@ fn att_mime(a: &Attachment, name: &str) -> String {
     if a.is_embedded_message() {
         return "application/vnd.ms-outlook".into();
     }
-    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
     match ext.as_str() {
         "txt" => "text/plain",
         "htm" | "html" => "text/html",
@@ -129,7 +148,10 @@ fn html_body(m: &Outlook) -> Option<String> {
     if m.rtf_compressed.is_empty() {
         return None;
     }
-    guarded("msg rtf", || Ok(m.html_from_rtf())).ok().flatten().filter(|h| !h.trim().is_empty())
+    guarded("msg rtf", || Ok(m.html_from_rtf()))
+        .ok()
+        .flatten()
+        .filter(|h| !h.trim().is_empty())
 }
 
 /// Crude HTML → text: drop tags, `<script>`/`<style>` bodies, decode the common entities, squeeze blank lines.
@@ -154,7 +176,10 @@ pub(crate) fn strip_html(html: &str) -> String {
             }
             let end = rest.find('>').map_or(b.len(), |p| i + p + 1);
             let tag = &lower[i..end];
-            if ["<br", "<p", "</p", "<div", "</div", "<tr", "<li", "<h"].iter().any(|t| tag.starts_with(t)) {
+            if ["<br", "<p", "</p", "<div", "</div", "<tr", "<li", "<h"]
+                .iter()
+                .any(|t| tag.starts_with(t))
+            {
                 out.push('\n');
             }
             i = end;
@@ -248,8 +273,11 @@ fn full_json(ctx: &Ctx, m: &Outlook, cap: bool) -> (Value, bool) {
     let raw = c(m.headers.raw.clone());
     let mut headers = headers_json(m);
     headers["raw"] = Value::String(raw);
-    let named: serde_json::Map<String, Value> =
-        m.named_properties.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
+    let named: serde_json::Map<String, Value> = m
+        .named_properties
+        .iter()
+        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+        .collect();
     let v = json!({
         "subject": m.subject,
         "from": person(&m.sender),
@@ -285,8 +313,15 @@ impl Format for Msg {
             return 60;
         }
         // "__substg1.0_" in UTF-16LE: the property streams of a .msg, when its directory sits in the first 8 KiB.
-        let needle: Vec<u8> = "__substg1.0_".encode_utf16().flat_map(u16::to_le_bytes).collect();
-        if head.windows(needle.len()).any(|w| w == needle.as_slice()) { 50 } else { 0 }
+        let needle: Vec<u8> = "__substg1.0_"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        if head.windows(needle.len()).any(|w| w == needle.as_slice()) {
+            50
+        } else {
+            0
+        }
     }
 
     fn args_schema(&self, op: Op) -> Value {
@@ -322,24 +357,45 @@ impl Format for Msg {
             "body_chars": plain_body(&m).chars().count(),
             "attachments": attachments_json(&m),
         });
-        Ok(OpResult { summary, outputs: vec![], truncated })
+        Ok(OpResult {
+            summary,
+            outputs: vec![],
+            truncated,
+        })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let m = open(path)?;
         let (all, truncated) = full_json(ctx, &m, true);
         let Some(field) = arg_str(args, "field") else {
-            return Ok(OpResult { summary: all, outputs: vec![], truncated });
+            return Ok(OpResult {
+                summary: all,
+                outputs: vec![],
+                truncated,
+            });
         };
         let field = field.to_ascii_lowercase();
         if !FIELDS.contains(&field.as_str()) {
-            return Err(FmtError::Args(format!("unknown field `{field}`; one of {}", FIELDS.join(", "))));
+            return Err(FmtError::Args(format!(
+                "unknown field `{field}`; one of {}",
+                FIELDS.join(", ")
+            )));
         }
         let value = all.get(&field).cloned().unwrap_or(Value::Null);
-        Ok(OpResult { summary: json!({"field": field, "value": value}), outputs: vec![], truncated })
+        Ok(OpResult {
+            summary: json!({"field": field, "value": value}),
+            outputs: vec![],
+            truncated,
+        })
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let m = open(path)?;
         let to = to.trim().trim_start_matches('.').to_ascii_lowercase();
         let st = stem(path);
@@ -365,7 +421,9 @@ impl Format for Msg {
                 p
             }
             other => {
-                return Err(FmtError::Unsupported(format!("msg converts to eml, md, txt, json; not `{other}`")));
+                return Err(FmtError::Unsupported(format!(
+                    "msg converts to eml, md, txt, json; not `{other}`"
+                )));
             }
         };
         let mut outputs = vec![Output::file(&out)];
@@ -389,14 +447,22 @@ impl Format for Msg {
             "subject": m.subject,
             "attachments_written": written,
         });
-        Ok(OpResult { summary, outputs, truncated: false })
+        Ok(OpResult {
+            summary,
+            outputs,
+            truncated: false,
+        })
     }
 }
 
 /// Markdown: a title, a header table, the body, the attachment list.
 fn to_md(m: &Outlook) -> String {
     let mut s = String::new();
-    let subject = if m.subject.trim().is_empty() { "(no subject)" } else { m.subject.trim() };
+    let subject = if m.subject.trim().is_empty() {
+        "(no subject)"
+    } else {
+        m.subject.trim()
+    };
     let _ = writeln!(s, "# {subject}\n");
     let _ = writeln!(s, "| Field | Value |\n|---|---|");
     let esc = |v: String| v.replace('|', "\\|");
@@ -453,11 +519,21 @@ const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 fn base64(data: &[u8]) -> String {
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for c in data.chunks(3) {
-        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
         out.push(B64[(n >> 18) as usize & 63] as char);
         out.push(B64[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { B64[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { B64[n as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 1 {
+            B64[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if c.len() > 2 {
+            B64[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -476,18 +552,34 @@ fn base64_lines(data: &[u8]) -> String {
 /// A header value: ASCII as is (control characters dropped), else an RFC 2047 UTF-8 encoded-word.
 fn header_text(s: &str) -> String {
     let s: String = s.chars().filter(|c| !c.is_control()).collect();
-    if s.is_ascii() { s } else { format!("=?UTF-8?B?{}?=", base64(s.as_bytes())) }
+    if s.is_ascii() {
+        s
+    } else {
+        format!("=?UTF-8?B?{}?=", base64(s.as_bytes()))
+    }
 }
 
 /// An address header: display names that are not ASCII become encoded-words, addresses stay as they are.
 /// Exchange-internal X.500 DNs (`/O=…/CN=…`, no `@`) are not RFC 5322 addresses: the display name alone stands in.
 fn header_addr(p: &Person) -> String {
     let (n, e) = (p.name.trim(), p.email.trim());
-    let e = if e.contains('@') && e.is_ascii() { e } else { "" };
-    let n = if n.is_empty() && e.is_empty() { p.email.trim() } else { n };
+    let e = if e.contains('@') && e.is_ascii() {
+        e
+    } else {
+        ""
+    };
+    let n = if n.is_empty() && e.is_empty() {
+        p.email.trim()
+    } else {
+        n
+    };
     let quoted = |n: &str| {
         let n: String = n.chars().filter(|c| !c.is_control()).collect();
-        if n.is_ascii() { format!("\"{}\"", n.replace(['"', '\\'], "")) } else { header_text(&n) }
+        if n.is_ascii() {
+            format!("\"{}\"", n.replace(['"', '\\'], ""))
+        } else {
+            header_text(&n)
+        }
     };
     match (n.is_empty(), e.is_empty()) {
         (true, true) => String::new(),
@@ -502,7 +594,11 @@ fn header_addr(p: &Person) -> String {
 fn rfc5322_date(iso: &str) -> Option<String> {
     let n = |r: std::ops::Range<usize>| iso.get(r).and_then(|s| s.parse::<i64>().ok());
     let (y, mo, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
-    let (h, mi, s) = (n(11..13).unwrap_or(0), n(14..16).unwrap_or(0), n(17..19).unwrap_or(0));
+    let (h, mi, s) = (
+        n(11..13).unwrap_or(0),
+        n(14..16).unwrap_or(0),
+        n(17..19).unwrap_or(0),
+    );
     if !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
         return None;
     }
@@ -515,8 +611,12 @@ fn rfc5322_date(iso: &str) -> Option<String> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
     let wd = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][days.rem_euclid(7) as usize];
-    let mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][(mo - 1) as usize];
-    Some(format!("{wd}, {d:02} {mon} {y:04} {h:02}:{mi:02}:{s:02} +0000"))
+    let mon = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ][(mo - 1) as usize];
+    Some(format!(
+        "{wd}, {d:02} {mon} {y:04} {h:02}:{mi:02}:{s:02} +0000"
+    ))
 }
 
 /// The message as RFC 5322 text: multipart/mixed when it has attachments, the bodies as multipart/alternative.
@@ -528,9 +628,18 @@ pub fn to_eml(m: &Outlook) -> String {
         }
     };
     h("From", header_addr(&m.sender));
-    h("To", m.to.iter().map(header_addr).collect::<Vec<_>>().join(", "));
-    h("Cc", m.cc.iter().map(header_addr).collect::<Vec<_>>().join(", "));
-    h("Bcc", m.bcc.iter().map(header_addr).collect::<Vec<_>>().join(", "));
+    h(
+        "To",
+        m.to.iter().map(header_addr).collect::<Vec<_>>().join(", "),
+    );
+    h(
+        "Cc",
+        m.cc.iter().map(header_addr).collect::<Vec<_>>().join(", "),
+    );
+    h(
+        "Bcc",
+        m.bcc.iter().map(header_addr).collect::<Vec<_>>().join(", "),
+    );
     h("Subject", header_text(&m.subject));
     let date = if !m.headers.date.trim().is_empty() {
         header_text(m.headers.date.trim())
@@ -562,26 +671,45 @@ pub fn to_eml(m: &Outlook) -> String {
         }
         None => text_part("text/plain", &plain),
     };
-    let atts: Vec<(usize, &Attachment)> =
-        m.attachments.iter().enumerate().filter(|(_, a)| !a.payload_bytes.is_empty()).collect();
+    let atts: Vec<(usize, &Attachment)> = m
+        .attachments
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| !a.payload_bytes.is_empty())
+        .collect();
     if atts.is_empty() {
         s.push_str(&body_part);
         return s;
     }
     let b = "=_theuth_mixed";
-    let _ = write!(s, "Content-Type: multipart/mixed; boundary=\"{b}\"\r\n\r\nThis is a multi-part message in MIME format.\r\n");
+    let _ = write!(
+        s,
+        "Content-Type: multipart/mixed; boundary=\"{b}\"\r\n\r\nThis is a multi-part message in MIME format.\r\n"
+    );
     let _ = write!(s, "--{b}\r\n{body_part}\r\n");
     for (i, a) in atts {
         let name = att_name(a, i);
-        let mime = if a.is_embedded_message() { "application/vnd.ms-outlook".to_string() } else { att_mime(a, &name) };
+        let mime = if a.is_embedded_message() {
+            "application/vnd.ms-outlook".to_string()
+        } else {
+            att_mime(a, &name)
+        };
         let fname = header_text(&name).replace('"', "");
-        let disp = if a.content_id.trim().is_empty() { "attachment" } else { "inline" };
+        let disp = if a.content_id.trim().is_empty() {
+            "attachment"
+        } else {
+            "inline"
+        };
         let _ = write!(s, "--{b}\r\nContent-Type: {mime}; name=\"{fname}\"\r\n");
         let _ = write!(s, "Content-Disposition: {disp}; filename=\"{fname}\"\r\n");
         if !a.content_id.trim().is_empty() {
             let _ = write!(s, "Content-ID: <{}>\r\n", header_text(a.content_id.trim()));
         }
-        let _ = write!(s, "Content-Transfer-Encoding: base64\r\n\r\n{}\r\n", base64_lines(&a.payload_bytes));
+        let _ = write!(
+            s,
+            "Content-Transfer-Encoding: base64\r\n\r\n{}\r\n",
+            base64_lines(&a.payload_bytes)
+        );
     }
     let _ = write!(s, "--{b}--\r\n");
     s
@@ -594,14 +722,22 @@ mod tests {
         assert_eq!(super::base64(b"Man"), "TWFu");
         assert_eq!(super::base64(b"Ma"), "TWE=");
         assert_eq!(super::base64(b"M"), "TQ==");
-        assert_eq!(super::rfc5322_date("2026-12-17T10:00:00Z").unwrap(), "Thu, 17 Dec 2026 10:00:00 +0000");
-        assert_eq!(super::rfc5322_date("2000-02-29T01:02:03").unwrap(), "Tue, 29 Feb 2000 01:02:03 +0000");
+        assert_eq!(
+            super::rfc5322_date("2026-12-17T10:00:00Z").unwrap(),
+            "Thu, 17 Dec 2026 10:00:00 +0000"
+        );
+        assert_eq!(
+            super::rfc5322_date("2000-02-29T01:02:03").unwrap(),
+            "Tue, 29 Feb 2000 01:02:03 +0000"
+        );
         assert!(super::rfc5322_date("garbage").is_none());
     }
 
     #[test]
     fn html_to_text() {
-        let t = super::strip_html("<html><style>p{}</style><p>Hello&nbsp;<b>you</b></p><br>x &amp; y</html>");
+        let t = super::strip_html(
+            "<html><style>p{}</style><p>Hello&nbsp;<b>you</b></p><br>x &amp; y</html>",
+        );
         assert_eq!(t, "Hello you\n\nx & y");
     }
 }

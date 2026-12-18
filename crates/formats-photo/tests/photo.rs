@@ -92,7 +92,10 @@ fn heif_inspect_render_convert() {
     assert!(f.info().ops.contains(&Op::Render));
     let c = ctx(d.path());
     let s = f.inspect(&c, &p, &json!({})).unwrap().summary;
-    assert_eq!((s["width"].as_u64(), s["height"].as_u64()), (Some(1100), Some(700)));
+    assert_eq!(
+        (s["width"].as_u64(), s["height"].as_u64()),
+        (Some(1100), Some(700))
+    );
 
     let r = f.render(&c, &p, &json!({"max_edge": 220})).unwrap();
     let img = image::open(&r.outputs[0].path).unwrap();
@@ -117,8 +120,18 @@ fn raw_inspect_and_exif_query() {
     let s = f.inspect(&c, &p, &json!({})).unwrap().summary;
     assert_eq!(s["kind"], "DNG");
     assert_eq!(s["make"], "Theuth");
-    let q = f.query(&c, &p, &json!({"what": "exif", "tag": "model"})).unwrap().summary;
-    assert!(q["fields"].as_array().unwrap().iter().any(|x| x["value"].as_str().unwrap().contains("Tiny DNG")), "{q}");
+    let q = f
+        .query(&c, &p, &json!({"what": "exif", "tag": "model"}))
+        .unwrap()
+        .summary;
+    assert!(
+        q["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["value"].as_str().unwrap().contains("Tiny DNG")),
+        "{q}"
+    );
     assert!(f.query(&c, &p, &json!({"what": "nothing"})).is_err());
 }
 
@@ -130,10 +143,17 @@ fn raw_develop_to_png() {
     let reg = registry();
     let f = reg.get("raw").unwrap();
     let c = ctx(d.path());
-    let r = f.convert(&c, &p, "png", &json!({"backend": "rust"})).unwrap();
+    let r = f
+        .convert(&c, &p, "png", &json!({"backend": "rust"}))
+        .unwrap();
     assert_eq!(r.summary["decoder"], "flashraw");
     let img = image::open(&r.outputs[0].path).unwrap();
-    assert!(img.width() >= 24 && img.height() >= 16, "{}x{}", img.width(), img.height());
+    assert!(
+        img.width() >= 24 && img.height() >= 16,
+        "{}x{}",
+        img.width(),
+        img.height()
+    );
 }
 
 #[test]

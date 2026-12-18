@@ -60,11 +60,19 @@ impl Cidr {
     pub fn contains(&self, ip: &IpAddr) -> bool {
         match (self.addr, ip) {
             (IpAddr::V4(n), IpAddr::V4(a)) => {
-                let m = if self.prefix == 0 { 0 } else { u32::MAX << (32 - u32::from(self.prefix)) };
+                let m = if self.prefix == 0 {
+                    0
+                } else {
+                    u32::MAX << (32 - u32::from(self.prefix))
+                };
                 (u32::from(n) & m) == (u32::from(*a) & m)
             }
             (IpAddr::V6(n), IpAddr::V6(a)) => {
-                let m = if self.prefix == 0 { 0 } else { u128::MAX << (128 - u32::from(self.prefix)) };
+                let m = if self.prefix == 0 {
+                    0
+                } else {
+                    u128::MAX << (128 - u32::from(self.prefix))
+                };
                 (u128::from(n) & m) == (u128::from(*a) & m)
             }
             _ => false,
@@ -140,7 +148,11 @@ impl Expr {
     pub fn describe(&self) -> String {
         match self {
             Expr::And(v) if v.is_empty() => "all packets".into(),
-            Expr::And(v) => v.iter().map(|e| e.paren()).collect::<Vec<_>>().join(" and "),
+            Expr::And(v) => v
+                .iter()
+                .map(|e| e.paren())
+                .collect::<Vec<_>>()
+                .join(" and "),
             Expr::Or(v) => v.iter().map(|e| e.paren()).collect::<Vec<_>>().join(" or "),
             Expr::Not(e) => format!("not {}", e.paren()),
             Expr::P(p) => p.describe(),
@@ -175,10 +187,18 @@ impl Pred {
             Pred::Proto(p) => p.clone(),
             Pred::Host(d, c) => {
                 let max = if c.addr.is_ipv4() { 32 } else { 128 };
-                if c.prefix == max { format!("{}host {}", dir_word(*d), c.addr) } else { format!("{}net {}/{}", dir_word(*d), c.addr, c.prefix) }
+                if c.prefix == max {
+                    format!("{}host {}", dir_word(*d), c.addr)
+                } else {
+                    format!("{}net {}/{}", dir_word(*d), c.addr, c.prefix)
+                }
             }
             Pred::Port(d, a, b) => {
-                if a == b { format!("{}port {a}", dir_word(*d)) } else { format!("{}port {a}-{b}", dir_word(*d)) }
+                if a == b {
+                    format!("{}port {a}", dir_word(*d))
+                } else {
+                    format!("{}port {a}-{b}", dir_word(*d))
+                }
             }
             Pred::Mac(d, m) => format!("{}ether host {}", dir_word(*d), crate::decode::mac_str(m)),
             Pred::Len(c, n) => {
@@ -193,15 +213,27 @@ impl Pred {
                 format!("len {op} {n}")
             }
             Pred::Flags { set, clear } => {
-                let mut v: Vec<String> = FLAG_NAMES.iter().filter(|(b, _)| set & b != 0).map(|(_, n)| n.to_string()).collect();
-                v.extend(FLAG_NAMES.iter().filter(|(b, _)| clear & b != 0).map(|(_, n)| format!("!{n}")));
+                let mut v: Vec<String> = FLAG_NAMES
+                    .iter()
+                    .filter(|(b, _)| set & b != 0)
+                    .map(|(_, n)| n.to_string())
+                    .collect();
+                v.extend(
+                    FLAG_NAMES
+                        .iter()
+                        .filter(|(b, _)| clear & b != 0)
+                        .map(|(_, n)| format!("!{n}")),
+                );
                 format!("flags {}", v.join(","))
             }
             Pred::Contains(b) => {
                 if b.iter().all(|c| c.is_ascii_graphic() || *c == b' ') {
                     format!("contains \"{}\"", String::from_utf8_lossy(b))
                 } else {
-                    format!("contains 0x{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>())
+                    format!(
+                        "contains 0x{}",
+                        b.iter().map(|x| format!("{x:02x}")).collect::<String>()
+                    )
                 }
             }
             Pred::After(t) => format!("after {}", ts_secs(*t)),
@@ -222,9 +254,13 @@ impl Pred {
             },
             Pred::Host(dir, c) => {
                 let s = d.src.as_ref().is_some_and(|a| c.contains(a))
-                    || d.arp.as_ref().is_some_and(|a| c.contains(&IpAddr::V4(a.sender_ip)));
+                    || d.arp
+                        .as_ref()
+                        .is_some_and(|a| c.contains(&IpAddr::V4(a.sender_ip)));
                 let t = d.dst.as_ref().is_some_and(|a| c.contains(a))
-                    || d.arp.as_ref().is_some_and(|a| c.contains(&IpAddr::V4(a.target_ip)));
+                    || d.arp
+                        .as_ref()
+                        .is_some_and(|a| c.contains(&IpAddr::V4(a.target_ip)));
                 match dir {
                     Dir::Any => s || t,
                     Dir::Src => s,
@@ -255,7 +291,9 @@ impl Pred {
                     Cmp::Ne => l != *n,
                 }
             }
-            Pred::Flags { set, clear } => d.tcp_flags().is_some_and(|f| f & set == *set && f & clear == 0),
+            Pred::Flags { set, clear } => d
+                .tcp_flags()
+                .is_some_and(|f| f & set == *set && f & clear == 0),
             Pred::Contains(needle) => {
                 let hay = d.payload(p.data);
                 !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle.as_slice())
@@ -323,7 +361,10 @@ fn tokenize(s: &str) -> Result<Vec<String>, FmtError> {
         } else {
             // a word runs to whitespace, a paren or a comparison operator; `flags syn,!ack` keeps its '!'
             let mut j = i;
-            while j < cs.len() && !cs[j].is_whitespace() && !matches!(cs[j], '(' | ')' | '<' | '>' | '=') {
+            while j < cs.len()
+                && !cs[j].is_whitespace()
+                && !matches!(cs[j], '(' | ')' | '<' | '>' | '=')
+            {
                 j += 1;
             }
             out.push(cs[i..j].iter().collect());
@@ -339,8 +380,8 @@ struct P {
 }
 
 const PROTOS: [&str; 19] = [
-    "eth", "vlan", "arp", "ip", "ipv4", "ip6", "ipv6", "tcp", "udp", "icmp", "icmpv6", "igmp", "dns", "mdns", "http",
-    "tls", "dhcp", "modbus", "sctp",
+    "eth", "vlan", "arp", "ip", "ipv4", "ip6", "ipv6", "tcp", "udp", "icmp", "icmpv6", "igmp",
+    "dns", "mdns", "http", "tls", "dhcp", "modbus", "sctp",
 ];
 
 impl P {
@@ -348,7 +389,11 @@ impl P {
         self.t.get(self.i).map(|s| s.as_str())
     }
     fn next(&mut self) -> Result<String, FmtError> {
-        let t = self.t.get(self.i).cloned().ok_or_else(|| FmtError::Args("filter ends early".into()))?;
+        let t = self
+            .t
+            .get(self.i)
+            .cloned()
+            .ok_or_else(|| FmtError::Args("filter ends early".into()))?;
         self.i += 1;
         Ok(t)
     }
@@ -358,7 +403,11 @@ impl P {
             self.i += 1;
             v.push(self.and()?);
         }
-        Ok(if v.len() == 1 { v.pop().expect("one") } else { Expr::Or(v) })
+        Ok(if v.len() == 1 {
+            v.pop().expect("one")
+        } else {
+            Expr::Or(v)
+        })
     }
     fn and(&mut self) -> Result<Expr, FmtError> {
         let mut v = vec![self.unary()?];
@@ -373,7 +422,11 @@ impl P {
                 _ => break,
             }
         }
-        Ok(if v.len() == 1 { v.pop().expect("one") } else { Expr::And(v) })
+        Ok(if v.len() == 1 {
+            v.pop().expect("one")
+        } else {
+            Expr::And(v)
+        })
     }
     fn unary(&mut self) -> Result<Expr, FmtError> {
         match self.peek() {
@@ -408,7 +461,8 @@ impl P {
         let p = match w.as_str() {
             "host" | "net" => {
                 let a = self.next()?;
-                let c = Cidr::parse(&a).ok_or_else(|| FmtError::Args(format!("bad address or CIDR `{a}`")))?;
+                let c = Cidr::parse(&a)
+                    .ok_or_else(|| FmtError::Args(format!("bad address or CIDR `{a}`")))?;
                 Pred::Host(dir, c)
             }
             "port" | "portrange" => {
@@ -418,7 +472,11 @@ impl P {
             }
             "ether" => {
                 let h = self.next()?;
-                let m = if h.eq_ignore_ascii_case("host") { self.next()? } else { h };
+                let m = if h.eq_ignore_ascii_case("host") {
+                    self.next()?
+                } else {
+                    h
+                };
                 Pred::Mac(dir, parse_mac(&m)?)
             }
             "len" | "length" => {
@@ -447,7 +505,9 @@ impl P {
                 if let Some(c) = Cidr::parse(a) {
                     Pred::Host(dir, c)
                 } else {
-                    return Err(FmtError::Args(format!("unknown filter word `{a}`. {GRAMMAR}")));
+                    return Err(FmtError::Args(format!(
+                        "unknown filter word `{a}`. {GRAMMAR}"
+                    )));
                 }
             }
         };
@@ -463,19 +523,26 @@ pub fn parse_text(s: &str) -> Result<Expr, FmtError> {
     let mut p = P { t, i: 0 };
     let e = p.or()?;
     if p.i != p.t.len() {
-        return Err(FmtError::Args(format!("unexpected `{}` in filter", p.t[p.i])));
+        return Err(FmtError::Args(format!(
+            "unexpected `{}` in filter",
+            p.t[p.i]
+        )));
     }
     Ok(e)
 }
 
 fn parse_u32(s: &str) -> Result<u32, FmtError> {
-    s.parse().map_err(|_| FmtError::Args(format!("expected a number, got `{s}`")))
+    s.parse()
+        .map_err(|_| FmtError::Args(format!("expected a number, got `{s}`")))
 }
 
 fn parse_port_range(s: &str) -> Result<(u16, u16), FmtError> {
     let bad = || FmtError::Args(format!("bad port `{s}`"));
     match s.split_once('-') {
-        Some((a, b)) => Ok((a.trim().parse().map_err(|_| bad())?, b.trim().parse().map_err(|_| bad())?)),
+        Some((a, b)) => Ok((
+            a.trim().parse().map_err(|_| bad())?,
+            b.trim().parse().map_err(|_| bad())?,
+        )),
         None => {
             let p = s.trim().parse().map_err(|_| bad())?;
             Ok((p, p))
@@ -498,7 +565,11 @@ pub fn parse_mac(s: &str) -> Result<[u8; 6], FmtError> {
 
 fn parse_flags(s: &str) -> Result<Pred, FmtError> {
     let (mut set, mut clear) = (0u8, 0u8);
-    for f in s.split([',', '|', '+']).map(str::trim).filter(|f| !f.is_empty()) {
+    for f in s
+        .split([',', '|', '+'])
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+    {
         let (neg, name) = match f.strip_prefix('!') {
             Some(n) => (true, n),
             None => (false, f),
@@ -507,7 +578,11 @@ fn parse_flags(s: &str) -> Result<Pred, FmtError> {
             .iter()
             .find(|(_, n)| n.eq_ignore_ascii_case(name))
             .map(|(b, _)| *b)
-            .ok_or_else(|| FmtError::Args(format!("unknown TCP flag `{name}` (use fin, syn, rst, psh, ack, urg, ece, cwr)")))?;
+            .ok_or_else(|| {
+                FmtError::Args(format!(
+                    "unknown TCP flag `{name}` (use fin, syn, rst, psh, ack, urg, ece, cwr)"
+                ))
+            })?;
         if neg {
             clear |= bit;
         } else {
@@ -528,13 +603,21 @@ fn parse_contains(s: &str) -> Result<Vec<u8>, FmtError> {
 }
 
 pub fn parse_hex(h: &str) -> Result<Vec<u8>, FmtError> {
-    let h: String = h.chars().filter(|c| !c.is_whitespace() && *c != ':').collect();
+    let h: String = h
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != ':')
+        .collect();
     if h.is_empty() || !h.len().is_multiple_of(2) {
-        return Err(FmtError::Args(format!("hex string `{h}` must have an even number of digits")));
+        return Err(FmtError::Args(format!(
+            "hex string `{h}` must have an even number of digits"
+        )));
     }
     (0..h.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&h[i..i + 2], 16).map_err(|_| FmtError::Args(format!("bad hex `{h}`"))))
+        .map(|i| {
+            u8::from_str_radix(&h[i..i + 2], 16)
+                .map_err(|_| FmtError::Args(format!("bad hex `{h}`")))
+        })
         .collect()
 }
 
@@ -545,14 +628,20 @@ fn parse_time_str(s: &str) -> Result<TimeSpec, FmtError> {
     }
     crate::util::parse_rfc3339(s)
         .map(TimeSpec::Abs)
-        .ok_or_else(|| FmtError::Args(format!("bad time `{s}`: use seconds since the first packet or RFC 3339")))
+        .ok_or_else(|| {
+            FmtError::Args(format!(
+                "bad time `{s}`: use seconds since the first packet or RFC 3339"
+            ))
+        })
 }
 
 fn parse_time_val(v: &Value) -> Result<TimeSpec, FmtError> {
     match v {
         Value::Number(n) => Ok(TimeSpec::Rel(n.as_f64().unwrap_or(0.0))),
         Value::String(s) => parse_time_str(s),
-        _ => Err(FmtError::Args("time must be seconds since the first packet or an RFC 3339 string".into())),
+        _ => Err(FmtError::Args(
+            "time must be seconds since the first packet or an RFC 3339 string".into(),
+        )),
     }
 }
 
@@ -579,24 +668,40 @@ fn from_object(o: &serde_json::Map<String, Value>) -> Result<Expr, FmtError> {
         if let Some(v) = o.get(key) {
             let mut alts = Vec::new();
             for x in list(v) {
-                let s = x.as_str().ok_or_else(|| FmtError::Args(format!("`{key}` must be an IP or CIDR string")))?;
-                let c = Cidr::parse(s).ok_or_else(|| FmtError::Args(format!("bad address or CIDR `{s}` in `{key}`")))?;
+                let s = x.as_str().ok_or_else(|| {
+                    FmtError::Args(format!("`{key}` must be an IP or CIDR string"))
+                })?;
+                let c = Cidr::parse(s).ok_or_else(|| {
+                    FmtError::Args(format!("bad address or CIDR `{s}` in `{key}`"))
+                })?;
                 alts.push(Expr::P(Pred::Host(dir, c)));
             }
             all.extend(any_of(alts));
         }
     }
-    for (key, dir) in [("port", Dir::Any), ("src_port", Dir::Src), ("dst_port", Dir::Dst)] {
+    for (key, dir) in [
+        ("port", Dir::Any),
+        ("src_port", Dir::Src),
+        ("dst_port", Dir::Dst),
+    ] {
         if let Some(v) = o.get(key) {
             let mut alts = Vec::new();
             for x in list(v) {
                 let (lo, hi) = match &x {
                     Value::Number(n) => {
-                        let p = n.as_u64().filter(|p| *p <= 65535).ok_or_else(|| FmtError::Args(format!("bad port in `{key}`")))? as u16;
+                        let p = n
+                            .as_u64()
+                            .filter(|p| *p <= 65535)
+                            .ok_or_else(|| FmtError::Args(format!("bad port in `{key}`")))?
+                            as u16;
                         (p, p)
                     }
                     Value::String(s) => parse_port_range(s)?,
-                    _ => return Err(FmtError::Args(format!("`{key}` must be a port number or \"lo-hi\""))),
+                    _ => {
+                        return Err(FmtError::Args(format!(
+                            "`{key}` must be a port number or \"lo-hi\""
+                        )))
+                    }
                 };
                 alts.push(Expr::P(Pred::Port(dir, lo, hi)));
             }
@@ -606,9 +711,15 @@ fn from_object(o: &serde_json::Map<String, Value>) -> Result<Expr, FmtError> {
     if let Some(v) = o.get("protocol").or_else(|| o.get("protocols")) {
         let mut alts = Vec::new();
         for x in list(v) {
-            let s = x.as_str().ok_or_else(|| FmtError::Args("`protocol` must be a string".into()))?.to_ascii_lowercase();
+            let s = x
+                .as_str()
+                .ok_or_else(|| FmtError::Args("`protocol` must be a string".into()))?
+                .to_ascii_lowercase();
             if !PROTOS.contains(&s.as_str()) {
-                return Err(FmtError::Args(format!("unknown protocol `{s}`; known: {}", PROTOS.join(", "))));
+                return Err(FmtError::Args(format!(
+                    "unknown protocol `{s}`; known: {}",
+                    PROTOS.join(", ")
+                )));
             }
             alts.push(Expr::P(Pred::Proto(s)));
         }
@@ -616,9 +727,17 @@ fn from_object(o: &serde_json::Map<String, Value>) -> Result<Expr, FmtError> {
     }
     if let Some(v) = o.get("tcp_flags") {
         let s = match v {
-            Value::Array(a) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","),
+            Value::Array(a) => a
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(","),
             Value::String(s) => s.clone(),
-            _ => return Err(FmtError::Args("`tcp_flags` must be a string like \"syn,!ack\" or a list".into())),
+            _ => {
+                return Err(FmtError::Args(
+                    "`tcp_flags` must be a string like \"syn,!ack\" or a list".into(),
+                ))
+            }
         };
         all.push(Expr::P(parse_flags(&s)?));
     }
@@ -632,7 +751,9 @@ fn from_object(o: &serde_json::Map<String, Value>) -> Result<Expr, FmtError> {
         all.push(Expr::P(Pred::Contains(s.as_bytes().to_vec())));
     }
     if let Some(s) = o.get("contains_hex").and_then(Value::as_str) {
-        all.push(Expr::P(Pred::Contains(parse_hex(s.trim_start_matches("0x"))?)));
+        all.push(Expr::P(Pred::Contains(parse_hex(
+            s.trim_start_matches("0x"),
+        )?)));
     }
     if let Some(v) = o.get("time_from").filter(|v| !v.is_null()) {
         all.push(Expr::P(Pred::After(parse_time_val(v)?)));
@@ -663,7 +784,11 @@ pub fn from_args(args: &Value) -> Result<Expr, FmtError> {
         Some(Value::String(s)) => e = e.and(parse_text(s)?),
         Some(Value::Object(o)) => e = e.and(from_object(o)?),
         Some(Value::Null) | None => {}
-        Some(_) => return Err(FmtError::Args("`filter` must be a text filter or an object".into())),
+        Some(_) => {
+            return Err(FmtError::Args(
+                "`filter` must be a text filter or an object".into(),
+            ))
+        }
     }
     Ok(e)
 }
@@ -678,28 +803,83 @@ pub fn schema_props() -> serde_json::Map<String, Value> {
         base["description"] = Value::String(desc.into());
         m.insert(k.into(), base);
     };
-    add("filter", serde_json::json!({"oneOf": [{"type": "string"}, {"type": "object"}]}), &format!("Text filter (or an object of the structured fields below). {GRAMMAR}"));
-    add("host", addr.clone(), "IP or CIDR on either side (list = any of).");
+    add(
+        "filter",
+        serde_json::json!({"oneOf": [{"type": "string"}, {"type": "object"}]}),
+        &format!("Text filter (or an object of the structured fields below). {GRAMMAR}"),
+    );
+    add(
+        "host",
+        addr.clone(),
+        "IP or CIDR on either side (list = any of).",
+    );
     add("src", addr.clone(), "Source IP or CIDR (list = any of).");
     add("dst", addr, "Destination IP or CIDR (list = any of).");
-    add("port", port.clone(), "Port on either side: number, \"lo-hi\", or a list.");
+    add(
+        "port",
+        port.clone(),
+        "Port on either side: number, \"lo-hi\", or a list.",
+    );
     add("src_port", port.clone(), "Source port.");
     add("dst_port", port, "Destination port.");
     add(
         "protocol",
         serde_json::json!({"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]}),
-        &format!("Protocol anywhere in the stack (list = any of): {}.", PROTOS.join(", ")),
+        &format!(
+            "Protocol anywhere in the stack (list = any of): {}.",
+            PROTOS.join(", ")
+        ),
     );
-    add("tcp_flags", serde_json::json!({"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]}), "TCP flags that must be set; prefix ! for must be clear: \"syn,!ack\".");
-    add("min_len", serde_json::json!({"type": "integer"}), "Minimum frame length on the wire (bytes).");
-    add("max_len", serde_json::json!({"type": "integer"}), "Maximum frame length on the wire (bytes).");
-    add("contains", serde_json::json!({"type": "string"}), "Transport payload contains this ASCII text.");
-    add("contains_hex", serde_json::json!({"type": "string"}), "Transport payload contains these bytes (hex, e.g. \"160301\").");
-    add("time_from", time.clone(), "Start: seconds since the first packet, or an RFC 3339 timestamp.");
-    add("time_to", time, "End: seconds since the first packet, or an RFC 3339 timestamp.");
-    add("vlan", serde_json::json!({"type": "integer"}), "802.1Q VLAN id.");
-    add("iface", serde_json::json!({"type": "integer"}), "Interface id (pcapng; sections are numbered consecutively).");
-    add("mac", serde_json::json!({"type": "string"}), "MAC address on either side.");
+    add(
+        "tcp_flags",
+        serde_json::json!({"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]}),
+        "TCP flags that must be set; prefix ! for must be clear: \"syn,!ack\".",
+    );
+    add(
+        "min_len",
+        serde_json::json!({"type": "integer"}),
+        "Minimum frame length on the wire (bytes).",
+    );
+    add(
+        "max_len",
+        serde_json::json!({"type": "integer"}),
+        "Maximum frame length on the wire (bytes).",
+    );
+    add(
+        "contains",
+        serde_json::json!({"type": "string"}),
+        "Transport payload contains this ASCII text.",
+    );
+    add(
+        "contains_hex",
+        serde_json::json!({"type": "string"}),
+        "Transport payload contains these bytes (hex, e.g. \"160301\").",
+    );
+    add(
+        "time_from",
+        time.clone(),
+        "Start: seconds since the first packet, or an RFC 3339 timestamp.",
+    );
+    add(
+        "time_to",
+        time,
+        "End: seconds since the first packet, or an RFC 3339 timestamp.",
+    );
+    add(
+        "vlan",
+        serde_json::json!({"type": "integer"}),
+        "802.1Q VLAN id.",
+    );
+    add(
+        "iface",
+        serde_json::json!({"type": "integer"}),
+        "Interface id (pcapng; sections are numbered consecutively).",
+    );
+    add(
+        "mac",
+        serde_json::json!({"type": "string"}),
+        "MAC address on either side.",
+    );
     m
 }
 
@@ -710,7 +890,8 @@ mod tests {
     #[test]
     fn text_and_structured_agree() {
         let a = parse_text("tcp and port 443 and host 10.0.0.5").unwrap();
-        let b = from_args(&serde_json::json!({"protocol": "tcp", "port": 443, "host": "10.0.0.5"})).unwrap();
+        let b = from_args(&serde_json::json!({"protocol": "tcp", "port": 443, "host": "10.0.0.5"}))
+            .unwrap();
         let norm = |e: &Expr| {
             let Expr::And(v) = e else { panic!("and") };
             let mut d: Vec<String> = v.iter().map(Expr::describe).collect();
@@ -718,11 +899,21 @@ mod tests {
             d
         };
         assert_eq!(norm(&a), norm(&b));
-        let e = parse_text("udp and (port 53 or port 5353) and not src net 192.168.0.0/16 && flags syn,!ack").unwrap();
-        assert_eq!(e.describe(), "udp and (port 53 or port 5353) and not src net 192.168.0.0/16 and flags syn,!ack");
+        let e = parse_text(
+            "udp and (port 53 or port 5353) and not src net 192.168.0.0/16 && flags syn,!ack",
+        )
+        .unwrap();
+        assert_eq!(
+            e.describe(),
+            "udp and (port 53 or port 5353) and not src net 192.168.0.0/16 and flags syn,!ack"
+        );
         assert!(parse_text("tcp and bogus").is_err());
         assert!(parse_text("len >= 100 and contains \"GET /\" and contains 0x160301").is_ok());
-        assert!(Cidr::parse("10.0.0.0/8").unwrap().contains(&"10.1.2.3".parse().unwrap()));
-        assert!(!Cidr::parse("10.0.0.0/8").unwrap().contains(&"11.1.2.3".parse().unwrap()));
+        assert!(Cidr::parse("10.0.0.0/8")
+            .unwrap()
+            .contains(&"10.1.2.3".parse().unwrap()));
+        assert!(!Cidr::parse("10.0.0.0/8")
+            .unwrap()
+            .contains(&"11.1.2.3".parse().unwrap()));
     }
 }

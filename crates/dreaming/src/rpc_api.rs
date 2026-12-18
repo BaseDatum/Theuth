@@ -1,12 +1,12 @@
 use crate as dreaming;
 use agent::rpc_forward as forward;
+use decision::rpc_support::RpcDecisionExt;
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
-use rpc_core::{Server, NOT_RUNNING, ask, dreaming_err};
+use rpc_core::{NOT_RUNNING, Server, ask, dreaming_err};
 use runtime::SessionId;
-use decision::rpc_support::RpcDecisionExt;
 
 #[rpc_core_macros::rpc_descriptors(owner = "dreaming", descriptors = rpc_descriptors, audience = "owner")]
 #[rpc(server, client)]
@@ -162,7 +162,6 @@ pub trait DreamsApi {
 
 #[async_trait]
 impl DreamsApiServer for Server {
-
     async fn decision_mode(&self, prefix: String) -> RpcResult<decision::ModeInfo> {
         RpcDecisionExt::decision_mode(self, prefix).await
     }
@@ -418,8 +417,6 @@ impl DreamsApiServer for Server {
     }
 }
 
-
-
 pub(super) trait DreamConfigExt {
     fn double_config(&self) -> double::DoubleConfig;
     fn dreaming_config(&self) -> dreaming::DreamConfig;
@@ -435,7 +432,6 @@ impl DreamConfigExt for Server {
     fn dreaming_config(&self) -> dreaming::DreamConfig {
         self.rt.section("dreaming").unwrap_or_default()
     }
-
 }
 /// 185 R1 A5: the hub's refusal of a forwarded Dream now, said as the hub's —
 /// "Dream now runs on the hub, which …" — with the code and data kept (a
@@ -498,4 +494,3 @@ mod tests {
         );
     }
 }
-

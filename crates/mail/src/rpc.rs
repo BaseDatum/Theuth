@@ -43,7 +43,11 @@ pub trait MailApi {
 impl MailApiServer for Server {
     async fn mail_account_list(&self, ext: &Extensions) -> RpcResult<Vec<AccountConfig>> {
         owner(ext)?;
-        Ok(registry()?.accounts().iter().map(AccountConfig::to_rpc).collect())
+        Ok(registry()?
+            .accounts()
+            .iter()
+            .map(AccountConfig::to_rpc)
+            .collect())
     }
 
     async fn mail_account_put(&self, ext: &Extensions, account: AccountConfig) -> RpcResult<()> {

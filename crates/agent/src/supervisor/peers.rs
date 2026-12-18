@@ -5,7 +5,6 @@
 
 use super::*;
 
-
 /// `ask` → `Result<Delivered, String>`: route a peer message (50 §5.2). The
 /// exchange is persisted (`accepted`) before the reply; `Err` is a refused
 /// admission (unknown address, disabled route, over quota, oversized,

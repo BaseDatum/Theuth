@@ -322,7 +322,9 @@ pub async fn media_notes_read(artifact_path: PathBuf) -> Result<serde_json::Valu
     match tokio::fs::read(&sidecar).await {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map_err(|e| format!("invalid media notes JSON at {}: {e}", sidecar.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::Value::Array(Vec::new())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(serde_json::Value::Array(Vec::new()))
+        }
         Err(e) => Err(format!("read {}: {e}", sidecar.display())),
     }
 }

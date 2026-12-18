@@ -683,7 +683,11 @@ async fn end_to_end_widget_create_frame_and_specs_put_to_mock_mailbox() {
         "expected initial + frame PUT for widget_id, got {}",
         widget_puts.len()
     );
-    assert_eq!(specs_puts.len(), 1, "expected PUT for specs index on create");
+    assert_eq!(
+        specs_puts.len(),
+        1,
+        "expected PUT for specs index on create"
+    );
 
     // Verify headers and decrypt latest widget snapshot blob with device-side MailboxKeys.
     let latest_widget_req = widget_puts.last().unwrap();
@@ -1206,10 +1210,7 @@ async fn widget_push_register_converts_params_and_rejects_non_paired_peers() {
     let server = rpc_core::Server::new(rt);
     let mut ext = jsonrpsee::Extensions::new();
     ext.insert(rpc_core::RpcPeer::internal());
-    let err = server
-        .widget_push_register(&ext, params)
-        .await
-        .unwrap_err();
+    let err = server.widget_push_register(&ext, params).await.unwrap_err();
     assert_eq!(err.code(), rpc_core::UNAUTHORIZED);
 }
 
@@ -1584,7 +1585,11 @@ async def on_action(action, args, ctx):
         }))
         .await
         .unwrap();
-    assert!(!create_out.is_error, "widget_create failed: {}", create_out.content);
+    assert!(
+        !create_out.is_error,
+        "widget_create failed: {}",
+        create_out.content
+    );
     let widget_id = create_out.structured.as_ref().unwrap()["id"]
         .as_str()
         .unwrap()
@@ -1681,7 +1686,11 @@ async def on_action(action, args, ctx):
         .send()
         .await
         .unwrap();
-    assert!(action_resp.ok, "deck action bump failed: {:?}", action_resp.error);
+    assert!(
+        action_resp.ok,
+        "deck action bump failed: {:?}",
+        action_resp.error
+    );
 
     let FetchSnapshot::Snapshot {
         plaintext: snap2_bytes,

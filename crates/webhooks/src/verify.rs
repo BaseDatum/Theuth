@@ -13,7 +13,9 @@ use sha1::Sha1;
 use sha2::Sha256;
 use subtle::ConstantTimeEq as _;
 
-use crate::endpoint::{Endpoint, FieldSource, HmacAlgo, HmacConfig, HmacEncoding, Scheme, sha256_hex};
+use crate::endpoint::{
+    Endpoint, FieldSource, HmacAlgo, HmacConfig, HmacEncoding, Scheme, sha256_hex,
+};
 
 type HmacSha256 = Hmac<Sha256>;
 type HmacSha1 = Hmac<Sha1>;
@@ -434,10 +436,9 @@ fn verify_hmac_sig(
     let encoded = if cfg.prefix.is_empty() {
         raw_sig.trim()
     } else {
-        raw_sig
-            .trim()
-            .strip_prefix(&cfg.prefix)
-            .ok_or_else(|| VerifyError::MalformedHeader(format!("missing prefix {:?}", cfg.prefix)))?
+        raw_sig.trim().strip_prefix(&cfg.prefix).ok_or_else(|| {
+            VerifyError::MalformedHeader(format!("missing prefix {:?}", cfg.prefix))
+        })?
     };
     let sig_bytes = match cfg.encoding {
         HmacEncoding::Hex => hex::decode(encoded)
@@ -457,8 +458,8 @@ fn verify_hmac_sig(
 }
 
 fn verify_bearer_sig(headers: &HeaderMap, secret: &str) -> Result<(), VerifyError> {
-    let auth = header_str(headers, "authorization")
-        .ok_or(VerifyError::MissingHeader("Authorization"))?;
+    let auth =
+        header_str(headers, "authorization").ok_or(VerifyError::MissingHeader("Authorization"))?;
     let token = auth
         .strip_prefix("Bearer ")
         .ok_or_else(|| VerifyError::MalformedHeader("expected Bearer token".to_owned()))?;

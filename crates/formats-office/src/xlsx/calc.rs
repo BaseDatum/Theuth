@@ -14,7 +14,11 @@ pub type Values = HashMap<(u32, u16), f64>;
 pub fn eval(formula: &str, vals: &Values) -> Option<f64> {
     let src = formula.trim().trim_start_matches('=');
     let toks = lex(src)?;
-    let mut p = Parser { toks: &toks, i: 0, vals };
+    let mut p = Parser {
+        toks: &toks,
+        i: 0,
+        vals,
+    };
     let v = p.expr()?;
     (p.i == toks.len() && v.is_finite()).then_some(v)
 }
@@ -43,7 +47,9 @@ fn lex(s: &str) -> Option<Vec<Tok>> {
             out.push(Tok::Num(s[st..i].parse().ok()?));
         } else if c.is_ascii_alphabetic() || c == '$' {
             let st = i;
-            while i < b.len() && ((b[i] as char).is_ascii_alphanumeric() || b[i] == b'$' || b[i] == b':') {
+            while i < b.len()
+                && ((b[i] as char).is_ascii_alphanumeric() || b[i] == b'$' || b[i] == b':')
+            {
                 i += 1;
             }
             let w = &s[st..i];
@@ -157,8 +163,10 @@ impl Parser<'_> {
                 match name.as_str() {
                     "SUM" => Some(nums.iter().sum()),
                     "AVERAGE" if n > 0.0 => Some(nums.iter().sum::<f64>() / n),
-                    "MIN" => Some(nums.iter().copied().fold(f64::INFINITY, f64::min)).map(|v| if n > 0.0 { v } else { 0.0 }),
-                    "MAX" => Some(nums.iter().copied().fold(f64::NEG_INFINITY, f64::max)).map(|v| if n > 0.0 { v } else { 0.0 }),
+                    "MIN" => Some(nums.iter().copied().fold(f64::INFINITY, f64::min))
+                        .map(|v| if n > 0.0 { v } else { 0.0 }),
+                    "MAX" => Some(nums.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+                        .map(|v| if n > 0.0 { v } else { 0.0 }),
                     "COUNT" => Some(n),
                     "PRODUCT" => Some(nums.iter().product()),
                     _ => None,

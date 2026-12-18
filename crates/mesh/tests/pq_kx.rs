@@ -24,8 +24,7 @@ fn aws_lc_rs_default_provider_prefers_x25519mlkem768() {
 fn rustls_loopback_negotiates_hybrid_group() {
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
         .expect("generate P-256 test key");
-    let params =
-        rcgen::CertificateParams::new(vec!["localhost".to_string()]).expect("cert params");
+    let params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).expect("cert params");
     let cert = params.self_signed(&key).expect("self-sign test cert");
 
     let cert_der = rustls::pki_types::CertificateDer::from(cert.der().to_vec());
@@ -112,8 +111,8 @@ fn rustls_loopback_negotiates_hybrid_group() {
 async fn iroh_loopback_negotiates_hybrid_group() {
     use std::net::SocketAddr;
 
-    use iroh::endpoint::{Endpoint, RelayMode, presets};
     use iroh::SecretKey;
+    use iroh::endpoint::{Endpoint, RelayMode, presets};
 
     const TEST_ALPN: &[u8] = b"theuth/pq-kx-test/1";
 
@@ -157,7 +156,9 @@ async fn iroh_loopback_negotiates_hybrid_group() {
             .handshake_data()
             .unwrap_or_else(|| panic!("{side} missing handshake_data"))
             .downcast::<noq_proto::crypto::rustls::HandshakeData>()
-            .unwrap_or_else(|_| panic!("{side} handshake_data is not noq_proto rustls HandshakeData"));
+            .unwrap_or_else(|_| {
+                panic!("{side} handshake_data is not noq_proto rustls HandshakeData")
+            });
         assert_eq!(
             hs.negotiated_key_exchange_group,
             Some(NamedGroup::X25519MLKEM768),

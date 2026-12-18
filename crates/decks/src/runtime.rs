@@ -102,10 +102,7 @@ async def article_read(ref: str | None = None, url: str | None = None, max_chars
 /// Build the Deck Monty [`ReplConfig`] using the exact same [`session_repl_config`] settings
 /// as the interactive session `python` runtime, with Deck cooperative builtin stubs appended.
 /// Reused identically by `DeckCheckout::open_or_restore`, rollover, and `deck_script_check`.
-pub async fn deck_repl_config(
-    registry: &ActorRef<ToolRegistry>,
-    session: SessionId,
-) -> ReplConfig {
+pub async fn deck_repl_config(registry: &ActorRef<ToolRegistry>, session: SessionId) -> ReplConfig {
     let specs = deck_tool_specs(registry, session).await;
     if specs.iter().any(|s| s.name == "article_read") {
         session_repl_config(&specs, DECK_BUILTIN_STUBS, MAX_MEMORY)
@@ -541,7 +538,9 @@ impl DeckCheckout {
         };
         let mut had_emit = false;
 
-        let apply_dry_emits = |emits: &[EmittedPayload], frame: &mut Option<Value>, emitted: &mut bool| {
+        let apply_dry_emits = |emits: &[EmittedPayload],
+                               frame: &mut Option<Value>,
+                               emitted: &mut bool| {
             for e in emits {
                 *emitted = true;
                 match e.section.as_deref() {
@@ -615,7 +614,14 @@ impl DeckCheckout {
         // 3. Dry-run one bounded collection step (`on_step` / `collect`) with stubbed model calls.
         let step_res = match tokio::time::timeout(
             DRY_RUN_CHECK_TIMEOUT,
-            rt.drive_snippet_typed(ON_STEP_SNIPPET, Vec::new(), true, turn_cx, cancel, &mut |_| {}),
+            rt.drive_snippet_typed(
+                ON_STEP_SNIPPET,
+                Vec::new(),
+                true,
+                turn_cx,
+                cancel,
+                &mut |_| {},
+            ),
         )
         .await
         {
@@ -1035,9 +1041,7 @@ await _deck_action_fn(_deck_action_name, _deck_action_args, _deck_action_ctx)
                         "deck_emit" | "deck_metric" | "deck_checkpoint" | "deck_sleep"
                         | "deck_state" | "deck_last_snapshot" | "deck_spend"
                         | "deck_run_trigger" | "frontpage_record" | "tools" | "help"
-                        | "bindings" => {
-                            NameLookupResult::Value(MontyObject::function(name, None))
-                        }
+                        | "bindings" => NameLookupResult::Value(MontyObject::function(name, None)),
                         blocked if is_blocked_deck_tool(blocked) => {
                             // Resolve blocked re-entrant/direct-only tools to a callable that
                             // fails with a clear RuntimeError instead of deadlocking (229 B4/H1).
@@ -1517,10 +1521,7 @@ async fn handle_deck_spend(session: SessionId) -> ResumeValue {
     let spend = if let Ok(Some(agents)) =
         kameo::actor::ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
     {
-        match agents
-            .ask(agent::QueryDeckInvokeSpend { session })
-            .await
-        {
+        match agents.ask(agent::QueryDeckInvokeSpend { session }).await {
             Ok(s) => s,
             Err(e) => {
                 return ResumeValue::Error(MontyException::new(
@@ -1761,9 +1762,7 @@ fn synthesize_stub_from_schema(
             let props = schema.get("properties").and_then(Value::as_object);
             if let Some(req) = schema.get("required").and_then(Value::as_array) {
                 for key in req.iter().filter_map(Value::as_str) {
-                    let child_schema = props
-                        .and_then(|p| p.get(key))
-                        .unwrap_or(&Value::Null);
+                    let child_schema = props.and_then(|p| p.get(key)).unwrap_or(&Value::Null);
                     map.insert(
                         key.to_owned(),
                         synthesize_stub_from_schema(child_schema, hint_ref, Some(key), depth + 1),
@@ -1796,10 +1795,7 @@ fn synthesize_stub_from_schema(
             {
                 return Value::String(r.to_owned());
             }
-            let min_len = schema
-                .get("minLength")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize;
+            let min_len = schema.get("minLength").and_then(Value::as_u64).unwrap_or(0) as usize;
             let mut s = "dry-run".to_owned();
             while s.len() < min_len {
                 s.push('x');
@@ -1810,17 +1806,11 @@ fn synthesize_stub_from_schema(
             Value::String(s)
         }
         Some("integer") => {
-            let v = schema
-                .get("minimum")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
+            let v = schema.get("minimum").and_then(Value::as_i64).unwrap_or(0);
             Value::Number(v.into())
         }
         Some("number") => {
-            let v = schema
-                .get("minimum")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0);
+            let v = schema.get("minimum").and_then(Value::as_f64).unwrap_or(0.0);
             serde_json::Number::from_f64(v)
                 .map(Value::Number)
                 .unwrap_or_else(|| Value::Number(0.into()))

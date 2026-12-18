@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Registry};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 mod bus;
 mod daqmx;
@@ -67,7 +67,9 @@ fn mdf_schema(op: Op) -> Value {
     if op == Op::Edit {
         return s;
     }
-    let props = s["properties"].as_object_mut().expect("schema has properties");
+    let props = s["properties"]
+        .as_object_mut()
+        .expect("schema has properties");
     props.insert("dbc".into(), dbc_schema());
     if matches!(op, Op::Query | Op::Convert) {
         props.insert("bus".into(), bus::frames_schema());
@@ -75,7 +77,9 @@ fn mdf_schema(op: Op) -> Value {
     }
     if op == Op::Render {
         let d = s["description"].as_str().unwrap_or_default().to_string();
-        s["description"] = json!(format!("{d} A pure bus log without `dbc` renders frames/s per id instead."));
+        s["description"] = json!(format!(
+            "{d} A pure bus log without `dbc` renders frames/s per id instead."
+        ));
     }
     s
 }
@@ -89,7 +93,9 @@ fn frames_mode(a: &Value) -> Result<bool, FmtError> {
 }
 
 fn has_selection(a: &Value) -> bool {
-    ["channels", "pattern", "group"].iter().any(|k| a.get(*k).is_some())
+    ["channels", "pattern", "group"]
+        .iter()
+        .any(|k| a.get(*k).is_some())
 }
 
 struct MdfFormat;
@@ -100,7 +106,11 @@ impl Format for MdfFormat {
     }
 
     fn sniff(&self, _path: &Path, head: &[u8]) -> u8 {
-        if mdf::id_version(head).is_some() { 100 } else { 0 }
+        if mdf::id_version(head).is_some() {
+            100
+        } else {
+            0
+        }
     }
 
     fn args_schema(&self, op: Op) -> Value {
@@ -110,7 +120,11 @@ impl Format for MdfFormat {
     fn inspect(&self, ctx: &Ctx, path: &Path, a: &Value) -> Result<OpResult, FmtError> {
         let m = mdf::Mdf::open(path, a, ctx)?;
         let (summary, truncated) = m.inspect(ctx)?;
-        Ok(OpResult { summary, outputs: Vec::new(), truncated })
+        Ok(OpResult {
+            summary,
+            outputs: Vec::new(),
+            truncated,
+        })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, a: &Value) -> Result<OpResult, FmtError> {
@@ -119,7 +133,11 @@ impl Format for MdfFormat {
             let mut plain = a.clone();
             plain.as_object_mut().map(|o| o.remove("dbc"));
             let m = mdf::Mdf::open(path, &plain, ctx)?;
-            let mdf::File::V4(f) = &m.file else { return Err(FmtError::Args("bus=frames: MDF 3 has no bus logging".into())) };
+            let mdf::File::V4(f) = &m.file else {
+                return Err(FmtError::Args(
+                    "bus=frames: MDF 3 has no bus logging".into(),
+                ));
+            };
             return bus::query_frames(f, &m.bus, &m.group_names(), ctx, path, a);
         }
         model::query(&mdf::Mdf::open(path, a, ctx)?, ctx, path, a)
@@ -138,19 +156,32 @@ impl Format for MdfFormat {
     fn convert(&self, ctx: &Ctx, path: &Path, to: &str, a: &Value) -> Result<OpResult, FmtError> {
         if frames_mode(a)? {
             if to != "csv" {
-                return Err(FmtError::Unsupported(format!("bus=frames converts to csv, not {to:?}")));
+                return Err(FmtError::Unsupported(format!(
+                    "bus=frames converts to csv, not {to:?}"
+                )));
             }
             let mut plain = a.clone();
             plain.as_object_mut().map(|o| o.remove("dbc"));
             let m = mdf::Mdf::open(path, &plain, ctx)?;
-            let mdf::File::V4(f) = &m.file else { return Err(FmtError::Args("bus=frames: MDF 3 has no bus logging".into())) };
+            let mdf::File::V4(f) = &m.file else {
+                return Err(FmtError::Args(
+                    "bus=frames: MDF 3 has no bus logging".into(),
+                ));
+            };
             return bus::convert_frames(f, &m.bus, &m.group_names(), ctx, path, a);
         }
         model::convert(&mdf::Mdf::open(path, a, ctx)?, ctx, path, to, a)
     }
 
     fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {
-        model::diff(&mdf::Mdf::open(a, args, ctx)?, &mdf::Mdf::open(b, args, ctx)?, ctx, a, b, args)
+        model::diff(
+            &mdf::Mdf::open(a, args, ctx)?,
+            &mdf::Mdf::open(b, args, ctx)?,
+            ctx,
+            a,
+            b,
+            args,
+        )
     }
 }
 
@@ -162,7 +193,11 @@ impl Format for TdmsFormat {
     }
 
     fn sniff(&self, _path: &Path, head: &[u8]) -> u8 {
-        if head.starts_with(b"TDSm") { 100 } else { 0 }
+        if head.starts_with(b"TDSm") {
+            100
+        } else {
+            0
+        }
     }
 
     fn args_schema(&self, op: Op) -> Value {
@@ -175,7 +210,11 @@ impl Format for TdmsFormat {
     fn inspect(&self, ctx: &Ctx, path: &Path, _a: &Value) -> Result<OpResult, FmtError> {
         let t = tdms::TdmsSrc::open(path, ctx.deadline)?;
         let (summary, truncated) = t.inspect(ctx);
-        Ok(OpResult { summary, outputs: Vec::new(), truncated })
+        Ok(OpResult {
+            summary,
+            outputs: Vec::new(),
+            truncated,
+        })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, a: &Value) -> Result<OpResult, FmtError> {
@@ -191,6 +230,13 @@ impl Format for TdmsFormat {
     }
 
     fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {
-        model::diff(&tdms::TdmsSrc::open(a, ctx.deadline)?, &tdms::TdmsSrc::open(b, ctx.deadline)?, ctx, a, b, args)
+        model::diff(
+            &tdms::TdmsSrc::open(a, ctx.deadline)?,
+            &tdms::TdmsSrc::open(b, ctx.deadline)?,
+            ctx,
+            a,
+            b,
+            args,
+        )
     }
 }

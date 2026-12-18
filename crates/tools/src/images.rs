@@ -508,7 +508,8 @@ pub fn photo_output(
     };
     let pic = photocodecs::decode(bytes, kind, &req)
         .map_err(|e| anyhow::anyhow!("{shown}: {} {e}", kind.label()))?;
-    let jpeg = photocodecs::encode_jpeg(&pic.image, 90).map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
+    let jpeg =
+        photocodecs::encode_jpeg(&pic.image, 90).map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
     let f = fit(&jpeg, MAX_EDGE).map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
     let path = save_fitted(&f, dir)?;
     let (w, h) = pic.source;
@@ -600,11 +601,13 @@ pub fn decode_image(
                 deadline: Some(std::time::Instant::now() + std::time::Duration::from_secs(60)),
                 ..photocodecs::Request::default()
             };
-            let pic = photocodecs::decode(bytes, k, &req).map_err(|e| anyhow::anyhow!("{} {e}", k.label()))?;
+            let pic = photocodecs::decode(bytes, k, &req)
+                .map_err(|e| anyhow::anyhow!("{} {e}", k.label()))?;
             (image::DynamicImage::ImageRgba8(pic.image), pic.source)
         }
         Decodable::Modern(k) => {
-            let d = imagecodecs_modern::decode(bytes, k).map_err(|e| anyhow::anyhow!("{} image: {e}", k.name()))?;
+            let d = imagecodecs_modern::decode(bytes, k)
+                .map_err(|e| anyhow::anyhow!("{} image: {e}", k.name()))?;
             let dims = d.image.dimensions();
             (image::DynamicImage::ImageRgba8(d.image), dims)
         }

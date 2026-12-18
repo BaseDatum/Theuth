@@ -8,16 +8,24 @@ use formats::{Ctx, Format, Registry};
 use serde_json::{json, Value};
 
 fn fx(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
 }
 
 /// Output dir: $SYSENG_TEST_OUT/<test> when set (to look at the images), else a temp dir.
 fn ctx(test: &str) -> (Ctx, Option<tempfile::TempDir>) {
     match std::env::var_os("SYSENG_TEST_OUT") {
-        Some(d) => (Ctx::new(PathBuf::from(d).join(test), Duration::from_secs(60)).unwrap(), None),
+        Some(d) => (
+            Ctx::new(PathBuf::from(d).join(test), Duration::from_secs(60)).unwrap(),
+            None,
+        ),
         None => {
             let t = tempfile::tempdir().unwrap();
-            (Ctx::new(t.path().join("out"), Duration::from_secs(60)).unwrap(), Some(t))
+            (
+                Ctx::new(t.path().join("out"), Duration::from_secs(60)).unwrap(),
+                Some(t),
+            )
         }
     }
 }
@@ -37,11 +45,20 @@ fn fmt(id: &str) -> &'static dyn Format {
 fn png_ok(p: &Path) {
     let b = std::fs::read(p).unwrap();
     assert!(b.starts_with(b"\x89PNG"), "{} is not a PNG", p.display());
-    assert!(b.len() > 4000, "{} looks empty ({} bytes)", p.display(), b.len());
+    assert!(
+        b.len() > 4000,
+        "{} looks empty ({} bytes)",
+        p.display(),
+        b.len()
+    );
 }
 
 fn role_png<'a>(r: &'a formats::OpResult, role: &str) -> &'a Path {
-    &r.outputs.iter().find(|o| o.role.as_deref() == Some(role) && o.path.extension().is_some_and(|e| e == "png")).unwrap_or_else(|| panic!("no {role} png in {:?}", r.outputs)).path
+    &r.outputs
+        .iter()
+        .find(|o| o.role.as_deref() == Some(role) && o.path.extension().is_some_and(|e| e == "png"))
+        .unwrap_or_else(|| panic!("no {role} png in {:?}", r.outputs))
+        .path
 }
 
 // ------------------------------------------------------------------------------------------------ registry
@@ -49,11 +66,23 @@ fn role_png<'a>(r: &'a formats::OpResult, role: &str) -> &'a Path {
 #[test]
 fn registry_detects_each_format() {
     let r = reg();
-    assert_eq!(r.detect(&fx("rmf_spec_relation.reqif")).unwrap().info().id, "reqif");
+    assert_eq!(
+        r.detect(&fx("rmf_spec_relation.reqif")).unwrap().info().id,
+        "reqif"
+    );
     assert_eq!(r.detect(&fx("tc1700.reqifz")).unwrap().info().id, "reqif");
-    assert_eq!(r.detect(&fx("flashlight.sysml")).unwrap().info().id, "sysml");
-    assert_eq!(r.detect(&fx("model_test_7.capella")).unwrap().info().id, "capella");
-    assert_eq!(r.detect(&fx("TestItems.aird")).unwrap().info().id, "capella");
+    assert_eq!(
+        r.detect(&fx("flashlight.sysml")).unwrap().info().id,
+        "sysml"
+    );
+    assert_eq!(
+        r.detect(&fx("model_test_7.capella")).unwrap().info().id,
+        "capella"
+    );
+    assert_eq!(
+        r.detect(&fx("TestItems.aird")).unwrap().info().id,
+        "capella"
+    );
     for f in r.list() {
         assert_eq!(f.family, "systems");
         for op in f.ops {
@@ -68,7 +97,9 @@ fn registry_detects_each_format() {
 #[test]
 fn reqif_inspect_relations_and_hierarchy() {
     let (c, _t) = ctx("reqif_inspect");
-    let r = fmt("reqif").inspect(&c, &fx("rmf_spec_relation.reqif"), &json!({})).unwrap();
+    let r = fmt("reqif")
+        .inspect(&c, &fx("rmf_spec_relation.reqif"), &json!({}))
+        .unwrap();
     let s = &r.summary;
     assert_eq!(s["meta"]["header"]["title"], "Test data RIF72");
     assert_eq!(s["kinds"]["spec-object"], 2);
@@ -77,7 +108,12 @@ fn reqif_inspect_relations_and_hierarchy() {
     assert_eq!(s["relation_kinds"]["SpecRelationType1"], 1);
     assert_eq!(s["unresolved_count"], 0);
     assert_eq!(s["specifications"][0]["hierarchy_nodes"], 2);
-    let attrs = &s["spec_types"].as_array().unwrap().iter().find(|t| t["kind"] == "spec-object-type").unwrap()["attributes"];
+    let attrs = &s["spec_types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["kind"] == "spec-object-type")
+        .unwrap()["attributes"];
     assert!(attrs.to_string().contains("(INTEGER)"), "{attrs}");
 }
 
@@ -85,18 +121,43 @@ fn reqif_inspect_relations_and_hierarchy() {
 fn reqif_xhtml_enum_and_reqifz() {
     let (c, _t) = ctx("reqif_values");
     let f = fmt("reqif");
-    let q = f.query(&c, &fx("xhtml_attribute.reqif"), &json!({"kind": "spec-object"})).unwrap();
+    let q = f
+        .query(
+            &c,
+            &fx("xhtml_attribute.reqif"),
+            &json!({"kind": "spec-object"}),
+        )
+        .unwrap();
     let el = &q.summary["elements"][0];
-    let text = el["attrs"].as_object().unwrap().values().map(|v| v.as_str().unwrap()).collect::<Vec<_>>().join("|");
-    assert!(text.contains("Delay <= 5s"), "XHTML text content expected: {text}");
-    assert!(!text.contains("<xhtml") && !text.contains("<p>"), "XHTML must be flattened to text: {text}");
+    let text = el["attrs"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|v| v.as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join("|");
+    assert!(
+        text.contains("Delay <= 5s"),
+        "XHTML text content expected: {text}"
+    );
+    assert!(
+        !text.contains("<xhtml") && !text.contains("<p>"),
+        "XHTML must be flattened to text: {text}"
+    );
 
     let r = f.inspect(&c, &fx("enumeration.reqif"), &json!({})).unwrap();
-    assert!(r.summary["kinds"]["enum-value"].as_u64().unwrap() >= 2, "{}", r.summary["kinds"]);
+    assert!(
+        r.summary["kinds"]["enum-value"].as_u64().unwrap() >= 2,
+        "{}",
+        r.summary["kinds"]
+    );
 
     let z = f.inspect(&c, &fx("tc1700.reqifz"), &json!({})).unwrap();
     assert!(z.summary["elements"].as_u64().unwrap() > 0);
-    assert!(z.summary["meta"]["documents"][0].as_str().unwrap().ends_with(".reqif"));
+    assert!(z.summary["meta"]["documents"][0]
+        .as_str()
+        .unwrap()
+        .ends_with(".reqif"));
 }
 
 #[test]
@@ -106,15 +167,31 @@ fn reqif_polarion_export() {
     let r = f.inspect(&c, &fx("polarion.reqif"), &json!({})).unwrap();
     let n = r.summary["kinds"]["spec-object"].as_u64().unwrap();
     assert!(n > 20, "{n}");
-    assert_eq!(r.summary["unresolved_count"], 0, "{}", r.summary["unresolved"]);
+    assert_eq!(
+        r.summary["unresolved_count"], 0,
+        "{}",
+        r.summary["unresolved"]
+    );
     // Text search over attribute values; CSV forced.
-    let q = f.query(&c, &fx("polarion.reqif"), &json!({"kind": "spec-object", "csv": true})).unwrap();
+    let q = f
+        .query(
+            &c,
+            &fx("polarion.reqif"),
+            &json!({"kind": "spec-object", "csv": true}),
+        )
+        .unwrap();
     assert_eq!(q.summary["count"].as_u64().unwrap(), n);
     let csv = std::fs::read_to_string(&q.outputs[0].path).unwrap();
     assert!(csv.lines().filter(|l| !l.is_empty()).count() as u64 > n);
-    let md = f.convert(&c, &fx("polarion.reqif"), "md", &json!({})).unwrap();
+    let md = f
+        .convert(&c, &fx("polarion.reqif"), "md", &json!({}))
+        .unwrap();
     let text = std::fs::read_to_string(&md.outputs[0].path).unwrap();
-    assert!(text.matches("\n### ").count() >= 1, "{}", &text[..text.len().min(800)]);
+    assert!(
+        text.matches("\n### ").count() >= 1,
+        "{}",
+        &text[..text.len().min(800)]
+    );
 }
 
 #[test]
@@ -128,8 +205,15 @@ fn reqif_query_trace_and_relations() {
     let traced = t.summary["traced"].as_array().unwrap();
     assert_eq!(traced.len(), 2);
     let rel = f.query(&c, &p, &json!({"mode": "relations", "element": "2c84e85a-59d1-11da-8ef5-afdbd01c7a79", "direction": "out"})).unwrap();
-    assert!(rel.summary["relations"].as_array().unwrap().iter().any(|r| r["kind"] == "SpecRelationType1" && r["target"] == "2c84e85a-59d1-11da-8ef5-afdbd01c7a71"));
-    let by_attr = f.query(&c, &p, &json!({"attribute": {"contains": "hugo"}})).unwrap();
+    assert!(rel.summary["relations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["kind"] == "SpecRelationType1"
+            && r["target"] == "2c84e85a-59d1-11da-8ef5-afdbd01c7a71"));
+    let by_attr = f
+        .query(&c, &p, &json!({"attribute": {"contains": "hugo"}}))
+        .unwrap();
     assert_eq!(by_attr.summary["count"], 1);
     assert!(f.query(&c, &p, &json!({"mode": "bogus"})).is_err());
 }
@@ -141,14 +225,30 @@ fn reqif_render_convert() {
     let p = fx("polarion.reqif");
     let r = f.render(&c, &p, &json!({})).unwrap();
     png_ok(role_png(&r, "tree"));
-    let r2 = f.render(&c, &fx("rmf_spec_relation.reqif"), &json!({"view": "trace"})).unwrap();
+    let r2 = f
+        .render(
+            &c,
+            &fx("rmf_spec_relation.reqif"),
+            &json!({"view": "trace"}),
+        )
+        .unwrap();
     png_ok(role_png(&r2, "trace"));
-    let csv = f.convert(&c, &fx("rmf_spec_relation.reqif"), "csv", &json!({})).unwrap();
+    let csv = f
+        .convert(&c, &fx("rmf_spec_relation.reqif"), "csv", &json!({}))
+        .unwrap();
     let text = std::fs::read_to_string(&csv.outputs[0].path).unwrap();
     let first = text.lines().next().unwrap();
-    assert!(first.starts_with("specification,section,level,identifier,type,label"), "{first}");
-    assert!(text.contains(",1.1,2,2c84e85a-59d1-11da-8ef5-afdbd01c7a71,"), "{text}");
-    let j = f.convert(&c, &fx("rmf_spec_relation.reqif"), "json", &json!({})).unwrap();
+    assert!(
+        first.starts_with("specification,section,level,identifier,type,label"),
+        "{first}"
+    );
+    assert!(
+        text.contains(",1.1,2,2c84e85a-59d1-11da-8ef5-afdbd01c7a71,"),
+        "{text}"
+    );
+    let j = f
+        .convert(&c, &fx("rmf_spec_relation.reqif"), "json", &json!({}))
+        .unwrap();
     let v: Value = serde_json::from_slice(&std::fs::read(&j.outputs[0].path).unwrap()).unwrap();
     assert!(v["elements"].as_array().unwrap().len() > 5);
 }
@@ -167,7 +267,10 @@ fn reqif_edit_then_diff() {
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(std::fs::read(&src).unwrap(), orig, "input must not change");
     assert_eq!(e.summary["before"], "Hugo");
-    assert_eq!(e.summary["element_after"]["attrs"]["Author"], "Erika <Musterfrau> & Co");
+    assert_eq!(
+        e.summary["element_after"]["attrs"]["Author"],
+        "Erika <Musterfrau> & Co"
+    );
     // Typed values are validated.
     assert!(f.edit(&c, &src, &json!({"id": "2c84e85a-59d1-11da-8ef5-afdbd01c7a71", "attribute": "Age", "value": "x", "out": dir.path().join("x.reqif")})).is_err());
     let e2 = f.edit(&c, &out, &json!({"id": "2c84e85a-59d1-11da-8ef5-afdbd01c7a71", "attribute": "Age", "value": 42, "in_place": true})).unwrap();
@@ -180,9 +283,22 @@ fn reqif_edit_then_diff() {
     let s = &d.summary;
     // The object, and the hierarchy node whose label follows it.
     assert_eq!(s["counts"]["elements_changed"], 2, "{s}");
-    let ch = s["changed"].as_array().unwrap().iter().find(|c| c["id"] == "2c84e85a-59d1-11da-8ef5-afdbd01c7a71").unwrap();
-    let fields: Vec<&str> = ch["changes"].as_array().unwrap().iter().map(|c| c["field"].as_str().unwrap()).collect();
-    assert!(fields.contains(&"attr:Author") && fields.contains(&"attr:Age"), "{fields:?}");
+    let ch = s["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "2c84e85a-59d1-11da-8ef5-afdbd01c7a71")
+        .unwrap();
+    let fields: Vec<&str> = ch["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["field"].as_str().unwrap())
+        .collect();
+    assert!(
+        fields.contains(&"attr:Author") && fields.contains(&"attr:Age"),
+        "{fields:?}"
+    );
     png_ok(role_png(&d, "before"));
     png_ok(role_png(&d, "after"));
 }
@@ -193,34 +309,88 @@ fn reqif_edit_xhtml_enum_and_reqifz() {
     let f = fmt("reqif");
     let dir = tempfile::tempdir().unwrap();
     // XHTML attribute.
-    let x = f.query(&c, &fx("xhtml_attribute.reqif"), &json!({"kind": "spec-object"})).unwrap();
+    let x = f
+        .query(
+            &c,
+            &fx("xhtml_attribute.reqif"),
+            &json!({"kind": "spec-object"}),
+        )
+        .unwrap();
     let id = x.summary["elements"][0]["id"].as_str().unwrap().to_string();
     let attrs = x.summary["elements"][0]["attrs"].as_object().unwrap();
-    let attr = attrs.iter().find(|(_, v)| v.as_str().unwrap().contains("Delay")).unwrap().0.clone();
+    let attr = attrs
+        .iter()
+        .find(|(_, v)| v.as_str().unwrap().contains("Delay"))
+        .unwrap()
+        .0
+        .clone();
     let out = dir.path().join("x.reqif");
     let e = f.edit(&c, &fx("xhtml_attribute.reqif"), &json!({"id": id, "attribute": attr, "value": "First line\n\nSecond <para>", "out": out})).unwrap();
     assert_eq!(e.summary["attribute_type"], "XHTML");
-    assert_eq!(e.summary["element_after"]["attrs"][&attr], "First line\nSecond <para>");
+    assert_eq!(
+        e.summary["element_after"]["attrs"][&attr],
+        "First line\nSecond <para>"
+    );
     // Enumeration attribute.
-    let en = f.query(&c, &fx("enumeration.reqif"), &json!({"kind": "spec-object"})).unwrap();
+    let en = f
+        .query(
+            &c,
+            &fx("enumeration.reqif"),
+            &json!({"kind": "spec-object"}),
+        )
+        .unwrap();
     if let Some(obj) = en.summary["elements"].as_array().unwrap().first() {
-        let enum_vals = f.query(&c, &fx("enumeration.reqif"), &json!({"kind": "enum-value"})).unwrap();
-        let last = enum_vals.summary["elements"].as_array().unwrap().last().unwrap()["name"].as_str().unwrap().to_string();
+        let enum_vals = f
+            .query(&c, &fx("enumeration.reqif"), &json!({"kind": "enum-value"}))
+            .unwrap();
+        let last = enum_vals.summary["elements"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
         let attr_defs = f.query(&c, &fx("enumeration.reqif"), &json!({"kind": "attribute-definition", "attribute": {"name": "type", "contains": "ENUMERATION"}})).unwrap();
-        let an = attr_defs.summary["elements"][0]["name"].as_str().unwrap().to_string();
+        let an = attr_defs.summary["elements"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
         let e = f.edit(&c, &fx("enumeration.reqif"), &json!({"id": obj["id"], "attribute": an, "value": last, "out": dir.path().join("e.reqif")})).unwrap();
         assert_eq!(e.summary["element_after"]["attrs"][&an], last);
     }
     // reqifz: rewritten archive with the edited entry.
-    let z = f.query(&c, &fx("tc1700.reqifz"), &json!({"kind": "spec-object"})).unwrap();
+    let z = f
+        .query(&c, &fx("tc1700.reqifz"), &json!({"kind": "spec-object"}))
+        .unwrap();
     let obj = &z.summary["elements"][0];
     let zid = obj["id"].as_str().unwrap();
-    let zattr = obj["attrs"].as_object().unwrap().keys().find(|k| *k != "LAST-CHANGE").unwrap().clone();
+    let zattr = obj["attrs"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .find(|k| *k != "LAST-CHANGE")
+        .unwrap()
+        .clone();
     let zout = dir.path().join("z.reqifz");
-    let ze = f.edit(&c, &fx("tc1700.reqifz"), &json!({"id": zid, "attribute": zattr, "value": "changed by test", "out": zout})).unwrap();
-    assert_eq!(ze.summary["element_after"]["attrs"][&zattr], "changed by test");
+    let ze = f
+        .edit(
+            &c,
+            &fx("tc1700.reqifz"),
+            &json!({"id": zid, "attribute": zattr, "value": "changed by test", "out": zout}),
+        )
+        .unwrap();
+    assert_eq!(
+        ze.summary["element_after"]["attrs"][&zattr],
+        "changed by test"
+    );
     let zz = f.inspect(&c, &zout, &json!({})).unwrap();
-    assert_eq!(zz.summary["elements"], f.inspect(&c, &fx("tc1700.reqifz"), &json!({})).unwrap().summary["elements"]);
+    assert_eq!(
+        zz.summary["elements"],
+        f.inspect(&c, &fx("tc1700.reqifz"), &json!({}))
+            .unwrap()
+            .summary["elements"]
+    );
 }
 
 // ------------------------------------------------------------------------------------------------ SysML v2
@@ -234,11 +404,26 @@ fn sysml_flashlight_structure() {
     assert_eq!(s["unresolved_count"], 0, "{}", s["unresolved"]);
     assert_eq!(s["kinds"]["port def"], 2);
     assert_eq!(s["kinds"]["part"], 4);
-    assert_eq!(s["connections"].as_u64().unwrap(), 3, "interface + two succession flows");
+    assert_eq!(
+        s["connections"].as_u64().unwrap(),
+        3,
+        "interface + two succession flows"
+    );
     let q = f.query(&c, &fx("flashlight.sysml"), &json!({"mode": "relations", "element": "'Flashlight Example'::context::flashlight::onOffCmdPort"})).unwrap();
     let rels = q.summary["relations"].as_array().unwrap();
-    assert!(rels.iter().any(|r| r["kind"] == "typed_by" && r["target"] == "'Flashlight Example'::OnOffCmdPort" || r["kind"] == "typed_by" && r["target_name"] == "OnOffCmdPort"), "{rels:?}");
-    let b = f.render(&c, &fx("flashlight.sysml"), &json!({"view": "block", "element": "context"})).unwrap();
+    assert!(
+        rels.iter().any(|r| r["kind"] == "typed_by"
+            && r["target"] == "'Flashlight Example'::OnOffCmdPort"
+            || r["kind"] == "typed_by" && r["target_name"] == "OnOffCmdPort"),
+        "{rels:?}"
+    );
+    let b = f
+        .render(
+            &c,
+            &fx("flashlight.sysml"),
+            &json!({"view": "block", "element": "context"}),
+        )
+        .unwrap();
     png_ok(role_png(&b, "block"));
     assert_eq!(b.summary["views"][0]["connections"], 1);
 }
@@ -249,19 +434,45 @@ fn sysml_vehicle_model_resolves() {
     let f = fmt("sysml");
     let p = fx("simple_vehicle_model.sysml");
     let r = f.inspect(&c, &p, &json!({"depth": 2})).unwrap();
-    std::fs::write(c.out_dir.join("inspect.json"), serde_json::to_vec_pretty(&r.summary).unwrap()).unwrap();
+    std::fs::write(
+        c.out_dir.join("inspect.json"),
+        serde_json::to_vec_pretty(&r.summary).unwrap(),
+    )
+    .unwrap();
     let s = &r.summary;
     assert!(s["elements"].as_u64().unwrap() > 800, "{}", s["elements"]);
     assert!(s["kinds"]["part def"].as_u64().unwrap() >= 35);
     assert!(s["kinds"]["requirement def"].as_u64().unwrap() >= 4);
     let unresolved = s["unresolved_count"].as_u64().unwrap();
-    assert!(unresolved <= 5, "unresolved {unresolved}: {}", s["unresolved"]);
-    assert!(s["diagnostics_count"].as_u64().unwrap_or(0) < 5, "{}", s["diagnostics"]);
+    assert!(
+        unresolved <= 5,
+        "unresolved {unresolved}: {}",
+        s["unresolved"]
+    );
+    assert!(
+        s["diagnostics_count"].as_u64().unwrap_or(0) < 5,
+        "{}",
+        s["diagnostics"]
+    );
     // Traceability: satisfy relations from the model.
     let t = f.query(&c, &p, &json!({"mode": "trace"})).unwrap();
-    assert!(t.summary["trace_relations"].as_u64().unwrap() >= 5, "{}", t.summary);
+    assert!(
+        t.summary["trace_relations"].as_u64().unwrap() >= 5,
+        "{}",
+        t.summary
+    );
     let rk = &s["relation_kinds"];
-    for k in ["satisfies", "allocates", "transition", "succession", "connects", "typed_by", "redefines", "performs", "exhibits"] {
+    for k in [
+        "satisfies",
+        "allocates",
+        "transition",
+        "succession",
+        "connects",
+        "typed_by",
+        "redefines",
+        "performs",
+        "exhibits",
+    ] {
         assert!(rk[k].as_u64().unwrap_or(0) > 0, "no {k} relations: {rk}");
     }
     let r = f.render(&c, &p, &json!({})).unwrap();
@@ -277,19 +488,50 @@ fn sysml_states_actions_requirements() {
     let (c, _t) = ctx("sysml_small");
     let f = fmt("sysml");
     let st = f.inspect(&c, &fx("StateTest.sysml"), &json!({})).unwrap();
-    assert!(st.summary["relation_kinds"]["transition"].as_u64().unwrap() >= 5, "{}", st.summary["relation_kinds"]);
+    assert!(
+        st.summary["relation_kinds"]["transition"].as_u64().unwrap() >= 5,
+        "{}",
+        st.summary["relation_kinds"]
+    );
     let q = f.query(&c, &fx("StateTest.sysml"), &json!({"mode": "relations", "element": "StateTest::S::T", "relation_kind": "triggered_by"})).unwrap();
     let _ = q;
     let act = f.inspect(&c, &fx("ActionTest.sysml"), &json!({})).unwrap();
-    assert!(act.summary["relation_kinds"]["succession"].as_u64().unwrap() >= 1, "{}", act.summary);
-    let rq = f.query(&c, &fx("RequirementTest.sysml"), &json!({"mode": "trace"})).unwrap();
-    assert!(rq.summary["trace_relations"].as_u64().unwrap() >= 2, "{}", rq.summary);
-    let v = f.query(&c, &fx("VerificationTest.sysml"), &json!({"mode": "relations", "relation_kind": "verifies"})).unwrap();
+    assert!(
+        act.summary["relation_kinds"]["succession"]
+            .as_u64()
+            .unwrap()
+            >= 1,
+        "{}",
+        act.summary
+    );
+    let rq = f
+        .query(&c, &fx("RequirementTest.sysml"), &json!({"mode": "trace"}))
+        .unwrap();
+    assert!(
+        rq.summary["trace_relations"].as_u64().unwrap() >= 2,
+        "{}",
+        rq.summary
+    );
+    let v = f
+        .query(
+            &c,
+            &fx("VerificationTest.sysml"),
+            &json!({"mode": "relations", "relation_kind": "verifies"}),
+        )
+        .unwrap();
     assert!(v.summary["count"].as_u64().unwrap() >= 2, "{}", v.summary);
-    let hs = f.inspect(&c, &fx("HSUVRequirements.sysml"), &json!({})).unwrap();
+    let hs = f
+        .inspect(&c, &fx("HSUVRequirements.sysml"), &json!({}))
+        .unwrap();
     assert!(hs.summary["requirements"].as_u64().unwrap() >= 2);
-    let cn = f.inspect(&c, &fx("ConnectionTest.sysml"), &json!({})).unwrap();
-    assert!(cn.summary["connections"].as_u64().unwrap() >= 1, "{}", cn.summary);
+    let cn = f
+        .inspect(&c, &fx("ConnectionTest.sysml"), &json!({}))
+        .unwrap();
+    assert!(
+        cn.summary["connections"].as_u64().unwrap() >= 1,
+        "{}",
+        cn.summary
+    );
 }
 
 #[test]
@@ -303,12 +545,18 @@ fn sysml_edit_rename_and_set_value_then_diff() {
     let e = f.edit(&c, &src, &json!({"action": "rename", "element": "'Flashlight Example'::OnOffCmdPort", "new_name": "SwitchPort", "out": out})).unwrap();
     assert_eq!(e.summary["references_updated"], 2, "{}", e.summary);
     let text = std::fs::read_to_string(&out).unwrap();
-    assert!(text.contains("port def SwitchPort {") && text.contains("~SwitchPort;") && text.contains("onOffCmdPort: SwitchPort;"));
+    assert!(
+        text.contains("port def SwitchPort {")
+            && text.contains("~SwitchPort;")
+            && text.contains("onOffCmdPort: SwitchPort;")
+    );
     assert!(!text.contains("OnOffCmdPort;"));
     // Names with spaces get quoted.
     let e2 = f.edit(&c, &out, &json!({"action": "rename", "element": "'Flashlight Example'::context::user", "new_name": "end user", "in_place": true})).unwrap();
     assert!(e2.summary["references_updated"].as_u64().unwrap() >= 1);
-    assert!(std::fs::read_to_string(&out).unwrap().contains("connect 'end user'.onOffCmdPort to"));
+    assert!(std::fs::read_to_string(&out)
+        .unwrap()
+        .contains("connect 'end user'.onOffCmdPort to"));
     // set_value on a new and an existing attribute.
     let e3 = f.edit(&c, &out, &json!({"action": "set_value", "element": "'Flashlight Example'::context::flashlight", "attribute": "mass", "value": "0.2 [kg]", "in_place": true})).unwrap();
     assert_eq!(e3.summary["element_after"]["attrs"]["value"], "0.2 [kg]");
@@ -320,11 +568,27 @@ fn sysml_edit_rename_and_set_value_then_diff() {
 
     let d = f.diff(&c, &src, &out, &json!({})).unwrap();
     let s = &d.summary;
-    let added: Vec<&str> = s["added"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect();
-    let removed: Vec<&str> = s["removed"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect();
-    assert!(added.contains(&"'Flashlight Example'::SwitchPort"), "{added:?}");
+    let added: Vec<&str> = s["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    let removed: Vec<&str> = s["removed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert!(
+        added.contains(&"'Flashlight Example'::SwitchPort"),
+        "{added:?}"
+    );
     assert!(added.contains(&"'Flashlight Example'::context::flashlight::mass"));
-    assert!(removed.contains(&"'Flashlight Example'::OnOffCmdPort"), "{removed:?}");
+    assert!(
+        removed.contains(&"'Flashlight Example'::OnOffCmdPort"),
+        "{removed:?}"
+    );
     png_ok(role_png(&d, "before"));
     png_ok(role_png(&d, "after"));
 }
@@ -347,13 +611,27 @@ fn capella_layers_and_exchanges() {
     assert!(s["layers"]["LA"]["component_exchanges"].as_u64().unwrap() > 0);
     assert!(s["relation_kinds"]["functional_exchange"].as_u64().unwrap() > 10);
     assert!(s["relation_kinds"]["allocates"].as_u64().unwrap() > 10);
-    assert!(s["unresolved_count"].as_u64().unwrap() < 5, "{}", s["unresolved"]);
+    assert!(
+        s["unresolved_count"].as_u64().unwrap() < 5,
+        "{}",
+        s["unresolved"]
+    );
 
-    let q = f.query(&c, &p, &json!({"kind": "LogicalComponent", "layer": "LA"})).unwrap();
+    let q = f
+        .query(&c, &p, &json!({"kind": "LogicalComponent", "layer": "LA"}))
+        .unwrap();
     assert_eq!(q.summary["count"], 17);
     let t = f.query(&c, &p, &json!({"mode": "trace"})).unwrap();
     assert!(t.summary["trace_relations"].as_u64().unwrap() > 10);
-    assert!(t.summary["traced"].as_array().unwrap().iter().any(|r| r["kind"] == "Requirement"), "{}", t.summary["traced"]);
+    assert!(
+        t.summary["traced"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "Requirement"),
+        "{}",
+        t.summary["traced"]
+    );
 
     let rr = f.render(&c, &p, &json!({})).unwrap();
     png_ok(role_png(&rr, "tree"));
@@ -372,10 +650,23 @@ fn capella_aird_lists_diagrams() {
     let s = &r.summary;
     assert_eq!(s["meta"]["semantic_loaded"][0], "TestItems.capella");
     assert!(s["meta"]["diagrams"].as_u64().unwrap() >= 1);
-    let q = f.query(&c, &fx("TestItems.aird"), &json!({"kind": "Diagram"})).unwrap();
+    let q = f
+        .query(&c, &fx("TestItems.aird"), &json!({"kind": "Diagram"}))
+        .unwrap();
     let d = &q.summary["elements"][0];
-    assert!(d["attrs"]["diagram_type"].as_str().is_some_and(|t| !t.is_empty()), "{d}");
-    let rel = f.query(&c, &fx("TestItems.aird"), &json!({"mode": "relations", "relation_kind": "represents"})).unwrap();
+    assert!(
+        d["attrs"]["diagram_type"]
+            .as_str()
+            .is_some_and(|t| !t.is_empty()),
+        "{d}"
+    );
+    let rel = f
+        .query(
+            &c,
+            &fx("TestItems.aird"),
+            &json!({"mode": "relations", "relation_kind": "represents"}),
+        )
+        .unwrap();
     assert!(rel.summary["count"].as_u64().unwrap() >= 1);
 }
 
@@ -386,8 +677,16 @@ fn capella_diff_and_json() {
     let dir = tempfile::tempdir().unwrap();
     let a = fx("TestItems.capella");
     let text = std::fs::read_to_string(&a).unwrap();
-    let q = f.query(&c, &a, &json!({"kind": "LogicalComponent*"})).unwrap();
-    let el = q.summary["elements"].as_array().unwrap().iter().find(|e| !e["name"].as_str().unwrap().is_empty()).unwrap().clone();
+    let q = f
+        .query(&c, &a, &json!({"kind": "LogicalComponent*"}))
+        .unwrap();
+    let el = q.summary["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| !e["name"].as_str().unwrap().is_empty())
+        .unwrap()
+        .clone();
     let name = el["name"].as_str().unwrap();
     let b = dir.path().join("b.capella");
     let needle = format!("name=\"{name}\"");
@@ -395,7 +694,10 @@ fn capella_diff_and_json() {
     std::fs::write(&b, text.replacen(&needle, "name=\"Renamed Component\"", 1)).unwrap();
     let d = f.diff(&c, &a, &b, &json!({})).unwrap();
     assert_eq!(d.summary["counts"]["elements_changed"], 1, "{}", d.summary);
-    assert_eq!(d.summary["changed"][0]["changes"][0]["after"], "Renamed Component");
+    assert_eq!(
+        d.summary["changed"][0]["changes"][0]["after"],
+        "Renamed Component"
+    );
     png_ok(role_png(&d, "after"));
     let j = f.convert(&c, &a, "json", &json!({})).unwrap();
     let v: Value = serde_json::from_slice(&std::fs::read(&j.outputs[0].path).unwrap()).unwrap();

@@ -6,17 +6,24 @@ use super::{Store, ms};
 /// Lowercase hex, as [`share_proto::Invite::hash_hex`] prints an invite hash.
 pub fn hex_lower(b: &[u8]) -> String {
     use std::fmt::Write as _;
-    b.iter().fold(String::with_capacity(b.len() * 2), |mut s, x| {
-        let _ = write!(s, "{x:02x}");
-        s
-    })
+    b.iter()
+        .fold(String::with_capacity(b.len() * 2), |mut s, x| {
+            let _ = write!(s, "{x:02x}");
+            s
+        })
 }
 
 impl Store {
     /// `admin revoke-cert` (§6.3): move a held name's chain to `revocations` with `reason` and forget it; a
     /// `valid` name goes back to `slotted` (it keeps its slot, the holder's next CSR is issued without a token).
     /// False when the name has no chain.
-    pub async fn revoke_name_chain(&self, domain: &str, name: &str, reason: &str, now_ms: u64) -> anyhow::Result<bool> {
+    pub async fn revoke_name_chain(
+        &self,
+        domain: &str,
+        name: &str,
+        reason: &str,
+        now_ms: u64,
+    ) -> anyhow::Result<bool> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let n = sqlx::query(
             "INSERT INTO revocations (domain, name, chain_pem, reason, next_at_ms, created_ms)
@@ -140,31 +147,34 @@ impl Store {
 
     /// The `meshes` columns of `admin mesh`.
     pub async fn mesh_detail(&self, mesh: &str) -> anyhow::Result<Option<MeshDetail>> {
-        Ok(
-            sqlx::query_as::<_, MeshDetail>("SELECT created_ms, net, asn, banned FROM meshes WHERE mesh = ?")
-                .bind(mesh)
-                .fetch_optional(&self.pool)
-                .await?,
+        Ok(sqlx::query_as::<_, MeshDetail>(
+            "SELECT created_ms, net, asn, banned FROM meshes WHERE mesh = ?",
         )
+        .bind(mesh)
+        .fetch_optional(&self.pool)
+        .await?)
     }
 
     /// Engine keys of `mesh` first seen at or after `since_ms`.
     pub async fn engines_first_seen_since(&self, mesh: &str, since_ms: u64) -> anyhow::Result<u64> {
-        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mesh_engines WHERE mesh = ? AND first_ms >= ?")
-            .bind(mesh)
-            .bind(ms(since_ms))
-            .fetch_one(&self.pool)
-            .await?;
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM mesh_engines WHERE mesh = ? AND first_ms >= ?",
+        )
+        .bind(mesh)
+        .bind(ms(since_ms))
+        .fetch_one(&self.pool)
+        .await?;
         Ok(u64::try_from(n).unwrap_or(0))
     }
 
     /// Whether `engine` was ever seen under `mesh`.
     pub async fn engine_known(&self, mesh: &str, engine: &str) -> anyhow::Result<bool> {
-        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mesh_engines WHERE mesh = ? AND engine = ?")
-            .bind(mesh)
-            .bind(engine)
-            .fetch_one(&self.pool)
-            .await?;
+        let n: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM mesh_engines WHERE mesh = ? AND engine = ?")
+                .bind(mesh)
+                .bind(engine)
+                .fetch_one(&self.pool)
+                .await?;
         Ok(n > 0)
     }
 
@@ -180,7 +190,11 @@ impl Store {
     }
 
     /// Held names whose mesh last attached before `before_ms` (or never, created before it).
-    pub async fn unattached_names(&self, domain: &str, before_ms: u64) -> anyhow::Result<Vec<String>> {
+    pub async fn unattached_names(
+        &self,
+        domain: &str,
+        before_ms: u64,
+    ) -> anyhow::Result<Vec<String>> {
         Ok(sqlx::query_scalar(
             "SELECT name FROM names WHERE domain = ? AND banned IS NULL
                AND state IN ('allocated','queued','slotted','valid')
@@ -196,7 +210,14 @@ impl Store {
     /// transaction. `to` gets a `meshes` row (copying `from`'s network and invite flag) when the edge has not
     /// seen it. Transfer offers are cleared; chains and jobs stay with the names (the name key is the family's).
     /// Returns the names moved.
-    pub async fn recover(&self, domain: &str, from: &str, to: &str, names: &[String], now_ms: u64) -> anyhow::Result<Vec<String>> {
+    pub async fn recover(
+        &self,
+        domain: &str,
+        from: &str,
+        to: &str,
+        names: &[String],
+        now_ms: u64,
+    ) -> anyhow::Result<Vec<String>> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query(
             "INSERT INTO meshes (mesh, created_ms, net, invited)
@@ -254,42 +275,83 @@ mod tests {
     #[tokio::test]
     async fn invites_recover_and_unattached() {
         let dir = tempfile::tempdir().unwrap();
-        let s = Store::open(&dir.path().join("e.sqlite"), DbJournal::Wal).await.unwrap();
+        let s = Store::open(&dir.path().join("e.sqlite"), DbJournal::Wal)
+            .await
+            .unwrap();
         let t0 = 1_000_000u64;
-        s.mint_invite(&[0xab; 32], 1, t0 + 10, Some("ops"), t0).await.unwrap();
-        s.mint_invite(&[0xac; 32], 2, t0 + 10, None, t0).await.unwrap();
+        s.mint_invite(&[0xab; 32], 1, t0 + 10, Some("ops"), t0)
+            .await
+            .unwrap();
+        s.mint_invite(&[0xac; 32], 2, t0 + 10, None, t0)
+            .await
+            .unwrap();
         assert_eq!(s.live_invites(t0).await.unwrap().len(), 2);
         assert_eq!(s.live_invites(t0 + 10).await.unwrap().len(), 0, "expired");
-        assert_eq!(s.revoke_invite("a", t0).await.unwrap(), InviteRevoke::Ambiguous);
+        assert_eq!(
+            s.revoke_invite("a", t0).await.unwrap(),
+            InviteRevoke::Ambiguous
+        );
         assert_eq!(
             s.revoke_invite("abab", t0).await.unwrap(),
             InviteRevoke::Revoked(hex_lower(&[0xab; 32]))
         );
-        assert!(!s.consume_invite(&[0xab; 32], t0).await.unwrap(), "revoked invite is spent");
+        assert!(
+            !s.consume_invite(&[0xab; 32], t0).await.unwrap(),
+            "revoked invite is spent"
+        );
         assert!(s.consume_invite(&[0xac; 32], t0).await.unwrap());
-        assert_eq!(s.revoke_invite("abab", t0).await.unwrap(), InviteRevoke::NotFound);
+        assert_eq!(
+            s.revoke_invite("abab", t0).await.unwrap(),
+            InviteRevoke::NotFound
+        );
 
-        s.attach("m1", "e1", "relay:https://r/", false, t0).await.unwrap();
+        s.attach("m1", "e1", "relay:https://r/", false, t0)
+            .await
+            .unwrap();
         for name in ["one", "two"] {
             s.claim(
-                NewName { domain: "tun.zip", name, kind: "reserved", owner: "m1", now_ms: ms(t0), net: "n" },
+                NewName {
+                    domain: "tun.zip",
+                    name,
+                    kind: "reserved",
+                    owner: "m1",
+                    now_ms: ms(t0),
+                    net: "n",
+                },
                 3,
             )
             .await
             .unwrap();
         }
         assert!(s.rehome_relayed("m1", "192.0.2.9").await.unwrap());
-        assert!(!s.rehome_relayed("m1", "192.0.2.10").await.unwrap(), "only a relayed row moves");
+        assert!(
+            !s.rehome_relayed("m1", "192.0.2.10").await.unwrap(),
+            "only a relayed row moves"
+        );
         assert_eq!(s.mesh_detail("m1").await.unwrap().unwrap().net, "192.0.2.9");
         assert_eq!(s.engines_first_seen_since("m1", t0).await.unwrap(), 1);
         assert_eq!(s.engines_first_seen_since("m1", t0 + 1).await.unwrap(), 0);
 
-        let moved = s.recover("tun.zip", "m1", "m2", &["two".into()], t0 + 5).await.unwrap();
+        let moved = s
+            .recover("tun.zip", "m1", "m2", &["two".into()], t0 + 5)
+            .await
+            .unwrap();
         assert_eq!(moved, vec!["two".to_string()]);
-        assert_eq!(s.name("tun.zip", "two").await.unwrap().unwrap().owner.as_deref(), Some("m2"));
+        assert_eq!(
+            s.name("tun.zip", "two")
+                .await
+                .unwrap()
+                .unwrap()
+                .owner
+                .as_deref(),
+            Some("m2")
+        );
         assert!(s.mesh("m2").await.unwrap().is_some(), "to-mesh row created");
 
-        assert_eq!(s.unattached_names("tun.zip", t0 + 1).await.unwrap(), vec!["one".to_string()]);
+        assert_eq!(
+            s.unattached_names("tun.zip", t0 + 1).await.unwrap(),
+            vec!["one".to_string()]
+        );
         assert!(s.unattached_names("tun.zip", t0).await.unwrap().is_empty());
     }
 
@@ -302,30 +364,61 @@ mod tests {
         let t0 = 1_000_000u64;
         s.attach("m1", "e1", "192.0.2.1", false, t0).await.unwrap();
         for domain in ["tun.zip", "other.zip"] {
-            let n = NewName { domain, name: "sky", kind: "reserved", owner: "m1", now_ms: ms(t0), net: "n" };
+            let n = NewName {
+                domain,
+                name: "sky",
+                kind: "reserved",
+                owner: "m1",
+                now_ms: ms(t0),
+                net: "n",
+            };
             assert_eq!(s.claim(n, 3).await.unwrap(), crate::store::Claimed::Granted);
         }
         // #2: a banned name is not held, under its domain only (#22).
         s.ban("tun.zip", "name", "sky", "abuse", t0).await.unwrap();
         assert!(s.held_names("tun.zip", "m1").await.unwrap().is_empty());
         assert!(!s.name("tun.zip", "sky").await.unwrap().unwrap().held());
-        assert_eq!(s.held_names("other.zip", "m1").await.unwrap().len(), 1, "other domain untouched");
+        assert_eq!(
+            s.held_names("other.zip", "m1").await.unwrap().len(),
+            1,
+            "other domain untouched"
+        );
         assert!(s.unban("tun.zip", "name", "sky").await.unwrap());
         assert_eq!(s.held_names("tun.zip", "m1").await.unwrap().len(), 1);
 
         // #7: at most `cap` revocations (unknown ids are stored, FIX5-EDGE R1; see the test below).
         s.attach("m1", "e2", "192.0.2.1", false, t0).await.unwrap();
         let ids = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
-        assert_eq!(s.revoke("m1", &ids(&["e2"]), 4, 0, t0).await.unwrap(), Some(ids(&["e2"])));
-        assert_eq!(s.revoke("m1", &ids(&["e1"]), 1, 0, t0).await.unwrap(), None, "over the cap");
+        assert_eq!(
+            s.revoke("m1", &ids(&["e2"]), 4, 0, t0).await.unwrap(),
+            Some(ids(&["e2"]))
+        );
+        assert_eq!(
+            s.revoke("m1", &ids(&["e1"]), 1, 0, t0).await.unwrap(),
+            None,
+            "over the cap"
+        );
         assert!(s.revoked("m1", "e1").await.unwrap().is_none());
 
         // #20: the invite is spent by the attach that uses it, and only once.
-        s.mint_invite(&[0xab; 32], 1, t0 + 10, None, t0).await.unwrap();
+        s.mint_invite(&[0xab; 32], 1, t0 + 10, None, t0)
+            .await
+            .unwrap();
         assert!(s.invite_live(&[0xab; 32], t0).await.unwrap());
-        assert!(s.attach_invited("m2", "e3", "n", &[0xab; 32], t0).await.unwrap());
-        assert!(!s.attach_invited("m3", "e4", "n", &[0xab; 32], t0).await.unwrap());
-        assert!(s.mesh("m3").await.unwrap().is_none(), "a refused attach writes nothing");
+        assert!(
+            s.attach_invited("m2", "e3", "n", &[0xab; 32], t0)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !s.attach_invited("m3", "e4", "n", &[0xab; 32], t0)
+                .await
+                .unwrap()
+        );
+        assert!(
+            s.mesh("m3").await.unwrap().is_none(),
+            "a refused attach writes nothing"
+        );
         assert_eq!(s.mesh("m2").await.unwrap().unwrap().invited, 1);
 
         // #18: pause survives a reopen.
@@ -342,43 +435,72 @@ mod tests {
     #[tokio::test]
     async fn unknown_engines_are_revoked_and_old_revocations_age_out() {
         let dir = tempfile::tempdir().unwrap();
-        let s = Store::open(&dir.path().join("e.sqlite"), DbJournal::Wal).await.unwrap();
+        let s = Store::open(&dir.path().join("e.sqlite"), DbJournal::Wal)
+            .await
+            .unwrap();
         let day = 86_400_000u64;
         let t0 = 100 * day;
         let ids = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
         s.attach("m1", "e1", "n", false, t0).await.unwrap();
 
         // R1: the never-seen id is stored revoked and listed; a repeat in the request counts once.
-        let done = s.revoke("m1", &ids(&["lost", "lost", "e1"]), 2, 0, t0).await.unwrap();
+        let done = s
+            .revoke("m1", &ids(&["lost", "lost", "e1"]), 2, 0, t0)
+            .await
+            .unwrap();
         assert_eq!(done, Some(ids(&["e1", "lost"])));
-        assert_eq!(s.revoked("m1", "lost").await.unwrap(), Some(i64::try_from(t0).unwrap()));
+        assert_eq!(
+            s.revoked("m1", "lost").await.unwrap(),
+            Some(i64::try_from(t0).unwrap())
+        );
         assert!(s.engine_known("m1", "lost").await.unwrap());
         assert_eq!(
-            s.engines_first_seen_since("m1", t0 - t0 % day).await.unwrap(),
+            s.engines_first_seen_since("m1", t0 - t0 % day)
+                .await
+                .unwrap(),
             1,
             "a revoked-only row is not an engine first seen today"
         );
         // Unknown ids count toward the cap.
-        assert_eq!(s.revoke("m1", &ids(&["other"]), 2, 0, t0).await.unwrap(), None);
-        assert!(s.revoked("m1", "other").await.unwrap().is_none(), "nothing written over the cap");
+        assert_eq!(
+            s.revoke("m1", &ids(&["other"]), 2, 0, t0).await.unwrap(),
+            None
+        );
+        assert!(
+            s.revoked("m1", "other").await.unwrap().is_none(),
+            "nothing written over the cap"
+        );
         // Re-revoking is idempotent and adds nothing to the count.
-        assert_eq!(s.revoke("m1", &ids(&["lost"]), 2, 0, t0).await.unwrap(), Some(ids(&["lost"])));
+        assert_eq!(
+            s.revoke("m1", &ids(&["lost"]), 2, 0, t0).await.unwrap(),
+            Some(ids(&["lost"]))
+        );
 
         // R6: revocations before `since` do not count toward the cap.
         let later = t0 + 2 * day;
-        assert_eq!(s.revoke("m1", &ids(&["other"]), 2, t0 + 1, later).await.unwrap(), Some(ids(&["other"])));
+        assert_eq!(
+            s.revoke("m1", &ids(&["other"]), 2, t0 + 1, later)
+                .await
+                .unwrap(),
+            Some(ids(&["other"]))
+        );
         // FIX6-EDGE N1: without a rekey the removed machines still hold the share key; nothing is pruned.
         assert_eq!(s.prune_revoked(t0 + 1).await.unwrap(), 0);
         assert!(s.revoked("m1", "lost").await.unwrap().is_some());
         // After a rekey m1 → m2 (keeping `lost` and `other` revoked) the old rows go from both meshes.
         assert!(matches!(
-            s.rekey("m1", "m2", &ids(&["lost", "other"]), later + 1).await.unwrap(),
+            s.rekey("m1", "m2", &ids(&["lost", "other"]), later + 1)
+                .await
+                .unwrap(),
             crate::store::Rekeyed::Applied
         ));
         // m1: `lost` and `e1` (revoked at t0); m2: `lost` (kept its t0 revocation, older than m2's key).
         assert_eq!(s.prune_revoked(t0 + 1).await.unwrap(), 3);
         assert!(s.revoked("m1", "lost").await.unwrap().is_none());
         assert!(!s.engine_known("m2", "lost").await.unwrap());
-        assert!(s.revoked("m2", "other").await.unwrap().is_some(), "a recent revocation stays");
+        assert!(
+            s.revoked("m2", "other").await.unwrap().is_some(),
+            "a recent revocation stays"
+        );
     }
 }

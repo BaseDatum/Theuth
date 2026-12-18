@@ -221,9 +221,11 @@ impl Identity {
         };
 
         let mlkem_path = dir.join("identity.mlkem");
-        let mlkem_seed = load_or_create_seed::<MLKEM768_SEED_LEN>(dir, &mlkem_path, "identity.mlkem")?;
+        let mlkem_seed =
+            load_or_create_seed::<MLKEM768_SEED_LEN>(dir, &mlkem_path, "identity.mlkem")?;
         let mldsa_path = dir.join("identity.mldsa");
-        let mldsa_seed = load_or_create_seed::<MLDSA65_SEED_LEN>(dir, &mldsa_path, "identity.mldsa")?;
+        let mldsa_seed =
+            load_or_create_seed::<MLDSA65_SEED_LEN>(dir, &mldsa_path, "identity.mldsa")?;
 
         Ok(Self::from_private_and_pq(private, &mlkem_seed, &mldsa_seed))
     }
@@ -241,10 +243,7 @@ impl Identity {
     }
 
     /// Derive an X25519 + ML-KEM-768 identity from both private seeds (link-2-only: `mldsa = None`).
-    pub fn from_private_and_mlkem(
-        private: [u8; 32],
-        mlkem_seed: &[u8; MLKEM768_SEED_LEN],
-    ) -> Self {
+    pub fn from_private_and_mlkem(private: [u8; 32], mlkem_seed: &[u8; MLKEM768_SEED_LEN]) -> Self {
         let public = public_of(&private);
         Self {
             private,
@@ -341,9 +340,11 @@ impl Identity {
     /// `None` unless this identity carries both ML-KEM and ML-DSA keys.
     pub fn prologue_v3(&self) -> Option<[u8; 120]> {
         match (self.mlkem.as_ref(), self.mldsa.as_ref()) {
-            (Some(kem), Some(dsa)) => {
-                Some(prologue_v3_for(&self.public, &kem.public, &dsa.public_hash()))
-            }
+            (Some(kem), Some(dsa)) => Some(prologue_v3_for(
+                &self.public,
+                &kem.public,
+                &dsa.public_hash(),
+            )),
             _ => None,
         }
     }
@@ -640,7 +641,10 @@ fn load_or_create_seed<const N: usize>(
     }
 }
 
-fn write_temp_private_synced(dir_sibling: &Path, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
+fn write_temp_private_synced(
+    dir_sibling: &Path,
+    bytes: &[u8],
+) -> std::io::Result<std::path::PathBuf> {
     use std::io::Write as _;
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -760,7 +764,10 @@ mod tests {
         // Truncate identity.mlkem to 0 bytes (simulating a crash mid-create).
         std::fs::write(&mlkem_path, b"").unwrap();
         let recovered = Identity::load_or_create(dir.path()).unwrap();
-        assert_eq!(recovered.public, initial.public, "X25519 identity preserved");
+        assert_eq!(
+            recovered.public, initial.public,
+            "X25519 identity preserved"
+        );
         assert_eq!(recovered.id, initial.id);
         let recovered_pk = *recovered.mlkem_public().expect("mlkem regenerated");
         assert_eq!(std::fs::metadata(&mlkem_path).unwrap().len(), 64);
@@ -806,7 +813,10 @@ mod tests {
 
         std::fs::write(&mldsa_path, b"").unwrap();
         let recovered = Identity::load_or_create(dir.path()).unwrap();
-        assert_eq!(recovered.public, initial.public, "X25519 identity preserved");
+        assert_eq!(
+            recovered.public, initial.public,
+            "X25519 identity preserved"
+        );
         assert_eq!(
             recovered.mlkem_public(),
             initial.mlkem_public(),

@@ -60,7 +60,11 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -96,7 +100,8 @@ pub fn topology(positions: &[[f64; 3]], triangles: &[[u32; 3]]) -> Topology {
         })
         .collect();
     // Undirected edge -> (uses, net direction: +1 for a->b with a<b, -1 otherwise).
-    let mut edges: HashMap<(u32, u32), (u32, i32)> = HashMap::with_capacity(triangles.len() * 3 / 2);
+    let mut edges: HashMap<(u32, u32), (u32, i32)> =
+        HashMap::with_capacity(triangles.len() * 3 / 2);
     let mut t = Topology::default();
     for tri in triangles {
         let v = tri.map(|i| ids.get(i as usize).copied().unwrap_or(u32::MAX));
@@ -140,7 +145,9 @@ pub fn stats(parts: &[&Part]) -> Stats {
         s.topology.misoriented_edges += topo.misoriented_edges;
         s.topology.degenerate_triangles += topo.degenerate_triangles;
         for tri in &p.triangles {
-            let Some([a, b, c]) = tri_points(&p.positions, tri) else { continue };
+            let Some([a, b, c]) = tri_points(&p.positions, tri) else {
+                continue;
+            };
             let area = 0.5 * len(cross(sub(b, a), sub(c, a)));
             s.area += area;
             let v = dot(a, cross(b, c));
@@ -225,7 +232,12 @@ pub fn palette(i: usize) -> [f32; 4] {
     ];
     if i < T10.len() {
         let c = T10[i];
-        return [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0];
+        return [
+            c[0] as f32 / 255.0,
+            c[1] as f32 / 255.0,
+            c[2] as f32 / 255.0,
+            1.0,
+        ];
     }
     let h = (i as f32 * 137.508).rem_euclid(360.0) / 60.0;
     let (s, v) = (0.55f32, 0.85f32);
@@ -251,7 +263,11 @@ pub fn part_keys(parts: &[Part]) -> Vec<String> {
         .map(|p| {
             let n = seen.entry(p.name.as_str()).or_insert(0);
             *n += 1;
-            if *n == 1 { p.name.clone() } else { format!("{}#{}", p.name, n) }
+            if *n == 1 {
+                p.name.clone()
+            } else {
+                format!("{}#{}", p.name, n)
+            }
         })
         .collect()
 }
@@ -286,7 +302,12 @@ mod tests {
             [1, 2, 6],
             [1, 6, 5],
         ];
-        Part { name: "cube".into(), positions, triangles, ..Default::default() }
+        Part {
+            name: "cube".into(),
+            positions,
+            triangles,
+            ..Default::default()
+        }
     }
 
     #[test]

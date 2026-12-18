@@ -4,7 +4,9 @@ use std::time::Duration;
 use super::*;
 
 fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../imagecodecs-modern/tests/fixtures").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../imagecodecs-modern/tests/fixtures")
+        .join(name)
 }
 
 fn reg() -> Registry {
@@ -71,14 +73,22 @@ fn render_writes_pngs_for_composite_layers_and_mips() {
     let dir = tempfile::tempdir().unwrap();
     let c = ctx(&dir);
     let p = fixture("grad-layers.psd");
-    let res = r.detect(&p).unwrap().render(&c, &p, &json!({"layers": true})).unwrap();
+    let res = r
+        .detect(&p)
+        .unwrap()
+        .render(&c, &p, &json!({"layers": true}))
+        .unwrap();
     assert_eq!(res.outputs.len(), 2);
     for o in &res.outputs {
         assert!(image::open(&o.path).unwrap().width() > 0);
     }
     assert_eq!(res.summary["layer_tiles"].as_array().unwrap().len(), 2);
     let p = fixture("grad-uastc.ktx2");
-    let res = r.detect(&p).unwrap().render(&c, &p, &json!({"mips": true})).unwrap();
+    let res = r
+        .detect(&p)
+        .unwrap()
+        .render(&c, &p, &json!({"mips": true}))
+        .unwrap();
     assert!(res.summary["tiles"].as_array().unwrap().len() > 1);
 }
 
@@ -87,7 +97,14 @@ fn convert_to_png_and_jpeg() {
     let r = reg();
     let dir = tempfile::tempdir().unwrap();
     let c = ctx(&dir);
-    for name in ["grad.jxl", "grad.jp2", "grad-alpha.avif", "grad-dxt5.dds", "grad.basis", "grad-16.psd"] {
+    for name in [
+        "grad.jxl",
+        "grad.jp2",
+        "grad-alpha.avif",
+        "grad-dxt5.dds",
+        "grad.basis",
+        "grad-16.psd",
+    ] {
         let p = fixture(name);
         let f = r.detect(&p).unwrap();
         for to in ["png", "jpg"] {
@@ -98,10 +115,18 @@ fn convert_to_png_and_jpeg() {
     }
     // One PSD layer, one texture level.
     let p = fixture("grad-layers.psd");
-    let res = r.detect(&p).unwrap().convert(&c, &p, "png", &json!({"layer": 1})).unwrap();
+    let res = r
+        .detect(&p)
+        .unwrap()
+        .convert(&c, &p, "png", &json!({"layer": 1}))
+        .unwrap();
     assert_eq!(res.summary["width"], 20);
     let p = fixture("grad-uastc.ktx2");
-    let res = r.detect(&p).unwrap().convert(&c, &p, "png", &json!({"level": 2})).unwrap();
+    let res = r
+        .detect(&p)
+        .unwrap()
+        .convert(&c, &p, "png", &json!({"level": 2}))
+        .unwrap();
     assert_eq!(res.summary["width"], 16);
 }
 
@@ -112,7 +137,16 @@ fn bad_args_and_wrong_files_are_errors() {
     let c = ctx(&dir);
     let f = r.get("psd").unwrap();
     let p = fixture("grad-layers.psd");
-    assert!(matches!(f.convert(&c, &p, "png", &json!({"layer": -1})), Err(FmtError::Args(_))));
-    assert!(matches!(f.convert(&c, &p, "tiff", &json!({})), Err(FmtError::Unsupported(_))));
-    assert!(matches!(f.inspect(&c, &fixture("grad.jxl"), &json!({})), Err(FmtError::Parse(_))));
+    assert!(matches!(
+        f.convert(&c, &p, "png", &json!({"layer": -1})),
+        Err(FmtError::Args(_))
+    ));
+    assert!(matches!(
+        f.convert(&c, &p, "tiff", &json!({})),
+        Err(FmtError::Unsupported(_))
+    ));
+    assert!(matches!(
+        f.inspect(&c, &fixture("grad.jxl"), &json!({})),
+        Err(FmtError::Parse(_))
+    ));
 }

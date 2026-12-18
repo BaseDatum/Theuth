@@ -100,9 +100,7 @@ impl AsyncWrite for Prefixed {
 
 /// Read up to and including the first `\n` from a buffered reader, at most [`LINE_MAX`] bytes.
 /// Consumes only through `\n`, leaving any trailing bytes intact in the buffer.
-pub(crate) async fn read_line_buf(
-    r: &mut (impl AsyncBufRead + Unpin),
-) -> std::io::Result<Vec<u8>> {
+pub(crate) async fn read_line_buf(r: &mut (impl AsyncBufRead + Unpin)) -> std::io::Result<Vec<u8>> {
     let mut line = Vec::new();
     loop {
         let buf = r.fill_buf().await?;

@@ -1334,9 +1334,9 @@ mod tests {
     use zip::ZipArchive;
 
     use super::*;
+    use crate::Kind;
     use crate::export::ExportFormat;
     use crate::snapshot::{Client, FenceLang, FenceSnapshotAnswer, FenceSnapshotRequested, answer};
-    use crate::Kind;
 
     const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40" width="120" height="40"><rect width="120" height="40" fill="#2471a3"/></svg>"##;
 
@@ -1513,8 +1513,7 @@ mod tests {
 
         // Diagram source matches fence body.
         assert_eq!(
-            String::from_utf8(files[&format!("{slug}/diagrams/01-mermaid.mmd")].0.clone())
-                .unwrap(),
+            String::from_utf8(files[&format!("{slug}/diagrams/01-mermaid.mmd")].0.clone()).unwrap(),
             "graph LR\n  A --> B\n"
         );
 
@@ -1523,8 +1522,7 @@ mod tests {
             String::from_utf8(files[&format!("{slug}/tables/01.csv")].0.clone()).unwrap(),
             "Metric,Value\nLatency,12ms\nErrors,0\n"
         );
-        let tbl_md =
-            String::from_utf8(files[&format!("{slug}/tables/01.md")].0.clone()).unwrap();
+        let tbl_md = String::from_utf8(files[&format!("{slug}/tables/01.md")].0.clone()).unwrap();
         assert!(tbl_md.contains("| Metric | Value |"), "{tbl_md}");
 
         // Rewritten Markdown: annotations stripped, attachment rewritten, external URL untouched,
@@ -1622,15 +1620,14 @@ mod tests {
         {
             let seen = seen.lock().unwrap();
             assert!(
-                seen.iter()
-                    .any(|req| req.lang == FenceLang::Mermaid && req.width == 1200 && req.scale == 3),
+                seen.iter().any(|req| req.lang == FenceLang::Mermaid
+                    && req.width == 1200
+                    && req.scale == 3),
                 "expected 1200px scale 3 mermaid request, got {seen:?}"
             );
             let tbl_req = seen
                 .iter()
-                .find(|req| {
-                    req.lang == FenceLang::JsonRender && req.width == 960 && req.scale == 3
-                })
+                .find(|req| req.lang == FenceLang::JsonRender && req.width == 960 && req.scale == 3)
                 .expect("expected 960px scale 3 json-render table request");
             let parsed = surface::parse(&tbl_req.source).expect("table spec must validate");
             let root = parsed.spec.elements.get(&parsed.spec.root).unwrap();
@@ -1773,7 +1770,8 @@ mod tests {
 
     #[test]
     fn strip_doc_annotations_preserves_comments_inside_code_fences() {
-        let md = "<!-- a -->\n# Title\n\n```html\n<!-- keep-me -->\n```\n\n<!-- b by Sky -->\nBody\n";
+        let md =
+            "<!-- a -->\n# Title\n\n```html\n<!-- keep-me -->\n```\n\n<!-- b by Sky -->\nBody\n";
         let stripped = strip_doc_annotations(md);
         assert_eq!(
             stripped,
@@ -1863,13 +1861,18 @@ mod tests {
 
         let long_input = format!("{}.pdf", "a".repeat(200));
         let capped = sanitize_bundle_filename(&long_input, "abc123.pdf");
-        assert!(capped.chars().count() <= MAX_BUNDLE_FILENAME_CHARS, "{capped}");
+        assert!(
+            capped.chars().count() <= MAX_BUNDLE_FILENAME_CHARS,
+            "{capped}"
+        );
         assert!(capped.ends_with(".pdf"), "{capped}");
     }
 
     #[test]
     fn compression_for_files_deflates_text_and_stores_binary() {
-        for ext in ["txt", "md", "csv", "json", "svg", "html", "xml", "log", "TXT"] {
+        for ext in [
+            "txt", "md", "csv", "json", "svg", "html", "xml", "log", "TXT",
+        ] {
             assert_eq!(
                 compression_for(&format!("files/01-doc.{ext}")),
                 CompressionMethod::Deflated,
@@ -1962,7 +1965,10 @@ mod tests {
         );
 
         // Exact bytes and compression methods.
-        assert_eq!(files[&format!("{slug}/files/01-Q3 Report.pdf")].0, pdf_bytes);
+        assert_eq!(
+            files[&format!("{slug}/files/01-Q3 Report.pdf")].0,
+            pdf_bytes
+        );
         assert_eq!(
             files[&format!("{slug}/files/01-Q3 Report.pdf")].1,
             CompressionMethod::Stored
@@ -1995,8 +2001,7 @@ mod tests {
         );
 
         // Rewritten markdown points to bundle-relative `files/...` paths; external link untouched.
-        let rewritten =
-            String::from_utf8(files[&format!("{slug}/{slug}.md")].0.clone()).unwrap();
+        let rewritten = String::from_utf8(files[&format!("{slug}/{slug}.md")].0.clone()).unwrap();
         assert!(
             rewritten.contains("[Q3 Report.pdf](<files/01-Q3 Report.pdf>)"),
             "{rewritten}"
@@ -2025,7 +2030,10 @@ mod tests {
         // Manifest entries serialize with kind:"file", role:"original", index, caption.
         let manifest_raw =
             String::from_utf8(files[&format!("{slug}/manifest.json")].0.clone()).unwrap();
-        assert!(manifest_raw.contains("\"kind\": \"file\""), "{manifest_raw}");
+        assert!(
+            manifest_raw.contains("\"kind\": \"file\""),
+            "{manifest_raw}"
+        );
         assert!(
             manifest_raw.contains("\"role\": \"original\""),
             "{manifest_raw}"
@@ -2204,8 +2212,7 @@ mod tests {
         assert_eq!(files["Edge Cases/files/01-ok.txt"].0, b"good content");
 
         // Missing and traversal links left as-is; valid file rewritten.
-        let rewritten =
-            String::from_utf8(files["Edge Cases/Edge Cases.md"].0.clone()).unwrap();
+        let rewritten = String::from_utf8(files["Edge Cases/Edge Cases.md"].0.clone()).unwrap();
         assert!(
             rewritten.contains("[missing.pdf](attachments/doesnotexist.pdf)"),
             "{rewritten}"
@@ -2326,8 +2333,7 @@ mod tests {
         let files = read_zip_entries(&std::fs::read(&dest).unwrap());
         assert!(files.contains_key("Linked Image/images/01-cover.png"));
         assert!(files.contains_key("Linked Image/files/01-Cover.pdf"));
-        let rewritten =
-            String::from_utf8(files["Linked Image/Linked Image.md"].0.clone()).unwrap();
+        let rewritten = String::from_utf8(files["Linked Image/Linked Image.md"].0.clone()).unwrap();
         assert!(
             rewritten.contains("[![Cover](images/01-cover.png)](files/01-Cover.pdf)"),
             "{rewritten}"
@@ -2379,8 +2385,7 @@ mod tests {
         assert!(files.contains_key("Rich Bundle/tables/01.csv"));
         assert!(files.contains_key("Rich Bundle/tables/01.png"));
 
-        let rewritten =
-            String::from_utf8(files["Rich Bundle/Rich Bundle.md"].0.clone()).unwrap();
+        let rewritten = String::from_utf8(files["Rich Bundle/Rich Bundle.md"].0.clone()).unwrap();
         assert!(
             rewritten.contains("src=\"images/01-diag111122223333.png\""),
             "{rewritten}"
@@ -2390,13 +2395,27 @@ mod tests {
             "{rewritten}"
         );
         let csv = String::from_utf8(files["Rich Bundle/tables/01.csv"].0.clone()).unwrap();
-        assert!(csv.contains("Item,Count") && csv.contains("Widgets,42"), "{csv}");
+        assert!(
+            csv.contains("Item,Count") && csv.contains("Widgets,42"),
+            "{csv}"
+        );
     }
 
     #[test]
     fn compression_for_3d_formats() {
-        for stored in ["files/01-part.glb", "files/02-part.3mf", "files/03-part.stl", "part.glb", "part.3mf", "part.stl"] {
-            assert_eq!(compression_for(stored), CompressionMethod::Stored, "{stored}");
+        for stored in [
+            "files/01-part.glb",
+            "files/02-part.3mf",
+            "files/03-part.stl",
+            "part.glb",
+            "part.3mf",
+            "part.stl",
+        ] {
+            assert_eq!(
+                compression_for(stored),
+                CompressionMethod::Stored,
+                "{stored}"
+            );
         }
         for deflated in [
             "files/01-part.obj",

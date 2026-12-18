@@ -250,10 +250,13 @@ pub fn trace_raster_to_svg(
     } else {
         1.0
     };
-    let rms_similarity =
-        image_compare::rgb_similarity_structure(&Algorithm::RootMeanSquared, &orig_rgb, &traced_rgb)
-            .map(|r| (r.score * 10000.0).round() / 10000.0)
-            .unwrap_or(0.0);
+    let rms_similarity = image_compare::rgb_similarity_structure(
+        &Algorithm::RootMeanSquared,
+        &orig_rgb,
+        &traced_rgb,
+    )
+    .map(|r| (r.score * 10000.0).round() / 10000.0)
+    .unwrap_or(0.0);
 
     // Compose side-by-side comparison PNG (cap each panel to <= 640px wide so total <= 1340px).
     let panel_scale = (640.0 / w.max(h) as f32).min(1.0);

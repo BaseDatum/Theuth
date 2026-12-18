@@ -216,13 +216,11 @@ impl ArticleCache {
         let images: Vec<ArticleImage> =
             serde_json::from_str(row.get::<&str, _>("images_json")).unwrap_or_default();
         let now = Utc::now().to_rfc3339();
-        let _ = sqlx::query(
-            "UPDATE article_entries SET last_accessed_at = ?2 WHERE url_key = ?1",
-        )
-        .bind(url_key)
-        .bind(&now)
-        .execute(&self.pool)
-        .await;
+        let _ = sqlx::query("UPDATE article_entries SET last_accessed_at = ?2 WHERE url_key = ?1")
+            .bind(url_key)
+            .bind(&now)
+            .execute(&self.pool)
+            .await;
         Ok(Some(CachedArticle {
             url_key: row.get("url_key"),
             url: row.get("url"),
@@ -421,12 +419,11 @@ impl ArticleCache {
         }
         if let Some(u) = url {
             let key = web::feed::url_cache_key(u);
-            let row2 = sqlx::query(
-                "SELECT status, fetched_at FROM article_entries WHERE url_key = ?1",
-            )
-            .bind(&key)
-            .fetch_optional(&self.pool)
-            .await?;
+            let row2 =
+                sqlx::query("SELECT status, fetched_at FROM article_entries WHERE url_key = ?1")
+                    .bind(&key)
+                    .fetch_optional(&self.pool)
+                    .await?;
             if let Some(r) = row2 {
                 return Ok(Some(ArticleStatusBadge {
                     status: parse_status(r.get::<&str, _>("status")),

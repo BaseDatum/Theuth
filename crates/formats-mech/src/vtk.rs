@@ -18,7 +18,9 @@ static INFO: FormatInfo = FormatInfo {
     id: "vtk",
     name: "VTK (legacy .vtk, XML .vtu/.vtp/.vts/.vtr/.vti)",
     family: "mech",
-    extensions: &["vtk", "vtu", "vtp", "vts", "vtr", "vti", "pvtu", "pvtp", "pvts", "pvtr", "pvti"],
+    extensions: &[
+        "vtk", "vtu", "vtp", "vts", "vtr", "vti", "pvtu", "pvtp", "pvts", "pvtr", "pvti",
+    ],
     used_for: "FEA/CFD meshes and results: cells, points, cell types, point/cell fields with ranges, field statistics, surfaces coloured by a field, mesh and field export, result diffs",
     ops: &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff],
     convert_to: &["glb", "stl", "csv", "png"],
@@ -65,10 +67,15 @@ pub struct Grid {
 }
 
 fn buf_f64(b: IOBuffer, what: &str) -> Result<Vec<f64>, FmtError> {
-    b.cast_into::<f64>().ok_or_else(|| FmtError::Parse(format!("{what}: unsupported (bit) array")))
+    b.cast_into::<f64>()
+        .ok_or_else(|| FmtError::Parse(format!("{what}: unsupported (bit) array")))
 }
 
-fn fields(attrs: Attributes, point_out: &mut Vec<Field>, cell_out: &mut Vec<Field>) -> Result<(), FmtError> {
+fn fields(
+    attrs: Attributes,
+    point_out: &mut Vec<Field>,
+    cell_out: &mut Vec<Field>,
+) -> Result<(), FmtError> {
     for (list, out) in [(attrs.point, point_out), (attrs.cell, cell_out)] {
         for a in list {
             match a {
@@ -80,7 +87,12 @@ fn fields(attrs: Attributes, point_out: &mut Vec<Field>, cell_out: &mut Vec<Fiel
                 Attribute::Field { name, data_array } => {
                     for d in data_array {
                         let values = buf_f64(d.data, &d.name)?;
-                        push_field(out, format!("{name}/{}", d.name), (d.elem as usize).max(1), values);
+                        push_field(
+                            out,
+                            format!("{name}/{}", d.name),
+                            (d.elem as usize).max(1),
+                            values,
+                        );
                     }
                 }
             }
@@ -93,7 +105,11 @@ fn fields(attrs: Attributes, point_out: &mut Vec<Field>, cell_out: &mut Vec<Fiel
 fn push_field(out: &mut Vec<Field>, name: String, ncomp: usize, values: Vec<f64>) {
     match out.iter_mut().find(|f| f.name == name && f.ncomp == ncomp) {
         Some(f) => f.values.extend(values),
-        None => out.push(Field { name, ncomp, values }),
+        None => out.push(Field {
+            name,
+            ncomp,
+            values,
+        }),
     }
 }
 
@@ -114,13 +130,19 @@ fn cell_lists(v: VertexNumbers) -> Vec<Vec<u32>> {
             }
             out
         }
-        VertexNumbers::XML { connectivity, offsets } => {
+        VertexNumbers::XML {
+            connectivity,
+            offsets,
+        } => {
             let mut start = 0usize;
             offsets
                 .iter()
                 .map(|&o| {
                     let end = (o as usize).min(connectivity.len());
-                    let c = connectivity[start.min(end)..end].iter().map(|&v| v as u32).collect();
+                    let c = connectivity[start.min(end)..end]
+                        .iter()
+                        .map(|&v| v as u32)
+                        .collect();
                     start = end;
                     c
                 })
@@ -144,7 +166,8 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<Grid, FmtError> {
         return Err(FmtError::TooLarge(format!("{len} bytes")));
     }
     let mut vtk = import(path)?;
-    vtk.load_all_pieces().map_err(|e| FmtError::Parse(format!("VTK pieces: {e:?}")))?;
+    vtk.load_all_pieces()
+        .map_err(|e| FmtError::Parse(format!("VTK pieces: {e:?}")))?;
     ctx.check_deadline()?;
     let mut g = Grid {
         version: format!("{}.{}", vtk.version.major, vtk.version.minor),
@@ -161,7 +184,8 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<Grid, FmtError> {
                 g.points.extend(points3(buf_f64(p.points, "points")?));
                 let lists = cell_lists(p.cells.cell_verts);
                 for (t, l) in p.cells.types.iter().zip(lists) {
-                    g.cells.push((*t as u8, l.into_iter().map(|v| v + base).collect()));
+                    g.cells
+                        .push((*t as u8, l.into_iter().map(|v| v + base).collect()));
                 }
                 fields(p.data, &mut g.point_fields, &mut g.cell_fields)?;
             }
@@ -191,13 +215,21 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<Grid, FmtError> {
                 fields(p.data, &mut g.point_fields, &mut g.cell_fields)?;
             }
         }
-        DataSet::ImageData { extent, origin, spacing, pieces: ps, .. } => {
+        DataSet::ImageData {
+            extent,
+            origin,
+            spacing,
+            pieces: ps,
+            ..
+        } => {
             g.kind = "image_data";
             let ps = pieces(ps)?;
             g.pieces = ps.len();
             let piece_extent = ps.first().map(|p| p.extent.clone()).unwrap_or(extent);
             let ranges = piece_extent.into_ranges();
-            let dims = ranges.clone().map(|r| (r.end() - r.start() + 1).max(1) as usize);
+            let dims = ranges
+                .clone()
+                .map(|r| (r.end() - r.start() + 1).max(1) as usize);
             check_points(&dims)?;
             g.dims = Some(dims);
             for k in ranges[2].clone() {
@@ -235,8 +267,11 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<Grid, FmtError> {
                 let dims = extent_dims(&p.extent);
                 check_points(&dims)?;
                 g.dims = Some(dims);
-                let (x, y, z) =
-                    (buf_f64(p.coords.x, "x")?, buf_f64(p.coords.y, "y")?, buf_f64(p.coords.z, "z")?);
+                let (x, y, z) = (
+                    buf_f64(p.coords.x, "x")?,
+                    buf_f64(p.coords.y, "y")?,
+                    buf_f64(p.coords.z, "z")?,
+                );
                 for &zk in &z {
                     for &yj in &y {
                         for &xi in &x {
@@ -251,7 +286,12 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<Grid, FmtError> {
             g.kind = "field";
             for d in data_array {
                 let values = buf_f64(d.data, &d.name)?;
-                push_field(&mut g.point_fields, format!("{name}/{}", d.name), (d.elem as usize).max(1), values);
+                push_field(
+                    &mut g.point_fields,
+                    format!("{name}/{}", d.name),
+                    (d.elem as usize).max(1),
+                    values,
+                );
             }
         }
     }
@@ -289,7 +329,9 @@ fn import(path: &Path) -> Result<vtkio::Vtk, FmtError> {
     res.map_err(|e| {
         let msg = format!("{e:?}");
         if msg.contains("ompress") {
-            FmtError::Unsupported(format!("compressed VTK XML in a parallel/piece file is not read; save uncompressed ({msg})"))
+            FmtError::Unsupported(format!(
+                "compressed VTK XML in a parallel/piece file is not read; save uncompressed ({msg})"
+            ))
         } else {
             FmtError::Parse(format!("VTK: {msg}"))
         }
@@ -311,8 +353,12 @@ fn check_points(d: &[usize; 3]) -> Result<(), FmtError> {
 impl Grid {
     fn num_cells(&self) -> usize {
         match self.dims {
-            Some(d) => d.iter().map(|&n| n.saturating_sub(1).max(1)).product::<usize>()
-                * usize::from(d.iter().any(|&n| n > 1)),
+            Some(d) => {
+                d.iter()
+                    .map(|&n| n.saturating_sub(1).max(1))
+                    .product::<usize>()
+                    * usize::from(d.iter().any(|&n| n > 1))
+            }
             None => self.cells.len(),
         }
     }
@@ -342,7 +388,11 @@ impl Grid {
     }
 
     fn bounds(&self) -> Option<([f64; 3], [f64; 3])> {
-        crate::model::bbox_of(self.points.iter().filter(|p| p.iter().all(|v| v.is_finite())))
+        crate::model::bbox_of(
+            self.points
+                .iter()
+                .filter(|p| p.iter().all(|v| v.is_finite())),
+        )
     }
 
     fn field(&self, name: &str) -> Option<(&Field, Assoc)> {
@@ -350,7 +400,12 @@ impl Grid {
             .iter()
             .find(|f| f.name == name)
             .map(|f| (f, Assoc::Point))
-            .or_else(|| self.cell_fields.iter().find(|f| f.name == name).map(|f| (f, Assoc::Cell)))
+            .or_else(|| {
+                self.cell_fields
+                    .iter()
+                    .find(|f| f.name == name)
+                    .map(|f| (f, Assoc::Cell))
+            })
     }
 
     fn default_field(&self) -> Option<(&Field, Assoc)> {
@@ -360,7 +415,12 @@ impl Grid {
             .iter()
             .find(|f| f.tuples() == n)
             .map(|f| (f, Assoc::Point))
-            .or_else(|| self.cell_fields.iter().find(|f| f.tuples() == c).map(|f| (f, Assoc::Cell)))
+            .or_else(|| {
+                self.cell_fields
+                    .iter()
+                    .find(|f| f.tuples() == c)
+                    .map(|f| (f, Assoc::Cell))
+            })
     }
 
     /// Boundary surface as polygons (point ids) with the cell each came from.
@@ -376,10 +436,36 @@ impl Grid {
             }
             let tbl: Option<&[&[usize]]> = match t {
                 10 | 24 => Some(&[&[0, 1, 3], &[1, 2, 3], &[2, 0, 3], &[0, 2, 1]]),
-                12 | 25 | 29 | 33 => Some(&[&[0, 4, 7, 3], &[1, 2, 6, 5], &[0, 1, 5, 4], &[3, 7, 6, 2], &[0, 3, 2, 1], &[4, 5, 6, 7]]),
-                11 => Some(&[&[0, 4, 6, 2], &[1, 3, 7, 5], &[0, 1, 5, 4], &[2, 6, 7, 3], &[0, 2, 3, 1], &[4, 5, 7, 6]]),
-                13 | 26 | 31 | 32 => Some(&[&[0, 1, 2], &[3, 5, 4], &[0, 3, 4, 1], &[1, 4, 5, 2], &[2, 5, 3, 0]]),
-                14 | 27 => Some(&[&[0, 3, 2, 1], &[0, 1, 4], &[1, 2, 4], &[2, 3, 4], &[3, 0, 4]]),
+                12 | 25 | 29 | 33 => Some(&[
+                    &[0, 4, 7, 3],
+                    &[1, 2, 6, 5],
+                    &[0, 1, 5, 4],
+                    &[3, 7, 6, 2],
+                    &[0, 3, 2, 1],
+                    &[4, 5, 6, 7],
+                ]),
+                11 => Some(&[
+                    &[0, 4, 6, 2],
+                    &[1, 3, 7, 5],
+                    &[0, 1, 5, 4],
+                    &[2, 6, 7, 3],
+                    &[0, 2, 3, 1],
+                    &[4, 5, 7, 6],
+                ]),
+                13 | 26 | 31 | 32 => Some(&[
+                    &[0, 1, 2],
+                    &[3, 5, 4],
+                    &[0, 3, 4, 1],
+                    &[1, 4, 5, 2],
+                    &[2, 5, 3, 0],
+                ]),
+                14 | 27 => Some(&[
+                    &[0, 3, 2, 1],
+                    &[0, 1, 4],
+                    &[1, 2, 4],
+                    &[2, 3, 4],
+                    &[3, 0, 4],
+                ]),
                 _ => None,
             };
             if let Some(tbl) = tbl {
@@ -390,7 +476,10 @@ impl Grid {
                     let poly: Vec<u32> = f.iter().map(|&k| ids[k]).collect();
                     let mut key = poly.clone();
                     key.sort_unstable();
-                    volume_faces.entry(key).and_modify(|e| e.0 += 1).or_insert((1, poly, ci));
+                    volume_faces
+                        .entry(key)
+                        .and_modify(|e| e.0 += 1)
+                        .or_insert((1, poly, ci));
                 }
                 continue;
             }
@@ -401,7 +490,11 @@ impl Grid {
                 7 => (ids.len() >= 3).then(|| ids.clone()),
                 6 => {
                     for i in 2..ids.len() {
-                        let tri = if i % 2 == 0 { vec![ids[i - 2], ids[i - 1], ids[i]] } else { vec![ids[i - 1], ids[i - 2], ids[i]] };
+                        let tri = if i % 2 == 0 {
+                            vec![ids[i - 2], ids[i - 1], ids[i]]
+                        } else {
+                            vec![ids[i - 1], ids[i - 2], ids[i]]
+                        };
                         faces.push((tri, ci));
                     }
                     None
@@ -412,8 +505,11 @@ impl Grid {
                 faces.push((p, ci));
             }
         }
-        let mut boundary: Vec<(Vec<u32>, usize)> =
-            volume_faces.into_values().filter(|(n, _, _)| *n == 1).map(|(_, p, c)| (p, c)).collect();
+        let mut boundary: Vec<(Vec<u32>, usize)> = volume_faces
+            .into_values()
+            .filter(|(n, _, _)| *n == 1)
+            .map(|(_, p, c)| (p, c))
+            .collect();
         boundary.sort_by_key(|(_, c)| *c);
         faces.extend(boundary);
         let n = self.points.len() as u32;
@@ -441,8 +537,13 @@ impl Assoc {
 fn structured_surface(d: [usize; 3]) -> Vec<(Vec<u32>, usize)> {
     let [nx, ny, nz] = d;
     let pid = |i: usize, j: usize, k: usize| (i + nx * (j + ny * k)) as u32;
-    let (cx, cy, cz) = (nx.saturating_sub(1).max(1), ny.saturating_sub(1).max(1), nz.saturating_sub(1).max(1));
-    let cid = |i: usize, j: usize, k: usize| i.min(cx - 1) + cx * (j.min(cy - 1) + cy * k.min(cz - 1));
+    let (cx, cy, cz) = (
+        nx.saturating_sub(1).max(1),
+        ny.saturating_sub(1).max(1),
+        nz.saturating_sub(1).max(1),
+    );
+    let cid =
+        |i: usize, j: usize, k: usize| i.min(cx - 1) + cx * (j.min(cy - 1) + cy * k.min(cz - 1));
     let mut out = Vec::new();
     let flat: Vec<usize> = (0..3).filter(|&a| d[a] == 1).collect();
     if flat.len() >= 2 {
@@ -463,30 +564,81 @@ fn structured_surface(d: [usize; 3]) -> Vec<(Vec<u32>, usize)> {
                     ijk[b] = v + dv;
                     pid(ijk[0], ijk[1], ijk[2])
                 };
-                out.push((vec![at(0, 0), at(1, 0), at(1, 1), at(0, 1)], u + (d[a] - 1) * v));
+                out.push((
+                    vec![at(0, 0), at(1, 0), at(1, 1), at(0, 1)],
+                    u + (d[a] - 1) * v,
+                ));
             }
         }
         return out;
     }
     for k in 0..nz - 1 {
         for j in 0..ny - 1 {
-            out.push((vec![pid(0, j, k), pid(0, j, k + 1), pid(0, j + 1, k + 1), pid(0, j + 1, k)], cid(0, j, k)));
+            out.push((
+                vec![
+                    pid(0, j, k),
+                    pid(0, j, k + 1),
+                    pid(0, j + 1, k + 1),
+                    pid(0, j + 1, k),
+                ],
+                cid(0, j, k),
+            ));
             let i = nx - 1;
-            out.push((vec![pid(i, j, k), pid(i, j + 1, k), pid(i, j + 1, k + 1), pid(i, j, k + 1)], cid(i, j, k)));
+            out.push((
+                vec![
+                    pid(i, j, k),
+                    pid(i, j + 1, k),
+                    pid(i, j + 1, k + 1),
+                    pid(i, j, k + 1),
+                ],
+                cid(i, j, k),
+            ));
         }
     }
     for k in 0..nz - 1 {
         for i in 0..nx - 1 {
-            out.push((vec![pid(i, 0, k), pid(i + 1, 0, k), pid(i + 1, 0, k + 1), pid(i, 0, k + 1)], cid(i, 0, k)));
+            out.push((
+                vec![
+                    pid(i, 0, k),
+                    pid(i + 1, 0, k),
+                    pid(i + 1, 0, k + 1),
+                    pid(i, 0, k + 1),
+                ],
+                cid(i, 0, k),
+            ));
             let j = ny - 1;
-            out.push((vec![pid(i, j, k), pid(i, j, k + 1), pid(i + 1, j, k + 1), pid(i + 1, j, k)], cid(i, j, k)));
+            out.push((
+                vec![
+                    pid(i, j, k),
+                    pid(i, j, k + 1),
+                    pid(i + 1, j, k + 1),
+                    pid(i + 1, j, k),
+                ],
+                cid(i, j, k),
+            ));
         }
     }
     for j in 0..ny - 1 {
         for i in 0..nx - 1 {
-            out.push((vec![pid(i, j, 0), pid(i, j + 1, 0), pid(i + 1, j + 1, 0), pid(i + 1, j, 0)], cid(i, j, 0)));
+            out.push((
+                vec![
+                    pid(i, j, 0),
+                    pid(i, j + 1, 0),
+                    pid(i + 1, j + 1, 0),
+                    pid(i + 1, j, 0),
+                ],
+                cid(i, j, 0),
+            ));
             let k = nz - 1;
-            out.push((vec![pid(i, j, k), pid(i + 1, j, k), pid(i + 1, j + 1, k), pid(i, j + 1, k)], cid(i, j, k)));
+            out.push((
+                vec![
+                    pid(i, j, k),
+                    pid(i + 1, j, k),
+                    pid(i + 1, j + 1, k),
+                    pid(i, j + 1, k),
+                ],
+                cid(i, j, k),
+            ));
         }
     }
     out
@@ -541,7 +693,8 @@ struct Stat {
 }
 
 fn stat(vals: impl Iterator<Item = f64>) -> Stat {
-    let (mut min, mut max, mut sum, mut sq, mut n, mut nan) = (f64::INFINITY, f64::NEG_INFINITY, 0.0, 0.0, 0usize, 0usize);
+    let (mut min, mut max, mut sum, mut sq, mut n, mut nan) =
+        (f64::INFINITY, f64::NEG_INFINITY, 0.0, 0.0, 0usize, 0usize);
     for v in vals {
         if !v.is_finite() {
             nan += 1;
@@ -554,12 +707,27 @@ fn stat(vals: impl Iterator<Item = f64>) -> Stat {
         n += 1;
     }
     let mean = if n > 0 { sum / n as f64 } else { f64::NAN };
-    let std = if n > 0 { (sq / n as f64 - mean * mean).max(0.0).sqrt() } else { f64::NAN };
-    Stat { min, max, mean, std, nan, n }
+    let std = if n > 0 {
+        (sq / n as f64 - mean * mean).max(0.0).sqrt()
+    } else {
+        f64::NAN
+    };
+    Stat {
+        min,
+        max,
+        mean,
+        std,
+        nan,
+        n,
+    }
 }
 
 fn num(v: f64) -> Value {
-    if v.is_finite() { json!(r(v)) } else { Value::Null }
+    if v.is_finite() {
+        json!(r(v))
+    } else {
+        Value::Null
+    }
 }
 
 impl Stat {
@@ -582,7 +750,11 @@ fn field_summary(f: &Field, assoc: Assoc, expected: usize, full: bool) -> Value 
     if full {
         o["stats"] = mag.json();
         if f.ncomp > 1 {
-            o["components_stats"] = Value::Array((0..f.ncomp).map(|c| stat((0..t).map(|i| f.scalar(i, Some(c)))).json()).collect());
+            o["components_stats"] = Value::Array(
+                (0..f.ncomp)
+                    .map(|c| stat((0..t).map(|i| f.scalar(i, Some(c)))).json())
+                    .collect(),
+            );
         }
     }
     o
@@ -603,11 +775,20 @@ const VIRIDIS: [[f32; 3]; 9] = [
 ];
 
 fn viridis(t: f64) -> [f32; 3] {
-    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 } as f32 * 8.0;
+    let t = if t.is_finite() {
+        t.clamp(0.0, 1.0)
+    } else {
+        0.0
+    } as f32
+        * 8.0;
     let i = (t.floor() as usize).min(7);
     let f = t - i as f32;
     let (a, b) = (VIRIDIS[i], VIRIDIS[i + 1]);
-    [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]
+    [
+        a[0] + (b[0] - a[0]) * f,
+        a[1] + (b[1] - a[1]) * f,
+        a[2] + (b[2] - a[2]) * f,
+    ]
 }
 
 fn hex3(c: [f32; 3]) -> String {
@@ -625,7 +806,11 @@ struct Colouring<'a> {
 }
 
 /// Surface meshes for `formats::mesh`: one mesh per colour band (or one grey mesh without a field).
-fn surface_meshes(g: &Grid, faces: &[(Vec<u32>, usize)], col: Option<&Colouring>) -> Vec<formats::mesh::Mesh> {
+fn surface_meshes(
+    g: &Grid,
+    faces: &[(Vec<u32>, usize)],
+    col: Option<&Colouring>,
+) -> Vec<formats::mesh::Mesh> {
     let mut bands: Vec<Vec<u32>> = vec![Vec::new(); BANDS + 1];
     for (poly, cell) in faces {
         let band = match col {
@@ -633,12 +818,22 @@ fn surface_meshes(g: &Grid, faces: &[(Vec<u32>, usize)], col: Option<&Colouring>
             Some(c) => {
                 let v = match c.assoc {
                     Assoc::Cell => {
-                        if *cell < c.field.tuples() { c.field.scalar(*cell, c.comp) } else { f64::NAN }
+                        if *cell < c.field.tuples() {
+                            c.field.scalar(*cell, c.comp)
+                        } else {
+                            f64::NAN
+                        }
                     }
                     Assoc::Point => {
                         let s: f64 = poly
                             .iter()
-                            .map(|&p| if (p as usize) < c.field.tuples() { c.field.scalar(p as usize, c.comp) } else { f64::NAN })
+                            .map(|&p| {
+                                if (p as usize) < c.field.tuples() {
+                                    c.field.scalar(p as usize, c.comp)
+                                } else {
+                                    f64::NAN
+                                }
+                            })
                             .sum();
                         s / poly.len() as f64
                     }
@@ -681,7 +876,13 @@ fn surface_meshes(g: &Grid, faces: &[(Vec<u32>, usize)], col: Option<&Colouring>
                     })
                 })
                 .collect();
-            formats::mesh::Mesh { name: format!("band {b}"), positions: pos, normals: None, indices, color: Some(color) }
+            formats::mesh::Mesh {
+                name: format!("band {b}"),
+                positions: pos,
+                normals: None,
+                indices,
+                color: Some(color),
+            }
         })
         .collect()
 }
@@ -701,7 +902,13 @@ fn fmt_num(v: f64) -> String {
 }
 
 /// Draws a mesh render with a viridis colour bar beside it into one PNG.
-fn with_colour_bar(mesh_png: &Path, out: &Path, label: &str, range: (f64, f64), width: u32) -> Result<(), FmtError> {
+fn with_colour_bar(
+    mesh_png: &Path,
+    out: &Path,
+    label: &str,
+    range: (f64, f64),
+    width: u32,
+) -> Result<(), FmtError> {
     let bytes = std::fs::read(mesh_png)?;
     let (w, h) = png_dims(&bytes)?;
     let bar_w = 340u32;
@@ -712,7 +919,10 @@ fn with_colour_bar(mesh_png: &Path, out: &Path, label: &str, range: (f64, f64), 
     for i in 0..=16 {
         let t = i as f64 / 16.0;
         // Offsets must increase: top of the bar (offset 0) is the maximum.
-        stops.push_str(&format!(r#"<stop offset="{t}" stop-color="{}"/>"#, hex3(viridis(1.0 - t))));
+        stops.push_str(&format!(
+            r#"<stop offset="{t}" stop-color="{}"/>"#,
+            hex3(viridis(1.0 - t))
+        ));
     }
     let (bx, by, bh) = (w + 40, total_h / 2 - total_h * 3 / 10, total_h * 3 / 5);
     let mut ticks = String::new();
@@ -746,26 +956,36 @@ fn with_colour_bar(mesh_png: &Path, out: &Path, label: &str, range: (f64, f64), 
 }
 
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn png_dims(b: &[u8]) -> Result<(u32, u32), FmtError> {
     if b.len() < 24 || &b[1..4] != b"PNG" {
         return Err(FmtError::Other("render did not produce a PNG".into()));
     }
-    Ok((u32::from_be_bytes([b[16], b[17], b[18], b[19]]), u32::from_be_bytes([b[20], b[21], b[22], b[23]])))
+    Ok((
+        u32::from_be_bytes([b[16], b[17], b[18], b[19]]),
+        u32::from_be_bytes([b[20], b[21], b[22], b[23]]),
+    ))
 }
 
 // ---------------- op helpers ----------------
 
 fn width(args: &Value) -> u32 {
-    args.get("width").and_then(Value::as_u64).map(|w| w.clamp(400, 4096) as u32).unwrap_or(1600)
+    args.get("width")
+        .and_then(Value::as_u64)
+        .map(|w| w.clamp(400, 4096) as u32)
+        .unwrap_or(1600)
 }
 
 fn view(args: &Value) -> Result<String, FmtError> {
     let v = args.get("view").and_then(Value::as_str).unwrap_or("iso");
     if !["iso", "top", "front", "right"].contains(&v) {
-        return Err(FmtError::Args(format!("unknown view {v:?}; use iso, top, front or right")));
+        return Err(FmtError::Args(format!(
+            "unknown view {v:?}; use iso, top, front or right"
+        )));
     }
     Ok(v.to_string())
 }
@@ -775,9 +995,14 @@ fn component(args: &Value, f: &Field) -> Result<Option<usize>, FmtError> {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) if s == "magnitude" => Ok(None),
         Some(v) => {
-            let c = v.as_u64().ok_or_else(|| FmtError::Args("component must be an integer or \"magnitude\"".into()))? as usize;
+            let c = v.as_u64().ok_or_else(|| {
+                FmtError::Args("component must be an integer or \"magnitude\"".into())
+            })? as usize;
             if c >= f.ncomp {
-                return Err(FmtError::Args(format!("{} has {} components; component {c} is out of range", f.name, f.ncomp)));
+                return Err(FmtError::Args(format!(
+                    "{} has {} components; component {c} is out of range",
+                    f.name, f.ncomp
+                )));
             }
             Ok(Some(c))
         }
@@ -787,7 +1012,12 @@ fn component(args: &Value, f: &Field) -> Result<Option<usize>, FmtError> {
 fn pick_field<'a>(g: &'a Grid, args: &Value) -> Result<Option<(&'a Field, Assoc)>, FmtError> {
     match args.get("field").and_then(Value::as_str) {
         Some(n) => g.field(n).map(Some).ok_or_else(|| {
-            let names: Vec<&str> = g.point_fields.iter().chain(&g.cell_fields).map(|f| f.name.as_str()).collect();
+            let names: Vec<&str> = g
+                .point_fields
+                .iter()
+                .chain(&g.cell_fields)
+                .map(|f| f.name.as_str())
+                .collect();
             FmtError::Args(format!("no field {n:?}; fields: {names:?}"))
         }),
         None => Ok(g.default_field()),
@@ -806,7 +1036,9 @@ fn explicit_range(args: &Value) -> Result<Option<(f64, f64)>, FmtError> {
             let (lo, hi) = (a[0].as_f64(), a[1].as_f64());
             match (lo, hi) {
                 (Some(lo), Some(hi)) if lo < hi => Ok(Some((lo, hi))),
-                _ => Err(FmtError::Args("range must be [min, max] with min < max".into())),
+                _ => Err(FmtError::Args(
+                    "range must be [min, max] with min < max".into(),
+                )),
             }
         }
         _ => Err(FmtError::Args("range must be [min, max]".into())),
@@ -824,14 +1056,24 @@ fn render_one(
 ) -> Result<(std::path::PathBuf, Option<Value>), FmtError> {
     let faces = g.surface(ctx)?;
     if faces.is_empty() {
-        return Err(FmtError::Unsupported(format!("{} has no surface cells to render (points/lines only)", g.kind)));
+        return Err(FmtError::Unsupported(format!(
+            "{} has no surface cells to render (points/lines only)",
+            g.kind
+        )));
     }
     let picked = pick_field(g, args)?;
     let colouring = match picked {
         Some((f, assoc)) => {
             let comp = component(args, f)?;
-            let range = range_override.or(explicit_range(args)?).unwrap_or_else(|| field_range(f, comp));
-            Some(Colouring { field: f, assoc, comp, range })
+            let range = range_override
+                .or(explicit_range(args)?)
+                .unwrap_or_else(|| field_range(f, comp));
+            Some(Colouring {
+                field: f,
+                assoc,
+                comp,
+                range,
+            })
         }
         None => None,
     };
@@ -843,7 +1085,13 @@ fn render_one(
     match &colouring {
         Some(c) => {
             let tmp = ctx.out_path(&format!("{stem}-mesh"), "png");
-            formats::mesh::render_png_framed(&meshes, &tmp, &v, w.saturating_sub(300).max(300), frame)?;
+            formats::mesh::render_png_framed(
+                &meshes,
+                &tmp,
+                &v,
+                w.saturating_sub(300).max(300),
+                frame,
+            )?;
             let label = match c.comp {
                 Some(k) => format!("{}[{k}]", c.field.name),
                 None if c.field.ncomp > 1 => format!("{} (magnitude)", c.field.name),
@@ -852,9 +1100,11 @@ fn render_one(
             let res = with_colour_bar(&tmp, &out, &label, c.range, w);
             let _ = std::fs::remove_file(&tmp);
             res?;
-            info = Some(json!({"field": c.field.name, "association": c.assoc.as_str(),
+            info = Some(
+                json!({"field": c.field.name, "association": c.assoc.as_str(),
                 "component": c.comp.map(|k| json!(k)).unwrap_or(json!("magnitude")), "range": [num(c.range.0), num(c.range.1)],
-                "colormap": "viridis", "bands": BANDS}));
+                "colormap": "viridis", "bands": BANDS}),
+            );
         }
         None => formats::mesh::render_png_framed(&meshes, &out, &v, w, frame)?,
     }
@@ -862,7 +1112,10 @@ fn render_one(
 }
 
 fn stem(p: &Path) -> String {
-    p.file_stem().and_then(|s| s.to_str()).unwrap_or("vtk").to_string()
+    p.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("vtk")
+        .to_string()
 }
 
 fn surface_triangles(g: &Grid, ctx: &Ctx) -> Result<Vec<[u32; 3]>, FmtError> {
@@ -940,20 +1193,28 @@ impl Format for VtkFormat {
         if t.contains("<VTKFile") {
             return 100;
         }
-        if INFO.extensions.contains(&ext.as_str()) { 30 } else { 0 }
+        if INFO.extensions.contains(&ext.as_str()) {
+            30
+        } else {
+            0
+        }
     }
 
     fn args_schema(&self, op: Op) -> Value {
         match op {
-            Op::Inspect => schema(vec![json!({"stats": {"type": "boolean", "default": false, "description": "Add mean/std and per-component statistics to every field."}})]),
-            Op::Query => schema(vec![
-                json!({
-                    "field": {"type": "string", "description": "Only this field (default: all fields)."},
-                    "point_id": {"type": "integer", "minimum": 0, "description": "Return every point field's value at this point id (and its coordinates)."},
-                    "cell_id": {"type": "integer", "minimum": 0, "description": "Return every cell field's value at this cell id (and its type and point ids)."},
-                }),
+            Op::Inspect => schema(vec![
+                json!({"stats": {"type": "boolean", "default": false, "description": "Add mean/std and per-component statistics to every field."}}),
             ]),
-            Op::Render => schema(vec![field_props(), render_props(), json!({"glb": {"type": "boolean", "default": true, "description": "Also write the coloured surface as GLB."}})]),
+            Op::Query => schema(vec![json!({
+                "field": {"type": "string", "description": "Only this field (default: all fields)."},
+                "point_id": {"type": "integer", "minimum": 0, "description": "Return every point field's value at this point id (and its coordinates)."},
+                "cell_id": {"type": "integer", "minimum": 0, "description": "Return every cell field's value at this cell id (and its type and point ids)."},
+            })]),
+            Op::Render => schema(vec![
+                field_props(),
+                render_props(),
+                json!({"glb": {"type": "boolean", "default": true, "description": "Also write the coloured surface as GLB."}}),
+            ]),
             Op::Convert => schema(vec![
                 field_props(),
                 render_props(),
@@ -994,7 +1255,11 @@ impl Format for VtkFormat {
         if let Some(d) = g.dims {
             s["dimensions"] = json!(d);
         }
-        Ok(OpResult { summary: s, outputs: Vec::new(), truncated })
+        Ok(OpResult {
+            summary: s,
+            outputs: Vec::new(),
+            truncated,
+        })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -1009,25 +1274,53 @@ impl Format for VtkFormat {
         s.insert("fields".into(), Value::Array(field_list(&g, true, filter)));
         if let Some(pid) = args.get("point_id").and_then(Value::as_u64) {
             let i = pid as usize;
-            let p = g.points.get(i).ok_or_else(|| FmtError::Args(format!("point_id {i} out of range (0..{})", g.points.len())))?;
+            let p = g.points.get(i).ok_or_else(|| {
+                FmtError::Args(format!("point_id {i} out of range (0..{})", g.points.len()))
+            })?;
             let vals: Map<String, Value> = g
                 .point_fields
                 .iter()
                 .filter(|f| filter.is_none_or(|n| f.name == n) && i < f.tuples())
-                .map(|f| (f.name.clone(), json!(f.values[i * f.ncomp..(i + 1) * f.ncomp].iter().map(|v| num(*v)).collect::<Vec<_>>())))
+                .map(|f| {
+                    (
+                        f.name.clone(),
+                        json!(
+                            f.values[i * f.ncomp..(i + 1) * f.ncomp]
+                                .iter()
+                                .map(|v| num(*v))
+                                .collect::<Vec<_>>()
+                        ),
+                    )
+                })
                 .collect();
-            s.insert("point".into(), json!({"id": i, "position": p.map(r), "values": vals}));
+            s.insert(
+                "point".into(),
+                json!({"id": i, "position": p.map(r), "values": vals}),
+            );
         }
         if let Some(cid) = args.get("cell_id").and_then(Value::as_u64) {
             let i = cid as usize;
             if i >= g.num_cells() {
-                return Err(FmtError::Args(format!("cell_id {i} out of range (0..{})", g.num_cells())));
+                return Err(FmtError::Args(format!(
+                    "cell_id {i} out of range (0..{})",
+                    g.num_cells()
+                )));
             }
             let vals: Map<String, Value> = g
                 .cell_fields
                 .iter()
                 .filter(|f| filter.is_none_or(|n| f.name == n) && i < f.tuples())
-                .map(|f| (f.name.clone(), json!(f.values[i * f.ncomp..(i + 1) * f.ncomp].iter().map(|v| num(*v)).collect::<Vec<_>>())))
+                .map(|f| {
+                    (
+                        f.name.clone(),
+                        json!(
+                            f.values[i * f.ncomp..(i + 1) * f.ncomp]
+                                .iter()
+                                .map(|v| num(*v))
+                                .collect::<Vec<_>>()
+                        ),
+                    )
+                })
                 .collect();
             let mut c = json!({"id": i, "values": vals});
             if let Some((t, ids)) = g.cells.get(i) {
@@ -1036,13 +1329,24 @@ impl Format for VtkFormat {
             }
             s.insert("cell".into(), c);
         }
-        Ok(OpResult { summary: Value::Object(s), outputs: Vec::new(), truncated: false })
+        Ok(OpResult {
+            summary: Value::Object(s),
+            outputs: Vec::new(),
+            truncated: false,
+        })
     }
 
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let g = load(path, ctx)?;
         let base = stem(path);
-        let (png, info) = render_one(ctx, &g, args, &format!("{base}-{}", view(args)?), None, None)?;
+        let (png, info) = render_one(
+            ctx,
+            &g,
+            args,
+            &format!("{base}-{}", view(args)?),
+            None,
+            None,
+        )?;
         let mut outputs = vec![Output::file(png).with_role(view(args)?)];
         if args.get("glb").and_then(Value::as_bool).unwrap_or(true) {
             outputs.push(Output::file(write_glb(ctx, &g, args, &base)?));
@@ -1055,7 +1359,13 @@ impl Format for VtkFormat {
         })
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let to = to.trim_start_matches('.').to_ascii_lowercase();
         if to == "png" {
             let mut a = args.clone();
@@ -1073,15 +1383,32 @@ impl Format for VtkFormat {
                 if tris.is_empty() {
                     return Err(FmtError::Unsupported("no surface cells to export".into()));
                 }
-                let part = crate::model::Part { name: base.clone(), positions: g.points.clone(), triangles: tris, ..Default::default() };
+                let part = crate::model::Part {
+                    name: base.clone(),
+                    positions: g.points.clone(),
+                    triangles: tris,
+                    ..Default::default()
+                };
                 let out = ctx.out_path(&base, "stl");
-                crate::meshio::write_stl(&crate::model::Scene { parts: vec![part], units: "unitless" }, &out)?;
+                crate::meshio::write_stl(
+                    &crate::model::Scene {
+                        parts: vec![part],
+                        units: "unitless",
+                    },
+                    &out,
+                )?;
                 vec![Output::file(out)]
             }
             "csv" => {
                 let mut outs = Vec::new();
                 let pts = ctx.out_path(&format!("{base}-points"), "csv");
-                write_fields_csv(&pts, "point_id", g.points.len(), Some(&g.points), &g.point_fields)?;
+                write_fields_csv(
+                    &pts,
+                    "point_id",
+                    g.points.len(),
+                    Some(&g.points),
+                    &g.point_fields,
+                )?;
                 outs.push(Output::file(pts).with_role("point-data"));
                 if !g.cell_fields.is_empty() {
                     let cells = ctx.out_path(&format!("{base}-cells"), "csv");
@@ -1090,7 +1417,12 @@ impl Format for VtkFormat {
                 }
                 outs
             }
-            other => return Err(FmtError::Unsupported(format!("convert to {other}; targets: {:?}", INFO.convert_to))),
+            other => {
+                return Err(FmtError::Unsupported(format!(
+                    "convert to {other}; targets: {:?}",
+                    INFO.convert_to
+                )));
+            }
         };
         Ok(OpResult {
             summary: json!({"to": to, "paths": outputs.iter().map(|o| o.path.display().to_string()).collect::<Vec<_>>(),
@@ -1104,34 +1436,64 @@ impl Format for VtkFormat {
         let ga = load(a, ctx)?;
         let gb = load(b, ctx)?;
         let mut s = Map::new();
-        s.insert("dataset".into(), json!({"before": ga.kind, "after": gb.kind}));
+        s.insert(
+            "dataset".into(),
+            json!({"before": ga.kind, "after": gb.kind}),
+        );
         s.insert("points".into(), json!({"before": ga.points.len(), "after": gb.points.len(), "delta": gb.points.len() as i64 - ga.points.len() as i64}));
         s.insert("cells".into(), json!({"before": ga.num_cells(), "after": gb.num_cells(), "delta": gb.num_cells() as i64 - ga.num_cells() as i64}));
         let (ta, tb) = (ga.cell_types(), gb.cell_types());
         let mut type_changes = Map::new();
         for k in ta.keys().chain(tb.keys()) {
-            let (x, y) = (ta.get(k).copied().unwrap_or(0), tb.get(k).copied().unwrap_or(0));
+            let (x, y) = (
+                ta.get(k).copied().unwrap_or(0),
+                tb.get(k).copied().unwrap_or(0),
+            );
             if x != y {
                 type_changes.insert(k.clone(), json!({"before": x, "after": y}));
             }
         }
         s.insert("cell_type_changes".into(), Value::Object(type_changes));
-        s.insert("bounds".into(), json!({"before": bounds_json(ga.bounds()), "after": bounds_json(gb.bounds())}));
+        s.insert(
+            "bounds".into(),
+            json!({"before": bounds_json(ga.bounds()), "after": bounds_json(gb.bounds())}),
+        );
         let key = |g: &Grid| -> BTreeMap<(String, &'static str), Field> {
             g.point_fields
                 .iter()
                 .map(|f| ((f.name.clone(), "point"), f.clone()))
-                .chain(g.cell_fields.iter().map(|f| ((f.name.clone(), "cell"), f.clone())))
+                .chain(
+                    g.cell_fields
+                        .iter()
+                        .map(|f| ((f.name.clone(), "cell"), f.clone())),
+                )
                 .collect()
         };
         let (fa, fb) = (key(&ga), key(&gb));
-        let added: Vec<String> = fb.keys().filter(|k| !fa.contains_key(*k)).map(|(n, a)| format!("{a}:{n}")).collect();
-        let removed: Vec<String> = fa.keys().filter(|k| !fb.contains_key(*k)).map(|(n, a)| format!("{a}:{n}")).collect();
+        let added: Vec<String> = fb
+            .keys()
+            .filter(|k| !fa.contains_key(*k))
+            .map(|(n, a)| format!("{a}:{n}"))
+            .collect();
+        let removed: Vec<String> = fa
+            .keys()
+            .filter(|k| !fb.contains_key(*k))
+            .map(|(n, a)| format!("{a}:{n}"))
+            .collect();
         let mut changed = Vec::new();
         for (k, x) in &fa {
             let Some(y) = fb.get(k) else { continue };
-            let (sx, sy) = (stat((0..x.tuples()).map(|i| x.scalar(i, None))), stat((0..y.tuples()).map(|i| y.scalar(i, None))));
-            let d = |p: f64, q: f64| if p.is_finite() && q.is_finite() { num(q - p) } else { Value::Null };
+            let (sx, sy) = (
+                stat((0..x.tuples()).map(|i| x.scalar(i, None))),
+                stat((0..y.tuples()).map(|i| y.scalar(i, None))),
+            );
+            let d = |p: f64, q: f64| {
+                if p.is_finite() && q.is_finite() {
+                    num(q - p)
+                } else {
+                    Value::Null
+                }
+            };
             let mut o = json!({"field": k.0, "association": k.1, "components": {"before": x.ncomp, "after": y.ncomp},
                 "before": sx.json(), "after": sy.json(),
                 "delta": {"min": d(sx.min, sy.min), "max": d(sx.max, sy.max), "mean": d(sx.mean, sy.mean), "std": d(sx.std, sy.std)}});
@@ -1164,7 +1526,10 @@ impl Format for VtkFormat {
             // One colour scale: the union of both files' ranges of the chosen field.
             let name = match args.get("field").and_then(Value::as_str) {
                 Some(n) => Some(n.to_string()),
-                None => ga.default_field().map(|(f, _)| f.name.clone()).filter(|n| gb.field(n).is_some()),
+                None => ga
+                    .default_field()
+                    .map(|(f, _)| f.name.clone())
+                    .filter(|n| gb.field(n).is_some()),
             };
             let mut a2 = args.clone();
             let mut range = explicit_range(args)?;
@@ -1181,18 +1546,34 @@ impl Format for VtkFormat {
                 }
             }
             for (role, g, p) in [("before", &ga, a), ("after", &gb, b)] {
-                let (png, info) = render_one(ctx, g, &a2, &format!("{}-{role}", stem(p)), Some((lo, hi)), range)?;
+                let (png, info) = render_one(
+                    ctx,
+                    g,
+                    &a2,
+                    &format!("{}-{role}", stem(p)),
+                    Some((lo, hi)),
+                    range,
+                )?;
                 outputs.push(Output::file(png).with_role(role));
                 if role == "before" {
                     s.insert("colouring".into(), info.unwrap_or(Value::Null));
                 }
             }
         }
-        Ok(OpResult { summary: Value::Object(s), outputs, truncated: false })
+        Ok(OpResult {
+            summary: Value::Object(s),
+            outputs,
+            truncated: false,
+        })
     }
 }
 
-fn write_glb(ctx: &Ctx, g: &Grid, args: &Value, base: &str) -> Result<std::path::PathBuf, FmtError> {
+fn write_glb(
+    ctx: &Ctx,
+    g: &Grid,
+    args: &Value,
+    base: &str,
+) -> Result<std::path::PathBuf, FmtError> {
     let faces = g.surface(ctx)?;
     if faces.is_empty() {
         return Err(FmtError::Unsupported("no surface cells to export".into()));
@@ -1202,7 +1583,12 @@ fn write_glb(ctx: &Ctx, g: &Grid, args: &Value, base: &str) -> Result<std::path:
         Some((f, assoc)) => {
             let comp = component(args, f)?;
             let range = explicit_range(args)?.unwrap_or_else(|| field_range(f, comp));
-            Some(Colouring { field: f, assoc, comp, range })
+            Some(Colouring {
+                field: f,
+                assoc,
+                comp,
+                range,
+            })
         }
         None => None,
     };
@@ -1212,7 +1598,13 @@ fn write_glb(ctx: &Ctx, g: &Grid, args: &Value, base: &str) -> Result<std::path:
     Ok(out)
 }
 
-fn write_fields_csv(out: &Path, id: &str, n: usize, points: Option<&[[f64; 3]]>, fields: &[Field]) -> Result<(), FmtError> {
+fn write_fields_csv(
+    out: &Path,
+    id: &str,
+    n: usize,
+    points: Option<&[[f64; 3]]>,
+    fields: &[Field],
+) -> Result<(), FmtError> {
     let mut headers = vec![id.to_string()];
     if points.is_some() {
         headers.extend(["x", "y", "z"].map(String::from));
@@ -1232,7 +1624,12 @@ fn write_fields_csv(out: &Path, id: &str, n: usize, points: Option<&[[f64; 3]]>,
             }
             for f in fields {
                 for c in 0..f.ncomp {
-                    row.push(f.values.get(i * f.ncomp + c).map(|v| v.to_string()).unwrap_or_default());
+                    row.push(
+                        f.values
+                            .get(i * f.ncomp + c)
+                            .map(|v| v.to_string())
+                            .unwrap_or_default(),
+                    );
                 }
             }
             row

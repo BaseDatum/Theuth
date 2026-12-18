@@ -26,7 +26,9 @@ pub fn register(reg: &mut Registry) {
 pub(crate) const DEFAULT_WIDTH: u32 = 1600;
 
 pub(crate) fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
-    args.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
 }
 
 pub(crate) fn arg_bool(args: &Value, key: &str, default: bool) -> bool {
@@ -37,28 +39,39 @@ pub(crate) fn arg_f64(args: &Value, key: &str) -> Result<Option<f64>, FmtError> 
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Number(n)) => Ok(n.as_f64()),
-        Some(Value::String(s)) => spice::parse_spice_number(s)
-            .map(Some)
-            .ok_or_else(|| FmtError::Args(format!("`{key}` must be a number (SPICE suffixes like 1k, 2.5u are accepted)"))),
+        Some(Value::String(s)) => spice::parse_spice_number(s).map(Some).ok_or_else(|| {
+            FmtError::Args(format!(
+                "`{key}` must be a number (SPICE suffixes like 1k, 2.5u are accepted)"
+            ))
+        }),
         Some(_) => Err(FmtError::Args(format!("`{key}` must be a number"))),
     }
 }
 
 pub(crate) fn arg_width(args: &Value) -> u32 {
-    args.get("width").and_then(Value::as_u64).map(|w| w.clamp(200, 8000) as u32).unwrap_or(DEFAULT_WIDTH)
+    args.get("width")
+        .and_then(Value::as_u64)
+        .map(|w| w.clamp(200, 8000) as u32)
+        .unwrap_or(DEFAULT_WIDTH)
 }
 
 /// A string or array-of-strings argument, as a list.
 pub(crate) fn arg_list(args: &Value, key: &str) -> Vec<String> {
     match args.get(key) {
         Some(Value::String(s)) if !s.is_empty() => vec![s.clone()],
-        Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
         _ => Vec::new(),
     }
 }
 
 pub(crate) fn file_stem(path: &Path) -> String {
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or("out").to_string()
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("out")
+        .to_string()
 }
 
 /// Write an SVG and its PNG rendering; returns `[png, svg]` outputs with an optional role.
@@ -85,13 +98,19 @@ pub(crate) fn write_svg_png(
 /// Write `value` as pretty JSON into the output dir.
 pub(crate) fn write_json(ctx: &Ctx, stem: &str, value: &Value) -> Result<Output, FmtError> {
     let p = ctx.out_path(stem, "json");
-    let text = serde_json::to_string_pretty(value).map_err(|e| FmtError::Other(format!("json: {e}")))?;
+    let text =
+        serde_json::to_string_pretty(value).map_err(|e| FmtError::Other(format!("json: {e}")))?;
     std::fs::write(&p, text)?;
     Ok(Output::file(p))
 }
 
 /// Write rows as CSV into the output dir.
-pub(crate) fn write_csv(ctx: &Ctx, stem: &str, headers: &[&str], rows: &[Vec<String>]) -> Result<Output, FmtError> {
+pub(crate) fn write_csv(
+    ctx: &Ctx,
+    stem: &str,
+    headers: &[&str],
+    rows: &[Vec<String>],
+) -> Result<Output, FmtError> {
     let p = ctx.out_path(stem, "csv");
     let h: Vec<String> = headers.iter().map(|s| s.to_string()).collect();
     formats::table::write_csv(&h, rows, &p)?;
@@ -134,7 +153,11 @@ pub(crate) fn esc(s: &str) -> String {
 pub(crate) fn f(v: f64) -> String {
     let s = format!("{v:.4}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" || s.is_empty() { "0".into() } else { s.to_string() }
+    if s == "-0" || s.is_empty() {
+        "0".into()
+    } else {
+        s.to_string()
+    }
 }
 
 /// Short engineering formatting of a number (1.5k, 2.2µ, …).

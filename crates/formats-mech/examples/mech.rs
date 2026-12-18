@@ -8,7 +8,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let (op, file) = (a.first().ok_or("op")?, Path::new(a.get(1).ok_or("file")?));
     let out = a.get(2).map(String::as_str).unwrap_or("/tmp/mech-out");
-    let args: serde_json::Value = serde_json::from_str(a.get(3).map(String::as_str).unwrap_or("{}"))?;
+    let args: serde_json::Value =
+        serde_json::from_str(a.get(3).map(String::as_str).unwrap_or("{}"))?;
     let mut reg = Registry::new();
     formats_mech::register(&mut reg);
     let f = reg.detect(file)?;

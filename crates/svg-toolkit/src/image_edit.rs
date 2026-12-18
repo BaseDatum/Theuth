@@ -952,11 +952,10 @@ impl Tool for ImageEditTool {
         let ops = args.ops;
         let assets = LoadedImageAssets { primary, extras };
 
-        let outcome = tokio::task::spawn_blocking(move || {
-            apply_image_ops(&assets, &ops, format, quality)
-        })
-        .await
-        .context("image_edit worker failed")?;
+        let outcome =
+            tokio::task::spawn_blocking(move || apply_image_ops(&assets, &ops, format, quality))
+                .await
+                .context("image_edit worker failed")?;
 
         let outcome = match outcome {
             Ok(o) => o,

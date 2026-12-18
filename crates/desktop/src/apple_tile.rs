@@ -522,8 +522,9 @@ fn wb_snapshot(
         // SAFETY: WebKit passes live (or nil) objects for the duration of the call.
         let reply = match unsafe { (image.as_ref(), error.as_ref()) } {
             (_, Some(error)) => Err(snapshot_failed(error)),
-            (Some(image), None) => unsafe { image.CGImage() }
-                .ok_or_else(|| "snapshot has no bitmap".to_owned()),
+            (Some(image), None) => {
+                unsafe { image.CGImage() }.ok_or_else(|| "snapshot has no bitmap".to_owned())
+            }
             (None, None) => Err("snapshot returned no image".to_owned()),
         };
         let _ = tx.try_send(reply);

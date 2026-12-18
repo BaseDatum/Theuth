@@ -298,17 +298,61 @@ impl Relay {
             "push_rate_limited {}",
             p.rate_limited.load(Ordering::Relaxed)
         );
-        let _ = writeln!(s, "push_served_204 {}", p.served_204.load(Ordering::Relaxed));
-        let _ = writeln!(s, "push_served_400 {}", p.served_400.load(Ordering::Relaxed));
-        let _ = writeln!(s, "push_served_401 {}", p.served_401.load(Ordering::Relaxed));
-        let _ = writeln!(s, "push_served_403 {}", p.served_403.load(Ordering::Relaxed));
-        let _ = writeln!(s, "push_served_404 {}", p.served_404.load(Ordering::Relaxed));
-        let _ = writeln!(s, "push_served_410 {}", p.served_410.load(Ordering::Relaxed));
-        let _ = writeln!(s, "push_served_413 {}", p.served_413.load(Ordering::Relaxed));
-        let _ = writeln!(s, "push_served_429 {}", p.served_429.load(Ordering::Relaxed));
-        let _ = writeln!(s, "push_served_502 {}", p.served_502.load(Ordering::Relaxed));
-        let _ = writeln!(s, "push_served_503 {}", p.served_503.load(Ordering::Relaxed));
-        let _ = writeln!(s, "push_served_508 {}", p.served_508.load(Ordering::Relaxed));
+        let _ = writeln!(
+            s,
+            "push_served_204 {}",
+            p.served_204.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(
+            s,
+            "push_served_400 {}",
+            p.served_400.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(
+            s,
+            "push_served_401 {}",
+            p.served_401.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(
+            s,
+            "push_served_403 {}",
+            p.served_403.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(
+            s,
+            "push_served_404 {}",
+            p.served_404.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(
+            s,
+            "push_served_410 {}",
+            p.served_410.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(
+            s,
+            "push_served_413 {}",
+            p.served_413.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(
+            s,
+            "push_served_429 {}",
+            p.served_429.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(
+            s,
+            "push_served_502 {}",
+            p.served_502.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(
+            s,
+            "push_served_503 {}",
+            p.served_503.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(
+            s,
+            "push_served_508 {}",
+            p.served_508.load(Ordering::Relaxed)
+        );
         let _ = writeln!(s, "push_callers {}", self.push.distinct_callers_last_hour());
         let _ = writeln!(s, "push_upstream_ok {}", self.push.upstream_ok());
         s
@@ -559,9 +603,7 @@ async fn hello(
     let engine_caps = match frame::decode_uplink(&msg2) {
         Some(f) if f.op == frame::HELLO && f.conn == 0 => {
             match hs.read_message(&f.payload, &mut buf) {
-                Ok(n) if hs.is_handshake_finished() => {
-                    Some(if n >= 1 { buf[0] } else { 0 })
-                }
+                Ok(n) if hs.is_handshake_finished() => Some(if n >= 1 { buf[0] } else { 0 }),
                 _ => None,
             }
         }
@@ -921,7 +963,7 @@ mod tests {
 
     use axum::http::HeaderValue;
     use futures::{SinkExt, StreamExt};
-    use ml_kem::{Decapsulate as _, KeyExport as _, Kem as _, MlKem768};
+    use ml_kem::{Decapsulate as _, Kem as _, KeyExport as _, MlKem768};
     use tokio_tungstenite::tungstenite::Message as WsMessage;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -1104,9 +1146,13 @@ mod tests {
         let mut pre = Vec::with_capacity(1 + MLKEM768_PK_LEN);
         pre.push(PRE_HELLO_V2);
         pre.extend_from_slice(&mlkem_pub);
-        ws.send(WsMessage::Binary(frame::encode_uplink(frame::HELLO, 0, &pre)))
-            .await
-            .unwrap();
+        ws.send(WsMessage::Binary(frame::encode_uplink(
+            frame::HELLO,
+            0,
+            &pre,
+        )))
+        .await
+        .unwrap();
 
         // 2. Receive NKpsk2 msg 1 (OP_HELLO, conn = 0)
         let Some(Ok(WsMessage::Binary(raw1))) = ws.next().await else {
@@ -1202,14 +1248,20 @@ mod tests {
         // Device -> uplink -> device opaque DATA roundtrip (v2 IKpsk2 msg1 size: 1185B)
         let opaque = vec![0xab; 1185];
         dev_ws
-            .send(WsMessage::Binary(frame::encode_device(frame::DATA, &opaque)))
+            .send(WsMessage::Binary(frame::encode_device(
+                frame::DATA,
+                &opaque,
+            )))
             .await
             .unwrap();
         let Some(Ok(WsMessage::Binary(up_data))) = up_ws.next().await else {
             panic!("expected DATA on uplink");
         };
         let df = frame::decode_uplink(&up_data).unwrap();
-        assert_eq!((df.op, df.conn, &df.payload[..]), (frame::DATA, conn, &opaque[..]));
+        assert_eq!(
+            (df.op, df.conn, &df.payload[..]),
+            (frame::DATA, conn, &opaque[..])
+        );
 
         up_ws
             .send(WsMessage::Binary(frame::encode_uplink(
@@ -1228,8 +1280,11 @@ mod tests {
         // Also check push-disabled relay advertises 0 and empty engine caps defaults to 0.
         let (addr2, relay2) = spawn_test_relay(false).await;
         let (kp2, id2, id2_b64) = gen_x25519();
-        let (mut up_ws2, sel2) =
-            ws_connect(&format!("ws://{addr2}/h/{id2_b64}?role=harness"), PROTOCOL_V2).await;
+        let (mut up_ws2, sel2) = ws_connect(
+            &format!("ws://{addr2}/h/{id2_b64}?role=harness"),
+            PROTOCOL_V2,
+        )
+        .await;
         assert_eq!(sel2.as_deref(), Some(PROTOCOL_V2));
         let relay_caps2 = engine_v2_handshake(&mut up_ws2, &kp2.private, &id2, &[], false)
             .await
@@ -1245,11 +1300,8 @@ mod tests {
         let (kp, id, id_b64) = gen_x25519();
 
         // Client offering ONLY theuth-link-1 still completes classical NK.
-        let (mut ws, selected) = ws_connect(
-            &format!("ws://{addr}/h/{id_b64}?role=harness"),
-            PROTOCOL,
-        )
-        .await;
+        let (mut ws, selected) =
+            ws_connect(&format!("ws://{addr}/h/{id_b64}?role=harness"), PROTOCOL).await;
         assert_eq!(selected.as_deref(), Some(PROTOCOL));
 
         let mut prologue = PROTOCOL.as_bytes().to_vec();
@@ -1285,8 +1337,7 @@ mod tests {
         assert_eq!(up.caps, frame::CAP_PUSH_GONE);
 
         // Device offering only theuth-link-1 also succeeds.
-        let (_dev_ws, dev_sel) =
-            ws_connect(&format!("ws://{addr}/h/{id_b64}"), PROTOCOL).await;
+        let (_dev_ws, dev_sel) = ws_connect(&format!("ws://{addr}/h/{id_b64}"), PROTOCOL).await;
         assert_eq!(dev_sel.as_deref(), Some(PROTOCOL));
 
         // Unknown subprotocol is rejected with HTTP 400.
@@ -1381,7 +1432,10 @@ mod tests {
                 .await
                 .unwrap();
             expect_policy_close(&mut ws).await;
-            assert!(relay.live(&id).is_none(), "case `{label}` must not register");
+            assert!(
+                relay.live(&id).is_none(),
+                "case `{label}` must not register"
+            );
         }
     }
 

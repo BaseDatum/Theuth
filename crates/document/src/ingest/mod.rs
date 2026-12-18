@@ -687,9 +687,8 @@ pub(crate) fn check_source_origin_for_session(
                 )?;
             }
         }
-        SourceOrigin::Text { .. }
-        | SourceOrigin::Meeting { .. }
-        | SourceOrigin::Session { .. } => {}
+        SourceOrigin::Text { .. } | SourceOrigin::Meeting { .. } | SourceOrigin::Session { .. } => {
+        }
     }
     Ok(())
 }

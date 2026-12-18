@@ -5826,7 +5826,9 @@ arr[0] = 2
             assert!(!out.is_error, "{}", out.content);
             assert_eq!(out.content, "→ []", "{}", out.content);
 
-            let out = repl.run("t2", "tools('stop_subagent') + tools('list_models')").await;
+            let out = repl
+                .run("t2", "tools('stop_subagent') + tools('list_models')")
+                .await;
             assert!(!out.is_error, "{}", out.content);
             assert_eq!(out.content, "→ []", "{}", out.content);
 

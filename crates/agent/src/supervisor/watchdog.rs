@@ -283,7 +283,11 @@ mod tests {
             while hits.load(Ordering::SeqCst) == 0 && tokio::time::Instant::now() < wait_hit {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            assert_eq!(hits.load(Ordering::SeqCst), 1, "first turn must reach model");
+            assert_eq!(
+                hits.load(Ordering::SeqCst),
+                1,
+                "first turn must reach model"
+            );
 
             // Wait for Agents to record `running`.
             let wait_run = tokio::time::Instant::now() + Duration::from_secs(2);
@@ -339,11 +343,8 @@ mod tests {
 
             // 3. Start the periodic watchdog (NO Stop press!) and verify unprompted recovery.
             let shutdown = CancellationToken::new();
-            let wd_task = spawn_watchdog(
-                agents.clone(),
-                shutdown.clone(),
-                Duration::from_millis(50),
-            );
+            let wd_task =
+                spawn_watchdog(agents.clone(), shutdown.clone(), Duration::from_millis(50));
 
             let rec = tokio::time::timeout(Duration::from_secs(3), wd_rx.recv())
                 .await
@@ -421,7 +422,10 @@ mod tests {
             let (root_desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
             store.set_desk(root_desk, Some("research")).await.unwrap();
             store
-                .append(root_desk, &genai::chat::ChatMessage::user("keep my history"))
+                .append(
+                    root_desk,
+                    &genai::chat::ChatMessage::user("keep my history"),
+                )
                 .await
                 .unwrap();
 
@@ -471,10 +475,7 @@ mod tests {
             let mut owner_ext = jsonrpsee::Extensions::new();
             owner_ext.insert(owner_peer);
             assert!(
-                server
-                    .unload_session(&owner_ext, root_desk)
-                    .await
-                    .unwrap(),
+                server.unload_session(&owner_ext, root_desk).await.unwrap(),
                 "first unload_session must report true (actor unloaded)"
             );
             assert!(
@@ -491,10 +492,7 @@ mod tests {
 
             // Second call is a clean idempotent no-op returning false.
             assert!(
-                !server
-                    .unload_session(&owner_ext, root_desk)
-                    .await
-                    .unwrap(),
+                !server.unload_session(&owner_ext, root_desk).await.unwrap(),
                 "second unload_session on already-unloaded desk must return false"
             );
 

@@ -16,7 +16,10 @@ const VIEWS: [&str; 4] = ["iso", "top", "front", "right"];
 
 fn strs(args: &Value, key: &str) -> Vec<String> {
     match args.get(key) {
-        Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
         Some(Value::String(s)) => vec![s.clone()],
         _ => Vec::new(),
     }
@@ -38,7 +41,13 @@ fn width(args: &Value) -> Result<u32, FmtError> {
 }
 
 fn check_view(v: &str) -> Result<(), FmtError> {
-    if VIEWS.contains(&v) { Ok(()) } else { Err(FmtError::Args(format!("unknown view {v:?}; use one of {VIEWS:?}"))) }
+    if VIEWS.contains(&v) {
+        Ok(())
+    } else {
+        Err(FmtError::Args(format!(
+            "unknown view {v:?}; use one of {VIEWS:?}"
+        )))
+    }
 }
 
 /// Element selection shared by query, render, convert.
@@ -69,21 +78,43 @@ impl Filter {
         }
         let mut conds = Vec::new();
         if let Some(w) = args.get("where") {
-            let list = w.as_array().ok_or_else(|| FmtError::Args("where must be an array of {key, op, value}".into()))?;
+            let list = w.as_array().ok_or_else(|| {
+                FmtError::Args("where must be an array of {key, op, value}".into())
+            })?;
             for c in list {
-                let key = c.get("key").and_then(Value::as_str).ok_or_else(|| FmtError::Args("where[].key is required".into()))?;
-                let (set, prop) = key
-                    .split_once('.')
-                    .ok_or_else(|| FmtError::Args(format!("where key {key:?} must be \"SetName.PropName\" (or \"*.PropName\")")))?;
-                let op = c.get("op").and_then(Value::as_str).unwrap_or("eq").to_string();
-                if !["eq", "ne", "contains", "gt", "gte", "lt", "lte", "exists", "missing"].contains(&op.as_str()) {
+                let key = c
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| FmtError::Args("where[].key is required".into()))?;
+                let (set, prop) = key.split_once('.').ok_or_else(|| {
+                    FmtError::Args(format!(
+                        "where key {key:?} must be \"SetName.PropName\" (or \"*.PropName\")"
+                    ))
+                })?;
+                let op = c
+                    .get("op")
+                    .and_then(Value::as_str)
+                    .unwrap_or("eq")
+                    .to_string();
+                if ![
+                    "eq", "ne", "contains", "gt", "gte", "lt", "lte", "exists", "missing",
+                ]
+                .contains(&op.as_str())
+                {
                     return Err(FmtError::Args(format!("unknown where op {op:?}")));
                 }
                 let value = c.get("value").cloned();
                 if value.is_none() && !matches!(op.as_str(), "exists" | "missing") {
-                    return Err(FmtError::Args(format!("where {key:?} op {op:?} needs a value")));
+                    return Err(FmtError::Args(format!(
+                        "where {key:?} op {op:?} needs a value"
+                    )));
                 }
-                conds.push(Cond { set: set.to_string(), prop: prop.to_string(), op, value });
+                conds.push(Cond {
+                    set: set.to_string(),
+                    prop: prop.to_string(),
+                    op,
+                    value,
+                });
             }
         }
         Ok(Self {
@@ -91,7 +122,10 @@ impl Filter {
             exclude: strs(args, "exclude_classes"),
             storeys,
             gids: strs(args, "global_ids").into_iter().collect(),
-            name: args.get("name").and_then(Value::as_str).map(str::to_lowercase),
+            name: args
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_lowercase),
             conds,
             include_spatial: flag(args, "include_spatial", visual),
             include_spaces: flag(args, "include_spaces", !visual),
@@ -109,7 +143,10 @@ impl Filter {
         if !self.include_openings && m.class_matches(&e.class, "IfcOpeningElement") {
             return false;
         }
-        let explicitly_asked = self.classes.iter().any(|c| c.eq_ignore_ascii_case(&e.class));
+        let explicitly_asked = self
+            .classes
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(&e.class));
         if !self.include_spatial && !explicitly_asked && is_spatial_container(&m.schema, &e.class) {
             return false;
         }
@@ -126,10 +163,14 @@ impl Filter {
         }
         if !self.storeys.is_empty() {
             let sname = e.storey.as_deref().unwrap_or("").to_lowercase();
-            let sgid = e.storey_id.and_then(|id| m.dm.entities.iter().find(|x| x.entity_id == id)).and_then(|x| x.global_id.as_deref());
+            let sgid = e
+                .storey_id
+                .and_then(|id| m.dm.entities.iter().find(|x| x.entity_id == id))
+                .and_then(|x| x.global_id.as_deref());
             if !self.storeys.iter().any(|s| {
                 let s = s.to_lowercase();
-                (!sname.is_empty() && (sname == s || sname.contains(&s))) || sgid.is_some_and(|g| g.eq_ignore_ascii_case(&s))
+                (!sname.is_empty() && (sname == s || sname.contains(&s)))
+                    || sgid.is_some_and(|g| g.eq_ignore_ascii_case(&s))
             }) {
                 return false;
             }
@@ -142,13 +183,19 @@ impl Filter {
                     .iter()
                     .filter(|(k, _)| key_matches(k, &c.set, &c.prop))
                     .map(|(_, v)| v.clone())
-                    .chain(qtys.iter().filter(|(k, _)| key_matches(k, &c.set, &c.prop)).map(|(_, (v, _))| v.to_string()))
+                    .chain(
+                        qtys.iter()
+                            .filter(|(k, _)| key_matches(k, &c.set, &c.prop))
+                            .map(|(_, (v, _))| v.to_string()),
+                    )
                     .collect();
                 let ok = match c.op.as_str() {
                     "exists" => !found.is_empty(),
                     "missing" => found.is_empty(),
                     "ne" => found.iter().all(|v| !cmp_eq(v, c.value.as_ref().unwrap())),
-                    _ => found.iter().any(|v| cond_holds(v, &c.op, c.value.as_ref().unwrap())),
+                    _ => found
+                        .iter()
+                        .any(|v| cond_holds(v, &c.op, c.value.as_ref().unwrap())),
                 };
                 if !ok {
                     return false;
@@ -165,7 +212,9 @@ fn is_space_like(class: &str) -> bool {
 }
 
 fn key_matches(key: &str, set: &str, prop: &str) -> bool {
-    let Some((s, p)) = key.split_once('.') else { return false };
+    let Some((s, p)) = key.split_once('.') else {
+        return false;
+    };
     (set == "*" || s.eq_ignore_ascii_case(set)) && p.eq_ignore_ascii_case(prop)
 }
 
@@ -186,9 +235,15 @@ fn cmp_eq(actual: &str, want: &Value) -> bool {
 fn cond_holds(actual: &str, op: &str, want: &Value) -> bool {
     match op {
         "eq" => cmp_eq(actual, want),
-        "contains" => actual.to_lowercase().contains(&value_text(want).to_lowercase()),
+        "contains" => actual
+            .to_lowercase()
+            .contains(&value_text(want).to_lowercase()),
         _ => {
-            let (Ok(a), Some(b)) = (actual.trim().parse::<f64>(), want.as_f64().or_else(|| want.as_str().and_then(|s| s.parse().ok()))) else {
+            let (Ok(a), Some(b)) = (
+                actual.trim().parse::<f64>(),
+                want.as_f64()
+                    .or_else(|| want.as_str().and_then(|s| s.parse().ok())),
+            ) else {
                 return false;
             };
             match op {
@@ -208,7 +263,9 @@ fn pset_selected(sel: &[String], key: &str) -> bool {
         s == "*" || {
             match s.split_once('.') {
                 Some(_) => s.eq_ignore_ascii_case(key),
-                None => key.split_once('.').is_some_and(|(set, _)| set.eq_ignore_ascii_case(s)),
+                None => key
+                    .split_once('.')
+                    .is_some_and(|(set, _)| set.eq_ignore_ascii_case(s)),
             }
         }
     })
@@ -232,13 +289,23 @@ pub fn inspect(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtErro
         class_list.truncate(ctx.max_rows);
         truncated = true;
     }
-    let class_counts: Map<String, Value> = class_list.iter().map(|(c, n)| (c.to_string(), json!(n))).collect();
+    let class_counts: Map<String, Value> = class_list
+        .iter()
+        .map(|(c, n)| (c.to_string(), json!(n)))
+        .collect();
 
-    let gid_of: HashMap<u32, &str> = m.dm.entities.iter().filter_map(|e| Some((e.entity_id, e.global_id.as_deref()?))).collect();
+    let gid_of: HashMap<u32, &str> =
+        m.dm.entities
+            .iter()
+            .filter_map(|e| Some((e.entity_id, e.global_id.as_deref()?)))
+            .collect();
     let mut node_budget = ctx.max_rows;
-    let tree = m.dm.spatial_hierarchy.nodes.iter().find(|n| n.entity_id == m.dm.spatial_hierarchy.project_id).map(|root| {
-        spatial_json(&m, root.entity_id, depth, &gid_of, &mut node_budget, false)
-    });
+    let tree =
+        m.dm.spatial_hierarchy
+            .nodes
+            .iter()
+            .find(|n| n.entity_id == m.dm.spatial_hierarchy.project_id)
+            .map(|root| spatial_json(&m, root.entity_id, depth, &gid_of, &mut node_budget, false));
     if node_budget == 0 {
         truncated = true;
     }
@@ -256,8 +323,22 @@ pub fn inspect(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtErro
         .collect();
 
     let project = m.dm.entities.iter().find(|e| e.type_name == "IFCPROJECT");
-    let types = m.dm.entities.iter().filter(|e| ifc_lite_core::is_subtype_of_for_schema(lookup_schema(&m.schema), &e.type_name, "IFCTYPEOBJECT")).count();
-    let materials = m.dm.entities.iter().filter(|e| e.type_name == "IFCMATERIAL").count();
+    let types =
+        m.dm.entities
+            .iter()
+            .filter(|e| {
+                ifc_lite_core::is_subtype_of_for_schema(
+                    lookup_schema(&m.schema),
+                    &e.type_name,
+                    "IFCTYPEOBJECT",
+                )
+            })
+            .count();
+    let materials =
+        m.dm.entities
+            .iter()
+            .filter(|e| e.type_name == "IFCMATERIAL")
+            .count();
 
     let summary = json!({
         "file": {"path": path.display().to_string(), "size_bytes": m.file_size, "entity_count": m.dm.entities.len()},
@@ -287,11 +368,24 @@ pub fn inspect(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtErro
         "classes": class_counts,
         "spatial_tree": tree,
     });
-    Ok(OpResult { summary, outputs: Vec::new(), truncated })
+    Ok(OpResult {
+        summary,
+        outputs: Vec::new(),
+        truncated,
+    })
 }
 
-fn spatial_json(m: &Model, id: u32, depth: u16, gid_of: &HashMap<u32, &str>, budget: &mut usize, full: bool) -> Value {
-    let Some(n) = m.node(id) else { return Value::Null };
+fn spatial_json(
+    m: &Model,
+    id: u32,
+    depth: u16,
+    gid_of: &HashMap<u32, &str>,
+    budget: &mut usize,
+    full: bool,
+) -> Value {
+    let Some(n) = m.node(id) else {
+        return Value::Null;
+    };
     *budget = budget.saturating_sub(1);
     let mut o = json!({
         "class": crate::model::pascal(&n.type_name),
@@ -302,7 +396,12 @@ fn spatial_json(m: &Model, id: u32, depth: u16, gid_of: &HashMap<u32, &str>, bud
         o["elevation"] = json!(round3(el));
     }
     if full {
-        o["elements"] = json!(n.element_ids.iter().filter_map(|e| gid_of.get(e)).collect::<Vec<_>>());
+        o["elements"] = json!(
+            n.element_ids
+                .iter()
+                .filter_map(|e| gid_of.get(e))
+                .collect::<Vec<_>>()
+        );
     } else {
         o["element_count"] = json!(n.element_ids.len());
     }
@@ -331,7 +430,9 @@ fn project_units(m: &Model) -> Option<ifc_lite_core::ProjectUnits> {
 
 /// Display units of quantity values (they are stored in project units).
 fn quantity_units(m: &Model) -> Value {
-    let Some(pu) = project_units(m) else { return Value::Null };
+    let Some(pu) = project_units(m) else {
+        return Value::Null;
+    };
     let sym = |measure: &str| pu.unit_for_measure(measure).map(|u| u.symbol);
     json!({
         "length": sym("IfcLengthMeasure"),
@@ -343,7 +444,9 @@ fn quantity_units(m: &Model) -> Value {
 }
 
 fn units(m: &Model) -> Value {
-    let Some(pu) = project_units(m) else { return Value::Null };
+    let Some(pu) = project_units(m) else {
+        return Value::Null;
+    };
     let mut o = Map::new();
     for (k, measure) in [
         ("length", "IfcLengthMeasure"),
@@ -355,17 +458,26 @@ fn units(m: &Model) -> Value {
         ("currency", "IfcMonetaryMeasure"),
     ] {
         if let Some(u) = pu.unit_for_measure(measure) {
-            o.insert(k.into(), json!({"symbol": u.symbol, "si_scale": u.si_scale}));
+            o.insert(
+                k.into(),
+                json!({"symbol": u.symbol, "si_scale": u.si_scale}),
+            );
         }
     }
-    o.insert("length_to_metres".into(), json!(pu.scales().length_unit().scale));
+    o.insert(
+        "length_to_metres".into(),
+        json!(pu.scales().length_unit().scale),
+    );
     Value::Object(o)
 }
 
 fn georef(m: &Model) -> Value {
     let mut o = Map::new();
     if let Some(g) = ifc_lite_processing::extract_georeferencing(&m.bytes) {
-        o.insert("map_conversion".into(), serde_json::to_value(&g).unwrap_or(Value::Null));
+        o.insert(
+            "map_conversion".into(),
+            serde_json::to_value(&g).unwrap_or(Value::Null),
+        );
     }
     let mut dec = ifc_lite_core::EntityDecoder::new(&m.bytes);
     let sites: Vec<Value> = m
@@ -381,7 +493,11 @@ fn georef(m: &Model) -> Value {
     if !sites.is_empty() {
         o.insert("site_ref_locations".into(), Value::Array(sites));
     }
-    if o.is_empty() { Value::Null } else { Value::Object(o) }
+    if o.is_empty() {
+        Value::Null
+    } else {
+        Value::Object(o)
+    }
 }
 
 // ----------------------------------------------------------------- query
@@ -391,21 +507,40 @@ struct Table {
     rows: Vec<Vec<String>>,
 }
 
-fn element_table(m: &Model, els: &[&Element], psets: &[String], quantities: bool, attributes: bool) -> Table {
+fn element_table(
+    m: &Model,
+    els: &[&Element],
+    psets: &[String],
+    quantities: bool,
+    attributes: bool,
+) -> Table {
     let mut pkeys = std::collections::BTreeSet::new();
     let mut qkeys = std::collections::BTreeSet::new();
     type Flat = (BTreeMap<String, String>, BTreeMap<String, (f64, String)>);
     let flat: Vec<Flat> = els
         .iter()
         .map(|e| {
-            let p: BTreeMap<String, String> = if psets.is_empty() { BTreeMap::new() } else { m.flat_props(e).into_iter().filter(|(k, _)| pset_selected(psets, k)).collect() };
-            let q = if quantities { m.flat_quantities(e) } else { BTreeMap::new() };
+            let p: BTreeMap<String, String> = if psets.is_empty() {
+                BTreeMap::new()
+            } else {
+                m.flat_props(e)
+                    .into_iter()
+                    .filter(|(k, _)| pset_selected(psets, k))
+                    .collect()
+            };
+            let q = if quantities {
+                m.flat_quantities(e)
+            } else {
+                BTreeMap::new()
+            };
             pkeys.extend(p.keys().cloned());
             qkeys.extend(q.keys().cloned());
             (p, q)
         })
         .collect();
-    let mut headers: Vec<String> = ["global_id", "class", "name", "storey"].map(String::from).to_vec();
+    let mut headers: Vec<String> = ["global_id", "class", "name", "storey"]
+        .map(String::from)
+        .to_vec();
     if attributes {
         headers.extend(["description", "object_type", "tag", "predefined_type"].map(String::from));
     }
@@ -415,13 +550,22 @@ fn element_table(m: &Model, els: &[&Element], psets: &[String], quantities: bool
         .iter()
         .zip(&flat)
         .map(|(e, (p, q))| {
-            let mut r = vec![e.global_id.clone(), e.class.clone(), e.name.clone().unwrap_or_default(), e.storey.clone().unwrap_or_default()];
+            let mut r = vec![
+                e.global_id.clone(),
+                e.class.clone(),
+                e.name.clone().unwrap_or_default(),
+                e.storey.clone().unwrap_or_default(),
+            ];
             if attributes {
                 for a in [&e.description, &e.object_type, &e.tag, &e.predefined_type] {
                     r.push(a.clone().unwrap_or_default());
                 }
             }
-            r.extend(qkeys.iter().map(|k| q.get(k).map(|(v, _)| fmt_num(*v)).unwrap_or_default()));
+            r.extend(
+                qkeys
+                    .iter()
+                    .map(|k| q.get(k).map(|(v, _)| fmt_num(*v)).unwrap_or_default()),
+            );
             r.extend(pkeys.iter().map(|k| p.get(k).cloned().unwrap_or_default()));
             r
         })
@@ -439,7 +583,10 @@ pub fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
     let psets = strs(args, "psets");
     let quantities = flag(args, "quantities", true);
     let attributes = flag(args, "attributes", false);
-    let limit = args.get("limit").and_then(Value::as_u64).map(|l| l as usize);
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|l| l as usize);
     let m = Model::load(path)?;
     let mut hits: Vec<&Element> = Vec::new();
     for (i, e) in m.elements.iter().enumerate() {
@@ -482,7 +629,10 @@ pub fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
         })
         .collect();
     let mut outputs = Vec::new();
-    let want_csv = args.get("csv").and_then(Value::as_bool).unwrap_or(hits.len() > CSV_AUTO_ROWS);
+    let want_csv = args
+        .get("csv")
+        .and_then(Value::as_bool)
+        .unwrap_or(hits.len() > CSV_AUTO_ROWS);
     if want_csv {
         let t = element_table(&m, &hits, &psets, quantities, attributes);
         let out = ctx.out_path("ifc-query", "csv");
@@ -496,7 +646,11 @@ pub fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
         "quantity_units": if quantities { quantity_units(&m) } else { Value::Null },
         "rows": rows,
     });
-    Ok(OpResult { summary, outputs, truncated: shown < hits.len() })
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated: shown < hits.len(),
+    })
 }
 
 fn round6(v: f64) -> f64 {
@@ -519,7 +673,12 @@ struct Scene {
 
 impl Scene {
     fn framed(&self) -> Vec<Mesh> {
-        self.meshes.iter().zip(&self.in_frame).filter(|(_, f)| **f).map(|(m, _)| m.clone()).collect()
+        self.meshes
+            .iter()
+            .zip(&self.in_frame)
+            .filter(|(_, f)| **f)
+            .map(|(m, _)| m.clone())
+            .collect()
     }
 }
 
@@ -528,24 +687,34 @@ fn frame_all(args: &Value) -> Result<bool, FmtError> {
     match args.get("frame").and_then(Value::as_str) {
         None | Some("auto") => Ok(false),
         Some("all") => Ok(true),
-        Some(o) => Err(FmtError::Args(format!("frame must be \"auto\" or \"all\", got {o:?}"))),
+        Some(o) => Err(FmtError::Args(format!(
+            "frame must be \"auto\" or \"all\", got {o:?}"
+        ))),
     }
 }
 
 /// Annotation-like classes that never widen the camera frame.
 fn is_aux(m: &Model, class: &str) -> bool {
-    ["IfcAnnotation", "IfcGrid", "IfcVirtualElement"].iter().any(|c| m.class_matches(class, c))
+    ["IfcAnnotation", "IfcGrid", "IfcVirtualElement"]
+        .iter()
+        .any(|c| m.class_matches(class, c))
 }
 
 /// One framing item per element (keyed by express id) over `meshes`.
-fn frame_items<'a>(m: &Model, meshes: impl Iterator<Item = &'a geom::WorldMesh>) -> (Vec<u32>, Vec<geom::FrameItem>) {
+fn frame_items<'a>(
+    m: &Model,
+    meshes: impl Iterator<Item = &'a geom::WorldMesh>,
+) -> (Vec<u32>, Vec<geom::FrameItem>) {
     let mut idx: HashMap<u32, usize> = HashMap::new();
     let mut ids = Vec::new();
     let mut items: Vec<geom::FrameItem> = Vec::new();
     for wm in meshes {
         let i = *idx.entry(wm.express_id).or_insert_with(|| {
             ids.push(wm.express_id);
-            items.push(geom::FrameItem { bbox: Bbox::empty(), aux: is_aux(m, &wm.class) });
+            items.push(geom::FrameItem {
+                bbox: Bbox::empty(),
+                aux: is_aux(m, &wm.class),
+            });
             items.len() - 1
         });
         for p in &wm.positions {
@@ -557,7 +726,12 @@ fn frame_items<'a>(m: &Model, meshes: impl Iterator<Item = &'a geom::WorldMesh>)
 
 fn off_frame_json(m: &Model, g: &Geometry, id: u32, dist: f64) -> Value {
     let el = m.elements.iter().find(|e| e.id == id);
-    let class = el.map(|e| e.class.clone()).or_else(|| g.meshes.iter().find(|w| w.express_id == id).map(|w| w.class.clone()));
+    let class = el.map(|e| e.class.clone()).or_else(|| {
+        g.meshes
+            .iter()
+            .find(|w| w.express_id == id)
+            .map(|w| w.class.clone())
+    });
     json!({"global_id": el.map(|e| &e.global_id), "class": class, "name": el.and_then(|e| e.name.as_ref()), "distance_m": round3(dist)})
 }
 
@@ -568,12 +742,19 @@ fn build_scene(m: &Model, g: &Geometry, filter: &Filter, by_style: bool, all: bo
     let mut hidden: BTreeMap<String, usize> = BTreeMap::new();
     let mut bounds = Bbox::empty();
     for wm in &g.meshes {
-        let ok = *keep.entry(wm.express_id).or_insert_with(|| match by_id.get(&wm.express_id) {
-            Some(e) => filter.matches(m, e),
-            // Geometry for an entity without an element row (no GlobalId): keep
-            // unless a selection is active.
-            None => filter.classes.is_empty() && filter.storeys.is_empty() && filter.gids.is_empty() && filter.name.is_none(),
-        });
+        let ok = *keep
+            .entry(wm.express_id)
+            .or_insert_with(|| match by_id.get(&wm.express_id) {
+                Some(e) => filter.matches(m, e),
+                // Geometry for an entity without an element row (no GlobalId): keep
+                // unless a selection is active.
+                None => {
+                    filter.classes.is_empty()
+                        && filter.storeys.is_empty()
+                        && filter.gids.is_empty()
+                        && filter.name.is_none()
+                }
+            });
         if !ok {
             *hidden.entry(wm.class.clone()).or_default() += 1;
             continue;
@@ -585,18 +766,40 @@ fn build_scene(m: &Model, g: &Geometry, filter: &Filter, by_style: bool, all: bo
     }
     let (ids, items) = frame_items(m, picked.iter().copied());
     let framing = geom::choose_frame(&items, all);
-    let drawn_ids: HashSet<u32> = ids.iter().zip(&framing.drawn).filter(|(_, d)| **d).map(|(id, _)| *id).collect();
-    let off_frame = framing.off.iter().map(|(i, d)| off_frame_json(m, g, ids[*i], *d)).collect();
-    let origin = if bounds.is_empty() { [0.0; 3] } else { bounds.min };
+    let drawn_ids: HashSet<u32> = ids
+        .iter()
+        .zip(&framing.drawn)
+        .filter(|(_, d)| **d)
+        .map(|(id, _)| *id)
+        .collect();
+    let off_frame = framing
+        .off
+        .iter()
+        .map(|(i, d)| off_frame_json(m, g, ids[*i], *d))
+        .collect();
+    let origin = if bounds.is_empty() {
+        [0.0; 3]
+    } else {
+        bounds.min
+    };
     let mut legend: BTreeMap<String, (String, usize)> = BTreeMap::new();
     let mut elems = HashSet::new();
     let mut triangles = 0;
-    let in_frame = picked.iter().map(|wm| drawn_ids.contains(&wm.express_id)).collect();
+    let in_frame = picked
+        .iter()
+        .map(|wm| drawn_ids.contains(&wm.express_id))
+        .collect();
     let meshes = picked
         .into_iter()
         .map(|wm| {
-            let color = if by_style { wm.style_color } else { class_color(&wm.class) };
-            let entry = legend.entry(wm.class.clone()).or_insert_with(|| (hex(class_color(&wm.class)), 0));
+            let color = if by_style {
+                wm.style_color
+            } else {
+                class_color(&wm.class)
+            };
+            let entry = legend
+                .entry(wm.class.clone())
+                .or_insert_with(|| (hex(class_color(&wm.class)), 0));
             if elems.insert(wm.express_id) {
                 entry.1 += 1;
             }
@@ -604,14 +807,32 @@ fn build_scene(m: &Model, g: &Geometry, filter: &Filter, by_style: bool, all: bo
             geom::to_render_mesh(wm, origin, color)
         })
         .collect();
-    Scene { meshes, in_frame, off_frame, legend, elements: elems.len(), triangles, bounds, hidden }
+    Scene {
+        meshes,
+        in_frame,
+        off_frame,
+        legend,
+        elements: elems.len(),
+        triangles,
+        bounds,
+        hidden,
+    }
 }
 
 fn scene_summary(s: &Scene, by_style: bool) -> Value {
     let legend: Map<String, Value> = s
         .legend
         .iter()
-        .map(|(k, (c, n))| (k.clone(), if by_style { json!({"elements": n}) } else { json!({"color": c, "elements": n}) }))
+        .map(|(k, (c, n))| {
+            (
+                k.clone(),
+                if by_style {
+                    json!({"elements": n})
+                } else {
+                    json!({"color": c, "elements": n})
+                },
+            )
+        })
         .collect();
     json!({
         "elements_drawn": s.elements,
@@ -625,7 +846,11 @@ fn scene_summary(s: &Scene, by_style: bool) -> Value {
 pub fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let views: Vec<String> = match args.get("views") {
         Some(_) => strs(args, "views"),
-        None => args.get("view").and_then(Value::as_str).map(|v| vec![v.to_string()]).unwrap_or_else(|| vec!["iso".into()]),
+        None => args
+            .get("view")
+            .and_then(Value::as_str)
+            .map(|v| vec![v.to_string()])
+            .unwrap_or_else(|| vec!["iso".into()]),
     };
     for v in &views {
         check_view(v)?;
@@ -640,7 +865,9 @@ pub fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError
     ctx.check_deadline()?;
     let scene = build_scene(&m, &g, &filter, by_style, all);
     if scene.meshes.is_empty() {
-        return Err(FmtError::Other("no geometry matches the filters (nothing to render)".into()));
+        return Err(FmtError::Other(
+            "no geometry matches the filters (nothing to render)".into(),
+        ));
     }
     let stem = stem(path);
     let glb = ctx.out_path(&stem, "glb");
@@ -659,13 +886,28 @@ pub fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError
     summary["views"] = json!(views);
     summary["frame"] = json!(if all { "all" } else { "auto" });
     let truncated = scene.off_frame.len() > ctx.max_rows;
-    summary["off_frame"] = json!(scene.off_frame.iter().take(ctx.max_rows).collect::<Vec<_>>());
-    summary["note"] = json!("PNGs frame the dense cluster of physical elements; elements listed in off_frame are in the GLB but outside the images (frame: \"all\" draws everything). GLB is Z-up source rotated to glTF Y-up, shifted so the model's bbox minimum is the origin (see bounds_world_m).");
-    Ok(OpResult { summary, outputs, truncated })
+    summary["off_frame"] = json!(
+        scene
+            .off_frame
+            .iter()
+            .take(ctx.max_rows)
+            .collect::<Vec<_>>()
+    );
+    summary["note"] = json!(
+        "PNGs frame the dense cluster of physical elements; elements listed in off_frame are in the GLB but outside the images (frame: \"all\" draws everything). GLB is Z-up source rotated to glTF Y-up, shifted so the model's bbox minimum is the origin (see bounds_world_m)."
+    );
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated,
+    })
 }
 
 fn stem(path: &Path) -> String {
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or("model").to_string()
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("model")
+        .to_string()
 }
 
 // --------------------------------------------------------------- convert
@@ -685,7 +927,11 @@ pub fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResul
             }
             let out = ctx.out_path(&stem(path), "glb");
             write_glb(&scene.meshes, &out)?;
-            Ok(OpResult { summary: scene_summary(&scene, by_style), outputs: vec![Output::file(out)], truncated: false })
+            Ok(OpResult {
+                summary: scene_summary(&scene, by_style),
+                outputs: vec![Output::file(out)],
+                truncated: false,
+            })
         }
         "csv" => {
             let mut a = args.clone();
@@ -693,8 +939,16 @@ pub fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResul
                 a["include_spatial"] = json!(true);
             }
             let filter = Filter::from_args(&a, false)?;
-            let psets = if args.get("psets").is_some() { strs(args, "psets") } else { vec!["*".into()] };
-            let els: Vec<&Element> = m.elements.iter().filter(|e| filter.matches(&m, e)).collect();
+            let psets = if args.get("psets").is_some() {
+                strs(args, "psets")
+            } else {
+                vec!["*".into()]
+            };
+            let els: Vec<&Element> = m
+                .elements
+                .iter()
+                .filter(|e| filter.matches(&m, e))
+                .collect();
             let t = element_table(&m, &els, &psets, true, true);
             let out = ctx.out_path(&stem(path), "csv");
             formats::table::write_csv(&t.headers, &t.rows, &out)?;
@@ -706,7 +960,11 @@ pub fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResul
             })
         }
         "json" => {
-            let gid_of: HashMap<u32, &str> = m.dm.entities.iter().filter_map(|e| Some((e.entity_id, e.global_id.as_deref()?))).collect();
+            let gid_of: HashMap<u32, &str> =
+                m.dm.entities
+                    .iter()
+                    .filter_map(|e| Some((e.entity_id, e.global_id.as_deref()?)))
+                    .collect();
             let mut budget = usize::MAX;
             let root = m.dm.spatial_hierarchy.project_id;
             let tree = spatial_json(&m, root, u16::MAX, &gid_of, &mut budget, true);
@@ -714,11 +972,19 @@ pub fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResul
                 .elements
                 .iter()
                 .filter(|e| !is_spatial_container(&m.schema, &e.class))
-                .map(|e| (e.global_id.clone(), json!({"class": e.class, "name": e.name, "storey": e.storey})))
+                .map(|e| {
+                    (
+                        e.global_id.clone(),
+                        json!({"class": e.class, "name": e.name, "storey": e.storey}),
+                    )
+                })
                 .collect();
             let doc = json!({"schema": m.schema, "spatial_tree": tree, "elements": elements});
             let out = ctx.out_path(&stem(path), "json");
-            std::fs::write(&out, serde_json::to_vec_pretty(&doc).map_err(|e| FmtError::Other(e.to_string()))?)?;
+            std::fs::write(
+                &out,
+                serde_json::to_vec_pretty(&doc).map_err(|e| FmtError::Other(e.to_string()))?,
+            )?;
             Ok(OpResult {
                 summary: json!({"spatial_nodes": m.dm.spatial_hierarchy.nodes.len(), "elements": elements.len()}),
                 outputs: vec![Output::file(out)],
@@ -736,7 +1002,9 @@ pub fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResul
                 truncated: false,
             })
         }
-        other => Err(FmtError::Unsupported(format!("convert ifc -> {other}; supported: glb, csv, json, ifcjson"))),
+        other => Err(FmtError::Unsupported(format!(
+            "convert ifc -> {other}; supported: glb, csv, json, ifcjson"
+        ))),
     }
 }
 
@@ -760,11 +1028,18 @@ fn status_color(s: Status) -> [f32; 4] {
 }
 
 pub fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {
-    let tol = args.get("tolerance").and_then(Value::as_f64).unwrap_or(0.001);
+    let tol = args
+        .get("tolerance")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.001);
     let cmp_props = flag(args, "properties", true);
     let cmp_qtys = flag(args, "quantities", true);
     let cmp_geom = flag(args, "geometry", true);
-    let view = args.get("view").and_then(Value::as_str).unwrap_or("iso").to_string();
+    let view = args
+        .get("view")
+        .and_then(Value::as_str)
+        .unwrap_or("iso")
+        .to_string();
     check_view(&view)?;
     let w = width(args)?;
     let include_spaces = flag(args, "include_spaces", false);
@@ -818,9 +1093,19 @@ pub fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, Fmt
             field("name", "name".into(), json!(ea.name), json!(eb.name));
         }
         if ea.storey != eb.storey {
-            field("storey", "storey".into(), json!(ea.storey), json!(eb.storey));
+            field(
+                "storey",
+                "storey".into(),
+                json!(ea.storey),
+                json!(eb.storey),
+            );
         }
-        for (k, va, vb) in [("description", &ea.description, &eb.description), ("object_type", &ea.object_type, &eb.object_type), ("tag", &ea.tag, &eb.tag), ("predefined_type", &ea.predefined_type, &eb.predefined_type)] {
+        for (k, va, vb) in [
+            ("description", &ea.description, &eb.description),
+            ("object_type", &ea.object_type, &eb.object_type),
+            ("tag", &ea.tag, &eb.tag),
+            ("predefined_type", &ea.predefined_type, &eb.predefined_type),
+        ] {
             if va != vb {
                 field("attribute", k.into(), json!(va), json!(vb));
             }
@@ -831,7 +1116,9 @@ pub fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, Fmt
             for (k, v) in &pa {
                 match pb.get(k) {
                     None => field("property", format!("pset:{k}"), json!(v), Value::Null),
-                    Some(v2) if v2 != v => field("property", format!("pset:{k}"), json!(v), json!(v2)),
+                    Some(v2) if v2 != v => {
+                        field("property", format!("pset:{k}"), json!(v), json!(v2))
+                    }
                     _ => {}
                 }
             }
@@ -846,14 +1133,31 @@ pub fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, Fmt
             let qb = mb.flat_quantities(eb);
             for (k, (v, _)) in &qa {
                 match qb.get(k) {
-                    None => field("quantity", format!("qto:{k}"), json!(round6(*v)), Value::Null),
-                    Some((v2, _)) if (v - v2).abs() > 1e-6 * v.abs().max(v2.abs()).max(1e-9) => field("quantity", format!("qto:{k}"), json!(round6(*v)), json!(round6(*v2))),
+                    None => field(
+                        "quantity",
+                        format!("qto:{k}"),
+                        json!(round6(*v)),
+                        Value::Null,
+                    ),
+                    Some((v2, _)) if (v - v2).abs() > 1e-6 * v.abs().max(v2.abs()).max(1e-9) => {
+                        field(
+                            "quantity",
+                            format!("qto:{k}"),
+                            json!(round6(*v)),
+                            json!(round6(*v2)),
+                        )
+                    }
                     _ => {}
                 }
             }
             for (k, (v, _)) in &qb {
                 if !qa.contains_key(k) {
-                    field("quantity", format!("qto:{k}"), Value::Null, json!(round6(*v)));
+                    field(
+                        "quantity",
+                        format!("qto:{k}"),
+                        Value::Null,
+                        json!(round6(*v)),
+                    );
                 }
             }
         }
@@ -866,14 +1170,34 @@ pub fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, Fmt
                     let moved = d.iter().any(|v| v.abs() > tol);
                     let resized = (0..3).any(|i| (sy[i] - sx[i]).abs() > tol);
                     if moved {
-                        field("geometry", "geometry.moved".into(), json!(cx.map(round3)), json!(cy.map(round3)));
+                        field(
+                            "geometry",
+                            "geometry.moved".into(),
+                            json!(cx.map(round3)),
+                            json!(cy.map(round3)),
+                        );
                     }
                     if resized {
-                        field("geometry", "geometry.resized".into(), json!(sx.map(round3)), json!(sy.map(round3)));
+                        field(
+                            "geometry",
+                            "geometry.resized".into(),
+                            json!(sx.map(round3)),
+                            json!(sy.map(round3)),
+                        );
                     }
                 }
-                (Some(_), None) => field("geometry", "geometry".into(), json!("present"), json!("absent")),
-                (None, Some(_)) => field("geometry", "geometry".into(), json!("absent"), json!("present")),
+                (Some(_), None) => field(
+                    "geometry",
+                    "geometry".into(),
+                    json!("present"),
+                    json!("absent"),
+                ),
+                (None, Some(_)) => field(
+                    "geometry",
+                    "geometry".into(),
+                    json!("absent"),
+                    json!("present"),
+                ),
                 (None, None) => {}
             }
         }
@@ -895,10 +1219,14 @@ pub fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, Fmt
     let mut outputs = Vec::new();
     let mut off_frame = Vec::new();
     if let (Some(ga), Some(gb)) = (&ga, &gb) {
-        let skip = |m: &Model, class: &str| (!include_spaces && is_space_like(class)) || m.class_matches(class, "IfcOpeningElement");
+        let skip = |m: &Model, class: &str| {
+            (!include_spaces && is_space_like(class)) || m.class_matches(class, "IfcOpeningElement")
+        };
         // One framing over both versions so the two images share a camera.
-        let (ids_a, mut items) = frame_items(&ma, ga.meshes.iter().filter(|wm| !skip(&ma, &wm.class)));
-        let (ids_b, items_b) = frame_items(&mb, gb.meshes.iter().filter(|wm| !skip(&mb, &wm.class)));
+        let (ids_a, mut items) =
+            frame_items(&ma, ga.meshes.iter().filter(|wm| !skip(&ma, &wm.class)));
+        let (ids_b, items_b) =
+            frame_items(&mb, gb.meshes.iter().filter(|wm| !skip(&mb, &wm.class)));
         items.extend(items_b);
         let framing = geom::choose_frame(&items, frame_all_mode);
         let mut frame = Bbox::empty();
@@ -907,10 +1235,24 @@ pub fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, Fmt
                 frame = frame.union(&it.bbox);
             }
         }
-        let drawn_a: HashSet<u32> = ids_a.iter().zip(&framing.drawn).filter(|(_, d)| **d).map(|(id, _)| *id).collect();
-        let drawn_b: HashSet<u32> = ids_b.iter().zip(&framing.drawn[ids_a.len()..]).filter(|(_, d)| **d).map(|(id, _)| *id).collect();
+        let drawn_a: HashSet<u32> = ids_a
+            .iter()
+            .zip(&framing.drawn)
+            .filter(|(_, d)| **d)
+            .map(|(id, _)| *id)
+            .collect();
+        let drawn_b: HashSet<u32> = ids_b
+            .iter()
+            .zip(&framing.drawn[ids_a.len()..])
+            .filter(|(_, d)| **d)
+            .map(|(id, _)| *id)
+            .collect();
         for (i, d) in &framing.off {
-            let (side, m, g, id) = if *i < ids_a.len() { ("before", &ma, ga, ids_a[*i]) } else { ("after", &mb, gb, ids_b[*i - ids_a.len()]) };
+            let (side, m, g, id) = if *i < ids_a.len() {
+                ("before", &ma, ga, ids_a[*i])
+            } else {
+                ("after", &mb, gb, ids_b[*i - ids_a.len()])
+            };
             let mut o = off_frame_json(m, g, id, *d);
             o["side"] = json!(side);
             off_frame.push(o);
@@ -918,13 +1260,25 @@ pub fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, Fmt
         if !frame.is_empty() {
             let origin = frame.min;
             // Shared extent: both images use the same box, so they overlay 1:1.
-            let shifted = ([0, 1, 2].map(|i| (frame.min[i] - origin[i]) as f32), [0, 1, 2].map(|i| (frame.max[i] - origin[i]) as f32));
-            for (role, m, g, st, drawn) in [("before", &ma, ga, &status_a, &drawn_a), ("after", &mb, gb, &status_b, &drawn_b)] {
+            let shifted = (
+                [0, 1, 2].map(|i| (frame.min[i] - origin[i]) as f32),
+                [0, 1, 2].map(|i| (frame.max[i] - origin[i]) as f32),
+            );
+            for (role, m, g, st, drawn) in [
+                ("before", &ma, ga, &status_a, &drawn_a),
+                ("after", &mb, gb, &status_b, &drawn_b),
+            ] {
                 let meshes: Vec<Mesh> = g
                     .meshes
                     .iter()
                     .filter(|wm| !skip(m, &wm.class) && drawn.contains(&wm.express_id))
-                    .map(|wm| geom::to_render_mesh(wm, origin, status_color(*st.get(&wm.express_id).unwrap_or(&Status::Same))))
+                    .map(|wm| {
+                        geom::to_render_mesh(
+                            wm,
+                            origin,
+                            status_color(*st.get(&wm.express_id).unwrap_or(&Status::Same)),
+                        )
+                    })
                     .collect();
                 let out = ctx.out_path(&format!("ifc-diff-{role}"), "png");
                 render_png_framed(&meshes, &out, &view, w, Some(shifted))?;
@@ -934,7 +1288,8 @@ pub fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, Fmt
     }
 
     let cap = ctx.max_rows;
-    let truncated = added.len() > cap || removed.len() > cap || changed.len() > cap || off_frame.len() > cap;
+    let truncated =
+        added.len() > cap || removed.len() > cap || changed.len() > cap || off_frame.len() > cap;
     let (na, nr, nc) = (added.len(), removed.len(), changed.len());
     off_frame.truncate(cap);
     added.truncate(cap);
@@ -952,5 +1307,9 @@ pub fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, Fmt
         "frame": if frame_all_mode { "all" } else { "auto" },
         "off_frame": off_frame,
     });
-    Ok(OpResult { summary, outputs, truncated })
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated,
+    })
 }

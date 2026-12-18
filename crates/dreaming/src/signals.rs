@@ -57,7 +57,14 @@ pub fn hub_view(hub: bool, peered: bool, st: Option<&mesh::MeshStatus>) -> HubVi
     hub_view_parts(
         hub,
         peered,
-        st.map(|s| (&s.self_id, s.self_name.as_str(), s.peers.as_slice(), &s.lease)),
+        st.map(|s| {
+            (
+                &s.self_id,
+                s.self_name.as_str(),
+                s.peers.as_slice(),
+                &s.lease,
+            )
+        }),
     )
 }
 
@@ -107,8 +114,14 @@ pub async fn hub_now() -> HubView {
     hub_view_parts(
         mesh::is_hub(),
         peered,
-        st.as_ref()
-            .map(|s| (&s.self_id, s.self_name.as_str(), s.peers.as_slice(), &s.lease)),
+        st.as_ref().map(|s| {
+            (
+                &s.self_id,
+                s.self_name.as_str(),
+                s.peers.as_slice(),
+                &s.lease,
+            )
+        }),
     )
 }
 
@@ -289,10 +302,9 @@ impl Signals {
                 while let Some(job) = rx.recv().await {
                     match job {
                         WriteJob::File { path, bytes, label } => {
-                            let res = tokio::task::spawn_blocking(move || {
-                                write_atomic(&path, &bytes)
-                            })
-                            .await;
+                            let res =
+                                tokio::task::spawn_blocking(move || write_atomic(&path, &bytes))
+                                    .await;
                             match res {
                                 Ok(Ok(())) => {}
                                 Ok(Err(e)) => tracing::warn!("dreaming: {label} not written: {e}"),
@@ -619,7 +631,11 @@ pub struct DreamStarted(pub String);
 impl Message<DreamStarted> for Signals {
     type Reply = ();
 
-    async fn handle(&mut self, DreamStarted(at): DreamStarted, ctx: &mut Context<Self, Self::Reply>) {
+    async fn handle(
+        &mut self,
+        DreamStarted(at): DreamStarted,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) {
         self.snap.last_dream_at = Some(at);
         self.flush_async(ctx.actor_ref());
     }

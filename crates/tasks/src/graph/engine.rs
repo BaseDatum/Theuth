@@ -9,9 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::graph::file::{
-    GraphSpec, Predicate, SetField, StageSpec, TARGET_END, TARGET_MANAGER,
-};
+use crate::graph::file::{GraphSpec, Predicate, SetField, StageSpec, TARGET_END, TARGET_MANAGER};
 use crate::types::{Owner, StageVerdict, Task, UserDecision};
 
 /// Reserved `Task.stage` value while a task is sent back to a manager (243 D7, D9).
@@ -122,10 +120,7 @@ pub fn evaluate_transitions(
         if let Some(limit) = tr.limit {
             let next_count = task.rounds.get(&edge_key).copied().unwrap_or(0) + 1;
             if next_count > limit {
-                let over = tr
-                    .over
-                    .clone()
-                    .unwrap_or_else(|| TARGET_MANAGER.to_owned());
+                let over = tr.over.clone().unwrap_or_else(|| TARGET_MANAGER.to_owned());
                 return TransitionOutcome::Matched {
                     target: over,
                     edge_key,
@@ -163,10 +158,7 @@ pub fn resolve_params(
 ) -> Result<BTreeMap<String, String>, String> {
     for key in provided.keys() {
         if !spec.params.contains_key(key) {
-            return Err(format!(
-                "graph '{}': unknown param '{key}'",
-                spec.name
-            ));
+            return Err(format!("graph '{}': unknown param '{key}'", spec.name));
         }
     }
     let mut out = BTreeMap::new();
@@ -192,8 +184,9 @@ pub fn resolve_params(
                     ));
                 }
                 if let Some(pat) = &pspec.pattern {
-                    let re = regex::Regex::new(pat)
-                        .map_err(|e| format!("graph '{}': param '{name}' bad pattern: {e}", spec.name))?;
+                    let re = regex::Regex::new(pat).map_err(|e| {
+                        format!("graph '{}': param '{name}' bad pattern: {e}", spec.name)
+                    })?;
                     if !re.is_match(&v) {
                         return Err(format!(
                             "graph '{}': param '{name}' value {v:?} does not match pattern {pat:?}",
@@ -535,8 +528,7 @@ pub fn meet_stage_profile(
     frozen_at_ms: i64,
 ) -> Result<tools::SessionLoadout, String> {
     let profile = tools::profiles::load_profile(data_dir, stage_profile)?;
-    let stage_loadout =
-        tools::profiles::resolve_profiles(&[profile], &[], &[], frozen_at_ms)?;
+    let stage_loadout = tools::profiles::resolve_profiles(&[profile], &[], &[], frozen_at_ms)?;
     Ok(holder_loadout.intersect(&stage_loadout, frozen_at_ms))
 }
 

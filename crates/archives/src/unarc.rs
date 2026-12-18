@@ -19,7 +19,10 @@ fn format(kind: Kind) -> ArchiveFormat {
 /// `unarc-rs` reports a missing password in several error shapes; all of them mean "encrypted".
 fn is_password_error(e: &unarc_rs::error::ArchiveError) -> bool {
     use unarc_rs::error::ArchiveError as E;
-    matches!(e, E::PasswordRequired { .. } | E::EncryptionRequired { .. } | E::InvalidPassword { .. })
+    matches!(
+        e,
+        E::PasswordRequired { .. } | E::EncryptionRequired { .. } | E::InvalidPassword { .. }
+    )
 }
 
 fn err(kind: Kind, e: unarc_rs::error::ArchiveError) -> anyhow::Error {
@@ -30,9 +33,18 @@ fn err(kind: Kind, e: unarc_rs::error::ArchiveError) -> anyhow::Error {
     }
 }
 
-pub(crate) fn walk(src: &mut dyn ReadSeek, kind: Kind, limits: &Limits, v: &mut dyn Visitor) -> anyhow::Result<()> {
-    let opts = ArchiveOptions::new().with_max_entry_size(Some(limits.max_unpacked)).with_max_total_size(Some(limits.max_unpacked));
-    let mut arc = format(kind).open_with_options(src, opts).map_err(|e| err(kind, e))?;
+pub(crate) fn walk(
+    src: &mut dyn ReadSeek,
+    kind: Kind,
+    limits: &Limits,
+    v: &mut dyn Visitor,
+) -> anyhow::Result<()> {
+    let opts = ArchiveOptions::new()
+        .with_max_entry_size(Some(limits.max_unpacked))
+        .with_max_total_size(Some(limits.max_unpacked));
+    let mut arc = format(kind)
+        .open_with_options(src, opts)
+        .map_err(|e| err(kind, e))?;
     while let Some(ue) = arc.next_entry().map_err(|e| err(kind, e))? {
         limits.check()?;
         let ekind = match ue.kind() {
@@ -43,7 +55,14 @@ pub(crate) fn walk(src: &mut dyn ReadSeek, kind: Kind, limits: &Limits, v: &mut 
             _ => EntryKind::Other,
         };
         let mtime = ue.modified_time().and_then(|d| {
-            crate::zipr::chrono_free_unix(d.year(), d.month(), d.day(), d.hour(), d.minute(), d.second())
+            crate::zipr::chrono_free_unix(
+                d.year(),
+                d.month(),
+                d.day(),
+                d.hour(),
+                d.minute(),
+                d.second(),
+            )
         });
         let e = Entry {
             path: ue.name().replace('\\', "/"),

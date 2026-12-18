@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
 use crate as computer;
+use crate::window_hub::{
+    EngineTarget, check_mutate_policy, check_read_policy, resolve_engine_peer,
+};
 use agent::rpc_forward::{self, Forwarded};
 use agent::rpc_support::RpcServerExt;
 use browser::{BROWSER_ACTOR, Browsers, Screenshot};
 use computer::{
     COMPUTER_ACTOR, CallerKind, Computer, GetWindowHub, Permissions, ScreenContext, WindowHub,
-};
-use crate::window_hub::{
-    EngineTarget, check_mutate_policy, check_read_policy, resolve_engine_peer,
 };
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
@@ -100,11 +100,7 @@ pub trait ScreensApi {
 
     /// Force an immediate IDR keyframe on the active video encoder for `window_id` (240 §3.2).
     #[method(name = "window_request_idr", with_extensions)]
-    async fn window_request_idr(
-        &self,
-        window_id: String,
-        engine: Option<String>,
-    ) -> RpcResult<()>;
+    async fn window_request_idr(&self, window_id: String, engine: Option<String>) -> RpcResult<()>;
 
     /// Inspect whether whole-desktop viewing is available on this host or a paired mesh `engine`,
     /// its attached displays, OS capture/input permissions, and live viewer count.
@@ -150,10 +146,7 @@ fn map_host_err(err: HostError) -> ErrorObjectOwned {
     }
 }
 
-fn resolve_engine_and_wid(
-    window_id: &str,
-    engine: Option<String>,
-) -> (Option<String>, String) {
+fn resolve_engine_and_wid(window_id: &str, engine: Option<String>) -> (Option<String>, String) {
     let (prefix_engine, bare) = split_engine_prefix(window_id.trim());
     let explicit = engine
         .as_deref()
@@ -199,7 +192,8 @@ async fn resolve_rpc_target(
 }
 
 fn parse_window_id(raw: &str) -> RpcResult<WindowId> {
-    raw.parse().map_err(|e: winstream::WindowIdError| failed(e.to_string()))
+    raw.parse()
+        .map_err(|e: winstream::WindowIdError| failed(e.to_string()))
 }
 
 #[async_trait]
@@ -242,8 +236,13 @@ impl ScreensApiServer for Server {
         let hub = lookup_hub().await?;
         enforce_front_door_policy(caller, hub.config().remote_windows, false)?;
         if let Some(peer) = resolve_rpc_target(ext, engine.as_deref()).await? {
-            return rpc_forward::call_peer(ext, &peer, "window_list", (app, Option::<String>::None))
-                .await;
+            return rpc_forward::call_peer(
+                ext,
+                &peer,
+                "window_list",
+                (app, Option::<String>::None),
+            )
+            .await;
         }
         hub.list_windows(app.as_deref(), caller)
             .await
@@ -258,7 +257,8 @@ impl ScreensApiServer for Server {
         let caller = classify_caller(ext)?;
         let hub = lookup_hub().await?;
         enforce_front_door_policy(caller, hub.config().remote_windows, false)?;
-        let (effective_engine, bare_wid) = resolve_engine_and_wid(&req.window_id, req.engine.take());
+        let (effective_engine, bare_wid) =
+            resolve_engine_and_wid(&req.window_id, req.engine.take());
         req.window_id = bare_wid;
         req.engine = effective_engine.clone();
 
@@ -478,7 +478,10 @@ mod tests {
         let mut guest_ext = Extensions::new();
         let (guest_peer, _g1) = RpcPeer::open_guest([1u8; 32], [2u8; 32]);
         guest_ext.insert(guest_peer);
-        assert_eq!(classify_caller(&guest_ext).unwrap_err().code(), UNAUTHORIZED);
+        assert_eq!(
+            classify_caller(&guest_ext).unwrap_err().code(),
+            UNAUTHORIZED
+        );
 
         // Local peer -> Local.
         let mut local_ext = Extensions::new();

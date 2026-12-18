@@ -14,12 +14,16 @@ fn paragraphs(xml: &str) -> Vec<(usize, usize)> {
             i = s + 4;
             continue;
         }
-        let Some(gt) = xml[s..].find('>').map(|g| g + s) else { break };
+        let Some(gt) = xml[s..].find('>').map(|g| g + s) else {
+            break;
+        };
         if xml.as_bytes()[gt - 1] == b'/' {
             i = gt + 1;
             continue;
         }
-        let Some(e) = xml[gt..].find("</a:p>").map(|e| e + gt + 6) else { break };
+        let Some(e) = xml[gt..].find("</a:p>").map(|e| e + gt + 6) else {
+            break;
+        };
         out.push((s, e));
         i = e;
     }
@@ -37,12 +41,16 @@ fn runs(p: &str) -> Vec<(usize, usize)> {
             i = s + 4;
             continue;
         }
-        let Some(gt) = p[s..].find('>').map(|g| g + s) else { break };
+        let Some(gt) = p[s..].find('>').map(|g| g + s) else {
+            break;
+        };
         if p.as_bytes()[gt - 1] == b'/' {
             i = gt + 1;
             continue;
         }
-        let Some(e) = p[gt..].find("</a:t>").map(|e| e + gt) else { break };
+        let Some(e) = p[gt..].find("</a:t>").map(|e| e + gt) else {
+            break;
+        };
         out.push((gt + 1, e));
         i = e + 6;
     }
@@ -69,7 +77,13 @@ fn find_all(hay: &str, needle: &str, match_case: bool) -> Vec<usize> {
 
 /// Replace `find` with `replace` in every paragraph of `xml`; `all == false` stops after the first match.
 /// Returns the new XML and the number of replacements.
-pub fn replace_in_xml(xml: &str, find: &str, replace: &str, all: bool, match_case: bool) -> (String, usize) {
+pub fn replace_in_xml(
+    xml: &str,
+    find: &str,
+    replace: &str,
+    all: bool,
+    match_case: bool,
+) -> (String, usize) {
     let mut out = String::with_capacity(xml.len());
     let mut last = 0;
     let mut count = 0;
@@ -135,7 +149,10 @@ mod tests {
         let x = r#"<a:p><a:r><a:rPr b="1"/><a:t>Hello {{na</a:t></a:r><a:r><a:t>me}}!</a:t></a:r></a:p>"#;
         let (o, n) = replace_in_xml(x, "{{name}}", "A&B", true, true);
         assert_eq!(n, 1);
-        assert_eq!(o, r#"<a:p><a:r><a:rPr b="1"/><a:t>Hello A&amp;B</a:t></a:r><a:r><a:t>!</a:t></a:r></a:p>"#);
+        assert_eq!(
+            o,
+            r#"<a:p><a:r><a:rPr b="1"/><a:t>Hello A&amp;B</a:t></a:r><a:r><a:t>!</a:t></a:r></a:p>"#
+        );
     }
 
     #[test]
@@ -143,6 +160,9 @@ mod tests {
         let x = "<a:p><a:r><a:t>Foo foo</a:t></a:r></a:p><a:p><a:r><a:t>FOO</a:t></a:r></a:p>";
         let (o, n) = replace_in_xml(x, "foo", "bar", false, false);
         assert_eq!(n, 1);
-        assert_eq!(o, "<a:p><a:r><a:t>bar foo</a:t></a:r></a:p><a:p><a:r><a:t>FOO</a:t></a:r></a:p>");
+        assert_eq!(
+            o,
+            "<a:p><a:r><a:t>bar foo</a:t></a:r></a:p><a:p><a:r><a:t>FOO</a:t></a:r></a:p>"
+        );
     }
 }

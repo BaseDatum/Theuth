@@ -15,11 +15,15 @@ fn err(e: impl std::fmt::Display) -> Error {
 
 /// Parse the header, check the size, then feed the rest of the file.
 fn open(bytes: &[u8], load_frames: bool) -> Result<JxlImage> {
-    let mut un = JxlImage::builder().alloc_tracker(AllocTracker::with_limit(ALLOC_LIMIT)).build_uninit();
+    let mut un = JxlImage::builder()
+        .alloc_tracker(AllocTracker::with_limit(ALLOC_LIMIT))
+        .build_uninit();
     let consumed = un.feed_bytes(bytes).map_err(err)?;
     let mut img = match un.try_init().map_err(err)? {
         InitializeResult::Initialized(i) => i,
-        InitializeResult::NeedMoreData(_) => return Err(Error::Parse("JPEG XL: truncated header".into())),
+        InitializeResult::NeedMoreData(_) => {
+            return Err(Error::Parse("JPEG XL: truncated header".into()));
+        }
     };
     check_size(img.width(), img.height())?;
     if load_frames {
@@ -53,12 +57,21 @@ pub(crate) fn inspect(bytes: &[u8]) -> Result<Value> {
         let h = img.image_header();
         let md = &h.metadata;
         let bit_depth = match md.bit_depth {
-            jxl_oxide::image::BitDepth::IntegerSample { bits_per_sample } => json!({"integer_bits": bits_per_sample}),
-            jxl_oxide::image::BitDepth::FloatSample { bits_per_sample, exp_bits } => {
+            jxl_oxide::image::BitDepth::IntegerSample { bits_per_sample } => {
+                json!({"integer_bits": bits_per_sample})
+            }
+            jxl_oxide::image::BitDepth::FloatSample {
+                bits_per_sample,
+                exp_bits,
+            } => {
                 json!({"float_bits": bits_per_sample, "exponent_bits": exp_bits})
             }
         };
-        let extra: Vec<Value> = md.ec_info.iter().map(|e| json!(format!("{:?}", e.ty))).collect();
+        let extra: Vec<Value> = md
+            .ec_info
+            .iter()
+            .map(|e| json!(format!("{:?}", e.ty)))
+            .collect();
         Ok(json!({
             "width": img.width(),
             "height": img.height(),
@@ -102,7 +115,12 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded> {
                 (4, true) | (5, true) => {
                     let k = u16::from(s[3]);
                     let ch = |v: u8| ((u16::from(v) * k) / 255) as u8;
-                    [ch(s[0]), ch(s[1]), ch(s[2]), if c == 5 { s[4] } else { 255 }]
+                    [
+                        ch(s[0]),
+                        ch(s[1]),
+                        ch(s[2]),
+                        if c == 5 { s[4] } else { 255 },
+                    ]
                 }
                 _ => [s[0], s[1], s[2], s[3]],
             };

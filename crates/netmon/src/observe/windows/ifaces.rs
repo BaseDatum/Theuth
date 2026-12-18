@@ -2,7 +2,9 @@
 //! LightWeight Filter-0000` and friends, which repeat their adapter's counters) and interfaces that are not up are
 //! left out.
 
-use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    FreeMibTable, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2,
+};
 use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 
 use super::proc::from_wide;
@@ -37,7 +39,10 @@ impl IfaceSource for IfTable {
         // SAFETY: on success `table` points to a table we free below.
         let rc = unsafe { GetIfTable2(&mut table) };
         if rc != 0 || table.is_null() {
-            anyhow::bail!("GetIfTable2 failed: {}", std::io::Error::from_raw_os_error(rc as i32));
+            anyhow::bail!(
+                "GetIfTable2 failed: {}",
+                std::io::Error::from_raw_os_error(rc as i32)
+            );
         }
         let ts = super::now_ms();
         // SAFETY: the table holds `NumEntries` rows starting at `Table`.
@@ -47,7 +52,12 @@ impl IfaceSource for IfTable {
         };
         let out = rows
             .iter()
-            .filter(|r| wanted(r.InterfaceAndOperStatusFlags._bitfield, r.OperStatus == IfOperStatusUp))
+            .filter(|r| {
+                wanted(
+                    r.InterfaceAndOperStatusFlags._bitfield,
+                    r.OperStatus == IfOperStatusUp,
+                )
+            })
             .map(|r| counters(r, ts))
             .collect();
         // SAFETY: allocated by GetIfTable2, freed once; `rows` is not used after this.

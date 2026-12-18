@@ -17,9 +17,43 @@ const PSV_NAME: usize = 0;
 const PSV_NOMINAL: usize = 2;
 const PSET_HAS_PROPERTIES: usize = 4;
 
-const INTEGER_TYPES: &[&str] = &["IFCINTEGER", "IFCCOUNTMEASURE", "IFCTIMESTAMP", "IFCPOSITIVEINTEGER", "IFCDAYINMONTHNUMBER", "IFCMONTHINYEARNUMBER", "IFCDAYINWEEKNUMBER", "IFCHOURINDAY", "IFCMINUTEINHOUR", "IFCNUMERICMEASURE_INT", "IFCCARDINALPOINTREFERENCE", "IFCINTEGERCOUNTRATEMEASURE"];
+const INTEGER_TYPES: &[&str] = &[
+    "IFCINTEGER",
+    "IFCCOUNTMEASURE",
+    "IFCTIMESTAMP",
+    "IFCPOSITIVEINTEGER",
+    "IFCDAYINMONTHNUMBER",
+    "IFCMONTHINYEARNUMBER",
+    "IFCDAYINWEEKNUMBER",
+    "IFCHOURINDAY",
+    "IFCMINUTEINHOUR",
+    "IFCNUMERICMEASURE_INT",
+    "IFCCARDINALPOINTREFERENCE",
+    "IFCINTEGERCOUNTRATEMEASURE",
+];
 const BOOL_TYPES: &[&str] = &["IFCBOOLEAN", "IFCLOGICAL"];
-const STRING_TYPES: &[&str] = &["IFCLABEL", "IFCTEXT", "IFCIDENTIFIER", "IFCDESCRIPTIVEMEASURE", "IFCURIREFERENCE", "IFCDATE", "IFCDATETIME", "IFCTIME", "IFCDURATION", "IFCTEXTFONTNAME", "IFCGLOBALLYUNIQUEID", "IFCPRESENTABLETEXT", "IFCBOXALIGNMENT", "IFCFONTSTYLE", "IFCFONTVARIANT", "IFCFONTWEIGHT", "IFCTEXTALIGNMENT", "IFCTEXTDECORATION", "IFCTEXTTRANSFORMATION", "IFCWELLKNOWNTEXTLITERAL"];
+const STRING_TYPES: &[&str] = &[
+    "IFCLABEL",
+    "IFCTEXT",
+    "IFCIDENTIFIER",
+    "IFCDESCRIPTIVEMEASURE",
+    "IFCURIREFERENCE",
+    "IFCDATE",
+    "IFCDATETIME",
+    "IFCTIME",
+    "IFCDURATION",
+    "IFCTEXTFONTNAME",
+    "IFCGLOBALLYUNIQUEID",
+    "IFCPRESENTABLETEXT",
+    "IFCBOXALIGNMENT",
+    "IFCFONTSTYLE",
+    "IFCFONTVARIANT",
+    "IFCFONTWEIGHT",
+    "IFCTEXTALIGNMENT",
+    "IFCTEXTDECORATION",
+    "IFCTEXTTRANSFORMATION",
+    "IFCWELLKNOWNTEXTLITERAL",
+];
 
 pub fn schema() -> Value {
     json!({
@@ -62,8 +96,17 @@ struct Planned {
 }
 
 enum Check {
-    Attr { gid: String, attr: &'static str, value: Option<String> },
-    Prop { gid: String, key: String, value: Option<Value>, ty: String },
+    Attr {
+        gid: String,
+        attr: &'static str,
+        value: Option<String>,
+    },
+    Prop {
+        gid: String,
+        key: String,
+        value: Option<Value>,
+        ty: String,
+    },
 }
 
 pub fn edit(_ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -74,16 +117,23 @@ pub fn edit(_ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
         .ok_or_else(|| FmtError::Args("edits must be a non-empty array".into()))?;
     let raw = std::fs::read(path)?;
     if raw.starts_with(b"PK\x03\x04") {
-        return Err(FmtError::Unsupported("edit of .ifczip: unzip the .ifc first".into()));
+        return Err(FmtError::Unsupported(
+            "edit of .ifczip: unzip the .ifc first".into(),
+        ));
     }
     let target = formats::edit_target(path, args);
     let in_place = args.get("in_place").and_then(Value::as_bool) == Some(true);
     if !in_place && same_file(&target, path) {
-        return Err(FmtError::Args("out is the input file; pass in_place: true to overwrite it".into()));
+        return Err(FmtError::Args(
+            "out is the input file; pass in_place: true to overwrite it".into(),
+        ));
     }
     let m = Model::load(path)?;
     if m.source != crate::model::Source::Step {
-        return Err(FmtError::Unsupported(format!("edit writes STEP (.ifc) only; this file is {}", m.source.label())));
+        return Err(FmtError::Unsupported(format!(
+            "edit writes STEP (.ifc) only; this file is {}",
+            m.source.label()
+        )));
     }
     let index = ifc_lite_core::build_entity_index(&raw);
 
@@ -98,9 +148,18 @@ pub fn edit(_ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
     let mut planned: Vec<Planned> = Vec::new();
     for (n, e) in edits.iter().enumerate() {
         let bad = |msg: String| FmtError::Args(format!("edits[{n}]: {msg}"));
-        let gid = e.get("global_id").and_then(Value::as_str).ok_or_else(|| bad("global_id is required".into()))?;
-        let value = e.get("value").ok_or_else(|| bad("value is required (null clears)".into()))?;
-        let el = m.by_gid.get(gid).map(|i| &m.elements[*i]).ok_or_else(|| bad(format!("no element with GlobalId {gid}")))?;
+        let gid = e
+            .get("global_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| bad("global_id is required".into()))?;
+        let value = e
+            .get("value")
+            .ok_or_else(|| bad("value is required (null clears)".into()))?;
+        let el = m
+            .by_gid
+            .get(gid)
+            .map(|i| &m.elements[*i])
+            .ok_or_else(|| bad(format!("no element with GlobalId {gid}")))?;
         if let Some(attr) = e.get("attribute").and_then(Value::as_str) {
             let key = attr.to_ascii_lowercase();
             let (canon, idx) = ROOT_ATTRS
@@ -108,7 +167,11 @@ pub fn edit(_ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
                 .zip(["Name", "Description", "ObjectType"])
                 .find(|((k, _), _)| *k == key)
                 .map(|((_, i), c)| (c, *i))
-                .ok_or_else(|| bad(format!("attribute {attr:?} must be Name, Description or ObjectType")))?;
+                .ok_or_else(|| {
+                    bad(format!(
+                        "attribute {attr:?} must be Name, Description or ObjectType"
+                    ))
+                })?;
             let text = match value {
                 Value::Null => None,
                 Value::String(s) => Some(s.clone()),
@@ -116,18 +179,35 @@ pub fn edit(_ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
                 Value::Bool(b) => Some(b.to_string()),
                 _ => return Err(bad("value must be a string or null".into())),
             };
-            let rec = record(&raw, &index, el.id).ok_or_else(|| bad(format!("record #{} not found", el.id)))?;
-            let span = *rec.attrs.get(idx).ok_or_else(|| bad(format!("#{} has no attribute {canon}", el.id)))?;
-            let new = text.as_deref().map(step_string).unwrap_or_else(|| "$".into());
+            let rec = record(&raw, &index, el.id)
+                .ok_or_else(|| bad(format!("record #{} not found", el.id)))?;
+            let span = *rec
+                .attrs
+                .get(idx)
+                .ok_or_else(|| bad(format!("#{} has no attribute {canon}", el.id)))?;
+            let new = text
+                .as_deref()
+                .map(step_string)
+                .unwrap_or_else(|| "$".into());
             planned.push(Planned {
                 report: json!({"global_id": gid, "target": canon, "entity": format!("#{}", el.id), "before": tok(&raw, span), "after": new}),
                 check: Check::Attr { gid: gid.into(), attr: canon, value: text },
             });
-            splices.push(Splice { start: span.0, end: span.1, text: new });
+            splices.push(Splice {
+                start: span.0,
+                end: span.1,
+                text: new,
+            });
             continue;
         }
-        let pset = e.get("pset").and_then(Value::as_str).ok_or_else(|| bad("give attribute, or pset + property".into()))?;
-        let prop = e.get("property").and_then(Value::as_str).ok_or_else(|| bad("property is required with pset".into()))?;
+        let pset = e
+            .get("pset")
+            .and_then(Value::as_str)
+            .ok_or_else(|| bad("give attribute, or pset + property".into()))?;
+        let prop = e
+            .get("property")
+            .and_then(Value::as_str)
+            .ok_or_else(|| bad("property is required with pset".into()))?;
         // Occurrence sets first (set_ids lists type sets before occurrence sets).
         let mut found = None;
         for sid in el.set_ids.iter().rev() {
@@ -141,23 +221,44 @@ pub fn edit(_ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
                 break;
             }
         }
-        let (sid, pset_name, (psv_id, prop_name, span)) =
-            found.ok_or_else(|| bad(format!("no IfcPropertySingleValue {prop:?} in pset {pset:?} on {gid} (or its type)")))?;
+        let (sid, pset_name, (psv_id, prop_name, span)) = found.ok_or_else(|| {
+            bad(format!(
+                "no IfcPropertySingleValue {prop:?} in pset {pset:?} on {gid} (or its type)"
+            ))
+        })?;
         let old = tok(&raw, span);
-        let (new, ty) = encode_nominal(&old, value, e.get("ifc_type").and_then(Value::as_str)).map_err(bad)?;
+        let (new, ty) =
+            encode_nominal(&old, value, e.get("ifc_type").and_then(Value::as_str)).map_err(bad)?;
         let shared = pset_users.get(&sid).copied().unwrap_or(0);
-        let from_type = !m.dm.relationships.iter().any(|r| r.rel_type == "IFCRELDEFINESBYPROPERTIES" && r.relating_id == sid && r.related_id == el.id);
+        let from_type = !m.dm.relationships.iter().any(|r| {
+            r.rel_type == "IFCRELDEFINESBYPROPERTIES"
+                && r.relating_id == sid
+                && r.related_id == el.id
+        });
         let mut rep = json!({"global_id": gid, "target": format!("{pset_name}.{prop_name}"), "entity": format!("#{psv_id}"), "before": old, "after": new});
         if from_type {
-            rep["note"] = json!("the property set belongs to the element's type: every occurrence of that type sees the new value");
+            rep["note"] = json!(
+                "the property set belongs to the element's type: every occurrence of that type sees the new value"
+            );
         } else if shared > 1 {
-            rep["note"] = json!(format!("the property set is shared by {shared} elements: all of them see the new value"));
+            rep["note"] = json!(format!(
+                "the property set is shared by {shared} elements: all of them see the new value"
+            ));
         }
         planned.push(Planned {
             report: rep,
-            check: Check::Prop { gid: gid.into(), key: format!("{pset_name}.{prop_name}"), value: (!value.is_null()).then(|| value.clone()), ty },
+            check: Check::Prop {
+                gid: gid.into(),
+                key: format!("{pset_name}.{prop_name}"),
+                value: (!value.is_null()).then(|| value.clone()),
+                ty,
+            },
         });
-        splices.push(Splice { start: span.0, end: span.1, text: new });
+        splices.push(Splice {
+            start: span.0,
+            end: span.1,
+            text: new,
+        });
     }
 
     splices.sort_by_key(|s| s.start);
@@ -171,7 +272,9 @@ pub fn edit(_ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
     let mut splice_report = Vec::new();
     for s in &splices {
         out.extend_from_slice(&raw[at..s.start]);
-        splice_report.push(json!({"offset": out.len(), "old_len": s.end - s.start, "new_len": s.text.len()}));
+        splice_report.push(
+            json!({"offset": out.len(), "old_len": s.end - s.start, "new_len": s.text.len()}),
+        );
         out.extend_from_slice(s.text.as_bytes());
         at = s.end;
     }
@@ -183,7 +286,11 @@ pub fn edit(_ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
     let verified = (|| -> Result<(), FmtError> {
         let m2 = Model::load(&tmp)?;
         if m2.dm.entities.len() != m.dm.entities.len() {
-            return Err(FmtError::Other(format!("entity count changed {} -> {}", m.dm.entities.len(), m2.dm.entities.len())));
+            return Err(FmtError::Other(format!(
+                "entity count changed {} -> {}",
+                m.dm.entities.len(),
+                m2.dm.entities.len()
+            )));
         }
         for p in &planned {
             verify(&m2, &p.check)?;
@@ -192,7 +299,9 @@ pub fn edit(_ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
     })();
     if let Err(e) = verified {
         let _ = std::fs::remove_file(&tmp);
-        return Err(FmtError::Other(format!("edited copy failed verification, nothing written: {e}")));
+        return Err(FmtError::Other(format!(
+            "edited copy failed verification, nothing written: {e}"
+        )));
     }
     std::fs::rename(&tmp, &target)?;
     let summary = json!({
@@ -202,7 +311,11 @@ pub fn edit(_ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
         "edits": planned.iter().map(|p| p.report.clone()).collect::<Vec<_>>(),
         "splices": splice_report,
     });
-    Ok(OpResult { summary, outputs: vec![Output::file(&target)], truncated: false })
+    Ok(OpResult {
+        summary,
+        outputs: vec![Output::file(&target)],
+        truncated: false,
+    })
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -215,34 +328,55 @@ fn same_file(a: &Path, b: &Path) -> bool {
 fn verify(m: &Model, c: &Check) -> Result<(), FmtError> {
     match c {
         Check::Attr { gid, attr, value } => {
-            let e = m.by_gid.get(gid).map(|i| &m.elements[*i]).ok_or_else(|| FmtError::Other(format!("{gid} missing after edit")))?;
+            let e = m
+                .by_gid
+                .get(gid)
+                .map(|i| &m.elements[*i])
+                .ok_or_else(|| FmtError::Other(format!("{gid} missing after edit")))?;
             let got = match *attr {
                 "Name" => &e.name,
                 "Description" => &e.description,
                 _ => &e.object_type,
             };
             if got != value {
-                return Err(FmtError::Other(format!("{gid}.{attr} reads back as {got:?}, expected {value:?}")));
+                return Err(FmtError::Other(format!(
+                    "{gid}.{attr} reads back as {got:?}, expected {value:?}"
+                )));
             }
         }
-        Check::Prop { gid, key, value, ty } => {
-            let e = m.by_gid.get(gid).map(|i| &m.elements[*i]).ok_or_else(|| FmtError::Other(format!("{gid} missing after edit")))?;
+        Check::Prop {
+            gid,
+            key,
+            value,
+            ty,
+        } => {
+            let e = m
+                .by_gid
+                .get(gid)
+                .map(|i| &m.elements[*i])
+                .ok_or_else(|| FmtError::Other(format!("{gid} missing after edit")))?;
             let props = m.flat_props(e);
             let got = props.get(key).cloned().unwrap_or_default();
             let ok = match value {
                 None => got.is_empty(),
                 Some(v) if BOOL_TYPES.contains(&ty.as_str()) => {
                     let want = bool_of(v).map(|b| b.to_string()).unwrap_or_default();
-                    got.eq_ignore_ascii_case(&want) || (want == "true" && got == "T") || (want == "false" && got == "F")
+                    got.eq_ignore_ascii_case(&want)
+                        || (want == "true" && got == "T")
+                        || (want == "false" && got == "F")
                 }
-                Some(v) if !STRING_TYPES.contains(&ty.as_str()) => match (got.parse::<f64>(), num_of(v)) {
-                    (Ok(a), Some(b)) => (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0),
-                    _ => false,
-                },
+                Some(v) if !STRING_TYPES.contains(&ty.as_str()) => {
+                    match (got.parse::<f64>(), num_of(v)) {
+                        (Ok(a), Some(b)) => (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0),
+                        _ => false,
+                    }
+                }
                 Some(v) => got == super_text(v),
             };
             if !ok {
-                return Err(FmtError::Other(format!("{gid} {key} reads back as {got:?}, expected {value:?}")));
+                return Err(FmtError::Other(format!(
+                    "{gid} {key} reads back as {got:?}, expected {value:?}"
+                )));
             }
         }
     }
@@ -269,13 +403,24 @@ fn bool_of(v: &Value) -> Option<bool> {
 }
 
 fn num_of(v: &Value) -> Option<f64> {
-    v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).filter(|f: &f64| f.is_finite())
+    v.as_f64()
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        .filter(|f: &f64| f.is_finite())
 }
 
 /// `IFCLABEL('x')` / `$` + JSON value -> new token and its IFC type.
-fn encode_nominal(old: &str, value: &Value, ty_arg: Option<&str>) -> Result<(String, String), String> {
+fn encode_nominal(
+    old: &str,
+    value: &Value,
+    ty_arg: Option<&str>,
+) -> Result<(String, String), String> {
     let old = old.trim();
-    let existing = old.find('(').map(|p| (old[..p].trim().to_ascii_uppercase(), old[p + 1..old.len().saturating_sub(1)].trim().to_string()));
+    let existing = old.find('(').map(|p| {
+        (
+            old[..p].trim().to_ascii_uppercase(),
+            old[p + 1..old.len().saturating_sub(1)].trim().to_string(),
+        )
+    });
     let ty = match (&existing, ty_arg) {
         (Some((t, _)), _) => t.clone(),
         (None, Some(t)) => t.trim().to_ascii_uppercase(),
@@ -294,10 +439,16 @@ fn encode_nominal(old: &str, value: &Value, ty_arg: Option<&str>) -> Result<(Str
     let inner_old = existing.as_ref().map(|(_, i)| i.as_str()).unwrap_or("");
     let inner = if BOOL_TYPES.contains(&ty.as_str()) {
         let b = match value {
-            Value::String(s) if ty == "IFCLOGICAL" && s.eq_ignore_ascii_case("unknown") => return Ok((format!("{ty}(.U.)"), ty)),
+            Value::String(s) if ty == "IFCLOGICAL" && s.eq_ignore_ascii_case("unknown") => {
+                return Ok((format!("{ty}(.U.)"), ty));
+            }
             v => bool_of(v).ok_or_else(|| format!("{ty} needs true or false"))?,
         };
-        if b { ".T.".to_string() } else { ".F.".to_string() }
+        if b {
+            ".T.".to_string()
+        } else {
+            ".F.".to_string()
+        }
     } else if STRING_TYPES.contains(&ty.as_str()) || inner_old.starts_with('\'') {
         step_string(&super_text(value))
     } else if inner_old.starts_with('.') {
@@ -308,7 +459,8 @@ fn encode_nominal(old: &str, value: &Value, ty_arg: Option<&str>) -> Result<(Str
         format!(".{s}.")
     } else {
         let x = num_of(value).ok_or_else(|| format!("{ty} needs a number"))?;
-        let integer = INTEGER_TYPES.contains(&ty.as_str()) || (!inner_old.is_empty() && !inner_old.contains(['.', 'E', 'e']));
+        let integer = INTEGER_TYPES.contains(&ty.as_str())
+            || (!inner_old.is_empty() && !inner_old.contains(['.', 'E', 'e']));
         if integer {
             if x.fract() != 0.0 {
                 return Err(format!("{ty} needs an integer"));
@@ -330,7 +482,11 @@ fn step_real(x: f64) -> String {
     if s.contains('e') || s.len() > 24 {
         let e = format!("{x:E}");
         let (mant, exp) = e.split_once('E').unwrap_or((&e, "0"));
-        let mant = if mant.contains('.') { mant.to_string() } else { format!("{mant}.") };
+        let mant = if mant.contains('.') {
+            mant.to_string()
+        } else {
+            format!("{mant}.")
+        };
         return format!("{mant}E{exp}");
     }
     s
@@ -385,7 +541,9 @@ fn record(raw: &[u8], index: &ifc_lite_core::EntityIndex, id: u32) -> Option<Rec
     let rec = &raw[start..end];
     let eq = rec.iter().position(|b| *b == b'=')?;
     let open = eq + rec[eq..].iter().position(|b| *b == b'(')?;
-    let type_name = String::from_utf8_lossy(&rec[eq + 1..open]).trim().to_ascii_uppercase();
+    let type_name = String::from_utf8_lossy(&rec[eq + 1..open])
+        .trim()
+        .to_ascii_uppercase();
     let mut attrs = Vec::new();
     let mut depth = 0usize;
     let mut tok_start = open + 1;
@@ -434,13 +592,26 @@ fn record(raw: &[u8], index: &ifc_lite_core::EntityIndex, id: u32) -> Option<Rec
 
 /// In pset `sid`, the IfcPropertySingleValue named `prop`:
 /// (its express id, its exact name, the NominalValue token span).
-fn find_single_value(raw: &[u8], index: &ifc_lite_core::EntityIndex, sid: u32, prop: &str) -> Option<(u32, String, (usize, usize))> {
+fn find_single_value(
+    raw: &[u8],
+    index: &ifc_lite_core::EntityIndex,
+    sid: u32,
+    prop: &str,
+) -> Option<(u32, String, (usize, usize))> {
     let ps = record(raw, index, sid)?;
     let list = ps.attrs.get(PSET_HAS_PROPERTIES)?;
     let text = tok(raw, *list);
     for r in text.split([',', '(', ')']) {
-        let Some(id) = r.trim().strip_prefix('#').and_then(|n| n.parse::<u32>().ok()) else { continue };
-        let Some(psv) = record(raw, index, id) else { continue };
+        let Some(id) = r
+            .trim()
+            .strip_prefix('#')
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Some(psv) = record(raw, index, id) else {
+            continue;
+        };
         if psv.type_name != "IFCPROPERTYSINGLEVALUE" {
             continue;
         }
@@ -455,7 +626,10 @@ fn find_single_value(raw: &[u8], index: &ifc_lite_core::EntityIndex, sid: u32, p
 
 fn unquote(t: &str) -> String {
     let t = t.trim();
-    let inner = t.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')).unwrap_or(t);
+    let inner = t
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .unwrap_or(t);
     ifc_lite_core::decode_ifc_string(&inner.replace("''", "'")).into_owned()
 }
 
@@ -469,16 +643,40 @@ mod tests {
         assert_eq!(step_string("a\\b"), "'a\\\\b'");
         assert_eq!(step_string("Wand ä"), "'Wand \\X2\\00E4\\X0\\'");
         assert_eq!(step_string("😀"), "'\\X2\\D83DDE00\\X0\\'");
-        assert_eq!(ifc_lite_core::decode_ifc_string("Wand \\X2\\00E4\\X0\\"), "Wand ä");
+        assert_eq!(
+            ifc_lite_core::decode_ifc_string("Wand \\X2\\00E4\\X0\\"),
+            "Wand ä"
+        );
         assert_eq!(step_real(2.0), "2.");
         assert_eq!(step_real(0.25), "0.25");
         assert_eq!(step_real(1.5e-7), "0.00000015");
         assert_eq!(step_real(1e-30), "1.E-30");
-        assert_eq!(encode_nominal("IFCLABEL('')", &json!("REI90"), None).unwrap().0, "IFCLABEL('REI90')");
-        assert_eq!(encode_nominal("IFCBOOLEAN(.T.)", &json!(false), None).unwrap().0, "IFCBOOLEAN(.F.)");
-        assert_eq!(encode_nominal("IFCREAL(1.)", &json!(3), None).unwrap().0, "IFCREAL(3.)");
-        assert_eq!(encode_nominal("IFCINTEGER(4)", &json!(7), None).unwrap().0, "IFCINTEGER(7)");
-        assert_eq!(encode_nominal("$", &json!(2.5), Some("IfcLengthMeasure")).unwrap().0, "IFCLENGTHMEASURE(2.5)");
+        assert_eq!(
+            encode_nominal("IFCLABEL('')", &json!("REI90"), None)
+                .unwrap()
+                .0,
+            "IFCLABEL('REI90')"
+        );
+        assert_eq!(
+            encode_nominal("IFCBOOLEAN(.T.)", &json!(false), None)
+                .unwrap()
+                .0,
+            "IFCBOOLEAN(.F.)"
+        );
+        assert_eq!(
+            encode_nominal("IFCREAL(1.)", &json!(3), None).unwrap().0,
+            "IFCREAL(3.)"
+        );
+        assert_eq!(
+            encode_nominal("IFCINTEGER(4)", &json!(7), None).unwrap().0,
+            "IFCINTEGER(7)"
+        );
+        assert_eq!(
+            encode_nominal("$", &json!(2.5), Some("IfcLengthMeasure"))
+                .unwrap()
+                .0,
+            "IFCLENGTHMEASURE(2.5)"
+        );
         assert!(encode_nominal("IFCREAL(1.)", &json!("abc"), None).is_err());
     }
 }

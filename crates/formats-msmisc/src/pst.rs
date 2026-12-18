@@ -98,7 +98,9 @@ fn io_err(e: std::io::Error) -> FmtError {
 fn open(path: &Path) -> Result<Rc<dyn Store>, FmtError> {
     let head = formats::read_head(path)?;
     if !head.starts_with(MAGIC) {
-        return Err(FmtError::Parse("not an Outlook .pst/.ost: no !BDN signature".into()));
+        return Err(FmtError::Parse(
+            "not an Outlook .pst/.ost: no !BDN signature".into(),
+        ));
     }
     match version(&head) {
         Some(14 | 15 | 23) => {}
@@ -139,7 +141,11 @@ fn text(v: &PropertyValue) -> Option<String> {
 /// A subject with its MAPI prefix marker (`\u{1}` + prefix length) removed.
 fn subject(v: &PropertyValue) -> Option<String> {
     let s = text(v)?;
-    let s = if s.starts_with('\u{1}') { s.chars().skip(2).collect() } else { s };
+    let s = if s.starts_with('\u{1}') {
+        s.chars().skip(2).collect()
+    } else {
+        s
+    };
     Some(s.trim_end_matches('\0').to_string())
 }
 
@@ -185,24 +191,35 @@ fn walk(
     if depth >= MAX_DEPTH {
         return Ok(());
     }
-    let Some(table) = folder.hierarchy_table() else { return Ok(()) };
+    let Some(table) = folder.hierarchy_table() else {
+        return Ok(());
+    };
     let mut subs = Vec::new();
     for row in table.rows_matrix() {
         let id = u32::from(row.id());
         if !seen.insert(id) {
             continue;
         }
-        let entry = store.properties().make_entry_id(NodeId::from(id)).map_err(io_err)?;
+        let entry = store
+            .properties()
+            .make_entry_id(NodeId::from(id))
+            .map_err(io_err)?;
         // A folder that does not open (damaged node) is skipped, not fatal.
         if let Ok(f) = store.open_folder(&entry) {
             subs.push(f);
         }
     }
-    let mut named: Vec<(String, Rc<dyn Folder>)> =
-        subs.into_iter().map(|f| (f.properties().display_name().unwrap_or_default(), f)).collect();
+    let mut named: Vec<(String, Rc<dyn Folder>)> = subs
+        .into_iter()
+        .map(|f| (f.properties().display_name().unwrap_or_default(), f))
+        .collect();
     named.sort_by_key(|a| a.0.to_lowercase());
     for (name, f) in named {
-        let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+        let path = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
         let p = f.properties();
         out.push(FolderRow {
             path: path.clone(),
@@ -224,7 +241,9 @@ fn messages(
     f: &FolderRow,
     mut keep: impl FnMut(MsgRow) -> bool,
 ) -> Result<(), FmtError> {
-    let Some(table) = f.folder.contents_table() else { return Ok(()) };
+    let Some(table) = f.folder.contents_table() else {
+        return Ok(());
+    };
     for row in table.rows_matrix() {
         ctx.check_deadline()?;
         let mut m = read_row(store, table.as_ref(), row);
@@ -253,7 +272,9 @@ fn read_row(store: &Rc<dyn Store>, table: &dyn TableContext, row: &TableRowData)
     }
     // A contents table without the subject column: read the properties from the message itself.
     if !vals.iter().any(|(id, _)| *id == PR_SUBJECT)
-        && let Ok(entry) = store.properties().make_entry_id(NodeId::from(u32::from(row.id())))
+        && let Ok(entry) = store
+            .properties()
+            .make_entry_id(NodeId::from(u32::from(row.id())))
         && let Ok(msg) = store.open_message(&entry, Some(MESSAGE_PROPS))
     {
         for id in MESSAGE_PROPS {
@@ -267,11 +288,18 @@ fn read_row(store: &Rc<dyn Store>, table: &dyn TableContext, row: &TableRowData)
     MsgRow {
         folder: String::new(),
         subject: get(PR_SUBJECT).and_then(subject).unwrap_or_default(),
-        from: get(PR_SENT_REPRESENTING_NAME).or(get(PR_SENDER_NAME)).and_then(text).unwrap_or_default(),
+        from: get(PR_SENT_REPRESENTING_NAME)
+            .or(get(PR_SENDER_NAME))
+            .and_then(text)
+            .unwrap_or_default(),
         to: get(PR_DISPLAY_TO).and_then(text).unwrap_or_default(),
-        date: get(PR_MESSAGE_DELIVERY_TIME).or(get(PR_CLIENT_SUBMIT_TIME)).and_then(time).unwrap_or_default(),
+        date: get(PR_MESSAGE_DELIVERY_TIME)
+            .or(get(PR_CLIENT_SUBMIT_TIME))
+            .and_then(time)
+            .unwrap_or_default(),
         size: get(PR_MESSAGE_SIZE).and_then(int).unwrap_or(0),
-        has_attachments: flags & i64::from(MSGFLAG_HASATTACH) != 0 || get(PR_HASATTACH).and_then(int) == Some(1),
+        has_attachments: flags & i64::from(MSGFLAG_HASATTACH) != 0
+            || get(PR_HASATTACH).and_then(int) == Some(1),
     }
 }
 
@@ -292,14 +320,21 @@ fn collect(
         && !folders.iter().any(|f| folder_matches(f, want))
     {
         let names: Vec<&str> = folders.iter().map(|f| f.path.as_str()).collect();
-        return Err(FmtError::Args(format!("no folder `{want}`; folders: {}", names.join(", "))));
+        return Err(FmtError::Args(format!(
+            "no folder `{want}`; folders: {}",
+            names.join(", ")
+        )));
     }
     let mut rows = Vec::new();
     let mut more = false;
-    for f in folders.iter().filter(|f| folder.is_none_or(|w| folder_matches(f, w))) {
+    for f in folders
+        .iter()
+        .filter(|f| folder.is_none_or(|w| folder_matches(f, w)))
+    {
         messages(ctx, store, f, |m| {
-            if contains.is_some_and(|c| !contains_ci(&m.subject, c) && !contains_ci(&m.from, c) && !contains_ci(&m.to, c))
-            {
+            if contains.is_some_and(|c| {
+                !contains_ci(&m.subject, c) && !contains_ci(&m.from, c) && !contains_ci(&m.to, c)
+            }) {
                 return true;
             }
             if rows.len() >= limit {
@@ -318,10 +353,18 @@ fn collect(
 
 /// The plain-text body of message node `id`: PR_BODY, else PR_HTML with tags stripped; empty when unreadable.
 fn body(store: &Rc<dyn Store>, id: u32) -> String {
-    let Ok(entry) = store.properties().make_entry_id(NodeId::from(id)) else { return String::new() };
-    let Ok(msg) = store.open_message(&entry, Some(&[PR_BODY, PR_HTML])) else { return String::new() };
+    let Ok(entry) = store.properties().make_entry_id(NodeId::from(id)) else {
+        return String::new();
+    };
+    let Ok(msg) = store.open_message(&entry, Some(&[PR_BODY, PR_HTML])) else {
+        return String::new();
+    };
     let props = msg.properties();
-    if let Some(b) = props.get(PR_BODY).and_then(text).filter(|b| !b.trim().is_empty()) {
+    if let Some(b) = props
+        .get(PR_BODY)
+        .and_then(text)
+        .filter(|b| !b.trim().is_empty())
+    {
         return b.replace("\r\n", "\n").trim_end_matches('\0').to_string();
     }
     let html = match props.get(PR_HTML) {
@@ -338,7 +381,9 @@ fn text_units(ctx: &Ctx, store: &Rc<dyn Store>) -> Result<Vec<TextUnit>, FmtErro
     let mut out = Vec::new();
     let (mut n, mut bytes) = (0usize, 0usize);
     for f in &folders {
-        let Some(table) = f.folder.contents_table() else { continue };
+        let Some(table) = f.folder.contents_table() else {
+            continue;
+        };
         for row in table.rows_matrix() {
             ctx.check_deadline()?;
             if bytes > ctx.max_text {
@@ -346,14 +391,20 @@ fn text_units(ctx: &Ctx, store: &Rc<dyn Store>) -> Result<Vec<TextUnit>, FmtErro
             }
             n += 1;
             let m = read_row(store, table.as_ref(), row);
-            let mut t = format!("From: {}\nTo: {}\nDate: {}\nSubject: {}\n", m.from, m.to, m.date, m.subject);
+            let mut t = format!(
+                "From: {}\nTo: {}\nDate: {}\nSubject: {}\n",
+                m.from, m.to, m.date, m.subject
+            );
             let b = body(store, u32::from(row.id()));
             if !b.is_empty() {
                 t.push('\n');
                 t.push_str(b.trim_end());
             }
             bytes += t.len();
-            out.push(TextUnit::lines(format!("folder {}, message {n} \"{}\"", f.path, m.subject), t));
+            out.push(TextUnit::lines(
+                format!("folder {}, message {n} \"{}\"", f.path, m.subject),
+                t,
+            ));
         }
     }
     Ok(out)
@@ -409,39 +460,74 @@ impl Format for Pst {
                 "message_count": total,
                 "folders": list,
             });
-            Ok(OpResult { summary, outputs: vec![], truncated })
+            Ok(OpResult {
+                summary,
+                outputs: vec![],
+                truncated,
+            })
         })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
-        let limit = arg_usize(args, "limit")?.unwrap_or(ctx.max_rows).clamp(1, ctx.max_rows.max(1));
+        let limit = arg_usize(args, "limit")?
+            .unwrap_or(ctx.max_rows)
+            .clamp(1, ctx.max_rows.max(1));
         let store = open(path)?;
         guarded("pst", || {
             let (_, folders) = folders(ctx, &store)?;
-            let (rows, more) = collect(ctx, &store, &folders, arg_str(args, "folder"), arg_str(args, "contains"), limit)?;
+            let (rows, more) = collect(
+                ctx,
+                &store,
+                &folders,
+                arg_str(args, "folder"),
+                arg_str(args, "contains"),
+                limit,
+            )?;
             let summary = json!({
                 "count": rows.len(),
                 "more": more,
                 "messages": rows.iter().map(MsgRow::to_json).collect::<Vec<_>>(),
             });
-            Ok(OpResult { summary, outputs: vec![], truncated: more })
+            Ok(OpResult {
+                summary,
+                outputs: vec![],
+                truncated: more,
+            })
         })
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let to = to.trim().trim_start_matches('.').to_ascii_lowercase();
         if to != "csv" && to != "json" {
-            return Err(FmtError::Unsupported(format!("pst converts to csv, json; not `{to}`")));
+            return Err(FmtError::Unsupported(format!(
+                "pst converts to csv, json; not `{to}`"
+            )));
         }
         let limit = arg_usize(args, "limit")?.unwrap_or(usize::MAX).max(1);
         let store = open(path)?;
         guarded("pst", || {
             let (name, folders) = folders(ctx, &store)?;
-            let (rows, more) = collect(ctx, &store, &folders, arg_str(args, "folder"), None, limit)?;
+            let (rows, more) =
+                collect(ctx, &store, &folders, arg_str(args, "folder"), None, limit)?;
             let out = ctx.out_path(&stem(path), &to);
             if to == "csv" {
-                let headers: Vec<String> =
-                    ["folder", "subject", "from", "to", "date", "size", "has_attachments"].map(String::from).to_vec();
+                let headers: Vec<String> = [
+                    "folder",
+                    "subject",
+                    "from",
+                    "to",
+                    "date",
+                    "size",
+                    "has_attachments",
+                ]
+                .map(String::from)
+                .to_vec();
                 let table: Vec<Vec<String>> = rows
                     .iter()
                     .map(|m| {
@@ -466,7 +552,11 @@ impl Format for Pst {
                 write_json(&v, &out)?;
             }
             let summary = json!({"to": to, "path": out.display().to_string(), "messages": rows.len(), "more": more});
-            Ok(OpResult { summary, outputs: vec![Output::file(&out)], truncated: false })
+            Ok(OpResult {
+                summary,
+                outputs: vec![Output::file(&out)],
+                truncated: false,
+            })
         })
     }
 }
@@ -485,11 +575,25 @@ mod tests {
         let c = Ctx::new(dir.path().join("out"), std::time::Duration::from_secs(60)).unwrap();
         let units = Pst.text(&c, &p).unwrap();
         assert_eq!(units.len(), 3);
-        assert_eq!(units[0].loc.as_deref(), Some("folder Calendar, message 1 \"Test appointment\""));
+        assert_eq!(
+            units[0].loc.as_deref(),
+            Some("folder Calendar, message 1 \"Test appointment\"")
+        );
         assert!(units[0].numbered);
-        assert!(units[0].text.contains("Subject: Test appointment\n"), "{}", units[0].text);
+        assert!(
+            units[0].text.contains("Subject: Test appointment\n"),
+            "{}",
+            units[0].text
+        );
         assert!(units[0].text.starts_with("From: "));
-        assert!(units[0].text.ends_with("\n\nThis is a complete test"), "{}", units[0].text);
-        assert_eq!(units[2].loc.as_deref(), Some("folder Contacts, message 3 \"test dist list\""));
+        assert!(
+            units[0].text.ends_with("\n\nThis is a complete test"),
+            "{}",
+            units[0].text
+        );
+        assert_eq!(
+            units[2].loc.as_deref(),
+            Some("folder Contacts, message 3 \"test dist list\"")
+        );
     }
 }

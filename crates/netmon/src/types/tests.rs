@@ -16,14 +16,22 @@ fn golden<T: Serialize + DeserializeOwned + PartialEq + Debug>(v: &T, golden: Va
 }
 
 fn safari() -> ProcRef {
-    ProcRef { pid: 412, name: "Safari".into(), path: Some("/Applications/Safari.app".into()), user: None }
+    ProcRef {
+        pid: 412,
+        name: "Safari".into(),
+        path: Some("/Applications/Safari.app".into()),
+        user: None,
+    }
 }
 
 #[test]
 fn proto_and_proc_ref() {
     golden(&Proto::Tcp, json!("tcp"));
     golden(&Proto::Other(47), json!({"other": 47}));
-    golden(&safari(), json!({"pid": 412, "name": "Safari", "path": "/Applications/Safari.app"}));
+    golden(
+        &safari(),
+        json!({"pid": 412, "name": "Safari", "path": "/Applications/Safari.app"}),
+    );
 }
 
 #[test]
@@ -45,19 +53,41 @@ fn socket_row() {
             "bytes_in": 10
         }),
     );
-    let listen = SocketRow { remote: None, state: None, proc_: None, bytes_in: None, ..row };
-    golden(&listen, json!({"proto": "tcp", "local": "192.168.1.5:51234"}));
+    let listen = SocketRow {
+        remote: None,
+        state: None,
+        proc_: None,
+        bytes_in: None,
+        ..row
+    };
+    golden(
+        &listen,
+        json!({"proto": "tcp", "local": "192.168.1.5:51234"}),
+    );
 }
 
 #[test]
 fn counters() {
     golden(
-        &ProcBytes { ts: 1_766_000_000_000, proc_: safari(), bytes_in: 5, bytes_out: 6, iface: Some("en0".into()) },
+        &ProcBytes {
+            ts: 1_766_000_000_000,
+            proc_: safari(),
+            bytes_in: 5,
+            bytes_out: 6,
+            iface: Some("en0".into()),
+        },
         json!({"ts": 1_766_000_000_000_i64, "process": {"pid": 412, "name": "Safari", "path": "/Applications/Safari.app"},
                "bytes_in": 5, "bytes_out": 6, "iface": "en0"}),
     );
     golden(
-        &IfaceCounters { ts: 1, name: "en0".into(), bytes_in: 1, bytes_out: 2, packets_in: 3, packets_out: 4 },
+        &IfaceCounters {
+            ts: 1,
+            name: "en0".into(),
+            bytes_in: 1,
+            bytes_out: 2,
+            packets_in: 3,
+            packets_out: 4,
+        },
         json!({"ts": 1, "name": "en0", "bytes_in": 1, "bytes_out": 2, "packets_in": 3, "packets_out": 4}),
     );
 }
@@ -105,14 +135,21 @@ fn enrichment_list_hit_and_report() {
     let mut e = Enrichment::bare("1.1.1.1".parse().unwrap());
     e.country = Some("AU".into());
     e.asn = Some(13335);
-    e.list_hits.push(ListHit { list: "feodo".into(), entry: "1.1.1.0/24".into(), licence: "CC0".into() });
+    e.list_hits.push(ListHit {
+        list: "feodo".into(),
+        entry: "1.1.1.0/24".into(),
+        licence: "CC0".into(),
+    });
     golden(
         &e,
         json!({"country": "AU", "asn": 13335, "scope": "public",
                "list_hits": [{"list": "feodo", "entry": "1.1.1.0/24", "licence": "CC0"}]}),
     );
     golden(
-        &SourceReport { sources: vec!["socket_table".into()], blind_spots: vec!["other users' sockets".into()] },
+        &SourceReport {
+            sources: vec!["socket_table".into()],
+            blind_spots: vec!["other users' sockets".into()],
+        },
         json!({"sources": ["socket_table"], "blind_spots": ["other users' sockets"]}),
     );
     golden(&HelperState::RequiresApproval, json!("requires_approval"));
@@ -140,7 +177,8 @@ fn addr_scope() {
 
 #[test]
 fn watch_types() {
-    let rule: WatchRule = serde_json::from_value(json!({"name": "new", "kind": "new_destination"})).unwrap();
+    let rule: WatchRule =
+        serde_json::from_value(json!({"name": "new", "kind": "new_destination"})).unwrap();
     assert_eq!(rule.min_severity, Severity::Low);
     assert_eq!(rule.learning_days, 7);
     golden(
@@ -164,5 +202,8 @@ fn watch_types() {
         json!({"id": "01J", "rule": "new", "kind": "new_destination", "ts": 3, "severity": "low",
                "title": "Safari → example.com", "process": "Safari", "host": "example.com", "evidence": []}),
     );
-    golden(&WatchFile::default(), json!({"version": 1, "rules": [], "events": []}));
+    golden(
+        &WatchFile::default(),
+        json!({"version": 1, "rules": [], "events": []}),
+    );
 }

@@ -1,6 +1,10 @@
 //! `grep`'s document mode with the format families registered: spreadsheet cells, SQLite rows, subtitle cues and
 //! calendar events through `RegistryText`, next to grep's own readers, at the top level and inside archives.
-#![cfg(all(feature = "formats-office", feature = "formats-misc", feature = "formats-media"))]
+#![cfg(all(
+    feature = "formats-office",
+    feature = "formats-misc",
+    feature = "formats-media"
+))]
 
 use std::path::Path;
 use std::sync::Arc;
@@ -16,14 +20,23 @@ fn corpus(root: &Path) {
     fixtures::corpus(root).unwrap();
     let xlsx = fixtures::xlsx(&[("Summary", "A1", "Totals"), ("Budget", "C4", "needle cell")]);
     std::fs::write(root.join("budget.xlsx"), &xlsx).unwrap();
-    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/notes.sqlite"), root.join("notes.sqlite")).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/notes.sqlite"),
+        root.join("notes.sqlite"),
+    )
+    .unwrap();
     std::fs::write(root.join("movie.srt"), SRT).unwrap();
     std::fs::write(root.join("cal.ics"), ICS).unwrap();
-    std::fs::write(root.join("quarter.zip"), fixtures::zip(&[("q3/budget.xlsx", &xlsx)])).unwrap();
+    std::fs::write(
+        root.join("quarter.zip"),
+        fixtures::zip(&[("q3/budget.xlsx", &xlsx)]),
+    )
+    .unwrap();
 }
 
 fn extractor(cache: Option<&Path>) -> Extractor {
-    let source = formats_tools::RegistryText::new(formats_tools::registry()).expect("text formats registered");
+    let source = formats_tools::RegistryText::new(formats_tools::registry())
+        .expect("text formats registered");
     Extractor::new(vec![Arc::new(source)], cache.map(Path::to_path_buf))
 }
 
@@ -65,10 +78,17 @@ fn family_formats_report_their_locations() {
 
     let started = Instant::now();
     let second = extractor(Some(&cache));
-    assert_eq!(grep_documents(&root, "needle", Documents::Auto, &second).unwrap(), out);
+    assert_eq!(
+        grep_documents(&root, "needle", Documents::Auto, &second).unwrap(),
+        out
+    );
     let warm = started.elapsed();
     let (cold_n, warm_n) = (first.counts(), second.counts());
     eprintln!("cold {cold:?} (extracted, hits) {cold_n:?}; warm {warm:?} {warm_n:?}");
     assert_eq!(warm_n.0, 0, "the repeat search extracts nothing");
-    assert_eq!(warm_n.1, cold_n.0 - 2, "every top-level document is a hit (members ride with their archive)");
+    assert_eq!(
+        warm_n.1,
+        cold_n.0 - 2,
+        "every top-level document is a hit (members ride with their archive)"
+    );
 }

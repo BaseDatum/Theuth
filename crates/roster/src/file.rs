@@ -258,32 +258,34 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
         .unwrap_or_default()
         .into_iter()
         .enumerate()
-        .filter_map(|(i, raw)| match serde_json::from_value::<FallbackFrontMatter>(raw) {
-            Ok(f) => {
-                let model = f.model.trim().to_owned();
-                if model.is_empty() {
+        .filter_map(
+            |(i, raw)| match serde_json::from_value::<FallbackFrontMatter>(raw) {
+                Ok(f) => {
+                    let model = f.model.trim().to_owned();
+                    if model.is_empty() {
+                        tracing::warn!(
+                            agent = %name.as_str(),
+                            index = i,
+                            "skipping malformed fallback entry: empty model"
+                        );
+                        None
+                    } else {
+                        Some(agent::FallbackModel {
+                            harness: trimmed(f.harness),
+                            model,
+                        })
+                    }
+                }
+                Err(e) => {
                     tracing::warn!(
                         agent = %name.as_str(),
                         index = i,
-                        "skipping malformed fallback entry: empty model"
+                        "skipping malformed fallback entry: {e}"
                     );
                     None
-                } else {
-                    Some(agent::FallbackModel {
-                        harness: trimmed(f.harness),
-                        model,
-                    })
                 }
-            }
-            Err(e) => {
-                tracing::warn!(
-                    agent = %name.as_str(),
-                    index = i,
-                    "skipping malformed fallback entry: {e}"
-                );
-                None
-            }
-        })
+            },
+        )
         .collect();
     Ok(AgentFile {
         title: trimmed(fm.title).unwrap_or_else(|| name.as_str().to_owned()),

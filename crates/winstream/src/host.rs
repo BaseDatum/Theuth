@@ -302,9 +302,8 @@ impl FromStr for WindowId {
             if rest.is_empty() {
                 return Err(err("X11 window id missing after 'x11-'"));
             }
-            let xid = if let Some(hex_rest) = rest
-                .strip_prefix("0x")
-                .or_else(|| rest.strip_prefix("0X"))
+            let xid = if let Some(hex_rest) =
+                rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X"))
             {
                 if hex_rest.is_empty() || !hex_rest.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return Err(err("invalid hex X11 window id"));
@@ -313,7 +312,9 @@ impl FromStr for WindowId {
                     .map_err(|_| err("X11 window id out of u32 range"))?
             } else {
                 if !rest.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err(err("X11 window id must be decimal (or 0x hex) after 'x11-'"));
+                    return Err(err(
+                        "X11 window id must be decimal (or 0x hex) after 'x11-'",
+                    ));
                 }
                 rest.parse::<u32>()
                     .map_err(|_| err("X11 window id out of u32 range"))?
@@ -1449,9 +1450,17 @@ mod tests {
                 "wl-kwin_abc-1.2",
             ),
             ("wl-pick", WindowId::WaylandPick, "wl-pick"),
-            ("display-main", WindowId::Display("main".to_owned()), "display-main"),
+            (
+                "display-main",
+                WindowId::Display("main".to_owned()),
+                "display-main",
+            ),
             ("display-1", WindowId::Display("1".to_owned()), "display-1"),
-            ("display-pick", WindowId::Display("pick".to_owned()), "display-pick"),
+            (
+                "display-pick",
+                WindowId::Display("pick".to_owned()),
+                "display-pick",
+            ),
         ];
 
         for (raw, expected, canonical) in cases {
@@ -1500,8 +1509,14 @@ mod tests {
             (Some("lab"), "x11-2400007")
         );
         assert_eq!(split_engine_prefix("mac:wl-pick"), (Some("mac"), "wl-pick"));
-        assert_eq!(split_engine_prefix("333:display-1"), (Some("333"), "display-1"));
-        assert_eq!(split_engine_prefix("p50:display-main"), (Some("p50"), "display-main"));
+        assert_eq!(
+            split_engine_prefix("333:display-1"),
+            (Some("333"), "display-1")
+        );
+        assert_eq!(
+            split_engine_prefix("p50:display-main"),
+            (Some("p50"), "display-main")
+        );
         assert_eq!(split_engine_prefix("display-1"), (None, "display-1"));
         assert_eq!(split_engine_prefix("w-42"), (None, "w-42"));
         assert_eq!(split_engine_prefix("wl-a:b"), (None, "wl-a:b"));
@@ -1672,9 +1687,7 @@ mod tests {
             held.check_and_apply(&key_down("ControlLeft"), plat)
                 .unwrap();
             held.check_and_apply(&key_down("AltLeft"), plat).unwrap();
-            let err = held
-                .check_and_apply(&key_down("Delete"), plat)
-                .unwrap_err();
+            let err = held.check_and_apply(&key_down("Delete"), plat).unwrap_err();
             assert!(
                 matches!(err, HostError::RefusedInput(ref r) if r == "ctrl+alt+del"),
                 "plat={plat:?} err={err:?}"
@@ -1684,7 +1697,11 @@ mod tests {
             let releases = held.drain_release_events();
             assert_eq!(releases.len(), 2);
             assert!(held.is_empty());
-            assert!(releases.iter().all(|e| matches!(e, WindowInputEvent::KeyUp { .. })));
+            assert!(
+                releases
+                    .iter()
+                    .all(|e| matches!(e, WindowInputEvent::KeyUp { .. }))
+            );
         }
 
         // Linux: ControlLeft + AltLeft + Backspace (with zeroed modifiers) must be refused.
@@ -1746,6 +1763,9 @@ mod tests {
         assert_eq!(cfg_hevc.negotiate_codec(false, false), CodecKind::Jpeg);
 
         let cfg_hevc_disabled = StreamConfig::from_req(&hevc_req, true, false);
-        assert_eq!(cfg_hevc_disabled.negotiate_codec(true, true), CodecKind::Avc1);
+        assert_eq!(
+            cfg_hevc_disabled.negotiate_codec(true, true),
+            CodecKind::Avc1
+        );
     }
 }

@@ -182,8 +182,8 @@ pub fn load_or_create_pq(dir: &Path) -> anyhow::Result<pqsig::SigningKey> {
             match platform::files::create_private(&path, &*seed) {
                 Ok(()) => Ok(pq_secret),
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let bytes = std::fs::read(&path)
-                        .with_context(|| format!("read {}", path.display()))?;
+                    let bytes =
+                        std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
                     decode(bytes)
                 }
                 Err(err) => Err(err).with_context(|| format!("create {}", path.display())),

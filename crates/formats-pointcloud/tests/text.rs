@@ -37,8 +37,14 @@ fn xyz_rgb_stats_render_convert() {
     assert_eq!(sum["stats"]["bounds"]["max"][1], 9.5);
     assert!(sum.to_string().contains("\"red\""), "{sum}");
 
-    let rr = f.render(&c, &p, &json!({"views": ["top"], "width": 300})).unwrap();
-    assert!(std::fs::read(&rr.outputs[0].path).unwrap().starts_with(b"\x89PNG"));
+    let rr = f
+        .render(&c, &p, &json!({"views": ["top"], "width": 300}))
+        .unwrap();
+    assert!(
+        std::fs::read(&rr.outputs[0].path)
+            .unwrap()
+            .starts_with(b"\x89PNG")
+    );
     assert_eq!(rr.summary["color_by"], "rgb");
 
     let cv = f.convert(&c, &p, "las", &json!({})).unwrap();
@@ -64,7 +70,10 @@ fn pts_scans_intensity_and_rgb() {
     let sum = f.inspect(&c, &p, &json!({})).unwrap().summary;
     assert_eq!(sum["point_count"], 5, "{sum}");
     let text = sum.to_string();
-    assert!(text.contains("\"scans\":2") && text.contains("\"declared_points\":5"), "{text}");
+    assert!(
+        text.contains("\"scans\":2") && text.contains("\"declared_points\":5"),
+        "{text}"
+    );
     assert!(text.contains("intensity") && text.contains("red"), "{text}");
     assert_eq!(sum["stats"]["bounds"]["max"][2], 6.0);
 }

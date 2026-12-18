@@ -64,8 +64,12 @@ pub type Connector =
 pub async fn connect(account: AccountConfig, password: String) -> MailResult<Arc<dyn MailBackend>> {
     account.validate()?;
     Ok(match account.kind {
-        AccountKind::Jmap => Arc::new(crate::jmap::JmapBackend::connect(&account, &password).await?),
-        AccountKind::Imap => Arc::new(crate::imap::ImapBackend::connect(&account, &password).await?),
+        AccountKind::Jmap => {
+            Arc::new(crate::jmap::JmapBackend::connect(&account, &password).await?)
+        }
+        AccountKind::Imap => {
+            Arc::new(crate::imap::ImapBackend::connect(&account, &password).await?)
+        }
     })
 }
 
@@ -114,13 +118,21 @@ impl MailRegistry {
         let accounts = self.accounts.read();
         let name = name.map(str::trim).filter(|n| !n.is_empty());
         match name {
-            Some(n) => accounts.iter().find(|a| a.name == n).cloned().ok_or_else(|| {
-                let known: Vec<&str> = accounts.iter().map(|a| a.name.as_str()).collect();
-                MailError::Config(format!(
-                    "no mail account `{n}`; configured: {}",
-                    if known.is_empty() { "none".to_owned() } else { known.join(", ") }
-                ))
-            }),
+            Some(n) => accounts
+                .iter()
+                .find(|a| a.name == n)
+                .cloned()
+                .ok_or_else(|| {
+                    let known: Vec<&str> = accounts.iter().map(|a| a.name.as_str()).collect();
+                    MailError::Config(format!(
+                        "no mail account `{n}`; configured: {}",
+                        if known.is_empty() {
+                            "none".to_owned()
+                        } else {
+                            known.join(", ")
+                        }
+                    ))
+                }),
             None => accounts.first().cloned().ok_or_else(|| {
                 MailError::Config(
                     "no mail account is configured; ask the user to add one in Settings › Mail"
@@ -131,7 +143,10 @@ impl MailRegistry {
     }
 
     /// The connected backend for account `name` (`None` = default), connecting on first use.
-    pub async fn backend(&self, name: Option<&str>) -> MailResult<(AccountConfig, Arc<dyn MailBackend>)> {
+    pub async fn backend(
+        &self,
+        name: Option<&str>,
+    ) -> MailResult<(AccountConfig, Arc<dyn MailBackend>)> {
         let account = self.account(name)?;
         let mut backends = self.backends.lock().await;
         if let Some(b) = backends.get(&account.name) {

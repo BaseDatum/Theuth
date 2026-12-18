@@ -1,10 +1,10 @@
-use std::collections::HashSet;
-use agent::{CommunicationState, CompactStyle, AdvisorDefaults};
+use agent::{AdvisorDefaults, CommunicationState, CompactStyle};
 use kameo::actor::ActorRef;
+use rpc_core::PrivateMap;
 use runtime::SessionId;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use tools::{Approval, ApprovalRequested, ApprovalsState, AskRequested};
-use rpc_core::PrivateMap;
 use wire::EventPolicy;
 
 /// Reply to `info`: what a client needs before its first session (25 §7);
@@ -282,9 +282,9 @@ impl ConfigFlagKey {
                 let c: knowledge::KnowledgeConfig = config.extract_inner(s).unwrap_or_default();
                 c.peek
             }
-            Self::OnboardingCompleted => {
-                config.extract_inner::<bool>("onboarding.completed").unwrap_or(false)
-            }
+            Self::OnboardingCompleted => config
+                .extract_inner::<bool>("onboarding.completed")
+                .unwrap_or(false),
         }
     }
 
@@ -341,10 +341,14 @@ pub(super) fn admitted(policy: &EventPolicy, peer: u64, private: &PrivateMap) ->
         }
     }
     let map = private.read();
-    [policy.session.as_deref(), policy.parent.as_deref(), policy.child.as_deref()]
-        .into_iter()
-        .filter_map(id)
-        .all(|s| map.get(&s).is_none_or(|&(_, owner)| owner == peer))
+    [
+        policy.session.as_deref(),
+        policy.parent.as_deref(),
+        policy.child.as_deref(),
+    ]
+    .into_iter()
+    .filter_map(id)
+    .all(|s| map.get(&s).is_none_or(|&(_, owner)| owner == peer))
 }
 
 /// Does a subscription on `session` forward `ev`? With `tree` (descendants

@@ -4,8 +4,8 @@
 //! carry the generation that asked; a superseded one is inert. Typing while
 //! the list is up re-asks after [`DEBOUNCE_MS`].
 
-use iocraft::KeyCode;
 use agent::pathac::{PathCandidate, PathCompletion, trigger};
+use iocraft::KeyCode;
 use runtime::SessionId;
 use tokio::sync::mpsc::UnboundedSender;
 

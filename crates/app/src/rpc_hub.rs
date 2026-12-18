@@ -1,13 +1,13 @@
 use crate as app;
+use agent::rpc_support::RpcServerExt;
+use app::rpc_support::apps;
 use app::{AppDoc, GetApp};
+use artifact::rpc_support::artifact;
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
+use rpc_core::{Server, send};
 use runtime::SessionId;
-use rpc_core::{send, Server};
-use app::rpc_support::apps;
-use artifact::rpc_support::artifact;
-use agent::rpc_support::RpcServerExt;
 
 /// Hub RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "app", descriptors = rpc_descriptors, audience = "owner")]
@@ -28,7 +28,6 @@ pub trait AppHubApi {
 
 #[async_trait]
 impl AppHubApiServer for Server {
-
     async fn get_app(
         &self,
         ext: &Extensions,

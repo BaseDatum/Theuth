@@ -35,7 +35,12 @@ pub struct Counters<K, const N: usize> {
 impl<K: Hash + Eq + Clone, const N: usize> Counters<K, N> {
     /// Forget keys unseen for `ttl_ms`; keep at most `cap` keys.
     pub fn new(ttl_ms: i64, cap: usize) -> Self {
-        Self { last: HashMap::new(), primed: false, ttl_ms, cap }
+        Self {
+            last: HashMap::new(),
+            primed: false,
+            ttl_ms,
+            cap,
+        }
     }
 
     /// Keys tracked.
@@ -49,7 +54,11 @@ impl<K: Hash + Eq + Clone, const N: usize> Counters<K, N> {
     }
 
     /// One poll at `now` (unix ms): the non-zero deltas per key, in input order.
-    pub fn poll(&mut self, now: i64, samples: impl IntoIterator<Item = (K, [u64; N])>) -> Vec<(K, [u64; N])> {
+    pub fn poll(
+        &mut self,
+        now: i64,
+        samples: impl IntoIterator<Item = (K, [u64; N])>,
+    ) -> Vec<(K, [u64; N])> {
         let mut out = Vec::new();
         let mut any = false;
         for (key, values) in samples {
@@ -110,11 +119,17 @@ mod tests {
         let mut c = C::new(60_000, 100);
         assert!(c.poll(0, []).is_empty(), "an empty poll does not prime");
         assert!(c.poll(1_000, [((1, "curl"), [500, 100])]).is_empty());
-        assert_eq!(c.poll(2_000, [((1, "curl"), [800, 150])]), vec![((1, "curl"), [300, 50])]);
+        assert_eq!(
+            c.poll(2_000, [((1, "curl"), [800, 150])]),
+            vec![((1, "curl"), [300, 50])]
+        );
         // No change → no row.
         assert!(c.poll(3_000, [((1, "curl"), [800, 150])]).is_empty());
         // A process that appears after priming counts in full.
-        assert_eq!(c.poll(4_000, [((2, "ssh"), [10, 20])]), vec![((2, "ssh"), [10, 20])]);
+        assert_eq!(
+            c.poll(4_000, [((2, "ssh"), [10, 20])]),
+            vec![((2, "ssh"), [10, 20])]
+        );
     }
 
     #[test]
@@ -122,8 +137,14 @@ mod tests {
         let mut c = C::new(60_000, 100);
         c.poll(0, [((1, "curl"), [1_000, 1_000])]);
         // A socket of the process closed (its bytes left the sum): nothing new in, 1000 new out.
-        assert_eq!(c.poll(1_000, [((1, "curl"), [40, 2_000])]), vec![((1, "curl"), [0, 1_000])]);
-        assert_eq!(c.poll(2_000, [((1, "curl"), [50, 2_010])]), vec![((1, "curl"), [10, 10])]);
+        assert_eq!(
+            c.poll(1_000, [((1, "curl"), [40, 2_000])]),
+            vec![((1, "curl"), [0, 1_000])]
+        );
+        assert_eq!(
+            c.poll(2_000, [((1, "curl"), [50, 2_010])]),
+            vec![((1, "curl"), [10, 10])]
+        );
     }
 
     #[test]
@@ -131,12 +152,18 @@ mod tests {
         let mut c = C::new(5_000, 100);
         c.poll(0, [((7, "curl"), [100, 100])]);
         // pid 7 now belongs to another program: a new key, counted in full; the old key ages out.
-        assert_eq!(c.poll(1_000, [((7, "python"), [30, 0])]), vec![((7, "python"), [30, 0])]);
+        assert_eq!(
+            c.poll(1_000, [((7, "python"), [30, 0])]),
+            vec![((7, "python"), [30, 0])]
+        );
         assert_eq!(c.len(), 2);
         c.poll(6_500, [((7, "python"), [30, 0])]);
         assert_eq!(c.len(), 1, "curl exited and was forgotten after the ttl");
         // Same name, same pid, a smaller counter: the new baseline; only the counter that grew counts.
-        assert_eq!(c.poll(7_000, [((7, "python"), [5, 1])]), vec![((7, "python"), [0, 1])]);
+        assert_eq!(
+            c.poll(7_000, [((7, "python"), [5, 1])]),
+            vec![((7, "python"), [0, 1])]
+        );
     }
 
     #[test]

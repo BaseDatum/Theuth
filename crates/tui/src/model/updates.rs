@@ -1,7 +1,6 @@
 use super::*;
 
 impl Model {
-
     /// Fold one event into the state.
     pub(super) fn reduce(&mut self, ev: UiEvent, error_claimed: bool) {
         match ev {

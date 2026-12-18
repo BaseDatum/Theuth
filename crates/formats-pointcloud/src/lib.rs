@@ -12,7 +12,7 @@ mod text;
 
 use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Registry};
 use model::Kind;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 const OPS: &[Op] = &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff];
@@ -140,7 +140,10 @@ fn sniff_ply(head: &[u8]) -> u8 {
 
 fn sniff_pcd(head: &[u8]) -> u8 {
     let text = String::from_utf8_lossy(&head[..head.len().min(2048)]);
-    let keys: Vec<&str> = text.lines().filter_map(|l| l.split_whitespace().next()).collect();
+    let keys: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
     let has = |k: &str| keys.contains(&k);
     if has("FIELDS") && has("DATA") && (has("POINTS") || has("WIDTH")) {
         95
@@ -217,11 +220,7 @@ impl Format for PointCloudFormat {
             Kind::Pcd => sniff_pcd(head),
             Kind::Xyz | Kind::Pts => text::sniff(self.kind, head),
         };
-        if s == 0 && by_ext {
-            20
-        } else {
-            s
-        }
+        if s == 0 && by_ext { 20 } else { s }
     }
 
     fn args_schema(&self, op: Op) -> Value {
@@ -308,7 +307,13 @@ impl Format for PointCloudFormat {
         ops::render(self.kind, ctx, path, args)
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         ops::convert(self.kind, ctx, path, to, args)
     }
 

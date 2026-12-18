@@ -36,7 +36,11 @@ impl Num {
         macro_rules! get {
             ($t:ty) => {{
                 let a = b.try_into().unwrap_or_default();
-                if le { <$t>::from_le_bytes(a) } else { <$t>::from_be_bytes(a) }
+                if le {
+                    <$t>::from_le_bytes(a)
+                } else {
+                    <$t>::from_be_bytes(a)
+                }
             }};
         }
         match self {
@@ -58,7 +62,13 @@ impl Num {
 }
 
 /// Stats over the first `count` elements of `r`.
-pub(crate) fn stats(r: &mut impl Read, num: Num, le: bool, count: u64, total: u128) -> std::io::Result<Value> {
+pub(crate) fn stats(
+    r: &mut impl Read,
+    num: Num,
+    le: bool,
+    count: u64,
+    total: u128,
+) -> std::io::Result<Value> {
     let size = num.size();
     let mut buf = vec![0u8; size * 8192];
     let mut left = count;

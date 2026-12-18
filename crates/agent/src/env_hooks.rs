@@ -182,7 +182,10 @@ pub fn mark_pending_off(session: SessionId, env_name: &str) {
     let mut g = PENDING_OFF
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let list = g.get_or_insert_with(HashMap::new).entry(session).or_default();
+    let list = g
+        .get_or_insert_with(HashMap::new)
+        .entry(session)
+        .or_default();
     if !list.iter().any(|n| n == env_name) {
         list.push(env_name.to_owned());
     }
@@ -310,7 +313,10 @@ pub async fn session_context_line(store: &Store, session: SessionId) -> Option<S
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let active = store.session_environments(session).await.unwrap_or_default();
+    let active = store
+        .session_environments(session)
+        .await
+        .unwrap_or_default();
     let lens = session_created_lens(session);
 
     if project.is_none() && active.is_empty() && lens.is_none() {
@@ -323,7 +329,8 @@ pub async fn session_context_line(store: &Store, session: SessionId) -> Option<S
     }
     if active.is_empty() {
         parts.push("environments: machine (fence open, rules normal)".to_owned());
-    } else if let Some(summary) = env_runtime_hook().and_then(|h| h.context_summary(session, &active))
+    } else if let Some(summary) =
+        env_runtime_hook().and_then(|h| h.context_summary(session, &active))
     {
         parts.push(format!("environments: {summary}"));
     } else {
@@ -356,11 +363,17 @@ mod tests {
     async fn context_line_reflects_session_project_envs_and_lens_only() {
         let store = Store::open_memory().await.unwrap();
         let bare = SessionId::new();
-        store.create_session(bare, "bare", None, None, None).await.unwrap();
+        store
+            .create_session(bare, "bare", None, None, None)
+            .await
+            .unwrap();
         assert_eq!(session_context_line(&store, bare).await, None);
 
         let s = SessionId::new();
-        store.create_session(s, "work", None, None, None).await.unwrap();
+        store
+            .create_session(s, "work", None, None, None)
+            .await
+            .unwrap();
         store.set_project(s, Some("acme")).await.unwrap();
         store
             .set_session_environments(s, &["acme-prod".to_owned()])

@@ -1,5 +1,5 @@
-use std::fmt::Display;
 use crate as rpc_core;
+use std::fmt::Display;
 
 use jsonrpsee::{Extensions, core::RpcResult, types::ErrorObjectOwned};
 use kameo::{Actor, actor::ActorRef, error::SendError, message::Message, reply::Reply};

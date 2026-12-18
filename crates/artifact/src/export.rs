@@ -609,7 +609,10 @@ pub(crate) fn find_html_images(md: &str) -> Vec<HtmlImage> {
             let tag_inner = &chunk[lt + 1..gt];
             let trimmed = tag_inner.trim_start();
             if trimmed.starts_with("/a")
-                && trimmed[2..].chars().next().is_none_or(|c| c.is_whitespace())
+                && trimmed[2..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| c.is_whitespace())
             {
                 html_link_depth = html_link_depth.saturating_sub(1);
             } else if trimmed
@@ -1068,7 +1071,11 @@ impl State {
         })
         .await
         .map_err(|e| format!("export task: {e}"))??;
-        let ext = if m.format == ExportFormat::Docx { "docx" } else { "pptx" };
+        let ext = if m.format == ExportFormat::Docx {
+            "docx"
+        } else {
+            "pptx"
+        };
         let Some(dest) = m.dest else {
             create_dir(scratch).await?;
             let name = format!("{}.{ext}", file_stem(&m.title));
@@ -1465,16 +1472,26 @@ mod pipeline_tests {
             evidence(&format!("board.{ext}"), &bytes);
             let back = read_back(&bytes, reader).await;
             let md = &back.markdown;
-            for section in ["What and why", "Map", "How it works", "Decisions and trade-offs", "Checks"] {
+            for section in [
+                "What and why",
+                "Map",
+                "How it works",
+                "Decisions and trade-offs",
+                "Checks",
+            ] {
                 assert!(
-                    md.lines().any(|l| l.starts_with('#') && l.contains(section)),
+                    md.lines()
+                        .any(|l| l.starts_with('#') && l.contains(section)),
                     "{ext}: section {section:?} is a heading:\n{md}"
                 );
             }
             // The rust excerpt survives as monospace text; the diagram with an asset as a picture.
             assert!(md.contains("// crates/surface/src/"), "{ext}:\n{md}");
             assert!(!md.contains("```json-render"), "{ext}:\n{md}");
-            assert!(!back.images.is_empty(), "{ext}: the f1 diagram is a picture:\n{md}");
+            assert!(
+                !back.images.is_empty(),
+                "{ext}: the f1 diagram is a picture:\n{md}"
+            );
             assert!(
                 std::fs::read_dir(state.dir.join("export"))
                     .map(|d| d.count() == 0)
@@ -1512,7 +1529,11 @@ mod pipeline_tests {
             for want in ["Flow", "Next", "one", "two.a", "Apples", "Qty"] {
                 assert!(text.contains(want), "{ext}: {want:?} missing:\n{text}");
             }
-            assert_eq!(back.images.len(), 1, "{ext}: the attachment is embedded:\n{text}");
+            assert_eq!(
+                back.images.len(),
+                1,
+                "{ext}: the attachment is embedded:\n{text}"
+            );
         }
     }
 

@@ -31,15 +31,15 @@ use tokio_util::sync::CancellationToken;
 use crate::devices::{Row, device_id};
 use crate::identity::{
     DEVICE_AUTH_TAG_V3, ENGINE_AUTH_TAG_V3, Identity, MLDSA65_PK_LEN, MLKEM768_CT_LEN,
-    MlDsaIdentity, MlKemIdentity, b64, decode_auth_frame, decode_mlkem_pub, decode_mldsa_pub,
+    MlDsaIdentity, MlKemIdentity, b64, decode_auth_frame, decode_mldsa_pub, decode_mlkem_pub,
     derive_pair_psk, derive_pair_psk_v3, derive_session_psk, derive_session_psk_v3,
     encode_auth_frame, now_ms, params, prologue_v2_for, prologue_v3_for, validate_mldsa_pub,
     verify_mldsa_tagged,
 };
 use crate::state::{ConnHandle, Ctx, State};
 use crate::types::LinkEvent;
-use rpc_core::RpcPeer;
 use crate::uplink::{self, CLOSE_NORMAL, CLOSE_REFUSED};
+use rpc_core::RpcPeer;
 
 /// Noise message ceiling.
 pub const MAX_MSG: usize = 65_535;
@@ -376,8 +376,7 @@ pub fn respond_with_policy(
                             need_mldsa_pub: false,
                         })
                     } else {
-                        let handshake_hash: [u8; 32] =
-                            hs.get_handshake_hash().try_into().ok()?;
+                        let handshake_hash: [u8; 32] = hs.get_handshake_hash().try_into().ok()?;
                         Some(Handshake::Guest {
                             transport: hs.into_transport_mode().ok()?,
                             key,
@@ -452,8 +451,7 @@ pub fn respond_with_policy(
         let hello = serde_json::to_vec(&SessionHello {
             name,
             version: platform::version::get(),
-            mlkem_pub: policy
-                .and_then(|_| identity.mlkem.as_ref().map(MlKemIdentity::public_b64)),
+            mlkem_pub: policy.and_then(|_| identity.mlkem.as_ref().map(MlKemIdentity::public_b64)),
             mldsa_pub: policy
                 .filter(|_| has_mlkem)
                 .and_then(|_| identity.mldsa.as_ref().map(MlDsaIdentity::public_b64)),
@@ -1003,10 +1001,7 @@ async fn serve(c: &mut Conn, uplink: Uplink) -> Option<[u8; 32]> {
                             Admit::Refused
                         } else if c.cancel.is_cancelled() {
                             Admit::Cancelled
-                        } else if st
-                            .devices
-                            .confirm_v3(&key, Some(presented_b64), now_ms())
-                        {
+                        } else if st.devices.confirm_v3(&key, Some(presented_b64), now_ms()) {
                             if let Some(h) = uplink.conns(&mut st).get_mut(&c.id) {
                                 h.device = Some(key);
                                 h.pending_key = None;
@@ -1044,7 +1039,19 @@ async fn serve(c: &mut Conn, uplink: Uplink) -> Option<[u8; 32]> {
 
     let confirm_v2 = (!is_v3 && v2 && pending.is_none()).then_some(key);
     let session = match mode {
-        0 => run_api(c, &mut transport, &key, pending, !is_v3 && v2, !is_v3, deadline, uplink).await,
+        0 => {
+            run_api(
+                c,
+                &mut transport,
+                &key,
+                pending,
+                !is_v3 && v2,
+                !is_v3,
+                deadline,
+                uplink,
+            )
+            .await
+        }
         1 => {
             run_acp(c, &mut transport, confirm_v2, !is_v3, deadline).await;
             true
@@ -1444,7 +1451,13 @@ async fn run_desktop_with<F, Fut>(
     let req: DesktopOpenRequest = match serde_json::from_slice(&open_bytes) {
         Ok(r) => r,
         Err(e) => {
-            send_desktop_error(c, transport, &mut buf, &format!("invalid desktop request: {e}")).await;
+            send_desktop_error(
+                c,
+                transport,
+                &mut buf,
+                &format!("invalid desktop request: {e}"),
+            )
+            .await;
             return;
         }
     };
@@ -1562,12 +1575,7 @@ async fn run_desktop_with<F, Fut>(
     }
 }
 
-async fn send_desktop_error(
-    c: &Conn,
-    transport: &mut TransportState,
-    buf: &mut [u8],
-    error: &str,
-) {
+async fn send_desktop_error(c: &Conn, transport: &mut TransportState, buf: &mut [u8], error: &str) {
     let payload = serde_json::to_vec(&DesktopOpenAck::Error { error }).expect("ack serializes");
     let _ = c.write_records(transport, &payload, buf).await;
     c.close(CLOSE_NORMAL).await;
@@ -1862,7 +1870,13 @@ async fn run_window_with<F, Fut>(
     let req: winstream::WindowOpenReq = match serde_json::from_slice(&open_bytes) {
         Ok(r) => r,
         Err(e) => {
-            send_window_error(c, transport, &mut buf, &format!("invalid window request: {e}")).await;
+            send_window_error(
+                c,
+                transport,
+                &mut buf,
+                &format!("invalid window request: {e}"),
+            )
+            .await;
             return;
         }
     };
@@ -1996,12 +2010,7 @@ async fn run_window_with<F, Fut>(
     }
 }
 
-async fn send_window_error(
-    c: &Conn,
-    transport: &mut TransportState,
-    buf: &mut [u8],
-    error: &str,
-) {
+async fn send_window_error(c: &Conn, transport: &mut TransportState, buf: &mut [u8], error: &str) {
     let payload = serde_json::to_vec(&winstream::WindowOpenAck::err(error))
         .expect("WindowOpenAck::err serializes");
     let _ = c.write_records(transport, &payload, buf).await;
@@ -2086,26 +2095,28 @@ async fn serve_window_alpn(
         return;
     };
 
-    let req: winstream::WindowOpenReq =
-        match tokio::time::timeout(HANDSHAKE_DEADLINE, read_be_json(&mut ctrl_recv, MAX_WINDOW_OPEN))
-            .await
-        {
-            Ok(Ok(Some(req))) => req,
-            Ok(Ok(None)) => return,
-            Ok(Err(e)) => {
-                let _ = write_be_json(
-                    &mut ctrl_send,
-                    &winstream::WindowOpenAck::err(format!("invalid window request: {e}")),
-                )
-                .await;
-                let _ = ctrl_send.finish();
-                return;
-            }
-            Err(_) => {
-                conn.close(0u32.into(), b"handshake timeout");
-                return;
-            }
-        };
+    let req: winstream::WindowOpenReq = match tokio::time::timeout(
+        HANDSHAKE_DEADLINE,
+        read_be_json(&mut ctrl_recv, MAX_WINDOW_OPEN),
+    )
+    .await
+    {
+        Ok(Ok(Some(req))) => req,
+        Ok(Ok(None)) => return,
+        Ok(Err(e)) => {
+            let _ = write_be_json(
+                &mut ctrl_send,
+                &winstream::WindowOpenAck::err(format!("invalid window request: {e}")),
+            )
+            .await;
+            let _ = ctrl_send.finish();
+            return;
+        }
+        Err(_) => {
+            conn.close(0u32.into(), b"handshake timeout");
+            return;
+        }
+    };
 
     let Some(bridge) = rt.extension(winstream::WindowBridgeSlot::default).get() else {
         let _ = write_be_json(
@@ -2119,26 +2130,28 @@ async fn serve_window_alpn(
         return;
     };
 
-    let stream = match tokio::time::timeout(WINDOW_OPEN_TIMEOUT, bridge.open_remote_window(req))
-        .await
-    {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => {
-            let _ = write_be_json(&mut ctrl_send, &winstream::WindowOpenAck::err(e.to_string()))
+    let stream =
+        match tokio::time::timeout(WINDOW_OPEN_TIMEOUT, bridge.open_remote_window(req)).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
+                let _ = write_be_json(
+                    &mut ctrl_send,
+                    &winstream::WindowOpenAck::err(e.to_string()),
+                )
                 .await;
-            let _ = ctrl_send.finish();
-            return;
-        }
-        Err(_) => {
-            let _ = write_be_json(
-                &mut ctrl_send,
-                &winstream::WindowOpenAck::err("timed out opening window stream"),
-            )
-            .await;
-            let _ = ctrl_send.finish();
-            return;
-        }
-    };
+                let _ = ctrl_send.finish();
+                return;
+            }
+            Err(_) => {
+                let _ = write_be_json(
+                    &mut ctrl_send,
+                    &winstream::WindowOpenAck::err("timed out opening window stream"),
+                )
+                .await;
+                let _ = ctrl_send.finish();
+                return;
+            }
+        };
 
     if !matches!(
         tokio::time::timeout(
@@ -2216,21 +2229,31 @@ async fn serve_window_alpn(
             let Some(frame) = frame else { break };
             match frame.header.frame_type {
                 winstream::FrameType::Geometry => {
-                    if let Ok(g) = serde_json::from_slice::<winstream::GeometryPayload>(&frame.payload)
-                        && ctrl_tx.send(winstream::ServerControlMsg::Geometry(g)).await.is_err()
+                    if let Ok(g) =
+                        serde_json::from_slice::<winstream::GeometryPayload>(&frame.payload)
+                        && ctrl_tx
+                            .send(winstream::ServerControlMsg::Geometry(g))
+                            .await
+                            .is_err()
                     {
                         break;
                     }
                 }
                 winstream::FrameType::Closed => {
-                    if let Ok(cl) = serde_json::from_slice::<winstream::ClosedPayload>(&frame.payload) {
+                    if let Ok(cl) =
+                        serde_json::from_slice::<winstream::ClosedPayload>(&frame.payload)
+                    {
                         let _ = ctrl_tx.send(winstream::ServerControlMsg::Closed(cl)).await;
                     }
                     break;
                 }
                 winstream::FrameType::Error => {
-                    if let Ok(err) = serde_json::from_slice::<winstream::ErrorPayload>(&frame.payload)
-                        && ctrl_tx.send(winstream::ServerControlMsg::Error(err)).await.is_err()
+                    if let Ok(err) =
+                        serde_json::from_slice::<winstream::ErrorPayload>(&frame.payload)
+                        && ctrl_tx
+                            .send(winstream::ServerControlMsg::Error(err))
+                            .await
+                            .is_err()
                     {
                         break;
                     }
@@ -2239,15 +2262,12 @@ async fn serve_window_alpn(
                 | winstream::FrameType::VideoKey
                 | winstream::FrameType::VideoDelta
                 | winstream::FrameType::JpegFrame => {
-                    let dropped = q_in
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .push(frame);
+                    let dropped = q_in.lock().unwrap_or_else(|p| p.into_inner()).push(frame);
                     if dropped {
                         drop_tx.send_modify(|g| *g = g.wrapping_add(1));
-                        if let Ok(idr) =
-                            winstream::Frame::client_control(&winstream::ClientControlMsg::RequestIdr)
-                        {
+                        if let Ok(idr) = winstream::Frame::client_control(
+                            &winstream::ClientControlMsg::RequestIdr,
+                        ) {
                             let _ = idr_tx.try_send(idr);
                         }
                     }
@@ -2624,7 +2644,10 @@ mod tests {
                 break;
             }
         }
-        assert!(overflowed, "expected Reassembler to reject oversized stream");
+        assert!(
+            overflowed,
+            "expected Reassembler to reject oversized stream"
+        );
 
         // After overflow, buffer is cleared and small messages work again.
         let ok = guest_asm.push(&[1, b'o', b'k']).unwrap();
@@ -3450,10 +3473,7 @@ mod tests {
     }
 
     /// Receive one reassembled raw Noise message from the conn's outbound frames.
-    async fn device_recv_raw(
-        t: &mut TransportState,
-        rx: &mut mpsc::Receiver<Message>,
-    ) -> Vec<u8> {
+    async fn device_recv_raw(t: &mut TransportState, rx: &mut mpsc::Receiver<Message>) -> Vec<u8> {
         let mut asm = Reassembler::default();
         let mut buf = vec![0u8; MAX_MSG];
         loop {
@@ -3486,7 +3506,14 @@ mod tests {
             msg2,
             mode: 3,
             ..
-        }) = respond(&msg1[..n], &harness, "h", |k| k == &dpub, |_| false, |_| None)
+        }) = respond(
+            &msg1[..n],
+            &harness,
+            "h",
+            |k| k == &dpub,
+            |_| false,
+            |_| None,
+        )
         else {
             panic!("expected mode 3 session");
         };
@@ -3517,17 +3544,20 @@ mod tests {
         let (near, far) = tokio::io::duplex(16 * 1024);
         // Mock websockify server checking Sec-WebSocket-Protocol: binary.
         let ws_server = tokio::spawn(async move {
-            let mut ws = tokio_tungstenite::accept_hdr_async(far, |req: &Request, mut resp: Response| {
-                assert_eq!(
-                    req.headers().get(SEC_WEBSOCKET_PROTOCOL).and_then(|v| v.to_str().ok()),
-                    Some("binary")
-                );
-                resp.headers_mut()
-                    .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("binary"));
-                Ok(resp)
-            })
-            .await
-            .unwrap();
+            let mut ws =
+                tokio_tungstenite::accept_hdr_async(far, |req: &Request, mut resp: Response| {
+                    assert_eq!(
+                        req.headers()
+                            .get(SEC_WEBSOCKET_PROTOCOL)
+                            .and_then(|v| v.to_str().ok()),
+                        Some("binary")
+                    );
+                    resp.headers_mut()
+                        .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("binary"));
+                    Ok(resp)
+                })
+                .await
+                .unwrap();
             ws.send(Message::Binary(Bytes::from_static(b"RFB 003.008\n")))
                 .await
                 .unwrap();
@@ -3535,7 +3565,9 @@ mod tests {
                 ws.next().await.unwrap().unwrap(),
                 Message::Binary(Bytes::from_static(b"RFB 003.008\n"))
             );
-            ws.send(Message::Ping(Bytes::from_static(b"hi"))).await.unwrap();
+            ws.send(Message::Ping(Bytes::from_static(b"hi")))
+                .await
+                .unwrap();
             assert_eq!(
                 ws.next().await.unwrap().unwrap(),
                 Message::Pong(Bytes::from_static(b"hi"))
@@ -3552,10 +3584,16 @@ mod tests {
         });
 
         let task = tokio::spawn(async move {
-            run_desktop_with(&mut conn, &mut server_t, None, Instant::now() + HANDSHAKE_DEADLINE, |engine| async move {
-                assert_eq!(engine.as_deref(), Some("sky-do"));
-                Ok(Box::new(near) as Box<dyn replica::ByteStream>)
-            })
+            run_desktop_with(
+                &mut conn,
+                &mut server_t,
+                None,
+                Instant::now() + HANDSHAKE_DEADLINE,
+                |engine| async move {
+                    assert_eq!(engine.as_deref(), Some("sky-do"));
+                    Ok(Box::new(near) as Box<dyn replica::ByteStream>)
+                },
+            )
             .await;
         });
 
@@ -3564,9 +3602,15 @@ mod tests {
             serde_json::from_slice(&device_recv_raw(&mut client_t, &mut out_rx).await).unwrap();
         assert_eq!(ack, serde_json::json!({ "ok": true }));
 
-        assert_eq!(device_recv_raw(&mut client_t, &mut out_rx).await, b"RFB 003.008\n");
+        assert_eq!(
+            device_recv_raw(&mut client_t, &mut out_rx).await,
+            b"RFB 003.008\n"
+        );
         device_send_raw(&in_tx, &mut client_t, b"RFB 003.008\n").await;
-        assert_eq!(device_recv_raw(&mut client_t, &mut out_rx).await, b"\x01\x02\x03");
+        assert_eq!(
+            device_recv_raw(&mut client_t, &mut out_rx).await,
+            b"\x01\x02\x03"
+        );
         assert_eq!(
             frame(&mut out_rx).await,
             (uplink::OP_CLOSE, 7, Bytes::from_static(&[CLOSE_NORMAL]))
@@ -3591,9 +3635,13 @@ mod tests {
         };
 
         let task = tokio::spawn(async move {
-            run_desktop_with(&mut conn, &mut server_t, None, Instant::now() + HANDSHAKE_DEADLINE, |_| async {
-                anyhow::bail!("this engine has no watchable desktop")
-            })
+            run_desktop_with(
+                &mut conn,
+                &mut server_t,
+                None,
+                Instant::now() + HANDSHAKE_DEADLINE,
+                |_| async { anyhow::bail!("this engine has no watchable desktop") },
+            )
             .await;
         });
 
@@ -3678,7 +3726,14 @@ mod tests {
             msg2,
             mode: got_mode,
             ..
-        }) = respond(&msg1[..n], &harness, "h", |k| k == &dpub, |_| false, |_| None)
+        }) = respond(
+            &msg1[..n],
+            &harness,
+            "h",
+            |k| k == &dpub,
+            |_| false,
+            |_| None,
+        )
         else {
             panic!("expected mode {mode} session");
         };
@@ -3773,8 +3828,14 @@ mod tests {
         };
 
         let task = tokio::spawn(async move {
-            run_window(&mut conn, &mut server_t, &dev_key, None, Instant::now() + HANDSHAKE_DEADLINE)
-                .await;
+            run_window(
+                &mut conn,
+                &mut server_t,
+                &dev_key,
+                None,
+                Instant::now() + HANDSHAKE_DEADLINE,
+            )
+            .await;
         });
 
         // 1. Send WindowOpenReq and receive WindowOpenAck::Ok.
@@ -3793,7 +3854,12 @@ mod tests {
             },
         )
         .unwrap();
-        let big_key = media_frame(winstream::FrameType::VideoKey, 1, 1, vec![0xAB; MAX_CHUNK + 500]);
+        let big_key = media_frame(
+            winstream::FrameType::VideoKey,
+            1,
+            1,
+            vec![0xAB; MAX_CHUNK + 500],
+        );
         out_frame_tx.send(cfg_frame.clone()).await.unwrap();
         out_frame_tx.send(big_key.clone()).await.unwrap();
 
@@ -3848,8 +3914,14 @@ mod tests {
             cancel: CancellationToken::new(),
         };
         let task = tokio::spawn(async move {
-            run_window(&mut conn, &mut server_t, &dev_key, None, Instant::now() + HANDSHAKE_DEADLINE)
-                .await;
+            run_window(
+                &mut conn,
+                &mut server_t,
+                &dev_key,
+                None,
+                Instant::now() + HANDSHAKE_DEADLINE,
+            )
+            .await;
         });
         let req_bytes = serde_json::to_vec(&sample_window_open_req()).unwrap();
         device_send_raw(&in_tx, &mut client_t, &req_bytes).await;
@@ -3884,8 +3956,14 @@ mod tests {
             cancel: CancellationToken::new(),
         };
         let task = tokio::spawn(async move {
-            run_window(&mut conn, &mut server_t, &dev_key, None, Instant::now() + HANDSHAKE_DEADLINE)
-                .await;
+            run_window(
+                &mut conn,
+                &mut server_t,
+                &dev_key,
+                None,
+                Instant::now() + HANDSHAKE_DEADLINE,
+            )
+            .await;
         });
         device_send_raw(&in_tx, &mut client_t, &req_bytes).await;
         let ack: winstream::WindowOpenAck =
@@ -3934,8 +4012,14 @@ mod tests {
         };
 
         let task = tokio::spawn(async move {
-            run_window(&mut conn, &mut server_t, &dev_key, None, Instant::now() + HANDSHAKE_DEADLINE)
-                .await;
+            run_window(
+                &mut conn,
+                &mut server_t,
+                &dev_key,
+                None,
+                Instant::now() + HANDSHAKE_DEADLINE,
+            )
+            .await;
         });
 
         let req_bytes = serde_json::to_vec(&sample_window_open_req()).unwrap();
@@ -3974,7 +4058,12 @@ mod tests {
         out_frame_tx.send(key1).await.unwrap();
         for seq in 2..=7 {
             out_frame_tx
-                .send(media_frame(winstream::FrameType::VideoDelta, 1, seq, vec![0xD; 32]))
+                .send(media_frame(
+                    winstream::FrameType::VideoDelta,
+                    1,
+                    seq,
+                    vec![0xD; 32],
+                ))
                 .await
                 .unwrap();
         }
@@ -3984,7 +4073,10 @@ mod tests {
             .await
             .expect("expected RequestIdr under backpressure")
             .expect("idr frame");
-        assert_eq!(idr_frame.header.frame_type, winstream::FrameType::ClientControl);
+        assert_eq!(
+            idr_frame.header.frame_type,
+            winstream::FrameType::ClientControl
+        );
         let idr_msg: winstream::ClientControlMsg =
             serde_json::from_slice(&idr_frame.payload).unwrap();
         assert_eq!(idr_msg, winstream::ClientControlMsg::RequestIdr);
@@ -4022,7 +4114,10 @@ mod tests {
         );
         assert!(received.contains(&cfg), "VideoConfig must be preserved");
         assert!(received.contains(&geom), "Geometry must be preserved");
-        assert!(received.contains(&key2), "recovery VideoKey must be delivered");
+        assert!(
+            received.contains(&key2),
+            "recovery VideoKey must be delivered"
+        );
         assert!(received.contains(&closed), "Closed must be preserved");
     }
 
@@ -4113,11 +4208,10 @@ mod tests {
         write_be_json(&mut ctrl_send, &sample_window_open_req())
             .await
             .unwrap();
-        let ack: winstream::WindowOpenAck =
-            read_be_json(&mut ctrl_recv, MAX_WINDOW_OPEN)
-                .await
-                .unwrap()
-                .unwrap();
+        let ack: winstream::WindowOpenAck = read_be_json(&mut ctrl_recv, MAX_WINDOW_OPEN)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(ack, winstream::WindowOpenAck::ok(expected_reply));
 
         // Client -> Server control message on Stream 0.
@@ -4134,8 +4228,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let got_msg: winstream::ClientControlMsg =
-            serde_json::from_slice(&got_in.payload).unwrap();
+        let got_msg: winstream::ClientControlMsg = serde_json::from_slice(&got_in.payload).unwrap();
         assert_eq!(
             got_msg,
             winstream::ClientControlMsg::Focus {
@@ -4179,7 +4272,10 @@ mod tests {
         let uni1_reset = tokio::time::timeout(Duration::from_secs(5), uni1.read_to_end(64))
             .await
             .expect("uni1 reset timeout");
-        assert!(uni1_reset.is_err(), "expected reset on superseded GOP 1 uni stream");
+        assert!(
+            uni1_reset.is_err(),
+            "expected reset on superseded GOP 1 uni stream"
+        );
 
         let mut uni2 = tokio::time::timeout(Duration::from_secs(5), conn.accept_uni())
             .await
@@ -4194,12 +4290,14 @@ mod tests {
             .unwrap();
         drop(out_frame_tx);
 
-        let srv_msg: winstream::ServerControlMsg =
-            tokio::time::timeout(Duration::from_secs(5), read_be_json(&mut ctrl_recv, MAX_WINDOW_CTRL))
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
+        let srv_msg: winstream::ServerControlMsg = tokio::time::timeout(
+            Duration::from_secs(5),
+            read_be_json(&mut ctrl_recv, MAX_WINDOW_CTRL),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
         assert_eq!(
             srv_msg,
             winstream::ServerControlMsg::Closed(winstream::ClosedPayload {

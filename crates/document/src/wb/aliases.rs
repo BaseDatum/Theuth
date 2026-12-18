@@ -8,7 +8,12 @@ use yrs::{Map, ReadTxn, TransactionMut};
 use super::model::Maps;
 
 /// `(root map, prefix)` of every aliased kind.
-pub const KINDS: [(&str, char); 4] = [("cards", 'c'), ("links", 'l'), ("frames", 'f'), ("marks", 'm')];
+pub const KINDS: [(&str, char); 4] = [
+    ("cards", 'c'),
+    ("links", 'l'),
+    ("frames", 'f'),
+    ("marks", 'm'),
+];
 
 /// The aliases `ensure` would add: for each kind, entries without one get `prefix + (max + 1)`
 /// in ULID order. Pure over the current keys and table.
@@ -76,7 +81,12 @@ mod tests {
         let maps = Maps::of(&doc);
         let put = |id: &str| {
             let mut txn = doc.transact_mut();
-            maps.put(&mut txn, "cards", id, card_fields(&card(id, CardKind::Sticky, [0.0; 4], "t", vec![])));
+            maps.put(
+                &mut txn,
+                "cards",
+                id,
+                card_fields(&card(id, CardKind::Sticky, [0.0; 4], "t", vec![])),
+            );
         };
         put("01B");
         put("01A");
@@ -105,8 +115,13 @@ mod tests {
         assert_eq!(a["01C"], "c3");
         // A second engine reading the same state computes the same table (it is in the document).
         let other = Doc::new();
-        let u = doc.transact().encode_state_as_update_v1(&Default::default());
-        other.transact_mut().apply_update(yrs::Update::decode_v1(&u).unwrap()).unwrap();
+        let u = doc
+            .transact()
+            .encode_state_as_update_v1(&Default::default());
+        other
+            .transact_mut()
+            .apply_update(yrs::Update::decode_v1(&u).unwrap())
+            .unwrap();
         assert_eq!(read(&other.transact()).aliases, a);
         let om = Maps::of(&other);
         assert!(missing(&om, &other.transact()).is_empty());

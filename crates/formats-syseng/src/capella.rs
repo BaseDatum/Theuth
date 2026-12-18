@@ -28,7 +28,9 @@ static INFO: FormatInfo = FormatInfo {
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
 fn local_type(n: Node) -> String {
-    let t = n.attribute((XSI, "type")).or_else(|| n.attribute((crate::capella::XMI, "type")));
+    let t = n
+        .attribute((XSI, "type"))
+        .or_else(|| n.attribute((crate::capella::XMI, "type")));
     match t {
         Some(t) => t.rsplit(':').next().unwrap_or(t).to_string(),
         None => n.tag_name().name().to_string(),
@@ -49,8 +51,18 @@ fn layer_of(kind: &str) -> Option<&'static str> {
 }
 
 fn is_block(kind: &str) -> bool {
-    matches!(kind, "LogicalComponent" | "PhysicalComponent" | "SystemComponent" | "Entity" | "OperationalActor" | "ConfigurationItem" | "LogicalActor" | "PhysicalActor" | "SystemActor")
-        || kind.ends_with("Function")
+    matches!(
+        kind,
+        "LogicalComponent"
+            | "PhysicalComponent"
+            | "SystemComponent"
+            | "Entity"
+            | "OperationalActor"
+            | "ConfigurationItem"
+            | "LogicalActor"
+            | "PhysicalActor"
+            | "SystemActor"
+    ) || kind.ends_with("Function")
         || kind == "OperationalActivity"
 }
 
@@ -68,17 +80,33 @@ fn strip_html(s: &str) -> String {
             _ => {}
         }
     }
-    squash(&out.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&"))
+    squash(
+        &out.replace("&nbsp;", " ")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&amp;", "&"),
+    )
 }
 
 fn link_kind(kind: &str) -> Option<(&'static str, bool)> {
     Some(match kind {
-        "ComponentFunctionalAllocation" | "ComponentExchangeFunctionalExchangeAllocation" | "ComponentExchangeAllocation" | "PortAllocation"
-        | "ComponentPortAllocation" | "FunctionalChainAllocation" => ("allocates", true),
+        "ComponentFunctionalAllocation"
+        | "ComponentExchangeFunctionalExchangeAllocation"
+        | "ComponentExchangeAllocation"
+        | "PortAllocation"
+        | "ComponentPortAllocation"
+        | "FunctionalChainAllocation" => ("allocates", true),
         "PartDeploymentLink" => ("deploys", false),
         "TransfoLink" => ("transforms", false),
         k if k.ends_with("Realization") => ("realizes", true),
-        k if k.ends_with("Involvement") || k.contains("InvolvementLink") || k.contains("InvolvementFunction") => ("involves", false),
+        k if k.ends_with("Involvement")
+            || k.contains("InvolvementLink")
+            || k.contains("InvolvementFunction") =>
+        {
+            ("involves", false)
+        }
         "Trace" | "GenericTrace" | "JustificationLink" => ("traces", true),
         _ => return None,
     })
@@ -98,7 +126,10 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<Model, FmtError> {
     let text = read_text(path)?;
     let mut m = Model::new("/");
     load_capella(&mut m, &text, ctx)?;
-    m.meta.insert("file".into(), json!(path.file_name().and_then(|n| n.to_str())));
+    m.meta.insert(
+        "file".into(),
+        json!(path.file_name().and_then(|n| n.to_str())),
+    );
     Ok(m)
 }
 
@@ -111,9 +142,19 @@ fn read_text(path: &Path) -> Result<String, FmtError> {
 }
 
 fn load_capella(m: &mut Model, text: &str, ctx: &Ctx) -> Result<(), FmtError> {
-    let doc = Document::parse_with_options(text, ParsingOptions { allow_dtd: true, ..Default::default() })
-        .map_err(|e| FmtError::Parse(e.to_string()))?;
-    if let Some(v) = text.find("<!--Capella_Version_").map(|p| &text[p + 20..]).and_then(|s| s.split("-->").next()) {
+    let doc = Document::parse_with_options(
+        text,
+        ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| FmtError::Parse(e.to_string()))?;
+    if let Some(v) = text
+        .find("<!--Capella_Version_")
+        .map(|p| &text[p + 20..])
+        .and_then(|s| s.split("-->").next())
+    {
         m.meta.insert("capella_version".into(), json!(v.trim()));
     }
     let mut raws: Vec<Raw> = Vec::new();
@@ -134,11 +175,17 @@ fn load_capella(m: &mut Model, text: &str, ctx: &Ctx) -> Result<(), FmtError> {
             if let Some(l) = layer_of(&kind) {
                 layer = Some(l);
             }
-            let name = ["name", "ReqIFLongName", "ReqIFName", "ReqIFChapterName", "ReqIFIdentifier"]
-                .iter()
-                .find_map(|a| n.attribute(*a).filter(|s| !s.is_empty()))
-                .unwrap_or("")
-                .to_string();
+            let name = [
+                "name",
+                "ReqIFLongName",
+                "ReqIFName",
+                "ReqIFChapterName",
+                "ReqIFIdentifier",
+            ]
+            .iter()
+            .find_map(|a| n.attribute(*a).filter(|s| !s.is_empty()))
+            .unwrap_or("")
+            .to_string();
             let mut attrs = BTreeMap::new();
             let mut doc_text = None;
             for a in n.attributes() {
@@ -148,7 +195,11 @@ fn load_capella(m: &mut Model, text: &str, ctx: &Ctx) -> Result<(), FmtError> {
                 }
                 let v = a.value();
                 if v.starts_with('#') && v.split_whitespace().all(|t| t.starts_with('#')) {
-                    raws.push(Raw { elem: usize::MAX, attr: an.to_string(), targets: v.split_whitespace().map(|t| t[1..].to_string()).collect() });
+                    raws.push(Raw {
+                        elem: usize::MAX,
+                        attr: an.to_string(),
+                        targets: v.split_whitespace().map(|t| t[1..].to_string()).collect(),
+                    });
                     continue;
                 }
                 match an {
@@ -222,17 +273,30 @@ fn load_capella(m: &mut Model, text: &str, ctx: &Ctx) -> Result<(), FmtError> {
     for r in &raws {
         by_elem.entry(r.elem).or_default().push(r);
     }
-    let mut order: Vec<usize> = by_elem.keys().copied().filter(|&e| e != usize::MAX).collect();
+    let mut order: Vec<usize> = by_elem
+        .keys()
+        .copied()
+        .filter(|&e| e != usize::MAX)
+        .collect();
     order.sort_unstable();
     for ei in order {
         let rs = &by_elem[&ei];
         let kind = m.elements[ei].kind.clone();
-        let get = |a: &str| rs.iter().find(|r| r.attr == a).map(|r| r.targets.clone()).unwrap_or_default();
+        let get = |a: &str| {
+            rs.iter()
+                .find(|r| r.attr == a)
+                .map(|r| r.targets.clone())
+                .unwrap_or_default()
+        };
         let resolve = |m: &mut Model, id: &str, role: &str| -> Option<usize> {
             match m.index.get(id) {
                 Some(&t) => Some(t),
                 None => {
-                    m.unresolved.push(Unresolved { from: m.elements[ei].id.clone(), role: role.into(), reference: id.into() });
+                    m.unresolved.push(Unresolved {
+                        from: m.elements[ei].id.clone(),
+                        role: role.into(),
+                        reference: id.into(),
+                    });
                     None
                 }
             }
@@ -245,7 +309,11 @@ fn load_capella(m: &mut Model, text: &str, ctx: &Ctx) -> Result<(), FmtError> {
             }
             // A Part end: the component it types.
             if m.elements[t].kind == "Part" {
-                if let Some(r) = m.relations.iter().find(|r| r.source == t && r.kind == "typed_by") {
+                if let Some(r) = m
+                    .relations
+                    .iter()
+                    .find(|r| r.source == t && r.kind == "typed_by")
+                {
                     return (r.target, None);
                 }
             }
@@ -261,7 +329,14 @@ fn load_capella(m: &mut Model, text: &str, ctx: &Ctx) -> Result<(), FmtError> {
                     handled.push("target");
                     let mut v = get("source");
                     v.extend(get("target"));
-                    Some((v, if kind == "FunctionalExchange" { "functional exchange" } else { "component exchange" }))
+                    Some((
+                        v,
+                        if kind == "FunctionalExchange" {
+                            "functional exchange"
+                        } else {
+                            "component exchange"
+                        },
+                    ))
                 }
             }
             _ => None,
@@ -276,17 +351,38 @@ fn load_capella(m: &mut Model, text: &str, ctx: &Ctx) -> Result<(), FmtError> {
                 let r = m.relate(&rk, a, b, false);
                 r.id = Some(rid);
                 r.label = Some(rname.clone()).filter(|s| !s.is_empty());
-                links.push(Link { kind: lk.into(), label: rname, a: End { block: a, port: pa }, b: End { block: b, port: pb } });
+                links.push(Link {
+                    kind: lk.into(),
+                    label: rname,
+                    a: End { block: a, port: pa },
+                    b: End { block: b, port: pb },
+                });
             }
         }
         // Requirement relations.
-        if matches!(kind.as_str(), "CapellaIncomingRelation" | "CapellaOutgoingRelation" | "InternalRelation") {
+        if matches!(
+            kind.as_str(),
+            "CapellaIncomingRelation" | "CapellaOutgoingRelation" | "InternalRelation"
+        ) {
             handled.extend(["source", "target", "relationType"]);
-            let s = get("source").first().and_then(|id| resolve(m, id, "source"));
-            let t = get("target").first().and_then(|id| resolve(m, id, "target"));
+            let s = get("source")
+                .first()
+                .and_then(|id| resolve(m, id, "source"));
+            let t = get("target")
+                .first()
+                .and_then(|id| resolve(m, id, "target"));
             if let (Some(s), Some(t)) = (s, t) {
-                let (s, t) = if kind == "CapellaIncomingRelation" { (t, s) } else { (s, t) };
-                let rk = get("relationType").first().and_then(|id| relation_types.get(id)).cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "traces".into());
+                let (s, t) = if kind == "CapellaIncomingRelation" {
+                    (t, s)
+                } else {
+                    (s, t)
+                };
+                let rk = get("relationType")
+                    .first()
+                    .and_then(|id| relation_types.get(id))
+                    .cloned()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "traces".into());
                 let rid = m.elements[ei].id.clone();
                 let r = m.relate(&rk, s, t, true);
                 r.id = Some(rid);
@@ -295,9 +391,14 @@ fn load_capella(m: &mut Model, text: &str, ctx: &Ctx) -> Result<(), FmtError> {
         // Allocation / realization / involvement links.
         if let Some((rk, trace)) = link_kind(&kind) {
             let s = get("sourceElement").first().cloned();
-            let t = get("targetElement").first().cloned().or_else(|| get("involved").first().cloned());
+            let t = get("targetElement")
+                .first()
+                .cloned()
+                .or_else(|| get("involved").first().cloned());
             handled.extend(["sourceElement", "targetElement", "involved"]);
-            let s = s.and_then(|id| resolve(m, &id, "sourceElement")).or(m.elements[ei].parent);
+            let s = s
+                .and_then(|id| resolve(m, &id, "sourceElement"))
+                .or(m.elements[ei].parent);
             let t = t.and_then(|id| resolve(m, &id, "targetElement"));
             if let (Some(s), Some(t)) = (s, t) {
                 let rid = m.elements[ei].id.clone();
@@ -324,7 +425,11 @@ fn load_capella(m: &mut Model, text: &str, ctx: &Ctx) -> Result<(), FmtError> {
     for l in &mut links {
         for end in [&mut l.a, &mut l.b] {
             if m.elements[end.block].kind == "Part" {
-                if let Some(r) = m.relations.iter().find(|r| r.source == end.block && r.kind == "typed_by") {
+                if let Some(r) = m
+                    .relations
+                    .iter()
+                    .find(|r| r.source == end.block && r.kind == "typed_by")
+                {
                     end.block = r.target;
                 }
             }
@@ -339,7 +444,13 @@ fn load_capella(m: &mut Model, text: &str, ctx: &Ctx) -> Result<(), FmtError> {
             }
             None => {
                 let file = h.split('#').next().unwrap_or("").to_string();
-                *m.external.entry(if file.is_empty() { "(same file)".into() } else { file }).or_default() += 1;
+                *m.external
+                    .entry(if file.is_empty() {
+                        "(same file)".into()
+                    } else {
+                        file
+                    })
+                    .or_default() += 1;
             }
         }
     }
@@ -373,8 +484,14 @@ fn url_decode(s: &str) -> String {
 
 fn load_aird(path: &Path, ctx: &Ctx) -> Result<Model, FmtError> {
     let text = read_text(path)?;
-    let doc = Document::parse_with_options(&text, ParsingOptions { allow_dtd: true, ..Default::default() })
-        .map_err(|e| FmtError::Parse(e.to_string()))?;
+    let doc = Document::parse_with_options(
+        &text,
+        ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| FmtError::Parse(e.to_string()))?;
     let mut sem: Vec<String> = Vec::new();
     let mut diagrams: Vec<(String, String, String, String)> = Vec::new(); // (uid, name, type, target id)
     for n in doc.descendants().filter(|n| n.is_element()) {
@@ -393,7 +510,12 @@ fn load_aird(path: &Path, ctx: &Ctx) -> Result<Model, FmtError> {
                     let href = c.attribute("href").unwrap_or("");
                     match c.tag_name().name() {
                         "description" => {
-                            ty = href.rsplit("name='").next().and_then(|s| s.split('\'').next()).unwrap_or("").to_string();
+                            ty = href
+                                .rsplit("name='")
+                                .next()
+                                .and_then(|s| s.split('\'').next())
+                                .unwrap_or("")
+                                .to_string();
                         }
                         "target" => target = href.rsplit('#').next().unwrap_or("").to_string(),
                         _ => {}
@@ -405,9 +527,14 @@ fn load_aird(path: &Path, ctx: &Ctx) -> Result<Model, FmtError> {
         }
     }
     let mut m = Model::new("/");
-    let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    let dir = path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
     let mut loaded = Vec::new();
-    for s in sem.iter().filter(|s| s.ends_with(".capella") || s.ends_with(".melodymodeller") || s.ends_with(".capellafragment")) {
+    for s in sem.iter().filter(|s| {
+        s.ends_with(".capella") || s.ends_with(".melodymodeller") || s.ends_with(".capellafragment")
+    }) {
         let rel = s.trim_start_matches("platform:/resource/");
         let mut p = dir.join(rel);
         if !p.exists() {
@@ -418,22 +545,44 @@ fn load_aird(path: &Path, ctx: &Ctx) -> Result<Model, FmtError> {
         if p.exists() {
             let t = read_text(&p)?;
             load_capella(&mut m, &t, ctx)?;
-            loaded.push(p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string());
+            loaded.push(
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_string(),
+            );
         } else {
-            m.diagnostics.push(format!("semantic resource {s} not found next to the .aird"));
+            m.diagnostics
+                .push(format!("semantic resource {s} not found next to the .aird"));
         }
     }
-    let g = m.add(Element { id: "#diagrams".into(), kind: "group".into(), name: "Diagrams".into(), ..Default::default() });
+    let g = m.add(Element {
+        id: "#diagrams".into(),
+        kind: "group".into(),
+        name: "Diagrams".into(),
+        ..Default::default()
+    });
     let mut by_type: BTreeMap<String, usize> = BTreeMap::new();
     for (uid, name, ty, target) in &diagrams {
         *by_type.entry(ty.clone()).or_default() += 1;
         let mut attrs = BTreeMap::new();
         attrs.insert("diagram_type".into(), ty.clone());
-        let di = m.add(Element { id: uid.clone(), kind: "Diagram".into(), name: name.clone(), parent: Some(g), attrs, ..Default::default() });
+        let di = m.add(Element {
+            id: uid.clone(),
+            kind: "Diagram".into(),
+            name: name.clone(),
+            parent: Some(g),
+            attrs,
+            ..Default::default()
+        });
         if let Some(&t) = m.index.get(target) {
             m.relate("represents", di, t, false);
         } else if !target.is_empty() {
-            m.unresolved.push(Unresolved { from: uid.clone(), role: "target".into(), reference: target.clone() });
+            m.unresolved.push(Unresolved {
+                from: uid.clone(),
+                role: "target".into(),
+                reference: target.clone(),
+            });
         }
     }
     m.meta.insert("semantic_resources".into(), json!(sem));
@@ -451,7 +600,10 @@ impl Format for CapellaFormat {
     fn sniff(&self, path: &Path, head: &[u8]) -> u8 {
         let h = String::from_utf8_lossy(head);
         let ext = formats::ext_of(path);
-        if h.contains("polarsys.org/capella") || h.contains("Capella_Version") || h.contains("capellamodeller") {
+        if h.contains("polarsys.org/capella")
+            || h.contains("Capella_Version")
+            || h.contains("capellamodeller")
+        {
             return 95;
         }
         if ext == "aird" && h.contains("sirius") {
@@ -482,7 +634,11 @@ impl Format for CapellaFormat {
         for e in &m.elements {
             let Some(l) = &e.layer else { continue };
             let k = e.kind.as_str();
-            let bucket = if k.ends_with("Component") || k == "Entity" || k.ends_with("Actor") || k == "ConfigurationItem" {
+            let bucket = if k.ends_with("Component")
+                || k == "Entity"
+                || k.ends_with("Actor")
+                || k == "ConfigurationItem"
+            {
                 "components"
             } else if k.ends_with("Function") || k == "OperationalActivity" {
                 "functions"
@@ -499,7 +655,11 @@ impl Format for CapellaFormat {
             } else {
                 continue;
             };
-            *layers.entry(l.clone()).or_default().entry(bucket).or_default() += 1;
+            *layers
+                .entry(l.clone())
+                .or_default()
+                .entry(bucket)
+                .or_default() += 1;
         }
         r.summary["layers"] = json!(layers);
         Ok(r)
@@ -520,7 +680,13 @@ impl Format for CapellaFormat {
         ops::render(ctx, &m, &a, &ops::stem(path), &ops::stem(path))
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, _args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        _args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let m = load(path, ctx)?;
         ops::convert_common(ctx, &m, to, &ops::stem(path))
     }

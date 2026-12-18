@@ -25,8 +25,7 @@ pub const GEOLITE2_KEY_SECRET: &str = "netmon.geolite2.key";
 /// Attribution text for DB-IP Lite (CC BY 4.0).
 pub const DBIP_ATTRIBUTION: &str = crate::cards::DBIP_ATTRIBUTION;
 /// Attribution text for GeoLite2.
-pub const GEOLITE2_ATTRIBUTION: &str =
-    "This product includes GeoLite2 data created by MaxMind, available from https://www.maxmind.com";
+pub const GEOLITE2_ATTRIBUTION: &str = "This product includes GeoLite2 data created by MaxMind, available from https://www.maxmind.com";
 /// Largest compressed download accepted.
 pub const MAX_DOWNLOAD: usize = 128 << 20;
 /// Largest decompressed database accepted.
@@ -192,7 +191,9 @@ pub const MAX_PREFIXES_PER_AS: usize = 2_000;
 impl AsnIndex {
     /// Name and prefixes of `asn`.
     pub fn get(&self, asn: u32) -> Option<(&str, &[String])> {
-        self.by_asn.get(&asn).map(|(n, p)| (n.as_str(), p.as_slice()))
+        self.by_asn
+            .get(&asn)
+            .map(|(n, p)| (n.as_str(), p.as_slice()))
     }
 }
 
@@ -226,19 +227,28 @@ pub struct Geo {
 
 impl std::fmt::Debug for Geo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Geo").field("dir", &self.dir).finish_non_exhaustive()
+        f.debug_struct("Geo")
+            .field("dir", &self.dir)
+            .finish_non_exhaustive()
     }
 }
 
 /// `YYYY-MM` of `now` minus `back` months.
 pub fn month(now: chrono::DateTime<Utc>, back: u32) -> String {
     let total = now.year() * 12 + now.month0() as i32 - back as i32;
-    format!("{:04}-{:02}", total.div_euclid(12), total.rem_euclid(12) + 1)
+    format!(
+        "{:04}-{:02}",
+        total.div_euclid(12),
+        total.rem_euclid(12) + 1
+    )
 }
 
 /// DB-IP Lite download URL of `edition` for month `ym` (`YYYY-MM`).
 pub fn dbip_url(edition: Edition, ym: &str) -> String {
-    format!("https://download.db-ip.com/free/dbip-{}-lite-{ym}.mmdb.gz", edition.dbip_name())
+    format!(
+        "https://download.db-ip.com/free/dbip-{}-lite-{ym}.mmdb.gz",
+        edition.dbip_name()
+    )
 }
 
 fn geolite2_url(edition: Edition, key: &str) -> String {
@@ -249,7 +259,9 @@ fn geolite2_url(edition: Edition, key: &str) -> String {
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Decompress gzip `bytes`, refusing more than [`MAX_DB`].
@@ -275,10 +287,12 @@ fn untar_mmdb(tar: &[u8]) -> Result<Vec<u8>, String> {
         }
         let field = |r: std::ops::Range<usize>| {
             let b = &h[r];
-            String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())]).into_owned()
+            String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())])
+                .into_owned()
         };
         let name = field(0..100);
-        let size = usize::from_str_radix(field(124..136).trim(), 8).map_err(|e| format!("tar size: {e}"))?;
+        let size = usize::from_str_radix(field(124..136).trim(), 8)
+            .map_err(|e| format!("tar size: {e}"))?;
         let kind = h[156];
         let body = at + 512;
         if body + size > tar.len() {
@@ -303,11 +317,17 @@ pub fn validate(bytes: &[u8], edition: Edition) -> Result<u64, String> {
         Edition::Asn => "asn",
     };
     if !ty.contains(want) {
-        return Err(format!("database type {:?} is not a {want} database", m.database_type));
+        return Err(format!(
+            "database type {:?} is not a {want} database",
+            m.database_type
+        ));
     }
     let now = now_secs();
     if m.build_epoch > now + 2 * 86_400 || m.build_epoch + 400 * 86_400 < now {
-        return Err(format!("implausible build time {} (unix seconds)", m.build_epoch));
+        return Err(format!(
+            "implausible build time {} (unix seconds)",
+            m.build_epoch
+        ));
     }
     Ok(m.build_epoch)
 }
@@ -316,7 +336,11 @@ fn open_db(path: &Path, edition: Edition, provider: Provider) -> Result<Db, Stri
     // SAFETY: files under geo/ are written once as `.part`, renamed into place and never modified or truncated
     // afterwards (a new version gets a new name; pruning unlinks, which leaves existing mappings intact).
     let reader = unsafe { Reader::open_mmap(path) }.map_err(|e| e.to_string())?;
-    let file = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
+    let file = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_owned();
     let version = file
         .strip_prefix(provider.prefix(edition))
         .and_then(|v| v.strip_suffix(".mmdb"))
@@ -330,7 +354,11 @@ fn open_db(path: &Path, edition: Edition, provider: Provider) -> Result<Db, Stri
         size: std::fs::metadata(path).map_or(0, |m| m.len()),
         file,
     };
-    Ok(Db { reader, info, asn_index: OnceLock::new() })
+    Ok(Db {
+        reader,
+        info,
+        asn_index: OnceLock::new(),
+    })
 }
 
 /// Installed files of `provider`/`edition`, newest first.
@@ -342,7 +370,9 @@ fn installed(dir: &Path, provider: Provider, edition: Edition) -> Vec<PathBuf> {
         .flatten()
         .map(|e| e.path())
         .filter(|p| {
-            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(prefix) && n.ends_with(".mmdb"))
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(prefix) && n.ends_with(".mmdb"))
         })
         .collect();
     v.sort();
@@ -423,7 +453,10 @@ impl Geo {
 
     /// Country and AS of `ip`; all `None` while no database is installed.
     pub fn lookup(&self, ip: IpAddr) -> GeoAnswer {
-        let mut a = GeoAnswer { country: self.country(ip), ..GeoAnswer::default() };
+        let mut a = GeoAnswer {
+            country: self.country(ip),
+            ..GeoAnswer::default()
+        };
         if let Some(db) = self.asn_db()
             && let Ok(r) = db.reader.lookup(ip)
             && let Ok(Some(rec)) = r.decode::<maxminddb::geoip2::Asn>()
@@ -444,7 +477,9 @@ impl Geo {
 
     /// Provider whose attribution must be shown with answers from the loaded databases.
     pub fn provider(&self) -> Provider {
-        self.country_db().or_else(|| self.asn_db()).map_or(Provider::Dbip, |d| d.info.provider)
+        self.country_db()
+            .or_else(|| self.asn_db())
+            .map_or(Provider::Dbip, |d| d.info.provider)
     }
 
     /// Whether both databases are loaded.
@@ -454,12 +489,24 @@ impl Geo {
 
     /// Loaded databases, download state, attribution.
     pub fn status(&self) -> GeoStatus {
-        let dbs: Vec<DbInfo> =
-            [self.country_db(), self.asn_db()].into_iter().flatten().map(|d| d.info.clone()).collect();
-        let provider =
-            dbs.first().map_or(if key_present() { Provider::Geolite2 } else { Provider::Dbip }, |d| d.provider);
-        let (downloading, last_error) =
-            self.task.lock().map(|t| (t.running, t.last_error.clone())).unwrap_or((false, None));
+        let dbs: Vec<DbInfo> = [self.country_db(), self.asn_db()]
+            .into_iter()
+            .flatten()
+            .map(|d| d.info.clone())
+            .collect();
+        let provider = dbs.first().map_or(
+            if key_present() {
+                Provider::Geolite2
+            } else {
+                Provider::Dbip
+            },
+            |d| d.provider,
+        );
+        let (downloading, last_error) = self
+            .task
+            .lock()
+            .map(|t| (t.running, t.last_error.clone()))
+            .unwrap_or((false, None));
         GeoStatus {
             provider,
             databases: dbs,
@@ -506,17 +553,19 @@ impl Geo {
             t.running = true;
         }
         let me = self.clone();
-        let spawned = std::thread::Builder::new().name("netmon-geo-download".into()).spawn(move || {
-            let result = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| e.to_string())
-                .map(|rt| rt.block_on(me.update_inner(false)));
-            me.finish(match result {
-                Ok(r) => r.iter().find_map(|u| u.error.clone()),
-                Err(e) => Some(e),
+        let spawned = std::thread::Builder::new()
+            .name("netmon-geo-download".into())
+            .spawn(move || {
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| e.to_string())
+                    .map(|rt| rt.block_on(me.update_inner(false)));
+                me.finish(match result {
+                    Ok(r) => r.iter().find_map(|u| u.error.clone()),
+                    Err(e) => Some(e),
+                });
             });
-        });
         if let Err(e) = spawned {
             self.finish(Some(e.to_string()));
         }
@@ -553,7 +602,9 @@ impl Geo {
     pub async fn update(self: &Arc<Self>, force: bool) -> Vec<GeoUpdate> {
         loop {
             {
-                let Ok(mut t) = self.task.lock() else { return Vec::new() };
+                let Ok(mut t) = self.task.lock() else {
+                    return Vec::new();
+                };
                 if !t.running {
                     t.running = true;
                     t.last_check = Some(Instant::now());
@@ -652,13 +703,29 @@ impl Geo {
             }
         }
         let error = last_err.unwrap_or_else(|| "no DB-IP release for this or last month".into());
-        GeoUpdate { edition: e, provider: Provider::Dbip, status: "error".into(), version: None, error: Some(error) }
+        GeoUpdate {
+            edition: e,
+            provider: Provider::Dbip,
+            status: "error".into(),
+            version: None,
+            error: Some(error),
+        }
     }
 
-    async fn update_geolite2(&self, client: &reqwest::Client, e: Edition, key: &str, force: bool) -> GeoUpdate {
-        let fresh =
-            installed(&self.dir, Provider::Geolite2, e).first().and_then(|p| open_db(p, e, Provider::Geolite2).ok());
-        if !force && let Some(db) = fresh.filter(|d| d.info.build_epoch + GEOLITE2_MAX_AGE.as_secs() >= now_secs()) {
+    async fn update_geolite2(
+        &self,
+        client: &reqwest::Client,
+        e: Edition,
+        key: &str,
+        force: bool,
+    ) -> GeoUpdate {
+        let fresh = installed(&self.dir, Provider::Geolite2, e)
+            .first()
+            .and_then(|p| open_db(p, e, Provider::Geolite2).ok());
+        if !force
+            && let Some(db) =
+                fresh.filter(|d| d.info.build_epoch + GEOLITE2_MAX_AGE.as_secs() >= now_secs())
+        {
             return GeoUpdate {
                 edition: e,
                 provider: Provider::Geolite2,
@@ -673,8 +740,12 @@ impl Geo {
                 .ok_or_else(|| "MaxMind answered 404 (check the licence key)".to_owned())?;
             let mmdb = untar_mmdb(&gunzip(&tgz)?)?;
             let epoch = validate(&mmdb, e)?;
-            let day =
-                Utc.timestamp_opt(epoch as i64, 0).single().unwrap_or_else(Utc::now).format("%Y-%m-%d").to_string();
+            let day = Utc
+                .timestamp_opt(epoch as i64, 0)
+                .single()
+                .unwrap_or_else(Utc::now)
+                .format("%Y-%m-%d")
+                .to_string();
             self.install(Provider::Geolite2, e, &day, &mmdb)?;
             Ok::<_, String>(day)
         }
@@ -698,14 +769,26 @@ impl Geo {
     }
 
     /// Validate and install a gzip-compressed database as version `version`.
-    pub fn install_gz(&self, provider: Provider, e: Edition, version: &str, gz: &[u8]) -> Result<(), String> {
+    pub fn install_gz(
+        &self,
+        provider: Provider,
+        e: Edition,
+        version: &str,
+        gz: &[u8],
+    ) -> Result<(), String> {
         let bytes = gunzip(gz)?;
         validate(&bytes, e)?;
         self.install(provider, e, version, &bytes)
     }
 
     /// Atomically install validated `bytes` as `<prefix><version>.mmdb`, then prune old versions.
-    fn install(&self, provider: Provider, e: Edition, version: &str, bytes: &[u8]) -> Result<(), String> {
+    fn install(
+        &self,
+        provider: Provider,
+        e: Edition,
+        version: &str,
+        bytes: &[u8],
+    ) -> Result<(), String> {
         use std::io::Write;
         std::fs::create_dir_all(&self.dir).map_err(|err| err.to_string())?;
         let name = format!("{}{version}.mmdb", provider.prefix(e));
@@ -720,7 +803,10 @@ impl Geo {
             let _ = std::fs::remove_file(&part);
             return Err(format!("install {name}: {err}"));
         }
-        for old in installed(&self.dir, provider, e).into_iter().skip(provider.keep()) {
+        for old in installed(&self.dir, provider, e)
+            .into_iter()
+            .skip(provider.keep())
+        {
             // On Windows a mapped file cannot be removed; it goes on the next prune.
             let _ = std::fs::remove_file(old);
         }
@@ -729,20 +815,35 @@ impl Geo {
 }
 
 fn country_of<S: AsRef<[u8]>>(reader: &Reader<S>, ip: IpAddr) -> Option<String> {
-    const PATH: [PathElement<'static>; 2] = [PathElement::Key("country"), PathElement::Key("iso_code")];
+    const PATH: [PathElement<'static>; 2] =
+        [PathElement::Key("country"), PathElement::Key("iso_code")];
     let r = reader.lookup(ip).ok()?;
-    r.decode_path::<&str>(&PATH).ok().flatten().map(str::to_owned)
+    r.decode_path::<&str>(&PATH)
+        .ok()
+        .flatten()
+        .map(str::to_owned)
 }
 
 fn build_asn_index<S: AsRef<[u8]>>(reader: &Reader<S>) -> AsnIndex {
     let mut by_asn: HashMap<u32, (String, Vec<String>)> = HashMap::new();
-    let Ok(it) = reader.networks(Default::default()) else { return AsnIndex::default() };
+    let Ok(it) = reader.networks(Default::default()) else {
+        return AsnIndex::default();
+    };
     for r in it.flatten() {
-        let (Ok(net), Ok(Some(rec))) = (r.network(), r.decode::<maxminddb::geoip2::Asn>()) else { continue };
-        let Some(n) = rec.autonomous_system_number else { continue };
-        let e = by_asn
-            .entry(n)
-            .or_insert_with(|| (rec.autonomous_system_organization.unwrap_or_default().to_owned(), Vec::new()));
+        let (Ok(net), Ok(Some(rec))) = (r.network(), r.decode::<maxminddb::geoip2::Asn>()) else {
+            continue;
+        };
+        let Some(n) = rec.autonomous_system_number else {
+            continue;
+        };
+        let e = by_asn.entry(n).or_insert_with(|| {
+            (
+                rec.autonomous_system_organization
+                    .unwrap_or_default()
+                    .to_owned(),
+                Vec::new(),
+            )
+        });
         if e.1.len() < MAX_PREFIXES_PER_AS {
             e.1.push(net.to_string());
         }
@@ -758,8 +859,20 @@ mod tests {
     fn geo_with(dir: &Path, ym: &str) -> Arc<Geo> {
         let g = Arc::new(Geo::new(dir.join("geo")));
         let epoch = now_secs() - 86_400;
-        g.install_gz(Provider::Dbip, Edition::Country, ym, &testdb::gzip(&testdb::country_db(epoch))).unwrap();
-        g.install_gz(Provider::Dbip, Edition::Asn, ym, &testdb::gzip(&testdb::asn_db(epoch))).unwrap();
+        g.install_gz(
+            Provider::Dbip,
+            Edition::Country,
+            ym,
+            &testdb::gzip(&testdb::country_db(epoch)),
+        )
+        .unwrap();
+        g.install_gz(
+            Provider::Dbip,
+            Edition::Asn,
+            ym,
+            &testdb::gzip(&testdb::asn_db(epoch)),
+        )
+        .unwrap();
         g.reload();
         g
     }
@@ -770,7 +883,10 @@ mod tests {
         assert_eq!(month(jan, 0), "2027-01");
         assert_eq!(month(jan, 1), "2026-12");
         assert_eq!(month(jan, 13), "2025-12");
-        assert_eq!(dbip_url(Edition::Asn, "2026-12"), "https://download.db-ip.com/free/dbip-asn-lite-2026-12.mmdb.gz");
+        assert_eq!(
+            dbip_url(Edition::Asn, "2026-12"),
+            "https://download.db-ip.com/free/dbip-asn-lite-2026-12.mmdb.gz"
+        );
     }
 
     #[test]
@@ -780,15 +896,29 @@ mod tests {
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();
         assert_eq!(
             g.lookup(ip("1.1.1.1")),
-            GeoAnswer { country: Some("AU".into()), asn: Some(13335), as_name: Some("Cloudflare, Inc.".into()) }
+            GeoAnswer {
+                country: Some("AU".into()),
+                asn: Some(13335),
+                as_name: Some("Cloudflare, Inc.".into())
+            }
         );
         assert_eq!(g.country(ip("8.8.8.8")).as_deref(), Some("US"));
         assert_eq!(g.lookup(ip("2606:4700::1111")).asn, Some(13335));
-        assert_eq!(g.lookup(ip("81.2.69.160")), GeoAnswer { country: Some("GB".into()), asn: None, as_name: None });
+        assert_eq!(
+            g.lookup(ip("81.2.69.160")),
+            GeoAnswer {
+                country: Some("GB".into()),
+                asn: None,
+                as_name: None
+            }
+        );
         assert_eq!(g.lookup(ip("9.9.9.9")), GeoAnswer::default());
         let (name, prefixes) = g.asn_info(13335).unwrap();
         assert_eq!(name, "Cloudflare, Inc.");
-        assert_eq!(prefixes, vec!["1.1.1.0/24".to_owned(), "2606:4700::/32".to_owned()]);
+        assert_eq!(
+            prefixes,
+            vec!["1.1.1.0/24".to_owned(), "2606:4700::/32".to_owned()]
+        );
         assert!(g.asn_info(64_512).is_none());
         let st = g.status();
         assert_eq!(st.provider, Provider::Dbip);
@@ -796,7 +926,10 @@ mod tests {
         assert_eq!(st.databases.len(), 2);
         assert!(!g.update_due(), "this month's databases are current");
         assert!(
-            std::fs::read_dir(g.dir()).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".part"))
+            std::fs::read_dir(g.dir())
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().ends_with(".part"))
         );
     }
 
@@ -816,13 +949,25 @@ mod tests {
         assert!(g.update_due());
         let epoch = now_secs() - 3600;
         for ym in ["2026-11", "2026-12"] {
-            g.install_gz(Provider::Dbip, Edition::Country, ym, &testdb::gzip(&testdb::country_db(epoch))).unwrap();
+            g.install_gz(
+                Provider::Dbip,
+                Edition::Country,
+                ym,
+                &testdb::gzip(&testdb::country_db(epoch)),
+            )
+            .unwrap();
         }
         let names: Vec<String> = installed(g.dir(), Provider::Dbip, Edition::Country)
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, ["dbip-country-lite-2026-12.mmdb", "dbip-country-lite-2026-11.mmdb"]);
+        assert_eq!(
+            names,
+            [
+                "dbip-country-lite-2026-12.mmdb",
+                "dbip-country-lite-2026-11.mmdb"
+            ]
+        );
         g.reload();
         assert_eq!(g.status().databases[0].version, "2026-12");
     }
@@ -832,12 +977,32 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let g = Geo::new(dir.path().join("geo"));
         let now = now_secs();
-        let err = g.install_gz(Provider::Dbip, Edition::Country, "2026-12", b"<html>not found</html>").unwrap_err();
+        let err = g
+            .install_gz(
+                Provider::Dbip,
+                Edition::Country,
+                "2026-12",
+                b"<html>not found</html>",
+            )
+            .unwrap_err();
         assert!(err.starts_with("gzip"), "{err}");
-        let err = g.install_gz(Provider::Dbip, Edition::Country, "2026-12", &testdb::gzip(b"garbage")).unwrap_err();
+        let err = g
+            .install_gz(
+                Provider::Dbip,
+                Edition::Country,
+                "2026-12",
+                &testdb::gzip(b"garbage"),
+            )
+            .unwrap_err();
         assert!(err.contains("not a MaxMind DB"), "{err}");
-        let err =
-            g.install_gz(Provider::Dbip, Edition::Country, "2026-12", &testdb::gzip(&testdb::asn_db(now))).unwrap_err();
+        let err = g
+            .install_gz(
+                Provider::Dbip,
+                Edition::Country,
+                "2026-12",
+                &testdb::gzip(&testdb::asn_db(now)),
+            )
+            .unwrap_err();
         assert!(err.contains("not a country database"), "{err}");
         let err = g
             .install_gz(
@@ -867,7 +1032,11 @@ mod tests {
         tar.extend(header("GeoLite2-Country_20261216/COPYRIGHT.txt", 3, b'0'));
         tar.extend(b"abc");
         tar.extend(vec![0u8; 509]);
-        tar.extend(header("GeoLite2-Country_20261216/GeoLite2-Country.mmdb", db.len(), b'0'));
+        tar.extend(header(
+            "GeoLite2-Country_20261216/GeoLite2-Country.mmdb",
+            db.len(),
+            b'0',
+        ));
         tar.extend(&db);
         tar.extend(vec![0u8; 1024]);
         assert_eq!(untar_mmdb(&tar).unwrap(), db);
@@ -879,8 +1048,8 @@ mod tests {
     #[test]
     #[ignore = "needs the real DB-IP country database in /tmp"]
     fn bench_country_lookups() {
-        let path =
-            std::env::var("NETMON_BENCH_DB").unwrap_or_else(|_| "/tmp/netmon-bench/dbip-country-lite.mmdb".into());
+        let path = std::env::var("NETMON_BENCH_DB")
+            .unwrap_or_else(|_| "/tmp/netmon-bench/dbip-country-lite.mmdb".into());
         // SAFETY: the benchmark file is not modified while mapped.
         let reader = unsafe { Reader::open_mmap(&path) }.expect("open the benchmark database");
         let n = 2_000_000u32;
@@ -894,7 +1063,10 @@ mod tests {
             })
             .collect();
         let t = Instant::now();
-        let found = ips.iter().filter(|ip| country_of(&reader, **ip).is_some()).count();
+        let found = ips
+            .iter()
+            .filter(|ip| country_of(&reader, **ip).is_some())
+            .count();
         let secs = t.elapsed().as_secs_f64();
         let rate = f64::from(n) / secs;
         println!("{n} lookups in {secs:.3} s = {rate:.0} lookups/s ({found} with a country)");

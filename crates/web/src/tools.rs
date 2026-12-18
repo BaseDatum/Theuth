@@ -618,11 +618,8 @@ impl Tool for FetchTool {
                 ..FetchResponse::default()
             }
         } else {
-            match crate::fetch::scope_session(
-                cx.session,
-                self.read_page_or_api(&a, format, opts),
-            )
-            .await
+            match crate::fetch::scope_session(cx.session, self.read_page_or_api(&a, format, opts))
+                .await
             {
                 Ok(r) => r,
                 Err(e) if e.starts_with(IMAGE_REFUSED) => {
@@ -1238,7 +1235,9 @@ mod tests {
             .respond_with(
                 ResponseTemplate::new(200)
                     .insert_header("content-type", "text/html")
-                    .set_body_string("<html><body><h1>Allowed</h1><p>Content here.</p></body></html>"),
+                    .set_body_string(
+                        "<html><body><h1>Allowed</h1><p>Content here.</p></body></html>",
+                    ),
             )
             .mount(&server)
             .await;
@@ -1253,14 +1252,17 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/to-evil"))
             .respond_with(
-                ResponseTemplate::new(302)
-                    .insert_header("location", "https://evil.example/secret"),
+                ResponseTemplate::new(302).insert_header("location", "https://evil.example/secret"),
             )
             .mount(&server)
             .await;
 
         let addr = *server.address();
-        let fetcher = Arc::new(Fetcher::new("test", 1 << 20, 5).unwrap().allowing(vec![addr]));
+        let fetcher = Arc::new(
+            Fetcher::new("test", 1 << 20, 5)
+                .unwrap()
+                .allowing(vec![addr]),
+        );
 
         let guarded_session = runtime::SessionId::new();
         tools::spawn_wrap::sync_overlay_cache(
@@ -1344,7 +1346,10 @@ mod tests {
         assert!(!ok_read.is_error, "{}", ok_read.content);
 
         for target in ["/to-meta", "/to-evil"] {
-            let out = fetch_tool.call(mk_read(target), guarded_cx()).await.unwrap();
+            let out = fetch_tool
+                .call(mk_read(target), guarded_cx())
+                .await
+                .unwrap();
             assert!(out.is_error, "read_url {target} must be refused");
             assert!(
                 out.content.contains("denied by environment acme-prod"),
@@ -1399,8 +1404,13 @@ mod tests {
                 &self,
                 client: &reqwest::Client,
                 _q: &Query,
-            ) -> Result<(Vec<crate::provider::RawResult>, Vec<crate::provider::Feature>), crate::provider::ProviderError>
-            {
+            ) -> Result<
+                (
+                    Vec<crate::provider::RawResult>,
+                    Vec<crate::provider::Feature>,
+                ),
+                crate::provider::ProviderError,
+            > {
                 let resp = client.get(&self.url).send().await?;
                 let _ = resp.text().await?;
                 Ok((Vec::new(), Vec::new()))
@@ -1472,7 +1482,11 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(out.is_error, "all providers should fail/be denied: {}", out.content);
+        assert!(
+            out.is_error,
+            "all providers should fail/be denied: {}",
+            out.content
+        );
         let s = out.structured.expect("structured response");
         let failed = s["failed"].as_array().expect("failed array");
         let reasons = s["reasons"].as_array().expect("reasons array");
@@ -1495,9 +1509,10 @@ mod tests {
             "provider redirect to 169.254.169.254 must be denied by guard, got: {redir_err}"
         );
         assert!(
-            reasons
-                .iter()
-                .any(|r| r.as_str().unwrap_or("").contains("denied by environment acme-prod")),
+            reasons.iter().any(|r| r
+                .as_str()
+                .unwrap_or("")
+                .contains("denied by environment acme-prod")),
             "reasons must preserve explain-style denial: {reasons:?}"
         );
 

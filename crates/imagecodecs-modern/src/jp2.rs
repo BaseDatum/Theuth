@@ -20,7 +20,10 @@ fn color_space(c: &ColorSpace) -> String {
         ColorSpace::RGB => "rgb".into(),
         ColorSpace::CMYK => "cmyk".into(),
         ColorSpace::Unknown { num_channels } => format!("unknown ({num_channels} channels)"),
-        ColorSpace::Icc { num_channels, profile } => format!("icc ({num_channels} channels, {} bytes)", profile.len()),
+        ColorSpace::Icc {
+            num_channels,
+            profile,
+        } => format!("icc ({num_channels} channels, {} bytes)", profile.len()),
     }
 }
 
@@ -48,8 +51,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded> {
         let img = match check_size(fw, fh) {
             Ok(()) => full,
             Err(Error::TooLarge(_)) => {
-                let settings =
-                    DecodeSettings { target_resolution: Some((REDUCED_SIDE, REDUCED_SIDE)), ..Default::default() };
+                let settings = DecodeSettings {
+                    target_resolution: Some((REDUCED_SIDE, REDUCED_SIDE)),
+                    ..Default::default()
+                };
                 let reduced = Image::new(bytes, &settings).map_err(err)?;
                 check_size(reduced.width(), reduced.height())?;
                 notes.push(format!(
@@ -63,16 +68,25 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded> {
         };
         let color = img.color_space().clone();
         if matches!(color, ColorSpace::Unknown { .. }) {
-            return Err(Error::Unsupported(format!("JPEG 2000 colour space {}", color_space(&color))));
+            return Err(Error::Unsupported(format!(
+                "JPEG 2000 colour space {}",
+                color_space(&color)
+            )));
         }
         if matches!(color, ColorSpace::CMYK) {
             notes.push("CMYK converted to sRGB with a generic profile".into());
         }
         let total = img.total_bytes();
         if total > crate::MAX_PIXELS * 4 {
-            return Err(Error::TooLarge(format!("JPEG 2000 needs {} MB to decode", total >> 20)));
+            return Err(Error::TooLarge(format!(
+                "JPEG 2000 needs {} MB to decode",
+                total >> 20
+            )));
         }
         let dynimg = DynamicImage::from_decoder(img).map_err(err)?;
-        Ok(Decoded { image: dynimg.to_rgba8(), notes })
+        Ok(Decoded {
+            image: dynimg.to_rgba8(),
+            notes,
+        })
     })
 }

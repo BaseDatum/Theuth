@@ -103,15 +103,11 @@ impl CallerIdentity {
     /// 1. `--push-key` (existing file path or inline 43-char base64url 32-byte seed)
     /// 2. `--cookie-secret` (`HMAC-SHA256(secret, "theuth-push-key/1")`)
     /// 3. 32 random bytes from `rand::rng()`.
-    pub fn load(
-        push_key: Option<&str>,
-        cookie_secret: Option<&[u8]>,
-    ) -> anyhow::Result<Self> {
+    pub fn load(push_key: Option<&str>, cookie_secret: Option<&[u8]>) -> anyhow::Result<Self> {
         let push_key = push_key.map(str::trim).filter(|s| !s.is_empty());
         let (seed, source) = if let Some(raw) = push_key {
             let text = if Path::new(raw).is_file() {
-                std::fs::read_to_string(raw)
-                    .with_context(|| format!("reading --push-key {raw}"))?
+                std::fs::read_to_string(raw).with_context(|| format!("reading --push-key {raw}"))?
             } else {
                 raw.to_owned()
             };
@@ -349,12 +345,7 @@ mod tests {
         let pk = b64url_decode_exact::<32>(&hdrs.key).unwrap();
         let sig = b64url_decode_exact::<64>(&hdrs.sig).unwrap();
         assert!(verify_signature(
-            &pk,
-            &sig,
-            &host,
-            &hdrs.time,
-            &hdrs.hops,
-            body
+            &pk, &sig, &host, &hdrs.time, &hdrs.hops, body
         ));
         // Wrong host fails
         assert!(!verify_signature(

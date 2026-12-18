@@ -59,7 +59,8 @@ fn wrapper(head: &[u8]) -> Option<Wrapper> {
             // numTables sane and the first table tag printable: 00 01 00 00 alone is too weak.
             let n = u16::from_be_bytes([*head.get(4)?, *head.get(5)?]);
             let first = head.get(12..16)?;
-            ((1..=200).contains(&n) && first.iter().all(|b| (0x20..0x7f).contains(b))).then_some(Wrapper::Sfnt)
+            ((1..=200).contains(&n) && first.iter().all(|b| (0x20..0x7f).contains(b)))
+                .then_some(Wrapper::Sfnt)
         }
         _ => None,
     }
@@ -68,14 +69,23 @@ fn wrapper(head: &[u8]) -> Option<Wrapper> {
 /// The font bytes as sfnt (WOFF/WOFF2 unwrapped), and the wrapper it came in.
 fn load(path: &Path) -> Result<(Vec<u8>, Wrapper), FmtError> {
     let data = read_capped(path, MAX_FILE)?;
-    let w = wrapper(&data).ok_or_else(|| FmtError::Parse("not a TrueType/OpenType/WOFF font".into()))?;
+    let w = wrapper(&data)
+        .ok_or_else(|| FmtError::Parse("not a TrueType/OpenType/WOFF font".into()))?;
     let sfnt = match w {
         Wrapper::Woff | Wrapper::Woff2 => {
-            let total = data.get(16..20).map_or(0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+            let total = data
+                .get(16..20)
+                .map_or(0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
             if total > MAX_SFNT {
-                return Err(FmtError::TooLarge(format!("WOFF declares a {total}-byte font (limit {MAX_SFNT})")));
+                return Err(FmtError::TooLarge(format!(
+                    "WOFF declares a {total}-byte font (limit {MAX_SFNT})"
+                )));
             }
-            let r = if w == Wrapper::Woff { wuff::decompress_woff1(&data) } else { wuff::decompress_woff2(&data) };
+            let r = if w == Wrapper::Woff {
+                wuff::decompress_woff1(&data)
+            } else {
+                wuff::decompress_woff2(&data)
+            };
             r.map_err(|e| FmtError::Parse(format!("woff: {e:?}")))?
         }
         _ => data,
@@ -87,25 +97,36 @@ fn faces(data: &[u8]) -> Result<Vec<FontRef<'_>>, FmtError> {
     let file = FileRef::new(data).map_err(|e| FmtError::Parse(format!("font: {e}")))?;
     let all: Vec<FontRef<'_>> = match file {
         FileRef::Font(f) => vec![f],
-        FileRef::Collection(c) => (0..c.len().min(MAX_FACES)).filter_map(|i| c.get(i).ok()).collect(),
+        FileRef::Collection(c) => (0..c.len().min(MAX_FACES))
+            .filter_map(|i| c.get(i).ok())
+            .collect(),
     };
     if all.is_empty() {
-        return Err(FmtError::Parse("font collection has no readable face".into()));
+        return Err(FmtError::Parse(
+            "font collection has no readable face".into(),
+        ));
     }
     Ok(all)
 }
 
 fn face<'a>(data: &'a [u8], args: &Value) -> Result<FontRef<'a>, FmtError> {
     let i = arg_usize(args, "face", 0, MAX_FACES as usize);
-    faces(data)?.into_iter().nth(i).ok_or_else(|| FmtError::Args(format!("no face {i} in this file")))
+    faces(data)?
+        .into_iter()
+        .nth(i)
+        .ok_or_else(|| FmtError::Args(format!("no face {i} in this file")))
 }
 
 fn name(f: &FontRef<'_>, id: StringId) -> Option<String> {
-    f.localized_strings(id).english_or_first().map(|s| clip(&s.to_string(), NAME_TEXT))
+    f.localized_strings(id)
+        .english_or_first()
+        .map(|s| clip(&s.to_string(), NAME_TEXT))
 }
 
 fn tag_str(t: skrifa::Tag) -> String {
-    String::from_utf8_lossy(&t.to_be_bytes()).trim_end().to_string()
+    String::from_utf8_lossy(&t.to_be_bytes())
+        .trim_end()
+        .to_string()
 }
 
 fn has(f: &FontRef<'_>, tag: &[u8; 4]) -> bool {
@@ -150,7 +171,13 @@ fn coverage(f: &FontRef<'_>) -> (usize, Vec<String>, bool) {
     let shown = ranges
         .iter()
         .take(MAX_RANGES)
-        .map(|&(a, b)| if a == b { format!("U+{a:04X}") } else { format!("U+{a:04X}-U+{b:04X}") })
+        .map(|&(a, b)| {
+            if a == b {
+                format!("U+{a:04X}")
+            } else {
+                format!("U+{a:04X}-U+{b:04X}")
+            }
+        })
         .collect();
     (n, shown, more)
 }
@@ -179,11 +206,18 @@ fn describe(f: &FontRef<'_>) -> Value {
     } else {
         "none (bitmap/colour only)"
     };
-    let colour: Vec<&str> = [(b"COLR", "COLR"), (b"CPAL", "CPAL"), (b"sbix", "sbix"), (b"CBDT", "CBDT"), (b"SVG ", "SVG"), (b"EBDT", "EBDT")]
-        .into_iter()
-        .filter(|(t, _)| has(f, t))
-        .map(|(_, n)| n)
-        .collect();
+    let colour: Vec<&str> = [
+        (b"COLR", "COLR"),
+        (b"CPAL", "CPAL"),
+        (b"sbix", "sbix"),
+        (b"CBDT", "CBDT"),
+        (b"SVG ", "SVG"),
+        (b"EBDT", "EBDT"),
+    ]
+    .into_iter()
+    .filter(|(t, _)| has(f, t))
+    .map(|(_, n)| n)
+    .collect();
     let axes: Vec<Value> = f
         .axes()
         .iter()
@@ -296,7 +330,11 @@ impl Format for Font {
             _ => 1,
         };
         let summary = json!({"format": "font", "container": container, "sfnt_bytes": data.len(), "face_count": total, "faces": out});
-        Ok(OpResult { summary, outputs: Vec::new(), truncated: total > MAX_FACES })
+        Ok(OpResult {
+            summary,
+            outputs: Vec::new(),
+            truncated: total > MAX_FACES,
+        })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -309,21 +347,41 @@ impl Format for Font {
                 let from = codepoint(args.get("from")).unwrap_or(0);
                 let to = codepoint(args.get("to")).unwrap_or(0x10_FFFF);
                 let mut rows = Vec::new();
-                for (cp, gid) in f.charmap().mappings().filter(|(cp, _)| (from..=to).contains(cp)) {
+                for (cp, gid) in f
+                    .charmap()
+                    .mappings()
+                    .filter(|(cp, _)| (from..=to).contains(cp))
+                {
                     if rows.len() >= ctx.max_rows {
                         truncated = true;
                         break;
                     }
-                    let ch = char::from_u32(cp).filter(|c| !c.is_control()).map(String::from);
-                    rows.push(json!({"cp": format!("U+{cp:04X}"), "char": ch, "glyph": gid.to_u32()}));
+                    let ch = char::from_u32(cp)
+                        .filter(|c| !c.is_control())
+                        .map(String::from);
+                    rows.push(
+                        json!({"cp": format!("U+{cp:04X}"), "char": ch, "glyph": gid.to_u32()}),
+                    );
                 }
                 json!({"what": "cmap", "rows": rows})
             }
             "glyph" => {
-                let (gid, cp) = match args.get("char").and_then(Value::as_str).and_then(|s| s.chars().next()) {
-                    Some(c) => (f.charmap().map(c).ok_or_else(|| FmtError::Args(format!("{c:?} is not mapped")))?, Some(c as u32)),
+                let (gid, cp) = match args
+                    .get("char")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.chars().next())
+                {
+                    Some(c) => (
+                        f.charmap()
+                            .map(c)
+                            .ok_or_else(|| FmtError::Args(format!("{c:?} is not mapped")))?,
+                        Some(c as u32),
+                    ),
                     None => {
-                        let g = args.get("glyph").and_then(Value::as_u64).ok_or_else(|| FmtError::Args("give `char` or `glyph`".into()))?;
+                        let g = args
+                            .get("glyph")
+                            .and_then(Value::as_u64)
+                            .ok_or_else(|| FmtError::Args("give `char` or `glyph`".into()))?;
                         (GlyphId::new(u32::try_from(g).unwrap_or(u32::MAX)), None)
                     }
                 };
@@ -331,25 +389,35 @@ impl Format for Font {
                 let mut pen = SvgPen::default();
                 let outline = f.outline_glyphs().get(gid);
                 if let Some(o) = &outline {
-                    o.draw(DrawSettings::unhinted(Size::unscaled(), LocationRef::default()), &mut pen)
-                        .map_err(|e| FmtError::Parse(format!("glyph {}: {e}", gid.to_u32())))?;
+                    o.draw(
+                        DrawSettings::unhinted(Size::unscaled(), LocationRef::default()),
+                        &mut pen,
+                    )
+                    .map_err(|e| FmtError::Parse(format!("glyph {}: {e}", gid.to_u32())))?;
                 }
                 let mut d = pen.d;
                 truncated = ctx.cap_text(&mut d);
-                let bounds = gm.bounds(gid).map(|b| json!([b.x_min, b.y_min, b.x_max, b.y_max]));
+                let bounds = gm
+                    .bounds(gid)
+                    .map(|b| json!([b.x_min, b.y_min, b.x_max, b.y_max]));
                 json!({"what": "glyph", "glyph": gid.to_u32(), "cp": cp.map(|c| format!("U+{c:04X}")),
                        "advance": gm.advance_width(gid), "bounds": bounds, "has_outline": outline.is_some(),
                        "units_per_em": f.head().map(|h| h.units_per_em()).ok(), "svg_path_font_units": d})
             }
             "names" => {
-                let table = f.name().map_err(|e| FmtError::Parse(format!("name table: {e}")))?;
+                let table = f
+                    .name()
+                    .map_err(|e| FmtError::Parse(format!("name table: {e}")))?;
                 let mut rows = Vec::new();
                 for r in table.name_record() {
                     if rows.len() >= ctx.max_rows {
                         truncated = true;
                         break;
                     }
-                    let text = r.string(table.string_data()).map(|s| s.chars().collect::<String>()).unwrap_or_default();
+                    let text = r
+                        .string(table.string_data())
+                        .map(|s| s.chars().collect::<String>())
+                        .unwrap_or_default();
                     rows.push(json!({"id": r.name_id().to_u16(), "platform": r.platform_id(), "language": r.language_id(), "text": clip(&text, NAME_TEXT)}));
                 }
                 json!({"what": "names", "records": rows})
@@ -358,9 +426,17 @@ impl Format for Font {
                 let (features, scripts) = layout(&f);
                 json!({"what": "features", "features": features, "scripts": scripts})
             }
-            other => return Err(FmtError::Args(format!("unknown `what` {other:?}; use cmap, glyph, names or features"))),
+            other => {
+                return Err(FmtError::Args(format!(
+                    "unknown `what` {other:?}; use cmap, glyph, names or features"
+                )));
+            }
         };
-        Ok(OpResult { summary, outputs: Vec::new(), truncated })
+        Ok(OpResult {
+            summary,
+            outputs: Vec::new(),
+            truncated,
+        })
     }
 
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -368,11 +444,19 @@ impl Format for Font {
         let f = face(&data, args)?;
         let cmap = f.charmap();
         let glyphs: Vec<(char, GlyphId)> = match args.get("chars").and_then(Value::as_str) {
-            Some(s) => s.chars().filter_map(|c| cmap.map(c).map(|g| (c, g))).take(MAX_SHEET).collect(),
+            Some(s) => s
+                .chars()
+                .filter_map(|c| cmap.map(c).map(|g| (c, g)))
+                .take(MAX_SHEET)
+                .collect(),
             None => {
                 let n = arg_usize(args, "count", 96, MAX_SHEET);
                 cmap.mappings()
-                    .filter_map(|(cp, g)| char::from_u32(cp).filter(|c| !c.is_control() && !c.is_whitespace()).map(|c| (c, g)))
+                    .filter_map(|(cp, g)| {
+                        char::from_u32(cp)
+                            .filter(|c| !c.is_control() && !c.is_whitespace())
+                            .map(|c| (c, g))
+                    })
                     .take(n)
                     .collect()
             }
@@ -390,7 +474,11 @@ impl Format for Font {
         formats::render::svg_to_png(&svg, &png_path, width)?;
         let summary = json!({"family": name(&f, StringId::FAMILY_NAME), "glyphs_drawn": glyphs.len(),
                              "note": "default instance; colour/bitmap glyphs are drawn from outlines only; specimen is unshaped"});
-        Ok(OpResult { summary, outputs: vec![Output::file(png_path), Output::file(svg_path)], truncated: false })
+        Ok(OpResult {
+            summary,
+            outputs: vec![Output::file(png_path), Output::file(svg_path)],
+            truncated: false,
+        })
     }
 }
 
@@ -400,7 +488,10 @@ fn codepoint(v: Option<&Value>) -> Option<u32> {
         Value::Number(n) => n.as_u64().and_then(|n| u32::try_from(n).ok()),
         Value::String(s) => {
             let s = s.trim();
-            let hex = s.strip_prefix("U+").or_else(|| s.strip_prefix("u+")).or_else(|| s.strip_prefix("0x"));
+            let hex = s
+                .strip_prefix("U+")
+                .or_else(|| s.strip_prefix("u+"))
+                .or_else(|| s.strip_prefix("0x"));
             match hex {
                 Some(h) => u32::from_str_radix(h, 16).ok(),
                 None => s.parse().ok(),
@@ -437,17 +528,28 @@ impl OutlinePen for SvgPen {
 fn glyph_path(f: &FontRef<'_>, gid: GlyphId) -> String {
     let mut pen = SvgPen::default();
     if let Some(o) = f.outline_glyphs().get(gid) {
-        let _ = o.draw(DrawSettings::unhinted(Size::unscaled(), LocationRef::default()), &mut pen);
+        let _ = o.draw(
+            DrawSettings::unhinted(Size::unscaled(), LocationRef::default()),
+            &mut pen,
+        );
     }
     pen.d
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// The glyph sheet: a specimen line, then a 12-column grid of glyph cells labelled with their codepoints.
-fn sheet(ctx: &Ctx, f: &FontRef<'_>, glyphs: &[(char, GlyphId)], text: &str) -> Result<String, FmtError> {
+fn sheet(
+    ctx: &Ctx,
+    f: &FontRef<'_>,
+    glyphs: &[(char, GlyphId)],
+    text: &str,
+) -> Result<String, FmtError> {
     const COLS: usize = 12;
     const CELL: f32 = 72.0;
     const LABEL: f32 = 16.0;
@@ -456,7 +558,9 @@ fn sheet(ctx: &Ctx, f: &FontRef<'_>, glyphs: &[(char, GlyphId)], text: &str) -> 
     let upem = f32::from(m.units_per_em.max(16));
     let gm = f.glyph_metrics(Size::unscaled(), LocationRef::default());
     let cmap = f.charmap();
-    let title = esc(&name(f, StringId::FULL_NAME).or_else(|| name(f, StringId::FAMILY_NAME)).unwrap_or_default());
+    let title = esc(&name(f, StringId::FULL_NAME)
+        .or_else(|| name(f, StringId::FAMILY_NAME))
+        .unwrap_or_default());
 
     // Specimen: unshaped run, scaled to fit one line.
     let run: Vec<(GlyphId, f32)> = text
@@ -481,7 +585,11 @@ fn sheet(ctx: &Ctx, f: &FontRef<'_>, glyphs: &[(char, GlyphId)], text: &str) -> 
     for (g, adv) in &run {
         let d = glyph_path(f, *g);
         if !d.is_empty() {
-            let _ = write!(svg, r##"<path transform="translate({x:.2} {spec_base:.2}) scale({spec_scale:.5} {neg:.5})" d="{d}"/>"##, neg = -spec_scale);
+            let _ = write!(
+                svg,
+                r##"<path transform="translate({x:.2} {spec_base:.2}) scale({spec_scale:.5} {neg:.5})" d="{d}"/>"##,
+                neg = -spec_scale
+            );
         }
         x += adv * spec_scale;
     }
@@ -493,10 +601,18 @@ fn sheet(ctx: &Ctx, f: &FontRef<'_>, glyphs: &[(char, GlyphId)], text: &str) -> 
         let adv = gm.advance_width(*g).unwrap_or(upem / 2.0);
         let gx = cx + (CELL - adv * s) / 2.0;
         let base = cy + CELL * 0.78;
-        let _ = write!(svg, r##"<rect x="{cx}" y="{cy}" width="{CELL}" height="{tot}" fill="none" stroke="#ddd"/>"##, tot = CELL + LABEL);
+        let _ = write!(
+            svg,
+            r##"<rect x="{cx}" y="{cy}" width="{CELL}" height="{tot}" fill="none" stroke="#ddd"/>"##,
+            tot = CELL + LABEL
+        );
         let d = glyph_path(f, *g);
         if !d.is_empty() {
-            let _ = write!(svg, r##"<path transform="translate({gx:.2} {base:.2}) scale({s:.5} {neg:.5})" d="{d}"/>"##, neg = -s);
+            let _ = write!(
+                svg,
+                r##"<path transform="translate({gx:.2} {base:.2}) scale({s:.5} {neg:.5})" d="{d}"/>"##,
+                neg = -s
+            );
         }
         let _ = write!(
             svg,
@@ -538,10 +654,23 @@ mod tests {
         assert!(f["glyphs"].as_u64().unwrap() > 100);
         assert!(f["mapped_codepoints"].as_u64().unwrap() > 90);
         assert!(f["cmap_ranges"][0].as_str().unwrap().starts_with("U+"));
-        let q = Font.query(&ctx, &p, &json!({"what": "glyph", "char": "A"})).unwrap();
-        assert!(q.summary["svg_path_font_units"].as_str().unwrap().starts_with('M'));
+        let q = Font
+            .query(&ctx, &p, &json!({"what": "glyph", "char": "A"}))
+            .unwrap();
+        assert!(
+            q.summary["svg_path_font_units"]
+                .as_str()
+                .unwrap()
+                .starts_with('M')
+        );
         assert!(q.summary["advance"].as_f64().unwrap() > 0.0);
-        let q = Font.query(&ctx, &p, &json!({"what": "cmap", "from": "U+0041", "to": "U+0043"})).unwrap();
+        let q = Font
+            .query(
+                &ctx,
+                &p,
+                &json!({"what": "cmap", "from": "U+0041", "to": "U+0043"}),
+            )
+            .unwrap();
         assert_eq!(q.summary["rows"].as_array().unwrap().len(), 3);
         assert_eq!(q.summary["rows"][0]["char"], "A");
         let q = Font.query(&ctx, &p, &json!({"what": "names"})).unwrap();
@@ -563,7 +692,11 @@ mod tests {
     fn garbage_is_an_error_not_a_panic() {
         let d = tempfile::tempdir().unwrap();
         let ctx = Ctx::new(d.path(), Duration::from_secs(5)).unwrap();
-        for bytes in [&b"wOF2\0\0\0\0garbage-garbage-garbage"[..], b"ttcf\0\x01\0\0\xff\xff\xff\xff", b"\0\x01\0\0\0\x05ab"] {
+        for bytes in [
+            &b"wOF2\0\0\0\0garbage-garbage-garbage"[..],
+            b"ttcf\0\x01\0\0\xff\xff\xff\xff",
+            b"\0\x01\0\0\0\x05ab",
+        ] {
             let p = d.path().join("x.ttf");
             std::fs::write(&p, bytes).unwrap();
             assert!(Font.inspect(&ctx, &p, &json!({})).is_err());
@@ -580,8 +713,11 @@ mod tests {
     /// `sfnt` wrapped as WOFF 1.0 with every table stored uncompressed (allowed by the spec).
     fn woff1(sfnt: &[u8]) -> Vec<u8> {
         let n = usize::from(be16(sfnt, 4));
-        let recs: Vec<[u32; 4]> = (0..n).map(|i| [0, 4, 8, 12].map(|k| be32(sfnt, 12 + 16 * i + k))).collect();
-        let total_sfnt: u32 = 12 + 16 * n as u32 + recs.iter().map(|r| r[3].next_multiple_of(4)).sum::<u32>();
+        let recs: Vec<[u32; 4]> = (0..n)
+            .map(|i| [0, 4, 8, 12].map(|k| be32(sfnt, 12 + 16 * i + k)))
+            .collect();
+        let total_sfnt: u32 =
+            12 + 16 * n as u32 + recs.iter().map(|r| r[3].next_multiple_of(4)).sum::<u32>();
         let mut off = 44 + 20 * n;
         let mut dir = Vec::new();
         let mut body = Vec::new();
@@ -646,13 +782,20 @@ mod tests {
         let r = Font.inspect(&ctx, &w, &json!({})).unwrap();
         assert_eq!(r.summary["container"], "woff");
         assert!(r.summary["sfnt_bytes"].as_u64().unwrap() as usize >= sfnt.len() / 2);
-        assert!(r.summary["faces"][0]["family"].as_str().unwrap().contains("Newsreader"));
+        assert!(
+            r.summary["faces"][0]["family"]
+                .as_str()
+                .unwrap()
+                .contains("Newsreader")
+        );
         let c = d.path().join("n.ttc");
         std::fs::write(&c, ttc(&[sfnt, italic])).unwrap();
         let r = Font.inspect(&ctx, &c, &json!({})).unwrap();
         assert_eq!(r.summary["face_count"], 2);
         assert_eq!(r.summary["faces"][1]["style"], "Italic");
-        let q = Font.query(&ctx, &c, &json!({"face": 1, "what": "glyph", "char": "g"})).unwrap();
+        let q = Font
+            .query(&ctx, &c, &json!({"face": 1, "what": "glyph", "char": "g"}))
+            .unwrap();
         assert!(q.summary["has_outline"].as_bool().unwrap());
     }
 }

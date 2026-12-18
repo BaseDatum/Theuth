@@ -112,9 +112,7 @@ pub fn explain_with_home(
             }
         }
         ExplainTarget::Path { target, write } => {
-            let any_read_only = envs
-                .iter()
-                .any(|e| e.policy.rules == PolicyRules::ReadOnly);
+            let any_read_only = envs.iter().any(|e| e.policy.rules == PolicyRules::ReadOnly);
             if write && any_read_only {
                 return ExplainResult {
                     decision: AccessDecision::Deny,
@@ -137,7 +135,9 @@ pub fn explain_with_home(
                             glob: glob.clone(),
                             write: *access == PathAccess::Readwrite,
                         }),
-                        Primitive::Login { grants: lgrants, .. } => {
+                        Primitive::Login {
+                            grants: lgrants, ..
+                        } => {
                             for g in lgrants {
                                 grants.push(PathGrant {
                                     glob: g.glob.clone(),
@@ -162,8 +162,7 @@ pub fn explain_with_home(
                 // (never collapsing ~/.ssh/id_* to ~/.ssh or blocking .pub keys).
                 let norm_target = access_rules::normalize_path_with_home(&target, home)
                     .unwrap_or_else(|_| target.clone());
-                let is_ssh_pub = norm_target.contains("/.ssh/id_")
-                    && norm_target.ends_with(".pub");
+                let is_ssh_pub = norm_target.contains("/.ssh/id_") && norm_target.ends_with(".pub");
                 let cred_grants: Vec<PathGrant> = access_rules::credential_paths()
                     .into_iter()
                     .map(|glob| PathGrant { glob, write: true })
@@ -288,7 +287,10 @@ mod tests {
             },
         );
         assert_eq!(denied.decision, AccessDecision::Deny);
-        assert_eq!(denied.rule.as_deref(), Some("!sts.gov-east-1.amazonaws.com"));
+        assert_eq!(
+            denied.rule.as_deref(),
+            Some("!sts.gov-east-1.amazonaws.com")
+        );
     }
 
     #[test]

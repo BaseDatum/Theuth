@@ -39,8 +39,7 @@ pub const MAX_RECIPIENTS: usize = 10;
 /// Largest attachment `m365_mail_attachment` saves.
 pub const MAX_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
 
-const LIST_SELECT: &str =
-    "Subject,From,ToRecipients,ReceivedDateTime,IsRead,HasAttachments,BodyPreview,WebLink,ConversationId";
+const LIST_SELECT: &str = "Subject,From,ToRecipients,ReceivedDateTime,IsRead,HasAttachments,BodyPreview,WebLink,ConversationId";
 const READ_SELECT: &str = "Subject,From,ToRecipients,CcRecipients,BccRecipients,ReplyTo,\
 ReceivedDateTime,SentDateTime,IsRead,HasAttachments,Importance,Categories,WebLink,ConversationId,Body";
 const THREAD_SELECT: &str = "Subject,From,ToRecipients,CcRecipients,ReceivedDateTime,IsRead,\
@@ -297,7 +296,10 @@ pub async fn mail_search(c: &GraphClient, args: MailSearchArgs) -> Result<Value,
     let from_address = from.filter(|f| is_address(f));
 
     let root = match non_empty(args.folder.as_deref()) {
-        Some(f) => format!("/me/MailFolders/{}/messages", enc(&resolve_folder(c, f).await?)),
+        Some(f) => format!(
+            "/me/MailFolders/{}/messages",
+            enc(&resolve_folder(c, f).await?)
+        ),
         None => "/me/messages".to_owned(),
     };
 
@@ -308,7 +310,11 @@ pub async fn mail_search(c: &GraphClient, args: MailSearchArgs) -> Result<Value,
     let (mut items, more) = if query.is_some() || (from.is_some() && from_address.is_none()) {
         let kql = search_kql(query, from, since, until);
         let post = since.is_some() || until.is_some() || unread;
-        let scan = if post { (top * 4).clamp(100, MAX_SEARCH_SCAN) } else { top };
+        let scan = if post {
+            (top * 4).clamp(100, MAX_SEARCH_SCAN)
+        } else {
+            top
+        };
         let path = format!(
             "{root}?$search={}&$top={}&$select={LIST_SELECT}",
             enc(&format!("\"{kql}\"")),
@@ -343,7 +349,10 @@ pub async fn mail_search(c: &GraphClient, args: MailSearchArgs) -> Result<Value,
             filter.push_str(" and IsRead eq false");
         }
         if let Some(a) = from_address {
-            filter.push_str(&format!(" and From/EmailAddress/Address eq {}", odata_str(a)));
+            filter.push_str(&format!(
+                " and From/EmailAddress/Address eq {}",
+                odata_str(a)
+            ));
         }
         let path = format!(
             "{root}?$filter={}&$orderby={}&$top={top}&$select={LIST_SELECT}",
@@ -405,19 +414,31 @@ fn search_kql(
         }
     }
     if let Some(s) = since {
-        parts.push(format!("received>={}", (s - Duration::days(1)).format("%Y-%m-%d")));
+        parts.push(format!(
+            "received>={}",
+            (s - Duration::days(1)).format("%Y-%m-%d")
+        ));
     }
     if let Some(u) = until {
-        parts.push(format!("received<={}", (u + Duration::days(1)).format("%Y-%m-%d")));
+        parts.push(format!(
+            "received<={}",
+            (u + Duration::days(1)).format("%Y-%m-%d")
+        ));
     }
     parts.join(" ")
 }
 
 const WELL_KNOWN: &[(&str, &[&str])] = &[
     ("inbox", &["inbox"]),
-    ("sentitems", &["sentitems", "sent", "sent items", "sent mail"]),
+    (
+        "sentitems",
+        &["sentitems", "sent", "sent items", "sent mail"],
+    ),
     ("drafts", &["drafts", "draft"]),
-    ("deleteditems", &["deleteditems", "deleted", "deleted items", "trash", "bin"]),
+    (
+        "deleteditems",
+        &["deleteditems", "deleted", "deleted items", "trash", "bin"],
+    ),
     ("junkemail", &["junkemail", "junk", "junk email", "spam"]),
     ("archive", &["archive"]),
     ("outbox", &["outbox"]),
@@ -428,7 +449,10 @@ const WELL_KNOWN: &[(&str, &[&str])] = &[
 /// anything else that looks like an id as is.
 async fn resolve_folder(c: &GraphClient, folder: &str) -> Result<String, GraphError> {
     let lower = folder.to_lowercase();
-    if let Some((wk, _)) = WELL_KNOWN.iter().find(|(_, names)| names.contains(&lower.as_str())) {
+    if let Some((wk, _)) = WELL_KNOWN
+        .iter()
+        .find(|(_, names)| names.contains(&lower.as_str()))
+    {
         return Ok((*wk).to_owned());
     }
     if looks_like_id(folder) {
@@ -476,7 +500,11 @@ pub async fn mail_read(c: &GraphClient, args: MailReadArgs) -> Result<Value, Gra
         .await?;
     let mut out = message_summary(&m);
     out.as_object_mut().map(|o| o.remove("preview"));
-    for (key, field) in [("cc", "CcRecipients"), ("bcc", "BccRecipients"), ("reply_to", "ReplyTo")] {
+    for (key, field) in [
+        ("cc", "CcRecipients"),
+        ("bcc", "BccRecipients"),
+        ("reply_to", "ReplyTo"),
+    ] {
         let list = recipients(m.get(field));
         if !list.is_empty() {
             out[key] = list.into();
@@ -492,7 +520,11 @@ pub async fn mail_read(c: &GraphClient, args: MailReadArgs) -> Result<Value, Gra
     if let Some(i) = str_at(&m, &["Importance"]).filter(|i| !i.eq_ignore_ascii_case("normal")) {
         out["importance"] = i.to_lowercase().into();
     }
-    if let Some(cats) = m.get("Categories").and_then(Value::as_array).filter(|c| !c.is_empty()) {
+    if let Some(cats) = m
+        .get("Categories")
+        .and_then(Value::as_array)
+        .filter(|c| !c.is_empty())
+    {
         out["categories"] = Value::Array(cats.clone());
     }
     if let Some((body, cut)) = body_text(m.get("Body"), MAX_BODY_CHARS) {
@@ -524,7 +556,9 @@ fn attachment_summary(a: &Value) -> Value {
     }
     o.insert(
         "name".into(),
-        non_empty(str_at(a, &["Name"])).unwrap_or("(unnamed)").into(),
+        non_empty(str_at(a, &["Name"]))
+            .unwrap_or("(unnamed)")
+            .into(),
     );
     if let Some(s) = a.get("Size").and_then(Value::as_u64) {
         o.insert("size".into(), s.into());
@@ -562,7 +596,12 @@ pub async fn mail_thread(c: &GraphClient, args: MailThreadArgs) -> Result<Value,
         enc(&format!("ConversationId eq {}", odata_str(id)))
     );
     let page = c
-        .paged_with(Resource::Outlook, &path, MAX_THREAD, &[PREFER_TEXT, PREFER_IMMUTABLE])
+        .paged_with(
+            Resource::Outlook,
+            &path,
+            MAX_THREAD,
+            &[PREFER_TEXT, PREFER_IMMUTABLE],
+        )
         .await?;
     let mut items = page.items;
     dedupe(&mut items);
@@ -643,13 +682,21 @@ async fn folder_tree(c: &GraphClient) -> Result<FolderTree, GraphError> {
         folders: &mut Vec<Folder>,
         queue: &mut VecDeque<(String, String)>,
     ) {
-        let Some(id) = non_empty(str_at(f, &["Id"])) else { return };
-        let name = non_empty(str_at(f, &["DisplayName"])).unwrap_or("(unnamed)").to_owned();
+        let Some(id) = non_empty(str_at(f, &["Id"])) else {
+            return;
+        };
+        let name = non_empty(str_at(f, &["DisplayName"]))
+            .unwrap_or("(unnamed)")
+            .to_owned();
         let path = match parent {
             Some(p) => format!("{p}/{name}"),
             None => name.clone(),
         };
-        if f.get("ChildFolderCount").and_then(Value::as_u64).unwrap_or(0) > 0 {
+        if f.get("ChildFolderCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            > 0
+        {
             queue.push_back((id.to_owned(), path.clone()));
         }
         folders.push(Folder {
@@ -741,7 +788,9 @@ enum AttachmentKind {
 /// From `@odata.type`: `#Microsoft.OutlookServices.FileAttachment` (Outlook REST) or
 /// `#microsoft.graph.fileAttachment` (Graph); unknown counts as a file.
 fn attachment_kind(a: &Value) -> AttachmentKind {
-    let t = str_at(a, &["@odata.type"]).unwrap_or_default().to_ascii_lowercase();
+    let t = str_at(a, &["@odata.type"])
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if t.ends_with("itemattachment") {
         AttachmentKind::Item
     } else if t.ends_with("referenceattachment") {
@@ -760,15 +809,22 @@ pub async fn mail_attachment(
     let mid = args.message_id.trim();
     let aid = args.attachment_id.trim();
     if mid.is_empty() || aid.is_empty() {
-        return Err(bad_arg("`message_id` and `attachment_id` are both required"));
+        return Err(bad_arg(
+            "`message_id` and `attachment_id` are both required",
+        ));
     }
     let base = format!("/me/messages/{}/attachments/{}", enc(mid), enc(aid));
     // Metadata first, so an oversized attachment is refused before its bytes are downloaded.
     let meta = c
-        .get_json(Resource::Outlook, &format!("{base}?$select={ATTACHMENT_SELECT}"))
+        .get_json(
+            Resource::Outlook,
+            &format!("{base}?$select={ATTACHMENT_SELECT}"),
+        )
         .await?;
     let kind = attachment_kind(&meta);
-    let name = non_empty(str_at(&meta, &["Name"])).unwrap_or("attachment").to_owned();
+    let name = non_empty(str_at(&meta, &["Name"]))
+        .unwrap_or("attachment")
+        .to_owned();
     let size = meta.get("Size").and_then(Value::as_u64);
     let mut out = json!({ "name": name, "message_id": mid, "attachment_id": aid });
     if let Some(s) = size {
@@ -797,10 +853,22 @@ pub async fn mail_attachment(
     let (bytes, content_type, file_name) = match kind {
         AttachmentKind::Item => {
             let (ct, bytes) = c
-                .get_bytes(Resource::Outlook, &format!("{base}/$value"), "message/rfc822, */*")
+                .get_bytes(
+                    Resource::Outlook,
+                    &format!("{base}/$value"),
+                    "message/rfc822, */*",
+                )
                 .await?;
-            let ct = if ct.starts_with("application/octet-stream") { "message/rfc822".to_owned() } else { ct };
-            let file = if name.to_lowercase().ends_with(".eml") { name.clone() } else { format!("{name}.eml") };
+            let ct = if ct.starts_with("application/octet-stream") {
+                "message/rfc822".to_owned()
+            } else {
+                ct
+            };
+            let file = if name.to_lowercase().ends_with(".eml") {
+                name.clone()
+            } else {
+                format!("{name}.eml")
+            };
             (bytes, ct, file)
         }
         AttachmentKind::File | AttachmentKind::Reference => {
@@ -823,7 +891,9 @@ pub async fn mail_attachment(
         return Err(too_large(bytes.len() as u64));
     }
 
-    let path = dir.join(short_hash(mid, aid)).join(safe_file_name(&file_name));
+    let path = dir
+        .join(short_hash(mid, aid))
+        .join(safe_file_name(&file_name));
     let write = async {
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
@@ -832,7 +902,10 @@ pub async fn mail_attachment(
     };
     write.await.map_err(|e| {
         tracing::warn!(target: "m365", error = %e, "saving a mail attachment failed");
-        bad_arg(format!("could not save the attachment to {}: {e}", path.display()))
+        bad_arg(format!(
+            "could not save the attachment to {}: {e}",
+            path.display()
+        ))
     })?;
     tracing::info!(target: "m365", bytes = bytes.len(), content_type = %content_type, "mail attachment saved");
     out["path"] = path.to_string_lossy().into_owned().into();
@@ -874,13 +947,21 @@ fn safe_file_name(name: &str) -> String {
             c => c,
         })
         .collect();
-    s = s.trim().trim_start_matches('.').trim_end_matches(['.', ' ']).to_owned();
+    s = s
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches(['.', ' '])
+        .to_owned();
     if s.chars().count() > 150 {
         let (stem, ext) = match s.rsplit_once('.') {
             Some((st, e)) if e.len() <= 10 => (st.to_owned(), format!(".{e}")),
             _ => (s.clone(), String::new()),
         };
-        s = stem.chars().take(150 - ext.chars().count()).collect::<String>() + &ext;
+        s = stem
+            .chars()
+            .take(150 - ext.chars().count())
+            .collect::<String>()
+            + &ext;
     }
     let stem = s.split('.').next().unwrap_or_default().to_ascii_uppercase();
     let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
@@ -929,7 +1010,12 @@ fn person(v: Option<&Value>) -> Option<String> {
 
 fn recipients(v: Option<&Value>) -> Vec<Value> {
     v.and_then(Value::as_array)
-        .map(|l| l.iter().filter_map(|r| person(Some(r))).map(Value::from).collect())
+        .map(|l| {
+            l.iter()
+                .filter_map(|r| person(Some(r)))
+                .map(Value::from)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -949,8 +1035,11 @@ fn received(m: &Value) -> Option<DateTime<Utc>> {
 fn safe_link(s: Option<&str>) -> Option<String> {
     let s = s?.trim();
     let u = url::Url::parse(s).ok()?;
-    (u.scheme() == "https" && u.username().is_empty() && u.password().is_none() && u.host().is_some())
-        .then(|| s.to_owned())
+    (u.scheme() == "https"
+        && u.username().is_empty()
+        && u.password().is_none()
+        && u.host().is_some())
+    .then(|| s.to_owned())
 }
 
 /// The compact message the list tools return.
@@ -961,7 +1050,9 @@ fn message_summary(m: &Value) -> Value {
     }
     o.insert(
         "subject".into(),
-        non_empty(str_at(m, &["Subject"])).unwrap_or("(no subject)").into(),
+        non_empty(str_at(m, &["Subject"]))
+            .unwrap_or("(no subject)")
+            .into(),
     );
     if let Some(f) = person(m.get("From")) {
         o.insert("from".into(), f.into());
@@ -971,14 +1062,26 @@ fn message_summary(m: &Value) -> Value {
         o.insert("to_count".into(), to.len().into());
     }
     if !to.is_empty() {
-        o.insert("to".into(), to.into_iter().take(MAX_RECIPIENTS).collect::<Vec<_>>().into());
+        o.insert(
+            "to".into(),
+            to.into_iter()
+                .take(MAX_RECIPIENTS)
+                .collect::<Vec<_>>()
+                .into(),
+        );
     }
     let cc = recipients(m.get("CcRecipients"));
     if !cc.is_empty() {
         if cc.len() > MAX_RECIPIENTS {
             o.insert("cc_count".into(), cc.len().into());
         }
-        o.insert("cc".into(), cc.into_iter().take(MAX_RECIPIENTS).collect::<Vec<_>>().into());
+        o.insert(
+            "cc".into(),
+            cc.into_iter()
+                .take(MAX_RECIPIENTS)
+                .collect::<Vec<_>>()
+                .into(),
+        );
     }
     if let Some(t) = str_at(m, &["ReceivedDateTime"]).and_then(local_time) {
         o.insert("received".into(), t.into());
@@ -990,7 +1093,10 @@ fn message_summary(m: &Value) -> Value {
         o.insert("has_attachments".into(), true.into());
     }
     if let Some(p) = non_empty(str_at(m, &["BodyPreview"])) {
-        o.insert("preview".into(), p.split_whitespace().collect::<Vec<_>>().join(" ").into());
+        o.insert(
+            "preview".into(),
+            p.split_whitespace().collect::<Vec<_>>().join(" ").into(),
+        );
     }
     if let Some(l) = safe_link(str_at(m, &["WebLink"])) {
         o.insert("web_link".into(), l.into());
@@ -1007,7 +1113,11 @@ fn body_text(body: Option<&Value>, max: usize) -> Option<(String, bool)> {
     let body = body?;
     let content = str_at(body, &["Content"])?;
     let html = str_at(body, &["ContentType"]).is_some_and(|t| t.eq_ignore_ascii_case("html"));
-    let text = tidy(&if html { html_to_text(content) } else { content.to_owned() });
+    let text = tidy(&if html {
+        html_to_text(content)
+    } else {
+        content.to_owned()
+    });
     if text.is_empty() {
         return None;
     }
@@ -1082,10 +1192,13 @@ pub fn html_to_text(html: &str) -> String {
                 out.push_str("- ");
             }
             "p" | "div" | "tr" | "table" | "ul" | "ol" | "li" | "blockquote" | "section"
-            | "article" | "header" | "footer" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
-            | "pre" | "center" | "dl" | "dt" | "dd" => {
+            | "article" | "header" | "footer" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "pre"
+            | "center" | "dl" | "dt" | "dd" => {
                 newline(&mut out);
-                if matches!(name.as_str(), "p" | "h1" | "h2" | "h3" | "table" | "blockquote") {
+                if matches!(
+                    name.as_str(),
+                    "p" | "h1" | "h2" | "h3" | "table" | "blockquote"
+                ) {
                     out.push('\n');
                 }
             }
@@ -1134,7 +1247,10 @@ fn push_text(out: &mut String, raw: &str) {
         return;
     }
     let decoded = decode_entities(raw);
-    for (i, word) in decoded.split(|c: char| c.is_whitespace() && c != '\u{a0}').enumerate() {
+    for (i, word) in decoded
+        .split(|c: char| c.is_whitespace() && c != '\u{a0}')
+        .enumerate()
+    {
         if i > 0 && !out.is_empty() && !out.ends_with([' ', '\n']) {
             out.push(' ');
         }
@@ -1157,7 +1273,10 @@ fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
         let v = rest[1..].trim_start();
         return Some(match v.chars().next() {
             Some(q @ ('"' | '\'')) => v[1..].split(q).next().unwrap_or_default(),
-            _ => v.split(|c: char| c.is_whitespace() || c == '>').next().unwrap_or_default(),
+            _ => v
+                .split(|c: char| c.is_whitespace() || c == '>')
+                .next()
+                .unwrap_or_default(),
         });
     }
     None
@@ -1250,7 +1369,9 @@ mod tests {
 
     #[test]
     fn links_whose_text_is_the_url_are_not_repeated() {
-        let t = html_to_text(r#"<a href="https://x.test/a">https://x.test/a</a> <a href="mailto:a@b.c">mail</a>"#);
+        let t = html_to_text(
+            r#"<a href="https://x.test/a">https://x.test/a</a> <a href="mailto:a@b.c">mail</a>"#,
+        );
         assert_eq!(t, "https://x.test/a mail");
     }
 
@@ -1283,7 +1404,9 @@ mod tests {
         assert!(is_address("ada@contoso.com"));
         assert!(!is_address("Ada Lovelace"));
         assert!(!is_address("ada@localhost"));
-        assert!(looks_like_id("AAMkAGI2THVSAAA=AAMkAGI2THVSAAA=AAMkAGI2THVSAAA="));
+        assert!(looks_like_id(
+            "AAMkAGI2THVSAAA=AAMkAGI2THVSAAA=AAMkAGI2THVSAAA="
+        ));
         assert!(!looks_like_id("Projects"));
     }
 

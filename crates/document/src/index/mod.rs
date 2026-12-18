@@ -304,9 +304,9 @@ impl Message<SearchSourcesScoped> for DocumentActor {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
         let ix = self.indexer(ctx.actor_ref().clone());
-        tokio::spawn(async move {
-            tx.send(Ok(ix.page_sources(&m.query, m.limit, &m.scope).await))
-        });
+        tokio::spawn(
+            async move { tx.send(Ok(ix.page_sources(&m.query, m.limit, &m.scope).await)) },
+        );
         reply
     }
 }
@@ -365,9 +365,9 @@ impl Message<SearchNotebooksScoped> for DocumentActor {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
         let ix = self.indexer(ctx.actor_ref().clone());
-        tokio::spawn(async move {
-            tx.send(Ok(ix.page_notebooks(&m.query, m.limit, &m.scope).await))
-        });
+        tokio::spawn(
+            async move { tx.send(Ok(ix.page_notebooks(&m.query, m.limit, &m.scope).await)) },
+        );
         reply
     }
 }
@@ -791,10 +791,8 @@ impl Indexer {
             Ok(r) => r,
             Err(e) => return SearchPage::error(format!("{e:#}")),
         };
-        let nb_projects: HashMap<String, Option<String>> = nb_rows
-            .into_iter()
-            .map(|r| (r.id.0, r.project))
-            .collect();
+        let nb_projects: HashMap<String, Option<String>> =
+            nb_rows.into_iter().map(|r| (r.id.0, r.project)).collect();
         let all_sources = match self.store.list(Some(DocKind::Source), WALK_LIMIT).await {
             Ok(s) => s,
             Err(e) => return SearchPage::error(format!("{e:#}")),
@@ -1135,7 +1133,9 @@ fn strip_marks(s: &str) -> (String, Vec<MatchRange>) {
 fn whiteboard_blocks(outline: &str) -> Vec<Block> {
     outline
         .lines()
-        .filter(|l| !l.starts_with('<') && !l.starts_with(' ') && !l.starts_with('…') && *l != "loose")
+        .filter(|l| {
+            !l.starts_with('<') && !l.starts_with(' ') && !l.starts_with('…') && *l != "loose"
+        })
         .filter_map(|l| {
             let id = match l.strip_prefix("frame ") {
                 Some(rest) => rest.split(' ').next()?,
@@ -1458,12 +1458,7 @@ mod tests {
         }
         let note_b = DocId::new();
         store
-            .create(&seed(
-                "note",
-                serde_json::json!("note"),
-                "Notes B",
-                &note_b,
-            ))
+            .create(&seed("note", serde_json::json!("note"), "Notes B", &note_b))
             .await
             .unwrap();
         store.set_project(&note_b, Some("Project B")).await.unwrap();
@@ -1594,12 +1589,9 @@ mod tests {
         assert_eq!(nbs.hits[0].doc, nb_b);
         assert_eq!(nbs.hits[0].project.as_deref(), Some("Project B"));
 
-        let srcs = indexer
-            .page_sources("sharedpaper", Some(5), &scope_b)
-            .await;
+        let srcs = indexer.page_sources("sharedpaper", Some(5), &scope_b).await;
         assert_eq!(srcs.hits.len(), 1);
         assert_eq!(srcs.hits[0].doc, shared_src);
         assert_eq!(srcs.hits[0].project.as_deref(), Some("Project B"));
     }
 }
-

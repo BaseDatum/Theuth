@@ -8,8 +8,10 @@ use crate::FmtError;
 
 const W: f64 = 860.0;
 const H: f64 = 500.0;
-const PALETTE: [&str; 10] =
-    ["#4C78A8", "#F58518", "#54A24B", "#E45756", "#72B7B2", "#B279A2", "#EECA3B", "#9D755D", "#FF9DA6", "#79706E"];
+const PALETTE: [&str; 10] = [
+    "#4C78A8", "#F58518", "#54A24B", "#E45756", "#72B7B2", "#B279A2", "#EECA3B", "#9D755D",
+    "#FF9DA6", "#79706E",
+];
 const FONT: &str = "font-family=\"-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif\"";
 
 struct Series {
@@ -20,11 +22,22 @@ struct Series {
 pub(crate) fn chart_svg(spec: &Value) -> Result<String, FmtError> {
     let kind = spec.get("kind").and_then(Value::as_str).unwrap_or("line");
     if !matches!(kind, "line" | "bar" | "scatter") {
-        return Err(FmtError::Args(format!("chart kind {kind:?}: expected line, bar or scatter")));
+        return Err(FmtError::Args(format!(
+            "chart kind {kind:?}: expected line, bar or scatter"
+        )));
     }
-    let text = |k: &str| spec.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let text = |k: &str| {
+        spec.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
     let (title, x_label, y_label) = (text("title"), text("x_label"), text("y_label"));
-    let xs: Vec<Value> = spec.get("x").and_then(Value::as_array).cloned().unwrap_or_default();
+    let xs: Vec<Value> = spec
+        .get("x")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let series: Vec<Series> = spec
         .get("series")
         .and_then(Value::as_array)
@@ -32,23 +45,41 @@ pub(crate) fn chart_svg(spec: &Value) -> Result<String, FmtError> {
             a.iter()
                 .enumerate()
                 .map(|(i, s)| Series {
-                    name: s.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or(format!("series {}", i + 1)),
-                    values: s.get("values").and_then(Value::as_array).map(|v| v.iter().map(num).collect()).unwrap_or_default(),
+                    name: s
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or(format!("series {}", i + 1)),
+                    values: s
+                        .get("values")
+                        .and_then(Value::as_array)
+                        .map(|v| v.iter().map(num).collect())
+                        .unwrap_or_default(),
                 })
                 .collect()
         })
         .unwrap_or_default();
     if series.is_empty() {
-        return Err(FmtError::Args("chart needs at least one series with values".into()));
+        return Err(FmtError::Args(
+            "chart needs at least one series with values".into(),
+        ));
     }
-    let n = series.iter().map(|s| s.values.len()).max().unwrap_or(0).max(xs.len());
+    let n = series
+        .iter()
+        .map(|s| s.values.len())
+        .max()
+        .unwrap_or(0)
+        .max(xs.len());
     if n == 0 {
         return Err(FmtError::Args("chart series are empty".into()));
     }
 
     // X axis: numeric when every x is a number (and the chart is not a bar chart), else categorical by index.
-    let x_nums: Option<Vec<f64>> =
-        if kind != "bar" && xs.len() >= n && !xs.is_empty() { xs.iter().map(num).collect() } else { None };
+    let x_nums: Option<Vec<f64>> = if kind != "bar" && xs.len() >= n && !xs.is_empty() {
+        xs.iter().map(num).collect()
+    } else {
+        None
+    };
     let x_cat: Vec<String> = (0..n)
         .map(|i| match xs.get(i) {
             Some(Value::String(s)) => s.clone(),
@@ -57,8 +88,12 @@ pub(crate) fn chart_svg(spec: &Value) -> Result<String, FmtError> {
         })
         .collect();
 
-    let ys = series.iter().flat_map(|s| s.values.iter().flatten().copied());
-    let (mut y0, mut y1) = ys.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+    let ys = series
+        .iter()
+        .flat_map(|s| s.values.iter().flatten().copied());
+    let (mut y0, mut y1) = ys.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+        (a.min(v), b.max(v))
+    });
     if !y0.is_finite() {
         (y0, y1) = (0.0, 1.0);
     }
@@ -126,7 +161,11 @@ pub(crate) fn chart_svg(spec: &Value) -> Result<String, FmtError> {
     let x_pos: Vec<f64>;
     let band = pw / n as f64;
     if let Some(xn) = &x_nums {
-        let (lo, hi) = xn.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
+        let (lo, hi) = xn
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| {
+                (a.min(v), b.max(v))
+            });
         let (x_ticks, x0, x1) = nice_ticks(lo, hi, 8);
         let sx = |v: f64| left + (v - x0) / (x1 - x0) * pw;
         x_pos = xn.iter().map(|&v| sx(v)).collect();
@@ -144,7 +183,9 @@ pub(crate) fn chart_svg(spec: &Value) -> Result<String, FmtError> {
     } else {
         x_pos = (0..n).map(|i| left + band * (i as f64 + 0.5)).collect();
         let every = (n as f64 / (pw / 70.0)).ceil().max(1.0) as usize;
-        let rotate = n > 1 && x_cat.iter().map(|c| c.chars().count()).max().unwrap_or(0) as f64 * 6.5 > band * every as f64;
+        let rotate = n > 1
+            && x_cat.iter().map(|c| c.chars().count()).max().unwrap_or(0) as f64 * 6.5
+                > band * every as f64;
         for (i, label) in x_cat.iter().enumerate().step_by(every) {
             let x = x_pos[i];
             let y = top + ph + 18.0;
@@ -173,7 +214,11 @@ pub(crate) fn chart_svg(spec: &Value) -> Result<String, FmtError> {
             let bw = group / k;
             let base = sy(0.0_f64.clamp(y0, y1));
             if y0 < 0.0 {
-                let _ = write!(s, "<line x1=\"{left}\" x2=\"{}\" y1=\"{base:.1}\" y2=\"{base:.1}\" stroke=\"#8c959f\"/>", left + pw);
+                let _ = write!(
+                    s,
+                    "<line x1=\"{left}\" x2=\"{}\" y1=\"{base:.1}\" y2=\"{base:.1}\" stroke=\"#8c959f\"/>",
+                    left + pw
+                );
             }
             for (si, se) in series.iter().enumerate() {
                 let c = PALETTE[si % PALETTE.len()];
@@ -181,7 +226,11 @@ pub(crate) fn chart_svg(spec: &Value) -> Result<String, FmtError> {
                     let Some(v) = v else { continue };
                     let x = left + band * i as f64 + band * 0.1 + bw * si as f64;
                     let y = sy(*v);
-                    let (ya, hb) = if y < base { (y, base - y) } else { (base, y - base) };
+                    let (ya, hb) = if y < base {
+                        (y, base - y)
+                    } else {
+                        (base, y - base)
+                    };
                     let _ = write!(
                         s,
                         "<rect x=\"{x:.1}\" y=\"{ya:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"{c}\"/>",
@@ -206,7 +255,12 @@ pub(crate) fn chart_svg(spec: &Value) -> Result<String, FmtError> {
                     for (i, v) in se.values.iter().enumerate() {
                         match (v, x_pos.get(i)) {
                             (Some(v), Some(x)) => {
-                                let _ = write!(d, "{}{x:.1},{:.1} ", if pen_up { "M" } else { "L" }, sy(*v));
+                                let _ = write!(
+                                    d,
+                                    "{}{x:.1},{:.1} ",
+                                    if pen_up { "M" } else { "L" },
+                                    sy(*v)
+                                );
                                 pen_up = false;
                             }
                             _ => pen_up = true,
@@ -219,13 +273,19 @@ pub(crate) fn chart_svg(spec: &Value) -> Result<String, FmtError> {
                     );
                     if pts.len() <= 60 {
                         for (x, y) in &pts {
-                            let _ = write!(s, "<circle cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"2.5\" fill=\"{c}\"/>");
+                            let _ = write!(
+                                s,
+                                "<circle cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"2.5\" fill=\"{c}\"/>"
+                            );
                         }
                     }
                 } else {
                     let r = if pts.len() > 2000 { 1.5 } else { 3.0 };
                     for (x, y) in &pts {
-                        let _ = write!(s, "<circle cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"{r}\" fill=\"{c}\" fill-opacity=\"0.75\"/>");
+                        let _ = write!(
+                            s,
+                            "<circle cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"{r}\" fill=\"{c}\" fill-opacity=\"0.75\"/>"
+                        );
                     }
                 }
             }
@@ -276,13 +336,21 @@ fn num(v: &Value) -> Option<f64> {
 fn nice_ticks(lo: f64, hi: f64, target: usize) -> (Vec<f64>, f64, f64) {
     let (mut lo, mut hi) = (lo, hi);
     if (hi - lo).abs() < 1e-12 {
-        let pad = if lo.abs() > 1e-12 { lo.abs() * 0.1 } else { 1.0 };
+        let pad = if lo.abs() > 1e-12 {
+            lo.abs() * 0.1
+        } else {
+            1.0
+        };
         lo -= pad;
         hi += pad;
     }
     let raw = (hi - lo) / target.max(2) as f64;
     let mag = 10f64.powf(raw.log10().floor());
-    let step = [1.0, 2.0, 2.5, 5.0, 10.0].iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(10.0 * mag);
+    let step = [1.0, 2.0, 2.5, 5.0, 10.0]
+        .iter()
+        .map(|m| m * mag)
+        .find(|s| *s >= raw)
+        .unwrap_or(10.0 * mag);
     let a = (lo / step).floor() * step;
     let b = (hi / step).ceil() * step;
     let count = ((b - a) / step).round() as usize;
@@ -298,10 +366,23 @@ fn fmt_num(v: f64) -> String {
     if a >= 1e6 || a < 1e-3 {
         return format!("{v:.2e}");
     }
-    let s = if a >= 100.0 { format!("{v:.0}") } else if a >= 1.0 { format!("{v:.2}") } else { format!("{v:.4}") };
-    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
+    let s = if a >= 100.0 {
+        format!("{v:.0}")
+    } else if a >= 1.0 {
+        format!("{v:.2}")
+    } else {
+        format!("{v:.4}")
+    };
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        s
+    }
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }

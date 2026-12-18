@@ -7,9 +7,10 @@
 use std::borrow::Cow;
 use std::sync::{Arc, Once};
 use zarrs::array::codec::api::{
-    ArrayBytesRaw, BytesRepresentation, BytesToBytesCodecTraits, Codec, CodecError, CodecMetadataOptions, CodecOptions,
-    CodecRuntimePluginV2, CodecRuntimePluginV3, CodecTraits, PartialDecoderCapability, PartialEncoderCapability,
-    RecommendedConcurrency, register_codec_v2, register_codec_v3,
+    ArrayBytesRaw, BytesRepresentation, BytesToBytesCodecTraits, Codec, CodecError,
+    CodecMetadataOptions, CodecOptions, CodecRuntimePluginV2, CodecRuntimePluginV3, CodecTraits,
+    PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency, register_codec_v2,
+    register_codec_v3,
 };
 use zarrs::metadata::Configuration;
 use zarrs::plugin::{ExtensionName, ZarrVersion};
@@ -31,7 +32,9 @@ pub(crate) fn register() {
         register_codec_v3(CodecRuntimePluginV3::new(
             |name| name == "blosc" || name == "numcodecs.blosc",
             |m| {
-                let conf = m.to_typed_configuration::<Configuration>().unwrap_or_default();
+                let conf = m
+                    .to_typed_configuration::<Configuration>()
+                    .unwrap_or_default();
                 Ok(BloscDecoder::codec(conf))
             },
         ));
@@ -60,14 +63,23 @@ impl CodecTraits for BloscDecoder {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
-    fn configuration(&self, _version: ZarrVersion, _options: &CodecMetadataOptions) -> Option<Configuration> {
+    fn configuration(
+        &self,
+        _version: ZarrVersion,
+        _options: &CodecMetadataOptions,
+    ) -> Option<Configuration> {
         Some(self.configuration.clone())
     }
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability { partial_read: false, partial_decode: false }
+        PartialDecoderCapability {
+            partial_read: false,
+            partial_decode: false,
+        }
     }
     fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability { partial_encode: false }
+        PartialEncoderCapability {
+            partial_encode: false,
+        }
     }
 }
 
@@ -75,14 +87,25 @@ impl BytesToBytesCodecTraits for BloscDecoder {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
         self
     }
-    fn recommended_concurrency(&self, _r: &BytesRepresentation) -> Result<RecommendedConcurrency, CodecError> {
+    fn recommended_concurrency(
+        &self,
+        _r: &BytesRepresentation,
+    ) -> Result<RecommendedConcurrency, CodecError> {
         Ok(RecommendedConcurrency::new_maximum(1))
     }
     fn encoded_representation(&self, r: &BytesRepresentation) -> BytesRepresentation {
-        r.size().map_or(BytesRepresentation::UnboundedSize, |s| BytesRepresentation::BoundedSize(s + HEADER as u64))
+        r.size().map_or(BytesRepresentation::UnboundedSize, |s| {
+            BytesRepresentation::BoundedSize(s + HEADER as u64)
+        })
     }
-    fn encode<'a>(&self, _v: ArrayBytesRaw<'a>, _o: &CodecOptions) -> Result<ArrayBytesRaw<'a>, CodecError> {
-        Err(CodecError::Other("blosc: this build decodes Blosc but does not write it".into()))
+    fn encode<'a>(
+        &self,
+        _v: ArrayBytesRaw<'a>,
+        _o: &CodecOptions,
+    ) -> Result<ArrayBytesRaw<'a>, CodecError> {
+        Err(CodecError::Other(
+            "blosc: this build decodes Blosc but does not write it".into(),
+        ))
     }
     fn decode<'a>(
         &self,
@@ -90,7 +113,9 @@ impl BytesToBytesCodecTraits for BloscDecoder {
         _r: &BytesRepresentation,
         _o: &CodecOptions,
     ) -> Result<ArrayBytesRaw<'a>, CodecError> {
-        decompress(&encoded).map(Cow::Owned).map_err(|e| CodecError::Other(format!("blosc: {e}")))
+        decompress(&encoded)
+            .map(Cow::Owned)
+            .map_err(|e| CodecError::Other(format!("blosc: {e}")))
     }
 }
 
@@ -105,12 +130,17 @@ pub(crate) struct Header {
 }
 
 fn le32(b: &[u8], at: usize) -> Result<u32, String> {
-    b.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]])).ok_or_else(|| "truncated buffer".to_string())
+    b.get(at..at + 4)
+        .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+        .ok_or_else(|| "truncated buffer".to_string())
 }
 
 pub(crate) fn header(src: &[u8]) -> Result<Header, String> {
     if src.len() < HEADER {
-        return Err(format!("buffer of {} bytes is shorter than the 16-byte header", src.len()));
+        return Err(format!(
+            "buffer of {} bytes is shorter than the 16-byte header",
+            src.len()
+        ));
     }
     let h = Header {
         version: src[0],
@@ -121,10 +151,17 @@ pub(crate) fn header(src: &[u8]) -> Result<Header, String> {
         cbytes: le32(src, 12)? as usize,
     };
     if h.version == 0 || h.version > 2 {
-        return Err(format!("Blosc format version {} (Blosc2 chunks) is not supported; only Blosc 1.x frames", h.version));
+        return Err(format!(
+            "Blosc format version {} (Blosc2 chunks) is not supported; only Blosc 1.x frames",
+            h.version
+        ));
     }
     if h.cbytes > src.len() {
-        return Err(format!("header says {} compressed bytes, buffer has {}", h.cbytes, src.len()));
+        return Err(format!(
+            "header says {} compressed bytes, buffer has {}",
+            h.cbytes,
+            src.len()
+        ));
     }
     if h.typesize == 0 {
         return Err("typesize 0".into());
@@ -136,7 +173,10 @@ pub(crate) fn header(src: &[u8]) -> Result<Header, String> {
 pub(crate) fn decompress(src: &[u8]) -> Result<Vec<u8>, String> {
     let h = header(src)?;
     if h.flags & FLAG_MEMCPYED != 0 {
-        return src.get(HEADER..HEADER + h.nbytes).map(<[u8]>::to_vec).ok_or_else(|| "truncated memcpy'd frame".to_string());
+        return src
+            .get(HEADER..HEADER + h.nbytes)
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| "truncated memcpy'd frame".to_string());
     }
     if h.nbytes == 0 {
         return Ok(Vec::new());
@@ -156,10 +196,20 @@ pub(crate) fn decompress(src: &[u8]) -> Result<Vec<u8>, String> {
         let dest = &mut out[j * h.blocksize..j * h.blocksize + bsize];
         let doshuffle = h.flags & FLAG_SHUFFLE != 0 && h.typesize > 1;
         let dobitshuffle = h.flags & FLAG_BITSHUFFLE != 0 && bsize >= h.typesize;
-        let stage: &mut [u8] = if doshuffle || dobitshuffle { &mut tmp[..bsize] } else { &mut *dest };
-        let nsplits = if h.flags & FLAG_DONT_SPLIT == 0 && !last { h.typesize } else { 1 };
+        let stage: &mut [u8] = if doshuffle || dobitshuffle {
+            &mut tmp[..bsize]
+        } else {
+            &mut *dest
+        };
+        let nsplits = if h.flags & FLAG_DONT_SPLIT == 0 && !last {
+            h.typesize
+        } else {
+            1
+        };
         if bsize % nsplits != 0 {
-            return Err(format!("block {j}: {bsize} bytes do not split into {nsplits} streams"));
+            return Err(format!(
+                "block {j}: {bsize} bytes do not split into {nsplits} streams"
+            ));
         }
         let neblock = bsize / nsplits;
         let mut ip = start;
@@ -168,18 +218,25 @@ pub(crate) fn decompress(src: &[u8]) -> Result<Vec<u8>, String> {
             ip += 4;
             let part = &mut stage[s * neblock..(s + 1) * neblock];
             if cbytes < 0 {
-                return Err(format!("block {j}: negative stream size (Blosc2 run-length stream)"));
+                return Err(format!(
+                    "block {j}: negative stream size (Blosc2 run-length stream)"
+                ));
             }
             let cbytes = cbytes as usize;
-            let input = src.get(ip..ip + cbytes).ok_or_else(|| format!("block {j}: stream runs past the buffer"))?;
+            let input = src
+                .get(ip..ip + cbytes)
+                .ok_or_else(|| format!("block {j}: stream runs past the buffer"))?;
             ip += cbytes;
             if cbytes == neblock {
                 part.copy_from_slice(input);
                 continue;
             }
-            let n = inner_decompress(compcode, input, part).map_err(|e| format!("block {j}: {e}"))?;
+            let n =
+                inner_decompress(compcode, input, part).map_err(|e| format!("block {j}: {e}"))?;
             if n != neblock {
-                return Err(format!("block {j}: stream decoded to {n} bytes, expected {neblock}"));
+                return Err(format!(
+                    "block {j}: stream decoded to {n} bytes, expected {neblock}"
+                ));
             }
         }
         if doshuffle {
@@ -200,7 +257,9 @@ fn inner_decompress(compcode: u8, input: &[u8], out: &mut [u8]) -> Result<usize,
             if n > out.len() {
                 return Err(format!("snappy: {n} bytes do not fit {}", out.len()));
             }
-            snap::raw::Decoder::new().decompress(input, out).map_err(|e| format!("snappy: {e}"))
+            snap::raw::Decoder::new()
+                .decompress(input, out)
+                .map_err(|e| format!("snappy: {e}"))
         }
         3 => {
             let v = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(input, out.len())
@@ -210,7 +269,8 @@ fn inner_decompress(compcode: u8, input: &[u8], out: &mut [u8]) -> Result<usize,
         }
         4 => {
             use std::io::Read;
-            let mut d = ruzstd::decoding::StreamingDecoder::new(input).map_err(|e| format!("zstd: {e}"))?;
+            let mut d =
+                ruzstd::decoding::StreamingDecoder::new(input).map_err(|e| format!("zstd: {e}"))?;
             let mut n = 0;
             while n < out.len() {
                 match d.read(&mut out[n..]).map_err(|e| format!("zstd: {e}"))? {
@@ -241,7 +301,9 @@ fn blosclz_decompress(input: &[u8], out: &mut [u8]) -> Result<usize, String> {
             let mut ofs = (ctrl & 31) << 8;
             if len == 6 {
                 loop {
-                    let Some(&code) = input.get(ip) else { return err("truncated match length") };
+                    let Some(&code) = input.get(ip) else {
+                        return err("truncated match length");
+                    };
                     ip += 1;
                     len += code as usize;
                     if code != 255 {
@@ -249,13 +311,17 @@ fn blosclz_decompress(input: &[u8], out: &mut [u8]) -> Result<usize, String> {
                     }
                 }
             }
-            let Some(&code) = input.get(ip) else { return err("truncated match offset") };
+            let Some(&code) = input.get(ip) else {
+                return err("truncated match offset");
+            };
             ip += 1;
             len += 3;
             // Distance back from `op` to the first byte to copy.
             let mut dist = ofs + code as usize + 1;
             if code == 255 && ofs == 31 << 8 {
-                let (Some(&hi), Some(&lo)) = (input.get(ip), input.get(ip + 1)) else { return err("truncated far offset") };
+                let (Some(&hi), Some(&lo)) = (input.get(ip), input.get(ip + 1)) else {
+                    return err("truncated far offset");
+                };
                 ip += 2;
                 ofs = ((hi as usize) << 8) + lo as usize;
                 dist = ofs + MAX_DISTANCE + 1;
@@ -377,7 +443,11 @@ mod tests {
 
     #[test]
     fn rejects_blosc2_and_garbage() {
-        assert!(decompress(&[4, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0]).unwrap_err().contains("Blosc2"));
+        assert!(
+            decompress(&[4, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0])
+                .unwrap_err()
+                .contains("Blosc2")
+        );
         assert!(decompress(&[2, 1, 0]).is_err());
     }
 }

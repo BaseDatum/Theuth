@@ -86,11 +86,33 @@ pub async fn delegate_as_holder(
     let key = mesh::share::ensure_share_key(&*vault()?).await?;
     let live = mesh::share::may_delegate(&engine.to_string());
     let now = platform::time::now_ms();
-    key.with_secret(|sk| match key.with_pq_secret(|pq| {
-        crate::holder::issue_maybe_v2(sk, Some(pq), sig_v2, engine, edge, domain, edge_now_ms, now, live)
-    }) {
-        Some(res) => res,
-        None => crate::holder::issue_maybe_v2(sk, None, sig_v2, engine, edge, domain, edge_now_ms, now, live),
+    key.with_secret(|sk| {
+        match key.with_pq_secret(|pq| {
+            crate::holder::issue_maybe_v2(
+                sk,
+                Some(pq),
+                sig_v2,
+                engine,
+                edge,
+                domain,
+                edge_now_ms,
+                now,
+                live,
+            )
+        }) {
+            Some(res) => res,
+            None => crate::holder::issue_maybe_v2(
+                sk,
+                None,
+                sig_v2,
+                engine,
+                edge,
+                domain,
+                edge_now_ms,
+                now,
+                live,
+            ),
+        }
     })
 }
 
@@ -121,7 +143,12 @@ impl DelegationSource for MeshDelegation {
                 match crate::family::call(&h, "share_delegate", params).await {
                     Ok(signed) => Ok(signed),
                     // Mixed-version mesh: an older holder may reject the unknown `sig_v2` param.
-                    Err(e) if sig_v2 && e.to_string().to_ascii_lowercase().contains("invalid params") => {
+                    Err(e)
+                        if sig_v2
+                            && e.to_string()
+                                .to_ascii_lowercase()
+                                .contains("invalid params") =>
+                    {
                         crate::family::call(
                             &h,
                             "share_delegate",
@@ -150,7 +177,11 @@ const REPLICATE_WAIT: Duration = Duration::from_secs(120);
 pub struct FamilyNameKeys(pub VaultNameKeys);
 
 /// The holder side of `share_name_key_ensure`: the settled row (written here if missing).
-pub async fn name_key_as_holder(store: &VaultNameKeys, domain: &str, name: &str) -> anyhow::Result<NameKey> {
+pub async fn name_key_as_holder(
+    store: &VaultNameKeys,
+    domain: &str,
+    name: &str,
+) -> anyhow::Result<NameKey> {
     anyhow::ensure!(
         mesh::share::is_lease_holder().await,
         "only the mesh's lease holder creates name keys"
@@ -179,7 +210,8 @@ impl NameKeyStore for FamilyNameKeys {
                 loop {
                     vault.refresh().await?;
                     if let Some(k) = self.0.get(domain, name).await?
-                        && crate::holder::spki_hex(&crate::holder::row_spki(&k, name, domain)?) == spki
+                        && crate::holder::spki_hex(&crate::holder::row_spki(&k, name, domain)?)
+                            == spki
                     {
                         return Ok(k);
                     }
@@ -285,7 +317,10 @@ pub async fn rotate_name_key_as_holder(domain: &str, name: &str) -> anyhow::Resu
 /// The mesh id (public half of `mesh/share_key`) when the row exists on this machine.
 pub fn mesh_id() -> Option<String> {
     let v = vault().ok()?;
-    mesh::share::share_key(&v).ok().flatten().map(|k| k.mesh_id().to_string())
+    mesh::share::share_key(&v)
+        .ok()
+        .flatten()
+        .map(|k| k.mesh_id().to_string())
 }
 
 /// Every seam filled with the engine's adapters.

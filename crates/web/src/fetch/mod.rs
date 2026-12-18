@@ -452,7 +452,11 @@ impl Fetcher {
     /// When the underlying HTTP clients cannot be constructed.
     pub fn from_config(cfg: &crate::WebConfig) -> anyhow::Result<Self> {
         Self::new(&cfg.user_agent, cfg.max_fetch_bytes, cfg.max_redirects)?
-            .with_policy(cfg.impersonate, cfg.header_ladder, Some(&cfg.accept_language))
+            .with_policy(
+                cfg.impersonate,
+                cfg.header_ladder,
+                Some(&cfg.accept_language),
+            )
             .with_private_network(cfg.allow_private_network)
     }
 
@@ -747,12 +751,10 @@ impl Fetcher {
             tokio::time::sleep(delay).await;
             *attempts += 1;
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let attempt = match tokio::time::timeout(
-                remaining,
-                self.attempt(http, start.clone(), session),
-            )
-            .await
-            {
+            let attempt =
+                match tokio::time::timeout(remaining, self.attempt(http, start.clone(), session))
+                    .await
+                {
                     Ok(a) => a,
                     Err(_) => Attempt::Transient(FetchError::Failed(format!(
                         "fetch budget of {:.1}s exceeded",
@@ -1204,7 +1206,8 @@ impl Fetcher {
                 }
                 let is_perm = matches!(
                     status,
-                    reqwest::StatusCode::MOVED_PERMANENTLY | reqwest::StatusCode::PERMANENT_REDIRECT
+                    reqwest::StatusCode::MOVED_PERMANENTLY
+                        | reqwest::StatusCode::PERMANENT_REDIRECT
                 );
                 all_permanent &= is_perm;
                 let location = response
@@ -1595,14 +1598,8 @@ fn ct_doc_hint(ct: Option<&str>) -> Option<&'static str> {
 }
 
 fn normalize_ct(ct: Option<&str>) -> Option<String> {
-    ct.map(|s| {
-        s.split(';')
-            .next()
-            .unwrap_or(s)
-            .trim()
-            .to_ascii_lowercase()
-    })
-    .filter(|s| !s.is_empty())
+    ct.map(|s| s.split(';').next().unwrap_or(s).trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
 }
 
 fn suppresses_url_doc_hint(ct: &str) -> bool {

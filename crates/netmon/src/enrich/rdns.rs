@@ -58,7 +58,10 @@ fn scope_v4(v4: Ipv4Addr) -> AddrScope {
         ([224, 0, 0, 0], 4, Multicast), // multicast
         ([240, 0, 0, 0], 4, Bogon),     // reserved
     ];
-    TABLE.iter().find(|(net, len, _)| in4(ip, *net, *len)).map_or(Public, |t| t.2)
+    TABLE
+        .iter()
+        .find(|(net, len, _)| in4(ip, *net, *len))
+        .map_or(Public, |t| t.2)
 }
 
 fn in6(ip: u128, net: [u16; 8], len: u32) -> bool {
@@ -66,7 +69,11 @@ fn in6(ip: u128, net: [u16; 8], len: u32) -> bool {
     for s in net {
         n = (n << 16) | u128::from(s);
     }
-    let mask = if len == 0 { 0 } else { u128::MAX << (128 - len) };
+    let mask = if len == 0 {
+        0
+    } else {
+        u128::MAX << (128 - len)
+    };
     ip & mask == n & mask
 }
 
@@ -94,12 +101,18 @@ fn scope_v6(v6: Ipv6Addr) -> AddrScope {
         ([0xff00, 0, 0, 0, 0, 0, 0, 0], 8, Multicast),
     ];
     // Anything else (unallocated space, deprecated site-local fec0::/10) is not routable.
-    TABLE.iter().find(|(net, len, _)| in6(ip, *net, *len)).map_or(Bogon, |t| t.2)
+    TABLE
+        .iter()
+        .find(|(net, len, _)| in6(ip, *net, *len))
+        .map_or(Bogon, |t| t.2)
 }
 
 /// Whether a PTR lookup for `ip` makes sense (public, private or link-local unicast).
 pub fn wants_ptr(ip: IpAddr) -> bool {
-    matches!(scope(ip), AddrScope::Public | AddrScope::Private | AddrScope::LinkLocal)
+    matches!(
+        scope(ip),
+        AddrScope::Public | AddrScope::Private | AddrScope::LinkLocal
+    )
 }
 
 /// Forward A/AAAA resolution of `name` through the OS resolver, waiting at most `deadline`. Addresses come
@@ -110,11 +123,15 @@ pub fn forward(name: &str, deadline: Duration) -> Result<Vec<IpAddr>, String> {
     std::thread::Builder::new()
         .name("netmon-resolve".into())
         .spawn(move || {
-            let r = dns_lookup::lookup_host(&owned).map(|it| it.collect::<Vec<_>>()).map_err(|e| e.to_string());
+            let r = dns_lookup::lookup_host(&owned)
+                .map(|it| it.collect::<Vec<_>>())
+                .map_err(|e| e.to_string());
             let _ = tx.send(r);
         })
         .map_err(|e| e.to_string())?;
-    let ips = rx.recv_timeout(deadline).map_err(|_| format!("resolver did not answer within {deadline:?}"))??;
+    let ips = rx
+        .recv_timeout(deadline)
+        .map_err(|_| format!("resolver did not answer within {deadline:?}"))??;
     let mut seen = HashSet::new();
     Ok(ips.into_iter().filter(|ip| seen.insert(*ip)).collect())
 }
@@ -147,13 +164,19 @@ impl std::fmt::Debug for Rdns {
 
 impl Default for Rdns {
     fn default() -> Self {
-        Self::with_resolver(|ip| dns_lookup::lookup_addr(&ip).ok().filter(|n| n.parse::<IpAddr>().is_err()))
+        Self::with_resolver(|ip| {
+            dns_lookup::lookup_addr(&ip)
+                .ok()
+                .filter(|n| n.parse::<IpAddr>().is_err())
+        })
     }
 }
 
 impl Rdns {
     /// A cache over `resolver` (the OS resolver in [`Rdns::default`]; tests inject one).
-    pub fn with_resolver(resolver: impl Fn(IpAddr) -> Option<String> + Send + Sync + 'static) -> Self {
+    pub fn with_resolver(
+        resolver: impl Fn(IpAddr) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 cache: Mutex::new(HashMap::new()),
@@ -172,18 +195,26 @@ impl Rdns {
                 let rx: Arc<Mutex<Receiver<IpAddr>>> = rx.clone();
                 // The pool holds only a weak handle: dropping the last `Rdns` ends the workers.
                 let weak = Arc::downgrade(&self.inner);
-                let _ = std::thread::Builder::new().name(format!("netmon-rdns-{i}")).spawn(move || {
-                    loop {
-                        let next = rx.lock().map(|r| r.recv());
-                        let Ok(Ok(ip)) = next else { return };
-                        let Some(inner) = weak.upgrade() else { return };
-                        let name = (inner.resolver)(ip);
-                        if let Ok(mut c) = inner.cache.lock() {
-                            c.insert(ip, Entry::Done { name, at: Instant::now() });
+                let _ = std::thread::Builder::new()
+                    .name(format!("netmon-rdns-{i}"))
+                    .spawn(move || {
+                        loop {
+                            let next = rx.lock().map(|r| r.recv());
+                            let Ok(Ok(ip)) = next else { return };
+                            let Some(inner) = weak.upgrade() else { return };
+                            let name = (inner.resolver)(ip);
+                            if let Ok(mut c) = inner.cache.lock() {
+                                c.insert(
+                                    ip,
+                                    Entry::Done {
+                                        name,
+                                        at: Instant::now(),
+                                    },
+                                );
+                            }
+                            inner.done.notify_all();
                         }
-                        inner.done.notify_all();
-                    }
-                });
+                    });
             }
             Mutex::new(tx)
         })
@@ -204,7 +235,9 @@ impl Rdns {
             return;
         }
         {
-            let Ok(mut c) = self.inner.cache.lock() else { return };
+            let Ok(mut c) = self.inner.cache.lock() else {
+                return;
+            };
             match c.get(&ip) {
                 Some(Entry::Pending) => return,
                 Some(Entry::Done { name, at }) if fresh(name, *at) => return,
@@ -233,9 +266,13 @@ impl Rdns {
             self.request(*ip);
         }
         let until = Instant::now() + deadline;
-        let Ok(mut c) = self.inner.cache.lock() else { return vec![None; ips.len()] };
+        let Ok(mut c) = self.inner.cache.lock() else {
+            return vec![None; ips.len()];
+        };
         loop {
-            let pending = ips.iter().any(|ip| matches!(c.get(ip), Some(Entry::Pending)));
+            let pending = ips
+                .iter()
+                .any(|ip| matches!(c.get(ip), Some(Entry::Pending)));
             let now = Instant::now();
             if !pending || now >= until {
                 break;
@@ -255,7 +292,12 @@ impl Rdns {
 }
 
 fn fresh(name: &Option<String>, at: Instant) -> bool {
-    at.elapsed() < if name.is_some() { POSITIVE_TTL } else { NEGATIVE_TTL }
+    at.elapsed()
+        < if name.is_some() {
+            POSITIVE_TTL
+        } else {
+            NEGATIVE_TTL
+        }
 }
 
 #[cfg(test)]
@@ -323,16 +365,29 @@ mod tests {
             c.fetch_add(1, Ordering::SeqCst);
             (ip == "1.1.1.1".parse::<IpAddr>().unwrap()).then(|| "one.one.one.one".to_owned())
         });
-        let ips: Vec<IpAddr> =
-            ["1.1.1.1", "9.9.9.9", "127.0.0.1", "224.0.0.1"].iter().map(|s| s.parse().unwrap()).collect();
+        let ips: Vec<IpAddr> = ["1.1.1.1", "9.9.9.9", "127.0.0.1", "224.0.0.1"]
+            .iter()
+            .map(|s| s.parse().unwrap())
+            .collect();
         let got = r.resolve(&ips, Duration::from_secs(5));
-        assert_eq!(got, vec![Some("one.one.one.one".to_owned()), None, None, None]);
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "loopback and multicast are never asked");
+        assert_eq!(
+            got,
+            vec![Some("one.one.one.one".to_owned()), None, None, None]
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "loopback and multicast are never asked"
+        );
         assert_eq!(r.cached(ips[0]), Some(Some("one.one.one.one".to_owned())));
         assert_eq!(r.cached(ips[1]), Some(None), "no PTR is cached too");
         let again = r.resolve(&ips[..2], Duration::from_secs(5));
         assert_eq!(again[0].as_deref(), Some("one.one.one.one"));
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "second resolve is served from the cache");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "second resolve is served from the cache"
+        );
     }
 
     #[test]

@@ -164,7 +164,11 @@ pub fn format_caption(
     count: Option<usize>,
     bytes: u64,
 ) -> String {
-    let raw_label = if !title.trim().is_empty() { title } else { name };
+    let raw_label = if !title.trim().is_empty() {
+        title
+    } else {
+        name
+    };
     let label = collapse_one_line(raw_label);
     let label = if label.is_empty() {
         match kind {
@@ -220,10 +224,7 @@ pub fn model_part_count(bytes: &[u8], ext: &str) -> Option<usize> {
 fn gltf_json_part_count(json_bytes: &[u8]) -> Option<usize> {
     let v: serde_json::Value = serde_json::from_slice(json_bytes).ok()?;
     if let Some(nodes) = v.get("nodes").and_then(serde_json::Value::as_array) {
-        let mesh_nodes = nodes
-            .iter()
-            .filter(|n| n.get("mesh").is_some())
-            .count();
+        let mesh_nodes = nodes.iter().filter(|n| n.get("mesh").is_some()).count();
         if mesh_nodes > 0 {
             return Some(mesh_nodes);
         }
@@ -387,9 +388,11 @@ pub async fn prepare_artifact_picture(
             })?;
             let kind = a.kind;
             let render_size = target.pixel_width();
-            tokio::task::spawn_blocking(move || render_missing_preview(kind, &blob, &ext, render_size))
-                .await
-                .map_err(|e| format!("preview render task failed: {e}"))??
+            tokio::task::spawn_blocking(move || {
+                render_missing_preview(kind, &blob, &ext, render_size)
+            })
+            .await
+            .map_err(|e| format!("preview render task failed: {e}"))??
         }
     };
 
@@ -435,10 +438,8 @@ fn render_missing_preview(
     size: u32,
 ) -> Result<Vec<u8>, String> {
     match kind {
-        artifact::Kind::Model => {
-            theuth_3d::render::cpu::render_model_bytes_png(blob, ext, size)
-                .map_err(|e| format!("CPU model preview render failed: {e}"))
-        }
+        artifact::Kind::Model => theuth_3d::render::cpu::render_model_bytes_png(blob, ext, size)
+            .map_err(|e| format!("CPU model preview render failed: {e}")),
         artifact::Kind::Scene => {
             let scene = theuth_3d::spec::parse_artifact(blob)
                 .map_err(|e| format!("invalid .scene3d spec: {e}"))?;
@@ -481,7 +482,9 @@ mod tests {
         let mut img = RgbaImage::new(w, h);
         let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
         for px in img.pixels_mut() {
-            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
             let r = (state >> 56) as u8;
             let g = (state >> 48) as u8;
             let b = (state >> 40) as u8;
@@ -712,7 +715,11 @@ mod tests {
         assert!(png_dimensions(&pic.bytes).is_some());
         assert!(pic.width <= PictureTarget::SIGNAL.pixel_width());
         assert!(pic.bytes.len() <= MAX_PNG_BYTES);
-        assert!(pic.caption.starts_with("Residuals · 2 layers · "), "{}", pic.caption);
+        assert!(
+            pic.caption.starts_with("Residuals · 2 layers · "),
+            "{}",
+            pic.caption
+        );
     }
 
     #[tokio::test]
@@ -748,6 +755,10 @@ mod tests {
         assert!(png_dimensions(&pic.bytes).is_some());
         assert!(pic.width <= PictureTarget::TELEGRAM.pixel_width());
         assert!(pic.bytes.len() <= MAX_PNG_BYTES);
-        assert!(pic.caption.starts_with("Tetra · 1 part · "), "{}", pic.caption);
+        assert!(
+            pic.caption.starts_with("Tetra · 1 part · "),
+            "{}",
+            pic.caption
+        );
     }
 }

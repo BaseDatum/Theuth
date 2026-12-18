@@ -173,7 +173,10 @@ pub fn jwt_aud(token: &str) -> Option<String> {
         .decode(payload.trim_end_matches('='))
         .ok()?;
     let claims: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    claims.get("aud").and_then(|a| a.as_str()).map(str::to_owned)
+    claims
+        .get("aud")
+        .and_then(|a| a.as_str())
+        .map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -192,7 +195,8 @@ mod tests {
 
     #[test]
     fn reads_exp_and_aud_without_verifying() {
-        let t = jwt(&serde_json::json!({"exp": 1_800_000_000, "aud": "https://graph.microsoft.com"}));
+        let t =
+            jwt(&serde_json::json!({"exp": 1_800_000_000, "aud": "https://graph.microsoft.com"}));
         assert_eq!(jwt_exp(&t), Some(1_800_000_000));
         assert_eq!(jwt_aud(&t).as_deref(), Some("https://graph.microsoft.com"));
         assert_eq!(jwt_exp("opaque-token"), None);

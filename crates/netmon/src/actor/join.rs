@@ -22,7 +22,12 @@ pub struct DnsMap {
 impl DnsMap {
     /// Learn the answers of `ev` (addresses among `answers`; CNAME targets are ignored).
     pub fn learn(&mut self, ev: &DnsEvent) {
-        let Some(name) = ev.name.as_deref().map(|n| n.trim_end_matches('.')).filter(|n| !n.is_empty()) else {
+        let Some(name) = ev
+            .name
+            .as_deref()
+            .map(|n| n.trim_end_matches('.'))
+            .filter(|n| !n.is_empty())
+        else {
             return;
         };
         for a in &ev.answers {
@@ -112,7 +117,11 @@ fn scope_label(s: AddrScope) -> &'static str {
 /// Join `ep` with the DNS map and enrichment.
 pub fn join(ep: &Endpoint, dns: &DnsMap, enrich: &dyn Enrich) -> Joined {
     let e = enrich.enrich(ep.ip);
-    let name = dns.name(&ep.ip).map(str::to_owned).or_else(|| e.domain.clone()).or_else(|| e.rdns.clone());
+    let name = dns
+        .name(&ep.ip)
+        .map(str::to_owned)
+        .or_else(|| e.domain.clone())
+        .or_else(|| e.rdns.clone());
     let ip = ep.ip.to_string();
     let public = e.scope == AddrScope::Public;
     let country = match (&e.country, public) {
@@ -130,11 +139,17 @@ pub fn join(ep: &Endpoint, dns: &DnsMap, enrich: &dyn Enrich) -> Joined {
     };
     Joined {
         host: name.clone().unwrap_or_else(|| ip.clone()),
-        domain: name.as_deref().map(registrable).unwrap_or_else(|| ip.clone()),
+        domain: name
+            .as_deref()
+            .map(registrable)
+            .unwrap_or_else(|| ip.clone()),
         ip,
         country,
         asn,
-        service: e.service.clone().unwrap_or_else(|| service(ep.proto, ep.port)),
+        service: e
+            .service
+            .clone()
+            .unwrap_or_else(|| service(ep.proto, ep.port)),
         name,
     }
 }
@@ -164,7 +179,12 @@ mod tests {
     struct Geo;
     impl Enrich for Geo {
         fn enrich(&self, ip: IpAddr) -> Enrichment {
-            Enrichment { country: Some("US".into()), asn: Some(13335), as_name: Some("CLOUDFLARENET".into()), ..Enrichment::bare(ip) }
+            Enrichment {
+                country: Some("US".into()),
+                asn: Some(13335),
+                as_name: Some("CLOUDFLARENET".into()),
+                ..Enrichment::bare(ip)
+            }
         }
         fn lookup_domain(&self, _: &str) -> Vec<ListHit> {
             Vec::new()
@@ -183,8 +203,16 @@ mod tests {
     #[test]
     fn endpoint_joins_dns_name_and_enrichment() {
         let mut m = DnsMap::default();
-        m.learn(&ev("Edge.Example.COM.", &["104.16.1.1", "cname.example.net"], 1));
-        let ep = Endpoint { ip: "104.16.1.1".parse().unwrap(), port: 443, proto: Proto::Tcp };
+        m.learn(&ev(
+            "Edge.Example.COM.",
+            &["104.16.1.1", "cname.example.net"],
+            1,
+        ));
+        let ep = Endpoint {
+            ip: "104.16.1.1".parse().unwrap(),
+            port: 443,
+            proto: Proto::Tcp,
+        };
         let j = join(&ep, &m, &Geo);
         assert_eq!(j.host, "edge.example.com");
         assert_eq!(j.domain, "example.com");
@@ -192,11 +220,25 @@ mod tests {
         assert_eq!(j.asn, "AS13335 CLOUDFLARENET");
         assert_eq!(j.service, "https");
         // Without a name, geo DB or a public address.
-        let ep = Endpoint { ip: "192.168.1.9".parse().unwrap(), port: 65000, proto: Proto::Tcp };
+        let ep = Endpoint {
+            ip: "192.168.1.9".parse().unwrap(),
+            port: 65000,
+            proto: Proto::Tcp,
+        };
         let j = join(&ep, &m, &NullEnrich);
-        assert_eq!((j.host.as_str(), j.domain.as_str()), ("192.168.1.9", "192.168.1.9"));
-        assert_eq!((j.country.as_str(), j.asn.as_str(), j.service.as_str()), ("private", "private", "tcp/65000"));
-        let ep = Endpoint { ip: "9.9.9.9".parse().unwrap(), port: 53, proto: Proto::Udp };
+        assert_eq!(
+            (j.host.as_str(), j.domain.as_str()),
+            ("192.168.1.9", "192.168.1.9")
+        );
+        assert_eq!(
+            (j.country.as_str(), j.asn.as_str(), j.service.as_str()),
+            ("private", "private", "tcp/65000")
+        );
+        let ep = Endpoint {
+            ip: "9.9.9.9".parse().unwrap(),
+            port: 53,
+            proto: Proto::Udp,
+        };
         assert_eq!(join(&ep, &m, &NullEnrich).country, "unknown");
     }
 

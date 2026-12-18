@@ -260,8 +260,10 @@ pub fn lint_svg(
         });
     }
 
-    let effective_vb = view_box.unwrap_or([0.0, 0.0, intrinsic_size[0] as f64, intrinsic_size[1] as f64]);
-    let inferred_icon = icon || (effective_vb[2].max(effective_vb[3]) <= 64.0 && expect_current_color);
+    let effective_vb =
+        view_box.unwrap_or([0.0, 0.0, intrinsic_size[0] as f64, intrinsic_size[1] as f64]);
+    let inferred_icon =
+        icon || (effective_vb[2].max(effective_vb[3]) <= 64.0 && expect_current_color);
     if inferred_icon {
         let ratio = (effective_vb[2] / effective_vb[3].max(1e-6) - 1.0).abs();
         if ratio > 0.01 {
@@ -407,9 +409,8 @@ fn render_contact_sheet(tree: &resvg::usvg::Tree, sizes: &[u32]) -> anyhow::Resu
 
     // Each column is at least 36px wide so 16/24px icons have clear visual breathing room.
     let col_widths: Vec<u32> = sizes.iter().map(|&s| (s + 16).max(40)).collect();
-    let total_w = pad * 2
-        + col_widths.iter().sum::<u32>()
-        + gap * (sizes.len().saturating_sub(1) as u32);
+    let total_w =
+        pad * 2 + col_widths.iter().sum::<u32>() + gap * (sizes.len().saturating_sub(1) as u32);
     let total_h = pad * 2 + cell_h * 3 + gap * 2;
 
     let mut sheet = ImageBuffer::from_pixel(total_w, total_h, Rgba([244, 245, 247, 255]));
@@ -478,9 +479,15 @@ fn render_contact_sheet(tree: &resvg::usvg::Tree, sizes: &[u32]) -> anyhow::Resu
 fn alpha_over(dst: Rgba<u8>, src: Rgba<u8>) -> Rgba<u8> {
     let sa = src[3] as f32 / 255.0;
     let inv = 1.0 - sa;
-    let r = (src[0] as f32 * sa + dst[0] as f32 * inv).round().clamp(0.0, 255.0) as u8;
-    let g = (src[1] as f32 * sa + dst[1] as f32 * inv).round().clamp(0.0, 255.0) as u8;
-    let b = (src[2] as f32 * sa + dst[2] as f32 * inv).round().clamp(0.0, 255.0) as u8;
+    let r = (src[0] as f32 * sa + dst[0] as f32 * inv)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let g = (src[1] as f32 * sa + dst[1] as f32 * inv)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let b = (src[2] as f32 * sa + dst[2] as f32 * inv)
+        .round()
+        .clamp(0.0, 255.0) as u8;
     Rgba([r, g, b, 255])
 }
 
@@ -535,12 +542,14 @@ fn compare_tree_to_reference(
     let ref_luma = image::DynamicImage::ImageRgb8(ref_rgb.clone()).to_luma8();
     let cand_luma = image::DynamicImage::ImageRgb8(cand_rgb.clone()).to_luma8();
 
-    let ssim = image_compare::gray_similarity_structure(&Algorithm::MSSIMSimple, &ref_luma, &cand_luma)
-        .map_err(|e| anyhow!("ssim compare failed: {e}"))?
-        .score;
-    let rms = image_compare::rgb_similarity_structure(&Algorithm::RootMeanSquared, &ref_rgb, &cand_rgb)
-        .map_err(|e| anyhow!("rms compare failed: {e}"))?
-        .score;
+    let ssim =
+        image_compare::gray_similarity_structure(&Algorithm::MSSIMSimple, &ref_luma, &cand_luma)
+            .map_err(|e| anyhow!("ssim compare failed: {e}"))?
+            .score;
+    let rms =
+        image_compare::rgb_similarity_structure(&Algorithm::RootMeanSquared, &ref_rgb, &cand_rgb)
+            .map_err(|e| anyhow!("rms compare failed: {e}"))?
+            .score;
     let hybrid = image_compare::rgb_hybrid_compare(&ref_rgb, &cand_rgb)
         .map_err(|e| anyhow!("rgb hybrid compare failed: {e}"))?
         .score;

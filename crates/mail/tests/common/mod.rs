@@ -79,7 +79,9 @@ pub fn seed(store: &mut Store) {
         "htmlBody": [{"partId": "1", "blobId": "b-h2", "size": 40, "type": "text/html"}],
         "attachments": []
     }));
-    store.blobs.insert("b-att1".into(), ("text/csv".into(), b"a,b\n1".to_vec()));
+    store
+        .blobs
+        .insert("b-att1".into(), ("text/csv".into(), b"a,b\n1".to_vec()));
     store.state = 10;
 }
 
@@ -122,7 +124,10 @@ fn matches(e: &Value, f: &Value) -> bool {
         }
     }
     if let Some(t) = f.get("from").and_then(Value::as_str)
-        && !e["from"].to_string().to_lowercase().contains(&t.to_lowercase())
+        && !e["from"]
+            .to_string()
+            .to_lowercase()
+            .contains(&t.to_lowercase())
     {
         return false;
     }
@@ -163,11 +168,19 @@ impl Respond for Fake {
             let args = &call[1];
             let cid = call[2].as_str().unwrap();
             let resp = match name {
-                "Mailbox/get" => ok(name, json!({"accountId": ACCOUNT, "state": "mbs", "list": mailboxes(), "notFound": []}), cid),
-                "Identity/get" => ok(name, json!({"accountId": ACCOUNT, "state": "ids", "list": [
+                "Mailbox/get" => ok(
+                    name,
+                    json!({"accountId": ACCOUNT, "state": "mbs", "list": mailboxes(), "notFound": []}),
+                    cid,
+                ),
+                "Identity/get" => ok(
+                    name,
+                    json!({"accountId": ACCOUNT, "state": "ids", "list": [
                     {"id": "id-other", "name": "", "email": "other@example.org"},
                     {"id": "id-me", "name": "Me", "email": "me@example.org"}
-                ], "notFound": []}), cid),
+                ], "notFound": []}),
+                    cid,
+                ),
                 "Email/query" => {
                     let filter = args.get("filter").cloned().unwrap_or(Value::Null);
                     let mut hits: Vec<&Value> = st
@@ -178,7 +191,12 @@ impl Respond for Fake {
                     hits.sort_by(|a, b| b["receivedAt"].as_str().cmp(&a["receivedAt"].as_str()));
                     let pos = args["position"].as_u64().unwrap_or(0) as usize;
                     let limit = args["limit"].as_u64().unwrap_or(100) as usize;
-                    let ids: Vec<Value> = hits.iter().skip(pos).take(limit).map(|e| e["id"].clone()).collect();
+                    let ids: Vec<Value> = hits
+                        .iter()
+                        .skip(pos)
+                        .take(limit)
+                        .map(|e| e["id"].clone())
+                        .collect();
                     let r = json!({"accountId": ACCOUNT, "queryState": "q", "canCalculateChanges": false,
                         "position": pos, "ids": ids, "total": hits.len()});
                     results.insert(cid.to_owned(), r.clone());
@@ -195,7 +213,10 @@ impl Respond for Fake {
                     } else if let Some(a) = args["ids"].as_array() {
                         a.iter().map(|v| v.as_str().unwrap().to_owned()).collect()
                     } else {
-                        st.emails.iter().map(|e| e["id"].as_str().unwrap().to_owned()).collect()
+                        st.emails
+                            .iter()
+                            .map(|e| e["id"].as_str().unwrap().to_owned())
+                            .collect()
                     };
                     let mut list = Vec::new();
                     let mut nf = Vec::new();
@@ -205,7 +226,11 @@ impl Respond for Fake {
                             None => nf.push(id),
                         }
                     }
-                    ok(name, json!({"accountId": ACCOUNT, "state": st.state.to_string(), "list": list, "notFound": nf}), cid)
+                    ok(
+                        name,
+                        json!({"accountId": ACCOUNT, "state": st.state.to_string(), "list": list, "notFound": nf}),
+                        cid,
+                    )
                 }
                 "Email/set" => {
                     let mut created = serde_json::Map::new();
@@ -223,7 +248,11 @@ impl Respond for Fake {
                             e["receivedAt"] = json!("2026-12-17T12:00:00Z");
                             e["messageId"] = json!([format!("{id}@example.org")]);
                             e["preview"] = json!("");
-                            e["hasAttachment"] = json!(v.get("attachments").and_then(Value::as_array).is_some_and(|a| !a.is_empty()));
+                            e["hasAttachment"] = json!(
+                                v.get("attachments")
+                                    .and_then(Value::as_array)
+                                    .is_some_and(|a| !a.is_empty())
+                            );
                             st.emails.push(e);
                             st.bump(&id, true);
                             created_ids.insert(k.clone(), id.clone());
@@ -246,8 +275,12 @@ impl Respond for Fake {
                             }
                         }
                     }
-                    ok(name, json!({"accountId": ACCOUNT, "oldState": "x", "newState": st.state.to_string(),
-                        "created": created, "notCreated": not_created, "updated": updated, "notUpdated": not_updated}), cid)
+                    ok(
+                        name,
+                        json!({"accountId": ACCOUNT, "oldState": "x", "newState": st.state.to_string(),
+                        "created": created, "notCreated": not_created, "updated": updated, "notUpdated": not_updated}),
+                        cid,
+                    )
                 }
                 "EmailSubmission/set" => {
                     let mut created = serde_json::Map::new();
@@ -272,7 +305,11 @@ impl Respond for Fake {
                             tail.push(id);
                         }
                     }
-                    out.push(ok(name, json!({"accountId": ACCOUNT, "newState": "s", "created": created}), cid));
+                    out.push(ok(
+                        name,
+                        json!({"accountId": ACCOUNT, "newState": "s", "created": created}),
+                        cid,
+                    ));
                     if !tail.is_empty() {
                         let mut upd = serde_json::Map::new();
                         for id in tail {
@@ -283,7 +320,11 @@ impl Respond for Fake {
                     continue;
                 }
                 "Email/changes" => {
-                    let since: u64 = args["sinceState"].as_str().unwrap().parse().unwrap_or(u64::MAX);
+                    let since: u64 = args["sinceState"]
+                        .as_str()
+                        .unwrap()
+                        .parse()
+                        .unwrap_or(u64::MAX);
                     if since == u64::MAX || since < 5 {
                         err("cannotCalculateChanges", cid)
                     } else {
@@ -298,15 +339,20 @@ impl Respond for Fake {
                                 }
                             }
                         }
-                        ok(name, json!({"accountId": ACCOUNT, "oldState": since.to_string(), "newState": st.state.to_string(),
-                            "hasMoreChanges": false, "created": created, "updated": updated, "destroyed": []}), cid)
+                        ok(
+                            name,
+                            json!({"accountId": ACCOUNT, "oldState": since.to_string(), "newState": st.state.to_string(),
+                            "hasMoreChanges": false, "created": created, "updated": updated, "destroyed": []}),
+                            cid,
+                        )
                     }
                 }
                 other => err(&format!("unknownMethod {other}"), cid),
             };
             out.push(resp);
         }
-        ResponseTemplate::new(200).set_body_json(json!({"methodResponses": out, "sessionState": "ss"}))
+        ResponseTemplate::new(200)
+            .set_body_json(json!({"methodResponses": out, "sessionState": "ss"}))
     }
 }
 
@@ -394,7 +440,9 @@ pub async fn start() -> Server {
                 .unwrap_or("")
                 .to_owned();
             st.blobs.insert(id.clone(), (ty.clone(), req.body.clone()));
-            ResponseTemplate::new(201).set_body_json(json!({"accountId": "acc1", "blobId": id, "type": ty, "size": req.body.len()}))
+            ResponseTemplate::new(201).set_body_json(
+                json!({"accountId": "acc1", "blobId": id, "type": ty, "size": req.body.len()}),
+            )
         })
         .mount(&server)
         .await;

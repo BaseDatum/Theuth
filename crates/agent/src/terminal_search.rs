@@ -4,8 +4,8 @@ use kameo::message::{Context, Message};
 use search::SearchPage;
 use serde::{Deserialize, Serialize};
 
-pub use crate::store::terminals::TerminalSearchHit;
 use crate::rpc_terminals::{TerminalStoreBackend, VisibilityScope, backend_for};
+pub use crate::store::terminals::TerminalSearchHit;
 use crate::supervisor::Agents;
 
 /// `ask` → `Result<SearchPage<TerminalSearchHit>, String>`: the Terminals group of unified search
@@ -72,9 +72,9 @@ impl Message<SearchTerminals> for Agents {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runtime::SessionId;
     use crate::rpc_terminals::test_support::{FakeTerminalStore, sample_record};
     use crate::rpc_terminals::{TerminalCommand, TerminalKind, TerminalRecordId};
+    use runtime::SessionId;
 
     const ID_PRIV_OWNER: &str = "01JXYZ00000000000000000011";
     const ID_SHARED_OWNER: &str = "01JXYZ00000000000000000012";
@@ -128,8 +128,20 @@ mod tests {
             output_preview: "test result: needle ok".to_owned(),
         };
 
-        store.insert(priv_owner, "secret needle in private owner shell", "", vec![], vec![]);
-        store.insert(shared_owner, "needle in shared owner shell", "", vec![], vec![]);
+        store.insert(
+            priv_owner,
+            "secret needle in private owner shell",
+            "",
+            vec![],
+            vec![],
+        );
+        store.insert(
+            shared_owner,
+            "needle in shared owner shell",
+            "",
+            vec![],
+            vec![],
+        );
         store.insert(agent_pty, "needle in agent pty", "", vec![cmd], vec![]);
 
         // Owner scope sees all 3 terminals.
@@ -137,7 +149,10 @@ mod tests {
             .await
             .unwrap();
         let owner_ids: Vec<&str> = owner_page.hits.iter().map(|h| h.id.as_str()).collect();
-        assert_eq!(owner_ids, vec![ID_AGENT_PTY, ID_SHARED_OWNER, ID_PRIV_OWNER]);
+        assert_eq!(
+            owner_ids,
+            vec![ID_AGENT_PTY, ID_SHARED_OWNER, ID_PRIV_OWNER]
+        );
         assert_eq!(owner_page.hits[0].command_seq, Some(2));
         assert_eq!(
             owner_page.hits[0].href,

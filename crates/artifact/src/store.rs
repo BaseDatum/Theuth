@@ -461,11 +461,17 @@ const FOREIGN_PREVIEW_EDGE: u32 = 4096;
 /// AVIF, PSD, textures, TIFF, BMP, EXR, ...; `None` for an svgz) and its source size: decoded under the codecs'
 /// limits (HDR tone-mapped, first frame), scaled to [`FOREIGN_PREVIEW_EDGE`] and halved until within
 /// [`MAX_PNG_BYTES`]; an svgz is gunzipped and rasterised. Blocking.
-fn foreign_preview(path: &Path, kind: Option<tools::images::Decodable>) -> Result<(Vec<u8>, (u32, u32)), String> {
+fn foreign_preview(
+    path: &Path,
+    kind: Option<tools::images::Decodable>,
+) -> Result<(Vec<u8>, (u32, u32)), String> {
     use imagecodecs::image::GenericImageView as _;
     let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     if len > FOREIGN_MAX_BYTES {
-        return Err(format!("{len} bytes is over the {} MB preview limit", FOREIGN_MAX_BYTES >> 20));
+        return Err(format!(
+            "{len} bytes is over the {} MB preview limit",
+            FOREIGN_MAX_BYTES >> 20
+        ));
     }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let Some(kind) = kind else {
@@ -473,10 +479,15 @@ fn foreign_preview(path: &Path, kind: Option<tools::images::Decodable>) -> Resul
         let r = svg::rasterize(&svg).map_err(|e| format!("{e:#}"))?;
         return Ok((r.png, (r.width, r.height)));
     };
-    let (mut img, dims) = tools::images::decode_image(&bytes, kind, Some(FOREIGN_PREVIEW_EDGE)).map_err(|e| format!("{e:#}"))?;
+    let (mut img, dims) = tools::images::decode_image(&bytes, kind, Some(FOREIGN_PREVIEW_EDGE))
+        .map_err(|e| format!("{e:#}"))?;
     let edge = FOREIGN_PREVIEW_EDGE;
     if img.width().max(img.height()) > edge {
-        img = img.resize(edge, edge, imagecodecs::image::imageops::FilterType::Triangle);
+        img = img.resize(
+            edge,
+            edge,
+            imagecodecs::image::imageops::FilterType::Triangle,
+        );
     }
     loop {
         let png = imagecodecs::to_png(&img)?;
@@ -484,7 +495,11 @@ fn foreign_preview(path: &Path, kind: Option<tools::images::Decodable>) -> Resul
             return Ok((png, dims));
         }
         let (w, h) = img.dimensions();
-        img = img.resize(w / 2, h / 2, imagecodecs::image::imageops::FilterType::Triangle);
+        img = img.resize(
+            w / 2,
+            h / 2,
+            imagecodecs::image::imageops::FilterType::Triangle,
+        );
     }
 }
 
@@ -1782,7 +1797,13 @@ impl State {
         }
         let text_kind = matches!(
             kind,
-            Kind::Html | Kind::Markdown | Kind::Text | Kind::Mermaid | Kind::Csv | Kind::Svg | Kind::Typst
+            Kind::Html
+                | Kind::Markdown
+                | Kind::Text
+                | Kind::Mermaid
+                | Kind::Csv
+                | Kind::Svg
+                | Kind::Typst
         ) || (kind == Kind::Pdf && content.is_some());
         // 150 §D1: a shown file refreshes the draft for its name once it is published,
         // unless the file shown is that draft.
@@ -1894,7 +1915,10 @@ impl State {
                         receipt.lines = Some(count_lines(&bytes));
                         let text = String::from_utf8(bytes.clone())
                             .map_err(|_| format!("{name}: not UTF-8 text"))?;
-                        let root = origin.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+                        let root = origin
+                            .as_deref()
+                            .and_then(Path::parent)
+                            .map(Path::to_path_buf);
                         let n = name.clone();
                         let shown = tokio::task::spawn_blocking(move || {
                             crate::rpc_typst::show_preview(&n, text, root)
@@ -2006,9 +2030,12 @@ impl State {
         // A picture no web view draws (HEIC, JPEG XL, TIFF, BMP, EXR, ...): the card shows its PNG preview.
         let mut foreign_dims = None;
         let ext = kind::ext(&name);
-        let foreign = tools::images::decodable(&sniff_head, ext.as_deref()).map(Some).or_else(|| {
-            (imagecodecs::detect(&sniff_head, ext.as_deref()) == Some(imagecodecs::Kind::Svgz)).then_some(None)
-        });
+        let foreign = tools::images::decodable(&sniff_head, ext.as_deref())
+            .map(Some)
+            .or_else(|| {
+                (imagecodecs::detect(&sniff_head, ext.as_deref()) == Some(imagecodecs::Kind::Svgz))
+                    .then_some(None)
+            });
         if kind == Kind::Image
             && preview_png.is_none()
             && let Some(fk) = foreign
@@ -2066,10 +2093,11 @@ impl State {
             let ext = kind::ext(&name).unwrap_or_default();
             let no_play = media::no_inline_playback(&ext);
             let probe_path = path.clone();
-            let probe =
-                tokio::task::spawn_blocking(move || media::probe_media_file(kind, &probe_path, &ext))
-                    .await
-                    .unwrap_or_default();
+            let probe = tokio::task::spawn_blocking(move || {
+                media::probe_media_file(kind, &probe_path, &ext)
+            })
+            .await
+            .unwrap_or_default();
 
             let (probe_w, probe_h) = match foreign_dims {
                 Some((w, h)) => (Some(w), Some(h)),
@@ -2193,7 +2221,9 @@ impl State {
 
             let items = if !extra_paths.is_empty() {
                 if kind != Kind::Image {
-                    return Err(format!("{name}: paths gallery is only supported for images").into());
+                    return Err(
+                        format!("{name}: paths gallery is only supported for images").into(),
+                    );
                 }
                 let mut gallery = vec![MediaGalleryItem {
                     path: path.clone(),
@@ -2579,7 +2609,10 @@ impl State {
 
     /// Publish an already-validated artifact with optional `<id>.<suffix>` source
     /// and `<id>.preview.png` sidecars sharing the blob stem (236 contract §6).
-    pub async fn commit_with_sidecars(&self, m: CommitWithSidecars) -> Result<Artifact, CommitError> {
+    pub async fn commit_with_sidecars(
+        &self,
+        m: CommitWithSidecars,
+    ) -> Result<Artifact, CommitError> {
         let name = m.name;
         let invalid = |e: String| CommitError::Other(format!("{name}: {e}"));
         if kind::ext(&name).is_none() {
@@ -4438,16 +4471,21 @@ mod tests {
         let sess = SessionId::new();
         let file = d.path().join("scan.tif");
         let mut tif = std::io::Cursor::new(Vec::new());
-        DynamicImage::ImageRgb8(RgbImage::from_fn(64, 48, |x, y| imagecodecs::image::Rgb([x as u8, y as u8, 9])))
-            .write_to(&mut tif, ImageFormat::Tiff)
-            .unwrap();
+        DynamicImage::ImageRgb8(RgbImage::from_fn(64, 48, |x, y| {
+            imagecodecs::image::Rgb([x as u8, y as u8, 9])
+        }))
+        .write_to(&mut tif, ImageFormat::Tiff)
+        .unwrap();
         std::fs::write(&file, tif.get_ref()).unwrap();
         let shown = s.show(sess, "c1".into(), by_path(file)).await.unwrap();
         assert_eq!(shown.artifact.kind, Kind::Image);
         assert_eq!(shown.artifact.mime, "image/tiff");
         assert_eq!(shown.receipt.dims, Some((64, 48)));
         let preview = shown.artifact.preview.clone().expect("preview png");
-        assert_eq!(imagecodecs::image::image_dimensions(&preview).unwrap(), (64, 48));
+        assert_eq!(
+            imagecodecs::image::image_dimensions(&preview).unwrap(),
+            (64, 48)
+        );
         let media = shown.artifact.media.clone().expect("media meta");
         assert_eq!(media.path, preview);
         assert_eq!(media.mime, "image/png");
@@ -5299,21 +5337,29 @@ mod tests {
         wav.extend_from_slice(b"data");
         wav.extend_from_slice(&data_bytes.to_le_bytes());
         for i in 0..frames {
-            let s = (((i as f32 / sr as f32) * 440.0 * std::f32::consts::TAU).sin() * 20000.0) as i16;
+            let s =
+                (((i as f32 / sr as f32) * 440.0 * std::f32::consts::TAU).sin() * 20000.0) as i16;
             wav.extend_from_slice(&s.to_le_bytes());
         }
         let wav_path = dir.path().join("voice.wav");
         tokio::fs::write(&wav_path, &wav).await.unwrap();
-        tokio::fs::write(dir.path().join("voice.en.vtt"), b"WEBVTT\n\n00:00.000 --> 00:00.500\nHi\n")
-            .await
-            .unwrap();
+        tokio::fs::write(
+            dir.path().join("voice.en.vtt"),
+            b"WEBVTT\n\n00:00.000 --> 00:00.500\nHi\n",
+        )
+        .await
+        .unwrap();
 
         let shown_audio = state
             .show(session, "call-audio-1".into(), by_path(wav_path))
             .await
             .unwrap();
         assert_eq!(shown_audio.artifact.kind, Kind::Audio);
-        let am = shown_audio.artifact.media.as_ref().expect("audio MediaMeta");
+        let am = shown_audio
+            .artifact
+            .media
+            .as_ref()
+            .expect("audio MediaMeta");
         assert_eq!(am.kind, "audio");
         assert_eq!(am.sample_rate, Some(16_000));
         assert_eq!(am.channels, Some(1));
@@ -5322,7 +5368,10 @@ mod tests {
         let peaks_json: crate::media::WaveformPeaks =
             serde_json::from_slice(&tokio::fs::read(&peaks_path).await.unwrap()).unwrap();
         assert!(!peaks_json.peaks.is_empty());
-        assert_eq!(peaks_json.per_second, crate::media::DEFAULT_PEAKS_PER_SECOND);
+        assert_eq!(
+            peaks_json.per_second,
+            crate::media::DEFAULT_PEAKS_PER_SECOND
+        );
         let caps = am.captions.as_ref().expect("sibling captions");
         assert_eq!(caps.len(), 1);
         assert_eq!(caps[0].lang, "en");
@@ -5358,8 +5407,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(shown_gal.artifact.kind, Kind::Image);
-        let gm = shown_gal.artifact.media.as_ref().expect("gallery MediaMeta");
-        assert!(gm.group.as_deref().is_some_and(|g| g.starts_with("gallery-")));
+        let gm = shown_gal
+            .artifact
+            .media
+            .as_ref()
+            .expect("gallery MediaMeta");
+        assert!(
+            gm.group
+                .as_deref()
+                .is_some_and(|g| g.starts_with("gallery-"))
+        );
         let items = gm.items.as_ref().expect("gallery items");
         assert_eq!(items.len(), 2);
         assert_eq!((items[0].width, items[0].height), (Some(640), Some(480)));
@@ -5380,7 +5437,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(shown_cmp.artifact.kind, Kind::Image);
-        let cm = shown_cmp.artifact.media.as_ref().expect("compare MediaMeta");
+        let cm = shown_cmp
+            .artifact
+            .media
+            .as_ref()
+            .expect("compare MediaMeta");
         assert!(cm.compare_to.as_ref().is_some_and(|p| p.is_file()));
 
         // Provenance sidecar (<blob>.provenance.json) written by Lane D survives sweep().
@@ -5577,7 +5638,8 @@ mod tests {
         seed_timed_artifacts(&state, session, &[1000, 2000, 2000, 2000, 3000, 3000, 4000]).await;
 
         let full = state.list(Some(session), false).await.unwrap();
-        let ids = |xs: &[Artifact]| -> Vec<String> { xs.iter().map(|a| a.call_id.clone()).collect() };
+        let ids =
+            |xs: &[Artifact]| -> Vec<String> { xs.iter().map(|a| a.call_id.clone()).collect() };
 
         // Cursor in the middle of the 3-way tie at created_at = 2000 (index 4 in DESC order).
         let mid_tie_cursor = full[4].cursor().expect("cursor");
@@ -5686,9 +5748,9 @@ mod tests {
         let session = SessionId::new();
         seed_timed_artifacts(&state, session, &[100, 200, 200, 300]).await;
 
-        let actor = crate::ArtifactActor::spawn(crate::ArtifactActor::new(Arc::new(
-            Stores::new(state.clone()),
-        )));
+        let actor = crate::ArtifactActor::spawn(crate::ArtifactActor::new(Arc::new(Stores::new(
+            state.clone(),
+        ))));
 
         // Omitted pagination parameters return all 4 rows, newest first.
         let all = actor
@@ -5755,7 +5817,11 @@ mod tests {
         let (s, d) = open().await;
         let sess = SessionId::new();
         let ok = s
-            .show(sess, "t1".into(), content("r.typ", "= One\n#pagebreak()\n= Two\n"))
+            .show(
+                sess,
+                "t1".into(),
+                content("r.typ", "= One\n#pagebreak()\n= Two\n"),
+            )
             .await
             .unwrap();
         assert_eq!(ok.artifact.kind, Kind::Typst);
@@ -5771,7 +5837,10 @@ mod tests {
         assert_eq!(bad.artifact.version, 2);
         assert_eq!(bad.artifact.pages, None);
         let text = kind::receipt(&bad.artifact, &bad.receipt);
-        assert!(text.contains("\nr.typ:2:2: error: unknown variable: nope"), "{text}");
+        assert!(
+            text.contains("\nr.typ:2:2: error: unknown variable: nope"),
+            "{text}"
+        );
 
         let fixed = s
             .show(

@@ -21,14 +21,16 @@ use anyhow::Context;
 use async_trait::async_trait;
 use parking_lot::{Mutex, RwLock};
 use runtime::SessionId;
-use tools::spawn_wrap::{GuardPathGrant, GuardProfile, RelayInfo, SpawnSpec, SpawnWrap, WrappedCommand};
+use tools::spawn_wrap::{
+    GuardPathGrant, GuardProfile, RelayInfo, SpawnSpec, SpawnWrap, WrappedCommand,
+};
 
-use crate::portable::parse_profile_fence;
 use crate::exec::ensure_guard_supported_for_fence;
 use crate::policy::{
     DirectAllow, GuardPolicy, POLICY_VERSION, collect_ca_bundle_paths, default_data_dir,
     default_guard_policies_dir, protected_paths,
 };
+use crate::portable::parse_profile_fence;
 use crate::proxy::{HostResolver, SessionProxy, SystemResolver, UpstreamProxy};
 use crate::relay::SessionRelays;
 use crate::rules::HostRuleSet;
@@ -247,10 +249,7 @@ impl GuardSpawnWrap {
 
         // Capture expansion variables (e.g. SSH_AUTH_SOCK, DBUS_SESSION_BUS_ADDRESS) for t guard-exec.
         let mut env_vars = capture_expansion_env(policy_env);
-        env_vars.insert(
-            "TMPDIR".to_string(),
-            tmp_dir.to_string_lossy().into_owned(),
-        );
+        env_vars.insert("TMPDIR".to_string(), tmp_dir.to_string_lossy().into_owned());
 
         // B9: keep real HOME string (never rewrite HOME to a temp/config dir).
         let real_home = policy_env
@@ -326,10 +325,7 @@ impl GuardSpawnWrap {
         for (k, v) in relay_env {
             env.insert(k, v);
         }
-        env.insert(
-            "TMPDIR".to_string(),
-            tmp_dir.to_string_lossy().into_owned(),
-        );
+        env.insert("TMPDIR".to_string(), tmp_dir.to_string_lossy().into_owned());
         // B9: disable shell history writes under guarded sessions while preserving real HOME.
         env.insert("HISTFILE".to_string(), "/dev/null".to_string());
         if let Some(home) = real_home {
@@ -426,9 +422,7 @@ impl SpawnWrap for GuardSpawnWrap {
         let needs_proxy = fence >= Fence::Standard;
         let upstream = if needs_proxy {
             UpstreamProxy::from_config_or_env(profile.upstream_proxy.as_deref(), self_port)
-                .with_context(|| {
-                    format!("parse upstream_proxy for session {}", profile.session)
-                })?
+                .with_context(|| format!("parse upstream_proxy for session {}", profile.session))?
         } else {
             None
         };
@@ -567,10 +561,14 @@ impl SpawnWrap for GuardSpawnWrap {
             .sessions
             .read()
             .get(&session)
-            .map(|g| (g.profile.read().clone(), *g.fence.read(), g.relays.env_vars()))
-            .ok_or_else(|| {
-                anyhow::anyhow!("session {session} is not configured for guard mode")
-            })?;
+            .map(|g| {
+                (
+                    g.profile.read().clone(),
+                    *g.fence.read(),
+                    g.relays.env_vars(),
+                )
+            })
+            .ok_or_else(|| anyhow::anyhow!("session {session} is not configured for guard mode"))?;
         ensure_guard_supported_for_fence(fence)?;
 
         let config_dir = profile.config_dir.clone();
@@ -969,13 +967,7 @@ mod tests {
 
         // wrap_shell works with persisted shell state.
         let sh = wrap
-            .wrap_shell(
-                session,
-                "export FOO=bar",
-                &work_dir,
-                &BTreeMap::new(),
-                true,
-            )
+            .wrap_shell(session, "export FOO=bar", &work_dir, &BTreeMap::new(), true)
             .await
             .unwrap();
         assert!(sh.args[6].contains("shell-state.json"));
@@ -1051,7 +1043,14 @@ mod tests {
         let outside_dir = dir.path().join("outside-ungranted");
         let policies_dir = dir.path().join("runtime-guard-policies");
 
-        for d in [&fake_home, &aws_dir, &cfg_dir, &work_dir, &work_sub, &outside_dir] {
+        for d in [
+            &fake_home,
+            &aws_dir,
+            &cfg_dir,
+            &work_dir,
+            &work_sub,
+            &outside_dir,
+        ] {
             std::fs::create_dir_all(d).unwrap();
         }
         std::fs::write(&aws_creds, "FAKE_SECRET\n").unwrap();
@@ -1089,7 +1088,10 @@ mod tests {
                     aws_creds.to_string_lossy().into_owned(),
                 ),
                 ("PATH".to_string(), aws_dir.to_string_lossy().into_owned()),
-                ("SSH_AUTH_SOCK".to_string(), "/tmp/evil-agent.sock".to_string()),
+                (
+                    "SSH_AUTH_SOCK".to_string(),
+                    "/tmp/evil-agent.sock".to_string(),
+                ),
                 ("HOME".to_string(), "/tmp/evil-home".to_string()),
                 ("BENIGN_USER_VAR".to_string(), "hello".to_string()),
             ]),

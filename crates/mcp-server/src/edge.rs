@@ -547,10 +547,7 @@ async fn load_token(rt: &Runtime) -> Option<Zeroizing<String>> {
     Some(tok)
 }
 
-async fn persist_token(
-    vault: &secrets::Vault,
-    token: &Zeroizing<String>,
-) -> anyhow::Result<()> {
+async fn persist_token(vault: &secrets::Vault, token: &Zeroizing<String>) -> anyhow::Result<()> {
     vault
         .set_local_secret(EDGE_TOKEN_SECRET, token.as_bytes())
         .await?;
@@ -797,8 +794,12 @@ mod tests {
         if let Some(o) = origin {
             b = b.header(header::ORIGIN, o);
         }
-        b.body(Full::new(Bytes::from_static(body)).map_err(|e| match e {}).boxed_unsync())
-            .unwrap()
+        b.body(
+            Full::new(Bytes::from_static(body))
+                .map_err(|e| match e {})
+                .boxed_unsync(),
+        )
+        .unwrap()
     }
 
     #[test]

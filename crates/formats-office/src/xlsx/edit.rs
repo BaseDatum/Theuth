@@ -6,7 +6,9 @@ use std::path::Path;
 
 use formats::{Ctx, FmtError, OpResult, Output};
 use serde_json::{Map, Value, json};
-use umya_spreadsheet::{HorizontalAlignmentValues, Style, VerticalAlignmentValues, Workbook, Worksheet};
+use umya_spreadsheet::{
+    HorizontalAlignmentValues, Style, VerticalAlignmentValues, Workbook, Worksheet,
+};
 
 use super::{a1, pkg};
 
@@ -35,20 +37,32 @@ pub fn args_schema() -> Value {
 }
 
 fn s<'a>(op: &'a Map<String, Value>, k: &str, i: usize) -> Result<&'a str, FmtError> {
-    op.get(k).and_then(Value::as_str).ok_or_else(|| FmtError::Args(format!("ops[{i}].{k} (string) is required")))
+    op.get(k)
+        .and_then(Value::as_str)
+        .ok_or_else(|| FmtError::Args(format!("ops[{i}].{k} (string) is required")))
 }
 
 fn u(op: &Map<String, Value>, k: &str, i: usize, default: Option<u32>) -> Result<u32, FmtError> {
     match op.get(k) {
-        Some(v) => v.as_u64().filter(|n| *n >= 1 && *n <= u64::from(a1::MAX_ROW) + 1).map(|n| n as u32).ok_or_else(|| FmtError::Args(format!("ops[{i}].{k} must be a positive integer"))),
+        Some(v) => v
+            .as_u64()
+            .filter(|n| *n >= 1 && *n <= u64::from(a1::MAX_ROW) + 1)
+            .map(|n| n as u32)
+            .ok_or_else(|| FmtError::Args(format!("ops[{i}].{k} must be a positive integer"))),
         None => default.ok_or_else(|| FmtError::Args(format!("ops[{i}].{k} is required"))),
     }
 }
 
 fn sheet_mut<'a>(book: &'a mut Workbook, name: &str) -> Result<&'a mut Worksheet, FmtError> {
-    let names: Vec<String> = book.sheet_collection_no_check().iter().map(|w| w.name().to_string()).collect();
+    let names: Vec<String> = book
+        .sheet_collection_no_check()
+        .iter()
+        .map(|w| w.name().to_string())
+        .collect();
     if !names.iter().any(|n| n == name) {
-        return Err(FmtError::Args(format!("no sheet {name:?}; sheets: {names:?}")));
+        return Err(FmtError::Args(format!(
+            "no sheet {name:?}; sheets: {names:?}"
+        )));
     }
     book.sheet_by_name_mut(name).map_err(uerr("sheet"))
 }
@@ -73,16 +87,30 @@ fn put(ws: &mut Worksheet, row: u32, col: u16, v: &Value) -> Result<(), FmtError
         Value::String(s) => {
             c.set_value_string(s.clone());
         }
-        other => return Err(FmtError::Args(format!("cell value {other} must be a number, bool, null or string"))),
+        other => {
+            return Err(FmtError::Args(format!(
+                "cell value {other} must be a number, bool, null or string"
+            )));
+        }
     }
     Ok(())
 }
 
-fn put_rows(ws: &mut Worksheet, r0: u32, c0: u16, rows: &Value, i: usize) -> Result<usize, FmtError> {
-    let rows = rows.as_array().ok_or_else(|| FmtError::Args(format!("ops[{i}].rows must be an array of arrays")))?;
+fn put_rows(
+    ws: &mut Worksheet,
+    r0: u32,
+    c0: u16,
+    rows: &Value,
+    i: usize,
+) -> Result<usize, FmtError> {
+    let rows = rows
+        .as_array()
+        .ok_or_else(|| FmtError::Args(format!("ops[{i}].rows must be an array of arrays")))?;
     let mut n = 0;
     for (ri, row) in rows.iter().enumerate() {
-        let row = row.as_array().ok_or_else(|| FmtError::Args(format!("ops[{i}].rows[{ri}] must be an array")))?;
+        let row = row
+            .as_array()
+            .ok_or_else(|| FmtError::Args(format!("ops[{i}].rows[{ri}] must be an array")))?;
         let r = r0 + ri as u32;
         if r > a1::MAX_ROW {
             return Err(FmtError::TooLarge(format!("ops[{i}]: past row 1048576")));
@@ -109,7 +137,11 @@ fn argb(v: &Value, key: &str) -> Result<String, FmtError> {
     }
 }
 
-fn apply_style(st: &mut Style, style: &Map<String, Value>, num_format: Option<&str>) -> Result<(), FmtError> {
+fn apply_style(
+    st: &mut Style,
+    style: &Map<String, Value>,
+    num_format: Option<&str>,
+) -> Result<(), FmtError> {
     for (k, v) in style {
         match k.as_str() {
             "bold" => {
@@ -119,7 +151,11 @@ fn apply_style(st: &mut Style, style: &Map<String, Value>, num_format: Option<&s
                 st.font_mut().set_italic(v.as_bool().unwrap_or(false));
             }
             "underline" => {
-                st.font_mut().set_underline(if v.as_bool() == Some(true) { "single" } else { "none" });
+                st.font_mut().set_underline(if v.as_bool() == Some(true) {
+                    "single"
+                } else {
+                    "none"
+                });
             }
             "font" => {
                 if let Some(n) = v.as_str() {
@@ -142,7 +178,11 @@ fn apply_style(st: &mut Style, style: &Map<String, Value>, num_format: Option<&s
                     "left" => HorizontalAlignmentValues::Left,
                     "center" => HorizontalAlignmentValues::Center,
                     "right" => HorizontalAlignmentValues::Right,
-                    o => return Err(FmtError::Args(format!("style.align {o:?}: use left|center|right"))),
+                    o => {
+                        return Err(FmtError::Args(format!(
+                            "style.align {o:?}: use left|center|right"
+                        )));
+                    }
                 };
                 st.alignment_mut().set_horizontal(h);
             }
@@ -151,15 +191,25 @@ fn apply_style(st: &mut Style, style: &Map<String, Value>, num_format: Option<&s
                     "top" => VerticalAlignmentValues::Top,
                     "center" | "middle" => VerticalAlignmentValues::Center,
                     "bottom" => VerticalAlignmentValues::Bottom,
-                    o => return Err(FmtError::Args(format!("style.valign {o:?}: use top|center|bottom"))),
+                    o => {
+                        return Err(FmtError::Args(format!(
+                            "style.valign {o:?}: use top|center|bottom"
+                        )));
+                    }
                 };
                 st.alignment_mut().set_vertical(h);
             }
-            "wrap" => st.alignment_mut().set_wrap_text(v.as_bool().unwrap_or(false)),
+            "wrap" => st
+                .alignment_mut()
+                .set_wrap_text(v.as_bool().unwrap_or(false)),
             "border" => {
                 let b = match v.as_str().unwrap_or("") {
                     w @ ("thin" | "medium" | "thick") => w,
-                    o => return Err(FmtError::Args(format!("style.border {o:?}: use thin|medium|thick"))),
+                    o => {
+                        return Err(FmtError::Args(format!(
+                            "style.border {o:?}: use thin|medium|thick"
+                        )));
+                    }
                 };
                 let bs = st.borders_mut();
                 bs.left_mut().set_border_style(b);
@@ -184,17 +234,28 @@ fn apply_style(st: &mut Style, style: &Map<String, Value>, num_format: Option<&s
 /// `from!` → `to!` in a reference (quoted or not).
 fn rename_ref(r: &str, from: &str, to: &str) -> String {
     let qt = a1::quote_sheet(to);
-    r.replace(&format!("'{}'!", from.replace('\'', "''")), &format!("{qt}!")).replace(&format!("{from}!"), &format!("{qt}!"))
+    r.replace(
+        &format!("'{}'!", from.replace('\'', "''")),
+        &format!("{qt}!"),
+    )
+    .replace(&format!("{from}!"), &format!("{qt}!"))
 }
 
 /// Apply `args.ops` to a copy of `path`, written to `formats::edit_target`.
 pub fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
-    let ops = args.get("ops").and_then(Value::as_array).filter(|o| !o.is_empty()).ok_or_else(|| FmtError::Args("args.ops must list at least one op".into()))?;
+    let ops = args
+        .get("ops")
+        .and_then(Value::as_array)
+        .filter(|o| !o.is_empty())
+        .ok_or_else(|| FmtError::Args("args.ops must list at least one op".into()))?;
     let strict = args.get("strict").and_then(Value::as_bool) == Some(true);
     let target = formats::edit_target(path, args);
     let ext = formats::ext_of(&target);
     if pkg::main_type(&ext).is_none() {
-        return Err(FmtError::Args(format!("edit writes .xlsx/.xlsm/.xltx/.xltm, not {:?}", target.display())));
+        return Err(FmtError::Args(format!(
+            "edit writes .xlsx/.xlsm/.xltx/.xltm, not {:?}",
+            target.display()
+        )));
     }
     let in_ext = formats::ext_of(path);
     let mut book = std::panic::catch_unwind(|| umya_spreadsheet::reader::xlsx::read(path))
@@ -204,26 +265,34 @@ pub fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> 
     let mut warnings = Vec::new();
     for (i, op) in ops.iter().enumerate() {
         ctx.check_deadline()?;
-        let op = op.as_object().ok_or_else(|| FmtError::Args(format!("ops[{i}] must be an object")))?;
+        let op = op
+            .as_object()
+            .ok_or_else(|| FmtError::Args(format!("ops[{i}] must be an object")))?;
         let name = s(op, "op", i)?;
         let report = match name {
             "set" => {
                 let sheet = s(op, "sheet", i)?;
                 let (r, c) = a1::cell(s(op, "ref", i)?)?;
-                let v = op.get("value").ok_or_else(|| FmtError::Args(format!("ops[{i}].value is required")))?;
+                let v = op
+                    .get("value")
+                    .ok_or_else(|| FmtError::Args(format!("ops[{i}].value is required")))?;
                 put(sheet_mut(&mut book, sheet)?, r, c, v)?;
                 json!({"op": name, "sheet": sheet, "ref": a1::cell_name(r, c.into()), "count": 1})
             }
             "set_range" => {
                 let sheet = s(op, "sheet", i)?;
                 let (r, c) = a1::cell(s(op, "start", i)?)?;
-                let rows = op.get("rows").ok_or_else(|| FmtError::Args(format!("ops[{i}].rows is required")))?;
+                let rows = op
+                    .get("rows")
+                    .ok_or_else(|| FmtError::Args(format!("ops[{i}].rows is required")))?;
                 let n = put_rows(sheet_mut(&mut book, sheet)?, r, c, rows, i)?;
                 json!({"op": name, "sheet": sheet, "start": a1::cell_name(r, c.into()), "count": n})
             }
             "append_rows" => {
                 let sheet = s(op, "sheet", i)?;
-                let rows = op.get("rows").ok_or_else(|| FmtError::Args(format!("ops[{i}].rows is required")))?;
+                let rows = op
+                    .get("rows")
+                    .ok_or_else(|| FmtError::Args(format!("ops[{i}].rows is required")))?;
                 let ws = sheet_mut(&mut book, sheet)?;
                 let next = ws.highest_row(); // 1-based last used row = 0-based first free row
                 let n = put_rows(ws, next, 0, rows, i)?;
@@ -243,7 +312,9 @@ pub fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> 
             }
             "add_sheet" => {
                 let sn = s(op, "name", i)?;
-                let ws = book.new_sheet(sn).map_err(uerr(&format!("ops[{i}] add_sheet {sn:?}")))?;
+                let ws = book
+                    .new_sheet(sn)
+                    .map_err(uerr(&format!("ops[{i}] add_sheet {sn:?}")))?;
                 let n = match op.get("rows") {
                     Some(rows) => put_rows(ws, 0, 0, rows, i)?,
                     None => 0,
@@ -252,11 +323,22 @@ pub fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> 
             }
             "rename_sheet" => {
                 let (from, to) = (s(op, "from", i)?, s(op, "to", i)?);
-                if to.is_empty() || to.len() > 31 || to.contains(['[', ']', ':', '*', '?', '/', '\\']) {
-                    return Err(FmtError::Args(format!("ops[{i}].to {to:?} is not a valid sheet name (1-31 chars, none of []:*?/\\)")));
+                if to.is_empty()
+                    || to.len() > 31
+                    || to.contains(['[', ']', ':', '*', '?', '/', '\\'])
+                {
+                    return Err(FmtError::Args(format!(
+                        "ops[{i}].to {to:?} is not a valid sheet name (1-31 chars, none of []:*?/\\)"
+                    )));
                 }
-                if book.sheet_collection_no_check().iter().any(|w| w.name() == to) {
-                    return Err(FmtError::Args(format!("ops[{i}]: a sheet named {to:?} exists")));
+                if book
+                    .sheet_collection_no_check()
+                    .iter()
+                    .any(|w| w.name() == to)
+                {
+                    return Err(FmtError::Args(format!(
+                        "ops[{i}]: a sheet named {to:?} exists"
+                    )));
                 }
                 sheet_mut(&mut book, from)?.set_name(to);
                 let mut names = 0;
@@ -282,12 +364,20 @@ pub fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> 
                 let sheet = s(op, "sheet", i)?;
                 let rc = a1::rect(s(op, "range", i)?)?;
                 if u64::from(rc.rows()) * u64::from(rc.cols()) > 1_000_000 {
-                    return Err(FmtError::TooLarge(format!("ops[{i}].range covers over 1,000,000 cells")));
+                    return Err(FmtError::TooLarge(format!(
+                        "ops[{i}].range covers over 1,000,000 cells"
+                    )));
                 }
-                let style = op.get("style").and_then(Value::as_object).cloned().unwrap_or_default();
+                let style = op
+                    .get("style")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
                 let nf = op.get("num_format").and_then(Value::as_str);
                 if style.is_empty() && nf.is_none() {
-                    return Err(FmtError::Args(format!("ops[{i}] format needs num_format or style")));
+                    return Err(FmtError::Args(format!(
+                        "ops[{i}] format needs num_format or style"
+                    )));
                 }
                 let ws = sheet_mut(&mut book, sheet)?;
                 for r in rc.r0..=rc.r1 {
@@ -300,10 +390,15 @@ pub fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> 
             "column_width" => {
                 let sheet = s(op, "sheet", i)?;
                 let (c0, c1) = a1::cols(s(op, "col", i)?)?;
-                let w = op.get("width").and_then(Value::as_f64).filter(|w| *w >= 0.0 && *w <= 255.0).ok_or_else(|| FmtError::Args(format!("ops[{i}].width must be 0..255")))?;
+                let w = op
+                    .get("width")
+                    .and_then(Value::as_f64)
+                    .filter(|w| *w >= 0.0 && *w <= 255.0)
+                    .ok_or_else(|| FmtError::Args(format!("ops[{i}].width must be 0..255")))?;
                 let ws = sheet_mut(&mut book, sheet)?;
                 for c in c0..=c1 {
-                    ws.column_dimension_mut(&a1::col_name(c.into())).set_width(w);
+                    ws.column_dimension_mut(&a1::col_name(c.into()))
+                        .set_width(w);
                 }
                 json!({"op": name, "sheet": sheet, "cols": format!("{}:{}", a1::col_name(c0.into()), a1::col_name(c1.into())), "count": c1 - c0 + 1, "width": w})
             }
@@ -329,10 +424,14 @@ pub fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> 
         warnings.push("macros (vbaProject.bin) dropped: the target extension cannot hold them; write .xlsm to keep them".into());
     }
     if macro_target && !book.has_macros() {
-        warnings.push(format!("{} has no macros; .{ext} written without a VBA project", in_ext));
+        warnings.push(format!(
+            "{} has no macros; .{ext} written without a VBA project",
+            in_ext
+        ));
     }
     let mut buf = Vec::new();
-    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut buf).map_err(|e| FmtError::Other(format!("write: {e}")))?;
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut buf)
+        .map_err(|e| FmtError::Other(format!("write: {e}")))?;
     if ext != if book.has_macros() { "xlsm" } else { "xlsx" } {
         buf = pkg::retype_main(&buf, &ext)?;
     }

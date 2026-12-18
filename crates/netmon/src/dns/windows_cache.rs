@@ -67,7 +67,9 @@ pub(super) fn cache_events(rows: &[CacheRow], now_ms: i64) -> Vec<DnsEvent> {
         if r.section != 1 && r.status == 0 {
             continue;
         }
-        let g = groups.entry((normalise_name(&r.entry), r.r#type)).or_default();
+        let g = groups
+            .entry((normalise_name(&r.entry), r.r#type))
+            .or_default();
         if r.status != 0 {
             g.status = r.status;
         }
@@ -79,26 +81,39 @@ pub(super) fn cache_events(rows: &[CacheRow], now_ms: i64) -> Vec<DnsEvent> {
     }
     groups
         .into_iter()
-        .map(|((name, t), Group { mut answers, ttl, status })| {
-            let mut rcode = status_name(u64::from(status));
-            if status == 0 && t == 28 && answers.iter().all(|a| a == "::") && !answers.is_empty() {
-                answers.clear();
-                rcode = status_name(9501);
-            }
-            DnsEvent {
-                ts: now_ms,
-                proc_: None,
-                name: Some(name),
-                name_hash: None,
-                qtype: Some(type_name(u64::from(t))),
-                rcode: Some(rcode),
-                answers,
-                ttl,
-                resolver: None,
-                transport: DnsTransport::Unknown,
-                source: NAME.to_owned(),
-            }
-        })
+        .map(
+            |(
+                (name, t),
+                Group {
+                    mut answers,
+                    ttl,
+                    status,
+                },
+            )| {
+                let mut rcode = status_name(u64::from(status));
+                if status == 0
+                    && t == 28
+                    && answers.iter().all(|a| a == "::")
+                    && !answers.is_empty()
+                {
+                    answers.clear();
+                    rcode = status_name(9501);
+                }
+                DnsEvent {
+                    ts: now_ms,
+                    proc_: None,
+                    name: Some(name),
+                    name_hash: None,
+                    qtype: Some(type_name(u64::from(t))),
+                    rcode: Some(rcode),
+                    answers,
+                    ttl,
+                    resolver: None,
+                    transport: DnsTransport::Unknown,
+                    source: NAME.to_owned(),
+                }
+            },
+        )
         .collect()
 }
 
@@ -114,7 +129,11 @@ impl SeenEntries {
         self.expiry.retain(|_, until| *until > now_ms);
         let mut out = Vec::new();
         for ev in snapshot {
-            let key = (ev.name.clone().unwrap_or_default(), ev.qtype.clone().unwrap_or_default(), ev.answers.clone());
+            let key = (
+                ev.name.clone().unwrap_or_default(),
+                ev.qtype.clone().unwrap_or_default(),
+                ev.answers.clone(),
+            );
             if self.expiry.contains_key(&key) {
                 continue;
             }
@@ -144,7 +163,9 @@ pub(super) fn snapshot() -> anyhow::Result<Vec<CacheRow>> {
     WMI.with(|slot| {
         let mut slot = slot.borrow_mut();
         if slot.is_none() {
-            *slot = Some(wmi::WMIConnection::with_namespace_path("root\\StandardCimv2")?);
+            *slot = Some(wmi::WMIConnection::with_namespace_path(
+                "root\\StandardCimv2",
+            )?);
         }
         let con = slot.as_ref().expect("set above");
         let rows = con.raw_query::<CacheRow>(
@@ -165,7 +186,10 @@ pub(super) struct DnsClientCache {
 
 impl DnsClientCache {
     pub(super) fn new() -> Self {
-        Self { seen: SeenEntries::default(), last: None }
+        Self {
+            seen: SeenEntries::default(),
+            last: None,
+        }
     }
 }
 

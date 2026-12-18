@@ -40,11 +40,18 @@ pub(crate) fn parse(b: &[u8]) -> Result<Ani<'_>, String> {
     if b.len() < 12 || &b[..4] != b"RIFF" || &b[8..12] != b"ACON" {
         return Err("not a RIFF ACON file".into());
     }
-    let mut ani = Ani { frames: Vec::new(), steps: 0, rate_jiffies: None, title: None, author: None };
+    let mut ani = Ani {
+        frames: Vec::new(),
+        steps: 0,
+        rate_jiffies: None,
+        title: None,
+        author: None,
+    };
     for (id, body) in chunks(&b[12..]) {
         match id {
             b"anih" if body.len() >= 36 => {
-                let u = |i: usize| u32::from_le_bytes(body[i..i + 4].try_into().unwrap_or_default());
+                let u =
+                    |i: usize| u32::from_le_bytes(body[i..i + 4].try_into().unwrap_or_default());
                 ani.steps = u(8);
                 ani.rate_jiffies = Some(u(28)).filter(|r| *r > 0);
             }

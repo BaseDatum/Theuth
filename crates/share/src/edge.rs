@@ -118,9 +118,7 @@ impl DelegationSource for SelfHolder {
         sig_v2: bool,
     ) -> anyhow::Result<Signed> {
         let now = platform::time::now_ms();
-        if sig_v2
-            && let Some(pq) = &self.mesh_pq_key
-        {
+        if sig_v2 && let Some(pq) = &self.mesh_pq_key {
             let d = share_proto::Delegation::new_v2(
                 domain.to_owned(),
                 edge,
@@ -321,7 +319,10 @@ impl Control {
 
     /// `GET /v1/mesh`.
     pub async fn mesh(&self) -> Result<share_proto::MeshStatus, EdgeError> {
-        Ok(self.json(http::Method::GET, paths::MESH, None::<&()>).await?.1)
+        Ok(self
+            .json(http::Method::GET, paths::MESH, None::<&()>)
+            .await?
+            .1)
     }
 
     /// `POST /v1/mesh/revoke {engines}` (§5.7 `revoking`).

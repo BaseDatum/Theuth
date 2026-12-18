@@ -8,7 +8,10 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, anyhow};
-use kurbo::{Affine, Arc as KurboArc, BezPath, Cap, Circle, Ellipse, Join, PathEl, Point, Rect, RoundedRect, Shape, Stroke, StrokeOpts, Vec2};
+use kurbo::{
+    Affine, Arc as KurboArc, BezPath, Cap, Circle, Ellipse, Join, PathEl, Point, Rect, RoundedRect,
+    Shape, Stroke, StrokeOpts, Vec2,
+};
 use linesweeper::{BinaryOp, FillRule as LsFillRule};
 use resvg::usvg::{self, WriteOptions};
 use schemars::JsonSchema;
@@ -708,8 +711,8 @@ pub fn build_svg(spec: &SvgBuildSpec, optimize: bool) -> anyhow::Result<BuiltSvg
     }
 
     let palette = resolve_palette(&spec.palette);
-    let contrast_checks = evaluate_contrast_checks(&spec.contrast_checks, &palette)
-        .map_err(|e| anyhow!(e))?;
+    let contrast_checks =
+        evaluate_contrast_checks(&spec.contrast_checks, &palette).map_err(|e| anyhow!(e))?;
     let mut notes = Vec::new();
 
     let width = spec.width.unwrap_or(vw);
@@ -907,7 +910,12 @@ fn emit_node(
     let pad = "  ".repeat(indent);
 
     // Handle `stroke_to_outline: true` shortcut on any geometric node.
-    if node_style(node).stroke_to_outline && !matches!(node, NodeSpec::Group { .. } | NodeSpec::StrokeOutline { .. }) {
+    if node_style(node).stroke_to_outline
+        && !matches!(
+            node,
+            NodeSpec::Group { .. } | NodeSpec::StrokeOutline { .. }
+        )
+    {
         let mut inner = node.clone();
         node_style_mut(&mut inner).stroke_to_outline = false;
         let style = node_style(node).clone();
@@ -1051,7 +1059,14 @@ fn emit_node(
             rotation_deg,
             style,
         } => {
-            let pts = star_points(*cx, *cy, *outer_r, *inner_r, (*points).max(3), *rotation_deg);
+            let pts = star_points(
+                *cx,
+                *cy,
+                *outer_r,
+                *inner_r,
+                (*points).max(3),
+                *rotation_deg,
+            );
             write!(out, r#"{pad}<polygon points="{}""#, fmt_points(&pts))?;
             write_style_attrs(out, style, palette)?;
             writeln!(out, "/>")?;
@@ -1403,7 +1418,14 @@ pub fn node_to_bezpath(node: &NodeSpec) -> anyhow::Result<BezPath> {
             rotation_deg,
             ..
         } => {
-            let pts = star_points(*cx, *cy, *outer_r, *inner_r, (*points).max(3), *rotation_deg);
+            let pts = star_points(
+                *cx,
+                *cy,
+                *outer_r,
+                *inner_r,
+                (*points).max(3),
+                *rotation_deg,
+            );
             points_to_bezpath(&pts, true)
         }
         NodeSpec::RegularPolygon {
@@ -1676,7 +1698,11 @@ fn write_style_attrs(
         write!(out, r#" id="{}""#, escape_xml(id))?;
     }
     if let Some(fill) = &s.fill {
-        write!(out, r#" fill="{}""#, escape_xml(&resolve_color(fill, palette)))?;
+        write!(
+            out,
+            r#" fill="{}""#,
+            escape_xml(&resolve_color(fill, palette))
+        )?;
     }
     if let Some(op) = s.fill_opacity {
         write!(out, r#" fill-opacity="{}""#, fmt_num(op.clamp(0.0, 1.0)))?;

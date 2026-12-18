@@ -68,8 +68,8 @@ impl HumanPress {
         let (peer, _guard) = rpc_core::RpcPeer::open();
         let mut ext = jsonrpsee::Extensions::new();
         ext.insert(peer);
-        let owner_press = share::receiver::OwnerPress::from_rpc(&ext, "desktop")
-            .expect("test owner press");
+        let owner_press =
+            share::receiver::OwnerPress::from_rpc(&ext, "desktop").expect("test owner press");
         Self {
             peer: 0,
             client: "desktop".into(),

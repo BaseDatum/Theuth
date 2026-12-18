@@ -217,7 +217,9 @@ mod ffi {
         if ptr.is_null() {
             return String::new();
         }
-        let s = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
+        let s = unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned();
         unsafe { theuth_apple_stt_free_string(ptr) };
         s
     }
@@ -418,7 +420,10 @@ mod tests {
     #[test]
     fn unsupported_locale_reports_visible_reason_without_server_fallback() {
         let st = status(Some("la"));
-        assert!(!st.available, "Latin should not be available on-device: {st:?}");
+        assert!(
+            !st.available,
+            "Latin should not be available on-device: {st:?}"
+        );
         let reason = st.reason.as_deref().unwrap_or("");
         assert!(!reason.is_empty(), "expected non-empty reason: {st:?}");
         let err = transcribe_pcm(&vec![0.0; 1600], 16_000, Some("la")).unwrap_err();

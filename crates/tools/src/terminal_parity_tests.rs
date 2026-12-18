@@ -2130,7 +2130,10 @@ async fn attached_terminal_full_listing_counts_pty_stream_and_bus_event_parity()
 
     // 4) Interactive UI PTY messages (`PtyAttach`, `PtyResize`, `PtyInput`, `PtyScreen`)
     //    all work seamlessly on attached terminals using `watcher_session`.
-    for (tid, pre_size) in [(&owner_id, (24u16, 80u16)), (&other_agent_id, (40u16, 120u16))] {
+    for (tid, pre_size) in [
+        (&owner_id, (24u16, 80u16)),
+        (&other_agent_id, (40u16, 120u16)),
+    ] {
         let attached = f
             .jobs
             .ask(crate::PtyAttach {
@@ -2149,7 +2152,10 @@ async fn attached_terminal_full_listing_counts_pty_stream_and_bus_event_parity()
             })
             .await
             .unwrap();
-        let live = terms.iter().find(|t| &t.id.0 == tid).expect("listed terminal");
+        let live = terms
+            .iter()
+            .find(|t| &t.id.0 == tid)
+            .expect("listed terminal");
         assert_eq!((live.rows, live.cols), (30, 100));
         f.jobs
             .ask(crate::PtyResize {

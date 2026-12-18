@@ -99,7 +99,11 @@ impl Tool for NetCaptureTool {
 
     /// Installing or removing the privileged helper is destructive (251 A2 §3.6).
     fn risk_for(&self, _session: runtime::SessionId, a: &NetCaptureArgs) -> Risk {
-        if a.action.is_helper_change() { Risk::Destructive } else { Self::RISK }
+        if a.action.is_helper_change() {
+            Risk::Destructive
+        } else {
+            Self::RISK
+        }
     }
 
     /// Only the owner, in person, approves a helper install or removal.
@@ -120,6 +124,9 @@ impl Tool for NetCaptureTool {
     }
 
     async fn call(&self, a: NetCaptureArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
-        super::run(Self::NAME, a.engine.as_deref(), async || Ok(super::not_implemented(Self::NAME))).await
+        super::run(Self::NAME, a.engine.as_deref(), async || {
+            Ok(super::not_implemented(Self::NAME))
+        })
+        .await
     }
 }

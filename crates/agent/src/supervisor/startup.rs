@@ -5,7 +5,6 @@
 
 use super::*;
 
-
 /// Open the store, spawn and register the supervisor.
 pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
     let mut cfg = agent_config(rt)?;

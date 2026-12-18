@@ -64,13 +64,23 @@ impl NetmonCtx {
     /// the background on first use), mesh forwarding.
     pub fn new(data_dir: PathBuf) -> Self {
         let enrich = crate::enrich::shared(&data_dir);
-        Self { data_dir, handle: None, enrich, forward: Arc::new(MeshForward) }
+        Self {
+            data_dir,
+            handle: None,
+            enrich,
+            forward: Arc::new(MeshForward),
+        }
     }
 
     /// [`NetmonCtx::new`] with an enricher that never downloads (tests): only what is already on disk.
     pub fn offline(data_dir: PathBuf) -> Self {
         let enrich = Arc::new(Enricher::new(&crate::netmon_dir(&data_dir), false));
-        Self { data_dir, handle: None, enrich, forward: Arc::new(MeshForward) }
+        Self {
+            data_dir,
+            handle: None,
+            enrich,
+            forward: Arc::new(MeshForward),
+        }
     }
 }
 
@@ -88,7 +98,12 @@ impl std::fmt::Debug for NetmonCtx {
 pub trait Forward: Send + Sync {
     /// Run `tool` with `args` (without `engine`) on `engine`. `Ok(None)`: `engine` is this engine, run here;
     /// `Ok(Some(out))`: the other engine's answer; `Err`: it could not be asked.
-    async fn call(&self, engine: &str, tool: &str, args: Value) -> anyhow::Result<Option<ToolOutput>>;
+    async fn call(
+        &self,
+        engine: &str,
+        tool: &str,
+        args: Value,
+    ) -> anyhow::Result<Option<ToolOutput>>;
 }
 
 /// [`Forward`] over the mesh, the way `engine_logs` and the shell RPCs forward: `agent::rpc_forward::to_engine`
@@ -99,17 +114,36 @@ pub struct MeshForward;
 
 #[async_trait::async_trait]
 impl Forward for MeshForward {
-    async fn call(&self, engine: &str, tool: &str, args: Value) -> anyhow::Result<Option<ToolOutput>> {
+    async fn call(
+        &self,
+        engine: &str,
+        tool: &str,
+        args: Value,
+    ) -> anyhow::Result<Option<ToolOutput>> {
         let ext = jsonrpsee::Extensions::new();
-        agent::rpc_forward::to_engine::<ToolOutput>(&ext, Some(engine), crate::rpc::METHOD, (tool, args))
-            .await
-            .map_err(|e| anyhow::anyhow!("{}", e.message()))
+        agent::rpc_forward::to_engine::<ToolOutput>(
+            &ext,
+            Some(engine),
+            crate::rpc::METHOD,
+            (tool, args),
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("{}", e.message()))
     }
 }
 
 /// Every `net_*` tool over `ctx`, in [`TOOL_NAMES`] order, each wrapped so `engine` is honoured.
 pub fn all(ctx: Arc<NetmonCtx>) -> Vec<DynTool> {
-    local(ctx.clone()).into_iter().map(|inner| Arc::new(Routed { name: inner.spec().name, inner, ctx: ctx.clone() }) as DynTool).collect()
+    local(ctx.clone())
+        .into_iter()
+        .map(|inner| {
+            Arc::new(Routed {
+                name: inner.spec().name,
+                inner,
+                ctx: ctx.clone(),
+            }) as DynTool
+        })
+        .collect()
 }
 
 /// The tools without the `engine` wrapper: what `netmon_call` runs on the engine a call was forwarded to.
@@ -193,12 +227,20 @@ impl ErasedTool for Routed {
     }
     fn call(&self, mut args: Value, cx: ToolCx) -> Boxed<'_, anyhow::Result<ToolOutput>> {
         Box::pin(async move {
-            let engine = args.get("engine").and_then(Value::as_str).map(str::to_owned);
+            let engine = args
+                .get("engine")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             if let Route::Remote(engine) = route(engine.as_deref()) {
                 if let Some(o) = args.as_object_mut() {
                     o.remove("engine");
                 }
-                match self.ctx.forward.call(&engine, &self.name, args.clone()).await {
+                match self
+                    .ctx
+                    .forward
+                    .call(&engine, &self.name, args.clone())
+                    .await
+                {
                     Ok(Some(mut out)) => {
                         if let Some(Value::Object(o)) = out.structured.as_mut() {
                             o.insert("engine".into(), json!(engine));
@@ -210,7 +252,9 @@ impl ErasedTool for Routed {
                     Err(e) => {
                         return Ok(unavailable(
                             &format!("could not ask engine `{engine}`: {e:#}"),
-                            Some("check the engine name with the mesh list; it must be one of your connected engines"),
+                            Some(
+                                "check the engine name with the mesh list; it must be one of your connected engines",
+                            ),
                             json!({"tool": self.name, "engine": engine}),
                         ));
                     }
@@ -249,12 +293,20 @@ pub fn unavailable(reason: &str, hint: Option<&str>, extra: Value) -> ToolOutput
         Some(h) => format!("{reason} ({h})"),
         None => reason.to_owned(),
     };
-    ToolOutput { structured: Some(v), ..ToolOutput::ok(content) }
+    ToolOutput {
+        structured: Some(v),
+        ..ToolOutput::ok(content)
+    }
 }
 
 /// A result: `content` for the model, `fields` (an object) merged with `available: true`, the optional `card`
 /// (a [`crate::cards::card`] spec) and the [`SourceReport`].
-pub fn output(content: String, fields: Value, card: Option<Value>, report: &SourceReport) -> ToolOutput {
+pub fn output(
+    content: String,
+    fields: Value,
+    card: Option<Value>,
+    report: &SourceReport,
+) -> ToolOutput {
     let mut v = json!({"available": true});
     merge(&mut v, fields);
     if let Some(c) = card {
@@ -262,7 +314,10 @@ pub fn output(content: String, fields: Value, card: Option<Value>, report: &Sour
     }
     v["sources"] = json!(report.sources);
     v["blind_spots"] = json!(report.blind_spots);
-    ToolOutput { structured: Some(v), ..ToolOutput::ok(content) }
+    ToolOutput {
+        structured: Some(v),
+        ..ToolOutput::ok(content)
+    }
 }
 
 fn merge(into: &mut Value, extra: Value) {
@@ -314,7 +369,9 @@ pub(crate) async fn run(
 pub fn window_ms(s: &str) -> anyhow::Result<i64> {
     let s = s.trim();
     let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
-    let n: i64 = n.parse().map_err(|_| anyhow::anyhow!("window `{s}`: expected <n><s|m|h|d>, e.g. 5m"))?;
+    let n: i64 = n
+        .parse()
+        .map_err(|_| anyhow::anyhow!("window `{s}`: expected <n><s|m|h|d>, e.g. 5m"))?;
     let unit_ms = match unit {
         "s" => 1_000,
         "m" | "" => 60_000,

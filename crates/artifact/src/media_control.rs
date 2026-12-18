@@ -139,8 +139,9 @@ pub enum Outcome {
 }
 
 /// Pending `media:control` waiters on this engine.
-static PENDING: LazyLock<Mutex<HashMap<MediaControlRequestId, oneshot::Sender<MediaControlReply>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static PENDING: LazyLock<
+    Mutex<HashMap<MediaControlRequestId, oneshot::Sender<MediaControlReply>>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Whether `request_id` is currently waiting on this engine.
 #[must_use]
@@ -488,7 +489,9 @@ pub fn normalize_action(a: &MediaControlArgs) -> Result<(String, serde_json::Val
                 .and_then(serde_json::Value::as_f64)
                 .ok_or("compare requires position in 0.0..=1.0")?;
             if !position.is_finite() || !(0.0..=1.0).contains(&position) {
-                return Err(format!("compare position must be in 0.0..=1.0 (got {position})"));
+                return Err(format!(
+                    "compare position must be in 0.0..=1.0 (got {position})"
+                ));
             }
             serde_json::json!({ "position": position })
         }
@@ -547,7 +550,15 @@ impl Tool for MediaControlTool {
             .map(|a| a.call_id.clone())
             .unwrap_or(card);
 
-        let mut result = match dispatch(&self.rt, cx.session, target_card.clone(), action.clone(), payload).await {
+        let mut result = match dispatch(
+            &self.rt,
+            cx.session,
+            target_card.clone(),
+            action.clone(),
+            payload,
+        )
+        .await
+        {
             Outcome::Ok(v) => v,
             Outcome::Error(e) => return Ok(ToolOutput::err(format!("media_control: {e}"))),
             Outcome::NoClient | Outcome::TimedOut => return Ok(ToolOutput::err(NO_CLIENT_ERROR)),
@@ -570,8 +581,7 @@ impl Tool for MediaControlTool {
                     if !has_non_empty || !notes.is_empty() {
                         obj.insert(
                             "annotations".to_owned(),
-                            serde_json::to_value(&notes)
-                                .unwrap_or_else(|_| serde_json::json!([])),
+                            serde_json::to_value(&notes).unwrap_or_else(|_| serde_json::json!([])),
                         );
                     }
                 }
@@ -585,7 +595,16 @@ impl Tool for MediaControlTool {
         // (or return an already-written PNG path) and attach it so the model can see the frame.
         let mut files: Vec<PathBuf> = Vec::new();
         if action == "snapshot" {
-            match materialize_snapshot(&self.stores, cx.session, &cx.resources.root, cx.resources.is_private(), resolved_art.as_ref(), &mut result).await {
+            match materialize_snapshot(
+                &self.stores,
+                cx.session,
+                &cx.resources.root,
+                cx.resources.is_private(),
+                resolved_art.as_ref(),
+                &mut result,
+            )
+            .await
+            {
                 Ok(Some(png_path)) => files.push(png_path),
                 Ok(None) => {}
                 Err(e) => return Ok(ToolOutput::err(format!("media_control snapshot: {e}"))),
@@ -688,11 +707,7 @@ mod tests {
     impl Message<MediaControlRequested> for Capture {
         type Reply = ();
 
-        async fn handle(
-            &mut self,
-            m: MediaControlRequested,
-            _: &mut Context<Self, Self::Reply>,
-        ) {
+        async fn handle(&mut self, m: MediaControlRequested, _: &mut Context<Self, Self::Reply>) {
             let _ = self.tx.send(m);
         }
     }
@@ -798,7 +813,10 @@ mod tests {
                 ..Default::default()
             })
             .unwrap(),
-            ("loop".into(), serde_json::json!({ "a_ms": 100, "b_ms": 500 }))
+            (
+                "loop".into(),
+                serde_json::json!({ "a_ms": 100, "b_ms": 500 })
+            )
         );
         assert_eq!(
             normalize_action(&MediaControlArgs {

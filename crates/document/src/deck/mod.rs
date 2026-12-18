@@ -890,14 +890,15 @@ pub(crate) fn validate_raw_update(doc: &Doc, update: &[u8], by: &Principal) -> R
             if let Out::YMap(sm) = out {
                 let kind_out = sm.get(&txn, "kind");
                 let parsed_kind = match kind_out.clone() {
-                    Some(ko) => match any_str(Some(ko.clone())).and_then(|k| SectionKind::parse(&k))
-                    {
-                        Some(k) => Some(k),
-                        None => {
-                            bad_kinds.insert(sid.to_owned(), format!("{ko:?}"));
-                            None
+                    Some(ko) => {
+                        match any_str(Some(ko.clone())).and_then(|k| SectionKind::parse(&k)) {
+                            Some(k) => Some(k),
+                            None => {
+                                bad_kinds.insert(sid.to_owned(), format!("{ko:?}"));
+                                None
+                            }
                         }
-                    },
+                    }
                     None => Some(SectionKind::Note),
                 };
                 let max_bytes = parsed_kind
@@ -4308,7 +4309,9 @@ mod tests {
         {
             let maps = Maps::of(&state_doc);
             let mut txn = state_doc.transact_mut();
-            let sm = maps.sections.insert(&mut txn, "s_note", MapPrelim::default());
+            let sm = maps
+                .sections
+                .insert(&mut txn, "s_note", MapPrelim::default());
             sm.insert(&mut txn, "kind", Any::String("note".into()));
             sm.insert(&mut txn, "content", Any::String(over_64k.clone().into()));
             sm.insert(&mut txn, "rev", any_int(1));
@@ -4317,15 +4320,26 @@ mod tests {
         // 4a. Valid openui raw update (<= 64 KiB) passes.
         let peer_ok = Doc::with_client_id(9001);
         {
-            let base = state_doc.transact().encode_state_as_update_v1(&StateVector::default());
-            peer_ok.transact_mut().apply_update(Update::decode_v1(&base).unwrap()).unwrap();
+            let base = state_doc
+                .transact()
+                .encode_state_as_update_v1(&StateVector::default());
+            peer_ok
+                .transact_mut()
+                .apply_update(Update::decode_v1(&base).unwrap())
+                .unwrap();
             let sv = peer_ok.transact().state_vector();
             {
                 let maps = Maps::of(&peer_ok);
                 let mut txn = peer_ok.transact_mut();
-                let sm = maps.sections.insert(&mut txn, "s_openui_ok", MapPrelim::default());
+                let sm = maps
+                    .sections
+                    .insert(&mut txn, "s_openui_ok", MapPrelim::default());
                 sm.insert(&mut txn, "kind", Any::String("openui".into()));
-                sm.insert(&mut txn, "content", Any::String("x".repeat(MAX_OPENUI_CONTENT_BYTES).into()));
+                sm.insert(
+                    &mut txn,
+                    "content",
+                    Any::String("x".repeat(MAX_OPENUI_CONTENT_BYTES).into()),
+                );
                 sm.insert(&mut txn, "rev", any_int(1));
             }
             let diff = peer_ok.transact().encode_diff_v1(&sv);
@@ -4335,13 +4349,20 @@ mod tests {
         // 4b. Oversized openui raw update (> 64 KiB) is rejected.
         let peer_big = Doc::with_client_id(9002);
         {
-            let base = state_doc.transact().encode_state_as_update_v1(&StateVector::default());
-            peer_big.transact_mut().apply_update(Update::decode_v1(&base).unwrap()).unwrap();
+            let base = state_doc
+                .transact()
+                .encode_state_as_update_v1(&StateVector::default());
+            peer_big
+                .transact_mut()
+                .apply_update(Update::decode_v1(&base).unwrap())
+                .unwrap();
             let sv = peer_big.transact().state_vector();
             {
                 let maps = Maps::of(&peer_big);
                 let mut txn = peer_big.transact_mut();
-                let sm = maps.sections.insert(&mut txn, "s_openui_big", MapPrelim::default());
+                let sm = maps
+                    .sections
+                    .insert(&mut txn, "s_openui_big", MapPrelim::default());
                 sm.insert(&mut txn, "kind", Any::String("openui".into()));
                 sm.insert(&mut txn, "content", Any::String(over_64k.clone().into()));
                 sm.insert(&mut txn, "rev", any_int(1));
@@ -4354,8 +4375,13 @@ mod tests {
         // 4c. Switching existing >64 KiB note section to kind="openui" is rejected.
         let peer_switch = Doc::with_client_id(9003);
         {
-            let base = state_doc.transact().encode_state_as_update_v1(&StateVector::default());
-            peer_switch.transact_mut().apply_update(Update::decode_v1(&base).unwrap()).unwrap();
+            let base = state_doc
+                .transact()
+                .encode_state_as_update_v1(&StateVector::default());
+            peer_switch
+                .transact_mut()
+                .apply_update(Update::decode_v1(&base).unwrap())
+                .unwrap();
             let sv = peer_switch.transact().state_vector();
             {
                 let maps = Maps::of(&peer_switch);
@@ -4372,13 +4398,20 @@ mod tests {
         // 4d. Unsupported section kind (e.g. "mermaid") is rejected.
         let peer_bad_kind = Doc::with_client_id(9004);
         {
-            let base = state_doc.transact().encode_state_as_update_v1(&StateVector::default());
-            peer_bad_kind.transact_mut().apply_update(Update::decode_v1(&base).unwrap()).unwrap();
+            let base = state_doc
+                .transact()
+                .encode_state_as_update_v1(&StateVector::default());
+            peer_bad_kind
+                .transact_mut()
+                .apply_update(Update::decode_v1(&base).unwrap())
+                .unwrap();
             let sv = peer_bad_kind.transact().state_vector();
             {
                 let maps = Maps::of(&peer_bad_kind);
                 let mut txn = peer_bad_kind.transact_mut();
-                let sm = maps.sections.insert(&mut txn, "s_bad", MapPrelim::default());
+                let sm = maps
+                    .sections
+                    .insert(&mut txn, "s_bad", MapPrelim::default());
                 sm.insert(&mut txn, "kind", Any::String("mermaid".into()));
                 sm.insert(&mut txn, "content", Any::String("graph TD; A-->B".into()));
                 sm.insert(&mut txn, "rev", any_int(1));
@@ -4420,7 +4453,9 @@ mod tests {
                 .await;
             assert!(matches!(
                 err,
-                Err(kameo::error::SendError::HandlerError(DeckDocError::Invalid(_)))
+                Err(kameo::error::SendError::HandlerError(
+                    DeckDocError::Invalid(_)
+                ))
             ));
         }
 

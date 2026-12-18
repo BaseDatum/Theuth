@@ -21,17 +21,40 @@ use crate::tabular::{FileSource, TableKind};
 
 /// Register every data format.
 pub fn register(reg: &mut Registry) {
-    reg.add(Box::new(TableFormat { kind: TableKind::Parquet, info: &PARQUET }));
-    reg.add(Box::new(TableFormat { kind: TableKind::Ipc, info: &ARROW }));
-    reg.add(Box::new(TableFormat { kind: TableKind::Csv, info: &CSV }));
-    reg.add(Box::new(ArrayFormat { kind: ArrayKind::Hdf5, info: &HDF5 }));
-    reg.add(Box::new(ArrayFormat { kind: ArrayKind::NetCdf, info: &NETCDF }));
-    reg.add(Box::new(ArrayFormat { kind: ArrayKind::Mat, info: &MAT }));
-    reg.add(Box::new(ArrayFormat { kind: ArrayKind::Zarr, info: &ZARR }));
+    reg.add(Box::new(TableFormat {
+        kind: TableKind::Parquet,
+        info: &PARQUET,
+    }));
+    reg.add(Box::new(TableFormat {
+        kind: TableKind::Ipc,
+        info: &ARROW,
+    }));
+    reg.add(Box::new(TableFormat {
+        kind: TableKind::Csv,
+        info: &CSV,
+    }));
+    reg.add(Box::new(ArrayFormat {
+        kind: ArrayKind::Hdf5,
+        info: &HDF5,
+    }));
+    reg.add(Box::new(ArrayFormat {
+        kind: ArrayKind::NetCdf,
+        info: &NETCDF,
+    }));
+    reg.add(Box::new(ArrayFormat {
+        kind: ArrayKind::Mat,
+        info: &MAT,
+    }));
+    reg.add(Box::new(ArrayFormat {
+        kind: ArrayKind::Zarr,
+        info: &ZARR,
+    }));
 }
 
 const TABLE_OPS: &[Op] = &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff];
-const TARGETS: &[&str] = &["csv", "tsv", "parquet", "json", "jsonl", "arrow", "feather", "svg", "png"];
+const TARGETS: &[&str] = &[
+    "csv", "tsv", "parquet", "json", "jsonl", "arrow", "feather", "svg", "png",
+];
 
 static PARQUET: FormatInfo = FormatInfo {
     id: "parquet",
@@ -105,13 +128,18 @@ static ZARR: FormatInfo = FormatInfo {
 
 /// A Zarr directory store (v2 `.zgroup`/`.zarray` or v3 `zarr.json` at its root).
 fn is_zarr_dir(path: &Path) -> bool {
-    path.is_dir() && [".zgroup", ".zarray", "zarr.json"].iter().any(|f| path.join(f).is_file())
+    path.is_dir()
+        && [".zgroup", ".zarray", "zarr.json"]
+            .iter()
+            .any(|f| path.join(f).is_file())
 }
 
 /// A zip whose head names Zarr metadata keys.
 fn is_zarr_zip(head: &[u8]) -> bool {
     head.starts_with(b"PK\x03\x04")
-        && [&b"zarr.json"[..], b".zgroup", b".zarray"].iter().any(|k| head.windows(k.len()).any(|w| w == *k))
+        && [&b"zarr.json"[..], b".zgroup", b".zarray"]
+            .iter()
+            .any(|k| head.windows(k.len()).any(|w| w == *k))
 }
 
 fn is_text(head: &[u8]) -> bool {
@@ -121,7 +149,9 @@ fn is_text(head: &[u8]) -> bool {
 const HDF5_MAGIC: &[u8] = b"\x89HDF\r\n\x1a\n";
 
 fn hdf5_magic(head: &[u8]) -> bool {
-    [0usize, 512, 1024, 2048, 4096].iter().any(|&o| head.get(o..o + 8) == Some(HDF5_MAGIC))
+    [0usize, 512, 1024, 2048, 4096]
+        .iter()
+        .any(|&o| head.get(o..o + 8) == Some(HDF5_MAGIC))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -137,7 +167,12 @@ fn table_kind_of(path: &Path) -> Result<TableKind, FmtError> {
     let head = formats::read_head(path)?;
     Ok(if head.starts_with(b"PAR1") {
         TableKind::Parquet
-    } else if head.starts_with(b"ARROW1") || matches!(util::ext_of(path).as_str(), "arrow" | "feather" | "ipc" | "arrows") {
+    } else if head.starts_with(b"ARROW1")
+        || matches!(
+            util::ext_of(path).as_str(),
+            "arrow" | "feather" | "ipc" | "arrows"
+        )
+    {
         TableKind::Ipc
     } else {
         TableKind::Csv
@@ -222,14 +257,18 @@ impl Format for TableFormat {
             TableKind::Ipc => {
                 if head.starts_with(b"ARROW1") {
                     100
-                } else if head.starts_with(&[0xFF, 0xFF, 0xFF, 0xFF]) && self.info.extensions.contains(&ext.as_str()) {
+                } else if head.starts_with(&[0xFF, 0xFF, 0xFF, 0xFF])
+                    && self.info.extensions.contains(&ext.as_str())
+                {
                     80
                 } else {
                     0
                 }
             }
             TableKind::Csv => {
-                if self.info.extensions.contains(&ext.as_str()) && (head.is_empty() || is_text(head)) {
+                if self.info.extensions.contains(&ext.as_str())
+                    && (head.is_empty() || is_text(head))
+                {
                     70
                 } else {
                     0
@@ -260,24 +299,69 @@ impl Format for TableFormat {
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
-        tabular::query(ctx, &FileSource { kind: self.kind, path }, args, &tabular::out_stem(path))
+        tabular::query(
+            ctx,
+            &FileSource {
+                kind: self.kind,
+                path,
+            },
+            args,
+            &tabular::out_stem(path),
+        )
     }
 
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
-        let title = path.file_name().and_then(|n| n.to_str()).unwrap_or("table").to_string();
-        tabular::render(ctx, &FileSource { kind: self.kind, path }, args, &tabular::out_stem(path), &title)
+        let title = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("table")
+            .to_string();
+        tabular::render(
+            ctx,
+            &FileSource {
+                kind: self.kind,
+                path,
+            },
+            args,
+            &tabular::out_stem(path),
+            &title,
+        )
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         if matches!(to, "png" | "svg") {
             return self.render(ctx, path, args);
         }
-        tabular::convert(ctx, &FileSource { kind: self.kind, path }, to, args, &tabular::out_stem(path))
+        tabular::convert(
+            ctx,
+            &FileSource {
+                kind: self.kind,
+                path,
+            },
+            to,
+            args,
+            &tabular::out_stem(path),
+        )
     }
 
     fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let kb = table_kind_of(b)?;
-        tabular::diff(ctx, &FileSource { kind: self.kind, path: a }, &FileSource { kind: kb, path: b }, args, &tabular::out_stem(a))
+        tabular::diff(
+            ctx,
+            &FileSource {
+                kind: self.kind,
+                path: a,
+            },
+            &FileSource { kind: kb, path: b },
+            args,
+            &tabular::out_stem(a),
+        )
     }
 }
 
@@ -317,7 +401,9 @@ fn array_kind_of(path: &Path, fallback: ArrayKind) -> Result<ArrayKind, FmtError
         ArrayKind::Zarr
     } else if head.starts_with(b"MATLAB") {
         ArrayKind::Mat
-    } else if head.starts_with(b"CDF") || (hdf5_magic(&head) && NETCDF.extensions.contains(&ext.as_str())) {
+    } else if head.starts_with(b"CDF")
+        || (hdf5_magic(&head) && NETCDF.extensions.contains(&ext.as_str()))
+    {
         ArrayKind::NetCdf
     } else if hdf5_magic(&head) {
         ArrayKind::Hdf5
@@ -352,7 +438,10 @@ impl Format for ArrayFormat {
                 }
             }
             ArrayKind::NetCdf => {
-                if head.starts_with(b"CDF\x01") || head.starts_with(b"CDF\x02") || head.starts_with(b"CDF\x05") {
+                if head.starts_with(b"CDF\x01")
+                    || head.starts_with(b"CDF\x02")
+                    || head.starts_with(b"CDF\x05")
+                {
                     100
                 } else if hdf5_magic(head) && nc_ext {
                     95
@@ -421,18 +510,40 @@ impl Format for ArrayFormat {
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
-        arrays::query(ctx, open_store(self.kind, path)?.as_ref(), args, &tabular::out_stem(path))
+        arrays::query(
+            ctx,
+            open_store(self.kind, path)?.as_ref(),
+            args,
+            &tabular::out_stem(path),
+        )
     }
 
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
-        arrays::render(ctx, open_store(self.kind, path)?.as_ref(), args, &tabular::out_stem(path))
+        arrays::render(
+            ctx,
+            open_store(self.kind, path)?.as_ref(),
+            args,
+            &tabular::out_stem(path),
+        )
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         if matches!(to, "png" | "svg") {
             return self.render(ctx, path, args);
         }
-        arrays::convert(ctx, open_store(self.kind, path)?.as_ref(), to, args, &tabular::out_stem(path))
+        arrays::convert(
+            ctx,
+            open_store(self.kind, path)?.as_ref(),
+            to,
+            args,
+            &tabular::out_stem(path),
+        )
     }
 
     fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {

@@ -17,7 +17,9 @@ use share_proto::{
 use tokio::sync::watch;
 
 use crate::config::{EdgeChoice, NO_SHARING_EDGE, ShareConfig};
-use crate::edge::{Attachment, Control, CsrAnswer, DelegationSource, EdgeDialer, EdgeError, Stream};
+use crate::edge::{
+    Attachment, Control, CsrAnswer, DelegationSource, EdgeDialer, EdgeError, Stream,
+};
 use crate::gate::{self, Gate, Operator};
 use crate::keys::{self, NameKeyStore};
 use crate::model::{
@@ -84,12 +86,10 @@ impl Consent {
         // The row's id is a v7 UUID minted when the card was raised: its timestamp is when the
         // owner was asked, for a row the registry raised before the tool body ran.
         let asked_ms = asked_ms.unwrap_or_else(|| {
-            a.id.0
-                .get_timestamp()
-                .map_or(0, |t| {
-                    let (s, n) = t.to_unix();
-                    s * 1000 + u64::from(n) / 1_000_000
-                })
+            a.id.0.get_timestamp().map_or(0, |t| {
+                let (s, n) = t.to_unix();
+                s * 1000 + u64::from(n) / 1_000_000
+            })
         });
         Ok(Self(
             ApprovedBy {
@@ -198,7 +198,10 @@ pub struct StopAllOutcome {
 
 /// The `<name>.D` a share's host is under (`app.sky.D` → `sky.D`).
 pub fn name_host_of(host: &str, domain: &str) -> String {
-    let rest = host.strip_suffix(domain).unwrap_or(host).trim_end_matches('.');
+    let rest = host
+        .strip_suffix(domain)
+        .unwrap_or(host)
+        .trim_end_matches('.');
     let name = rest.rsplit('.').next().unwrap_or(rest);
     names::host(name, None, domain)
 }
@@ -467,9 +470,7 @@ impl Engine {
         self.terms.send_replace(rev);
         self.refresh_need().await;
 
-        if broadcast_reset
-            && let Some(rt) = &self.rt
-        {
+        if broadcast_reset && let Some(rt) = &self.rt {
             rt.publish(ShareStatus {
                 edge: next_edge_id.unwrap_or_default(),
                 domain: None,
@@ -479,9 +480,11 @@ impl Engine {
             .await;
         }
 
-        if let (Some(dialer), Some(delegation), Some(me)) =
-            (&self.hooks.dialer, &self.hooks.delegation, self.me.upgrade())
-            && !tickets.is_empty()
+        if let (Some(dialer), Some(delegation), Some(me)) = (
+            &self.hooks.dialer,
+            &self.hooks.delegation,
+            self.me.upgrade(),
+        ) && !tickets.is_empty()
         {
             let client = crate::edge::Client {
                 dialer: dialer.clone(),
@@ -650,7 +653,10 @@ impl Engine {
                 }
             }
         }
-        share_proto::RoutesPut { hosts, published_ms }
+        share_proto::RoutesPut {
+            hosts,
+            published_ms,
+        }
     }
 
     /// Restore this engine's shares from the store into the route table and the password gate
@@ -724,8 +730,11 @@ impl Engine {
             let Ok(parts) = names::parse_host(&old.host, &old.domain) else {
                 continue;
             };
-            let new_host =
-                names::host(&parts.name, Some(crate::receiver::RECEIVER_LABEL), &old.domain);
+            let new_host = names::host(
+                &parts.name,
+                Some(crate::receiver::RECEIVER_LABEL),
+                &old.domain,
+            );
             let new_url = names::share_url(&new_host, "/");
             let already = self
                 .mine()
@@ -760,7 +769,10 @@ impl Engine {
                 continue;
             }
             self.emit(&migrated).await;
-            tracing::info!("share: migrated legacy webhook receiver to {}", migrated.url);
+            tracing::info!(
+                "share: migrated legacy webhook receiver to {}",
+                migrated.url
+            );
         }
     }
 
@@ -1195,7 +1207,10 @@ impl Engine {
         // The certificate step runs on its own task: a fresh name key waits for the vault to
         // settle (about a minute), which a publish must not block on (E2E1 finding 9).
         let mut cert = {
-            let me = self.me.upgrade().context("the share service is shutting down")?;
+            let me = self
+                .me
+                .upgrade()
+                .context("the share service is shutting down")?;
             let (link, name) = (link.clone(), name.clone());
             tokio::spawn(async move { me.ensure_cert(&link, &name, false).await })
         };
@@ -1363,7 +1378,9 @@ impl Engine {
     /// <rev>)`). An edge without terms (empty `terms_rev`) asks nothing, as the edge's own check.
     async fn current_terms(&self, link: &Link) -> anyhow::Result<Option<String>> {
         let accepted = self.store.terms_rev(&link.info.edge_id.to_string()).await?;
-        if !link.info.terms_rev.is_empty() && accepted.as_deref() != Some(link.info.terms_rev.as_str()) {
+        if !link.info.terms_rev.is_empty()
+            && accepted.as_deref() != Some(link.info.terms_rev.as_str())
+        {
             anyhow::bail!(
                 "accept the terms of {} first ({}, revision {}): Settings › Sharing or the first-run card",
                 link.info.domain,
@@ -1553,14 +1570,21 @@ impl Engine {
             }
         }
         self.fresh.lock().remove(name);
-        if let Err(e) = self.with_control(|c, _| async move { c.release(name).await }).await {
+        if let Err(e) = self
+            .with_control(|c, _| async move { c.release(name).await })
+            .await
+        {
             tracing::warn!("share: release of unused name {name}: {e:#}");
         }
     }
 
     /// `hello` again on `link`; its welcome replaces the link's (while `link` is the current
     /// one), so the held names and `terms_ok` are as new as this `hello`.
-    async fn rehello(&self, link: &Arc<Link>, terms_rev: Option<String>) -> anyhow::Result<Arc<Link>> {
+    async fn rehello(
+        &self,
+        link: &Arc<Link>,
+        terms_rev: Option<String>,
+    ) -> anyhow::Result<Arc<Link>> {
         let Some(d) = &self.hooks.delegation else {
             anyhow::bail!("no delegation source");
         };
@@ -1601,9 +1625,10 @@ impl Engine {
         let domain = &link.info.domain;
         let name_host = names::host(name, None, domain);
         let seen = link.welcome.names.iter().find(|n| n.name == name);
-        let current = self.installed.lock().get(&name_host).is_some_and(|i| {
-            seen.is_none_or(|n| n.not_after == i.not_after && n.spki == i.spki)
-        });
+        let current =
+            self.installed.lock().get(&name_host).is_some_and(|i| {
+                seen.is_none_or(|n| n.not_after == i.not_after && n.spki == i.spki)
+            });
         if !renew && current && self.certs.lookup(&name_host).is_some() {
             return Ok(CertStep::Installed);
         }
@@ -1666,13 +1691,12 @@ impl Engine {
             if s.state == ShareState::Stopped {
                 return Ok(s);
             }
-            let _: crate::rpc_share::Stopped = crate::family::call(
-                &s.engine,
-                "share_stop",
-                serde_json::json!({ "id": id }),
-            )
-            .await
-            .with_context(|| format!("share {id} runs on another machine, which did not answer"))?;
+            let _: crate::rpc_share::Stopped =
+                crate::family::call(&s.engine, "share_stop", serde_json::json!({ "id": id }))
+                    .await
+                    .with_context(|| {
+                        format!("share {id} runs on another machine, which did not answer")
+                    })?;
             return Ok(self.store.get(id).await?.unwrap_or(s));
         }
         if s.state != ShareState::Stopped {
@@ -1752,8 +1776,13 @@ impl Engine {
         self.refresh_need().await;
         // An engine that cannot reach the edge hands Stop all to the lease holder (§7.4).
         if fan_out && let Err(e) = &sent {
-            tracing::warn!("share: POST /v1/mesh/stop: {e:#}; handing Stop all to the lease holder");
-            sent = self.stop_all_via_holder().await.map_err(|h| anyhow::anyhow!("{e:#}; {h:#}"));
+            tracing::warn!(
+                "share: POST /v1/mesh/stop: {e:#}; handing Stop all to the lease holder"
+            );
+            sent = self
+                .stop_all_via_holder()
+                .await
+                .map_err(|h| anyhow::anyhow!("{e:#}; {h:#}"));
         }
         let edge_pending = match sent {
             Ok(()) => None,
@@ -1781,7 +1810,9 @@ impl Engine {
             crate::family::call(&peer, "share_stop", serde_json::json!({ "id": "all" })).await?;
         match r.edge_pending {
             None => self.store.stop_all_sent().await,
-            Some(why) => anyhow::bail!("the lease holder {peer} could not reach the edge either: {why}"),
+            Some(why) => {
+                anyhow::bail!("the lease holder {peer} could not reach the edge either: {why}")
+            }
         }
     }
 
@@ -1909,7 +1940,12 @@ impl Engine {
     /// Record accepted terms for `edge` under the owner's [`Consent`]. `edge` is the edge's
     /// endpoint id ([`EdgeTerms::edge`]) or, as the refusal text names it, the attached edge's
     /// domain: both are stored under the endpoint id, the key [`Self::current_terms`] reads.
-    pub async fn accept_terms(&self, edge: &str, rev: &str, _consent: &Consent) -> anyhow::Result<()> {
+    pub async fn accept_terms(
+        &self,
+        edge: &str,
+        rev: &str,
+        _consent: &Consent,
+    ) -> anyhow::Result<()> {
         let id = self
             .live_link()
             .filter(|l| l.info.domain == edge)
@@ -1929,13 +1965,20 @@ impl Engine {
     /// that installed it reported it (B2); `None` without an installed chain.
     pub(crate) fn installed_not_after(&self, name_host: &str) -> Option<u64> {
         self.certs.lookup(name_host)?;
-        self.installed.lock().get(name_host).and_then(|i| i.not_after)
+        self.installed
+            .lock()
+            .get(name_host)
+            .and_then(|i| i.not_after)
     }
 
     /// The last `welcome`'s names with its edge id and domain; `None` while detached.
     pub(crate) fn welcome_names(&self) -> Option<(String, String, Vec<NameInfo>)> {
         self.link.lock().as_ref().map(|l| {
-            (l.info.edge_id.to_string(), l.info.domain.clone(), l.welcome.names.clone())
+            (
+                l.info.edge_id.to_string(),
+                l.info.domain.clone(),
+                l.welcome.names.clone(),
+            )
         })
     }
 
@@ -1946,7 +1989,11 @@ impl Engine {
 
     /// After a name-key rotation (§6.3): post the row's CSR with `?rotate=true` and install
     /// the chain when it is issued at once (otherwise the `cert` event installs it).
-    pub(crate) async fn rotate_cert(&self, name: &str, key: &keys::NameKey) -> anyhow::Result<bool> {
+    pub(crate) async fn rotate_cert(
+        &self,
+        name: &str,
+        key: &keys::NameKey,
+    ) -> anyhow::Result<bool> {
         let link = self.wait_attached().await?;
         match link.control.csr(name, key.csr_der.clone(), true).await? {
             CsrAnswer::Issued(c) => {
@@ -1968,7 +2015,8 @@ impl Engine {
         posted: &mut HashMap<String, share_proto::SpkiHash>,
         now: u64,
     ) {
-        let (Some((_, domain, seen)), Some(store)) = (self.welcome_names(), &self.hooks.name_keys) else {
+        let (Some((_, domain, seen)), Some(store)) = (self.welcome_names(), &self.hooks.name_keys)
+        else {
             return;
         };
         if !matches!(crate::family::holder().await, Ok(crate::family::Holder::Me)) {
@@ -1977,14 +2025,26 @@ impl Engine {
         }
         since.retain(|n, _| seen.iter().any(|i| &i.name == n));
         for n in &seen {
-            let Ok(Some(row)) = store.get(&domain, &n.name).await else { continue };
-            let Ok(row_spki) = crate::holder::row_spki(&row, &n.name, &domain) else { continue };
+            let Ok(Some(row)) = store.get(&domain, &n.name).await else {
+                continue;
+            };
+            let Ok(row_spki) = crate::holder::row_spki(&row, &n.name, &domain) else {
+                continue;
+            };
             let edge = match n.spki {
-                Some(e) if e != row_spki && posted.get(&n.name) == Some(&row_spki) => Some(row_spki),
+                Some(e) if e != row_spki && posted.get(&n.name) == Some(&row_spki) => {
+                    Some(row_spki)
+                }
                 e => e,
             };
             let at = since.get(&n.name).copied();
-            match crate::holder::csr_heal(edge.as_ref(), &row_spki, at, now, crate::holder::CSR_HEAL_MS) {
+            match crate::holder::csr_heal(
+                edge.as_ref(),
+                &row_spki,
+                at,
+                now,
+                crate::holder::CSR_HEAL_MS,
+            ) {
                 crate::holder::CsrHeal::InSync => {
                     since.remove(&n.name);
                     if n.spki == Some(row_spki) {
@@ -2112,10 +2172,17 @@ impl Attachment for Engine {
         }));
         // D22: the mesh is known at this edge; the holder's removal duties dial it.
         if let Ok(choice) = self.store.edge().await
-            && let Some(t) = choice.tickets().into_iter().find(|t| t.addr.id == info.edge_id)
+            && let Some(t) = choice
+                .tickets()
+                .into_iter()
+                .find(|t| t.addr.id == info.edge_id)
         {
             let row = crate::rekey::EdgeRow::new(info.edge_id, &info.domain, &t.to_string());
-            if let Err(e) = self.store.put_share_edge(&row, platform::time::now_ms()).await {
+            if let Err(e) = self
+                .store
+                .put_share_edge(&row, platform::time::now_ms())
+                .await
+            {
                 tracing::warn!("share: share_edges row: {e:#}");
             }
         }
@@ -2268,7 +2335,15 @@ mod tests {
             own_ports: Arc::new(OwnListeners),
             process: Arc::new(NotTheuth),
         };
-        let e = Engine::new(cfg, store, dir.path().to_path_buf(), "me".into(), hooks, None).unwrap();
+        let e = Engine::new(
+            cfg,
+            store,
+            dir.path().to_path_buf(),
+            "me".into(),
+            hooks,
+            None,
+        )
+        .unwrap();
         (dir, e)
     }
 
@@ -2280,7 +2355,12 @@ mod tests {
         async fn get(&self, _: &str, _: &str) -> anyhow::Result<Option<keys::NameKey>> {
             Ok(self.0.lock().clone())
         }
-        async fn create(&self, _: &str, _: &str, k: keys::NameKey) -> anyhow::Result<keys::NameKey> {
+        async fn create(
+            &self,
+            _: &str,
+            _: &str,
+            k: keys::NameKey,
+        ) -> anyhow::Result<keys::NameKey> {
             Ok(self.0.lock().get_or_insert(k).clone())
         }
     }
@@ -2372,11 +2452,19 @@ mod tests {
         };
 
         e.welcome(&control, &info, &welcome).await;
-        assert_eq!(leaf_of(&e), Some(der1), "welcome installs the valid name's chain");
+        assert_eq!(
+            leaf_of(&e),
+            Some(der1),
+            "welcome installs the valid name's chain"
+        );
         let held = crate::names::list(&e).await.unwrap();
         let sky = held.iter().find(|h| h.name == "sky").unwrap();
         assert_eq!(sky.state.as_deref(), Some("valid"));
-        assert_eq!(sky.cert_not_after_ms, Some(u64::MAX / 2), "the installed chain's notAfter");
+        assert_eq!(
+            sky.cert_not_after_ms,
+            Some(u64::MAX / 2),
+            "the installed chain's notAfter"
+        );
 
         *chain.lock() = pem2;
         e.event(
@@ -2384,7 +2472,11 @@ mod tests {
             Event::Cert(share_proto::events::CertEvent { name: "sky".into() }),
         )
         .await;
-        assert_eq!(leaf_of(&e), Some(der2), "the renewed chain replaced the old one");
+        assert_eq!(
+            leaf_of(&e),
+            Some(der2),
+            "the renewed chain replaced the old one"
+        );
     }
 
     /// An edge answering `GET /v1/info` and `POST /v1/names/status` (one valid name) only.
@@ -2466,28 +2558,50 @@ mod tests {
             own_ports: Arc::new(OwnListeners),
             process: Arc::new(NotTheuth),
         };
-        let e = Engine::new(ShareConfig::default(), store, dir.path().to_path_buf(), "me".into(), hooks, None)
-            .unwrap();
+        let e = Engine::new(
+            ShareConfig::default(),
+            store,
+            dir.path().to_path_buf(),
+            "me".into(),
+            hooks,
+            None,
+        )
+        .unwrap();
         let ticket = share_proto::ShareEdgeTicket {
             addr: share_proto::EndpointAddr::new(edge.public()),
             invite: None,
         };
-        e.store.set_edge(&EdgeChoice::Ticket(Box::new(ticket))).await.unwrap();
+        e.store
+            .set_edge(&EdgeChoice::Ticket(Box::new(ticket)))
+            .await
+            .unwrap();
 
         e.store.set_enabled(false).await.unwrap();
         assert!(crate::names::list(&e).await.unwrap().is_empty());
-        assert_eq!(dialer.dials.load(Ordering::SeqCst), 0, "switch off: nothing dialled");
+        assert_eq!(
+            dialer.dials.load(Ordering::SeqCst),
+            0,
+            "switch off: nothing dialled"
+        );
 
         e.store.set_enabled(true).await.unwrap();
         let held = crate::names::list(&e).await.unwrap();
         let sky = held.iter().find(|h| h.name == "sky").unwrap();
         assert_eq!(sky.state.as_deref(), Some("valid"));
-        assert_eq!(sky.cert_not_after_ms, Some(1_900_000_000_000), "the edge's notAfter");
+        assert_eq!(
+            sky.cert_not_after_ms,
+            Some(1_900_000_000_000),
+            "the edge's notAfter"
+        );
         assert!(!*e.need.borrow(), "a names status is no attach");
         assert!(e.welcome_names().is_none());
 
         crate::names::list(&e).await.unwrap();
-        assert_eq!(dialer.dials.load(Ordering::SeqCst), 1, "the answer is cached");
+        assert_eq!(
+            dialer.dials.load(Ordering::SeqCst),
+            1,
+            "the answer is cached"
+        );
     }
 
     /// A share row this engine's consent path wrote (row + local approval), switch on.
@@ -2524,7 +2638,16 @@ mod tests {
     #[test]
     fn consent_needs_an_owner_row() {
         let id = ::tools::ApprovalId(uuid::Uuid::now_v7());
-        assert!(Consent::from_approved(::tools::Approved { id, surface: "human" }, None).is_err());
+        assert!(
+            Consent::from_approved(
+                ::tools::Approved {
+                    id,
+                    surface: "human"
+                },
+                None
+            )
+            .is_err()
+        );
         let nil = ::tools::ApprovalId(uuid::Uuid::nil());
         assert!(
             Consent::from_approved(
@@ -2537,9 +2660,19 @@ mod tests {
             .is_err()
         );
         assert!(Consent::of_call().is_none(), "no row outside a gated call");
-        let c = Consent::from_approved(::tools::Approved { id, surface: "owner" }, None).unwrap();
+        let c = Consent::from_approved(
+            ::tools::Approved {
+                id,
+                surface: "owner",
+            },
+            None,
+        )
+        .unwrap();
         let now = platform::time::now_ms();
-        assert!(now.abs_diff(c.asked_ms()) < 5_000, "asked_ms from the row's v7 id");
+        assert!(
+            now.abs_diff(c.asked_ms()) < 5_000,
+            "asked_ms from the row's v7 id"
+        );
         assert_eq!(c.approved_by().approval_id, id.0.to_string());
     }
 
@@ -2571,7 +2704,10 @@ mod tests {
         e.store.put_request("p", Some(week)).await.unwrap();
         let ms = e.store.request_expiry("p").await.unwrap().unwrap();
         let s = go_live(share("p", 1, ShareState::Pending, Access::Public), 100, ms);
-        assert_eq!((s.state, s.expires_ms), (ShareState::Live, Some(100 + week)));
+        assert_eq!(
+            (s.state, s.expires_ms),
+            (ShareState::Live, Some(100 + week))
+        );
     }
 
     /// M9: after a restart live shares are routed again; a password share without its hash is
@@ -2604,7 +2740,13 @@ mod tests {
             .await
             .unwrap();
         e.reserve().await.unwrap();
-        assert!(e.reserve().await.unwrap_err().to_string().contains("max_live"));
+        assert!(
+            e.reserve()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("max_live")
+        );
     }
 
     /// M1 after a restart: a dir share is mounted from the pin stored at publish; a folder
@@ -2654,7 +2796,10 @@ mod tests {
                 (ShareState::Stopped, Some(StoppedBy::SourceGone)),
                 "{id}"
             );
-            assert!(e.store.pin(id).await.unwrap().is_none(), "{id}'s pin is forgotten");
+            assert!(
+                e.store.pin(id).await.unwrap().is_none(),
+                "{id}'s pin is forgotten"
+            );
         }
     }
 
@@ -2769,7 +2914,9 @@ mod tests {
         e.welcome(&info_edge(), &info, &test_welcome(&[])).await;
         let err = e.publish_precheck(None).await.unwrap_err().to_string();
         assert!(
-            err.contains("accept the terms of tun.zip first (https://tun.zip/terms, revision 2026-11-23)"),
+            err.contains(
+                "accept the terms of tun.zip first (https://tun.zip/terms, revision 2026-11-23)"
+            ),
             "{err}"
         );
         e.publish_precheck(Some("sky")).await.unwrap();
@@ -2777,7 +2924,10 @@ mod tests {
             .set_terms_rev(&info.edge_id.to_string(), "2026-01-01")
             .await
             .unwrap();
-        assert!(e.publish_precheck(None).await.is_err(), "an older revision is not enough");
+        assert!(
+            e.publish_precheck(None).await.is_err(),
+            "an older revision is not enough"
+        );
         e.store
             .set_terms_rev(&info.edge_id.to_string(), "2026-11-23")
             .await
@@ -2786,8 +2936,12 @@ mod tests {
 
         let (_d2, e2) = engine(8).await;
         e2.store.set_enabled(true).await.unwrap();
-        e2.welcome(&info_edge(), &info, &test_welcome(&[("sky", NameState::Allocated)]))
-            .await;
+        e2.welcome(
+            &info_edge(),
+            &info,
+            &test_welcome(&[("sky", NameState::Allocated)]),
+        )
+        .await;
         e2.publish_precheck(None).await.unwrap();
     }
 
@@ -2805,9 +2959,14 @@ mod tests {
             asked.fetch_add(1, Ordering::SeqCst);
             Ok(Consent::test())
         };
-        let err = format!("{:#}", crate::names::reserve(&e, "sky", ask).await.unwrap_err());
+        let err = format!(
+            "{:#}",
+            crate::names::reserve(&e, "sky", ask).await.unwrap_err()
+        );
         assert!(
-            err.contains("accept the terms of tun.zip first (https://tun.zip/terms, revision 2026-11-23)"),
+            err.contains(
+                "accept the terms of tun.zip first (https://tun.zip/terms, revision 2026-11-23)"
+            ),
             "{err}"
         );
         assert_eq!(asked.load(Ordering::SeqCst), 0, "no consent is asked for");
@@ -2822,7 +2981,9 @@ mod tests {
             })
         );
 
-        e.accept_terms("tun.zip", "2026-11-23", &Consent::test()).await.unwrap();
+        e.accept_terms("tun.zip", "2026-11-23", &Consent::test())
+            .await
+            .unwrap();
         assert!(e.edge_terms().await.unwrap().unwrap().accepted);
         e.terms_precheck().await.unwrap();
         // Past the terms the consent is taken, then the claim goes to the edge (this fake one
@@ -2831,7 +2992,11 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 1);
 
         e.store.set_enabled(false).await.unwrap();
-        assert_eq!(e.edge_terms().await.unwrap(), None, "nothing dials while sharing is off");
+        assert_eq!(
+            e.edge_terms().await.unwrap(),
+            None,
+            "nothing dials while sharing is off"
+        );
     }
 
     /// TERMS-FIRST: the owner's own press stands for consent only from a connection that is
@@ -2864,7 +3029,10 @@ mod tests {
         .await
         .unwrap_err()
         .to_string();
-        assert!(err.contains("share_names_reserve: no approval service is running"), "{err}");
+        assert!(
+            err.contains("share_names_reserve: no approval service is running"),
+            "{err}"
+        );
     }
 
     /// TERMS-FIRST: the agent's tool path never takes a press; it acts only inside the
@@ -2902,7 +3070,12 @@ mod tests {
         async fn get(&self, _: &str, _: &str) -> anyhow::Result<Option<keys::NameKey>> {
             Ok(self.made.lock().then(|| self.key.clone()))
         }
-        async fn create(&self, _: &str, _: &str, _: keys::NameKey) -> anyhow::Result<keys::NameKey> {
+        async fn create(
+            &self,
+            _: &str,
+            _: &str,
+            _: keys::NameKey,
+        ) -> anyhow::Result<keys::NameKey> {
             self.release.notified().await;
             *self.made.lock() = true;
             Ok(self.key.clone())
@@ -2946,8 +3119,12 @@ mod tests {
         let (_d, e) = engine_with(8, Some(slow.clone() as Arc<dyn NameKeyStore>)).await;
         e.store.set_enabled(true).await.unwrap();
         let control = Control::new(crate::edge::tests::FakeConn::new(app));
-        e.welcome(&control, &test_info(), &test_welcome(&[("sky", NameState::Allocated)]))
-            .await;
+        e.welcome(
+            &control,
+            &test_info(),
+            &test_welcome(&[("sky", NameState::Allocated)]),
+        )
+        .await;
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let plan = Plan {
             source: Source::Port(upstream.local_addr().unwrap().port()),
@@ -2962,7 +3139,11 @@ mod tests {
             .publish(plan, CallOrigin::Settings, Consent::test())
             .await
             .unwrap();
-        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
         assert_eq!(p.share.state, ShareState::Pending);
         assert_eq!(p.pending, Some(PendingCert::default()));
 
@@ -2984,7 +3165,10 @@ mod tests {
             "the local approval moved with the expiry"
         );
         assert!(e.certs.lookup("app.sky.tun.zip").is_some());
-        assert!(matches!(e.table.lookup("app.sky.tun.zip", "/"), Lookup::Found(..)));
+        assert!(matches!(
+            e.table.lookup("app.sky.tun.zip", "/"),
+            Lookup::Found(..)
+        ));
     }
 
     /// FIX4 #1: a `shares` row naming this engine that arrived by replication (no local approval
@@ -3005,19 +3189,32 @@ mod tests {
             .await
             .unwrap();
         e.restore().await;
-        let routed = |id: &str| matches!(e.table.lookup(&format!("{id}.sky.tun.zip"), "/"), Lookup::Found(..));
+        let routed = |id: &str| {
+            matches!(
+                e.table.lookup(&format!("{id}.sky.tun.zip"), "/"),
+                Lookup::Found(..)
+            )
+        };
         assert!(routed("a"));
         assert!(!routed("r"), "replicated row mounted");
         assert!(!routed("x"), "altered row mounted");
         assert_eq!(e.unmounted(), vec!["r".to_owned(), "x".to_owned()]);
-        assert_eq!(e.store.get("r").await.unwrap().unwrap().state, ShareState::Live, "left as is");
+        assert_eq!(
+            e.store.get("r").await.unwrap().unwrap().state,
+            ShareState::Live,
+            "left as is"
+        );
         // Offline → Live at a welcome goes through the same gate.
         e.store
             .put(&share("o", 4, ShareState::Offline, Access::Public))
             .await
             .unwrap();
-        e.welcome(&info_edge(), &test_info(), &test_welcome(&[])).await;
-        assert_eq!(e.store.get("o").await.unwrap().unwrap().state, ShareState::Offline);
+        e.welcome(&info_edge(), &test_info(), &test_welcome(&[]))
+            .await;
+        assert_eq!(
+            e.store.get("o").await.unwrap().unwrap().state,
+            ShareState::Offline
+        );
         assert!(!routed("o"));
 
         e.table.remove("a");
@@ -3064,7 +3261,10 @@ mod tests {
             let s = e.store.get(id).await.unwrap().unwrap();
             assert_eq!((s.state, s.stopped_by), want, "{id}");
         }
-        assert!(matches!(e.table.lookup("k.sky.tun.zip", "/"), Lookup::Found(..)));
+        assert!(matches!(
+            e.table.lookup("k.sky.tun.zip", "/"),
+            Lookup::Found(..)
+        ));
     }
 
     /// FIX4 #6: an approval given before a Stop all (or with the switch turned off since) does
@@ -3091,7 +3291,11 @@ mod tests {
         assert!(err.contains("Stop all was pressed"), "{err}");
         e.store.set_enabled(false).await.unwrap();
         let err = e
-            .publish(plan(), CallOrigin::Settings, Consent::test_asked_at(asked + 20))
+            .publish(
+                plan(),
+                CallOrigin::Settings,
+                Consent::test_asked_at(asked + 20),
+            )
             .await
             .unwrap_err()
             .to_string();
@@ -3143,15 +3347,18 @@ mod tests {
         let app = axum::Router::new()
             .route(
                 share_proto::paths::NAMES,
-                post(move |axum::Json(b): axum::Json<serde_json::Value>| async move {
-                    let name = b["name"].as_str().unwrap().to_owned();
-                    claim.claims.lock().push(name.clone());
-                    if name == "taken1" {
-                        let b = share_proto::ErrorBody::new(ErrorCode::NameTaken);
-                        return (axum::http::StatusCode::CONFLICT, axum::Json(b)).into_response();
-                    }
-                    axum::Json(share_proto::NameGranted { name }).into_response()
-                }),
+                post(
+                    move |axum::Json(b): axum::Json<serde_json::Value>| async move {
+                        let name = b["name"].as_str().unwrap().to_owned();
+                        claim.claims.lock().push(name.clone());
+                        if name == "taken1" {
+                            let b = share_proto::ErrorBody::new(ErrorCode::NameTaken);
+                            return (axum::http::StatusCode::CONFLICT, axum::Json(b))
+                                .into_response();
+                        }
+                        axum::Json(share_proto::NameGranted { name }).into_response()
+                    },
+                ),
             )
             .route(
                 share_proto::paths::NAME,
@@ -3192,8 +3399,12 @@ mod tests {
         };
 
         let (_d, e) = engine(8).await;
-        e.welcome(&info_edge(), &test_info(), &test_welcome(&[("sky", NameState::Valid)]))
-            .await;
+        e.welcome(
+            &info_edge(),
+            &test_info(),
+            &test_welcome(&[("sky", NameState::Valid)]),
+        )
+        .await;
         let p = e.publish_preview(&plan).await.unwrap();
         assert_eq!(
             p,
@@ -3212,12 +3423,20 @@ mod tests {
             .set_terms_rev(&info.edge_id.to_string(), &info.terms_rev)
             .await
             .unwrap();
-        e2.welcome(&name_edge(&edge), &info, &test_welcome(&[])).await;
+        e2.welcome(&name_edge(&edge), &info, &test_welcome(&[]))
+            .await;
         let p = e2.publish_preview(&plan).await.unwrap();
         assert!(p.drawn);
         assert_eq!(p.url, format!("https://app.{}.tun.zip/", p.name));
-        assert_eq!(*edge.checks.lock(), vec![p.name.clone()], "checked read-only");
-        assert!(edge.claims.lock().is_empty(), "nothing claimed before the approval");
+        assert_eq!(
+            *edge.checks.lock(),
+            vec![p.name.clone()],
+            "checked read-only"
+        );
+        assert!(
+            edge.claims.lock().is_empty(),
+            "nothing claimed before the approval"
+        );
 
         // Approved, but the shown name was taken meanwhile: the publish fails, claims nothing
         // and never publishes a URL other than the one the card showed.
@@ -3231,9 +3450,19 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), NAME_TAKEN_MEANWHILE);
-        assert_eq!(*edge.claims.lock(), vec!["taken1".to_owned()], "no fresh draw");
+        assert_eq!(
+            *edge.claims.lock(),
+            vec!["taken1".to_owned()],
+            "no fresh draw"
+        );
         assert!(e2.fresh.lock().is_empty());
-        assert!(e2.store.list(platform::time::now_ms()).await.unwrap().is_empty());
+        assert!(
+            e2.store
+                .list(platform::time::now_ms())
+                .await
+                .unwrap()
+                .is_empty()
+        );
 
         // The shown name claimed, the publish then fails (this engine has no name keys): the
         // claim is given back.
@@ -3247,7 +3476,10 @@ mod tests {
             .await
             .unwrap_err();
         assert!(format!("{err:#}").contains("name keys"), "{err:#}");
-        assert_eq!(*edge.claims.lock(), vec!["taken1".to_owned(), "free1".to_owned()]);
+        assert_eq!(
+            *edge.claims.lock(),
+            vec!["taken1".to_owned(), "free1".to_owned()]
+        );
         tokio::time::timeout(Duration::from_secs(5), async {
             while *edge.released.lock() != vec!["free1".to_owned()] {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -3291,7 +3523,8 @@ mod tests {
             .set_terms_rev(&info.edge_id.to_string(), &info.terms_rev)
             .await
             .unwrap();
-        e.welcome(&name_edge(&edge), &info, &test_welcome(&[])).await;
+        e.welcome(&name_edge(&edge), &info, &test_welcome(&[]))
+            .await;
         let tool = SharePublishTool::new(e.clone());
         let session = runtime::SessionId::new();
         let args = || -> crate::tools::PublishArgs {
@@ -3318,25 +3551,45 @@ mod tests {
         };
 
         // Shown, then denied: the call never runs and nothing is claimed.
-        let card = tool.approval_preview(args(), preview("denied")).await.unwrap().unwrap();
+        let card = tool
+            .approval_preview(args(), preview("denied"))
+            .await
+            .unwrap()
+            .unwrap();
         let name = card["name"].as_str().unwrap().to_owned();
         assert_eq!(card["url"], format!("https://app.{name}.tun.zip/"));
         assert_eq!(card["label"], "app");
         assert_eq!(*edge.checks.lock(), vec![name], "checked read-only");
-        assert!(edge.claims.lock().is_empty(), "nothing claimed for the card");
+        assert!(
+            edge.claims.lock().is_empty(),
+            "nothing claimed for the card"
+        );
 
         // Shown, approved: the call claims exactly that name (then fails: no name keys).
-        let card = tool.approval_preview(args(), preview("ok")).await.unwrap().unwrap();
+        let card = tool
+            .approval_preview(args(), preview("ok"))
+            .await
+            .unwrap()
+            .unwrap();
         let shown = card["name"].as_str().unwrap().to_owned();
         let out = ::tools::approval::approved_scope(approved(), tool.call(args(), cx("ok")))
             .await
             .unwrap();
         assert!(out.content.contains("name keys"), "{out:?}");
-        assert_eq!(*edge.claims.lock(), vec![shown.clone()], "the shown name, no other");
-        assert!(!tool.shown.lock().contains_key(&(session, "ok".into())), "taken once");
+        assert_eq!(
+            *edge.claims.lock(),
+            vec![shown.clone()],
+            "the shown name, no other"
+        );
+        assert!(
+            !tool.shown.lock().contains_key(&(session, "ok".into())),
+            "taken once"
+        );
 
         // The shown name was taken meanwhile: refused, no fresh draw.
-        tool.approval_preview(args(), preview("taken")).await.unwrap();
+        tool.approval_preview(args(), preview("taken"))
+            .await
+            .unwrap();
         tool.shown
             .lock()
             .get_mut(&(session, "taken".into()))
@@ -3346,13 +3599,19 @@ mod tests {
         let out = ::tools::approval::approved_scope(approved(), tool.call(args(), cx("taken")))
             .await
             .unwrap();
-        assert_eq!(out.content, format!("share_publish: {NAME_TAKEN_MEANWHILE}"));
+        assert_eq!(
+            out.content,
+            format!("share_publish: {NAME_TAKEN_MEANWHILE}")
+        );
         assert_eq!(*edge.claims.lock(), vec![shown.clone(), "taken1".into()]);
 
         // An expired preview, or none at all: refused before any claim.
         tool.approval_preview(args(), preview("old")).await.unwrap();
-        tool.shown.lock().get_mut(&(session, "old".into())).unwrap().until =
-            std::time::Instant::now();
+        tool.shown
+            .lock()
+            .get_mut(&(session, "old".into()))
+            .unwrap()
+            .until = std::time::Instant::now();
         for id in ["old", "never"] {
             let out = ::tools::approval::approved_scope(approved(), tool.call(args(), cx(id)))
                 .await
@@ -3360,7 +3619,13 @@ mod tests {
             assert!(out.content.contains("expired"), "{out:?}");
         }
         assert_eq!(*edge.claims.lock(), vec![shown, "taken1".into()]);
-        assert!(e.store.list(platform::time::now_ms()).await.unwrap().is_empty());
+        assert!(
+            e.store
+                .list(platform::time::now_ms())
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// FIX6 N4: an unused claim is released only when no share of the family that is not
@@ -3370,7 +3635,8 @@ mod tests {
     async fn release_unused_keeps_names_in_use_or_in_doubt() {
         let edge = Arc::new(NameEdge::default());
         let (_d, e) = engine(8).await;
-        e.welcome(&name_edge(&edge), &test_info(), &test_welcome(&[])).await;
+        e.welcome(&name_edge(&edge), &test_info(), &test_welcome(&[]))
+            .await;
         let other = Share {
             engine: "other".into(),
             host: "app.busy.tun.zip".into(),
@@ -3399,7 +3665,11 @@ mod tests {
             .await
             .unwrap();
         e.release_unused("doubt").await;
-        assert_eq!(*edge.released.lock(), vec!["gone".to_owned()], "released in doubt");
+        assert_eq!(
+            *edge.released.lock(),
+            vec!["gone".to_owned()],
+            "released in doubt"
+        );
         assert!(e.fresh.lock().contains("doubt"));
     }
 
@@ -3480,8 +3750,11 @@ mod tests {
             .route(
                 share_proto::paths::HELLO,
                 post(move || async move {
-                    let names: Vec<(String, NameState)> =
-                        h1.lock().iter().map(|n| (n.clone(), NameState::Allocated)).collect();
+                    let names: Vec<(String, NameState)> = h1
+                        .lock()
+                        .iter()
+                        .map(|n| (n.clone(), NameState::Allocated))
+                        .collect();
                     let names: Vec<(&str, NameState)> =
                         names.iter().map(|(n, s)| (n.as_str(), *s)).collect();
                     axum::Json(test_welcome(&names))
@@ -3507,7 +3780,11 @@ mod tests {
             .await
             .unwrap();
         let listed = crate::names::held(&e, "sky").await.unwrap();
-        assert_eq!(listed.state.as_deref(), Some("allocated"), "the welcome lists the claim");
+        assert_eq!(
+            listed.state.as_deref(),
+            Some("allocated"),
+            "the welcome lists the claim"
+        );
 
         let plan = |name: Option<&str>| Plan {
             source: Source::Port(1),
@@ -3528,7 +3805,11 @@ mod tests {
                 e.welcome(&control, &info, &test_welcome(&[])).await;
             }
             for want in [Some("sky"), None] {
-                assert_eq!(e.publish_preview(&plan(want)).await.unwrap(), sky, "{stale} {want:?}");
+                assert_eq!(
+                    e.publish_preview(&plan(want)).await.unwrap(),
+                    sky,
+                    "{stale} {want:?}"
+                );
                 let link = e.live_link().unwrap();
                 let (name, claimed) = e.pick_name(&link, want, None).await.unwrap();
                 assert_eq!((name.as_str(), claimed), ("sky", false));
@@ -3545,7 +3826,10 @@ mod tests {
         e.store.release_name(&sky_id, 1).await.unwrap();
         for want in ["abcdef", "sky"] {
             let err = e.publish_preview(&plan(Some(want))).await.unwrap_err();
-            assert_eq!(err.to_string(), format!("the mesh holds no name {want} at tun.zip"));
+            assert_eq!(
+                err.to_string(),
+                format!("the mesh holds no name {want} at tun.zip")
+            );
         }
     }
 
@@ -3686,7 +3970,8 @@ mod tests {
         let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
         let (tx, mut status_rx) = mpsc::unbounded_channel();
         let collector = kameo::actor::Spawn::spawn(StatusCollector(tx));
-        rt.subscribe::<StatusCollector, ShareStatus>(&collector).await;
+        rt.subscribe::<StatusCollector, ShareStatus>(&collector)
+            .await;
 
         let edge_a = Arc::new(FakeEdge {
             key: share_proto::SecretKey::from_bytes(&[0x11; 32]),
@@ -3716,7 +4001,10 @@ mod tests {
 
         let store = Store::open(&dir.path().join("share.sqlite")).await.unwrap();
         store.set_enabled(true).await.unwrap();
-        store.set_edge(&EdgeChoice::Ticket(Box::new(ticket_a.clone()))).await.unwrap();
+        store
+            .set_edge(&EdgeChoice::Ticket(Box::new(ticket_a.clone())))
+            .await
+            .unwrap();
         let hooks = Hooks {
             dialer: Some(Arc::new(MultiDialer {
                 edges: vec![edge_a.clone(), edge_b.clone()],
@@ -3778,11 +4066,17 @@ mod tests {
         ));
 
         // 2. Switch live to custom edge B (with invite).
-        e.set_edge(&EdgeChoice::Ticket(Box::new(ticket_b.clone())), &Consent::test())
-            .await
-            .unwrap();
+        e.set_edge(
+            &EdgeChoice::Ticket(Box::new(ticket_b.clone())),
+            &Consent::test(),
+        )
+        .await
+        .unwrap();
         assert!(e.live_link().is_none(), "old edge link cleared immediately");
-        assert!(e.names_status.lock().is_none(), "names_status cache cleared");
+        assert!(
+            e.names_status.lock().is_none(),
+            "names_status cache cleared"
+        );
         assert!(e.client.load(Ordering::SeqCst), "new edge client spawned");
 
         let edge_b_id = edge_b.key.public().to_string();
@@ -3806,9 +4100,14 @@ mod tests {
         .await;
 
         // 3. Switch live to None: stops client, clears state, broadcasts Idle with empty edge.
-        e.set_edge(&EdgeChoice::None, &Consent::test()).await.unwrap();
+        e.set_edge(&EdgeChoice::None, &Consent::test())
+            .await
+            .unwrap();
         assert!(e.live_link().is_none());
-        assert!(!e.client.load(Ordering::SeqCst), "no client runs for EdgeChoice::None");
+        assert!(
+            !e.client.load(Ordering::SeqCst),
+            "no client runs for EdgeChoice::None"
+        );
         assert!(e.edge_terms().await.unwrap().is_none());
         wait_status(
             &mut status_rx,
@@ -3827,7 +4126,9 @@ mod tests {
         assert_eq!(edge_a.dials.load(Ordering::SeqCst), 2);
 
         // Clean up spawned edge task.
-        e.set_edge(&EdgeChoice::None, &Consent::test()).await.unwrap();
+        e.set_edge(&EdgeChoice::None, &Consent::test())
+            .await
+            .unwrap();
     }
 
     /// 231: a receiver share keeps `expires_ms: None` across the pending-cert path, records a
@@ -3868,8 +4169,12 @@ mod tests {
         let (_d, e) = engine_with(1, Some(slow.clone() as Arc<dyn NameKeyStore>)).await;
         e.store.set_enabled(true).await.unwrap();
         let control = Control::new(crate::edge::tests::FakeConn::new(app));
-        e.welcome(&control, &test_info(), &test_welcome(&[("sky", NameState::Allocated)]))
-            .await;
+        e.welcome(
+            &control,
+            &test_info(),
+            &test_welcome(&[("sky", NameState::Allocated)]),
+        )
+        .await;
 
         let status0 = crate::receiver::status_on(&e).await;
         assert_eq!(status0.state, "none");
@@ -3919,7 +4224,10 @@ mod tests {
         .await
         .expect("receiver share goes live once cert is issued");
 
-        assert_eq!(live.expires_ms, None, "permanent receiver keeps expires_ms None");
+        assert_eq!(
+            live.expires_ms, None,
+            "permanent receiver keeps expires_ms None"
+        );
         assert!(live.live_ms.is_some());
         assert!(!live.interstitial);
         assert_eq!(live.access, Access::Public);
@@ -3936,7 +4244,10 @@ mod tests {
 
         // Expiry ticker leaves permanent receiver alone.
         e.expire().await;
-        assert_eq!(e.store.get(&share_id).await.unwrap().unwrap().state, ShareState::Live);
+        assert_eq!(
+            e.store.get(&share_id).await.unwrap().unwrap().state,
+            ShareState::Live
+        );
         assert!(e.table.routes(&share_id));
 
         // Idempotent while live and status reflects live.
@@ -3955,9 +4266,10 @@ mod tests {
         use axum::routing::{get, post};
 
         let (_d, e) = engine(8).await;
-        let err = crate::receiver::ensure_on(&e, crate::receiver::OwnerPress::test("settings"), None)
-            .await
-            .unwrap_err();
+        let err =
+            crate::receiver::ensure_on(&e, crate::receiver::OwnerPress::test("settings"), None)
+                .await
+                .unwrap_err();
         assert!(err.contains("Public sharing is off"), "{err}");
 
         // Switch on, attach with zero held names: must fail and must NOT allocate a random name.
@@ -3968,13 +4280,18 @@ mod tests {
             .set_terms_rev(&info.edge_id.to_string(), &info.terms_rev)
             .await
             .unwrap();
-        e.welcome(&name_edge(&edge), &info, &test_welcome(&[])).await;
+        e.welcome(&name_edge(&edge), &info, &test_welcome(&[]))
+            .await;
 
-        let err = crate::receiver::ensure_on(&e, crate::receiver::OwnerPress::test("settings"), None)
-            .await
-            .unwrap_err();
+        let err =
+            crate::receiver::ensure_on(&e, crate::receiver::OwnerPress::test("settings"), None)
+                .await
+                .unwrap_err();
         assert!(err.contains("no name is held"), "{err}");
-        assert!(edge.claims.lock().is_empty(), "receiver must not allocate a random name");
+        assert!(
+            edge.claims.lock().is_empty(),
+            "receiver must not allocate a random name"
+        );
 
         // Explicitly asking for an unheld name fails too.
         let err = crate::receiver::ensure_on(
@@ -4006,13 +4323,32 @@ mod tests {
             async fn get(&self, _: &str, name: &str) -> anyhow::Result<Option<keys::NameKey>> {
                 Ok(self.0.get(name).cloned())
             }
-            async fn create(&self, _: &str, name: &str, _: keys::NameKey) -> anyhow::Result<keys::NameKey> {
+            async fn create(
+                &self,
+                _: &str,
+                name: &str,
+                _: keys::NameKey,
+            ) -> anyhow::Result<keys::NameKey> {
                 Ok(self.0.get(name).cloned().unwrap())
             }
         }
         let mut map = HashMap::new();
-        map.insert("first".into(), keys::NameKey { r#gen: 1, key_pem: k1, csr_der: csr1 });
-        map.insert("second".into(), keys::NameKey { r#gen: 1, key_pem: k2, csr_der: csr2 });
+        map.insert(
+            "first".into(),
+            keys::NameKey {
+                r#gen: 1,
+                key_pem: k1,
+                csr_der: csr1,
+            },
+        );
+        map.insert(
+            "second".into(),
+            keys::NameKey {
+                r#gen: 1,
+                key_pem: k2,
+                csr_der: csr2,
+            },
+        );
         let (_d2, e2) = engine_with(8, Some(Arc::new(TwoKeys(map)))).await;
         e2.store.set_enabled(true).await.unwrap();
         let app = axum::Router::new()
@@ -4057,13 +4393,10 @@ mod tests {
         )
         .await;
 
-        let primary_rx = crate::receiver::ensure_on(
-            &e2,
-            crate::receiver::OwnerPress::test("settings"),
-            None,
-        )
-        .await
-        .unwrap();
+        let primary_rx =
+            crate::receiver::ensure_on(&e2, crate::receiver::OwnerPress::test("settings"), None)
+                .await
+                .unwrap();
         assert_eq!(primary_rx.host, "events.second.tun.zip");
         assert_eq!(primary_rx.state, "live");
 
@@ -4132,8 +4465,14 @@ mod tests {
         assert!(e.table.routes("rx1"));
 
         let out = e.stop_all().await.unwrap();
-        assert_eq!(out.stopped, 1, "only the temporary port share counts as stopped");
-        assert!(out.edge_pending.is_some(), "detached engine still reports edge_pending");
+        assert_eq!(
+            out.stopped, 1,
+            "only the temporary port share counts as stopped"
+        );
+        assert!(
+            out.edge_pending.is_some(),
+            "detached engine still reports edge_pending"
+        );
         let stopped_port = e.store.get("p1").await.unwrap().unwrap();
         assert_eq!(
             (stopped_port.state, stopped_port.stopped_by),
@@ -4201,9 +4540,17 @@ mod tests {
         put_approved(&e, &rx).await;
 
         // max_live is 1, and 1 receiver is live: reserve() must still admit a normal share.
-        e.reserve().await.expect("receiver does not count against max_live");
+        e.reserve()
+            .await
+            .expect("receiver does not count against max_live");
         // Second normal share now hits max_live = 1.
-        assert!(e.reserve().await.unwrap_err().to_string().contains("max_live"));
+        assert!(
+            e.reserve()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("max_live")
+        );
 
         // Direct Engine::publish with Source::Receiver is refused.
         let plan = Plan {

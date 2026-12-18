@@ -282,13 +282,8 @@ impl CommandSegmenter {
             OscMarkKind::Ready => {
                 // `A`: if a prior command was open without `D` (e.g. Ctrl-C),
                 // finalize it with `exit_code = None`.
-                let closed = self.close_open(
-                    at_ms,
-                    None,
-                    raw_offset,
-                    plain_offset,
-                    plain_slice_since_b,
-                );
+                let closed =
+                    self.close_open(at_ms, None, raw_offset, plain_offset, plain_slice_since_b);
                 self.reset_prompt_state();
                 closed
             }
@@ -484,8 +479,16 @@ mod tests {
 
         // Prompt 1: A -> B -> C -> D(0)
         assert!(
-            seg.on_mark(1000, OscMarkKind::Ready, None, Some("/Users/alice/proj"), 10, 5, None)
-                .is_none()
+            seg.on_mark(
+                1000,
+                OscMarkKind::Ready,
+                None,
+                Some("/Users/alice/proj"),
+                10,
+                5,
+                None
+            )
+            .is_none()
         );
         assert!(
             seg.on_mark(1010, OscMarkKind::PromptEnd, None, None, 25, 15, None)
@@ -576,7 +579,15 @@ mod tests {
 
         seg.on_mark(10, OscMarkKind::Ready, None, None, 0, 0, None);
         seg.on_mark(20, OscMarkKind::PromptEnd, None, None, 5, 5, None);
-        seg.on_mark(30, OscMarkKind::Start, None, None, 15, 15, Some("sleep 999"));
+        seg.on_mark(
+            30,
+            OscMarkKind::Start,
+            None,
+            None,
+            15,
+            15,
+            Some("sleep 999"),
+        );
         seg.on_output_chunk("^C\n");
 
         // Next prompt A arrives without D!

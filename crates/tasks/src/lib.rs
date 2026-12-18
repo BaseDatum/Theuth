@@ -70,9 +70,8 @@ pub use types::{
     ACCENTS, Checkout, CrossItemEdge, Disposition, DoneBecause, Item, ItemChangeKind, ItemChanged,
     ItemCounts, ItemCreate, ItemDep, ItemEvent, ItemFilter, ItemId, ItemPatch, ItemStatus,
     ItemWaiting, Owner, Priority, ResolvedKey, StageTree, StageVerdict, StaleDoingTask, Task,
-    TaskChangeKind,
-    TaskChanged, TaskCost, TaskCostFlag, TaskCreate, TaskEvent, TaskFilter, TaskId, TaskPatch,
-    TaskState, UserDecision, Wake, WakeComment, WakeReason, parse_accent,
+    TaskChangeKind, TaskChanged, TaskCost, TaskCostFlag, TaskCreate, TaskEvent, TaskFilter, TaskId,
+    TaskPatch, TaskState, UserDecision, Wake, WakeComment, WakeReason, parse_accent,
 };
 
 /// Registry name of the [`Tasks`] actor.
@@ -3060,9 +3059,7 @@ struct TaskCheckedOutSessionsProvider(store::Store);
 
 #[async_trait::async_trait]
 impl agent::auto_archive::CheckedOutSessionsProvider for TaskCheckedOutSessionsProvider {
-    async fn checked_out_sessions(
-        &self,
-    ) -> Option<std::collections::HashSet<runtime::SessionId>> {
+    async fn checked_out_sessions(&self) -> Option<std::collections::HashSet<runtime::SessionId>> {
         match self.0.active_checkout_sessions().await {
             Ok(ids) => Some(ids),
             Err(e) => {

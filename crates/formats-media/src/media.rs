@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::model::{MediaInfo, Picture, round3};
 use crate::sniff::{Container, container, mpeg_sync};
-use crate::{audio, asf, avi, mkv, mp4};
+use crate::{asf, audio, avi, mkv, mp4};
 
 /// The `media` format.
 pub struct Media;
@@ -18,8 +18,8 @@ static INFO: FormatInfo = FormatInfo {
     name: "Audio/video containers (AIFF, CAF, M4B/MP4, Ogg/Opus, Matroska, AVI, ASF/WMA/WMV, WAV, FLAC, MP3)",
     family: "media",
     extensions: &[
-        "m4b", "m4a", "mp4", "m4v", "mov", "oga", "ogg", "opus", "aiff", "aif", "aifc", "caf", "wma", "wmv", "asf",
-        "mkv", "mka", "mk3d", "webm", "avi", "wav", "flac", "mp3",
+        "m4b", "m4a", "mp4", "m4v", "mov", "oga", "ogg", "opus", "aiff", "aif", "aifc", "caf",
+        "wma", "wmv", "asf", "mkv", "mka", "mk3d", "webm", "avi", "wav", "flac", "mp3",
     ],
     used_for: "Tracks, codecs, duration, bitrate, tags, chapters, cover art and subtitle tracks of audio/video files; \
                waveform render for decodable audio; cover art extraction. No video decode.",
@@ -53,7 +53,11 @@ fn picture_bytes(path: &Path, p: &Picture) -> Result<Vec<u8>, FmtError> {
             f.read_exact(&mut b)?;
             Ok(b)
         }
-        _ => Err(FmtError::TooLarge(format!("picture of {} bytes is over the {} byte cap", p.bytes, audio::MAX_PICTURE_BYTES))),
+        _ => Err(FmtError::TooLarge(format!(
+            "picture of {} bytes is over the {} byte cap",
+            p.bytes,
+            audio::MAX_PICTURE_BYTES
+        ))),
     }
 }
 
@@ -94,7 +98,11 @@ impl Format for Media {
         let info = probe(path, ctx)?;
         let (mut summary, truncated) = info.to_json(ctx.max_rows, 200);
         summary["size_bytes"] = json!(std::fs::metadata(path)?.len());
-        Ok(OpResult { summary, outputs: vec![], truncated })
+        Ok(OpResult {
+            summary,
+            outputs: vec![],
+            truncated,
+        })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -103,20 +111,47 @@ impl Format for Media {
         let (full, cut) = info.to_json(ctx.max_rows, usize::MAX);
         let rows = match what {
             "tracks" | "tags" | "chapters" | "pictures" => full[what].clone(),
-            other => return Err(FmtError::Args(format!("unknown `what` {other:?}; use tracks, tags, chapters or pictures"))),
+            other => {
+                return Err(FmtError::Args(format!(
+                    "unknown `what` {other:?}; use tracks, tags, chapters or pictures"
+                )));
+            }
         };
         let mut s = serde_json::to_string(&rows).unwrap_or_default();
         let capped = ctx.cap_text(&mut s);
-        let summary = if capped { json!({"what": what, "text": s}) } else { json!({"what": what, "rows": rows}) };
-        Ok(OpResult { summary, outputs: vec![], truncated: cut || capped })
+        let summary = if capped {
+            json!({"what": what, "text": s})
+        } else {
+            json!({"what": what, "rows": rows})
+        };
+        Ok(OpResult {
+            summary,
+            outputs: vec![],
+            truncated: cut || capped,
+        })
     }
 
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
-        let width = args.get("width").and_then(Value::as_u64).unwrap_or(1200).clamp(200, 4000) as u32;
-        let height = args.get("height").and_then(Value::as_u64).unwrap_or(240).clamp(60, 2000) as u32;
-        let max_s = args.get("max_seconds").and_then(Value::as_f64).unwrap_or(900.0).max(1.0);
+        let width = args
+            .get("width")
+            .and_then(Value::as_u64)
+            .unwrap_or(1200)
+            .clamp(200, 4000) as u32;
+        let height = args
+            .get("height")
+            .and_then(Value::as_u64)
+            .unwrap_or(240)
+            .clamp(60, 2000) as u32;
+        let max_s = args
+            .get("max_seconds")
+            .and_then(Value::as_f64)
+            .unwrap_or(900.0)
+            .max(1.0);
         let head = formats::read_head(path)?;
-        if matches!(container(&head), Some(Container::Avi | Container::Asf | Container::Matroska | Container::WebM)) {
+        if matches!(
+            container(&head),
+            Some(Container::Avi | Container::Asf | Container::Matroska | Container::WebM)
+        ) {
             return Err(FmtError::Unsupported(
                 "render draws an audio waveform; this container's audio is not decoded here (inspect lists its tracks)".into(),
             ));
@@ -124,7 +159,13 @@ impl Format for Media {
         let (peaks, secs, rate) = audio::waveform(path, width as usize, max_s, ctx)?;
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("audio");
         let svg = waveform_svg(&peaks, width, height, secs, name);
-        let out = ctx.out_path(&format!("{}-waveform", path.file_stem().and_then(|s| s.to_str()).unwrap_or("audio")), "png");
+        let out = ctx.out_path(
+            &format!(
+                "{}-waveform",
+                path.file_stem().and_then(|s| s.to_str()).unwrap_or("audio")
+            ),
+            "png",
+        );
         formats::render::svg_to_png(&svg, &out, width)?;
         Ok(OpResult {
             summary: json!({"decoded_seconds": round3(secs), "sample_rate": rate, "columns": peaks.len(),
@@ -134,25 +175,52 @@ impl Format for Media {
         })
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let info = probe(path, ctx)?;
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("media").to_string();
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("media")
+            .to_string();
         match to {
             "json" => {
                 let (v, _) = info.to_json(usize::MAX, usize::MAX);
                 let out = ctx.out_path(&stem, "json");
                 std::fs::write(&out, serde_json::to_vec_pretty(&v).unwrap_or_default())?;
-                Ok(OpResult { summary: json!({"written": out}), outputs: vec![Output::file(out)], truncated: false })
+                Ok(OpResult {
+                    summary: json!({"written": out}),
+                    outputs: vec![Output::file(out)],
+                    truncated: false,
+                })
             }
             "png" | "jpg" | "jpeg" => {
                 let idx = args.get("picture").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let images: Vec<&Picture> = info.pictures.iter().filter(|p| p.mime.starts_with("image/")).collect();
-                let pic = info.pictures.get(idx).filter(|p| p.mime.starts_with("image/")).or(images.first().copied()).ok_or_else(|| {
-                    FmtError::Unsupported(format!(
-                        "no embedded picture{}",
-                        if matches!(info.container, Container::Avi) { " (AVI has no cover art; no video decoder for a poster frame)" } else { "" }
-                    ))
-                })?;
+                let images: Vec<&Picture> = info
+                    .pictures
+                    .iter()
+                    .filter(|p| p.mime.starts_with("image/"))
+                    .collect();
+                let pic = info
+                    .pictures
+                    .get(idx)
+                    .filter(|p| p.mime.starts_with("image/"))
+                    .or(images.first().copied())
+                    .ok_or_else(|| {
+                        FmtError::Unsupported(format!(
+                            "no embedded picture{}",
+                            if matches!(info.container, Container::Avi) {
+                                " (AVI has no cover art; no video decoder for a poster frame)"
+                            } else {
+                                ""
+                            }
+                        ))
+                    })?;
                 let bytes = picture_bytes(path, pic)?;
                 let is_jpeg = bytes.starts_with(&[0xFF, 0xD8, 0xFF]);
                 let out = if to == "png" {
@@ -160,8 +228,10 @@ impl Format for Media {
                     if bytes.starts_with(b"\x89PNG") {
                         std::fs::write(&out, &bytes)?;
                     } else {
-                        let img = image::load_from_memory(&bytes).map_err(|e| FmtError::Parse(format!("cover art: {e}")))?;
-                        img.save_with_format(&out, image::ImageFormat::Png).map_err(|e| FmtError::Other(format!("png: {e}")))?;
+                        let img = image::load_from_memory(&bytes)
+                            .map_err(|e| FmtError::Parse(format!("cover art: {e}")))?;
+                        img.save_with_format(&out, image::ImageFormat::Png)
+                            .map_err(|e| FmtError::Other(format!("png: {e}")))?;
                     }
                     out
                 } else {
@@ -169,8 +239,11 @@ impl Format for Media {
                     if is_jpeg {
                         std::fs::write(&out, &bytes)?;
                     } else {
-                        let img = image::load_from_memory(&bytes).map_err(|e| FmtError::Parse(format!("cover art: {e}")))?;
-                        img.to_rgb8().save_with_format(&out, image::ImageFormat::Jpeg).map_err(|e| FmtError::Other(format!("jpeg: {e}")))?;
+                        let img = image::load_from_memory(&bytes)
+                            .map_err(|e| FmtError::Parse(format!("cover art: {e}")))?;
+                        img.to_rgb8()
+                            .save_with_format(&out, image::ImageFormat::Jpeg)
+                            .map_err(|e| FmtError::Other(format!("jpeg: {e}")))?;
                     }
                     out
                 };
@@ -180,7 +253,9 @@ impl Format for Media {
                     truncated: false,
                 })
             }
-            other => Err(FmtError::Unsupported(format!("convert to {other:?}; supported: png, jpg, json"))),
+            other => Err(FmtError::Unsupported(format!(
+                "convert to {other:?}; supported: png, jpg, json"
+            ))),
         }
     }
 
@@ -200,7 +275,10 @@ impl Format for Media {
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 fn waveform_svg(peaks: &[[f32; 2]], w: u32, h: u32, secs: f64, name: &str) -> String {
@@ -221,15 +299,21 @@ fn waveform_svg(peaks: &[[f32; 2]], w: u32, h: u32, secs: f64, name: &str) -> St
         let y0 = mid - f64::from(p[1]) * plot_h / 2.0;
         let y1 = mid - f64::from(p[0]) * plot_h / 2.0;
         let hgt = (y1 - y0).max(1.0);
-        s.push_str(&format!("M{x:.1} {y0:.1}h{:.2}v{hgt:.1}h-{:.2}z", col.max(0.6), col.max(0.6)));
+        s.push_str(&format!(
+            "M{x:.1} {y0:.1}h{:.2}v{hgt:.1}h-{:.2}z",
+            col.max(0.6),
+            col.max(0.6)
+        ));
     }
     s.push_str("'/>");
     // Time ticks.
     if secs > 0.0 {
-        let step = [0.1, 0.5, 1.0, 5.0, 10.0, 30.0, 60.0, 300.0, 600.0, 1800.0, 3600.0]
-            .into_iter()
-            .find(|st| secs / st <= 12.0)
-            .unwrap_or(7200.0);
+        let step = [
+            0.1, 0.5, 1.0, 5.0, 10.0, 30.0, 60.0, 300.0, 600.0, 1800.0, 3600.0,
+        ]
+        .into_iter()
+        .find(|st| secs / st <= 12.0)
+        .unwrap_or(7200.0);
         let mut t = 0.0;
         while t <= secs + 1e-9 {
             let x = t / secs * f64::from(w);
@@ -249,7 +333,12 @@ fn waveform_svg(peaks: &[[f32; 2]], w: u32, h: u32, secs: f64, name: &str) -> St
 /// `m:ss.s` / `h:mm:ss`.
 pub fn fmt_time(t: f64) -> String {
     if t >= 3600.0 {
-        format!("{}:{:02}:{:02}", (t / 3600.0) as u64, ((t % 3600.0) / 60.0) as u64, (t % 60.0) as u64)
+        format!(
+            "{}:{:02}:{:02}",
+            (t / 3600.0) as u64,
+            ((t % 3600.0) / 60.0) as u64,
+            (t % 60.0) as u64
+        )
     } else if t >= 60.0 || t.fract() == 0.0 {
         format!("{}:{:02}", (t / 60.0) as u64, (t % 60.0) as u64)
     } else {

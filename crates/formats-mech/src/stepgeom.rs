@@ -50,7 +50,11 @@ fn style_colour(x: &Exchange, id: u64, depth: usize, seen: &mut HashSet<u64>) ->
     for r in &e.records {
         match r.name.as_str() {
             "COLOUR_RGB" => {
-                let c = [real(r.params.get(1))?, real(r.params.get(2))?, real(r.params.get(3))?];
+                let c = [
+                    real(r.params.get(1))?,
+                    real(r.params.get(2))?,
+                    real(r.params.get(3))?,
+                ];
                 return Some([c[0] as f32, c[1] as f32, c[2] as f32, 1.0]);
             }
             "DRAUGHTING_PRE_DEFINED_COLOUR" => {
@@ -66,7 +70,8 @@ fn style_colour(x: &Exchange, id: u64, depth: usize, seen: &mut HashSet<u64>) ->
     for r in &e.records {
         r.params.iter().for_each(|p| refs(p, &mut next));
     }
-    next.into_iter().find_map(|n| style_colour(x, n, depth + 1, seen))
+    next.into_iter()
+        .find_map(|n| style_colour(x, n, depth + 1, seen))
 }
 
 /// Colour of each B-rep solid: its own STYLED_ITEM, else its shell's, else the most common face colour.
@@ -79,12 +84,17 @@ pub fn solid_colours(x: &Exchange) -> HashMap<u64, Rgba> {
             if !matches!(r.name.as_str(), "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM") {
                 continue;
             }
-            let Some(PV::Ref(item)) = r.params.get(2) else { continue };
+            let Some(PV::Ref(item)) = r.params.get(2) else {
+                continue;
+            };
             let mut styles = Vec::new();
             if let Some(s) = r.params.get(1) {
                 refs(s, &mut styles);
             }
-            if let Some(c) = styles.into_iter().find_map(|s| style_colour(x, s, 0, &mut HashSet::new())) {
+            if let Some(c) = styles
+                .into_iter()
+                .find_map(|s| style_colour(x, s, 0, &mut HashSet::new()))
+            {
                 // An overriding style wins over a plain one.
                 if r.name == "OVER_RIDING_STYLED_ITEM" || !item_colour.contains_key(item) {
                     item_colour.insert(*item, c);
@@ -98,24 +108,32 @@ pub fn solid_colours(x: &Exchange) -> HashMap<u64, Rgba> {
     }
     for &id in &ids {
         let e = &x.entities[&id];
-        let Some(r) = e
-            .records
-            .iter()
-            .find(|r| matches!(r.name.as_str(), "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" | "FACETED_BREP"))
-        else {
+        let Some(r) = e.records.iter().find(|r| {
+            matches!(
+                r.name.as_str(),
+                "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" | "FACETED_BREP"
+            )
+        }) else {
             continue;
         };
         if let Some(c) = item_colour.get(&id) {
             out.insert(id, *c);
             continue;
         }
-        let Some(PV::Ref(shell)) = r.params.get(1) else { continue };
+        let Some(PV::Ref(shell)) = r.params.get(1) else {
+            continue;
+        };
         if let Some(c) = item_colour.get(shell) {
             out.insert(id, *c);
             continue;
         }
         let mut faces = Vec::new();
-        if let Some(s) = x.entities.get(shell).and_then(|e| e.records.first()).and_then(|r| r.params.get(1)) {
+        if let Some(s) = x
+            .entities
+            .get(shell)
+            .and_then(|e| e.records.first())
+            .and_then(|r| r.params.get(1))
+        {
             refs(s, &mut faces);
         }
         let mut votes: Vec<(Rgba, usize)> = Vec::new();
@@ -148,7 +166,12 @@ fn collect(m: &Model, part: usize, t: &Transform, depth: usize, out: &mut Vec<Pl
     }
     let p = &m.parts[part];
     for &(brep, units) in &p.breps {
-        out.push(Placed { brep, units, transform: t.clone(), name: p.name.clone() });
+        out.push(Placed {
+            brep,
+            units,
+            transform: t.clone(),
+            name: p.name.clone(),
+        });
     }
     for c in &p.children {
         collect(m, c.part, &t.compose(&c.transform), depth + 1, out);
@@ -196,7 +219,9 @@ fn point(x: &Exchange, id: u64) -> Result<[f64; 3], String> {
         .get(&id)
         .and_then(|e| e.records.iter().find(|r| r.name == "CARTESIAN_POINT"))
         .ok_or_else(|| format!("#{id} is not a CARTESIAN_POINT"))?;
-    let Some(PV::List(c)) = r.params.get(1) else { return Err(format!("#{id}: no coordinates")) };
+    let Some(PV::List(c)) = r.params.get(1) else {
+        return Err(format!("#{id}: no coordinates"));
+    };
     let v: Vec<f64> = c.iter().filter_map(|v| real(Some(v))).collect();
     if v.len() < 2 {
         return Err(format!("#{id}: fewer than two coordinates"));
@@ -208,7 +233,11 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -235,7 +264,9 @@ fn inside(poly: &[[f64; 2]], q: [f64; 2]) -> bool {
     let mut j = poly.len() - 1;
     for i in 0..poly.len() {
         let (a, b) = (poly[i], poly[j]);
-        if (a[1] > q[1]) != (b[1] > q[1]) && q[0] < (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]) + a[0] {
+        if (a[1] > q[1]) != (b[1] > q[1])
+            && q[0] < (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]) + a[0]
+        {
             c = !c;
         }
         j = i;
@@ -245,7 +276,10 @@ fn inside(poly: &[[f64; 2]], q: [f64; 2]) -> bool {
 
 /// Triangles (as point ids) of one planar face given as loops of point ids (first = outer), CCW about the
 /// outer loop's normal.
-fn triangulate_face(pts: &HashMap<u64, [f64; 3]>, loops: &[Vec<u64>]) -> Result<Vec<[u64; 3]>, String> {
+fn triangulate_face(
+    pts: &HashMap<u64, [f64; 3]>,
+    loops: &[Vec<u64>],
+) -> Result<Vec<[u64; 3]>, String> {
     let outer = &loops[0];
     let p3: Vec<[f64; 3]> = outer.iter().map(|i| pts[i]).collect();
     if outer.len() < 3 {
@@ -254,9 +288,15 @@ fn triangulate_face(pts: &HashMap<u64, [f64; 3]>, loops: &[Vec<u64>]) -> Result<
     if outer.len() == 3 && loops.len() == 1 {
         return Ok(vec![[outer[0], outer[1], outer[2]]]);
     }
-    let Some(n) = unit(newell(&p3)) else { return Ok(Vec::new()) };
+    let Some(n) = unit(newell(&p3)) else {
+        return Ok(Vec::new());
+    };
     // In-plane basis with u × v = n, so counter-clockwise in (u, v) faces along n.
-    let helper = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let helper = if n[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
     let u = unit(cross(helper, n)).ok_or("degenerate face basis")?;
     let v = cross(n, u);
     let o = p3[0];
@@ -264,7 +304,10 @@ fn triangulate_face(pts: &HashMap<u64, [f64; 3]>, loops: &[Vec<u64>]) -> Result<
         let d = sub(p, o);
         [dot(d, u), dot(d, v)]
     };
-    let rings: Vec<Vec<[f64; 2]>> = loops.iter().map(|l| l.iter().map(|i| to2(pts[i])).collect()).collect();
+    let rings: Vec<Vec<[f64; 2]>> = loops
+        .iter()
+        .map(|l| l.iter().map(|i| to2(pts[i])).collect())
+        .collect();
     // Convex outer loop without holes: a fan.
     if loops.len() == 1 {
         let r = &rings[0];
@@ -274,7 +317,9 @@ fn triangulate_face(pts: &HashMap<u64, [f64; 3]>, loops: &[Vec<u64>]) -> Result<
             (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) >= -1e-12
         });
         if convex {
-            return Ok((1..k - 1).map(|i| [outer[0], outer[i], outer[i + 1]]).collect());
+            return Ok((1..k - 1)
+                .map(|i| [outer[0], outer[i], outer[i + 1]])
+                .collect());
         }
     }
     let mut cdt = ConstrainedDelaunayTriangulation::<Point2<f64>>::new();
@@ -282,7 +327,9 @@ fn triangulate_face(pts: &HashMap<u64, [f64; 3]>, loops: &[Vec<u64>]) -> Result<
     for (ring, ids) in rings.iter().zip(loops) {
         let mut handles = Vec::with_capacity(ring.len());
         for (q, id) in ring.iter().zip(ids) {
-            let h = cdt.insert(Point2::new(q[0], q[1])).map_err(|e| format!("triangulation: {e:?}"))?;
+            let h = cdt
+                .insert(Point2::new(q[0], q[1]))
+                .map_err(|e| format!("triangulation: {e:?}"))?;
             id_of.entry(h.index()).or_insert(*id);
             handles.push(h);
         }
@@ -296,7 +343,9 @@ fn triangulate_face(pts: &HashMap<u64, [f64; 3]>, loops: &[Vec<u64>]) -> Result<
     let mut out = Vec::new();
     for f in cdt.inner_faces() {
         let vs = f.vertices();
-        let c = vs.iter().fold([0.0, 0.0], |s, h| [s[0] + h.position().x / 3.0, s[1] + h.position().y / 3.0]);
+        let c = vs.iter().fold([0.0, 0.0], |s, h| {
+            [s[0] + h.position().x / 3.0, s[1] + h.position().y / 3.0]
+        });
         if !inside(&rings[0], c) || rings[1..].iter().any(|h| inside(h, c)) {
             continue;
         }
@@ -339,10 +388,15 @@ pub fn mesh_faceted(x: &Exchange, brep: u64, length_mm: f64) -> Result<SolidMesh
             let mut has_outer = false;
             for bound in bounds {
                 let bd = rec(bound).ok_or_else(|| format!("bound #{bound} missing"))?;
-                let Some(PV::Ref(lp)) = bd.params.get(1) else { continue };
+                let Some(PV::Ref(lp)) = bd.params.get(1) else {
+                    continue;
+                };
                 let l = rec(*lp).ok_or_else(|| format!("loop #{lp} missing"))?;
                 if l.name != "POLY_LOOP" {
-                    return Err(format!("faceted face #{face} has a {} bound (only POLY_LOOP is planar)", l.name));
+                    return Err(format!(
+                        "faceted face #{face} has a {} bound (only POLY_LOOP is planar)",
+                        l.name
+                    ));
                 }
                 let mut ids = Vec::new();
                 if let Some(p) = l.params.get(1) {
@@ -379,7 +433,9 @@ pub fn mesh_faceted(x: &Exchange, brep: u64, length_mm: f64) -> Result<SolidMesh
                 let p: Vec<[f64; 3]> = l.iter().map(|i| pts[i]).collect();
                 dot(newell(&p), newell(&p))
             };
-            let big = (0..loops.len()).max_by(|&a, &b| area(&loops[a]).total_cmp(&area(&loops[b]))).unwrap_or(0);
+            let big = (0..loops.len())
+                .max_by(|&a, &b| area(&loops[a]).total_cmp(&area(&loops[b])))
+                .unwrap_or(0);
             loops.swap(0, big);
             tris.extend(triangulate_face(&pts, &loops)?);
         }

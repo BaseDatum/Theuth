@@ -23,6 +23,8 @@ mod companion;
 mod desktop_zoom;
 #[cfg(target_os = "macos")]
 mod dock;
+#[cfg(any(target_os = "ios", test))]
+mod ios_audio;
 #[cfg(target_os = "ios")]
 mod ios_auth;
 #[cfg(any(target_os = "ios", test))]
@@ -33,14 +35,12 @@ mod ios_engine;
 mod ios_keyboard;
 #[cfg(any(target_os = "ios", test))]
 mod ios_share_queue;
-#[cfg(any(target_os = "ios", test))]
-mod ios_widgets;
-#[cfg(any(target_os = "ios", test))]
-mod ios_audio;
 #[cfg(target_os = "ios")]
 mod ios_voice;
 #[cfg(target_os = "ios")]
 mod ios_webview;
+#[cfg(any(target_os = "ios", test))]
+mod ios_widgets;
 #[cfg(target_os = "ios")]
 mod ios_windowing;
 #[cfg(target_os = "ios")]
@@ -67,11 +67,11 @@ mod power;
 #[cfg(desktop)]
 mod quit;
 #[cfg(desktop)]
-mod update;
-#[cfg(desktop)]
 mod share;
 #[cfg(desktop)]
 mod sso;
+#[cfg(desktop)]
+mod update;
 #[cfg(any(desktop, target_os = "ios"))]
 mod web_rules;
 #[cfg(desktop)]
@@ -182,9 +182,7 @@ pub(crate) fn deep_link_route(url: &tauri::Url) -> Option<String> {
     let safe_fragment = |raw: &str| -> Option<String> {
         // Citation hrefs place `?s=<sha8>` after `#block`; strip that suffix when present.
         let frag = match raw.split_once("?s=") {
-            Some((before, sha))
-                if sha.len() == 8 && sha.bytes().all(|b| b.is_ascii_hexdigit()) =>
-            {
+            Some((before, sha)) if sha.len() == 8 && sha.bytes().all(|b| b.is_ascii_hexdigit()) => {
                 before
             }
             _ => raw,
@@ -209,7 +207,9 @@ pub(crate) fn deep_link_route(url: &tauri::Url) -> Option<String> {
                     return None;
                 }
                 let c: u64 = c.parse().ok()?;
-                a.checked_mul(3600)?.checked_add(b.checked_mul(60)?)?.checked_add(c)?
+                a.checked_mul(3600)?
+                    .checked_add(b.checked_mul(60)?)?
+                    .checked_add(c)?
             }
             None => a.checked_mul(60)?.checked_add(b)?,
         };
@@ -270,7 +270,8 @@ pub(crate) fn deep_link_route(url: &tauri::Url) -> Option<String> {
                 format!("/{host}/{id}")
             }
         }
-        ("projects" | "tasks" | "notebooks" | "notes" | "graphs" | "autoresearch"
+        (
+            "projects" | "tasks" | "notebooks" | "notes" | "graphs" | "autoresearch"
             | "whiteboards" | "decks" | "terminals" | "artifacts" | "attention" | "skills"
             | "settings",
             [id],
@@ -281,7 +282,9 @@ pub(crate) fn deep_link_route(url: &tauri::Url) -> Option<String> {
         {
             format!("/decks/{id}/editions/{n}")
         }
-        ("decks", [id, "stories", target]) if !id.is_empty() && valid_frontpage_story_seg(target) => {
+        ("decks", [id, "stories", target])
+            if !id.is_empty() && valid_frontpage_story_seg(target) =>
+        {
             format!("/decks/{id}/stories/{target}")
         }
         ("decks", [id, "items", target]) if !id.is_empty() && valid_frontpage_item_seg(target) => {
@@ -316,9 +319,7 @@ pub(crate) fn deep_link_route(url: &tauri::Url) -> Option<String> {
         "include-cancelled",
     ];
     let safe_query_val = |v: &str| {
-        !v.is_empty()
-            && v.len() <= 128
-            && !v.chars().any(|c| c.is_whitespace() || c.is_control())
+        !v.is_empty() && v.len() <= 128 && !v.chars().any(|c| c.is_whitespace() || c.is_control())
     };
     let mut query_parts = Vec::new();
     if let Some(id) = item_alias {
@@ -359,11 +360,7 @@ fn valid_frontpage_story_seg(seg: &str) -> bool {
     let Some(hex) = id.strip_prefix("st-") else {
         return false;
     };
-    if hex.len() != 10
-        || !hex
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
+    if hex.len() != 10 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return false;
     }
     edition.is_none_or(|e| e.parse::<u64>().ok().is_some_and(|n| n >= 1))
@@ -374,10 +371,7 @@ fn valid_frontpage_item_seg(seg: &str) -> bool {
     let Some(hex) = seg.strip_prefix("it-") else {
         return false;
     };
-    hex.len() == 16
-        && hex
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    hex.len() == 16 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The phone (31 §8): plugins, the one window, and the background grace period.
@@ -1152,20 +1146,8 @@ mod desktop {
                             true,
                             Some(ZOOM_RESET_ACCEL),
                         )?,
-                        &MenuItem::with_id(
-                            app,
-                            ZOOM_IN,
-                            "Zoom In",
-                            true,
-                            Some(ZOOM_IN_ACCEL),
-                        )?,
-                        &MenuItem::with_id(
-                            app,
-                            ZOOM_OUT,
-                            "Zoom Out",
-                            true,
-                            Some(ZOOM_OUT_ACCEL),
-                        )?,
+                        &MenuItem::with_id(app, ZOOM_IN, "Zoom In", true, Some(ZOOM_IN_ACCEL))?,
+                        &MenuItem::with_id(app, ZOOM_OUT, "Zoom Out", true, Some(ZOOM_OUT_ACCEL))?,
                         &PredefinedMenuItem::separator(app)?,
                         &PredefinedMenuItem::fullscreen(app, None)?,
                     ],
@@ -1225,12 +1207,20 @@ mod desktop {
             #[cfg(target_os = "macos")]
             crate::menu_tile::ID_CLOSE_TILE => crate::menu_tile::dispatch(app),
             #[cfg(target_os = "macos")]
-            ZOOM_IN => crate::desktop_zoom::apply_action_on_focused(app, crate::desktop_zoom::Action::In),
+            ZOOM_IN => {
+                crate::desktop_zoom::apply_action_on_focused(app, crate::desktop_zoom::Action::In)
+            }
             #[cfg(target_os = "macos")]
-            ZOOM_OUT => crate::desktop_zoom::apply_action_on_focused(app, crate::desktop_zoom::Action::Out),
+            ZOOM_OUT => {
+                crate::desktop_zoom::apply_action_on_focused(app, crate::desktop_zoom::Action::Out)
+            }
             #[cfg(target_os = "macos")]
-            ZOOM_RESET => crate::desktop_zoom::apply_action_on_focused(app, crate::desktop_zoom::Action::Reset),
-            _ => {
+            ZOOM_RESET => crate::desktop_zoom::apply_action_on_focused(
+                app,
+                crate::desktop_zoom::Action::Reset,
+            ),
+            _ =>
+            {
                 #[cfg(target_os = "macos")]
                 if let Some(action) = crate::menu_edit::Action::from_menu_id(id) {
                     crate::menu_edit::dispatch(app, action);
@@ -1342,7 +1332,9 @@ mod desktop {
                 super::ZOOM_RESET_ACCEL,
             ] {
                 assert!(
-                    accel.parse::<tauri_plugin_global_shortcut::Shortcut>().is_ok(),
+                    accel
+                        .parse::<tauri_plugin_global_shortcut::Shortcut>()
+                        .is_ok(),
                     "failed to parse accelerator: {accel}"
                 );
             }
@@ -1359,12 +1351,18 @@ mod desktop {
             assert_eq!(route("theuth://activity").as_deref(), Some("/activity"));
             assert_eq!(route("theuth://costs").as_deref(), Some("/costs"));
             assert_eq!(route("theuth://c/s-42/").as_deref(), Some("/c/s-42"));
-            assert_eq!(route("theuth://sessions/s-42#7").as_deref(), Some("/c/s-42"));
+            assert_eq!(
+                route("theuth://sessions/s-42#7").as_deref(),
+                Some("/c/s-42")
+            );
             assert_eq!(route("theuth://new").as_deref(), Some("/new"));
             assert_eq!(route("theuth://new/extra"), None);
             assert_eq!(route("theuth://meetings").as_deref(), Some("/meetings"));
             assert_eq!(route("theuth://meetings/").as_deref(), Some("/meetings"));
-            assert_eq!(route("theuth://meetings/abc").as_deref(), Some("/meetings/abc"));
+            assert_eq!(
+                route("theuth://meetings/abc").as_deref(),
+                Some("/meetings/abc")
+            );
             assert_eq!(
                 route("theuth://meetings/m1@41:12").as_deref(),
                 Some("/meetings/m1#t2472000")
@@ -1387,8 +1385,7 @@ mod desktop {
                 Some("/decks/fp7cq2mz9x4kd1rw8tbn3e6hya/stories/st-8e41c0a2d7@41")
             );
             assert_eq!(
-                route("theuth://decks/fp7cq2mz9x4kd1rw8tbn3e6hya/stories/st-8e41c0a2d7")
-                    .as_deref(),
+                route("theuth://decks/fp7cq2mz9x4kd1rw8tbn3e6hya/stories/st-8e41c0a2d7").as_deref(),
                 Some("/decks/fp7cq2mz9x4kd1rw8tbn3e6hya/stories/st-8e41c0a2d7")
             );
             assert_eq!(

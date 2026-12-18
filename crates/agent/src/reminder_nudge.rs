@@ -209,10 +209,7 @@ where
 }
 
 fn fingerprint(pending: &[PendingReminder]) -> Vec<(String, i64)> {
-    let mut fp: Vec<(String, i64)> = pending
-        .iter()
-        .map(|r| (r.id.clone(), r.fires_at))
-        .collect();
+    let mut fp: Vec<(String, i64)> = pending.iter().map(|r| (r.id.clone(), r.fires_at)).collect();
     fp.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
     fp
 }
@@ -360,8 +357,14 @@ mod tests {
             })
             .collect();
         let out = format_nudge(&list, now).unwrap();
-        assert!(out.starts_with("7 reminders pending: r1 (fires 15:05, \"task 1\")"), "{out}");
-        assert!(out.contains("r5 (fires 15:25, \"task 5\"), +2 more."), "{out}");
+        assert!(
+            out.starts_with("7 reminders pending: r1 (fires 15:05, \"task 1\")"),
+            "{out}"
+        );
+        assert!(
+            out.contains("r5 (fires 15:25, \"task 5\"), +2 more."),
+            "{out}"
+        );
         assert!(!out.contains("r6"), "{out}");
         assert!(!out.contains("r7"), "{out}");
     }

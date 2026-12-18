@@ -66,10 +66,7 @@ pub trait Journal: Send + Sync {
     }
 
     /// 232 §2: upsert a durable terminal history metadata row (`terminal_records`).
-    fn terminal_upsert(
-        &self,
-        _record: terminal_history::TerminalRecord,
-    ) -> BoxFuture<'_, ()> {
+    fn terminal_upsert(&self, _record: terminal_history::TerminalRecord) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
 
@@ -83,10 +80,7 @@ pub trait Journal: Send + Sync {
     }
 
     /// 232 §2: persist a segmented OSC 133 command row (`terminal_commands`).
-    fn terminal_command(
-        &self,
-        _cmd: terminal_history::TerminalCommand,
-    ) -> BoxFuture<'_, ()> {
+    fn terminal_command(&self, _cmd: terminal_history::TerminalCommand) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
 
@@ -107,10 +101,7 @@ pub trait Journal: Send + Sync {
     }
 
     /// 232 §2: persist terminal settlement metadata, compression/disk stats, and final FTS5 index.
-    fn terminal_finalize(
-        &self,
-        _fin: terminal_history::TerminalFinalize,
-    ) -> BoxFuture<'_, ()> {
+    fn terminal_finalize(&self, _fin: terminal_history::TerminalFinalize) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
 }

@@ -4,7 +4,7 @@
 //! attributes are meaningful for the source.
 
 use formats::{Ctx, FmtError};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// Points per streamed chunk.
@@ -172,7 +172,11 @@ pub fn open(kind: Kind, path: &Path) -> Result<Cloud, FmtError> {
 }
 
 /// Stream every point in chunks. `f` returns `false` to stop early.
-pub fn scan(cloud: &Cloud, ctx: &Ctx, f: &mut dyn FnMut(&[P]) -> Result<bool, FmtError>) -> Result<(), FmtError> {
+pub fn scan(
+    cloud: &Cloud,
+    ctx: &Ctx,
+    f: &mut dyn FnMut(&[P]) -> Result<bool, FmtError>,
+) -> Result<(), FmtError> {
     match cloud.kind {
         Kind::Las => scan_las(&cloud.path, ctx, &mut |pts, _| f(pts)),
         Kind::Copc => crate::copc::scan(&cloud.path, ctx, None, None, f).map(|_| ()),
@@ -193,7 +197,10 @@ pub fn las_point(p: &las::Point) -> P {
         (p.is_withheld, flag::WITHHELD),
         (p.is_overlap, flag::OVERLAP),
         (p.is_edge_of_flight_line, flag::EDGE),
-        (p.scan_direction == las::point::ScanDirection::LeftToRight, flag::LEFT_TO_RIGHT),
+        (
+            p.scan_direction == las::point::ScanDirection::LeftToRight,
+            flag::LEFT_TO_RIGHT,
+        ),
     ] {
         if on {
             flags |= bit;
@@ -204,7 +211,10 @@ pub fn las_point(p: &las::Point) -> P {
         y: p.y,
         z: p.z,
         intensity: p.intensity as f32,
-        rgb: p.color.map(|c| [c.red, c.green, c.blue]).unwrap_or_default(),
+        rgb: p
+            .color
+            .map(|c| [c.red, c.green, c.blue])
+            .unwrap_or_default(),
         class: u8::from(p.classification),
         ret: p.return_number,
         nret: p.number_of_returns,
@@ -230,13 +240,11 @@ pub mod flag {
 pub type LasChunkFn<'a> = dyn FnMut(&[P], &[las::Point]) -> Result<bool, FmtError> + 'a;
 
 /// Stream LAS/LAZ points; the callback also gets the original `las::Point`s (for lossless copies).
-pub fn scan_las(
-    path: &Path,
-    ctx: &Ctx,
-    f: &mut LasChunkFn<'_>,
-) -> Result<(), FmtError> {
+pub fn scan_las(path: &Path, ctx: &Ctx, f: &mut LasChunkFn<'_>) -> Result<(), FmtError> {
     let mut reader = las::Reader::from_path(path).map_err(perr)?;
-    let mut pd = las::PointDataBuilder::new().for_header(reader.header()).build();
+    let mut pd = las::PointDataBuilder::new()
+        .for_header(reader.header())
+        .build();
     let mut buf = Vec::with_capacity(CHUNK);
     let mut raw = Vec::with_capacity(CHUNK);
     loop {
@@ -261,7 +269,10 @@ pub fn scan_las(
 fn las_crs(h: &las::Header) -> Value {
     let mut crs = serde_json::Map::new();
     if let Some(bytes) = h.get_wkt_crs_bytes() {
-        let wkt = String::from_utf8_lossy(bytes).trim_end_matches('\0').trim().to_string();
+        let wkt = String::from_utf8_lossy(bytes)
+            .trim_end_matches('\0')
+            .trim()
+            .to_string();
         if let Some(code) = wkt_epsg(&wkt) {
             crs.insert("epsg".into(), json!(code));
         }
@@ -294,8 +305,13 @@ fn las_crs(h: &las::Header) -> Value {
         }
         g.insert("keys".into(), json!(gt.entries.len()));
         if !crs.contains_key("epsg") {
-            let code = g.get("projected_epsg").or_else(|| g.get("geodetic_epsg")).cloned();
-            if let Some(code) = code.filter(|c| c.as_u64().is_some_and(|c| (1024..32767).contains(&c))) {
+            let code = g
+                .get("projected_epsg")
+                .or_else(|| g.get("geodetic_epsg"))
+                .cloned();
+            if let Some(code) =
+                code.filter(|c| c.as_u64().is_some_and(|c| (1024..32767).contains(&c)))
+            {
                 crs.insert("epsg".into(), code);
             }
         }
@@ -316,9 +332,10 @@ fn wkt_epsg(wkt: &str) -> Option<u32> {
             let rest = wkt[i + key.len()..].trim_start_matches(['"', ' ']);
             let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
             if let Ok(n) = digits.parse::<u32>()
-                && best.is_none_or(|(pos, _)| i > pos) {
-                    best = Some((i, n));
-                }
+                && best.is_none_or(|(pos, _)| i > pos)
+            {
+                best = Some((i, n));
+            }
         }
     }
     best.map(|(_, n)| n)
@@ -338,7 +355,9 @@ pub fn open_las(path: &Path) -> Result<Cloud, FmtError> {
     let b = h.bounds();
     let v = h.version();
     let max_ret = if pf.is_extended { 15 } else { 5 };
-    let by_return: Vec<u64> = (1..=max_ret).map(|n| h.number_of_points_by_return(n).unwrap_or(0)).collect();
+    let by_return: Vec<u64> = (1..=max_ret)
+        .map(|n| h.number_of_points_by_return(n).unwrap_or(0))
+        .collect();
     let vlrs = |list: &[las::Vlr]| -> Vec<Value> {
         list.iter()
             .map(|v| {
@@ -392,7 +411,11 @@ fn open_e57(path: &Path) -> Result<Cloud, FmtError> {
     let reader = e57::E57Reader::from_file(path).map_err(perr)?;
     let pcs = reader.pointclouds();
     let images = reader.images();
-    let mut schema = Schema { src: Some("scan_index"), intensity_normalized: true, ..Schema::default() };
+    let mut schema = Schema {
+        src: Some("scan_index"),
+        intensity_normalized: true,
+        ..Schema::default()
+    };
     let mut count = 0u64;
     let mut bmin = [f64::INFINITY; 3];
     let mut bmax = [f64::NEG_INFINITY; 3];
@@ -402,7 +425,11 @@ fn open_e57(path: &Path) -> Result<Cloud, FmtError> {
         count += pc.records;
         schema.intensity |= pc.has_intensity();
         schema.rgb |= pc.has_color();
-        let fields: Vec<String> = pc.prototype.iter().map(|r| format!("{:?}", r.name)).collect();
+        let fields: Vec<String> = pc
+            .prototype
+            .iter()
+            .map(|r| format!("{:?}", r.name))
+            .collect();
         let cb = pc.cartesian_bounds.as_ref();
         // Header bounds are in the scan's own frame; only usable when there is no pose.
         match cb {
@@ -450,7 +477,11 @@ fn open_e57(path: &Path) -> Result<Cloud, FmtError> {
             "atmospheric_pressure": pc.atmospheric_pressure,
         }));
     }
-    let imgs: Vec<Value> = images.iter().enumerate().map(|(i, im)| e57_image_json(i, im)).collect();
+    let imgs: Vec<Value> = images
+        .iter()
+        .enumerate()
+        .map(|(i, im)| e57_image_json(i, im))
+        .collect();
     let coord = reader.coordinate_metadata().map(str::to_string);
     let crs = match &coord {
         Some(c) if !c.trim().is_empty() => {
@@ -487,13 +518,31 @@ fn open_e57(path: &Path) -> Result<Cloud, FmtError> {
 fn e57_image_json(i: usize, im: &e57::Image) -> Value {
     use e57::Projection;
     let (proj, w, h, fmt) = match &im.projection {
-        Some(Projection::Pinhole(p)) => ("pinhole", Some(p.properties.width), Some(p.properties.height), Some(&p.blob.format)),
-        Some(Projection::Spherical(p)) => ("spherical", Some(p.properties.width), Some(p.properties.height), Some(&p.blob.format)),
-        Some(Projection::Cylindrical(p)) => {
-            ("cylindrical", Some(p.properties.width), Some(p.properties.height), Some(&p.blob.format))
-        }
+        Some(Projection::Pinhole(p)) => (
+            "pinhole",
+            Some(p.properties.width),
+            Some(p.properties.height),
+            Some(&p.blob.format),
+        ),
+        Some(Projection::Spherical(p)) => (
+            "spherical",
+            Some(p.properties.width),
+            Some(p.properties.height),
+            Some(&p.blob.format),
+        ),
+        Some(Projection::Cylindrical(p)) => (
+            "cylindrical",
+            Some(p.properties.width),
+            Some(p.properties.height),
+            Some(&p.blob.format),
+        ),
         None => match &im.visual_reference {
-            Some(v) => ("visual_reference", Some(v.properties.width), Some(v.properties.height), Some(&v.blob.format)),
+            Some(v) => (
+                "visual_reference",
+                Some(v.properties.width),
+                Some(v.properties.height),
+                Some(&v.blob.format),
+            ),
             None => ("none", None, None, None),
         },
     };
@@ -535,7 +584,13 @@ pub fn e57_extract_images(path: &Path, ctx: &Ctx) -> Result<Vec<PathBuf>, FmtErr
             .clone()
             .unwrap_or_else(|| format!("image-{i}"))
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
         let p = ctx.out_path(&stem, ext);
         let mut f = std::io::BufWriter::new(std::fs::File::create(&p)?);
@@ -545,7 +600,11 @@ pub fn e57_extract_images(path: &Path, ctx: &Ctx) -> Result<Vec<PathBuf>, FmtErr
     Ok(out)
 }
 
-fn scan_e57(path: &Path, ctx: &Ctx, f: &mut dyn FnMut(&[P]) -> Result<bool, FmtError>) -> Result<(), FmtError> {
+fn scan_e57(
+    path: &Path,
+    ctx: &Ctx,
+    f: &mut dyn FnMut(&[P]) -> Result<bool, FmtError>,
+) -> Result<(), FmtError> {
     use e57::CartesianCoordinate;
     let mut reader = e57::E57Reader::from_file(path).map_err(perr)?;
     let pcs = reader.pointclouds();
@@ -554,12 +613,24 @@ fn scan_e57(path: &Path, ctx: &Ctx, f: &mut dyn FnMut(&[P]) -> Result<bool, FmtE
         let iter = reader.pointcloud_simple(pc).map_err(perr)?;
         for p in iter {
             let p = p.map_err(perr)?;
-            let CartesianCoordinate::Valid { x, y, z } = p.cartesian else { continue };
+            let CartesianCoordinate::Valid { x, y, z } = p.cartesian else {
+                continue;
+            };
             let rgb = p
                 .color
-                .map(|c| [c.red, c.green, c.blue].map(|v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16))
+                .map(|c| {
+                    [c.red, c.green, c.blue].map(|v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16)
+                })
                 .unwrap_or_default();
-            buf.push(P { x, y, z, intensity: p.intensity.unwrap_or(0.0), rgb, src: i as u16, ..P::default() });
+            buf.push(P {
+                x,
+                y,
+                z,
+                intensity: p.intensity.unwrap_or(0.0),
+                rgb,
+                src: i as u16,
+                ..P::default()
+            });
             if buf.len() == CHUNK {
                 ctx.check_deadline()?;
                 if !f(&buf)? {
@@ -627,7 +698,11 @@ impl ply_rs_bw::ply::PropertyAccess for PlyVertex {
     fn new() -> Self {
         PlyVertex(P::default())
     }
-    fn set_property(&mut self, name: &str, prop: ply_rs_bw::ply::Property) -> ply_rs_bw::ply::PropertyAccessResult {
+    fn set_property(
+        &mut self,
+        name: &str,
+        prop: ply_rs_bw::ply::Property,
+    ) -> ply_rs_bw::ply::PropertyAccessResult {
         use ply_rs_bw::ply::PropertyAccessResult as R;
         let p = &mut self.0;
         if let Some(ch) = ply_channel(name) {
@@ -637,13 +712,17 @@ impl ply_rs_bw::ply::PropertyAccess for PlyVertex {
             }
             return R::Ignored;
         }
-        let Some(v) = prop_f64(&prop) else { return R::Ignored };
+        let Some(v) = prop_f64(&prop) else {
+            return R::Ignored;
+        };
         match name {
             "x" => p.x = v,
             "y" => p.y = v,
             "z" => p.z = v,
             "intensity" | "scalar_intensity" | "scalar_Intensity" => p.intensity = v as f32,
-            "classification" | "class" | "scalar_classification" | "scalar_Classification" => p.class = v as u8,
+            "classification" | "class" | "scalar_classification" | "scalar_Classification" => {
+                p.class = v as u8
+            }
             "gps_time" | "scalar_gps_time" | "scalar_GpsTime" => p.gps = v,
             "return_number" | "scalar_return_number" => p.ret = v as u8,
             "number_of_returns" | "scalar_number_of_returns" => p.nret = v as u8,
@@ -656,12 +735,17 @@ impl ply_rs_bw::ply::PropertyAccess for PlyVertex {
 fn ply_header(path: &Path) -> Result<ply_rs_bw::ply::Header, FmtError> {
     let f = std::fs::File::open(path)?;
     let mut r = ply_rs_bw::parser::Reader::new(std::io::BufReader::new(f));
-    ply_rs_bw::parser::Parser::<PlySkip>::new().read_header(&mut r).map_err(perr)
+    ply_rs_bw::parser::Parser::<PlySkip>::new()
+        .read_header(&mut r)
+        .map_err(perr)
 }
 
 fn open_ply(path: &Path) -> Result<Cloud, FmtError> {
     let h = ply_header(path)?;
-    let vertex = h.elements.get("vertex").ok_or_else(|| FmtError::Parse("PLY has no `vertex` element".into()))?;
+    let vertex = h
+        .elements
+        .get("vertex")
+        .ok_or_else(|| FmtError::Parse("PLY has no `vertex` element".into()))?;
     let names: Vec<&str> = vertex.properties.keys().map(String::as_str).collect();
     let has = |opts: &[&str]| names.iter().any(|n| opts.contains(n));
     for c in ["x", "y", "z"] {
@@ -672,7 +756,12 @@ fn open_ply(path: &Path) -> Result<Cloud, FmtError> {
     let schema = Schema {
         intensity: has(&["intensity", "scalar_intensity", "scalar_Intensity"]),
         rgb: names.iter().any(|n| ply_channel(n).is_some()),
-        classification: has(&["classification", "class", "scalar_classification", "scalar_Classification"]),
+        classification: has(&[
+            "classification",
+            "class",
+            "scalar_classification",
+            "scalar_Classification",
+        ]),
         returns: has(&["return_number", "scalar_return_number"]),
         gps_time: has(&["gps_time", "scalar_gps_time", "scalar_GpsTime"]),
         ..Schema::default()
@@ -707,14 +796,20 @@ fn open_ply(path: &Path) -> Result<Cloud, FmtError> {
     })
 }
 
-fn scan_ply(path: &Path, ctx: &Ctx, f: &mut dyn FnMut(&[P]) -> Result<bool, FmtError>) -> Result<(), FmtError> {
+fn scan_ply(
+    path: &Path,
+    ctx: &Ctx,
+    f: &mut dyn FnMut(&[P]) -> Result<bool, FmtError>,
+) -> Result<(), FmtError> {
     use ply_rs_bw::parser::{Parser, Reader};
     let file = std::fs::File::open(path)?;
     let mut r = Reader::new(std::io::BufReader::new(file));
     let header = Parser::<PlySkip>::new().read_header(&mut r).map_err(perr)?;
     for el in header.elements.values() {
         if el.name != "vertex" {
-            Parser::<PlySkip>::new().read_payload_for_element(&mut r, el, &header).map_err(perr)?;
+            Parser::<PlySkip>::new()
+                .read_payload_for_element(&mut r, el, &header)
+                .map_err(perr)?;
             continue;
         }
         if el.count > PLY_MAX_POINTS {
@@ -723,7 +818,9 @@ fn scan_ply(path: &Path, ctx: &Ctx, f: &mut dyn FnMut(&[P]) -> Result<bool, FmtE
                 el.count
             )));
         }
-        let verts = Parser::<PlyVertex>::new().read_payload_for_element(&mut r, el, &header).map_err(perr)?;
+        let verts = Parser::<PlyVertex>::new()
+            .read_payload_for_element(&mut r, el, &header)
+            .map_err(perr)?;
         let pts: Vec<P> = verts.into_iter().map(|v| v.0).collect();
         for chunk in pts.chunks(CHUNK) {
             ctx.check_deadline()?;
@@ -845,7 +942,11 @@ fn open_pcd(path: &Path) -> Result<Cloud, FmtError> {
     })
 }
 
-fn scan_pcd(cloud: &Cloud, ctx: &Ctx, f: &mut dyn FnMut(&[P]) -> Result<bool, FmtError>) -> Result<(), FmtError> {
+fn scan_pcd(
+    cloud: &Cloud,
+    ctx: &Ctx,
+    f: &mut dyn FnMut(&[P]) -> Result<bool, FmtError>,
+) -> Result<(), FmtError> {
     let reader = pcd_rs::DynReader::open(&cloud.path).map_err(perr)?;
     let c = pcd_cols(reader.meta());
     let (xi, yi, zi) = (c.x.unwrap_or(0), c.y.unwrap_or(1), c.z.unwrap_or(2));
@@ -859,7 +960,12 @@ fn scan_pcd(cloud: &Cloud, ctx: &Ctx, f: &mut dyn FnMut(&[P]) -> Result<bool, Fm
         if !(x.is_finite() && y.is_finite() && z.is_finite()) {
             continue;
         }
-        let mut p = P { x, y, z, ..P::default() };
+        let mut p = P {
+            x,
+            y,
+            z,
+            ..P::default()
+        };
         if let Some(i) = c.rgb {
             p.rgb = fs.get(i).and_then(field_packed_rgb).unwrap_or_default();
         }

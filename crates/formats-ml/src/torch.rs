@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 use crate::pickle::{self, Id, Limits, Node, Scan, Streamed};
 use crate::{Model, Tensor};
 
-const LEGACY_MAGIC: &[u8] = &[0x80, 0x02, 0x8a, 0x0a, 0x6c, 0xfc, 0x9c, 0x46, 0xf9, 0x20, 0x6a, 0xa8, 0x50, 0x19];
+const LEGACY_MAGIC: &[u8] = &[
+    0x80, 0x02, 0x8a, 0x0a, 0x6c, 0xfc, 0x9c, 0x46, 0xf9, 0x20, 0x6a, 0xa8, 0x50, 0x19,
+];
 /// Bytes of one pickle member scanned at most.
 const MAX_PICKLE: u64 = 1 << 30;
 const MAX_MEMBERS: usize = 200_000;
@@ -34,7 +36,13 @@ pub(crate) fn sniff(head: &[u8]) -> u8 {
     }
     match zip_first_name(head) {
         Some(n) if n.ends_with(b"data.pkl") => 90,
-        Some(n) if n.ends_with(b".pkl") || n.windows(6).any(|w| w == b"/code/") || n.ends_with(b"/version") => 80,
+        Some(n)
+            if n.ends_with(b".pkl")
+                || n.windows(6).any(|w| w == b"/code/")
+                || n.ends_with(b"/version") =>
+        {
+            80
+        }
         _ => 0,
     }
 }
@@ -45,7 +53,9 @@ pub(crate) fn sniff_pickle(path: &Path, head: &[u8]) -> u8 {
     }
     let ext = formats::ext_of(path);
     // Protocol 0/1 pickles have no header: trust the extension plus a plausible first opcode.
-    if matches!(ext.as_str(), "pkl" | "pickle" | "joblib") && head.first().is_some_and(|b| b"(cdl]}SVIFLNX".contains(b)) {
+    if matches!(ext.as_str(), "pkl" | "pickle" | "joblib")
+        && head.first().is_some_and(|b| b"(cdl]}SVIFLNX".contains(b))
+    {
         return 25;
     }
     0
@@ -53,7 +63,9 @@ pub(crate) fn sniff_pickle(path: &Path, head: &[u8]) -> u8 {
 
 /// (dtype, bytes per element) of a torch storage class or dtype name.
 fn torch_dtype(name: &str) -> Option<(&'static str, u64)> {
-    let base = name.trim_start_matches("torch.").trim_end_matches("Storage");
+    let base = name
+        .trim_start_matches("torch.")
+        .trim_end_matches("Storage");
     Some(match base {
         "Float" | "float32" | "float" => ("float32", 4),
         "Double" | "float64" | "double" => ("float64", 8),
@@ -107,7 +119,10 @@ fn int(s: &Scan, id: Id) -> Option<i64> {
 
 fn ints(s: &Scan, id: Id) -> Option<Vec<u64>> {
     match s.node(id) {
-        Node::Tuple(v) | Node::List(v) => v.iter().map(|&x| int(s, x).and_then(|i| u64::try_from(i).ok())).collect(),
+        Node::Tuple(v) | Node::List(v) => v
+            .iter()
+            .map(|&x| int(s, x).and_then(|i| u64::try_from(i).ok()))
+            .collect(),
         _ => None,
     }
 }
@@ -140,7 +155,13 @@ impl Walker<'_> {
             return;
         }
         let s = self.s;
-        let join = |k: &str| if path.is_empty() { k.to_string() } else { format!("{path}.{k}") };
+        let join = |k: &str| {
+            if path.is_empty() {
+                k.to_string()
+            } else {
+                format!("{path}.{k}")
+            }
+        };
         match s.node(id) {
             Node::Dict(items) => self.items(items, path, depth),
             Node::Tuple(v) | Node::List(v) => {
@@ -148,7 +169,13 @@ impl Walker<'_> {
                     self.walk(x, &join(&i.to_string()), depth + 1);
                 }
             }
-            Node::Call { callee, args, items, list, state } => {
+            Node::Call {
+                callee,
+                args,
+                items,
+                list,
+                state,
+            } => {
                 if self.call(*callee, *args, path, false, depth) {
                     return;
                 }
@@ -182,15 +209,22 @@ impl Walker<'_> {
     /// A call record that rebuilds a tensor; true when handled.
     fn call(&mut self, callee: Id, args: Id, path: &str, param: bool, depth: u32) -> bool {
         let s = self.s;
-        let Some(name) = s.global_name(callee) else { return false };
+        let Some(name) = s.global_name(callee) else {
+            return false;
+        };
         let a = tuple(s, args);
         match name.as_str() {
-            "torch._utils._rebuild_tensor" | "torch._utils._rebuild_tensor_v2" | "torch._utils._rebuild_tensor_v3"
+            "torch._utils._rebuild_tensor"
+            | "torch._utils._rebuild_tensor_v2"
+            | "torch._utils._rebuild_tensor_v3"
             | "torch._utils._rebuild_qtensor" => {
                 if let Some(mut f) = self.tensor(a, path) {
                     f.param = param;
                     if name.ends_with("_v3")
-                        && let Some(d) = a.get(6).and_then(|&d| s.global_name(d)).and_then(|d| torch_dtype(&d))
+                        && let Some(d) = a
+                            .get(6)
+                            .and_then(|&d| s.global_name(d))
+                            .and_then(|d| torch_dtype(&d))
                     {
                         f.dtype = d.0.into();
                         f.elsize = Some(d.1);
@@ -215,7 +249,10 @@ impl Walker<'_> {
             "torch._tensor._rebuild_from_type_v2" => {
                 // (func, type, args, state): the tensor is func(*args).
                 if let (Some(&func), Some(&inner)) = (a.first(), a.get(2)) {
-                    let p = a.get(1).and_then(|&t| s.global_name(t)).is_some_and(|t| t.ends_with("Parameter"));
+                    let p = a
+                        .get(1)
+                        .and_then(|&t| s.global_name(t))
+                        .is_some_and(|t| t.ends_with("Parameter"));
                     return self.call(func, inner, path, param || p, depth + 1);
                 }
                 true
@@ -228,7 +265,9 @@ impl Walker<'_> {
     fn tensor(&self, a: &[Id], path: &str) -> Option<Found> {
         let s = self.s;
         let storage = *a.first()?;
-        let Node::PersId(pid) = s.node(storage) else { return None };
+        let Node::PersId(pid) = s.node(storage) else {
+            return None;
+        };
         let p = tuple(s, *pid);
         // ('storage', storage_type, key, location, numel[, view_metadata])
         let cls = p.get(1).and_then(|&c| s.global_name(c)).unwrap_or_default();
@@ -238,10 +277,25 @@ impl Walker<'_> {
             Some((d, e)) => (d.to_string(), Some(e)),
             None => (if cls.is_empty() { "?".into() } else { cls }, None),
         };
-        let offset = a.get(1).and_then(|&o| int(s, o)).and_then(|i| u64::try_from(i).ok()).unwrap_or(0);
+        let offset = a
+            .get(1)
+            .and_then(|&o| int(s, o))
+            .and_then(|i| u64::try_from(i).ok())
+            .unwrap_or(0);
         let shape = a.get(2).and_then(|&x| ints(s, x)).unwrap_or_default();
         let stride = a.get(3).and_then(|&x| ints(s, x)).unwrap_or_default();
-        Some(Found { name: path.to_string(), dtype, elsize, shape, stride, key, offset, location, param: false, numpy: false })
+        Some(Found {
+            name: path.to_string(),
+            dtype,
+            elsize,
+            shape,
+            stride,
+            key,
+            offset,
+            location,
+            param: false,
+            numpy: false,
+        })
     }
 }
 
@@ -252,8 +306,17 @@ fn numpy_arrays(s: &Scan, limit: usize) -> Vec<Found> {
         if out.len() >= limit {
             break;
         }
-        let Node::Call { callee, state: Some(st), .. } = n else { continue };
-        let Some(name) = s.global_name(*callee) else { continue };
+        let Node::Call {
+            callee,
+            state: Some(st),
+            ..
+        } = n
+        else {
+            continue;
+        };
+        let Some(name) = s.global_name(*callee) else {
+            continue;
+        };
         if !name.ends_with("multiarray._reconstruct") {
             continue;
         }
@@ -284,7 +347,12 @@ fn numpy_arrays(s: &Scan, limit: usize) -> Vec<Found> {
 }
 
 fn found_tensors(s: &Scan, root: Id, limit: usize) -> Vec<Found> {
-    let mut w = Walker { s, out: Vec::new(), seen: HashSet::new(), limit };
+    let mut w = Walker {
+        s,
+        out: Vec::new(),
+        seen: HashSet::new(),
+        limit,
+    };
     w.walk(root, "", 0);
     w.out
 }
@@ -297,7 +365,12 @@ fn extent(f: &Found) -> u128 {
     if f.stride.len() != f.shape.len() {
         return u128::from(f.offset) + crate::numel(&f.shape);
     }
-    let span: u128 = f.shape.iter().zip(&f.stride).map(|(&n, &st)| u128::from(n - 1) * u128::from(st)).sum();
+    let span: u128 = f
+        .shape
+        .iter()
+        .zip(&f.stride)
+        .map(|(&n, &st)| u128::from(n - 1) * u128::from(st))
+        .sum();
     u128::from(f.offset) + span + 1
 }
 
@@ -351,12 +424,19 @@ pub(crate) fn load(ctx: &Ctx, path: &Path, args: &Value) -> Result<Model, FmtErr
 fn load_zip(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
     let mut z = zip::ZipArchive::new(BufReader::new(File::open(path)?)).map_err(zip_err)?;
     if z.len() > MAX_MEMBERS {
-        return Err(FmtError::TooLarge(format!("{} zip members (limit {MAX_MEMBERS})", z.len())));
+        return Err(FmtError::TooLarge(format!(
+            "{} zip members (limit {MAX_MEMBERS})",
+            z.len()
+        )));
     }
     let mut names = Vec::with_capacity(z.len());
     for i in 0..z.len() {
         let f = z.by_index_raw(i).map_err(zip_err)?;
-        names.push((String::from_utf8_lossy(f.name_raw()).into_owned(), f.size(), f.encrypted()));
+        names.push((
+            String::from_utf8_lossy(f.name_raw()).into_owned(),
+            f.size(),
+            f.encrypted(),
+        ));
     }
     let data_pkl = names
         .iter()
@@ -367,15 +447,32 @@ fn load_zip(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
     let prefix = data_pkl.trim_end_matches("data.pkl").to_string();
     let storages: HashMap<String, u64> = names
         .iter()
-        .filter_map(|(n, sz, _)| n.strip_prefix(&format!("{prefix}data/")).map(|k| (k.to_string(), *sz)))
+        .filter_map(|(n, sz, _)| {
+            n.strip_prefix(&format!("{prefix}data/"))
+                .map(|k| (k.to_string(), *sz))
+        })
         .collect();
-    let torchscript = names.iter().any(|(n, _, _)| n.starts_with(&format!("{prefix}code/")) || n.ends_with("constants.pkl"));
+    let torchscript = names
+        .iter()
+        .any(|(n, _, _)| n.starts_with(&format!("{prefix}code/")) || n.ends_with("constants.pkl"));
     let mut m = Model::default();
-    m.set("container", json!(if torchscript { "TorchScript archive (zip)" } else { "torch.save zip" }));
+    m.set(
+        "container",
+        json!(if torchscript {
+            "TorchScript archive (zip)"
+        } else {
+            "torch.save zip"
+        }),
+    );
     m.set("archive_prefix", json!(prefix.trim_end_matches('/')));
     m.set("members", json!(names.len()));
     m.set("storages", json!(storages.len()));
-    for small in ["version", ".format_version", "byteorder", ".storage_alignment"] {
+    for small in [
+        "version",
+        ".format_version",
+        "byteorder",
+        ".storage_alignment",
+    ] {
         if let Some(i) = z.index_for_name(&format!("{prefix}{small}")) {
             let mut f = z.by_index(i).map_err(zip_err)?;
             let mut s = String::new();
@@ -385,18 +482,27 @@ fn load_zip(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
         }
     }
     if torchscript {
-        let code = names.iter().filter(|(n, _, _)| n.contains("/code/") && n.ends_with(".py")).count();
+        let code = names
+            .iter()
+            .filter(|(n, _, _)| n.contains("/code/") && n.ends_with(".py"))
+            .count();
         m.set("torchscript_code_files", json!(code));
         m.issues.push("TorchScript archives carry Python-like code (code/*.py) that torch.jit.load compiles and runs".into());
     }
     let mut scans: Vec<(String, Scan)> = Vec::new();
-    for (n, _, enc) in names.iter().filter(|(n, _, _)| n.ends_with(".pkl")).take(MAX_PKL_MEMBERS) {
+    for (n, _, enc) in names
+        .iter()
+        .filter(|(n, _, _)| n.ends_with(".pkl"))
+        .take(MAX_PKL_MEMBERS)
+    {
         ctx.check_deadline()?;
         if *enc {
             m.issues.push(format!("{n}: encrypted member not scanned"));
             continue;
         }
-        let i = z.index_for_name(n).ok_or_else(|| FmtError::Parse(format!("{n} vanished")))?;
+        let i = z
+            .index_for_name(n)
+            .ok_or_else(|| FmtError::Parse(format!("{n} vanished")))?;
         let f = z.by_index(i).map_err(zip_err)?;
         let s = pickle::scan(&mut Streamed(f.take(MAX_PICKLE)), 0, 1, limits(ctx));
         scans.push((n.clone(), s));
@@ -416,14 +522,21 @@ fn load_zip(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
                             && extent(f) * u128::from(e) > u128::from(sz)
                             && m.issues.len() < 100
                         {
-                            m.issues.push(format!("{}: view needs {} bytes of storage {} ({sz} bytes)", f.name, extent(f) * u128::from(e), f.key));
+                            m.issues.push(format!(
+                                "{}: view needs {} bytes of storage {} ({sz} bytes)",
+                                f.name,
+                                extent(f) * u128::from(e),
+                                f.key
+                            ));
                         }
                     }
                     None => {}
                 }
             }
             if missing > 0 {
-                m.issues.push(format!("{missing} tensors reference storages missing from {prefix}data/"));
+                m.issues.push(format!(
+                    "{missing} tensors reference storages missing from {prefix}data/"
+                ));
             }
             m.tensors = found.iter().map(to_tensor).collect();
         }
@@ -437,20 +550,33 @@ fn load_legacy(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
     let mut r = BufReader::new(f);
     let s = pickle::scan(&mut r, 0, 5, limits(ctx));
     let mut m = Model::default();
-    m.set("container", json!("torch.save legacy (pre-1.6 pickle chain)"));
+    m.set(
+        "container",
+        json!("torch.save legacy (pre-1.6 pickle chain)"),
+    );
     m.set("pickle", pickle::verdict(&[("", &s)]));
     m.set("pickle_facts", pickle::facts(&s));
     if let Some(&sys) = s.roots.get(2) {
         m.set("sys_info", s.preview(sys, 2, &mut 50));
     }
     let Some(&main) = s.roots.get(3) else {
-        m.issues.push(format!("expected 5 chained pickles, found {}", s.roots.len()));
+        m.issues.push(format!(
+            "expected 5 chained pickles, found {}",
+            s.roots.len()
+        ));
         return Ok(m);
     };
     let found = found_tensors(&s, main, 1_000_000);
     // Storages follow the key list in its order: u64 element count, then the bytes.
-    let keys: Vec<String> = s.roots.get(4).map(|&k| tuple(&s, k).iter().filter_map(|&x| text(&s, x)).collect()).unwrap_or_default();
-    let elsize: HashMap<&str, u64> = found.iter().filter_map(|f| f.elsize.map(|e| (f.key.as_str(), e))).collect();
+    let keys: Vec<String> = s
+        .roots
+        .get(4)
+        .map(|&k| tuple(&s, k).iter().filter_map(|&x| text(&s, x)).collect())
+        .unwrap_or_default();
+    let elsize: HashMap<&str, u64> = found
+        .iter()
+        .filter_map(|f| f.elsize.map(|e| (f.key.as_str(), e)))
+        .collect();
     let mut pos = s.end;
     let mut sizes: HashMap<String, u64> = HashMap::new();
     let mut ok = s.error.is_none();
@@ -462,7 +588,8 @@ fn load_legacy(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
         r.seek(SeekFrom::Start(pos))?;
         let mut b = [0u8; 8];
         if r.read_exact(&mut b).is_err() {
-            m.issues.push(format!("storage {k}: truncated before its size"));
+            m.issues
+                .push(format!("storage {k}: truncated before its size"));
             ok = false;
             break;
         }
@@ -470,14 +597,17 @@ fn load_legacy(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
         let bytes = n.saturating_mul(e);
         pos = pos.saturating_add(8).saturating_add(bytes);
         if pos > len {
-            m.issues.push(format!("storage {k}: {bytes} bytes run past the end of the file"));
+            m.issues.push(format!(
+                "storage {k}: {bytes} bytes run past the end of the file"
+            ));
             ok = false;
             break;
         }
         sizes.insert(k.clone(), bytes);
     }
     if ok && pos != len {
-        m.issues.push(format!("{} bytes after the last storage", len - pos));
+        m.issues
+            .push(format!("{} bytes after the last storage", len - pos));
     }
     m.set("storages", json!(keys.len()));
     m.set("storages_validated", json!(ok));
@@ -486,7 +616,12 @@ fn load_legacy(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
             && extent(f) * u128::from(e) > u128::from(sz)
             && m.issues.len() < 100
         {
-            m.issues.push(format!("{}: view needs {} bytes of storage {} ({sz} bytes)", f.name, extent(f) * u128::from(e), f.key));
+            m.issues.push(format!(
+                "{}: view needs {} bytes of storage {} ({sz} bytes)",
+                f.name,
+                extent(f) * u128::from(e),
+                f.key
+            ));
         }
     }
     m.tensors = found.iter().map(to_tensor).collect();
@@ -514,14 +649,19 @@ pub(crate) fn load_pickle(ctx: &Ctx, path: &Path, args: &Value) -> Result<Model,
         m.tensors = found.iter().map(to_tensor).collect();
     }
     if s.end < std::fs::metadata(path)?.len() && s.error.is_none() {
-        m.set("trailing_bytes", json!(std::fs::metadata(path)?.len() - s.end));
+        m.set(
+            "trailing_bytes",
+            json!(std::fs::metadata(path)?.len() - s.end),
+        );
     }
     Ok(m)
 }
 
 pub(crate) fn disassemble(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
-    let limit = crate::arg_usize(args, "limit").unwrap_or(200).min(ctx.max_rows);
+    let limit = crate::arg_usize(args, "limit")
+        .unwrap_or(200)
+        .min(ctx.max_rows);
     let mut lim = limits(ctx);
     lim.disasm = Some((offset, limit));
     let s = scan_file(path, lim)?;
@@ -534,19 +674,36 @@ pub(crate) fn disassemble(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResu
     if let Some(e) = &s.error {
         summary["error"] = json!(e);
     }
-    Ok(OpResult { summary, outputs: vec![], truncated })
+    Ok(OpResult {
+        summary,
+        outputs: vec![],
+        truncated,
+    })
 }
 
-pub(crate) fn convert_pickle(ctx: &Ctx, path: &Path, to: &str, args: &Value, stem: &str) -> Result<OpResult, FmtError> {
+pub(crate) fn convert_pickle(
+    ctx: &Ctx,
+    path: &Path,
+    to: &str,
+    args: &Value,
+    stem: &str,
+) -> Result<OpResult, FmtError> {
     let out = match to {
         "json" => {
             let m = load_pickle(ctx, path, &json!({"preview_depth": 8}))?;
             let mut v = serde_json::Map::new();
             v.insert("format".into(), json!("pickle"));
             v.extend(m.meta);
-            v.insert("tensors".into(), Value::Array(m.tensors.iter().map(|t| t.row()).collect()));
+            v.insert(
+                "tensors".into(),
+                Value::Array(m.tensors.iter().map(|t| t.row()).collect()),
+            );
             let out = ctx.out_path(stem, "json");
-            std::fs::write(&out, serde_json::to_vec_pretty(&Value::Object(v)).map_err(|e| FmtError::Other(e.to_string()))?)?;
+            std::fs::write(
+                &out,
+                serde_json::to_vec_pretty(&Value::Object(v))
+                    .map_err(|e| FmtError::Other(e.to_string()))?,
+            )?;
             out
         }
         "txt" => {
@@ -565,7 +722,15 @@ pub(crate) fn convert_pickle(ctx: &Ctx, path: &Path, to: &str, args: &Value, ste
             w.flush()?;
             out
         }
-        other => return Err(FmtError::Unsupported(format!("convert to {other:?}; supported: json, txt"))),
+        other => {
+            return Err(FmtError::Unsupported(format!(
+                "convert to {other:?}; supported: json, txt"
+            )));
+        }
     };
-    Ok(OpResult { summary: json!({"written": out.display().to_string()}), outputs: vec![Output::file(out)], truncated: false })
+    Ok(OpResult {
+        summary: json!({"written": out.display().to_string()}),
+        outputs: vec![Output::file(out)],
+        truncated: false,
+    })
 }

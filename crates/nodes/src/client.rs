@@ -14,7 +14,14 @@ use crate::conn::Channel;
 
 /// Every method this plugin calls on a node; the engine's composition test
 /// checks these against the served catalog, without generated-file inputs.
-pub const METHODS: [&str; 6] = ["info", "link_pair", "link_revoke_device", "link_status", "rpc.capabilities", "rpc.discover"];
+pub const METHODS: [&str; 6] = [
+    "info",
+    "link_pair",
+    "link_revoke_device",
+    "link_status",
+    "rpc.capabilities",
+    "rpc.discover",
+];
 
 /// Per-request deadline over the relay.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -73,7 +80,10 @@ impl Rpc {
         let client = ClientBuilder::default()
             .request_timeout(REQUEST_TIMEOUT)
             .build_with_tokio(Sender(tx), Receiver(rx));
-        Self { client, discovery: tokio::sync::OnceCell::new() }
+        Self {
+            client,
+            discovery: tokio::sync::OnceCell::new(),
+        }
     }
 
     /// Resolves when the conn is gone.
@@ -109,15 +119,21 @@ impl Rpc {
         method: &str,
         params: jsonrpsee::core::params::ArrayParams,
     ) -> Result<R, String> {
-        self.discovery.get_or_try_init(|| async {
-            rpc_core::DiscoveryCache::default()
-                .negotiate(&self.client, "authenticated node control", rpc_core::DiscoveryView::Owner).await
-                .map_err(|error| format!("discovery: {error:#}"))
-        }).await?;
+        self.discovery
+            .get_or_try_init(|| async {
+                rpc_core::DiscoveryCache::default()
+                    .negotiate(
+                        &self.client,
+                        "authenticated node control",
+                        rpc_core::DiscoveryView::Owner,
+                    )
+                    .await
+                    .map_err(|error| format!("discovery: {error:#}"))
+            })
+            .await?;
         self.client
             .request(method, params)
             .await
             .map_err(|e| format!("{method}: {e}"))
     }
 }
-

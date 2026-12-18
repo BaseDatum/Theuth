@@ -199,11 +199,7 @@ pub trait McpApi {
     async fn mcp_edge_reveal_token(&self) -> RpcResult<mcp_server::McpEdgeToken>;
     /// Design 246: load the cached HTML, CSP, and tool result snapshot for one MCP App call.
     #[method(name = "mcp_app_get_view", with_extensions)]
-    async fn mcp_app_get_view(
-        &self,
-        session: SessionId,
-        call_id: String,
-    ) -> RpcResult<McpAppView>;
+    async fn mcp_app_get_view(&self, session: SessionId, call_id: String) -> RpcResult<McpAppView>;
     /// Design 246: proxy an MCP App view's `tools/call` to the bound MCP server through
     /// `ToolRegistry`'s full risk/policy/approval pipeline with same-server binding,
     /// secret rejection, and rate limiting.

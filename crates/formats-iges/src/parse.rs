@@ -52,7 +52,11 @@ pub fn tok_int(t: &str) -> Option<i64> {
     if t.is_empty() {
         return None;
     }
-    t.parse::<i64>().ok().or_else(|| tok_real(t).filter(|v| v.fract() == 0.0 && v.abs() < 9e15).map(|v| v as i64))
+    t.parse::<i64>().ok().or_else(|| {
+        tok_real(t)
+            .filter(|v| v.fract() == 0.0 && v.abs() < 9e15)
+            .map(|v| v as i64)
+    })
 }
 
 /// Decode a token as a real (`D` exponents allowed).
@@ -61,7 +65,11 @@ pub fn tok_real(t: &str) -> Option<f64> {
     if t.is_empty() {
         return None;
     }
-    let s: String = t.chars().filter(|c| !c.is_whitespace()).map(|c| if c == 'D' || c == 'd' { 'E' } else { c }).collect();
+    let s: String = t
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| if c == 'D' || c == 'd' { 'E' } else { c })
+        .collect();
     s.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
@@ -81,7 +89,11 @@ pub fn tok_str(t: &str) -> String {
 
 /// Encode a string as a Hollerith token.
 pub fn hollerith(s: &str) -> String {
-    if s.is_empty() { String::new() } else { format!("{}H{}", s.chars().count(), s) }
+    if s.is_empty() {
+        String::new()
+    } else {
+        format!("{}H{}", s.chars().count(), s)
+    }
 }
 
 /// Format a real so IGES readers see a real (always a decimal point, `E` exponent).
@@ -124,7 +136,10 @@ pub fn tokenize(s: &str, pd: char, rd: char) -> Vec<String> {
             i += 1;
             continue;
         }
-        if (c == 'H' || c == 'h') && !cur.trim().is_empty() && cur.trim().bytes().all(|b| b.is_ascii_digit()) {
+        if (c == 'H' || c == 'h')
+            && !cur.trim().is_empty()
+            && cur.trim().bytes().all(|b| b.is_ascii_digit())
+        {
             let n: usize = cur.trim().parse().unwrap_or(0);
             let mut tok = format!("{}H", cur.trim());
             let end = (i + 1 + n).min(chars.len());
@@ -202,7 +217,9 @@ pub fn unit_info(flag: i64) -> Option<(&'static str, f64)> {
 /// Unit name (`"MM"`, `"in"`, `"2HMM"`, `"inch"`, …) → flag.
 pub fn unit_flag(name: &str) -> Option<i64> {
     let n = name.trim().to_ascii_uppercase();
-    let n = n.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches('H');
+    let n = n
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .trim_start_matches('H');
     Some(match n {
         "IN" | "INCH" | "INCHES" => 1,
         "MM" | "MILLIMETER" | "MILLIMETRE" | "MILLIMETERS" | "MILLIMETRES" => 2,
@@ -250,13 +267,24 @@ impl Iges {
                     plines.push((body, tok_int(&back).unwrap_or(0).max(0) as u32));
                 }
                 'T' => saw_t = true,
-                'C' => return Err(FmtError::Unsupported("compressed ASCII IGES (C section); decompress it first".into())),
+                'C' => {
+                    return Err(FmtError::Unsupported(
+                        "compressed ASCII IGES (C section); decompress it first".into(),
+                    ));
+                }
                 'B' => return Err(FmtError::Unsupported("binary IGES".into())),
-                c => return Err(FmtError::Parse(format!("line {}: unknown section letter {c:?} in column 73", n + 1))),
+                c => {
+                    return Err(FmtError::Parse(format!(
+                        "line {}: unknown section letter {c:?} in column 73",
+                        n + 1
+                    )));
+                }
             }
         }
         if dlines.is_empty() && glines.is_empty() {
-            return Err(FmtError::Parse("no Global or Directory section: not an IGES file".into()));
+            return Err(FmtError::Parse(
+                "no Global or Directory section: not an IGES file".into(),
+            ));
         }
         let _ = saw_t;
         // Delimiters: field 1 and 2 are `1H<c>` or empty (defaults `,` and `;`).
@@ -277,7 +305,10 @@ impl Iges {
         let global = tokenize(g, pd, rd);
 
         if !dlines.len().is_multiple_of(2) {
-            return Err(FmtError::Parse(format!("Directory section has {} lines (must be even)", dlines.len())));
+            return Err(FmtError::Parse(format!(
+                "Directory section has {} lines (must be even)",
+                dlines.len()
+            )));
         }
         let mut entities = Vec::with_capacity(dlines.len() / 2);
         let mut by_de = HashMap::with_capacity(dlines.len() / 2);
@@ -289,7 +320,11 @@ impl Iges {
             let pcount = field_int(d2, 3);
             let st = field(d1, 8);
             let st = format!("{st:0>8}");
-            let sd = |a: usize| st.get(a..a + 2).and_then(|s| s.trim().parse::<u8>().ok()).unwrap_or(0);
+            let sd = |a: usize| {
+                st.get(a..a + 2)
+                    .and_then(|s| s.trim().parse::<u8>().ok())
+                    .unwrap_or(0)
+            };
             let mut params = Vec::new();
             if pptr > 0 && pcount > 0 {
                 let a = (pptr - 1) as usize;
@@ -327,7 +362,14 @@ impl Iges {
                 d2: d2.clone(),
             });
         }
-        Ok(Self { start, global, pd, rd, entities, by_de })
+        Ok(Self {
+            start,
+            global,
+            pd,
+            rd,
+            entities,
+            by_de,
+        })
     }
 
     /// Entity by DE pointer (sign ignored).
@@ -364,7 +406,11 @@ impl Iges {
     pub fn units(&self) -> (i64, String) {
         let flag = self.gint(14).unwrap_or(1);
         let name = self.gstr(15);
-        let name = if name.is_empty() { unit_info(flag).map(|u| u.0.to_string()).unwrap_or_default() } else { name };
+        let name = if name.is_empty() {
+            unit_info(flag).map(|u| u.0.to_string()).unwrap_or_default()
+        } else {
+            name
+        };
         (flag, name)
     }
 
@@ -375,7 +421,11 @@ impl Iges {
         let push = |out: &mut String, data: &str, sec: char, seq: usize| {
             out.push_str(&format!("{data:<72}{sec}{seq:>7}\n"));
         };
-        let start = if self.start.is_empty() { vec![String::new()] } else { self.start.clone() };
+        let start = if self.start.is_empty() {
+            vec![String::new()]
+        } else {
+            self.start.clone()
+        };
         for (k, s) in start.iter().enumerate() {
             let s: String = s.chars().take(72).collect();
             push(&mut out, &s, 'S', k + 1);
@@ -415,7 +465,13 @@ impl Iges {
         for (k, s) in plines.iter().enumerate() {
             push(&mut out, s, 'P', k + 1);
         }
-        let t = format!("S{:>7}G{:>7}D{:>7}P{:>7}", start.len(), glines.len(), dl.len(), plines.len());
+        let t = format!(
+            "S{:>7}G{:>7}D{:>7}P{:>7}",
+            start.len(),
+            glines.len(),
+            dl.len(),
+            plines.len()
+        );
         push(&mut out, &t, 'T', 1);
         out
     }
@@ -423,7 +479,11 @@ impl Iges {
 
 /// Right-justify `v` into 8-column field `i` of a 72-column D line.
 fn set_field(line: &mut String, i: usize, v: &str) {
-    let v = if v == "0" { String::new() } else { v.to_string() };
+    let v = if v == "0" {
+        String::new()
+    } else {
+        v.to_string()
+    };
     let cell = format!("{v:>8}");
     let mut chars: Vec<char> = line.chars().collect();
     chars.resize(72.max(chars.len()), ' ');
@@ -571,7 +631,10 @@ mod tests {
 
     #[test]
     fn tokens_and_reals() {
-        assert_eq!(tokenize("1H,,1H;,3Ha,b,1.5D2;junk", ',', ';'), vec!["1H,", "1H;", "3Ha,b", "1.5D2"]);
+        assert_eq!(
+            tokenize("1H,,1H;,3Ha,b,1.5D2;junk", ',', ';'),
+            vec!["1H,", "1H;", "3Ha,b", "1.5D2"]
+        );
         assert_eq!(tok_real("1.5D2"), Some(150.0));
         assert_eq!(tok_str("3Ha,b"), "a,b");
         assert_eq!(fmt_real(150.0), "150.");

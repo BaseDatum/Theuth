@@ -1,7 +1,6 @@
 use super::*;
 
 impl Model {
-
     /// The input box takes keys: no approval prompt, no modal menu (the
     /// slash popup rides on the box) and the todo card not focused (F2). A
     /// shown `secret_request` types into the box (masked).
@@ -9,11 +8,17 @@ impl Model {
         if self.approval().is_some()
             || (self.components.focused() && self.components.editor().is_none())
             || self.components.composer_mode() != crate::components::ComposerMode::Default
-            || self.components.captures(crate::components::FocusClass::Suggestion)
+            || self
+                .components
+                .captures(crate::components::FocusClass::Suggestion)
         {
             return false;
         }
-        if self.components.editor().is_some_and(|(class, _)| class == crate::components::FocusClass::Secret) {
+        if self
+            .components
+            .editor()
+            .is_some_and(|(class, _)| class == crate::components::FocusClass::Secret)
+        {
             return true;
         }
         if let Some(a) = self.ask() {
@@ -22,7 +27,9 @@ impl Model {
         // 141 §10.1: a watch-only child takes no input (the status line says
         // why) — except the one slash command `/` opened the editor for.
         (self.observed.is_none() || self.watch_slash)
-            && !self.components.captures(crate::components::FocusClass::Pinned)
+            && !self
+                .components
+                .captures(crate::components::FocusClass::Pinned)
             && !self.modal_menu()
             && !self.historical
     }
@@ -55,6 +62,4 @@ impl Model {
     pub fn modal_menu(&self) -> bool {
         self.components.modal() || !matches!(self.menu, None | Some(Menu::Slash { .. }))
     }
-
 }
-

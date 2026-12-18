@@ -45,10 +45,16 @@ pub(crate) fn stop_all(app: &AppHandle) {
             tracing::warn!(error = %e, "emit {STOPPED_EVENT}");
         }
         match &result {
-            Ok(Stopped { stopped, edge_pending: None }) => {
+            Ok(Stopped {
+                stopped,
+                edge_pending: None,
+            }) => {
                 tracing::info!(stopped, "public sharing stopped");
             }
-            Ok(Stopped { stopped, edge_pending: Some(why) }) => {
+            Ok(Stopped {
+                stopped,
+                edge_pending: Some(why),
+            }) => {
                 tracing::warn!(stopped, edge_pending = %why, "public sharing: edge stop pending");
             }
             Err(e) => {
@@ -123,23 +129,43 @@ mod tests {
 
     #[tokio::test]
     async fn stop_all_posts_share_stop_all_with_the_token_and_reads_edge_pending() {
-        let (url, seen) =
-            daemon_once(r#"{"jsonrpc":"2.0","id":1,"result":{"stopped":2,"edge_pending":"edge detached"}}"#).await;
+        let (url, seen) = daemon_once(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"stopped":2,"edge_pending":"edge detached"}}"#,
+        )
+        .await;
         let got = call_stop_all(&url).await.unwrap();
-        assert_eq!(got, Stopped { stopped: 2, edge_pending: Some("edge detached".into()) });
+        assert_eq!(
+            got,
+            Stopped {
+                stopped: 2,
+                edge_pending: Some("edge detached".into())
+            }
+        );
         let req = seen.await.unwrap();
         assert!(req.starts_with("POST /?token=tok HTTP/1.1"), "{req}");
-        assert!(req.contains(r#""method":"share_stop""#) && req.contains(r#""params":["all"]"#), "{req}");
+        assert!(
+            req.contains(r#""method":"share_stop""#) && req.contains(r#""params":["all"]"#),
+            "{req}"
+        );
     }
 
     #[tokio::test]
     async fn stop_all_reports_an_rpc_error_and_a_clean_stop() {
-        let (url, _) = daemon_once(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"no share engine"}}"#).await;
+        let (url, _) = daemon_once(
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"no share engine"}}"#,
+        )
+        .await;
         let err = call_stop_all(&url).await.unwrap_err();
         assert_eq!(err.to_string(), "no share engine");
 
         let (url_ok, _) = daemon_once(r#"{"jsonrpc":"2.0","id":1,"result":{"stopped":1}}"#).await;
         let got = call_stop_all(&url_ok).await.unwrap();
-        assert_eq!(got, Stopped { stopped: 1, edge_pending: None });
+        assert_eq!(
+            got,
+            Stopped {
+                stopped: 1,
+                edge_pending: None
+            }
+        );
     }
 }

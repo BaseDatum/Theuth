@@ -222,11 +222,8 @@ async fn fetch_from_with_pq(
             true,
         )
         .map_err(|e| anyhow::anyhow!("{}: PQ signature does not verify: {e}", p.url))?;
-        let is_zip = os == "windows"
-            || p.url
-                .split('?')
-                .next()
-                .is_some_and(|u| u.ends_with(".zip"));
+        let is_zip =
+            os == "windows" || p.url.split('?').next().is_some_and(|u| u.ends_with(".zip"));
         let files = tokio::task::spawn_blocking(move || {
             if is_zip {
                 extract_zip(&payload)

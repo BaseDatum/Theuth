@@ -155,9 +155,9 @@ fn exec_via_guard_trampoline(
     );
 
     let exit = std::process::ExitStatus::from_raw(status);
-    let exit_code = exit.code().unwrap_or_else(|| {
-        exit.signal().map(|s| 128 + s).unwrap_or(-1)
-    });
+    let exit_code = exit
+        .code()
+        .unwrap_or_else(|| exit.signal().map(|s| 128 + s).unwrap_or(-1));
     ExecOutput {
         exit_code,
         stdout,
@@ -346,7 +346,13 @@ fn documents_readable_in_open_and_standard_denied_in_strict() {
         assert_eq!(out.stdout, "quarter-plan-notes\n");
     }
 
-    let strict = base_policy(Fence::Strict, Some(&fake_home), &config_dir, &cwd, &data_dir);
+    let strict = base_policy(
+        Fence::Strict,
+        Some(&fake_home),
+        &config_dir,
+        &cwd,
+        &data_dir,
+    );
     let out = exec_via_guard_trampoline(
         &strict,
         &config_dir,
@@ -360,8 +366,7 @@ fn documents_readable_in_open_and_standard_denied_in_strict() {
         "strict fence must deny ~/Documents without an explicit grant"
     );
     assert!(
-        out.stderr.contains("Operation not permitted")
-            || out.stderr.contains("Permission denied"),
+        out.stderr.contains("Operation not permitted") || out.stderr.contains("Permission denied"),
         "expected permission error in strict fence, got stderr={:?}",
         out.stderr
     );
@@ -384,7 +389,13 @@ fn cache_preset_writable_in_strict_and_credentials_denied() {
     let creds = aws_dir.join("credentials");
     std::fs::write(&creds, "FAKE_SECRET\n").unwrap();
 
-    let mut policy = base_policy(Fence::Strict, Some(&fake_home), &config_dir, &cwd, &data_dir);
+    let mut policy = base_policy(
+        Fence::Strict,
+        Some(&fake_home),
+        &config_dir,
+        &cwd,
+        &data_dir,
+    );
     policy.presets = vec![PRESET_TOOLCHAIN_CACHES.to_string()];
 
     let cache_probe = cache_dir.join("probe.txt");
@@ -442,8 +453,7 @@ fn keychain_denied_unless_granted() {
     // Test both Open (direct Seatbelt) and Strict (nono) fences.
     for fence in [Fence::Open, Fence::Strict] {
         // 1. File-level check under fake HOME: ~/Library/Keychains denied unless keychain=true.
-        let mut fake_denied =
-            base_policy(fence, Some(&fake_home), &config_dir, &cwd, &data_dir);
+        let mut fake_denied = base_policy(fence, Some(&fake_home), &config_dir, &cwd, &data_dir);
         fake_denied.keychain = false;
         let kc_denied = exec_via_guard_trampoline(
             &fake_denied,
@@ -458,8 +468,7 @@ fn keychain_denied_unless_granted() {
             "fence={fence}: reading ~/Library/Keychains must fail when keychain=false"
         );
 
-        let mut fake_granted =
-            base_policy(fence, Some(&fake_home), &config_dir, &cwd, &data_dir);
+        let mut fake_granted = base_policy(fence, Some(&fake_home), &config_dir, &cwd, &data_dir);
         fake_granted.keychain = true;
         let kc_granted = exec_via_guard_trampoline(
             &fake_granted,
@@ -480,8 +489,7 @@ fn keychain_denied_unless_granted() {
         //    `security` fails opening the keychain search (`SecKeychainSearchCreateFromAttributes`
         //    or non-44 exit). When keychain=true, `security` reaches SecurityServer cleanly and
         //    reports only `SecKeychainSearchCopyNext: The specified item could not be found` (44).
-        let mut denied_policy =
-            base_policy(fence, Some(&real_home), &config_dir, &cwd, &data_dir);
+        let mut denied_policy = base_policy(fence, Some(&real_home), &config_dir, &cwd, &data_dir);
         denied_policy.keychain = false;
         let denied_out = exec_via_guard_trampoline(
             &denied_policy,
@@ -506,12 +514,10 @@ fn keychain_denied_unless_granted() {
         assert!(
             saw_sandbox_error,
             "fence={fence}: keychain=false unexpectedly reached SecurityServer cleanly (exit={}, stderr={:?})",
-            denied_out.exit_code,
-            denied_out.stderr
+            denied_out.exit_code, denied_out.stderr
         );
 
-        let mut granted_policy =
-            base_policy(fence, Some(&real_home), &config_dir, &cwd, &data_dir);
+        let mut granted_policy = base_policy(fence, Some(&real_home), &config_dir, &cwd, &data_dir);
         granted_policy.keychain = true;
         let granted_out = exec_via_guard_trampoline(
             &granted_policy,
@@ -524,8 +530,7 @@ fn keychain_denied_unless_granted() {
         assert_eq!(
             granted_out.exit_code, 44,
             "fence={fence}: keychain=true should reach SecurityServer and return 44 (errSecItemNotFound), got exit={} stderr={:?}",
-            granted_out.exit_code,
-            granted_out.stderr
+            granted_out.exit_code, granted_out.stderr
         );
         assert!(
             granted_out
@@ -579,8 +584,7 @@ fn socket_grant_allows_connect_and_denies_without() {
         );
 
         // With `$SSH_AUTH_SOCK` grant: connect succeeds and reads "pong".
-        let mut allowed_policy =
-            base_policy(fence, Some(&fake_home), &config_dir, &cwd, &data_dir);
+        let mut allowed_policy = base_policy(fence, Some(&fake_home), &config_dir, &cwd, &data_dir);
         allowed_policy.sockets = vec![PathBuf::from("$SSH_AUTH_SOCK")];
         allowed_policy.env_vars.insert(
             "SSH_AUTH_SOCK".to_string(),
@@ -737,7 +741,10 @@ fn standard_fence_denies_private_ip_tailscale_and_imds() {
     let denials = denials_rx.recv().unwrap();
     let _ = proxy_thread.join();
 
-    assert_eq!(rc, 0, "standard fence private/IMDS/Tailscale denial failed (rc={rc})");
+    assert_eq!(
+        rc, 0,
+        "standard fence private/IMDS/Tailscale denial failed (rc={rc})"
+    );
     assert!(
         denials.len() >= 3,
         "proxy should record all 3 denials, got {:?}",
@@ -926,12 +933,11 @@ fn proxy_connect_allows_granted_public_host_and_denies_ungranted_via_fake_upstre
                 }
             });
 
-            let rules = guard::HostRuleSet::parse_all_with_fence(
-                ["api.example.com:443"],
-                Fence::Strict,
-            )
-            .unwrap();
-            let upstream = UpstreamProxy::parse(&format!("http://127.0.0.1:{upstream_port}")).unwrap();
+            let rules =
+                guard::HostRuleSet::parse_all_with_fence(["api.example.com:443"], Fence::Strict)
+                    .unwrap();
+            let upstream =
+                UpstreamProxy::parse(&format!("http://127.0.0.1:{upstream_port}")).unwrap();
             let proxy = SessionProxy::start_with_options(
                 SessionId::new(),
                 rules,
@@ -1015,7 +1021,10 @@ fn proxy_connect_allows_granted_public_host_and_denies_ungranted_via_fake_upstre
     let _ = stop_tx.send(());
     let _ = proxy_thread.join();
 
-    assert_eq!(rc, 0, "proxy CONNECT allow/deny via upstream failed (rc={rc})");
+    assert_eq!(
+        rc, 0,
+        "proxy CONNECT allow/deny via upstream failed (rc={rc})"
+    );
     assert_eq!(
         upstream_hits.load(Ordering::SeqCst),
         1,
@@ -1069,7 +1078,13 @@ fn worktree_git_commit_succeeds_under_guard() {
     );
     run_git(
         &main_repo,
-        &["worktree", "add", "-b", "e2e-wt", worktree.to_str().unwrap()],
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "e2e-wt",
+            worktree.to_str().unwrap(),
+        ],
     );
 
     let policy = base_policy(
@@ -1103,7 +1118,8 @@ fn worktree_git_commit_succeeds_under_guard() {
         !out.stdout.contains("Operation not permitted")
             && !out.stderr.contains("Operation not permitted"),
         "git commit inside worktree must not print 'Operation not permitted': stdout={:?} stderr={:?}",
-        out.stdout, out.stderr
+        out.stdout,
+        out.stderr
     );
 
     let log = std::process::Command::new("git")
@@ -1280,7 +1296,10 @@ fn b1_shell_state_ca_var_pointing_at_fake_aws_credentials_still_eperm() {
 
     let overlay_env = BTreeMap::from([
         ("HOME".to_string(), fake_home.to_string_lossy().into_owned()),
-        ("THEUTH_DATA_DIR".to_string(), data_dir.to_string_lossy().into_owned()),
+        (
+            "THEUTH_DATA_DIR".to_string(),
+            data_dir.to_string_lossy().into_owned(),
+        ),
         ("SECRET_API_KEY".to_string(), "TOP_SECRET_VALUE".to_string()),
     ]);
 
@@ -1478,7 +1497,11 @@ fn b5_broad_home_grant_with_credential_deny_still_eperm() {
             "/bin/cat",
             &[doc_ok.to_str().unwrap()],
         );
-        assert_eq!(doc_out.exit_code, 0, "fence={fence}: doc read failed: {:?}", doc_out.stderr);
+        assert_eq!(
+            doc_out.exit_code, 0,
+            "fence={fence}: doc read failed: {:?}",
+            doc_out.stderr
+        );
         assert_eq!(doc_out.stdout, "readable-doc\n");
 
         let sso_out = exec_via_guard_trampoline(
@@ -1497,7 +1520,11 @@ fn b5_broad_home_grant_with_credential_deny_still_eperm() {
         assert!(sso_out.stdout.contains("\"accessToken\":\"ok\""));
 
         let cli_probe = cli_cache.join(format!("probe-{fence}.json"));
-        let cli_script = format!("printf 'cli-ok' > '{}' && /bin/cat '{}'", cli_probe.display(), cli_probe.display());
+        let cli_script = format!(
+            "printf 'cli-ok' > '{}' && /bin/cat '{}'",
+            cli_probe.display(),
+            cli_probe.display()
+        );
         let cli_out = exec_via_guard_trampoline(
             &policy,
             &config_dir,

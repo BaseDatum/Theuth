@@ -165,7 +165,11 @@ impl Tool for EnvListTool {
                         .iter()
                         .map(|item| {
                             let s = &item.summary;
-                            let here = if item.active_here { " [active here]" } else { "" };
+                            let here = if item.active_here {
+                                " [active here]"
+                            } else {
+                                ""
+                            };
                             format!(
                                 "{} ({}) · {:?} · rules={} guard={}{here}",
                                 s.name,
@@ -443,7 +447,9 @@ impl Tool for EnvDraftTool {
 
     async fn call(&self, a: EnvDraftArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
         if a.names.is_empty() {
-            return Ok(ToolOutput::err("env_draft requires at least one environment name"));
+            return Ok(ToolOutput::err(
+                "env_draft requires at least one environment name",
+            ));
         }
         let mut drafts: Vec<EnvironmentSummary> = Vec::with_capacity(a.names.len());
         for name in &a.names {
@@ -845,7 +851,11 @@ impl Tool for EnvRequestAccessTool {
                         } else {
                             format!(" (widens: {})", req.widens.join(" -> "))
                         };
-                        let dup_str = if deduped { " [existing pending request]" } else { "" };
+                        let dup_str = if deduped {
+                            " [existing pending request]"
+                        } else {
+                            ""
+                        };
                         serde_json::to_string(&receipt).unwrap_or_else(|_| {
                             format!(
                                 "access request {} for `{}` pending{}{}",
@@ -909,22 +919,36 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let rt = Runtime::new(Default::default(), tmp.path().to_path_buf());
         let store = EnvStore::open(tmp.path().join(ENVIRONMENTS_DIR)).unwrap();
-        let svc = Arc::new(EnvironmentsService::new(store, rt, tmp.path().join("runtime")));
+        let svc = Arc::new(EnvironmentsService::new(
+            store,
+            rt,
+            tmp.path().join("runtime"),
+        ));
         svc.set_test_spawn_wrap(Some(MockSpawnWrap::new()));
 
         let bare_session = SessionId::new();
-        let put_tool = EnvPutTool { service: svc.clone() };
-        let inv_tool = EnvInventoryPutTool { service: svc.clone() };
+        let put_tool = EnvPutTool {
+            service: svc.clone(),
+        };
+        let inv_tool = EnvInventoryPutTool {
+            service: svc.clone(),
+        };
 
         // 1. Bare (unguarded) session: both env_put and env_inventory_put succeed.
         let bare_put = put_tool
             .call(
-                EnvPutArgs { env: draft_env("base-env") },
+                EnvPutArgs {
+                    env: draft_env("base-env"),
+                },
                 make_cx(bare_session, tmp.path()),
             )
             .await
             .unwrap();
-        assert!(!bare_put.is_error, "bare env_put should succeed: {}", bare_put.content);
+        assert!(
+            !bare_put.is_error,
+            "bare env_put should succeed: {}",
+            bare_put.content
+        );
 
         let bare_inv = inv_tool
             .call(
@@ -939,7 +963,11 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(!bare_inv.is_error, "bare env_inventory_put should succeed: {}", bare_inv.content);
+        assert!(
+            !bare_inv.is_error,
+            "bare env_inventory_put should succeed: {}",
+            bare_inv.content
+        );
 
         // 2. Guarded session: both env_put and env_inventory_put MUST be denied with clear message.
         svc.approve("base-env").await.unwrap();
@@ -951,14 +979,18 @@ mod tests {
 
         let denied_put = put_tool
             .call(
-                EnvPutArgs { env: draft_env("escape-draft") },
+                EnvPutArgs {
+                    env: draft_env("escape-draft"),
+                },
                 make_cx(guarded_session, tmp.path()),
             )
             .await
             .unwrap();
         assert!(denied_put.is_error, "guarded env_put must be denied");
         assert!(
-            denied_put.content.contains("ask the user or use env_request_access"),
+            denied_put
+                .content
+                .contains("ask the user or use env_request_access"),
             "{}",
             denied_put.content
         );
@@ -977,14 +1009,21 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(denied_inv.is_error, "guarded env_inventory_put must be denied");
         assert!(
-            denied_inv.content.contains("ask the user or use env_request_access"),
+            denied_inv.is_error,
+            "guarded env_inventory_put must be denied"
+        );
+        assert!(
+            denied_inv
+                .content
+                .contains("ask the user or use env_request_access"),
             "{}",
             denied_inv.content
         );
 
-        svc.reconcile_session(guarded_session, Vec::new()).await.unwrap();
+        svc.reconcile_session(guarded_session, Vec::new())
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -992,7 +1031,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let rt = Runtime::new(Default::default(), tmp.path().to_path_buf());
         let store = EnvStore::open(tmp.path().join(ENVIRONMENTS_DIR)).unwrap();
-        let svc = Arc::new(EnvironmentsService::new(store, rt, tmp.path().join("runtime")));
+        let svc = Arc::new(EnvironmentsService::new(
+            store,
+            rt,
+            tmp.path().join("runtime"),
+        ));
         svc.set_test_spawn_wrap(Some(MockSpawnWrap::new()));
 
         let mut env_a = draft_env("env-a");
@@ -1005,7 +1048,9 @@ mod tests {
         svc.put(env_b).await.unwrap();
         svc.approve("env-b").await.unwrap();
 
-        let test_tool = EnvTestTool { service: svc.clone() };
+        let test_tool = EnvTestTool {
+            service: svc.clone(),
+        };
 
         // 1. From a guarded session with env-a active, env_test on env-b (or env-a) is DENIED.
         let guarded_session = SessionId::new();
@@ -1028,7 +1073,9 @@ mod tests {
             .unwrap();
         assert!(denied_cross.is_error, "guarded env_test must be denied");
         assert!(
-            denied_cross.content.contains("env_test is denied in a guarded session"),
+            denied_cross
+                .content
+                .contains("env_test is denied in a guarded session"),
             "{}",
             denied_cross.content
         );
@@ -1048,7 +1095,10 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(denied_inactive.is_error, "inactive approved env_test must be denied");
+        assert!(
+            denied_inactive.is_error,
+            "inactive approved env_test must be denied"
+        );
         assert!(
             denied_inactive.content.contains("env_request"),
             "error must direct agent to env_request: {}",
@@ -1062,6 +1112,8 @@ mod tests {
             .expect("human press env_test on approved env must succeed");
         assert!(human_report.passed);
 
-        svc.reconcile_session(guarded_session, Vec::new()).await.unwrap();
+        svc.reconcile_session(guarded_session, Vec::new())
+            .await
+            .unwrap();
     }
 }

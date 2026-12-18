@@ -40,7 +40,11 @@ pub(crate) fn decode(b: &[u8]) -> Result<DynamicImage, String> {
     let le = scale < 0.0;
     let sample = |i: usize| {
         let q: [u8; 4] = data[i * 4..i * 4 + 4].try_into().unwrap_or_default();
-        if le { f32::from_le_bytes(q) } else { f32::from_be_bytes(q) }
+        if le {
+            f32::from_le_bytes(q)
+        } else {
+            f32::from_be_bytes(q)
+        }
     };
     let img: Rgb32FImage = ImageBuffer::from_fn(w, h, |x, y| {
         let i = ((h - 1 - y) as usize * w as usize + x as usize) * channels;

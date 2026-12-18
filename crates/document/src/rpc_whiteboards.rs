@@ -32,7 +32,8 @@ pub trait DocumentWhiteboardsApi {
     ) -> RpcResult<WbBlob>;
     /// One stored blob of a whiteboard, or `null` when absent.
     #[method(name = "wb_blob_get", with_extensions)]
-    async fn wb_blob_get(&self, doc: document::DocId, key: String) -> RpcResult<Option<WbBlobData>>;
+    async fn wb_blob_get(&self, doc: document::DocId, key: String)
+    -> RpcResult<Option<WbBlobData>>;
     /// The newest turn of `session` on this whiteboard (what it created or changed), or `null`.
     #[method(name = "whiteboard_turn", with_extensions)]
     async fn whiteboard_turn(
@@ -62,8 +63,9 @@ impl DocumentWhiteboardsApiServer for Server {
         let (_, by) = principal(ext)?;
         let project = match project.as_deref() {
             Some(raw) if raw.trim().is_empty() => None,
-            Some(raw) => tools::project_gate::normalize_project(Some(raw))
-                .map_err(rpc_core::failed)?,
+            Some(raw) => {
+                tools::project_gate::normalize_project(Some(raw)).map_err(rpc_core::failed)?
+            }
             None => None,
         };
         tools::project_gate::check_not_archived(project.as_deref()).map_err(rpc_core::failed)?;
@@ -151,6 +153,9 @@ impl DocumentWhiteboardsApiServer for Server {
 }
 
 pub(super) fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
-    rpc_core::DescribedModule::new(DocumentWhiteboardsApiServer::into_rpc(server), rpc_descriptors())
-        .expect("document whiteboard RPC descriptors")
+    rpc_core::DescribedModule::new(
+        DocumentWhiteboardsApiServer::into_rpc(server),
+        rpc_descriptors(),
+    )
+    .expect("document whiteboard RPC descriptors")
 }

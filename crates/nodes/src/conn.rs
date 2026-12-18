@@ -197,8 +197,7 @@ pub async fn pair(
             Ok((transport, accept, None))
         }
         (None, None) => {
-            let (hs, msg1) =
-                initiator::pair(identity, &parsed.harness_pub, &parsed.secret, hello)?;
+            let (hs, msg1) = initiator::pair(identity, &parsed.harness_pub, &parsed.secret, hello)?;
             let (transport, payload) = complete(sock, hs, &msg1).await?;
             let accept = serde_json::from_slice(&payload)
                 .map_err(|e| HandshakeError::Other(anyhow::anyhow!("PairAccept: {e}")))?;
@@ -484,14 +483,20 @@ mod tests {
             .unwrap();
         let mut seed = [0u8; link::identity::MLKEM768_SEED_LEN];
         rand::fill(&mut seed);
-        let h = Identity::from_private_and_mlkem(kp_h.private.as_slice().try_into().unwrap(), &seed);
+        let h =
+            Identity::from_private_and_mlkem(kp_h.private.as_slice().try_into().unwrap(), &seed);
         let d = identity();
 
         // 1. Link-1 session learns mlkem_pub from SessionHello.
         let (hs, msg1) = initiator::session(&d, &h.public, 0).unwrap();
-        let Some(Handshake::Session { msg2, .. }) =
-            respond(&msg1, &h, "pq-node", |k| k == &d.public, |_| false, |_| None)
-        else {
+        let Some(Handshake::Session { msg2, .. }) = respond(
+            &msg1,
+            &h,
+            "pq-node",
+            |k| k == &d.public,
+            |_| false,
+            |_| None,
+        ) else {
             panic!("expected link-1 session");
         };
         let (_, hello_bytes) = initiator::finish(hs, &msg2).unwrap();
@@ -507,7 +512,14 @@ mod tests {
             msg2: msg2_v2,
             mode,
             ..
-        }) = respond(&msg1_v2, &h, "pq-node", |k| k == &d.public, |_| false, |_| None)
+        }) = respond(
+            &msg1_v2,
+            &h,
+            "pq-node",
+            |k| k == &d.public,
+            |_| false,
+            |_| None,
+        )
         else {
             panic!("expected v2 session");
         };
@@ -548,7 +560,9 @@ mod tests {
         // 1. Link-2 session learns mldsa_pub from SessionHello.
         let (hs2, msg1_v2) =
             initiator::session_v2(&d, &h.public, h.mlkem_public().unwrap(), 0).unwrap();
-        let Some(Handshake::Session { msg2: msg2_v2, v3, .. }) = respond_with_policy(
+        let Some(Handshake::Session {
+            msg2: msg2_v2, v3, ..
+        }) = respond_with_policy(
             &msg1_v2,
             &h,
             "pq-node",
@@ -560,7 +574,8 @@ mod tests {
                 })
             },
             |_| None,
-        ) else {
+        )
+        else {
             panic!("expected link-2 session");
         };
         assert!(!v3);
@@ -571,14 +586,9 @@ mod tests {
         assert_eq!(&learned_dsa, h.mldsa_public().unwrap());
 
         // 2. First v3 session: engine lacks device mldsa_pub -> sets need_mldsa_pub = true.
-        let (hs3, msg1_v3) = initiator::session_v3(
-            &d,
-            &h.public,
-            h.mlkem_public().unwrap(),
-            &learned_dsa,
-            1,
-        )
-        .unwrap();
+        let (hs3, msg1_v3) =
+            initiator::session_v3(&d, &h.public, h.mlkem_public().unwrap(), &learned_dsa, 1)
+                .unwrap();
         let Some(Handshake::Session {
             mut transport,
             msg2: msg2_v3,
@@ -599,7 +609,8 @@ mod tests {
                 })
             },
             |_| None,
-        ) else {
+        )
+        else {
             panic!("expected v3 session");
         };
         assert!(v3 && need_mldsa_pub && mode == 1);
@@ -609,7 +620,11 @@ mod tests {
         assert_eq!(hello3.need_mldsa_pub, Some(true));
 
         // Responder sends EngineAuth (nonce 0, PK_PRESENT = 0).
-        let eng_sig = h.mldsa.as_ref().unwrap().sign_tagged(ENGINE_AUTH_TAG_V3, &resp_h);
+        let eng_sig = h
+            .mldsa
+            .as_ref()
+            .unwrap()
+            .sign_tagged(ENGINE_AUTH_TAG_V3, &resp_h);
         let eng_pt = encode_auth_frame(None, &eng_sig);
         let mut buf = vec![0u8; MAX_MSG];
         let n = transport.write_message(&eng_pt, &mut buf).unwrap();

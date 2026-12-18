@@ -1547,10 +1547,16 @@ async fn keep_warm_spent_and_saved_estimated_on_next_warm_round() {
     const OPUS: &str = "anthropic/claude-opus-5-5";
     let rate = r.prices.rate(OPUS).expect("opus-5-5 priced in catalog");
     let expected_saved_100k = Prices::keep_warm_saved(Some(rate), 100_000);
-    assert!(expected_saved_100k > 0, "expected positive savings for opus");
+    assert!(
+        expected_saved_100k > 0,
+        "expected positive savings for opus"
+    );
 
     let s = SessionId::new();
-    r.store.create_session(s, OPUS, None, None, None).await.unwrap();
+    r.store
+        .create_session(s, OPUS, None, None, None)
+        .await
+        .unwrap();
 
     async fn call_at(
         store: &Store,
@@ -1564,7 +1570,10 @@ async fn keep_warm_spent_and_saved_estimated_on_next_warm_round() {
             .await
             .unwrap();
         store.mark_dispatched(&c).await.unwrap();
-        store.settle_call(&c, CallStatus::Settled, obs).await.unwrap();
+        store
+            .settle_call(&c, CallStatus::Settled, obs)
+            .await
+            .unwrap();
         sqlx::query("UPDATE model_calls SET created_at = ?1 WHERE call_id = ?2")
             .bind(at)
             .bind(&c.0)

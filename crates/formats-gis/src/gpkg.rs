@@ -4,7 +4,9 @@
 use crate::model::{Crs, Feat, Field, Layer};
 use crate::sqlite::{Db, Table, Val};
 use formats::FmtError;
-use geo_types::{Coord, Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon};
+use geo_types::{
+    Coord, Geometry, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon,
+};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::path::Path;
@@ -50,14 +52,20 @@ struct GeomCol {
 }
 
 fn get<'a>(t: &Table, row: &'a [Val], col: &str) -> &'a Val {
-    t.columns.iter().position(|c| c.eq_ignore_ascii_case(col)).and_then(|i| row.get(i)).unwrap_or(&Val::Null)
+    t.columns
+        .iter()
+        .position(|c| c.eq_ignore_ascii_case(col))
+        .and_then(|i| row.get(i))
+        .unwrap_or(&Val::Null)
 }
 
 impl Gpkg {
     pub fn open(path: &Path) -> Result<Self, FmtError> {
         let db = Db::open(path)?;
         let tables = db.tables()?;
-        let ct = tables.get("gpkg_contents").ok_or_else(|| perr("no gpkg_contents table: not a GeoPackage"))?;
+        let ct = tables
+            .get("gpkg_contents")
+            .ok_or_else(|| perr("no gpkg_contents table: not a GeoPackage"))?;
         let mut contents = Vec::new();
         db.rows(ct, usize::MAX, &mut |_, r| {
             let s = |c: &str| get(ct, &r, c).as_str().map(String::from);
@@ -85,7 +93,9 @@ impl Gpkg {
                         Srs {
                             name: get(st, &r, "srs_name").as_str().unwrap_or("").into(),
                             org: get(st, &r, "organization").as_str().unwrap_or("").into(),
-                            code: get(st, &r, "organization_coordsys_id").as_i64().unwrap_or(-1),
+                            code: get(st, &r, "organization_coordsys_id")
+                                .as_i64()
+                                .unwrap_or(-1),
                             definition: get(st, &r, "definition").as_str().unwrap_or("").into(),
                         },
                     );
@@ -101,7 +111,10 @@ impl Gpkg {
                         t.to_string(),
                         GeomCol {
                             column: get(gt, &r, "column_name").as_str().unwrap_or("geom").into(),
-                            type_name: get(gt, &r, "geometry_type_name").as_str().unwrap_or("GEOMETRY").into(),
+                            type_name: get(gt, &r, "geometry_type_name")
+                                .as_str()
+                                .unwrap_or("GEOMETRY")
+                                .into(),
                             srs_id: get(gt, &r, "srs_id").as_i64().unwrap_or(0),
                             z: get(gt, &r, "z").as_i64().unwrap_or(0),
                             m: get(gt, &r, "m").as_i64().unwrap_or(0),
@@ -111,11 +124,20 @@ impl Gpkg {
                 Ok(())
             })?;
         }
-        Ok(Self { db, tables, contents, srs, geom_cols, wal: Db::has_wal(path) })
+        Ok(Self {
+            db,
+            tables,
+            contents,
+            srs,
+            geom_cols,
+            wal: Db::has_wal(path),
+        })
     }
 
     fn crs(&self, srs_id: i64) -> Crs {
-        let Some(s) = self.srs.get(&srs_id) else { return Crs::unknown() };
+        let Some(s) = self.srs.get(&srs_id) else {
+            return Crs::unknown();
+        };
         if s.org.eq_ignore_ascii_case("EPSG") && s.code > 0 {
             let mut c = Crs::parse(&format!("EPSG:{}", s.code), "gpkg_spatial_ref_sys");
             if c.def.is_none() || proj_wkt::parse_crs(c.def.as_deref().unwrap_or("")).is_err() {
@@ -127,27 +149,56 @@ impl Gpkg {
             return c;
         }
         if s.definition.trim().is_empty() || s.definition.trim().eq_ignore_ascii_case("undefined") {
-            return Crs { name: s.name.clone(), ..Crs::unknown() };
+            return Crs {
+                name: s.name.clone(),
+                ..Crs::unknown()
+            };
         }
         Crs::parse(&s.definition, "gpkg_spatial_ref_sys")
     }
 
     pub fn feature_tables(&self) -> Vec<&Content> {
-        self.contents.iter().filter(|c| c.data_type == "features").collect()
+        self.contents
+            .iter()
+            .filter(|c| c.data_type == "features")
+            .collect()
     }
 
     /// Read one feature table (default: the first in gpkg_contents).
     pub fn layer(&self, name: Option<&str>) -> Result<Layer, FmtError> {
         let feats = self.feature_tables();
         let c = match name {
-            Some(n) => feats.iter().find(|c| c.table == n).copied().ok_or_else(|| {
-                FmtError::Args(format!("no feature table {n:?}; feature tables: {}", feats.iter().map(|c| c.table.as_str()).collect::<Vec<_>>().join(", ")))
+            Some(n) => feats
+                .iter()
+                .find(|c| c.table == n)
+                .copied()
+                .ok_or_else(|| {
+                    FmtError::Args(format!(
+                        "no feature table {n:?}; feature tables: {}",
+                        feats
+                            .iter()
+                            .map(|c| c.table.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ))
+                })?,
+            None => feats.first().copied().ok_or_else(|| {
+                FmtError::Args(
+                    "this GeoPackage has no feature tables (tiles/attributes only); see inspect"
+                        .into(),
+                )
             })?,
-            None => feats.first().copied().ok_or_else(|| FmtError::Args("this GeoPackage has no feature tables (tiles/attributes only); see inspect".into()))?,
         };
-        let t = self.tables.get(&c.table).ok_or_else(|| perr(format!("table {} listed in gpkg_contents is missing", c.table)))?;
+        let t = self.tables.get(&c.table).ok_or_else(|| {
+            perr(format!(
+                "table {} listed in gpkg_contents is missing",
+                c.table
+            ))
+        })?;
         let gc = self.geom_cols.get(&c.table);
-        let gcol = gc.map(|g| g.column.clone()).unwrap_or_else(|| "geom".into());
+        let gcol = gc
+            .map(|g| g.column.clone())
+            .unwrap_or_else(|| "geom".into());
         let gi = t.columns.iter().position(|x| x.eq_ignore_ascii_case(&gcol));
         let fields: Vec<(usize, Field)> = t
             .columns
@@ -158,7 +209,11 @@ impl Gpkg {
                 let ty = t.types[i].to_ascii_uppercase();
                 let kind = if ty.contains("INT") {
                     "integer"
-                } else if ty.contains("REAL") || ty.contains("DOUBLE") || ty.contains("FLOAT") || ty.contains("NUMERIC") {
+                } else if ty.contains("REAL")
+                    || ty.contains("DOUBLE")
+                    || ty.contains("FLOAT")
+                    || ty.contains("NUMERIC")
+                {
                     "number"
                 } else if ty == "BOOLEAN" {
                     "boolean"
@@ -169,7 +224,14 @@ impl Gpkg {
                 } else {
                     "string"
                 };
-                (i, Field { name: name.clone(), ty: kind.into(), declared: Some(t.types[i].clone()) })
+                (
+                    i,
+                    Field {
+                        name: name.clone(),
+                        ty: kind.into(),
+                        declared: Some(t.types[i].clone()),
+                    },
+                )
             })
             .collect();
         let mut out = Vec::new();
@@ -197,8 +259,15 @@ impl Gpkg {
                 },
                 _ => None,
             };
-            let id = t.rowid_col.map(|i| r[i].as_i64().unwrap_or(rowid)).unwrap_or(rowid);
-            out.push(Feat { id: Some(id.to_string()), geom, props });
+            let id = t
+                .rowid_col
+                .map(|i| r[i].as_i64().unwrap_or(rowid))
+                .unwrap_or(rowid);
+            out.push(Feat {
+                id: Some(id.to_string()),
+                geom,
+                props,
+            });
             Ok(())
         })?;
         let srs_id = gc.map(|g| g.srs_id).or(c.srs_id).unwrap_or(0);
@@ -217,9 +286,18 @@ impl Gpkg {
             extra.insert("unreadable_geometries".into(), json!(bad));
         }
         if self.wal {
-            extra.insert("warning".into(), json!("a -wal file is present; uncheckpointed changes are not read"));
+            extra.insert(
+                "warning".into(),
+                json!("a -wal file is present; uncheckpointed changes are not read"),
+            );
         }
-        Ok(Layer { name: c.table.clone(), crs: self.crs(srs_id), fields: fields.into_iter().map(|x| x.1).collect(), feats: out, extra })
+        Ok(Layer {
+            name: c.table.clone(),
+            crs: self.crs(srs_id),
+            fields: fields.into_iter().map(|x| x.1).collect(),
+            feats: out,
+            extra,
+        })
     }
 
     /// Everything in gpkg_contents, with tile matrix sets and per-zoom tile counts.
@@ -259,7 +337,12 @@ impl Gpkg {
         if let Some(ms) = self.tables.get("gpkg_tile_matrix_set") {
             self.db.rows(ms, usize::MAX, &mut |_, r| {
                 if get(ms, &r, "table_name").as_str() == Some(&c.table) {
-                    set["bounds"] = json!([get(ms, &r, "min_x").as_f64(), get(ms, &r, "min_y").as_f64(), get(ms, &r, "max_x").as_f64(), get(ms, &r, "max_y").as_f64()]);
+                    set["bounds"] = json!([
+                        get(ms, &r, "min_x").as_f64(),
+                        get(ms, &r, "min_y").as_f64(),
+                        get(ms, &r, "max_x").as_f64(),
+                        get(ms, &r, "max_y").as_f64()
+                    ]);
                     set["srs_id"] = json!(get(ms, &r, "srs_id").as_i64());
                 }
                 Ok(())
@@ -267,7 +350,10 @@ impl Gpkg {
         }
         let mut counts: HashMap<i64, usize> = HashMap::new();
         if let Some(t) = self.tables.get(&c.table) {
-            let zi = t.columns.iter().position(|x| x.eq_ignore_ascii_case("zoom_level"));
+            let zi = t
+                .columns
+                .iter()
+                .position(|x| x.eq_ignore_ascii_case("zoom_level"));
             self.db.rows(t, usize::MAX, &mut |_, r| {
                 if let Some(z) = zi.and_then(|i| r[i].as_i64()) {
                     *counts.entry(z).or_default() += 1;
@@ -327,14 +413,32 @@ struct Rd<'a> {
 
 impl Rd<'_> {
     fn u32(&mut self) -> Result<u32, FmtError> {
-        let s: [u8; 4] = self.b.get(self.i..self.i + 4).ok_or_else(|| perr("WKB truncated"))?.try_into().expect("4 bytes");
+        let s: [u8; 4] = self
+            .b
+            .get(self.i..self.i + 4)
+            .ok_or_else(|| perr("WKB truncated"))?
+            .try_into()
+            .expect("4 bytes");
         self.i += 4;
-        Ok(if self.le { u32::from_le_bytes(s) } else { u32::from_be_bytes(s) })
+        Ok(if self.le {
+            u32::from_le_bytes(s)
+        } else {
+            u32::from_be_bytes(s)
+        })
     }
     fn f64(&mut self) -> Result<f64, FmtError> {
-        let s: [u8; 8] = self.b.get(self.i..self.i + 8).ok_or_else(|| perr("WKB truncated"))?.try_into().expect("8 bytes");
+        let s: [u8; 8] = self
+            .b
+            .get(self.i..self.i + 8)
+            .ok_or_else(|| perr("WKB truncated"))?
+            .try_into()
+            .expect("8 bytes");
         self.i += 8;
-        Ok(if self.le { f64::from_le_bytes(s) } else { f64::from_be_bytes(s) })
+        Ok(if self.le {
+            f64::from_le_bytes(s)
+        } else {
+            f64::from_be_bytes(s)
+        })
     }
     fn coord(&mut self, dims: usize) -> Result<Coord<f64>, FmtError> {
         let x = self.f64()?;
@@ -414,14 +518,51 @@ pub fn wkb(b: &[u8], at: usize) -> Result<(Option<Geometry<f64>>, usize), FmtErr
                 None
             } else {
                 Some(match base {
-                    4 => Geometry::MultiPoint(MultiPoint(parts.into_iter().filter_map(|g| if let Geometry::Point(p) = g { Some(p) } else { None }).collect())),
-                    5 => Geometry::MultiLineString(MultiLineString(parts.into_iter().filter_map(|g| if let Geometry::LineString(l) = g { Some(l) } else { None }).collect())),
-                    6 => Geometry::MultiPolygon(MultiPolygon(parts.into_iter().filter_map(|g| if let Geometry::Polygon(p) = g { Some(p) } else { None }).collect())),
+                    4 => Geometry::MultiPoint(MultiPoint(
+                        parts
+                            .into_iter()
+                            .filter_map(|g| {
+                                if let Geometry::Point(p) = g {
+                                    Some(p)
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect(),
+                    )),
+                    5 => Geometry::MultiLineString(MultiLineString(
+                        parts
+                            .into_iter()
+                            .filter_map(|g| {
+                                if let Geometry::LineString(l) = g {
+                                    Some(l)
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect(),
+                    )),
+                    6 => Geometry::MultiPolygon(MultiPolygon(
+                        parts
+                            .into_iter()
+                            .filter_map(|g| {
+                                if let Geometry::Polygon(p) = g {
+                                    Some(p)
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect(),
+                    )),
                     _ => Geometry::GeometryCollection(geo_types::GeometryCollection(parts)),
                 })
             }
         }
-        t => return Err(FmtError::Unsupported(format!("WKB geometry type {t} (curves are not supported)"))),
+        t => {
+            return Err(FmtError::Unsupported(format!(
+                "WKB geometry type {t} (curves are not supported)"
+            )));
+        }
     };
     Ok((g, r.i))
 }

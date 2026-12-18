@@ -84,9 +84,7 @@ impl Project {
 }
 
 /// What `project_delete` detached, per store. A store that failed counts what it achieved.
-#[derive(
-    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
-)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ProjectDeleted {
     /// Root sessions whose label was cleared.
@@ -447,10 +445,8 @@ pub async fn list_projects(
             .filter(|p| p.status == STATUSES[1])
             .map(|p| p.name.clone()),
     );
-    let mut all: BTreeMap<String, Project> = rows
-        .into_iter()
-        .map(|p| (p.name.clone(), p))
-        .collect();
+    let mut all: BTreeMap<String, Project> =
+        rows.into_iter().map(|p| (p.name.clone(), p)).collect();
     for (kind, source) in sources {
         match source.labels().await {
             Ok(labels) => {
@@ -1047,7 +1043,11 @@ mod tests {
         delete_project(&store, "Gamma", &[]).await.unwrap();
 
         assert!(
-            store.project_environments("Gamma").await.unwrap().is_empty(),
+            store
+                .project_environments("Gamma")
+                .await
+                .unwrap()
+                .is_empty(),
             "deleted project's project_environments must be tombstoned (present = 0)"
         );
         // Verify tombstone rows still exist with present = 0 (replicated record tombstone).
@@ -1162,13 +1162,18 @@ mod tests {
             .create_project("Alpha", &create("Alpha"))
             .await
             .unwrap();
-        store
-            .create_project("Beta", &create("Beta"))
-            .await
-            .unwrap();
+        store.create_project("Beta", &create("Beta")).await.unwrap();
         // ws-only holds only Alpha -> becomes emptied when Alpha is deleted.
         store
-            .create_workspace("ws-only", "Only Alpha", &["Alpha".into()], None, None, None, 10)
+            .create_workspace(
+                "ws-only",
+                "Only Alpha",
+                &["Alpha".into()],
+                None,
+                None,
+                None,
+                10,
+            )
             .await
             .unwrap();
         // ws-shared holds Alpha + Beta -> stays non-empty.

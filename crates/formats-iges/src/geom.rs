@@ -25,7 +25,11 @@ fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 fn cross(a: V3, b: V3) -> V3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 fn norm(a: V3) -> f64 {
     dot(a, a).sqrt()
@@ -46,7 +50,10 @@ pub struct Xf {
 }
 
 impl Xf {
-    pub const ID: Xf = Xf { m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], t: [0.0; 3] };
+    pub const ID: Xf = Xf {
+        m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        t: [0.0; 3],
+    };
     pub fn apply(&self, p: V3) -> V3 {
         let m = &self.m;
         [
@@ -63,7 +70,10 @@ impl Xf {
                 *c = (0..3).map(|k| self.m[i][k] * inner.m[k][j]).sum();
             }
         }
-        Xf { m, t: self.apply(inner.t) }
+        Xf {
+            m,
+            t: self.apply(inner.t),
+        }
     }
     pub fn is_id(&self) -> bool {
         self.m == Xf::ID.m && self.t == [0.0; 3]
@@ -85,9 +95,15 @@ pub fn xf_of(g: &Iges, ptr: i64, depth: u32) -> Xf {
     if ptr <= 0 || depth > MAX_DEPTH {
         return Xf::ID;
     }
-    let Some(e) = g.get(ptr).filter(|e| e.etype == 124) else { return Xf::ID };
+    let Some(e) = g.get(ptr).filter(|e| e.etype == 124) else {
+        return Xf::ID;
+    };
     let x = Xf {
-        m: [[pf(e, 0), pf(e, 1), pf(e, 2)], [pf(e, 4), pf(e, 5), pf(e, 6)], [pf(e, 8), pf(e, 9), pf(e, 10)]],
+        m: [
+            [pf(e, 0), pf(e, 1), pf(e, 2)],
+            [pf(e, 4), pf(e, 5), pf(e, 6)],
+            [pf(e, 8), pf(e, 9), pf(e, 10)],
+        ],
         t: [pf(e, 3), pf(e, 7), pf(e, 11)],
     };
     xf_of(g, e.transform, depth + 1).then_inner(&x)
@@ -114,7 +130,11 @@ fn find_span(n: usize, p: usize, u: f64, k: &[f64]) -> usize {
     let (mut lo, mut hi) = (p, n + 1);
     let mut mid = (lo + hi) / 2;
     while u < k[mid] || u >= k[mid + 1] {
-        if u < k[mid] { hi = mid } else { lo = mid }
+        if u < k[mid] {
+            hi = mid
+        } else {
+            lo = mid
+        }
         mid = (lo + hi) / 2;
         if hi - lo <= 1 {
             mid = lo;
@@ -136,7 +156,11 @@ fn basis(span: usize, u: f64, p: usize, k: &[f64], out: &mut Vec<f64>) {
         let mut saved = 0.0;
         for r in 0..j {
             let den = right[r + 1] + left[j - r];
-            let tmp = if den.abs() > 1e-300 { out[r] / den } else { 0.0 };
+            let tmp = if den.abs() > 1e-300 {
+                out[r] / den
+            } else {
+                0.0
+            };
             out[r] = saved + right[r + 1] * tmp;
             saved = left[j - r] * tmp;
         }
@@ -176,7 +200,14 @@ impl Nurbs {
         if t1 <= t0 {
             (t0, t1) = (knots[m], knots[k + 1]);
         }
-        Some(Nurbs { p: m, knots, w, ctrl, t0, t1 })
+        Some(Nurbs {
+            p: m,
+            knots,
+            w,
+            ctrl,
+            t0,
+            t1,
+        })
     }
 
     fn eval(&self, t: f64) -> V3 {
@@ -192,19 +223,30 @@ impl Nurbs {
             acc = add(acc, mul(self.ctrl[i], w));
             ws += w;
         }
-        if ws.abs() > 1e-300 { mul(acc, 1.0 / ws) } else { self.ctrl[span.min(n)] }
+        if ws.abs() > 1e-300 {
+            mul(acc, 1.0 / ws)
+        } else {
+            self.ctrl[span.min(n)]
+        }
     }
 
     fn sample(&self) -> Vec<V3> {
         let mut br: Vec<f64> = vec![self.t0];
         for &k in &self.knots {
-            if k > self.t0 + 1e-12 && k < self.t1 - 1e-12 && br.last().is_none_or(|l| k > *l + 1e-12) {
+            if k > self.t0 + 1e-12
+                && k < self.t1 - 1e-12
+                && br.last().is_none_or(|l| k > *l + 1e-12)
+            {
                 br.push(k);
             }
         }
         br.push(self.t1);
         let spans = br.len() - 1;
-        let per = if self.p == 1 { 1 } else { (160 / spans.max(1)).clamp(4, 32) };
+        let per = if self.p == 1 {
+            1
+        } else {
+            (160 / spans.max(1)).clamp(4, 32)
+        };
         let per = per.min((4000 / spans.max(1)).max(1));
         let mut out = Vec::with_capacity(spans * per + 1);
         for s in 0..spans {
@@ -262,7 +304,17 @@ impl NurbsSurf {
             dom[2] = kv[m2];
             dom[3] = kv[k2 + 1];
         }
-        Some(NurbsSurf { pu: m1, pv: m2, ku, kv, nu, nv, w, ctrl, dom })
+        Some(NurbsSurf {
+            pu: m1,
+            pv: m2,
+            ku,
+            kv,
+            nu,
+            nv,
+            w,
+            ctrl,
+            dom,
+        })
     }
 
     fn eval(&self, u: f64, v: f64) -> V3 {
@@ -283,7 +335,11 @@ impl NurbsSurf {
                 ws += w;
             }
         }
-        if ws.abs() > 1e-300 { mul(acc, 1.0 / ws) } else { self.ctrl[0] }
+        if ws.abs() > 1e-300 {
+            mul(acc, 1.0 / ws)
+        } else {
+            self.ctrl[0]
+        }
     }
 
     fn spans(k: &[f64], lo: f64, hi: f64) -> usize {
@@ -305,13 +361,34 @@ pub enum Surf {
     /// Bilinear patch net over [0,1]² (ruled surfaces, revolutions, tabulated cylinders). `map` is the IGES
     /// parameter box [u0, u1, v0, v1] that maps linearly onto it, known when the generating curves are lines or
     /// arcs (whose IGES parameter is proportional to arc length), so 142 parameter-space trims apply directly.
-    Grid { pts: Vec<V3>, nu: usize, nv: usize, map: Option<[f64; 4]> },
+    Grid {
+        pts: Vec<V3>,
+        nu: usize,
+        nv: usize,
+        map: Option<[f64; 4]>,
+    },
     /// Plane `o + u·e1 + v·e2`; the domain comes from its trimming loops.
-    Plane { o: V3, e1: V3, e2: V3 },
+    Plane {
+        o: V3,
+        e1: V3,
+        e2: V3,
+    },
     /// Cylinder (192): angle u in [0, 2π), height v along the axis.
-    Cyl { o: V3, ax: V3, x: V3, y: V3, r: f64 },
+    Cyl {
+        o: V3,
+        ax: V3,
+        x: V3,
+        y: V3,
+        r: f64,
+    },
     /// Sphere (196): u longitude [0, 2π), v latitude [-π/2, π/2].
-    Sphere { o: V3, ax: V3, x: V3, y: V3, r: f64 },
+    Sphere {
+        o: V3,
+        ax: V3,
+        x: V3,
+        y: V3,
+        r: f64,
+    },
 }
 
 impl Surf {
@@ -329,12 +406,19 @@ impl Surf {
                 add(mul(p0, 1.0 - b), mul(p1, b))
             }
             Surf::Plane { o, e1, e2 } => add(*o, add(mul(*e1, u), mul(*e2, v))),
-            Surf::Cyl { o, ax, x, y, r } => {
-                add(add(*o, mul(*ax, v)), add(mul(*x, r * u.cos()), mul(*y, r * u.sin())))
-            }
+            Surf::Cyl { o, ax, x, y, r } => add(
+                add(*o, mul(*ax, v)),
+                add(mul(*x, r * u.cos()), mul(*y, r * u.sin())),
+            ),
             Surf::Sphere { o, ax, x, y, r } => {
                 let c = v.cos();
-                add(*o, add(mul(*ax, r * v.sin()), add(mul(*x, r * c * u.cos()), mul(*y, r * c * u.sin()))))
+                add(
+                    *o,
+                    add(
+                        mul(*ax, r * v.sin()),
+                        add(mul(*x, r * c * u.cos()), mul(*y, r * c * u.sin())),
+                    ),
+                )
             }
         }
     }
@@ -342,7 +426,9 @@ impl Surf {
     /// IGES parameter-space point → this surface's parameters.
     pub fn iges_uv_to_local(&self, p: [f64; 2]) -> [f64; 2] {
         match self {
-            Surf::Grid { map: Some(m), .. } => [(p[0] - m[0]) / (m[1] - m[0]), (p[1] - m[2]) / (m[3] - m[2])],
+            Surf::Grid { map: Some(m), .. } => {
+                [(p[0] - m[0]) / (m[1] - m[0]), (p[1] - m[2]) / (m[3] - m[2])]
+            }
             _ => p,
         }
     }
@@ -353,14 +439,25 @@ impl Surf {
             Surf::Nurbs(s) => Some(s.dom),
             Surf::Grid { .. } => Some([0.0, 1.0, 0.0, 1.0]),
             Surf::Plane { .. } | Surf::Cyl { .. } => None,
-            Surf::Sphere { .. } => Some([0.0, TAU, -std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2]),
+            Surf::Sphere { .. } => Some([
+                0.0,
+                TAU,
+                -std::f64::consts::FRAC_PI_2,
+                std::f64::consts::FRAC_PI_2,
+            ]),
         }
     }
 
     fn grid_res(&self, dom: &[f64; 4]) -> (usize, usize) {
         match self {
             Surf::Nurbs(s) => {
-                let n = |spans: usize, p: usize| if p > 1 { (spans * 8).clamp(20, 48) } else { spans.clamp(1, 48) };
+                let n = |spans: usize, p: usize| {
+                    if p > 1 {
+                        (spans * 8).clamp(20, 48)
+                    } else {
+                        spans.clamp(1, 48)
+                    }
+                };
                 let a = n(NurbsSurf::spans(&s.ku, dom[0], dom[1]), s.pu);
                 let b = n(NurbsSurf::spans(&s.kv, dom[2], dom[3]), s.pv);
                 (a, b)
@@ -407,8 +504,20 @@ impl Surf {
             if norm(f) < 1e-12 {
                 break;
             }
-            let su = mul(sub(self.eval((u + hu).min(dom[1]), v), self.eval((u - hu).max(dom[0]), v)), 0.5 / hu);
-            let sv = mul(sub(self.eval(u, (v + hv).min(dom[3])), self.eval(u, (v - hv).max(dom[2]))), 0.5 / hv);
+            let su = mul(
+                sub(
+                    self.eval((u + hu).min(dom[1]), v),
+                    self.eval((u - hu).max(dom[0]), v),
+                ),
+                0.5 / hu,
+            );
+            let sv = mul(
+                sub(
+                    self.eval(u, (v + hv).min(dom[3])),
+                    self.eval(u, (v - hv).max(dom[2])),
+                ),
+                0.5 / hv,
+            );
             let (a, b, c) = (dot(su, su), dot(su, sv), dot(sv, sv));
             let (r1, r2) = (-dot(su, f), -dot(sv, f));
             let det = a * c - b * b;
@@ -440,7 +549,11 @@ pub struct Geo<'a> {
 
 impl<'a> Geo<'a> {
     pub fn new(g: &'a Iges) -> Self {
-        Geo { g, problems: Vec::new(), untrimmed: 0 }
+        Geo {
+            g,
+            problems: Vec::new(),
+            untrimmed: 0,
+        }
     }
 
     fn problem(&mut self, de: u32, why: impl Into<String>) {
@@ -513,7 +626,10 @@ impl<'a> Geo<'a> {
                     let uv = self.curve(pi(e, 2), depth + 1)?;
                     let s = self.surface(pi(e, 1), depth + 1)?;
                     let x = xf_of(g, g.get(pi(e, 1))?.transform, 0);
-                    uv.iter().map(|q| s.iges_uv_to_local([q[0], q[1]])).map(|q| x.apply(s.eval(q[0], q[1]))).collect()
+                    uv.iter()
+                        .map(|q| s.iges_uv_to_local([q[0], q[1]]))
+                        .map(|q| x.apply(s.eval(q[0], q[1])))
+                        .collect()
                 }
             }
             _ => return None,
@@ -526,7 +642,11 @@ impl<'a> Geo<'a> {
 
     fn own(&self, e: &Entity, pts: Vec<V3>) -> Vec<V3> {
         let x = xf_of(self.g, e.transform, 0);
-        if x.is_id() { pts } else { pts.into_iter().map(|p| x.apply(p)).collect() }
+        if x.is_id() {
+            pts
+        } else {
+            pts.into_iter().map(|p| x.apply(p)).collect()
+        }
     }
 
     /// The parametric surface of `de` in its own defining space (no transform applied).
@@ -551,8 +671,15 @@ impl<'a> Geo<'a> {
                 let (a, b) = (resample(&a, n), resample(&b, n));
                 let mut pts = a;
                 pts.extend(b);
-                let lines = [0, 1].iter().all(|&i| g.get(pi(e, i)).is_some_and(|c| c.etype == 110));
-                Surf::Grid { pts, nu: n, nv: 2, map: (lines && pi(e, 2) == 0).then_some([0.0, 1.0, 0.0, 1.0]) }
+                let lines = [0, 1]
+                    .iter()
+                    .all(|&i| g.get(pi(e, i)).is_some_and(|c| c.etype == 110));
+                Surf::Grid {
+                    pts,
+                    nu: n,
+                    nv: 2,
+                    map: (lines && pi(e, 2) == 0).then_some([0.0, 1.0, 0.0, 1.0]),
+                }
             }
             120 => {
                 let axis = g.get(pi(e, 0)).filter(|l| l.etype == 110)?;
@@ -569,12 +696,22 @@ impl<'a> Geo<'a> {
                     let (s, c) = ang.sin_cos();
                     for &p in &genr {
                         let d = sub(p, ax0);
-                        let r = add(add(mul(d, c), mul(cross(dir, d), s)), mul(dir, dot(dir, d) * (1.0 - c)));
+                        let r = add(
+                            add(mul(d, c), mul(cross(dir, d), s)),
+                            mul(dir, dot(dir, d) * (1.0 - c)),
+                        );
                         pts.push(add(ax0, r));
                     }
                 }
-                let map = param_range(g, pi(e, 1)).filter(|(a, b)| b > a && ta != sa).map(|(a, b)| [a, b, sa, ta]);
-                Surf::Grid { pts, nu, nv: m + 1, map }
+                let map = param_range(g, pi(e, 1))
+                    .filter(|(a, b)| b > a && ta != sa)
+                    .map(|(a, b)| [a, b, sa, ta]);
+                Surf::Grid {
+                    pts,
+                    nu,
+                    nv: m + 1,
+                    map,
+                }
             }
             122 => {
                 let d = self.curve(pi(e, 0), depth + 1)?;
@@ -582,8 +719,15 @@ impl<'a> Geo<'a> {
                 let nu = d.len();
                 let mut pts = d.clone();
                 pts.extend(d.iter().map(|p| add(*p, off)));
-                let map = param_range(g, pi(e, 0)).filter(|(a, b)| b > a).map(|(a, b)| [a, b, 0.0, 1.0]);
-                Surf::Grid { pts, nu, nv: 2, map }
+                let map = param_range(g, pi(e, 0))
+                    .filter(|(a, b)| b > a)
+                    .map(|(a, b)| [a, b, 0.0, 1.0]);
+                Surf::Grid {
+                    pts,
+                    nu,
+                    nv: 2,
+                    map,
+                }
             }
             108 | 190 => {
                 let (o, n, refd) = if e.etype == 108 {
@@ -611,9 +755,21 @@ impl<'a> Geo<'a> {
                 let ax = unit(pv(a, 0))?;
                 let (x, y) = frame(ax, rd);
                 if e.etype == 192 {
-                    Surf::Cyl { o: pv(p, 0), ax, x, y, r }
+                    Surf::Cyl {
+                        o: pv(p, 0),
+                        ax,
+                        x,
+                        y,
+                        r,
+                    }
                 } else {
-                    Surf::Sphere { o: pv(p, 0), ax, x, y, r }
+                    Surf::Sphere {
+                        o: pv(p, 0),
+                        ax,
+                        x,
+                        y,
+                        r,
+                    }
                 }
             }
             t => {
@@ -698,15 +854,23 @@ impl<'a> Geo<'a> {
             && pi(e, 4) != 2
             && let Some(uv) = self.curve(b, depth + 1)
         {
-            return Some(UvLoop::Param(uv.into_iter().map(|p| [p[0], p[1]]).collect()));
+            return Some(UvLoop::Param(
+                uv.into_iter().map(|p| [p[0], p[1]]).collect(),
+            ));
         }
         let c = pi(e, 3);
-        let m = if c > 0 { self.curve(c, depth + 1) } else { None };
+        let m = if c > 0 {
+            self.curve(c, depth + 1)
+        } else {
+            None
+        };
         match m {
             Some(m) => Some(UvLoop::Model(self.own(e, m))),
             None => {
                 let uv = self.curve(b, depth + 1)?;
-                Some(UvLoop::Param(uv.into_iter().map(|p| [p[0], p[1]]).collect()))
+                Some(UvLoop::Param(
+                    uv.into_iter().map(|p| [p[0], p[1]]).collect(),
+                ))
             }
         }
     }
@@ -742,7 +906,9 @@ impl<'a> Geo<'a> {
             }
         }
         if use_param && param.len() >= 3 {
-            Some(UvLoop::Param(param.into_iter().map(|p| [p[0], p[1]]).collect()))
+            Some(UvLoop::Param(
+                param.into_iter().map(|p| [p[0], p[1]]).collect(),
+            ))
         } else if model.len() >= 3 {
             Some(UvLoop::Model(model))
         } else {
@@ -819,7 +985,10 @@ impl<'a> Geo<'a> {
                         Some(iv) => m.into_iter().map(|p| iv.apply(p)).collect(),
                         None => m,
                     };
-                    let uv: Vec<[f64; 2]> = m.iter().map(|p| surf.project(*p, &probe_dom, &samples)).collect();
+                    let uv: Vec<[f64; 2]> = m
+                        .iter()
+                        .map(|p| surf.project(*p, &probe_dom, &samples))
+                        .collect();
                     if let Some(d) = nat {
                         unwrap_seams(surf, uv, &d)
                     } else if matches!(surf, Surf::Cyl { .. }) {
@@ -837,7 +1006,12 @@ impl<'a> Geo<'a> {
         let mut dom = match nat {
             Some(d) => d,
             None => {
-                let mut d = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY];
+                let mut d = [
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                ];
                 for p in uv_loops.iter().flatten() {
                     d[0] = d[0].min(p[0]);
                     d[1] = d[1].max(p[0]);
@@ -869,14 +1043,20 @@ impl<'a> Geo<'a> {
                 triangulate(surf, &dom, &[], true, res)?
             }
         };
-        let pts = if sx.is_id() { pts } else { pts.into_iter().map(|p| sx.apply(p)).collect() };
+        let pts = if sx.is_id() {
+            pts
+        } else {
+            pts.into_iter().map(|p| sx.apply(p)).collect()
+        };
         Some((pts, idx))
     }
 
     /// Bounding sample points of a surface-like entity without tessellating (control nets, vertices, loops).
     pub fn cheap_points(&mut self, de: i64, depth: u32) -> Vec<V3> {
         let g = self.g;
-        let Some(e) = g.get(de) else { return Vec::new() };
+        let Some(e) = g.get(de) else {
+            return Vec::new();
+        };
         if depth > MAX_DEPTH {
             return Vec::new();
         }
@@ -887,9 +1067,15 @@ impl<'a> Geo<'a> {
             },
             118 | 120 | 122 | 192 | 196 => match self.surface(de, depth) {
                 Some(Surf::Grid { pts, .. }) => pts,
-                Some(s @ Surf::Sphere { .. }) => {
-                    (0..8).flat_map(|i| (0..5).map(move |j| (i, j))).map(|(i, j)| s.eval(i as f64 / 8.0 * TAU, (j as f64 / 4.0 - 0.5) * std::f64::consts::PI)).collect()
-                }
+                Some(s @ Surf::Sphere { .. }) => (0..8)
+                    .flat_map(|i| (0..5).map(move |j| (i, j)))
+                    .map(|(i, j)| {
+                        s.eval(
+                            i as f64 / 8.0 * TAU,
+                            (j as f64 / 4.0 - 0.5) * std::f64::consts::PI,
+                        )
+                    })
+                    .collect(),
                 _ => Vec::new(),
             },
             144 => {
@@ -961,7 +1147,12 @@ fn iges_uv_ok(g: &Iges, sde: i64) -> bool {
         128 => true,
         120 => param_range(g, pi(s, 1)).is_some(),
         122 => param_range(g, pi(s, 0)).is_some(),
-        118 => pi(s, 2) == 0 && [0, 1].iter().all(|&i| g.get(pi(s, i)).is_some_and(|c| c.etype == 110)),
+        118 => {
+            pi(s, 2) == 0
+                && [0, 1]
+                    .iter()
+                    .all(|&i| g.get(pi(s, i)).is_some_and(|c| c.etype == 110))
+        }
         _ => false,
     }
 }
@@ -979,7 +1170,9 @@ pub fn shell_ptrs(e: &Entity) -> Vec<i64> {
 /// Face pointers of a 514 shell.
 pub fn face_ptrs(e: &Entity) -> Vec<i64> {
     let n = pi(e, 0).max(0) as usize;
-    (0..n.min(e.params.len())).map(|k| pi(e, 1 + 2 * k)).collect()
+    (0..n.min(e.params.len()))
+        .map(|k| pi(e, 1 + 2 * k))
+        .collect()
 }
 
 /// Trimming boundary: parameter-space polygon, or model-space polyline to be projected.
@@ -993,7 +1186,8 @@ fn invert(x: &Xf) -> Option<Xf> {
         return None;
     }
     let m = x.m;
-    let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+    let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
         + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
     if det.abs() < 1e-300 {
         return None;
@@ -1016,16 +1210,28 @@ fn invert(x: &Xf) -> Option<Xf> {
             (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * i,
         ],
     ];
-    let r = Xf { m: inv, t: [0.0; 3] };
+    let r = Xf {
+        m: inv,
+        t: [0.0; 3],
+    };
     let t = r.apply(x.t);
-    Some(Xf { m: inv, t: [-t[0], -t[1], -t[2]] })
+    Some(Xf {
+        m: inv,
+        t: [-t[0], -t[1], -t[2]],
+    })
 }
 
 fn frame(n: V3, refd: Option<V3>) -> (V3, V3) {
-    let r = refd.and_then(|r| unit(sub(r, mul(n, dot(r, n))))).unwrap_or_else(|| {
-        let a = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
-        unit(cross(n, a)).unwrap_or([1.0, 0.0, 0.0])
-    });
+    let r = refd
+        .and_then(|r| unit(sub(r, mul(n, dot(r, n)))))
+        .unwrap_or_else(|| {
+            let a = if n[0].abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            unit(cross(n, a)).unwrap_or([1.0, 0.0, 0.0])
+        });
     (r, cross(n, r))
 }
 
@@ -1050,7 +1256,9 @@ fn unwrap_seams(surf: &Surf, mut uv: Vec<[f64; 2]>, d: &[f64; 4]) -> Vec<[f64; 2
         let amb = |x: f64| (x - lo).abs() < tol || (hi - x).abs() < tol;
         let n = uv.len();
         // A reference side: the first unambiguous point.
-        let Some(first) = (0..n).find(|&i| !amb(uv[i][axis])) else { continue };
+        let Some(first) = (0..n).find(|&i| !amb(uv[i][axis])) else {
+            continue;
+        };
         let mut prev = uv[first][axis];
         for k in 0..n {
             let i = (first + k) % n;
@@ -1091,7 +1299,9 @@ fn inside(loops: &[Vec<[f64; 2]>], p: [f64; 2]) -> bool {
         let mut j = n - 1;
         for i in 0..n {
             let (a, b) = (l[i], l[j]);
-            if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+            if (a[1] > p[1]) != (b[1] > p[1])
+                && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+            {
                 c = !c;
             }
             j = i;
@@ -1110,15 +1320,26 @@ fn triangulate(
 ) -> Option<(Vec<V3>, Vec<u32>)> {
     let (du, dv) = ((dom[1] - dom[0]).max(1e-300), (dom[3] - dom[2]).max(1e-300));
     // Scale UV by approximate 3D lengths so triangles are well shaped.
-    let lu = polylen(&(0..=8).map(|i| surf.eval(dom[0] + du * i as f64 / 8.0, dom[2] + dv * 0.5)).collect::<Vec<_>>());
-    let lv = polylen(&(0..=8).map(|i| surf.eval(dom[0] + du * 0.5, dom[2] + dv * i as f64 / 8.0)).collect::<Vec<_>>());
+    let lu = polylen(
+        &(0..=8)
+            .map(|i| surf.eval(dom[0] + du * i as f64 / 8.0, dom[2] + dv * 0.5))
+            .collect::<Vec<_>>(),
+    );
+    let lv = polylen(
+        &(0..=8)
+            .map(|i| surf.eval(dom[0] + du * 0.5, dom[2] + dv * i as f64 / 8.0))
+            .collect::<Vec<_>>(),
+    );
     let lm = lu.max(lv).max(1e-300);
     let (sx, sy) = ((lu / lm).max(0.05) / du, (lv / lm).max(0.05) / dv);
     let fwd = |p: [f64; 2]| [(p[0] - dom[0]) * sx, (p[1] - dom[2]) * sy];
     let back = |q: [f64; 2]| [q[0] / sx + dom[0], q[1] / sy + dom[2]];
 
     let (w, h) = (du * sx, dv * sy);
-    let mut all: Vec<Vec<[f64; 2]>> = loops.iter().map(|l| l.iter().map(|p| fwd(*p)).collect()).collect();
+    let mut all: Vec<Vec<[f64; 2]>> = loops
+        .iter()
+        .map(|l| l.iter().map(|p| fwd(*p)).collect())
+        .collect();
     if with_outer {
         all.insert(0, vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]);
     }
@@ -1138,7 +1359,8 @@ fn triangulate(
         }
     }
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut cdt: ConstrainedDelaunayTriangulation<Point2<f64>> = ConstrainedDelaunayTriangulation::new();
+        let mut cdt: ConstrainedDelaunayTriangulation<Point2<f64>> =
+            ConstrainedDelaunayTriangulation::new();
         for l in &all {
             let mut hs = Vec::with_capacity(l.len());
             for p in l {
@@ -1164,7 +1386,10 @@ fn triangulate(
         // Interior grid points.
         for j in 1..nv {
             for i in 1..nu {
-                let q = fwd([dom[0] + du * i as f64 / nu as f64, dom[2] + dv * j as f64 / nv as f64]);
+                let q = fwd([
+                    dom[0] + du * i as f64 / nu as f64,
+                    dom[2] + dv * j as f64 / nv as f64,
+                ]);
                 if inside(&all, q) {
                     let _ = cdt.insert(Point2::new(q[0], q[1]));
                 }
@@ -1175,7 +1400,10 @@ fn triangulate(
         let mut idx = Vec::new();
         for f in cdt.inner_faces() {
             let ps = f.positions();
-            let c = [(ps[0].x + ps[1].x + ps[2].x) / 3.0, (ps[0].y + ps[1].y + ps[2].y) / 3.0];
+            let c = [
+                (ps[0].x + ps[1].x + ps[2].x) / 3.0,
+                (ps[0].y + ps[1].y + ps[2].y) / 3.0,
+            ];
             if !inside(&all, c) {
                 continue;
             }
@@ -1260,7 +1488,15 @@ fn conic(e: &Entity) -> Option<Vec<V3>> {
     let (xs, ys, xe, ye) = (pf(e, 7), pf(e, 8), pf(e, 9), pf(e, 10));
     let n = 96;
     let disc = b * b - 4.0 * a * c;
-    let form = if e.form != 0 { e.form } else if disc < 0.0 { 1 } else if disc > 0.0 { 2 } else { 3 };
+    let form = if e.form != 0 {
+        e.form
+    } else if disc < 0.0 {
+        1
+    } else if disc > 0.0 {
+        2
+    } else {
+        3
+    };
     let pts: Vec<[f64; 2]> = match form {
         1 if a * f < 0.0 && c * f < 0.0 => {
             let (ra, rb) = ((-f / a).sqrt(), (-f / c).sqrt());
@@ -1269,19 +1505,28 @@ fn conic(e: &Entity) -> Option<Vec<V3>> {
             while t1 <= t0 + 1e-9 {
                 t1 += TAU;
             }
-            (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).map(|t| [ra * t.cos(), rb * t.sin()]).collect()
+            (0..=n)
+                .map(|i| t0 + (t1 - t0) * i as f64 / n as f64)
+                .map(|t| [ra * t.cos(), rb * t.sin()])
+                .collect()
         }
         2 => {
             if -f / a > 0.0 && f / c > 0.0 {
                 let (ra, rb) = ((-f / a).sqrt(), (f / c).sqrt());
                 let s = if xs < 0.0 { -1.0 } else { 1.0 };
                 let (t0, t1) = ((ys / rb).asinh(), (ye / rb).asinh());
-                (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).map(|t| [s * ra * t.cosh(), rb * t.sinh()]).collect()
+                (0..=n)
+                    .map(|i| t0 + (t1 - t0) * i as f64 / n as f64)
+                    .map(|t| [s * ra * t.cosh(), rb * t.sinh()])
+                    .collect()
             } else if f / a > 0.0 && -f / c > 0.0 {
                 let (ra, rb) = ((f / a).sqrt(), (-f / c).sqrt());
                 let s = if ys < 0.0 { -1.0 } else { 1.0 };
                 let (t0, t1) = ((xs / ra).asinh(), (xe / ra).asinh());
-                (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).map(|t| [ra * t.sinh(), s * rb * t.cosh()]).collect()
+                (0..=n)
+                    .map(|i| t0 + (t1 - t0) * i as f64 / n as f64)
+                    .map(|t| [ra * t.sinh(), s * rb * t.cosh()])
+                    .collect()
             } else {
                 vec![[xs, ys], [xe, ye]]
             }
@@ -1306,7 +1551,9 @@ fn copious(e: &Entity) -> Vec<V3> {
     match ip {
         1 => {
             let zt = pf(e, 2);
-            (0..n).map(|i| [pf(e, 3 + 2 * i), pf(e, 4 + 2 * i), zt]).collect()
+            (0..n)
+                .map(|i| [pf(e, 3 + 2 * i), pf(e, 4 + 2 * i), zt])
+                .collect()
         }
         2 => (0..n).map(|i| pv(e, 2 + 3 * i)).collect(),
         3 => (0..n).map(|i| pv(e, 2 + 6 * i)).collect(),
@@ -1339,7 +1586,10 @@ fn spline112(e: &Entity) -> Option<Vec<V3>> {
         let per = 12;
         for j in 0..per + usize::from(s + 1 == n) {
             let x = h * j as f64 / per as f64;
-            let ev = |o: usize| pf(e, c + o) + x * (pf(e, c + o + 1) + x * (pf(e, c + o + 2) + x * pf(e, c + o + 3)));
+            let ev = |o: usize| {
+                pf(e, c + o)
+                    + x * (pf(e, c + o + 1) + x * (pf(e, c + o + 2) + x * pf(e, c + o + 3)))
+            };
             out.push([ev(0), ev(4), ev(8)]);
         }
     }
@@ -1399,7 +1649,9 @@ pub fn child_ptrs(e: &Entity) -> Vec<i64> {
             }
             v
         }
-        504 => (0..n_at(0).min(lim)).flat_map(|k| [pi(e, 1 + 5 * k), pi(e, 2 + 5 * k), pi(e, 4 + 5 * k)]).collect(),
+        504 => (0..n_at(0).min(lim))
+            .flat_map(|k| [pi(e, 1 + 5 * k), pi(e, 2 + 5 * k), pi(e, 4 + 5 * k)])
+            .collect(),
         190 | 192 | 194 | 196 | 198 => (0..4).map(|i| pi(e, i)).collect(),
         308 => (0..n_at(2).min(lim)).map(|k| pi(e, 3 + k)).collect(),
         408 | 412 | 414 => vec![pi(e, 0)],
@@ -1419,7 +1671,12 @@ pub fn roots(g: &Iges) -> Vec<&Entity> {
     }
     g.entities
         .iter()
-        .filter(|e| e.status[0] != 1 && e.status[1] & 1 == 0 && e.status[2] != 5 && !referenced.contains(&e.de))
+        .filter(|e| {
+            e.status[0] != 1
+                && e.status[1] & 1 == 0
+                && e.status[2] != 5
+                && !referenced.contains(&e.de)
+        })
         .collect()
 }
 
@@ -1508,7 +1765,13 @@ impl Scene {
             return Ok(());
         }
         let color = color_rgb(g, e.color).or(inherit_color);
-        let tx = |v: Vec<V3>| -> Vec<V3> { if outer.is_id() { v } else { v.into_iter().map(|p| outer.apply(p)).collect() } };
+        let tx = |v: Vec<V3>| -> Vec<V3> {
+            if outer.is_id() {
+                v
+            } else {
+                v.into_iter().map(|p| outer.apply(p)).collect()
+            }
+        };
         match e.etype {
             t if SURFACE_TYPES.contains(&t) => {
                 if !o.surfaces {
@@ -1531,9 +1794,15 @@ impl Scene {
                 match t {
                     144 | 143 | 510 => push(geo.trimmed_entity(e.de as i64, 0)),
                     186 | 514 => {
-                        let shells = if t == 186 { shell_ptrs(e) } else { vec![e.de as i64] };
+                        let shells = if t == 186 {
+                            shell_ptrs(e)
+                        } else {
+                            vec![e.de as i64]
+                        };
                         for s in shells {
-                            let Some(se) = g.get(s).filter(|s| s.etype == 514) else { continue };
+                            let Some(se) = g.get(s).filter(|s| s.etype == 514) else {
+                                continue;
+                            };
                             for f in face_ptrs(se) {
                                 ctx.check_deadline()?;
                                 push(geo.trimmed_entity(f, 1));
@@ -1565,11 +1834,18 @@ impl Scene {
                 }
             }
             408 => {
-                let Some(def) = g.get(pi(e, 0)).filter(|d| d.etype == 308) else { return Ok(()) };
+                let Some(def) = g.get(pi(e, 0)).filter(|d| d.etype == 308) else {
+                    return Ok(());
+                };
                 let s = if e.params.len() > 4 { pf(e, 4) } else { 1.0 };
                 let s = if s == 0.0 { 1.0 } else { s };
-                let place = Xf { m: [[s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s]], t: pv(e, 1) };
-                let x = outer.then_inner(&xf_of(g, e.transform, 0)).then_inner(&place);
+                let place = Xf {
+                    m: [[s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s]],
+                    t: pv(e, 1),
+                };
+                let x = outer
+                    .then_inner(&xf_of(g, e.transform, 0))
+                    .then_inner(&place);
                 self.instances += 1;
                 for m in child_ptrs(def) {
                     if let Some(me) = g.get(m) {

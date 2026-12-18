@@ -22,7 +22,14 @@ static INFO: FormatInfo = FormatInfo {
     family: "piping",
     extensions: &["pcf"],
     used_for: "Piping isometric data exported by AutoCAD Plant 3D, SmartPlant/S3D, PDMS/E3D, CADWorx: components, welds, supports, BOM",
-    ops: &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff, Op::Edit],
+    ops: &[
+        Op::Inspect,
+        Op::Query,
+        Op::Render,
+        Op::Convert,
+        Op::Diff,
+        Op::Edit,
+    ],
     convert_to: &["csv", "json", "glb", "svg", "png"],
 };
 
@@ -35,11 +42,15 @@ pub struct PcfFormat;
 pub(crate) fn load(path: &Path) -> Result<Pcf, FmtError> {
     let bytes = std::fs::read(path)?;
     if bytes.starts_with(b"\x01fcp") {
-        return Err(FmtError::Parse("this .pcf is an X11 bitmap font, not a piping component file".into()));
+        return Err(FmtError::Parse(
+            "this .pcf is an X11 bitmap font, not a piping component file".into(),
+        ));
     }
     let pcf = Pcf::parse(&bytes);
     if pcf.components.is_empty() && pcf.pipelines.is_empty() {
-        return Err(FmtError::Parse("no PIPELINE-REFERENCE or component records found".into()));
+        return Err(FmtError::Parse(
+            "no PIPELINE-REFERENCE or component records found".into(),
+        ));
     }
     Ok(pcf)
 }
@@ -72,14 +83,36 @@ impl Filter {
     fn from(a: &Value) -> Result<Filter, FmtError> {
         let types = match a.get("type") {
             Some(Value::String(s)) => vec![s.clone()],
-            Some(Value::Array(v)) => v.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+            Some(Value::Array(v)) => v
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
             None | Some(Value::Null) => vec![],
-            Some(_) => return Err(FmtError::Args("type must be a string or array of strings".into())),
+            Some(_) => {
+                return Err(FmtError::Args(
+                    "type must be a string or array of strings".into(),
+                ));
+            }
         };
         let attributes = match a.get("attribute") {
-            Some(Value::Object(m)) => m.iter().map(|(k, v)| (k.to_ascii_uppercase(), v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))).collect(),
+            Some(Value::Object(m)) => m
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.to_ascii_uppercase(),
+                        v.as_str()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| v.to_string()),
+                    )
+                })
+                .collect(),
             None | Some(Value::Null) => vec![],
-            Some(_) => return Err(FmtError::Args("attribute must be an object {KEY: value}".into())),
+            Some(_) => {
+                return Err(FmtError::Args(
+                    "attribute must be an object {KEY: value}".into(),
+                ));
+            }
         };
         Ok(Filter {
             types,
@@ -113,31 +146,58 @@ impl Filter {
 
     fn matches(&self, pcf: &Pcf, c: &model::Component) -> bool {
         // Keywords match case-insensitively; an all-lowercase value also matches a display group ("valve").
-        let type_ok = |t: &String| t.eq_ignore_ascii_case(&c.kind) || (*t == t.to_ascii_lowercase() && t == geom::group_of(&c.kind));
+        let type_ok = |t: &String| {
+            t.eq_ignore_ascii_case(&c.kind)
+                || (*t == t.to_ascii_lowercase() && t == geom::group_of(&c.kind))
+        };
         if !self.types.is_empty() && !self.types.iter().any(type_ok) {
             return false;
         }
         let bores: Vec<f64> = c.all_points().filter_map(|p| p.bore).collect();
         let text_match = |have: Option<&str>, want: &str| {
-            have.is_some_and(|h| if self.exact { h.eq_ignore_ascii_case(want) } else { h.to_ascii_lowercase().contains(&want.to_ascii_lowercase()) })
+            have.is_some_and(|h| {
+                if self.exact {
+                    h.eq_ignore_ascii_case(want)
+                } else {
+                    h.to_ascii_lowercase().contains(&want.to_ascii_lowercase())
+                }
+            })
         };
         let checks = [
-            self.bore.is_none_or(|b| bores.iter().any(|x| (x - b).abs() < 1e-6)),
+            self.bore
+                .is_none_or(|b| bores.iter().any(|x| (x - b).abs() < 1e-6)),
             self.bore_min.is_none_or(|b| bores.iter().any(|x| *x >= b)),
             self.bore_max.is_none_or(|b| bores.iter().any(|x| *x <= b)),
-            self.item_code.as_deref().is_none_or(|code| text_match(c.item_code.as_deref(), code)),
-            self.skey.as_deref().is_none_or(|sk| c.skey.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(sk))),
-            self.text.as_deref().is_none_or(|t| text_match(c.description.as_deref(), t)),
-            self.identifier.as_deref().is_none_or(|id| c.identifier.as_deref() == Some(id)),
+            self.item_code
+                .as_deref()
+                .is_none_or(|code| text_match(c.item_code.as_deref(), code)),
+            self.skey.as_deref().is_none_or(|sk| {
+                c.skey
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(sk))
+            }),
+            self.text
+                .as_deref()
+                .is_none_or(|t| text_match(c.description.as_deref(), t)),
+            self.identifier
+                .as_deref()
+                .is_none_or(|id| c.identifier.as_deref() == Some(id)),
             self.record.is_none_or(|r| c.record + 1 == r),
-            self.pipeline.as_deref().is_none_or(|p| c.pipeline.is_some_and(|i| pcf.pipelines[i].reference.eq_ignore_ascii_case(p))),
+            self.pipeline.as_deref().is_none_or(|p| {
+                c.pipeline
+                    .is_some_and(|i| pcf.pipelines[i].reference.eq_ignore_ascii_case(p))
+            }),
         ];
         if checks.contains(&false) {
             return false;
         }
         let rec = pcf.record(c);
         self.attributes.iter().all(|(k, want)| {
-            rec.get_all(k).any(|v| want.is_empty() || want == "*" || v.to_ascii_lowercase().contains(&want.to_ascii_lowercase()))
+            rec.get_all(k).any(|v| {
+                want.is_empty()
+                    || want == "*"
+                    || v.to_ascii_lowercase().contains(&want.to_ascii_lowercase())
+            })
         })
     }
 }
@@ -167,7 +227,12 @@ fn write_text(path: &Path, s: &str) -> Result<(), FmtError> {
 /// CSV headers and rows for a query result.
 type CsvTable<'a> = (Vec<&'a str>, Vec<Vec<String>>);
 
-fn rows_csv(ctx: &Ctx, stem: &str, headers: &[&str], rows: Vec<Vec<String>>) -> Result<Output, FmtError> {
+fn rows_csv(
+    ctx: &Ctx,
+    stem: &str,
+    headers: &[&str],
+    rows: Vec<Vec<String>>,
+) -> Result<Output, FmtError> {
     let out = ctx.out_path(stem, "csv");
     let h: Vec<String> = headers.iter().map(|s| s.to_string()).collect();
     formats::table::write_csv(&h, &rows, &out)?;
@@ -175,16 +240,28 @@ fn rows_csv(ctx: &Ctx, stem: &str, headers: &[&str], rows: Vec<Vec<String>>) -> 
 }
 
 fn file_stem(p: &Path) -> String {
-    p.file_stem().and_then(|s| s.to_str()).unwrap_or("pcf").to_string()
+    p.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("pcf")
+        .to_string()
 }
 
 /// Write a schematic isometric SVG and its PNG.
-fn iso_outputs(ctx: &Ctx, stem: &str, svg: &str, width: u32, role: &str) -> Result<Vec<Output>, FmtError> {
+fn iso_outputs(
+    ctx: &Ctx,
+    stem: &str,
+    svg: &str,
+    width: u32,
+    role: &str,
+) -> Result<Vec<Output>, FmtError> {
     let svg_path = ctx.out_path(&format!("{stem}-iso"), "svg");
     write_text(&svg_path, svg)?;
     let png_path = ctx.out_path(&format!("{stem}-iso"), "png");
     formats::render::svg_to_png(svg, &png_path, width)?;
-    Ok(vec![Output::file(png_path).with_role(role), Output::file(svg_path).with_role(format!("{role}-svg"))])
+    Ok(vec![
+        Output::file(png_path).with_role(role),
+        Output::file(svg_path).with_role(format!("{role}-svg")),
+    ])
 }
 
 fn json_model(pcf: &Pcf) -> Value {
@@ -216,7 +293,10 @@ fn header_json(pcf: &Pcf) -> Value {
 fn end_json(pcf: &Pcf) -> Vec<Value> {
     pcf.end_records()
         .map(|(i, r)| {
-            let xyz = r.get("CO-ORDS").or(r.get("END-POINT")).and_then(model::parse_num_triple);
+            let xyz = r
+                .get("CO-ORDS")
+                .or(r.get("END-POINT"))
+                .and_then(model::parse_num_triple);
             json!({
                 "record": i + 1,
                 "type": r.keyword(),
@@ -232,14 +312,24 @@ impl PcfFormat {
     fn render_impl(&self, ctx: &Ctx, path: &Path, a: &Value) -> Result<OpResult, FmtError> {
         let pcf = load(path)?;
         let stem = file_stem(path);
-        let width = a.get("width").and_then(Value::as_u64).unwrap_or(1600).clamp(200, 8000) as u32;
+        let width = a
+            .get("width")
+            .and_then(Value::as_u64)
+            .unwrap_or(1600)
+            .clamp(200, 8000) as u32;
         let views: Vec<String> = match a.get("views") {
-            Some(Value::Array(v)) => v.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+            Some(Value::Array(v)) => v
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
             _ => vec!["iso".into(), "top".into()],
         };
         for v in &views {
             if !matches!(v.as_str(), "iso" | "top" | "front" | "right") {
-                return Err(FmtError::Args(format!("unknown view {v:?}; use iso, top, front or right")));
+                return Err(FmtError::Args(format!(
+                    "unknown view {v:?}; use iso, top, front or right"
+                )));
             }
         }
         let want_model = a.get("model").and_then(Value::as_bool).unwrap_or(true);
@@ -290,7 +380,9 @@ impl Format for PcfFormat {
         if text.contains("PIPELINE-REFERENCE") || text.contains("ISOGEN-FILES") {
             return 95;
         }
-        if text.contains("UNITS-BORE") || (text.contains("END-POINT") && text.contains("UNITS-CO-ORDS")) {
+        if text.contains("UNITS-BORE")
+            || (text.contains("END-POINT") && text.contains("UNITS-CO-ORDS"))
+        {
             return 85;
         }
         if ext && !head.contains(&0) { 30 } else { 0 }
@@ -298,7 +390,9 @@ impl Format for PcfFormat {
 
     fn args_schema(&self, op: Op) -> Value {
         match op {
-            Op::Inspect => json!({"type": "object", "properties": {}, "description": "No arguments: returns header, units, pipeline attributes, component counts by type, pipe length, bore sizes, bounds and end connections."}),
+            Op::Inspect => {
+                json!({"type": "object", "properties": {}, "description": "No arguments: returns header, units, pipeline attributes, component counts by type, pipe length, bore sizes, bounds and end connections."})
+            }
             Op::Query => {
                 let mut props = filter_schema();
                 props.insert("select".into(), json!({"type": "string", "enum": ["components", "bom", "welds", "supports", "materials", "end_connections"], "default": "components", "description": "components: one row per matching component; bom: aggregated by item code, size and description (qty, total pipe length, weight); welds / supports: WELD / SUPPORT components; materials: the MATERIALS section; end_connections: END-POSITION-*, END-CONNECTION-* and CONTINUATION records. Filters apply to components, bom, welds and supports."}));
@@ -355,7 +449,12 @@ impl Format for PcfFormat {
                 }
             }
         }
-        let pipe_len: f64 = pcf.components.iter().filter(|c| c.kind.starts_with("PIPE")).map(|c| c.length()).sum();
+        let pipe_len: f64 = pcf
+            .components
+            .iter()
+            .filter(|c| c.kind.starts_with("PIPE"))
+            .map(|c| c.length())
+            .sum();
         let weight: f64 = pcf.components.iter().filter_map(|c| c.weight).sum();
         let bounds = pcf.bounds().map(|(lo, hi)| json!({"min": round3(lo), "max": round3(hi), "size": round3([hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]]), "units": pcf.units.coords}));
         let max_attrs = ctx.max_rows;
@@ -467,14 +566,19 @@ impl Format for PcfFormat {
         }
         let truncated = total > ctx.max_rows;
         let rows: Vec<Value> = rows.into_iter().take(ctx.max_rows).collect();
-        let mut summary = json!({"select": select, "total": total, "returned": rows.len(), "rows": rows});
+        let mut summary =
+            json!({"select": select, "total": total, "returned": rows.len(), "rows": rows});
         if select == "bom" {
             summary["units"] = json!({"length": pcf.units.coords, "bore": pcf.units.bore, "weight": pcf.units.weight});
         }
         if !filter.is_empty() && matches!(select, "materials" | "end_connections") {
             summary["note"] = json!("filters apply to components, bom, welds and supports only");
         }
-        Ok(OpResult { summary, outputs, truncated })
+        Ok(OpResult {
+            summary,
+            outputs,
+            truncated,
+        })
     }
 
     fn render(&self, ctx: &Ctx, path: &Path, a: &Value) -> Result<OpResult, FmtError> {
@@ -485,10 +589,19 @@ impl Format for PcfFormat {
         let pcf = load(path)?;
         let stem = file_stem(path);
         let out = match to {
-            "csv" => rows_csv(ctx, &stem, bom::CSV_HEADERS, pcf.components.iter().map(|c| bom::component_csv_row(&pcf, c)).collect())?,
+            "csv" => rows_csv(
+                ctx,
+                &stem,
+                bom::CSV_HEADERS,
+                pcf.components
+                    .iter()
+                    .map(|c| bom::component_csv_row(&pcf, c))
+                    .collect(),
+            )?,
             "json" => {
                 let p = ctx.out_path(&stem, "json");
-                let s = serde_json::to_string_pretty(&json_model(&pcf)).map_err(|e| FmtError::Other(e.to_string()))?;
+                let s = serde_json::to_string_pretty(&json_model(&pcf))
+                    .map_err(|e| FmtError::Other(e.to_string()))?;
                 write_text(&p, &s)?;
                 Output::file(p)
             }
@@ -504,13 +617,29 @@ impl Format for PcfFormat {
             }
             "png" => {
                 let p = ctx.out_path(&format!("{stem}-iso"), "png");
-                let width = a.get("width").and_then(Value::as_u64).unwrap_or(1600).clamp(200, 8000) as u32;
-                formats::render::svg_to_png(&iso::draw(&pcf, &HashMap::new(), "", None), &p, width)?;
+                let width = a
+                    .get("width")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1600)
+                    .clamp(200, 8000) as u32;
+                formats::render::svg_to_png(
+                    &iso::draw(&pcf, &HashMap::new(), "", None),
+                    &p,
+                    width,
+                )?;
                 Output::file(p)
             }
-            other => return Err(FmtError::Unsupported(format!("pcf → {other}; supported: csv, json, glb, svg, png"))),
+            other => {
+                return Err(FmtError::Unsupported(format!(
+                    "pcf → {other}; supported: csv, json, glb, svg, png"
+                )));
+            }
         };
-        Ok(OpResult { summary: json!({"to": to, "components": pcf.components.len(), "path": out.path}), outputs: vec![out], truncated: false })
+        Ok(OpResult {
+            summary: json!({"to": to, "components": pcf.components.len(), "path": out.path}),
+            outputs: vec![out],
+            truncated: false,
+        })
     }
 
     fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -520,34 +649,74 @@ impl Format for PcfFormat {
     fn edit(&self, _ctx: &Ctx, path: &Path, a: &Value) -> Result<OpResult, FmtError> {
         let mut pcf = load(path)?;
         let set: Vec<(String, String)> = match a.get("set") {
-            Some(Value::Object(m)) => m.iter().map(|(k, v)| (k.clone(), v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))).collect(),
+            Some(Value::Object(m)) => m
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        v.as_str()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| v.to_string()),
+                    )
+                })
+                .collect(),
             None | Some(Value::Null) => vec![],
             Some(_) => return Err(FmtError::Args("set must be an object {KEY: value}".into())),
         };
-        let unset: Vec<String> = a.get("unset").and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+        let unset: Vec<String> = a
+            .get("unset")
+            .and_then(Value::as_array)
+            .map(|v| {
+                v.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
         if set.is_empty() && unset.is_empty() {
-            return Err(FmtError::Args("nothing to do: give `set` and/or `unset`".into()));
+            return Err(FmtError::Args(
+                "nothing to do: give `set` and/or `unset`".into(),
+            ));
         }
         for (k, v) in &set {
             if k.trim().is_empty() || k.contains(char::is_whitespace) || v.contains(['\n', '\r']) {
-                return Err(FmtError::Args(format!("invalid attribute {k:?}: keys are single tokens and values single lines")));
+                return Err(FmtError::Args(format!(
+                    "invalid attribute {k:?}: keys are single tokens and values single lines"
+                )));
             }
         }
-        let target = str_arg(a, "target").unwrap_or(if a.get("where").is_some() { "component" } else { "" });
+        let target = str_arg(a, "target").unwrap_or(if a.get("where").is_some() {
+            "component"
+        } else {
+            ""
+        });
         let mut changes = Vec::new();
         match target {
             "component" => {
-                let w = a.get("where").ok_or_else(|| FmtError::Args("target=component needs `where`".into()))?;
+                let w = a
+                    .get("where")
+                    .ok_or_else(|| FmtError::Args("target=component needs `where`".into()))?;
                 let f = Filter::from(w)?;
                 if f.is_empty() {
-                    return Err(FmtError::Args("`where` must contain at least one filter".into()));
+                    return Err(FmtError::Args(
+                        "`where` must contain at least one filter".into(),
+                    ));
                 }
-                let recs: Vec<usize> = pcf.components.iter().filter(|c| f.matches(&pcf, c)).map(|c| c.record).collect();
+                let recs: Vec<usize> = pcf
+                    .components
+                    .iter()
+                    .filter(|c| f.matches(&pcf, c))
+                    .map(|c| c.record)
+                    .collect();
                 if recs.is_empty() {
                     return Err(FmtError::Args("`where` matched no component".into()));
                 }
                 if recs.len() > 1 && !a.get("all").and_then(Value::as_bool).unwrap_or(false) {
-                    return Err(FmtError::Args(format!("`where` matched {} components (records {:?}); pass all=true or narrow it", recs.len(), recs.iter().map(|r| r + 1).collect::<Vec<_>>())));
+                    return Err(FmtError::Args(format!(
+                        "`where` matched {} components (records {:?}); pass all=true or narrow it",
+                        recs.len(),
+                        recs.iter().map(|r| r + 1).collect::<Vec<_>>()
+                    )));
                 }
                 for r in recs {
                     for (k, v) in &set {
@@ -562,7 +731,10 @@ impl Format for PcfFormat {
             }
             "pipeline" => {
                 let p = match str_arg(a, "pipeline") {
-                    Some(name) => pcf.pipelines.iter().find(|p| p.reference.eq_ignore_ascii_case(name)),
+                    Some(name) => pcf
+                        .pipelines
+                        .iter()
+                        .find(|p| p.reference.eq_ignore_ascii_case(name)),
                     None => pcf.pipelines.first(),
                 }
                 .ok_or_else(|| FmtError::Args("pipeline not found".into()))?
@@ -583,32 +755,54 @@ impl Format for PcfFormat {
             }
             "header" => {
                 if !unset.is_empty() {
-                    return Err(FmtError::Args("header keywords cannot be unset; set them instead".into()));
+                    return Err(FmtError::Args(
+                        "header keywords cannot be unset; set them instead".into(),
+                    ));
                 }
                 for (k, v) in &set {
                     let k_up = k.to_ascii_uppercase();
-                    match pcf.doc.records.iter().position(|r| r.keyword().eq_ignore_ascii_case(&k_up)) {
+                    match pcf
+                        .doc
+                        .records
+                        .iter()
+                        .position(|r| r.keyword().eq_ignore_ascii_case(&k_up))
+                    {
                         Some(i) => {
                             let old = pcf.doc.set_head_value(i, v);
-                            changes.push(json!({"record": i + 1, "key": k_up, "old": old, "new": v}));
+                            changes
+                                .push(json!({"record": i + 1, "key": k_up, "old": old, "new": v}));
                         }
                         None => {
                             // Insert after the last header record, before PIPELINE-REFERENCE.
-                            let at = pcf.classes.iter().rposition(|c| *c == model::Class::Header).map_or(0, |p| p + 1);
+                            let at = pcf
+                                .classes
+                                .iter()
+                                .rposition(|c| *c == model::Class::Header)
+                                .map_or(0, |p| p + 1);
                             let raw = format!("{k_up} {v}{}", pcf.doc.eol);
                             let rec = Document::parse_bytes(raw.as_bytes()).records.remove(0);
                             pcf.doc.records.insert(at, rec);
                             pcf.classes.insert(at, model::Class::Header);
-                            changes.push(json!({"record": at + 1, "key": k_up, "old": null, "new": v}));
+                            changes.push(
+                                json!({"record": at + 1, "key": k_up, "old": null, "new": v}),
+                            );
                         }
                     }
                 }
             }
-            "" => return Err(FmtError::Args("give target (component, pipeline or header)".into())),
+            "" => {
+                return Err(FmtError::Args(
+                    "give target (component, pipeline or header)".into(),
+                ));
+            }
             other => return Err(FmtError::Args(format!("unknown target {other:?}"))),
         }
         let out = edit_target(path, a);
         std::fs::write(&out, pcf.doc.to_bytes())?;
-        Ok(OpResult { summary: json!({"written": out, "changes": changes}), outputs: vec![Output::file(&out).with_role("edited")], truncated: false })
+        Ok(OpResult {
+            summary: json!({"written": out, "changes": changes}),
+            outputs: vec![Output::file(&out).with_role("edited")],
+            truncated: false,
+        })
     }
 }

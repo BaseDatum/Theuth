@@ -95,7 +95,11 @@ impl Tool for OfficeCreateTool {
     type Args = OfficeCreateArgs;
 
     fn risk_for(&self, _session: runtime::SessionId, a: &OfficeCreateArgs) -> Risk {
-        if a.overwrite && a.path.as_deref().is_some_and(Path::exists) { Risk::Destructive } else { Self::RISK }
+        if a.overwrite && a.path.as_deref().is_some_and(Path::exists) {
+            Risk::Destructive
+        } else {
+            Self::RISK
+        }
     }
 
     fn description(&self) -> String {
@@ -147,12 +151,18 @@ fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     if !first.exists() {
         return first;
     }
-    (2..).map(|n| dir.join(format!("{stem}-{n}.{ext}"))).find(|p| !p.exists()).unwrap_or(first)
+    (2..)
+        .map(|n| dir.join(format!("{stem}-{n}.{ext}")))
+        .find(|p| !p.exists())
+        .unwrap_or(first)
 }
 
 /// Where the default output goes for this session.
 pub fn default_dir(cx: &ToolCx) -> PathBuf {
-    cx.resources.dir("artifacts").join("formats").join(cx.session.to_string())
+    cx.resources
+        .dir("artifacts")
+        .join("formats")
+        .join(cx.session.to_string())
 }
 
 /// Resolve the output path, or say why the call is refused.
@@ -160,14 +170,26 @@ fn target(a: &OfficeCreateArgs, spec: &Value, cx: &ToolCx) -> Result<PathBuf, St
     let kind = a.kind;
     let ext = OfficeKind::from(kind).ext();
     let Some(p) = a.path.as_ref().filter(|p| !p.as_os_str().is_empty()) else {
-        let title = spec.pointer("/properties/title").and_then(Value::as_str).map(slug).unwrap_or_default();
-        let stem = if title.is_empty() { kind.default_stem() } else { title.as_str() };
+        let title = spec
+            .pointer("/properties/title")
+            .and_then(Value::as_str)
+            .map(slug)
+            .unwrap_or_default();
+        let stem = if title.is_empty() {
+            kind.default_stem()
+        } else {
+            title.as_str()
+        };
         return Ok(unique_path(&default_dir(cx), stem, ext));
     };
     if !p.is_absolute() {
         return Err(format!("`path` must be absolute, got {}", p.display()));
     }
-    let p = match p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase) {
+    let p = match p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+    {
         None => p.with_extension(ext),
         Some(e) if kind.extensions().contains(&e.as_str()) => p.clone(),
         Some(e) => {
@@ -194,8 +216,14 @@ fn target(a: &OfficeCreateArgs, spec: &Value, cx: &ToolCx) -> Result<PathBuf, St
 fn scratch_path(out: &Path) -> PathBuf {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let stem = out.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let ext = out.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = out
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = out
+        .extension()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     out.with_file_name(format!(".{stem}.theuth-{}-{n}.{ext}", std::process::id()))
 }
 
@@ -217,28 +245,32 @@ async fn create(a: OfficeCreateArgs, cx: &ToolCx) -> ToolOutput {
         Ok(p) => p,
         Err(m) => return ToolOutput::err(format!("office_create {ext}: {m}")),
     };
-    let secs = a.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, MAX_TIMEOUT_SECS);
+    let secs = a
+        .timeout_secs
+        .unwrap_or(DEFAULT_TIMEOUT_SECS)
+        .clamp(1, MAX_TIMEOUT_SECS);
     let abandoned = Arc::new(AtomicBool::new(false));
     let flag = abandoned.clone();
     let dest = out.clone();
-    let task = tokio::task::spawn_blocking(move || -> Result<formats_office::CreateReport, FmtError> {
-        if let Some(dir) = dest.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let scratch = scratch_path(&dest);
-        let r = formats_office::create(ok, &spec, &scratch);
-        let r = r.and_then(|rep| {
-            if flag.load(Ordering::Acquire) {
-                return Err(FmtError::Timeout);
+    let task =
+        tokio::task::spawn_blocking(move || -> Result<formats_office::CreateReport, FmtError> {
+            if let Some(dir) = dest.parent() {
+                std::fs::create_dir_all(dir)?;
             }
-            std::fs::rename(&scratch, &dest)?;
-            Ok(rep)
+            let scratch = scratch_path(&dest);
+            let r = formats_office::create(ok, &spec, &scratch);
+            let r = r.and_then(|rep| {
+                if flag.load(Ordering::Acquire) {
+                    return Err(FmtError::Timeout);
+                }
+                std::fs::rename(&scratch, &dest)?;
+                Ok(rep)
+            });
+            if r.is_err() {
+                let _ = std::fs::remove_file(&scratch);
+            }
+            r
         });
-        if r.is_err() {
-            let _ = std::fs::remove_file(&scratch);
-        }
-        r
-    });
     let outcome = match tokio::time::timeout(Duration::from_secs(secs), task).await {
         Err(_) => {
             abandoned.store(true, Ordering::Release);
@@ -260,7 +292,8 @@ async fn create(a: OfficeCreateArgs, cx: &ToolCx) -> ToolOutput {
     };
     match outcome {
         Ok(rep) => {
-            let mut v = json!({"path": out, "kind": ext, "summary": rep.summary, "warnings": rep.warnings});
+            let mut v =
+                json!({"path": out, "kind": ext, "summary": rep.summary, "warnings": rep.warnings});
             if let Ok(m) = std::fs::metadata(&out) {
                 v["bytes"] = json!(m.len());
             }

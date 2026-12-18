@@ -132,5 +132,7 @@ fn rpc_module(server: rpc_core::Server) -> jsonrpsee::RpcModule<rpc_core::Server
         app::rpc_module(server.clone()),
         rpc::rpc_module(server.clone()),
         tools::rpc_module(server),
-    ]).expect("test RPC descriptors").module
+    ])
+    .expect("test RPC descriptors")
+    .module
 }

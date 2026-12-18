@@ -22,7 +22,11 @@ pub trait NetmonApi {
     /// `engine` argument of every `net_*` tool). `engine` inside `args` is ignored: a forwarded call runs here.
     /// Owner only. Errors when `tool` is not a `net_*` tool or netmon is not running here.
     #[method(name = "netmon_call", with_extensions)]
-    async fn netmon_call(&self, tool: String, args: serde_json::Value) -> RpcResult<::tools::ToolOutput>;
+    async fn netmon_call(
+        &self,
+        tool: String,
+        args: serde_json::Value,
+    ) -> RpcResult<::tools::ToolOutput>;
 }
 
 /// The tool context the plugin publishes on its runtime for [`NetmonApiServer::netmon_call`].
@@ -45,7 +49,9 @@ impl NetmonApiServer for rpc_core::Server {
             .get()
             .cloned()
             .ok_or_else(|| failed("netmon is not running on this engine"))?;
-        call_here(ctx, &tool, args).await.map_err(|e| failed(format!("{e:#}")))
+        call_here(ctx, &tool, args)
+            .await
+            .map_err(|e| failed(format!("{e:#}")))
     }
 }
 
@@ -77,7 +83,8 @@ pub async fn call_here(
 
 /// This domain's RPC module (composed into the engine's API next to the others).
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
-    rpc_core::DescribedModule::new(NetmonApiServer::into_rpc(server), rpc_descriptors()).expect("netmon RPC descriptors")
+    rpc_core::DescribedModule::new(NetmonApiServer::into_rpc(server), rpc_descriptors())
+        .expect("netmon RPC descriptors")
 }
 
 #[cfg(test)]
@@ -102,7 +109,10 @@ mod tests {
     }
 
     impl Mesh {
-        fn node(name: &str, inboxes: &Arc<Mutex<HashMap<PeerId, mpsc::UnboundedSender<Inbound>>>>) -> Arc<Self> {
+        fn node(
+            name: &str,
+            inboxes: &Arc<Mutex<HashMap<PeerId, mpsc::UnboundedSender<Inbound>>>>,
+        ) -> Arc<Self> {
             let (tx, rx) = mpsc::unbounded_channel();
             inboxes.lock().unwrap().insert(PeerId(name.into()), tx);
             Arc::new(Self {
@@ -117,16 +127,34 @@ mod tests {
     #[async_trait]
     impl Transport for Mesh {
         fn peers(&self) -> Vec<PeerId> {
-            self.inboxes.lock().unwrap().keys().filter(|p| **p != self.me).cloned().collect()
+            self.inboxes
+                .lock()
+                .unwrap()
+                .keys()
+                .filter(|p| **p != self.me)
+                .cloned()
+                .collect()
         }
         async fn open(&self, peer: &PeerId, _alpn: &str) -> anyhow::Result<Box<dyn ByteStream>> {
             let (mine, theirs) = tokio::io::duplex(1 << 20);
-            let tx = self.inboxes.lock().unwrap().get(peer).cloned().ok_or_else(|| anyhow::anyhow!("no peer"))?;
-            tx.send((self.me.clone(), Box::new(theirs))).map_err(|_| anyhow::anyhow!("peer gone"))?;
+            let tx = self
+                .inboxes
+                .lock()
+                .unwrap()
+                .get(peer)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("no peer"))?;
+            tx.send((self.me.clone(), Box::new(theirs)))
+                .map_err(|_| anyhow::anyhow!("peer gone"))?;
             Ok(Box::new(mine))
         }
         async fn accept(&self, _alpn: &str) -> anyhow::Result<(PeerId, Box<dyn ByteStream>)> {
-            self.rx.lock().await.recv().await.ok_or_else(|| anyhow::anyhow!("closed"))
+            self.rx
+                .lock()
+                .await
+                .recv()
+                .await
+                .ok_or_else(|| anyhow::anyhow!("closed"))
         }
         fn subscribe(&self) -> broadcast::Receiver<PeerEvent> {
             self.events.subscribe()
@@ -139,8 +167,14 @@ mod tests {
         args: serde_json::Value,
     ) -> Result<::tools::ToolOutput, Result<String, jsonrpsee::types::ErrorObjectOwned>> {
         let params = serde_json::value::to_raw_value(&(tool, args)).unwrap();
-        let raw = agent::rpc_forward::forward_within(from, &PeerId("b".into()), METHOD, &params, Duration::from_secs(10))
-            .await?;
+        let raw = agent::rpc_forward::forward_within(
+            from,
+            &PeerId("b".into()),
+            METHOD,
+            &params,
+            Duration::from_secs(10),
+        )
+        .await?;
         Ok(serde_json::from_str(raw.get()).unwrap())
     }
 
@@ -153,15 +187,24 @@ mod tests {
         let inboxes = Arc::new(Mutex::new(HashMap::new()));
         let a = Mesh::node("a", &inboxes);
         let b = Mesh::node("b", &inboxes);
-        let methods: jsonrpsee::Methods = rpc_module(rpc_core::Server::new(rt.clone())).module.into();
+        let methods: jsonrpsee::Methods =
+            rpc_module(rpc_core::Server::new(rt.clone())).module.into();
         tokio::spawn(agent::rpc_forward::serve(rt.clone(), b, methods));
 
         // Before the plugin publishes its context the peer says so.
-        let err = ask(&a, "net_status", serde_json::json!({})).await.unwrap_err().unwrap_err();
+        let err = ask(&a, "net_status", serde_json::json!({}))
+            .await
+            .unwrap_err()
+            .unwrap_err();
         assert!(err.message().contains("not running"), "{err:?}");
 
-        rt.extension(Published::default).0.set(Arc::new(NetmonCtx::offline(dir.path().to_path_buf()))).unwrap();
-        let out = ask(&a, "net_status", serde_json::json!({"engine": "c"})).await.unwrap();
+        rt.extension(Published::default)
+            .0
+            .set(Arc::new(NetmonCtx::offline(dir.path().to_path_buf())))
+            .unwrap();
+        let out = ask(&a, "net_status", serde_json::json!({"engine": "c"}))
+            .await
+            .unwrap();
         let v = out.structured.unwrap();
         if cfg!(target_os = "ios") {
             assert_eq!(v["reason"], "not available on iOS");
@@ -170,7 +213,10 @@ mod tests {
             assert!(v["tiers"].is_array(), "{v}");
         }
 
-        let err = ask(&a, "shell", serde_json::json!({})).await.unwrap_err().unwrap_err();
+        let err = ask(&a, "shell", serde_json::json!({}))
+            .await
+            .unwrap_err()
+            .unwrap_err();
         assert!(err.message().contains("not a net_* tool"), "{err:?}");
         rt.shutdown.cancel();
     }

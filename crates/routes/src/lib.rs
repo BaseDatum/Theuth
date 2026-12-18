@@ -753,7 +753,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn b4_site_call_refuses_redirects_to_metadata_or_denied_host_and_site_learn_checks_host() {
+    async fn b4_site_call_refuses_redirects_to_metadata_or_denied_host_and_site_learn_checks_host()
+    {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -769,8 +770,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/api/evil"))
             .respond_with(
-                ResponseTemplate::new(302)
-                    .insert_header("location", "https://evil.example/leak"),
+                ResponseTemplate::new(302).insert_header("location", "https://evil.example/leak"),
             )
             .mount(&server)
             .await;
@@ -785,10 +785,7 @@ mod tests {
             .await;
 
         let addr = *server.address();
-        let dir = std::env::temp_dir().join(format!(
-            "theuth-routes-b4-{}",
-            SessionId::new()
-        ));
+        let dir = std::env::temp_dir().join(format!("theuth-routes-b4-{}", SessionId::new()));
         let fetcher = Fetcher::new("test", 1 << 20, 5)
             .expect("fetcher")
             .allowing(vec![addr]);

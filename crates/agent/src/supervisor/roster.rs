@@ -5,7 +5,6 @@
 
 use super::*;
 
-
 /// `ask` → `String`: `"Subagents: a (running), b (idle)"` or `""` — harness
 /// truth for the compaction head (design doc 07 §8.4).
 #[derive(Clone, Copy, Debug)]

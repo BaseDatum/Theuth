@@ -7,10 +7,10 @@ use runtime::SessionId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tools::{ApprovalId, Risk};
 pub use tools::seat::{
     DEFAULT_DECK_INVOKE_CALLS_PER_DAY, DEFAULT_DECK_INVOKE_USD_PER_DAY, DeckInvokeLimits,
 };
+use tools::{ApprovalId, Risk};
 
 /// Upper bounds for script proposals, scheduling, and interactive outputs (229 H4).
 pub const MAX_SCRIPT_CODE_BYTES: usize = 256 * 1024;

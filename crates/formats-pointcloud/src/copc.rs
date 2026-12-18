@@ -6,11 +6,11 @@
 //! claims grid cells top-down for the upper levels and buckets the rest into level-K tiles (spilled to
 //! temp files above `MEM_POINTS`), then each tile is refined to the leaves and written node by node.
 
-use crate::model::{self, Cloud, Kind, CHUNK, P};
+use crate::model::{self, CHUNK, Cloud, Kind, P};
 use crate::ops::{self, Filter};
 use formats::{Ctx, FmtError};
 use las::copc::{Entry, VoxelKey};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -31,21 +31,37 @@ fn perr<E: std::fmt::Display>(e: E) -> FmtError {
 
 /// True when `head` is a LAS file whose first VLR is the COPC info VLR.
 pub fn is_copc(head: &[u8]) -> bool {
-    head.len() >= 395 && head.starts_with(b"LASF") && &head[377..381] == b"copc" && head[381] == 0 && head[393..395] == [1, 0]
+    head.len() >= 395
+        && head.starts_with(b"LASF")
+        && &head[377..381] == b"copc"
+        && head[381] == 0
+        && head[393..395] == [1, 0]
 }
 
-type Opened = (las::CopcReader<'static, BufReader<File>>, las::copc::CopcInfoVlr, Vec<Entry>);
+type Opened = (
+    las::CopcReader<'static, BufReader<File>>,
+    las::copc::CopcInfoVlr,
+    Vec<Entry>,
+);
 
 fn entries(path: &Path) -> Result<Opened, FmtError> {
     let r = las::CopcReader::from_path(path).map_err(perr)?;
-    let info = r.header().copc_info_vlr().ok_or_else(|| FmtError::Parse("COPC info VLR missing".into()))?;
+    let info = r
+        .header()
+        .copc_info_vlr()
+        .ok_or_else(|| FmtError::Parse("COPC info VLR missing".into()))?;
     let e = r.hierarchy_entries().collect();
     Ok((r, info, e))
 }
 
 fn intersects(key: &VoxelKey, info: &las::copc::CopcInfoVlr, r: &[f64; 6]) -> bool {
     let b = key.bounds(info);
-    b.max.x >= r[0] && b.max.y >= r[1] && b.max.z >= r[2] && b.min.x <= r[3] && b.min.y <= r[4] && b.min.z <= r[5]
+    b.max.x >= r[0]
+        && b.max.y >= r[1]
+        && b.max.z >= r[2]
+        && b.min.x <= r[3]
+        && b.min.y <= r[4]
+        && b.min.z <= r[5]
 }
 
 pub fn open(path: &Path) -> Result<Cloud, FmtError> {
@@ -87,13 +103,20 @@ pub fn scan(
     let (mut r, info, mut es) = entries(path)?;
     es.retain(|e| e.point_count > 0);
     let total = es.len() as u64;
-    es.retain(|e| max_level.is_none_or(|m| e.key.l <= m) && region.is_none_or(|rg| intersects(&e.key, &info, &rg)));
+    es.retain(|e| {
+        max_level.is_none_or(|m| e.key.l <= m)
+            && region.is_none_or(|rg| intersects(&e.key, &info, &rg))
+    });
     es.sort_by_key(|e| e.offset);
     let mut read = 0;
     for e in &es {
         ctx.check_deadline()?;
         let pd = r.read_entry(e).map_err(perr)?;
-        let pts: Vec<P> = pd.points().map(|p| p.map(|p| model::las_point(&p))).collect::<Result<_, _>>().map_err(perr)?;
+        let pts: Vec<P> = pd
+            .points()
+            .map(|p| p.map(|p| model::las_point(&p)))
+            .collect::<Result<_, _>>()
+            .map_err(perr)?;
         read += 1;
         for chunk in pts.chunks(CHUNK) {
             if !f(chunk)? {
@@ -121,7 +144,10 @@ impl LodPlan {
 pub fn plan_lod(path: &Path, region: Option<[f64; 6]>, budget: u64) -> Result<LodPlan, FmtError> {
     let (_, info, es) = entries(path)?;
     let mut per: BTreeMap<i32, (u64, u64)> = BTreeMap::new();
-    for e in es.iter().filter(|e| e.point_count > 0 && region.is_none_or(|rg| intersects(&e.key, &info, &rg))) {
+    for e in es
+        .iter()
+        .filter(|e| e.point_count > 0 && region.is_none_or(|rg| intersects(&e.key, &info, &rg)))
+    {
         let l = per.entry(e.key.l).or_default();
         l.0 += e.point_count as u64;
         l.1 += 1;
@@ -137,7 +163,12 @@ pub fn plan_lod(path: &Path, region: Option<[f64; 6]>, budget: u64) -> Result<Lo
         }
         (level, points, nodes) = (*l, cum, cum_nodes);
     }
-    Ok(LodPlan { max_level: level, points, depth, nodes })
+    Ok(LodPlan {
+        max_level: level,
+        points,
+        depth,
+        nodes,
+    })
 }
 
 // ---------------------------------------------------------------- writer
@@ -151,13 +182,27 @@ struct Cube {
 impl Cube {
     fn cell(&self, p: &P, level: u32) -> [u32; 3] {
         let r = (GRID as u32) << level;
-        [p.x, p.y, p.z].iter().zip(self.min).map(|(v, m)| (((v - m) / self.size * r as f64).floor().max(0.0) as u32).min(r - 1)).collect::<Vec<_>>().try_into().unwrap_or([0; 3])
+        [p.x, p.y, p.z]
+            .iter()
+            .zip(self.min)
+            .map(|(v, m)| (((v - m) / self.size * r as f64).floor().max(0.0) as u32).min(r - 1))
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap_or([0; 3])
     }
     fn node(cell: [u32; 3], level: u32) -> VoxelKey {
-        VoxelKey { l: level as i32, x: (cell[0] >> 7) as i32, y: (cell[1] >> 7) as i32, z: (cell[2] >> 7) as i32 }
+        VoxelKey {
+            l: level as i32,
+            x: (cell[0] >> 7) as i32,
+            y: (cell[1] >> 7) as i32,
+            z: (cell[2] >> 7) as i32,
+        }
     }
     fn pack(cell: [u32; 3], level: u32) -> u64 {
-        ((level as u64) << 60) | ((cell[0] as u64) << 40) | ((cell[1] as u64) << 20) | cell[2] as u64
+        ((level as u64) << 60)
+            | ((cell[0] as u64) << 40)
+            | ((cell[1] as u64) << 20)
+            | cell[2] as u64
     }
 }
 
@@ -227,13 +272,21 @@ impl NodeWriter {
         self.buf.clear();
         for p in pts {
             let lp = ops::to_las_point(p, self.iscale, &self.fmt)?;
-            lp.into_raw(&self.transforms).map_err(perr)?.write_to(&mut self.buf, &self.fmt).map_err(perr)?;
+            lp.into_raw(&self.transforms)
+                .map_err(perr)?
+                .write_to(&mut self.buf, &self.fmt)
+                .map_err(perr)?;
         }
         let start = self.comp.get_mut().stream_position()?;
         self.comp.compress_many(&self.buf)?;
         self.comp.finish_current_chunk()?;
         let end = self.comp.get_mut().stream_position()?;
-        self.entries.push(Entry { key, offset: start, byte_size: (end - start) as i32, point_count: pts.len() as i32 });
+        self.entries.push(Entry {
+            key,
+            offset: start,
+            byte_size: (end - start) as i32,
+            point_count: pts.len() as i32,
+        });
         Ok(())
     }
 }
@@ -248,7 +301,14 @@ fn raw_vlr(user: &str, record_id: u16, desc: &str, data: Vec<u8>, extended: bool
     } else {
         las::raw::vlr::RecordLength::Vlr(data.len() as u16)
     };
-    las::raw::Vlr { reserved: 0, user_id: u, record_id, record_length_after_header, description: d, data }
+    las::raw::Vlr {
+        reserved: 0,
+        user_id: u,
+        record_id,
+        record_length_after_header,
+        description: d,
+        data,
+    }
 }
 
 struct InfoVlr {
@@ -263,7 +323,13 @@ struct InfoVlr {
 impl InfoVlr {
     fn bytes(&self) -> Vec<u8> {
         let mut v = Vec::with_capacity(160);
-        for x in [self.center[0], self.center[1], self.center[2], self.half, self.spacing] {
+        for x in [
+            self.center[0],
+            self.center[1],
+            self.center[2],
+            self.half,
+            self.spacing,
+        ] {
             v.extend_from_slice(&x.to_le_bytes());
         }
         v.extend_from_slice(&self.root_offset.to_le_bytes());
@@ -277,34 +343,87 @@ impl InfoVlr {
 
 /// Write the filtered points of `cloud` as COPC at `out`. Returns a summary (points, depth, nodes).
 /// `leaf_points` is the target per leaf node (sets the depth); above `mem_points` tiles spill to temp files.
-pub fn write(cloud: &Cloud, ctx: &Ctx, filter: &Filter, out: &Path, leaf_points: u64, mem_points: u64) -> Result<Value, FmtError> {
+pub fn write(
+    cloud: &Cloud,
+    ctx: &Ctx,
+    filter: &Filter,
+    out: &Path,
+    leaf_points: u64,
+    mem_points: u64,
+) -> Result<Value, FmtError> {
     let (st, _) = ops::stats_pass(cloud, ctx, filter, u64::MAX)?;
     let n = st.n;
-    let (lo, hi) = st.bounds().ok_or_else(|| FmtError::Args("no points to write".into()))?;
-    let center = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
+    let (lo, hi) = st
+        .bounds()
+        .ok_or_else(|| FmtError::Args("no points to write".into()))?;
+    let center = [
+        (lo[0] + hi[0]) / 2.0,
+        (lo[1] + hi[1]) / 2.0,
+        (lo[2] + hi[2]) / 2.0,
+    ];
     let ext = (0..3).map(|k| hi[k] - lo[k]).fold(0.0, f64::max);
-    let half = if ext > 0.0 { ext / 2.0 * (1.0 + 1e-9) + 1e-9 } else { 1.0 };
-    let cube = Cube { min: center.map(|c| c - half), size: 2.0 * half };
+    let half = if ext > 0.0 {
+        ext / 2.0 * (1.0 + 1e-9) + 1e-9
+    } else {
+        1.0
+    };
+    let cube = Cube {
+        min: center.map(|c| c - half),
+        size: 2.0 * half,
+    };
     let leaf = leaf_points.max(1) as f64;
-    let depth = if (n as f64) <= leaf { 0 } else { ((n as f64 / leaf).ln() / 4f64.ln()).ceil() as u32 }.min(12);
+    let depth = if (n as f64) <= leaf {
+        0
+    } else {
+        ((n as f64 / leaf).ln() / 4f64.ln()).ceil() as u32
+    }
+    .min(12);
     let k = depth.min(2);
 
     // Header facts.
     let fmt_id = if cloud.schema.rgb { 7 } else { 6 };
     let fmt = las::point::Format::new(fmt_id).map_err(perr)?;
-    let t = |i: usize| las::Transform { scale: ops::pick_scale(hi[i] - lo[i]), offset: lo[i].floor() };
-    let transforms = las::Vector { x: t(0), y: t(1), z: t(2) };
+    let t = |i: usize| las::Transform {
+        scale: ops::pick_scale(hi[i] - lo[i]),
+        offset: lo[i].floor(),
+    };
+    let transforms = las::Vector {
+        x: t(0),
+        y: t(1),
+        z: t(2),
+    };
     let src_header = matches!(cloud.kind, Kind::Las | Kind::Copc)
-        .then(|| las::Reader::from_path(&cloud.path).ok().map(|r| r.header().clone()))
+        .then(|| {
+            las::Reader::from_path(&cloud.path)
+                .ok()
+                .map(|r| r.header().clone())
+        })
         .flatten();
-    let wkt = src_header.as_ref().and_then(|h| h.get_wkt_crs_bytes().map(<[u8]>::to_vec));
-    let gps_standard = src_header.as_ref().is_some_and(|h| h.gps_time_type() == las::GpsTimeType::Standard);
-    let gps = st.acc("gps_time").filter(|a| cloud.schema.gps_time && a.min.is_finite()).map(|a| (a.min, a.max)).unwrap_or((0.0, 0.0));
+    let wkt = src_header
+        .as_ref()
+        .and_then(|h| h.get_wkt_crs_bytes().map(<[u8]>::to_vec));
+    let gps_standard = src_header
+        .as_ref()
+        .is_some_and(|h| h.gps_time_type() == las::GpsTimeType::Standard);
+    let gps = st
+        .acc("gps_time")
+        .filter(|a| cloud.schema.gps_time && a.min.is_finite())
+        .map(|a| (a.min, a.max))
+        .unwrap_or((0.0, 0.0));
     let items = laz::LazItemRecordBuilder::default_for_point_format_id(fmt_id, 0).map_err(perr)?;
-    let laz_vlr = laz::LazVlrBuilder::new(items).with_variable_chunk_size().build();
+    let laz_vlr = laz::LazVlrBuilder::new(items)
+        .with_variable_chunk_size()
+        .build();
     let mut laz_bytes = Vec::new();
     laz_vlr.write_to(&mut laz_bytes)?;
-    let mut info = InfoVlr { center, half, spacing: 2.0 * half / GRID, root_offset: 0, root_size: 0, gps };
+    let mut info = InfoVlr {
+        center,
+        half,
+        spacing: 2.0 * half / GRID,
+        root_offset: 0,
+        root_size: 0,
+        gps,
+    };
     let by_return = {
         let mut r = [0u64; 15];
         for ((ret, _), c) in &st.returns {
@@ -317,10 +436,22 @@ pub fn write(cloud: &Cloud, ctx: &Ctx, filter: &Filter, out: &Path, leaf_points:
     let head = |info: &InfoVlr, evlr_start: u64| -> Result<Vec<u8>, FmtError> {
         let mut vlrs = vec![
             raw_vlr("copc", 1, "copc info", info.bytes(), false),
-            raw_vlr("laszip encoded", 22204, "laz variable chunks", laz_bytes.clone(), false),
+            raw_vlr(
+                "laszip encoded",
+                22204,
+                "laz variable chunks",
+                laz_bytes.clone(),
+                false,
+            ),
         ];
         if let Some(w) = &wkt {
-            vlrs.push(raw_vlr("LASF_Projection", 2112, "OGC WKT", w.clone(), false));
+            vlrs.push(raw_vlr(
+                "LASF_Projection",
+                2112,
+                "OGC WKT",
+                w.clone(),
+                false,
+            ));
         }
         let mut b = las::Builder::from((1, 4));
         b.point_format = fmt;
@@ -334,9 +465,17 @@ pub fn write(cloud: &Cloud, ctx: &Ctx, filter: &Filter, out: &Path, leaf_points:
         raw.point_data_record_format = fmt_id | 0x80;
         raw.number_of_point_records = 0;
         raw.number_of_points_by_return = [0; 5];
-        raw.large_file = Some(las::raw::header::LargeFile { number_of_point_records: n, number_of_points_by_return: by_return });
-        (raw.min_x, raw.min_y, raw.min_z, raw.max_x, raw.max_y, raw.max_z) = (lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
-        raw.evlr = Some(las::raw::header::Evlr { start_of_first_evlr: evlr_start, number_of_evlrs: 1 });
+        raw.large_file = Some(las::raw::header::LargeFile {
+            number_of_point_records: n,
+            number_of_points_by_return: by_return,
+        });
+        (
+            raw.min_x, raw.min_y, raw.min_z, raw.max_x, raw.max_y, raw.max_z,
+        ) = (lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+        raw.evlr = Some(las::raw::header::Evlr {
+            start_of_first_evlr: evlr_start,
+            number_of_evlrs: 1,
+        });
         raw.global_encoding = 0x10 | u16::from(gps_standard);
         raw.padding.clear();
         let mut v = Vec::new();
@@ -350,12 +489,23 @@ pub fn write(cloud: &Cloud, ctx: &Ctx, filter: &Filter, out: &Path, leaf_points:
     let mut file = BufWriter::new(File::create(out)?);
     file.write_all(&head(&info, 0)?)?;
     let comp = laz::LasZipCompressor::new(file, laz_vlr.clone()).map_err(perr)?;
-    let mut w = NodeWriter { comp, fmt, transforms, iscale: ops::intensity_scale(&cloud.schema, &st), entries: Vec::new(), buf: Vec::new() };
+    let mut w = NodeWriter {
+        comp,
+        fmt,
+        transforms,
+        iscale: ops::intensity_scale(&cloud.schema, &st),
+        entries: Vec::new(),
+        buf: Vec::new(),
+    };
     w.comp.reserve_offset_to_chunk_table()?;
 
     // Pass 2: upper levels claim grid cells; the rest is bucketed into level-k tiles.
     let spill = n > mem_points;
-    let spill_dir = SpillDir(ctx.out_dir.join(format!(".copc-spill-{}-{}", std::process::id(), out.file_name().and_then(|s| s.to_str()).unwrap_or("out"))));
+    let spill_dir = SpillDir(ctx.out_dir.join(format!(
+        ".copc-spill-{}-{}",
+        std::process::id(),
+        out.file_name().and_then(|s| s.to_str()).unwrap_or("out")
+    )));
     if spill {
         std::fs::create_dir_all(&spill_dir.0)?;
     }
@@ -406,7 +556,12 @@ pub fn write(cloud: &Cloud, ctx: &Ctx, filter: &Filter, out: &Path, leaf_points:
                 let mut bytes = Vec::new();
                 File::open(&path)?.read_to_end(&mut bytes)?;
                 let _ = std::fs::remove_file(&path);
-                bytes.as_chunks::<SPILL_BYTES>().0.iter().map(|b| decode(b)).collect()
+                bytes
+                    .as_chunks::<SPILL_BYTES>()
+                    .0
+                    .iter()
+                    .map(|b| decode(b))
+                    .collect()
             }
         };
         let mut nodes: BTreeMap<(i32, i32, i32, i32), Vec<P>> = BTreeMap::new();
@@ -417,7 +572,10 @@ pub fn write(cloud: &Cloud, ctx: &Ctx, filter: &Filter, out: &Path, leaf_points:
                 let c = cube.cell(&p, l);
                 if l == depth || occ.insert(Cube::pack(c, l)) {
                     let key = Cube::node(c, l);
-                    nodes.entry((key.l, key.x, key.y, key.z)).or_default().push(p);
+                    nodes
+                        .entry((key.l, key.x, key.y, key.z))
+                        .or_default()
+                        .push(p);
                 } else {
                     next.push(p);
                 }
@@ -438,13 +596,21 @@ pub fn write(cloud: &Cloud, ctx: &Ctx, filter: &Filter, out: &Path, leaf_points:
     let mut file = w.comp.into_inner();
 
     // Hierarchy: every node with points plus its (possibly empty) ancestors, one root page.
-    let mut have: HashSet<(i32, i32, i32, i32)> = entries.iter().map(|e| (e.key.l, e.key.x, e.key.y, e.key.z)).collect();
+    let mut have: HashSet<(i32, i32, i32, i32)> = entries
+        .iter()
+        .map(|e| (e.key.l, e.key.x, e.key.y, e.key.z))
+        .collect();
     for i in 0..entries.len() {
         let mut key = entries[i].key;
         while key.l > 0 {
             key = key.parent();
             if have.insert((key.l, key.x, key.y, key.z)) {
-                entries.push(Entry { key, offset: 0, byte_size: 0, point_count: 0 });
+                entries.push(Entry {
+                    key,
+                    offset: 0,
+                    byte_size: 0,
+                    point_count: 0,
+                });
             }
         }
     }
@@ -461,7 +627,9 @@ pub fn write(cloud: &Cloud, ctx: &Ctx, filter: &Filter, out: &Path, leaf_points:
     let evlr_start = file.stream_position()?;
     info.root_offset = evlr_start + 60;
     info.root_size = page.len() as u64;
-    raw_vlr("copc", 1000, "EPT hierarchy", page, true).write_to(&mut file).map_err(perr)?;
+    raw_vlr("copc", 1000, "EPT hierarchy", page, true)
+        .write_to(&mut file)
+        .map_err(perr)?;
     file.seek(SeekFrom::Start(0))?;
     file.write_all(&head(&info, evlr_start)?)?;
     file.flush()?;
@@ -469,9 +637,17 @@ pub fn write(cloud: &Cloud, ctx: &Ctx, filter: &Filter, out: &Path, leaf_points:
     drop(spill_dir);
 
     if written != n {
-        return Err(FmtError::Other(format!("COPC writer wrote {written} of {n} points")));
+        return Err(FmtError::Other(format!(
+            "COPC writer wrote {written} of {n} points"
+        )));
     }
-    let levels = entries.iter().filter(|e| e.point_count > 0).map(|e| e.key.l).max().map(|l| l + 1).unwrap_or(0);
+    let levels = entries
+        .iter()
+        .filter(|e| e.point_count > 0)
+        .map(|e| e.key.l)
+        .max()
+        .map(|l| l + 1)
+        .unwrap_or(0);
     Ok(json!({
         "points": written,
         "depth": levels,

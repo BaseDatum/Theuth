@@ -168,8 +168,8 @@ impl GuardPolicy {
 
     /// Read and immediately unlink a policy file (best-effort unlink even on parse failure).
     pub fn read_and_unlink(path: &Path) -> anyhow::Result<Self> {
-        let bytes = std::fs::read(path)
-            .with_context(|| format!("read guard policy {}", path.display()));
+        let bytes =
+            std::fs::read(path).with_context(|| format!("read guard policy {}", path.display()));
         // Always unlink right after reading so the policy file never lingers for the child.
         let _ = std::fs::remove_file(path);
         let bytes = bytes?;
@@ -237,8 +237,7 @@ impl GuardPolicy {
     /// to [`default_guard_policies_dir`] when absent (e.g. unit-test fixtures).
     #[must_use]
     pub fn effective_policy_dir(&self) -> PathBuf {
-        self.policy_dir()
-            .unwrap_or_else(default_guard_policies_dir)
+        self.policy_dir().unwrap_or_else(default_guard_policies_dir)
     }
 }
 
@@ -256,9 +255,7 @@ pub fn collect_ca_bundle_paths(spawn_env: &BTreeMap<String, String>) -> Vec<Path
                     Some(v.clone())
                 }
             }
-            None => std::env::var(key)
-                .ok()
-                .filter(|v| !v.trim().is_empty()),
+            None => std::env::var(key).ok().filter(|v| !v.trim().is_empty()),
         };
         if let Some(raw) = val {
             let p = PathBuf::from(raw.trim());
@@ -454,13 +451,19 @@ mod tests {
         // set_policy_dir / policy_dir / effective_policy_dir round-trip through JSON.
         let daemon_policies = dir.path().join("daemon-runtime").join("guard-policies");
         policy.set_policy_dir(&daemon_policies);
-        assert_eq!(policy.policy_dir().as_deref(), Some(daemon_policies.as_path()));
+        assert_eq!(
+            policy.policy_dir().as_deref(),
+            Some(daemon_policies.as_path())
+        );
         assert_eq!(policy.effective_policy_dir(), daemon_policies);
 
         let file = dir.path().join("p.json");
         policy.write_private(&file).unwrap();
         let loaded = GuardPolicy::read_and_unlink(&file).unwrap();
-        assert_eq!(loaded.policy_dir().as_deref(), Some(daemon_policies.as_path()));
+        assert_eq!(
+            loaded.policy_dir().as_deref(),
+            Some(daemon_policies.as_path())
+        );
         assert_eq!(loaded.effective_policy_dir(), daemon_policies);
     }
 }

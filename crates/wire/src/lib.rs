@@ -36,7 +36,10 @@ use std::{
     collections::HashMap,
     future::Future,
     pin::Pin,
-    sync::{Arc, OnceLock, atomic::{AtomicUsize, Ordering}},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use anyhow::{Result, bail};
@@ -58,10 +61,15 @@ use tokio::sync::broadcast;
 /// Use with `#[serde(tag = "type")]` and the default serde/schema type name.
 pub fn serde_type_tag<T: JsonSchema>(schema: &mut Schema) {
     let object = schema.ensure_object();
-    object.entry("properties").or_insert_with(|| serde_json::json!({}))["type"] =
+    object
+        .entry("properties")
+        .or_insert_with(|| serde_json::json!({}))["type"] =
         serde_json::json!({ "type": "string", "const": T::schema_name() });
-    object.entry("required").or_insert_with(|| serde_json::json!([]))
-        .as_array_mut().expect("derived object schema has an array of required fields")
+    object
+        .entry("required")
+        .or_insert_with(|| serde_json::json!([]))
+        .as_array_mut()
+        .expect("derived object schema has an array of required fields")
         .push(Value::String("type".into()));
 }
 
@@ -262,7 +270,13 @@ impl EventDescriptor {
 
     /// The fields of a topic that two impls of one `TOPIC` must agree on (216 §7.3, F4).
     fn exposure_key(&self) -> ExposureKey {
-        (self.exposure, self.drop, self.strip, self.reviewed_public, self.conditional)
+        (
+            self.exposure,
+            self.drop,
+            self.strip,
+            self.reviewed_public,
+            self.conditional,
+        )
     }
 }
 
@@ -318,7 +332,10 @@ fn agree(descriptor: &EventDescriptor) -> Result<()> {
     let key = descriptor.exposure_key();
     match seen.get(descriptor.topic) {
         Some(old) if *old != key => {
-            bail!("wire topic {} declared with disagreeing exposure consts", descriptor.topic)
+            bail!(
+                "wire topic {} declared with disagreeing exposure consts",
+                descriptor.topic
+            )
         }
         Some(_) => Ok(()),
         None => {
@@ -488,7 +505,12 @@ fn state(rt: &Runtime) -> Arc<State> {
                 },
                 runtime::subscriber_mailbox(),
             );
-            Arc::new(State { hub, feed, catalog, external: Arc::default() })
+            Arc::new(State {
+                hub,
+                feed,
+                catalog,
+                external: Arc::default(),
+            })
         })
         .clone()
 }
@@ -504,7 +526,11 @@ fn subscribe<T: Send + 'static>(
     })
 }
 
-async fn register_wire_event_entry<E, F>(rt: &Runtime, stateless: bool, mut project: F) -> Result<()>
+async fn register_wire_event_entry<E, F>(
+    rt: &Runtime,
+    stateless: bool,
+    mut project: F,
+) -> Result<()>
 where
     E: WireEvent,
     F: for<'a> FnMut(EventInput<'a, E>) -> serde_json::Result<Option<Value>> + Send + 'static,
@@ -515,9 +541,7 @@ where
         descriptor: Arc::new(descriptor),
         project: Box::new(move |input| {
             project(match input {
-                ErasedInput::Typed(event) => {
-                    EventInput::Typed(event.downcast_ref::<E>().unwrap())
-                }
+                ErasedInput::Typed(event) => EventInput::Typed(event.downcast_ref::<E>().unwrap()),
                 ErasedInput::Json(event) => EventInput::Json(event),
             })
         }),
@@ -599,7 +623,10 @@ impl RuntimeWire for Runtime {
     }
 
     async fn freeze_wire(&self) -> Result<()> {
-        state(self).hub.ask(Freeze).await
+        state(self)
+            .hub
+            .ask(Freeze)
+            .await
             .map_err(|err| anyhow::anyhow!("wire freeze failed: {err}"))
     }
 }

@@ -1,12 +1,17 @@
 //! Communication switches, peer directory/answers and authenticated transcript cards.
 use super::*;
-use std::{collections::VecDeque, path::{Path, PathBuf}};
-use uuid::Uuid;
+use crate::model::{CardKind, attr, clean, injected, on_off, short, unescape};
+use agent::{
+    AgentEvent, CommunicationChanged, CommunicationState, PeerDelivered, PeerInfo,
+    PeerMessageChanged, PeerMessagePage, PeerPage, PeerReceipt, PeerRecord, PeerScope,
+};
+use rpc_compose::api::clients::{A2aMessagingApiClient, AgentMessagingApiClient};
 use serde::Deserialize;
-use rpc_compose::api::clients::{AgentMessagingApiClient, A2aMessagingApiClient};
-use agent::{AgentEvent, CommunicationChanged, CommunicationState, PeerDelivered, PeerInfo,
-    PeerMessageChanged, PeerMessagePage, PeerPage, PeerReceipt, PeerRecord, PeerScope};
-use crate::model::{CardKind, clean, short, on_off, attr, unescape, injected};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
 
 /// Session-scoped communication presentation and bounded legacy echo identities.
 #[derive(Default)]
@@ -22,12 +27,24 @@ pub(crate) struct Peers {
 }
 #[derive(Debug)]
 pub(crate) enum Menu {
-    Peers { session: SessionId, peers: Option<Result<PeerPage, String>>, requests: Option<PeerMessagePage>, cursor: usize },
+    Peers {
+        session: SessionId,
+        peers: Option<Result<PeerPage, String>>,
+        requests: Option<PeerMessagePage>,
+        cursor: usize,
+    },
 }
 #[derive(Debug)]
 pub(crate) enum Prompt {
     /// `files`: D15 attachments, admitted only when `attach` is [`Attach::Here`].
-    PeerAnswer { session: SessionId, reply_to: Uuid, from: String, resolve: bool, files: Vec<PathBuf>, attach: Attach },
+    PeerAnswer {
+        session: SessionId,
+        reply_to: Uuid,
+        from: String,
+        resolve: bool,
+        files: Vec<PathBuf>,
+        attach: Attach,
+    },
 }
 /// D15: whether the answering chat lives on this machine, where the egress gate can open a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,66 +120,165 @@ impl Peers {
         cx.spawn_request(Lane::Concurrent, request, |api, request| async move {
             let result = async {
                 Ok(match request {
-                    Request::GetCommunication(session) => Msg::Communication(api.get_communication(session).await.map_err(crate::reason)?),
-                    Request::SetCommunication { session, enabled, view } => {
-                        let state = api.set_communication(session, enabled).await.map_err(crate::reason)?;
-                        Msg::Communication(if session == view { state } else { api.get_communication(view).await.map_err(crate::reason)? })
+                    Request::GetCommunication(session) => Msg::Communication(
+                        api.get_communication(session)
+                            .await
+                            .map_err(crate::reason)?,
+                    ),
+                    Request::SetCommunication {
+                        session,
+                        enabled,
+                        view,
+                    } => {
+                        let state = api
+                            .set_communication(session, enabled)
+                            .await
+                            .map_err(crate::reason)?;
+                        Msg::Communication(if session == view {
+                            state
+                        } else {
+                            api.get_communication(view).await.map_err(crate::reason)?
+                        })
                     }
-                    Request::SetPeerScope { root, scope, alias } => Msg::Communication(api.set_peer_scope(root, scope, alias).await.map_err(crate::reason)?),
-                    Request::ListPeers(session) => Msg::Peers(session, api.list_peers(session, None, None, None).await.map_err(crate::reason)),
-                    Request::ListPeerRequests(session) => Msg::PeerRequests(session, api.list_peer_messages(session, None, None, true).await.map_err(crate::reason)?),
+                    Request::SetPeerScope { root, scope, alias } => Msg::Communication(
+                        api.set_peer_scope(root, scope, alias)
+                            .await
+                            .map_err(crate::reason)?,
+                    ),
+                    Request::ListPeers(session) => Msg::Peers(
+                        session,
+                        api.list_peers(session, None, None, None)
+                            .await
+                            .map_err(crate::reason),
+                    ),
+                    Request::ListPeerRequests(session) => Msg::PeerRequests(
+                        session,
+                        api.list_peer_messages(session, None, None, true)
+                            .await
+                            .map_err(crate::reason)?,
+                    ),
                     // D15: `files` is the optional 4th parameter, sent only when non-empty.
-                    Request::AnswerPeerRequest { session, reply_to, text, files } => Msg::PeerAnswered(api.answer_peer_request(session, reply_to, text, (!files.is_empty()).then_some(files)).await.map_err(crate::reason)?),
+                    Request::AnswerPeerRequest {
+                        session,
+                        reply_to,
+                        text,
+                        files,
+                    } => Msg::PeerAnswered(
+                        api.answer_peer_request(
+                            session,
+                            reply_to,
+                            text,
+                            (!files.is_empty()).then_some(files),
+                        )
+                        .await
+                        .map_err(crate::reason)?,
+                    ),
                     Request::ChatOwner(session) => {
                         use rpc_compose::api::clients::{AgentSessionsApiClient, NetworkApiClient};
-                        let attach = match api.list_sessions().await.map_err(crate::reason)?.into_iter().find(|s| s.id == session) {
+                        let attach = match api
+                            .list_sessions()
+                            .await
+                            .map_err(crate::reason)?
+                            .into_iter()
+                            .find(|s| s.id == session)
+                        {
                             None => Attach::Unknown,
                             Some(s) if s.here => Attach::Here,
-                            Some(s) => Attach::On(api.mesh_status().await.ok()
-                                .and_then(|mesh| mesh.peers.into_iter().find(|p| p.id.0 == s.owner).map(|p| clean(&p.name)))
-                                .unwrap_or_else(|| crate::model::engine_chip(&s.owner))),
+                            Some(s) => Attach::On(
+                                api.mesh_status()
+                                    .await
+                                    .ok()
+                                    .and_then(|mesh| {
+                                        mesh.peers
+                                            .into_iter()
+                                            .find(|p| p.id.0 == s.owner)
+                                            .map(|p| clean(&p.name))
+                                    })
+                                    .unwrap_or_else(|| crate::model::engine_chip(&s.owner)),
+                            ),
                         };
                         Msg::Owner(session, attach)
                     }
                     Request::A2aStatus => Msg::A2a(api.a2a_status().await.map_err(crate::reason)?),
                     Request::ReloadA2a => Msg::A2a(api.reload_a2a().await.map_err(crate::reason)?),
                 })
-            }.await;
+            }
+            .await;
             result.unwrap_or_else(Msg::Failed)
         });
     }
     fn set_communication(&mut self, state: CommunicationState) -> bool {
-        if self.communication.as_ref().is_some_and(|old| old.session == state.session && old.revision > state.revision) { return false }
+        if self
+            .communication
+            .as_ref()
+            .is_some_and(|old| old.session == state.session && old.revision > state.revision)
+        {
+            return false;
+        }
         self.communication = Some(state);
         true
     }
     fn communication_cmd(&mut self, arg: &str, cx: &mut Cx<'_, '_, Msg>) {
         let mut words = arg.split_whitespace();
         let enabled = match words.next() {
-            None => { self.awaiting_communication = true; self.request(Request::GetCommunication(cx.core.session), cx); return; }
+            None => {
+                self.awaiting_communication = true;
+                self.request(Request::GetCommunication(cx.core.session), cx);
+                return;
+            }
             Some("on") => true,
             Some("off") => false,
-            Some(word) => { cx.core(CoreAction::Reject(format!("/communication: expected on|off, got {word:?}"))); return; }
+            Some(word) => {
+                cx.core(CoreAction::Reject(format!(
+                    "/communication: expected on|off, got {word:?}"
+                )));
+                return;
+            }
         };
         let session = match words.next() {
             Some("always") => None,
-            None => match cx.core.session {
-                Some(session) => Some(session),
-                None => { cx.core(CoreAction::Reject("no session yet: send a message first, or use `/communication on always`".into())); return; }
-            },
-            Some(word) => { cx.core(CoreAction::Reject(format!("/communication: expected `always`, got {word:?}"))); return; }
+            None => {
+                match cx.core.session {
+                    Some(session) => Some(session),
+                    None => {
+                        cx.core(CoreAction::Reject("no session yet: send a message first, or use `/communication on always`".into()));
+                        return;
+                    }
+                }
+            }
+            Some(word) => {
+                cx.core(CoreAction::Reject(format!(
+                    "/communication: expected `always`, got {word:?}"
+                )));
+                return;
+            }
         };
         self.awaiting_communication = true;
-        self.request(Request::SetCommunication { session, enabled, view: cx.core.session }, cx);
+        self.request(
+            Request::SetCommunication {
+                session,
+                enabled,
+                view: cx.core.session,
+            },
+            cx,
+        );
     }
     fn peers_cmd(&mut self, arg: &str, cx: &mut Cx<'_, '_, Msg>) {
         let Some(session) = cx.core.session else {
-            cx.core(CoreAction::Notice("no session — `/communication` shows the global default".into())); return;
+            cx.core(CoreAction::Notice(
+                "no session — `/communication` shows the global default".into(),
+            ));
+            return;
         };
         let mut words = arg.split_whitespace();
         match words.next() {
             None => {
-                self.menu = Some(Menu::Peers { session, peers: None, requests: None, cursor: 0 });
+                self.menu = Some(Menu::Peers {
+                    session,
+                    peers: None,
+                    requests: None,
+                    cursor: 0,
+                });
                 self.prompt = None;
                 cx.focus(FocusClass::Modal);
                 self.request(Request::ListPeers(session), cx);
@@ -171,32 +287,58 @@ impl Peers {
             Some("scope") => {
                 let scope = match words.next().map(str::parse::<PeerScope>) {
                     Some(Ok(scope)) => scope,
-                    _ => { cx.core(CoreAction::Reject("usage: /peers scope owner|isolated [alias]".into())); return; }
+                    _ => {
+                        cx.core(CoreAction::Reject(
+                            "usage: /peers scope owner|isolated [alias]".into(),
+                        ));
+                        return;
+                    }
                 };
                 if cx.core.parent.is_some() {
-                    cx.core(CoreAction::Reject("scope belongs to the root session: `/parent` up to it, then `/peers scope …`".into())); return;
+                    cx.core(CoreAction::Reject("scope belongs to the root session: `/parent` up to it, then `/peers scope …`".into()));
+                    return;
                 }
                 let alias = words.collect::<Vec<_>>().join(" ");
                 self.awaiting_communication = true;
-                self.request(Request::SetPeerScope { root: session, scope, alias: (!alias.is_empty()).then_some(alias) }, cx);
+                self.request(
+                    Request::SetPeerScope {
+                        root: session,
+                        scope,
+                        alias: (!alias.is_empty()).then_some(alias),
+                    },
+                    cx,
+                );
             }
-            Some(_) => cx.core(CoreAction::Reject("usage: /peers [scope owner|isolated [alias]]".into())),
+            Some(_) => cx.core(CoreAction::Reject(
+                "usage: /peers [scope owner|isolated [alias]]".into(),
+            )),
         }
     }
     /// Effective state and blocker, followed by unchanged menu keys.
     pub fn peers_title(&self) -> String {
-        let state = match &self.communication { None => "communication: …".to_owned(), Some(state) => communication_lines(state).remove(0) };
+        let state = match &self.communication {
+            None => "communication: …".to_owned(),
+            Some(state) => communication_lines(state).remove(0),
+        };
         format!("peers · {state}   ⏎ open  i inspect  a answer  r refresh  esc")
     }
     /// Directory, separator, then exact pending requests in durable page order.
     pub fn peers_rows(&self) -> Vec<PeerRow<'_>> {
-        let Some(Menu::Peers { peers, requests, .. }) = &self.menu else { return Vec::new() };
+        let Some(Menu::Peers {
+            peers, requests, ..
+        }) = &self.menu
+        else {
+            return Vec::new();
+        };
         let mut rows = match peers {
             None => vec![PeerRow::Note("loading peers…".into())],
             Some(Err(error)) => vec![PeerRow::Note(format!("no peers · {error}"))],
             Some(Ok(page)) => {
-                let mut rows = if page.peers.is_empty() { vec![PeerRow::Note("no peers this session may address".into())] }
-                    else { page.peers.iter().map(PeerRow::Peer).collect() };
+                let mut rows = if page.peers.is_empty() {
+                    vec![PeerRow::Note("no peers this session may address".into())]
+                } else {
+                    page.peers.iter().map(PeerRow::Peer).collect()
+                };
                 rows.extend(partial_line(&page.partial).map(PeerRow::Note));
                 rows
             }
@@ -205,13 +347,27 @@ impl Peers {
         match requests {
             None => rows.push(PeerRow::Note("loading pending requests…".into())),
             Some(page) => {
-                let pending: Vec<_> = page.messages.iter().filter_map(|record| {
-                    let id = record.receipt.id;
-                    if page.awaiting_answer.contains(&id) { Some(PeerRow::Request(record, false)) }
-                    else if page.awaiting_reply.contains(&id) { Some(PeerRow::Request(record, true)) } else { None }
-                }).collect();
-                if pending.is_empty() { rows.push(PeerRow::Note("no requests await a human (a restart clears live waits)".into())); }
-                else { rows.extend(pending); }
+                let pending: Vec<_> = page
+                    .messages
+                    .iter()
+                    .filter_map(|record| {
+                        let id = record.receipt.id;
+                        if page.awaiting_answer.contains(&id) {
+                            Some(PeerRow::Request(record, false))
+                        } else if page.awaiting_reply.contains(&id) {
+                            Some(PeerRow::Request(record, true))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                if pending.is_empty() {
+                    rows.push(PeerRow::Note(
+                        "no requests await a human (a restart clears live waits)".into(),
+                    ));
+                } else {
+                    rows.extend(pending);
+                }
             }
         }
         rows
@@ -219,112 +375,277 @@ impl Peers {
     fn key(&mut self, code: KeyCode, cx: &mut Cx<'_, '_, Msg>) {
         if self.prompt.is_some() {
             if code == KeyCode::Esc {
-                self.prompt = None; cx.close(); cx.consume_key();
+                self.prompt = None;
+                cx.close();
+                cx.consume_key();
                 cx.core(CoreAction::Notice("peers: answer cancelled".into()));
             }
             return;
         }
-        #[expect(clippy::large_enum_variant, reason = "This synchronous local action moves the card without allocating.")]
-        enum Act { Move(usize), Open(SessionId), Inspect(TranscriptCard), Answer(Prompt), Refresh, Note(&'static str), Close, Nothing }
-        let Some(Menu::Peers { session, cursor, .. }) = &self.menu else { return };
+        #[expect(
+            clippy::large_enum_variant,
+            reason = "This synchronous local action moves the card without allocating."
+        )]
+        enum Act {
+            Move(usize),
+            Open(SessionId),
+            Inspect(TranscriptCard),
+            Answer(Prompt),
+            Refresh,
+            Note(&'static str),
+            Close,
+            Nothing,
+        }
+        let Some(Menu::Peers {
+            session, cursor, ..
+        }) = &self.menu
+        else {
+            return;
+        };
         let session = *session;
         let rows = self.peers_rows();
         let last = rows.len().saturating_sub(1);
         let cursor = (*cursor).min(last);
-        let step = |to: usize, dir: isize| match rows.get(to) { Some(PeerRow::Sep) => to.saturating_add_signed(dir).min(last), _ => to };
+        let step = |to: usize, dir: isize| match rows.get(to) {
+            Some(PeerRow::Sep) => to.saturating_add_signed(dir).min(last),
+            _ => to,
+        };
         let act = match (code, rows.get(cursor)) {
             (KeyCode::Up, _) => Act::Move(step(cursor.saturating_sub(1), -1)),
             (KeyCode::Down, _) => Act::Move(step((cursor + 1).min(last), 1)),
             (KeyCode::Esc, _) => Act::Close,
             (KeyCode::Char('r'), _) => Act::Refresh,
-            (KeyCode::Enter, Some(PeerRow::Peer(peer))) => match agent::communication::PeerAddress::local(&peer.address) {
-                Some(id) => Act::Open(id), None => Act::Note("remote peer: no transcript here (/a2a shows its status)"),
-            },
-            (KeyCode::Enter | KeyCode::Char('i'), Some(PeerRow::Request(record, resolve))) => Act::Inspect(request_card(record, *resolve)),
-            (KeyCode::Char('a'), Some(PeerRow::Request(record, resolve))) => Act::Answer(Prompt::PeerAnswer {
-                session, reply_to: record.receipt.id, from: if *resolve { record.receipt.to.clone() } else { record.from.clone() }, resolve: *resolve,
-                files: Vec::new(), attach: Attach::Unknown,
-            }),
+            (KeyCode::Enter, Some(PeerRow::Peer(peer))) => {
+                match agent::communication::PeerAddress::local(&peer.address) {
+                    Some(id) => Act::Open(id),
+                    None => Act::Note("remote peer: no transcript here (/a2a shows its status)"),
+                }
+            }
+            (KeyCode::Enter | KeyCode::Char('i'), Some(PeerRow::Request(record, resolve))) => {
+                Act::Inspect(request_card(record, *resolve))
+            }
+            (KeyCode::Char('a'), Some(PeerRow::Request(record, resolve))) => {
+                Act::Answer(Prompt::PeerAnswer {
+                    session,
+                    reply_to: record.receipt.id,
+                    from: if *resolve {
+                        record.receipt.to.clone()
+                    } else {
+                        record.from.clone()
+                    },
+                    resolve: *resolve,
+                    files: Vec::new(),
+                    attach: Attach::Unknown,
+                })
+            }
             _ => Act::Nothing,
         };
         cx.consume_key();
-        let Some(Menu::Peers { cursor: current, .. }) = &mut self.menu else { return };
+        let Some(Menu::Peers {
+            cursor: current, ..
+        }) = &mut self.menu
+        else {
+            return;
+        };
         *current = cursor;
         match act {
             Act::Move(to) => *current = to,
-            Act::Open(id) => { self.menu = None; cx.close(); cx.core(CoreAction::ResumeSession(id)); }
-            Act::Inspect(card) => { self.menu = None; cx.close(); cx.core(CoreAction::AppendCard(card)); }
-            Act::Answer(prompt) => { self.menu = None; self.prompt = Some(prompt); self.request(Request::ChatOwner(session), cx); }
-            Act::Refresh => { self.request(Request::ListPeers(session), cx); self.request(Request::ListPeerRequests(session), cx); }
+            Act::Open(id) => {
+                self.menu = None;
+                cx.close();
+                cx.core(CoreAction::ResumeSession(id));
+            }
+            Act::Inspect(card) => {
+                self.menu = None;
+                cx.close();
+                cx.core(CoreAction::AppendCard(card));
+            }
+            Act::Answer(prompt) => {
+                self.menu = None;
+                self.prompt = Some(prompt);
+                self.request(Request::ChatOwner(session), cx);
+            }
+            Act::Refresh => {
+                self.request(Request::ListPeers(session), cx);
+                self.request(Request::ListPeerRequests(session), cx);
+            }
             Act::Note(note) => cx.core(CoreAction::Notice(note.into())),
-            Act::Close => { self.menu = None; cx.close(); }
+            Act::Close => {
+                self.menu = None;
+                cx.close();
+            }
             Act::Nothing => {}
         }
     }
     fn message(&mut self, message: Msg, cx: &mut Cx<'_, '_, Msg>) {
-        if !matches!(&message, Msg::Agent | Msg::Failed(_)) && cx.core.reasoning { cx.plain(Plain::Text("\x1b[0m\n".into())); }
+        if !matches!(&message, Msg::Agent | Msg::Failed(_)) && cx.core.reasoning {
+            cx.plain(Plain::Text("\x1b[0m\n".into()));
+        }
         match message {
             Msg::Failed(error) => cx.error(error),
             Msg::Communication(state) => {
-                for line in communication_lines(&state) { cx.plain(Plain::Line(line)); }
-                if state.session != cx.core.session { return }
+                for line in communication_lines(&state) {
+                    cx.plain(Plain::Line(line));
+                }
+                if state.session != cx.core.session {
+                    return;
+                }
                 let print = std::mem::take(&mut self.awaiting_communication);
                 if self.set_communication(state) && print {
-                    for line in communication_lines(self.communication.as_ref().expect("just set")) { cx.core(CoreAction::Notice(line)); }
+                    for line in communication_lines(self.communication.as_ref().expect("just set"))
+                    {
+                        cx.core(CoreAction::Notice(line));
+                    }
                 }
             }
             Msg::Peers(session, page) => {
                 match &page {
                     Err(error) => cx.plain(Plain::Line(format!("no peers · {error}"))),
                     Ok(page) => {
-                        if page.peers.is_empty() { cx.plain(Plain::Line("no peers this session may address".into())); }
-                        for peer in &page.peers { cx.plain(Plain::Line(PeerRow::Peer(peer).line())); }
-                        if let Some(line) = partial_line(&page.partial) { cx.plain(Plain::Line(line)); }
+                        if page.peers.is_empty() {
+                            cx.plain(Plain::Line("no peers this session may address".into()));
+                        }
+                        for peer in &page.peers {
+                            cx.plain(Plain::Line(PeerRow::Peer(peer).line()));
+                        }
+                        if let Some(line) = partial_line(&page.partial) {
+                            cx.plain(Plain::Line(line));
+                        }
                     }
                 }
-                if let Some(Menu::Peers { session: current, peers, .. }) = &mut self.menu && *current == session { *peers = Some(page); }
+                if let Some(Menu::Peers {
+                    session: current,
+                    peers,
+                    ..
+                }) = &mut self.menu
+                    && *current == session
+                {
+                    *peers = Some(page);
+                }
             }
             Msg::PeerRequests(session, page) => {
                 let mut any = false;
                 for record in &page.messages {
                     let id = record.receipt.id;
-                    let side = if page.awaiting_answer.contains(&id) { format!("from {} · awaiting your answer", record.from) }
-                        else if page.awaiting_reply.contains(&id) { format!("to {} · awaiting their reply", record.receipt.to) } else { continue };
+                    let side = if page.awaiting_answer.contains(&id) {
+                        format!("from {} · awaiting your answer", record.from)
+                    } else if page.awaiting_reply.contains(&id) {
+                        format!("to {} · awaiting their reply", record.receipt.to)
+                    } else {
+                        continue;
+                    };
                     any = true;
-                    cx.plain(Plain::Line(format!("{id}  {side}  {}", record.text.lines().next().unwrap_or_default())));
+                    cx.plain(Plain::Line(format!(
+                        "{id}  {side}  {}",
+                        record.text.lines().next().unwrap_or_default()
+                    )));
                 }
-                if !any { cx.plain(Plain::Line("no requests await a human (a restart clears live waits)".into())); }
-                if let Some(Menu::Peers { session: current, requests, .. }) = &mut self.menu && *current == session { *requests = Some(page); }
+                if !any {
+                    cx.plain(Plain::Line(
+                        "no requests await a human (a restart clears live waits)".into(),
+                    ));
+                }
+                if let Some(Menu::Peers {
+                    session: current,
+                    requests,
+                    ..
+                }) = &mut self.menu
+                    && *current == session
+                {
+                    *requests = Some(page);
+                }
             }
             Msg::PeerAnswered(receipt) => {
-                let line = |id| format!("peers: {id} answered → {}{}{}", receipt.state.as_str(),
-                    receipt.answered_by.as_deref().map_or_else(String::new, |by| format!(" · by {by}")),
-                    receipt.error.as_deref().map_or_else(String::new, |error| format!(" · {error}")));
+                let line = |id| {
+                    format!(
+                        "peers: {id} answered → {}{}{}",
+                        receipt.state.as_str(),
+                        receipt
+                            .answered_by
+                            .as_deref()
+                            .map_or_else(String::new, |by| format!(" · by {by}")),
+                        receipt
+                            .error
+                            .as_deref()
+                            .map_or_else(String::new, |error| format!(" · {error}"))
+                    )
+                };
                 let id = receipt.reply_to.unwrap_or(receipt.id);
                 cx.plain(Plain::Line(line(id.to_string())));
                 cx.core(CoreAction::Notice(line(short_uuid(id))));
             }
-            Msg::Owner(session, owner) => if let Some(Prompt::PeerAnswer { session: current, attach, .. }) = &mut self.prompt && *current == session { *attach = owner; },
-            Msg::A2a(status) => for line in a2a_lines(&status) { cx.plain(Plain::Line(line.clone())); cx.core(CoreAction::Notice(line)); },
-            Msg::CommunicationChanged | Msg::A2aChanged => { self.refresh_communication = true; self.refresh_peers |= self.menu.is_some(); }
-            Msg::PeerMessageChanged(event) => { self.refresh_peers |= matches!(&self.menu, Some(Menu::Peers { session, .. }) if *session == event.session); }
+            Msg::Owner(session, owner) => {
+                if let Some(Prompt::PeerAnswer {
+                    session: current,
+                    attach,
+                    ..
+                }) = &mut self.prompt
+                    && *current == session
+                {
+                    *attach = owner;
+                }
+            }
+            Msg::A2a(status) => {
+                for line in a2a_lines(&status) {
+                    cx.plain(Plain::Line(line.clone()));
+                    cx.core(CoreAction::Notice(line));
+                }
+            }
+            Msg::CommunicationChanged | Msg::A2aChanged => {
+                self.refresh_communication = true;
+                self.refresh_peers |= self.menu.is_some();
+            }
+            Msg::PeerMessageChanged(event) => {
+                self.refresh_peers |= matches!(&self.menu, Some(Menu::Peers { session, .. }) if *session == event.session);
+            }
             Msg::PeerDelivered(event) => {
-                cx.plain(Plain::Line(format!("⟵ {} · {}{}: {}…", event.origin.from, event.origin.id,
-                    event.origin.reply_to.map_or_else(String::new, |id| format!(" · reply to {id}")), event.text.lines().next().unwrap_or_default())));
+                cx.plain(Plain::Line(format!(
+                    "⟵ {} · {}{}: {}…",
+                    event.origin.from,
+                    event.origin.id,
+                    event
+                        .origin
+                        .reply_to
+                        .map_or_else(String::new, |id| format!(" · reply to {id}")),
+                    event.text.lines().next().unwrap_or_default()
+                )));
                 if cx.core.session == Some(event.session) {
-                    if self.peer_shown.len() == 8 { self.peer_shown.pop_front(); }
+                    if self.peer_shown.len() == 8 {
+                        self.peer_shown.pop_front();
+                    }
                     self.peer_shown.push_back(event.text.clone());
-                    cx.core(CoreAction::InterjectCard(peer_card(WrapperOrigin { id: event.origin.id, from: &event.origin.from, reply_to: event.origin.reply_to, full: event.origin.contact_mode == Some(agent::ShareMode::Full) }, event.text, "")));
+                    cx.core(CoreAction::InterjectCard(peer_card(
+                        WrapperOrigin {
+                            id: event.origin.id,
+                            from: &event.origin.from,
+                            reply_to: event.origin.reply_to,
+                            full: event.origin.contact_mode == Some(agent::ShareMode::Full),
+                        },
+                        event.text,
+                        "",
+                    )));
                     // 199: the message's files follow it as their own lines (`ContactFileChanged` moves them on).
-                    for file in &event.files { cx.core(CoreAction::InterjectCard(super::files::Line::from(file).card(false, "file"))); }
+                    for file in &event.files {
+                        cx.core(CoreAction::InterjectCard(
+                            super::files::Line::from(file).card(false, "file"),
+                        ));
+                    }
                 }
             }
             Msg::Agent => {
                 self.legacy_echo = false;
-                if let Some(AgentEvent::MessageDelivered { session, from, text, .. }) = cx.core.agent
-                    && cx.core.session == Some(*session) && !from.starts_with("job ")
-                    && let Some(at) = self.peer_shown.iter().position(|shown| shown == text) {
-                    self.peer_shown.remove(at); self.legacy_echo = true;
+                if let Some(AgentEvent::MessageDelivered {
+                    session,
+                    from,
+                    text,
+                    ..
+                }) = cx.core.agent
+                    && cx.core.session == Some(*session)
+                    && !from.starts_with("job ")
+                    && let Some(at) = self.peer_shown.iter().position(|shown| shown == text)
+                {
+                    self.peer_shown.remove(at);
+                    self.legacy_echo = true;
                 }
             }
         }
@@ -333,122 +654,317 @@ impl Peers {
 impl Component for Peers {
     type Msg = Msg;
     fn declaration(&self) -> Declaration {
-        Declaration { id: "peers", interests: &[
-            Interest { topic: "agent.communication", version: 1, variants: &[] },
-            Interest { topic: "agent.peer-message", version: 1, variants: &[] },
-            Interest { topic: "agent.peer-delivered", version: 1, variants: &[] },
-            Interest { topic: "a2a.changed", version: 1, variants: &[] },
-            Interest { topic: "agent.events", version: 1, variants: &["MessageDelivered"] },
-        ], slash: &[
-            ("/communication", "[on|off] [always]", "agent-to-agent communication: status with its exact blocker; `always` persists the global switch"),
-            ("/peers", "[scope owner|isolated [alias]]", "peers this session may address and requests awaiting a human (picker: ⏎ opens, i inspects, a answers)"),
-            ("/a2a", "[reload]", "network (A2A) status: listener, configured peers and exports; reload swaps peers.yaml"),
-        ], bindings: &[] }
+        Declaration {
+            id: "peers",
+            interests: &[
+                Interest {
+                    topic: "agent.communication",
+                    version: 1,
+                    variants: &[],
+                },
+                Interest {
+                    topic: "agent.peer-message",
+                    version: 1,
+                    variants: &[],
+                },
+                Interest {
+                    topic: "agent.peer-delivered",
+                    version: 1,
+                    variants: &[],
+                },
+                Interest {
+                    topic: "a2a.changed",
+                    version: 1,
+                    variants: &[],
+                },
+                Interest {
+                    topic: "agent.events",
+                    version: 1,
+                    variants: &["MessageDelivered"],
+                },
+            ],
+            slash: &[
+                (
+                    "/communication",
+                    "[on|off] [always]",
+                    "agent-to-agent communication: status with its exact blocker; `always` persists the global switch",
+                ),
+                (
+                    "/peers",
+                    "[scope owner|isolated [alias]]",
+                    "peers this session may address and requests awaiting a human (picker: ⏎ opens, i inspects, a answers)",
+                ),
+                (
+                    "/a2a",
+                    "[reload]",
+                    "network (A2A) status: listener, configured peers and exports; reload swaps peers.yaml",
+                ),
+            ],
+            bindings: &[],
+        }
     }
     fn decode(&self, event: &TopicEvent, core: &CoreView<'_>) -> Option<Msg> {
-        if event.topic().is_some() && event.version() != Some(1) { return None }
-        if matches!(event.topic(), Some("agent.events") | None) && matches!(core.agent, Some(AgentEvent::MessageDelivered { .. })) { return Some(Msg::Agent) }
+        if event.topic().is_some() && event.version() != Some(1) {
+            return None;
+        }
+        if matches!(event.topic(), Some("agent.events") | None)
+            && matches!(core.agent, Some(AgentEvent::MessageDelivered { .. }))
+        {
+            return Some(Msg::Agent);
+        }
         match (event.topic(), event.event()["type"].as_str()) {
-            (Some("agent.communication"), _) | (None, Some("CommunicationChanged")) => CommunicationChanged::deserialize(event.event()).ok().map(|_| Msg::CommunicationChanged),
-            (Some("agent.peer-message"), _) | (None, Some("PeerMessageChanged")) => PeerMessageChanged::deserialize(event.event()).ok().map(Msg::PeerMessageChanged),
-            (Some("agent.peer-delivered"), _) | (None, Some("PeerDelivered")) => PeerDelivered::deserialize(event.event()).ok().map(Msg::PeerDelivered),
-            (Some("a2a.changed"), _) | (None, Some("A2aChanged")) => a2a::A2aChanged::deserialize(event.event()).ok().map(|_| Msg::A2aChanged),
+            (Some("agent.communication"), _) | (None, Some("CommunicationChanged")) => {
+                CommunicationChanged::deserialize(event.event())
+                    .ok()
+                    .map(|_| Msg::CommunicationChanged)
+            }
+            (Some("agent.peer-message"), _) | (None, Some("PeerMessageChanged")) => {
+                PeerMessageChanged::deserialize(event.event())
+                    .ok()
+                    .map(Msg::PeerMessageChanged)
+            }
+            (Some("agent.peer-delivered"), _) | (None, Some("PeerDelivered")) => {
+                PeerDelivered::deserialize(event.event())
+                    .ok()
+                    .map(Msg::PeerDelivered)
+            }
+            (Some("a2a.changed"), _) | (None, Some("A2aChanged")) => {
+                a2a::A2aChanged::deserialize(event.event())
+                    .ok()
+                    .map(|_| Msg::A2aChanged)
+            }
             _ => None,
         }
     }
     fn update(&mut self, input: Input<'_, Msg>, cx: &mut Cx<'_, '_, Msg>) {
         match input {
-            Input::Slash { name: "/communication", args } => self.communication_cmd(args, cx),
-            Input::Slash { name: "/peers", args } => self.peers_cmd(args, cx),
+            Input::Slash {
+                name: "/communication",
+                args,
+            } => self.communication_cmd(args, cx),
+            Input::Slash {
+                name: "/peers",
+                args,
+            } => self.peers_cmd(args, cx),
             Input::Slash { name: "/a2a", args } => match args {
-                "" => self.request(Request::A2aStatus, cx), "reload" => self.request(Request::ReloadA2a, cx),
+                "" => self.request(Request::A2aStatus, cx),
+                "reload" => self.request(Request::ReloadA2a, cx),
                 _ => cx.core(CoreAction::Reject("usage: /a2a [reload]".into())),
             },
             Input::Key(key) => self.key(key.code, cx),
-            Input::Submit(line) => if let Some(Prompt::PeerAnswer { files, attach, .. }) = &mut self.prompt {
-                cx.consume_key();
-                // D15: `+<absolute path>` attaches a file, only where the chat lives.
-                if let Some(path) = line.strip_prefix('+').map(str::trim) {
-                    let note = match attach {
-                        Attach::Here if Path::new(path).is_absolute() => { files.push(path.into()); format!("peers: attached {path} ({} files)", files.len()) }
-                        Attach::Here => format!("files: {path} is not an absolute path"),
-                        Attach::On(machine) => format!("attach on {machine}"),
-                        Attach::Unknown => "attach: this chat's machine is not known yet".to_owned(),
+            Input::Submit(line) => {
+                if let Some(Prompt::PeerAnswer { files, attach, .. }) = &mut self.prompt {
+                    cx.consume_key();
+                    // D15: `+<absolute path>` attaches a file, only where the chat lives.
+                    if let Some(path) = line.strip_prefix('+').map(str::trim) {
+                        let note = match attach {
+                            Attach::Here if Path::new(path).is_absolute() => {
+                                files.push(path.into());
+                                format!("peers: attached {path} ({} files)", files.len())
+                            }
+                            Attach::Here => format!("files: {path} is not an absolute path"),
+                            Attach::On(machine) => format!("attach on {machine}"),
+                            Attach::Unknown => {
+                                "attach: this chat's machine is not known yet".to_owned()
+                            }
+                        };
+                        cx.core(CoreAction::Notice(note));
+                        return;
+                    }
+                    let Some(Prompt::PeerAnswer {
+                        session,
+                        reply_to,
+                        files,
+                        ..
+                    }) = self.prompt.take()
+                    else {
+                        return;
                     };
-                    cx.core(CoreAction::Notice(note));
-                    return;
-                }
-                let Some(Prompt::PeerAnswer { session, reply_to, files, .. }) = self.prompt.take() else { return };
-                cx.close(); self.request(Request::AnswerPeerRequest { session, reply_to, text: line.to_owned(), files }, cx);
-            },
-            Input::Message(message) => self.message(message, cx),
-            Input::Tick { .. } => {
-                if std::mem::take(&mut self.refresh_communication) && cx.core.interactive { self.request(Request::GetCommunication(cx.core.session), cx); }
-                if std::mem::take(&mut self.refresh_peers) && cx.core.interactive && let Some(Menu::Peers { session, .. }) = &self.menu {
-                    let session = *session; self.request(Request::ListPeers(session), cx); self.request(Request::ListPeerRequests(session), cx);
+                    cx.close();
+                    self.request(
+                        Request::AnswerPeerRequest {
+                            session,
+                            reply_to,
+                            text: line.to_owned(),
+                            files,
+                        },
+                        cx,
+                    );
                 }
             }
-            Input::Lifecycle(Lifecycle::Mount) if cx.core.interactive => self.request(Request::GetCommunication(None), cx),
-            Input::Lifecycle(Lifecycle::SessionReset) => { *self = Self::default(); self.refresh_communication = true; }
-            Input::Lifecycle(Lifecycle::SessionChanged | Lifecycle::EngineChanged | Lifecycle::Resync) => self.refresh_communication = true,
-            Input::Lifecycle(Lifecycle::History(loaded)) => if let Some(state) = &loaded.communication { self.set_communication(state.clone()); },
-            Input::Lifecycle(Lifecycle::FocusLost) => { self.menu = None; self.prompt = None; }
+            Input::Message(message) => self.message(message, cx),
+            Input::Tick { .. } => {
+                if std::mem::take(&mut self.refresh_communication) && cx.core.interactive {
+                    self.request(Request::GetCommunication(cx.core.session), cx);
+                }
+                if std::mem::take(&mut self.refresh_peers)
+                    && cx.core.interactive
+                    && let Some(Menu::Peers { session, .. }) = &self.menu
+                {
+                    let session = *session;
+                    self.request(Request::ListPeers(session), cx);
+                    self.request(Request::ListPeerRequests(session), cx);
+                }
+            }
+            Input::Lifecycle(Lifecycle::Mount) if cx.core.interactive => {
+                self.request(Request::GetCommunication(None), cx)
+            }
+            Input::Lifecycle(Lifecycle::SessionReset) => {
+                *self = Self::default();
+                self.refresh_communication = true;
+            }
+            Input::Lifecycle(
+                Lifecycle::SessionChanged | Lifecycle::EngineChanged | Lifecycle::Resync,
+            ) => self.refresh_communication = true,
+            Input::Lifecycle(Lifecycle::History(loaded)) => {
+                if let Some(state) = &loaded.communication {
+                    self.set_communication(state.clone());
+                }
+            }
+            Input::Lifecycle(Lifecycle::FocusLost) => {
+                self.menu = None;
+                self.prompt = None;
+            }
             _ => {}
         }
     }
-    fn wrapper_tags(&self) -> &'static [&'static str] { &["message", "subagent_result", "user"] }
+    fn wrapper_tags(&self) -> &'static [&'static str] {
+        &["message", "subagent_result", "user"]
+    }
     fn wrapper(&self, row: Wrapper<'_>) -> WrapperView {
         if row.tag == "user" {
             if let Some(origin) = row.origin {
                 let (facts, words) = contact_row(row.body).unwrap_or_else(|| {
-                    let words = injected(row.body, |row| Some(project_xml(row))).and_then(|cards| cards.into_iter().next()).map_or_else(|| row.body.to_owned(), |(_, _, body)| body);
+                    let words = injected(row.body, |row| Some(project_xml(row)))
+                        .and_then(|cards| cards.into_iter().next())
+                        .map_or_else(|| row.body.to_owned(), |(_, _, body)| body);
                     (String::new(), words)
                 });
                 let title = peer_title(origin, &facts);
-                return WrapperView::Card { kind: kind(if origin.full { "" } else { title.as_str() }), title, body: words };
+                return WrapperView::Card {
+                    kind: kind(if origin.full { "" } else { title.as_str() }),
+                    title,
+                    body: words,
+                };
             }
-            return if row.live && contact_row(row.body).is_some() { WrapperView::Hidden } else { WrapperView::Fallback };
+            return if row.live && contact_row(row.body).is_some() {
+                WrapperView::Hidden
+            } else {
+                WrapperView::Fallback
+            };
         }
         if let Some(sender) = row.sender {
-            if sender.starts_with("job ") { return WrapperView::Fallback }
-            return if self.legacy_echo { WrapperView::Hidden } else { WrapperView::Card { kind: kind(sender), title: sender.to_owned(), body: row.body.to_owned() } };
+            if sender.starts_with("job ") {
+                return WrapperView::Fallback;
+            }
+            return if self.legacy_echo {
+                WrapperView::Hidden
+            } else {
+                WrapperView::Card {
+                    kind: kind(sender),
+                    title: sender.to_owned(),
+                    body: row.body.to_owned(),
+                }
+            };
         }
         project_xml(row)
     }
     fn editor(&self) -> Option<Editor> {
-        let Prompt::PeerAnswer { reply_to, from, resolve, files, attach, .. } = self.prompt.as_ref()?;
+        let Prompt::PeerAnswer {
+            reply_to,
+            from,
+            resolve,
+            files,
+            attach,
+            ..
+        } = self.prompt.as_ref()?;
         let attach = match attach {
             Attach::Unknown => String::new(),
             Attach::Here if files.is_empty() => "  · +<path> attaches".to_owned(),
             Attach::Here => format!("  · +<path> attaches ({} attached)", files.len()),
             Attach::On(machine) => format!("  · attach on {machine}"),
         };
-        Some(Editor { hint: format!("peers  {} {} · {}  answer{attach}  (esc cancel)",
-            if *resolve { "resolve own wait on" } else { "answer for this session to" }, short_uuid(*reply_to), from), masked: false, submit_empty: false })
+        Some(Editor {
+            hint: format!(
+                "peers  {} {} · {}  answer{attach}  (esc cancel)",
+                if *resolve {
+                    "resolve own wait on"
+                } else {
+                    "answer for this session to"
+                },
+                short_uuid(*reply_to),
+                from
+            ),
+            masked: false,
+            submit_empty: false,
+        })
     }
     fn view(&self, at: Surface<'_>, cx: &ViewCx<'_>) -> Option<View> {
         match at {
-            Surface::Header(HeaderSlot::Communication) => self.communication.as_ref().map(|state| View::Text(if state.effective { "  ·  communication on" } else { "  ·  communication off" }.into())),
+            Surface::Header(HeaderSlot::Communication) => {
+                self.communication.as_ref().map(|state| {
+                    View::Text(
+                        if state.effective {
+                            "  ·  communication on"
+                        } else {
+                            "  ·  communication off"
+                        }
+                        .into(),
+                    )
+                })
+            }
             Surface::Modal => {
-                let Some(Menu::Peers { cursor, .. }) = self.menu else { return None };
-                Some(View::IntrinsicElement { element: crate::ui::menu_view(self.peers_title(), self.peers_rows().iter().map(PeerRow::line).collect(), cursor,
-                    cx.width as u16, cx.height as u16, false), rows: 0, replace: false })
+                let Some(Menu::Peers { cursor, .. }) = self.menu else {
+                    return None;
+                };
+                Some(View::IntrinsicElement {
+                    element: crate::ui::menu_view(
+                        self.peers_title(),
+                        self.peers_rows().iter().map(PeerRow::line).collect(),
+                        cursor,
+                        cx.width as u16,
+                        cx.height as u16,
+                        false,
+                    ),
+                    rows: 0,
+                    replace: false,
+                })
             }
             _ => None,
         }
     }
-    fn wake(&self) -> Option<u64> { (self.refresh_communication || self.refresh_peers).then_some(0) }
+    fn wake(&self) -> Option<u64> {
+        (self.refresh_communication || self.refresh_peers).then_some(0)
+    }
 }
 fn project_xml(row: Wrapper<'_>) -> WrapperView {
-    let key = match row.tag { "message" => "from=\"", "subagent_result" => "name=\"", _ => return WrapperView::Fallback };
-    let Some(from) = attr(row.open, key) else { return WrapperView::Fallback };
-    WrapperView::Card { kind: kind(from), title: from.to_owned(), body: row.body.to_owned() }
+    let key = match row.tag {
+        "message" => "from=\"",
+        "subagent_result" => "name=\"",
+        _ => return WrapperView::Fallback,
+    };
+    let Some(from) = attr(row.open, key) else {
+        return WrapperView::Fallback;
+    };
+    WrapperView::Card {
+        kind: kind(from),
+        title: from.to_owned(),
+        body: row.body.to_owned(),
+    }
 }
 /// Neutral peer-card metadata; outside senders request literal text at both layout and paint.
 pub(crate) fn kind(title: &str) -> CardKind {
-    let mut kind = CardKind::Component { group: "peer", key: Uuid::nil(), glyph: "⟵", color: crate::ui::FAIENCE, plain: false };
+    let mut kind = CardKind::Component {
+        group: "peer",
+        key: Uuid::nil(),
+        glyph: "⟵",
+        color: crate::ui::FAIENCE,
+        plain: false,
+    };
     let literal = outside_card(kind, title);
-    if let CardKind::Component { plain, .. } = &mut kind { *plain = literal; }
+    if let CardKind::Component { plain, .. } = &mut kind {
+        *plain = literal;
+    }
     kind
 }
 /// First eight hex digits of a message id: enough to tell rows apart in a
@@ -472,8 +988,17 @@ fn peer_title(origin: WrapperOrigin<'_>, facts: &str) -> String {
 
 fn peer_card(origin: WrapperOrigin<'_>, body: String, facts: &str) -> TranscriptCard {
     let title = peer_title(origin, facts);
-    TranscriptCard { entry_key: None, group: "peer", key: origin.id, glyph: "⟵", color: crate::ui::FAIENCE,
-        plain: !origin.full && outside_card(kind(""), &title), title, body: markdown::Text::complete(&body), expanded: false }
+    TranscriptCard {
+        entry_key: None,
+        group: "peer",
+        key: origin.id,
+        glyph: "⟵",
+        color: crate::ui::FAIENCE,
+        plain: !origin.full && outside_card(kind(""), &title),
+        title,
+        body: markdown::Text::complete(&body),
+        expanded: false,
+    }
 }
 
 /// 183 §11.5/§11.6: a peer row a contact wrapper opened, as `(facts, words)`:
@@ -502,7 +1027,9 @@ pub(super) fn contact_row(text: &str) -> Option<(String, String)> {
         };
         let mut cards = injected(rest, |row| Some(project_xml(row)))?;
         match cards.pop() {
-            Some((CardKind::Component { group: "peer", .. }, _, words)) if cards.is_empty() => (open, words),
+            Some((CardKind::Component { group: "peer", .. }, _, words)) if cards.is_empty() => {
+                (open, words)
+            }
             _ => return None,
         }
     };
@@ -535,7 +1062,8 @@ pub(super) fn contact_row(text: &str) -> Option<(String, String)> {
 /// `isOutside`): its words draw as plain text, never Markdown, no live links.
 /// A peer card's title opens with the sender's address.
 pub(crate) fn outside_card(kind: CardKind, title: &str) -> bool {
-    matches!(kind, CardKind::Component { group: "peer", .. }) && (title.starts_with("contact:") || title.starts_with("peer:"))
+    matches!(kind, CardKind::Component { group: "peer", .. })
+        && (title.starts_with("contact:") || title.starts_with("peer:"))
 }
 
 /// The inspector card of one pending request (`/peers` `i`): every durable
@@ -569,10 +1097,17 @@ fn request_card(r: &PeerRecord, resolve: bool) -> TranscriptCard {
     if let Some(e) = &rc.error {
         meta.push(format!("error: {e}"));
     }
-    TranscriptCard { entry_key: None, group: "peer", key: rc.id, glyph: "⟵", color: crate::ui::FAIENCE, plain: false,
-    title: format!("request {} · {}", short_uuid(rc.id), r.from),
-    body: markdown::Text::complete(&format!("{}\n\n{}", meta.join("  \n"), r.text)),
-    expanded: true, }
+    TranscriptCard {
+        entry_key: None,
+        group: "peer",
+        key: rc.id,
+        glyph: "⟵",
+        color: crate::ui::FAIENCE,
+        plain: false,
+        title: format!("request {} · {}", short_uuid(rc.id), r.from),
+        body: markdown::Text::complete(&format!("{}\n\n{}", meta.join("  \n"), r.text)),
+        expanded: true,
+    }
 }
 
 /// `/communication` lines (50 §2.1): the effective state with its exact
@@ -723,7 +1258,10 @@ impl PeerRow<'_> {
                         _ => " ",
                     },
                     // A contact's session is titled by the contact's machine: remote text.
-                    super::files::text(&p.name).chars().take(20).collect::<String>(),
+                    super::files::text(&p.name)
+                        .chars()
+                        .take(20)
+                        .collect::<String>(),
                     format!("{:?}", p.relationship).to_lowercase(),
                     format!("{:?}", p.state).to_lowercase(),
                     format!("{:?}", p.kind).to_lowercase(),
@@ -732,7 +1270,11 @@ impl PeerRow<'_> {
                     p.address
                 );
                 // A contact's own row carries the engine's hint: `full access · more: …`, `+N more: …`.
-                if let Some(title) = p.title.as_deref().filter(|_| agent::communication::is_contact_row(p) && !p.name.contains('/')) {
+                if let Some(title) = p
+                    .title
+                    .as_deref()
+                    .filter(|_| agent::communication::is_contact_row(p) && !p.name.contains('/'))
+                {
                     line.push_str("  ");
                     line.push_str(&super::files::text(title));
                 }
@@ -767,19 +1309,54 @@ impl PeerRow<'_> {
 #[cfg(test)]
 #[test]
 fn typed_peer_delivery_and_legacy_echo_share_one_card_above_streaming_assistant() {
-    use crate::model::{Model, Entry, UiEvent};
+    use crate::model::{Entry, Model, UiEvent};
     let session = SessionId::new();
     let turn = runtime::TurnId::new();
     let mut model = Model::new("m".into(), true);
     model.session = Some(session);
-    let event = |event| UiEvent::Wire(super::tests::topic("agent.events", 1, serde_json::to_value(event).unwrap()));
-    model.apply(event(AgentEvent::TextDelta { session, turn, text: "before".into() }));
-    model.apply(UiEvent::Wire(super::tests::topic("agent.peer-delivered", 1, serde_json::to_value(PeerDelivered {
-        session, origin: agent::PeerOrigin { id: Uuid::nil(), from: "session:source".into(), reply_to: None, scope: None, contact_mode: None, guest: None },
-        text: "PONG".into(), seq: 1, turn, files: Vec::new(),
-    }).unwrap())));
-    model.apply(event(AgentEvent::MessageDelivered { session, from: "session:source".into(), text: "PONG".into(), contact: false }));
-    model.apply(event(AgentEvent::TextDelta { session, turn, text: " after".into() }));
+    let event = |event| {
+        UiEvent::Wire(super::tests::topic(
+            "agent.events",
+            1,
+            serde_json::to_value(event).unwrap(),
+        ))
+    };
+    model.apply(event(AgentEvent::TextDelta {
+        session,
+        turn,
+        text: "before".into(),
+    }));
+    model.apply(UiEvent::Wire(super::tests::topic(
+        "agent.peer-delivered",
+        1,
+        serde_json::to_value(PeerDelivered {
+            session,
+            origin: agent::PeerOrigin {
+                id: Uuid::nil(),
+                from: "session:source".into(),
+                reply_to: None,
+                scope: None,
+                contact_mode: None,
+                guest: None,
+            },
+            text: "PONG".into(),
+            seq: 1,
+            turn,
+            files: Vec::new(),
+        })
+        .unwrap(),
+    )));
+    model.apply(event(AgentEvent::MessageDelivered {
+        session,
+        from: "session:source".into(),
+        text: "PONG".into(),
+        contact: false,
+    }));
+    model.apply(event(AgentEvent::TextDelta {
+        session,
+        turn,
+        text: " after".into(),
+    }));
     assert!(matches!(model.entries.as_slice(),
         [Entry::Card { title, text, .. }, Entry::Assistant(tail)]
         if title == "session:source · 00000000" && text.raw() == "PONG" && tail.raw() == "before after" && !tail.is_done()));
@@ -789,36 +1366,126 @@ fn typed_peer_delivery_and_legacy_echo_share_one_card_above_streaming_assistant(
 #[test]
 fn contact_session_rows_and_the_partial_line() {
     use agent::communication::{PeerKind, PeerRelationship, PeerState};
-    let row = |address: &str, name: &str, state, send: bool, title: Option<&str>, tags: &[&str]| PeerInfo {
-        address: address.into(), name: name.into(), kind: PeerKind::A2a, relationship: PeerRelationship::Remote, state,
-        send, reply: send, stream: false, activity: None, title: title.map(Into::into),
-        tags: tags.iter().map(|t| (*t).into()).collect(), engine: Some("Maya's MacBook Air".into()), reachable: None,
-        project: None, parent: None, root: None,
+    let row = |address: &str, name: &str, state, send: bool, title: Option<&str>, tags: &[&str]| {
+        PeerInfo {
+            address: address.into(),
+            name: name.into(),
+            kind: PeerKind::A2a,
+            relationship: PeerRelationship::Remote,
+            state,
+            send,
+            reply: send,
+            stream: false,
+            activity: None,
+            title: title.map(Into::into),
+            tags: tags.iter().map(|t| (*t).into()).collect(),
+            engine: Some("Maya's MacBook Air".into()),
+            reachable: None,
+            project: None,
+            parent: None,
+            root: None,
+        }
     };
     let hint = "full access · more: discover_peers(kind=\"contact\", query=\"maya\") · did not answer: Maya's Mac mini";
-    let maya = row("peer:maya", "maya", PeerState::Idle, true, Some(hint), &["contact"]);
-    let share = row("peer:maya/handoff", "maya/Handoff review", PeerState::Idle, true, Some("Handoff review"), &["contact", "chat", "allowed"]);
+    let maya = row(
+        "peer:maya",
+        "maya",
+        PeerState::Idle,
+        true,
+        Some(hint),
+        &["contact"],
+    );
+    let share = row(
+        "peer:maya/handoff",
+        "maya/Handoff review",
+        PeerState::Idle,
+        true,
+        Some("Handoff review"),
+        &["contact", "chat", "allowed"],
+    );
     // The title is the contact machine's: a line break and a bidi override never reach the terminal.
-    let running = row("peer:maya/session:0193f0a2-6b1c-7d3e-9f40-1a2b3c4d5e6f", "maya/Port\u{202E} layout v3\n", PeerState::Running, true,
-        Some("Port layout v3"), &["contact", "session", "native"]);
-    let observed = row("peer:maya/session:0193d4ca-11f0-7e2b-8a4c-6d7e8f9a0b1c", "maya/explore-assets", PeerState::Running, false,
-        Some("explore-assets"), &["contact", "session", "native"]);
-    assert_eq!(PeerRow::Peer(&maya).line(), format!("○ maya                 remote       idle       a2a      send reply peer:maya  {hint}"));
-    assert_eq!(PeerRow::Peer(&share).line(), "○ maya/Handoff review  remote       idle       a2a      send reply peer:maya/handoff");
-    assert_eq!(PeerRow::Peer(&running).line(), "● maya/Port layout v3  remote       running    a2a      send reply peer:maya/session:0193f0a2-6b1c-7d3e-9f40-1a2b3c4d5e6f");
-    assert_eq!(PeerRow::Peer(&observed).line(), "● maya/explore-assets  remote       running    a2a      peer:maya/session:0193d4ca-11f0-7e2b-8a4c-6d7e8f9a0b1c");
+    let running = row(
+        "peer:maya/session:0193f0a2-6b1c-7d3e-9f40-1a2b3c4d5e6f",
+        "maya/Port\u{202E} layout v3\n",
+        PeerState::Running,
+        true,
+        Some("Port layout v3"),
+        &["contact", "session", "native"],
+    );
+    let observed = row(
+        "peer:maya/session:0193d4ca-11f0-7e2b-8a4c-6d7e8f9a0b1c",
+        "maya/explore-assets",
+        PeerState::Running,
+        false,
+        Some("explore-assets"),
+        &["contact", "session", "native"],
+    );
+    assert_eq!(
+        PeerRow::Peer(&maya).line(),
+        format!(
+            "○ maya                 remote       idle       a2a      send reply peer:maya  {hint}"
+        )
+    );
+    assert_eq!(
+        PeerRow::Peer(&share).line(),
+        "○ maya/Handoff review  remote       idle       a2a      send reply peer:maya/handoff"
+    );
+    assert_eq!(
+        PeerRow::Peer(&running).line(),
+        "● maya/Port layout v3  remote       running    a2a      send reply peer:maya/session:0193f0a2-6b1c-7d3e-9f40-1a2b3c4d5e6f"
+    );
+    assert_eq!(
+        PeerRow::Peer(&observed).line(),
+        "● maya/explore-assets  remote       running    a2a      peer:maya/session:0193d4ca-11f0-7e2b-8a4c-6d7e8f9a0b1c"
+    );
     // ⏎ opens only a `session:` of our own mesh; a contact's session answers "no transcript here".
     assert!(agent::communication::PeerAddress::local(&running.address).is_none());
 
     let partial = "partial: no answer in time from maya/Maya's Mac mini; their sessions may be missing from this page (repeat this call to retry)";
-    let page = |peers: Vec<PeerInfo>| PeerPage { peers, cursor: None, partial: vec!["maya/Maya's Mac\u{1b} mini".into()] };
+    let page = |peers: Vec<PeerInfo>| PeerPage {
+        peers,
+        cursor: None,
+        partial: vec!["maya/Maya's Mac\u{1b} mini".into()],
+    };
     let lines = |page| {
-        let peers = Peers { menu: Some(Menu::Peers { session: SessionId::new(), peers: Some(Ok(page)), requests: None, cursor: 0 }), ..Peers::default() };
-        peers.peers_rows().iter().map(PeerRow::line).collect::<Vec<_>>()
+        let peers = Peers {
+            menu: Some(Menu::Peers {
+                session: SessionId::new(),
+                peers: Some(Ok(page)),
+                requests: None,
+                cursor: 0,
+            }),
+            ..Peers::default()
+        };
+        peers
+            .peers_rows()
+            .iter()
+            .map(PeerRow::line)
+            .collect::<Vec<_>>()
     };
     let full = lines(page(vec![maya.clone(), running.clone()]));
-    assert_eq!(full[2..], [partial.to_owned(), String::new(), "loading pending requests…".to_owned()]);
+    assert_eq!(
+        full[2..],
+        [
+            partial.to_owned(),
+            String::new(),
+            "loading pending requests…".to_owned()
+        ]
+    );
     // Every page carries it, an empty one too.
-    assert_eq!(lines(page(Vec::new()))[..2], ["no peers this session may address".to_owned(), partial.to_owned()]);
-    assert!(!lines(PeerPage { partial: Vec::new(), ..page(vec![maya]) }).iter().any(|l| l.starts_with("partial:")));
+    assert_eq!(
+        lines(page(Vec::new()))[..2],
+        [
+            "no peers this session may address".to_owned(),
+            partial.to_owned()
+        ]
+    );
+    assert!(
+        !lines(PeerPage {
+            partial: Vec::new(),
+            ..page(vec![maya])
+        })
+        .iter()
+        .any(|l| l.starts_with("partial:"))
+    );
 }

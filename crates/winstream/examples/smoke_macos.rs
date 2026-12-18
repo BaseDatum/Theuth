@@ -13,7 +13,9 @@
 
 #[cfg(not(target_os = "macos"))]
 fn main() -> std::process::ExitCode {
-    eprintln!("smoke_macos: macOS only (requires macOS ScreenCaptureKit, VideoToolbox, and Accessibility)");
+    eprintln!(
+        "smoke_macos: macOS only (requires macOS ScreenCaptureKit, VideoToolbox, and Accessibility)"
+    );
     println!(
         "{}",
         serde_json::json!({
@@ -141,7 +143,9 @@ mod macos_smoke {
                         .parse::<f64>()
                         .map_err(|_| format!("invalid --seconds value {raw:?}"))?;
                     if !secs.is_finite() || secs < 0.0 {
-                        return Err(format!("--seconds must be a finite non-negative number, got {raw:?}"));
+                        return Err(format!(
+                            "--seconds must be a finite non-negative number, got {raw:?}"
+                        ));
                     }
                     args.seconds = secs;
                 }
@@ -156,7 +160,9 @@ mod macos_smoke {
                     args.type_text = take_value(&mut iter, flag, inline_val)?;
                 }
                 other => {
-                    return Err(format!("unknown argument: {other:?} (pass --help for usage)"));
+                    return Err(format!(
+                        "unknown argument: {other:?} (pass --help for usage)"
+                    ));
                 }
             }
         }
@@ -353,7 +359,10 @@ mod macos_smoke {
                         }
                     }
                     Err(e) => {
-                        log_step(start, format!("warning: malformed VideoConfig payload: {e}"));
+                        log_step(
+                            start,
+                            format!("warning: malformed VideoConfig payload: {e}"),
+                        );
                     }
                 }
             }
@@ -401,10 +410,7 @@ mod macos_smoke {
                     && geom.capabilities.encoder == EncoderBackend::Jpeg
                     && stream_state.effective_codec != CodecKind::Jpeg
                 {
-                    log_step(
-                        start,
-                        "Geometry reported runtime fallback to JPEG encoder",
-                    );
+                    log_step(start, "Geometry reported runtime fallback to JPEG encoder");
                     stream_state.effective_codec = CodecKind::Jpeg;
                 }
             }
@@ -494,7 +500,10 @@ mod macos_smoke {
         // Step 2: list_windows and pick first non-minimized window whose app contains --app.
         log_step(
             start,
-            format!("step 2: listing windows matching app substring {:?}", args.app),
+            format!(
+                "step 2: listing windows matching app substring {:?}",
+                args.app
+            ),
         );
         let windows = host
             .list_windows(Some(&args.app))
@@ -627,7 +636,9 @@ mod macos_smoke {
 
         loop {
             let now = Instant::now();
-            if !initial_media_ok && is_initial_media_ready(&report_lock, stream_state.effective_codec) {
+            if !initial_media_ok
+                && is_initial_media_ready(&report_lock, stream_state.effective_codec)
+            {
                 initial_media_ok = true;
                 let mut rep = report_lock.lock().unwrap_or_else(|e| e.into_inner());
                 rep.checks.initial_media_within_3s = true;
@@ -808,7 +819,10 @@ mod macos_smoke {
             )
             .await
             .map_err(|e| format!("send_input(TypeText) failed: {e}"))?;
-        log_step(start, format!("step 5c: TypeText result ok={}", type_reply.ok));
+        log_step(
+            start,
+            format!("step 5c: TypeText result ok={}", type_reply.ok),
+        );
         {
             let mut rep = report_lock.lock().unwrap_or_else(|e| e.into_inner());
             rep.input_type_ok = Some(type_reply.ok);
@@ -820,7 +834,10 @@ mod macos_smoke {
 
         log_step(
             start,
-            format!("step 5d: requesting IDR on {} (timeout 2s)", target.window_id),
+            format!(
+                "step 5d: requesting IDR on {} (timeout 2s)",
+                target.window_id
+            ),
         );
         let idr_sent_at = Instant::now();
         host.request_idr(&target.window_id)
@@ -922,7 +939,10 @@ mod macos_smoke {
 
         log_step(start, "step 6: calling host.shutdown()");
         if let Err(e) = host.shutdown().await {
-            log_step(start, format!("warning: host.shutdown() returned error: {e}"));
+            log_step(
+                start,
+                format!("warning: host.shutdown() returned error: {e}"),
+            );
         }
 
         Ok(())
@@ -975,7 +995,10 @@ mod macos_smoke {
             let verdict = if ok { "PASS" } else { "FAIL" };
             let timing = match vdisplay_gone_ms {
                 Some(post_ms) => format!("post_close={post_ms}ms, total={total_ms}ms"),
-                None => format!("timed_out_after={}ms", VDISPLAY_TEARDOWN_TIMEOUT.as_millis()),
+                None => format!(
+                    "timed_out_after={}ms",
+                    VDISPLAY_TEARDOWN_TIMEOUT.as_millis()
+                ),
             };
             log_step(
                 start,
@@ -1014,7 +1037,9 @@ mod macos_smoke {
                 .list_windows(None)
                 .await
                 .map_err(|e| format!("post-close list_windows failed: {e}"))?;
-            let after_win = after_windows.into_iter().find(|w| &w.window_id == target_id);
+            let after_win = after_windows
+                .into_iter()
+                .find(|w| &w.window_id == target_id);
             after_bounds = after_win.as_ref().and_then(|w| w.bounds);
 
             if let Some(b) = after_bounds {
@@ -1093,18 +1118,27 @@ mod macos_smoke {
         };
         let cleanup = async {
             if let Some(sid) = pending_stream {
-                log_step(start, format!("cleanup: closing active stream {sid} to restore window"));
+                log_step(
+                    start,
+                    format!("cleanup: closing active stream {sid} to restore window"),
+                );
                 if let Err(e) = host.close_stream(&sid).await {
                     log_step(start, format!("cleanup: close_stream error: {e}"));
                 }
             }
-            log_step(start, "cleanup: running host.shutdown() to restore windows and tear down vdisplay");
+            log_step(
+                start,
+                "cleanup: running host.shutdown() to restore windows and tear down vdisplay",
+            );
             if let Err(e) = host.shutdown().await {
                 log_step(start, format!("cleanup: host.shutdown() error: {e}"));
             }
         };
 
-        if tokio::time::timeout(CLEANUP_TIMEOUT, cleanup).await.is_err() {
+        if tokio::time::timeout(CLEANUP_TIMEOUT, cleanup)
+            .await
+            .is_err()
+        {
             log_step(
                 start,
                 format!(
@@ -1150,10 +1184,13 @@ mod macos_smoke {
             None
         };
 
-        let data_dir = args
-            .data_dir
-            .clone()
-            .unwrap_or_else(|| temp_dir_guard.as_ref().expect("tempdir created").path().to_path_buf());
+        let data_dir = args.data_dir.clone().unwrap_or_else(|| {
+            temp_dir_guard
+                .as_ref()
+                .expect("tempdir created")
+                .path()
+                .to_path_buf()
+        });
 
         let report_cfg = ReportConfig {
             app_filter: args.app.clone(),
@@ -1195,7 +1232,10 @@ mod macos_smoke {
                 let mut rep = report_lock.lock().unwrap_or_else(|e| e.into_inner());
                 rep.elapsed_ms = start.elapsed().as_millis() as u64;
                 rep.error = Some(msg);
-                println!("{}", serde_json::to_string(&*rep).unwrap_or_else(|_| "{\"ok\":false}".to_owned()));
+                println!(
+                    "{}",
+                    serde_json::to_string(&*rep).unwrap_or_else(|_| "{\"ok\":false}".to_owned())
+                );
                 return ExitCode::FAILURE;
             }
         };
@@ -1211,7 +1251,10 @@ mod macos_smoke {
                 let mut rep = report_lock.lock().unwrap_or_else(|e| e.into_inner());
                 rep.elapsed_ms = start.elapsed().as_millis() as u64;
                 rep.error = Some(msg);
-                println!("{}", serde_json::to_string(&*rep).unwrap_or_else(|_| "{\"ok\":false}".to_owned()));
+                println!(
+                    "{}",
+                    serde_json::to_string(&*rep).unwrap_or_else(|_| "{\"ok\":false}".to_owned())
+                );
                 return ExitCode::FAILURE;
             }
         };
@@ -1256,8 +1299,9 @@ mod macos_smoke {
                 rep.clone()
             };
 
-            let json = serde_json::to_string(&final_rep)
-                .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"json serialization failed\"}".to_owned());
+            let json = serde_json::to_string(&final_rep).unwrap_or_else(|_| {
+                "{\"ok\":false,\"error\":\"json serialization failed\"}".to_owned()
+            });
             println!("{json}");
             let _ = io::stdout().flush();
             final_rep.ok

@@ -1,13 +1,13 @@
 //! Single-source transport and the shrinking adapter for unmigrated panels.
 //! Never republish decoded remote events on the runtime bus.
-use std::sync::Arc;
+use crate::model::UiEvent;
 use jsonrpsee::{core::client::Error, ws_client::WsClient};
 use rpc_compose::api::clients::CompositionApiClient;
 use runtime::Runtime;
 use serde::Deserialize;
 use serde_json::Value;
+use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedSender;
-use crate::model::UiEvent;
 
 /// The original borrowed-access frame; remote and legacy data get no fake descriptor.
 #[derive(Clone, Debug)]
@@ -58,17 +58,29 @@ impl TopicEvent {
     }
     /// Connection-specific local control with the declared rpc.stream contract.
     pub fn control(event: Value) -> Self {
-        Self::Remote(Arc::new(TopicNotification { topic: "rpc.stream".into(), version: 1, event }))
+        Self::Remote(Arc::new(TopicNotification {
+            topic: "rpc.stream".into(),
+            version: 1,
+            event,
+        }))
     }
     /// Only supported stream controls participate in snapshot/loss handling.
     pub fn is_control(&self) -> bool {
         (self.topic() == Some("rpc.stream") && self.version() == Some(1))
-            || (self.topic().is_none() && matches!(self.event()["type"].as_str(), Some("PendingPrompts" | "Lagged")))
+            || (self.topic().is_none()
+                && matches!(
+                    self.event()["type"].as_str(),
+                    Some("PendingPrompts" | "Lagged")
+                ))
     }
 }
 
 /// Forward one trusted local stream, releasing its ring cursor on shutdown.
-pub async fn local(rt: Runtime, mut stream: rpc_compose::topics::LocalStream, tx: UnboundedSender<UiEvent>) {
+pub async fn local(
+    rt: Runtime,
+    mut stream: rpc_compose::topics::LocalStream,
+    tx: UnboundedSender<UiEvent>,
+) {
     loop {
         tokio::select! {
             _ = rt.shutdown.cancelled() => return,
@@ -86,12 +98,17 @@ pub async fn local(rt: Runtime, mut stream: rpc_compose::topics::LocalStream, tx
 }
 
 /// Negotiate one attached stream; only -32601 selects legacy mode.
-pub async fn remote(rt: &Runtime, client: &WsClient, tx: &UnboundedSender<UiEvent>) -> anyhow::Result<()> {
+pub async fn remote(
+    rt: &Runtime,
+    client: &WsClient,
+    tx: &UnboundedSender<UiEvent>,
+) -> anyhow::Result<()> {
     // null keeps the existing broad session/tree scope; the registry filters locally.
     let (mut stream, legacy) = match client.subscribe_topics(None, None, None).await {
         Ok(stream) => (stream, false),
-        Err(Error::Call(error)) if error.code() == -32601 =>
-            (client.subscribe_events(None, None).await?, true),
+        Err(Error::Call(error)) if error.code() == -32601 => {
+            (client.subscribe_events(None, None).await?, true)
+        }
         Err(error) => return Err(error.into()),
     };
     loop {
@@ -122,9 +139,13 @@ pub async fn remote(rt: &Runtime, client: &WsClient, tx: &UnboundedSender<UiEven
 /// is decoded once and borrowed by components before the core reducer consumes it.
 pub fn residual(event: &TopicEvent) -> Option<UiEvent> {
     let value = event.event();
-    if event.topic().is_some() && event.version() != Some(1) { return None; }
+    if event.topic().is_some() && event.version() != Some(1) {
+        return None;
+    }
     macro_rules! decode {
-        ($ty:ty, $variant:ident) => { <$ty>::deserialize(value).ok().map(UiEvent::$variant) };
+        ($ty:ty, $variant:ident) => {
+            <$ty>::deserialize(value).ok().map(UiEvent::$variant)
+        };
     }
     match event.topic() {
         Some("agent.events") => decode!(agent::AgentEvent, Agent),
@@ -154,7 +175,9 @@ fn legacy(value: &Value, _local: bool) -> Option<UiEvent> {
     );
     macro_rules! owner {
         ($ty:ty, $variant:ident) => {
-            if let Ok(event) = <$ty>::deserialize(value) { return Some(UiEvent::$variant(event)); }
+            if let Ok(event) = <$ty>::deserialize(value) {
+                return Some(UiEvent::$variant(event));
+            }
         };
     }
     owner!(agent::AgentEvent, Agent);

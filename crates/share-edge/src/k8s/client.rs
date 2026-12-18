@@ -118,10 +118,7 @@ impl KubeApi for KubeClient {
                             namespace: o.metadata.namespace,
                             name,
                         },
-                        share_name: o
-                            .metadata
-                            .labels
-                            .and_then(|mut l| l.remove(SHARE_NAME)),
+                        share_name: o.metadata.labels.and_then(|mut l| l.remove(SHARE_NAME)),
                     })
                 })
                 .collect())

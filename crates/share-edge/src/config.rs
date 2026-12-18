@@ -534,7 +534,9 @@ impl Cidr {
                 u32::from(n) & mask == u32::from(a) & mask
             }
             (IpAddr::V6(n), IpAddr::V6(a)) => {
-                let mask = u128::MAX.checked_shl(128 - u32::from(self.len)).unwrap_or(0);
+                let mask = u128::MAX
+                    .checked_shl(128 - u32::from(self.len))
+                    .unwrap_or(0);
                 u128::from(n) & mask == u128::from(a) & mask
             }
             _ => false,
@@ -553,7 +555,9 @@ impl std::str::FromStr for Cidr {
         let net = net.to_canonical();
         let max = if net.is_ipv4() { 32 } else { 128 };
         let len = match len {
-            Some(l) => l.parse::<u8>().with_context(|| format!("CIDR {s:?}: prefix"))?,
+            Some(l) => l
+                .parse::<u8>()
+                .with_context(|| format!("CIDR {s:?}: prefix"))?,
             None => max,
         };
         if len > max {
@@ -838,7 +842,11 @@ pub(crate) mod bytes {
             "TB" => 1_000_000_000_000,
             u => return Err(format!("byte size {s:?}: unit {u:?}")),
         };
-        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss
+        )]
         Ok((n * mult as f64) as u64)
     }
 
@@ -929,8 +937,17 @@ mod tests {
         assert!(!p.trusts("192.0.2.8".parse().unwrap()));
         assert!(p.trusts("fd12::1".parse().unwrap()));
         assert!(!p.trusts("2001:db8::1".parse().unwrap()));
-        assert!(!Config::default().listen_proxy_protocol.trusts("10.0.0.1".parse().unwrap()));
-        assert!("0.0.0.0/0".parse::<Cidr>().unwrap().contains("8.8.8.8".parse().unwrap()));
+        assert!(
+            !Config::default()
+                .listen_proxy_protocol
+                .trusts("10.0.0.1".parse().unwrap())
+        );
+        assert!(
+            "0.0.0.0/0"
+                .parse::<Cidr>()
+                .unwrap()
+                .contains("8.8.8.8".parse().unwrap())
+        );
         for bad in ["10.0.0.0/33", "10.0.0/8", "::/129", "x"] {
             let yaml = format!("{BASE}listen_proxy_protocol: {{trusted: ['{bad}']}}\n");
             assert!(Config::from_yaml(&yaml, &no_env).is_err(), "{bad}");

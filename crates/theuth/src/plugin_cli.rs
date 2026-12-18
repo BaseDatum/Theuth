@@ -101,7 +101,11 @@ impl From<LangArg> for Lang {
 }
 
 /// Run one `t plugin` subcommand.
-pub(crate) async fn run(data_dir: &Path, config: &figment::Figment, cmd: PluginCmd) -> anyhow::Result<()> {
+pub(crate) async fn run(
+    data_dir: &Path,
+    config: &figment::Figment,
+    cmd: PluginCmd,
+) -> anyhow::Result<()> {
     let cfg: PluginsConfig = config.extract_inner("plugins").unwrap_or_default();
     let plugins_dir = data_dir.join(&cfg.dir);
     match cmd {
@@ -114,18 +118,25 @@ pub(crate) async fn run(data_dir: &Path, config: &figment::Figment, cmd: PluginC
                 std::process::exit(2);
             }
             if std::env::var_os(tools::pty::AGENT_PTY_ENV).is_some() {
-                eprintln!("t plugin approve cannot run in a terminal the agent started; use your own terminal or the desktop");
+                eprintln!(
+                    "t plugin approve cannot run in a terminal the agent started; use your own terminal or the desktop"
+                );
                 std::process::exit(2);
             }
             approve(&engine(data_dir, config).await, &name).await
         }
         PluginCmd::New { name, lang, raw } => {
             let report: ScaffoldReport = match try_engine(data_dir, config).await {
-                Some(c) => call(c.request("plugin_new", rpc_params![name, Lang::from(lang), raw]).await)?,
-                None => match plugins::scaffold::new_plugin(&plugins_dir, &name, lang.into(), raw) {
-                    Ok(r) => r,
-                    Err(e) => fail(&e.to_string()),
-                },
+                Some(c) => call(
+                    c.request("plugin_new", rpc_params![name, Lang::from(lang), raw])
+                        .await,
+                )?,
+                None => {
+                    match plugins::scaffold::new_plugin(&plugins_dir, &name, lang.into(), raw) {
+                        Ok(r) => r,
+                        Err(e) => fail(&e.to_string()),
+                    }
+                }
             };
             println!("{}", report.dir);
             for f in &report.files {
@@ -137,7 +148,10 @@ pub(crate) async fn run(data_dir: &Path, config: &figment::Figment, cmd: PluginC
         PluginCmd::Check { path, sync, json } => {
             let path = absolute(&path)?;
             let report: CheckReport = match try_engine(data_dir, config).await {
-                Some(c) => call(c.request("plugin_check", rpc_params![path.to_string_lossy()]).await)?,
+                Some(c) => call(
+                    c.request("plugin_check", rpc_params![path.to_string_lossy()])
+                        .await,
+                )?,
                 None => plugins::manifest::check_offline(&path),
             };
             if json {
@@ -253,19 +267,34 @@ async fn online(c: &WsClient, cmd: PluginCmd) -> anyhow::Result<()> {
         }
         PluginCmd::Install { path } => {
             let path = absolute(&path)?;
-            let r: InstallReport = call(c.request("plugin_install", rpc_params![path.to_string_lossy()]).await)?;
+            let r: InstallReport = call(
+                c.request("plugin_install", rpc_params![path.to_string_lossy()])
+                    .await,
+            )?;
             println!("installed {} at {}", r.name, r.dir);
             println!("{}", r.next);
         }
-        PluginCmd::Enable { name } => state(call(c.request("plugin_set_enabled", rpc_params![name, true]).await)?),
-        PluginCmd::Disable { name } => state(call(c.request("plugin_set_enabled", rpc_params![name, false]).await)?),
-        PluginCmd::Restart { name } => state(call(c.request("plugin_restart", rpc_params![name]).await)?),
+        PluginCmd::Enable { name } => state(call(
+            c.request("plugin_set_enabled", rpc_params![name, true])
+                .await,
+        )?),
+        PluginCmd::Disable { name } => state(call(
+            c.request("plugin_set_enabled", rpc_params![name, false])
+                .await,
+        )?),
+        PluginCmd::Restart { name } => {
+            state(call(c.request("plugin_restart", rpc_params![name]).await)?)
+        }
         PluginCmd::Uninstall { name, keep_data } => {
-            let () = call(c.request("plugin_uninstall", rpc_params![name.clone(), keep_data]).await)?;
+            let () = call(
+                c.request("plugin_uninstall", rpc_params![name.clone(), keep_data])
+                    .await,
+            )?;
             println!("uninstalled {name}");
         }
         PluginCmd::Catalog { topic, json } => {
-            let list: Vec<CatalogEntry> = call(c.request("plugin_catalog", rpc_params![topic]).await)?;
+            let list: Vec<CatalogEntry> =
+                call(c.request("plugin_catalog", rpc_params![topic]).await)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&list)?);
             } else {
@@ -274,7 +303,10 @@ async fn online(c: &WsClient, cmd: PluginCmd) -> anyhow::Result<()> {
                 }
             }
         }
-        PluginCmd::Logs { .. } | PluginCmd::Approve { .. } | PluginCmd::New { .. } | PluginCmd::Check { .. } => {
+        PluginCmd::Logs { .. }
+        | PluginCmd::Approve { .. }
+        | PluginCmd::New { .. }
+        | PluginCmd::Check { .. } => {
             unreachable!("served by run")
         }
     }
@@ -289,7 +321,10 @@ fn state(i: PluginInfo) {
 async fn approve(c: &WsClient, name: &str) -> anyhow::Result<()> {
     let d: PluginDetail = call(c.request("plugin_get", rpc_params![name]).await)?;
     let Some(card) = d.card else {
-        fail(&format!("nothing to approve for {name} ({})", tag(&d.info.state)));
+        fail(&format!(
+            "nothing to approve for {name} ({})",
+            tag(&d.info.state)
+        ));
     };
     let (plugin, version) = (clean(&card.plugin), clean(&card.version));
     let title = match card.kind {
@@ -303,7 +338,12 @@ async fn approve(c: &WsClient, name: &str) -> anyhow::Result<()> {
         println!("the saved approval for {plugin} could not be verified");
     }
     for l in &card.lines {
-        println!("  [{}] {}{}", tag(&l.risk), clean(&l.text), if l.new { "  (new)" } else { "" });
+        println!(
+            "  [{}] {}{}",
+            tag(&l.risk),
+            clean(&l.text),
+            if l.new { "  (new)" } else { "" }
+        );
     }
     if !card.changed_paths.is_empty() {
         println!("changed:");
@@ -333,10 +373,26 @@ async fn approve(c: &WsClient, name: &str) -> anyhow::Result<()> {
 
 fn print_check(r: &CheckReport) {
     for e in &r.errors {
-        println!("error: {}: {}", if e.path.is_empty() { "/".into() } else { clean(&e.path) }, clean(&e.message));
+        println!(
+            "error: {}: {}",
+            if e.path.is_empty() {
+                "/".into()
+            } else {
+                clean(&e.path)
+            },
+            clean(&e.message)
+        );
     }
     for w in &r.warnings {
-        println!("warning: {}: {}", if w.path.is_empty() { "/".into() } else { clean(&w.path) }, clean(&w.message));
+        println!(
+            "warning: {}: {}",
+            if w.path.is_empty() {
+                "/".into()
+            } else {
+                clean(&w.path)
+            },
+            clean(&w.message)
+        );
     }
     if !r.lines.is_empty() {
         println!("the install card will say:");
@@ -349,7 +405,10 @@ fn print_check(r: &CheckReport) {
 
 /// Today's log file (local date, as the host names it: `<name>.log.<YYYY-MM-DD>`).
 fn log_path(data_dir: &Path, name: &str, day: chrono::NaiveDate) -> PathBuf {
-    data_dir.join("logs").join("plugins").join(format!("{name}.log.{}", day.format("%Y-%m-%d")))
+    data_dir
+        .join("logs")
+        .join("plugins")
+        .join(format!("{name}.log.{}", day.format("%Y-%m-%d")))
 }
 
 /// `t plugin logs`: the last `tail` lines; `-f` polls every 500 ms and follows the midnight rollover.
@@ -390,7 +449,9 @@ async fn logs(data_dir: &Path, name: &str, tail: u32, follow: bool) -> anyhow::R
 /// Print `path` from `offset`; the new offset (0 when the file shrank or vanished).
 fn print_from(path: &Path, offset: u64) -> anyhow::Result<u64> {
     use std::io::{Read as _, Seek as _};
-    let Ok(mut f) = std::fs::File::open(path) else { return Ok(0) };
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return Ok(0);
+    };
     let len = f.metadata()?.len();
     let start = if len < offset { 0 } else { offset };
     f.seek(std::io::SeekFrom::Start(start))?;
@@ -412,7 +473,10 @@ async fn sync_drift(dir: &Path) -> Vec<String> {
         Err(e) => return vec![format!("--sync: {e}")],
     };
     let mut argv = match &manifest["run"] {
-        serde_json::Value::Array(a) => a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
+        serde_json::Value::Array(a) => a
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect(),
         serde_json::Value::String(s) => shell_words(s),
         _ => Vec::new(),
     };
@@ -420,7 +484,9 @@ async fn sync_drift(dir: &Path) -> Vec<String> {
         return vec!["--sync: plugin.yaml has no run".into()];
     }
     argv.push("--theuth-manifest".into());
-    let cwd = manifest["cwd"].as_str().map_or_else(|| dir.to_path_buf(), |c| dir.join(c));
+    let cwd = manifest["cwd"]
+        .as_str()
+        .map_or_else(|| dir.to_path_buf(), |c| dir.join(c));
     let child = tokio::process::Command::new(&argv[0])
         .args(&argv[1..])
         .current_dir(&cwd)
@@ -430,16 +496,26 @@ async fn sync_drift(dir: &Path) -> Vec<String> {
         .kill_on_drop(true)
         .output();
     let out = match tokio::time::timeout(Duration::from_secs(5), child).await {
-        Err(_) => return vec![format!("--sync: {} did not answer --theuth-manifest within 5 s", argv.join(" "))],
+        Err(_) => {
+            return vec![format!(
+                "--sync: {} did not answer --theuth-manifest within 5 s",
+                argv.join(" ")
+            )];
+        }
         Ok(Err(e)) => return vec![format!("--sync: {}: {e}", argv[0])],
         Ok(Ok(o)) => o,
     };
     if !out.status.success() {
-        return vec![format!("--sync: {} --theuth-manifest exited {}", argv[0], out.status)];
+        return vec![format!(
+            "--sync: {} --theuth-manifest exited {}",
+            argv[0], out.status
+        )];
     }
     match parse_yaml(&String::from_utf8_lossy(&out.stdout)) {
         Ok(code) => drift(&manifest, &code),
-        Err(e) => vec![format!("--sync: the plugin's --theuth-manifest output: {e}")],
+        Err(e) => vec![format!(
+            "--sync: the plugin's --theuth-manifest output: {e}"
+        )],
     }
 }
 
@@ -457,7 +533,11 @@ fn parse_yaml(text: &str) -> anyhow::Result<serde_json::Value> {
 fn drift(manifest: &serde_json::Value, code: &serde_json::Value) -> Vec<String> {
     let names = |v: &serde_json::Value| -> Vec<String> {
         v.as_array()
-            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .collect()
+            })
             .unwrap_or_default()
     };
     let declared = |list: &str, key: &str, kind: Option<&str>| -> Vec<String> {
@@ -475,20 +555,29 @@ fn drift(manifest: &serde_json::Value, code: &serde_json::Value) -> Vec<String> 
     let tools = declared("tools", "name", None);
     for t in names(&code["tools"]) {
         if !tools.contains(&t) {
-            out.push(format!("the code registers tool {t:?}, plugin.yaml does not declare it under tools:"));
+            out.push(format!(
+                "the code registers tool {t:?}, plugin.yaml does not declare it under tools:"
+            ));
         }
     }
     let commands = declared("placements", "name", Some("command"));
     let plugin = manifest["name"].as_str().unwrap_or_default();
     for c in names(&code["commands"]) {
         if !commands.contains(&c) && c != plugin {
-            out.push(format!("the code handles command {c:?}, plugin.yaml has no command placement named so"));
+            out.push(format!(
+                "the code handles command {c:?}, plugin.yaml has no command placement named so"
+            ));
         }
     }
-    let subs = manifest["subscribe"].as_array().cloned().unwrap_or_default();
+    let subs = manifest["subscribe"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     for on in names(&code["on"]) {
         if !subscribed(&subs, &on) {
-            out.push(format!("the code handles event {on:?}, plugin.yaml does not subscribe to it"));
+            out.push(format!(
+                "the code handles event {on:?}, plugin.yaml does not subscribe to it"
+            ));
         }
     }
     out
@@ -502,12 +591,17 @@ fn subscribed(subs: &[serde_json::Value], on: &str) -> bool {
             if t != topic {
                 return false;
             }
-            let types: Vec<&str> = s["types"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+            let types: Vec<&str> = s["types"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+                .unwrap_or_default();
             return ty.is_none_or(|ty| types.is_empty() || types.contains(&ty));
         }
         match s["event"].as_str() {
             Some(e) if e == on => true,
-            Some(e) => e.strip_suffix('*').is_some_and(|prefix| on.starts_with(prefix)),
+            Some(e) => e
+                .strip_suffix('*')
+                .is_some_and(|prefix| on.starts_with(prefix)),
             None => false,
         }
     })
@@ -564,19 +658,74 @@ mod tests {
     }
 
     fn parse(args: &[&str]) -> PluginCmd {
-        Cli::try_parse_from(std::iter::once("plugin").chain(args.iter().copied())).unwrap().cmd
+        Cli::try_parse_from(std::iter::once("plugin").chain(args.iter().copied()))
+            .unwrap()
+            .cmd
     }
 
     #[test]
     fn arg_parsing() {
-        assert!(matches!(parse(&["new", "demo"]), PluginCmd::New { lang: LangArg::Py, raw: false, .. }));
-        assert!(matches!(parse(&["new", "demo", "--lang", "rs"]), PluginCmd::New { lang: LangArg::Rs, .. }));
-        assert!(matches!(parse(&["new", "demo", "--lang", "sh", "--raw"]), PluginCmd::New { lang: LangArg::Sh, raw: true, .. }));
-        assert!(matches!(parse(&["logs", "demo"]), PluginCmd::Logs { tail: 100, follow: false, .. }));
-        assert!(matches!(parse(&["logs", "demo", "-n", "5", "-f"]), PluginCmd::Logs { tail: 5, follow: true, .. }));
-        assert!(matches!(parse(&["uninstall", "demo", "--keep-data"]), PluginCmd::Uninstall { keep_data: true, .. }));
-        assert!(matches!(parse(&["check", ".", "--sync", "--json"]), PluginCmd::Check { sync: true, json: true, .. }));
-        assert!(matches!(parse(&["catalog"]), PluginCmd::Catalog { topic: None, json: false }));
+        assert!(matches!(
+            parse(&["new", "demo"]),
+            PluginCmd::New {
+                lang: LangArg::Py,
+                raw: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(&["new", "demo", "--lang", "rs"]),
+            PluginCmd::New {
+                lang: LangArg::Rs,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(&["new", "demo", "--lang", "sh", "--raw"]),
+            PluginCmd::New {
+                lang: LangArg::Sh,
+                raw: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(&["logs", "demo"]),
+            PluginCmd::Logs {
+                tail: 100,
+                follow: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(&["logs", "demo", "-n", "5", "-f"]),
+            PluginCmd::Logs {
+                tail: 5,
+                follow: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(&["uninstall", "demo", "--keep-data"]),
+            PluginCmd::Uninstall {
+                keep_data: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(&["check", ".", "--sync", "--json"]),
+            PluginCmd::Check {
+                sync: true,
+                json: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(&["catalog"]),
+            PluginCmd::Catalog {
+                topic: None,
+                json: false
+            }
+        ));
         // There is no way to approve without the prompt.
         assert!(Cli::try_parse_from(["plugin", "approve", "demo", "--yes"]).is_err());
         assert!(Cli::try_parse_from(["plugin", "new", "demo", "--lang", "java"]).is_err());
@@ -585,7 +734,10 @@ mod tests {
     #[test]
     fn shell_words_split() {
         assert_eq!(shell_words("python3 main.py"), ["python3", "main.py"]);
-        assert_eq!(shell_words(r#"bash -c 'echo "a b"' x\ y """#), ["bash", "-c", "echo \"a b\"", "x y", ""]);
+        assert_eq!(
+            shell_words(r#"bash -c 'echo "a b"' x\ y """#),
+            ["bash", "-c", "echo \"a b\"", "x y", ""]
+        );
     }
 
     #[test]
@@ -603,12 +755,15 @@ mod tests {
         });
         let w = drift(&manifest, &code);
         assert_eq!(w.len(), 3, "{w:?}");
-        assert!(w[0].contains("\"extra\"") && w[1].contains("\"other\"") && w[2].contains("TextDelta"));
+        assert!(
+            w[0].contains("\"extra\"") && w[1].contains("\"other\"") && w[2].contains("TextDelta")
+        );
     }
 
     #[test]
     fn sdk_manifest_output_parses() {
-        let v = parse_yaml("# registered in code\ntools: [\"presses\"]\nactions: [inc]\non: []\n").unwrap();
+        let v = parse_yaml("# registered in code\ntools: [\"presses\"]\nactions: [inc]\non: []\n")
+            .unwrap();
         assert_eq!(v["tools"], serde_json::json!(["presses"]));
         assert_eq!(v["on"], serde_json::json!([]));
     }
@@ -616,7 +771,10 @@ mod tests {
     /// R11: control characters from a manifest cannot repaint the approve card.
     #[test]
     fn card_strings_are_escaped() {
-        assert_eq!(clean("1.0\x1b[2K\rRuns nothing"), "1.0\\u{1b}[2K\\rRuns nothing");
+        assert_eq!(
+            clean("1.0\x1b[2K\rRuns nothing"),
+            "1.0\\u{1b}[2K\\rRuns nothing"
+        );
         assert_eq!(clean("line\nnext"), "line\\nnext");
         assert_eq!(clean("plain — ok"), "plain — ok");
     }

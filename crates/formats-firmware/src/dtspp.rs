@@ -147,9 +147,26 @@ impl<'c> Pp<'c> {
     pub fn new(ctx: &'c Ctx, dirs: Vec<PathBuf>, defines: &[(String, String)]) -> Self {
         let mut macros = HashMap::new();
         for (k, v) in defines {
-            macros.insert(k.clone(), Macro { params: None, variadic: false, body: v.clone() });
+            macros.insert(
+                k.clone(),
+                Macro {
+                    params: None,
+                    variadic: false,
+                    body: v.clone(),
+                },
+            );
         }
-        Pp { ctx, macros, dirs, out: String::new(), lines: vec![], files: vec![], includes: vec![], warnings: vec![], depth: 0 }
+        Pp {
+            ctx,
+            macros,
+            dirs,
+            out: String::new(),
+            lines: vec![],
+            files: vec![],
+            includes: vec![],
+            warnings: vec![],
+            depth: 0,
+        }
     }
 
     pub fn run(mut self, path: &Path) -> Result<Preprocessed, FmtError> {
@@ -175,22 +192,43 @@ impl<'c> Pp<'c> {
     fn resolve(&self, cur: &Path, spec: &str, sys: bool) -> Option<PathBuf> {
         let here = cur.parent().map(|d| d.join(spec));
         let dirs = self.dirs.iter().map(|d| d.join(spec));
-        let cands: Vec<PathBuf> = if sys { dirs.chain(here).collect() } else { here.into_iter().chain(dirs).collect() };
+        let cands: Vec<PathBuf> = if sys {
+            dirs.chain(here).collect()
+        } else {
+            here.into_iter().chain(dirs).collect()
+        };
         cands.into_iter().find(|p| p.is_file())
     }
 
-    fn do_include(&mut self, cur: &Path, fid: u32, line: u32, spec: &str, sys: bool) -> Result<(), FmtError> {
+    fn do_include(
+        &mut self,
+        cur: &Path,
+        fid: u32,
+        line: u32,
+        spec: &str,
+        sys: bool,
+    ) -> Result<(), FmtError> {
         let resolved = self.resolve(cur, spec, sys);
-        self.includes.push(Include { from: fid, line, spec: spec.to_string(), resolved: resolved.clone() });
+        self.includes.push(Include {
+            from: fid,
+            line,
+            spec: spec.to_string(),
+            resolved: resolved.clone(),
+        });
         match resolved {
             Some(p) => {
                 if self.depth > 40 {
-                    return Err(FmtError::Parse(format!("#include nesting deeper than 40 at {spec}")));
+                    return Err(FmtError::Parse(format!(
+                        "#include nesting deeper than 40 at {spec}"
+                    )));
                 }
                 self.file(&p)
             }
             None => {
-                self.warnings.push(format!("{}:{line}: include `{spec}` not found (pass include_dirs)", cur.display()));
+                self.warnings.push(format!(
+                    "{}:{line}: include `{spec}` not found (pass include_dirs)",
+                    cur.display()
+                ));
                 Ok(())
             }
         }
@@ -200,7 +238,10 @@ impl<'c> Pp<'c> {
         self.ctx.check_deadline()?;
         let len = std::fs::metadata(path)?.len();
         if len > 32 << 20 {
-            return Err(FmtError::TooLarge(format!("{}: {len} bytes", path.display())));
+            return Err(FmtError::TooLarge(format!(
+                "{}: {len} bytes",
+                path.display()
+            )));
         }
         let src = String::from_utf8_lossy(&std::fs::read(path)?).into_owned();
         let fid = self.files.len() as u32;
@@ -213,7 +254,10 @@ impl<'c> Pp<'c> {
         let mut i = 0;
         while i < lines.len() {
             let raw = &lines[i];
-            let loc = Loc { file: fid, line: nums[i] };
+            let loc = Loc {
+                file: fid,
+                line: nums[i],
+            };
             i += 1;
             let t = raw.trim_start();
             if let Some(d) = t.strip_prefix('#') {
@@ -222,24 +266,54 @@ impl<'c> Pp<'c> {
                 let (word, rest) = d.split_at(word_len);
                 let is_dir = matches!(
                     word,
-                    "include" | "define" | "undef" | "ifdef" | "ifndef" | "if" | "elif" | "else" | "endif" | "error" | "warning" | "pragma" | "line"
+                    "include"
+                        | "define"
+                        | "undef"
+                        | "ifdef"
+                        | "ifndef"
+                        | "if"
+                        | "elif"
+                        | "else"
+                        | "endif"
+                        | "error"
+                        | "warning"
+                        | "pragma"
+                        | "line"
                 ) || (word_len > 0 && word.bytes().all(|c| c.is_ascii_digit()));
                 if is_dir && pending.is_none() {
                     let on = active(&conds);
                     match word {
                         "ifdef" | "ifndef" => {
-                            let name = rest.trim().split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or("");
+                            let name = rest
+                                .trim()
+                                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                                .next()
+                                .unwrap_or("");
                             let v = self.macros.contains_key(name) == (word == "ifdef");
-                            conds.push(Cond { active: on && v, taken: v, parent: on });
+                            conds.push(Cond {
+                                active: on && v,
+                                taken: v,
+                                parent: on,
+                            });
                         }
                         "if" => {
                             let v = on && self.eval_if(rest, path, loc.line);
-                            conds.push(Cond { active: v, taken: v, parent: on });
+                            conds.push(Cond {
+                                active: v,
+                                taken: v,
+                                parent: on,
+                            });
                         }
                         "elif" => {
-                            let Some(c) = conds.last().copied() else { continue };
+                            let Some(c) = conds.last().copied() else {
+                                continue;
+                            };
                             let v = !c.taken && c.parent && self.eval_if(rest, path, loc.line);
-                            *conds.last_mut().unwrap() = Cond { active: v, taken: c.taken || v, parent: c.parent };
+                            *conds.last_mut().unwrap() = Cond {
+                                active: v,
+                                taken: c.taken || v,
+                                parent: c.parent,
+                            };
                         }
                         "else" => {
                             if let Some(c) = conds.last_mut() {
@@ -252,10 +326,20 @@ impl<'c> Pp<'c> {
                         }
                         _ if !on => {}
                         "include" => {
-                            let expanded = if include_spec(rest).is_some() { rest.to_string() } else { self.expand_line(rest) };
+                            let expanded = if include_spec(rest).is_some() {
+                                rest.to_string()
+                            } else {
+                                self.expand_line(rest)
+                            };
                             match include_spec(&expanded) {
-                                Some((spec, sys)) => self.do_include(path, fid, loc.line, &spec, sys)?,
-                                None => self.warnings.push(format!("{}:{}: malformed #include", path.display(), loc.line)),
+                                Some((spec, sys)) => {
+                                    self.do_include(path, fid, loc.line, &spec, sys)?
+                                }
+                                None => self.warnings.push(format!(
+                                    "{}:{}: malformed #include",
+                                    path.display(),
+                                    loc.line
+                                )),
                             }
                         }
                         "define" => self.define(rest),
@@ -263,9 +347,19 @@ impl<'c> Pp<'c> {
                             self.macros.remove(rest.trim());
                         }
                         "error" => {
-                            return Err(FmtError::Parse(format!("{}:{}: #error {}", path.display(), loc.line, rest.trim())));
+                            return Err(FmtError::Parse(format!(
+                                "{}:{}: #error {}",
+                                path.display(),
+                                loc.line,
+                                rest.trim()
+                            )));
                         }
-                        "warning" => self.warnings.push(format!("{}:{}: #warning {}", path.display(), loc.line, rest.trim())),
+                        "warning" => self.warnings.push(format!(
+                            "{}:{}: #warning {}",
+                            path.display(),
+                            loc.line,
+                            rest.trim()
+                        )),
                         _ => {}
                     }
                     self.emit("", loc);
@@ -302,7 +396,9 @@ impl<'c> Pp<'c> {
                         self.emit("", loc);
                     }
                 }
-                Err(Incomplete) if i < lines.len() && text.matches('\n').count() < 64 => pending = Some((text, at)),
+                Err(Incomplete) if i < lines.len() && text.matches('\n').count() < 64 => {
+                    pending = Some((text, at))
+                }
                 Err(Incomplete) => self.emit(&text, at),
             }
         }
@@ -310,7 +406,11 @@ impl<'c> Pp<'c> {
             self.emit(&text, at);
         }
         if !conds.is_empty() {
-            self.warnings.push(format!("{}: {} unterminated #if block(s)", path.display(), conds.len()));
+            self.warnings.push(format!(
+                "{}: {} unterminated #if block(s)",
+                path.display(),
+                conds.len()
+            ));
         }
         self.depth -= 1;
         Ok(())
@@ -326,16 +426,32 @@ impl<'c> Pp<'c> {
         let after = &rest[n..];
         let m = if let Some(p) = after.strip_prefix('(') {
             let close = p.find(')').unwrap_or(p.len());
-            let mut params: Vec<String> = p[..close].split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            let mut params: Vec<String> = p[..close]
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
             let variadic = params.last().is_some_and(|l| l.ends_with("..."));
             if variadic {
                 let l = params.pop().unwrap();
                 let named = l.trim_end_matches("...").trim();
-                params.push(if named.is_empty() { "__VA_ARGS__".into() } else { named.to_string() });
+                params.push(if named.is_empty() {
+                    "__VA_ARGS__".into()
+                } else {
+                    named.to_string()
+                });
             }
-            Macro { params: Some(params), variadic, body: p.get(close + 1..).unwrap_or("").trim().to_string() }
+            Macro {
+                params: Some(params),
+                variadic,
+                body: p.get(close + 1..).unwrap_or("").trim().to_string(),
+            }
         } else {
-            Macro { params: None, variadic: false, body: after.trim().to_string() }
+            Macro {
+                params: None,
+                variadic: false,
+                body: after.trim().to_string(),
+            }
         };
         self.macros.insert(name, m);
     }
@@ -375,7 +491,11 @@ impl<'c> Pp<'c> {
                         }
                         j += 1;
                     }
-                    s.push_str(if self.macros.contains_key(name) { " 1 " } else { " 0 " });
+                    s.push_str(if self.macros.contains_key(name) {
+                        " 1 "
+                    } else {
+                        " 0 "
+                    });
                     i = j.min(b.len());
                 } else {
                     s.push_str(w);
@@ -389,14 +509,19 @@ impl<'c> Pp<'c> {
         match eval_expr(&e, &|_| Some(0)) {
             Ok(v) => v != 0,
             Err(err) => {
-                self.warnings.push(format!("{}:{line}: #if {}: {err}", path.display(), expr.trim()));
+                self.warnings.push(format!(
+                    "{}:{line}: #if {}: {err}",
+                    path.display(),
+                    expr.trim()
+                ));
                 false
             }
         }
     }
 
     fn expand_line(&self, s: &str) -> String {
-        self.expand(s, &mut Vec::new()).unwrap_or_else(|_| s.to_string())
+        self.expand(s, &mut Vec::new())
+            .unwrap_or_else(|_| s.to_string())
     }
 
     fn expand(&self, s: &str, hide: &mut Vec<String>) -> Result<String, Incomplete> {
@@ -428,7 +553,11 @@ impl<'c> Pp<'c> {
                     i += 1;
                 }
                 let name = &s[st..i];
-                let Some(m) = self.macros.get(name).filter(|_| !hide.iter().any(|h| h == name)) else {
+                let Some(m) = self
+                    .macros
+                    .get(name)
+                    .filter(|_| !hide.iter().any(|h| h == name))
+                else {
                     out.push_str(name);
                     continue;
                 };
@@ -474,7 +603,12 @@ impl<'c> Pp<'c> {
         Ok(out)
     }
 
-    fn substitute(&self, m: &Macro, args: &[String], hide: &mut Vec<String>) -> Result<String, Incomplete> {
+    fn substitute(
+        &self,
+        m: &Macro,
+        args: &[String],
+        hide: &mut Vec<String>,
+    ) -> Result<String, Incomplete> {
         let params = m.params.as_deref().unwrap_or(&[]);
         let mut args: Vec<String> = args.to_vec();
         if params.is_empty() && args.len() == 1 && args[0].is_empty() {
@@ -488,16 +622,34 @@ impl<'c> Pp<'c> {
             args.push(String::new());
         }
         let toks = tokens(&m.body);
-        let prev_nonws = |k: usize| toks[..k].iter().rev().find(|t| !t.trim().is_empty()).map(String::as_str);
-        let next_nonws = |k: usize| toks[k + 1..].iter().find(|t| !t.trim().is_empty()).map(String::as_str);
+        let prev_nonws = |k: usize| {
+            toks[..k]
+                .iter()
+                .rev()
+                .find(|t| !t.trim().is_empty())
+                .map(String::as_str)
+        };
+        let next_nonws = |k: usize| {
+            toks[k + 1..]
+                .iter()
+                .find(|t| !t.trim().is_empty())
+                .map(String::as_str)
+        };
         let mut parts: Vec<String> = Vec::new();
         let mut k = 0;
         while k < toks.len() {
             let t = &toks[k];
             if t == "#" {
-                if let Some((off, name)) = toks[k + 1..].iter().enumerate().find(|(_, t)| !t.trim().is_empty()) {
+                if let Some((off, name)) = toks[k + 1..]
+                    .iter()
+                    .enumerate()
+                    .find(|(_, t)| !t.trim().is_empty())
+                {
                     if let Some(pi) = params.iter().position(|p| p == name) {
-                        parts.push(format!("\"{}\"", args[pi].replace('\\', "\\\\").replace('"', "\\\"")));
+                        parts.push(format!(
+                            "\"{}\"",
+                            args[pi].replace('\\', "\\\\").replace('"', "\\\"")
+                        ));
                         k += off + 2;
                         continue;
                     }
@@ -505,7 +657,11 @@ impl<'c> Pp<'c> {
             }
             if let Some(pi) = params.iter().position(|p| p == t) {
                 let raw = prev_nonws(k) == Some("##") || next_nonws(k) == Some("##");
-                parts.push(if raw { args[pi].clone() } else { self.expand(&args[pi], hide)? });
+                parts.push(if raw {
+                    args[pi].clone()
+                } else {
+                    self.expand(&args[pi], hide)?
+                });
             } else {
                 parts.push(t.clone());
             }
@@ -531,7 +687,6 @@ impl<'c> Pp<'c> {
         Ok(out)
     }
 }
-
 
 /// Split a line at the first `/include/ "file"` outside a string: (before, file, after).
 fn split_include(line: &str) -> Option<(String, String, String)> {
@@ -628,7 +783,11 @@ fn split_args(s: &str, start: usize) -> Option<(Vec<String>, usize)> {
 /// C integer-expression evaluator (u64, wrapping) for `#if` and DTS cell expressions.
 /// `ident` resolves bare identifiers (None = error).
 pub fn eval_expr(s: &str, ident: &dyn Fn(&str) -> Option<u64>) -> Result<u64, String> {
-    let mut p = Ex { b: s.as_bytes(), i: 0, ident };
+    let mut p = Ex {
+        b: s.as_bytes(),
+        i: 0,
+        ident,
+    };
     let v = p.ternary()?;
     p.ws();
     if p.i < p.b.len() {
@@ -648,7 +807,11 @@ pub fn parse_int(b: &[u8]) -> Option<(u64, usize)> {
     let mut i = 0;
     let (radix, st) = if b.len() > 1 && b[0] == b'0' && (b[1] == b'x' || b[1] == b'X') {
         (16, 2)
-    } else if b.len() > 1 && b[0] == b'0' && (b[1] == b'b' || b[1] == b'B') && b.get(2).is_some_and(|c| *c == b'0' || *c == b'1') {
+    } else if b.len() > 1
+        && b[0] == b'0'
+        && (b[1] == b'b' || b[1] == b'B')
+        && b.get(2).is_some_and(|c| *c == b'0' || *c == b'1')
+    {
         (2, 2)
     } else if b.first() == Some(&b'0') {
         (8, 0)
@@ -698,12 +861,20 @@ pub fn unescape_one(b: &[u8]) -> Option<(u8, usize)> {
         b'v' => (11, 2),
         b'f' => (12, 2),
         b'x' => {
-            let n = b[2..].iter().take(2).take_while(|c| c.is_ascii_hexdigit()).count();
+            let n = b[2..]
+                .iter()
+                .take(2)
+                .take_while(|c| c.is_ascii_hexdigit())
+                .count();
             let v = u8::from_str_radix(std::str::from_utf8(&b[2..2 + n]).ok()?, 16).ok()?;
             (v, 2 + n)
         }
         b'0'..=b'7' => {
-            let n = b[1..].iter().take(3).take_while(|c| (b'0'..=b'7').contains(c)).count();
+            let n = b[1..]
+                .iter()
+                .take(3)
+                .take_while(|c| (b'0'..=b'7').contains(c))
+                .count();
             let v = u32::from_str_radix(std::str::from_utf8(&b[1..1 + n]).ok()?, 8).ok()?;
             (v as u8, 1 + n)
         }

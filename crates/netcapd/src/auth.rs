@@ -19,7 +19,9 @@ pub enum AuthError {
 impl fmt::Display for AuthError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotImplemented(what) => write!(f, "peer check not implemented on this OS: {what}"),
+            Self::NotImplemented(what) => {
+                write!(f, "peer check not implemented on this OS: {what}")
+            }
             Self::Denied(why) => write!(f, "peer refused: {why}"),
         }
     }
@@ -49,7 +51,9 @@ impl PeerCheck for UidCheck {
 
     fn check(&self, _conn: &Self::Conn) -> Result<(), AuthError> {
         let _ = self.allow_uid;
-        Err(AuthError::NotImplemented("unix socket peer credentials (LOCAL_PEERCRED / SO_PEERCRED)"))
+        Err(AuthError::NotImplemented(
+            "unix socket peer credentials (LOCAL_PEERCRED / SO_PEERCRED)",
+        ))
     }
 }
 
@@ -63,7 +67,9 @@ impl PeerCheck for SidCheck {
     type Conn = std::fs::File;
 
     fn check(&self, _conn: &Self::Conn) -> Result<(), AuthError> {
-        Err(AuthError::NotImplemented("named pipe client SID (GetNamedPipeClientProcessId)"))
+        Err(AuthError::NotImplemented(
+            "named pipe client SID (GetNamedPipeClientProcessId)",
+        ))
     }
 }
 
@@ -74,8 +80,15 @@ mod tests {
     #[test]
     fn unimplemented_check_refuses() {
         let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
-        let e = UidCheck { allow_uid: Some(501) }.check(&a).unwrap_err();
+        let e = UidCheck {
+            allow_uid: Some(501),
+        }
+        .check(&a)
+        .unwrap_err();
         assert!(matches!(e, AuthError::NotImplemented(_)));
-        assert!(e.to_string().starts_with("peer check not implemented on this OS"));
+        assert!(
+            e.to_string()
+                .starts_with("peer check not implemented on this OS")
+        );
     }
 }

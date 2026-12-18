@@ -165,10 +165,7 @@ pub fn parse_rgb(input: &str) -> Option<[u8; 3]> {
                 l_raw.parse::<f32>().ok()?
             };
             let c = parts[1].parse::<f32>().ok()?;
-            let h = parts[2]
-                .trim_end_matches("deg")
-                .parse::<f32>()
-                .ok()?;
+            let h = parts[2].trim_end_matches("deg").parse::<f32>().ok()?;
             return Some(oklch_to_hex(l, c, h, None).1);
         }
     }

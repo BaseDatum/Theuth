@@ -4,9 +4,14 @@ use crate::analysis::{category, flow_key, proto_name, Analysis, Flow, FlowKey, C
 use crate::anon::{truncate_len, Anon};
 use crate::capture::{read_capture, CapWriter, Frame, Kind, Meta, WriteOpts};
 use crate::charts::{self, SeqPkt, SEQ_COLORS};
-use crate::decode::{self, app_info, decode, flag_string, mac_str, App, Decoded, L4, ACK, FIN, RST, SYN};
+use crate::decode::{
+    self, app_info, decode, flag_string, mac_str, App, Decoded, ACK, FIN, L4, RST, SYN,
+};
 use crate::filter::{self, Expr, PktView};
-use crate::util::{arg_bool, arg_str, arg_usize, file_stem, human_bytes, iso_time, rows_result, width, write_svg_png};
+use crate::util::{
+    arg_bool, arg_str, arg_usize, file_stem, human_bytes, iso_time, rows_result, width,
+    write_svg_png,
+};
 use formats::{Ctx, FmtError, OpResult, Output};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -27,7 +32,14 @@ fn scan(
     read_capture(path, Some(ctx), |meta, fr| {
         let first_ts = *first.get_or_insert(fr.ts);
         let d = decode(fr.linktype, fr.data, fr.orig_len);
-        let v = PktView { ts: fr.ts, first_ts, orig_len: fr.orig_len, iface: fr.iface, data: fr.data, d: &d };
+        let v = PktView {
+            ts: fr.ts,
+            first_ts,
+            orig_len: fr.orig_len,
+            iface: fr.iface,
+            data: fr.data,
+            d: &d,
+        };
         if f.is_always() || f.eval(&v) {
             each(meta, fr, &d, first_ts)
         } else {
@@ -46,7 +58,11 @@ pub fn analyze(ctx: &Ctx, path: &Path, f: &Expr) -> Result<(Meta, Analysis), Fmt
 }
 
 fn filter_note(f: &Expr) -> Value {
-    if f.is_always() { Value::Null } else { json!(f.describe()) }
+    if f.is_always() {
+        Value::Null
+    } else {
+        json!(f.describe())
+    }
 }
 
 // ---------------------------------------------------------------- inspect
@@ -65,8 +81,11 @@ pub fn inspect(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtErro
         if !f.is_always() {
             o.insert("filter".into(), filter_note(&f));
         }
-        let per_iface: Vec<Value> =
-            a.iface_pkts.iter().map(|(i, (p, b))| json!({"iface": i, "packets": p, "bytes": b})).collect();
+        let per_iface: Vec<Value> = a
+            .iface_pkts
+            .iter()
+            .map(|(i, (p, b))| json!({"iface": i, "packets": p, "bytes": b}))
+            .collect();
         if meta.interfaces.len() > 1 {
             o.insert("packets_per_interface".into(), Value::Array(per_iface));
         }
@@ -75,23 +94,35 @@ pub fn inspect(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtErro
     if let Some(dn) = summary.get("dns_names_total").and_then(Value::as_u64) {
         truncated |= dn > 50;
     }
-    Ok(OpResult { summary, outputs: vec![], truncated })
+    Ok(OpResult {
+        summary,
+        outputs: vec![],
+        truncated,
+    })
 }
 
 // ---------------------------------------------------------------- query
 
-const PACKET_HEADERS: [&str; 13] =
-    ["no", "time", "rel_s", "iface", "len", "caplen", "src", "dst", "proto", "sport", "dport", "flags", "info"];
+const PACKET_HEADERS: [&str; 13] = [
+    "no", "time", "rel_s", "iface", "len", "caplen", "src", "dst", "proto", "sport", "dport",
+    "flags", "info",
+];
 
 fn opt<T: ToString>(v: Option<T>) -> String {
     v.map(|x| x.to_string()).unwrap_or_default()
 }
 
 fn src_str(d: &Decoded) -> String {
-    d.src.map(|a| a.to_string()).or_else(|| d.src_mac.map(|m| mac_str(&m))).unwrap_or_default()
+    d.src
+        .map(|a| a.to_string())
+        .or_else(|| d.src_mac.map(|m| mac_str(&m)))
+        .unwrap_or_default()
 }
 fn dst_str(d: &Decoded) -> String {
-    d.dst.map(|a| a.to_string()).or_else(|| d.dst_mac.map(|m| mac_str(&m))).unwrap_or_default()
+    d.dst
+        .map(|a| a.to_string())
+        .or_else(|| d.dst_mac.map(|m| mac_str(&m)))
+        .unwrap_or_default()
 }
 
 fn packet_row(fr: &Frame, d: &Decoded, origin: Duration) -> Vec<String> {
@@ -113,7 +144,13 @@ fn packet_row(fr: &Frame, d: &Decoded, origin: Duration) -> Vec<String> {
 }
 
 /// A packet field by name, for `stats` grouping.
-fn field(name: &str, fr: &Frame, d: &Decoded, origin: Duration, interval: f64) -> Result<String, FmtError> {
+fn field(
+    name: &str,
+    fr: &Frame,
+    d: &Decoded,
+    origin: Duration,
+    interval: f64,
+) -> Result<String, FmtError> {
     Ok(match name {
         "src" => src_str(d),
         "dst" => dst_str(d),
@@ -128,13 +165,18 @@ fn field(name: &str, fr: &Frame, d: &Decoded, origin: Duration, interval: f64) -
         "transport" => d.transport().to_string(),
         "stack" => d.stack.join("/"),
         "category" => CATS[category(d)].to_string(),
-        "app" => d.app.as_ref().map(|a| match a {
-            App::Dns(_) => "dns",
-            App::Http(_) => "http",
-            App::Tls(_) => "tls",
-            App::Dhcp(_) => "dhcp",
-            App::Modbus(_) => "modbus",
-        }).unwrap_or("").to_string(),
+        "app" => d
+            .app
+            .as_ref()
+            .map(|a| match a {
+                App::Dns(_) => "dns",
+                App::Http(_) => "http",
+                App::Tls(_) => "tls",
+                App::Dhcp(_) => "dhcp",
+                App::Modbus(_) => "modbus",
+            })
+            .unwrap_or("")
+            .to_string(),
         "sport" => opt(d.sport()),
         "dport" => opt(d.dport()),
         "port" | "service_port" => match (d.sport(), d.dport()) {
@@ -178,7 +220,9 @@ fn field(name: &str, fr: &Frame, d: &Decoded, origin: Duration, interval: f64) -
             _ => String::new(),
         },
         "modbus_function" => match &d.app {
-            Some(App::Modbus(m)) => format!("{} {}", m.function, decode::modbus_fc_name(m.function)),
+            Some(App::Modbus(m)) => {
+                format!("{} {}", m.function, decode::modbus_fc_name(m.function))
+            }
             _ => String::new(),
         },
         f => {
@@ -191,12 +235,43 @@ fn field(name: &str, fr: &Frame, d: &Decoded, origin: Duration, interval: f64) -
 }
 
 pub const STATS_FIELDS: [&str; 24] = [
-    "src", "dst", "host_pair", "proto", "transport", "stack", "category", "app", "sport", "dport", "port", "src_mac",
-    "dst_mac", "vlan", "iface", "flags", "ttl", "len", "len_bucket", "time_bucket", "dns_name", "sni", "http_host",
+    "src",
+    "dst",
+    "host_pair",
+    "proto",
+    "transport",
+    "stack",
+    "category",
+    "app",
+    "sport",
+    "dport",
+    "port",
+    "src_mac",
+    "dst_mac",
+    "vlan",
+    "iface",
+    "flags",
+    "ttl",
+    "len",
+    "len_bucket",
+    "time_bucket",
+    "dns_name",
+    "sni",
+    "http_host",
     "modbus_function",
 ];
 
-pub const QUERY_MODES: [&str; 9] = ["packets", "flows", "dns", "http", "tls", "dhcp", "modbus", "stats", "conversations"];
+pub const QUERY_MODES: [&str; 9] = [
+    "packets",
+    "flows",
+    "dns",
+    "http",
+    "tls",
+    "dhcp",
+    "modbus",
+    "stats",
+    "conversations",
+];
 
 /// stats mode: (packets, bytes, first, last) per group.
 type GroupStat = (u64, u64, Option<Duration>, Duration);
@@ -232,21 +307,38 @@ pub fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
                 let d = decode(fr.linktype, fr.data, fr.orig_len);
                 a.add(fr, &d);
                 if let Some(k) = flow_key(&d) {
-                    let v = PktView { ts: fr.ts, first_ts, orig_len: fr.orig_len, iface: fr.iface, data: fr.data, d: &d };
+                    let v = PktView {
+                        ts: fr.ts,
+                        first_ts,
+                        orig_len: fr.orig_len,
+                        iface: fr.iface,
+                        data: fr.data,
+                        d: &d,
+                    };
                     if f.is_always() || f.eval(&v) {
                         hit.insert(k);
                     }
                 }
                 Ok(true)
             })?;
-            let mut flows: Vec<(&FlowKey, &Flow)> = a.flows.iter().filter(|(k, _)| hit.contains(*k)).collect();
+            let mut flows: Vec<(&FlowKey, &Flow)> =
+                a.flows.iter().filter(|(k, _)| hit.contains(*k)).collect();
             match arg_str(args, "sort").unwrap_or("bytes") {
-                "packets" => flows.sort_by(|x, y| (y.1.pkts[0] + y.1.pkts[1]).cmp(&(x.1.pkts[0] + x.1.pkts[1]))),
+                "packets" => flows
+                    .sort_by(|x, y| (y.1.pkts[0] + y.1.pkts[1]).cmp(&(x.1.pkts[0] + x.1.pkts[1]))),
                 "start" | "id" => flows.sort_by_key(|x| x.1.id),
                 "duration" => flows.sort_by(|x, y| y.1.duration().total_cmp(&x.1.duration())),
                 "retransmissions" => flows.sort_by_key(|x| std::cmp::Reverse(x.1.retrans)),
-                "bytes" => flows.sort_by(|x, y| y.1.total_bytes().cmp(&x.1.total_bytes()).then(x.1.id.cmp(&y.1.id))),
-                s => return Err(FmtError::Args(format!("unknown sort `{s}` (bytes, packets, start, duration, retransmissions)"))),
+                "bytes" => flows.sort_by(|x, y| {
+                    y.1.total_bytes()
+                        .cmp(&x.1.total_bytes())
+                        .then(x.1.id.cmp(&y.1.id))
+                }),
+                s => {
+                    return Err(FmtError::Args(format!(
+                        "unknown sort `{s}` (bytes, packets, start, duration, retransmissions)"
+                    )))
+                }
             }
             let origin = a.origin();
             let rows = flows.iter().map(|(_, fl)| fl.row(origin)).collect();
@@ -269,11 +361,29 @@ pub fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
                         (c.bytes_ab + c.bytes_ba).to_string(),
                         c.bytes_ab.to_string(),
                         c.bytes_ba.to_string(),
-                        format!("{:.6}", c.first.map(|t| c.last.saturating_sub(t).as_secs_f64()).unwrap_or(0.0)),
+                        format!(
+                            "{:.6}",
+                            c.first
+                                .map(|t| c.last.saturating_sub(t).as_secs_f64())
+                                .unwrap_or(0.0)
+                        ),
                     ]
                 })
                 .collect();
-            (vec!["a", "a_name", "b", "b_name", "packets", "bytes", "bytes_a_to_b", "bytes_b_to_a", "duration_s"], rows)
+            (
+                vec![
+                    "a",
+                    "a_name",
+                    "b",
+                    "b_name",
+                    "packets",
+                    "bytes",
+                    "bytes_a_to_b",
+                    "bytes_b_to_a",
+                    "duration_s",
+                ],
+                rows,
+            )
         }
         "dns" | "http" | "tls" | "dhcp" | "modbus" => {
             let mut rows = Vec::new();
@@ -288,20 +398,44 @@ pub fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
                 };
                 let row = match (&d.app, mode) {
                     (Some(App::Dns(x)), "dns") => {
-                        let (qn, qt) = x.questions.first().map(|(n, t)| (n.clone(), decode::rr_type(*t))).unwrap_or_default();
-                        let ans: Vec<String> = x.answers.iter().map(|(n, t, v)| format!("{n} {} {v}", decode::rr_type(*t))).collect();
+                        let (qn, qt) = x
+                            .questions
+                            .first()
+                            .map(|(n, t)| (n.clone(), decode::rr_type(*t)))
+                            .unwrap_or_default();
+                        let ans: Vec<String> = x
+                            .answers
+                            .iter()
+                            .map(|(n, t, v)| format!("{n} {} {v}", decode::rr_type(*t)))
+                            .collect();
                         Some(vec![
-                            fr.index.to_string(), rel, s, t,
+                            fr.index.to_string(),
+                            rel,
+                            s,
+                            t,
                             format!("0x{:04x}", x.id),
                             if x.response { "response" } else { "query" }.into(),
-                            qn, qt,
-                            if x.response { decode::rcode_name(x.rcode).into() } else { String::new() },
+                            qn,
+                            qt,
+                            if x.response {
+                                decode::rcode_name(x.rcode).into()
+                            } else {
+                                String::new()
+                            },
                             ans.join("; "),
                         ])
                     }
                     (Some(App::Http(h)), "http") => Some(vec![
-                        fr.index.to_string(), rel, ep(s, d.sport()), ep(t, d.dport()),
-                        if h.method.is_some() { "request" } else { "response" }.into(),
+                        fr.index.to_string(),
+                        rel,
+                        ep(s, d.sport()),
+                        ep(t, d.dport()),
+                        if h.method.is_some() {
+                            "request"
+                        } else {
+                            "response"
+                        }
+                        .into(),
                         h.method.clone().unwrap_or_default(),
                         h.uri.clone().unwrap_or_default(),
                         h.host.clone().unwrap_or_default(),
@@ -309,28 +443,54 @@ pub fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
                         h.user_agent.clone().unwrap_or_default(),
                         h.content_type.clone().unwrap_or_default(),
                     ]),
-                    (Some(App::Tls(x)), "tls") if all_tls || !matches!(x.kind, "application_data" | "change_cipher_spec") => Some(vec![
-                        fr.index.to_string(), rel, ep(s, d.sport()), ep(t, d.dport()),
-                        x.kind.into(),
-                        x.sni.clone().unwrap_or_default(),
-                        x.alpn.join(","),
-                        x.version.clone().unwrap_or_default(),
-                        x.record_version.clone(),
-                        if x.cipher_suites > 0 { x.cipher_suites.to_string() } else { String::new() },
-                    ]),
+                    (Some(App::Tls(x)), "tls")
+                        if all_tls
+                            || !matches!(x.kind, "application_data" | "change_cipher_spec") =>
+                    {
+                        Some(vec![
+                            fr.index.to_string(),
+                            rel,
+                            ep(s, d.sport()),
+                            ep(t, d.dport()),
+                            x.kind.into(),
+                            x.sni.clone().unwrap_or_default(),
+                            x.alpn.join(","),
+                            x.version.clone().unwrap_or_default(),
+                            x.record_version.clone(),
+                            if x.cipher_suites > 0 {
+                                x.cipher_suites.to_string()
+                            } else {
+                                String::new()
+                            },
+                        ])
+                    }
                     (Some(App::Dhcp(x)), "dhcp") => Some(vec![
-                        fr.index.to_string(), rel, s, t,
+                        fr.index.to_string(),
+                        rel,
+                        s,
+                        t,
                         decode::dhcp_type(x.msg_type).into(),
                         format!("0x{:08x}", x.xid),
                         mac_str(&x.client_mac),
-                        if x.ciaddr.is_unspecified() { String::new() } else { x.ciaddr.to_string() },
-                        if x.yiaddr.is_unspecified() { String::new() } else { x.yiaddr.to_string() },
+                        if x.ciaddr.is_unspecified() {
+                            String::new()
+                        } else {
+                            x.ciaddr.to_string()
+                        },
+                        if x.yiaddr.is_unspecified() {
+                            String::new()
+                        } else {
+                            x.yiaddr.to_string()
+                        },
                         opt(x.requested_ip),
                         opt(x.server_id),
                         x.hostname.clone().unwrap_or_default(),
                     ]),
                     (Some(App::Modbus(m)), "modbus") => Some(vec![
-                        fr.index.to_string(), rel, ep(s, d.sport()), ep(t, d.dport()),
+                        fr.index.to_string(),
+                        rel,
+                        ep(s, d.sport()),
+                        ep(t, d.dport()),
                         if m.response { "response" } else { "query" }.into(),
                         m.transaction.to_string(),
                         m.unit.to_string(),
@@ -348,25 +508,90 @@ pub fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
                 Ok(true)
             })?;
             let headers: Vec<&str> = match mode {
-                "dns" => vec!["no", "rel_s", "src", "dst", "id", "kind", "qname", "qtype", "rcode", "answers"],
-                "http" => vec!["no", "rel_s", "client", "server", "kind", "method", "uri", "host", "status", "user_agent", "content_type"],
-                "tls" => vec!["no", "rel_s", "src", "dst", "kind", "sni", "alpn", "version", "record_version", "cipher_suites"],
-                "dhcp" => vec!["no", "rel_s", "src", "dst", "type", "xid", "client_mac", "ciaddr", "yiaddr", "requested_ip", "server_id", "hostname"],
-                _ => vec!["no", "rel_s", "src", "dst", "kind", "transaction", "unit", "function", "function_name", "exception"],
+                "dns" => vec![
+                    "no", "rel_s", "src", "dst", "id", "kind", "qname", "qtype", "rcode", "answers",
+                ],
+                "http" => vec![
+                    "no",
+                    "rel_s",
+                    "client",
+                    "server",
+                    "kind",
+                    "method",
+                    "uri",
+                    "host",
+                    "status",
+                    "user_agent",
+                    "content_type",
+                ],
+                "tls" => vec![
+                    "no",
+                    "rel_s",
+                    "src",
+                    "dst",
+                    "kind",
+                    "sni",
+                    "alpn",
+                    "version",
+                    "record_version",
+                    "cipher_suites",
+                ],
+                "dhcp" => vec![
+                    "no",
+                    "rel_s",
+                    "src",
+                    "dst",
+                    "type",
+                    "xid",
+                    "client_mac",
+                    "ciaddr",
+                    "yiaddr",
+                    "requested_ip",
+                    "server_id",
+                    "hostname",
+                ],
+                _ => vec![
+                    "no",
+                    "rel_s",
+                    "src",
+                    "dst",
+                    "kind",
+                    "transaction",
+                    "unit",
+                    "function",
+                    "function_name",
+                    "exception",
+                ],
             };
             (headers, rows)
         }
         "stats" => {
             let group: Vec<String> = match args.get("group_by") {
-                Some(Value::String(s)) => s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
-                Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                Some(Value::String(s)) => s
+                    .split(',')
+                    .map(|x| x.trim().to_string())
+                    .filter(|x| !x.is_empty())
+                    .collect(),
+                Some(Value::Array(a)) => a
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect(),
                 None | Some(Value::Null) => vec!["proto".into()],
-                _ => return Err(FmtError::Args("`group_by` must be a field name or a list".into())),
+                _ => {
+                    return Err(FmtError::Args(
+                        "`group_by` must be a field name or a list".into(),
+                    ))
+                }
             };
             if group.is_empty() {
                 return Err(FmtError::Args("`group_by` is empty".into()));
             }
-            let interval = args.get("interval").and_then(Value::as_f64).unwrap_or(1.0).max(1e-6);
+            let interval = args
+                .get("interval")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0)
+                .max(1e-6);
             let mut groups: BTreeMap<Vec<String>, GroupStat> = BTreeMap::new();
             let mut err = None;
             scan(ctx, path, &f, |_, fr, d, origin| {
@@ -396,8 +621,18 @@ pub fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
                 v.sort_by(|a, b| b.1 .1.cmp(&a.1 .1).then(a.0.cmp(&b.0)));
             } else {
                 v.sort_by(|a, b| {
-                    let ta = a.0.iter().zip(&group).find(|(_, g)| g.starts_with("time")).and_then(|(x, _)| x.parse::<f64>().ok()).unwrap_or(0.0);
-                    let tb = b.0.iter().zip(&group).find(|(_, g)| g.starts_with("time")).and_then(|(x, _)| x.parse::<f64>().ok()).unwrap_or(0.0);
+                    let ta =
+                        a.0.iter()
+                            .zip(&group)
+                            .find(|(_, g)| g.starts_with("time"))
+                            .and_then(|(x, _)| x.parse::<f64>().ok())
+                            .unwrap_or(0.0);
+                    let tb =
+                        b.0.iter()
+                            .zip(&group)
+                            .find(|(_, g)| g.starts_with("time"))
+                            .and_then(|(x, _)| x.parse::<f64>().ok())
+                            .unwrap_or(0.0);
                     ta.total_cmp(&tb).then(a.0.cmp(&b.0))
                 });
             }
@@ -408,11 +643,20 @@ pub fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
                     k.push(p.to_string());
                     k.push(b.to_string());
                     k.push(format!("{:.1}", b as f64 * 100.0 / total as f64));
-                    k.push(format!("{:.6}", first.map(|f| last.saturating_sub(f).as_secs_f64()).unwrap_or(0.0)));
+                    k.push(format!(
+                        "{:.6}",
+                        first
+                            .map(|f| last.saturating_sub(f).as_secs_f64())
+                            .unwrap_or(0.0)
+                    ));
                     k
                 })
                 .collect();
-            let headers: Vec<&str> = group.iter().map(|s| s.as_str()).chain(["packets", "bytes", "pct_bytes", "span_s"]).collect();
+            let headers: Vec<&str> = group
+                .iter()
+                .map(|s| s.as_str())
+                .chain(["packets", "bytes", "pct_bytes", "span_s"])
+                .collect();
             let (rows_json, outputs, truncated) = rows_result(ctx, &stem, &headers, rows, false)?;
             let n = rows_json.as_array().map(Vec::len).unwrap_or(0);
             return Ok(OpResult {
@@ -421,18 +665,34 @@ pub fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
                 truncated,
             });
         }
-        m => return Err(FmtError::Args(format!("unknown mode `{m}`; use one of {}", QUERY_MODES.join(", ")))),
+        m => {
+            return Err(FmtError::Args(format!(
+                "unknown mode `{m}`; use one of {}",
+                QUERY_MODES.join(", ")
+            )))
+        }
     };
     let total = rows.len();
     let (rows_json, outputs, truncated) = rows_result(ctx, &stem, &headers, rows, false)?;
-    let mut summary = json!({"mode": mode, "filter": filter_note(&f), "rows_total": total, "rows": rows_json});
+    let mut summary =
+        json!({"mode": mode, "filter": filter_note(&f), "rows_total": total, "rows": rows_json});
     if let Some(o) = summary.as_object_mut() {
         o.extend(extra);
         if truncated {
-            o.insert("note".into(), json!(format!("showing {} of {total} rows; every row is in the CSV output", ctx.max_rows)));
+            o.insert(
+                "note".into(),
+                json!(format!(
+                    "showing {} of {total} rows; every row is in the CSV output",
+                    ctx.max_rows
+                )),
+            );
         }
     }
-    Ok(OpResult { summary, outputs, truncated })
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated,
+    })
 }
 
 // ---------------------------------------------------------------- render
@@ -445,11 +705,22 @@ fn find_flow(a: &Analysis, spec: &Value) -> Result<Flow, FmtError> {
         _ => None,
     };
     if let Some(id) = id {
-        return a.flows.values().find(|f| f.id == id).cloned().ok_or_else(|| {
-            FmtError::Args(format!("no flow with id {id}; the capture has {} flows (ids 1..={})", a.flows.len(), a.flows.len()))
-        });
+        return a
+            .flows
+            .values()
+            .find(|f| f.id == id)
+            .cloned()
+            .ok_or_else(|| {
+                FmtError::Args(format!(
+                    "no flow with id {id}; the capture has {} flows (ids 1..={})",
+                    a.flows.len(),
+                    a.flows.len()
+                ))
+            });
     }
-    let s = spec.as_str().ok_or_else(|| FmtError::Args("`flow` must be a flow id or a flow string".into()))?;
+    let s = spec
+        .as_str()
+        .ok_or_else(|| FmtError::Args("`flow` must be a flow id or a flow string".into()))?;
     let norm = |x: &str| x.to_ascii_lowercase().replace(['<', '>', '-', ' '], "");
     let want = norm(s);
     a.flows
@@ -465,9 +736,20 @@ fn find_flow(a: &Analysis, spec: &Value) -> Result<Flow, FmtError> {
         .ok_or_else(|| FmtError::Args(format!("no flow matches `{s}`; use an id or \"tcp 10.0.0.1:1234 > 10.0.0.2:80\" from query mode=flows")))
 }
 
-fn flow_chart(ctx: &Ctx, path: &Path, a: &Analysis, spec: &Value, max_packets: usize, w: u32) -> Result<(Value, Vec<Output>), FmtError> {
+fn flow_chart(
+    ctx: &Ctx,
+    path: &Path,
+    a: &Analysis,
+    spec: &Value,
+    max_packets: usize,
+    w: u32,
+) -> Result<(Value, Vec<Output>), FmtError> {
     let fl = find_flow(a, spec)?;
-    let key = FlowKey { proto: fl.proto, a: fl.client.min(fl.server), b: fl.client.max(fl.server) };
+    let key = FlowKey {
+        proto: fl.proto,
+        a: fl.client.min(fl.server),
+        b: fl.client.max(fl.server),
+    };
     let mut isn: [Option<u32>; 2] = [None, None];
     // highest sequence end seen per direction, to flag retransmitted segments
     let mut seq_end: [Option<u32>; 2] = [None, None];
@@ -485,11 +767,23 @@ fn flow_chart(ctx: &Ctx, path: &Path, a: &Analysis, spec: &Value, max_packets: u
         let from_client = d.src == Some(fl.client.0) && d.sport() == Some(fl.client.1);
         let dir = usize::from(!from_client);
         let (label, color) = match d.l4 {
-            L4::Tcp { seq, ack, flags, win, .. } => {
+            L4::Tcp {
+                seq,
+                ack,
+                flags,
+                win,
+                ..
+            } => {
                 let base = *isn[dir].get_or_insert(seq);
                 let rseq = seq.wrapping_sub(base);
                 let other = isn[1 - dir];
-                let rack = if flags & ACK != 0 { other.map(|b| ack.wrapping_sub(b).to_string()).unwrap_or_else(|| ack.to_string()) } else { String::new() };
+                let rack = if flags & ACK != 0 {
+                    other
+                        .map(|b| ack.wrapping_sub(b).to_string())
+                        .unwrap_or_else(|| ack.to_string())
+                } else {
+                    String::new()
+                };
                 let mut l = format!("[{}] seq={rseq}", flag_string(flags));
                 if !rack.is_empty() {
                     l.push_str(&format!(" ack={rack}"));
@@ -498,7 +792,9 @@ fn flow_chart(ctx: &Ctx, path: &Path, a: &Analysis, spec: &Value, max_packets: u
                 if d.payload_len > 0 && flags & SYN == 0 {
                     let end = seq.wrapping_add(d.payload_len as u32);
                     match seq_end[dir] {
-                        Some(me) if (me.wrapping_sub(end) as i32) >= 0 => l.push_str(" · RETRANSMISSION"),
+                        Some(me) if (me.wrapping_sub(end) as i32) >= 0 => {
+                            l.push_str(" · RETRANSMISSION")
+                        }
                         _ => seq_end[dir] = Some(end),
                     }
                 }
@@ -521,54 +817,126 @@ fn flow_chart(ctx: &Ctx, path: &Path, a: &Analysis, spec: &Value, max_packets: u
                 if let Some(app) = &d.app {
                     l = format!("{l} · {}", app_info(app));
                 }
-                (l, if from_client { SEQ_COLORS[0] } else { SEQ_COLORS[1] })
+                (
+                    l,
+                    if from_client {
+                        SEQ_COLORS[0]
+                    } else {
+                        SEQ_COLORS[1]
+                    },
+                )
             }
         };
-        let label: String = if label.chars().count() > 110 { format!("{}…", label.chars().take(109).collect::<String>()) } else { label };
-        pkts.push(SeqPkt { rel: fr.ts.as_secs_f64() - origin.as_secs_f64(), from_client, label, color });
+        let label: String = if label.chars().count() > 110 {
+            format!("{}…", label.chars().take(109).collect::<String>())
+        } else {
+            label
+        };
+        pkts.push(SeqPkt {
+            rel: fr.ts.as_secs_f64() - origin.as_secs_f64(),
+            from_client,
+            label,
+            color,
+        });
         Ok(true)
     })?;
-    let title = format!("Flow {} · {}{}", fl.id, fl.key_string(), fl.detail.as_ref().map(|d| format!(" · {d}")).unwrap_or_default());
+    let title = format!(
+        "Flow {} · {}{}",
+        fl.id,
+        fl.key_string(),
+        fl.detail
+            .as_ref()
+            .map(|d| format!(" · {d}"))
+            .unwrap_or_default()
+    );
     let client = crate::analysis::endpoint(&fl.client.0, fl.client.1);
     let server = crate::analysis::endpoint(&fl.server.0, fl.server.1);
-    let svg = charts::flow_svg(&title, &client, &server, &pkts, total.saturating_sub(pkts.len()));
+    let svg = charts::flow_svg(
+        &title,
+        &client,
+        &server,
+        &pkts,
+        total.saturating_sub(pkts.len()),
+    );
     let outs = write_svg_png(ctx, &format!("flow-{}", fl.id), &svg, w, Some("flow"))?;
-    Ok((json!({"flow": fl.to_json(a.origin()), "packets_drawn": pkts.len(), "packets_in_flow": total}), outs))
+    Ok((
+        json!({"flow": fl.to_json(a.origin()), "packets_drawn": pkts.len(), "packets_in_flow": total}),
+        outs,
+    ))
 }
 
 pub fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let f = filter::from_args(args)?;
     let w = width(args)?;
-    let kind = arg_str(args, "kind").unwrap_or(if args.get("flow").is_some() { "flow" } else { "overview" });
+    let kind = arg_str(args, "kind").unwrap_or(if args.get("flow").is_some() {
+        "flow"
+    } else {
+        "overview"
+    });
     let top = arg_usize(args, "top", 20)?.clamp(1, 200);
     let (_, a) = analyze(ctx, path, &f)?;
     let stem = file_stem(path);
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("capture");
-    let suffix = if f.is_always() { String::new() } else { format!(" [{}]", f.describe()) };
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("capture");
+    let suffix = if f.is_always() {
+        String::new()
+    } else {
+        format!(" [{}]", f.describe())
+    };
     let mut outputs = Vec::new();
     let mut summary = json!({"kind": kind, "filter": filter_note(&f), "packets": a.packets, "bytes": a.bytes, "duration_s": a.span()});
     let kinds: Vec<&str> = match kind {
         "overview" => vec!["throughput", "protocols", "conversations"],
         "throughput" | "protocols" | "conversations" | "flow" => vec![kind],
-        k => return Err(FmtError::Args(format!("unknown kind `{k}` (overview, throughput, protocols, conversations, flow)"))),
+        k => {
+            return Err(FmtError::Args(format!(
+                "unknown kind `{k}` (overview, throughput, protocols, conversations, flow)"
+            )))
+        }
     };
     for k in kinds {
         match k {
             "throughput" => {
-                let span = a.max_ts.zip(a.first_ts).map(|(m, f)| m.saturating_sub(f).as_secs_f64()).unwrap_or(0.0);
+                let span = a
+                    .max_ts
+                    .zip(a.first_ts)
+                    .map(|(m, f)| m.saturating_sub(f).as_secs_f64())
+                    .unwrap_or(0.0);
                 let fr = charts::throughput_frame(span);
                 let svg = charts::throughput_svg(&a, &format!("Throughput · {name}{suffix}"), fr);
-                outputs.extend(write_svg_png(ctx, &format!("{stem}-throughput"), &svg, w, Some("throughput"))?);
+                outputs.extend(write_svg_png(
+                    ctx,
+                    &format!("{stem}-throughput"),
+                    &svg,
+                    w,
+                    Some("throughput"),
+                )?);
                 summary["throughput_bin_s"] = json!(fr.bin);
-                summary["peak_bit_rate"] = json!(crate::util::human_rate(charts::throughput_peak(&a, fr)));
+                summary["peak_bit_rate"] =
+                    json!(crate::util::human_rate(charts::throughput_peak(&a, fr)));
             }
             "protocols" => {
                 let svg = charts::protocols_svg(&a, &format!("Protocols · {name}{suffix}"));
-                outputs.extend(write_svg_png(ctx, &format!("{stem}-protocols"), &svg, w, Some("protocols"))?);
+                outputs.extend(write_svg_png(
+                    ctx,
+                    &format!("{stem}-protocols"),
+                    &svg,
+                    w,
+                    Some("protocols"),
+                )?);
             }
             "conversations" => {
-                let svg = charts::conversations_svg(&a, &format!("Conversations · {name}{suffix}"), top);
-                outputs.extend(write_svg_png(ctx, &format!("{stem}-conversations"), &svg, w, Some("conversations"))?);
+                let svg =
+                    charts::conversations_svg(&a, &format!("Conversations · {name}{suffix}"), top);
+                outputs.extend(write_svg_png(
+                    ctx,
+                    &format!("{stem}-conversations"),
+                    &svg,
+                    w,
+                    Some("conversations"),
+                )?);
                 summary["conversations"] = json!(a.convs.len());
             }
             _ => {
@@ -588,20 +956,34 @@ pub fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError
             }
         }
     }
-    Ok(OpResult { summary, outputs, truncated: false })
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated: false,
+    })
 }
 
 // ---------------------------------------------------------------- convert
 
 fn app_json(app: &App) -> Value {
     match app {
-        App::Dns(d) => json!({"dns": {"id": d.id, "response": d.response, "opcode": d.opcode, "rcode": decode::rcode_name(d.rcode),
+        App::Dns(d) => {
+            json!({"dns": {"id": d.id, "response": d.response, "opcode": d.opcode, "rcode": decode::rcode_name(d.rcode),
             "questions": d.questions.iter().map(|(n, t)| json!({"name": n, "type": decode::rr_type(*t)})).collect::<Vec<_>>(),
-            "answers": d.answers.iter().map(|(n, t, v)| json!({"name": n, "type": decode::rr_type(*t), "value": v})).collect::<Vec<_>>()}}),
-        App::Http(h) => json!({"http": {"method": h.method, "uri": h.uri, "status": h.status, "reason": h.reason, "version": h.version, "host": h.host, "user_agent": h.user_agent, "content_type": h.content_type}}),
-        App::Tls(t) => json!({"tls": {"kind": t.kind, "sni": t.sni, "alpn": t.alpn, "version": t.version, "record_version": t.record_version}}),
-        App::Dhcp(d) => json!({"dhcp": {"type": decode::dhcp_type(d.msg_type), "op": if d.op == 1 { "request" } else { "reply" }, "xid": d.xid, "client_mac": mac_str(&d.client_mac), "yiaddr": d.yiaddr.to_string(), "hostname": d.hostname, "server_id": d.server_id.map(|s| s.to_string())}}),
-        App::Modbus(m) => json!({"modbus": {"transaction": m.transaction, "unit": m.unit, "function": m.function, "function_name": decode::modbus_fc_name(m.function), "exception": m.exception, "response": m.response}}),
+            "answers": d.answers.iter().map(|(n, t, v)| json!({"name": n, "type": decode::rr_type(*t), "value": v})).collect::<Vec<_>>()}})
+        }
+        App::Http(h) => {
+            json!({"http": {"method": h.method, "uri": h.uri, "status": h.status, "reason": h.reason, "version": h.version, "host": h.host, "user_agent": h.user_agent, "content_type": h.content_type}})
+        }
+        App::Tls(t) => {
+            json!({"tls": {"kind": t.kind, "sni": t.sni, "alpn": t.alpn, "version": t.version, "record_version": t.record_version}})
+        }
+        App::Dhcp(d) => {
+            json!({"dhcp": {"type": decode::dhcp_type(d.msg_type), "op": if d.op == 1 { "request" } else { "reply" }, "xid": d.xid, "client_mac": mac_str(&d.client_mac), "yiaddr": d.yiaddr.to_string(), "hostname": d.hostname, "server_id": d.server_id.map(|s| s.to_string())}})
+        }
+        App::Modbus(m) => {
+            json!({"modbus": {"transaction": m.transaction, "unit": m.unit, "function": m.function, "function_name": decode::modbus_fc_name(m.function), "exception": m.exception, "response": m.response}})
+        }
     }
 }
 
@@ -632,8 +1014,18 @@ fn packet_json(fr: &Frame, d: &Decoded, origin: Duration) -> Value {
     if let Some(p) = d.dport() {
         m.insert("dport".into(), json!(p));
     }
-    if let L4::Tcp { seq, ack, flags, win, .. } = d.l4 {
-        m.insert("tcp".into(), json!({"seq": seq, "ack": ack, "flags": flag_string(flags), "win": win}));
+    if let L4::Tcp {
+        seq,
+        ack,
+        flags,
+        win,
+        ..
+    } = d.l4
+    {
+        m.insert(
+            "tcp".into(),
+            json!({"seq": seq, "ack": ack, "flags": flag_string(flags), "win": win}),
+        );
     }
     if d.payload_len > 0 {
         m.insert("payload_len".into(), json!(d.payload_len));
@@ -654,11 +1046,19 @@ fn packet_json(fr: &Frame, d: &Decoded, origin: Duration) -> Value {
 
 pub fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
     let f = filter::from_args(args)?;
-    let stem = format!("{}{}", file_stem(path), if f.is_always() { "" } else { ".filtered" });
+    let stem = format!(
+        "{}{}",
+        file_stem(path),
+        if f.is_always() { "" } else { ".filtered" }
+    );
     let what = arg_str(args, "what").unwrap_or("packets");
     match to {
         "pcap" | "pcapng" => {
-            let kind = if to == "pcap" { Kind::Pcap } else { Kind::PcapNg };
+            let kind = if to == "pcap" {
+                Kind::Pcap
+            } else {
+                Kind::PcapNg
+            };
             let out = ctx.out_path(&stem, to);
             let (written, skipped, meta) = write_filtered(ctx, path, &out, kind, &f, None, true)?;
             let mut summary = json!({"to": to, "packets_written": written, "filter": filter_note(&f), "source_packets": meta.packets, "output": out.display().to_string()});
@@ -666,7 +1066,11 @@ pub fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResul
                 summary["skipped_other_linktype"] = json!(skipped);
                 summary["note"] = json!("a pcap file holds one link type; packets from interfaces with another link type were skipped (convert to pcapng to keep them)");
             }
-            Ok(OpResult { summary, outputs: vec![Output::file(out)], truncated: false })
+            Ok(OpResult {
+                summary,
+                outputs: vec![Output::file(out)],
+                truncated: false,
+            })
         }
         "csv" | "jsonl" if what == "flows" => {
             let (_, a) = analyze(ctx, path, &f)?;
@@ -689,7 +1093,11 @@ pub fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResul
                 }
                 w.flush()?;
             }
-            Ok(OpResult { summary: json!({"to": to, "what": "flows", "flows": flows.len(), "filter": filter_note(&f), "output": out.display().to_string()}), outputs: vec![Output::file(out)], truncated: false })
+            Ok(OpResult {
+                summary: json!({"to": to, "what": "flows", "flows": flows.len(), "filter": filter_note(&f), "output": out.display().to_string()}),
+                outputs: vec![Output::file(out)],
+                truncated: false,
+            })
         }
         "csv" | "jsonl" if what == "packets" => {
             use std::io::Write;
@@ -697,9 +1105,11 @@ pub fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResul
             let mut n = 0u64;
             if to == "csv" {
                 let mut w = csv_writer(&out)?;
-                w.write_record(PACKET_HEADERS).map_err(|e| FmtError::Other(format!("csv: {e}")))?;
+                w.write_record(PACKET_HEADERS)
+                    .map_err(|e| FmtError::Other(format!("csv: {e}")))?;
                 scan(ctx, path, &f, |_, fr, d, origin| {
-                    w.write_record(packet_row(fr, d, origin)).map_err(|e| FmtError::Other(format!("csv: {e}")))?;
+                    w.write_record(packet_row(fr, d, origin))
+                        .map_err(|e| FmtError::Other(format!("csv: {e}")))?;
                     n += 1;
                     Ok(true)
                 })?;
@@ -713,10 +1123,18 @@ pub fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResul
                 })?;
                 w.flush()?;
             }
-            Ok(OpResult { summary: json!({"to": to, "what": "packets", "packets": n, "filter": filter_note(&f), "output": out.display().to_string()}), outputs: vec![Output::file(out)], truncated: false })
+            Ok(OpResult {
+                summary: json!({"to": to, "what": "packets", "packets": n, "filter": filter_note(&f), "output": out.display().to_string()}),
+                outputs: vec![Output::file(out)],
+                truncated: false,
+            })
         }
-        "csv" | "jsonl" => Err(FmtError::Args(format!("unknown `what` `{what}` (packets, flows)"))),
-        t => Err(FmtError::Unsupported(format!("convert to `{t}` (supported: csv, jsonl, pcap, pcapng)"))),
+        "csv" | "jsonl" => Err(FmtError::Args(format!(
+            "unknown `what` `{what}` (packets, flows)"
+        ))),
+        t => Err(FmtError::Unsupported(format!(
+            "convert to `{t}` (supported: csv, jsonl, pcap, pcapng)"
+        ))),
     }
 }
 
@@ -779,7 +1197,12 @@ fn write_filtered(
     let mut skipped = 0u64;
     let meta = scan(ctx, path, f, |meta, fr, d, _| {
         if w.is_none() {
-            w = Some(CapWriter::create(out, kind, meta, WriteOpts { keep_metadata })?);
+            w = Some(CapWriter::create(
+                out,
+                kind,
+                meta,
+                WriteOpts { keep_metadata },
+            )?);
         }
         let wr = w.as_mut().expect("created");
         let ok = match transform.as_mut() {
@@ -807,7 +1230,10 @@ fn write_filtered(
 // ---------------------------------------------------------------- diff
 
 fn set_diff<T: Ord + Clone>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> (Vec<T>, Vec<T>) {
-    (b.difference(a).cloned().collect(), a.difference(b).cloned().collect())
+    (
+        b.difference(a).cloned().collect(),
+        a.difference(b).cloned().collect(),
+    )
 }
 
 fn capped<T: Clone + Into<Value>>(v: &[T], n: usize) -> Value {
@@ -830,7 +1256,10 @@ pub fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, F
     let hb: BTreeSet<_> = b.hosts.keys().copied().collect();
     let (h_add, h_rem) = set_diff(&ha, &hb);
     fn host_bytes(x: &Analysis, ip: &std::net::IpAddr) -> u64 {
-        x.hosts.get(ip).map(|h| h.tx_bytes + h.rx_bytes).unwrap_or(0)
+        x.hosts
+            .get(ip)
+            .map(|h| h.tx_bytes + h.rx_bytes)
+            .unwrap_or(0)
     }
     let mut h_changed: Vec<(i64, Value)> = ha
         .intersection(&hb)
@@ -842,7 +1271,10 @@ pub fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, F
     h_changed.sort_by_key(|x| std::cmp::Reverse(x.0));
     truncated |= h_add.len() > n || h_rem.len() > n || h_changed.len() > n;
     let hb_sorted = |v: &[std::net::IpAddr], x: &Analysis| {
-        let mut v: Vec<Value> = v.iter().map(|ip| json!({"host": ip.to_string(), "bytes": host_bytes(x, ip)})).collect();
+        let mut v: Vec<Value> = v
+            .iter()
+            .map(|ip| json!({"host": ip.to_string(), "bytes": host_bytes(x, ip)}))
+            .collect();
         v.sort_by(|p, q| q["bytes"].as_u64().cmp(&p["bytes"].as_u64()));
         v
     };
@@ -935,14 +1367,35 @@ pub fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, F
     });
 
     // before/after throughput on one relative time axis and one y scale
-    let span_of = |x: &Analysis| x.max_ts.zip(x.first_ts).map(|(m, f)| m.saturating_sub(f).as_secs_f64()).unwrap_or(0.0);
+    let span_of = |x: &Analysis| {
+        x.max_ts
+            .zip(x.first_ts)
+            .map(|(m, f)| m.saturating_sub(f).as_secs_f64())
+            .unwrap_or(0.0)
+    };
     let mut fr = charts::throughput_frame(span_of(&a).max(span_of(&b)));
     fr.ymax = Some(charts::throughput_peak(&a, fr).max(charts::throughput_peak(&b, fr)));
     let na = pa.file_name().and_then(|x| x.to_str()).unwrap_or("before");
     let nb = pb.file_name().and_then(|x| x.to_str()).unwrap_or("after");
-    let mut outputs = write_svg_png(ctx, "diff-before-throughput", &charts::throughput_svg(&a, &format!("Before · {na}"), fr), w, Some("before"))?;
-    outputs.extend(write_svg_png(ctx, "diff-after-throughput", &charts::throughput_svg(&b, &format!("After · {nb}"), fr), w, Some("after"))?);
-    Ok(OpResult { summary, outputs, truncated })
+    let mut outputs = write_svg_png(
+        ctx,
+        "diff-before-throughput",
+        &charts::throughput_svg(&a, &format!("Before · {na}"), fr),
+        w,
+        Some("before"),
+    )?;
+    outputs.extend(write_svg_png(
+        ctx,
+        "diff-after-throughput",
+        &charts::throughput_svg(&b, &format!("After · {nb}"), fr),
+        w,
+        Some("after"),
+    )?);
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated,
+    })
 }
 
 // ---------------------------------------------------------------- edit
@@ -951,28 +1404,48 @@ pub fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> 
     let f = filter::from_args(args)?;
     let anonymize = arg_bool(args, "anonymize", false);
     let payload_bytes = match args.get("payload_bytes") {
-        Some(v) if !v.is_null() => Some(v.as_u64().ok_or_else(|| FmtError::Args("`payload_bytes` must be a non-negative integer".into()))? as usize),
-        _ => if anonymize { Some(0) } else { None },
+        Some(v) if !v.is_null() => Some(v.as_u64().ok_or_else(|| {
+            FmtError::Args("`payload_bytes` must be a non-negative integer".into())
+        })? as usize),
+        _ => {
+            if anonymize {
+                Some(0)
+            } else {
+                None
+            }
+        }
     };
     if !anonymize && payload_bytes.is_none() && f.is_always() {
         return Err(FmtError::Args("nothing to do: set `anonymize`, `payload_bytes`, or a filter / time_from / time_to to trim".into()));
     }
     let src_kind = {
         let head = formats::read_head(path)?;
-        crate::capture::sniff_kind(&head).ok_or_else(|| FmtError::Parse("not a pcap or pcapng capture".into()))?
+        crate::capture::sniff_kind(&head)
+            .ok_or_else(|| FmtError::Parse("not a pcap or pcapng capture".into()))?
     };
     let kind = match arg_str(args, "format") {
         None => src_kind,
         Some("pcap") => Kind::Pcap,
         Some("pcapng") => Kind::PcapNg,
-        Some(x) => return Err(FmtError::Args(format!("`format` must be pcap or pcapng, not `{x}`"))),
+        Some(x) => {
+            return Err(FmtError::Args(format!(
+                "`format` must be pcap or pcapng, not `{x}`"
+            )))
+        }
     };
     let mut target = formats::edit_target(path, args);
-    if args.get("out").is_none() && args.get("in_place").and_then(Value::as_bool) != Some(true) && kind != src_kind {
+    if args.get("out").is_none()
+        && args.get("in_place").and_then(Value::as_bool) != Some(true)
+        && kind != src_kind
+    {
         target.set_extension(kind.id());
     }
     let in_place = target == path;
-    let write_to = if in_place { path.with_extension(format!("{}.tmp-edit", kind.id())) } else { target.clone() };
+    let write_to = if in_place {
+        path.with_extension(format!("{}.tmp-edit", kind.id()))
+    } else {
+        target.clone()
+    };
 
     let mut anon = Anon::default();
     let mut payload_cut = 0u64;
@@ -992,7 +1465,15 @@ pub fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> 
     };
     let needs_transform = anonymize || payload_bytes.is_some();
     let res = if needs_transform {
-        write_filtered(ctx, path, &write_to, kind, &f, Some(&mut transform), !anonymize)
+        write_filtered(
+            ctx,
+            path,
+            &write_to,
+            kind,
+            &f,
+            Some(&mut transform),
+            !anonymize,
+        )
     } else {
         write_filtered(ctx, path, &write_to, kind, &f, None, true)
     };
@@ -1027,5 +1508,9 @@ pub fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> 
     if skipped > 0 {
         summary["skipped_other_linktype"] = json!(skipped);
     }
-    Ok(OpResult { summary, outputs: vec![Output::file(target)], truncated: false })
+    Ok(OpResult {
+        summary,
+        outputs: vec![Output::file(target)],
+        truncated: false,
+    })
 }

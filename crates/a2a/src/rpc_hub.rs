@@ -1,14 +1,14 @@
 use crate as a2a;
+use a2a::rpc_support::{A2A_FORWARD_MESSAGING_OFF, a2a};
 use agent::rpc_forward as forward;
+use agent::rpc_support::RpcServerExt;
 use agent::{Agents, ArchiveSession};
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
+use rpc_core::{ASK_FAILED, Server, UNAUTHORIZED, ask};
 use runtime::SessionId;
-use rpc_core::{ask, ASK_FAILED, UNAUTHORIZED, Server};
-use a2a::rpc_support::{A2A_FORWARD_MESSAGING_OFF, a2a};
-use agent::rpc_support::RpcServerExt;
 
 /// Hub RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "a2a", descriptors = rpc_descriptors, audience = "owner")]
@@ -36,7 +36,6 @@ pub trait A2aHubApi {
 
 #[async_trait]
 impl A2aHubApiServer for Server {
-
     async fn a2a_forward(
         &self,
         ext: &Extensions,

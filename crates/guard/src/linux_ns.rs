@@ -82,9 +82,7 @@ pub fn resolve_deny_and_carve_paths(policy: &GuardPolicy) -> (Vec<PathBuf>, Vec<
             };
             if let Ok(matches) = expand_glob_grant(&grant, home.as_deref()) {
                 for m in matches {
-                    if is_ssh_id_glob
-                        && m.extension().and_then(|e| e.to_str()) == Some("pub")
-                    {
+                    if is_ssh_id_glob && m.extension().and_then(|e| e.to_str()) == Some("pub") {
                         continue;
                     }
                     deny_set.insert(canonicalize_best_effort(&m));
@@ -115,13 +113,8 @@ pub fn resolve_deny_and_carve_paths(policy: &GuardPolicy) -> (Vec<PathBuf>, Vec<
     for grant in &policy.paths {
         if let Ok(matches) = expand_glob_grant(grant, home.as_deref()) {
             for m in matches {
-                if is_narrow_carve_back(
-                    &m,
-                    &denies,
-                    &deny_globs,
-                    &forbidden_roots,
-                    home.as_deref(),
-                ) {
+                if is_narrow_carve_back(&m, &denies, &deny_globs, &forbidden_roots, home.as_deref())
+                {
                     carve_set.insert(canonicalize_best_effort(&m));
                 }
             }
@@ -153,7 +146,11 @@ pub fn build_linux_mask_plan(policy: &GuardPolicy) -> LinuxMaskPlan {
     let dir_vec: Vec<PathBuf> = dirs.iter().cloned().collect();
     let dir_masks: Vec<PathBuf> = dir_vec
         .iter()
-        .filter(|d| !dir_vec.iter().any(|other| *other != **d && d.starts_with(other)))
+        .filter(|d| {
+            !dir_vec
+                .iter()
+                .any(|other| *other != **d && d.starts_with(other))
+        })
         .cloned()
         .collect();
     let file_masks: Vec<PathBuf> = files
@@ -624,13 +621,19 @@ mod tests {
         let canon_home = canonicalize_best_effort(&home);
         // Because ~/.aws/sso/cache is carved back, ~/.aws is expanded: credentials is file-masked,
         // while sso/cache is NOT masked.
-        assert!(plan.file_masks.contains(&canon_home.join(".aws/credentials")));
+        assert!(
+            plan.file_masks
+                .contains(&canon_home.join(".aws/credentials"))
+        );
         assert!(!plan.dir_masks.contains(&canon_home.join(".aws")));
         assert!(!plan.dir_masks.contains(&canon_home.join(".aws/sso/cache")));
         // ~/.config/gcloud is masked as a directory.
         assert!(plan.dir_masks.contains(&canon_home.join(".config/gcloud")));
         // Non-existent ~/.netrc is recorded in skipped_nonexistent.
-        assert!(plan.skipped_nonexistent.contains(&canon_home.join(".netrc")));
+        assert!(
+            plan.skipped_nonexistent
+                .contains(&canon_home.join(".netrc"))
+        );
 
         // Fallback siblings calculation allows Documents and .config/git, excludes .config/gcloud and .aws/credentials.
         let (denies, carves) = resolve_deny_and_carve_paths(&policy);
@@ -693,7 +696,10 @@ mod tests {
         );
         let canon_docs = canonicalize_best_effort(&home.join("Documents"));
         assert!(
-            compiled.expanded_grants.iter().any(|(p, _)| *p == canon_docs),
+            compiled
+                .expanded_grants
+                .iter()
+                .any(|(p, _)| *p == canon_docs),
             "expected ~/Documents in fallback grants"
         );
     }

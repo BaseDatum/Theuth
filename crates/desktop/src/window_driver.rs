@@ -192,7 +192,9 @@ pub fn shutdown() {
             tracing::warn!(error = %e, "desktop UDS window driver shutdown error");
         }
         Err(_) => {
-            tracing::warn!("desktop UDS window driver shutdown timed out after {SHUTDOWN_TIMEOUT:?}");
+            tracing::warn!(
+                "desktop UDS window driver shutdown timed out after {SHUTDOWN_TIMEOUT:?}"
+            );
         }
     }
 }

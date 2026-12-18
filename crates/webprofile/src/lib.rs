@@ -148,7 +148,9 @@ impl std::fmt::Debug for Cookie {
 }
 
 /// A cookie's identity (209 §4.2, §4.5 `CookieKey`).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct CookieKey {
     /// Cookie name.
@@ -207,7 +209,10 @@ pub struct OriginStorage {
 impl OriginStorage {
     /// Bytes of keys and values (the 96 KiB cap of 209 §4.1).
     pub fn bytes(&self) -> usize {
-        self.local_storage.iter().map(|(k, v)| k.len() + v.len()).sum()
+        self.local_storage
+            .iter()
+            .map(|(k, v)| k.len() + v.len())
+            .sum()
     }
 }
 
@@ -492,7 +497,9 @@ impl std::fmt::Display for ProfileError {
 impl std::error::Error for ProfileError {}
 
 /// Config `browser.profile` (209 D6): `shared` (default) or `off` (no push, load or save; rows stay).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "lowercase")]
 pub enum ProfileMode {
@@ -637,7 +644,9 @@ impl WebProfileActor {
     }
 
     fn off(&self) -> bool {
-        self.rt.as_ref().is_some_and(|rt| mode(rt) == ProfileMode::Off)
+        self.rt
+            .as_ref()
+            .is_some_and(|rt| mode(rt) == ProfileMode::Off)
     }
 
     fn mode(&self) -> ProfileMode {
@@ -714,7 +723,9 @@ impl Message<Push> for WebProfileActor {
             Ok(r) if !r.sites.is_empty() => {
                 publish(self.rt.as_ref(), r.sites.clone(), r.epoch).await;
             }
-            Err(ProfileError::Full) if self.rescanned.is_none_or(|t| t.elapsed() > RESCAN_EVERY) => {
+            Err(ProfileError::Full)
+                if self.rescanned.is_none_or(|t| t.elapsed() > RESCAN_EVERY) =>
+            {
                 self.rescanned = Some(std::time::Instant::now());
                 tokio::spawn(async move {
                     if let Err(e) = p.load(None).await {
@@ -931,10 +942,7 @@ impl Handle {
         sites: Option<Vec<String>>,
         cursor: Option<String>,
     ) -> Result<PullResult, ProfileError> {
-        self.0
-            .ask(Pull { sites, cursor })
-            .await
-            .map_err(send_err)
+        self.0.ask(Pull { sites, cursor }).await.map_err(send_err)
     }
 
     /// [`Status`].

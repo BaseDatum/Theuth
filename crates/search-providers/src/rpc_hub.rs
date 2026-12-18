@@ -1,7 +1,7 @@
 use crate as search_providers;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
-use rpc_core::{ask, Server};
+use rpc_core::{Server, ask};
 
 /// Hub RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "search-providers", descriptors = rpc_descriptors, audience = "owner")]
@@ -24,7 +24,6 @@ pub trait SearchProvidersHubApi {
 
 #[async_trait]
 impl SearchProvidersHubApiServer for Server {
-
     async fn search_settings_get(&self) -> RpcResult<search_providers::SearchSettings> {
         let defaults = ask::<web::WebActor, _>(web::WEB_ACTOR, web::settings::GetDefaults).await?;
         let providers = ask::<search_providers::SearchProviders, _>(
@@ -60,6 +59,9 @@ impl SearchProvidersHubApiServer for Server {
 }
 
 pub(super) fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
-    rpc_core::DescribedModule::new(SearchProvidersHubApiServer::into_rpc(server), rpc_descriptors())
-        .expect("search-providers RPC descriptors")
+    rpc_core::DescribedModule::new(
+        SearchProvidersHubApiServer::into_rpc(server),
+        rpc_descriptors(),
+    )
+    .expect("search-providers RPC descriptors")
 }

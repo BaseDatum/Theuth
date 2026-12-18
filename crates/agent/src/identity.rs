@@ -43,7 +43,10 @@ pub fn normalize_role(raw: &str) -> Option<String> {
         .split_whitespace()
         .map(|w| {
             w.trim_matches(|c: char| {
-                matches!(c, '"' | '\'' | '`' | ',' | '.' | ';' | ':' | '!' | '?' | '(' | ')')
+                matches!(
+                    c,
+                    '"' | '\'' | '`' | ',' | '.' | ';' | ':' | '!' | '?' | '(' | ')'
+                )
             })
         })
         .filter(|w| !w.is_empty())
@@ -144,7 +147,18 @@ pub fn fallback_role(brief: &str, peer_name: Option<&str>) -> String {
                 w.trim_matches(|c: char| {
                     matches!(
                         c,
-                        '"' | '\'' | '`' | ',' | '.' | ';' | ':' | '!' | '?' | '(' | ')' | '[' | ']'
+                        '"' | '\''
+                            | '`'
+                            | ','
+                            | '.'
+                            | ';'
+                            | ':'
+                            | '!'
+                            | '?'
+                            | '('
+                            | ')'
+                            | '['
+                            | ']'
                     )
                 })
             })
@@ -237,7 +251,10 @@ mod tests {
 
     #[test]
     fn normalize_role_caps_to_three_words_and_strips_wrappers() {
-        assert_eq!(normalize_role("  \"Build fixer.\" "), Some("Build fixer".into()));
+        assert_eq!(
+            normalize_role("  \"Build fixer.\" "),
+            Some("Build fixer".into())
+        );
         assert_eq!(
             normalize_role("Senior Rust migration writer extra"),
             Some("Senior Rust migration".into())
@@ -248,13 +265,13 @@ mod tests {
     #[test]
     fn fallback_role_derives_from_brief_or_peer_name() {
         assert_eq!(
-            fallback_role("Please fix the vault build after schema split.", Some("w2-a7f3")),
+            fallback_role(
+                "Please fix the vault build after schema split.",
+                Some("w2-a7f3")
+            ),
             "Fix the vault"
         );
-        assert_eq!(
-            fallback_role("   ", Some("build-fixer")),
-            "Build fixer"
-        );
+        assert_eq!(fallback_role("   ", Some("build-fixer")), "Build fixer");
         assert_eq!(fallback_role("", None), "Subagent");
     }
 

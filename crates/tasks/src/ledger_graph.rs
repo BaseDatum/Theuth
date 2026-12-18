@@ -912,8 +912,7 @@ impl Ledger {
             } else {
                 WakeReason::Assigned
             };
-            let stage_block =
-                render_stage_block(t, spec, stage, &resolution.holder, prev, round);
+            let stage_block = render_stage_block(t, spec, stage, &resolution.holder, prev, round);
             self.wake_with_body(
                 t,
                 &resolution.holder,
@@ -950,9 +949,7 @@ impl Ledger {
                 exceeded_limit,
                 original_to,
             } => {
-                if !exceeded_limit
-                    && let Some((r, _)) = round
-                {
+                if !exceeded_limit && let Some((r, _)) = round {
                     t.rounds.insert(edge_key, r);
                 }
                 let (ev_after, next_note, next_round) = if exceeded_limit {
@@ -1053,11 +1050,13 @@ impl Ledger {
                 .role
                 .as_deref()
                 .and_then(|r| t.assign.get(r).map(ToString::to_string))
-                .or_else(|| t.reviewer.as_ref().map(|r| match r {
-                    Owner::Agent(a) => a.clone(),
-                    Owner::User => "user".into(),
-                    Owner::System => "system".into(),
-                }))
+                .or_else(|| {
+                    t.reviewer.as_ref().map(|r| match r {
+                        Owner::Agent(a) => a.clone(),
+                        Owner::User => "user".into(),
+                        Owner::System => "system".into(),
+                    })
+                })
                 .or_else(|| next_v.role.clone())
                 .unwrap_or_else(|| "reviewer".into());
             format!(" — the graph sends it to {} ({who})", next_v.id)
@@ -1144,7 +1143,9 @@ impl Ledger {
             &resolved.spec,
             &stage,
             input,
-            note.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
+            note.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
             None,
             actor,
             session,
@@ -1363,10 +1364,7 @@ impl Ledger {
         {
             self.complete_wake(&mut t, agent, false).await?;
         }
-        let from_stage = t
-            .stage
-            .clone()
-            .unwrap_or_else(|| "start".to_owned());
+        let from_stage = t.stage.clone().unwrap_or_else(|| "start".to_owned());
         self.say(&t, actor, &format!("returned from {from_stage}: {why}"))
             .await;
         self.event(
@@ -1411,10 +1409,7 @@ impl Ledger {
         let Some(pin) = t.graph.clone() else {
             return Ok(());
         };
-        let from_stage = t
-            .stage
-            .clone()
-            .unwrap_or_else(|| "start".to_owned());
+        let from_stage = t.stage.clone().unwrap_or_else(|| "start".to_owned());
         self.say(t, "system", &format!("returned from {from_stage}: {why}"))
             .await;
         self.event(
@@ -1463,7 +1458,15 @@ impl Ledger {
             }
         };
         if let Some(left) = self
-            .enter_stage(t, &spec, TARGET_MANAGER, Some(&prev), None, &actor_str, None)
+            .enter_stage(
+                t,
+                &spec,
+                TARGET_MANAGER,
+                Some(&prev),
+                None,
+                &actor_str,
+                None,
+            )
             .await?
         {
             self.note_left_doing(&left).await;
@@ -1523,10 +1526,7 @@ impl Ledger {
         self.charge(actor, session, &t).await?;
         self.check_epoch(session, &t).await?;
 
-        let from_stage = t
-            .stage
-            .clone()
-            .unwrap_or_else(|| "none".to_owned());
+        let from_stage = t.stage.clone().unwrap_or_else(|| "none".to_owned());
 
         // Optional graph switch: new pin, `rounds` cleared (D9).
         if let Some(g) = new_graph.map(str::trim).filter(|s| !s.is_empty()) {
@@ -1547,15 +1547,8 @@ impl Ledger {
             let before_graph = t.graph.clone();
             t.graph = Some(resolved.pin.clone());
             t.rounds.clear();
-            self.event(
-                &t,
-                actor,
-                session,
-                "graph",
-                before_graph,
-                t.graph.clone(),
-            )
-            .await;
+            self.event(&t, actor, session, "graph", before_graph, t.graph.clone())
+                .await;
         }
 
         let pin = t
@@ -1887,8 +1880,7 @@ impl Ledger {
             } else {
                 WakeReason::Reassigned
             };
-            let stage_block =
-                render_stage_block(t, &resolved.spec, &stage, &to, None, None);
+            let stage_block = render_stage_block(t, &resolved.spec, &stage, &to, None, None);
             self.wake_with_body(t, &to, reason, Some(&stage_block), actor)
                 .await;
         }

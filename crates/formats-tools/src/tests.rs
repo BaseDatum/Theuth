@@ -38,7 +38,10 @@ impl Format for Dummy {
             panic!("boom");
         }
         let text = std::fs::read_to_string(p)?;
-        Ok(OpResult { summary: json!({"lines": text.lines().count()}), ..Default::default() })
+        Ok(OpResult {
+            summary: json!({"lines": text.lines().count()}),
+            ..Default::default()
+        })
     }
     fn render(&self, c: &Ctx, _p: &Path, _a: &Value) -> Result<OpResult, FmtError> {
         let out = c.out_path("dummy", "png");
@@ -47,7 +50,11 @@ impl Format for Dummy {
             &out,
             32,
         )?;
-        Ok(OpResult { summary: json!({}), outputs: vec![Output::file(out).with_role("iso")], truncated: false })
+        Ok(OpResult {
+            summary: json!({}),
+            outputs: vec![Output::file(out).with_role("iso")],
+            truncated: false,
+        })
     }
     fn diff(&self, c: &Ctx, a: &Path, b: &Path, _x: &Value) -> Result<OpResult, FmtError> {
         let (pa, pb) = (c.out_path("before", "png"), c.out_path("after", "png"));
@@ -55,7 +62,10 @@ impl Format for Dummy {
         std::fs::copy(b, &pb)?;
         Ok(OpResult {
             summary: json!({"changed": std::fs::read(a)? != std::fs::read(b)?}),
-            outputs: vec![Output::file(pa).with_role("before"), Output::file(pb).with_role("after")],
+            outputs: vec![
+                Output::file(pa).with_role("before"),
+                Output::file(pb).with_role("after"),
+            ],
             truncated: false,
         })
     }
@@ -63,7 +73,11 @@ impl Format for Dummy {
         let out = edit_target(p, a);
         let text = std::fs::read_to_string(p)?;
         std::fs::write(&out, format!("{text}edited\n"))?;
-        Ok(OpResult { summary: json!({"written": out}), outputs: vec![Output::file(out)], truncated: false })
+        Ok(OpResult {
+            summary: json!({"written": out}),
+            outputs: vec![Output::file(out)],
+            truncated: false,
+        })
     }
 }
 
@@ -96,22 +110,43 @@ async fn file_inspect_through_the_erased_tool_path() {
     let p = sample(dir.path());
     let tool: Arc<dyn ErasedTool> = Arc::new(FileInspectTool { reg: reg() });
     assert_eq!(tool.spec().name, "file_inspect");
-    let out = ErasedTool::call(&*tool, json!({"path": p}), cx(dir.path())).await.unwrap();
+    let out = ErasedTool::call(&*tool, json!({"path": p}), cx(dir.path()))
+        .await
+        .unwrap();
     assert!(!out.is_error, "{}", out.content);
     let v = out.structured.unwrap();
     assert_eq!(v["format"], "dummy");
     assert_eq!(v["op"], "inspect");
     assert_eq!(v["summary"]["lines"], 2);
     // No outputs: the per-call dir is removed again.
-    assert!(!dir.path().join("artifacts/formats").read_dir().is_ok_and(|mut d| d.next().is_some()));
+    assert!(
+        !dir.path()
+            .join("artifacts/formats")
+            .read_dir()
+            .is_ok_and(|mut d| d.next().is_some())
+    );
 
     // Unknown format id and an unsupported op are clear errors.
-    let out = ErasedTool::call(&*tool, json!({"path": p, "format": "nope"}), cx(dir.path())).await.unwrap();
-    assert!(out.is_error && out.content.contains("unknown format \"nope\""), "{}", out.content);
+    let out = ErasedTool::call(&*tool, json!({"path": p, "format": "nope"}), cx(dir.path()))
+        .await
+        .unwrap();
+    assert!(
+        out.is_error && out.content.contains("unknown format \"nope\""),
+        "{}",
+        out.content
+    );
     let q: Arc<dyn ErasedTool> = Arc::new(FileQueryTool { reg: reg() });
-    let out = ErasedTool::call(&*q, json!({"path": p}), cx(dir.path())).await.unwrap();
-    assert!(out.is_error && out.content.contains("unsupported") && out.content.contains("file_formats"), "{}", out.content);
-    let out = ErasedTool::call(&*tool, json!({"path": "relative.dum"}), cx(dir.path())).await.unwrap();
+    let out = ErasedTool::call(&*q, json!({"path": p}), cx(dir.path()))
+        .await
+        .unwrap();
+    assert!(
+        out.is_error && out.content.contains("unsupported") && out.content.contains("file_formats"),
+        "{}",
+        out.content
+    );
+    let out = ErasedTool::call(&*tool, json!({"path": "relative.dum"}), cx(dir.path()))
+        .await
+        .unwrap();
     assert!(out.is_error && out.content.contains("absolute"));
 }
 
@@ -119,9 +154,13 @@ async fn file_inspect_through_the_erased_tool_path() {
 async fn render_and_diff_name_their_outputs() {
     let dir = tempfile::tempdir().unwrap();
     let p = sample(dir.path());
-    let out = ErasedTool::call(&FileRenderTool { reg: reg() }, json!({"path": p}), cx(dir.path()))
-        .await
-        .unwrap();
+    let out = ErasedTool::call(
+        &FileRenderTool { reg: reg() },
+        json!({"path": p}),
+        cx(dir.path()),
+    )
+    .await
+    .unwrap();
     let v = out.structured.unwrap();
     let png = PathBuf::from(v["outputs"][0]["path"].as_str().unwrap());
     assert!(png.starts_with(dir.path().join("artifacts/formats")));
@@ -131,13 +170,20 @@ async fn render_and_diff_name_their_outputs() {
 
     let q = dir.path().join("b.dum");
     std::fs::write(&q, "DUM\nother\n").unwrap();
-    let out = ErasedTool::call(&FileDiffTool { reg: reg() }, json!({"path": p, "b": q}), cx(dir.path()))
-        .await
-        .unwrap();
+    let out = ErasedTool::call(
+        &FileDiffTool { reg: reg() },
+        json!({"path": p, "b": q}),
+        cx(dir.path()),
+    )
+    .await
+    .unwrap();
     assert!(out.content.contains("compare_to"), "{}", out.content);
     let v = out.structured.unwrap();
     assert_eq!(v["summary"]["changed"], true);
-    assert_eq!(v["compare"]["show_args"]["compare_to"], v["outputs"][0]["path"]);
+    assert_eq!(
+        v["compare"]["show_args"]["compare_to"],
+        v["outputs"][0]["path"]
+    );
     assert_eq!(v["compare"]["show_args"]["path"], v["outputs"][1]["path"]);
 }
 
@@ -146,32 +192,58 @@ async fn edit_writes_a_copy_unless_in_place() {
     let dir = tempfile::tempdir().unwrap();
     let p = sample(dir.path());
     let tool = FileEditTool { reg: reg() };
-    let out = ErasedTool::call(&tool, json!({"path": p}), cx(dir.path())).await.unwrap();
+    let out = ErasedTool::call(&tool, json!({"path": p}), cx(dir.path()))
+        .await
+        .unwrap();
     assert!(!out.is_error, "{}", out.content);
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "DUM\nline 2\n");
     // The default copy lands in this call's artifacts directory, never next to the input.
     assert!(!dir.path().join("model.edited.dum").exists());
-    let written = PathBuf::from(out.structured.unwrap()["outputs"][0]["path"].as_str().unwrap());
-    assert!(written.starts_with(dir.path().join("artifacts/formats")), "{}", written.display());
+    let written = PathBuf::from(
+        out.structured.unwrap()["outputs"][0]["path"]
+            .as_str()
+            .unwrap(),
+    );
+    assert!(
+        written.starts_with(dir.path().join("artifacts/formats")),
+        "{}",
+        written.display()
+    );
     assert_eq!(written.file_name().unwrap(), "model.edited.dum");
     assert!(written.parent().unwrap().ends_with("c1"));
 
     // `out` naming the input without in_place is refused before the format runs.
-    let out = ErasedTool::call(&tool, json!({"path": p, "out": p}), cx(dir.path())).await.unwrap();
-    assert!(out.is_error && out.content.contains("in_place"), "{}", out.content);
+    let out = ErasedTool::call(&tool, json!({"path": p, "out": p}), cx(dir.path()))
+        .await
+        .unwrap();
+    assert!(
+        out.is_error && out.content.contains("in_place"),
+        "{}",
+        out.content
+    );
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "DUM\nline 2\n");
 
     // Only in_place escalates the call's risk.
     let session = SessionId::new();
     let args = |v: Value| -> FileEditArgs { serde_json::from_value(v).unwrap() };
-    assert_eq!(Tool::risk_for(&tool, session, &args(json!({"path": p}))), Risk::Mutating);
-    assert_eq!(Tool::risk_for(&tool, session, &args(json!({"path": p, "in_place": true}))), Risk::Destructive);
+    assert_eq!(
+        Tool::risk_for(&tool, session, &args(json!({"path": p}))),
+        Risk::Mutating
+    );
+    assert_eq!(
+        Tool::risk_for(&tool, session, &args(json!({"path": p, "in_place": true}))),
+        Risk::Destructive
+    );
 
     let target = dir.path().join("x.dum");
-    let out = ErasedTool::call(&tool, json!({"path": p, "out": target}), cx(dir.path())).await.unwrap();
+    let out = ErasedTool::call(&tool, json!({"path": p, "out": target}), cx(dir.path()))
+        .await
+        .unwrap();
     assert_eq!(out.structured.unwrap()["outputs"][0]["path"], json!(target));
 
-    ErasedTool::call(&tool, json!({"path": p, "in_place": true}), cx(dir.path())).await.unwrap();
+    ErasedTool::call(&tool, json!({"path": p, "in_place": true}), cx(dir.path()))
+        .await
+        .unwrap();
     assert!(std::fs::read_to_string(&p).unwrap().ends_with("edited\n"));
 }
 
@@ -181,31 +253,54 @@ async fn deadline_and_panics_become_errors() {
     let p = sample(dir.path());
     let tool = FileInspectTool { reg: reg() };
     let t = std::time::Instant::now();
-    let out = ErasedTool::call(&tool, json!({"path": p, "args": {"slow": true}, "timeout_secs": 1}), cx(dir.path()))
-        .await
-        .unwrap();
-    assert!(out.is_error && out.content.contains("timed out after 1 s"), "{}", out.content);
+    let out = ErasedTool::call(
+        &tool,
+        json!({"path": p, "args": {"slow": true}, "timeout_secs": 1}),
+        cx(dir.path()),
+    )
+    .await
+    .unwrap();
+    assert!(
+        out.is_error && out.content.contains("timed out after 1 s"),
+        "{}",
+        out.content
+    );
     assert!(t.elapsed() < Duration::from_secs(4));
 
-    let out = ErasedTool::call(&tool, json!({"path": p, "args": {"panic": true}}), cx(dir.path()))
-        .await
-        .unwrap();
-    assert!(out.is_error && out.content.contains("crashed: boom"), "{}", out.content);
+    let out = ErasedTool::call(
+        &tool,
+        json!({"path": p, "args": {"panic": true}}),
+        cx(dir.path()),
+    )
+    .await
+    .unwrap();
+    assert!(
+        out.is_error && out.content.contains("crashed: boom"),
+        "{}",
+        out.content
+    );
 }
 
 #[tokio::test]
 async fn file_formats_lists_and_describes() {
     let dir = tempfile::tempdir().unwrap();
     let tool = FileFormatsTool { reg: reg() };
-    let out = ErasedTool::call(&tool, json!({}), cx(dir.path())).await.unwrap();
+    let out = ErasedTool::call(&tool, json!({}), cx(dir.path()))
+        .await
+        .unwrap();
     assert_eq!(out.structured.unwrap()["formats"][0]["id"], "dummy");
     let out = ErasedTool::call(&tool, json!({"format": "dummy"}), cx(dir.path()))
         .await
         .unwrap();
     let v = out.structured.unwrap();
-    assert_eq!(v["args_schema"]["render"]["properties"]["op"]["const"], "render");
+    assert_eq!(
+        v["args_schema"]["render"]["properties"]["op"]["const"],
+        "render"
+    );
     assert_eq!(v["ops"], json!(["inspect", "render", "diff", "edit"]));
-    let out = ErasedTool::call(&tool, json!({"format": "x"}), cx(dir.path())).await.unwrap();
+    let out = ErasedTool::call(&tool, json!({"format": "x"}), cx(dir.path()))
+        .await
+        .unwrap();
     assert!(out.is_error);
 }
 
@@ -213,9 +308,15 @@ async fn file_formats_lists_and_describes() {
 fn schemas_name_the_required_fields() {
     let s = FileDiffTool { reg: reg() }.spec().schema;
     let req = s["required"].as_array().unwrap();
-    assert!(req.contains(&json!("path")) && req.contains(&json!("b")), "{s}");
+    assert!(
+        req.contains(&json!("path")) && req.contains(&json!("b")),
+        "{s}"
+    );
     let s = FileConvertTool { reg: reg() }.spec().schema;
-    assert!(s["required"].as_array().unwrap().contains(&json!("to")), "{s}");
+    assert!(
+        s["required"].as_array().unwrap().contains(&json!("to")),
+        "{s}"
+    );
     assert_eq!(FileEditTool::RISK, Risk::Mutating);
     assert_eq!(FileRenderTool::RISK, Risk::ReadOnly);
 }

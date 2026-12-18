@@ -5,7 +5,6 @@
 
 use super::*;
 
-
 impl Message<AgentEvent> for Agents {
     type Reply = ();
 
@@ -812,7 +811,11 @@ impl Message<SpawnChild> for Agents {
             let parent_loadout = self.effective_loadout_of(m.parent).await;
             let child_req = tools::SessionLoadout::everything(now_ms);
             let effective = parent_loadout.intersect(&child_req, now_ms);
-            if let Err(e) = self.store_for(id).save_session_loadout(id, &effective).await {
+            if let Err(e) = self
+                .store_for(id)
+                .save_session_loadout(id, &effective)
+                .await
+            {
                 tracing::warn!(child = %id, "save child loadout: {e:#}");
             }
             if let Some(reg) = &registry {

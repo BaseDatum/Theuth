@@ -86,7 +86,13 @@ impl Store {
     }
 
     /// Insert or revive a held name.
-    pub async fn put_name(&self, edge: &str, domain: &str, name: &str, kind: NameKind) -> anyhow::Result<String> {
+    pub async fn put_name(
+        &self,
+        edge: &str,
+        domain: &str,
+        name: &str,
+        kind: NameKind,
+    ) -> anyhow::Result<String> {
         let id = format!("{edge}/{domain}/{name}");
         let kind = match kind {
             NameKind::Reserved => "reserved",
@@ -110,11 +116,12 @@ impl Store {
     /// Make `id` the only primary name at its edge.
     pub async fn set_primary(&self, id: &str) -> anyhow::Result<()> {
         let mut tx = self.pool().begin().await?;
-        let edge: Option<(String, String)> =
-            sqlx::query_as("SELECT edge, domain FROM share_names WHERE id = ? AND released_ms IS NULL")
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await?;
+        let edge: Option<(String, String)> = sqlx::query_as(
+            "SELECT edge, domain FROM share_names WHERE id = ? AND released_ms IS NULL",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
         let (edge, domain) = edge.ok_or_else(|| anyhow::anyhow!("the mesh holds no name {id}"))?;
         sqlx::query("UPDATE share_names SET is_primary = 0 WHERE edge = ? AND domain = ? AND is_primary = 1 AND id <> ?")
             .bind(&edge)
@@ -168,7 +175,8 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = anyhow::Result<Consent>>,
 {
-    share_proto::names::check_reserved::<&str>(name, &[]).map_err(|e| anyhow::anyhow!(e.reason()))?;
+    share_proto::names::check_reserved::<&str>(name, &[])
+        .map_err(|e| anyhow::anyhow!(e.reason()))?;
     engine.terms_precheck().await?;
     consent().await?;
     engine.terms_ready().await?;
@@ -199,7 +207,9 @@ pub async fn release(engine: &Engine, name: &str) -> anyhow::Result<share_proto:
     let (_, info) = engine.attached_control().await?;
     let suffix = format!("{name}.{}", info.domain);
     for s in engine.store.list(platform::time::now_ms()).await? {
-        if s.state != ShareState::Stopped && (s.host == suffix || s.host.ends_with(&format!(".{suffix}"))) {
+        if s.state != ShareState::Stopped
+            && (s.host == suffix || s.host.ends_with(&format!(".{suffix}")))
+        {
             engine.stop(&s.id, StoppedBy::User).await?;
         }
     }
@@ -208,7 +218,10 @@ pub async fn release(engine: &Engine, name: &str) -> anyhow::Result<share_proto:
         .with_control(|c, _| async move { c.release(name).await })
         .await?;
     let id = format!("{}/{}/{name}", info.edge_id, info.domain);
-    engine.store.release_name(&id, platform::time::now_ms()).await?;
+    engine
+        .store
+        .release_name(&id, platform::time::now_ms())
+        .await?;
     refresh(engine).await;
     Ok(r)
 }
@@ -216,12 +229,19 @@ pub async fn release(engine: &Engine, name: &str) -> anyhow::Result<share_proto:
 /// `share_names_primary`.
 pub async fn primary(engine: &Engine, name: &str) -> anyhow::Result<HeldName> {
     let rows = engine.store.names().await?;
-    let id = match rows.iter().find(|n| n.name == name && n.released_ms.is_none()) {
+    let id = match rows
+        .iter()
+        .find(|n| n.name == name && n.released_ms.is_none())
+    {
         Some(r) => r.id.clone(),
         // Held at the edge (welcome) without a row yet: record it first.
         None => {
             let h = held(engine, name).await?;
-            let kind = if h.kind == "reserved" { NameKind::Reserved } else { NameKind::Random };
+            let kind = if h.kind == "reserved" {
+                NameKind::Reserved
+            } else {
+                NameKind::Random
+            };
             let edge = h.edge.clone().unwrap_or_default();
             engine.store.put_name(&edge, &h.domain, name, kind).await?
         }
@@ -244,7 +264,12 @@ pub async fn transfer(engine: &Engine, name: &str, to_mesh: &str) -> anyhow::Res
 pub async fn rotate(engine: &Engine, name: &str) -> anyhow::Result<u32> {
     match crate::family::holder().await? {
         crate::family::Holder::Peer(h) => {
-            crate::family::call(&h, "share_names_rotate", serde_json::json!({ "name": name })).await
+            crate::family::call(
+                &h,
+                "share_names_rotate",
+                serde_json::json!({ "name": name }),
+            )
+            .await
         }
         crate::family::Holder::Me => {
             // The CSR post needs the edge's terms: refuse before a new key replaces the row.
@@ -300,7 +325,9 @@ pub async fn list(engine: &Engine) -> anyhow::Result<Vec<HeldName>> {
                 },
                 queue_position: i.as_ref().and_then(|i| i.queue.map(|q| q.position)),
                 queue_eta_s: i.as_ref().and_then(|i| i.queue.map(|q| q.eta_s)),
-                transfer_to: i.as_ref().and_then(|i| i.transfer_to.map(|k| k.to_string())),
+                transfer_to: i
+                    .as_ref()
+                    .and_then(|i| i.transfer_to.map(|k| k.to_string())),
                 transfer_until_ms: i.as_ref().and_then(|i| i.transfer_until_ms),
                 cert_not_after_ms: if r.released_ms.is_some() {
                     None
@@ -321,7 +348,12 @@ pub async fn list(engine: &Engine) -> anyhow::Result<Vec<HeldName>> {
                 name: i.name.clone(),
                 domain: domain.clone(),
                 edge: Some(edge.clone()),
-                kind: if i.kind == NameKind::Reserved { "reserved" } else { "random" }.into(),
+                kind: if i.kind == NameKind::Reserved {
+                    "reserved"
+                } else {
+                    "random"
+                }
+                .into(),
                 primary: no_primary && k == 0,
                 state: state(i),
                 queue_position: i.queue.map(|q| q.position),
@@ -353,7 +385,11 @@ pub fn parse_mesh(s: &str) -> anyhow::Result<PublicKey> {
     }
     s.split(|c: char| !c.is_ascii_alphanumeric())
         .find_map(|t| t.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("no mesh id in {s:?}: paste the receiving mesh's id from its Settings › Sharing"))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "no mesh id in {s:?}: paste the receiving mesh's id from its Settings › Sharing"
+            )
+        })
 }
 
 #[cfg(test)]
@@ -364,16 +400,31 @@ mod tests {
     async fn primary_moves_to_the_newest_reserved_on_release() {
         let dir = tempfile::tempdir().unwrap();
         let s = Store::open(&dir.path().join("share.sqlite")).await.unwrap();
-        let r = s.put_name("e", "tun.zip", "abcdef", NameKind::Random).await.unwrap();
+        let r = s
+            .put_name("e", "tun.zip", "abcdef", NameKind::Random)
+            .await
+            .unwrap();
         s.set_primary(&r).await.unwrap();
-        let sky = s.put_name("e", "tun.zip", "sky", NameKind::Reserved).await.unwrap();
+        let sky = s
+            .put_name("e", "tun.zip", "sky", NameKind::Reserved)
+            .await
+            .unwrap();
         s.set_primary(&sky).await.unwrap();
-        let p: Vec<_> = s.names().await.unwrap().into_iter().filter(|n| n.is_primary).collect();
+        let p: Vec<_> = s
+            .names()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|n| n.is_primary)
+            .collect();
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].name, "sky");
         s.release_name(&sky, 5).await.unwrap();
         let rows = s.names().await.unwrap();
         assert_eq!(rows.iter().find(|n| n.is_primary).unwrap().name, "abcdef");
-        assert_eq!(rows.iter().find(|n| n.name == "sky").unwrap().released_ms, Some(5));
+        assert_eq!(
+            rows.iter().find(|n| n.name == "sky").unwrap().released_ms,
+            Some(5)
+        );
     }
 }

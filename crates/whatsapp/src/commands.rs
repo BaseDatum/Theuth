@@ -124,7 +124,11 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "[--next] running|roots|<id>[,<id>…] <text>",
         "one message to many sessions; --next lands after the turn (owner)",
     ),
-    ("/a2a", "[reload]", "network status or config reload (owner)"),
+    (
+        "/a2a",
+        "[reload]",
+        "network status or config reload (owner)",
+    ),
     (
         "/share",
         "[list|stop [<id>|all]]",
@@ -465,9 +469,7 @@ async fn run(cx: &mut Cx<'_>, name: &'static str, arg: &str) -> anyhow::Result<R
                 ("unlink", _) => Ok(Reply::Unlink),
                 ("allow", n) if !n.is_empty() => Ok(Reply::Allow(n.to_owned())),
                 ("rm", n) if !n.is_empty() => Ok(Reply::RemoveAllowed(n.to_owned())),
-                _ => {
-                    text("usage: /whatsapp [status | link | allow <n> | rm <n> | unlink]".into())
-                }
+                _ => text("usage: /whatsapp [status | link | allow <n> | rm <n> | unlink]".into()),
             }
         }
         "/communication" => communication_cmd(cx.session, arg).await,

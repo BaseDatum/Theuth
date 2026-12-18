@@ -65,13 +65,18 @@ pub(crate) fn load(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
     let mut f = File::open(path)?;
     let file_len = f.metadata()?.len();
     let mut nb = [0u8; 8];
-    f.read_exact(&mut nb).map_err(|_| FmtError::Parse("file shorter than the 8-byte header length".into()))?;
+    f.read_exact(&mut nb)
+        .map_err(|_| FmtError::Parse("file shorter than the 8-byte header length".into()))?;
     let n = u64::from_le_bytes(nb);
     if n > MAX_HEADER {
-        return Err(FmtError::TooLarge(format!("header of {n} bytes (limit {MAX_HEADER})")));
+        return Err(FmtError::TooLarge(format!(
+            "header of {n} bytes (limit {MAX_HEADER})"
+        )));
     }
     if n + 8 > file_len {
-        return Err(FmtError::Parse(format!("header length {n} runs past the end of the {file_len}-byte file")));
+        return Err(FmtError::Parse(format!(
+            "header length {n} runs past the end of the {file_len}-byte file"
+        )));
     }
     let mut hb = vec![0u8; n as usize];
     f.read_exact(&mut hb)?;
@@ -91,18 +96,27 @@ pub(crate) fn load(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
             m.set("metadata", v.clone());
             continue;
         }
-        let dtype = v.get("dtype").and_then(Value::as_str).unwrap_or("?").to_string();
+        let dtype = v
+            .get("dtype")
+            .and_then(Value::as_str)
+            .unwrap_or("?")
+            .to_string();
         let shape: Vec<u64> = v
             .get("shape")
             .and_then(Value::as_array)
             .map(|a| a.iter().filter_map(Value::as_u64).collect())
             .unwrap_or_default();
-        let offs: Vec<u64> =
-            v.get("data_offsets").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
+        let offs: Vec<u64> = v
+            .get("data_offsets")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_u64).collect())
+            .unwrap_or_default();
         let mut t = Tensor::new(name.clone(), dtype.clone(), shape);
         if let [b, e] = offs[..] {
             if b > e || e > data_len {
-                m.issues.push(format!("{name}: data_offsets [{b}, {e}] outside the {data_len}-byte data section"));
+                m.issues.push(format!(
+                    "{name}: data_offsets [{b}, {e}] outside the {data_len}-byte data section"
+                ));
             } else {
                 spans.push((b, e, m.tensors.len()));
             }
@@ -111,13 +125,18 @@ pub(crate) fn load(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
             if let Some(bits) = dtype_bits(&dtype) {
                 let want = (t.numel() * u128::from(bits)).div_ceil(8);
                 if u128::from(e.saturating_sub(b)) != want {
-                    m.issues.push(format!("{name}: {} bytes for {dtype} {:?} (expected {want})", e.saturating_sub(b), t.shape));
+                    m.issues.push(format!(
+                        "{name}: {} bytes for {dtype} {:?} (expected {want})",
+                        e.saturating_sub(b),
+                        t.shape
+                    ));
                 }
             } else {
                 t.note = format!("unknown dtype {dtype}");
             }
         } else {
-            m.issues.push(format!("{name}: missing or malformed data_offsets"));
+            m.issues
+                .push(format!("{name}: missing or malformed data_offsets"));
         }
         m.tensors.push(t);
     }
@@ -126,13 +145,22 @@ pub(crate) fn load(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
     let mut end = 0u64;
     for &(b, e, i) in &spans {
         if b != end && m.issues.len() < 100 {
-            let what = if b < end { "overlaps the previous tensor" } else { "leaves a gap before it" };
-            m.issues.push(format!("{}: {what} (begins at {b}, previous ends at {end})", m.tensors[i].name));
+            let what = if b < end {
+                "overlaps the previous tensor"
+            } else {
+                "leaves a gap before it"
+            };
+            m.issues.push(format!(
+                "{}: {what} (begins at {b}, previous ends at {end})",
+                m.tensors[i].name
+            ));
         }
         end = end.max(e);
     }
     if end != data_len && !spans.is_empty() {
-        m.issues.push(format!("data section is {data_len} bytes but tensors cover {end}"));
+        m.issues.push(format!(
+            "data section is {data_len} bytes but tensors cover {end}"
+        ));
     }
     let order: Vec<usize> = spans.iter().map(|s| s.2).collect();
     if order.len() == m.tensors.len() {
@@ -147,11 +175,16 @@ pub(crate) fn load(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
 }
 
 pub(crate) fn stats(path: &Path, t: &Tensor, sample: usize) -> Result<Value, FmtError> {
-    let num = dtype_num(&t.dtype).ok_or_else(|| FmtError::Unsupported(format!("stats for dtype {}", t.dtype)))?;
-    let off = t.offset.ok_or_else(|| FmtError::Parse("tensor has no offset".into()))?;
+    let num = dtype_num(&t.dtype)
+        .ok_or_else(|| FmtError::Unsupported(format!("stats for dtype {}", t.dtype)))?;
+    let off = t
+        .offset
+        .ok_or_else(|| FmtError::Parse("tensor has no offset".into()))?;
     let total = numel(&t.shape);
     if t.bytes.map(u128::from) != Some(total * num.size() as u128) {
-        return Err(FmtError::Parse("tensor byte size does not match its shape".into()));
+        return Err(FmtError::Parse(
+            "tensor byte size does not match its shape".into(),
+        ));
     }
     let mut f = BufReader::new(File::open(path)?);
     f.seek(SeekFrom::Start(off))?;

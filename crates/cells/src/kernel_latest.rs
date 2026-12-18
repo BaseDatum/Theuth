@@ -9,8 +9,8 @@ use jsonrpsee::core::RpcResult;
 
 use rpc_core::Server;
 
-use rpc_core::{ask, peer};
 use crate::kernel_rpc::Latest;
+use rpc_core::{ask, peer};
 
 /// `cell_latest`.
 pub(crate) async fn latest(

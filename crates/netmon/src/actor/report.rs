@@ -195,17 +195,32 @@ pub fn usage(q: UsageQuery, samples: &[Sample]) -> UsageReport {
             key,
             bytes_in: i,
             bytes_out: o,
-            share: if total > 0 { v as f64 / total as f64 } else { 0.0 },
+            share: if total > 0 {
+                v as f64 / total as f64
+            } else {
+                0.0
+            },
             rate_bps: v as f64 / secs,
         }
     };
-    let mut ranked: Vec<(&str, (u64, u64))> =
-        per.into_iter().filter(|(_, (i, o))| pick(q.direction, *i, *o) > 0).collect();
-    ranked.sort_by(|a, b| pick(q.direction, b.1.0, b.1.1).cmp(&pick(q.direction, a.1.0, a.1.1)).then(a.0.cmp(b.0)));
+    let mut ranked: Vec<(&str, (u64, u64))> = per
+        .into_iter()
+        .filter(|(_, (i, o))| pick(q.direction, *i, *o) > 0)
+        .collect();
+    ranked.sort_by(|a, b| {
+        pick(q.direction, b.1.0, b.1.1)
+            .cmp(&pick(q.direction, a.1.0, a.1.1))
+            .then(a.0.cmp(b.0))
+    });
     let rest = ranked.split_off(ranked.len().min(q.top));
-    let rows: Vec<UsageRow> = ranked.iter().map(|(k, (i, o))| row((*k).to_owned(), *i, *o)).collect();
+    let rows: Vec<UsageRow> = ranked
+        .iter()
+        .map(|(k, (i, o))| row((*k).to_owned(), *i, *o))
+        .collect();
     let others = (!rest.is_empty()).then(|| {
-        let (i, o) = rest.iter().fold((0, 0), |(a, b), (_, (i, o))| (a + i, b + o));
+        let (i, o) = rest
+            .iter()
+            .fold((0, 0), |(a, b), (_, (i, o))| (a + i, b + o));
         row(format!("other ({})", rest.len()), i, o)
     });
 
@@ -215,8 +230,14 @@ pub fn usage(q: UsageQuery, samples: &[Sample]) -> UsageReport {
     let n = window.div_ceil(bin).max(1) as usize;
     let bin = bin as i64;
     let first = q.now - n as i64 * bin;
-    let labels: Vec<String> = (0..n).map(|i| ago(q.now - (first + i as i64 * bin))).collect();
-    let lines: Vec<String> = rows.iter().take(SERIES_LINES).map(|r| r.key.clone()).collect();
+    let labels: Vec<String> = (0..n)
+        .map(|i| ago(q.now - (first + i as i64 * bin)))
+        .collect();
+    let lines: Vec<String> = rows
+        .iter()
+        .take(SERIES_LINES)
+        .map(|r| r.key.clone())
+        .collect();
     let mut values = vec![vec![0f64; n]; lines.len()];
     for s in samples.iter().filter(|s| s.ts >= start) {
         if let Some(li) = lines.iter().position(|l| *l == s.key) {
@@ -227,7 +248,12 @@ pub fn usage(q: UsageQuery, samples: &[Sample]) -> UsageReport {
     UsageReport {
         window_secs: (q.window_ms / 1_000) as u64,
         covered_secs: (q.covered_ms.clamp(0, q.window_ms) / 1_000) as u64,
-        resolution: if q.resolution_ms >= 60_000 { "1m" } else { "1s" }.into(),
+        resolution: if q.resolution_ms >= 60_000 {
+            "1m"
+        } else {
+            "1s"
+        }
+        .into(),
         group_by: group_kind(q.group).into(),
         direction: direction_name(q.direction).into(),
         total_in,
@@ -237,7 +263,11 @@ pub fn usage(q: UsageQuery, samples: &[Sample]) -> UsageReport {
         series: UsageSeries {
             bin_secs: (bin / 1_000) as u64,
             labels,
-            series: lines.into_iter().zip(values).map(|(name, values)| SeriesLine { name, values }).collect(),
+            series: lines
+                .into_iter()
+                .zip(values)
+                .map(|(name, values)| SeriesLine { name, values })
+                .collect(),
         },
     }
 }
@@ -247,7 +277,12 @@ mod tests {
     use super::*;
 
     fn s(ts: i64, key: &str, i: u64, o: u64) -> Sample {
-        Sample { ts, key: key.into(), bytes_in: i, bytes_out: o }
+        Sample {
+            ts,
+            key: key.into(),
+            bytes_in: i,
+            bytes_out: o,
+        }
     }
 
     fn q(window_ms: i64, direction: Direction, top: usize) -> UsageQuery {
@@ -275,7 +310,10 @@ mod tests {
         ];
         let r = usage(q(300_000, Direction::In, 2), &samples);
         assert_eq!((r.total_in, r.total_out), (1_600, 550));
-        assert_eq!(r.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["Dropbox", "Safari"]);
+        assert_eq!(
+            r.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
+            ["Dropbox", "Safari"]
+        );
         assert_eq!((r.rows[0].bytes_in, r.rows[0].bytes_out), (1_200, 100));
         assert!((r.rows[0].share - 0.75).abs() < 1e-9);
         assert!((r.rows[0].rate_bps - 4.0).abs() < 1e-9, "1200 B over 300 s");
@@ -285,20 +323,30 @@ mod tests {
         let r = usage(q(300_000, Direction::Out, 10), &samples);
         assert_eq!(r.rows[0].key, "ssh");
         let r = usage(q(300_000, Direction::Both, 10), &samples);
-        assert_eq!(r.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["Dropbox", "ssh", "Safari", "curl"]);
+        assert_eq!(
+            r.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
+            ["Dropbox", "ssh", "Safari", "curl"]
+        );
         assert!(r.others.is_none());
     }
 
     #[test]
     fn series_bins_cover_the_window() {
-        let samples = [s(300_000, "a", 10, 0), s(599_000, "a", 5, 0), s(450_000, "b", 1, 0)];
+        let samples = [
+            s(300_000, "a", 10, 0),
+            s(599_000, "a", 5, 0),
+            s(450_000, "b", 1, 0),
+        ];
         let r = usage(q(300_000, Direction::In, 10), &samples);
         assert_eq!(r.series.bin_secs, 5);
         assert_eq!(r.series.labels.len(), 60);
         assert_eq!(r.series.labels[0], "-5m");
         assert_eq!(r.series.labels[59], "-5s");
         let a = &r.series.series[0];
-        assert_eq!((a.name.as_str(), a.values[0], a.values[59]), ("a", 10.0, 5.0));
+        assert_eq!(
+            (a.name.as_str(), a.values[0], a.values[59]),
+            ("a", 10.0, 5.0)
+        );
         assert_eq!(a.values.iter().sum::<f64>(), 15.0);
         // A 1-minute window at 1 s resolution: 60 bins of 1 s.
         let r = usage(q(60_000, Direction::In, 10), &[]);

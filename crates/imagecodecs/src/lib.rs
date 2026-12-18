@@ -18,7 +18,9 @@ use std::io::{Cursor, Read};
 pub use image;
 
 use image::metadata::Orientation;
-use image::{DynamicImage, ExtendedColorType, GenericImageView, ImageDecoder, ImageFormat, Limits, RgbaImage};
+use image::{
+    DynamicImage, ExtendedColorType, GenericImageView, ImageDecoder, ImageFormat, Limits, RgbaImage,
+};
 
 /// Largest side decoded.
 pub const MAX_SIDE: u32 = 20_000;
@@ -86,10 +88,10 @@ pub enum Kind {
 
 /// Every extension a [`Kind`] is usually stored under (lowercase, no dot).
 pub const EXTENSIONS: &[&str] = &[
-    "png", "apng", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "bmp", "dib", "ico", "cur", "ani", "tif", "tiff",
-    "tga", "targa", "icb", "vda", "vst", "dds", "hdr", "rgbe", "exr", "ff", "qoi", "pnm", "pbm", "pgm", "ppm",
-    "pam", "pfm", "pcx", "sgi", "rgb", "rgba", "bw", "int", "inta", "iris", "ras", "sun", "xbm", "xpm", "wbmp",
-    "icns", "svgz",
+    "png", "apng", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "bmp", "dib", "ico", "cur", "ani",
+    "tif", "tiff", "tga", "targa", "icb", "vda", "vst", "dds", "hdr", "rgbe", "exr", "ff", "qoi",
+    "pnm", "pbm", "pgm", "ppm", "pam", "pfm", "pcx", "sgi", "rgb", "rgba", "bw", "int", "inta",
+    "iris", "ras", "sun", "xbm", "xpm", "wbmp", "icns", "svgz",
 ];
 
 impl Kind {
@@ -247,7 +249,10 @@ pub fn detect(bytes: &[u8], ext: Option<&str>) -> Option<Kind> {
     if at(0, b"II*\0") || at(0, b"MM\0*") || at(0, b"II+\0") || at(0, b"MM\0+") {
         return Some(Kind::Tiff);
     }
-    if at(0, b"BM") && at(6, b"\0\0\0\0") && matches!(u32le(b, 14), Some(12 | 40 | 52 | 56 | 64 | 108 | 124)) {
+    if at(0, b"BM")
+        && at(6, b"\0\0\0\0")
+        && matches!(u32le(b, 14), Some(12 | 40 | 52 | 56 | 64 | 108 | 124))
+    {
         return Some(Kind::Bmp);
     }
     if let Some(k) = ico_like(b) {
@@ -280,7 +285,10 @@ pub fn detect(bytes: &[u8], ext: Option<&str>) -> Option<Kind> {
     if at(0, b"\x59\xa6\x6a\x95") {
         return Some(Kind::Sun);
     }
-    if at(0, b"\x01\xda") && b.get(2).is_some_and(|c| *c <= 1) && b.get(3).is_some_and(|c| matches!(c, 1 | 2)) {
+    if at(0, b"\x01\xda")
+        && b.get(2).is_some_and(|c| *c <= 1)
+        && b.get(3).is_some_and(|c| matches!(c, 1 | 2))
+    {
         return Some(Kind::Sgi);
     }
     if at(0, b"icns") && u32be(b, 4).is_some_and(|n| n >= 8) {
@@ -337,7 +345,9 @@ fn ico_like(b: &[u8]) -> Option<Kind> {
 
 fn is_xbm(b: &[u8]) -> bool {
     let head = &b[..b.len().min(1024)];
-    let Ok(text) = std::str::from_utf8(head).or_else(|e| std::str::from_utf8(&head[..e.valid_up_to()])) else {
+    let Ok(text) =
+        std::str::from_utf8(head).or_else(|e| std::str::from_utf8(&head[..e.valid_up_to()]))
+    else {
         return false;
     };
     let t = text.trim_start();
@@ -359,7 +369,9 @@ fn tga_header_ok(b: &[u8]) -> bool {
 
 fn gzip_peek_is_svg(b: &[u8]) -> bool {
     let mut out = Vec::with_capacity(4096);
-    let _ = flate2::read::GzDecoder::new(b).take(4096).read_to_end(&mut out);
+    let _ = flate2::read::GzDecoder::new(b)
+        .take(4096)
+        .read_to_end(&mut out);
     let s = String::from_utf8_lossy(&out);
     s.contains("<svg")
 }
@@ -372,7 +384,10 @@ pub fn gunzip_svg(bytes: &[u8]) -> Result<Vec<u8>, String> {
         .read_to_end(&mut out)
         .map_err(|e| format!("svgz: {e}"))?;
     if out.len() as u64 > MAX_SVGZ_BYTES {
-        return Err(format!("svgz: decompresses past {} MB", MAX_SVGZ_BYTES >> 20));
+        return Err(format!(
+            "svgz: decompresses past {} MB",
+            MAX_SVGZ_BYTES >> 20
+        ));
     }
     if !String::from_utf8_lossy(&out[..out.len().min(65_536)]).contains("<svg") {
         return Err("svgz: the gzip stream holds no <svg> element".into());
@@ -452,9 +467,19 @@ impl Info {
 
     /// `"TIFF 64×48 Rgb16, 3 pages; ICC profile (3144 B) not applied"`: one line for a tool header.
     pub fn summary(&self) -> String {
-        let mut s = format!("{} {}\u{d7}{} {}", self.kind.name(), self.width, self.height, self.color);
+        let mut s = format!(
+            "{} {}\u{d7}{} {}",
+            self.kind.name(),
+            self.width,
+            self.height,
+            self.color
+        );
         if self.frames > 1 {
-            let unit = if self.kind == Kind::Tiff { "pages" } else { "frames" };
+            let unit = if self.kind == Kind::Tiff {
+                "pages"
+            } else {
+                "frames"
+            };
             s.push_str(&format!(", {} {unit} (first shown)", self.frames));
         }
         if self.subimages.len() > 1 && self.frames <= 1 {
@@ -500,7 +525,11 @@ fn check_size(w: u32, h: u32, need: u64) -> Result<(), String> {
         return Err(format!("{w}\u{d7}{h} is over the {MAX_SIDE} px side limit"));
     }
     if need > MAX_ALLOC {
-        return Err(format!("would need {} MB to decode (limit {} MB)", need >> 20, MAX_ALLOC >> 20));
+        return Err(format!(
+            "would need {} MB to decode (limit {} MB)",
+            need >> 20,
+            MAX_ALLOC >> 20
+        ));
     }
     Ok(())
 }
@@ -581,17 +610,33 @@ pub fn tone_map(img: &DynamicImage) -> DynamicImage {
             count += 1;
         }
     }
-    let avg = if count == 0 { 0.18 } else { (sum / count as f64).exp() as f32 };
+    let avg = if count == 0 {
+        0.18
+    } else {
+        (sum / count as f64).exp() as f32
+    };
     let scale = if avg > 0.0 { 0.18 / avg } else { 1.0 };
     let enc = |c: f32| -> u8 {
-        let c = if c.is_finite() { (c * scale).max(0.0) } else { 0.0 };
+        let c = if c.is_finite() {
+            (c * scale).max(0.0)
+        } else {
+            0.0
+        };
         let c = c / (1.0 + c);
-        let s = if c <= 0.003_130_8 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+        let s = if c <= 0.003_130_8 {
+            12.92 * c
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        };
         (s.clamp(0.0, 1.0) * 255.0).round() as u8
     };
     let out = RgbaImage::from_fn(f.width(), f.height(), |x, y| {
         let p = f.get_pixel(x, y);
-        let a = if p[3].is_finite() { (p[3].clamp(0.0, 1.0) * 255.0).round() as u8 } else { 255 };
+        let a = if p[3].is_finite() {
+            (p[3].clamp(0.0, 1.0) * 255.0).round() as u8
+        } else {
+            255
+        };
         image::Rgba([enc(p[0]), enc(p[1]), enc(p[2]), a])
     });
     if has_alpha {
@@ -605,59 +650,83 @@ pub fn tone_map(img: &DynamicImage) -> DynamicImage {
 pub fn decode(bytes: &[u8], kind: Kind) -> Result<Decoded, String> {
     let info = Info::new(kind);
     let named = |e: String| format!("{}: {e}", kind.name());
-    let mut out = match kind {
-        Kind::Svgz => return Err("svgz is a vector image: rasterise the SVG from gunzip_svg".into()),
-        Kind::Ani => {
-            let a = ani::parse(bytes).map_err(named)?;
-            let first = a.frames.first().ok_or_else(|| named("no frames".into()))?;
-            let inner = ico_like(first).unwrap_or(Kind::Ico);
-            let mut d = decode(first, inner).map_err(|e| format!("ANI frame 1: {e}"))?;
-            d.info.kind = Kind::Ani;
-            d.info.frames = a.steps.max(a.frames.len() as u32);
-            d.info.subimages = a.frames.iter().enumerate().map(|(i, f)| ani_sub(i, f)).collect();
-            if let Some(r) = a.rate_jiffies {
-                d.info.notes.push(format!("default frame time {} ms", u64::from(r) * 1000 / 60));
+    let mut out =
+        match kind {
+            Kind::Svgz => {
+                return Err("svgz is a vector image: rasterise the SVG from gunzip_svg".into());
             }
-            d.info.notes.extend(a.title.map(|t| format!("title: {t}")));
-            d.info.notes.extend(a.author.map(|t| format!("author: {t}")));
-            return Ok(d);
-        }
-        Kind::Sun => {
-            let img = sun::decode(bytes).map_err(named)?;
-            let mut info = info;
-            let ct = img.color().into();
-            color_facts(&mut info, ct);
-            (info.width, info.height) = img.dimensions();
-            Decoded { image: img, info }
-        }
-        Kind::Pfm => {
-            let img = pfm::decode(bytes).map_err(named)?;
-            let mut info = info;
-            let grey = bytes.starts_with(b"Pf");
-            info.color = if grey { "L32F".into() } else { "Rgb32F".into() };
-            info.channels = if grey { 1 } else { 3 };
-            info.bits_per_channel = 32;
-            info.float = true;
-            let (img, tm) = normalise(img);
-            info.tone_mapped = tm;
-            (info.width, info.height) = img.dimensions();
-            Decoded { image: img, info }
-        }
-        Kind::Icns => icns_decode(bytes, info).map_err(named)?,
-        Kind::Dds => extras(image_extras::dds::DdsDecoder::new(Cursor::new(bytes)), info).map_err(named)?,
-        Kind::Pcx => extras(image_extras::pcx::PCXDecoder::new(Cursor::new(bytes)), info).map_err(named)?,
-        Kind::Sgi => extras(image_extras::sgi::SgiDecoder::new(Cursor::new(bytes)), info).map_err(named)?,
-        Kind::Xbm => extras(image_extras::xbm::XbmDecoder::new(Cursor::new(bytes)), info).map_err(named)?,
-        Kind::Xpm => extras(image_extras::xpm::XpmDecoder::new(Cursor::new(bytes)), info).map_err(named)?,
-        Kind::Wbmp => extras(image_extras::wbmp::WbmpDecoder::new(Cursor::new(bytes)), info).map_err(named)?,
-        _ => {
-            let format = kind.image_format().ok_or_else(|| named("no decoder".into()))?;
-            let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
-            reader.limits(limits());
-            let d = reader.into_decoder().map_err(|e| named(e.to_string()))?;
-            run(d, info).map_err(named)?
-        }
-    };
+            Kind::Ani => {
+                let a = ani::parse(bytes).map_err(named)?;
+                let first = a.frames.first().ok_or_else(|| named("no frames".into()))?;
+                let inner = ico_like(first).unwrap_or(Kind::Ico);
+                let mut d = decode(first, inner).map_err(|e| format!("ANI frame 1: {e}"))?;
+                d.info.kind = Kind::Ani;
+                d.info.frames = a.steps.max(a.frames.len() as u32);
+                d.info.subimages = a
+                    .frames
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| ani_sub(i, f))
+                    .collect();
+                if let Some(r) = a.rate_jiffies {
+                    d.info.notes.push(format!(
+                        "default frame time {} ms",
+                        u64::from(r) * 1000 / 60
+                    ));
+                }
+                d.info.notes.extend(a.title.map(|t| format!("title: {t}")));
+                d.info
+                    .notes
+                    .extend(a.author.map(|t| format!("author: {t}")));
+                return Ok(d);
+            }
+            Kind::Sun => {
+                let img = sun::decode(bytes).map_err(named)?;
+                let mut info = info;
+                let ct = img.color().into();
+                color_facts(&mut info, ct);
+                (info.width, info.height) = img.dimensions();
+                Decoded { image: img, info }
+            }
+            Kind::Pfm => {
+                let img = pfm::decode(bytes).map_err(named)?;
+                let mut info = info;
+                let grey = bytes.starts_with(b"Pf");
+                info.color = if grey { "L32F".into() } else { "Rgb32F".into() };
+                info.channels = if grey { 1 } else { 3 };
+                info.bits_per_channel = 32;
+                info.float = true;
+                let (img, tm) = normalise(img);
+                info.tone_mapped = tm;
+                (info.width, info.height) = img.dimensions();
+                Decoded { image: img, info }
+            }
+            Kind::Icns => icns_decode(bytes, info).map_err(named)?,
+            Kind::Dds => extras(image_extras::dds::DdsDecoder::new(Cursor::new(bytes)), info)
+                .map_err(named)?,
+            Kind::Pcx => extras(image_extras::pcx::PCXDecoder::new(Cursor::new(bytes)), info)
+                .map_err(named)?,
+            Kind::Sgi => extras(image_extras::sgi::SgiDecoder::new(Cursor::new(bytes)), info)
+                .map_err(named)?,
+            Kind::Xbm => extras(image_extras::xbm::XbmDecoder::new(Cursor::new(bytes)), info)
+                .map_err(named)?,
+            Kind::Xpm => extras(image_extras::xpm::XpmDecoder::new(Cursor::new(bytes)), info)
+                .map_err(named)?,
+            Kind::Wbmp => extras(
+                image_extras::wbmp::WbmpDecoder::new(Cursor::new(bytes)),
+                info,
+            )
+            .map_err(named)?,
+            _ => {
+                let format = kind
+                    .image_format()
+                    .ok_or_else(|| named("no decoder".into()))?;
+                let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+                reader.limits(limits());
+                let d = reader.into_decoder().map_err(|e| named(e.to_string()))?;
+                run(d, info).map_err(named)?
+            }
+        };
     extra_facts(bytes, &mut out.info);
     Ok(out)
 }
@@ -673,7 +742,11 @@ fn ani_sub(i: usize, frame: &[u8]) -> SubImage {
         .ok()
         .and_then(|d| d.entries().first().map(|e| (e.width(), e.height())))
         .unwrap_or((0, 0));
-    SubImage { width: w, height: h, label: format!("frame {}", i + 1) }
+    SubImage {
+        width: w,
+        height: h,
+        label: format!("frame {}", i + 1),
+    }
 }
 
 /// Facts a format's own reader gives beyond the pixels: APNG frame count, TIFF pages and EXIF, icon sizes,
@@ -698,12 +771,19 @@ fn extra_facts(bytes: &[u8], info: &mut Info) {
                     .entries()
                     .iter()
                     .map(|e| {
-                        let mut label =
-                            if e.is_png() { "PNG".to_owned() } else { format!("{}bpp BMP", e.bits_per_pixel()) };
+                        let mut label = if e.is_png() {
+                            "PNG".to_owned()
+                        } else {
+                            format!("{}bpp BMP", e.bits_per_pixel())
+                        };
                         if let Some((x, y)) = e.cursor_hotspot() {
                             label.push_str(&format!(", hotspot {x},{y}"));
                         }
-                        SubImage { width: e.width(), height: e.height(), label }
+                        SubImage {
+                            width: e.width(),
+                            height: e.height(),
+                            label,
+                        }
                     })
                     .collect();
             }
@@ -714,26 +794,37 @@ fn extra_facts(bytes: &[u8], info: &mut Info) {
                     .headers
                     .iter()
                     .map(|h| {
-                        let name = h.own_attributes.layer_name.as_ref().map_or("(main)".to_owned(), |n| n.to_string());
-                        let chans: Vec<String> = h.channels.list.iter().map(|c| c.name.to_string()).collect();
+                        let name = h
+                            .own_attributes
+                            .layer_name
+                            .as_ref()
+                            .map_or("(main)".to_owned(), |n| n.to_string());
+                        let chans: Vec<String> =
+                            h.channels.list.iter().map(|c| c.name.to_string()).collect();
                         format!(
                             "{name} {}\u{d7}{} [{}]{}",
                             h.layer_size.0,
                             h.layer_size.1,
                             chans.join(", "),
-                            if h.deep { " (deep data, not shown)" } else { "" }
+                            if h.deep {
+                                " (deep data, not shown)"
+                            } else {
+                                ""
+                            }
                         )
                     })
                     .collect();
                 if info.layers.len() > 1 {
-                    info.notes.push("multi-part EXR: the first RGBA layer is shown".into());
+                    info.notes
+                        .push("multi-part EXR: the first RGBA layer is shown".into());
                 }
             }
         }
         _ => {}
     }
     if info.icc_bytes.is_some() {
-        info.notes.push("embedded ICC profile ignored: samples shown as sRGB".into());
+        info.notes
+            .push("embedded ICC profile ignored: samples shown as sRGB".into());
     }
 }
 
@@ -802,7 +893,10 @@ fn exif_fields(e: &exif::Exif) -> Vec<(String, String)> {
 }
 
 fn exif_fields_raw(raw: Vec<u8>) -> Vec<(String, String)> {
-    exif::Reader::new().read_raw(raw).map(|e| exif_fields(&e)).unwrap_or_default()
+    exif::Reader::new()
+        .read_raw(raw)
+        .map(|e| exif_fields(&e))
+        .unwrap_or_default()
 }
 
 fn exif_fields_container(bytes: &[u8]) -> Vec<(String, String)> {
@@ -826,18 +920,26 @@ fn icns_decode(bytes: &[u8], mut info: Info) -> Result<Decoded, String> {
         .collect();
     let mut last_err = "no icon element".to_owned();
     for t in &types {
-        check_size(t.pixel_width(), t.pixel_height(), u64::from(t.pixel_width()) * u64::from(t.pixel_height()) * 4)?;
+        check_size(
+            t.pixel_width(),
+            t.pixel_height(),
+            u64::from(t.pixel_width()) * u64::from(t.pixel_height()) * 4,
+        )?;
         match family.get_icon_with_type(*t) {
             Ok(icon) => {
                 let rgba = icon.convert_to(icns::PixelFormat::RGBA);
-                let img = RgbaImage::from_raw(rgba.width(), rgba.height(), rgba.into_data().into_vec())
-                    .ok_or("icns: bad pixel buffer")?;
+                let img =
+                    RgbaImage::from_raw(rgba.width(), rgba.height(), rgba.into_data().into_vec())
+                        .ok_or("icns: bad pixel buffer")?;
                 info.color = "Rgba8".into();
                 info.channels = 4;
                 info.alpha = true;
                 info.width = img.width();
                 info.height = img.height();
-                return Ok(Decoded { image: DynamicImage::ImageRgba8(img), info });
+                return Ok(Decoded {
+                    image: DynamicImage::ImageRgba8(img),
+                    info,
+                });
             }
             Err(e) => last_err = format!("{}: {e}", t.ostype()),
         }
@@ -855,22 +957,43 @@ pub fn frames(bytes: &[u8], kind: Kind, max: usize) -> Result<Vec<(String, Dynam
             let dir = ico::IconDir::read(Cursor::new(bytes)).map_err(|e| named(e.to_string()))?;
             let mut out = Vec::new();
             for e in dir.entries().iter().take(max) {
-                check_size(e.width(), e.height(), u64::from(e.width()) * u64::from(e.height()) * 4).map_err(named)?;
+                check_size(
+                    e.width(),
+                    e.height(),
+                    u64::from(e.width()) * u64::from(e.height()) * 4,
+                )
+                .map_err(named)?;
                 let icon = e.decode().map_err(|e| named(e.to_string()))?;
                 let img = RgbaImage::from_raw(icon.width(), icon.height(), icon.into_rgba_data())
                     .ok_or_else(|| named("bad pixel buffer".into()))?;
-                out.push((format!("{}\u{d7}{} {}bpp", e.width(), e.height(), e.bits_per_pixel()), img.into()));
+                out.push((
+                    format!(
+                        "{}\u{d7}{} {}bpp",
+                        e.width(),
+                        e.height(),
+                        e.bits_per_pixel()
+                    ),
+                    img.into(),
+                ));
             }
             Ok(out)
         }
         Kind::Icns => {
-            let family = icns::IconFamily::read(Cursor::new(bytes)).map_err(|e| named(e.to_string()))?;
+            let family =
+                icns::IconFamily::read(Cursor::new(bytes)).map_err(|e| named(e.to_string()))?;
             let mut out = Vec::new();
             for t in family.available_icons().into_iter().take(max) {
                 if let Ok(icon) = family.get_icon_with_type(t) {
                     let rgba = icon.convert_to(icns::PixelFormat::RGBA);
-                    if let Some(img) = RgbaImage::from_raw(rgba.width(), rgba.height(), rgba.into_data().into_vec()) {
-                        out.push((format!("{} {}\u{d7}{}", t.ostype(), img.width(), img.height()), img.into()));
+                    if let Some(img) = RgbaImage::from_raw(
+                        rgba.width(),
+                        rgba.height(),
+                        rgba.into_data().into_vec(),
+                    ) {
+                        out.push((
+                            format!("{} {}\u{d7}{}", t.ostype(), img.width(), img.height()),
+                            img.into(),
+                        ));
                     }
                 }
             }
@@ -891,23 +1014,29 @@ pub fn frames(bytes: &[u8], kind: Kind, max: usize) -> Result<Vec<(String, Dynam
             let cur = Cursor::new(bytes);
             let frames: Vec<image::Frame> = match kind {
                 Kind::Png => {
-                    let mut d = image::codecs::png::PngDecoder::with_limits(cur, limits()).map_err(|e| named(e.to_string()))?;
+                    let mut d = image::codecs::png::PngDecoder::with_limits(cur, limits())
+                        .map_err(|e| named(e.to_string()))?;
                     if !d.is_apng().unwrap_or(false) {
                         return Ok(vec![("image".into(), decode(bytes, kind)?.image)]);
                     }
                     let (w, h) = d.dimensions();
                     check_size(w, h, u64::from(w) * u64::from(h) * 4).map_err(named)?;
                     d.set_limits(limits()).map_err(|e| named(e.to_string()))?;
-                    take_frames(d.apng().map_err(|e| named(e.to_string()))?.into_frames(), max)
+                    take_frames(
+                        d.apng().map_err(|e| named(e.to_string()))?.into_frames(),
+                        max,
+                    )
                 }
                 Kind::Gif => {
-                    let d = image::codecs::gif::GifDecoder::new(cur).map_err(|e| named(e.to_string()))?;
+                    let d = image::codecs::gif::GifDecoder::new(cur)
+                        .map_err(|e| named(e.to_string()))?;
                     let (w, h) = d.dimensions();
                     check_size(w, h, u64::from(w) * u64::from(h) * 4).map_err(named)?;
                     take_frames(d.into_frames(), max)
                 }
                 _ => {
-                    let d = image::codecs::webp::WebPDecoder::new(cur).map_err(|e| named(e.to_string()))?;
+                    let d = image::codecs::webp::WebPDecoder::new(cur)
+                        .map_err(|e| named(e.to_string()))?;
                     if !d.has_animation() {
                         return Ok(vec![("image".into(), decode(bytes, kind)?.image)]);
                     }
@@ -922,7 +1051,10 @@ pub fn frames(bytes: &[u8], kind: Kind, max: usize) -> Result<Vec<(String, Dynam
                 .map(|(i, f)| {
                     let (num, den) = f.delay().numer_denom_ms();
                     let ms = num.checked_div(den).unwrap_or(0);
-                    (format!("frame {} ({ms} ms)", i + 1), DynamicImage::ImageRgba8(f.into_buffer()))
+                    (
+                        format!("frame {} ({ms} ms)", i + 1),
+                        DynamicImage::ImageRgba8(f.into_buffer()),
+                    )
                 })
                 .collect())
         }
@@ -935,8 +1067,8 @@ fn take_frames(frames: image::Frames<'_>, max: usize) -> Vec<image::Frame> {
 }
 
 fn tiff_frames(bytes: &[u8], max: usize) -> Result<Vec<(String, DynamicImage)>, String> {
-    use tiff::decoder::{Decoder, DecodingResult};
     use tiff::ColorType as T;
+    use tiff::decoder::{Decoder, DecodingResult};
     let mut d = Decoder::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     let mut page = 1;
@@ -946,25 +1078,37 @@ fn tiff_frames(bytes: &[u8], max: usize) -> Result<Vec<(String, DynamicImage)>, 
         check_size(w, h, u64::from(w) * u64::from(h) * 8)?;
         let label = format!("page {page} {w}\u{d7}{h}");
         let img: Option<DynamicImage> = match (d.read_image().map_err(|e| e.to_string())?, ct) {
-            (DecodingResult::U8(v), T::Gray(8)) => image::GrayImage::from_raw(w, h, v).map(Into::into),
-            (DecodingResult::U8(v), T::GrayA(8)) => image::GrayAlphaImage::from_raw(w, h, v).map(Into::into),
-            (DecodingResult::U8(v), T::RGB(8)) => image::RgbImage::from_raw(w, h, v).map(Into::into),
+            (DecodingResult::U8(v), T::Gray(8)) => {
+                image::GrayImage::from_raw(w, h, v).map(Into::into)
+            }
+            (DecodingResult::U8(v), T::GrayA(8)) => {
+                image::GrayAlphaImage::from_raw(w, h, v).map(Into::into)
+            }
+            (DecodingResult::U8(v), T::RGB(8)) => {
+                image::RgbImage::from_raw(w, h, v).map(Into::into)
+            }
             (DecodingResult::U8(v), T::RGBA(8)) => RgbaImage::from_raw(w, h, v).map(Into::into),
             (DecodingResult::U16(v), T::Gray(16)) => {
-                image::ImageBuffer::<image::Luma<u16>, _>::from_raw(w, h, v).map(DynamicImage::ImageLuma16)
+                image::ImageBuffer::<image::Luma<u16>, _>::from_raw(w, h, v)
+                    .map(DynamicImage::ImageLuma16)
             }
             (DecodingResult::U16(v), T::RGB(16)) => {
-                image::ImageBuffer::<image::Rgb<u16>, _>::from_raw(w, h, v).map(DynamicImage::ImageRgb16)
+                image::ImageBuffer::<image::Rgb<u16>, _>::from_raw(w, h, v)
+                    .map(DynamicImage::ImageRgb16)
             }
             (DecodingResult::U16(v), T::RGBA(16)) => {
-                image::ImageBuffer::<image::Rgba<u16>, _>::from_raw(w, h, v).map(DynamicImage::ImageRgba16)
+                image::ImageBuffer::<image::Rgba<u16>, _>::from_raw(w, h, v)
+                    .map(DynamicImage::ImageRgba16)
             }
             _ => None,
         };
         match img {
             Some(img) => out.push((label, normalise(img).0)),
             None if page == 1 => out.push((label, decode(bytes, Kind::Tiff)?.image)),
-            None => out.push((format!("{label} ({ct:?}: not rendered)"), DynamicImage::new_rgba8(1, 1))),
+            None => out.push((
+                format!("{label} ({ct:?}: not rendered)"),
+                DynamicImage::new_rgba8(1, 1),
+            )),
         }
         page += 1;
         if out.len() >= max || !d.more_images() {
@@ -981,17 +1125,26 @@ pub fn contact_sheet(frames: &[(String, DynamicImage)], cell: u32) -> RgbaImage 
     let n = frames.len().max(1) as u32;
     let cols = (f64::from(n).sqrt().ceil() as u32).max(1);
     let rows = n.div_ceil(cols);
-    let largest = frames.iter().map(|(_, f)| f.width().max(f.height())).max().unwrap_or(1);
+    let largest = frames
+        .iter()
+        .map(|(_, f)| f.width().max(f.height()))
+        .max()
+        .unwrap_or(1);
     let cell = cell.min(largest).max(16);
     let gap = 8;
     let (w, h) = (cols * (cell + gap) + gap, rows * (cell + gap) + gap);
     let mut sheet = RgbaImage::from_fn(w, h, |x, y| {
-        if (x / 8 + y / 8) % 2 == 0 { image::Rgba([236, 236, 236, 255]) } else { image::Rgba([250, 250, 250, 255]) }
+        if (x / 8 + y / 8) % 2 == 0 {
+            image::Rgba([236, 236, 236, 255])
+        } else {
+            image::Rgba([250, 250, 250, 255])
+        }
     });
     for (i, (_, f)) in frames.iter().enumerate() {
         let i = i as u32;
         let tile = if f.width() > cell || f.height() > cell {
-            f.resize(cell, cell, image::imageops::FilterType::Triangle).to_rgba8()
+            f.resize(cell, cell, image::imageops::FilterType::Triangle)
+                .to_rgba8()
         } else {
             f.to_rgba8()
         };
@@ -1005,7 +1158,8 @@ pub fn contact_sheet(frames: &[(String, DynamicImage)], cell: u32) -> RgbaImage 
 /// `img` as PNG bytes.
 pub fn to_png(img: &DynamicImage) -> Result<Vec<u8>, String> {
     let mut out = Cursor::new(Vec::new());
-    img.write_to(&mut out, ImageFormat::Png).map_err(|e| format!("png encode: {e}"))?;
+    img.write_to(&mut out, ImageFormat::Png)
+        .map_err(|e| format!("png encode: {e}"))?;
     Ok(out.into_inner())
 }
 
@@ -1016,14 +1170,18 @@ pub fn to_jpeg(img: &DynamicImage, quality: u8) -> Result<Vec<u8>, String> {
         image::RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
             let p = rgba.get_pixel(x, y).0;
             let a = u16::from(p[3]);
-            image::Rgb([p[0], p[1], p[2]].map(|c| ((u16::from(c) * a + 255 * (255 - a)) / 255) as u8))
+            image::Rgb(
+                [p[0], p[1], p[2]].map(|c| ((u16::from(c) * a + 255 * (255 - a)) / 255) as u8),
+            )
         })
     } else {
         img.to_rgb8()
     };
     let mut out = Vec::new();
     DynamicImage::ImageRgb8(rgb)
-        .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality))
+        .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
+            &mut out, quality,
+        ))
         .map_err(|e| format!("jpeg encode: {e}"))?;
     Ok(out)
 }

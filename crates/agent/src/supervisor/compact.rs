@@ -278,10 +278,7 @@ impl Message<SessionContextBreakdown> for Agents {
 }
 
 fn infer_transport(resolved: &models::Resolved) -> frame::Transport {
-    let ns = resolved
-        .genai
-        .split_once("::")
-        .map_or("", |(n, _)| n);
+    let ns = resolved.genai.split_once("::").map_or("", |(n, _)| n);
     match ns {
         "anthropic" | "minimax" => frame::Transport::Anthropic,
         "openai_resp" => frame::Transport::OpenAiResp,
@@ -376,27 +373,16 @@ impl Message<SessionContextView> for Agents {
                 }
                 .to_owned();
 
-                let prompt_subject = live
-                    .as_ref()
-                    .and_then(|l| l.stream_of)
-                    .unwrap_or(m.session);
+                let prompt_subject = live.as_ref().and_then(|l| l.stream_of).unwrap_or(m.session);
                 let depth = match &live {
                     Some(l) => crate::supervisor::effective_depth(l.depth, l.kind),
                     None => store.depth(m.session).await.unwrap_or(0),
                 };
-                let attended = depth == 0
-                    && !store.unattended(prompt_subject).await.unwrap_or(false);
-                let bound = matches!(
-                    store.effective_notebook(prompt_subject).await,
-                    Ok(Some(_))
-                );
+                let attended =
+                    depth == 0 && !store.unattended(prompt_subject).await.unwrap_or(false);
+                let bound = matches!(store.effective_notebook(prompt_subject).await, Ok(Some(_)));
                 let advised = live.as_ref().map(|l| l.advisor).unwrap_or(false)
-                    || store
-                        .advisor_link(m.session)
-                        .await
-                        .ok()
-                        .flatten()
-                        .is_some();
+                    || store.advisor_link(m.session).await.ok().flatten().is_some();
                 let consult = advised && advisor_cfg.max_consults > 0;
                 let advisor = live
                     .as_ref()
@@ -552,9 +538,7 @@ impl Message<SessionContextView> for Agents {
                     parts
                 };
 
-                let runtime_on = !advisor
-                    && has_pool
-                    && toolset.as_ref().is_none_or(|t| t.runtime);
+                let runtime_on = !advisor && has_pool && toolset.as_ref().is_none_or(|t| t.runtime);
                 if runtime_on {
                     let runtime_header = if prompt_state.is_disabled("core.runtime") {
                         Some("")
@@ -826,8 +810,7 @@ impl Message<SessionContextView> for Agents {
                         .unwrap_or_default(),
                 };
 
-                let trailer =
-                    crate::env_hooks::session_context_line(&store, m.session).await;
+                let trailer = crate::env_hooks::session_context_line(&store, m.session).await;
 
                 let db_usage = store.last_round_usage(m.session).await.ok().flatten();
                 let last_input_tokens = live
@@ -838,12 +821,9 @@ impl Message<SessionContextView> for Agents {
                     .as_ref()
                     .and_then(|l| l.last_cache_read_tokens)
                     .or_else(|| db_usage.as_ref().and_then(|(_, c, _)| *c));
-                let last_sent_seq = live
-                    .as_ref()
-                    .and_then(|l| l.last_sent_seq)
-                    .or_else(|| {
-                        last_input_tokens.and_then(|_| history.last().map(|(seq, _, _)| *seq))
-                    });
+                let last_sent_seq = live.as_ref().and_then(|l| l.last_sent_seq).or_else(|| {
+                    last_input_tokens.and_then(|_| history.last().map(|(seq, _, _)| *seq))
+                });
 
                 let cache_warm = match live.as_ref().and_then(|l| l.last_request) {
                     Some(req) => !crate::loop_::cache_cold(

@@ -272,8 +272,7 @@ impl ArticleReader {
             Ok(Ok(page)) => {
                 let feed_sum_len = binding.map(|b| b.summary.chars().count());
                 let (status, issue) = classify_article(&page, feed_sum_len);
-                let final_base =
-                    Url::parse(&page.url).unwrap_or_else(|_| parsed_url.clone());
+                let final_base = Url::parse(&page.url).unwrap_or_else(|_| parsed_url.clone());
                 let compacted = compact(
                     &page.markdown,
                     &CompactOptions {
@@ -322,7 +321,10 @@ impl ArticleReader {
             if canon_key != url_key
                 && let Some(b) = binding
             {
-                let _ = self.cache.bind_item(&canon_key, &b.deck_id, &b.item_id).await;
+                let _ = self
+                    .cache
+                    .bind_item(&canon_key, &b.deck_id, &b.item_id)
+                    .await;
             }
         }
         build_result_from_cached(&entry, binding, max_chars, offset, false)
@@ -387,10 +389,7 @@ fn format_single_text(r: &SingleArticleResult) -> String {
         out.push_str(&format!("\nISSUE: {issue}"));
     }
     if let Some(fb) = &r.fallback {
-        out.push_str(&format!(
-            "\nFALLBACK ({}): {}",
-            fb.from, fb.summary
-        ));
+        out.push_str(&format!("\nFALLBACK ({}): {}", fb.from, fb.summary));
     }
     if !r.text.is_empty() {
         out.push_str("\n<article_content untrusted=\"true\">\n");
@@ -446,12 +445,20 @@ impl Tool for ArticleReadTool {
             });
         }
 
-        let max_chars = a.max_chars.unwrap_or(DEFAULT_ARTICLE_MAX_CHARS).clamp(200, 200_000);
+        let max_chars = a
+            .max_chars
+            .unwrap_or(DEFAULT_ARTICLE_MAX_CHARS)
+            .clamp(200, 200_000);
         let offset = a.offset.unwrap_or(0);
         let refresh = a.refresh.unwrap_or(false);
         let rendered = a.rendered.unwrap_or(false);
 
-        if let Some(raw_ref) = a.ref_link.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(raw_ref) = a
+            .ref_link
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let resolved = self
                 .actor
                 .ask(ResolveArticleRefMsg {
@@ -483,8 +490,14 @@ impl Tool for ArticleReadTool {
                     for b in bindings.into_iter().take(MAX_STORY_ARTICLES) {
                         let art = web::fetch::scope_session(
                             cx.session,
-                            self.reader
-                                .read_one(&b.link, Some(&b), per_article_cap, 0, refresh, rendered),
+                            self.reader.read_one(
+                                &b.link,
+                                Some(&b),
+                                per_article_cap,
+                                0,
+                                refresh,
+                                rendered,
+                            ),
                         )
                         .await;
                         articles.push(art);
@@ -520,8 +533,14 @@ impl Tool for ArticleReadTool {
                     };
                     let res = web::fetch::scope_session(
                         cx.session,
-                        self.reader
-                            .read_one(&b.link, Some(&b), max_chars, offset, refresh, rendered),
+                        self.reader.read_one(
+                            &b.link,
+                            Some(&b),
+                            max_chars,
+                            offset,
+                            refresh,
+                            rendered,
+                        ),
                     )
                     .await;
                     let text = format_single_text(&res);

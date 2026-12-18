@@ -372,7 +372,11 @@ impl Record {
             None => None,
         };
 
-        let ver = if meta_bytes.is_some() { VERSION_V2 } else { VERSION };
+        let ver = if meta_bytes.is_some() {
+            VERSION_V2
+        } else {
+            VERSION
+        };
         let extra = meta_bytes.as_ref().map_or(0, |b| 2 + b.len());
         let mut out = Vec::with_capacity(7 + self.app.len() + self.token.len() + extra);
         out.push(ver);
@@ -604,12 +608,18 @@ mod tests {
         for ev in [0u8, 5, 255] {
             let mut b = valid_apns.clone();
             b[1] = ev;
-            assert!(matches!(decode(&b), Err(DecodeError::Malformed(_))), "ev={ev}");
+            assert!(
+                matches!(decode(&b), Err(DecodeError::Malformed(_))),
+                "ev={ev}"
+            );
         }
 
         // Widget reload rejected for FCM
         let fcm_widget = vec![1, EVENT_WIDGET_RELOAD, FAMILY_FCM, 0, 1, b'a', 1, 0, b'x'];
-        assert!(matches!(decode(&fcm_widget), Err(DecodeError::Malformed(_))));
+        assert!(matches!(
+            decode(&fcm_widget),
+            Err(DecodeError::Malformed(_))
+        ));
 
         // Widget reload APNs token length bounds (0 and 257 rejected)
         for tlen in [0u16, 257] {
@@ -626,19 +636,28 @@ mod tests {
         for fam in [0u8, 3, 4, 255] {
             let mut b = valid_apns.clone();
             b[2] = fam;
-            assert!(matches!(decode(&b), Err(DecodeError::Malformed(_))), "fam={fam}");
+            assert!(
+                matches!(decode(&b), Err(DecodeError::Malformed(_))),
+                "fam={fam}"
+            );
         }
 
         // APNs unknown flag bits
         for fl in [0x02u8, 0x03, 0x80, 0xff] {
             let mut b = valid_apns.clone();
             b[3] = fl;
-            assert!(matches!(decode(&b), Err(DecodeError::Malformed(_))), "fl={fl:#x}");
+            assert!(
+                matches!(decode(&b), Err(DecodeError::Malformed(_))),
+                "fl={fl:#x}"
+            );
         }
 
         // FCM with sandbox flag set -> rejected
         let mut fcm_sandbox = vec![1, 1, 2, 1, 1, b'a', 1, 0, b'x'];
-        assert!(matches!(decode(&fcm_sandbox), Err(DecodeError::Malformed(_))));
+        assert!(matches!(
+            decode(&fcm_sandbox),
+            Err(DecodeError::Malformed(_))
+        ));
         fcm_sandbox[3] = 0;
         assert!(decode(&fcm_sandbox).is_ok());
 
@@ -654,7 +673,10 @@ mod tests {
         // Invalid app characters (space, slash, NUL, non-ASCII)
         for bad in [b' ', b'/', b'\0', b'@', 0x80] {
             let b = vec![1, 1, 2, 0, 1, bad, 1, 0, b'x'];
-            assert!(matches!(decode(&b), Err(DecodeError::Malformed(_))), "bad={bad:#x}");
+            assert!(
+                matches!(decode(&b), Err(DecodeError::Malformed(_))),
+                "bad={bad:#x}"
+            );
         }
 
         // APNs token length != 32 (31 and 33)
@@ -662,7 +684,10 @@ mod tests {
             let mut b = vec![1, 1, 1, 0, 1, b'a'];
             b.extend_from_slice(&tlen.to_le_bytes());
             b.extend_from_slice(&vec![0xaa; tlen as usize]);
-            assert!(matches!(decode(&b), Err(DecodeError::Malformed(_))), "apns tlen={tlen}");
+            assert!(
+                matches!(decode(&b), Err(DecodeError::Malformed(_))),
+                "apns tlen={tlen}"
+            );
         }
 
         // FCM token length 0 or 513
@@ -670,13 +695,19 @@ mod tests {
             let mut b = vec![1, 1, 2, 0, 1, b'a'];
             b.extend_from_slice(&tlen.to_le_bytes());
             b.extend_from_slice(&vec![b'x'; tlen as usize]);
-            assert!(matches!(decode(&b), Err(DecodeError::Malformed(_))), "fcm tlen={tlen}");
+            assert!(
+                matches!(decode(&b), Err(DecodeError::Malformed(_))),
+                "fcm tlen={tlen}"
+            );
         }
 
         // FCM non-printable ASCII (space 0x20, DEL 0x7f, newline, 0x80)
         for bad in [0x00u8, 0x0a, 0x20, 0x7f, 0x80] {
             let b = vec![1, 1, 2, 0, 1, b'a', 1, 0, bad];
-            assert!(matches!(decode(&b), Err(DecodeError::Malformed(_))), "fcm bad={bad:#x}");
+            assert!(
+                matches!(decode(&b), Err(DecodeError::Malformed(_))),
+                "fcm bad={bad:#x}"
+            );
         }
 
         // Trailing byte

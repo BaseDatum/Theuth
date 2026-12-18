@@ -96,7 +96,9 @@ pub struct WorkspaceArchived {
 }
 
 /// Response of `workspace_delete`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct WorkspaceDeleted {
     /// Whether a live workspace row was soft-deleted.
@@ -170,8 +172,9 @@ pub(crate) fn watch(rt: Runtime, handle: &replica::ReplicaHandle) {
 /// local [`Store::project_environments`] table when unregistered).
 ///
 /// Each returned tuple is `(env_name, mode)` where `mode` is `"on"` or `"available"`.
-pub type ProjectEnvFuture =
-    std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<Vec<(String, String)>>> + Send>>;
+pub type ProjectEnvFuture = std::pin::Pin<
+    Box<dyn std::future::Future<Output = anyhow::Result<Vec<(String, String)>>> + Send>,
+>;
 
 /// Async lookup returning `(env, mode)` pairs configured on a project.
 /// Gets the caller's [`Store`]: the source runs inside the `Agents` actor (CreateSession), so it
@@ -191,7 +194,10 @@ pub fn clear_project_env_source() {
     *PROJECT_ENV_SOURCE.write() = None;
 }
 
-async fn project_default_envs(store: &Store, project: &str) -> anyhow::Result<Vec<(String, String)>> {
+async fn project_default_envs(
+    store: &Store,
+    project: &str,
+) -> anyhow::Result<Vec<(String, String)>> {
     let source = PROJECT_ENV_SOURCE.read().clone();
     match source {
         Some(f) => f(store.clone(), project.to_owned()).await,
@@ -286,11 +292,8 @@ pub async fn resolve_environment_defaults_with_skipped(
             .collect()
     });
 
-    let (active, available) = merge_environment_defaults(
-        filtered_explicit.as_deref(),
-        &proj_envs,
-        &ws_envs,
-    );
+    let (active, available) =
+        merge_environment_defaults(filtered_explicit.as_deref(), &proj_envs, &ws_envs);
     Ok((active, available, skipped))
 }
 
@@ -372,11 +375,8 @@ pub async fn resolve_new_item_defaults(
     last_project: Option<&str>,
     explicit_environments: Option<&[String]>,
 ) -> anyhow::Result<NewItemDefaults> {
-    let archived_projects: HashSet<String> = store
-        .archived_project_names()
-        .await?
-        .into_iter()
-        .collect();
+    let archived_projects: HashSet<String> =
+        store.archived_project_names().await?.into_iter().collect();
 
     let active_lens = match lens.map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) if !is_reserved_workspace_id(id) => store
@@ -409,13 +409,14 @@ pub async fn resolve_new_item_defaults(
         None
     };
 
-    let (environments, available, skipped_environments) = resolve_environment_defaults_with_skipped(
-        store,
-        active_lens.as_ref().map(|ws| ws.id.as_str()),
-        resolved_project.as_deref(),
-        explicit_environments,
-    )
-    .await?;
+    let (environments, available, skipped_environments) =
+        resolve_environment_defaults_with_skipped(
+            store,
+            active_lens.as_ref().map(|ws| ws.id.as_str()),
+            resolved_project.as_deref(),
+            explicit_environments,
+        )
+        .await?;
 
     Ok(NewItemDefaults {
         project: resolved_project,
@@ -445,9 +446,7 @@ pub fn check_workspace_name(name: &str) -> Result<String, String> {
         return Err("workspace name must not be empty".into());
     }
     if trimmed.len() > NAME_MAX {
-        return Err(format!(
-            "workspace name must be at most {NAME_MAX} bytes"
-        ));
+        return Err(format!("workspace name must be at most {NAME_MAX} bytes"));
     }
     Ok(trimmed.to_owned())
 }

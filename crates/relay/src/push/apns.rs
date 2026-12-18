@@ -346,11 +346,11 @@ pub fn generate_test_p256_pem() -> String {
 pub(crate) mod tests {
     use std::sync::Arc;
 
+    use aws_lc_rs::signature::{KeyPair, UnparsedPublicKey};
     use axum::Router;
     use axum::extract::Path;
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::post;
-    use aws_lc_rs::signature::{KeyPair, UnparsedPublicKey};
     use base64::Engine;
     use tokio::sync::Mutex as AsyncMutex;
 

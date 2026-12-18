@@ -122,11 +122,18 @@ impl Rd {
         Ok(u64::from_le_bytes(self.bytes::<8>()?))
     }
     fn count(&mut self) -> io::Result<u64> {
-        if self.v1 { self.u32().map(u64::from) } else { self.u64() }
+        if self.v1 {
+            self.u32().map(u64::from)
+        } else {
+            self.u64()
+        }
     }
     fn skip(&mut self, n: u64) -> io::Result<()> {
         if self.pos.saturating_add(n) > self.len {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "length runs past the end of the file"));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "length runs past the end of the file",
+            ));
         }
         self.r.seek_relative(n as i64)?;
         self.pos += n;
@@ -136,7 +143,10 @@ impl Rd {
     fn string(&mut self, keep: usize) -> io::Result<String> {
         let n = self.count()?;
         if self.pos.saturating_add(n) > self.len {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "string runs past the end of the file"));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "string runs past the end of the file",
+            ));
         }
         let k = n.min(keep as u64) as usize;
         let mut v = vec![0u8; k];
@@ -226,8 +236,16 @@ fn type_name(t: u32) -> &'static str {
 fn open(path: &Path) -> Result<(Rd, u32, u64, u64), FmtError> {
     let f = File::open(path)?;
     let len = f.metadata()?.len();
-    let mut rd = Rd { r: BufReader::new(f), pos: 0, len, be: false, v1: false };
-    let magic = rd.bytes::<4>().map_err(|_| FmtError::Parse("not a GGUF file".into()))?;
+    let mut rd = Rd {
+        r: BufReader::new(f),
+        pos: 0,
+        len,
+        be: false,
+        v1: false,
+    };
+    let magic = rd
+        .bytes::<4>()
+        .map_err(|_| FmtError::Parse("not a GGUF file".into()))?;
     if &magic != b"GGUF" {
         return Err(FmtError::Parse("missing GGUF magic".into()));
     }
@@ -250,7 +268,10 @@ pub(crate) fn load(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
     let (mut rd, version, n_tensors, n_kv) = open(path)?;
     // Every KV needs at least 12 bytes and every tensor info 24: reject counts the file cannot hold.
     if n_kv.saturating_mul(12) > rd.len || n_tensors.saturating_mul(24) > rd.len {
-        return Err(FmtError::Parse(format!("{n_kv} keys / {n_tensors} tensors cannot fit in {} bytes", rd.len)));
+        return Err(FmtError::Parse(format!(
+            "{n_kv} keys / {n_tensors} tensors cannot fit in {} bytes",
+            rd.len
+        )));
     }
     let mut m = Model::default();
     m.set("version", json!(version));
@@ -263,27 +284,55 @@ pub(crate) fn load(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
         if i % 256 == 0 {
             ctx.check_deadline()?;
         }
-        let key = rd.string(4096).map_err(|e| FmtError::Parse(format!("key {i}: {e}")))?;
+        let key = rd
+            .string(4096)
+            .map_err(|e| FmtError::Parse(format!("key {i}: {e}")))?;
         let ty = rd.u32()?;
         let v = rd.value(ty, 2048, ARRAY_PREVIEW, 0)?;
         if key == "general.alignment" {
-            alignment = v.as_u64().filter(|a| *a > 0 && a.is_power_of_two()).unwrap_or(32);
+            alignment = v
+                .as_u64()
+                .filter(|a| *a > 0 && a.is_power_of_two())
+                .unwrap_or(32);
         }
         meta.insert(key, v);
     }
-    let arch = meta.get("general.architecture").and_then(Value::as_str).unwrap_or("").to_string();
+    let arch = meta
+        .get("general.architecture")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let get = |k: &str| meta.get(&format!("{arch}.{k}")).cloned();
     let mut model = Map::new();
     model.insert("architecture".into(), json!(arch));
-    for k in ["general.name", "general.basename", "general.size_label", "general.license", "general.quantized_by"] {
+    for k in [
+        "general.name",
+        "general.basename",
+        "general.size_label",
+        "general.license",
+        "general.quantized_by",
+    ] {
         if let Some(v) = meta.get(k) {
             model.insert(k.trim_start_matches("general.").into(), v.clone());
         }
     }
     if let Some(ft) = meta.get("general.file_type").and_then(Value::as_u64) {
-        model.insert("file_type".into(), json!(file_type(ft).map_or_else(|| ft.to_string(), str::to_string)));
+        model.insert(
+            "file_type".into(),
+            json!(file_type(ft).map_or_else(|| ft.to_string(), str::to_string)),
+        );
     }
-    for k in ["context_length", "embedding_length", "block_count", "feed_forward_length", "attention.head_count", "attention.head_count_kv", "expert_count", "expert_used_count", "rope.freq_base"] {
+    for k in [
+        "context_length",
+        "embedding_length",
+        "block_count",
+        "feed_forward_length",
+        "attention.head_count",
+        "attention.head_count_kv",
+        "expert_count",
+        "expert_used_count",
+        "rope.freq_base",
+    ] {
         if let Some(v) = get(k) {
             model.insert(k.replace('.', "_"), v);
         }
@@ -292,11 +341,18 @@ pub(crate) fn load(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
     if let Some(v) = meta.get("tokenizer.ggml.model") {
         tok.insert("model".into(), v.clone());
     }
-    let vocab = meta.get("tokenizer.ggml.tokens").and_then(|v| v.get("len").cloned().or_else(|| v.as_array().map(|a| json!(a.len()))));
+    let vocab = meta.get("tokenizer.ggml.tokens").and_then(|v| {
+        v.get("len")
+            .cloned()
+            .or_else(|| v.as_array().map(|a| json!(a.len())))
+    });
     if let Some(n) = vocab {
         tok.insert("vocab_size".into(), n);
     }
-    tok.insert("chat_template".into(), json!(meta.contains_key("tokenizer.chat_template")));
+    tok.insert(
+        "chat_template".into(),
+        json!(meta.contains_key("tokenizer.chat_template")),
+    );
     model.insert("tokenizer".into(), Value::Object(tok));
     m.set("model", Value::Object(model));
     m.set("metadata_count", json!(n_kv));
@@ -308,7 +364,9 @@ pub(crate) fn load(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
         if i % 1024 == 0 {
             ctx.check_deadline()?;
         }
-        let name = rd.string(1024).map_err(|e| FmtError::Parse(format!("tensor {i} name: {e}")))?;
+        let name = rd
+            .string(1024)
+            .map_err(|e| FmtError::Parse(format!("tensor {i} name: {e}")))?;
         let nd = rd.u32()?;
         if nd > 8 {
             return Err(FmtError::Parse(format!("tensor {name}: {nd} dimensions")));
@@ -330,9 +388,14 @@ pub(crate) fn load(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
             Some((n, blk, bsz)) => {
                 let ne = numel(&dims);
                 if !ne.is_multiple_of(u128::from(blk)) {
-                    m.issues.push(format!("{name}: {ne} elements is not a multiple of the {n} block size {blk}"));
+                    m.issues.push(format!(
+                        "{name}: {ne} elements is not a multiple of the {n} block size {blk}"
+                    ));
                 }
-                (n.to_string(), u64::try_from(ne.div_ceil(u128::from(blk)) * u128::from(bsz)).ok())
+                (
+                    n.to_string(),
+                    u64::try_from(ne.div_ceil(u128::from(blk)) * u128::from(bsz)).ok(),
+                )
             }
             None => (format!("type{ty}"), None),
         };
@@ -341,12 +404,20 @@ pub(crate) fn load(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
         t.offset = Some(data_start.saturating_add(off));
         t.bytes = bytes;
         if off % alignment != 0 {
-            m.issues.push(format!("{}: offset {off} is not {alignment}-aligned", t.name));
+            m.issues.push(format!(
+                "{}: offset {off} is not {alignment}-aligned",
+                t.name
+            ));
         }
         if let Some(b) = bytes
             && data_start.saturating_add(off).saturating_add(b) > rd.len
         {
-            m.issues.push(format!("{}: data [{}+{b}] runs past the end of the {}-byte file", t.name, data_start + off, rd.len));
+            m.issues.push(format!(
+                "{}: data [{}+{b}] runs past the end of the {}-byte file",
+                t.name,
+                data_start + off,
+                rd.len
+            ));
         }
         m.tensors.push(t);
     }
@@ -358,7 +429,10 @@ pub(crate) fn load(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
 
 /// One metadata value in full (`tokenizer.chat_template`, the token list).
 pub(crate) fn query_key(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
-    let want = args.get("key").and_then(Value::as_str).ok_or_else(|| FmtError::Args("key must be a string".into()))?;
+    let want = args
+        .get("key")
+        .and_then(Value::as_str)
+        .ok_or_else(|| FmtError::Args("key must be a string".into()))?;
     let (mut rd, _, _, n_kv) = open(path)?;
     let mut keys = Vec::new();
     for _ in 0..n_kv {
@@ -368,12 +442,19 @@ pub(crate) fn query_key(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult
         if key == want {
             let mut v = rd.value(ty, ctx.max_text.saturating_add(1), ctx.max_rows, 0)?;
             let truncated = crate::cap_value(ctx, &mut v);
-            return Ok(OpResult { summary: json!({"key": key, "type": type_name(ty), "value": v}), outputs: vec![], truncated });
+            return Ok(OpResult {
+                summary: json!({"key": key, "type": type_name(ty), "value": v}),
+                outputs: vec![],
+                truncated,
+            });
         }
         rd.value(ty, 0, 0, 0)?;
         keys.push(key);
     }
-    Err(FmtError::Args(format!("no metadata key {want:?}; keys: {}", keys.join(", "))))
+    Err(FmtError::Args(format!(
+        "no metadata key {want:?}; keys: {}",
+        keys.join(", ")
+    )))
 }
 
 #[cfg(test)]

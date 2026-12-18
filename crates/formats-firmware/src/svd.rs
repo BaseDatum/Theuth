@@ -80,24 +80,33 @@ fn access_str(a: Option<Access>) -> String {
 }
 
 fn one_line(s: &Option<String>) -> String {
-    s.as_deref().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ")
+    s.as_deref()
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn load(path: &Path) -> Result<Dev, FmtError> {
     let len = std::fs::metadata(path)?.len();
     if len > 256 << 20 {
-        return Err(FmtError::TooLarge(format!("{len} byte SVD; limit is 256 MiB")));
+        return Err(FmtError::TooLarge(format!(
+            "{len} byte SVD; limit is 256 MiB"
+        )));
     }
-    let xml = std::fs::read_to_string(path).map_err(|e| FmtError::Parse(format!("SVD is not UTF-8 text: {e}")))?;
+    let xml = std::fs::read_to_string(path)
+        .map_err(|e| FmtError::Parse(format!("SVD is not UTF-8 text: {e}")))?;
     let mut cfg = svd_parser::Config::default();
     cfg.validate_level = svd::ValidateLevel::Disabled;
-    let raw = svd_parser::parse_with_config(&xml, &cfg).map_err(|e| FmtError::Parse(format!("{e:#}")))?;
+    let raw =
+        svd_parser::parse_with_config(&xml, &cfg).map_err(|e| FmtError::Parse(format!("{e:#}")))?;
     let derived: BTreeMap<String, String> = raw
         .peripherals
         .iter()
         .filter_map(|p| p.derived_from.clone().map(|d| (p.name.clone(), d)))
         .collect();
-    let mut dev = svd_parser::expand(&raw).map_err(|e| FmtError::Parse(format!("expanding derivedFrom/arrays: {e:#}")))?;
+    let mut dev = svd_parser::expand(&raw)
+        .map_err(|e| FmtError::Parse(format!("expanding derivedFrom/arrays: {e:#}")))?;
     svd_parser::expand_properties(&mut dev);
     let default_size = dev.default_register_properties.size.unwrap_or(32);
     let mut periphs = Vec::new();
@@ -140,7 +149,11 @@ fn load(path: &Path) -> Result<Dev, FmtError> {
             .as_ref()
             .and_then(|bs| bs.iter().map(|b| b.offset as u64 + b.size as u64).max())
             .unwrap_or(0);
-        let reg_span = regs.iter().map(|r| r.offset + (r.size as u64).div_ceil(8)).max().unwrap_or(0);
+        let reg_span = regs
+            .iter()
+            .map(|r| r.offset + (r.size as u64).div_ceil(8))
+            .max()
+            .unwrap_or(0);
         periphs.push(Periph {
             name: p.name.clone(),
             group: p.group_name.clone().unwrap_or_default(),
@@ -148,7 +161,11 @@ fn load(path: &Path) -> Result<Dev, FmtError> {
             span: block_span.max(reg_span),
             desc: one_line(&p.description),
             derived_from: derived.get(&p.name).cloned(),
-            interrupts: p.interrupt.iter().map(|i| (i.name.clone(), i.value)).collect(),
+            interrupts: p
+                .interrupt
+                .iter()
+                .map(|i| (i.name.clone(), i.value))
+                .collect(),
             regs,
         });
     }
@@ -195,19 +212,38 @@ fn bits(f: &Fld) -> String {
 }
 
 fn enums_str(f: &Fld) -> String {
-    f.enums.iter().map(|(v, n)| format!("{v}={n}")).collect::<Vec<_>>().join(", ")
+    f.enums
+        .iter()
+        .map(|(v, n)| format!("{v}={n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn inspect(ctx: &Ctx, path: &Path) -> Result<OpResult, FmtError> {
     let d = load(path)?;
     let regs: usize = d.periphs.iter().map(|p| p.regs.len()).sum();
-    let fields: usize = d.periphs.iter().flat_map(|p| p.regs.iter()).map(|r| r.fields.len()).sum();
-    let mut irqs: Vec<(u32, String)> = d.periphs.iter().flat_map(|p| p.interrupts.iter().map(|(n, v)| (*v, n.clone()))).collect();
+    let fields: usize = d
+        .periphs
+        .iter()
+        .flat_map(|p| p.regs.iter())
+        .map(|r| r.fields.len())
+        .sum();
+    let mut irqs: Vec<(u32, String)> = d
+        .periphs
+        .iter()
+        .flat_map(|p| p.interrupts.iter().map(|(n, v)| (*v, n.clone())))
+        .collect();
     irqs.sort();
     irqs.dedup();
     let mut groups: BTreeMap<&str, usize> = BTreeMap::new();
     for p in &d.periphs {
-        *groups.entry(if p.group.is_empty() { "(none)" } else { &p.group }).or_default() += 1;
+        *groups
+            .entry(if p.group.is_empty() {
+                "(none)"
+            } else {
+                &p.group
+            })
+            .or_default() += 1;
     }
     let periphs: Vec<Value> = d
         .periphs
@@ -229,52 +265,115 @@ fn inspect(ctx: &Ctx, path: &Path) -> Result<OpResult, FmtError> {
         "peripherals": periphs,
         "interrupts": irqs.iter().take(ctx.max_rows).map(|(v, n)| json!({"irq": v, "name": n})).collect::<Vec<_>>(),
     });
-    Ok(OpResult { summary, outputs: vec![], truncated: d.periphs.len() > ctx.max_rows || irqs.len() > ctx.max_rows })
+    Ok(OpResult {
+        summary,
+        outputs: vec![],
+        truncated: d.periphs.len() > ctx.max_rows || irqs.len() > ctx.max_rows,
+    })
 }
 
 fn find_periph<'a>(d: &'a Dev, name: &str) -> Result<&'a Periph, FmtError> {
-    d.periphs.iter().find(|p| p.name.eq_ignore_ascii_case(name)).ok_or_else(|| {
-        let mut close: Vec<&str> = d
-            .periphs
-            .iter()
-            .map(|p| p.name.as_str())
-            .filter(|n| n.to_ascii_lowercase().contains(&name.to_ascii_lowercase()[..name.len().min(3)]))
-            .take(10)
-            .collect();
-        if close.is_empty() {
-            close = d.periphs.iter().map(|p| p.name.as_str()).take(20).collect();
-        }
-        FmtError::Args(format!("no peripheral `{name}`; candidates: {}", close.join(", ")))
-    })
+    d.periphs
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(name))
+        .ok_or_else(|| {
+            let mut close: Vec<&str> = d
+                .periphs
+                .iter()
+                .map(|p| p.name.as_str())
+                .filter(|n| {
+                    n.to_ascii_lowercase()
+                        .contains(&name.to_ascii_lowercase()[..name.len().min(3)])
+                })
+                .take(10)
+                .collect();
+            if close.is_empty() {
+                close = d.periphs.iter().map(|p| p.name.as_str()).take(20).collect();
+            }
+            FmtError::Args(format!(
+                "no peripheral `{name}`; candidates: {}",
+                close.join(", ")
+            ))
+        })
 }
 
 fn field_rows(p: &Periph, r: &Reg) -> Vec<Vec<String>> {
     if r.fields.is_empty() {
         return vec![vec![
-            p.name.clone(), r.name.clone(), hex(r.addr), format!("{:#x}", r.offset), r.size.to_string(), r.access.clone(),
-            reset_str(r.reset, r.size), String::new(), String::new(), String::new(), String::new(), r.desc.clone(),
+            p.name.clone(),
+            r.name.clone(),
+            hex(r.addr),
+            format!("{:#x}", r.offset),
+            r.size.to_string(),
+            r.access.clone(),
+            reset_str(r.reset, r.size),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            r.desc.clone(),
         ]];
     }
     r.fields
         .iter()
         .map(|f| {
             vec![
-                p.name.clone(), r.name.clone(), hex(r.addr), format!("{:#x}", r.offset), r.size.to_string(), r.access.clone(),
-                reset_str(r.reset, r.size), f.name.clone(), bits(f), f.access.clone(), enums_str(f), f.desc.clone(),
+                p.name.clone(),
+                r.name.clone(),
+                hex(r.addr),
+                format!("{:#x}", r.offset),
+                r.size.to_string(),
+                r.access.clone(),
+                reset_str(r.reset, r.size),
+                f.name.clone(),
+                bits(f),
+                f.access.clone(),
+                enums_str(f),
+                f.desc.clone(),
             ]
         })
         .collect()
 }
 
-const FIELD_HEADERS: [&str; 12] =
-    ["peripheral", "register", "address", "offset", "size", "access", "reset", "field", "bits", "field_access", "values", "description"];
-const REG_HEADERS: [&str; 10] =
-    ["peripheral", "register", "address", "offset", "size", "access", "reset", "reset_mask", "fields", "description"];
+const FIELD_HEADERS: [&str; 12] = [
+    "peripheral",
+    "register",
+    "address",
+    "offset",
+    "size",
+    "access",
+    "reset",
+    "field",
+    "bits",
+    "field_access",
+    "values",
+    "description",
+];
+const REG_HEADERS: [&str; 10] = [
+    "peripheral",
+    "register",
+    "address",
+    "offset",
+    "size",
+    "access",
+    "reset",
+    "reset_mask",
+    "fields",
+    "description",
+];
 
 fn reg_row(p: &Periph, r: &Reg) -> Vec<String> {
     vec![
-        p.name.clone(), r.name.clone(), hex(r.addr), format!("{:#x}", r.offset), r.size.to_string(), r.access.clone(),
-        reset_str(r.reset, r.size), reset_str(r.reset_mask, r.size), r.fields.len().to_string(), r.desc.clone(),
+        p.name.clone(),
+        r.name.clone(),
+        hex(r.addr),
+        format!("{:#x}", r.offset),
+        r.size.to_string(),
+        r.access.clone(),
+        reset_str(r.reset, r.size),
+        reset_str(r.reset_mask, r.size),
+        r.fields.len().to_string(),
+        r.desc.clone(),
     ]
 }
 
@@ -296,15 +395,33 @@ fn decode(r: &Reg, value: u64) -> Value {
 fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let d = load(path)?;
     let with_fields = arg_bool(args, "fields", true);
-    let headers: &[&str] = if with_fields { &FIELD_HEADERS } else { &REG_HEADERS };
-    let rows_of = |p: &Periph, r: &Reg| if with_fields { field_rows(p, r) } else { vec![reg_row(p, r)] };
+    let headers: &[&str] = if with_fields {
+        &FIELD_HEADERS
+    } else {
+        &REG_HEADERS
+    };
+    let rows_of = |p: &Periph, r: &Reg| {
+        if with_fields {
+            field_rows(p, r)
+        } else {
+            vec![reg_row(p, r)]
+        }
+    };
     let mut summary = json!({});
     let mut rows: Vec<Vec<String>> = Vec::new();
     if let Some(a) = arg_num(args, "address")? {
-        let hits: Vec<&Periph> = d.periphs.iter().filter(|p| a >= p.base && a < p.base + p.span.max(1)).collect();
+        let hits: Vec<&Periph> = d
+            .periphs
+            .iter()
+            .filter(|p| a >= p.base && a < p.base + p.span.max(1))
+            .collect();
         let mut matches = Vec::new();
         for p in &hits {
-            for r in p.regs.iter().filter(|r| a >= r.addr && a < r.addr + (r.size as u64).div_ceil(8).max(1)) {
+            for r in p
+                .regs
+                .iter()
+                .filter(|r| a >= r.addr && a < r.addr + (r.size as u64).div_ceil(8).max(1))
+            {
                 matches.push(json!({"peripheral": p.name, "register": r.name, "offset_in_register": a - r.addr}));
                 rows.extend(rows_of(p, r));
             }
@@ -316,15 +433,26 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let p = find_periph(&d, pn)?;
         let re = match (arg_str(args, "register"), arg_str(args, "pattern")) {
             (Some(r), _) => Some(Regex::new(&format!("(?i)^{}$", regex::escape(r))).unwrap()),
-            (None, Some(pat)) => Some(Regex::new(pat).map_err(|e| FmtError::Args(format!("bad `pattern`: {e}")))?),
+            (None, Some(pat)) => {
+                Some(Regex::new(pat).map_err(|e| FmtError::Args(format!("bad `pattern`: {e}")))?)
+            }
             _ => None,
         };
-        let regs: Vec<&Reg> = p.regs.iter().filter(|r| re.as_ref().is_none_or(|re| re.is_match(&r.name))).collect();
+        let regs: Vec<&Reg> = p
+            .regs
+            .iter()
+            .filter(|r| re.as_ref().is_none_or(|re| re.is_match(&r.name)))
+            .collect();
         if regs.is_empty() {
             return Err(FmtError::Args(format!(
                 "no matching register in {}; registers: {}",
                 p.name,
-                p.regs.iter().map(|r| r.name.as_str()).take(40).collect::<Vec<_>>().join(", ")
+                p.regs
+                    .iter()
+                    .map(|r| r.name.as_str())
+                    .take(40)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )));
         }
         for r in &regs {
@@ -334,7 +462,9 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
                          "description": p.desc, "registers": regs.len()});
         if let Some(v) = arg_num(args, "value")? {
             if regs.len() != 1 {
-                return Err(FmtError::Args("`value` decoding needs exactly one register: pass `register`".into()));
+                return Err(FmtError::Args(
+                    "`value` decoding needs exactly one register: pass `register`".into(),
+                ));
             }
             summary["decoded"] = decode(regs[0], v);
         }
@@ -342,7 +472,9 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let re = Regex::new(pat).map_err(|e| FmtError::Args(format!("bad `pattern`: {e}")))?;
         for p in &d.periphs {
             for r in &p.regs {
-                if re.is_match(&format!("{}.{}", p.name, r.name)) || r.fields.iter().any(|f| re.is_match(&f.name)) {
+                if re.is_match(&format!("{}.{}", p.name, r.name))
+                    || r.fields.iter().any(|f| re.is_match(&f.name))
+                {
                     rows.extend(rows_of(p, r));
                 }
             }
@@ -354,7 +486,11 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     summary["row_count"] = json!(rows.len());
     let (rj, outputs, truncated) = rows_result(ctx, "svd-registers", headers, rows, false)?;
     summary["rows"] = rj;
-    Ok(OpResult { summary, outputs, truncated })
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated,
+    })
 }
 
 fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -375,7 +511,12 @@ fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
                     start: r.addr,
                     size: (r.size as u64).div_ceil(8).max(1),
                     label: r.name.clone(),
-                    sub: format!("{} · reset {} · {} fields", r.access, reset_str(r.reset, r.size), r.fields.len()),
+                    sub: format!(
+                        "{} · reset {} · {} fields",
+                        r.access,
+                        reset_str(r.reset, r.size),
+                        r.fields.len()
+                    ),
                     fill: f,
                     stroke: s,
                 }
@@ -388,8 +529,17 @@ fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         ];
         (
             format!("{} · {} registers", d.name, p.name),
-            format!("base {} · {} registers · {}", hex(p.base), p.regs.len(), p.desc),
-            vec![Lane { title: format!("{} registers", p.name), weight: 1.0, blocks }],
+            format!(
+                "base {} · {} registers · {}",
+                hex(p.base),
+                p.regs.len(),
+                p.desc
+            ),
+            vec![Lane {
+                title: format!("{} registers", p.name),
+                weight: 1.0,
+                blocks,
+            }],
             legend,
             format!("{}-{}", file_stem(path), p.name),
         )
@@ -426,7 +576,15 @@ fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
                 .iter()
                 .map(|g| {
                     let (f, s) = mapsvg::palette(g);
-                    (if g.is_empty() { "(no group)".into() } else { g.clone() }, f, s)
+                    (
+                        if g.is_empty() {
+                            "(no group)".into()
+                        } else {
+                            g.clone()
+                        },
+                        f,
+                        s,
+                    )
                 })
                 .collect()
         } else {
@@ -436,7 +594,10 @@ fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
             format!("{} peripheral address map", d.name),
             [
                 Some(format!("{} peripherals", d.periphs.len())),
-                d.cpu.get("name").and_then(Value::as_str).map(|c| format!("CPU {c}")),
+                d.cpu
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(|c| format!("CPU {c}")),
                 d.vendor.clone(),
                 Some(d.description.clone()).filter(|s| !s.is_empty() && *s != d.name),
             ]
@@ -444,19 +605,29 @@ fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
             .flatten()
             .collect::<Vec<_>>()
             .join(" · "),
-            vec![Lane { title: "Peripherals".into(), weight: 1.0, blocks }],
+            vec![Lane {
+                title: "Peripherals".into(),
+                weight: 1.0,
+                blocks,
+            }],
             legend,
             format!("{}-periph-map", file_stem(path)),
         )
     };
     let svg = mapsvg::memory_map_svg(&title, &sub, &lanes, &legend);
     let outputs = write_svg_png(ctx, &stem, &svg, width, None)?;
-    Ok(OpResult { summary: json!({"blocks": lanes[0].blocks.len()}), outputs, truncated: false })
+    Ok(OpResult {
+        summary: json!({"blocks": lanes[0].blocks.len()}),
+        outputs,
+        truncated: false,
+    })
 }
 
 fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
     if to != "csv" {
-        return Err(FmtError::Unsupported(format!("convert SVD to `{to}`; only csv")));
+        return Err(FmtError::Unsupported(format!(
+            "convert SVD to `{to}`; only csv"
+        )));
     }
     let d = load(path)?;
     let with_fields = arg_bool(args, "fields", false);
@@ -471,7 +642,13 @@ fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, F
             }
         }
     }
-    let headers: Vec<String> = if with_fields { FIELD_HEADERS.iter() } else { REG_HEADERS.iter() }.map(|s| s.to_string()).collect();
+    let headers: Vec<String> = if with_fields {
+        FIELD_HEADERS.iter()
+    } else {
+        REG_HEADERS.iter()
+    }
+    .map(|s| s.to_string())
+    .collect();
     let out = ctx.out_path(&file_stem(path), "csv");
     formats::table::write_csv(&headers, &rows, &out)?;
     Ok(OpResult {
@@ -494,12 +671,22 @@ fn diff(ctx: &Ctx, a: &Path, b: &Path, _args: &Value) -> Result<OpResult, FmtErr
     let pb: BTreeMap<&str, &Periph> = db.periphs.iter().map(|p| (p.name.as_str(), p)).collect();
     for (n, p) in &pa {
         if !pb.contains_key(n) {
-            push("removed", "peripheral", n.to_string(), format!("base {} · {} registers", hex(p.base), p.regs.len()));
+            push(
+                "removed",
+                "peripheral",
+                n.to_string(),
+                format!("base {} · {} registers", hex(p.base), p.regs.len()),
+            );
         }
     }
     for (n, q) in &pb {
         let Some(p) = pa.get(n) else {
-            push("added", "peripheral", n.to_string(), format!("base {} · {} registers", hex(q.base), q.regs.len()));
+            push(
+                "added",
+                "peripheral",
+                n.to_string(),
+                format!("base {} · {} registers", hex(q.base), q.regs.len()),
+            );
             continue;
         };
         let mut det = Vec::new();
@@ -510,7 +697,10 @@ fn diff(ctx: &Ctx, a: &Path, b: &Path, _args: &Value) -> Result<OpResult, FmtErr
             det.push(format!("size {:#x} → {:#x}", p.span, q.span));
         }
         if p.interrupts != q.interrupts {
-            det.push(format!("interrupts {:?} → {:?}", p.interrupts, q.interrupts));
+            det.push(format!(
+                "interrupts {:?} → {:?}",
+                p.interrupts, q.interrupts
+            ));
         }
         if !det.is_empty() {
             push("changed", "peripheral", n.to_string(), det.join("; "));
@@ -519,13 +709,28 @@ fn diff(ctx: &Ctx, a: &Path, b: &Path, _args: &Value) -> Result<OpResult, FmtErr
         let rb: BTreeMap<&str, &Reg> = q.regs.iter().map(|r| (r.name.as_str(), r)).collect();
         for (rn, r) in &ra {
             if !rb.contains_key(rn) {
-                push("removed", "register", format!("{n}.{rn}"), format!("offset {:#x}", r.offset));
+                push(
+                    "removed",
+                    "register",
+                    format!("{n}.{rn}"),
+                    format!("offset {:#x}", r.offset),
+                );
             }
         }
         for (rn, s) in &rb {
             let id = format!("{n}.{rn}");
             let Some(r) = ra.get(rn) else {
-                push("added", "register", id, format!("offset {:#x} · {} · reset {}", s.offset, s.access, reset_str(s.reset, s.size)));
+                push(
+                    "added",
+                    "register",
+                    id,
+                    format!(
+                        "offset {:#x} · {} · reset {}",
+                        s.offset,
+                        s.access,
+                        reset_str(s.reset, s.size)
+                    ),
+                );
                 continue;
             };
             let mut det = Vec::new();
@@ -539,10 +744,18 @@ fn diff(ctx: &Ctx, a: &Path, b: &Path, _args: &Value) -> Result<OpResult, FmtErr
                 det.push(format!("access {} → {}", r.access, s.access));
             }
             if r.reset != s.reset {
-                det.push(format!("reset {} → {}", reset_str(r.reset, r.size), reset_str(s.reset, s.size)));
+                det.push(format!(
+                    "reset {} → {}",
+                    reset_str(r.reset, r.size),
+                    reset_str(s.reset, s.size)
+                ));
             }
             if r.reset_mask != s.reset_mask {
-                det.push(format!("reset_mask {} → {}", reset_str(r.reset_mask, r.size), reset_str(s.reset_mask, s.size)));
+                det.push(format!(
+                    "reset_mask {} → {}",
+                    reset_str(r.reset_mask, r.size),
+                    reset_str(s.reset_mask, s.size)
+                ));
             }
             if !det.is_empty() {
                 push("changed", "register", id.clone(), det.join("; "));
@@ -556,7 +769,12 @@ fn diff(ctx: &Ctx, a: &Path, b: &Path, _args: &Value) -> Result<OpResult, FmtErr
             }
             for (fname, g) in &fb {
                 let Some(f) = fa.get(fname) else {
-                    push("added", "field", format!("{id}.{fname}"), format!("{} {}", bits(g), g.access));
+                    push(
+                        "added",
+                        "field",
+                        format!("{id}.{fname}"),
+                        format!("{} {}", bits(g), g.access),
+                    );
                     continue;
                 };
                 let mut det = Vec::new();
@@ -576,7 +794,13 @@ fn diff(ctx: &Ctx, a: &Path, b: &Path, _args: &Value) -> Result<OpResult, FmtErr
         }
     }
     let n = rows.len();
-    let (rj, outputs, truncated) = rows_result(ctx, "svd-diff", &["change", "kind", "id", "detail"], rows, false)?;
+    let (rj, outputs, truncated) = rows_result(
+        ctx,
+        "svd-diff",
+        &["change", "kind", "id", "detail"],
+        rows,
+        false,
+    )?;
     Ok(OpResult {
         summary: json!({
             "before": {"device": da.name, "version": da.version, "peripherals": da.periphs.len()},
@@ -592,22 +816,28 @@ fn diff(ctx: &Ctx, a: &Path, b: &Path, _args: &Value) -> Result<OpResult, FmtErr
 
 fn schema(op: Op) -> Value {
     match op {
-        Op::Query => json!({"type": "object", "description": "Pick one mode: `peripheral` (+ optional `register`/`pattern`/`value`), `address`, or `pattern` alone to search every register.", "properties": {
-            "peripheral": {"type": "string", "description": "Peripheral name (case-insensitive), e.g. \"GPIOA\""},
-            "register": {"type": "string", "description": "Exact register name within the peripheral (case-insensitive)"},
-            "pattern": {"type": "string", "description": "Regex over register names (with `peripheral`) or over \"PERIPH.REG\" and field names (alone)"},
-            "address": {"type": ["string", "integer"], "description": "Absolute address: which peripheral and register live there"},
-            "value": {"type": ["string", "integer"], "description": "Register value to decode into fields and enumerated meanings (needs one register)"},
-            "fields": {"type": "boolean", "default": true, "description": "One row per field (true) or per register (false)"}
-        }}),
+        Op::Query => {
+            json!({"type": "object", "description": "Pick one mode: `peripheral` (+ optional `register`/`pattern`/`value`), `address`, or `pattern` alone to search every register.", "properties": {
+                "peripheral": {"type": "string", "description": "Peripheral name (case-insensitive), e.g. \"GPIOA\""},
+                "register": {"type": "string", "description": "Exact register name within the peripheral (case-insensitive)"},
+                "pattern": {"type": "string", "description": "Regex over register names (with `peripheral`) or over \"PERIPH.REG\" and field names (alone)"},
+                "address": {"type": ["string", "integer"], "description": "Absolute address: which peripheral and register live there"},
+                "value": {"type": ["string", "integer"], "description": "Register value to decode into fields and enumerated meanings (needs one register)"},
+                "fields": {"type": "boolean", "default": true, "description": "One row per field (true) or per register (false)"}
+            }})
+        }
         Op::Render => json!({"type": "object", "properties": {
             "peripheral": {"type": "string", "description": "Draw this peripheral's register map instead of the device peripheral map"},
             "width": {"type": "integer", "default": 1600, "description": "PNG width in pixels"}
         }}),
-        Op::Convert => json!({"type": "object", "description": "to=csv: register table", "properties": {
-            "fields": {"type": "boolean", "default": false, "description": "One row per field instead of per register"}
-        }}),
-        Op::Diff => json!({"type": "object", "description": "Peripheral, register and field changes (base address, offset, size, access, reset value/mask, bit ranges, enumerated values).", "properties": {}}),
+        Op::Convert => {
+            json!({"type": "object", "description": "to=csv: register table", "properties": {
+                "fields": {"type": "boolean", "default": false, "description": "One row per field instead of per register"}
+            }})
+        }
+        Op::Diff => {
+            json!({"type": "object", "description": "Peripheral, register and field changes (base address, offset, size, access, reset value/mask, bit ranges, enumerated values).", "properties": {}})
+        }
         _ => json!({"type": "object", "properties": {}}),
     }
 }
@@ -618,7 +848,10 @@ impl Format for SvdFormat {
     }
     fn sniff(&self, path: &Path, head: &[u8]) -> u8 {
         let text = String::from_utf8_lossy(head);
-        let has_device = text.contains("<device") && (text.contains("<peripherals") || text.contains("<cpu") || text.contains("<addressUnitBits"));
+        let has_device = text.contains("<device")
+            && (text.contains("<peripherals")
+                || text.contains("<cpu")
+                || text.contains("<addressUnitBits"));
         match (crate::lower_ext(path) == "svd", has_device) {
             (true, true) => 100,
             (true, false) => 60,
@@ -638,7 +871,13 @@ impl Format for SvdFormat {
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         render(ctx, path, args)
     }
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         convert(ctx, path, to, args)
     }
     fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {

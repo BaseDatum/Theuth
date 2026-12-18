@@ -49,8 +49,7 @@ pub struct SearchSessionPageScoped {
 }
 
 impl Message<SearchSessionPageScoped> for crate::Agents {
-    type Reply =
-        kameo::reply::DelegatedReply<Result<::search::SearchPage<SearchHit>, String>>;
+    type Reply = kameo::reply::DelegatedReply<Result<::search::SearchPage<SearchHit>, String>>;
 
     async fn handle(
         &mut self,

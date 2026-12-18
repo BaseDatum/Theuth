@@ -306,17 +306,18 @@ pub async fn run_with_caller(
                 },
             )
         }),
-        maybe(
-            want(SearchCategory::KnowledgeHistory),
-            || page::<knowledge::KnowledgeActor, _, _>(
-                knowledge::KNOWLEDGE_ACTOR,
-                "knowledge",
-                knowledge::search::SearchHistory {
-                    query: q.clone(),
-                    limit,
-                },
-            )
-        ),
+        maybe(want(SearchCategory::KnowledgeHistory), || page::<
+            knowledge::KnowledgeActor,
+            _,
+            _,
+        >(
+            knowledge::KNOWLEDGE_ACTOR,
+            "knowledge",
+            knowledge::search::SearchHistory {
+                query: q.clone(),
+                limit,
+            },
+        )),
         maybe(want(SearchCategory::Notes), || page::<
             document::DocumentActor,
             _,
@@ -1785,10 +1786,8 @@ mod tests {
         use agent::rpc_terminals::test_support::{FakeTerminalStore, sample_record};
         use agent::rpc_terminals::{TerminalKind, set_test_terminal_backend};
 
-        let dir = std::env::temp_dir().join(format!(
-            "theuth-search-terminals-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("theuth-search-terminals-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let rt = Runtime::new(figment::Figment::new(), dir.clone());
 
@@ -1877,7 +1876,10 @@ mod tests {
         };
         let agent_ids: Vec<&str> = agent_page.hits.iter().map(|h| h.id.as_str()).collect();
         assert_eq!(agent_ids, vec![shared_id]);
-        assert!(out.content.contains(&format!("theuth://terminals/{shared_id}")));
+        assert!(
+            out.content
+                .contains(&format!("theuth://terminals/{shared_id}"))
+        );
         assert!(!out.content.contains(priv_id));
 
         set_test_terminal_backend(None);

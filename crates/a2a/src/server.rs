@@ -1081,7 +1081,12 @@ impl RequestHandler for Handler {
         // T-25: a contact following its own `~inbox` post.
         if matches!(self.target, Target::Inbox) {
             let (binding, _) = self.caller(params)?;
-            return self.ask(MailTask { binding, id: req.id }).await;
+            return self
+                .ask(MailTask {
+                    binding,
+                    id: req.id,
+                })
+                .await;
         }
         let principal = self.admit(params, false).await?;
         let history_length = req.history_length;

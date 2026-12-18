@@ -2292,7 +2292,11 @@ b = await invoke("reply with unclosed opener")
             .await
             .unwrap();
         assert_eq!(spend.calls, 1);
-        assert!(spend.usd >= 0.01, "expected spend >= 0.01, got {}", spend.usd);
+        assert!(
+            spend.usd >= 0.01,
+            "expected spend >= 0.01, got {}",
+            spend.usd
+        );
         assert!((spend.cap_usd - 0.01).abs() < 1e-9);
         assert_eq!(spend.cap_calls, 60);
 
@@ -2312,9 +2316,14 @@ b = await invoke("reply with unclosed opener")
             )
             .await
             .unwrap();
-        assert!(out2.is_error, "expected budget refusal, got: {}", out2.content);
         assert!(
-            out2.content.contains("InvokeError: deck daily budget reached ($0.01)"),
+            out2.is_error,
+            "expected budget refusal, got: {}",
+            out2.content
+        );
+        assert!(
+            out2.content
+                .contains("InvokeError: deck daily budget reached ($0.01)"),
             "unexpected error text: {}",
             out2.content
         );
@@ -2346,7 +2355,8 @@ b = await invoke("reply with unclosed opener")
             .unwrap();
         assert!(out3.is_error);
         assert!(
-            out3.content.contains("InvokeError: deck daily call limit reached (1)"),
+            out3.content
+                .contains("InvokeError: deck daily call limit reached (1)"),
             "unexpected call-cap error text: {}",
             out3.content
         );

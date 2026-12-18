@@ -273,10 +273,9 @@ fn run_parsed(parsed: ExecArgs) -> i32 {
 #[cfg(target_os = "macos")]
 fn apply_policy_sandbox(policy: &GuardPolicy, compiled: &CompiledPolicy) -> anyhow::Result<()> {
     if policy.fence < Fence::Strict {
-        let profile = compiled
-            .seatbelt_profile
-            .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("missing macOS Seatbelt profile for {} fence", policy.fence))?;
+        let profile = compiled.seatbelt_profile.as_deref().ok_or_else(|| {
+            anyhow::anyhow!("missing macOS Seatbelt profile for {} fence", policy.fence)
+        })?;
         crate::seatbelt::apply_raw_seatbelt_profile(profile)?;
         return Ok(());
     }
@@ -365,7 +364,12 @@ mod tests {
 
     #[test]
     fn missing_policy_returns_126() {
-        let rc = run(["--policy", "/nonexistent/guard-policy-missing.json", "--", "/bin/true"]);
+        let rc = run([
+            "--policy",
+            "/nonexistent/guard-policy-missing.json",
+            "--",
+            "/bin/true",
+        ]);
         assert_eq!(rc, EXIT_REFUSED);
     }
 
@@ -378,7 +382,10 @@ mod tests {
         let err = check_linux_network_abi(false, "V3", false).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("V4+"), "error should mention V4+: {msg}");
-        assert!(msg.contains("V3"), "error should mention detected ABI: {msg}");
+        assert!(
+            msg.contains("V3"),
+            "error should mention detected ABI: {msg}"
+        );
         assert!(
             msg.contains(ALLOW_WEAK_NET_ENV),
             "error should document {ALLOW_WEAK_NET_ENV}: {msg}"
@@ -432,7 +439,11 @@ mod tests {
     /// Fork a single-purpose child, apply the compiled Seatbelt/Landlock sandbox, and
     /// run `child_fn` (returning the exit code passed to `_exit`).
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    fn run_in_sandboxed_child<F>(policy: &GuardPolicy, config_dir: &std::path::Path, child_fn: F) -> i32
+    fn run_in_sandboxed_child<F>(
+        policy: &GuardPolicy,
+        config_dir: &std::path::Path,
+        child_fn: F,
+    ) -> i32
     where
         F: FnOnce() -> i32,
     {
@@ -464,7 +475,10 @@ mod tests {
         let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
         assert_eq!(waited, pid);
         let exit = std::process::ExitStatus::from_raw(status);
-        assert!(!policy_path.exists(), "policy file should have been unlinked");
+        assert!(
+            !policy_path.exists(),
+            "policy file should have been unlinked"
+        );
         exit.code().unwrap_or(-1)
     }
 
@@ -507,7 +521,10 @@ mod tests {
                 Ok(_) => 22,
             }
         });
-        assert_eq!(rc, 0, "sandboxed child did not observe expected EPERM (rc={rc})");
+        assert_eq!(
+            rc, 0,
+            "sandboxed child did not observe expected EPERM (rc={rc})"
+        );
     }
 
     /// B1 real-Seatbelt/Landlock test: `toolchain-caches` preset lets a guarded process
@@ -524,7 +541,14 @@ mod tests {
         let config_dir = root.path().join("cfg");
         let tmp_dir = config_dir.join("tmp");
         let cwd = root.path().join("work");
-        for d in [&fake_home, &cache_dir, &aws_dir, &config_dir, &tmp_dir, &cwd] {
+        for d in [
+            &fake_home,
+            &cache_dir,
+            &aws_dir,
+            &config_dir,
+            &tmp_dir,
+            &cwd,
+        ] {
             std::fs::create_dir_all(d).unwrap();
         }
         std::fs::write(&creds, "SECRET\n").unwrap();
@@ -733,7 +757,13 @@ mod tests {
         );
         run_git(
             &main_repo,
-            &["worktree", "add", "-b", "wt-feat", worktree.to_str().unwrap()],
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "wt-feat",
+                worktree.to_str().unwrap(),
+            ],
         );
 
         let policy = make_test_policy(&fake_home, &config_dir, &worktree);
@@ -941,7 +971,10 @@ mod tests {
         let _ = stop_tx.send(());
         let _ = proxy_thread.join();
         drop(unlisted_listener);
-        assert_eq!(rc, 0, "standard fence private-IP denial test failed (rc={rc})");
+        assert_eq!(
+            rc, 0,
+            "standard fence private-IP denial test failed (rc={rc})"
+        );
     }
 
     /// §23.3 real-Seatbelt test: loopback relay lets an `nc`-style TCP connect to

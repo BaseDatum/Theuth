@@ -147,7 +147,10 @@ fn etag_matches(if_none_match: &str, etag: &str) -> bool {
     if_none_match.split(',').any(|part| {
         let p = part.trim();
         let p = p.strip_prefix("W/").unwrap_or(p).trim();
-        let p = p.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(p);
+        let p = p
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(p);
         p == "*" || p == etag
     })
 }
@@ -333,7 +336,10 @@ async fn put_snapshot(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    if !app.widgets.allow(crate::client_ip(&headers, addr, app.proxy_hops)) {
+    if !app
+        .widgets
+        .allow(crate::client_ip(&headers, addr, app.proxy_hops))
+    {
         return no_store(StatusCode::TOO_MANY_REQUESTS, "rate limited");
     }
     if !is_valid_segment(&widget_id) {
@@ -399,7 +405,10 @@ async fn delete_snapshot(
     Path((device_id, widget_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    if !app.widgets.allow(crate::client_ip(&headers, addr, app.proxy_hops)) {
+    if !app
+        .widgets
+        .allow(crate::client_ip(&headers, addr, app.proxy_hops))
+    {
         return no_store(StatusCode::TOO_MANY_REQUESTS, "rate limited");
     }
     if !is_valid_segment(&widget_id) {
@@ -429,7 +438,10 @@ async fn get_snapshot(
     Path((device_id, widget_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    if !app.widgets.allow(crate::client_ip(&headers, addr, app.proxy_hops)) {
+    if !app
+        .widgets
+        .allow(crate::client_ip(&headers, addr, app.proxy_hops))
+    {
         return no_store(StatusCode::TOO_MANY_REQUESTS, "rate limited");
     }
     if !is_valid_segment(&widget_id) {
@@ -498,7 +510,10 @@ async fn list_mailbox(
     Query(query): Query<ListQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if !app.widgets.allow(crate::client_ip(&headers, addr, app.proxy_hops)) {
+    if !app
+        .widgets
+        .allow(crate::client_ip(&headers, addr, app.proxy_hops))
+    {
         return no_store(StatusCode::TOO_MANY_REQUESTS, "rate limited");
     }
     let slot_key = match resolve_slot(&device_id, &headers) {
@@ -524,9 +539,8 @@ async fn list_mailbox(
             etag: e.etag.clone(),
             updated_ms: e.updated_ms,
             size: e.ciphertext.len(),
-            ciphertext_b64: include_data.then(|| {
-                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&e.ciphertext)
-            }),
+            ciphertext_b64: include_data
+                .then(|| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&e.ciphertext)),
         })
         .collect();
     if mb.widgets.is_empty() {
@@ -627,8 +641,16 @@ mod tests {
         let uri = format!("/widgets/v1/mailbox/{}/w_01JTEST", c.device_id);
 
         // Missing before first PUT
-        let (st, _, _) =
-            send_req(&r, "GET", &uri, Some(&c.auth_b64), Some(&c.engine_id), None, vec![]).await;
+        let (st, _, _) = send_req(
+            &r,
+            "GET",
+            &uri,
+            Some(&c.auth_b64),
+            Some(&c.engine_id),
+            None,
+            vec![],
+        )
+        .await;
         assert_eq!(st, StatusCode::NOT_FOUND);
 
         // PUT opaque encrypted bytes (v1 + 12B nonce + payload + 16B tag)
@@ -648,8 +670,16 @@ mod tests {
         let etag1 = hdrs.get(ETAG).unwrap().to_str().unwrap().to_owned();
 
         // GET with matching auth_token + X-Theuth-Engine succeeds
-        let (st, hdrs, body) =
-            send_req(&r, "GET", &uri, Some(&c.auth_b64), Some(&c.engine_id), None, vec![]).await;
+        let (st, hdrs, body) = send_req(
+            &r,
+            "GET",
+            &uri,
+            Some(&c.auth_b64),
+            Some(&c.engine_id),
+            None,
+            vec![],
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(body, blob1);
         assert_eq!(hdrs.get(ETAG).unwrap().to_str().unwrap(), etag1);
@@ -748,12 +778,28 @@ mod tests {
 
         // DELETE removes entries
         for u in [&uri, &specs_uri] {
-            let (st, _, _) =
-                send_req(&r, "DELETE", u, Some(&c.auth_b64), Some(&c.engine_id), None, vec![]).await;
+            let (st, _, _) = send_req(
+                &r,
+                "DELETE",
+                u,
+                Some(&c.auth_b64),
+                Some(&c.engine_id),
+                None,
+                vec![],
+            )
+            .await;
             assert_eq!(st, StatusCode::NO_CONTENT);
         }
-        let (st, _, _) =
-            send_req(&r, "GET", &uri, Some(&c.auth_b64), Some(&c.engine_id), None, vec![]).await;
+        let (st, _, _) = send_req(
+            &r,
+            "GET",
+            &uri,
+            Some(&c.auth_b64),
+            Some(&c.engine_id),
+            None,
+            vec![],
+        )
+        .await;
         assert_eq!(st, StatusCode::NOT_FOUND);
         assert_eq!(store.counts(), (0, 0));
     }
@@ -768,9 +814,27 @@ mod tests {
         let poison_blob = vec![0x09; 48];
 
         // Missing auth or missing engine header -> 401
-        let (st, _, _) = send_req(&r, "PUT", &uri, None, Some(&c.engine_id), None, legit_blob.clone()).await;
+        let (st, _, _) = send_req(
+            &r,
+            "PUT",
+            &uri,
+            None,
+            Some(&c.engine_id),
+            None,
+            legit_blob.clone(),
+        )
+        .await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
-        let (st, _, _) = send_req(&r, "PUT", &uri, Some(&c.auth_b64), None, None, legit_blob.clone()).await;
+        let (st, _, _) = send_req(
+            &r,
+            "PUT",
+            &uri,
+            Some(&c.auth_b64),
+            None,
+            None,
+            legit_blob.clone(),
+        )
+        .await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
 
         // Attacker writing to same (engine_id, device_id) with wrong bearer token lands in isolated slot
@@ -786,9 +850,21 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::NO_CONTENT);
-        let (st, _, _) =
-            send_req(&r, "GET", &uri, Some(&c.auth_b64), Some(&c.engine_id), None, vec![]).await;
-        assert_eq!(st, StatusCode::NOT_FOUND, "legit token must never see attacker's slot");
+        let (st, _, _) = send_req(
+            &r,
+            "GET",
+            &uri,
+            Some(&c.auth_b64),
+            Some(&c.engine_id),
+            None,
+            vec![],
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::NOT_FOUND,
+            "legit token must never see attacker's slot"
+        );
 
         // Legitimate PUT succeeds and cannot be read with wrong token or wrong engine_id
         let (st, _, _) = send_req(
@@ -802,8 +878,16 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::NO_CONTENT);
-        let (st, _, body) =
-            send_req(&r, "GET", &uri, Some(&c.auth_b64), Some(&c.engine_id), None, vec![]).await;
+        let (st, _, body) = send_req(
+            &r,
+            "GET",
+            &uri,
+            Some(&c.auth_b64),
+            Some(&c.engine_id),
+            None,
+            vec![],
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(body, legit_blob);
         let (st, _, _) = send_req(
@@ -855,8 +939,16 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::NO_CONTENT);
-        let (st, _, _) =
-            send_req(&r_exp, "GET", &uri, Some(&c.auth_b64), Some(&c.engine_id), None, vec![]).await;
+        let (st, _, _) = send_req(
+            &r_exp,
+            "GET",
+            &uri,
+            Some(&c.auth_b64),
+            Some(&c.engine_id),
+            None,
+            vec![],
+        )
+        .await;
         assert_eq!(st, StatusCode::NOT_FOUND);
 
         // Max widgets per mailbox (32): 33rd widget rejected with 409, overwrite of existing allowed.

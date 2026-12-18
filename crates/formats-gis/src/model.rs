@@ -18,11 +18,21 @@ pub struct Crs {
 
 impl Crs {
     pub fn wgs84(source: &'static str) -> Self {
-        Self { def: Some("EPSG:4326".into()), name: "WGS 84".into(), epsg: Some(4326), source }
+        Self {
+            def: Some("EPSG:4326".into()),
+            name: "WGS 84".into(),
+            epsg: Some(4326),
+            source,
+        }
     }
 
     pub fn unknown() -> Self {
-        Self { def: None, name: "unknown".into(), epsg: None, source: "none" }
+        Self {
+            def: None,
+            name: "unknown".into(),
+            epsg: None,
+            source: "none",
+        }
     }
 
     /// Parse any CRS string (EPSG code, WKT, PROJ) into a `Crs`.
@@ -33,10 +43,24 @@ impl Crs {
             Ok(c) => {
                 let code = c.epsg();
                 let epsg = (code != 0).then_some(code);
-                let name = if c.name().is_empty() { wkt_name(def).unwrap_or_else(|| normalized.clone()) } else { c.name().to_string() };
-                Self { def: Some(epsg.map(|e| format!("EPSG:{e}")).unwrap_or(normalized)), name, epsg, source }
+                let name = if c.name().is_empty() {
+                    wkt_name(def).unwrap_or_else(|| normalized.clone())
+                } else {
+                    c.name().to_string()
+                };
+                Self {
+                    def: Some(epsg.map(|e| format!("EPSG:{e}")).unwrap_or(normalized)),
+                    name,
+                    epsg,
+                    source,
+                }
             }
-            Err(_) => Self { def: Some(normalized.clone()), name: wkt_name(def).unwrap_or(normalized), epsg: None, source },
+            Err(_) => Self {
+                def: Some(normalized.clone()),
+                name: wkt_name(def).unwrap_or(normalized),
+                epsg: None,
+                source,
+            },
         }
     }
 
@@ -47,7 +71,9 @@ impl Crs {
     /// Geographic (degrees) CRS? Unknown CRS counts as geographic when `bounds_look_geographic`.
     pub fn is_geographic(&self) -> bool {
         match &self.def {
-            Some(d) => proj_wkt::parse_crs(d).map(|c| c.is_geographic()).unwrap_or(false),
+            Some(d) => proj_wkt::parse_crs(d)
+                .map(|c| c.is_geographic())
+                .unwrap_or(false),
             None => false,
         }
     }
@@ -70,7 +96,11 @@ pub fn normalize_crs_string(s: &str) -> String {
         return "EPSG:4326".into();
     }
     if let Some(i) = up.rfind("EPSG") {
-        let digits: String = up[i + 4..].chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit()).collect();
+        let digits: String = up[i + 4..]
+            .chars()
+            .skip_while(|c| !c.is_ascii_digit())
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
         if !digits.is_empty() && !up.contains('[') {
             return format!("EPSG:{digits}");
         }
@@ -152,7 +182,11 @@ pub fn infer_fields(feats: &[Feat]) -> Vec<Field> {
                 Some(&i) => fields[i].ty = merge_type(&fields[i].ty, t),
                 None => {
                     idx.insert(k.clone(), fields.len());
-                    fields.push(Field { name: k.clone(), ty: t.to_string(), declared: None });
+                    fields.push(Field {
+                        name: k.clone(),
+                        ty: t.to_string(),
+                        declared: None,
+                    });
                 }
             }
         }
@@ -180,7 +214,10 @@ pub fn geom_family(g: &Geometry<f64>) -> u8 {
     match g {
         Geometry::Point(_) | Geometry::MultiPoint(_) => 0,
         Geometry::Line(_) | Geometry::LineString(_) | Geometry::MultiLineString(_) => 1,
-        Geometry::Polygon(_) | Geometry::MultiPolygon(_) | Geometry::Rect(_) | Geometry::Triangle(_) => 2,
+        Geometry::Polygon(_)
+        | Geometry::MultiPolygon(_)
+        | Geometry::Rect(_)
+        | Geometry::Triangle(_) => 2,
         Geometry::GeometryCollection(_) => 3,
     }
 }

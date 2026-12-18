@@ -1499,11 +1499,7 @@ impl Ledger {
     /// Where `actor` in `session` stands against the cap (D6); `None` =
     /// uncapped. Agrees with [`Self::charge`]: a non-agent caller
     /// (`unknown:`, `schedule:`, `deck:`) is capped, so it sees its budget.
-    pub async fn write_budget(
-        &self,
-        actor: &str,
-        session: &str,
-    ) -> R<Option<crate::WriteBudget>> {
+    pub async fn write_budget(&self, actor: &str, session: &str) -> R<Option<crate::WriteBudget>> {
         if uncapped_actor(actor) {
             return Ok(None);
         }
@@ -2139,10 +2135,7 @@ impl Ledger {
         if let Some(pin) = t.graph.clone()
             && let Ok(resolved) = self.resolve_pinned_graph(&pin).await
         {
-            let target = t
-                .stage
-                .clone()
-                .or_else(|| resolved.spec.start.clone());
+            let target = t.stage.clone().or_else(|| resolved.spec.start.clone());
             if let Some(stage_id) = target
                 && let Some(stage) = resolved.spec.stage(&stage_id)
             {
@@ -2508,7 +2501,11 @@ impl Ledger {
         };
         let eff_external = patch.external.as_deref().unwrap_or(&t.external);
         let eff_attachments = patch.attachments.as_deref().unwrap_or(&t.attachments);
-        type GraphUpdate = (Option<String>, BTreeMap<String, String>, BTreeMap<String, Owner>);
+        type GraphUpdate = (
+            Option<String>,
+            BTreeMap<String, String>,
+            BTreeMap<String, Owner>,
+        );
         let mut graph_update: Option<GraphUpdate> = None;
         let mut params_update: Option<BTreeMap<String, String>> = None;
         let mut assign_update: Option<BTreeMap<String, Owner>> = None;
@@ -2548,7 +2545,10 @@ impl Ledger {
                 if let Some(new_p) = patch.params.take() {
                     let mut merged = t.params.clone();
                     merged.extend(new_p);
-                    params_update = Some(crate::graph::engine::resolve_params(&resolved.spec, &merged)?);
+                    params_update = Some(crate::graph::engine::resolve_params(
+                        &resolved.spec,
+                        &merged,
+                    )?);
                 }
                 if let Some(new_a) = patch.assign.take() {
                     self.validate_graph_assign(&resolved.spec, &new_a, actor)?;
@@ -2565,7 +2565,9 @@ impl Ledger {
                 patch.assign = None;
             }
         } else if let Some(pin) = t.graph.as_deref()
-            && (patch.done_when.is_some() || patch.external.is_some() || patch.attachments.is_some())
+            && (patch.done_when.is_some()
+                || patch.external.is_some()
+                || patch.attachments.is_some())
             && let Ok(resolved) = self.resolve_pinned_graph(pin).await
         {
             crate::graph::engine::check_requires(
@@ -2833,11 +2835,7 @@ impl Ledger {
                 Some(new_tree.path.clone()),
             ));
             if t.where_.as_deref() != Some(new_tree.engine.as_str()) {
-                changes.push((
-                    "where",
-                    t.where_.clone(),
-                    Some(new_tree.engine.clone()),
-                ));
+                changes.push(("where", t.where_.clone(), Some(new_tree.engine.clone())));
                 t.where_ = Some(new_tree.engine.clone());
             }
             t.tree = Some(new_tree);
@@ -4432,11 +4430,12 @@ impl Ledger {
             }
             if let Some(id) = &w.task {
                 let stale = match &task {
-                    Some(t) if Self::is_retry_capped(t)
-                        && !matches!(
-                            w.reason,
-                            WakeReason::Comment | WakeReason::Mention | WakeReason::Answer
-                        ) =>
+                    Some(t)
+                        if Self::is_retry_capped(t)
+                            && !matches!(
+                                w.reason,
+                                WakeReason::Comment | WakeReason::Mention | WakeReason::Answer
+                            ) =>
                     {
                         Some("task parked on wake retry cap".to_owned())
                     }
@@ -5536,7 +5535,8 @@ impl Ledger {
                 ),
                 None => String::new(),
             };
-            let failure_reason = format!("session {} on {} presumed lost{since}", c.session, c.engine);
+            let failure_reason =
+                format!("session {} on {} presumed lost{since}", c.session, c.engine);
             t.no_progress_count = t.no_progress_count.saturating_add(1);
             self.record_wake_failed_event(&t, t.no_progress_count, &failure_reason, now)
                 .await;
@@ -14676,7 +14676,12 @@ pub(crate) mod tests {
     async fn answer_decision_is_refused_unless_caller_is_the_target() {
         let mut r = rig().await;
         let (t, decision) = escalated_to_user(&mut r, false).await;
-        for actor in ["agent:lead", "agent:ops", "unknown:s-ghost", "schedule:nightly"] {
+        for actor in [
+            "agent:lead",
+            "agent:ops",
+            "unknown:s-ghost",
+            "schedule:nightly",
+        ] {
             let e = r
                 .ledger
                 .answer_decision(&decision, "spend", actor, None)
@@ -14688,7 +14693,10 @@ pub(crate) mod tests {
                     "{decision} was escalated to user; only they (or the user) can decide it (caller: {actor})"
                 )
             );
-            assert_eq!(r.ledger.get(&t.id).await.unwrap().blockers, vec![decision.clone()]);
+            assert_eq!(
+                r.ledger.get(&t.id).await.unwrap().blockers,
+                vec![decision.clone()]
+            );
         }
         r.ledger
             .answer_decision(&decision, "spend", "user", None)
@@ -15247,8 +15255,14 @@ pub(crate) mod tests {
         let cap_err = retitle(&mut r, &t_lead, "deck:dk1", "s-deck")
             .await
             .unwrap_err();
-        assert!(cap_err.starts_with("tasks.cross_task_write_cap"), "{cap_err}");
-        assert!(cap_err.contains("as non-owner caller `deck:dk1`"), "{cap_err}");
+        assert!(
+            cap_err.starts_with("tasks.cross_task_write_cap"),
+            "{cap_err}"
+        );
+        assert!(
+            cap_err.contains("as non-owner caller `deck:dk1`"),
+            "{cap_err}"
+        );
     }
 
     #[tokio::test]
@@ -15315,10 +15329,20 @@ pub(crate) mod tests {
         );
         // Automatic wakes are ignored while parked on WAKE_RETRY_CAP.
         r.ledger
-            .wake(&parked, &Owner::Agent("ops".into()), WakeReason::Resume, "system")
+            .wake(
+                &parked,
+                &Owner::Agent("ops".into()),
+                WakeReason::Resume,
+                "system",
+            )
             .await;
         r.ledger
-            .wake(&parked, &Owner::Agent("lead".into()), WakeReason::Review, "system")
+            .wake(
+                &parked,
+                &Owner::Agent("lead".into()),
+                WakeReason::Review,
+                "system",
+            )
             .await;
         assert!(
             r.ledger.wakes().await.unwrap().is_empty(),
@@ -15345,7 +15369,15 @@ pub(crate) mod tests {
         // User unblock clears WAKE_RETRY_CAP, resets counter, and resumes waking.
         let unblocked = r
             .ledger
-            .move_to(&id, TaskState::Todo, Some("try again"), None, None, "user", None)
+            .move_to(
+                &id,
+                TaskState::Todo,
+                Some("try again"),
+                None,
+                None,
+                "user",
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(unblocked.state, TaskState::Todo);
@@ -15409,7 +15441,10 @@ pub(crate) mod tests {
 
         let doc = parked.thread.clone().unwrap();
         let thread = r.thread.0.lock().unwrap()[&doc].join("\n");
-        assert!(thread.contains("wake ended without moving task"), "{thread}");
+        assert!(
+            thread.contains("wake ended without moving task"),
+            "{thread}"
+        );
         assert!(thread.contains("turn error"), "{thread}");
         assert!(thread.contains("nudged once and still todo"), "{thread}");
     }
@@ -15448,7 +15483,10 @@ pub(crate) mod tests {
         assert_eq!(cur.no_progress_count, 2);
         assert!(cur.next_wake_after_ms.is_some());
         r.tick(4_000);
-        assert!(r.ledger.dispatch().await.unwrap().is_empty(), "backed off 5s");
+        assert!(
+            r.ledger.dispatch().await.unwrap().is_empty(),
+            "backed off 5s"
+        );
         r.tick(2_000);
         let d2 = r.ledger.dispatch().await.unwrap();
         assert_eq!(d2.len(), 1);
@@ -15490,7 +15528,10 @@ pub(crate) mod tests {
         r.ledger.delivered(&w, None).await.unwrap();
         r.ledger.finish_wake(&w).await.unwrap();
         let after_ok = r.ledger.get(&id).await.unwrap();
-        assert_eq!((after_ok.no_progress_count, after_ok.next_wake_after_ms), (0, None));
+        assert_eq!(
+            (after_ok.no_progress_count, after_ok.next_wake_after_ms),
+            (0, None)
+        );
 
         // Transient holds (`held = true` and `release_wake_until`) never count against the cap.
         r.ledger
@@ -15522,6 +15563,9 @@ pub(crate) mod tests {
         }
         assert_eq!(r.ledger.get(&id).await.unwrap().no_progress_count, 2);
         let moved = r.ledger.checkout(&id, "s-ops", "agent:ops").await.unwrap();
-        assert_eq!((moved.no_progress_count, moved.next_wake_after_ms), (0, None));
+        assert_eq!(
+            (moved.no_progress_count, moved.next_wake_after_ms),
+            (0, None)
+        );
     }
 }

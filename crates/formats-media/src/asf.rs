@@ -19,7 +19,22 @@ const MAX_HEADER: u64 = 64 * 1024 * 1024;
 fn guid(b: &[u8]) -> String {
     format!(
         "{:02X}{:02X}{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
-        b[3], b[2], b[1], b[0], b[5], b[4], b[7], b[6], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+        b[3],
+        b[2],
+        b[1],
+        b[0],
+        b[5],
+        b[4],
+        b[7],
+        b[6],
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
     )
 }
 
@@ -39,15 +54,23 @@ fn u16le(b: &[u8], o: usize) -> Option<u16> {
     b.get(o..o + 2).map(|s| u16::from_le_bytes([s[0], s[1]]))
 }
 fn u32le(b: &[u8], o: usize) -> Option<u32> {
-    b.get(o..o + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    b.get(o..o + 4)
+        .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 fn u64le(b: &[u8], o: usize) -> Option<u64> {
-    b.get(o..o + 8).map(|s| u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+    b.get(o..o + 8)
+        .map(|s| u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
 }
 
 /// UTF-16LE bytes → String (stops at NUL).
 fn utf16(b: &[u8]) -> String {
-    let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).take_while(|&u| u != 0).collect();
+    let units: Vec<u16> = b
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&c| u16::from_le_bytes(c))
+        .take_while(|&u| u != 0)
+        .collect();
     String::from_utf16_lossy(&units)
 }
 
@@ -63,7 +86,9 @@ pub fn probe(path: &Path, ctx: &Ctx) -> Result<MediaInfo, FmtError> {
     }
     let size = u64le(&head, 16).unwrap_or(0);
     if size < 30 || size > MAX_HEADER.min(file_len) {
-        return Err(FmtError::Parse(format!("ASF header object size {size} out of range")));
+        return Err(FmtError::Parse(format!(
+            "ASF header object size {size} out of range"
+        )));
     }
     let mut body = vec![0u8; (size - 30) as usize];
     f.read_exact(&mut body)?;
@@ -72,18 +97,31 @@ pub fn probe(path: &Path, ctx: &Ctx) -> Result<MediaInfo, FmtError> {
     // Codec List entries are in stream order per type; name tracks that lack one.
     for kind_code in [1u16, 2u16] {
         let kind = if kind_code == 1 { "video" } else { "audio" };
-        let names: Vec<&(u16, String, String)> = codecs.iter().filter(|c| c.0 == kind_code).collect();
+        let names: Vec<&(u16, String, String)> =
+            codecs.iter().filter(|c| c.0 == kind_code).collect();
         for (t, c) in info.tracks.iter_mut().filter(|t| t.kind == kind).zip(names) {
-            t.codec_name = Some(if c.2.is_empty() { c.1.clone() } else { format!("{} ({})", c.1, c.2) });
+            t.codec_name = Some(if c.2.is_empty() {
+                c.1.clone()
+            } else {
+                format!("{} ({})", c.1, c.2)
+            });
         }
     }
     if info.tracks.is_empty() {
-        return Err(FmtError::Parse("ASF header has no stream properties".into()));
+        return Err(FmtError::Parse(
+            "ASF header has no stream properties".into(),
+        ));
     }
     Ok(info)
 }
 
-fn walk(b: &[u8], info: &mut MediaInfo, codecs: &mut Vec<(u16, String, String)>, ctx: &Ctx, depth: u32) -> Result<(), FmtError> {
+fn walk(
+    b: &[u8],
+    info: &mut MediaInfo,
+    codecs: &mut Vec<(u16, String, String)>,
+    ctx: &Ctx,
+    depth: u32,
+) -> Result<(), FmtError> {
     // `b` is the header object's children (its 30-byte preamble already read), or a whole Header Extension object
     // whose children follow its 24-byte object header, 16-byte reserved GUID, u16 and u32 data size.
     let mut pos = if depth == 0 { 0 } else { 46 };
@@ -106,7 +144,9 @@ fn walk(b: &[u8], info: &mut MediaInfo, codecs: &mut Vec<(u16, String, String)>,
             CONTENT_DESCRIPTION => content_description(o, info),
             EXT_CONTENT_DESCRIPTION => ext_content_description(o, info),
             CODEC_LIST => codec_list(o, codecs),
-            HEADER_EXTENSION if depth == 0 => walk(&b[pos..pos + size], info, codecs, ctx, depth + 1)?,
+            HEADER_EXTENSION if depth == 0 => {
+                walk(&b[pos..pos + size], info, codecs, ctx, depth + 1)?
+            }
             _ => {}
         }
         pos += size;
@@ -124,10 +164,14 @@ fn file_properties(o: &[u8], info: &mut MediaInfo) {
     if !broadcast && play > 0 {
         info.duration_s = Some((play as f64 / 1e7 - preroll_ms as f64 / 1e3).max(0.0));
     }
-    info.bitrate_kbps = u32le(o, 76).filter(|&b| b > 0).map(|b| f64::from(b) / 1000.0);
-    info.extra.insert("data_packets".into(), u64le(o, 32).unwrap_or(0).into());
+    info.bitrate_kbps = u32le(o, 76)
+        .filter(|&b| b > 0)
+        .map(|b| f64::from(b) / 1000.0);
+    info.extra
+        .insert("data_packets".into(), u64le(o, 32).unwrap_or(0).into());
     info.extra.insert("broadcast".into(), broadcast.into());
-    info.extra.insert("seekable".into(), (flags & 2 != 0).into());
+    info.extra
+        .insert("seekable".into(), (flags & 2 != 0).into());
     info.extra.insert("preroll_ms".into(), preroll_ms.into());
 }
 
@@ -136,7 +180,10 @@ fn stream_properties(o: &[u8]) -> Option<Track> {
     let ts_len = u32le(o, 40)? as usize;
     let flags = u16le(o, 48)?;
     let ts = o.get(54..54 + ts_len)?;
-    let mut t = Track { id: Some(u64::from(flags & 0x7F)), ..Track::default() };
+    let mut t = Track {
+        id: Some(u64::from(flags & 0x7F)),
+        ..Track::default()
+    };
     match kind.as_str() {
         AUDIO_MEDIA => waveformatex(ts, &mut t),
         VIDEO_MEDIA => {
@@ -167,12 +214,17 @@ fn stream_properties(o: &[u8]) -> Option<Track> {
 }
 
 fn content_description(o: &[u8], info: &mut MediaInfo) {
-    let lens: Vec<usize> = (0..5).filter_map(|i| u16le(o, i * 2).map(usize::from)).collect();
+    let lens: Vec<usize> = (0..5)
+        .filter_map(|i| u16le(o, i * 2).map(usize::from))
+        .collect();
     if lens.len() < 5 {
         return;
     }
     let mut pos = 10;
-    for (key, len) in ["title", "author", "copyright", "description", "rating"].iter().zip(lens) {
+    for (key, len) in ["title", "author", "copyright", "description", "rating"]
+        .iter()
+        .zip(lens)
+    {
         if let Some(s) = o.get(pos..pos + len) {
             info.tag(*key, utf16(s));
         }
@@ -184,11 +236,19 @@ fn ext_content_description(o: &[u8], info: &mut MediaInfo) {
     let n = u16le(o, 0).unwrap_or(0);
     let mut pos = 2;
     for _ in 0..n {
-        let Some(nl) = u16le(o, pos).map(usize::from) else { return };
-        let Some(name) = o.get(pos + 2..pos + 2 + nl).map(utf16) else { return };
+        let Some(nl) = u16le(o, pos).map(usize::from) else {
+            return;
+        };
+        let Some(name) = o.get(pos + 2..pos + 2 + nl).map(utf16) else {
+            return;
+        };
         pos += 2 + nl;
-        let (Some(vt), Some(vl)) = (u16le(o, pos), u16le(o, pos + 2).map(usize::from)) else { return };
-        let Some(v) = o.get(pos + 4..pos + 4 + vl) else { return };
+        let (Some(vt), Some(vl)) = (u16le(o, pos), u16le(o, pos + 2).map(usize::from)) else {
+            return;
+        };
+        let Some(v) = o.get(pos + 4..pos + 4 + vl) else {
+            return;
+        };
         pos += 4 + vl;
         if name == "WM/Picture" && vt == 1 {
             if let Some(p) = wm_picture(v) {
@@ -205,7 +265,10 @@ fn ext_content_description(o: &[u8], info: &mut MediaInfo) {
             5 => u16le(v, 0).unwrap_or(0).to_string(),
             _ => continue,
         };
-        let key = name.strip_prefix("WM/").map(snake).unwrap_or_else(|| name.to_ascii_lowercase());
+        let key = name
+            .strip_prefix("WM/")
+            .map(snake)
+            .unwrap_or_else(|| name.to_ascii_lowercase());
         info.tag(key, value);
     }
 }
@@ -228,8 +291,16 @@ fn wm_picture(v: &[u8]) -> Option<Picture> {
     let desc = read_wstr(&mut pos)?;
     let data = v.get(pos..pos + len)?;
     Some(Picture {
-        role: if ptype == 3 { "front_cover".into() } else { format!("type_{ptype}") },
-        mime: if mime.is_empty() { sniff_image_mime(data).into() } else { mime },
+        role: if ptype == 3 {
+            "front_cover".into()
+        } else {
+            format!("type_{ptype}")
+        },
+        mime: if mime.is_empty() {
+            sniff_image_mime(data).into()
+        } else {
+            mime
+        },
         description: Some(desc).filter(|d| !d.is_empty()),
         name: None,
         bytes: len as u64,
@@ -243,13 +314,23 @@ fn codec_list(o: &[u8], out: &mut Vec<(u16, String, String)>) {
     let mut pos = 20;
     for _ in 0..n {
         let Some(kind) = u16le(o, pos) else { return };
-        let Some(nl) = u16le(o, pos + 2).map(|l| usize::from(l) * 2) else { return };
-        let Some(name) = o.get(pos + 4..pos + 4 + nl).map(utf16) else { return };
+        let Some(nl) = u16le(o, pos + 2).map(|l| usize::from(l) * 2) else {
+            return;
+        };
+        let Some(name) = o.get(pos + 4..pos + 4 + nl).map(utf16) else {
+            return;
+        };
         pos += 4 + nl;
-        let Some(dl) = u16le(o, pos).map(|l| usize::from(l) * 2) else { return };
-        let Some(desc) = o.get(pos + 2..pos + 2 + dl).map(utf16) else { return };
+        let Some(dl) = u16le(o, pos).map(|l| usize::from(l) * 2) else {
+            return;
+        };
+        let Some(desc) = o.get(pos + 2..pos + 2 + dl).map(utf16) else {
+            return;
+        };
         pos += 2 + dl;
-        let Some(il) = u16le(o, pos).map(usize::from) else { return };
+        let Some(il) = u16le(o, pos).map(usize::from) else {
+            return;
+        };
         pos += 2 + il;
         out.push((kind, name.trim().to_string(), desc.trim().to_string()));
     }

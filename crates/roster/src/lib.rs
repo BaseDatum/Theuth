@@ -4933,7 +4933,9 @@ impl Message<DeliverWake> for Roster {
                     | tasks::WakeReason::Manual
             )
             && !(m.wake.reason == tasks::WakeReason::Review
-                && t.blockers.iter().any(|b| b == tasks::ledger::NO_CONTINUATION)
+                && t.blockers
+                    .iter()
+                    .any(|b| b == tasks::ledger::NO_CONTINUATION)
                 && !tasks::ledger::Ledger::is_retry_capped(t))
         {
             Some(format!("task is blocked on {}", t.blockers.join(", ")))
@@ -7869,7 +7871,10 @@ pub(crate) mod tests {
             journal_at.is_some() && agents_at.is_some() && journal_at < agents_at,
             "stamped journal precedes the agents block: {text}"
         );
-        assert!(!text.contains("stale="), "a fresh journal is not stale: {text}");
+        assert!(
+            !text.contains("stale="),
+            "a fresh journal is not stale: {text}"
+        );
         assert!(
             text.contains(&format!(
                 "- karol (Infrastructure): agent:karol · session:{karol}"

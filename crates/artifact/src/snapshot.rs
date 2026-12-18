@@ -55,9 +55,7 @@ pub struct FenceSnapshotId(pub uuid::Uuid);
 
 /// Render a `Kind::WebArchive` artifact's thumbnail picture and channel caption for text channels
 /// (Slack, Signal, Telegram, WhatsApp — design doc 252 §6.1, §8.1).
-pub async fn webarchive_channel_picture(
-    a: &crate::Artifact,
-) -> Option<(Option<Vec<u8>>, String)> {
+pub async fn webarchive_channel_picture(a: &crate::Artifact) -> Option<(Option<Vec<u8>>, String)> {
     if a.kind != crate::Kind::WebArchive {
         return None;
     }
@@ -1344,7 +1342,11 @@ mod tests {
             }
             other => panic!("expected Done, got {other:?}"),
         }
-        assert_eq!(h.requests(), 0, "model3d must never publish FenceSnapshotRequested");
+        assert_eq!(
+            h.requests(),
+            0,
+            "model3d must never publish FenceSnapshotRequested"
+        );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
         // Second identical render hits the cache without calling the renderer again.
@@ -1383,7 +1385,10 @@ mod tests {
         let pic = png(640, 320);
         let h = Harness::new(Mode::Silent).await;
         // Trigger the 60 s no-renderer back-off via normal render.
-        assert_eq!(h.render("trigger-backoff").await, SnapshotOutcome::NoRenderer);
+        assert_eq!(
+            h.render("trigger-backoff").await,
+            SnapshotOutcome::NoRenderer
+        );
         assert_eq!(h.requests(), 1);
 
         // With renderer answering now, normal render still hits back-off.
@@ -1408,7 +1413,14 @@ mod tests {
             },
         )
         .await;
-        assert!(matches!(out, SnapshotOutcome::Done { width: 640, height: 320, .. }));
+        assert!(matches!(
+            out,
+            SnapshotOutcome::Done {
+                width: 640,
+                height: 320,
+                ..
+            }
+        ));
         assert_eq!(h.requests(), 2);
         assert_eq!(lock(&h.seen)[1].session, Some(sess));
         assert_eq!(lock(&h.seen)[1].lang, FenceLang::Html);

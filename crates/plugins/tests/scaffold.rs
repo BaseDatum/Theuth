@@ -20,7 +20,8 @@ fn on_path(bin: &str) -> bool {
 
 /// `run:` of the scaffold's plugin.yaml.
 fn run_of(dir: &Path) -> Vec<String> {
-    let yaml: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(dir.join("plugin.yaml")).unwrap()).unwrap();
+    let yaml: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(dir.join("plugin.yaml")).unwrap()).unwrap();
     yaml["run"]
         .as_sequence()
         .expect("run: is a list")
@@ -63,10 +64,15 @@ fn check(lang: Lang, raw: bool, toolchain: &str) {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let suffix = serde_json::to_value(lang).unwrap().as_str().unwrap().to_owned();
+    let suffix = serde_json::to_value(lang)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned();
     let name = format!("demo-{suffix}{}", if raw { "-raw" } else { "" });
     // `<data_dir>/plugins`, as the host lays it out: the editor schema goes to `<data_dir>/sdk/`.
-    let report = match plugins::scaffold::new_plugin(&tmp.path().join("plugins"), &name, lang, raw) {
+    let report = match plugins::scaffold::new_plugin(&tmp.path().join("plugins"), &name, lang, raw)
+    {
         Ok(r) => r,
         Err(plugins::PluginsError::Io { message }) if message.contains("not bundled") => {
             eprintln!("skipped {lang:?}: {message}");
@@ -76,19 +82,40 @@ fn check(lang: Lang, raw: bool, toolchain: &str) {
     };
     let dir = Path::new(&report.dir);
     let header = std::fs::read_to_string(dir.join("plugin.yaml")).unwrap();
-    let schema = header.lines().next().and_then(|l| l.strip_prefix("# yaml-language-server: $schema="));
+    let schema = header
+        .lines()
+        .next()
+        .and_then(|l| l.strip_prefix("# yaml-language-server: $schema="));
     let schema = schema.unwrap_or_else(|| panic!("{lang:?}: plugin.yaml has no schema header"));
-    assert!(dir.join(schema).is_file(), "{lang:?}: {schema} does not exist beside the scaffold");
+    assert!(
+        dir.join(schema).is_file(),
+        "{lang:?}: {schema} does not exist beside the scaffold"
+    );
     if lang == Lang::Js {
         // Node 18–20 load theuth-plugin.js as ESM only with `"type": "module"` beside it.
-        let pkg = std::fs::read_to_string(dir.join("package.json")).expect("js scaffold has package.json");
+        let pkg = std::fs::read_to_string(dir.join("package.json"))
+            .expect("js scaffold has package.json");
         assert!(pkg.contains(r#""type": "module""#), "{pkg}");
     }
     let mut argv = run_of(dir);
     match lang {
         Lang::Go => {
-            let out = run(dir, &["go".into(), "build".into(), "-o".into(), "plugin-bin".into(), ".".into()], Duration::from_secs(300));
-            assert!(out.status.success(), "go build: {}", String::from_utf8_lossy(&out.stderr));
+            let out = run(
+                dir,
+                &[
+                    "go".into(),
+                    "build".into(),
+                    "-o".into(),
+                    "plugin-bin".into(),
+                    ".".into(),
+                ],
+                Duration::from_secs(300),
+            );
+            assert!(
+                out.status.success(),
+                "go build: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             argv = vec![dir.join("plugin-bin").to_string_lossy().into_owned()];
         }
         Lang::Rs => {
@@ -100,8 +127,18 @@ fn check(lang: Lang, raw: bool, toolchain: &str) {
                 .stdin(Stdio::null())
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "cargo build: {}", String::from_utf8_lossy(&out.stderr));
-            argv = vec![target.join("debug").join(&name).to_string_lossy().into_owned()];
+            assert!(
+                out.status.success(),
+                "cargo build: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            argv = vec![
+                target
+                    .join("debug")
+                    .join(&name)
+                    .to_string_lossy()
+                    .into_owned(),
+            ];
         }
         _ => {}
     }
@@ -115,7 +152,10 @@ fn check(lang: Lang, raw: bool, toolchain: &str) {
         String::from_utf8_lossy(&out.stderr)
     );
     // The raw templates have no SDK: with stdin closed they just exit 0.
-    assert!(raw || !stdout.trim().is_empty(), "{lang:?}: --theuth-manifest printed nothing");
+    assert!(
+        raw || !stdout.trim().is_empty(),
+        "{lang:?}: --theuth-manifest printed nothing"
+    );
 }
 
 #[test]

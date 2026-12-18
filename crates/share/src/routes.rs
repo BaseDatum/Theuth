@@ -208,7 +208,10 @@ mod tests {
             mt.name_of("APP.sky.tun.zip.:443").as_deref(),
             Some("sky.tun.zip")
         );
-        assert_eq!(mt.name_of("other.tun.zip").as_deref(), Some("other.tun.zip"));
+        assert_eq!(
+            mt.name_of("other.tun.zip").as_deref(),
+            Some("other.tun.zip")
+        );
         assert_eq!(mt.name_of("tun.zip"), None);
         assert_eq!(mt.name_of("sky.example.org"), None);
         assert_eq!(mt.name_of("xtun.zip"), None);
@@ -247,7 +250,10 @@ mod tests {
         assert!(!a.is_cancelled());
         assert!(t.remove("a"));
         assert!(a.is_cancelled());
-        assert!(!t.stop_token("b").is_cancelled(), "other shares keep streaming");
+        assert!(
+            !t.stop_token("b").is_cancelled(),
+            "other shares keep streaming"
+        );
         assert!(t.stop_token("a").is_cancelled());
     }
 }

@@ -139,7 +139,10 @@ impl FakeConn {
 impl EdgeConn for FakeConn {
     async fn open(&self) -> io::Result<Stream> {
         if self.dead || self.is_closed() {
-            return Err(io::Error::new(io::ErrorKind::ConnectionReset, "closed by peer: stop_all"));
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionReset,
+                "closed by peer: stop_all",
+            ));
         }
         let (client, server) = tokio::io::duplex(64 * 1024);
         let svc = hyper_util::service::TowerToHyperService::new(self.app.clone());
@@ -303,7 +306,11 @@ async fn attaches_sends_routes_and_redials_after_drain() {
     until(&mut rx, 1, EdgeState::Draining).await;
     until(&mut rx, 2, EdgeState::Attached).await;
     assert_eq!(fake.dials.load(Ordering::SeqCst), 2);
-    assert_eq!(lost.load(Ordering::SeqCst), 1, "the drained connection was reported lost");
+    assert_eq!(
+        lost.load(Ordering::SeqCst),
+        1,
+        "the drained connection was reported lost"
+    );
 
     // Nothing needs the edge: the session is dropped mid-attach, and the attachment still
     // hears that the connection is gone (it must not keep a control client on it).

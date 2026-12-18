@@ -53,9 +53,17 @@ fn packaged_loads_and_hashes() {
     assert_eq!(d.counts().packaged as usize, rec.terms);
     // 204: server-side search over the packaged layer, normalised ("git hub" finds GitHub), capped.
     let s = d.search("git hub", Some(Source::Packaged), usize::MAX);
-    assert!(s.entries.iter().any(|e| e.canonical == "GitHub"), "{:?}", s.entries);
+    assert!(
+        s.entries.iter().any(|e| e.canonical == "GitHub"),
+        "{:?}",
+        s.entries
+    );
     assert_eq!(s.total as usize, s.entries.len());
-    assert!(d.search("git hub", Some(Source::User), 10).entries.is_empty());
+    assert!(
+        d.search("git hub", Some(Source::User), 10)
+            .entries
+            .is_empty()
+    );
     let s = d.search("e", None, 100);
     assert_eq!(s.entries.len(), 100);
     assert!(s.total > 100);

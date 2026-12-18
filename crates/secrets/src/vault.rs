@@ -589,7 +589,10 @@ impl Vault {
     /// 225 `vault_seal`: refuse every read with `msg` and drop the plaintext copy. The DEK and
     /// the mesh keys stay in this process (other plugins hold the vault) until a restart.
     pub fn seal(&self, msg: String) {
-        *self.sealed_msg.write().unwrap_or_else(PoisonError::into_inner) = msg;
+        *self
+            .sealed_msg
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = msg;
         self.sealed.store(true, std::sync::atomic::Ordering::SeqCst);
         let mut g = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         g.entries.clear();
@@ -603,14 +606,19 @@ impl Vault {
         if !crate::envelope::ct_eq(dek, &self.key) {
             return Ok(false);
         }
-        self.sealed.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.sealed
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         self.refresh().await?;
         Ok(true)
     }
 
     fn sealed_err(&self) -> Option<String> {
-        self.is_sealed()
-            .then(|| self.sealed_msg.read().unwrap_or_else(PoisonError::into_inner).clone())
+        self.is_sealed().then(|| {
+            self.sealed_msg
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        })
     }
 
     /// The pool, for `replica::attach`.
@@ -1441,11 +1449,7 @@ impl Vault {
     }
 
     /// Session-scoped variant of [`Vault::redact_value`] (232 M9).
-    pub fn redact_value_for_session(
-        &self,
-        session: runtime::SessionId,
-        v: &mut serde_json::Value,
-    ) {
+    pub fn redact_value_for_session(&self, session: runtime::SessionId, v: &mut serde_json::Value) {
         let mut to_learn = Vec::new();
         let _ = strings(v, &mut |s| {
             to_learn.extend(extract_surfaced_secrets(s));
@@ -1545,9 +1549,7 @@ impl Vault {
             if val.chars().count() < MIN_REDACT || sl.values.contains(&val) {
                 continue;
             }
-            if sl.entries.len() >= MAX_LEARNED_PER_SESSION
-                && !sl.entries.is_empty()
-            {
+            if sl.entries.len() >= MAX_LEARNED_PER_SESSION && !sl.entries.is_empty() {
                 let (_, evicted) = sl.entries.remove(0);
                 sl.values.remove(evicted.as_str());
             }
@@ -2121,7 +2123,10 @@ fn extract_surfaced_secrets(text: &str) -> Vec<(String, String)> {
     if text.contains('=') {
         for raw_line in text.lines() {
             let line = raw_line.trim();
-            let line = line.strip_prefix("export ").map(str::trim_start).unwrap_or(line);
+            let line = line
+                .strip_prefix("export ")
+                .map(str::trim_start)
+                .unwrap_or(line);
             let Some((raw_key, raw_val)) = line.split_once('=') else {
                 continue;
             };
@@ -2133,7 +2138,10 @@ fn extract_surfaced_secrets(text: &str) -> Vec<(String, String)> {
             if is_non_secret_placeholder(val) || !looks_like_secret_value(val) {
                 continue;
             }
-            push(format!("{{{{secret:surfaced.{}}}}}", sanitize_label(key)), val);
+            push(
+                format!("{{{{secret:surfaced.{}}}}}", sanitize_label(key)),
+                val,
+            );
         }
     }
 
@@ -2425,7 +2433,10 @@ fn extract_k8s_secrets_yaml(text: &str, push: &mut impl FnMut(String, &str)) {
             continue;
         }
         let indent = raw_line.len() - raw_line.trim_start_matches(' ').len();
-        let effective_trimmed = trimmed.strip_prefix("- ").map(str::trim_start).unwrap_or(trimmed);
+        let effective_trimmed = trimmed
+            .strip_prefix("- ")
+            .map(str::trim_start)
+            .unwrap_or(trimmed);
         if let Some(kind_val) = effective_trimmed.strip_prefix("kind:") {
             let k = strip_matching_quotes(kind_val.trim());
             in_secret = k == "Secret";
@@ -3168,15 +3179,22 @@ mod tests {
         assert!(v.mesh_share_key_pq_if_set().unwrap().is_none());
         let (pq_ver, pq_seed) = v.mesh_share_key_pq(true).await.unwrap();
         assert_eq!(pq_ver, 1);
-        assert_eq!(v.mesh_share_key_pq(false).await.unwrap(), (1, pq_seed.clone()));
+        assert_eq!(
+            v.mesh_share_key_pq(false).await.unwrap(),
+            (1, pq_seed.clone())
+        );
         assert!(v.list().is_empty(), "PQ share key is never listed");
         let fresh_pq = [7u8; 32];
         assert_eq!(
-            v.replace_mesh_share_key_pq(&fresh_pq, Some(1)).await.unwrap(),
+            v.replace_mesh_share_key_pq(&fresh_pq, Some(1))
+                .await
+                .unwrap(),
             Some(2)
         );
         assert_eq!(
-            v.replace_mesh_share_key_pq(&[6u8; 32], Some(1)).await.unwrap(),
+            v.replace_mesh_share_key_pq(&[6u8; 32], Some(1))
+                .await
+                .unwrap(),
             None
         );
         let (pq_ver, pq_seed) = v.mesh_share_key_pq_if_set().unwrap().unwrap();
@@ -3278,10 +3296,7 @@ mod tests {
         let (a, b) = tokio::join!(v.mesh_device_mlkem_key(), v.mesh_device_mlkem_key());
         let (a, b) = (a.unwrap(), b.unwrap());
         assert_eq!(*a, *b, "race loser adopts the winner's seed");
-        assert_eq!(
-            *v.mesh_device_mlkem_key_if_set().unwrap().unwrap(),
-            *a
-        );
+        assert_eq!(*v.mesh_device_mlkem_key_if_set().unwrap().unwrap(), *a);
         assert_eq!(v.info_of(Vault::MESH_DEVICE_MLKEM_KEY).unwrap().current, 1);
         assert!(v.list().is_empty(), "never listed");
         drop(v);
@@ -3300,10 +3315,7 @@ mod tests {
         let (a, b) = tokio::join!(v.mesh_device_mldsa_key(), v.mesh_device_mldsa_key());
         let (a, b) = (a.unwrap(), b.unwrap());
         assert_eq!(*a, *b, "race loser adopts the winner's seed");
-        assert_eq!(
-            *v.mesh_device_mldsa_key_if_set().unwrap().unwrap(),
-            *a
-        );
+        assert_eq!(*v.mesh_device_mldsa_key_if_set().unwrap().unwrap(), *a);
         assert_eq!(v.info_of(Vault::MESH_DEVICE_MLDSA_KEY).unwrap().current, 1);
         assert!(v.list().is_empty(), "never listed");
         drop(v);
@@ -3988,18 +4000,16 @@ mod tests {
         let err = v.rotate_device_key().await.unwrap_err();
         assert!(format!("{err:#}").contains("concurrent write"), "{err:#}");
         assert_eq!(*changes.borrow(), gen_before_fail);
-        let (dev_ver,): (i64,) =
-            sqlx::query_as("SELECT version FROM vault_current WHERE name = ?")
-                .bind(Vault::MESH_DEVICE_KEY)
-                .fetch_one(v.pool())
-                .await
-                .unwrap();
-        let (kem_ver,): (i64,) =
-            sqlx::query_as("SELECT version FROM vault_current WHERE name = ?")
-                .bind(Vault::MESH_DEVICE_MLKEM_KEY)
-                .fetch_one(v.pool())
-                .await
-                .unwrap();
+        let (dev_ver,): (i64,) = sqlx::query_as("SELECT version FROM vault_current WHERE name = ?")
+            .bind(Vault::MESH_DEVICE_KEY)
+            .fetch_one(v.pool())
+            .await
+            .unwrap();
+        let (kem_ver,): (i64,) = sqlx::query_as("SELECT version FROM vault_current WHERE name = ?")
+            .bind(Vault::MESH_DEVICE_MLKEM_KEY)
+            .fetch_one(v.pool())
+            .await
+            .unwrap();
         assert_eq!(dev_ver, 2, "mesh/device_key rolled back");
         assert_eq!(kem_ver, 2, "mesh/device_mlkem_key rolled back");
     }
@@ -4052,7 +4062,10 @@ mod tests {
                 .fetch_one(v.pool())
                 .await
                 .unwrap();
-        assert_eq!(db_dev_ver, 1, "mesh/device_key must not advance on rollback");
+        assert_eq!(
+            db_dev_ver, 1,
+            "mesh/device_key must not advance on rollback"
+        );
         assert_eq!(v.mesh_device_key_if_set().unwrap().unwrap(), x_v1);
         assert!(v.rotation().unwrap().device_reset_pending);
         assert_eq!(*changes.borrow(), gen_before_fail);
@@ -4234,7 +4247,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn m9_l7_learning_filters_by_prefix_or_entropy_scopes_per_session_caps_and_avoids_rebuilds() {
+    async fn m9_l7_learning_filters_by_prefix_or_entropy_scopes_per_session_caps_and_avoids_rebuilds()
+     {
         let dir = tempfile::tempdir().unwrap();
         let v = open(dir.path()).await;
         let s1 = runtime::SessionId::new();
@@ -4253,12 +4267,20 @@ mod tests {
         let scrubbed = v.redact_for_session(s1, &mixed).into_owned();
         assert!(!scrubbed.contains(known_prefix), "{scrubbed}");
         assert!(!scrubbed.contains(high_entropy), "{scrubbed}");
-        assert_eq!(v.learned_stats(s1), (2, 1), "both added in one batch rebuild");
+        assert_eq!(
+            v.learned_stats(s1),
+            (2, 1),
+            "both added in one batch rebuild"
+        );
 
         // 3. Repeating the exact same surfaced secret does NOT rebuild the automaton again.
         let _ = v.redact_for_session(s1, &mixed);
         let _ = v.redact_for_session(s1, "no secrets here at all");
-        assert_eq!(v.learned_stats(s1), (2, 1), "no spurious rebuilds on repeat or plain text");
+        assert_eq!(
+            v.learned_stats(s1),
+            (2, 1),
+            "no spurious rebuilds on repeat or plain text"
+        );
 
         // 4. Strict session scoping: s2 must NOT scrub values learned only in s1.
         let in_s2 = v.redact_for_session(s2, high_entropy);

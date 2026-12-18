@@ -257,7 +257,10 @@ impl Tool for ReadTool {
                 ))
             }),
             Kind::Video | Kind::Audio => {
-                let mut details = vec![art.kind.as_str().to_owned(), platform::fmt::bytes(art.bytes)];
+                let mut details = vec![
+                    art.kind.as_str().to_owned(),
+                    platform::fmt::bytes(art.bytes),
+                ];
                 if let Some(m) = &art.media {
                     if let Some(ms) = m.duration_ms {
                         details.push(format!("{:.1} s", (ms as f64) / 1_000.0));
@@ -959,7 +962,9 @@ impl DocReadAttachmentTool {
             let dir = cx.resources.dir("images").join(cx.session.to_string());
             let shown = a.path.clone();
             return tokio::task::spawn_blocking(move || match decoded {
-                Some(kind) => tools::images::decoded_output("doc_read_attachment", &shown, &bytes, kind, &dir),
+                Some(kind) => {
+                    tools::images::decoded_output("doc_read_attachment", &shown, &bytes, kind, &dir)
+                }
                 None => tools::images::tool_output("doc_read_attachment", &shown, &bytes, &dir),
             })
             .await?;

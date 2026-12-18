@@ -1,28 +1,54 @@
 //! Retained terminal observer and ordered interactive input.
-use super::*;
 use super::Component;
+use super::*;
+use crate::model::{now_ms, short};
 use iocraft::prelude::{View as BoxView, *};
 use rpc_compose::api::clients::{AgentHubApiClient, JobsApiClient};
 use runtime::SessionId;
 use tools::{JobId, Key, PtyPage, PtyScreenReply, PtyViewport, TerminalSummary};
-use crate::model::{short, now_ms};
 const DIFF_STEP: usize = 8;
 
 #[derive(Clone, Debug)]
 pub(crate) enum Request {
     ListTerminals(SessionId),
-    PtyScreen { session: SessionId, job: JobId, viewport: PtyViewport, if_revision: Option<u64>, epoch: u64 },
-    PtyInput { session: SessionId, job: JobId, text: Option<String>, keys: Vec<Key> },
+    PtyScreen {
+        session: SessionId,
+        job: JobId,
+        viewport: PtyViewport,
+        if_revision: Option<u64>,
+        epoch: u64,
+    },
+    PtyInput {
+        session: SessionId,
+        job: JobId,
+        text: Option<String>,
+        keys: Vec<Key>,
+    },
 }
 pub(crate) enum Msg {
     Terminals(Result<Vec<TerminalSummary>, String>),
-    PtyScreen { session: SessionId, job: JobId, viewport: PtyViewport, epoch: u64, reply: Result<PtyScreenReply, String> },
+    PtyScreen {
+        session: SessionId,
+        job: JobId,
+        viewport: PtyViewport,
+        epoch: u64,
+        reply: Result<PtyScreenReply, String>,
+    },
     Input(Result<(), String>),
 }
 #[derive(Default)]
-pub(crate) struct Terminals { pub(crate) menu: Option<Menu>, epoch: u64 }
+pub(crate) struct Terminals {
+    pub(crate) menu: Option<Menu>,
+    epoch: u64,
+}
 #[derive(Debug)]
-pub(crate) enum Menu { Terminals { items: Vec<TerminalSummary>, cursor: usize }, Terminal(Box<TerminalView>) }
+pub(crate) enum Menu {
+    Terminals {
+        items: Vec<TerminalSummary>,
+        cursor: usize,
+    },
+    Terminal(Box<TerminalView>),
+}
 /// Poll period of the open terminal observer (51 §7.3: at most one ask per half second).
 pub const TERMINAL_POLL_MS: u64 = 500;
 /// Poll period while the human is typing into the live screen (55 §3).
@@ -291,7 +317,6 @@ pub fn terminal_row(t: &TerminalSummary) -> String {
     )
 }
 
-
 /// One terminal key as `pty_input` wants it; `None` for keys with no
 /// terminal meaning (bare modifiers, media keys).
 fn key_input(code: KeyCode, modifiers: KeyModifiers) -> Option<(Option<String>, Vec<Key>)> {
@@ -324,25 +349,70 @@ fn key_input(code: KeyCode, modifiers: KeyModifiers) -> Option<(Option<String>, 
 
 impl Terminals {
     fn send(request: Request, cx: &mut Cx<'_, '_, Msg>) {
-        let lane = if matches!(request, Request::PtyInput { .. }) { Lane::OrderedInput } else { Lane::Concurrent };
+        let lane = if matches!(request, Request::PtyInput { .. }) {
+            Lane::OrderedInput
+        } else {
+            Lane::Concurrent
+        };
         cx.spawn_request(lane, request, |api, request| async move {
             match request {
-                Request::ListTerminals(session) => Msg::Terminals(api.list_terminals(session, Some(true), None).await.map_err(crate::reason)),
-                Request::PtyScreen { session, job, viewport, if_revision, epoch } => {
-                    let reply = api.pty_screen(session, job.clone(), viewport, if_revision, None).await.map_err(crate::reason);
-                    Msg::PtyScreen { session, job, viewport, epoch, reply }
+                Request::ListTerminals(session) => Msg::Terminals(
+                    api.list_terminals(session, Some(true), None)
+                        .await
+                        .map_err(crate::reason),
+                ),
+                Request::PtyScreen {
+                    session,
+                    job,
+                    viewport,
+                    if_revision,
+                    epoch,
+                } => {
+                    let reply = api
+                        .pty_screen(session, job.clone(), viewport, if_revision, None)
+                        .await
+                        .map_err(crate::reason);
+                    Msg::PtyScreen {
+                        session,
+                        job,
+                        viewport,
+                        epoch,
+                        reply,
+                    }
                 }
-                Request::PtyInput { session, job, text, keys } => Msg::Input(api.pty_input(session, job, text, Some(keys), None).await.map_err(crate::reason)),
+                Request::PtyInput {
+                    session,
+                    job,
+                    text,
+                    keys,
+                } => Msg::Input(
+                    api.pty_input(session, job, text, Some(keys), None)
+                        .await
+                        .map_err(crate::reason),
+                ),
             }
         });
     }
     fn poll(&mut self, now: u64, cx: &mut Cx<'_, '_, Msg>) {
-        if let Some(Menu::Terminal(view)) = &mut self.menu && let Some(request) = view.poll(now) { Self::send(request, cx); }
+        if let Some(Menu::Terminal(view)) = &mut self.menu
+            && let Some(request) = view.poll(now)
+        {
+            Self::send(request, cx);
+        }
     }
-    pub(crate) fn interactive(&self) -> bool { matches!(&self.menu, Some(Menu::Terminal(view)) if view.interactive) }
+    pub(crate) fn interactive(&self) -> bool {
+        matches!(&self.menu, Some(Menu::Terminal(view)) if view.interactive)
+    }
     fn focus(&self, cx: &mut Cx<'_, '_, Msg>) {
-        if self.menu.is_none() { cx.close(); }
-        else { cx.focus(if self.interactive() { FocusClass::Interactive } else { FocusClass::Modal }); }
+        if self.menu.is_none() {
+            cx.close();
+        } else {
+            cx.focus(if self.interactive() {
+                FocusClass::Interactive
+            } else {
+                FocusClass::Modal
+            });
+        }
     }
     fn key(&mut self, key: &KeyEvent, cx: &mut Cx<'_, '_, Msg>) {
         match &mut self.menu {
@@ -350,18 +420,35 @@ impl Terminals {
                 KeyCode::Up => *cursor = cursor.saturating_sub(1),
                 KeyCode::Down => *cursor = (*cursor + 1).min(items.len().saturating_sub(1)),
                 KeyCode::Esc => self.menu = None,
-                KeyCode::Char('r') => if let Some(session) = cx.core.session { Self::send(Request::ListTerminals(session), cx); },
-                KeyCode::Enter => if let Some(terminal) = items.get(*cursor) {
-                    self.epoch += 1;
-                    self.menu = Some(Menu::Terminal(Box::new(TerminalView::new(terminal, self.epoch))));
-                    self.poll(now_ms(), cx);
-                },
+                KeyCode::Char('r') => {
+                    if let Some(session) = cx.core.session {
+                        Self::send(Request::ListTerminals(session), cx);
+                    }
+                }
+                KeyCode::Enter => {
+                    if let Some(terminal) = items.get(*cursor) {
+                        self.epoch += 1;
+                        self.menu = Some(Menu::Terminal(Box::new(TerminalView::new(
+                            terminal, self.epoch,
+                        ))));
+                        self.poll(now_ms(), cx);
+                    }
+                }
                 _ => {}
             },
             Some(Menu::Terminal(view)) if view.interactive => {
-                if key.code == KeyCode::Char(']') && key.modifiers.contains(KeyModifiers::CONTROL) { view.interactive = false; }
-                else if let Some((text, keys)) = key_input(key.code, key.modifiers) {
-                    Self::send(Request::PtyInput { session: view.session, job: view.job.clone(), text, keys }, cx);
+                if key.code == KeyCode::Char(']') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                    view.interactive = false;
+                } else if let Some((text, keys)) = key_input(key.code, key.modifiers) {
+                    Self::send(
+                        Request::PtyInput {
+                            session: view.session,
+                            job: view.job.clone(),
+                            text,
+                            keys,
+                        },
+                        cx,
+                    );
                     view.dirty = true;
                     self.poll(now_ms(), cx);
                 }
@@ -374,14 +461,28 @@ impl Terminals {
                     KeyCode::PageDown => view.scroll(i64::from(TERMINAL_PAGE)),
                     KeyCode::Left => view.col = view.col.saturating_sub(DIFF_STEP),
                     KeyCode::Right => {
-                        let cols = view.page.as_ref().map_or(120, |page| usize::from(page.cols));
+                        let cols = view
+                            .page
+                            .as_ref()
+                            .map_or(120, |page| usize::from(page.cols));
                         view.col = (view.col + DIFF_STEP).min(cols.saturating_sub(DIFF_STEP));
                     }
-                    KeyCode::Char('r') => { view.revision = None; view.dirty = true; view.next_poll = 0; }
-                    KeyCode::Char('i') | KeyCode::Enter if view.page.as_ref().is_some_and(|page| page.exit.is_none()) => {
-                        view.interactive = true; view.set_viewport(PtyViewport::Live);
+                    KeyCode::Char('r') => {
+                        view.revision = None;
+                        view.dirty = true;
+                        view.next_poll = 0;
                     }
-                    KeyCode::Esc => { self.menu = None; self.focus(cx); return; }
+                    KeyCode::Char('i') | KeyCode::Enter
+                        if view.page.as_ref().is_some_and(|page| page.exit.is_none()) =>
+                    {
+                        view.interactive = true;
+                        view.set_viewport(PtyViewport::Live);
+                    }
+                    KeyCode::Esc => {
+                        self.menu = None;
+                        self.focus(cx);
+                        return;
+                    }
                     _ => {}
                 }
                 self.poll(now_ms(), cx);
@@ -395,11 +496,27 @@ impl Terminals {
 impl Component for Terminals {
     type Msg = Msg;
     fn declaration(&self) -> Declaration {
-        Declaration { id: "terminals", interests: &[], slash: &[("/terminals", "", "PTY jobs of this session's tree (picker: ⏎ opens a read-only observer)")], bindings: &[] }
+        Declaration {
+            id: "terminals",
+            interests: &[],
+            slash: &[(
+                "/terminals",
+                "",
+                "PTY jobs of this session's tree (picker: ⏎ opens a read-only observer)",
+            )],
+            bindings: &[],
+        }
     }
-    fn decode(&self, _: &TopicEvent, _: &CoreView<'_>) -> Option<Msg> { None }
+    fn decode(&self, _: &TopicEvent, _: &CoreView<'_>) -> Option<Msg> {
+        None
+    }
     fn update(&mut self, input: Input<'_, Msg>, cx: &mut Cx<'_, '_, Msg>) {
-        if cx.core.reasoning && matches!(&input, Input::Message(Msg::Terminals(Ok(_)) | Msg::PtyScreen { .. })) {
+        if cx.core.reasoning
+            && matches!(
+                &input,
+                Input::Message(Msg::Terminals(Ok(_)) | Msg::PtyScreen { .. })
+            )
+        {
             cx.plain(Plain::Text("\x1b[0m\n".into()));
         }
         match input {
@@ -410,42 +527,83 @@ impl Component for Terminals {
             Input::Message(Msg::Terminals(Ok(items))) => {
                 if items.is_empty() {
                     let text = "no terminals in this session's tree".to_owned();
-                    cx.plain(Plain::Line(text.clone())); cx.core(CoreAction::Notice(text));
+                    cx.plain(Plain::Line(text.clone()));
+                    cx.core(CoreAction::Notice(text));
                 } else {
-                    for item in &items { cx.plain(Plain::Line(terminal_row(item))); }
-                    self.menu = Some(Menu::Terminals { items, cursor: 0 }); self.focus(cx);
+                    for item in &items {
+                        cx.plain(Plain::Line(terminal_row(item)));
+                    }
+                    self.menu = Some(Menu::Terminals { items, cursor: 0 });
+                    self.focus(cx);
                 }
             }
             Input::Message(Msg::Terminals(Err(error)) | Msg::Input(Err(error))) => cx.error(error),
-            Input::Message(Msg::PtyScreen { session, job, viewport, epoch, reply }) => {
+            Input::Message(Msg::PtyScreen {
+                session,
+                job,
+                viewport,
+                epoch,
+                reply,
+            }) => {
                 match &reply {
-                    Ok(PtyScreenReply::Updated(page)) => for row in &page.lines {
-                        let mut text: String = row.iter().flat_map(|run| run.cells.iter()).filter(|cell| !cell.continuation).map(|cell| cell.text.as_str()).collect();
-                        text.truncate(text.trim_end().len());
-                        cx.plain(Plain::Line(text));
-                    },
-                    Ok(PtyScreenReply::Unavailable) => cx.plain(Plain::Line("No longer available.".into())),
+                    Ok(PtyScreenReply::Updated(page)) => {
+                        for row in &page.lines {
+                            let mut text: String = row
+                                .iter()
+                                .flat_map(|run| run.cells.iter())
+                                .filter(|cell| !cell.continuation)
+                                .map(|cell| cell.text.as_str())
+                                .collect();
+                            text.truncate(text.trim_end().len());
+                            cx.plain(Plain::Line(text));
+                        }
+                    }
+                    Ok(PtyScreenReply::Unavailable) => {
+                        cx.plain(Plain::Line("No longer available.".into()))
+                    }
                     Err(error) => cx.plain(Plain::Line(format!("terminal: {error}"))),
                     _ => {}
                 }
-                if let Some(Menu::Terminal(view)) = &mut self.menu { view.reply(session, &job, viewport, epoch, reply); }
+                if let Some(Menu::Terminal(view)) = &mut self.menu {
+                    view.reply(session, &job, viewport, epoch, reply);
+                }
                 self.focus(cx);
             }
-            Input::Key(key) if self.menu.is_some() => { cx.consume_key(); self.key(key, cx); }
+            Input::Key(key) if self.menu.is_some() => {
+                cx.consume_key();
+                self.key(key, cx);
+            }
             Input::Paste { text, .. } if self.interactive() => {
                 if let Some(Menu::Terminal(view)) = &mut self.menu {
-                    Self::send(Request::PtyInput { session: view.session, job: view.job.clone(), text: None, keys: vec![Key::Paste(text.into())] }, cx);
-                    view.dirty = true; cx.consume_key();
+                    Self::send(
+                        Request::PtyInput {
+                            session: view.session,
+                            job: view.job.clone(),
+                            text: None,
+                            keys: vec![Key::Paste(text.into())],
+                        },
+                        cx,
+                    );
+                    view.dirty = true;
+                    cx.consume_key();
                 }
             }
             Input::Tick { now_ms, .. } => self.poll(now_ms, cx),
             Input::Lifecycle(Lifecycle::Mount) => self.focus(cx),
-            Input::Lifecycle(Lifecycle::SessionReset | Lifecycle::EngineChanged | Lifecycle::FocusLost) => { self.menu = None; self.epoch += 1; cx.close(); }
+            Input::Lifecycle(
+                Lifecycle::SessionReset | Lifecycle::EngineChanged | Lifecycle::FocusLost,
+            ) => {
+                self.menu = None;
+                self.epoch += 1;
+                cx.close();
+            }
             _ => {}
         }
     }
     fn view(&self, at: Surface<'_>, cx: &ViewCx<'_>) -> Option<super::View> {
-        if !matches!(at, Surface::Modal) { return None; }
+        if !matches!(at, Surface::Modal) {
+            return None;
+        }
         let width = u16::try_from(cx.width).unwrap_or(u16::MAX);
         let height = u16::try_from(cx.height).unwrap_or(u16::MAX);
         let inner = cx.width.saturating_sub(5).max(8);
@@ -453,8 +611,16 @@ impl Component for Terminals {
             Menu::Terminals { items, cursor } => {
                 let title = "terminals  ⏎ observe (read-only)  r refresh  esc close".to_owned();
                 return Some(super::View::IntrinsicElement {
-                    rows: items.len().min(10) + 3, replace: false,
-                    element: crate::ui::menu_view(title, items.iter().map(terminal_row).collect(), *cursor, width, height, false),
+                    rows: items.len().min(10) + 3,
+                    replace: false,
+                    element: crate::ui::menu_view(
+                        title,
+                        items.iter().map(terminal_row).collect(),
+                        *cursor,
+                        width,
+                        height,
+                        false,
+                    ),
                 });
             }
             Menu::Terminal(view) => {
@@ -467,9 +633,27 @@ impl Component for Terminals {
                         body.push(terminal_line(row, view.col, inner, cursor));
                     },
                 }
-                if let Some(status) = view.status() { body.push(element!(Text(content: crate::components::search_attach::state::fit(&status, inner), color: crate::ui::OCHRE, wrap: TextWrap::NoWrap)).into_any()); }
+                if let Some(status) = view.status() {
+                    body.push(
+                        element!(
+                            Text(
+                                content: crate::components::search_attach::state::fit(
+                                    &status,
+                                    inner,
+                                ),
+                                color: crate::ui::OCHRE,
+                                wrap: TextWrap::NoWrap,
+                            )
+                        )
+                        .into_any(),
+                    );
+                }
                 let rows = body.len() + 3;
-                (crate::components::search_attach::state::fit(&view.title(), inner), body, rows)
+                (
+                    crate::components::search_attach::state::fit(&view.title(), inner),
+                    body,
+                    rows,
+                )
             }
         };
         Some(super::View::IntrinsicElement { rows, replace: false, element: element! {
@@ -479,8 +663,15 @@ impl Component for Terminals {
             }
         }.into_any() })
     }
-    fn captures(&self, class: FocusClass) -> bool { class == FocusClass::Interactive && self.interactive() }
-    fn wake(&self) -> Option<u64> { match &self.menu { Some(Menu::Terminal(view)) => view.wake(), _ => None } }
+    fn captures(&self, class: FocusClass) -> bool {
+        class == FocusClass::Interactive && self.interactive()
+    }
+    fn wake(&self) -> Option<u64> {
+        match &self.menu {
+            Some(Menu::Terminal(view)) => view.wake(),
+            _ => None,
+        }
+    }
 }
 
 /// One page row: cells from column `skip` on, at most `fit` columns, each

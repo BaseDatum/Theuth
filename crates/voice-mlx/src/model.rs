@@ -414,7 +414,10 @@ impl ParakeetMlx {
             let tok = argmax_axis(logits.index(..vocab + 1), 0, None)?;
             let dur = argmax_axis(logits.index(vocab + 1..), 0, None)?;
             mlx_rs::transforms::eval([&tok, &dur])?;
-            let (tok, dur) = (tok.item_exact::<u32>() as usize, dur.item_exact::<u32>() as usize);
+            let (tok, dur) = (
+                tok.item_exact::<u32>() as usize,
+                dur.item_exact::<u32>() as usize,
+            );
             let Some(&duration) = self.cfg.durations.get(dur) else {
                 bail!("duration index {dur} out of range")
             };

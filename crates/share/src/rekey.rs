@@ -147,8 +147,8 @@ impl RekeyRow {
     fn backoff(&mut self, now: u64) {
         let shift = self.attempts.min(10);
         self.attempts += 1;
-        self.next_at_ms = now
-            + (limits::REKEY_BACKOFF_MIN_MS << shift).min(limits::REKEY_BACKOFF_MAX_MS);
+        self.next_at_ms =
+            now + (limits::REKEY_BACKOFF_MIN_MS << shift).min(limits::REKEY_BACKOFF_MAX_MS);
     }
 
     /// What Settings shows for this row at `now`, if anything (§5.7).
@@ -188,7 +188,10 @@ impl Store {
             .map(|r| {
                 Ok(EdgeRow {
                     id: r.get("id"),
-                    edge: r.get::<String, _>("edge").parse().context("share_edges.edge")?,
+                    edge: r
+                        .get::<String, _>("edge")
+                        .parse()
+                        .context("share_edges.edge")?,
                     domain: r.get("domain"),
                     ticket: r.get("ticket"),
                 })
@@ -470,10 +473,13 @@ fn decode_entry(e: &StashEntry) -> anyhow::Result<(SecretKey, Option<pqsig::Sign
 }
 
 fn decode_secret(s: &str) -> anyhow::Result<SecretKey> {
-    let bytes = Zeroizing::new(BASE64URL_NOPAD.decode(s.as_bytes()).context("stash secret")?);
-    let arr = Zeroizing::new(
-        <[u8; 32]>::try_from(bytes.as_slice()).context("stash secret length")?,
+    let bytes = Zeroizing::new(
+        BASE64URL_NOPAD
+            .decode(s.as_bytes())
+            .context("stash secret")?,
     );
+    let arr =
+        Zeroizing::new(<[u8; 32]>::try_from(bytes.as_slice()).context("stash secret length")?);
     Ok(SecretKey::from_bytes(&arr))
 }
 
@@ -607,7 +613,11 @@ impl Rekeyer<'_> {
     /// A removal event (§5.7 trigger): a tombstone for `removed` seen at `now`. Starts a row when
     /// `mesh/share_key` exists and `share_edges` has a live row; otherwise nothing (no edge ever
     /// knew the mesh). The caller is the lease holder; its sharing switch is not consulted (D22).
-    pub async fn on_removal(&self, removed: Vec<String>, now: u64) -> anyhow::Result<Option<RekeyRow>> {
+    pub async fn on_removal(
+        &self,
+        removed: Vec<String>,
+        now: u64,
+    ) -> anyhow::Result<Option<RekeyRow>> {
         if self.keys.current()?.is_none() || self.store.share_edges().await?.is_empty() {
             return Ok(None);
         }
@@ -647,7 +657,13 @@ impl Rekeyer<'_> {
         Ok(Step::Progress)
     }
 
-    async fn fail(&self, row: &mut RekeyRow, now: u64, what: &str, e: anyhow::Error) -> anyhow::Result<Step> {
+    async fn fail(
+        &self,
+        row: &mut RekeyRow,
+        now: u64,
+        what: &str,
+        e: anyhow::Error,
+    ) -> anyhow::Result<Step> {
         tracing::warn!("share: rekey {} {what}: {e:#}", row.id);
         row.backoff(now);
         self.store.put_rekey(row).await?;
@@ -673,7 +689,9 @@ impl Rekeyer<'_> {
                 let removed = parse_removed(&row.removed);
                 for e in pending {
                     if let Err(err) = self.edges.revoke(e, &k, k_pq.as_ref(), &removed).await {
-                        return self.fail(row, now, &format!("revoke at {}", e.id), err).await;
+                        return self
+                            .fail(row, now, &format!("revoke at {}", e.id), err)
+                            .await;
                     }
                     row.edges_done.push(e.id.clone());
                     self.store.put_rekey(row).await?;
@@ -720,7 +738,12 @@ impl Rekeyer<'_> {
                     };
                     if self.keys.replace(&fresh, v).await?.is_some() {
                         let expected_pq = cur_pq.as_ref().map(|(pv, _)| *pv);
-                        if self.keys.replace_pq(&fresh_pq, expected_pq).await?.is_none() {
+                        if self
+                            .keys
+                            .replace_pq(&fresh_pq, expected_pq)
+                            .await?
+                            .is_none()
+                        {
                             let winner_pq = self.keys.current_pq()?.map(|(_, sk)| sk);
                             self.stash
                                 .put_pair(&row.id, "pending", &fresh, winner_pq.as_ref())?;
@@ -744,17 +767,18 @@ impl Rekeyer<'_> {
                             Some(pq) => pq,
                             None => {
                                 let pq = pqsig::SigningKey::generate();
-                                self.stash.put_pair(
-                                    &row.id,
-                                    "pending",
-                                    &pending_ed,
-                                    Some(&pq),
-                                )?;
+                                self.stash
+                                    .put_pair(&row.id, "pending", &pending_ed, Some(&pq))?;
                                 pq
                             }
                         };
                         let expected_pq = cur_pq.as_ref().map(|(pv, _)| *pv);
-                        if self.keys.replace_pq(&fresh_pq, expected_pq).await?.is_none() {
+                        if self
+                            .keys
+                            .replace_pq(&fresh_pq, expected_pq)
+                            .await?
+                            .is_none()
+                        {
                             let winner_pq = self.keys.current_pq()?.map(|(_, sk)| sk);
                             self.stash.put_pair(
                                 &row.id,
@@ -797,7 +821,9 @@ impl Rekeyer<'_> {
                 self.save(row).await
             }
             RekeyState::Sending => self.sending(row, pending, now).await,
-            RekeyState::Confirming | RekeyState::Contested => self.confirming(row, pending, now).await,
+            RekeyState::Confirming | RekeyState::Contested => {
+                self.confirming(row, pending, now).await
+            }
             RekeyState::Done => Ok(Step::Wait),
         }
     }
@@ -811,7 +837,10 @@ impl Rekeyer<'_> {
     ) -> anyhow::Result<bool> {
         let old_pq = match self.stash.get_pair(&row.id, "old")? {
             Some((_, pq)) => pq,
-            None => match row.from_pub.and_then(|p| self.stash.find_pair(&p).transpose()) {
+            None => match row
+                .from_pub
+                .and_then(|p| self.stash.find_pair(&p).transpose())
+            {
                 Some(pair) => pair?.1,
                 None => None,
             },
@@ -850,13 +879,21 @@ impl Rekeyer<'_> {
         Ok(Some((s, s_pq)))
     }
 
-    async fn sending(&self, row: &mut RekeyRow, pending: Vec<&EdgeRow>, now: u64) -> anyhow::Result<Step> {
+    async fn sending(
+        &self,
+        row: &mut RekeyRow,
+        pending: Vec<&EdgeRow>,
+        now: u64,
+    ) -> anyhow::Result<Step> {
         let Some((s, s_pq)) = self.settled(row, now)? else {
             return self.save(row).await;
         };
         let (old, old_pq) = match self.stash.get_pair(&row.id, "old")? {
             Some(pair) => pair,
-            None => match row.from_pub.and_then(|p| self.stash.find_pair(&p).transpose()) {
+            None => match row
+                .from_pub
+                .and_then(|p| self.stash.find_pair(&p).transpose())
+            {
                 Some(pair) => pair?,
                 // A new holder resuming another engine's row has no `K`: the edge must answer
                 // with its current id, which it can only confirm or chain from its own stash.
@@ -870,9 +907,7 @@ impl Rekeyer<'_> {
                 Ok(b) => b,
                 Err(err) => return self.fail(row, now, &format!("info at {}", e.id), err).await,
             };
-            let (body, signed) = if edge_pq
-                && let Some(new_pq) = s_pq.as_ref()
-            {
+            let (body, signed) = if edge_pq && let Some(new_pq) = s_pq.as_ref() {
                 let body = Rekey::new_v2(
                     &e.domain,
                     e.edge,
@@ -886,7 +921,14 @@ impl Rekeyer<'_> {
                 let signed = body.sign_v2(&old, old_pq.as_ref(), &s, new_pq);
                 (body, signed)
             } else {
-                let body = Rekey::new(&e.domain, e.edge, old.public(), s.public(), revoke.clone(), now);
+                let body = Rekey::new(
+                    &e.domain,
+                    e.edge,
+                    old.public(),
+                    s.public(),
+                    revoke.clone(),
+                    now,
+                );
                 let signed = body.sign(&old, &s);
                 (body, signed)
             };
@@ -896,23 +938,33 @@ impl Rekeyer<'_> {
             };
             match answer {
                 Ok(RekeyAnswer::Accepted) => {}
-                Ok(RekeyAnswer::Rekeyed(to)) => match rekey_conflict(&to, &s.public(), &stash_pubs) {
+                Ok(RekeyAnswer::Rekeyed(to)) => match rekey_conflict(&to, &s.public(), &stash_pubs)
+                {
                     RekeyConflict::Confirming => {}
                     RekeyConflict::Chain { from } => {
-                        if let Err(err) = self
-                            .chain(e, &body, from, &s, s_pq.as_ref(), edge_pq)
-                            .await
+                        if let Err(err) =
+                            self.chain(e, &body, from, &s, s_pq.as_ref(), edge_pq).await
                         {
-                            return self.fail(row, now, &format!("chain at {}", e.id), err).await;
+                            return self
+                                .fail(row, now, &format!("chain at {}", e.id), err)
+                                .await;
                         }
                     }
                     RekeyConflict::Contested => {
-                        tracing::warn!("share: rekey {} contested at {}: edge holds {to}", row.id, e.id);
+                        tracing::warn!(
+                            "share: rekey {} contested at {}: edge holds {to}",
+                            row.id,
+                            e.id
+                        );
                         row.enter(RekeyState::Contested, now);
                         return self.save(row).await;
                     }
                 },
-                Err(err) => return self.fail(row, now, &format!("rekey at {}", e.id), err).await,
+                Err(err) => {
+                    return self
+                        .fail(row, now, &format!("rekey at {}", e.id), err)
+                        .await;
+                }
             }
             row.edges_done.push(e.id.clone());
             self.store.put_rekey(row).await?;
@@ -934,9 +986,7 @@ impl Rekeyer<'_> {
             .stash
             .find_pair(&from)?
             .context("chain: secret left the stash")?;
-        let signed = if edge_pq
-            && let Some(new_pq) = s_pq
-        {
+        let signed = if edge_pq && let Some(new_pq) = s_pq {
             Rekey::new_v2(
                 &body.domain,
                 body.edge,
@@ -1017,7 +1067,12 @@ impl Rekeyer<'_> {
         Ok(parse_removed(&all))
     }
 
-    async fn confirming(&self, row: &mut RekeyRow, pending: Vec<&EdgeRow>, now: u64) -> anyhow::Result<Step> {
+    async fn confirming(
+        &self,
+        row: &mut RekeyRow,
+        pending: Vec<&EdgeRow>,
+        now: u64,
+    ) -> anyhow::Result<Step> {
         let Some((s, s_pq)) = self.settled(row, now)? else {
             return self.save(row).await;
         };
@@ -1025,7 +1080,12 @@ impl Rekeyer<'_> {
         for e in pending {
             let Some(id) = self.edge_current(e, &probes).await else {
                 return self
-                    .fail(row, now, &format!("confirm at {}", e.id), anyhow::anyhow!("no mesh answer"))
+                    .fail(
+                        row,
+                        now,
+                        &format!("confirm at {}", e.id),
+                        anyhow::anyhow!("no mesh answer"),
+                    )
                     .await;
             };
             if Some(id) == row.from_pub && row.state == RekeyState::Confirming {
@@ -1038,13 +1098,19 @@ impl Rekeyer<'_> {
                 if self.stash.find(&id)?.is_some() {
                     let edge_pq = match self.edges.supports_pq(e).await {
                         Ok(b) => b,
-                        Err(err) => return self.fail(row, now, &format!("info at {}", e.id), err).await,
+                        Err(err) => {
+                            return self.fail(row, now, &format!("info at {}", e.id), err).await;
+                        }
                     };
-                    let body = Rekey::new(&e.domain, e.edge, id, s.public(), self.revoke_all().await?, now);
-                    if let Err(err) = self
-                        .chain(e, &body, id, &s, s_pq.as_ref(), edge_pq)
-                        .await
-                    {
+                    let body = Rekey::new(
+                        &e.domain,
+                        e.edge,
+                        id,
+                        s.public(),
+                        self.revoke_all().await?,
+                        now,
+                    );
+                    if let Err(err) = self.chain(e, &body, id, &s, s_pq.as_ref(), edge_pq).await {
                         return self.fail(row, now, &format!("heal at {}", e.id), err).await;
                     }
                 } else {
@@ -1082,8 +1148,16 @@ impl Rekeyer<'_> {
             };
             if id != s.public() && self.stash.find(&id)?.is_some() {
                 let edge_pq = self.edges.supports_pq(&e).await?;
-                let body = Rekey::new(&e.domain, e.edge, id, s.public(), self.revoke_all().await?, now);
-                self.chain(&e, &body, id, &s, s_pq.as_ref(), edge_pq).await?;
+                let body = Rekey::new(
+                    &e.domain,
+                    e.edge,
+                    id,
+                    s.public(),
+                    self.revoke_all().await?,
+                    now,
+                );
+                self.chain(&e, &body, id, &s, s_pq.as_ref(), edge_pq)
+                    .await?;
                 healed.push(e.id.clone());
             }
         }

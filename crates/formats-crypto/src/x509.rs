@@ -2,8 +2,8 @@
 //! verification happens anywhere: summaries say so.
 
 use crate::keys;
-use crate::util::{self, Tlv, CONTEXT, T_INT, T_OID, UNIVERSAL};
-use serde_json::{json, Value};
+use crate::util::{self, CONTEXT, T_INT, T_OID, Tlv, UNIVERSAL};
+use serde_json::{Value, json};
 use x509_parser::certificate::X509Certificate;
 use x509_parser::certification_request::X509CertificationRequest;
 use x509_parser::extensions::{DistributionPointName, GeneralName, ParsedExtension, X509Extension};
@@ -11,7 +11,8 @@ use x509_parser::prelude::FromDer;
 use x509_parser::revocation_list::CertificateRevocationList;
 use x509_parser::x509::X509Name;
 
-pub const NO_VERIFY: &str = "Structure only: no signature, revocation or trust-chain verification is performed.";
+pub const NO_VERIFY: &str =
+    "Structure only: no signature, revocation or trust-chain verification is performed.";
 
 /// What a signed X.509 object is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +32,12 @@ pub fn classify(t: &Tlv<'_>) -> Option<Signed> {
     if !tbs.is_seq() {
         return None;
     }
-    let alg_like = |x: &Tlv<'_>| x.is_seq() && x.children_lenient().next().is_some_and(|o| o.is(UNIVERSAL, T_OID));
+    let alg_like = |x: &Tlv<'_>| {
+        x.is_seq()
+            && x.children_lenient()
+                .next()
+                .is_some_and(|o| o.is(UNIVERSAL, T_OID))
+    };
     let d: Vec<_> = tbs.children_lenient().take(5).collect();
     let d0 = d.first()?;
     if d0.class == CONTEXT && d0.tag == 0 && d0.constructed {
@@ -44,7 +50,12 @@ pub fn classify(t: &Tlv<'_>) -> Option<Signed> {
         return None;
     }
     let d1 = d.get(1)?;
-    if d1.is_seq() && d1.children_lenient().next().is_some_and(|s| s.is(UNIVERSAL, crate::util::T_SET)) {
+    if d1.is_seq()
+        && d1
+            .children_lenient()
+            .next()
+            .is_some_and(|s| s.is(UNIVERSAL, crate::util::T_SET))
+    {
         return Some(Signed::Csr);
     }
     if alg_like(d1) {
@@ -60,11 +71,15 @@ pub fn classify(t: &Tlv<'_>) -> Option<Signed> {
 }
 
 fn name(n: &X509Name<'_>) -> String {
-    n.to_string_with_registry(x509_parser::objects::oid_registry()).unwrap_or_else(|_| n.to_string())
+    n.to_string_with_registry(x509_parser::objects::oid_registry())
+        .unwrap_or_else(|_| n.to_string())
 }
 
 fn cn(n: &X509Name<'_>) -> Option<String> {
-    n.iter_common_name().next().and_then(|a| a.as_str().ok()).map(str::to_string)
+    n.iter_common_name()
+        .next()
+        .and_then(|a| a.as_str().ok())
+        .map(str::to_string)
 }
 
 fn general_name(g: &GeneralName<'_>) -> String {
@@ -95,28 +110,61 @@ fn ext_name(e: &X509Extension<'_>) -> String {
 /// `(name, value)` for one extension; `full` adds the long ones (AIA, CRL DP, policies, SCTs).
 fn ext_value(e: &X509Extension<'_>, full: bool) -> Option<Value> {
     Some(match e.parsed_extension() {
-        ParsedExtension::SubjectAlternativeName(s) => s.general_names.iter().map(general_name).collect::<Vec<_>>().into(),
-        ParsedExtension::IssuerAlternativeName(s) => s.general_names.iter().map(general_name).collect::<Vec<_>>().into(),
-        ParsedExtension::KeyUsage(k) => k.to_string().split(", ").map(str::to_string).collect::<Vec<_>>().into(),
+        ParsedExtension::SubjectAlternativeName(s) => s
+            .general_names
+            .iter()
+            .map(general_name)
+            .collect::<Vec<_>>()
+            .into(),
+        ParsedExtension::IssuerAlternativeName(s) => s
+            .general_names
+            .iter()
+            .map(general_name)
+            .collect::<Vec<_>>()
+            .into(),
+        ParsedExtension::KeyUsage(k) => k
+            .to_string()
+            .split(", ")
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+            .into(),
         ParsedExtension::ExtendedKeyUsage(k) => eku(k).into(),
-        ParsedExtension::BasicConstraints(b) => json!({"ca": b.ca, "path_len": b.path_len_constraint}),
+        ParsedExtension::BasicConstraints(b) => {
+            json!({"ca": b.ca, "path_len": b.path_len_constraint})
+        }
         ParsedExtension::SubjectKeyIdentifier(k) => util::colon_hex(k.0).into(),
-        ParsedExtension::AuthorityKeyIdentifier(a) => a.key_identifier.as_ref().map(|k| util::colon_hex(k.0)).into(),
+        ParsedExtension::AuthorityKeyIdentifier(a) => a
+            .key_identifier
+            .as_ref()
+            .map(|k| util::colon_hex(k.0))
+            .into(),
         ParsedExtension::NSCertType(t) => format!("{t:?}").into(),
         ParsedExtension::CRLNumber(n) => n.to_string().into(),
         ParsedExtension::SCT(v) if full => json!({"count": v.len()}),
-        ParsedExtension::CertificatePolicies(p) if full => p.iter().map(|i| util::oid_name(i.policy_id.as_bytes())).collect::<Vec<_>>().into(),
+        ParsedExtension::CertificatePolicies(p) if full => p
+            .iter()
+            .map(|i| util::oid_name(i.policy_id.as_bytes()))
+            .collect::<Vec<_>>()
+            .into(),
         ParsedExtension::AuthorityInfoAccess(a) if full => a
             .accessdescs
             .iter()
-            .map(|d| format!("{}: {}", util::oid_name(d.access_method.as_bytes()), general_name(&d.access_location)))
+            .map(|d| {
+                format!(
+                    "{}: {}",
+                    util::oid_name(d.access_method.as_bytes()),
+                    general_name(&d.access_location)
+                )
+            })
             .collect::<Vec<_>>()
             .into(),
         ParsedExtension::CRLDistributionPoints(c) if full => c
             .points
             .iter()
             .flat_map(|p| match &p.distribution_point {
-                Some(DistributionPointName::FullName(n)) => n.iter().map(general_name).collect::<Vec<_>>(),
+                Some(DistributionPointName::FullName(n)) => {
+                    n.iter().map(general_name).collect::<Vec<_>>()
+                }
                 _ => Vec::new(),
             })
             .collect::<Vec<_>>()
@@ -149,20 +197,28 @@ fn eku(k: &x509_parser::extensions::ExtendedKeyUsage<'_>) -> Vec<String> {
 pub fn cert(der: &[u8], full: bool) -> Value {
     let c = match X509Certificate::from_der(der) {
         Ok((_, c)) => c,
-        Err(e) => return json!({"kind": "certificate", "error": format!("not a parsable X.509 certificate: {e}")}),
+        Err(e) => {
+            return json!({"kind": "certificate", "error": format!("not a parsable X.509 certificate: {e}")});
+        }
     };
     let raw = c.as_raw();
     let nb = c.validity().not_before.timestamp();
     let na = c.validity().not_after.timestamp();
     let now = util::now();
-    let ski = c.iter_extensions().find_map(|e| match e.parsed_extension() {
-        ParsedExtension::SubjectKeyIdentifier(k) => Some(k.0.to_vec()),
-        _ => None,
-    });
-    let aki = c.iter_extensions().find_map(|e| match e.parsed_extension() {
-        ParsedExtension::AuthorityKeyIdentifier(a) => a.key_identifier.as_ref().map(|k| k.0.to_vec()),
-        _ => None,
-    });
+    let ski = c
+        .iter_extensions()
+        .find_map(|e| match e.parsed_extension() {
+            ParsedExtension::SubjectKeyIdentifier(k) => Some(k.0.to_vec()),
+            _ => None,
+        });
+    let aki = c
+        .iter_extensions()
+        .find_map(|e| match e.parsed_extension() {
+            ParsedExtension::AuthorityKeyIdentifier(a) => {
+                a.key_identifier.as_ref().map(|k| k.0.to_vec())
+            }
+            _ => None,
+        });
     let self_issued = c.subject().as_raw() == c.issuer().as_raw();
     let mut v = json!({
         "kind": "certificate",
@@ -197,10 +253,9 @@ pub fn cert(der: &[u8], full: bool) -> Value {
             _ => {}
         }
         let mut ev = json!({"name": n, "oid": e.oid.to_id_string(), "critical": e.critical});
-        if full
-            && let Some(x) = val {
-                ev["value"] = x;
-            }
+        if full && let Some(x) = val {
+            ev["value"] = x;
+        }
         exts.push(ev);
     }
     v["extensions"] = exts.into();
@@ -217,7 +272,9 @@ pub fn names(der: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
 pub fn csr(der: &[u8]) -> Value {
     let r = match X509CertificationRequest::from_der(der) {
         Ok((_, r)) => r,
-        Err(e) => return json!({"kind": "certificate request", "error": format!("not a parsable PKCS#10 request: {e}")}),
+        Err(e) => {
+            return json!({"kind": "certificate request", "error": format!("not a parsable PKCS#10 request: {e}")});
+        }
     };
     let info = &r.certification_request_info;
     let mut v = json!({
@@ -235,14 +292,41 @@ pub fn csr(der: &[u8]) -> Value {
         let mut out = serde_json::Map::new();
         for e in exts {
             let (k, val) = match e {
-                ParsedExtension::SubjectAlternativeName(s) => ("san", s.general_names.iter().map(general_name).collect::<Vec<_>>().into()),
-                ParsedExtension::KeyUsage(k) => ("key_usage", k.to_string().split(", ").map(str::to_string).collect::<Vec<_>>().into()),
+                ParsedExtension::SubjectAlternativeName(s) => (
+                    "san",
+                    s.general_names
+                        .iter()
+                        .map(general_name)
+                        .collect::<Vec<_>>()
+                        .into(),
+                ),
+                ParsedExtension::KeyUsage(k) => (
+                    "key_usage",
+                    k.to_string()
+                        .split(", ")
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                        .into(),
+                ),
                 ParsedExtension::ExtendedKeyUsage(k) => ("extended_key_usage", eku(k).into()),
-                ParsedExtension::BasicConstraints(b) => ("basic_constraints", json!({"ca": b.ca, "path_len": b.path_len_constraint})),
+                ParsedExtension::BasicConstraints(b) => (
+                    "basic_constraints",
+                    json!({"ca": b.ca, "path_len": b.path_len_constraint}),
+                ),
                 other => {
                     let n = format!("{other:?}");
-                    let n = n.split(['(', ' ', '{']).next().unwrap_or("extension").to_string();
-                    if let Some(a) = out.entry("other").or_insert_with(|| Value::Array(Vec::new())).as_array_mut() { a.push(n.into()) }
+                    let n = n
+                        .split(['(', ' ', '{'])
+                        .next()
+                        .unwrap_or("extension")
+                        .to_string();
+                    if let Some(a) = out
+                        .entry("other")
+                        .or_insert_with(|| Value::Array(Vec::new()))
+                        .as_array_mut()
+                    {
+                        a.push(n.into())
+                    }
                     continue;
                 }
             };
@@ -257,7 +341,12 @@ pub fn csr(der: &[u8]) -> Value {
 pub fn crl(der: &[u8], max: usize) -> (Value, bool) {
     let c = match CertificateRevocationList::from_der(der) {
         Ok((_, c)) => c,
-        Err(e) => return (json!({"kind": "crl", "error": format!("not a parsable CRL: {e}")}), false),
+        Err(e) => {
+            return (
+                json!({"kind": "crl", "error": format!("not a parsable CRL: {e}")}),
+                false,
+            );
+        }
     };
     let mut revoked = Vec::new();
     let mut total = 0usize;
@@ -297,7 +386,10 @@ pub fn name_from_der(raw: &[u8]) -> String {
 /// Index of the certificate in `ders` that matches an issuer name + serial (both DER contents).
 pub fn find_by_issuer_serial(ders: &[Vec<u8>], issuer_raw: &[u8], serial: &[u8]) -> Option<usize> {
     ders.iter().position(|d| {
-        X509Certificate::from_der(d).is_ok_and(|(_, c)| c.issuer().as_raw() == issuer_raw && util::strip_zeros(c.raw_serial()) == util::strip_zeros(serial))
+        X509Certificate::from_der(d).is_ok_and(|(_, c)| {
+            c.issuer().as_raw() == issuer_raw
+                && util::strip_zeros(c.raw_serial()) == util::strip_zeros(serial)
+        })
     })
 }
 
@@ -314,7 +406,9 @@ pub fn chain(ders: &[Vec<u8>]) -> Value {
         let issuer = if subj == iss {
             Some(i)
         } else {
-            names.iter().position(|m| m.as_ref().is_some_and(|(s, _)| s == iss))
+            names
+                .iter()
+                .position(|m| m.as_ref().is_some_and(|(s, _)| s == iss))
         };
         if i + 1 < names.len() && subj != iss && issuer != Some(i + 1) {
             ordered = false;

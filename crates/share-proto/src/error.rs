@@ -397,21 +397,35 @@ mod tests {
     fn new_codes_and_fields() {
         let b = ErrorBody::limited(ErrorCode::NetworkQuota, LimitScope::Asn, LimitKind::Certs);
         let j = serde_json::to_string(&b).unwrap();
-        assert_eq!(j, r#"{"code":"network_quota","scope":"asn","limit":"certs"}"#);
+        assert_eq!(
+            j,
+            r#"{"code":"network_quota","scope":"asn","limit":"certs"}"#
+        );
         assert_eq!(serde_json::from_str::<ErrorBody>(&j).unwrap(), b);
-        let f: ErrorBody = serde_json::from_str(r#"{"code":"edge_full","scope":"galaxy","limit":"stars"}"#).unwrap();
-        assert_eq!((f.scope, f.limit), (Some(LimitScope::Unknown), Some(LimitKind::Unknown)));
+        let f: ErrorBody =
+            serde_json::from_str(r#"{"code":"edge_full","scope":"galaxy","limit":"stars"}"#)
+                .unwrap();
+        assert_eq!(
+            (f.scope, f.limit),
+            (Some(LimitScope::Unknown), Some(LimitKind::Unknown))
+        );
         assert_eq!(ErrorBody::edge_full(LimitKind::QueueMax).status(), 503);
 
         let p = ErrorBody::protocol_mismatch(vec![2, 1]);
         assert_eq!(p.status(), 426);
-        assert_eq!(serde_json::to_string(&p).unwrap(), r#"{"code":"protocol_mismatch","supported":[2,1]}"#);
+        assert_eq!(
+            serde_json::to_string(&p).unwrap(),
+            r#"{"code":"protocol_mismatch","supported":[2,1]}"#
+        );
         assert_ne!(ErrorCode::ProtocolMismatch, ErrorCode::ClientTooOld);
 
         let s = ErrorBody::stopped_all(7, vec!["a.sky.tun.zip".into()]);
         assert_eq!(s.status(), 409);
         let j = serde_json::to_string(&s).unwrap();
-        assert_eq!(j, r#"{"code":"stopped_all","stop_all_ms":7,"hosts":["a.sky.tun.zip"]}"#);
+        assert_eq!(
+            j,
+            r#"{"code":"stopped_all","stop_all_ms":7,"hosts":["a.sky.tun.zip"]}"#
+        );
         assert_eq!(serde_json::from_str::<ErrorBody>(&j).unwrap(), s);
 
         // An old body without any new field.

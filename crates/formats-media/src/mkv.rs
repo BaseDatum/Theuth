@@ -7,7 +7,9 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use formats::{Ctx, FmtError, TextUnit};
-use matroska_demuxer::{ContentCompAlgo, ContentEncAlgo, ContentEncodingValue, MatroskaFile, TrackType};
+use matroska_demuxer::{
+    ContentCompAlgo, ContentEncAlgo, ContentEncodingValue, MatroskaFile, TrackType,
+};
 
 use crate::model::{Chapter, MediaInfo, Picture, Track};
 use crate::sniff::Container;
@@ -56,16 +58,20 @@ fn codec_name(id: &str) -> Option<&'static str> {
 pub fn probe(path: &Path, container: Container, ctx: &Ctx) -> Result<MediaInfo, FmtError> {
     let mut info = MediaInfo::new(container);
     let file = std::fs::File::open(path)?;
-    let mkv = MatroskaFile::open(std::io::BufReader::new(file)).map_err(|e| FmtError::Parse(format!("matroska: {e}")))?;
+    let mkv = MatroskaFile::open(std::io::BufReader::new(file))
+        .map_err(|e| FmtError::Parse(format!("matroska: {e}")))?;
     let seg = mkv.info();
     let scale_ns = seg.timestamp_scale().get() as f64;
     info.duration_s = seg.duration().map(|d| d * scale_ns / 1e9);
     if let Some(t) = seg.title() {
         info.tag("title", t);
     }
-    info.extra.insert("doc_type".into(), mkv.ebml_header().doc_type().into());
-    info.extra.insert("muxing_app".into(), seg.muxing_app().into());
-    info.extra.insert("writing_app".into(), seg.writing_app().into());
+    info.extra
+        .insert("doc_type".into(), mkv.ebml_header().doc_type().into());
+    info.extra
+        .insert("muxing_app".into(), seg.muxing_app().into());
+    info.extra
+        .insert("writing_app".into(), seg.writing_app().into());
     for t in mkv.tracks() {
         let mut tr = Track {
             kind: match t.track_type() {
@@ -81,7 +87,10 @@ pub fn probe(path: &Path, container: Container, ctx: &Ctx) -> Result<MediaInfo, 
             }
             .into(),
             codec: t.codec_id().to_string(),
-            codec_name: t.codec_name().map(str::to_string).or_else(|| codec_name(t.codec_id()).map(str::to_string)),
+            codec_name: t
+                .codec_name()
+                .map(str::to_string)
+                .or_else(|| codec_name(t.codec_id()).map(str::to_string)),
             id: Some(t.track_number().get()),
             language: t.language_bcp47().or(t.language()).map(str::to_string),
             name: t.name().map(str::to_string),
@@ -112,7 +121,11 @@ pub fn probe(path: &Path, container: Container, ctx: &Ctx) -> Result<MediaInfo, 
                 info.chapters.push(Chapter {
                     start_s: a.time_start() as f64 / 1e9,
                     end_s: a.time_end().map(|e| e as f64 / 1e9),
-                    title: a.displays().first().map(|d| d.string().to_string()).unwrap_or_default(),
+                    title: a
+                        .displays()
+                        .first()
+                        .map(|d| d.string().to_string())
+                        .unwrap_or_default(),
                 });
             }
         }
@@ -148,7 +161,11 @@ fn read_vint<R: Read>(r: &mut R, keep_marker: bool) -> std::io::Result<Option<(u
     if len > 8 {
         return Err(std::io::Error::other("bad EBML vint"));
     }
-    let mut v = if keep_marker { u64::from(first) } else { u64::from(first) & ((1u64 << (8 - len)) - 1) };
+    let mut v = if keep_marker {
+        u64::from(first)
+    } else {
+        u64::from(first) & ((1u64 << (8 - len)) - 1)
+    };
     let mut all_ones = v == (1u64 << (8 - len)) - 1;
     for _ in 1..len {
         r.read_exact(&mut b)?;
@@ -162,8 +179,12 @@ fn read_vint<R: Read>(r: &mut R, keep_marker: bool) -> std::io::Result<Option<(u
 }
 
 fn read_elem<R: Read>(r: &mut R) -> std::io::Result<Option<(u64, u64)>> {
-    let Some((id, _)) = read_vint(r, true)? else { return Ok(None) };
-    let Some((size, _)) = read_vint(r, false)? else { return Ok(None) };
+    let Some((id, _)) = read_vint(r, true)? else {
+        return Ok(None);
+    };
+    let Some((size, _)) = read_vint(r, false)? else {
+        return Ok(None);
+    };
     Ok(Some((id, size)))
 }
 
@@ -187,7 +208,11 @@ pub fn attachments(path: &Path, ctx: &Ctx) -> Result<Vec<Picture>, FmtError> {
     if id != ID_SEGMENT {
         return Err(FmtError::Parse("no segment".into()));
     }
-    let seg_end = if ssize == u64::MAX { len } else { (f.stream_position()? + ssize).min(len) };
+    let seg_end = if ssize == u64::MAX {
+        len
+    } else {
+        (f.stream_position()? + ssize).min(len)
+    };
     let mut out = Vec::new();
     let mut steps = 0u32;
     while f.stream_position()? < seg_end {
@@ -195,7 +220,9 @@ pub fn attachments(path: &Path, ctx: &Ctx) -> Result<Vec<Picture>, FmtError> {
         if steps > 100_000 {
             break;
         }
-        let Some((id, size)) = read_elem(&mut f)? else { break };
+        let Some((id, size)) = read_elem(&mut f)? else {
+            break;
+        };
         if size == u64::MAX {
             // Unknown-size element (live stream cluster): nothing after it can be found without a full scan.
             break;
@@ -205,7 +232,9 @@ pub fn attachments(path: &Path, ctx: &Ctx) -> Result<Vec<Picture>, FmtError> {
             let end = start + size;
             while f.stream_position()? < end && out.len() < MAX_ATTACHMENTS {
                 ctx.check_deadline()?;
-                let Some((cid, csize)) = read_elem(&mut f)? else { break };
+                let Some((cid, csize)) = read_elem(&mut f)? else {
+                    break;
+                };
                 let cstart = f.stream_position()?;
                 if cid == ID_ATTACHED_FILE {
                     out.push(attached_file(&mut f, cstart + csize)?);
@@ -222,15 +251,22 @@ pub fn attachments(path: &Path, ctx: &Ctx) -> Result<Vec<Picture>, FmtError> {
 }
 
 fn attached_file<R: Read + Seek>(f: &mut R, end: u64) -> Result<Picture, FmtError> {
-    let mut p = Picture { role: "attachment".into(), ..Picture::default() };
+    let mut p = Picture {
+        role: "attachment".into(),
+        ..Picture::default()
+    };
     let mut data_at: Option<(u64, u64)> = None;
     while f.stream_position()? < end {
-        let Some((id, size)) = read_elem(f)? else { break };
+        let Some((id, size)) = read_elem(f)? else {
+            break;
+        };
         let at = f.stream_position()?;
         let small = |f: &mut R| -> std::io::Result<String> {
             let mut b = vec![0u8; size.min(4096) as usize];
             f.read_exact(&mut b)?;
-            Ok(String::from_utf8_lossy(&b).trim_end_matches('\0').to_string())
+            Ok(String::from_utf8_lossy(&b)
+                .trim_end_matches('\0')
+                .to_string())
         };
         match id {
             ID_FILE_NAME => p.name = Some(small(f)?),
@@ -285,7 +321,8 @@ impl Read for Walk {
 
 impl Walk {
     fn skip(&mut self, n: u64) -> std::io::Result<()> {
-        self.f.seek_relative(i64::try_from(n).map_err(std::io::Error::other)?)?;
+        self.f
+            .seek_relative(i64::try_from(n).map_err(std::io::Error::other)?)?;
         self.pos += n;
         Ok(())
     }
@@ -295,7 +332,12 @@ impl Walk {
 fn cue_text(data: &[u8], ass: bool) -> String {
     let s = String::from_utf8_lossy(data).replace("\r\n", "\n");
     let s = if ass {
-        s.splitn(9, ',').nth(8).unwrap_or(&s).replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ")
+        s.splitn(9, ',')
+            .nth(8)
+            .unwrap_or(&s)
+            .replace("\\N", "\n")
+            .replace("\\n", "\n")
+            .replace("\\h", " ")
     } else {
         s
     };
@@ -305,7 +347,8 @@ fn cue_text(data: &[u8], ass: bool) -> String {
 /// Text subtitle cues (`S_TEXT/UTF8`, `S_TEXT/ASS`/`SSA`, `S_TEXT/WEBVTT`) as `track N HH:MM:SS.mmm` units, grouped by
 /// track in track order. No text tracks: empty.
 pub fn text(path: &Path, ctx: &Ctx) -> Result<Vec<TextUnit>, FmtError> {
-    let mkv = MatroskaFile::open(BufReader::new(File::open(path)?)).map_err(|e| FmtError::Parse(format!("matroska: {e}")))?;
+    let mkv = MatroskaFile::open(BufReader::new(File::open(path)?))
+        .map_err(|e| FmtError::Parse(format!("matroska: {e}")))?;
     let scale_ns = mkv.info().timestamp_scale().get() as f64;
     let mut tracks = Vec::new();
     let mut encrypted = None;
@@ -320,9 +363,15 @@ pub fn text(path: &Path, ctx: &Ctx) -> Result<Vec<TextUnit>, FmtError> {
         let mut prefix = Vec::new();
         let mut readable = true;
         // Scope bit 1: the encoding applies to block contents.
-        for e in t.content_encodings().unwrap_or_default().iter().filter(|e| e.scope() & 1 != 0) {
+        for e in t
+            .content_encodings()
+            .unwrap_or_default()
+            .iter()
+            .filter(|e| e.scope() & 1 != 0)
+        {
             match e.encoding() {
-                ContentEncodingValue::Encryption(c) if c.algo() == ContentEncAlgo::NotEncrypted => {}
+                ContentEncodingValue::Encryption(c) if c.algo() == ContentEncAlgo::NotEncrypted => {
+                }
                 ContentEncodingValue::Encryption(_) => {
                     readable = false;
                     encrypted.get_or_insert(number);
@@ -332,22 +381,34 @@ pub fn text(path: &Path, ctx: &Ctx) -> Result<Vec<TextUnit>, FmtError> {
                 }
                 ContentEncodingValue::Compression(c) => {
                     readable = false;
-                    unsupported.get_or_insert(format!("subtitle track {number} is {:?}-compressed", c.algo()));
+                    unsupported.get_or_insert(format!(
+                        "subtitle track {number} is {:?}-compressed",
+                        c.algo()
+                    ));
                 }
                 ContentEncodingValue::Unknown => {
                     readable = false;
-                    unsupported.get_or_insert(format!("subtitle track {number} has an unknown content encoding"));
+                    unsupported.get_or_insert(format!(
+                        "subtitle track {number} has an unknown content encoding"
+                    ));
                 }
             }
         }
         if readable {
-            tracks.push(TextTrack { number, ass, prefix, cues: Vec::new() });
+            tracks.push(TextTrack {
+                number,
+                ass,
+                prefix,
+                cues: Vec::new(),
+            });
         }
     }
     drop(mkv);
     if tracks.is_empty() {
         return match (encrypted, unsupported) {
-            (Some(n), _) => Err(FmtError::Encrypted(format!("Matroska subtitle track {n} is encrypted"))),
+            (Some(n), _) => Err(FmtError::Encrypted(format!(
+                "Matroska subtitle track {n} is encrypted"
+            ))),
             (None, Some(msg)) => Err(FmtError::Unsupported(msg)),
             (None, None) => Ok(Vec::new()),
         };
@@ -355,21 +416,30 @@ pub fn text(path: &Path, ctx: &Ctx) -> Result<Vec<TextUnit>, FmtError> {
 
     let file = File::open(path)?;
     let len = file.metadata()?.len();
-    let mut w = Walk { f: BufReader::with_capacity(16 * 1024, file), pos: 0 };
+    let mut w = Walk {
+        f: BufReader::with_capacity(16 * 1024, file),
+        pos: 0,
+    };
     let (_, hsize) = read_elem(&mut w)?.ok_or_else(|| FmtError::Parse("empty".into()))?;
     w.skip(hsize)?;
     let (id, ssize) = read_elem(&mut w)?.ok_or_else(|| FmtError::Parse("no segment".into()))?;
     if id != ID_SEGMENT {
         return Err(FmtError::Parse("no segment".into()));
     }
-    let seg_end = if ssize == u64::MAX { len } else { w.pos.saturating_add(ssize).min(len) };
+    let seg_end = if ssize == u64::MAX {
+        len
+    } else {
+        w.pos.saturating_add(ssize).min(len)
+    };
     let mut cluster_ts = 0u64;
     let mut total = 0usize;
     // A flat walk: clusters and block groups are entered (their children follow), every other element is skipped by
     // size, so unknown-size (live) clusters need no bookkeeping. A damaged tail ends the walk with what was read.
     while w.pos < seg_end && total < ctx.max_text {
         ctx.check_deadline()?;
-        let Ok(Some((id, size))) = read_elem(&mut w) else { break };
+        let Ok(Some((id, size))) = read_elem(&mut w) else {
+            break;
+        };
         match id {
             ID_CLUSTER | ID_BLOCK_GROUP => {}
             _ if size == u64::MAX => break,
@@ -381,9 +451,14 @@ pub fn text(path: &Path, ctx: &Ctx) -> Result<Vec<TextUnit>, FmtError> {
                 cluster_ts = u64::from_be_bytes(b);
             }
             ID_SIMPLE_BLOCK | ID_BLOCK => {
-                let Ok(Some((number, n))) = read_vint(&mut w, false) else { break };
+                let Ok(Some((number, n))) = read_vint(&mut w, false) else {
+                    break;
+                };
                 let rest = size.saturating_sub(n as u64);
-                let Some(t) = tracks.iter_mut().find(|t| t.number == number).filter(|_| (3..=MAX_CUE_BYTES).contains(&rest))
+                let Some(t) = tracks
+                    .iter_mut()
+                    .find(|t| t.number == number)
+                    .filter(|_| (3..=MAX_CUE_BYTES).contains(&rest))
                 else {
                     if w.skip(rest).is_err() {
                         break;
@@ -406,7 +481,11 @@ pub fn text(path: &Path, ctx: &Ctx) -> Result<Vec<TextUnit>, FmtError> {
                 };
                 if !text.is_empty() {
                     total += text.len();
-                    let loc = format!("track {} {}", t.number, fmt_ts(at as f64 * scale_ns / 1e9, true));
+                    let loc = format!(
+                        "track {} {}",
+                        t.number,
+                        fmt_ts(at as f64 * scale_ns / 1e9, true)
+                    );
                     t.cues.push(TextUnit::at(loc, text));
                 }
             }
@@ -439,17 +518,41 @@ mod tests {
     }
 
     fn track(n: u64, kind: u64, codec: &str, extra: &[Vec<u8>]) -> Vec<u8> {
-        el(0xAE, &[uint(0xD7, n), uint(0x73C5, n), uint(0x83, kind), el(0x86, codec.as_bytes()), extra.concat()].concat())
+        el(
+            0xAE,
+            &[
+                uint(0xD7, n),
+                uint(0x73C5, n),
+                uint(0x83, kind),
+                el(0x86, codec.as_bytes()),
+                extra.concat(),
+            ]
+            .concat(),
+        )
     }
 
     fn block(id: u32, track: u8, rel: i16, data: &[u8]) -> Vec<u8> {
-        el(id, &[&[0x80 | track][..], &rel.to_be_bytes(), &[0x80], data].concat())
+        el(
+            id,
+            &[&[0x80 | track][..], &rel.to_be_bytes(), &[0x80], data].concat(),
+        )
     }
 
     /// EBML header + segment (Info at 1 ms ticks, `tracks`) + `clusters`; the last cluster has an unknown size.
     fn mkv(tracks: &[Vec<u8>], clusters: &[Vec<u8>]) -> tempfile::NamedTempFile {
-        let header = el(0x1A45_DFA3, &[el(0x4282, b"matroska"), uint(0x4287, 4), uint(0x4285, 2)].concat());
-        let info = el(0x1549_A966, &[uint(0x2A_D7B1, 1_000_000), el(0x4D80, b"t"), el(0x5741, b"t")].concat());
+        let header = el(
+            0x1A45_DFA3,
+            &[el(0x4282, b"matroska"), uint(0x4287, 4), uint(0x4285, 2)].concat(),
+        );
+        let info = el(
+            0x1549_A966,
+            &[
+                uint(0x2A_D7B1, 1_000_000),
+                el(0x4D80, b"t"),
+                el(0x5741, b"t"),
+            ]
+            .concat(),
+        );
         let mut body = [info, el(0x1654_AE6B, &tracks.concat())].concat();
         for (i, c) in clusters.iter().enumerate() {
             if i + 1 == clusters.len() {
@@ -473,7 +576,18 @@ mod tests {
     #[test]
     fn text_tracks_srt_ass_and_stripped_webvtt() {
         // Track 4 uses header stripping: "Ze" is removed from every block.
-        let strip = el(0x6D80, &el(0x6240, &[uint(0x5032, 1), uint(0x5033, 0), el(0x5034, &[uint(0x4254, 3), el(0x4255, b"Ze")].concat())].concat()));
+        let strip = el(
+            0x6D80,
+            &el(
+                0x6240,
+                &[
+                    uint(0x5032, 1),
+                    uint(0x5033, 0),
+                    el(0x5034, &[uint(0x4254, 3), el(0x4255, b"Ze")].concat()),
+                ]
+                .concat(),
+            ),
+        );
         let f = mkv(
             &[
                 track(1, 1, "V_MJPEG", &[]),
@@ -486,10 +600,27 @@ mod tests {
                     uint(0xE7, 1000),
                     block(0xA3, 1, 0, &[0xFF; 300]),
                     block(0xA3, 2, 500, b"<i>Hello</i> world"),
-                    el(0xA0, &[block(0xA1, 3, 0, b"0,0,Default,,0,0,0,,{\\i1}Second\\Nline, with comma"), uint(0x9B, 900)].concat()),
+                    el(
+                        0xA0,
+                        &[
+                            block(
+                                0xA1,
+                                3,
+                                0,
+                                b"0,0,Default,,0,0,0,,{\\i1}Second\\Nline, with comma",
+                            ),
+                            uint(0x9B, 900),
+                        ]
+                        .concat(),
+                    ),
                 ]
                 .concat(),
-                [uint(0xE7, 62_000), block(0xA3, 1, 0, &[0u8; 64]), block(0xA3, 4, 500, b"bra crossing")].concat(),
+                [
+                    uint(0xE7, 62_000),
+                    block(0xA3, 1, 0, &[0u8; 64]),
+                    block(0xA3, 4, 500, b"bra crossing"),
+                ]
+                .concat(),
             ],
         );
         let (_d, ctx) = ctx();
@@ -505,15 +636,32 @@ mod tests {
 
     #[test]
     fn no_text_tracks_is_empty() {
-        let f = mkv(&[track(1, 1, "V_MJPEG", &[])], &[[uint(0xE7, 0), block(0xA3, 1, 0, b"x")].concat()]);
+        let f = mkv(
+            &[track(1, 1, "V_MJPEG", &[])],
+            &[[uint(0xE7, 0), block(0xA3, 1, 0, b"x")].concat()],
+        );
         let (_d, ctx) = ctx();
         assert!(text(f.path(), &ctx).unwrap().is_empty());
     }
 
     #[test]
     fn encrypted_text_track() {
-        let enc = el(0x6D80, &el(0x6240, &[uint(0x5032, 1), uint(0x5033, 1), el(0x5035, &uint(0x47E1, 5))].concat()));
-        let f = mkv(&[track(1, 0x11, "S_TEXT/UTF8", &[enc])], &[[uint(0xE7, 0), block(0xA3, 1, 0, b"secret")].concat()]);
+        let enc = el(
+            0x6D80,
+            &el(
+                0x6240,
+                &[
+                    uint(0x5032, 1),
+                    uint(0x5033, 1),
+                    el(0x5035, &uint(0x47E1, 5)),
+                ]
+                .concat(),
+            ),
+        );
+        let f = mkv(
+            &[track(1, 0x11, "S_TEXT/UTF8", &[enc])],
+            &[[uint(0xE7, 0), block(0xA3, 1, 0, b"secret")].concat()],
+        );
         let (_d, ctx) = ctx();
         assert!(matches!(text(f.path(), &ctx), Err(FmtError::Encrypted(_))));
     }
@@ -521,9 +669,17 @@ mod tests {
     #[test]
     fn ffmpeg_fixture_srt_track() {
         let (_d, ctx) = ctx();
-        let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/clip_subs.mkv"));
+        let path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/clip_subs.mkv"
+        ));
         let u = text(path, &ctx).unwrap();
-        assert_eq!(u.iter().map(|u| u.loc.as_deref().unwrap_or("")).collect::<Vec<_>>(), ["track 3 00:00:00.000", "track 3 00:00:00.500"]);
+        assert_eq!(
+            u.iter()
+                .map(|u| u.loc.as_deref().unwrap_or(""))
+                .collect::<Vec<_>>(),
+            ["track 3 00:00:00.000", "track 3 00:00:00.500"]
+        );
         assert_eq!(u[0].text, "Hello");
     }
 }

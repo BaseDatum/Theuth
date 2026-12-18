@@ -377,9 +377,7 @@ mod ios_native {
     use objc2_foundation::{NSFileManager, NSString};
     use tauri::{AppHandle, Emitter as _};
 
-    use super::{
-        APP_GROUP_ID, DARWIN_NOTIFICATION_NAME, SHARE_QUEUE_EVENT, ShareQueueStore,
-    };
+    use super::{APP_GROUP_ID, DARWIN_NOTIFICATION_NAME, SHARE_QUEUE_EVENT, ShareQueueStore};
 
     /// Resolve the shared App Group container directory for `group.io.theuth.ios`.
     pub(crate) fn store() -> Result<ShareQueueStore, String> {
@@ -391,9 +389,9 @@ mod ios_native {
                     "App Group container `{APP_GROUP_ID}` unavailable (check provisioning entitlements)"
                 )
             })?;
-        let path_ns = url
-            .path()
-            .ok_or_else(|| format!("App Group container `{APP_GROUP_ID}` has no filesystem path"))?;
+        let path_ns = url.path().ok_or_else(|| {
+            format!("App Group container `{APP_GROUP_ID}` has no filesystem path")
+        })?;
         Ok(ShareQueueStore::from_container(PathBuf::from(
             path_ns.to_string(),
         )))

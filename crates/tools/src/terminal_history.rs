@@ -522,10 +522,7 @@ mod tests {
                 "generated invalid ULID: {}",
                 next.as_str()
             );
-            assert!(
-                next > prev,
-                "expected strict monotonicity: {prev} < {next}"
-            );
+            assert!(next > prev, "expected strict monotonicity: {prev} < {next}");
             prev = next;
         }
     }

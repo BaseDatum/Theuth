@@ -25,8 +25,20 @@ async fn main() -> anyhow::Result<()> {
     let mut run_secs: Option<u64> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--data-dir" => data_dir = Some(args.next().ok_or_else(|| anyhow::anyhow!("{USAGE}"))?.into()),
-            "--run-secs" => run_secs = Some(args.next().ok_or_else(|| anyhow::anyhow!("{USAGE}"))?.parse()?),
+            "--data-dir" => {
+                data_dir = Some(
+                    args.next()
+                        .ok_or_else(|| anyhow::anyhow!("{USAGE}"))?
+                        .into(),
+                )
+            }
+            "--run-secs" => {
+                run_secs = Some(
+                    args.next()
+                        .ok_or_else(|| anyhow::anyhow!("{USAGE}"))?
+                        .parse()?,
+                )
+            }
             _ => positional.push(a),
         }
     }
@@ -41,14 +53,25 @@ async fn main() -> anyhow::Result<()> {
         Some(_) => None,
         None => Some(tempfile::tempdir()?),
     };
-    let dir = data_dir.unwrap_or_else(|| temp.as_ref().map(|t| t.path().to_path_buf()).unwrap_or_default());
+    let dir = data_dir.unwrap_or_else(|| {
+        temp.as_ref()
+            .map(|t| t.path().to_path_buf())
+            .unwrap_or_default()
+    });
     let mut ctx = NetmonCtx::new(dir.clone());
     let actor = match run_secs {
         Some(secs) => {
-            let actor = netmon::NetmonActor::with_data_dir(netmon::observe::platform(), &dir, ctx.enrich.clone());
+            let actor = netmon::NetmonActor::with_data_dir(
+                netmon::observe::platform(),
+                &dir,
+                ctx.enrich.clone(),
+            );
             let running = actor.spawn()?;
             ctx.handle = Some(running.handle());
-            eprintln!("netmon-probe: monitoring for {secs} s into {}", dir.display());
+            eprintln!(
+                "netmon-probe: monitoring for {secs} s into {}",
+                dir.display()
+            );
             tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
             Some(running)
         }
@@ -57,7 +80,9 @@ async fn main() -> anyhow::Result<()> {
     let tool = all(Arc::new(ctx))
         .into_iter()
         .find(|t| t.spec().name == *name)
-        .ok_or_else(|| anyhow::anyhow!("unknown tool {name:?}; tools: {}", TOOL_NAMES.join(", ")))?;
+        .ok_or_else(|| {
+            anyhow::anyhow!("unknown tool {name:?}; tools: {}", TOOL_NAMES.join(", "))
+        })?;
     let cx = ToolCx {
         session: runtime::SessionId::new(),
         call_id: "netmon-probe".into(),
@@ -72,7 +97,10 @@ async fn main() -> anyhow::Result<()> {
     }
     println!("{}", out.content);
     println!("---");
-    println!("{}", serde_json::to_string_pretty(&out.structured.unwrap_or_default())?);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&out.structured.unwrap_or_default())?
+    );
     if out.is_error {
         drop(temp);
         std::process::exit(1);

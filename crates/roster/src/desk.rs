@@ -603,10 +603,7 @@ pub fn wake_text_with_comments(
         }
     ));
     if let Some(t) = task {
-        s.push_str(&format!(
-            "\n\n<task id=\"{}\"",
-            t.id,
-        ));
+        s.push_str(&format!("\n\n<task id=\"{}\"", t.id,));
         if let Some(k) = &t.key {
             s.push_str(&format!(" key=\"{k}\""));
         }

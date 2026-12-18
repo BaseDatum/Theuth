@@ -413,8 +413,12 @@ impl Host for X11Host {
             .map_err(|e| HostError::Other(format!("X11 resolve_display join: {e}")))??;
 
             let crop = Some((
-                desc.x.round().clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16,
-                desc.y.round().clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16,
+                desc.x
+                    .round()
+                    .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16,
+                desc.y
+                    .round()
+                    .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16,
                 desc.width.round().clamp(1.0, f64::from(u16::MAX)) as u16,
                 desc.height.round().clamp(1.0, f64::from(u16::MAX)) as u16,
             ));
@@ -435,10 +439,9 @@ impl Host for X11Host {
                 platform: HostPlatform::LinuxX11,
             };
 
-            let capturer =
-                tokio::task::spawn_blocking(move || X11Capturer::open_display(crop))
-                    .await
-                    .map_err(|e| HostError::Other(format!("X11 display capturer join: {e}")))??;
+            let capturer = tokio::task::spawn_blocking(move || X11Capturer::open_display(crop))
+                .await
+                .map_err(|e| HostError::Other(format!("X11 display capturer join: {e}")))??;
 
             let (cap_w, cap_h) = capturer.dimensions();
             let (width_px, height_px) = scaled_even_dimensions(

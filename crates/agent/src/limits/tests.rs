@@ -892,7 +892,14 @@ fn representative_claim_stored_rendered_and_restored() {
 
     // Rows without a representative claim omit the field on the wire.
     let mut plain = State::default();
-    plain.observe("anthropic", "api_key", "claude-opus-5-5", 200, &anthropic(D1, 500, RESET), NOW);
+    plain.observe(
+        "anthropic",
+        "api_key",
+        "claude-opus-5-5",
+        200,
+        &anthropic(D1, 500, RESET),
+        NOW,
+    );
     let plain_snap = plain.render(NOW);
     let plain_json = serde_json::to_string(&plain_snap).unwrap();
     assert!(!plain_json.contains("representative_claim"));
@@ -962,14 +969,20 @@ async fn agy_poll_gating_rate_limit_and_stub_subprocess() {
     let path_env = Some(bin_dir.as_os_str());
 
     // 1. Neither active agy session nor recent Costs/agy kick -> does not spawn.
-    assert_eq!(hub.poll_agy_once(dir.path(), path_env, NOW).await, Outcome::Done);
+    assert_eq!(
+        hub.poll_agy_once(dir.path(), path_env, NOW).await,
+        Outcome::Done
+    );
     assert_eq!(invocations(), 0);
     assert!(hub.snapshot().providers.is_empty());
 
     // 2. Registering an active agy session gates it on -> spawns once and populates `agy:cli`.
     hub.set_agy_plan("Google AI Ultra");
     let guard = hub.register_agy_session();
-    assert_eq!(hub.poll_agy_once(dir.path(), path_env, NOW).await, Outcome::Done);
+    assert_eq!(
+        hub.poll_agy_once(dir.path(), path_env, NOW).await,
+        Outcome::Done
+    );
     assert_eq!(invocations(), 1);
 
     let snap = hub.inner.state.lock().render(NOW + 1_000);
@@ -1082,7 +1095,11 @@ async fn agy_absent_and_unparseable_are_silent_and_keep_cache() {
     let snap = hub2.inner.state.lock().render(NOW + 6 * MIN);
     let r = row(&snap, "agy:cli");
     assert_ne!(r.status, LimitStatus::Error, "never show an error banner");
-    assert_eq!(r.observed_at_ms, Some(NOW), "keeps original cached timestamp");
+    assert_eq!(
+        r.observed_at_ms,
+        Some(NOW),
+        "keeps original cached timestamp"
+    );
     assert_eq!(r.windows.len(), 1);
     assert!((r.windows[0].used_fraction - 0.23).abs() < 1e-9);
 }

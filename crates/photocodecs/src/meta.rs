@@ -52,14 +52,20 @@ fn exif_blob(bytes: &[u8], kind: Kind) -> Option<Vec<u8>> {
         _ => return None,
     };
     // HEIF's Exif item may start with a 4-byte header offset and/or `Exif\0\0`: start at the TIFF header.
-    let at = blob.windows(4).position(|w| w == b"II*\0" || w == b"MM\0*")?;
+    let at = blob
+        .windows(4)
+        .position(|w| w == b"II*\0" || w == b"MM\0*")?;
     Some(blob[at..].to_vec())
 }
 
 /// Every EXIF field of the file (empty when it has none).
 pub fn exif_fields(bytes: &[u8], kind: Kind) -> Vec<ExifField> {
-    let Some(blob) = exif_blob(bytes, kind) else { return Vec::new() };
-    let Ok(ex) = exif::Reader::new().read_raw(blob) else { return Vec::new() };
+    let Some(blob) = exif_blob(bytes, kind) else {
+        return Vec::new();
+    };
+    let Ok(ex) = exif::Reader::new().read_raw(blob) else {
+        return Vec::new();
+    };
     ex.fields()
         .map(|f| ExifField {
             ifd: format!("{:?}", f.ifd_num).to_ascii_lowercase(),
@@ -82,8 +88,12 @@ pub fn exif_fields(bytes: &[u8], kind: Kind) -> Vec<ExifField> {
 
 /// The camera facts of the EXIF block: make, model, lens, capture time, exposure, orientation, GPS presence.
 fn exif_summary(bytes: &[u8], kind: Kind) -> Value {
-    let Some(blob) = exif_blob(bytes, kind) else { return Value::Null };
-    let Ok(ex) = exif::Reader::new().read_raw(blob) else { return Value::Null };
+    let Some(blob) = exif_blob(bytes, kind) else {
+        return Value::Null;
+    };
+    let Ok(ex) = exif::Reader::new().read_raw(blob) else {
+        return Value::Null;
+    };
     let mut m = Map::new();
     let mut put = |key: &str, tag: exif::Tag| {
         if let Some(f) = ex.get_field(tag, exif::In::PRIMARY) {
@@ -104,7 +114,10 @@ fn exif_summary(bytes: &[u8], kind: Kind) -> Value {
     put("f_number", exif::Tag::FNumber);
     put("focal_length", exif::Tag::FocalLength);
     put("orientation", exif::Tag::Orientation);
-    if ex.get_field(exif::Tag::GPSLatitude, exif::In::PRIMARY).is_some() {
+    if ex
+        .get_field(exif::Tag::GPSLatitude, exif::In::PRIMARY)
+        .is_some()
+    {
         m.insert("gps".into(), Value::Bool(true));
     }
     Value::Object(m)
@@ -186,12 +199,18 @@ fn heif_facts(bytes: &[u8], m: &mut Map<String, Value>) {
         }
     }
     #[cfg(not(feature = "heic-rust"))]
-    m.insert("note".into(), json!("container details need the heic-rust feature"));
+    m.insert(
+        "note".into(),
+        json!("container details need the heic-rust feature"),
+    );
 }
 
 /// ICC profile size, device class and colour space (header fields), and its description when it is a `desc` tag.
 fn icc_summary(icc: &[u8]) -> Value {
-    let four = |o: usize| icc.get(o..o + 4).map(|s| String::from_utf8_lossy(s).trim().to_string());
+    let four = |o: usize| {
+        icc.get(o..o + 4)
+            .map(|s| String::from_utf8_lossy(s).trim().to_string())
+    };
     json!({
         "bytes": icc.len(),
         "colour_space": four(16),
@@ -201,7 +220,9 @@ fn icc_summary(icc: &[u8]) -> Value {
 }
 
 fn icc_description(icc: &[u8]) -> Option<String> {
-    let be32 = |o: usize| -> Option<usize> { Some(u32::from_be_bytes(icc.get(o..o + 4)?.try_into().ok()?) as usize) };
+    let be32 = |o: usize| -> Option<usize> {
+        Some(u32::from_be_bytes(icc.get(o..o + 4)?.try_into().ok()?) as usize)
+    };
     let n = be32(128)?.min(256);
     for i in 0..n {
         let e = 132 + i * 12;
@@ -213,14 +234,27 @@ fn icc_description(icc: &[u8]) -> Option<String> {
         return match tag.get(0..4)? {
             b"desc" => {
                 let l = u32::from_be_bytes(tag.get(8..12)?.try_into().ok()?) as usize;
-                Some(String::from_utf8_lossy(tag.get(12..12 + l.min(200))?).trim_end_matches('\0').to_string())
+                Some(
+                    String::from_utf8_lossy(tag.get(12..12 + l.min(200))?)
+                        .trim_end_matches('\0')
+                        .to_string(),
+                )
             }
             b"mluc" => {
                 let size = be32(off + 20)?;
                 let start = be32(off + 24)?;
                 let s = tag.get(start..start.checked_add(size.min(400))?)?;
-                let units: Vec<u16> = s.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
-                Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string())
+                let units: Vec<u16> = s
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_be_bytes(*c))
+                    .collect();
+                Some(
+                    String::from_utf16_lossy(&units)
+                        .trim_end_matches('\0')
+                        .to_string(),
+                )
             }
             _ => None,
         };
@@ -246,7 +280,10 @@ fn raw_facts(bytes: &[u8], m: &mut Map<String, Value>) {
         m.insert("make".into(), json!(md.make.trim()));
         m.insert("model".into(), json!(md.model.trim()));
         if !md.canonical_model.is_empty() {
-            m.insert("camera".into(), json!(format!("{} {}", md.canonical_make, md.canonical_model).trim()));
+            m.insert(
+                "camera".into(),
+                json!(format!("{} {}", md.canonical_make, md.canonical_model).trim()),
+            );
         }
         if let Some(l) = md.lens.model.as_deref().filter(|s| !s.trim().is_empty()) {
             m.insert("lens".into(), json!(l.trim()));
@@ -274,13 +311,19 @@ fn raw_facts(bytes: &[u8], m: &mut Map<String, Value>) {
         if let Some(c) = &md.compression {
             m.insert("compression".into(), json!(c.to_string()));
         }
-        m.insert("cfa".into(), json!(fi.cfa.as_ref().map(ToString::to_string)));
+        m.insert(
+            "cfa".into(),
+            json!(fi.cfa.as_ref().map(ToString::to_string)),
+        );
         m.insert("samples_per_pixel".into(), json!(fi.cpp));
         if let Some(wb) = &fi.white_balance {
             m.insert("white_balance_as_shot".into(), json!(wb.coeffs));
         }
         if let Some(v) = md.dng_version {
-            m.insert("dng_version".into(), json!(format!("{}.{}.{}.{}", v[0], v[1], v[2], v[3])));
+            m.insert(
+                "dng_version".into(),
+                json!(format!("{}.{}.{}.{}", v[0], v[1], v[2], v[3])),
+            );
         }
         if md.gps.is_some() {
             m.insert("gps".into(), json!(true));
@@ -301,7 +344,10 @@ fn raw_facts(bytes: &[u8], m: &mut Map<String, Value>) {
         m.insert("previews".into(), Value::Array(previews));
     }
     #[cfg(not(feature = "raw-rust"))]
-    m.insert("note".into(), json!("sensor details need the raw-rust feature"));
+    m.insert(
+        "note".into(),
+        json!("sensor details need the raw-rust feature"),
+    );
 }
 
 /// Embedded previews, largest first: `(index, width, height, encoding, bytes)` for [`preview_bytes`].
@@ -309,7 +355,9 @@ fn raw_facts(bytes: &[u8], m: &mut Map<String, Value>) {
 pub fn previews(bytes: &[u8]) -> Vec<(usize, u32, u32, &'static str, &[u8])> {
     #[cfg(feature = "raw-rust")]
     {
-        let Ok(raw) = flashraw::FlashRaw::open(bytes) else { return Vec::new() };
+        let Ok(raw) = flashraw::FlashRaw::open(bytes) else {
+            return Vec::new();
+        };
         let mut out: Vec<(usize, u32, u32, &'static str, &[u8])> = raw
             .previews()
             .iter()
@@ -326,7 +374,9 @@ pub fn previews(bytes: &[u8]) -> Vec<(usize, u32, u32, &'static str, &[u8])> {
                 Some((i, p.width, p.height, enc, bytes.get(start..end)?))
             })
             .collect();
-        out.sort_by_key(|(_, w, h, _, b)| std::cmp::Reverse((u64::from(*w) * u64::from(*h), b.len())));
+        out.sort_by_key(|(_, w, h, _, b)| {
+            std::cmp::Reverse((u64::from(*w) * u64::from(*h), b.len()))
+        });
         out
     }
     #[cfg(not(feature = "raw-rust"))]
@@ -338,6 +388,9 @@ pub fn previews(bytes: &[u8]) -> Vec<(usize, u32, u32, &'static str, &[u8])> {
 pub(crate) fn exif_orientation(bytes: &[u8], kind: Kind) -> u32 {
     exif_blob(bytes, kind)
         .and_then(|b| exif::Reader::new().read_raw(b).ok())
-        .and_then(|ex| ex.get_field(exif::Tag::Orientation, exif::In::PRIMARY).and_then(|f| f.value.get_uint(0)))
+        .and_then(|ex| {
+            ex.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+                .and_then(|f| f.value.get_uint(0))
+        })
         .unwrap_or(1)
 }

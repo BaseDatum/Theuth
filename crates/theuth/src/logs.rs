@@ -383,9 +383,9 @@ mod tests {
         let warns: Vec<_> = seen.iter().filter(|(t, ..)| t == "actor").collect();
         assert_eq!(warns.len(), 1, "{seen:?}");
         assert!(
-            warns[0]
-                .2
-                .starts_with("slow handler actor=roster::attention::Attention message=agent::AgentEvent took="),
+            warns[0].2.starts_with(
+                "slow handler actor=roster::attention::Attention message=agent::AgentEvent took="
+            ),
             "{:?}",
             warns[0]
         );

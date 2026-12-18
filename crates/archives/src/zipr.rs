@@ -10,7 +10,9 @@ pub(crate) fn crx_offset(src: &mut dyn ReadSeek) -> anyhow::Result<u64> {
     let mut h = [0u8; 16];
     src.seek(SeekFrom::Start(0))?;
     src.read_exact(&mut h[..12])?;
-    let u = |h: &[u8; 16], i: usize| u64::from(u32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]));
+    let u = |h: &[u8; 16], i: usize| {
+        u64::from(u32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]))
+    };
     let off = match u(&h, 4) {
         2 => {
             src.read_exact(&mut h[12..16])?;
@@ -42,7 +44,8 @@ impl Seek for Offset<'_> {
             SeekFrom::Start(n) => self.inner.seek(SeekFrom::Start(self.base + n))?,
             other => self.inner.seek(other)?,
         };
-        abs.checked_sub(self.base).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before start"))
+        abs.checked_sub(self.base)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before start"))
     }
 }
 
@@ -59,10 +62,17 @@ fn name_of(f: &zip::read::ZipFile<'_, impl Read>) -> String {
             return s.into_owned();
         }
     }
-    f.name().map(|n| n.into_owned()).unwrap_or_else(|_| String::from_utf8_lossy(raw).into_owned())
+    f.name()
+        .map(|n| n.into_owned())
+        .unwrap_or_else(|_| String::from_utf8_lossy(raw).into_owned())
 }
 
-pub(crate) fn walk(src: &mut dyn ReadSeek, base: u64, limits: &Limits, v: &mut dyn Visitor) -> anyhow::Result<()> {
+pub(crate) fn walk(
+    src: &mut dyn ReadSeek,
+    base: u64,
+    limits: &Limits,
+    v: &mut dyn Visitor,
+) -> anyhow::Result<()> {
     let mut zip = zip::ZipArchive::new(Offset { inner: src, base })?;
     for i in 0..zip.len() {
         limits.check()?;
@@ -76,7 +86,14 @@ pub(crate) fn walk(src: &mut dyn ReadSeek, base: u64, limits: &Limits, v: &mut d
                 Some(_) => EntryKind::Other,
             };
             let mtime = f.last_modified().and_then(|d| {
-                chrono_free_unix(d.year(), d.month(), d.day(), d.hour(), d.minute(), d.second())
+                chrono_free_unix(
+                    d.year(),
+                    d.month(),
+                    d.day(),
+                    d.hour(),
+                    d.minute(),
+                    d.second(),
+                )
             });
             Entry {
                 path: name_of(&f),
@@ -97,7 +114,11 @@ pub(crate) fn walk(src: &mut dyn ReadSeek, base: u64, limits: &Limits, v: &mut d
                     }
                     other => anyhow::anyhow!("{}: {other}", e.path),
                 })?;
-                let mut g = crate::stream::Guard::new(Box::new(&mut f), limits.clone(), e.compressed.unwrap_or(0));
+                let mut g = crate::stream::Guard::new(
+                    Box::new(&mut f),
+                    limits.clone(),
+                    e.compressed.unwrap_or(0),
+                );
                 v.body(&e, &mut |w| io::copy(&mut g, w))?
             }
             s => s,

@@ -1,8 +1,8 @@
+use crate::diag;
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
-use rpc_core::{peer, Server};
-use crate::diag;
+use rpc_core::{Server, peer};
 
 /// Transport-only liveness and client diagnostics.
 #[rpc_core::rpc_descriptors(owner = "rpc", descriptors = rpc_descriptors, audience = "owner")]
@@ -31,15 +31,20 @@ pub trait InfraApi {
 #[async_trait]
 impl InfraApiServer for Server {
     fn capabilities(&self, ext: &Extensions) -> RpcResult<std::sync::Arc<rpc_core::Capabilities>> {
-        Ok(rpc_core::discovery_document(&self.rt, rpc_core::discovery_view(ext)?)
-            .map_err(|error| rpc_core::failed(error.to_string()))?.capabilities)
+        Ok(
+            rpc_core::discovery_document(&self.rt, rpc_core::discovery_view(ext)?)
+                .map_err(|error| rpc_core::failed(error.to_string()))?
+                .capabilities,
+        )
     }
 
     fn discover(&self, ext: &Extensions) -> RpcResult<rpc_core::OpenRpcDocument> {
-        Ok(rpc_core::discovery_document(&self.rt, rpc_core::discovery_view(ext)?)
-            .map_err(|error| rpc_core::failed(error.to_string()))?.document)
+        Ok(
+            rpc_core::discovery_document(&self.rt, rpc_core::discovery_view(ext)?)
+                .map_err(|error| rpc_core::failed(error.to_string()))?
+                .document,
+        )
     }
-
 
     fn ping(&self) -> RpcResult<()> {
         Ok(())

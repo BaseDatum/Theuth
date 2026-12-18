@@ -10,11 +10,15 @@ use crate::model::*;
 use formats::FmtError;
 
 fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
-    n.children().find(|c| c.is_element() && c.tag_name().name() == name)
+    n.children()
+        .find(|c| c.is_element() && c.tag_name().name() == name)
 }
 
 fn text<'a>(n: Node<'a, '_>, name: &str) -> &'a str {
-    child(n, name).and_then(|c| c.text()).map(str::trim).unwrap_or("")
+    child(n, name)
+        .and_then(|c| c.text())
+        .map(str::trim)
+        .unwrap_or("")
 }
 
 fn num(n: Node, name: &str) -> Option<f64> {
@@ -57,13 +61,24 @@ pub fn read(src: &str) -> Result<Schedule, FmtError> {
     let doc = Document::parse(src).map_err(|e| FmtError::Parse(format!("MSPDI XML: {e}")))?;
     let root = doc.root_element();
     if root.tag_name().name() != "Project" {
-        return Err(FmtError::Parse("MSPDI root element must be <Project>".into()));
+        return Err(FmtError::Parse(
+            "MSPDI root element must be <Project>".into(),
+        ));
     }
-    let mut s = Schedule { format: "mspdi", ..Default::default() };
-    let mpd = num(root, "MinutesPerDay").filter(|m| *m > 0.0).unwrap_or(480.0);
+    let mut s = Schedule {
+        format: "mspdi",
+        ..Default::default()
+    };
+    let mpd = num(root, "MinutesPerDay")
+        .filter(|m| *m > 0.0)
+        .unwrap_or(480.0);
     s.project.hours_per_day = mpd / 60.0;
     let title = text(root, "Title");
-    s.project.name = if title.is_empty() { text(root, "Name").to_string() } else { title.to_string() };
+    s.project.name = if title.is_empty() {
+        text(root, "Name").to_string()
+    } else {
+        title.to_string()
+    };
     s.project.start = parse_dt(text(root, "StartDate"));
     s.project.finish = parse_dt(text(root, "FinishDate"));
     s.project.status_date = parse_dt(text(root, "StatusDate"));
@@ -74,8 +89,17 @@ pub fn read(src: &str) -> Result<Schedule, FmtError> {
 
     if let Some(cals) = child(root, "Calendars") {
         let mut raw: Vec<(Calendar, Option<String>, [Option<bool>; 7])> = Vec::new();
-        for c in cals.children().filter(|c| c.tag_name().name() == "Calendar") {
-            let mut cal = Calendar { id: text(c, "UID").into(), name: text(c, "Name").into(), workdays: [false; 7], hours_per_day: hpd, exceptions: Vec::new() };
+        for c in cals
+            .children()
+            .filter(|c| c.tag_name().name() == "Calendar")
+        {
+            let mut cal = Calendar {
+                id: text(c, "UID").into(),
+                name: text(c, "Name").into(),
+                workdays: [false; 7],
+                hours_per_day: hpd,
+                exceptions: Vec::new(),
+            };
             let mut days: [Option<bool>; 7] = [None; 7];
             if let Some(wd) = child(c, "WeekDays") {
                 for d in wd.children().filter(|d| d.tag_name().name() == "WeekDay") {
@@ -86,9 +110,14 @@ pub fn read(src: &str) -> Result<Schedule, FmtError> {
                     } else if ty == 0 {
                         // Project 2003-era exceptions live in WeekDays with DayType 0.
                         if let Some(tp) = child(d, "TimePeriod")
-                            && let (Some(f), Some(t)) = (parse_dt(text(tp, "FromDate")), parse_dt(text(tp, "ToDate")))
+                            && let (Some(f), Some(t)) =
+                                (parse_dt(text(tp, "FromDate")), parse_dt(text(tp, "ToDate")))
                         {
-                            cal.exceptions.push(CalException { from: f.date(), to: end_date(t), working });
+                            cal.exceptions.push(CalException {
+                                from: f.date(),
+                                to: end_date(t),
+                                working,
+                            });
                         }
                     }
                 }
@@ -96,19 +125,29 @@ pub fn read(src: &str) -> Result<Schedule, FmtError> {
             if let Some(ex) = child(c, "Exceptions") {
                 for e in ex.children().filter(|d| d.tag_name().name() == "Exception") {
                     if let Some(tp) = child(e, "TimePeriod")
-                        && let (Some(f), Some(t)) = (parse_dt(text(tp, "FromDate")), parse_dt(text(tp, "ToDate")))
+                        && let (Some(f), Some(t)) =
+                            (parse_dt(text(tp, "FromDate")), parse_dt(text(tp, "ToDate")))
                     {
-                        cal.exceptions.push(CalException { from: f.date(), to: end_date(t), working: text(e, "DayWorking") == "1" });
+                        cal.exceptions.push(CalException {
+                            from: f.date(),
+                            to: end_date(t),
+                            working: text(e, "DayWorking") == "1",
+                        });
                     }
                 }
             }
             let base = text(c, "BaseCalendarUID");
-            let base = (!base.is_empty() && base != "-1" && text(c, "IsBaseCalendar") != "1").then(|| base.to_string());
+            let base = (!base.is_empty() && base != "-1" && text(c, "IsBaseCalendar") != "1")
+                .then(|| base.to_string());
             raw.push((cal, base, days));
         }
         // Resolve inherited weekdays from base calendars.
-        let snapshot: HashMap<String, [Option<bool>; 7]> = raw.iter().map(|(c, _, d)| (c.id.clone(), *d)).collect();
-        let bases: HashMap<String, Option<String>> = raw.iter().map(|(c, b, _)| (c.id.clone(), b.clone())).collect();
+        let snapshot: HashMap<String, [Option<bool>; 7]> =
+            raw.iter().map(|(c, _, d)| (c.id.clone(), *d)).collect();
+        let bases: HashMap<String, Option<String>> = raw
+            .iter()
+            .map(|(c, b, _)| (c.id.clone(), b.clone()))
+            .collect();
         for (cal, base, days) in raw {
             let mut wd = [true, true, true, true, true, false, false];
             for i in 0..7 {
@@ -125,7 +164,10 @@ pub fn read(src: &str) -> Result<Schedule, FmtError> {
                     wd[i] = v;
                 }
             }
-            s.calendars.push(Calendar { workdays: wd, ..cal });
+            s.calendars.push(Calendar {
+                workdays: wd,
+                ..cal
+            });
         }
         // Only keep base calendars plus the project calendar (resource calendars clutter the overview).
     }
@@ -144,7 +186,11 @@ pub fn read(src: &str) -> Result<Schedule, FmtError> {
                 "2" => "Cost",
                 _ => "Work",
             };
-            s.resources.push(Resource { id: uid.into(), name: name.into(), kind: kind.into() });
+            s.resources.push(Resource {
+                id: uid.into(),
+                name: name.into(),
+                kind: kind.into(),
+            });
         }
     }
 
@@ -166,10 +212,19 @@ pub fn read(src: &str) -> Result<Schedule, FmtError> {
             let parent = stack.last().map(|(_, id)| id.clone());
             let wbs_code = {
                 let w = text(t, "WBS");
-                if w.is_empty() { text(t, "OutlineNumber").to_string() } else { w.to_string() }
+                if w.is_empty() {
+                    text(t, "OutlineNumber").to_string()
+                } else {
+                    w.to_string()
+                }
             };
             if text(t, "Summary") == "1" {
-                s.wbs.push(Wbs { id: uid.clone(), parent, code: wbs_code, name: text(t, "Name").into() });
+                s.wbs.push(Wbs {
+                    id: uid.clone(),
+                    parent,
+                    code: wbs_code,
+                    name: text(t, "Name").into(),
+                });
                 stack.push((level, uid));
                 continue;
             }
@@ -177,7 +232,11 @@ pub fn read(src: &str) -> Result<Schedule, FmtError> {
             a.code = text(t, "ID").into();
             a.name = text(t, "Name").into();
             a.wbs = parent;
-            a.kind = if text(t, "Milestone") == "1" { Kind::Milestone } else { Kind::Task };
+            a.kind = if text(t, "Milestone") == "1" {
+                Kind::Milestone
+            } else {
+                Kind::Task
+            };
             a.start = parse_dt(text(t, "Start"));
             a.finish = parse_dt(text(t, "Finish"));
             a.actual_start = parse_dt(text(t, "ActualStart"));
@@ -219,7 +278,10 @@ pub fn read(src: &str) -> Result<Schedule, FmtError> {
                     a.baseline_finish = parse_dt(text(b, "Finish"));
                 }
             }
-            for l in t.children().filter(|c| c.tag_name().name() == "PredecessorLink") {
+            for l in t
+                .children()
+                .filter(|c| c.tag_name().name() == "PredecessorLink")
+            {
                 let kind = match text(l, "Type") {
                     "0" => RelKind::Ff,
                     "2" => RelKind::Sf,
@@ -232,25 +294,43 @@ pub fn read(src: &str) -> Result<Schedule, FmtError> {
                     "19" | "20" => 0.0,
                     _ => lag_raw / 10.0 / 60.0 / hpd,
                 };
-                s.relations.push(Relation { pred: text(l, "PredecessorUID").into(), succ: uid.clone(), kind, lag });
+                s.relations.push(Relation {
+                    pred: text(l, "PredecessorUID").into(),
+                    succ: uid.clone(),
+                    kind,
+                    lag,
+                });
             }
             s.activities.push(a);
         }
     }
     // Relationships to summary tasks are recorded but kept out of CPM.
-    let act: std::collections::HashSet<&str> = s.activities.iter().map(|a| a.uid.as_str()).collect();
-    let summary_links = s.relations.iter().filter(|r| !act.contains(r.pred.as_str()) || !act.contains(r.succ.as_str())).count();
+    let act: std::collections::HashSet<&str> =
+        s.activities.iter().map(|a| a.uid.as_str()).collect();
+    let summary_links = s
+        .relations
+        .iter()
+        .filter(|r| !act.contains(r.pred.as_str()) || !act.contains(r.succ.as_str()))
+        .count();
     if summary_links > 0 {
         s.warnings.push(format!("{summary_links} relationships attach to summary tasks; they are not used by the CPM pass"));
     }
-    s.relations.retain(|r| act.contains(r.pred.as_str()) && act.contains(r.succ.as_str()));
+    s.relations
+        .retain(|r| act.contains(r.pred.as_str()) && act.contains(r.succ.as_str()));
     if let Some(asg) = child(root, "Assignments") {
-        for a in asg.children().filter(|c| c.tag_name().name() == "Assignment") {
+        for a in asg
+            .children()
+            .filter(|c| c.tag_name().name() == "Assignment")
+        {
             let r = text(a, "ResourceUID");
             if !resources.contains_key(r) {
                 continue;
             }
-            s.assignments.push(Assignment { activity: text(a, "TaskUID").into(), resource: r.into(), units: num(a, "Units") });
+            s.assignments.push(Assignment {
+                activity: text(a, "TaskUID").into(),
+                resource: r.into(),
+                units: num(a, "Units"),
+            });
         }
     }
     Ok(s)
@@ -258,7 +338,11 @@ pub fn read(src: &str) -> Result<Schedule, FmtError> {
 
 /// MSPDI exception ToDate is e.g. `2003-01-07T23:59:00`; a midnight ToDate means the previous day.
 fn end_date(t: Dt) -> NaiveDate {
-    if t.time() == chrono::NaiveTime::MIN { t.date().pred_opt().unwrap_or(t.date()) } else { t.date() }
+    if t.time() == chrono::NaiveTime::MIN {
+        t.date().pred_opt().unwrap_or(t.date())
+    } else {
+        t.date()
+    }
 }
 
 // ---------------- writer ----------------
@@ -292,10 +376,21 @@ pub fn write(s: &Schedule) -> String {
     let hpd = s.hours_per_day();
     let mpd = (hpd * 60.0).round() as i64;
     let mut o = String::new();
-    let start = s.project.start.or_else(|| s.activities.iter().filter_map(|a| a.start).min());
-    let finish = s.project.finish.or_else(|| s.activities.iter().filter_map(|a| a.finish).max());
+    let start = s
+        .project
+        .start
+        .or_else(|| s.activities.iter().filter_map(|a| a.start).min());
+    let finish = s
+        .project
+        .finish
+        .or_else(|| s.activities.iter().filter_map(|a| a.finish).max());
     o.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Project xmlns=\"http://schemas.microsoft.com/project\">\n");
-    let _ = writeln!(o, "<SaveVersion>14</SaveVersion><Name>{}</Name><Title>{}</Title>", esc(&s.project.name), esc(&s.project.name));
+    let _ = writeln!(
+        o,
+        "<SaveVersion>14</SaveVersion><Name>{}</Name><Title>{}</Title>",
+        esc(&s.project.name),
+        esc(&s.project.name)
+    );
     let _ = writeln!(o, "<ScheduleFromStart>1</ScheduleFromStart>");
     if let Some(d) = start {
         let _ = writeln!(o, "<StartDate>{}</StartDate>", iso(d));
@@ -303,25 +398,51 @@ pub fn write(s: &Schedule) -> String {
     if let Some(d) = finish {
         let _ = writeln!(o, "<FinishDate>{}</FinishDate>", iso(d));
     }
-    let cals: Vec<Calendar> = if s.calendars.is_empty() { vec![s.default_calendar()] } else { s.calendars.clone() };
+    let cals: Vec<Calendar> = if s.calendars.is_empty() {
+        vec![s.default_calendar()]
+    } else {
+        s.calendars.clone()
+    };
     let mut cal_uid: HashMap<String, usize> = HashMap::new();
     for (k, c) in cals.iter().enumerate() {
         cal_uid.insert(c.id.clone(), k + 1);
     }
-    let pcal = s.project.calendar.as_ref().and_then(|c| cal_uid.get(c)).copied().unwrap_or(1);
-    let _ = writeln!(o, "<CalendarUID>{pcal}</CalendarUID><DefaultStartTime>08:00:00</DefaultStartTime><MinutesPerDay>{mpd}</MinutesPerDay><MinutesPerWeek>{}</MinutesPerWeek><DaysPerMonth>20</DaysPerMonth>", mpd * 5);
+    let pcal = s
+        .project
+        .calendar
+        .as_ref()
+        .and_then(|c| cal_uid.get(c))
+        .copied()
+        .unwrap_or(1);
+    let _ = writeln!(
+        o,
+        "<CalendarUID>{pcal}</CalendarUID><DefaultStartTime>08:00:00</DefaultStartTime><MinutesPerDay>{mpd}</MinutesPerDay><MinutesPerWeek>{}</MinutesPerWeek><DaysPerMonth>20</DaysPerMonth>",
+        mpd * 5
+    );
     if let Some(d) = s.project.status_date {
         let _ = writeln!(o, "<StatusDate>{}</StatusDate>", iso(d));
     }
     o.push_str("<Calendars>\n");
     for (k, c) in cals.iter().enumerate() {
-        let _ = write!(o, "<Calendar><UID>{}</UID><Name>{}</Name><IsBaseCalendar>1</IsBaseCalendar><BaseCalendarUID>-1</BaseCalendarUID><WeekDays>", k + 1, esc(&c.name));
-        let ch = if c.hours_per_day > 0.0 { c.hours_per_day } else { hpd };
+        let _ = write!(
+            o,
+            "<Calendar><UID>{}</UID><Name>{}</Name><IsBaseCalendar>1</IsBaseCalendar><BaseCalendarUID>-1</BaseCalendarUID><WeekDays>",
+            k + 1,
+            esc(&c.name)
+        );
+        let ch = if c.hours_per_day > 0.0 {
+            c.hours_per_day
+        } else {
+            hpd
+        };
         let end_min = 8 * 60 + (ch * 60.0).round() as i64 + if ch > 5.0 { 60 } else { 0 };
         for dt in 1..=7usize {
             let idx = (dt + 5) % 7;
             if c.workdays[idx] {
-                let _ = write!(o, "<WeekDay><DayType>{dt}</DayType><DayWorking>1</DayWorking><WorkingTimes>");
+                let _ = write!(
+                    o,
+                    "<WeekDay><DayType>{dt}</DayType><DayWorking>1</DayWorking><WorkingTimes>"
+                );
                 if ch > 5.0 {
                     let _ = write!(
                         o,
@@ -330,11 +451,19 @@ pub fn write(s: &Schedule) -> String {
                         end_min % 60
                     );
                 } else {
-                    let _ = write!(o, "<WorkingTime><FromTime>08:00:00</FromTime><ToTime>{:02}:{:02}:00</ToTime></WorkingTime>", end_min / 60, end_min % 60);
+                    let _ = write!(
+                        o,
+                        "<WorkingTime><FromTime>08:00:00</FromTime><ToTime>{:02}:{:02}:00</ToTime></WorkingTime>",
+                        end_min / 60,
+                        end_min % 60
+                    );
                 }
                 o.push_str("</WorkingTimes></WeekDay>");
             } else {
-                let _ = write!(o, "<WeekDay><DayType>{dt}</DayType><DayWorking>0</DayWorking></WeekDay>");
+                let _ = write!(
+                    o,
+                    "<WeekDay><DayType>{dt}</DayType><DayWorking>0</DayWorking></WeekDay>"
+                );
             }
         }
         o.push_str("</WeekDays>");
@@ -392,13 +521,25 @@ pub fn write(s: &Schedule) -> String {
             let num = format!("{prefix}{n}");
             rows.push((true, w, level, num.clone()));
             if level < 60 {
-                walk(Some(s.wbs[w].id.clone()), level + 1, &format!("{num}."), s, kids, acts, rows);
+                walk(
+                    Some(s.wbs[w].id.clone()),
+                    level + 1,
+                    &format!("{num}."),
+                    s,
+                    kids,
+                    acts,
+                    rows,
+                );
             }
         }
     }
     walk(None, 1, "", s, &kids, &acts, &mut rows);
     for (is_wbs, i, _, _) in &rows {
-        let key = if *is_wbs { format!("w:{}", s.wbs[*i].id) } else { s.activities[*i].uid.clone() };
+        let key = if *is_wbs {
+            format!("w:{}", s.wbs[*i].id)
+        } else {
+            s.activities[*i].uid.clone()
+        };
         uid_of.insert(key, next_uid);
         next_uid += 1;
     }
@@ -406,7 +547,12 @@ pub fn write(s: &Schedule) -> String {
     for r in &s.relations {
         preds.entry(r.succ.as_str()).or_default().push(r);
     }
-    let resources: HashMap<&str, usize> = s.resources.iter().enumerate().map(|(k, r)| (r.id.as_str(), k + 1)).collect();
+    let resources: HashMap<&str, usize> = s
+        .resources
+        .iter()
+        .enumerate()
+        .map(|(k, r)| (r.id.as_str(), k + 1))
+        .collect();
     // Summary dates span their children.
     let mut wbs_span: HashMap<String, (Option<Dt>, Option<Dt>)> = HashMap::new();
     for a in &s.activities {
@@ -422,7 +568,11 @@ pub fn write(s: &Schedule) -> String {
                 (Some(x), Some(y)) => Some(x.max(y)),
                 (x, y) => x.or(y),
             };
-            cur = s.wbs.iter().find(|x| x.id == w).and_then(|x| x.parent.clone());
+            cur = s
+                .wbs
+                .iter()
+                .find(|x| x.id == w)
+                .and_then(|x| x.parent.clone());
             guard += 1;
             if guard > 64 {
                 break;
@@ -430,14 +580,27 @@ pub fn write(s: &Schedule) -> String {
         }
     }
     for (id, (is_wbs, i, level, outline)) in rows.iter().enumerate() {
-        let key = if *is_wbs { format!("w:{}", s.wbs[*i].id) } else { s.activities[*i].uid.clone() };
+        let key = if *is_wbs {
+            format!("w:{}", s.wbs[*i].id)
+        } else {
+            s.activities[*i].uid.clone()
+        };
         let uid = uid_of[&key];
         o.push_str("<Task>");
         if *is_wbs {
             let w = &s.wbs[*i];
             let (st, fi) = wbs_span.get(&w.id).copied().unwrap_or((None, None));
-            let _ = write!(o, "<UID>{uid}</UID><ID>{}</ID><Name>{}</Name><Active>1</Active><Manual>0</Manual><Type>1</Type><IsNull>0</IsNull>", id + 1, esc(&w.name));
-            let _ = write!(o, "<WBS>{}</WBS><OutlineNumber>{outline}</OutlineNumber><OutlineLevel>{level}</OutlineLevel>", esc(if w.code.is_empty() { outline } else { &w.code }));
+            let _ = write!(
+                o,
+                "<UID>{uid}</UID><ID>{}</ID><Name>{}</Name><Active>1</Active><Manual>0</Manual><Type>1</Type><IsNull>0</IsNull>",
+                id + 1,
+                esc(&w.name)
+            );
+            let _ = write!(
+                o,
+                "<WBS>{}</WBS><OutlineNumber>{outline}</OutlineNumber><OutlineLevel>{level}</OutlineLevel>",
+                esc(if w.code.is_empty() { outline } else { &w.code })
+            );
             if let (Some(a), Some(b)) = (st, fi) {
                 let _ = write!(o, "<Start>{}</Start><Finish>{}</Finish>", iso(a), iso(b));
             }
@@ -446,18 +609,38 @@ pub fn write(s: &Schedule) -> String {
             continue;
         }
         let a = &s.activities[*i];
-        let _ = write!(o, "<UID>{uid}</UID><ID>{}</ID><Name>{}</Name><Active>1</Active><Manual>0</Manual><Type>1</Type><IsNull>0</IsNull>", id + 1, esc(&a.name));
-        let _ = write!(o, "<WBS>{outline}</WBS><OutlineNumber>{outline}</OutlineNumber><OutlineLevel>{level}</OutlineLevel>");
+        let _ = write!(
+            o,
+            "<UID>{uid}</UID><ID>{}</ID><Name>{}</Name><Active>1</Active><Manual>0</Manual><Type>1</Type><IsNull>0</IsNull>",
+            id + 1,
+            esc(&a.name)
+        );
+        let _ = write!(
+            o,
+            "<WBS>{outline}</WBS><OutlineNumber>{outline}</OutlineNumber><OutlineLevel>{level}</OutlineLevel>"
+        );
         if let Some(d) = a.start {
             let _ = write!(o, "<Start>{}</Start>", iso(d));
         }
         if let Some(d) = a.finish {
             let _ = write!(o, "<Finish>{}</Finish>", iso(d));
         }
-        let _ = write!(o, "<Duration>{}</Duration><DurationFormat>7</DurationFormat>", dur(a.duration * hpd));
-        let _ = write!(o, "<Estimated>0</Estimated><Milestone>{}</Milestone><Summary>0</Summary>", u8::from(a.is_milestone()));
+        let _ = write!(
+            o,
+            "<Duration>{}</Duration><DurationFormat>7</DurationFormat>",
+            dur(a.duration * hpd)
+        );
+        let _ = write!(
+            o,
+            "<Estimated>0</Estimated><Milestone>{}</Milestone><Summary>0</Summary>",
+            u8::from(a.is_milestone())
+        );
         // MSPDI schema order: PercentComplete precedes the actual dates.
-        let _ = write!(o, "<PercentComplete>{}</PercentComplete>", a.pct.round() as i64);
+        let _ = write!(
+            o,
+            "<PercentComplete>{}</PercentComplete>",
+            a.pct.round() as i64
+        );
         if let Some(d) = a.actual_start {
             let _ = write!(o, "<ActualStart>{}</ActualStart>", iso(d));
         }
@@ -490,8 +673,14 @@ pub fn write(s: &Schedule) -> String {
         if let Some(d) = cd {
             let _ = write!(o, "<ConstraintDate>{}</ConstraintDate>", iso(d));
         }
-        for r in preds.get(a.uid.as_str()).map(|v| v.as_slice()).unwrap_or(&[]) {
-            let Some(p) = uid_of.get(&r.pred) else { continue };
+        for r in preds
+            .get(a.uid.as_str())
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+        {
+            let Some(p) = uid_of.get(&r.pred) else {
+                continue;
+            };
             let ty = match r.kind {
                 RelKind::Ff => 0,
                 RelKind::Fs => 1,
@@ -499,7 +688,10 @@ pub fn write(s: &Schedule) -> String {
                 RelKind::Ss => 3,
             };
             let lag = (r.lag * hpd * 60.0 * 10.0).round() as i64;
-            let _ = write!(o, "<PredecessorLink><PredecessorUID>{p}</PredecessorUID><Type>{ty}</Type><CrossProject>0</CrossProject><LinkLag>{lag}</LinkLag><LagFormat>7</LagFormat></PredecessorLink>");
+            let _ = write!(
+                o,
+                "<PredecessorLink><PredecessorUID>{p}</PredecessorUID><Type>{ty}</Type><CrossProject>0</CrossProject><LinkLag>{lag}</LinkLag><LagFormat>7</LagFormat></PredecessorLink>"
+            );
         }
         if a.baseline_start.is_some() || a.baseline_finish.is_some() {
             o.push_str("<Baseline><Number>0</Number>");
@@ -522,12 +714,26 @@ pub fn write(s: &Schedule) -> String {
                 "Cost" => 2,
                 _ => 1,
             };
-            let _ = writeln!(o, "<Resource><UID>{}</UID><ID>{}</ID><Name>{}</Name><Type>{ty}</Type></Resource>", k + 1, k + 1, esc(&r.name));
+            let _ = writeln!(
+                o,
+                "<Resource><UID>{}</UID><ID>{}</ID><Name>{}</Name><Type>{ty}</Type></Resource>",
+                k + 1,
+                k + 1,
+                esc(&r.name)
+            );
         }
         o.push_str("</Resources>\n<Assignments>\n");
         for (k, a) in s.assignments.iter().enumerate() {
-            let (Some(t), Some(r)) = (uid_of.get(&a.activity), resources.get(a.resource.as_str())) else { continue };
-            let _ = writeln!(o, "<Assignment><UID>{}</UID><TaskUID>{t}</TaskUID><ResourceUID>{r}</ResourceUID><Units>{}</Units></Assignment>", k + 1, a.units.unwrap_or(1.0));
+            let (Some(t), Some(r)) = (uid_of.get(&a.activity), resources.get(a.resource.as_str()))
+            else {
+                continue;
+            };
+            let _ = writeln!(
+                o,
+                "<Assignment><UID>{}</UID><TaskUID>{t}</TaskUID><ResourceUID>{r}</ResourceUID><Units>{}</Units></Assignment>",
+                k + 1,
+                a.units.unwrap_or(1.0)
+            );
         }
         o.push_str("</Assignments>\n");
     }
@@ -539,16 +745,111 @@ pub fn write(s: &Schedule) -> String {
 
 /// MSPDI Task child order (xsd sequence), used to place elements the task does not have yet.
 const TASK_ORDER: &[&str] = &[
-    "UID", "GUID", "ID", "Name", "Active", "Manual", "Type", "IsNull", "CreateDate", "Contact", "WBS", "WBSLevel", "OutlineNumber", "OutlineLevel", "Priority", "Start", "Finish",
-    "Duration", "ManualStart", "ManualFinish", "ManualDuration", "DurationFormat", "Work", "Stop", "Resume", "ResumeValid", "EffortDriven", "Recurring", "OverAllocated",
-    "Estimated", "Milestone", "Summary", "DisplayAsSummary", "Critical", "IsSubproject", "IsSubprojectReadOnly", "SubprojectName", "ExternalTask", "ExternalTaskProject",
-    "EarlyStart", "EarlyFinish", "LateStart", "LateFinish", "StartVariance", "FinishVariance", "WorkVariance", "FreeSlack", "TotalSlack", "StartSlack", "FinishSlack",
-    "FixedCost", "FixedCostAccrual", "PercentComplete", "PercentWorkComplete", "Cost", "OvertimeCost", "OvertimeWork", "ActualStart", "ActualFinish", "ActualDuration",
-    "ActualCost", "ActualOvertimeCost", "ActualWork", "ActualOvertimeWork", "RegularWork", "RemainingDuration", "RemainingCost", "RemainingWork", "RemainingOvertimeCost",
-    "RemainingOvertimeWork", "ACWP", "CV", "ConstraintType", "CalendarUID", "ConstraintDate", "Deadline", "LevelAssignments", "LevelingCanSplit", "LevelingDelay",
-    "LevelingDelayFormat", "PreLeveledStart", "PreLeveledFinish", "Hyperlink", "HyperlinkAddress", "HyperlinkSubAddress", "IgnoreResourceCalendar", "Notes", "HideBar",
-    "Rollup", "BCWS", "BCWP", "PhysicalPercentComplete", "EarnedValueMethod", "PredecessorLink", "ActualWorkProtected", "ActualOvertimeWorkProtected", "ExtendedAttribute",
-    "Baseline", "OutlineCode", "IsPublished", "StatusManager", "CommitmentStart", "CommitmentFinish", "CommitmentType", "TimephasedData",
+    "UID",
+    "GUID",
+    "ID",
+    "Name",
+    "Active",
+    "Manual",
+    "Type",
+    "IsNull",
+    "CreateDate",
+    "Contact",
+    "WBS",
+    "WBSLevel",
+    "OutlineNumber",
+    "OutlineLevel",
+    "Priority",
+    "Start",
+    "Finish",
+    "Duration",
+    "ManualStart",
+    "ManualFinish",
+    "ManualDuration",
+    "DurationFormat",
+    "Work",
+    "Stop",
+    "Resume",
+    "ResumeValid",
+    "EffortDriven",
+    "Recurring",
+    "OverAllocated",
+    "Estimated",
+    "Milestone",
+    "Summary",
+    "DisplayAsSummary",
+    "Critical",
+    "IsSubproject",
+    "IsSubprojectReadOnly",
+    "SubprojectName",
+    "ExternalTask",
+    "ExternalTaskProject",
+    "EarlyStart",
+    "EarlyFinish",
+    "LateStart",
+    "LateFinish",
+    "StartVariance",
+    "FinishVariance",
+    "WorkVariance",
+    "FreeSlack",
+    "TotalSlack",
+    "StartSlack",
+    "FinishSlack",
+    "FixedCost",
+    "FixedCostAccrual",
+    "PercentComplete",
+    "PercentWorkComplete",
+    "Cost",
+    "OvertimeCost",
+    "OvertimeWork",
+    "ActualStart",
+    "ActualFinish",
+    "ActualDuration",
+    "ActualCost",
+    "ActualOvertimeCost",
+    "ActualWork",
+    "ActualOvertimeWork",
+    "RegularWork",
+    "RemainingDuration",
+    "RemainingCost",
+    "RemainingWork",
+    "RemainingOvertimeCost",
+    "RemainingOvertimeWork",
+    "ACWP",
+    "CV",
+    "ConstraintType",
+    "CalendarUID",
+    "ConstraintDate",
+    "Deadline",
+    "LevelAssignments",
+    "LevelingCanSplit",
+    "LevelingDelay",
+    "LevelingDelayFormat",
+    "PreLeveledStart",
+    "PreLeveledFinish",
+    "Hyperlink",
+    "HyperlinkAddress",
+    "HyperlinkSubAddress",
+    "IgnoreResourceCalendar",
+    "Notes",
+    "HideBar",
+    "Rollup",
+    "BCWS",
+    "BCWP",
+    "PhysicalPercentComplete",
+    "EarnedValueMethod",
+    "PredecessorLink",
+    "ActualWorkProtected",
+    "ActualOvertimeWorkProtected",
+    "ExtendedAttribute",
+    "Baseline",
+    "OutlineCode",
+    "IsPublished",
+    "StatusManager",
+    "CommitmentStart",
+    "CommitmentFinish",
+    "CommitmentType",
+    "TimephasedData",
 ];
 
 pub struct Splice {
@@ -577,18 +878,31 @@ pub fn find_task<'a, 'i>(doc: &'a Document<'i>, key: &str) -> Option<Node<'a, 'i
 pub fn set_child(task: Node, name: &str, value: &str) -> Splice {
     if let Some(c) = child(task, name) {
         let r = c.range();
-        return Splice { start: r.start, end: r.end, text: format!("<{name}>{}</{name}>", esc(value)) };
+        return Splice {
+            start: r.start,
+            end: r.end,
+            text: format!("<{name}>{}</{name}>", esc(value)),
+        };
     }
-    let pos = TASK_ORDER.iter().position(|x| *x == name).unwrap_or(TASK_ORDER.len());
-    let after = task
-        .children()
-        .filter(|c| c.is_element())
-        .rfind(|c| TASK_ORDER.iter().position(|x| *x == c.tag_name().name()).is_some_and(|p| p < pos));
+    let pos = TASK_ORDER
+        .iter()
+        .position(|x| *x == name)
+        .unwrap_or(TASK_ORDER.len());
+    let after = task.children().filter(|c| c.is_element()).rfind(|c| {
+        TASK_ORDER
+            .iter()
+            .position(|x| *x == c.tag_name().name())
+            .is_some_and(|p| p < pos)
+    });
     let at = match after {
         Some(n) => n.range().end,
         None => task.range().start + "<Task>".len(),
     };
-    Splice { start: at, end: at, text: format!("<{name}>{}</{name}>", esc(value)) }
+    Splice {
+        start: at,
+        end: at,
+        text: format!("<{name}>{}</{name}>", esc(value)),
+    }
 }
 
 pub fn add_link(task: Node, pred_uid: &str, kind: RelKind, lag_tenth_min: i64) -> Splice {
@@ -598,25 +912,42 @@ pub fn add_link(task: Node, pred_uid: &str, kind: RelKind, lag_tenth_min: i64) -
         RelKind::Sf => 2,
         RelKind::Ss => 3,
     };
-    let xml = format!("<PredecessorLink><PredecessorUID>{pred_uid}</PredecessorUID><Type>{ty}</Type><CrossProject>0</CrossProject><LinkLag>{lag_tenth_min}</LinkLag><LagFormat>7</LagFormat></PredecessorLink>");
-    let pos = TASK_ORDER.iter().position(|x| *x == "PredecessorLink").unwrap_or(0);
-    let after = task
-        .children()
-        .filter(|c| c.is_element())
-        .rfind(|c| TASK_ORDER.iter().position(|x| *x == c.tag_name().name()).is_some_and(|p| p <= pos));
+    let xml = format!(
+        "<PredecessorLink><PredecessorUID>{pred_uid}</PredecessorUID><Type>{ty}</Type><CrossProject>0</CrossProject><LinkLag>{lag_tenth_min}</LinkLag><LagFormat>7</LagFormat></PredecessorLink>"
+    );
+    let pos = TASK_ORDER
+        .iter()
+        .position(|x| *x == "PredecessorLink")
+        .unwrap_or(0);
+    let after = task.children().filter(|c| c.is_element()).rfind(|c| {
+        TASK_ORDER
+            .iter()
+            .position(|x| *x == c.tag_name().name())
+            .is_some_and(|p| p <= pos)
+    });
     let at = match after {
         Some(n) => n.range().end,
         None => task.range().start + "<Task>".len(),
     };
-    Splice { start: at, end: at, text: xml }
+    Splice {
+        start: at,
+        end: at,
+        text: xml,
+    }
 }
 
 pub fn remove_links(task: Node, pred_uid: &str) -> Vec<Splice> {
     task.children()
-        .filter(|c| c.tag_name().name() == "PredecessorLink" && text(*c, "PredecessorUID") == pred_uid)
+        .filter(|c| {
+            c.tag_name().name() == "PredecessorLink" && text(*c, "PredecessorUID") == pred_uid
+        })
         .map(|c| {
             let r = c.range();
-            Splice { start: r.start, end: r.end, text: String::new() }
+            Splice {
+                start: r.start,
+                end: r.end,
+                text: String::new(),
+            }
         })
         .collect()
 }

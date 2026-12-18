@@ -2,7 +2,9 @@
 
 use crate::model::{Crs, Feat, Layer, json_type, value_text};
 use formats::FmtError;
-use geo::{BoundingRect, Centroid, ClosestPoint, Distance, Euclidean, Haversine, Intersects, MapCoords};
+use geo::{
+    BoundingRect, Centroid, ClosestPoint, Distance, Euclidean, Haversine, Intersects, MapCoords,
+};
 use geo_types::{Coord, Geometry, Point, Rect};
 use serde_json::{Value, json};
 
@@ -35,7 +37,10 @@ impl Reproj {
     pub fn pt(&self, x: f64, y: f64) -> Option<(f64, f64)> {
         match &self.0 {
             None => Some((x, y)),
-            Some(t) => t.convert((x, y)).ok().filter(|(a, b)| a.is_finite() && b.is_finite()),
+            Some(t) => t
+                .convert((x, y))
+                .ok()
+                .filter(|(a, b)| a.is_finite() && b.is_finite()),
         }
     }
 
@@ -43,7 +48,11 @@ impl Reproj {
         match &self.0 {
             None => Ok(g.clone()),
             Some(t) => g.try_map_coords(|c: Coord<f64>| {
-                t.convert((c.x, c.y)).map(|(x, y)| Coord { x, y }).map_err(|e| FmtError::Other(format!("reprojection failed at ({}, {}): {e}", c.x, c.y)))
+                t.convert((c.x, c.y))
+                    .map(|(x, y)| Coord { x, y })
+                    .map_err(|e| {
+                        FmtError::Other(format!("reprojection failed at ({}, {}): {e}", c.x, c.y))
+                    })
             }),
         }
     }
@@ -70,7 +79,9 @@ impl Reproj {
                 }
             }
         }
-        lo[0].is_finite().then(|| Rect::new(Coord { x: lo[0], y: lo[1] }, Coord { x: hi[0], y: hi[1] }))
+        lo[0]
+            .is_finite()
+            .then(|| Rect::new(Coord { x: lo[0], y: lo[1] }, Coord { x: hi[0], y: hi[1] }))
     }
 }
 
@@ -85,8 +96,14 @@ pub fn layer_bounds(feats: &[Feat]) -> Option<Rect<f64>> {
             acc = Some(match acc {
                 None => b,
                 Some(a) => Rect::new(
-                    Coord { x: a.min().x.min(b.min().x), y: a.min().y.min(b.min().y) },
-                    Coord { x: a.max().x.max(b.max().x), y: a.max().y.max(b.max().y) },
+                    Coord {
+                        x: a.min().x.min(b.min().x),
+                        y: a.min().y.min(b.min().y),
+                    },
+                    Coord {
+                        x: a.max().x.max(b.max().x),
+                        y: a.max().y.max(b.max().y),
+                    },
                 ),
             });
         }
@@ -104,7 +121,10 @@ pub fn effective_crs(layer: &Layer) -> Crs {
         && let Some(b) = layer_bounds(&layer.feats)
         && looks_geographic(&b)
     {
-        return Crs { source: "assumed-wgs84 (no CRS in file; coordinates look like degrees)", ..Crs::wgs84("assumed") };
+        return Crs {
+            source: "assumed-wgs84 (no CRS in file; coordinates look like degrees)",
+            ..Crs::wgs84("assumed")
+        };
     }
     layer.crs.clone()
 }
@@ -113,7 +133,10 @@ pub fn effective_crs(layer: &Layer) -> Crs {
 pub fn reproject_layer(layer: &Layer, to: &str) -> Result<Layer, FmtError> {
     let src = effective_crs(layer);
     if src.def.is_none() {
-        return Err(FmtError::Args("the layer has no CRS (.prj missing) and does not look geographic; cannot reproject".into()));
+        return Err(FmtError::Args(
+            "the layer has no CRS (.prj missing) and does not look geographic; cannot reproject"
+                .into(),
+        ));
     }
     let rp = Reproj::new(&src, to)?;
     let mut out = layer.clone();
@@ -142,7 +165,21 @@ pub struct Filter {
     pub contains: Option<Point<f64>>,
 }
 
-pub const OPS: &[&str] = &["=", "!=", "<", "<=", ">", ">=", "contains", "icontains", "startswith", "in", "not_in", "is_null", "not_null"];
+pub const OPS: &[&str] = &[
+    "=",
+    "!=",
+    "<",
+    "<=",
+    ">",
+    ">=",
+    "contains",
+    "icontains",
+    "startswith",
+    "in",
+    "not_in",
+    "is_null",
+    "not_null",
+];
 
 pub fn filter_schema() -> Value {
     json!({
@@ -169,12 +206,19 @@ fn parse_conds(v: Option<&Value>) -> Result<Vec<Cond>, FmtError> {
         None | Some(Value::Null) => {}
         Some(Value::Object(m)) => {
             for (k, v) in m {
-                out.push(Cond { field: k.clone(), op: "=".into(), value: v.clone() });
+                out.push(Cond {
+                    field: k.clone(),
+                    op: "=".into(),
+                    value: v.clone(),
+                });
             }
         }
         Some(Value::Array(a)) => {
             for c in a {
-                let field = c.get("field").and_then(Value::as_str).ok_or_else(|| FmtError::Args("each where item needs a \"field\"".into()))?;
+                let field = c
+                    .get("field")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| FmtError::Args("each where item needs a \"field\"".into()))?;
                 let op = c.get("op").and_then(Value::as_str).unwrap_or("=");
                 let op = match op {
                     "==" | "eq" => "=",
@@ -186,12 +230,22 @@ fn parse_conds(v: Option<&Value>) -> Result<Vec<Cond>, FmtError> {
                     o => o,
                 };
                 if !OPS.contains(&op) {
-                    return Err(FmtError::Args(format!("unknown op {op:?}; use one of {OPS:?}")));
+                    return Err(FmtError::Args(format!(
+                        "unknown op {op:?}; use one of {OPS:?}"
+                    )));
                 }
-                out.push(Cond { field: field.into(), op: op.into(), value: c.get("value").cloned().unwrap_or(Value::Null) });
+                out.push(Cond {
+                    field: field.into(),
+                    op: op.into(),
+                    value: c.get("value").cloned().unwrap_or(Value::Null),
+                });
             }
         }
-        Some(other) => return Err(FmtError::Args(format!("`where` must be a list or object, got {other}"))),
+        Some(other) => {
+            return Err(FmtError::Args(format!(
+                "`where` must be a list or object, got {other}"
+            )));
+        }
     }
     Ok(out)
 }
@@ -232,10 +286,18 @@ impl Cond {
             ">" => cmp(|o| o.is_gt()),
             ">=" => cmp(|o| o.is_ge()),
             "contains" => value_text(v).contains(&value_text(&self.value)),
-            "icontains" => value_text(v).to_lowercase().contains(&value_text(&self.value).to_lowercase()),
+            "icontains" => value_text(v)
+                .to_lowercase()
+                .contains(&value_text(&self.value).to_lowercase()),
             "startswith" => value_text(v).starts_with(&value_text(&self.value)),
-            "in" => self.value.as_array().is_some_and(|a| a.iter().any(|x| eq(v, x))),
-            "not_in" => !self.value.as_array().is_some_and(|a| a.iter().any(|x| eq(v, x))),
+            "in" => self
+                .value
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| eq(v, x))),
+            "not_in" => !self
+                .value
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| eq(v, x))),
             "is_null" => v.is_null() || value_text(v).is_empty(),
             "not_null" => !(v.is_null() || value_text(v).is_empty()),
             _ => false,
@@ -245,17 +307,27 @@ impl Cond {
 
 /// Transform from the args' `coords` CRS into the layer's native CRS.
 pub fn coords_to_native(layer_crs: &Crs, args: &Value) -> Result<Reproj, FmtError> {
-    let c = args.get("coords").and_then(Value::as_str).unwrap_or("wgs84");
+    let c = args
+        .get("coords")
+        .and_then(Value::as_str)
+        .unwrap_or("wgs84");
     if c.eq_ignore_ascii_case("native") || layer_crs.def.is_none() {
         return Ok(Reproj::identity());
     }
-    let from = if c.eq_ignore_ascii_case("wgs84") { Crs::wgs84("args") } else { Crs::parse(c, "args") };
+    let from = if c.eq_ignore_ascii_case("wgs84") {
+        Crs::wgs84("args")
+    } else {
+        Crs::parse(c, "args")
+    };
     let to = layer_crs.def.clone().unwrap_or_else(|| "EPSG:4326".into());
     Reproj::new(&from, &to)
 }
 
 fn point_arg(v: &Value, what: &str) -> Result<(f64, f64), FmtError> {
-    let a = v.as_array().filter(|a| a.len() >= 2).ok_or_else(|| FmtError::Args(format!("{what} must be [x, y]")))?;
+    let a = v
+        .as_array()
+        .filter(|a| a.len() >= 2)
+        .ok_or_else(|| FmtError::Args(format!("{what} must be [x, y]")))?;
     match (a[0].as_f64(), a[1].as_f64()) {
         (Some(x), Some(y)) => Ok((x, y)),
         _ => Err(FmtError::Args(format!("{what} must be numbers"))),
@@ -269,9 +341,14 @@ impl Filter {
         let bbox = match args.get("bbox") {
             None | Some(Value::Null) => None,
             Some(b) => {
-                let a: Vec<f64> = b.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+                let a: Vec<f64> = b
+                    .as_array()
+                    .map(|a| a.iter().filter_map(Value::as_f64).collect())
+                    .unwrap_or_default();
                 if a.len() != 4 {
-                    return Err(FmtError::Args("bbox must be [minx, miny, maxx, maxy]".into()));
+                    return Err(FmtError::Args(
+                        "bbox must be [minx, miny, maxx, maxy]".into(),
+                    ));
                 }
                 let r = Rect::new(Coord { x: a[0], y: a[1] }, Coord { x: a[2], y: a[3] });
                 // Densified polygon so the box stays right after reprojection.
@@ -282,11 +359,17 @@ impl Filter {
             None | Some(Value::Null) => None,
             Some(p) => {
                 let (x, y) = point_arg(p, "contains_point")?;
-                let (x, y) = rp.pt(x, y).ok_or_else(|| FmtError::Args("contains_point outside the layer CRS".into()))?;
+                let (x, y) = rp
+                    .pt(x, y)
+                    .ok_or_else(|| FmtError::Args("contains_point outside the layer CRS".into()))?;
                 Some(Point::new(x, y))
             }
         };
-        Ok(Self { conds, bbox, contains })
+        Ok(Self {
+            conds,
+            bbox,
+            contains,
+        })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -318,16 +401,28 @@ fn densify_rect(r: Rect<f64>) -> geo_types::Polygon<f64> {
     let mut pts = Vec::new();
     let (x0, y0, x1, y1) = (r.min().x, r.min().y, r.max().x, r.max().y);
     for i in 0..n {
-        pts.push(Coord { x: x0 + (x1 - x0) * i as f64 / n as f64, y: y0 });
+        pts.push(Coord {
+            x: x0 + (x1 - x0) * i as f64 / n as f64,
+            y: y0,
+        });
     }
     for i in 0..n {
-        pts.push(Coord { x: x1, y: y0 + (y1 - y0) * i as f64 / n as f64 });
+        pts.push(Coord {
+            x: x1,
+            y: y0 + (y1 - y0) * i as f64 / n as f64,
+        });
     }
     for i in 0..n {
-        pts.push(Coord { x: x1 - (x1 - x0) * i as f64 / n as f64, y: y1 });
+        pts.push(Coord {
+            x: x1 - (x1 - x0) * i as f64 / n as f64,
+            y: y1,
+        });
     }
     for i in 0..n {
-        pts.push(Coord { x: x0, y: y1 - (y1 - y0) * i as f64 / n as f64 });
+        pts.push(Coord {
+            x: x0,
+            y: y1 - (y1 - y0) * i as f64 / n as f64,
+        });
     }
     pts.push(pts[0]);
     geo_types::Polygon::new(pts.into(), vec![])

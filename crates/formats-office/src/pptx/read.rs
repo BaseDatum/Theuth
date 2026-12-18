@@ -69,10 +69,13 @@ fn local(name: &[u8]) -> &[u8] {
 }
 
 fn attr_of(e: &quick_xml::events::BytesStart<'_>, key: &[u8]) -> Option<String> {
-    e.attributes().flatten().find(|a| local(a.key.as_ref().as_bytes()) == key).map(|a| {
-        let raw = a.value.to_string();
-        pkg::xml_unescape(&raw)
-    })
+    e.attributes()
+        .flatten()
+        .find(|a| local(a.key.as_ref().as_bytes()) == key)
+        .map(|a| {
+            let raw = a.value.to_string();
+            pkg::xml_unescape(&raw)
+        })
 }
 
 fn parse_part(xml: &str) -> Result<Parsed, FmtError> {
@@ -90,7 +93,9 @@ fn parse_part(xml: &str) -> Result<Parsed, FmtError> {
     let mut cell: Option<String> = None;
     let mut depth = 0i64;
     loop {
-        let ev = r.read_event().map_err(|e| FmtError::Parse(format!("slide XML: {e}")))?;
+        let ev = r
+            .read_event()
+            .map_err(|e| FmtError::Parse(format!("slide XML: {e}")))?;
         let is_empty = matches!(ev, Event::Empty(_));
         match &ev {
             Event::Start(_) => depth += 1,
@@ -112,7 +117,9 @@ fn parse_part(xml: &str) -> Result<Parsed, FmtError> {
                     b"p" => para = Some((0, String::new())),
                     b"pPr" => {
                         if let Some(p) = para.as_mut() {
-                            p.0 = attr_of(&e, b"lvl").and_then(|v| v.parse().ok()).unwrap_or(0);
+                            p.0 = attr_of(&e, b"lvl")
+                                .and_then(|v| v.parse().ok())
+                                .unwrap_or(0);
                         }
                     }
                     b"t" => in_t = true,
@@ -129,19 +136,41 @@ fn parse_part(xml: &str) -> Result<Parsed, FmtError> {
                     }
                     b"tc" => cell = Some(String::new()),
                     b"pic" => out.images += 1,
-                    b"graphicData" if attr_of(&e, b"uri").is_some_and(|u| u.ends_with("/chart")) => {
+                    b"graphicData"
+                        if attr_of(&e, b"uri").is_some_and(|u| u.ends_with("/chart")) =>
+                    {
                         out.charts += 1;
                     }
                     _ => {}
                 }
                 // An empty element closes at once.
                 if is_empty {
-                    close(&name, &mut in_t, &mut para, &mut cell, &mut table, &mut sp_paras, &mut in_sp, &mut ph, &mut out);
+                    close(
+                        &name,
+                        &mut in_t,
+                        &mut para,
+                        &mut cell,
+                        &mut table,
+                        &mut sp_paras,
+                        &mut in_sp,
+                        &mut ph,
+                        &mut out,
+                    );
                 }
             }
             Event::End(e) => {
                 let name = local(e.name().as_ref().as_bytes()).to_vec();
-                close(&name, &mut in_t, &mut para, &mut cell, &mut table, &mut sp_paras, &mut in_sp, &mut ph, &mut out);
+                close(
+                    &name,
+                    &mut in_t,
+                    &mut para,
+                    &mut cell,
+                    &mut table,
+                    &mut sp_paras,
+                    &mut in_sp,
+                    &mut ph,
+                    &mut out,
+                );
             }
             Event::Text(t) if in_t => {
                 if let Some(p) = para.as_mut() {
@@ -165,14 +194,15 @@ fn parse_part(xml: &str) -> Result<Parsed, FmtError> {
                     }
                 }
             }
-            Event::Eof if depth != 0 => return Err(FmtError::Parse("slide XML: unclosed elements".into())),
+            Event::Eof if depth != 0 => {
+                return Err(FmtError::Parse("slide XML: unclosed elements".into()));
+            }
             Event::Eof => break,
             _ => {}
         }
     }
     Ok(out)
 }
-
 
 #[allow(clippy::too_many_arguments)]
 fn close(
@@ -217,7 +247,12 @@ fn close(
             let paras: Vec<(u32, String)> = std::mem::take(sp_paras);
             match ph.take().as_deref() {
                 Some("title") | Some("ctrTitle") => {
-                    let t = paras.iter().map(|p| p.1.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+                    let t = paras
+                        .iter()
+                        .map(|p| p.1.trim())
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ");
                     if out.title.is_none() && !t.is_empty() {
                         out.title = Some(t);
                     }
@@ -250,7 +285,10 @@ pub fn read_slides(pkg: &mut Pkg) -> Result<Vec<Slide>, FmtError> {
     for (i, (_, _, part)) in list.into_iter().enumerate() {
         let xml = pkg.read_str(&part)?;
         let p = parse_part(&xml)?;
-        let layout = pkg.rel_target(&part, pkg::REL_LAYOUT).and_then(|l| pkg.try_str(&l)).and_then(|x| layout_name(&x));
+        let layout = pkg
+            .rel_target(&part, pkg::REL_LAYOUT)
+            .and_then(|l| pkg.try_str(&l))
+            .and_then(|x| layout_name(&x));
         let notes = match pkg.rel_target(&part, pkg::REL_NOTES) {
             Some(n) if pkg.has(&n) => {
                 let nx = pkg.read_str(&n)?;
@@ -277,13 +315,22 @@ pub fn read_slides(pkg: &mut Pkg) -> Result<Vec<Slide>, FmtError> {
 
 /// `<p:cSld name="…">` of a layout.
 pub fn layout_name(xml: &str) -> Option<String> {
-    pkg::elements(xml, "cSld").first().and_then(|t| pkg::attr(t, "name")).map(pkg::xml_unescape)
+    pkg::elements(xml, "cSld")
+        .first()
+        .and_then(|t| pkg::attr(t, "name"))
+        .map(pkg::xml_unescape)
 }
 
 /// Document properties from docProps/core.xml.
 pub fn properties(pkg: &mut Pkg) -> Value {
-    let Some(core) = pkg.try_str("docProps/core.xml") else { return json!({}) };
-    let get = |tag: &str| pkg::section(&core, tag).map(pkg::xml_unescape).filter(|s| !s.is_empty());
+    let Some(core) = pkg.try_str("docProps/core.xml") else {
+        return json!({});
+    };
+    let get = |tag: &str| {
+        pkg::section(&core, tag)
+            .map(pkg::xml_unescape)
+            .filter(|s| !s.is_empty())
+    };
     json!({"title": get("title"), "author": get("creator"), "subject": get("subject")})
 }
 
@@ -291,7 +338,10 @@ pub fn properties(pkg: &mut Pkg) -> Value {
 pub fn slide_size(pkg: &mut Pkg) -> Option<(u64, u64)> {
     let pres = pkg.try_str("ppt/presentation.xml")?;
     let t = pkg::elements(&pres, "sldSz").into_iter().next()?;
-    Some((pkg::attr(t, "cx")?.parse().ok()?, pkg::attr(t, "cy")?.parse().ok()?))
+    Some((
+        pkg::attr(t, "cx")?.parse().ok()?,
+        pkg::attr(t, "cy")?.parse().ok()?,
+    ))
 }
 
 /// Markdown: `# deck title`, then one `## title` section per slide.
@@ -301,17 +351,27 @@ pub fn to_markdown(slides: &[Slide], deck_title: Option<&str>) -> String {
         md.push_str(&format!("# {t}\n\n"));
     }
     for s in slides {
-        let title = s.title.clone().unwrap_or_else(|| format!("Slide {}", s.index));
+        let title = s
+            .title
+            .clone()
+            .unwrap_or_else(|| format!("Slide {}", s.index));
         md.push_str(&format!("## {}\n\n", title.replace('\n', " ")));
         for (lvl, p) in &s.paragraphs {
-            md.push_str(&format!("{}- {}\n", "  ".repeat(*lvl as usize), p.replace('\n', " ")));
+            md.push_str(&format!(
+                "{}- {}\n",
+                "  ".repeat(*lvl as usize),
+                p.replace('\n', " ")
+            ));
         }
         if !s.paragraphs.is_empty() {
             md.push('\n');
         }
         for t in &s.tables {
             for (ri, row) in t.iter().enumerate() {
-                let cells: Vec<String> = row.iter().map(|c| c.replace('|', "\\|").replace('\n', " ")).collect();
+                let cells: Vec<String> = row
+                    .iter()
+                    .map(|c| c.replace('|', "\\|").replace('\n', " "))
+                    .collect();
                 md.push_str(&format!("| {} |\n", cells.join(" | ")));
                 if ri == 0 {
                     md.push_str(&format!("|{}\n", " --- |".repeat(row.len().max(1))));

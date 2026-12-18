@@ -119,7 +119,8 @@ impl Drop for EnhancedUiGuard {
 fn ax_copy_attr(el: &AXUIElement, name: &str) -> Option<CFRetained<CFType>> {
     let mut out: *const CFType = ptr::null();
     // SAFETY: `el` is live and `out` is a valid out-pointer.
-    let err = unsafe { el.copy_attribute_value(&CFString::from_str(name), NonNull::from(&mut out)) };
+    let err =
+        unsafe { el.copy_attribute_value(&CFString::from_str(name), NonNull::from(&mut out)) };
     if err != AXError::Success {
         return None;
     }
@@ -130,8 +131,9 @@ fn ax_copy_attr(el: &AXUIElement, name: &str) -> Option<CFRetained<CFType>> {
 fn ax_is_settable(el: &AXUIElement, name: &str) -> bool {
     let mut settable: u8 = 0;
     // SAFETY: `el` is live and `settable` is a valid `Boolean` out-pointer.
-    let err =
-        unsafe { el.is_attribute_settable(&CFString::from_str(name), NonNull::from(&mut settable)) };
+    let err = unsafe {
+        el.is_attribute_settable(&CFString::from_str(name), NonNull::from(&mut settable))
+    };
     err == AXError::Success && settable != 0
 }
 
@@ -154,12 +156,7 @@ fn ax_get_size(el: &AXUIElement, name: &str) -> Option<CGSize> {
     let ax_val = val.downcast_ref::<AXValue>()?;
     let mut sz = CGSize::new(0.0, 0.0);
     // SAFETY: `AXValueType::CGSize` writes a `CGSize` into `sz`.
-    let ok = unsafe {
-        ax_val.value(
-            AXValueType::CGSize,
-            NonNull::from(&mut sz).cast::<c_void>(),
-        )
-    };
+    let ok = unsafe { ax_val.value(AXValueType::CGSize, NonNull::from(&mut sz).cast::<c_void>()) };
     ok.then_some(sz)
 }
 
@@ -273,7 +270,10 @@ pub fn find_ax_window(
 /// Read current logical bounds of an AX window, falling back to CGWindowList bounds.
 pub fn read_window_bounds(pid: u32, wid: CGWindowID) -> Option<WindowBounds> {
     if let Ok((_app, win)) = find_ax_window(pid, wid)
-        && let (Some(pt), Some(sz)) = (ax_get_point(&win, "AXPosition"), ax_get_size(&win, "AXSize"))
+        && let (Some(pt), Some(sz)) = (
+            ax_get_point(&win, "AXPosition"),
+            ax_get_size(&win, "AXSize"),
+        )
         && sz.width > 0.0
         && sz.height > 0.0
     {
@@ -305,7 +305,8 @@ pub fn move_and_resize_window(
     let req_w = target_w.max(MIN_WINDOW_WIDTH).round();
     let req_h = target_h.max(MIN_WINDOW_HEIGHT).round();
 
-    let (clamped_x, clamped_y) = clamp_titlebar_position(target_x, target_y, req_w, req_h, display_bounds);
+    let (clamped_x, clamped_y) =
+        clamp_titlebar_position(target_x, target_y, req_w, req_h, display_bounds);
 
     let can_size = ax_is_settable(&win, "AXSize");
     let can_pos = ax_is_settable(&win, "AXPosition");
@@ -363,7 +364,15 @@ pub fn resize_window_in_place(
         width: target_w,
         height: target_h,
     });
-    move_and_resize_window(pid, wid, current.x, current.y, target_w, target_h, display_bounds)
+    move_and_resize_window(
+        pid,
+        wid,
+        current.x,
+        current.y,
+        target_w,
+        target_h,
+        display_bounds,
+    )
 }
 
 /// Clamp `(x, y)` so the window's title bar stays reachable inside `display_bounds`.
@@ -418,7 +427,9 @@ pub fn raise_window(pid: u32, wid: CGWindowID) -> Result<(), HostError> {
     if err == AXError::Success {
         Ok(())
     } else {
-        Err(HostError::Other(format!("AXRaise failed for w-{wid}: {err:?}")))
+        Err(HostError::Other(format!(
+            "AXRaise failed for w-{wid}: {err:?}"
+        )))
     }
 }
 
@@ -533,12 +544,10 @@ fn parse_cg_window_dict(dict: &CFDictionary, front_pid: Option<u32>) -> Option<W
         .filter(|s| !s.is_empty())
         .unwrap_or(owner_name);
 
-    let (display_id, scale) = bounds
-        .map(display_for_bounds)
-        .unwrap_or_else(|| {
-            let main = CGMainDisplayID();
-            (main, display_backing_scale(main))
-        });
+    let (display_id, scale) = bounds.map(display_for_bounds).unwrap_or_else(|| {
+        let main = CGMainDisplayID();
+        (main, display_backing_scale(main))
+    });
 
     Some(WindowInfo {
         window_id: WindowId::MacOs(wid),

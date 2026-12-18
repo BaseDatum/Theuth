@@ -154,10 +154,7 @@ pub fn derive_project_key(name: &str, used: &std::collections::HashSet<String>) 
         }
     }
 
-    let base = candidates
-        .first()
-        .map(|s| s.as_str())
-        .unwrap_or("P");
+    let base = candidates.first().map(|s| s.as_str()).unwrap_or("P");
     for n in 2u32..=99_999 {
         let suffix = n.to_string();
         let max_base = 6usize.saturating_sub(suffix.len()).max(1);

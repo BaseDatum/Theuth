@@ -14,7 +14,9 @@ use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output};
 use serde_json::{Value, json};
 
 use geom::{CURVE_TYPES, Scene, SceneOpts, V3, child_ptrs, color_rgb, roots};
-use parse::{Entity, Iges, fmt_real, hollerith, tok_int, tok_real, tok_str, type_name, unit_flag, unit_info};
+use parse::{
+    Entity, Iges, fmt_real, hollerith, tok_int, tok_real, tok_str, type_name, unit_flag, unit_info,
+};
 
 /// Register the IGES format.
 pub fn register(reg: &mut formats::Registry) {
@@ -27,7 +29,14 @@ static INFO: FormatInfo = FormatInfo {
     family: "mech",
     extensions: &["igs", "iges"],
     used_for: "Neutral CAD exchange: NURBS curves/surfaces, trimmed surfaces, B-rep solids, wireframes, drawings",
-    ops: &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff, Op::Edit],
+    ops: &[
+        Op::Inspect,
+        Op::Query,
+        Op::Render,
+        Op::Convert,
+        Op::Diff,
+        Op::Edit,
+    ],
     convert_to: &["glb", "stl", "obj", "json", "csv", "svg"],
 };
 
@@ -42,11 +51,17 @@ fn load(path: &Path) -> Result<Iges, FmtError> {
 }
 
 fn file_name(path: &Path) -> String {
-    path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string()
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string()
 }
 
 fn stem(path: &Path) -> String {
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or("iges").to_string()
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("iges")
+        .to_string()
 }
 
 fn version_name(flag: i64) -> &'static str {
@@ -86,7 +101,9 @@ fn color_number(v: &Value) -> Result<i64, FmtError> {
     if let Some(n) = v.as_i64() {
         return Ok(n);
     }
-    let s = v.as_str().ok_or_else(|| FmtError::Args("color must be a number or a name".into()))?;
+    let s = v
+        .as_str()
+        .ok_or_else(|| FmtError::Args("color must be a number or a name".into()))?;
     Ok(match s.trim().to_ascii_lowercase().as_str() {
         "none" | "default" => 0,
         "black" => 1,
@@ -97,12 +114,17 @@ fn color_number(v: &Value) -> Result<i64, FmtError> {
         "magenta" => 6,
         "cyan" => 7,
         "white" => 8,
-        o => return Err(FmtError::Args(format!("unknown colour {o:?}: use 0-8, a negative 314 DE pointer, or black/red/green/blue/yellow/magenta/cyan/white"))),
+        o => {
+            return Err(FmtError::Args(format!(
+                "unknown colour {o:?}: use 0-8, a negative 314 DE pointer, or black/red/green/blue/yellow/magenta/cyan/white"
+            )));
+        }
     })
 }
 
 fn rgb_hex(c: Option<[u8; 3]>) -> Value {
-    c.map(|[r, g, b]| json!(format!("#{r:02x}{g:02x}{b:02x}"))).unwrap_or(Value::Null)
+    c.map(|[r, g, b]| json!(format!("#{r:02x}{g:02x}{b:02x}")))
+        .unwrap_or(Value::Null)
 }
 
 fn status_json(e: &Entity) -> Value {
@@ -171,8 +193,15 @@ fn global_json(g: &Iges) -> Value {
 
 /// Strings of a 212 General Note.
 fn note_texts(e: &Entity) -> Vec<String> {
-    let n = e.params.first().and_then(|t| tok_int(t)).unwrap_or(0).max(0) as usize;
-    (0..n.min(64)).filter_map(|k| e.params.get(12 + 12 * k).map(|t| tok_str(t))).collect()
+    let n = e
+        .params
+        .first()
+        .and_then(|t| tok_int(t))
+        .unwrap_or(0)
+        .max(0) as usize;
+    (0..n.min(64))
+        .filter_map(|k| e.params.get(12 + 12 * k).map(|t| tok_str(t)))
+        .collect()
 }
 
 // ---------------------------------------------------------------- query filter
@@ -189,7 +218,10 @@ struct Filter {
     roots_only: bool,
 }
 
-fn int_set<T: TryFrom<i64> + std::hash::Hash + Eq>(v: &Value, key: &str) -> Result<Option<HashSet<T>>, FmtError> {
+fn int_set<T: TryFrom<i64> + std::hash::Hash + Eq>(
+    v: &Value,
+    key: &str,
+) -> Result<Option<HashSet<T>>, FmtError> {
     let Some(x) = v.get(key) else { return Ok(None) };
     if x.is_null() {
         return Ok(None);
@@ -223,8 +255,12 @@ impl Filter {
         }
         let de_range = match v.get("de_range") {
             Some(Value::Array(a)) if a.len() == 2 => {
-                let lo = a[0].as_u64().ok_or_else(|| FmtError::Args("de_range: two integers".into()))?;
-                let hi = a[1].as_u64().ok_or_else(|| FmtError::Args("de_range: two integers".into()))?;
+                let lo = a[0]
+                    .as_u64()
+                    .ok_or_else(|| FmtError::Args("de_range: two integers".into()))?;
+                let hi = a[1]
+                    .as_u64()
+                    .ok_or_else(|| FmtError::Args("de_range: two integers".into()))?;
                 Some((lo as u32, hi as u32))
             }
             Some(Value::Null) | None => None,
@@ -237,8 +273,14 @@ impl Filter {
             colors,
             des: int_set(v, "des")?,
             de_range,
-            label: v.get("label").and_then(Value::as_str).map(|s| s.to_ascii_uppercase()),
-            roots_only: v.get("roots_only").and_then(Value::as_bool).unwrap_or(false),
+            label: v
+                .get("label")
+                .and_then(Value::as_str)
+                .map(|s| s.to_ascii_uppercase()),
+            roots_only: v
+                .get("roots_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         })
     }
 
@@ -260,7 +302,10 @@ impl Filter {
             && self.colors.as_ref().is_none_or(|s| s.contains(&e.color))
             && self.des.as_ref().is_none_or(|s| s.contains(&e.de))
             && self.de_range.is_none_or(|(a, b)| e.de >= a && e.de <= b)
-            && self.label.as_ref().is_none_or(|l| e.label.to_ascii_uppercase().contains(l.as_str()))
+            && self
+                .label
+                .as_ref()
+                .is_none_or(|l| e.label.to_ascii_uppercase().contains(l.as_str()))
             && (!self.roots_only || root.contains(&e.de))
     }
 }
@@ -279,9 +324,17 @@ fn filter_schema() -> Value {
 }
 
 fn opts_view(a: &Value) -> Result<(String, u32), FmtError> {
-    let view = a.get("view").and_then(Value::as_str).unwrap_or("iso").to_string();
+    let view = a
+        .get("view")
+        .and_then(Value::as_str)
+        .unwrap_or("iso")
+        .to_string();
     view::camera(&view)?;
-    let width = a.get("width").and_then(Value::as_u64).unwrap_or(u64::from(DEFAULT_WIDTH)).clamp(200, 8000) as u32;
+    let width = a
+        .get("width")
+        .and_then(Value::as_u64)
+        .unwrap_or(u64::from(DEFAULT_WIDTH))
+        .clamp(200, 8000) as u32;
     Ok((view, width))
 }
 
@@ -328,11 +381,26 @@ fn render_scene(
 }
 
 fn full_scene(g: &Iges, ctx: &Ctx, only: Option<HashSet<u32>>) -> Result<Scene, FmtError> {
-    Scene::build(g, ctx, &SceneOpts { surfaces: true, curves: true, cheap: false, only })
+    Scene::build(
+        g,
+        ctx,
+        &SceneOpts {
+            surfaces: true,
+            curves: true,
+            cheap: false,
+            only,
+        },
+    )
 }
 
 fn problems_json(sc: &Scene) -> Value {
-    json!(sc.problems.iter().take(20).map(|(de, w)| json!({"de": de, "issue": w})).collect::<Vec<_>>())
+    json!(
+        sc.problems
+            .iter()
+            .take(20)
+            .map(|(de, w)| json!({"de": de, "issue": w}))
+            .collect::<Vec<_>>()
+    )
 }
 
 fn scene_stats(sc: &Scene) -> Value {
@@ -355,7 +423,13 @@ fn only_from(g: &Iges, a: &Value) -> Result<Option<HashSet<u32>>, FmtError> {
         return Ok(None);
     }
     let rs: HashSet<u32> = roots(g).iter().map(|e| e.de).collect();
-    Ok(Some(g.entities.iter().filter(|e| f.matches(e, &rs)).map(|e| e.de).collect()))
+    Ok(Some(
+        g.entities
+            .iter()
+            .filter(|e| f.matches(e, &rs))
+            .map(|e| e.de)
+            .collect(),
+    ))
 }
 
 /// Content signature of an entity for DE-independent matching.
@@ -363,7 +437,12 @@ fn signature(e: &Entity) -> String {
     let mut s = format!("{}/{}:", e.etype, e.form);
     for t in &e.params {
         if let Some(v) = tok_real(t).filter(|_| !t.contains(['H', 'h'])) {
-            let r = if v == 0.0 { 0.0 } else { let m = 10f64.powi(6 - v.abs().log10().ceil() as i32); (v * m).round() / m };
+            let r = if v == 0.0 {
+                0.0
+            } else {
+                let m = 10f64.powi(6 - v.abs().log10().ceil() as i32);
+                (v * m).round() / m
+            };
             s.push_str(&format!("{r},"));
         } else {
             s.push_str(t);
@@ -392,7 +471,9 @@ fn scale_entity(e: &mut Entity, f: f64) -> bool {
     let n = e.params.len();
     let mut idx: Vec<usize> = Vec::new();
     let mut sq: Vec<usize> = Vec::new();
-    let geti = |e: &Entity, i: usize| e.params.get(i).and_then(|t| tok_int(t)).unwrap_or(0).max(0) as usize;
+    let geti = |e: &Entity, i: usize| {
+        e.params.get(i).and_then(|t| tok_int(t)).unwrap_or(0).max(0) as usize
+    };
     match e.etype {
         100 => idx.extend(0..7),
         104 => {
@@ -440,8 +521,8 @@ fn scale_entity(e: &mut Entity, f: f64) -> bool {
         }
         408 => idx.extend(1..4),
         502 => idx.extend(1..1 + 3 * geti(e, 0)),
-        0 | 102 | 118 | 120 | 123 | 141 | 142 | 143 | 144 | 186 | 302 | 304 | 306 | 308 | 310 | 312 | 314 | 316 | 322
-        | 402 | 406 | 410 | 504 | 508 | 510 | 514 => {}
+        0 | 102 | 118 | 120 | 123 | 141 | 142 | 143 | 144 | 186 | 302 | 304 | 306 | 308 | 310
+        | 312 | 314 | 316 | 322 | 402 | 406 | 410 | 504 | 508 | 510 | 514 => {}
         _ => return false,
     }
     let mut apply = |i: usize, k: f64| {
@@ -468,8 +549,16 @@ impl Format for IgesFormat {
     fn sniff(&self, _path: &Path, head: &[u8]) -> u8 {
         let first = head.split(|&b| b == b'\n').next().unwrap_or(&[]);
         let first = first.strip_suffix(b"\r").unwrap_or(first);
-        if first.len() >= 80 && first[72] == b'S' && first[73..80].iter().all(|b| b.is_ascii_digit() || *b == b' ') {
-            let has_g = head.split(|&b| b == b'\n').take(200).any(|l| l.len() >= 73 && l[72] == b'G');
+        if first.len() >= 80
+            && first[72] == b'S'
+            && first[73..80]
+                .iter()
+                .all(|b| b.is_ascii_digit() || *b == b' ')
+        {
+            let has_g = head
+                .split(|&b| b == b'\n')
+                .take(200)
+                .any(|l| l.len() >= 73 && l[72] == b'G');
             return if has_g { 95 } else { 70 };
         }
         if first.len() >= 73 && first[72] == b'S' {
@@ -574,7 +663,12 @@ impl Format for IgesFormat {
             .map(|(t, (n, forms))| {
                 let mut v = json!({"type": t, "name": type_name(*t), "count": n});
                 if forms.len() > 1 || forms.keys().any(|f| *f != 0) {
-                    v["forms"] = json!(forms.iter().map(|(f, c)| (f.to_string(), json!(c))).collect::<serde_json::Map<_, _>>());
+                    v["forms"] = json!(
+                        forms
+                            .iter()
+                            .map(|(f, c)| (f.to_string(), json!(c)))
+                            .collect::<serde_json::Map<_, _>>()
+                    );
                 }
                 v
             })
@@ -613,7 +707,11 @@ impl Format for IgesFormat {
         let rootset = roots(&g);
         // Subfigures.
         let mut instances: HashMap<i64, Vec<u32>> = HashMap::new();
-        for e in g.entities.iter().filter(|e| matches!(e.etype, 408 | 412 | 414)) {
+        for e in g
+            .entities
+            .iter()
+            .filter(|e| matches!(e.etype, 408 | 412 | 414))
+        {
             if let Some(p) = e.params.first().and_then(|t| tok_int(t)) {
                 instances.entry(p).or_default().push(e.de);
             }
@@ -671,7 +769,16 @@ impl Format for IgesFormat {
             .map(|e| json!({"de": e.de, "text": note_texts(e)}))
             .collect();
         let bounds = if a.get("bounds").and_then(Value::as_bool).unwrap_or(true) {
-            let sc = Scene::build(&g, ctx, &SceneOpts { surfaces: true, curves: true, cheap: true, only: None })?;
+            let sc = Scene::build(
+                &g,
+                ctx,
+                &SceneOpts {
+                    surfaces: true,
+                    curves: true,
+                    cheap: true,
+                    only: None,
+                },
+            )?;
             sc.bounds().map(|(lo, hi)| {
                 let mut b = round_bounds(lo, hi);
                 b["source"] = json!("curves, points, surface control nets and B-rep vertices (control nets can overshoot slightly)");
@@ -703,13 +810,20 @@ impl Format for IgesFormat {
             "subfigures": subs,
             "notes": notes,
         });
-        Ok(OpResult { summary, outputs: vec![], truncated })
+        Ok(OpResult {
+            summary,
+            outputs: vec![],
+            truncated,
+        })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, a: &Value) -> Result<OpResult, FmtError> {
         let g = load(path)?;
         let f = Filter::from_args(a)?;
-        let include = a.get("include_params").and_then(Value::as_bool).unwrap_or(false);
+        let include = a
+            .get("include_params")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let max_params = a.get("max_params").and_then(Value::as_u64).unwrap_or(64) as usize;
         let rs: HashSet<u32> = roots(&g).iter().map(|e| e.de).collect();
         let mut parents: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -741,11 +855,24 @@ impl Format for IgesFormat {
         let truncated = matched.len() > rows.len();
         let mut outputs = Vec::new();
         if matched.len() > 50 || a.get("csv").and_then(Value::as_bool) == Some(true) {
-            let headers: Vec<String> =
-                ["de", "type", "name", "form", "level", "color", "transform", "label", "subscript", "status", "top_level", "param_count", "params"]
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect();
+            let headers: Vec<String> = [
+                "de",
+                "type",
+                "name",
+                "form",
+                "level",
+                "color",
+                "transform",
+                "label",
+                "subscript",
+                "status",
+                "top_level",
+                "param_count",
+                "params",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
             let body: Vec<Vec<String>> = matched
                 .iter()
                 .map(|e| {
@@ -762,7 +889,16 @@ impl Format for IgesFormat {
                         e.status.iter().map(|d| format!("{d:02}")).collect(),
                         rs.contains(&e.de).to_string(),
                         e.params.len().to_string(),
-                        if include { e.params.iter().take(max_params).cloned().collect::<Vec<_>>().join(" ") } else { String::new() },
+                        if include {
+                            e.params
+                                .iter()
+                                .take(max_params)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        } else {
+                            String::new()
+                        },
                     ]
                 })
                 .collect();
@@ -770,14 +906,21 @@ impl Format for IgesFormat {
             formats::table::write_csv(&headers, &body, &p)?;
             outputs.push(Output::file(p));
         }
-        Ok(OpResult { summary: json!({"matched": matched.len(), "returned": rows.len(), "rows": rows}), outputs, truncated })
+        Ok(OpResult {
+            summary: json!({"matched": matched.len(), "returned": rows.len(), "rows": rows}),
+            outputs,
+            truncated,
+        })
     }
 
     fn render(&self, ctx: &Ctx, path: &Path, a: &Value) -> Result<OpResult, FmtError> {
         let g = load(path)?;
         let (view, width) = opts_view(a)?;
         let views: Vec<String> = match a.get("views").and_then(Value::as_array) {
-            Some(v) if !v.is_empty() => v.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+            Some(v) if !v.is_empty() => v
+                .iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect(),
             _ => vec![view],
         };
         for v in &views {
@@ -785,14 +928,20 @@ impl Format for IgesFormat {
         }
         let mode = a.get("mode").and_then(Value::as_str).unwrap_or("auto");
         if !matches!(mode, "auto" | "shaded" | "wireframe") {
-            return Err(FmtError::Args(format!("mode {mode:?}: auto, shaded or wireframe")));
+            return Err(FmtError::Args(format!(
+                "mode {mode:?}: auto, shaded or wireframe"
+            )));
         }
         let only = only_from(&g, a)?;
         let sc = full_scene(&g, ctx, only)?;
         if sc.surfaces.is_empty() && sc.curves.is_empty() && sc.points.is_empty() {
             return Err(FmtError::Unsupported(format!(
                 "nothing drawable: no surfaces, curves or points among the selected top-level entities (not drawn: {})",
-                sc.skipped.iter().map(|(t, n)| format!("{n}×{t} {}", type_name(*t))).collect::<Vec<_>>().join(", ")
+                sc.skipped
+                    .iter()
+                    .map(|(t, n)| format!("{n}×{t} {}", type_name(*t)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )));
         }
         if mode == "shaded" && sc.surfaces.is_empty() {
@@ -823,7 +972,11 @@ impl Format for IgesFormat {
             "bounds": sc.bounds().map(|(lo, hi)| round_bounds(lo, hi)),
             "drawn": scene_stats(&sc),
         });
-        Ok(OpResult { summary, outputs, truncated: false })
+        Ok(OpResult {
+            summary,
+            outputs,
+            truncated: false,
+        })
     }
 
     fn convert(&self, ctx: &Ctx, path: &Path, to: &str, a: &Value) -> Result<OpResult, FmtError> {
@@ -833,7 +986,9 @@ impl Format for IgesFormat {
         match to.as_str() {
             "glb" | "stl" | "obj" => {
                 let sc = full_scene(&g, ctx, None)?;
-                if sc.surfaces.is_empty() && (to != "obj" || (sc.curves.is_empty() && sc.points.is_empty())) {
+                if sc.surfaces.is_empty()
+                    && (to != "obj" || (sc.curves.is_empty() && sc.points.is_empty()))
+                {
                     return Err(FmtError::Unsupported(format!(
                         "{to} needs surfaces and this file has no tessellatable surfaces (types 128/143/144/186/118/120/122); use obj (keeps curves as polylines) or svg"
                     )));
@@ -856,7 +1011,10 @@ impl Format for IgesFormat {
                 })
             }
             "json" => {
-                let include = a.get("include_params").and_then(Value::as_bool).unwrap_or(true);
+                let include = a
+                    .get("include_params")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
                 let ents: Vec<Value> = g
                     .entities
                     .iter()
@@ -873,16 +1031,38 @@ impl Format for IgesFormat {
                     .collect();
                 let doc = json!({"start": g.start, "global": global_json(&g), "entities": ents});
                 let out = ctx.out_path(&name, "json");
-                std::fs::write(&out, serde_json::to_vec(&doc).map_err(|e| FmtError::Other(e.to_string()))?)?;
-                Ok(OpResult { summary: json!({"to": "json", "path": out, "entities": g.entities.len()}), outputs: vec![Output::file(out)], truncated: false })
+                std::fs::write(
+                    &out,
+                    serde_json::to_vec(&doc).map_err(|e| FmtError::Other(e.to_string()))?,
+                )?;
+                Ok(OpResult {
+                    summary: json!({"to": "json", "path": out, "entities": g.entities.len()}),
+                    outputs: vec![Output::file(out)],
+                    truncated: false,
+                })
             }
             "csv" => {
                 let rs: HashSet<u32> = roots(&g).iter().map(|e| e.de).collect();
-                let headers: Vec<String> =
-                    ["de", "type", "name", "form", "level", "color", "color_name", "transform", "label", "subscript", "status", "top_level", "line_font", "line_weight", "param_count"]
-                        .iter()
-                        .map(|s| s.to_string())
-                        .collect();
+                let headers: Vec<String> = [
+                    "de",
+                    "type",
+                    "name",
+                    "form",
+                    "level",
+                    "color",
+                    "color_name",
+                    "transform",
+                    "label",
+                    "subscript",
+                    "status",
+                    "top_level",
+                    "line_font",
+                    "line_weight",
+                    "param_count",
+                ]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
                 let rows: Vec<Vec<String>> = g
                     .entities
                     .iter()
@@ -908,17 +1088,29 @@ impl Format for IgesFormat {
                     .collect();
                 let out = ctx.out_path(&name, "csv");
                 formats::table::write_csv(&headers, &rows, &out)?;
-                Ok(OpResult { summary: json!({"to": "csv", "path": out, "rows": rows.len(), "columns": headers}), outputs: vec![Output::file(out)], truncated: false })
+                Ok(OpResult {
+                    summary: json!({"to": "csv", "path": out, "rows": rows.len(), "columns": headers}),
+                    outputs: vec![Output::file(out)],
+                    truncated: false,
+                })
             }
             "svg" => {
                 let (view, width) = opts_view(a)?;
                 let sc = full_scene(&g, ctx, None)?;
-                let svg = view::wire_svg(&sc, &view, width, None, &title(&g, path, &sc, &view), true)?;
+                let svg =
+                    view::wire_svg(&sc, &view, width, None, &title(&g, path, &sc, &view), true)?;
                 let out = ctx.out_path(&format!("{name}-{view}"), "svg");
                 std::fs::write(&out, svg)?;
-                Ok(OpResult { summary: json!({"to": "svg", "path": out, "view": view, "drawn": scene_stats(&sc)}), outputs: vec![Output::file(out)], truncated: false })
+                Ok(OpResult {
+                    summary: json!({"to": "svg", "path": out, "view": view, "drawn": scene_stats(&sc)}),
+                    outputs: vec![Output::file(out)],
+                    truncated: false,
+                })
             }
-            o => Err(FmtError::Unsupported(format!("convert to {o:?}: supported targets are {}", INFO.convert_to.join(", ")))),
+            o => Err(FmtError::Unsupported(format!(
+                "convert to {o:?}: supported targets are {}",
+                INFO.convert_to.join(", ")
+            ))),
         }
     }
 
@@ -933,7 +1125,8 @@ impl Format for IgesFormat {
                 continue; // exchange date changes on every export
             }
             let (x, y) = (ga.gfield(n), gb.gfield(n));
-            let same = x == y || matches!((tok_real(x), tok_real(y)), (Some(p), Some(q)) if (p - q).abs() <= 1e-12 * (1.0 + p.abs()));
+            let same = x == y
+                || matches!((tok_real(x), tok_real(y)), (Some(p), Some(q)) if (p - q).abs() <= 1e-12 * (1.0 + p.abs()));
             if !same && tok_str(x) != tok_str(y) {
                 global.push(json!({"field": n, "name": parse::GLOBAL_FIELDS[n - 1], "before": tok_str(x), "after": tok_str(y)}));
             }
@@ -948,8 +1141,16 @@ impl Format for IgesFormat {
             *cb.entry(e.etype).or_insert(0) += 1;
         }
         let mut counts = Vec::new();
-        for t in ca.keys().chain(cb.keys()).copied().collect::<std::collections::BTreeSet<_>>() {
-            let (x, y) = (ca.get(&t).copied().unwrap_or(0), cb.get(&t).copied().unwrap_or(0));
+        for t in ca
+            .keys()
+            .chain(cb.keys())
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+        {
+            let (x, y) = (
+                ca.get(&t).copied().unwrap_or(0),
+                cb.get(&t).copied().unwrap_or(0),
+            );
             if x != y {
                 counts.push(json!({"type": t, "name": type_name(t), "before": x, "after": y, "delta": y - x}));
             }
@@ -964,7 +1165,8 @@ impl Format for IgesFormat {
                 None => {
                     n_removed += 1;
                     if removed.len() < max_list {
-                        removed.push(json!({"de": e.de, "type": e.etype, "name": type_name(e.etype)}));
+                        removed
+                            .push(json!({"de": e.de, "type": e.etype, "name": type_name(e.etype)}));
                     }
                 }
                 Some(f) => {
@@ -972,7 +1174,12 @@ impl Format for IgesFormat {
                     if e.etype != f.etype {
                         what.push(json!({"field": "type", "before": e.etype, "after": f.etype}));
                     }
-                    for (k, x, y) in [("form", e.form, f.form), ("level", e.level, f.level), ("color", e.color, f.color), ("transform", e.transform, f.transform)] {
+                    for (k, x, y) in [
+                        ("form", e.form, f.form),
+                        ("level", e.level, f.level),
+                        ("color", e.color, f.color),
+                        ("transform", e.transform, f.transform),
+                    ] {
                         if x != y {
                             what.push(json!({"field": k, "before": x, "after": y}));
                         }
@@ -981,10 +1188,16 @@ impl Format for IgesFormat {
                         what.push(json!({"field": "label", "before": e.label, "after": f.label}));
                     }
                     if e.status != f.status {
-                        what.push(json!({"field": "status", "before": e.status, "after": f.status}));
+                        what.push(
+                            json!({"field": "status", "before": e.status, "after": f.status}),
+                        );
                     }
                     if e.etype == f.etype && !params_equal(e, f) {
-                        let first = e.params.iter().zip(&f.params).position(|(x, y)| x != y && tok_real(x) != tok_real(y));
+                        let first = e
+                            .params
+                            .iter()
+                            .zip(&f.params)
+                            .position(|(x, y)| x != y && tok_real(x) != tok_real(y));
                         what.push(json!({"field": "params", "before_count": e.params.len(), "after_count": f.params.len(), "first_differing_index": first}));
                     }
                     if !what.is_empty() {
@@ -1004,7 +1217,8 @@ impl Format for IgesFormat {
                 }
             }
         }
-        truncated |= n_added > added.len() || n_removed > removed.len() || n_changed > changed.len();
+        truncated |=
+            n_added > added.len() || n_removed > removed.len() || n_changed > changed.len();
         // By content.
         let mut sig: HashMap<String, i64> = HashMap::new();
         for e in &ga.entities {
@@ -1026,21 +1240,48 @@ impl Format for IgesFormat {
             let sa = full_scene(&ga, ctx, None)?;
             let sb = full_scene(&gb, ctx, None)?;
             let frame = match (sa.bounds(), sb.bounds()) {
-                (Some((l1, h1)), Some((l2, h2))) => {
-                    Some(([l1[0].min(l2[0]), l1[1].min(l2[1]), l1[2].min(l2[2])], [h1[0].max(h2[0]), h1[1].max(h2[1]), h1[2].max(h2[2])]))
-                }
+                (Some((l1, h1)), Some((l2, h2))) => Some((
+                    [l1[0].min(l2[0]), l1[1].min(l2[1]), l1[2].min(l2[2])],
+                    [h1[0].max(h2[0]), h1[1].max(h2[1]), h1[2].max(h2[2])],
+                )),
                 (x, y) => x.or(y),
             };
             if frame.is_some() {
-                let mode = if !sa.surfaces.is_empty() && !sb.surfaces.is_empty() { "auto" } else { "wireframe" };
-                let (p1, k, _) = render_scene(ctx, &sa, &format!("{}-before", stem(pa)), &view, width, mode, frame, &format!("BEFORE {}", title(&ga, pa, &sa, &view)))?;
-                let (p2, _, _) = render_scene(ctx, &sb, &format!("{}-after", stem(pb)), &view, width, mode, frame, &format!("AFTER {}", title(&gb, pb, &sb, &view)))?;
+                let mode = if !sa.surfaces.is_empty() && !sb.surfaces.is_empty() {
+                    "auto"
+                } else {
+                    "wireframe"
+                };
+                let (p1, k, _) = render_scene(
+                    ctx,
+                    &sa,
+                    &format!("{}-before", stem(pa)),
+                    &view,
+                    width,
+                    mode,
+                    frame,
+                    &format!("BEFORE {}", title(&ga, pa, &sa, &view)),
+                )?;
+                let (p2, _, _) = render_scene(
+                    ctx,
+                    &sb,
+                    &format!("{}-after", stem(pb)),
+                    &view,
+                    width,
+                    mode,
+                    frame,
+                    &format!("AFTER {}", title(&gb, pb, &sb, &view)),
+                )?;
                 outputs.push(Output::file(p1).with_role("before"));
                 outputs.push(Output::file(p2).with_role("after"));
                 img = json!({"mode": k, "view": view, "shared_bounds": frame.map(|(l, h)| round_bounds(l, h))});
             }
         }
-        let identical = global.is_empty() && counts.is_empty() && n_added == 0 && n_removed == 0 && n_changed == 0;
+        let identical = global.is_empty()
+            && counts.is_empty()
+            && n_added == 0
+            && n_removed == 0
+            && n_changed == 0;
         let summary = json!({
             "identical": identical,
             "entities": {"before": ga.entities.len(), "after": gb.entities.len()},
@@ -1052,7 +1293,11 @@ impl Format for IgesFormat {
                            "note": "content matching ignores DE numbers, so renumbered but identical entities count as unchanged"},
             "images": img,
         });
-        Ok(OpResult { summary, outputs, truncated })
+        Ok(OpResult {
+            summary,
+            outputs,
+            truncated,
+        })
     }
 
     fn edit(&self, _ctx: &Ctx, path: &Path, a: &Value) -> Result<OpResult, FmtError> {
@@ -1069,7 +1314,10 @@ impl Format for IgesFormat {
             .ok_or_else(|| FmtError::Args(format!("units {u}: use IN, MM, FT, MI, M, KM, MIL, UM, CM, UIN or a flag 1-11 (except 3)")))?;
             let (old_flag, old_name) = g.units();
             let (new_name, new_m) = unit_info(flag).expect("checked");
-            if a.get("convert_geometry").and_then(Value::as_bool).unwrap_or(true) {
+            if a.get("convert_geometry")
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+            {
                 let old_m = unit_info(old_flag).map(|u| u.1).or_else(|| unit_flag(&old_name).and_then(unit_info).map(|u| u.1)).ok_or_else(|| {
                     FmtError::Args(format!("current units {old_name:?} (flag {old_flag}) are not convertible; pass convert_geometry: false to relabel"))
                 })?;
@@ -1080,7 +1328,10 @@ impl Format for IgesFormat {
             changes.push(json!({"units": {"before": old_name, "after": new_name}}));
         }
         if let Some(s) = a.get("scale").filter(|s| !s.is_null()) {
-            let s = s.as_f64().filter(|s| s.is_finite() && *s > 0.0).ok_or_else(|| FmtError::Args("scale: a positive number".into()))?;
+            let s = s
+                .as_f64()
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .ok_or_else(|| FmtError::Args("scale: a positive number".into()))?;
             factor *= s;
         }
         let mut not_scaled: BTreeMap<i32, usize> = BTreeMap::new();
@@ -1098,7 +1349,10 @@ impl Format for IgesFormat {
             changes.push(json!({"geometry_scaled_by": factor}));
         }
         if let Some(ms) = a.get("model_scale").filter(|s| !s.is_null()) {
-            let ms = ms.as_f64().filter(|s| s.is_finite() && *s > 0.0).ok_or_else(|| FmtError::Args("model_scale: a positive number".into()))?;
+            let ms = ms
+                .as_f64()
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .ok_or_else(|| FmtError::Args("model_scale: a positive number".into()))?;
             changes.push(json!({"model_scale": {"before": g.model_scale(), "after": ms}}));
             g.set_gfield(13, fmt_real(ms));
         }
@@ -1108,13 +1362,27 @@ impl Format for IgesFormat {
                 g.set_gfield(n, hollerith(s));
             }
         }
-        let set_level = a.get("set_level").filter(|v| !v.is_null()).map(|v| v.as_i64().ok_or_else(|| FmtError::Args("set_level: an integer".into()))).transpose()?;
-        let set_color = a.get("set_color").filter(|v| !v.is_null()).map(color_number).transpose()?;
+        let set_level = a
+            .get("set_level")
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                v.as_i64()
+                    .ok_or_else(|| FmtError::Args("set_level: an integer".into()))
+            })
+            .transpose()?;
+        let set_color = a
+            .get("set_color")
+            .filter(|v| !v.is_null())
+            .map(color_number)
+            .transpose()?;
         if let Some(c) = set_color
             && c < 0
             && before.get(c).is_none_or(|d| d.etype != 314)
         {
-            return Err(FmtError::Args(format!("set_color {c}: DE {} is not a 314 colour definition", -c)));
+            return Err(FmtError::Args(format!(
+                "set_color {c}: DE {} is not a 314 colour definition",
+                -c
+            )));
         }
         if set_level.is_some() || set_color.is_some() {
             let f = Filter::from_args(a.get("where").unwrap_or(&Value::Null))?;
@@ -1152,9 +1420,18 @@ impl Format for IgesFormat {
         }
         let text = g.write();
         // Verify by re-parsing before writing anything.
-        let re = Iges::parse(text.as_bytes()).map_err(|e| FmtError::Other(format!("re-parse of the edited file failed: {e}")))?;
-        if re.entities.len() != g.entities.len() || re.entities.iter().zip(&g.entities).any(|(x, y)| x.etype != y.etype || x.params.len() != y.params.len()) {
-            return Err(FmtError::Other("edited file did not re-parse to the same entities; nothing written".into()));
+        let re = Iges::parse(text.as_bytes())
+            .map_err(|e| FmtError::Other(format!("re-parse of the edited file failed: {e}")))?;
+        if re.entities.len() != g.entities.len()
+            || re
+                .entities
+                .iter()
+                .zip(&g.entities)
+                .any(|(x, y)| x.etype != y.etype || x.params.len() != y.params.len())
+        {
+            return Err(FmtError::Other(
+                "edited file did not re-parse to the same entities; nothing written".into(),
+            ));
         }
         let out = formats::edit_target(path, a);
         std::fs::write(&out, &text)?;
@@ -1165,7 +1442,10 @@ impl Format for IgesFormat {
             "not_scaled_types": not_scaled.iter().map(|(t, n)| json!({"type": t, "name": type_name(*t), "count": n})).collect::<Vec<_>>(),
             "verified": {"entities": re.entities.len(), "units": units, "model_scale": re.model_scale(), "lines": text.lines().count()},
         });
-        Ok(OpResult { summary, outputs: vec![Output::file(out)], truncated: false })
+        Ok(OpResult {
+            summary,
+            outputs: vec![Output::file(out)],
+            truncated: false,
+        })
     }
 }
-

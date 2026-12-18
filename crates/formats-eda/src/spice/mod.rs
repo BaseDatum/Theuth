@@ -7,7 +7,10 @@ pub(crate) mod parse;
 pub(crate) use parse::parse_spice_number;
 use parse::{Element, Netlist, canon, kind_name, nets, terminal_names};
 
-use crate::{arg_bool, arg_list, arg_str, arg_width, file_stem, rows_json, write_csv, write_json, write_svg_png};
+use crate::{
+    arg_bool, arg_list, arg_str, arg_width, file_stem, rows_json, write_csv, write_json,
+    write_svg_png,
+};
 use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -22,7 +25,14 @@ static INFO: FormatInfo = FormatInfo {
     family: "electronics",
     extensions: &["cir", "sp", "spice", "spi", "ckt", "net"],
     used_for: "Circuit netlists: element counts, subcircuits, models, nets, floating nodes and missing models; connectivity graph; diff; edit values/.param/net names",
-    ops: &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff, Op::Edit],
+    ops: &[
+        Op::Inspect,
+        Op::Query,
+        Op::Render,
+        Op::Convert,
+        Op::Diff,
+        Op::Edit,
+    ],
     convert_to: &["json", "csv"],
 };
 
@@ -37,7 +47,9 @@ pub(crate) struct Loaded {
 pub(crate) fn load(path: &Path) -> Result<Loaded, FmtError> {
     let len = std::fs::metadata(path)?.len();
     if len > MAX_BYTES {
-        return Err(FmtError::TooLarge(format!("{len} bytes; netlists over 64 MiB are not loaded")));
+        return Err(FmtError::TooLarge(format!(
+            "{len} bytes; netlists over 64 MiB are not loaded"
+        )));
     }
     let bytes = std::fs::read(path)?;
     let (text, enc) = parse::decode(&bytes);
@@ -50,7 +62,12 @@ pub(crate) fn load(path: &Path) -> Result<Loaded, FmtError> {
 
 fn sniff_text(head: &str) -> u8 {
     let t = head.trim_start();
-    if t.starts_with('(') || t.starts_with('<') || t.starts_with('{') || t.starts_with("Title:") || t.starts_with("*PADS") {
+    if t.starts_with('(')
+        || t.starts_with('<')
+        || t.starts_with('{')
+        || t.starts_with("Title:")
+        || t.starts_with("*PADS")
+    {
         return 0;
     }
     let mut dots = 0;
@@ -64,9 +81,34 @@ fn sniff_text(head: &str) -> u8 {
         let low = l.to_ascii_lowercase();
         let first = low.split_whitespace().next().unwrap_or("");
         if [
-            ".subckt", ".ends", ".model", ".tran", ".ac", ".dc", ".op", ".end", ".param", ".include", ".inc", ".lib", ".control",
-            ".endc", ".options", ".option", ".global", ".title", ".backanno", ".save", ".meas", ".measure", ".step", ".noise", ".print",
-            ".probe", ".temp", ".ic",
+            ".subckt",
+            ".ends",
+            ".model",
+            ".tran",
+            ".ac",
+            ".dc",
+            ".op",
+            ".end",
+            ".param",
+            ".include",
+            ".inc",
+            ".lib",
+            ".control",
+            ".endc",
+            ".options",
+            ".option",
+            ".global",
+            ".title",
+            ".backanno",
+            ".save",
+            ".meas",
+            ".measure",
+            ".step",
+            ".noise",
+            ".print",
+            ".probe",
+            ".temp",
+            ".ic",
         ]
         .contains(&first)
         {
@@ -101,20 +143,29 @@ fn element_row(el: &Element) -> Vec<String> {
         el.nodes.join(" "),
         el.model.clone().unwrap_or_default(),
         el.value.clone().unwrap_or_default(),
-        el.params.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "),
+        el.params
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(" "),
         el.refs.join(" "),
         el.line.to_string(),
     ]
 }
 
-const ELEMENT_HEADERS: [&str; 10] = ["subckt", "name", "type", "kind", "nodes", "model", "value", "params", "refs", "line"];
+const ELEMENT_HEADERS: [&str; 10] = [
+    "subckt", "name", "type", "kind", "nodes", "model", "value", "params", "refs", "line",
+];
 
 fn subckt_ports<'a>(nl: &'a Netlist, el: &Element) -> Option<&'a [String]> {
     if el.kind != 'X' {
         return None;
     }
     let m = el.model.as_ref()?.to_ascii_lowercase();
-    nl.subckts.iter().find(|s| s.name.to_ascii_lowercase() == m).map(|s| s.ports.as_slice())
+    nl.subckts
+        .iter()
+        .find(|s| s.name.to_ascii_lowercase() == m)
+        .map(|s| s.ports.as_slice())
 }
 
 /// Floating nodes, missing models and missing subcircuits.
@@ -148,12 +199,25 @@ fn checks(nl: &Netlist) -> Checks {
             c.floating.push(json!({"subckt": n.scope, "net": n.name, "element": el.name, "terminal": tn.get(t)}));
         }
         if n.is_port && n.pins.is_empty() {
-            c.unused_ports.push(json!({"subckt": n.scope, "port": n.name}));
+            c.unused_ports
+                .push(json!({"subckt": n.scope, "port": n.name}));
         }
     }
-    let models: BTreeSet<String> = nl.models.iter().map(|m| m.name.to_ascii_lowercase()).collect();
-    let subs: HashMap<String, usize> = nl.subckts.iter().map(|s| (s.name.to_ascii_lowercase(), s.ports.len())).collect();
-    let names: BTreeSet<String> = nl.elements.iter().map(|e| e.name.to_ascii_lowercase()).collect();
+    let models: BTreeSet<String> = nl
+        .models
+        .iter()
+        .map(|m| m.name.to_ascii_lowercase())
+        .collect();
+    let subs: HashMap<String, usize> = nl
+        .subckts
+        .iter()
+        .map(|s| (s.name.to_ascii_lowercase(), s.ports.len()))
+        .collect();
+    let names: BTreeSet<String> = nl
+        .elements
+        .iter()
+        .map(|e| e.name.to_ascii_lowercase())
+        .collect();
     for el in &nl.elements {
         let Some(m) = &el.model else { continue };
         let ml = m.to_ascii_lowercase();
@@ -178,7 +242,8 @@ fn checks(nl: &Netlist) -> Checks {
     for el in &nl.elements {
         for r in &el.refs {
             if !names.contains(&r.to_ascii_lowercase()) {
-                c.undefined_refs.push(json!({"element": el.name, "references": r}));
+                c.undefined_refs
+                    .push(json!({"element": el.name, "references": r}));
             }
         }
     }
@@ -200,7 +265,9 @@ fn inspect(ctx: &Ctx, path: &Path) -> Result<OpResult, FmtError> {
     let mut truncated = false;
     let mut by_type: BTreeMap<String, usize> = BTreeMap::new();
     for e in &nl.elements {
-        *by_type.entry(format!("{} ({})", e.kind, kind_name(e.kind))).or_default() += 1;
+        *by_type
+            .entry(format!("{} ({})", e.kind, kind_name(e.kind)))
+            .or_default() += 1;
     }
     let ns = nets(nl);
     let top_nets = ns.iter().filter(|n| n.scope.is_none()).count();
@@ -215,13 +282,26 @@ fn inspect(ctx: &Ctx, path: &Path) -> Result<OpResult, FmtError> {
                    "elements": n, "instances": inst, "lines": [s.line, s.end_line]})
         })
         .collect();
-    let models: Vec<Value> =
-        nl.models.iter().map(|m| json!({"name": m.name, "type": m.mtype, "scope": m.scope, "line": m.line})).collect();
-    let params: Vec<Value> =
-        nl.params.iter().map(|p| json!({"name": p.name, "expr": p.expr, "scope": p.scope, "line": p.line})).collect();
-    let includes: Vec<Value> =
-        nl.includes.iter().map(|i| json!({"kind": i.kind, "path": i.path, "section": i.section, "line": i.line})).collect();
-    let analyses: Vec<Value> = nl.analyses.iter().map(|a| json!({"directive": a.name, "args": a.args, "line": a.line})).collect();
+    let models: Vec<Value> = nl
+        .models
+        .iter()
+        .map(|m| json!({"name": m.name, "type": m.mtype, "scope": m.scope, "line": m.line}))
+        .collect();
+    let params: Vec<Value> = nl
+        .params
+        .iter()
+        .map(|p| json!({"name": p.name, "expr": p.expr, "scope": p.scope, "line": p.line}))
+        .collect();
+    let includes: Vec<Value> = nl
+        .includes
+        .iter()
+        .map(|i| json!({"kind": i.kind, "path": i.path, "section": i.section, "line": i.line}))
+        .collect();
+    let analyses: Vec<Value> = nl
+        .analyses
+        .iter()
+        .map(|a| json!({"directive": a.name, "args": a.args, "line": a.line}))
+        .collect();
     let mut dir_counts: BTreeMap<String, usize> = BTreeMap::new();
     for d in &nl.other_directives {
         *dir_counts.entry(d.name.clone()).or_default() += 1;
@@ -261,7 +341,11 @@ fn inspect(ctx: &Ctx, path: &Path) -> Result<OpResult, FmtError> {
         "warnings": nl.warnings,
         "elements_preview": preview,
     });
-    Ok(OpResult { summary, outputs: vec![], truncated })
+    Ok(OpResult {
+        summary,
+        outputs: vec![],
+        truncated,
+    })
 }
 
 /// Resolve the scope argument: `null`/absent = top level, `"*"` = every scope.
@@ -280,7 +364,12 @@ fn scope_arg(nl: &Netlist, args: &Value) -> Result<Scope, FmtError> {
             .iter()
             .find(|x| x.name.eq_ignore_ascii_case(s))
             .map(|x| Scope::Sub(x.name.clone()))
-            .ok_or_else(|| FmtError::Args(format!("no subcircuit {s:?}; have {:?}", nl.subckts.iter().map(|x| &x.name).collect::<Vec<_>>()))),
+            .ok_or_else(|| {
+                FmtError::Args(format!(
+                    "no subcircuit {s:?}; have {:?}",
+                    nl.subckts.iter().map(|x| &x.name).collect::<Vec<_>>()
+                ))
+            }),
     }
 }
 
@@ -303,7 +392,9 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     if let Some(net) = arg_str(args, "net") {
         // Elements on a net.
         let c = canon(net);
-        headers = vec!["subckt", "net", "element", "type", "terminal", "nodes", "model", "value"];
+        headers = vec![
+            "subckt", "net", "element", "type", "terminal", "nodes", "model", "value",
+        ];
         let mut found = false;
         for n in &ns {
             if canon(&n.name) != c {
@@ -336,7 +427,9 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
             }
         }
         if !found {
-            return Err(FmtError::Args(format!("no net {net:?} in this scope (pass `subckt` for a subcircuit, \"*\" for all)")));
+            return Err(FmtError::Args(format!(
+                "no net {net:?} in this scope (pass `subckt` for a subcircuit, \"*\" for all)"
+            )));
         }
         summary.insert("pin_count".into(), json!(rows.len()));
     } else if let Some(name) = arg_str(args, "element") {
@@ -348,7 +441,12 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
             let k = canon(node);
             let pins = ns
                 .iter()
-                .find(|n| canon(&n.name) == k && (n.scope.is_none() && (k == "0" || nl.globals.iter().any(|g| canon(g) == k)) || n.scope == el.scope))
+                .find(|n| {
+                    canon(&n.name) == k
+                        && (n.scope.is_none()
+                            && (k == "0" || nl.globals.iter().any(|g| canon(g) == k))
+                            || n.scope == el.scope)
+                })
                 .map(|n| n.pins.len())
                 .unwrap_or(0);
             rows.push(vec![tn[i].clone(), node.clone(), pins.to_string()]);
@@ -369,29 +467,68 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
                 .iter()
                 .map(|&(e, t)| {
                     let el = &nl.elements[e];
-                    format!("{}.{}", el.name, terminal_names(el, subckt_ports(nl, el)).get(t).cloned().unwrap_or_default())
+                    format!(
+                        "{}.{}",
+                        el.name,
+                        terminal_names(el, subckt_ports(nl, el))
+                            .get(t)
+                            .cloned()
+                            .unwrap_or_default()
+                    )
                 })
                 .collect();
-            rows.push(vec![scope_str(&n.scope), n.name.clone(), n.pins.len().to_string(), n.is_port.to_string(), conns.join(" ")]);
+            rows.push(vec![
+                scope_str(&n.scope),
+                n.name.clone(),
+                n.pins.len().to_string(),
+                n.is_port.to_string(),
+                conns.join(" "),
+            ]);
         }
     } else if args.get("what").and_then(Value::as_str) == Some("models") {
         headers = vec!["name", "type", "subckt", "line", "params"];
         for m in &nl.models {
-            rows.push(vec![m.name.clone(), m.mtype.clone(), scope_str(&m.scope), m.line.to_string(), m.params.clone()]);
+            rows.push(vec![
+                m.name.clone(),
+                m.mtype.clone(),
+                scope_str(&m.scope),
+                m.line.to_string(),
+                m.params.clone(),
+            ]);
         }
     } else if args.get("what").and_then(Value::as_str) == Some("params") {
         headers = vec!["name", "expr", "subckt", "line"];
         for p in &nl.params {
-            rows.push(vec![p.name.clone(), p.expr.clone(), scope_str(&p.scope), p.line.to_string()]);
+            rows.push(vec![
+                p.name.clone(),
+                p.expr.clone(),
+                scope_str(&p.scope),
+                p.line.to_string(),
+            ]);
         }
     } else {
         // Elements, filtered by scope/type/model.
         headers = ELEMENT_HEADERS.to_vec();
-        let types: Vec<char> = arg_list(args, "type").iter().filter_map(|t| t.chars().next()).map(|c| c.to_ascii_uppercase()).collect();
+        let types: Vec<char> = arg_list(args, "type")
+            .iter()
+            .filter_map(|t| t.chars().next())
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
         let model = arg_str(args, "model");
-        let sc_eff = if matches!(sc, Scope::Top) && args.get("subckt").is_none() && arg_bool(args, "all_scopes", false) { Scope::All } else { sc };
+        let sc_eff = if matches!(sc, Scope::Top)
+            && args.get("subckt").is_none()
+            && arg_bool(args, "all_scopes", false)
+        {
+            Scope::All
+        } else {
+            sc
+        };
         if let Scope::Sub(s) = &sc_eff {
-            let sub = nl.subckts.iter().find(|x| &x.name == s).ok_or_else(|| FmtError::Args("subckt".into()))?;
+            let sub = nl
+                .subckts
+                .iter()
+                .find(|x| &x.name == s)
+                .ok_or_else(|| FmtError::Args("subckt".into()))?;
             summary.insert(
                 "subckt".into(),
                 json!({"name": sub.name, "ports": sub.ports, "params": sub.params.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>(),
@@ -407,7 +544,10 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
                 continue;
             }
             if let Some(m) = model
-                && !el.model.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(m))
+                && !el
+                    .model
+                    .as_deref()
+                    .is_some_and(|x| x.eq_ignore_ascii_case(m))
             {
                 continue;
             }
@@ -419,24 +559,45 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     summary.insert("rows".into(), rj);
     let mut outputs = vec![];
     if rows.len() > 50 || truncated {
-        outputs.push(write_csv(ctx, &format!("{}-query", file_stem(path)), &headers, &rows)?);
+        outputs.push(write_csv(
+            ctx,
+            &format!("{}-query", file_stem(path)),
+            &headers,
+            &rows,
+        )?);
     }
-    Ok(OpResult { summary: Value::Object(summary), outputs, truncated })
+    Ok(OpResult {
+        summary: Value::Object(summary),
+        outputs,
+        truncated,
+    })
 }
 
 fn find_element<'a>(nl: &'a Netlist, name: &str, sc: &Scope) -> Result<&'a Element, FmtError> {
-    let hits: Vec<&Element> = nl.elements.iter().filter(|e| e.name.eq_ignore_ascii_case(name)).collect();
+    let hits: Vec<&Element> = nl
+        .elements
+        .iter()
+        .filter(|e| e.name.eq_ignore_ascii_case(name))
+        .collect();
     let scoped: Vec<&Element> = match sc {
-        Scope::Top if hits.iter().any(|e| e.scope.is_none()) => hits.iter().copied().filter(|e| e.scope.is_none()).collect(),
+        Scope::Top if hits.iter().any(|e| e.scope.is_none()) => {
+            hits.iter().copied().filter(|e| e.scope.is_none()).collect()
+        }
         Scope::Top | Scope::All => hits.clone(),
-        Scope::Sub(_) => hits.iter().copied().filter(|e| in_scope(sc, &e.scope)).collect(),
+        Scope::Sub(_) => hits
+            .iter()
+            .copied()
+            .filter(|e| in_scope(sc, &e.scope))
+            .collect(),
     };
     match scoped.as_slice() {
         [one] => Ok(one),
         [] => Err(FmtError::Args(format!("no element {name:?} in this scope"))),
         many => Err(FmtError::Args(format!(
             "element {name:?} exists in several subcircuits {:?}; pass `subckt`",
-            many.iter().map(|e| e.scope.clone().unwrap_or_else(|| "<top>".into())).collect::<Vec<_>>()
+            many.iter()
+                .map(|e| e.scope.clone().unwrap_or_else(|| "<top>".into()))
+                .collect::<Vec<_>>()
         ))),
     }
 }
@@ -446,11 +607,18 @@ fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let scope = match scope_arg(&l.nl, args)? {
         Scope::Sub(s) => Some(s),
         Scope::Top => None,
-        Scope::All => return Err(FmtError::Args("render one scope at a time: omit `subckt` or name one".into())),
+        Scope::All => {
+            return Err(FmtError::Args(
+                "render one scope at a time: omit `subckt` or name one".into(),
+            ));
+        }
     };
     let opts = graph::GraphOpts {
         scope: scope.clone(),
-        max_elements: args.get("max_elements").and_then(Value::as_u64).unwrap_or(300) as usize,
+        max_elements: args
+            .get("max_elements")
+            .and_then(Value::as_u64)
+            .unwrap_or(300) as usize,
         rails: arg_list(args, "rails"),
     };
     let (svg, st) = graph::render_svg(&l.nl, &opts, ctx)?;
@@ -498,12 +666,19 @@ fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, F
     match to {
         "json" => {
             let out = write_json(ctx, &stem, &full_json(nl))?;
-            Ok(OpResult { summary: json!({"elements": nl.elements.len(), "written": out.path}), outputs: vec![out], truncated: false })
+            Ok(OpResult {
+                summary: json!({"elements": nl.elements.len(), "written": out.path}),
+                outputs: vec![out],
+                truncated: false,
+            })
         }
         "csv" => {
             let table = arg_str(args, "table").unwrap_or("elements");
             let (headers, rows): (Vec<&str>, Vec<Vec<String>>) = match table {
-                "elements" => (ELEMENT_HEADERS.to_vec(), nl.elements.iter().map(element_row).collect()),
+                "elements" => (
+                    ELEMENT_HEADERS.to_vec(),
+                    nl.elements.iter().map(element_row).collect(),
+                ),
                 "nets" => (
                     vec!["subckt", "net", "element", "terminal"],
                     nets(nl)
@@ -515,7 +690,10 @@ fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, F
                                     scope_str(&n.scope),
                                     n.name.clone(),
                                     el.name.clone(),
-                                    terminal_names(el, subckt_ports(nl, el)).get(t).cloned().unwrap_or_default(),
+                                    terminal_names(el, subckt_ports(nl, el))
+                                        .get(t)
+                                        .cloned()
+                                        .unwrap_or_default(),
                                 ]
                             })
                         })
@@ -523,21 +701,45 @@ fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, F
                 ),
                 "models" => (
                     vec!["name", "type", "subckt", "line", "params"],
-                    nl.models.iter().map(|m| vec![m.name.clone(), m.mtype.clone(), scope_str(&m.scope), m.line.to_string(), m.params.clone()]).collect(),
+                    nl.models
+                        .iter()
+                        .map(|m| {
+                            vec![
+                                m.name.clone(),
+                                m.mtype.clone(),
+                                scope_str(&m.scope),
+                                m.line.to_string(),
+                                m.params.clone(),
+                            ]
+                        })
+                        .collect(),
                 ),
-                t => return Err(FmtError::Args(format!("table {t:?}: use elements, nets or models"))),
+                t => {
+                    return Err(FmtError::Args(format!(
+                        "table {t:?}: use elements, nets or models"
+                    )));
+                }
             };
             let out = write_csv(ctx, &format!("{stem}-{table}"), &headers, &rows)?;
-            Ok(OpResult { summary: json!({"table": table, "rows": rows.len(), "written": out.path}), outputs: vec![out], truncated: false })
+            Ok(OpResult {
+                summary: json!({"table": table, "rows": rows.len(), "written": out.path}),
+                outputs: vec![out],
+                truncated: false,
+            })
         }
-        t => Err(FmtError::Unsupported(format!("convert to {t:?}; supported: json, csv"))),
+        t => Err(FmtError::Unsupported(format!(
+            "convert to {t:?}; supported: json, csv"
+        ))),
     }
 }
 
 type ElKey = (String, String);
 
 fn el_key(e: &Element) -> ElKey {
-    (e.scope.clone().unwrap_or_default().to_ascii_lowercase(), e.name.to_ascii_lowercase())
+    (
+        e.scope.clone().unwrap_or_default().to_ascii_lowercase(),
+        e.name.to_ascii_lowercase(),
+    )
 }
 
 fn net_map(nl: &Netlist) -> BTreeMap<(String, String), (String, BTreeSet<String>)> {
@@ -548,10 +750,20 @@ fn net_map(nl: &Netlist) -> BTreeMap<(String, String), (String, BTreeSet<String>
             .iter()
             .map(|&(e, t)| {
                 let el = &nl.elements[e];
-                format!("{}.{}", el.name, terminal_names(el, subckt_ports(nl, el)).get(t).cloned().unwrap_or_default())
+                format!(
+                    "{}.{}",
+                    el.name,
+                    terminal_names(el, subckt_ports(nl, el))
+                        .get(t)
+                        .cloned()
+                        .unwrap_or_default()
+                )
             })
             .collect();
-        m.insert((n.scope.clone().unwrap_or_default(), canon(&n.name)), (n.name.clone(), pins));
+        m.insert(
+            (n.scope.clone().unwrap_or_default(), canon(&n.name)),
+            (n.name.clone(), pins),
+        );
     }
     m
 }
@@ -577,17 +789,34 @@ fn diff(ctx: &Ctx, a: &Path, b: &Path) -> Result<OpResult, FmtError> {
         };
         let mut ch = serde_json::Map::new();
         if ea.value != eb.value {
-            ch.insert("value".into(), json!({"before": ea.value, "after": eb.value}));
+            ch.insert(
+                "value".into(),
+                json!({"before": ea.value, "after": eb.value}),
+            );
         }
         if ea.model != eb.model {
-            ch.insert("model".into(), json!({"before": ea.model, "after": eb.model}));
+            ch.insert(
+                "model".into(),
+                json!({"before": ea.model, "after": eb.model}),
+            );
         }
         let lower = |v: &[String]| v.iter().map(|n| canon(n)).collect::<Vec<_>>();
         if lower(&ea.nodes) != lower(&eb.nodes) {
-            ch.insert("nodes".into(), json!({"before": ea.nodes, "after": eb.nodes}));
+            ch.insert(
+                "nodes".into(),
+                json!({"before": ea.nodes, "after": eb.nodes}),
+            );
         }
-        let pa: BTreeMap<String, &String> = ea.params.iter().map(|(k, v)| (k.to_ascii_lowercase(), v)).collect();
-        let pb: BTreeMap<String, &String> = eb.params.iter().map(|(k, v)| (k.to_ascii_lowercase(), v)).collect();
+        let pa: BTreeMap<String, &String> = ea
+            .params
+            .iter()
+            .map(|(k, v)| (k.to_ascii_lowercase(), v))
+            .collect();
+        let pb: BTreeMap<String, &String> = eb
+            .params
+            .iter()
+            .map(|(k, v)| (k.to_ascii_lowercase(), v))
+            .collect();
         let mut pch = serde_json::Map::new();
         for k in pa.keys().chain(pb.keys()).collect::<BTreeSet<_>>() {
             if pa.get(k) != pb.get(k) {
@@ -623,7 +852,18 @@ fn diff(ctx: &Ctx, a: &Path, b: &Path) -> Result<OpResult, FmtError> {
         }
     }
     let pmap = |nl: &Netlist| -> BTreeMap<(String, String), String> {
-        nl.params.iter().map(|p| ((p.scope.clone().unwrap_or_default(), p.name.to_ascii_lowercase()), p.expr.clone())).collect()
+        nl.params
+            .iter()
+            .map(|p| {
+                (
+                    (
+                        p.scope.clone().unwrap_or_default(),
+                        p.name.to_ascii_lowercase(),
+                    ),
+                    p.expr.clone(),
+                )
+            })
+            .collect()
     };
     let (pa, pb) = (pmap(na), pmap(nb));
     let mut params_changed = vec![];
@@ -633,7 +873,15 @@ fn diff(ctx: &Ctx, a: &Path, b: &Path) -> Result<OpResult, FmtError> {
         }
     }
     let mmap = |nl: &Netlist| -> BTreeMap<String, String> {
-        nl.models.iter().map(|m| (m.name.to_ascii_lowercase(), format!("{} {}", m.mtype, m.params))).collect()
+        nl.models
+            .iter()
+            .map(|m| {
+                (
+                    m.name.to_ascii_lowercase(),
+                    format!("{} {}", m.mtype, m.params),
+                )
+            })
+            .collect()
     };
     let (mda, mdb) = (mmap(na), mmap(nb));
     let mut models_changed = vec![];
@@ -642,12 +890,27 @@ fn diff(ctx: &Ctx, a: &Path, b: &Path) -> Result<OpResult, FmtError> {
             models_changed.push(json!({"model": k, "before": mda.get(k), "after": mdb.get(k)}));
         }
     }
-    let ana: Vec<String> = na.analyses.iter().map(|d| format!("{} {}", d.name, d.args)).collect();
-    let anb: Vec<String> = nb.analyses.iter().map(|d| format!("{} {}", d.name, d.args)).collect();
+    let ana: Vec<String> = na
+        .analyses
+        .iter()
+        .map(|d| format!("{} {}", d.name, d.args))
+        .collect();
+    let anb: Vec<String> = nb
+        .analyses
+        .iter()
+        .map(|d| format!("{} {}", d.name, d.args))
+        .collect();
     let mut truncated = false;
     let m = ctx.max_rows;
-    let identical = added.is_empty() && removed.is_empty() && changed.is_empty() && nets_added.is_empty() && nets_removed.is_empty()
-        && nets_changed.is_empty() && params_changed.is_empty() && models_changed.is_empty() && ana == anb;
+    let identical = added.is_empty()
+        && removed.is_empty()
+        && changed.is_empty()
+        && nets_added.is_empty()
+        && nets_removed.is_empty()
+        && nets_changed.is_empty()
+        && params_changed.is_empty()
+        && models_changed.is_empty()
+        && ana == anb;
     let summary = json!({
         "identical": identical,
         "counts": {"elements_added": added.len(), "elements_removed": removed.len(), "elements_changed": changed.len(),
@@ -663,7 +926,11 @@ fn diff(ctx: &Ctx, a: &Path, b: &Path) -> Result<OpResult, FmtError> {
         "models_changed": cap(models_changed, m, &mut truncated),
         "analyses": if ana == anb { json!("unchanged") } else { json!({"before": ana, "after": anb}) },
     });
-    Ok(OpResult { summary, outputs: vec![], truncated })
+    Ok(OpResult {
+        summary,
+        outputs: vec![],
+        truncated,
+    })
 }
 
 /// One text replacement on a physical line.
@@ -674,10 +941,17 @@ struct Repl {
     text: String,
 }
 
-fn phys(nl: &Netlist, stmt: usize, span: (usize, usize), what: &str) -> Result<(usize, usize, usize), FmtError> {
-    nl.stmts[stmt]
-        .phys(span.0, span.1)
-        .ok_or_else(|| FmtError::Unsupported(format!("{what} spans a continuation line; edit the file by hand")))
+fn phys(
+    nl: &Netlist,
+    stmt: usize,
+    span: (usize, usize),
+    what: &str,
+) -> Result<(usize, usize, usize), FmtError> {
+    nl.stmts[stmt].phys(span.0, span.1).ok_or_else(|| {
+        FmtError::Unsupported(format!(
+            "{what} spans a continuation line; edit the file by hand"
+        ))
+    })
 }
 
 fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -687,7 +961,11 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let edits: Vec<Value> = match args.get("edits") {
         Some(Value::Array(a)) => a.clone(),
         _ if args.get("op").is_some() => vec![args.clone()],
-        _ => return Err(FmtError::Args("pass `edits`: [{op: set_value|set_param|rename_net, ...}]".into())),
+        _ => {
+            return Err(FmtError::Args(
+                "pass `edits`: [{op: set_value|set_param|rename_net, ...}]".into(),
+            ));
+        }
     };
     if edits.is_empty() {
         return Err(FmtError::Args("`edits` is empty".into()));
@@ -700,62 +978,116 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let sc = scope_arg(nl, e)?;
         match op {
             "set_value" => {
-                let name = arg_str(e, "element").ok_or_else(|| FmtError::Args("set_value needs `element`".into()))?;
-                let value = arg_str(e, "value").ok_or_else(|| FmtError::Args("set_value needs `value`".into()))?;
-                if value.chars().any(char::is_whitespace) && !value.starts_with(['{', '\'', '"']) && !value.contains('(') {
-                    return Err(FmtError::Args("a value with spaces must be wrapped in {…} or quotes".into()));
+                let name = arg_str(e, "element")
+                    .ok_or_else(|| FmtError::Args("set_value needs `element`".into()))?;
+                let value = arg_str(e, "value")
+                    .ok_or_else(|| FmtError::Args("set_value needs `value`".into()))?;
+                if value.chars().any(char::is_whitespace)
+                    && !value.starts_with(['{', '\'', '"'])
+                    && !value.contains('(')
+                {
+                    return Err(FmtError::Args(
+                        "a value with spaces must be wrapped in {…} or quotes".into(),
+                    ));
                 }
                 let el = find_element(nl, name, &sc)?;
                 let param = arg_str(e, "param");
                 let before;
                 match param {
                     Some(p) => {
-                        if let Some(i) = el.params.iter().position(|(k, _)| k.eq_ignore_ascii_case(p)) {
-                            let (line, s, en) = phys(nl, el.stmt, el.param_spans[i], "the parameter")?;
+                        if let Some(i) = el
+                            .params
+                            .iter()
+                            .position(|(k, _)| k.eq_ignore_ascii_case(p))
+                        {
+                            let (line, s, en) =
+                                phys(nl, el.stmt, el.param_spans[i], "the parameter")?;
                             before = Some(el.params[i].1.clone());
-                            repls.push(Repl { line, start: s, end: en, text: value.into() });
+                            repls.push(Repl {
+                                line,
+                                start: s,
+                                end: en,
+                                text: value.into(),
+                            });
                         } else {
                             // Append `p=value` after the last token of the statement.
                             let st = &nl.stmts[el.stmt];
                             let end = st.text.trim_end().len();
                             let (line, _, en) = phys(nl, el.stmt, (end, end), "the element")?;
                             before = None;
-                            repls.push(Repl { line, start: en, end: en, text: format!(" {p}={value}") });
+                            repls.push(Repl {
+                                line,
+                                start: en,
+                                end: en,
+                                text: format!(" {p}={value}"),
+                            });
                         }
                     }
                     None => {
                         let span = el.value_span.ok_or_else(|| {
-                            FmtError::Args(format!("{} has no value field; pass `param` to set a named parameter", el.name))
+                            FmtError::Args(format!(
+                                "{} has no value field; pass `param` to set a named parameter",
+                                el.name
+                            ))
                         })?;
                         let (line, s, en) = phys(nl, el.stmt, span, "the value")?;
                         before = el.value.clone();
-                        repls.push(Repl { line, start: s, end: en, text: value.into() });
+                        repls.push(Repl {
+                            line,
+                            start: s,
+                            end: en,
+                            text: value.into(),
+                        });
                     }
                 }
-                checks_after.push((el.name.clone(), el.scope.clone(), param.map(str::to_string), value.to_string()));
+                checks_after.push((
+                    el.name.clone(),
+                    el.scope.clone(),
+                    param.map(str::to_string),
+                    value.to_string(),
+                ));
                 applied.push(json!({"op": op, "element": el.name, "subckt": el.scope, "param": param, "before": before, "after": value, "line": el.line}));
             }
             "set_param" => {
-                let name = arg_str(e, "name").ok_or_else(|| FmtError::Args("set_param needs `name`".into()))?;
-                let value = arg_str(e, "value").ok_or_else(|| FmtError::Args("set_param needs `value`".into()))?;
+                let name = arg_str(e, "name")
+                    .ok_or_else(|| FmtError::Args("set_param needs `name`".into()))?;
+                let value = arg_str(e, "value")
+                    .ok_or_else(|| FmtError::Args("set_param needs `value`".into()))?;
                 let hits: Vec<&parse::Param> = nl
                     .params
                     .iter()
-                    .filter(|p| p.name.eq_ignore_ascii_case(name) && (matches!(sc, Scope::All) || in_scope(&sc, &p.scope)))
+                    .filter(|p| {
+                        p.name.eq_ignore_ascii_case(name)
+                            && (matches!(sc, Scope::All) || in_scope(&sc, &p.scope))
+                    })
                     .collect();
                 let p = match hits.as_slice() {
-                    [] => return Err(FmtError::Args(format!(".param {name:?} not found in this scope"))),
+                    [] => {
+                        return Err(FmtError::Args(format!(
+                            ".param {name:?} not found in this scope"
+                        )));
+                    }
                     [p] => *p,
                     _ => *hits.last().expect("non-empty"), // SPICE: the last definition wins
                 };
                 let (line, s, en) = phys(nl, p.stmt, p.span, "the .param value")?;
-                repls.push(Repl { line, start: s, end: en, text: value.into() });
+                repls.push(Repl {
+                    line,
+                    start: s,
+                    end: en,
+                    text: value.into(),
+                });
                 applied.push(json!({"op": op, "param": p.name, "subckt": p.scope, "before": p.expr, "after": value, "line": p.line}));
             }
             "rename_net" => {
-                let from = arg_str(e, "from").ok_or_else(|| FmtError::Args("rename_net needs `from`".into()))?;
-                let to = arg_str(e, "to").ok_or_else(|| FmtError::Args("rename_net needs `to`".into()))?;
-                if to.chars().any(|c| c.is_whitespace() || "(){}=,;'\"".contains(c)) {
+                let from = arg_str(e, "from")
+                    .ok_or_else(|| FmtError::Args("rename_net needs `from`".into()))?;
+                let to = arg_str(e, "to")
+                    .ok_or_else(|| FmtError::Args("rename_net needs `to`".into()))?;
+                if to
+                    .chars()
+                    .any(|c| c.is_whitespace() || "(){}=,;'\"".contains(c))
+                {
                     return Err(FmtError::Args(format!("invalid net name {to:?}")));
                 }
                 let cf = canon(from);
@@ -772,7 +1104,12 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
                     for (i, n) in el.nodes.iter().enumerate() {
                         if canon(n) == cf {
                             let (line, s, en) = phys(nl, el.stmt, el.node_spans[i], "a node")?;
-                            repls.push(Repl { line, start: s, end: en, text: to.into() });
+                            repls.push(Repl {
+                                line,
+                                start: s,
+                                end: en,
+                                text: to.into(),
+                            });
                             count += 1;
                         }
                     }
@@ -783,14 +1120,22 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
                     }
                     for (i, p) in sub.ports.iter().enumerate() {
                         if canon(p) == cf {
-                            let (line, s, en) = phys(nl, sub.stmt, sub.port_spans[i], "a subckt port")?;
-                            repls.push(Repl { line, start: s, end: en, text: to.into() });
+                            let (line, s, en) =
+                                phys(nl, sub.stmt, sub.port_spans[i], "a subckt port")?;
+                            repls.push(Repl {
+                                line,
+                                start: s,
+                                end: en,
+                                text: to.into(),
+                            });
                             count += 1;
                         }
                     }
                 }
                 if count == 0 {
-                    return Err(FmtError::Args(format!("net {from:?} not found in this scope")));
+                    return Err(FmtError::Args(format!(
+                        "net {from:?} not found in this scope"
+                    )));
                 }
                 let merged = nl
                     .elements
@@ -807,7 +1152,11 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
                 applied.push(json!({"op": op, "from": from, "to": to, "pins_renamed": count, "merged_into_existing_net": merged,
                                     "directive_lines_still_using_old_name": mentions}));
             }
-            o => return Err(FmtError::Args(format!("unknown edit op {o:?}: use set_value, set_param or rename_net"))),
+            o => {
+                return Err(FmtError::Args(format!(
+                    "unknown edit op {o:?}: use set_value, set_param or rename_net"
+                )));
+            }
         }
     }
     // Apply on physical lines, right to left.
@@ -834,11 +1183,17 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
             .find(|e| e.name.eq_ignore_ascii_case(name) && &e.scope == scope)
             .ok_or_else(|| FmtError::Other(format!("{name} vanished after the edit")))?;
         let got = match param {
-            Some(p) => el.params.iter().find(|(k, _)| k.eq_ignore_ascii_case(p)).map(|(_, v)| v.clone()),
+            Some(p) => el
+                .params
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(p))
+                .map(|(_, v)| v.clone()),
             None => el.value.clone(),
         };
         if got.as_deref() != Some(value.as_str()) {
-            return Err(FmtError::Other(format!("edit of {name} did not re-parse as {value:?} (got {got:?}); file not written")));
+            return Err(FmtError::Other(format!(
+                "edit of {name} did not re-parse as {value:?} (got {got:?}); file not written"
+            )));
         }
     }
     std::fs::write(&target, bytes)?;
@@ -851,7 +1206,9 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
 
 fn schema(op: Op) -> Value {
     match op {
-        Op::Inspect => json!({"type": "object", "properties": {}, "description": "No arguments. Returns element counts by type, subcircuits, models, .param, includes, analyses, nets, floating nodes, missing models/subcircuits."}),
+        Op::Inspect => {
+            json!({"type": "object", "properties": {}, "description": "No arguments. Returns element counts by type, subcircuits, models, .param, includes, analyses, nets, floating nodes, missing models/subcircuits."})
+        }
         Op::Query => json!({"type": "object", "properties": {
             "net": {"type": "string", "description": "List the element pins on this net (case-insensitive; gnd = 0)."},
             "element": {"type": "string", "description": "List the nets on each terminal of this element."},
@@ -870,7 +1227,9 @@ fn schema(op: Op) -> Value {
         Op::Convert => json!({"type": "object", "properties": {
             "table": {"type": "string", "enum": ["elements", "nets", "models"], "default": "elements", "description": "For csv: which table to write."}
         }}),
-        Op::Diff => json!({"type": "object", "properties": {}, "description": "Compares elements (by subckt + name: value, model, nodes, params), nets (pin membership), .param values, models and analyses."}),
+        Op::Diff => {
+            json!({"type": "object", "properties": {}, "description": "Compares elements (by subckt + name: value, model, nodes, params), nets (pin membership), .param values, models and analyses."})
+        }
         Op::Edit => json!({"type": "object", "required": ["edits"], "properties": {
             "edits": {"type": "array", "description": "Applied together to a copy; the result is re-parsed and checked before writing.", "items": {"type": "object", "required": ["op"], "properties": {
                 "op": {"type": "string", "enum": ["set_value", "set_param", "rename_net"]},
@@ -908,7 +1267,13 @@ impl Format for SpiceNetlistFormat {
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         render(ctx, path, args)
     }
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         convert(ctx, path, to, args)
     }
     fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, _args: &Value) -> Result<OpResult, FmtError> {

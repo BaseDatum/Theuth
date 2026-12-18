@@ -94,12 +94,16 @@ pub const REGISTRY: &[ListDef] = &[
         // Off by default: an empty list would only cost a daily download.
         default_enabled: false,
         key_secret: None,
-        note: Some("upstream marked this list deprecated on 2025-01-03; it currently has no entries (off by default)"),
+        note: Some(
+            "upstream marked this list deprecated on 2025-01-03; it currently has no entries (off by default)",
+        ),
     },
     ListDef {
         id: "hagezi-tif",
         title: "HaGeZi Threat Intelligence Feeds (domains)",
-        urls: &["https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif-onlydomains.txt"],
+        urls: &[
+            "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif-onlydomains.txt",
+        ],
         format: Format::Domains,
         kind: "domain",
         licence: "GPL-3.0",
@@ -124,7 +128,9 @@ pub const REGISTRY: &[ListDef] = &[
         attribution: "dibdot DoH-IP-blocklists (github.com/dibdot/DoH-IP-blocklists)",
         default_enabled: true,
         key_secret: None,
-        note: Some("not a threat list: a hit means a public DoH resolver (used for the DNS bypass check)"),
+        note: Some(
+            "not a threat list: a hit means a public DoH resolver (used for the DNS bypass check)",
+        ),
     },
     ListDef {
         id: "stevenblack",
@@ -142,7 +148,10 @@ pub const REGISTRY: &[ListDef] = &[
     ListDef {
         id: "spamhaus-drop",
         title: "Spamhaus DROP / DROPv6 (hijacked and criminal netblocks)",
-        urls: &["https://www.spamhaus.org/drop/drop_v4.json", "https://www.spamhaus.org/drop/drop_v6.json"],
+        urls: &[
+            "https://www.spamhaus.org/drop/drop_v4.json",
+            "https://www.spamhaus.org/drop/drop_v6.json",
+        ],
         format: Format::SpamhausCidrJson,
         kind: "ip",
         licence: "Spamhaus DROP terms (not reviewed)",
@@ -234,7 +243,9 @@ pub fn is_threat(hit: &ListHit) -> bool {
 
 /// FNV-1a 64 of `s` (stable, fast; collisions over a list of a million domains are ~1e-7).
 fn fnv(s: &str) -> u64 {
-    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// CIDR set with longest-prefix match: one hash set per prefix length, probed from the longest.
@@ -246,11 +257,19 @@ pub struct CidrSet {
 }
 
 fn mask4(len: u8) -> u32 {
-    if len == 0 { 0 } else { u32::MAX << (32 - u32::from(len)) }
+    if len == 0 {
+        0
+    } else {
+        u32::MAX << (32 - u32::from(len))
+    }
 }
 
 fn mask6(len: u8) -> u128 {
-    if len == 0 { 0 } else { u128::MAX << (128 - u32::from(len)) }
+    if len == 0 {
+        0
+    } else {
+        u128::MAX << (128 - u32::from(len))
+    }
 }
 
 fn canon(ip: IpAddr) -> IpAddr {
@@ -264,8 +283,16 @@ impl CidrSet {
     /// Add `net` (host bits are cleared).
     pub fn insert(&mut self, net: IpNet) {
         let fresh = match net.trunc() {
-            IpNet::V4(n) => self.v4.entry(n.prefix_len()).or_default().insert(u32::from(n.network())),
-            IpNet::V6(n) => self.v6.entry(n.prefix_len()).or_default().insert(u128::from(n.network())),
+            IpNet::V4(n) => self
+                .v4
+                .entry(n.prefix_len())
+                .or_default()
+                .insert(u32::from(n.network())),
+            IpNet::V6(n) => self
+                .v6
+                .entry(n.prefix_len())
+                .or_default()
+                .insert(u128::from(n.network())),
         };
         self.len += usize::from(fresh);
     }
@@ -289,7 +316,9 @@ impl CidrSet {
                     .iter()
                     .rev()
                     .find(|(l, s)| s.contains(&(a & mask4(**l))))
-                    .map(|(l, _)| IpNet::V4(Ipv4Net::new((a & mask4(*l)).into(), *l).expect("prefix ≤ 32")))
+                    .map(|(l, _)| {
+                        IpNet::V4(Ipv4Net::new((a & mask4(*l)).into(), *l).expect("prefix ≤ 32"))
+                    })
             }
             IpAddr::V6(v6) => {
                 let a = u128::from(v6);
@@ -297,7 +326,9 @@ impl CidrSet {
                     .iter()
                     .rev()
                     .find(|(l, s)| s.contains(&(a & mask6(**l))))
-                    .map(|(l, _)| IpNet::V6(Ipv6Net::new((a & mask6(*l)).into(), *l).expect("prefix ≤ 128")))
+                    .map(|(l, _)| {
+                        IpNet::V6(Ipv6Net::new((a & mask6(*l)).into(), *l).expect("prefix ≤ 128"))
+                    })
             }
         }
     }
@@ -311,7 +342,9 @@ impl CidrSet {
                 for (l, s) in &self.v4 {
                     if *l <= nl {
                         if s.contains(&(a & mask4(*l))) {
-                            out.extend(Ipv4Net::new((a & mask4(*l)).into(), *l).ok().map(IpNet::V4));
+                            out.extend(
+                                Ipv4Net::new((a & mask4(*l)).into(), *l).ok().map(IpNet::V4),
+                            );
                         }
                     } else {
                         out.extend(
@@ -327,7 +360,9 @@ impl CidrSet {
                 for (l, s) in &self.v6 {
                     if *l <= nl {
                         if s.contains(&(a & mask6(*l))) {
-                            out.extend(Ipv6Net::new((a & mask6(*l)).into(), *l).ok().map(IpNet::V6));
+                            out.extend(
+                                Ipv6Net::new((a & mask6(*l)).into(), *l).ok().map(IpNet::V6),
+                            );
                         }
                     } else {
                         out.extend(
@@ -418,17 +453,28 @@ impl ListData {
 }
 
 fn norm_domain(s: &str) -> Option<String> {
-    let s = s.trim().trim_end_matches('.').trim_start_matches("*.").to_ascii_lowercase();
+    let s = s
+        .trim()
+        .trim_end_matches('.')
+        .trim_start_matches("*.")
+        .to_ascii_lowercase();
     let ok = s.len() <= 253
         && s.contains('.')
         && !s.starts_with('.')
         && !s.contains("..")
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
         && s.parse::<IpAddr>().is_err();
     ok.then_some(s)
 }
 
-const HOSTS_IGNORED: &[&str] = &["localhost", "localhost.localdomain", "local", "broadcasthost", "0.0.0.0"];
+const HOSTS_IGNORED: &[&str] = &[
+    "localhost",
+    "localhost.localdomain",
+    "local",
+    "broadcasthost",
+    "0.0.0.0",
+];
 
 fn parse_net(tok: &str) -> Option<Vec<IpNet>> {
     if let Ok(ip) = tok.parse::<IpAddr>() {
@@ -438,9 +484,16 @@ fn parse_net(tok: &str) -> Option<Vec<IpNet>> {
         return Some(vec![net]);
     }
     let (a, b) = tok.split_once('-')?;
-    match (a.trim().parse::<IpAddr>().ok()?, b.trim().parse::<IpAddr>().ok()?) {
-        (IpAddr::V4(a), IpAddr::V4(b)) if a <= b => Some(ipnet::Ipv4Subnets::new(a, b, 0).map(IpNet::V4).collect()),
-        (IpAddr::V6(a), IpAddr::V6(b)) if a <= b => Some(ipnet::Ipv6Subnets::new(a, b, 0).map(IpNet::V6).collect()),
+    match (
+        a.trim().parse::<IpAddr>().ok()?,
+        b.trim().parse::<IpAddr>().ok()?,
+    ) {
+        (IpAddr::V4(a), IpAddr::V4(b)) if a <= b => {
+            Some(ipnet::Ipv4Subnets::new(a, b, 0).map(IpNet::V4).collect())
+        }
+        (IpAddr::V6(a), IpAddr::V6(b)) if a <= b => {
+            Some(ipnet::Ipv6Subnets::new(a, b, 0).map(IpNet::V6).collect())
+        }
         _ => None,
     }
 }
@@ -483,7 +536,9 @@ pub fn parse(text: &str, format: Format) -> ListData {
                         if let Some(nets) = v["cidr"].as_str().and_then(parse_net) {
                             nets.into_iter().for_each(|n| add_net(&mut d, &mut keys, n));
                             true
-                        } else if let Some(asn) = v["asn"].as_u64().and_then(|a| u32::try_from(a).ok()) {
+                        } else if let Some(asn) =
+                            v["asn"].as_u64().and_then(|a| u32::try_from(a).ok())
+                        {
                             keys.push(fnv(&format!("AS{asn}")));
                             d.asns.insert(asn);
                             true
@@ -698,7 +753,9 @@ pub struct Lists {
 
 impl std::fmt::Debug for Lists {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Lists").field("dir", &self.dir).finish_non_exhaustive()
+        f.debug_struct("Lists")
+            .field("dir", &self.dir)
+            .finish_non_exhaustive()
     }
 }
 
@@ -714,7 +771,13 @@ fn user_id(path: &Path) -> String {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("list");
     let clean: String = stem
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .take(48)
         .collect();
     format!("user:{clean}")
@@ -751,7 +814,10 @@ impl Lists {
         std::fs::read(self.dir.join(INDEX))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or(Index { version: 1, lists: BTreeMap::new() })
+            .unwrap_or(Index {
+                version: 1,
+                lists: BTreeMap::new(),
+            })
     }
 
     fn save_index(&self, idx: &Index) -> Result<(), String> {
@@ -785,9 +851,15 @@ impl Lists {
             if !Self::enabled_in(&idx, &id) {
                 continue;
             }
-            let Ok(text) = std::fs::read(self.dir.join(file_name(&id))) else { continue };
+            let Ok(text) = std::fs::read(self.dir.join(file_name(&id))) else {
+                continue;
+            };
             let data = parse(&String::from_utf8_lossy(&text), Self::format_of(&id));
-            loaded.push(Loaded { licence: Self::licence_of(&id), id, data });
+            loaded.push(Loaded {
+                licence: Self::licence_of(&id),
+                id,
+                data,
+            });
         }
         if let Ok(mut g) = self.loaded.write() {
             *g = Arc::new(loaded);
@@ -805,9 +877,16 @@ impl Lists {
             .iter()
             .filter_map(|l| {
                 let net = l.data.ips.longest_match(ip)?;
-                let entry =
-                    if net.prefix_len() == net.max_prefix_len() { net.addr().to_string() } else { net.to_string() };
-                Some(ListHit { list: l.id.clone(), entry, licence: l.licence.clone() })
+                let entry = if net.prefix_len() == net.max_prefix_len() {
+                    net.addr().to_string()
+                } else {
+                    net.to_string()
+                };
+                Some(ListHit {
+                    list: l.id.clone(),
+                    entry,
+                    licence: l.licence.clone(),
+                })
             })
             .collect()
     }
@@ -818,7 +897,11 @@ impl Lists {
             .iter()
             .filter_map(|l| {
                 let entry = l.data.domains.matching(host)?;
-                Some(ListHit { list: l.id.clone(), entry, licence: l.licence.clone() })
+                Some(ListHit {
+                    list: l.id.clone(),
+                    entry,
+                    licence: l.licence.clone(),
+                })
             })
             .collect()
     }
@@ -828,7 +911,11 @@ impl Lists {
         self.current()
             .iter()
             .filter(|l| l.data.asns.contains(&asn))
-            .map(|l| ListHit { list: l.id.clone(), entry: format!("AS{asn}"), licence: l.licence.clone() })
+            .map(|l| ListHit {
+                list: l.id.clone(),
+                entry: format!("AS{asn}"),
+                licence: l.licence.clone(),
+            })
             .collect()
     }
 
@@ -837,11 +924,15 @@ impl Lists {
         self.current()
             .iter()
             .flat_map(|l| {
-                l.data.ips.overlapping(net, cap).into_iter().map(|n| ListHit {
-                    list: l.id.clone(),
-                    entry: n.to_string(),
-                    licence: l.licence.clone(),
-                })
+                l.data
+                    .ips
+                    .overlapping(net, cap)
+                    .into_iter()
+                    .map(|n| ListHit {
+                        list: l.id.clone(),
+                        entry: n.to_string(),
+                        licence: l.licence.clone(),
+                    })
             })
             .collect()
     }
@@ -861,10 +952,16 @@ impl Lists {
                     licence: d.licence.into(),
                     licence_url: Some(d.licence_url.into()),
                     attribution: d.attribution.into(),
-                    source: d.urls.iter().map(|u| u.replace("{key}", "<auth-key>")).collect(),
+                    source: d
+                        .urls
+                        .iter()
+                        .map(|u| u.replace("{key}", "<auth-key>"))
+                        .collect(),
                     keyed: d.key_secret.is_some(),
                     key_secret: d.key_secret.map(str::to_owned),
-                    has_key: d.key_secret.and_then(|s| ::tools::secrets::has_secret(s, 0)),
+                    has_key: d
+                        .key_secret
+                        .and_then(|s| ::tools::secrets::has_secret(s, 0)),
                     entries: e.entries,
                     fetched: e.fetched,
                     error: e.error,
@@ -873,24 +970,29 @@ impl Lists {
                 }
             })
             .collect();
-        out.extend(idx.lists.iter().filter(|(k, _)| k.starts_with("user:")).map(|(id, e)| ListView {
-            id: id.clone(),
-            title: format!("user list {}", e.source.first().map_or("", String::as_str)),
-            enabled: Self::enabled_in(&idx, id),
-            kind: "ip+domain".into(),
-            licence: USER_LICENCE.into(),
-            licence_url: None,
-            attribution: "the user".into(),
-            source: e.source.clone(),
-            keyed: false,
-            key_secret: None,
-            has_key: None,
-            entries: e.entries,
-            fetched: e.fetched,
-            error: e.error.clone(),
-            note: None,
-            user: true,
-        }));
+        out.extend(
+            idx.lists
+                .iter()
+                .filter(|(k, _)| k.starts_with("user:"))
+                .map(|(id, e)| ListView {
+                    id: id.clone(),
+                    title: format!("user list {}", e.source.first().map_or("", String::as_str)),
+                    enabled: Self::enabled_in(&idx, id),
+                    kind: "ip+domain".into(),
+                    licence: USER_LICENCE.into(),
+                    licence_url: None,
+                    attribution: "the user".into(),
+                    source: e.source.clone(),
+                    keyed: false,
+                    key_secret: None,
+                    has_key: None,
+                    entries: e.entries,
+                    fetched: e.fetched,
+                    error: e.error.clone(),
+                    note: None,
+                    user: true,
+                }),
+        );
         out
     }
 
@@ -901,7 +1003,9 @@ impl Lists {
     /// Turn a list on or off. Returns an error for an unknown id.
     pub async fn set_enabled(&self, id: &str, on: bool) -> Result<(), String> {
         if !self.known(id) {
-            return Err(format!("unknown list {id:?}; net_lists action=list shows the ids"));
+            return Err(format!(
+                "unknown list {id:?}; net_lists action=list shows the ids"
+            ));
         }
         {
             let _w = self.writer.lock().await;
@@ -924,7 +1028,9 @@ impl Lists {
         let format = Self::format_of(id);
         let data = parse(&text, format);
         let path = self.dir.join(file_name(id));
-        let old = std::fs::read(&path).ok().map(|b| parse(&String::from_utf8_lossy(&b), format));
+        let old = std::fs::read(&path)
+            .ok()
+            .map(|b| parse(&String::from_utf8_lossy(&b), format));
         let (added, removed) = diff(old.as_ref().map_or(&[][..], |o| &o.keys), &data.keys);
         let mut idx = self.index();
         let result = std::fs::create_dir_all(&self.dir)
@@ -976,11 +1082,17 @@ impl Lists {
         }
         let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
         if !meta.is_file() || meta.len() as usize > MAX_LIST_BYTES {
-            return Err(format!("{} is not a file of at most {MAX_LIST_BYTES} bytes", path.display()));
+            return Err(format!(
+                "{} is not a file of at most {MAX_LIST_BYTES} bytes",
+                path.display()
+            ));
         }
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         if parse(&String::from_utf8_lossy(&bytes), Format::Mixed).entries() == 0 {
-            return Err(format!("{} has no IPs, CIDRs or domains (one per line)", path.display()));
+            return Err(format!(
+                "{} has no IPs, CIDRs or domains (one per line)",
+                path.display()
+            ));
         }
         let id = user_id(path);
         let report = {
@@ -1008,7 +1120,11 @@ impl Lists {
         if let Some(id) = only
             && !self.known(id)
         {
-            return vec![UpdateReport::status(id, "error", Some(format!("unknown list {id:?}")))];
+            return vec![UpdateReport::status(
+                id,
+                "error",
+                Some(format!("unknown list {id:?}")),
+            )];
         }
         let _w = self.writer.lock().await;
         let idx = self.index();
@@ -1072,16 +1188,32 @@ impl Lists {
                 }
             }
         }
-        let shown = d.urls.iter().map(|u| u.replace("{key}", "<auth-key>")).collect();
+        let shown = d
+            .urls
+            .iter()
+            .map(|u| u.replace("{key}", "<auth-key>"))
+            .collect();
         self.store(d.id, &body, shown)
     }
 
     fn refresh_user(&self, id: &str, idx: &Index) -> UpdateReport {
-        let source = idx.lists.get(id).and_then(|e| e.source.first().cloned()).unwrap_or_default();
+        let source = idx
+            .lists
+            .get(id)
+            .and_then(|e| e.source.first().cloned())
+            .unwrap_or_default();
         match std::fs::read(&source) {
             Ok(b) if b.len() <= MAX_LIST_BYTES => self.store(id, &b, vec![source]),
-            Ok(_) => UpdateReport::status(id, "error", Some(format!("{source} is larger than {MAX_LIST_BYTES} bytes"))),
-            Err(e) => UpdateReport::status(id, "error", Some(format!("{source}: {e}; the stored copy stays in use"))),
+            Ok(_) => UpdateReport::status(
+                id,
+                "error",
+                Some(format!("{source} is larger than {MAX_LIST_BYTES} bytes")),
+            ),
+            Err(e) => UpdateReport::status(
+                id,
+                "error",
+                Some(format!("{source}: {e}; the stored copy stays in use")),
+            ),
         }
     }
 
@@ -1096,7 +1228,9 @@ impl Lists {
             a.1 = Some(Instant::now());
             let idx = self.index();
             let due = REGISTRY.iter().any(|d| {
-                Self::enabled_in(&idx, d.id) && Self::due(&idx, d.id) && d.key_secret.is_none_or(super::vault_has)
+                Self::enabled_in(&idx, d.id)
+                    && Self::due(&idx, d.id)
+                    && d.key_secret.is_none_or(super::vault_has)
             });
             if !due {
                 return;
@@ -1151,12 +1285,27 @@ mod tests {
         // 192.0.2.10-13 is one /31 + one /31 → 2 networks.
         assert_eq!(d.entries(), 2 + 1 + 2 + 1);
         assert_eq!(d.invalid, 1);
-        assert_eq!(d.ips.longest_match(ip("162.243.103.246")), Some("162.243.103.246/32".parse().unwrap()));
-        assert_eq!(d.ips.longest_match(ip("10.9.8.7")), Some("10.0.0.0/8".parse().unwrap()));
-        assert_eq!(d.ips.longest_match(ip("192.0.2.12")), Some("192.0.2.12/31".parse().unwrap()));
+        assert_eq!(
+            d.ips.longest_match(ip("162.243.103.246")),
+            Some("162.243.103.246/32".parse().unwrap())
+        );
+        assert_eq!(
+            d.ips.longest_match(ip("10.9.8.7")),
+            Some("10.0.0.0/8".parse().unwrap())
+        );
+        assert_eq!(
+            d.ips.longest_match(ip("192.0.2.12")),
+            Some("192.0.2.12/31".parse().unwrap())
+        );
         assert_eq!(d.ips.longest_match(ip("192.0.2.14")), None);
-        assert_eq!(d.ips.longest_match(ip("::ffff:50.16.16.211")), Some("50.16.16.211/32".parse().unwrap()));
-        assert_eq!(d.ips.longest_match(ip("2001:db8:1::5")), Some("2001:db8::/32".parse().unwrap()));
+        assert_eq!(
+            d.ips.longest_match(ip("::ffff:50.16.16.211")),
+            Some("50.16.16.211/32".parse().unwrap())
+        );
+        assert_eq!(
+            d.ips.longest_match(ip("2001:db8:1::5")),
+            Some("2001:db8::/32".parse().unwrap())
+        );
         assert_eq!(d.ips.longest_match(ip("1.1.1.1")), None);
     }
 
@@ -1168,11 +1317,23 @@ mod tests {
         }
         s.insert("10.1.2.0/24".parse().unwrap());
         assert_eq!(s.len(), 4, "duplicates count once");
-        assert_eq!(s.longest_match(ip("10.1.2.3")), Some("10.1.2.0/24".parse().unwrap()));
-        assert_eq!(s.longest_match(ip("10.1.3.3")), Some("10.1.0.0/16".parse().unwrap()));
-        assert_eq!(s.longest_match(ip("10.2.0.1")), Some("10.0.0.0/8".parse().unwrap()));
-        let over: Vec<String> =
-            s.overlapping("10.1.0.0/16".parse().unwrap(), 10).iter().map(ToString::to_string).collect();
+        assert_eq!(
+            s.longest_match(ip("10.1.2.3")),
+            Some("10.1.2.0/24".parse().unwrap())
+        );
+        assert_eq!(
+            s.longest_match(ip("10.1.3.3")),
+            Some("10.1.0.0/16".parse().unwrap())
+        );
+        assert_eq!(
+            s.longest_match(ip("10.2.0.1")),
+            Some("10.0.0.0/8".parse().unwrap())
+        );
+        let over: Vec<String> = s
+            .overlapping("10.1.0.0/16".parse().unwrap(), 10)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
         assert_eq!(over, ["10.0.0.0/8", "10.1.0.0/16", "10.1.2.0/24"]);
         assert_eq!(s.overlapping("12.0.0.0/8".parse().unwrap(), 10), vec![]);
     }
@@ -1189,7 +1350,11 @@ mod tests {
         assert_eq!(m("a.b.evil.example").as_deref(), Some("evil.example"));
         assert_eq!(m("notevil.example"), None);
         assert_eq!(m("x.sub.bad.co.uk").as_deref(), Some("sub.bad.co.uk"));
-        assert_eq!(m("other.bad.co.uk"), None, "a public suffix entry (co.uk) never matches");
+        assert_eq!(
+            m("other.bad.co.uk"),
+            None,
+            "a public suffix entry (co.uk) never matches"
+        );
         assert_eq!(m("WWW.example.org").as_deref(), Some("example.org"));
     }
 
@@ -1199,8 +1364,14 @@ mod tests {
                     0.0.0.0 ads.example.com tracker.example.net # two names\n127.0.0.1\tmalware.test\n";
         let d = parse(text, Format::Hosts);
         assert_eq!(d.entries(), 3);
-        assert_eq!(d.domains.matching("ads.example.com").as_deref(), Some("ads.example.com"));
-        assert_eq!(d.domains.matching("malware.test").as_deref(), Some("malware.test"));
+        assert_eq!(
+            d.domains.matching("ads.example.com").as_deref(),
+            Some("ads.example.com")
+        );
+        assert_eq!(
+            d.domains.matching("malware.test").as_deref(),
+            Some("malware.test")
+        );
         assert!(d.ips.is_empty(), "sinkhole addresses are not entries");
     }
 
@@ -1211,8 +1382,12 @@ mod tests {
                   {\"type\":\"metadata\",\"timestamp\":1766000000,\"size\":2,\"records\":2}\n";
         let d = parse(v4, Format::SpamhausCidrJson);
         assert_eq!((d.entries(), d.invalid), (2, 0));
-        assert_eq!(d.ips.longest_match(ip("1.10.20.1")), Some("1.10.16.0/20".parse().unwrap()));
-        let asn = "{\"asn\":245,\"rir\":\"arin\",\"domain\":\"x\",\"cc\":\"US\",\"asname\":\"PRC-AS\"}\n";
+        assert_eq!(
+            d.ips.longest_match(ip("1.10.20.1")),
+            Some("1.10.16.0/20".parse().unwrap())
+        );
+        let asn =
+            "{\"asn\":245,\"rir\":\"arin\",\"domain\":\"x\",\"cc\":\"US\",\"asname\":\"PRC-AS\"}\n";
         let d = parse(asn, Format::SpamhausAsnJson);
         assert!(d.asns.contains(&245));
     }
@@ -1244,18 +1419,35 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let lists = Lists::new(dir.path().join("lists"));
         // A first copy of the Feodo list, then an update that adds one entry and removes one.
-        let r = lists.store("feodo", b"# x\n203.0.113.9\n198.51.100.1\n", vec!["u".into()]);
-        assert_eq!((r.status.as_str(), r.entries, r.added, r.removed), ("updated", Some(2), Some(2), Some(0)));
+        let r = lists.store(
+            "feodo",
+            b"# x\n203.0.113.9\n198.51.100.1\n",
+            vec!["u".into()],
+        );
+        assert_eq!(
+            (r.status.as_str(), r.entries, r.added, r.removed),
+            ("updated", Some(2), Some(2), Some(0))
+        );
         let r = lists.store("feodo", b"203.0.113.9\n192.0.2.77\n", vec!["u".into()]);
         assert_eq!((r.entries, r.added, r.removed), (Some(2), Some(1), Some(1)));
         lists.store("hagezi-tif", b"evil.example\n", vec!["u".into()]);
         lists.reload();
         assert_eq!(
             lists.match_ip(ip("203.0.113.9")),
-            vec![ListHit { list: "feodo".into(), entry: "203.0.113.9".into(), licence: "CC0-1.0".into() }]
+            vec![ListHit {
+                list: "feodo".into(),
+                entry: "203.0.113.9".into(),
+                licence: "CC0-1.0".into()
+            }]
         );
-        assert_eq!(lists.match_domain("x.evil.example")[0].entry, "evil.example");
-        assert_eq!(lists.match_net("203.0.113.0/24".parse().unwrap(), 5)[0].entry, "203.0.113.9/32");
+        assert_eq!(
+            lists.match_domain("x.evil.example")[0].entry,
+            "evil.example"
+        );
+        assert_eq!(
+            lists.match_net("203.0.113.0/24".parse().unwrap(), 5)[0].entry,
+            "203.0.113.9/32"
+        );
         let idx = lists.index();
         let e = &idx.lists["feodo"];
         assert_eq!(e.entries, Some(2));
@@ -1263,7 +1455,10 @@ mod tests {
         assert!(e.fetched.is_some());
 
         lists.set_enabled("feodo", false).await.unwrap();
-        assert!(lists.match_ip(ip("203.0.113.9")).is_empty(), "disabled lists do not match");
+        assert!(
+            lists.match_ip(ip("203.0.113.9")).is_empty(),
+            "disabled lists do not match"
+        );
         assert!(lists.set_enabled("nope", true).await.is_err());
 
         // A list that is off by default is not matched until enabled.
@@ -1286,7 +1481,12 @@ mod tests {
                 licence: USER_LICENCE.into()
             }]
         );
-        assert!(lists.list().iter().any(|v| v.id == "user:my-blocklist" && v.user && v.enabled));
+        assert!(
+            lists
+                .list()
+                .iter()
+                .any(|v| v.id == "user:my-blocklist" && v.user && v.enabled)
+        );
         assert!(lists.add_file(Path::new("relative.txt")).await.is_err());
         let empty = dir.path().join("empty.txt");
         std::fs::write(&empty, "# nothing\n").unwrap();
@@ -1299,20 +1499,41 @@ mod tests {
 
     #[test]
     fn registry_defaults_and_keyed_lists() {
-        let on: Vec<&str> = REGISTRY.iter().filter(|d| d.default_enabled).map(|d| d.id).collect();
+        let on: Vec<&str> = REGISTRY
+            .iter()
+            .filter(|d| d.default_enabled)
+            .map(|d| d.id)
+            .collect();
         assert_eq!(on, ["feodo", "hagezi-tif", "doh"]);
         for d in REGISTRY.iter().filter(|d| d.default_enabled) {
-            assert!(["CC0-1.0", "MIT", "GPL-3.0"].contains(&d.licence), "{}", d.id);
+            assert!(
+                ["CC0-1.0", "MIT", "GPL-3.0"].contains(&d.licence),
+                "{}",
+                d.id
+            );
             assert!(d.key_secret.is_none());
         }
-        assert_eq!(def("urlhaus").unwrap().key_secret, Some("netmon.urlhaus.key"));
-        assert_eq!(def("threatfox").unwrap().key_secret, Some("netmon.threatfox.key"));
-        assert!(key_hint(def("urlhaus").unwrap()).unwrap().contains("secret_request"));
+        assert_eq!(
+            def("urlhaus").unwrap().key_secret,
+            Some("netmon.urlhaus.key")
+        );
+        assert_eq!(
+            def("threatfox").unwrap().key_secret,
+            Some("netmon.threatfox.key")
+        );
+        assert!(
+            key_hint(def("urlhaus").unwrap())
+                .unwrap()
+                .contains("secret_request")
+        );
         let dir = tempfile::tempdir().unwrap();
         let views = Lists::new(dir.path().to_path_buf()).list();
         let u = views.iter().find(|v| v.id == "urlhaus").unwrap();
         assert!(!u.enabled && u.keyed);
-        assert_eq!(u.source, ["https://urlhaus-api.abuse.ch/v2/files/exports/<auth-key>/hostfile.txt"]);
+        assert_eq!(
+            u.source,
+            ["https://urlhaus-api.abuse.ch/v2/files/exports/<auth-key>/hostfile.txt"]
+        );
         let s = views.iter().find(|v| v.id == "spamhaus-drop").unwrap();
         assert!(!s.enabled && s.licence_url.as_deref().unwrap().contains("spamhaus.org"));
     }
@@ -1323,7 +1544,12 @@ mod tests {
         let lists = Lists::new(dir.path().to_path_buf());
         let r = lists.update(Some("urlhaus"), true).await;
         assert_eq!(r[0].status, "needs_key");
-        assert!(r[0].error.as_deref().unwrap().contains("netmon.urlhaus.key"));
+        assert!(
+            r[0].error
+                .as_deref()
+                .unwrap()
+                .contains("netmon.urlhaus.key")
+        );
         assert!(!dir.path().join("urlhaus.txt").exists());
     }
 }

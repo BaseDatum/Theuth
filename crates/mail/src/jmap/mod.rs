@@ -168,9 +168,11 @@ pub fn resolve_mailbox<'a>(boxes: &'a [MailboxInfo], arg: &str) -> Option<&'a Ma
         .or_else(|| boxes.iter().find(|m| m.path.eq_ignore_ascii_case(arg)))
         .or_else(|| boxes.iter().find(|m| m.name.eq_ignore_ascii_case(arg)))
         .or_else(|| {
-            boxes
-                .iter()
-                .find(|m| m.role.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(arg)))
+            boxes.iter().find(|m| {
+                m.role
+                    .as_deref()
+                    .is_some_and(|r| r.eq_ignore_ascii_case(arg))
+            })
         })
 }
 
@@ -408,7 +410,10 @@ impl JmapBackend {
             AuthKind::Basic => Credentials::basic(account.login(), password),
             AuthKind::Bearer => Credentials::bearer(password),
         };
-        let invalid_certs = account.jmap.as_ref().is_some_and(|j| j.accept_invalid_certs)
+        let invalid_certs = account
+            .jmap
+            .as_ref()
+            .is_some_and(|j| j.accept_invalid_certs)
             && parsed.host_str().is_some_and(crate::config::is_loopback);
         let mut client = Client::new()
             .credentials(credentials)
@@ -467,7 +472,9 @@ impl JmapBackend {
             let mut parts = Vec::new();
             let mut cur = Some(id.to_owned());
             while let Some(c) = cur.take() {
-                let Some((name, parent)) = by_id.get(&c) else { break };
+                let Some((name, parent)) = by_id.get(&c) else {
+                    break;
+                };
                 parts.push(name.clone());
                 if parts.len() > 32 {
                     break;
@@ -509,16 +516,27 @@ impl JmapBackend {
         resolve_mailbox(&boxes, arg).cloned().ok_or_else(|| {
             MailError::NotFound(format!(
                 "mailbox `{arg}`; known: {}",
-                boxes.iter().map(|m| m.path.as_str()).collect::<Vec<_>>().join(", ")
+                boxes
+                    .iter()
+                    .map(|m| m.path.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ))
         })
     }
 
     async fn role(&self, role: &str) -> Option<MailboxInfo> {
-        self.mailbox(role).await.ok().filter(|m| m.role.as_deref() == Some(role))
+        self.mailbox(role)
+            .await
+            .ok()
+            .filter(|m| m.role.as_deref() == Some(role))
     }
 
-    async fn query(&self, conditions: Vec<email::query::Filter>, page: &Page) -> MailResult<Listing> {
+    async fn query(
+        &self,
+        conditions: Vec<email::query::Filter>,
+        page: &Page,
+    ) -> MailResult<Listing> {
         let position = cursor_pos(page)?;
         let limit = page.limit.clamp(1, 100) as usize;
         let mut request = self.client.build();
@@ -535,15 +553,27 @@ impl JmapBackend {
             .get_email()
             .ids_ref(reference)
             .properties(summary_props());
-        let mut responses = request.send().await.map_err(map_err)?.unwrap_method_responses();
+        let mut responses = request
+            .send()
+            .await
+            .map_err(map_err)?
+            .unwrap_method_responses();
         if responses.len() != 2 {
             return Err(MailError::Protocol(format!(
                 "expected 2 method responses, got {}",
                 responses.len()
             )));
         }
-        let mut got = responses.pop().expect("len 2").unwrap_get_email().map_err(map_err)?;
-        let q = responses.pop().expect("len 2").unwrap_query_email().map_err(map_err)?;
+        let mut got = responses
+            .pop()
+            .expect("len 2")
+            .unwrap_get_email()
+            .map_err(map_err)?;
+        let q = responses
+            .pop()
+            .expect("len 2")
+            .unwrap_query_email()
+            .map_err(map_err)?;
         let ids = q.ids().to_vec();
         let mut by_id: std::collections::HashMap<String, Email<Get>> = got
             .take_list()
@@ -637,8 +667,18 @@ impl JmapBackend {
     }
 
     /// Fill `e` (an `Email/set` create) from `draft`.
-    fn fill(&self, e: &mut Email<Set>, draft: &Draft, mailbox: &str, attachments: Vec<EmailBodyPart<Set>>) {
-        let from = match self.display_name.as_deref().filter(|n| !n.trim().is_empty()) {
+    fn fill(
+        &self,
+        e: &mut Email<Set>,
+        draft: &Draft,
+        mailbox: &str,
+        attachments: Vec<EmailBodyPart<Set>>,
+    ) {
+        let from = match self
+            .display_name
+            .as_deref()
+            .filter(|n| !n.trim().is_empty())
+        {
             Some(n) => email::EmailAddress::from((n, self.address.as_str())),
             None => email::EmailAddress::from(self.address.as_str()),
         };
@@ -702,7 +742,8 @@ impl MailBackend for JmapBackend {
 
     async fn list(&self, mailbox: &str, filter: &Filter, page: &Page) -> MailResult<Listing> {
         let m = self.mailbox(mailbox).await?;
-        self.query(filter_conditions(Some(&m.id), filter), page).await
+        self.query(filter_conditions(Some(&m.id), filter), page)
+            .await
     }
 
     async fn search(&self, query_text: &str, page: &Page) -> MailResult<Listing> {
@@ -768,7 +809,11 @@ impl MailBackend for JmapBackend {
             .on_success_update_email("sub")
             .mailbox_ids([sent.id.as_str()])
             .keywords(["$seen"]);
-        let mut responses = request.send().await.map_err(map_err)?.unwrap_method_responses();
+        let mut responses = request
+            .send()
+            .await
+            .map_err(map_err)?
+            .unwrap_method_responses();
         if responses.len() < 2 {
             return Err(MailError::Protocol(format!(
                 "expected Email/set and EmailSubmission/set responses, got {}",
@@ -784,7 +829,9 @@ impl MailBackend for JmapBackend {
             .map_err(map_err)?;
         sub_set.created("sub").map_err(|e| {
             let e = map_err(e);
-            MailError::Protocol(format!("the server kept the message as a draft but refused to send it: {e}"))
+            MailError::Protocol(format!(
+                "the server kept the message as a draft but refused to send it: {e}"
+            ))
         })?;
         tracing::info!(target: "mail", recipients = draft.recipients().count(), "JMAP message submitted");
         Ok(id)
@@ -823,7 +870,10 @@ impl MailBackend for JmapBackend {
         let mut got = request.send_get_email().await.map_err(map_err)?;
         let not_found = got.not_found().to_vec();
         if !not_found.is_empty() {
-            return Err(MailError::NotFound(format!("messages {}", not_found.join(", "))));
+            return Err(MailError::NotFound(format!(
+                "messages {}",
+                not_found.join(", ")
+            )));
         }
         let mut request = self.client.build();
         let set = request.set_email();
@@ -846,10 +896,9 @@ impl MailBackend for JmapBackend {
     }
 
     async fn delete(&self, ids: &[String]) -> MailResult<()> {
-        let trash = self
-            .role("trash")
-            .await
-            .ok_or_else(|| MailError::NotFound("the account has no Trash mailbox (role trash)".into()))?;
+        let trash = self.role("trash").await.ok_or_else(|| {
+            MailError::NotFound("the account has no Trash mailbox (role trash)".into())
+        })?;
         self.set_mailbox(ids, &trash.id).await
     }
 

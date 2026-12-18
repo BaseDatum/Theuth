@@ -1,10 +1,10 @@
 //! Search controls, previews and inspection chrome; the shell supplies the input widget.
-use iocraft::prelude::*;
 use super::state::{self as search, Focus, Preview};
 use crate::components::{EditorConfig, View as PanelView};
 use crate::model::short;
-use crate::ui::{BONE, BONE_DIM, SAND, OCHRE, MALACHITE, CARNELIAN, FAIENCE, line};
 use crate::ui::OCHRE as HEADING;
+use crate::ui::{BONE, BONE_DIM, CARNELIAN, FAIENCE, MALACHITE, OCHRE, SAND, line};
+use iocraft::prelude::*;
 
 pub(super) fn layout(
     s: &search::State,
@@ -24,7 +24,13 @@ pub(super) fn layout(
     (inner, area, chips, area < 4)
 }
 
-pub(super) fn search_box(s: &search::State, attach: bool, editor: Option<EditorConfig>, width: u16, budget: usize) -> PanelView {
+pub(super) fn search_box(
+    s: &search::State,
+    attach: bool,
+    editor: Option<EditorConfig>,
+    width: u16,
+    budget: usize,
+) -> PanelView {
     let (inner, area, chips, compact) = layout(s, width, budget);
     let dim = SAND;
     let border = OCHRE;
@@ -75,7 +81,11 @@ pub(super) fn search_box(s: &search::State, attach: bool, editor: Option<EditorC
             }
         }
         .into_any();
-        return PanelView::IntrinsicElement { rows: usize::from(height), replace: false, element };
+        return PanelView::IntrinsicElement {
+            rows: usize::from(height),
+            replace: false,
+            element,
+        };
     }
     // Every row in order, and the one the focus sits on: a box too short
     // for them all drops leading rows until that one is in view.
@@ -215,26 +225,41 @@ pub(super) fn search_box(s: &search::State, attach: bool, editor: Option<EditorC
     let shown = budget.max(3) - 2;
     let skip = (target + 1).saturating_sub(shown);
     let height = u16::try_from(2 + (body.len() + 1).min(shown)).unwrap_or(u16::MAX);
-    PanelView::Editor { editor: editor.expect("query view requires a shell editor"), rows: usize::from(height), replace: false, render: Box::new(move |input| {
-        let query = element! {
+    PanelView::Editor {
+        editor: editor.expect("query view requires a shell editor"),
+        rows: usize::from(height),
+        replace: false,
+        render: Box::new(move |input| {
+            let query = element! {
             View(flex_direction: FlexDirection::Row, height: 1) {
                 Text(content: "Query: ", color: if query_focus { BONE } else { dim }, weight: Weight::Bold)
                 View(flex_grow: 1.0_f32, height: 1) { #([input]) }
             }
         }.into_any();
-        element! {
+            element! {
             View(border_style: BorderStyle::Round, border_color: border, flex_direction: FlexDirection::Column, padding_left: 1, padding_right: 1, width, height, overflow: Overflow::Hidden) {
                 #(std::iter::once(query).chain(body).skip(skip))
             }
         }.into_any()
-    }) }
+        }),
+    }
 }
 
 pub(super) fn inspect_hint(i: &search::Inspect) -> PanelView {
-    let text = format!("earlier messages · {} · message {}{}   ↑↓ scroll  ⏎/j jump to latest  esc/b back to results", short(i.session), i.seq, if i.found { "" } else { " (not on this page)" });
-    PanelView::IntrinsicElement { rows: 1, replace: false, element: element!(View(height: 1, padding_left: 1) {
-        Text(content: text, color: OCHRE, wrap: TextWrap::NoWrap)
-    }).into_any() }
+    let text = format!(
+        "earlier messages · {} · message {}{}   ↑↓ scroll  ⏎/j jump to latest  esc/b back to results",
+        short(i.session),
+        i.seq,
+        if i.found { "" } else { " (not on this page)" }
+    );
+    PanelView::IntrinsicElement {
+        rows: 1,
+        replace: false,
+        element: element!(View(height: 1, padding_left: 1) {
+            Text(content: text, color: OCHRE, wrap: TextWrap::NoWrap)
+        })
+        .into_any(),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -254,13 +279,23 @@ fn push_hit_rows(
 ) {
     let room = text_fit.saturating_sub(3);
     let prov_room = (room / 2).min(search::cells(prov));
-    let title = search::fit(title, room.saturating_sub(prov_room + if prov_room > 0 { 2 } else { 0 }));
+    let title = search::fit(
+        title,
+        room.saturating_sub(prov_room + if prov_room > 0 { 2 } else { 0 }),
+    );
     let prov = search::fit(prov, room.saturating_sub(search::cells(&title) + 2));
     body.push(
-        element!(MixedText(contents: vec![
-            MixedTextContent::new(format!("{mark}{title}")).color(color).weight(weight),
-            MixedTextContent::new(format!("  {prov}")).color(dim),
-        ], wrap: TextWrap::NoWrap))
+        element!(
+            MixedText(
+                contents: vec![
+                    MixedTextContent::new(format!("{mark}{title}"))
+                        .color(color)
+                        .weight(weight),
+                    MixedTextContent::new(format!("  {prov}")).color(dim),
+                ],
+                wrap: TextWrap::NoWrap,
+            )
+        )
         .into_any(),
     );
     if !compact {

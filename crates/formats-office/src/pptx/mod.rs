@@ -26,12 +26,22 @@ pub fn register(reg: &mut Registry) {
 }
 
 const OUT_EXTS: &[&str] = &["pptx", "pptm", "potx", "potm", "ppsx", "ppsm"];
-const TOP_KEYS: &[&str] =
-    &["template", "properties", "size", "slides", "fill", "notes_default", "keep_template_slides", "title"];
+const TOP_KEYS: &[&str] = &[
+    "template",
+    "properties",
+    "size",
+    "slides",
+    "fill",
+    "notes_default",
+    "keep_template_slides",
+    "title",
+];
 
 /// Write a new file at `out` from `spec`.
 pub fn create(spec: &Value, out: &Path) -> Result<CreateReport, FmtError> {
-    let o = spec.as_object().ok_or_else(|| FmtError::Args("pptx spec must be a JSON object".into()))?;
+    let o = spec
+        .as_object()
+        .ok_or_else(|| FmtError::Args("pptx spec must be a JSON object".into()))?;
     let mut warn = Vec::new();
     for k in o.keys() {
         if !TOP_KEYS.contains(&k.as_str()) {
@@ -40,12 +50,19 @@ pub fn create(spec: &Value, out: &Path) -> Result<CreateReport, FmtError> {
     }
     let ext = formats::ext_of(out);
     if !OUT_EXTS.contains(&ext.as_str()) {
-        return Err(FmtError::Args(format!("output must end in one of {OUT_EXTS:?}, got {}", out.display())));
+        return Err(FmtError::Args(format!(
+            "output must end in one of {OUT_EXTS:?}, got {}",
+            out.display()
+        )));
     }
     let slides_v = match o.get("slides") {
         Some(Value::Array(a)) => a.clone(),
         None | Some(Value::Null) => Vec::new(),
-        Some(_) => return Err(FmtError::Args("`slides` must be an array of slide objects".into())),
+        Some(_) => {
+            return Err(FmtError::Args(
+                "`slides` must be an array of slide objects".into(),
+            ));
+        }
     };
     let notes_default = o.get("notes_default").and_then(Value::as_str);
     let mut specs = Vec::with_capacity(slides_v.len());
@@ -71,9 +88,14 @@ pub fn create(spec: &Value, out: &Path) -> Result<CreateReport, FmtError> {
         let tbytes = std::fs::read(t).map_err(|e| FmtError::Args(format!("template {t}: {e}")))?;
         let mut p = Pkg::open(tbytes)?;
         if o.contains_key("size") {
-            warn.push("`size` is ignored with a template (the template's slide size is used)".into());
+            warn.push(
+                "`size` is ignored with a template (the template's slide size is used)".into(),
+            );
         }
-        let keep = o.get("keep_template_slides").and_then(Value::as_bool).unwrap_or(true);
+        let keep = o
+            .get("keep_template_slides")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         let mut kept = 0;
         if keep {
             kept = p.slides()?.len();
@@ -90,17 +112,27 @@ pub fn create(spec: &Value, out: &Path) -> Result<CreateReport, FmtError> {
                 slides::replace_all(&mut p, &format!("{{{{{k}}}}}"), v, true, true)?;
             }
         }
-        build::set_properties(&mut p, Some(&title).filter(|t| !t.is_empty()).map(String::as_str), author)?;
+        build::set_properties(
+            &mut p,
+            Some(&title).filter(|t| !t.is_empty()).map(String::as_str),
+            author,
+        )?;
         p.set_main_content_type(&ext);
         (p.finish()?, kept)
     } else {
         if specs.is_empty() {
-            return Err(FmtError::Args("`slides` is empty and no `template` was given".into()));
+            return Err(FmtError::Args(
+                "`slides` is empty and no `template` was given".into(),
+            ));
         }
         let wide = match o.get("size").and_then(Value::as_str) {
             None | Some("16:9") => true,
             Some("4:3") => false,
-            Some(other) => return Err(FmtError::Args(format!("`size` must be \"16:9\" or \"4:3\", got {other:?}"))),
+            Some(other) => {
+                return Err(FmtError::Args(format!(
+                    "`size` must be \"16:9\" or \"4:3\", got {other:?}"
+                )));
+            }
         };
         let mut b = build::create(&title, &specs, wide, author, &ext, &mut warn)?;
         if !fill.is_empty() {
@@ -135,9 +167,18 @@ fn fill_values(v: Option<&Value>) -> Result<Vec<(String, String)>, FmtError> {
         None | Some(Value::Null) => Ok(Vec::new()),
         Some(Value::Object(m)) => Ok(m
             .iter()
-            .map(|(k, v)| (k.clone(), v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())))
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    v.as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| v.to_string()),
+                )
+            })
             .collect()),
-        Some(_) => Err(FmtError::Args("`fill`/`values` must be an object of {key: text}".into())),
+        Some(_) => Err(FmtError::Args(
+            "`fill`/`values` must be an object of {key: text}".into(),
+        )),
     }
 }
 
@@ -236,7 +277,11 @@ impl Format for Pptx {
             return 60;
         }
         // An OOXML zip whose first entries name ppt/ parts.
-        if head.windows(4).any(|w| w == b"ppt/") { 40 } else { 0 }
+        if head.windows(4).any(|w| w == b"ppt/") {
+            40
+        } else {
+            0
+        }
     }
 
     fn args_schema(&self, op: Op) -> Value {
@@ -270,11 +315,19 @@ impl Format for Pptx {
         let props = read::properties(&mut p);
         let names = p.part_names();
         let has_macros = names.iter().any(|n| n.ends_with("vbaProject.bin"));
-        let masters = names.iter().filter(|n| n.starts_with("ppt/slideMasters/") && n.ends_with(".xml") && !n.contains("_rels")).count();
+        let masters = names
+            .iter()
+            .filter(|n| {
+                n.starts_with("ppt/slideMasters/") && n.ends_with(".xml") && !n.contains("_rels")
+            })
+            .count();
         let ct = p.try_str("[Content_Types].xml").unwrap_or_default();
         let kind = ["template", "slideshow", "presentation"]
             .into_iter()
-            .find(|k| ct.contains(&format!("presentationml.{k}.main")) || ct.contains(&format!("powerpoint.{k}.macroEnabled")))
+            .find(|k| {
+                ct.contains(&format!("presentationml.{k}.main"))
+                    || ct.contains(&format!("powerpoint.{k}.macroEnabled"))
+            })
             .unwrap_or("presentation");
         Ok(OpResult {
             summary: json!({
@@ -303,27 +356,50 @@ impl Format for Pptx {
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let mut p = open(path)?;
         let sl = read::read_slides(&mut p)?;
-        let want = args.get("slide").and_then(Value::as_u64).map(|v| v as usize);
+        let want = args
+            .get("slide")
+            .and_then(Value::as_u64)
+            .map(|v| v as usize);
         if let Some(w) = want
             && (w == 0 || w > sl.len())
         {
-            return Err(FmtError::Args(format!("slide {w} does not exist (the deck has {})", sl.len())));
+            return Err(FmtError::Args(format!(
+                "slide {w} does not exist (the deck has {})",
+                sl.len()
+            )));
         }
-        let needle = args.get("contains").and_then(Value::as_str).map(str::to_lowercase);
+        let needle = args
+            .get("contains")
+            .and_then(Value::as_str)
+            .map(str::to_lowercase);
         let mut rows: Vec<Value> = sl
             .iter()
             .filter(|s| want.is_none_or(|w| s.index == w))
             .filter(|s| {
-                needle.as_ref().is_none_or(|n| s.all_text().iter().any(|t| t.to_lowercase().contains(n.as_str())))
+                needle.as_ref().is_none_or(|n| {
+                    s.all_text()
+                        .iter()
+                        .any(|t| t.to_lowercase().contains(n.as_str()))
+                })
             })
             .map(slide_json)
             .collect();
         let truncated = rows.len() > ctx.max_rows;
         rows.truncate(ctx.max_rows);
-        Ok(OpResult { summary: json!({"slides": rows, "total": sl.len()}), outputs: Vec::new(), truncated })
+        Ok(OpResult {
+            summary: json!({"slides": rows, "total": sl.len()}),
+            outputs: Vec::new(),
+            truncated,
+        })
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, _args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        _args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let mut p = open(path)?;
         let sl = read::read_slides(&mut p)?;
         let props = read::properties(&mut p);
@@ -402,10 +478,16 @@ impl Format for Pptx {
             let op = o.get("op").and_then(Value::as_str).unwrap_or("");
             let summary = match op {
                 "replace" => {
-                    let find = o.get("find").and_then(Value::as_str).filter(|s| !s.is_empty())
-                        .ok_or_else(|| FmtError::Args(format!("ops[{i}]: replace needs a non-empty `find`")))?;
-                    let rep = o.get("replace").and_then(Value::as_str)
-                        .ok_or_else(|| FmtError::Args(format!("ops[{i}]: replace needs `replace`")))?;
+                    let find = o
+                        .get("find")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            FmtError::Args(format!("ops[{i}]: replace needs a non-empty `find`"))
+                        })?;
+                    let rep = o.get("replace").and_then(Value::as_str).ok_or_else(|| {
+                        FmtError::Args(format!("ops[{i}]: replace needs `replace`"))
+                    })?;
                     let all = o.get("all").and_then(Value::as_bool).unwrap_or(true);
                     let mc = o.get("match_case").and_then(Value::as_bool).unwrap_or(true);
                     let n = slides::replace_all(&mut p, find, rep, all, mc)?;
@@ -422,7 +504,8 @@ impl Format for Pptx {
                     let vals = fill_values(o.get("values"))?;
                     let mut counts = serde_json::Map::new();
                     for (k, v) in &vals {
-                        let n = slides::replace_all(&mut p, &format!("{{{{{k}}}}}"), v, true, true)?;
+                        let n =
+                            slides::replace_all(&mut p, &format!("{{{{{k}}}}}"), v, true, true)?;
                         if n == 0 {
                             let m = format!("ops[{i}]: {{{{{k}}}}} not found");
                             if strict {
@@ -435,7 +518,9 @@ impl Format for Pptx {
                     json!({"op": "fill", "count": counts})
                 }
                 "add_slide" => {
-                    let s = o.get("slide").ok_or_else(|| FmtError::Args(format!("ops[{i}]: add_slide needs `slide`")))?;
+                    let s = o.get("slide").ok_or_else(|| {
+                        FmtError::Args(format!("ops[{i}]: add_slide needs `slide`"))
+                    })?;
                     let spec = SlideSpec::parse(s, &format!("ops[{i}].slide"), &mut warn)?;
                     let at = o.get("at").and_then(Value::as_u64).map(|v| v as usize);
                     let part = slides::add_slide(&mut p, &spec, at, &mut warn)?;
@@ -453,12 +538,19 @@ impl Format for Pptx {
                 }
                 "set_notes" => {
                     let n = idx(o, "index")?;
-                    let text = o.get("text").and_then(Value::as_str)
-                        .ok_or_else(|| FmtError::Args(format!("ops[{i}]: set_notes needs `text`")))?;
-                    let list = p.slides()?;
-                    let part = list.get(n.wrapping_sub(1)).map(|s| s.2.clone()).ok_or_else(|| {
-                        FmtError::Args(format!("slide {n} does not exist (the deck has {})", list.len()))
+                    let text = o.get("text").and_then(Value::as_str).ok_or_else(|| {
+                        FmtError::Args(format!("ops[{i}]: set_notes needs `text`"))
                     })?;
+                    let list = p.slides()?;
+                    let part = list
+                        .get(n.wrapping_sub(1))
+                        .map(|s| s.2.clone())
+                        .ok_or_else(|| {
+                            FmtError::Args(format!(
+                                "slide {n} does not exist (the deck has {})",
+                                list.len()
+                            ))
+                        })?;
                     slides::set_notes(&mut p, &part, text, &mut warn)?;
                     json!({"op": "set_notes", "index": n})
                 }

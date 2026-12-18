@@ -293,11 +293,7 @@ fn finish_parser(
 }
 
 #[cfg(not(target_os = "ios"))]
-fn extract_screen_lines(
-    screen: &mut vt100::Screen,
-    rows: u16,
-    cols: u16,
-) -> Vec<(String, String)> {
+fn extract_screen_lines(screen: &mut vt100::Screen, rows: u16, cols: u16) -> Vec<(String, String)> {
     // On the alternate screen `set_scrollback` is a no-op and `scrollback()` is 0, so only
     // what is visible is rendered — what the user saw when the program left it on.
     screen.set_scrollback(usize::MAX);
@@ -513,8 +509,10 @@ mod tests {
         let hist = render(bytes.as_bytes(), &hist_opts);
         assert!(hist.dropped_lines > 0);
         assert!(
-            hist.text
-                .contains(&format!("… {} more lines are in raw.log(.zst)", hist.dropped_lines)),
+            hist.text.contains(&format!(
+                "… {} more lines are in raw.log(.zst)",
+                hist.dropped_lines
+            )),
             "{:?}",
             hist.text
         );
@@ -527,8 +525,10 @@ mod tests {
         let cell = render(bytes.as_bytes(), &cell_opts);
         assert!(cell.dropped_lines > 0);
         assert!(
-            cell.text
-                .contains(&format!("… {} more lines are in term.log", cell.dropped_lines)),
+            cell.text.contains(&format!(
+                "… {} more lines are in term.log",
+                cell.dropped_lines
+            )),
             "{:?}",
             cell.text
         );

@@ -100,19 +100,24 @@ pub fn parse_time_arg(s: &str) -> MailResult<DateTime<Utc>> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
         return Ok(dt.with_timezone(&Utc));
     }
-    let naive = ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"]
-        .iter()
-        .find_map(|f| NaiveDateTime::parse_from_str(s, f).ok())
-        .or_else(|| {
-            NaiveDate::parse_from_str(s, "%Y-%m-%d")
-                .ok()
-                .and_then(|d| d.and_hms_opt(0, 0, 0))
-        })
-        .ok_or_else(|| {
-            MailError::Config(format!(
-                "`{s}` is not a date or time; use 2026-05-04, 2026-05-04T09:00 or RFC 3339"
-            ))
-        })?;
+    let naive = [
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+    ]
+    .iter()
+    .find_map(|f| NaiveDateTime::parse_from_str(s, f).ok())
+    .or_else(|| {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d")
+            .ok()
+            .and_then(|d| d.and_hms_opt(0, 0, 0))
+    })
+    .ok_or_else(|| {
+        MailError::Config(format!(
+            "`{s}` is not a date or time; use 2026-05-04, 2026-05-04T09:00 or RFC 3339"
+        ))
+    })?;
     Local
         .from_local_datetime(&naive)
         .earliest()
@@ -128,16 +133,18 @@ fn page(limit: Option<u32>, cursor: Option<String>) -> Page {
 }
 
 fn addrs(list: &[Address]) -> String {
-    list.iter().map(Address::display).collect::<Vec<_>>().join(", ")
+    list.iter()
+        .map(Address::display)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn parse_addrs(field: &str, list: &[String]) -> MailResult<Vec<Address>> {
     list.iter()
         .flat_map(|s| s.split(',').map(str::trim).filter(|s| !s.is_empty()))
         .map(|s| {
-            Address::parse(s).ok_or_else(|| {
-                MailError::Config(format!("{field}: `{s}` is not an email address"))
-            })
+            Address::parse(s)
+                .ok_or_else(|| MailError::Config(format!("{field}: `{s}` is not an email address")))
         })
         .collect()
 }
@@ -169,7 +176,11 @@ fn summary_line(s: &mut String, m: &Summary) {
         m.id,
         local_time(m.received_at),
         addrs(&m.from),
-        if m.subject.is_empty() { "(no subject)" } else { &m.subject }
+        if m.subject.is_empty() {
+            "(no subject)"
+        } else {
+            &m.subject
+        }
     );
     if !tags.is_empty() {
         let _ = write!(s, " [{}]", tags.join(", "));
@@ -513,7 +524,11 @@ pub async fn search(reg: &MailRegistry, a: SearchArgs) -> MailResult<(String, Va
     }
     let (acc, b) = reg.backend(a.account.as_deref()).await?;
     let l = b.search(a.query.trim(), &page(a.limit, a.cursor)).await?;
-    Ok(listing_out(&acc.name, &format!("search \"{}\"", a.query.trim()), &l))
+    Ok(listing_out(
+        &acc.name,
+        &format!("search \"{}\"", a.query.trim()),
+        &l,
+    ))
 }
 
 fn body_of(m: &Message) -> &str {
@@ -532,7 +547,10 @@ pub async fn read(reg: &MailRegistry, a: ReadArgs) -> MailResult<(String, Value)
         b.set_flags(std::slice::from_ref(&m.summary.id), Some(true), None)
             .await?;
     }
-    let max = a.max_chars.unwrap_or(DEFAULT_MAX_CHARS).clamp(200, MAX_CHARS);
+    let max = a
+        .max_chars
+        .unwrap_or(DEFAULT_MAX_CHARS)
+        .clamp(200, MAX_CHARS);
     let body = body_of(&m);
     let total = body.chars().count();
     let shown = cut(body, max);
@@ -545,7 +563,11 @@ pub async fn read(reg: &MailRegistry, a: ReadArgs) -> MailResult<(String, Value)
     if !m.reply_to.is_empty() {
         let _ = writeln!(s, "Reply-To: {}", addrs(&m.reply_to));
     }
-    let _ = writeln!(s, "Date: {}", local_time(m.sent_at.unwrap_or(m.summary.received_at)));
+    let _ = writeln!(
+        s,
+        "Date: {}",
+        local_time(m.sent_at.unwrap_or(m.summary.received_at))
+    );
     let _ = writeln!(s, "Subject: {}", m.summary.subject);
     let _ = writeln!(s, "Id: {} (account {})", m.summary.id, acc.name);
     for (k, v) in &m.headers {
@@ -568,12 +590,18 @@ pub async fn read(reg: &MailRegistry, a: ReadArgs) -> MailResult<(String, Value)
     s.push('\n');
     s.push_str(&shown);
     if total > max {
-        let _ = write!(s, "\n[body cut at {max} of {total} characters; pass max_chars to read more]");
+        let _ = write!(
+            s,
+            "\n[body cut at {max} of {total} characters; pass max_chars to read more]"
+        );
     }
     let mut v = serde_json::to_value(&m).map_err(|e| MailError::Other(e.to_string()))?;
     if let Some(o) = v.as_object_mut() {
         o.insert("account".into(), json!(acc.name));
-        o.insert("received_at".into(), json!(local_time(m.summary.received_at)));
+        o.insert(
+            "received_at".into(),
+            json!(local_time(m.summary.received_at)),
+        );
         for k in ["text", "html_as_text"] {
             if let Some(Value::String(t)) = o.get_mut(k) {
                 *t = cut(t, max);
@@ -602,7 +630,11 @@ pub fn safe_file_name(name: Option<&str>, fallback: &str) -> String {
         .collect();
     let clean = clean.trim_start_matches('.').trim();
     let clean: String = clean.chars().take(120).collect();
-    if clean.is_empty() { fallback.to_owned() } else { clean }
+    if clean.is_empty() {
+        fallback.to_owned()
+    } else {
+        clean
+    }
 }
 
 /// Download attachment `part` of `id` into `dir`; the written path.
@@ -620,7 +652,9 @@ pub async fn save_attachment(
         .iter()
         .find(|a| a.part == part)
         .cloned()
-        .ok_or_else(|| MailError::NotFound(format!("message {id} has no attachment part {part}")))?;
+        .ok_or_else(|| {
+            MailError::NotFound(format!("message {id} has no attachment part {part}"))
+        })?;
     let bytes = b.attachment(id, part).await?;
     tokio::fs::create_dir_all(dir)
         .await
@@ -628,8 +662,15 @@ pub async fn save_attachment(
     let name = safe_file_name(meta.name.as_deref(), "attachment");
     let mut path = dir.join(&name);
     if tokio::fs::try_exists(&path).await.unwrap_or(false) {
-        let short: String = id.chars().filter(char::is_ascii_alphanumeric).take(10).collect();
-        path = dir.join(format!("{short}-{}-{name}", safe_file_name(Some(part), "p")));
+        let short: String = id
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(10)
+            .collect();
+        path = dir.join(format!(
+            "{short}-{}-{name}",
+            safe_file_name(Some(part), "p")
+        ));
     }
     tokio::fs::write(&path, &bytes)
         .await
@@ -657,13 +698,25 @@ fn compose(a: &ComposeArgs) -> MailResult<Draft> {
         text: a.text.clone(),
         html: a.html.clone().filter(|h| !h.trim().is_empty()),
         attachments: attachment_paths(&a.attachments)?,
-        in_reply_to: a.in_reply_to.clone().map(|s| strip_angle(&s)).filter(|s| !s.is_empty()),
-        references: a.references.iter().map(|s| strip_angle(s)).filter(|s| !s.is_empty()).collect(),
+        in_reply_to: a
+            .in_reply_to
+            .clone()
+            .map(|s| strip_angle(&s))
+            .filter(|s| !s.is_empty()),
+        references: a
+            .references
+            .iter()
+            .map(|s| strip_angle(s))
+            .filter(|s| !s.is_empty())
+            .collect(),
     })
 }
 
 fn strip_angle(s: &str) -> String {
-    s.trim().trim_start_matches('<').trim_end_matches('>').to_owned()
+    s.trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .to_owned()
 }
 
 fn attachment_paths(list: &[String]) -> MailResult<Vec<PathBuf>> {
@@ -671,7 +724,9 @@ fn attachment_paths(list: &[String]) -> MailResult<Vec<PathBuf>> {
         .map(|p| {
             let path = PathBuf::from(p.trim());
             if !path.is_absolute() {
-                return Err(MailError::Config(format!("attachment `{p}` must be an absolute path")));
+                return Err(MailError::Config(format!(
+                    "attachment `{p}` must be an absolute path"
+                )));
             }
             if !path.is_file() {
                 return Err(MailError::NotFound(format!("attachment file {p}")));
@@ -683,7 +738,9 @@ fn attachment_paths(list: &[String]) -> MailResult<Vec<PathBuf>> {
 
 fn need_recipients(d: &Draft) -> MailResult<()> {
     if d.recipients().next().is_none() {
-        return Err(MailError::Config("no recipients: give at least one of to, cc, bcc".into()));
+        return Err(MailError::Config(
+            "no recipients: give at least one of to, cc, bcc".into(),
+        ));
     }
     Ok(())
 }
@@ -734,7 +791,13 @@ fn prefixed(prefix: &str, subject: &str) -> String {
 
 fn quote(body: &str) -> String {
     body.lines()
-        .map(|l| if l.is_empty() { ">".to_owned() } else { format!("> {l}") })
+        .map(|l| {
+            if l.is_empty() {
+                ">".to_owned()
+            } else {
+                format!("> {l}")
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -756,7 +819,10 @@ pub fn reply_draft(acc: &AccountConfig, orig: &Message, a: &ReplyArgs) -> MailRe
     let mut cc: Vec<Address> = Vec::new();
     if a.reply_all {
         for x in orig.summary.to.iter().chain(&orig.cc) {
-            let dup = to.iter().chain(&cc).any(|y| y.email.eq_ignore_ascii_case(&x.email));
+            let dup = to
+                .iter()
+                .chain(&cc)
+                .any(|y| y.email.eq_ignore_ascii_case(&x.email));
             if !is_own(acc, x) && !dup {
                 cc.push(x.clone());
             }
@@ -796,7 +862,9 @@ pub async fn reply(reg: &MailRegistry, a: ReplyArgs) -> MailResult<Value> {
     let d = reply_draft(&acc, &orig, &a)?;
     if a.draft {
         let id = b.save_draft(&d).await?;
-        return Ok(json!({ "account": acc.name, "draft_id": id, "to": addrs(&d.to), "subject": d.subject }));
+        return Ok(
+            json!({ "account": acc.name, "draft_id": id, "to": addrs(&d.to), "subject": d.subject }),
+        );
     }
     need_recipients(&d)?;
     let id = b.send(&d).await?;
@@ -807,7 +875,11 @@ pub async fn reply(reg: &MailRegistry, a: ReplyArgs) -> MailResult<Value> {
 pub fn forward_draft(orig: &Message, a: &ForwardArgs) -> MailResult<Draft> {
     let mut header = String::from("---------- Forwarded message ----------\n");
     let _ = writeln!(header, "From: {}", addrs(&orig.summary.from));
-    let _ = writeln!(header, "Date: {}", local_time(orig.sent_at.unwrap_or(orig.summary.received_at)));
+    let _ = writeln!(
+        header,
+        "Date: {}",
+        local_time(orig.sent_at.unwrap_or(orig.summary.received_at))
+    );
     let _ = writeln!(header, "Subject: {}", orig.summary.subject);
     let _ = writeln!(header, "To: {}", addrs(&orig.summary.to));
     if !orig.cc.is_empty() {
@@ -906,32 +978,47 @@ fn attachments_line(paths: &[PathBuf]) -> String {
 }
 
 /// Approval card for `mail_send`: from, recipients, subject, attachments.
-pub fn send_card(reg: &MailRegistry, a: &ComposeArgs) -> MailResult<serde_json::Map<String, Value>> {
+pub fn send_card(
+    reg: &MailRegistry,
+    a: &ComposeArgs,
+) -> MailResult<serde_json::Map<String, Value>> {
     let d = compose(a)?;
     need_recipients(&d)?;
     Ok(card(&[
         ("from", from_line(reg, a.account.as_deref())),
-        ("recipients", addrs(&d.recipients().cloned().collect::<Vec<_>>())),
+        (
+            "recipients",
+            addrs(&d.recipients().cloned().collect::<Vec<_>>()),
+        ),
         ("subject", d.subject.clone()),
         ("attachments", attachments_line(&d.attachments)),
     ]))
 }
 
 /// Approval card for `mail_reply`: resolves the original to show who gets the answer.
-pub async fn reply_card(reg: &MailRegistry, a: &ReplyArgs) -> MailResult<serde_json::Map<String, Value>> {
+pub async fn reply_card(
+    reg: &MailRegistry,
+    a: &ReplyArgs,
+) -> MailResult<serde_json::Map<String, Value>> {
     let (acc, b) = reg.backend(a.account.as_deref()).await?;
     let orig = b.get(&a.id).await?;
     let d = reply_draft(&acc, &orig, a)?;
     Ok(card(&[
         ("from", format!("{} ({})", acc.address, acc.name)),
-        ("recipients", addrs(&d.recipients().cloned().collect::<Vec<_>>())),
+        (
+            "recipients",
+            addrs(&d.recipients().cloned().collect::<Vec<_>>()),
+        ),
         ("subject", d.subject),
         ("attachments", attachments_line(&d.attachments)),
     ]))
 }
 
 /// Approval card for `mail_forward`.
-pub async fn forward_card(reg: &MailRegistry, a: &ForwardArgs) -> MailResult<serde_json::Map<String, Value>> {
+pub async fn forward_card(
+    reg: &MailRegistry,
+    a: &ForwardArgs,
+) -> MailResult<serde_json::Map<String, Value>> {
     let (acc, b) = reg.backend(a.account.as_deref()).await?;
     let orig = b.get(&a.id).await?;
     let d = forward_draft(&orig, a)?;
@@ -944,20 +1031,30 @@ pub async fn forward_card(reg: &MailRegistry, a: &ForwardArgs) -> MailResult<ser
         .join(", ");
     Ok(card(&[
         ("from", format!("{} ({})", acc.address, acc.name)),
-        ("recipients", addrs(&d.recipients().cloned().collect::<Vec<_>>())),
+        (
+            "recipients",
+            addrs(&d.recipients().cloned().collect::<Vec<_>>()),
+        ),
         ("subject", d.subject),
         ("attachments", atts),
     ]))
 }
 
 /// Approval card for `mail_delete`: the subjects (first 10) of what goes to Trash.
-pub async fn delete_card(reg: &MailRegistry, a: &DeleteArgs) -> MailResult<serde_json::Map<String, Value>> {
+pub async fn delete_card(
+    reg: &MailRegistry,
+    a: &DeleteArgs,
+) -> MailResult<serde_json::Map<String, Value>> {
     check_ids(&a.ids)?;
     let (acc, b) = reg.backend(a.account.as_deref()).await?;
     let mut subjects = Vec::new();
     for id in a.ids.iter().take(10) {
         if let Ok(m) = b.get(id).await {
-            subjects.push(format!("{} — {}", addrs(&m.summary.from), m.summary.subject));
+            subjects.push(format!(
+                "{} — {}",
+                addrs(&m.summary.from),
+                m.summary.subject
+            ));
         }
     }
     if a.ids.len() > 10 {
@@ -1036,7 +1133,10 @@ read_tool!(
     "List an email account's mailboxes/folders with role (inbox, sent, drafts, trash, junk, \
      archive), unread and total counts, and ids.",
     |reg, a| mailboxes(&reg, a),
-    |a: &AccountArgs| format!("mailboxes of {}", a.account.as_deref().unwrap_or("default account"))
+    |a: &AccountArgs| format!(
+        "mailboxes of {}",
+        a.account.as_deref().unwrap_or("default account")
+    )
 );
 
 read_tool!(
@@ -1144,7 +1244,9 @@ impl tools::Tool for SendTool {
         _: PreviewCx,
     ) -> anyhow::Result<Option<serde_json::Map<String, Value>>> {
         let reg = registry().map_err(|e| anyhow::anyhow!(e.user_message()))?;
-        Ok(Some(send_card(&reg, &a).map_err(|e| anyhow::anyhow!(e.user_message()))?))
+        Ok(Some(
+            send_card(&reg, &a).map_err(|e| anyhow::anyhow!(e.user_message()))?,
+        ))
     }
     async fn call(&self, a: ComposeArgs, _: ToolCx) -> anyhow::Result<ToolOutput> {
         Ok(match registry() {
@@ -1177,7 +1279,11 @@ impl tools::Tool for ReplyTool {
         _: PreviewCx,
     ) -> anyhow::Result<Option<serde_json::Map<String, Value>>> {
         let reg = registry().map_err(|e| anyhow::anyhow!(e.user_message()))?;
-        Ok(Some(reply_card(&reg, &a).await.map_err(|e| anyhow::anyhow!(e.user_message()))?))
+        Ok(Some(
+            reply_card(&reg, &a)
+                .await
+                .map_err(|e| anyhow::anyhow!(e.user_message()))?,
+        ))
     }
     async fn call(&self, a: ReplyArgs, _: ToolCx) -> anyhow::Result<ToolOutput> {
         Ok(match registry() {
@@ -1210,7 +1316,11 @@ impl tools::Tool for ForwardTool {
         _: PreviewCx,
     ) -> anyhow::Result<Option<serde_json::Map<String, Value>>> {
         let reg = registry().map_err(|e| anyhow::anyhow!(e.user_message()))?;
-        Ok(Some(forward_card(&reg, &a).await.map_err(|e| anyhow::anyhow!(e.user_message()))?))
+        Ok(Some(
+            forward_card(&reg, &a)
+                .await
+                .map_err(|e| anyhow::anyhow!(e.user_message()))?,
+        ))
     }
     async fn call(&self, a: ForwardArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
         let dir = artifacts_dir(&cx);
@@ -1285,7 +1395,11 @@ impl tools::Tool for DeleteTool {
         _: PreviewCx,
     ) -> anyhow::Result<Option<serde_json::Map<String, Value>>> {
         let reg = registry().map_err(|e| anyhow::anyhow!(e.user_message()))?;
-        Ok(Some(delete_card(&reg, &a).await.map_err(|e| anyhow::anyhow!(e.user_message()))?))
+        Ok(Some(
+            delete_card(&reg, &a)
+                .await
+                .map_err(|e| anyhow::anyhow!(e.user_message()))?,
+        ))
     }
     async fn call(&self, a: DeleteArgs, _: ToolCx) -> anyhow::Result<ToolOutput> {
         Ok(match registry() {

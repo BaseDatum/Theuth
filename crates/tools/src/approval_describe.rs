@@ -72,7 +72,10 @@ pub fn describe_approval_args(tool: &str, args: &serde_json::Value) -> Vec<Strin
             }
             None => {
                 let rendered = v.to_string();
-                lines.push(format!("{k}: {}", truncate_chars(&rendered, MAX_LINE_CHARS)));
+                lines.push(format!(
+                    "{k}: {}",
+                    truncate_chars(&rendered, MAX_LINE_CHARS)
+                ));
             }
         }
     }
@@ -98,14 +101,8 @@ fn truncate_chars(s: &str, max: usize) -> String {
 }
 
 /// Sensitive path substrings that disqualify a single-path edit from being treated as obvious.
-const SENSITIVE_PATH_MARKERS: &[&str] = &[
-    "/etc/",
-    ".ssh",
-    ".aws",
-    ".gnupg",
-    "config.yaml",
-    "secrets",
-];
+const SENSITIVE_PATH_MARKERS: &[&str] =
+    &["/etc/", ".ssh", ".aws", ".gnupg", "config.yaml", "secrets"];
 
 /// Read-only single-path / inspection tools considered obvious when `risk == Risk::ReadOnly`.
 const OBVIOUS_READ_TOOLS: &[&str] = &[
@@ -203,7 +200,10 @@ fn is_obvious_shell_command(cmd: &str) -> bool {
         return match sub {
             "status" | "diff" | "log" | "show" | "rev-parse" => true,
             "branch" => !rest[1..].iter().any(|a| {
-                matches!(*a, "-d" | "-D" | "-m" | "-M" | "--delete" | "--move" | "-c" | "-C")
+                matches!(
+                    *a,
+                    "-d" | "-D" | "-m" | "-M" | "--delete" | "--move" | "-c" | "-C"
+                )
             }),
             _ => false,
         };
@@ -250,7 +250,11 @@ mod tests {
         assert!(lines.iter().any(|l| l == "path: src/lib.rs"));
         assert!(lines.iter().any(|l| l == "content: (1 lines, 150 bytes)"));
         assert!(lines.iter().any(|l| l == "note: (2 lines, 11 bytes)"));
-        assert!(lines.iter().any(|l| l == "token_ref: {{secret:GITHUB_TOKEN}}"));
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "token_ref: {{secret:GITHUB_TOKEN}}")
+        );
     }
 
     #[test]

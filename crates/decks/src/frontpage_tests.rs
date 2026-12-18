@@ -113,7 +113,9 @@ async fn frontpage_record_validation_and_search_get_roundtrip() {
         sources: Vec::new(),
         title: "Petrel upper stage returns to the pad after 41-minute flight".into(),
         link: "https://orbitweekly.example/petrel-flight?utm_source=rss".into(),
-        summary: "Halcyon Launch says its Petrel upper stage returned intact after a 41-minute flight.".into(),
+        summary:
+            "Halcyon Launch says its Petrel upper stage returned intact after a 41-minute flight."
+                .into(),
         summary_only: false,
         published: Some(Utc::now().to_rfc3339()),
         updated: None,
@@ -158,9 +160,16 @@ async fn frontpage_record_validation_and_search_get_roundtrip() {
     let mut bad_link = item1.clone();
     bad_link.link = "javascript:alert(1)".into();
     assert!(
-        record_frontpage(store.pool(), deck_id, Some(rec.session_id), &[bad_link], None, 512)
-            .await
-            .is_err()
+        record_frontpage(
+            store.pool(),
+            deck_id,
+            Some(rec.session_id),
+            &[bad_link],
+            None,
+            512
+        )
+        .await
+        .is_err()
     );
 
     // P1-6: reject payload over 512 KiB.
@@ -236,7 +245,8 @@ async fn frontpage_record_validation_and_search_get_roundtrip() {
             dek: Some("Heat-shield wear has not been published.".into()),
             sentences: vec![
                 RecordSentenceInput {
-                    text: "Halcyon Launch says its Petrel upper stage returned after 41 minutes.".into(),
+                    text: "Halcyon Launch says its Petrel upper stage returned after 41 minutes."
+                        .into(),
                     items: vec![item1.id.clone()],
                 },
                 RecordSentenceInput {
@@ -303,7 +313,10 @@ async fn frontpage_record_validation_and_search_get_roundtrip() {
         let got = get_frontpage(store.pool(), None, &readable, &all_known, &row.ref_link)
             .await
             .unwrap();
-        assert!(!matches!(got, FrontpageGetResult::Error { .. }), "row failed: {got:#?}");
+        assert!(
+            !matches!(got, FrontpageGetResult::Error { .. }),
+            "row failed: {got:#?}"
+        );
     }
 
     // `cited=false` returns only the uncited Harbor Daily item.
@@ -415,7 +428,9 @@ async fn frontpage_record_validation_and_search_get_roundtrip() {
     )
     .await
     .unwrap();
-    assert!(matches!(after_del, FrontpageGetResult::Error { ref status, .. } if status == "not_found"));
+    assert!(
+        matches!(after_del, FrontpageGetResult::Error { ref status, .. } if status == "not_found")
+    );
 
     tools::seat::clear_deck_session(rec.session_id);
     tools::seat::clear_deck_session(other_sid);
@@ -533,12 +548,21 @@ async fn article_read_extracts_links_images_paywall_errors_and_uses_cache() {
     assert_eq!(r1.status, ArticleStatus::Ok);
     assert!(!r1.cached);
     assert_eq!(r1.item.as_deref(), Some(binding.ref_link.as_str()));
-    assert!(r1.links.iter().any(|l| l.text == "flight data summary"
-        && l.url == "https://halcyon.example/flights/petrel-7"));
-    assert!(r1.links.iter().any(|l| l.text == "launch licence notice"
-        && l.url.ends_with("/notices/2026-1184")));
+    assert!(
+        r1.links.iter().any(|l| l.text == "flight data summary"
+            && l.url == "https://halcyon.example/flights/petrel-7")
+    );
+    assert!(
+        r1.links
+            .iter()
+            .any(|l| l.text == "launch licence notice" && l.url.ends_with("/notices/2026-1184"))
+    );
     // Nav/footer excluded.
-    assert!(!r1.links.iter().any(|l| l.text == "Privacy" || l.text == "Home"));
+    assert!(
+        !r1.links
+            .iter()
+            .any(|l| l.text == "Privacy" || l.text == "Home")
+    );
     assert_eq!(r1.images.len(), 1);
     assert_eq!(r1.images[0].alt, "Petrel on the landing pad");
     assert_eq!(
@@ -584,22 +608,50 @@ async fn article_read_extracts_links_images_paywall_errors_and_uses_cache() {
 
     // 404 -> not_found, 410 -> gone, stall -> timeout (none raises).
     let nf = reader
-        .read_one(&format!("{}/missing", srv.uri()), None, 20_000, 0, false, false)
+        .read_one(
+            &format!("{}/missing", srv.uri()),
+            None,
+            20_000,
+            0,
+            false,
+            false,
+        )
         .await;
     assert_eq!(nf.status, ArticleStatus::NotFound);
 
     let gone = reader
-        .read_one(&format!("{}/gone", srv.uri()), None, 20_000, 0, false, false)
+        .read_one(
+            &format!("{}/gone", srv.uri()),
+            None,
+            20_000,
+            0,
+            false,
+            false,
+        )
         .await;
     assert_eq!(gone.status, ArticleStatus::Gone);
 
     let login = reader
-        .read_one(&format!("{}/login", srv.uri()), None, 20_000, 0, false, false)
+        .read_one(
+            &format!("{}/login", srv.uri()),
+            None,
+            20_000,
+            0,
+            false,
+            false,
+        )
         .await;
     assert_eq!(login.status, ArticleStatus::Login);
 
     let to = reader
-        .read_one(&format!("{}/slow", srv.uri()), None, 20_000, 0, false, false)
+        .read_one(
+            &format!("{}/slow", srv.uri()),
+            None,
+            20_000,
+            0,
+            false,
+            false,
+        )
         .await;
     assert_eq!(to.status, ArticleStatus::Timeout);
 
@@ -669,7 +721,10 @@ async fn revision_limits_and_owner_override_work_without_rereview() {
     assert_eq!(loaded.limits, proposed.revision.limits);
 
     // Owner `set_limits` overrides without creating a new script revision.
-    let (updated, eff) = store.set_limits(deck_id, Some(1.50), Some(100)).await.unwrap();
+    let (updated, eff) = store
+        .set_limits(deck_id, Some(1.50), Some(100))
+        .await
+        .unwrap();
     assert!((eff.invoke_usd_per_day - 1.50).abs() < 1e-9);
     assert_eq!(eff.invoke_calls_per_day, 100);
     assert_eq!(updated.effective_limits(Some(&loaded)), eff);
@@ -764,7 +819,9 @@ async fn d13_retention_prunes_old_uncited_items_and_keeps_cited_ones() {
     )
     .await
     .unwrap();
-    assert!(matches!(pruned, FrontpageGetResult::Error { ref status, .. } if status == "not_found"));
+    assert!(
+        matches!(pruned, FrontpageGetResult::Error { ref status, .. } if status == "not_found")
+    );
 
     let kept = get_frontpage(
         store.pool(),
@@ -899,7 +956,9 @@ async def collect():
     )
     .await
     .unwrap();
-    assert!(matches!(got, FrontpageGetResult::Story { ref headline, .. } if headline == "Monty records edition 1"));
+    assert!(
+        matches!(got, FrontpageGetResult::Story { ref headline, .. } if headline == "Monty records edition 1")
+    );
 
     tools::seat::clear_deck_session(rec.session_id);
 }
@@ -931,7 +990,9 @@ mod template_tests {
 
     use crate::article_cache::{ArticleCache, HostPacer};
     use crate::article_read::{ArticleReadTool, ArticleReader};
-    use crate::frontpage::{FrontpageGetResult, FrontpageSearchQuery, get_frontpage, search_frontpage};
+    use crate::frontpage::{
+        FrontpageGetResult, FrontpageSearchQuery, get_frontpage, search_frontpage,
+    };
     use crate::model::{
         BindStatus, DeckInvokeLimits, DeckRuntimeEvent, RuntimeControlOp, ScriptMode, ScriptStatus,
     };
@@ -994,7 +1055,11 @@ mod template_tests {
             "Test fake for one-shot structured invoke.".into()
         }
 
-        async fn call(&self, a: agent::invoke::InvokeArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        async fn call(
+            &self,
+            a: agent::invoke::InvokeArgs,
+            _cx: ToolCx,
+        ) -> anyhow::Result<ToolOutput> {
             let idx = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
             let delay = self.delay_ms.load(Ordering::SeqCst);
             if delay > 0 {
@@ -1195,7 +1260,12 @@ mod template_tests {
         resp.result.unwrap_or(Value::Null)
     }
 
-    async fn wait_for_deck<F>(h: &TemplateHarness, deck_id: &str, timeout: Duration, mut pred: F) -> crate::model::DeckDetail
+    async fn wait_for_deck<F>(
+        h: &TemplateHarness,
+        deck_id: &str,
+        timeout: Duration,
+        mut pred: F,
+    ) -> crate::model::DeckDetail
     where
         F: FnMut(&crate::model::DeckDetail) -> bool,
     {
@@ -1213,7 +1283,11 @@ mod template_tests {
             if pred(&d) {
                 return d;
             }
-            assert!(Instant::now() < deadline, "timed out waiting for deck condition; last detail: {:?}", d.runtime);
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for deck condition; last detail: {:?}",
+                d.runtime
+            );
             tokio::time::sleep(Duration::from_millis(60)).await;
         }
     }
@@ -1348,7 +1422,10 @@ mod template_tests {
                     .collect();
                 json!({ "briefs": briefs })
             }
-            other => panic!("unexpected schema kind in fake invoke: {other} ({:?})", a.schema),
+            other => panic!(
+                "unexpected schema kind in fake invoke: {other} ({:?})",
+                a.schema
+            ),
         }
     }
 
@@ -1375,7 +1452,11 @@ mod template_tests {
         assert_eq!(detail.doc.sections[0].kind, SectionKind::Note);
         assert_eq!(detail.doc.sections[0].col_span, 12);
         assert!(detail.doc.sections[0].content.contains("{{page.banner_md"));
-        assert!(detail.doc.sections[0].content.contains("{{page.masthead_md"));
+        assert!(
+            detail.doc.sections[0]
+                .content
+                .contains("{{page.masthead_md")
+        );
         assert!(detail.doc.sections[0].content.contains("{{page.lead_md"));
         assert_eq!(detail.doc.sections[1].kind, SectionKind::Note);
         assert_eq!(detail.doc.sections[1].col_span, 8);
@@ -1390,7 +1471,10 @@ mod template_tests {
         assert_eq!(detail.doc.sections[4].col_span, 12);
         assert_eq!(detail.doc.sections[4].data_key.as_deref(), Some("config"));
 
-        let pending = detail.pending_script.as_ref().expect("pending_review script");
+        let pending = detail
+            .pending_script
+            .as_ref()
+            .expect("pending_review script");
         assert_eq!(pending.status, ScriptStatus::PendingReview);
         assert_eq!(pending.mode, ScriptMode::Oneshot);
         assert_eq!(pending.interval_secs, Some(1800));
@@ -1441,9 +1525,16 @@ mod template_tests {
             "front-page script failed check: type_errors={:?}, exception={:?}",
             check.type_errors, check.exception
         );
-        assert_eq!(h.invoke.call_count(), 0, "deck_script_check must make zero real invoke calls");
+        assert_eq!(
+            h.invoke.call_count(),
+            0,
+            "deck_script_check must make zero real invoke calls"
+        );
         assert!(
-            check.bind_report.iter().all(|b| b.status != BindStatus::MissingKey),
+            check
+                .bind_report
+                .iter()
+                .all(|b| b.status != BindStatus::MissingKey),
             "fresh front-page deck must never report missing_key: {:?}",
             check.bind_report
         );
@@ -1463,7 +1554,10 @@ mod template_tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("unknown deck template"), "unexpected err: {err}");
+        assert!(
+            err.contains("unknown deck template"),
+            "unexpected err: {err}"
+        );
     }
 
     #[tokio::test]
@@ -1598,7 +1692,11 @@ mod template_tests {
             );
             // Model must never see URLs in `items` (§5.3) and every call must carry a scaled timeout.
             for r in recs.iter() {
-                assert!(r.timeout_secs.unwrap_or(0) >= 45, "expected scaled timeout_secs, got {:?}", r.timeout_secs);
+                assert!(
+                    r.timeout_secs.unwrap_or(0) >= 45,
+                    "expected scaled timeout_secs, got {:?}",
+                    r.timeout_secs
+                );
                 let items_json = serde_json::to_string(&r.items).unwrap();
                 assert!(
                     !items_json.contains("https://") && !items_json.contains("http://"),
@@ -1615,7 +1713,11 @@ mod template_tests {
             .send()
             .await
             .unwrap();
-        assert_eq!(d1.runtime.active_rev, Some(1), "declared actions must not bump script rev");
+        assert_eq!(
+            d1.runtime.active_rev,
+            Some(1),
+            "declared actions must not bump script rev"
+        );
         assert!(d1.pending_script.is_none());
 
         let data1 = latest_data(&d1);
@@ -1626,7 +1728,8 @@ mod template_tests {
             "lead_md missing Ask-about-this story link: {lead_md}"
         );
         assert!(
-            lead_md.contains("https://") && lead_md.contains(&format!("theuth://decks/{deck_id}/items/it-")),
+            lead_md.contains("https://")
+                && lead_md.contains(&format!("theuth://decks/{deck_id}/items/it-")),
             "lead_md missing source chip with item deep-link title: {lead_md}"
         );
         assert!(
@@ -1649,7 +1752,10 @@ mod template_tests {
         )
         .await
         .unwrap();
-        assert!(!search1.rows.is_empty(), "expected Petrel in frontpage_search");
+        assert!(
+            !search1.rows.is_empty(),
+            "expected Petrel in frontpage_search"
+        );
         let ed1 = get_frontpage(
             h.store.pool(),
             None,
@@ -1660,7 +1766,9 @@ mod template_tests {
         .await
         .unwrap();
         let lead_story_id_ed1 = match ed1 {
-            FrontpageGetResult::Edition { lead: Some(l), n, .. } => {
+            FrontpageGetResult::Edition {
+                lead: Some(l), n, ..
+            } => {
                 assert_eq!(n, 1);
                 l.id
             }
@@ -1768,7 +1876,10 @@ mod template_tests {
                 .is_some_and(|m| m.contains("Edition 2") && !m.contains("writing…"))
         })
         .await;
-        assert!(h.invoke.call_count() > calls_after_t1, "write_now should produce edition 2");
+        assert!(
+            h.invoke.call_count() > calls_after_t1,
+            "write_now should produce edition 2"
+        );
         {
             let recs = h.invoke.recorded.lock();
             let ed2_plan = recs
@@ -1792,7 +1903,9 @@ mod template_tests {
         .await
         .unwrap();
         match ed2 {
-            FrontpageGetResult::Edition { lead: Some(l), n, .. } => {
+            FrontpageGetResult::Edition {
+                lead: Some(l), n, ..
+            } => {
                 assert_eq!(n, 2);
                 assert_eq!(
                     l.id, lead_story_id_ed1,
@@ -1935,7 +2048,10 @@ mod template_tests {
             b.contains("Couldn't write a new edition")
         })
         .await;
-        assert!(!d2.runtime.stale, "model failure is data, must not mark deck stale");
+        assert!(
+            !d2.runtime.stale,
+            "model failure is data, must not mark deck stale"
+        );
 
         let data2 = latest_data(&d2);
         assert_eq!(data2["page"]["lead_md"].as_str().unwrap(), lead1);
@@ -1960,7 +2076,10 @@ mod template_tests {
             .find(|f| f["title"].as_str() == Some("Pixel Almanac"))
             .expect("Pixel Almanac feed row");
         assert_eq!(f2_row["outcome"].as_str(), Some("gone"));
-        assert!(f2_row["dead_since"].as_str().is_some(), "410 must set dead_since");
+        assert!(
+            f2_row["dead_since"].as_str().is_some(),
+            "410 must set dead_since"
+        );
 
         // Fallback MUST NOT record edition 2.
         let mut readable = BTreeMap::new();
@@ -1975,7 +2094,9 @@ mod template_tests {
         )
         .await
         .unwrap();
-        assert!(matches!(ed2, FrontpageGetResult::Error { ref status, .. } if status == "not_found"));
+        assert!(
+            matches!(ed2, FrontpageGetResult::Error { ref status, .. } if status == "not_found")
+        );
     }
 
     #[tokio::test]
@@ -2116,11 +2237,16 @@ mod template_tests {
             .await
             .unwrap();
 
-        assert_eq!(lead_attempts.load(Ordering::SeqCst), 2, "rejected lead attempt 1 must trigger 1 retry");
+        assert_eq!(
+            lead_attempts.load(Ordering::SeqCst),
+            2,
+            "rejected lead attempt 1 must trigger 1 retry"
+        );
         {
             let recs = h.invoke.recorded.lock();
             assert!(
-                recs.iter().any(|r| r.instruction.contains("Vance") || r.instruction.contains("i999")),
+                recs.iter()
+                    .any(|r| r.instruction.contains("Vance") || r.instruction.contains("i999")),
                 "retry instruction must include validator findings"
             );
         }
@@ -2136,8 +2262,14 @@ mod template_tests {
             .unwrap();
         let lead_md = latest_data(&d1)["page"]["lead_md"].as_str().unwrap();
         let banner1 = latest_data(&d1)["page"]["banner_md"].as_str().unwrap_or("");
-        assert!(!lead_md.contains("Vance"), "ungrounded name must be dropped: {lead_md}");
-        assert!(!lead_md.contains("Zephyr"), "second ungrounded name must be dropped: {lead_md}");
+        assert!(
+            !lead_md.contains("Vance"),
+            "ungrounded name must be dropped: {lead_md}"
+        );
+        assert!(
+            !lead_md.contains("Zephyr"),
+            "second ungrounded name must be dropped: {lead_md}"
+        );
         assert!(
             lead_md.contains("Halcyon Launch returned Petrel"),
             "grounded sentence must be published in partial edition: {lead_md}"
@@ -2147,7 +2279,8 @@ mod template_tests {
             "withheld count must be shown in footer: {lead_md}"
         );
         assert!(
-            banner1.contains("Grounding check") && (banner1.contains("Vance") || banner1.contains("Zephyr")),
+            banner1.contains("Grounding check")
+                && (banner1.contains("Vance") || banner1.contains("Zephyr")),
             "validator findings must be visible on the page: {banner1}"
         );
 
@@ -2161,7 +2294,8 @@ mod template_tests {
         .await;
         let banner2 = latest_data(&d2)["page"]["banner_md"].as_str().unwrap_or("");
         assert!(
-            banner2.contains("unsupported claims") && (banner2.contains("Orion") || banner2.contains("Kestrel")),
+            banner2.contains("unsupported claims")
+                && (banner2.contains("Orion") || banner2.contains("Kestrel")),
             "full rejection must show 'unsupported claims' and validator findings: {banner2}"
         );
     }
@@ -2272,7 +2406,13 @@ mod template_tests {
 
         // `add_feed` on a site URL discovers `/discovered.xml` via <link rel="alternate">.
         let uri = h.srv.uri();
-        let added = interact(&h, &deck_id, "add_feed", json!({ "url": format!("{uri}/site") })).await;
+        let added = interact(
+            &h,
+            &deck_id,
+            "add_feed",
+            json!({ "url": format!("{uri}/site") }),
+        )
+        .await;
         assert_eq!(added["status"].as_str(), Some("added"));
         let feed_id = added["feed_id"].as_str().unwrap().to_owned();
         assert!(added["url"].as_str().unwrap().ends_with("/discovered.xml"));
@@ -2300,10 +2440,19 @@ mod template_tests {
         )
         .await;
         let exported = interact(&h, &deck_id, "export_config", json!({})).await;
-        assert_eq!(exported["config"]["model"].as_str(), Some("openai/gpt-5.2-mini"));
+        assert_eq!(
+            exported["config"]["model"].as_str(),
+            Some("openai/gpt-5.2-mini")
+        );
         assert_eq!(exported["config"]["min_gap_min"].as_u64(), Some(30));
-        assert_eq!(exported["config"]["feeds"][0]["weight"].as_str(), Some("more"));
-        assert_eq!(exported["config"]["feeds"][0]["muted"].as_bool(), Some(true));
+        assert_eq!(
+            exported["config"]["feeds"][0]["weight"].as_str(),
+            Some("more")
+        );
+        assert_eq!(
+            exported["config"]["feeds"][0]["muted"].as_bool(),
+            Some(true)
+        );
 
         // Muted feed produces ZERO model calls on tick!
         h.sup
@@ -2314,7 +2463,11 @@ mod template_tests {
             .send()
             .await
             .unwrap();
-        assert_eq!(h.invoke.call_count(), 0, "muted feed must not trigger model call");
+        assert_eq!(
+            h.invoke.call_count(),
+            0,
+            "muted feed must not trigger model call"
+        );
 
         // Unmute + retry_feed + daily budget error from invoke -> budget_reached banner, never crashes.
         let _ = interact(
@@ -2357,7 +2510,13 @@ mod template_tests {
             .await
             .unwrap();
         assert_eq!(d_after.runtime.active_rev, Some(1));
-        assert_eq!(latest_data(&d_after)["config"]["feeds"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            latest_data(&d_after)["config"]["feeds"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
     }
 
     #[tokio::test]
@@ -2459,13 +2618,21 @@ mod template_tests {
                 if banner.contains("Writing edition 1") || masthead.contains("writing…") {
                     saw_writing_banner = true;
                 }
-                if lead.contains("Petrel completes 41-minute flight") && masthead.contains("writing…") {
+                if lead.contains("Petrel completes 41-minute flight")
+                    && masthead.contains("writing…")
+                {
                     saw_streamed_lead = true;
                 }
             }
         }
-        assert!(saw_writing_banner, "expected mid-edition writing progress live frames");
-        assert!(saw_streamed_lead, "expected lead story to stream in before final durable snapshot");
+        assert!(
+            saw_writing_banner,
+            "expected mid-edition writing progress live frames"
+        );
+        assert!(
+            saw_streamed_lead,
+            "expected lead story to stream in before final durable snapshot"
+        );
     }
 
     #[tokio::test]
@@ -2526,7 +2693,11 @@ mod template_tests {
             .send()
             .await
             .expect("script check");
-        assert!(check.ok, "script check failed: {:?} {:?}", check.type_errors, check.exception);
+        assert!(
+            check.ok,
+            "script check failed: {:?} {:?}",
+            check.type_errors, check.exception
+        );
         assert_eq!(
             h.invoke.call_count(),
             calls_before_check,
@@ -2562,7 +2733,11 @@ async def collect():
             "custom invoke dry-run should succeed with stubbed response: {:?} {:?}",
             custom_check.type_errors, custom_check.exception
         );
-        assert_eq!(h.invoke.call_count(), 0, "stubbed invoke in dry-run must never hit real invoke tool");
+        assert_eq!(
+            h.invoke.call_count(),
+            0,
+            "stubbed invoke in dry-run must never hit real invoke tool"
+        );
 
         // Proposing rev 2 WITHOUT interval_secs or schedule_cron MUST preserve existing 1800s cadence!
         let prop2 = h
@@ -2690,16 +2865,28 @@ async def collect():
             let recs = h.invoke.recorded.lock();
             for r in recs.iter() {
                 let s = serde_json::to_string(&r.items).unwrap();
-                assert!(!s.contains("http://") && !s.contains("https://"), "URL leaked to invoke: {s}");
+                assert!(
+                    !s.contains("http://") && !s.contains("https://"),
+                    "URL leaked to invoke: {s}"
+                );
             }
         }
     }
 
     #[tokio::test]
-    async fn front_page_backoff_cleared_by_set_model_and_first_edition_reject_publishes_verified_digest() {
+    async fn front_page_backoff_cleared_by_set_model_and_first_edition_reject_publishes_verified_digest()
+     {
         let h = setup_template_harness(Arc::new(|_, a| {
-            let items = a.vars.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
-            let r0 = items.first().and_then(|v| v["ref"].as_str()).unwrap_or("i1");
+            let items = a
+                .vars
+                .get("items")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let r0 = items
+                .first()
+                .and_then(|v| v["ref"].as_str())
+                .unwrap_or("i1");
             match schema_kind(a) {
                 "plan" => Ok(build_grounded_edition(a)),
                 "lead" => Ok(json!({
@@ -2815,7 +3002,10 @@ async def collect():
             .mount(&h.srv)
             .await;
         // Force feed to be fetched via retry_feed so orb-2 enters pending while backoff is active.
-        let feeds = latest_data(&_d_fail)["config"]["feeds"].as_array().unwrap().clone();
+        let feeds = latest_data(&_d_fail)["config"]["feeds"]
+            .as_array()
+            .unwrap()
+            .clone();
         let fid = feeds[0]["id"].as_str().unwrap().to_owned();
         let _ = interact(&h, &deck_id, "retry_feed", json!({ "feed_id": fid })).await;
 
@@ -2843,7 +3033,9 @@ async def collect():
             b.contains("Skipped:") && b.contains("retrying at")
         })
         .await;
-        let skip_banner = latest_data(&d_skip)["page"]["banner_md"].as_str().unwrap_or("");
+        let skip_banner = latest_data(&d_skip)["page"]["banner_md"]
+            .as_str()
+            .unwrap_or("");
         assert!(
             skip_banner.contains("Skipped:") && skip_banner.contains("retrying at"),
             "scheduled tick during backoff must emit visible skipped banner: {skip_banner}"

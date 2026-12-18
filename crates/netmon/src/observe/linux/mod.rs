@@ -58,11 +58,16 @@ type DiagRow = (procnet::RawSock, Option<(u64, u64)>);
 
 /// A sock_diag dump as `/proc/net` rows plus `(bytes_received, bytes_acked)` per inode (TCP only).
 fn diag_table(family: i32, proto: Proto) -> std::io::Result<Vec<DiagRow>> {
-    let p = if proto == Proto::Tcp { libc::IPPROTO_TCP } else { libc::IPPROTO_UDP };
+    let p = if proto == Proto::Tcp {
+        libc::IPPROTO_TCP
+    } else {
+        libc::IPPROTO_UDP
+    };
     Ok(diag::dump(family as u8, p as u8)?
         .into_iter()
         .map(|s| {
-            let remote = (s.remote.port() != 0 || !s.remote.ip().is_unspecified()).then_some(s.remote);
+            let remote =
+                (s.remote.port() != 0 || !s.remote.ip().is_unspecified()).then_some(s.remote);
             let raw = procnet::RawSock {
                 local: s.local,
                 remote,
@@ -101,15 +106,24 @@ impl ProcNetSockets {
                 Some(Ok(s)) => s,
                 other => {
                     if let Some(Err(e)) = other {
-                        tracing::debug!("netmon: sock_diag {file} unavailable, reading /proc/net: {e}");
+                        tracing::debug!(
+                            "netmon: sock_diag {file} unavailable, reading /proc/net: {e}"
+                        );
                     }
                     self.diag = false;
-                    let Ok(text) = std::fs::read_to_string(root.join("net").join(file)) else { continue };
-                    procnet::parse_proc_net(&text, proto).into_iter().map(|s| (s, None)).collect()
+                    let Ok(text) = std::fs::read_to_string(root.join("net").join(file)) else {
+                        continue;
+                    };
+                    procnet::parse_proc_net(&text, proto)
+                        .into_iter()
+                        .map(|s| (s, None))
+                        .collect()
                 }
             };
             for (s, counters) in socks {
-                let proc_ = (s.inode != 0).then(|| owners.get(&s.inode).cloned()).flatten();
+                let proc_ = (s.inode != 0)
+                    .then(|| owners.get(&s.inode).cloned())
+                    .flatten();
                 if proc_.is_none() {
                     self.unowned += 1;
                 }
@@ -148,7 +162,10 @@ impl SocketSource for ProcNetSockets {
                 self.unowned
             ));
         }
-        v.push("short-lived connections and UDP exchanges that open and close between two snapshots".to_owned());
+        v.push(
+            "short-lived connections and UDP exchanges that open and close between two snapshots"
+                .to_owned(),
+        );
         v.push("sockets of other network namespaces (containers)".to_owned());
         if !self.diag {
             v.push("per-socket TCP byte counts (sock_diag did not answer)".to_owned());
@@ -171,12 +188,15 @@ impl ProcBytesSource for SockDiagBytes {
     fn poll(&mut self) -> anyhow::Result<Vec<ProcBytes>> {
         let counters = tcp_counters()?;
         let owners = procnet::inode_owners(Path::new(PROC));
-        Ok(self.accum.update(&counters, |inode| owners.get(&inode).cloned(), now_ms()))
+        Ok(self
+            .accum
+            .update(&counters, |inode| owners.get(&inode).cloned(), now_ms()))
     }
 
     fn blind_spots(&self) -> Vec<String> {
         vec![
-            "UDP bytes (sock_diag has no UDP byte counters; per-process bytes count TCP only)".to_owned(),
+            "UDP bytes (sock_diag has no UDP byte counters; per-process bytes count TCP only)"
+                .to_owned(),
             "bytes of TCP connections that opened and closed between two polls".to_owned(),
             "bytes of other users' processes (their sockets have no visible process)".to_owned(),
         ]

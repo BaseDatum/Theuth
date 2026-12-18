@@ -1,9 +1,13 @@
 use super::*;
 
-const OPERATIONAL: &str =
-    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/windows/dns_client_operational.xml"));
-const ETW_RECORDS: &str =
-    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/windows/dns_client_etw_records.jsonl"));
+const OPERATIONAL: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/windows/dns_client_operational.xml"
+));
+const ETW_RECORDS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/windows/dns_client_etw_records.jsonl"
+));
 
 fn parse_all(records: &[EtwRecord], source: &str) -> Vec<(u32, DnsEvent)> {
     let mut p = DnsClientParser::default();
@@ -21,13 +25,19 @@ fn event_log_xml_becomes_records() {
     assert_eq!(first.record_id, Some(10));
     // 2026-12-17T17:25:52.4476293Z
     assert_eq!(first.record.ts_unix_ns, 1_797_528_352_447_629_300);
-    assert_eq!(first.record.props["QueryName"], PropValue::Str("example.com".into()));
+    assert_eq!(
+        first.record.props["QueryName"],
+        PropValue::Str("example.com".into())
+    );
     assert_eq!(first.record.props["ServerList"], PropValue::Str("".into()));
 }
 
 #[test]
 fn operational_log_yields_one_event_per_completed_query() {
-    let recs: Vec<EtwRecord> = records_from_xml(OPERATIONAL).into_iter().map(|e| e.record).collect();
+    let recs: Vec<EtwRecord> = records_from_xml(OPERATIONAL)
+        .into_iter()
+        .map(|e| e.record)
+        .collect();
     let evs = parse_all(&recs, "dns_client_log");
     let names: Vec<_> = evs.iter().map(|(_, e)| e.name.clone().unwrap()).collect();
     assert_eq!(
@@ -43,26 +53,50 @@ fn operational_log_yields_one_event_per_completed_query() {
             "www.wikipedia.org"
         ]
     );
-    assert!(evs.iter().all(|(pid, e)| *pid == 11336 && e.source == "dns_client_log" && e.proc_.is_none()));
+    assert!(
+        evs.iter()
+            .all(|(pid, e)| *pid == 11336 && e.source == "dns_client_log" && e.proc_.is_none())
+    );
 
     let (_, ex) = &evs[0];
     assert_eq!(ex.qtype.as_deref(), Some("AAAA"));
     assert_eq!(ex.rcode.as_deref(), Some("noerror"));
-    assert_eq!(ex.answers, ["2606:4700:10::ac42:93f3", "2606:4700:10::6814:179a", "172.66.147.243", "104.20.23.154"]);
+    assert_eq!(
+        ex.answers,
+        [
+            "2606:4700:10::ac42:93f3",
+            "2606:4700:10::6814:179a",
+            "172.66.147.243",
+            "104.20.23.154"
+        ]
+    );
     assert_eq!(ex.resolver.as_deref(), Some("192.168.8.53"));
     assert_eq!(ex.transport, DnsTransport::Unknown);
 
     let (_, ms) = &evs[1];
-    assert_eq!(&ms.answers[..2], ["www.microsoft.com-c-3.edgekey.net", "e13678.dscb.akamaiedge.net"]);
+    assert_eq!(
+        &ms.answers[..2],
+        [
+            "www.microsoft.com-c-3.edgekey.net",
+            "e13678.dscb.akamaiedge.net"
+        ]
+    );
     assert_eq!(ms.answers.last().map(String::as_str), Some("2.18.170.61"));
 
     let (_, nx) = &evs[2];
     assert_eq!(nx.rcode.as_deref(), Some("nxdomain"));
-    assert!(nx.answers.is_empty(), "the SOA of a negative answer is not an answer: {:?}", nx.answers);
+    assert!(
+        nx.answers.is_empty(),
+        "the SOA of a negative answer is not an answer: {:?}",
+        nx.answers
+    );
 
     let (_, txt) = &evs[4];
     assert_eq!(txt.qtype.as_deref(), Some("TXT"));
-    assert_eq!(txt.answers, ["_k2n1y4vw3qtb4skdx9e7dxt97qrmmq9", "v=spf1 -all"]);
+    assert_eq!(
+        txt.answers,
+        ["_k2n1y4vw3qtb4skdx9e7dxt97qrmmq9", "v=spf1 -all"]
+    );
 
     let (_, nodata) = &evs[5];
     assert_eq!(nodata.rcode.as_deref(), Some("nodata"));
@@ -74,8 +108,10 @@ fn operational_log_yields_one_event_per_completed_query() {
 
 #[test]
 fn helper_records_parse_like_the_event_log() {
-    let recs: Vec<EtwRecord> =
-        ETW_RECORDS.lines().map(|l| serde_json::from_str(l).expect("C4 kind-3 Record JSON")).collect();
+    let recs: Vec<EtwRecord> = ETW_RECORDS
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("C4 kind-3 Record JSON"))
+        .collect();
     assert_eq!(recs.len(), 18);
     let evs = parse_all(&recs, "etw_dns_client");
     assert_eq!(evs.len(), 3);
@@ -107,8 +143,14 @@ fn other_providers_and_ids_are_ignored() {
 #[test]
 fn results_parse() {
     assert_eq!(parse_results(""), Vec::<String>::new());
-    assert_eq!(parse_results("::ffff:1.2.3.4;1.2.3.4;2001:db8::1;"), ["1.2.3.4", "2001:db8::1"]);
-    assert_eq!(parse_results("type: 5 a.example.;type: 6 ns.example;type: 15 mx.example 10;"), ["a.example", "mx.example 10"]);
+    assert_eq!(
+        parse_results("::ffff:1.2.3.4;1.2.3.4;2001:db8::1;"),
+        ["1.2.3.4", "2001:db8::1"]
+    );
+    assert_eq!(
+        parse_results("type: 5 a.example.;type: 6 ns.example;type: 15 mx.example 10;"),
+        ["a.example", "mx.example 10"]
+    );
 }
 
 #[test]
@@ -131,7 +173,10 @@ fn xml_details() {
     assert_eq!(evs.len(), 1);
     let e = &evs[0];
     assert_eq!(e.record.provider, "P & Q");
-    assert_eq!((e.record.event_id, e.record.pid, e.record_id), (7, 9, Some(42)));
+    assert_eq!(
+        (e.record.event_id, e.record.pid, e.record_id),
+        (7, 9, Some(42))
+    );
     assert_eq!(e.record.ts_unix_ns, 1_000_000_000);
     assert_eq!(e.record.props["A"], PropValue::Str("x<yA".into()));
     assert_eq!(e.record.props["B"], PropValue::Str("".into()));
@@ -139,6 +184,9 @@ fn xml_details() {
 
 #[test]
 fn system_time() {
-    assert_eq!(parse_system_time("2000-03-01T00:00:00.5Z"), Some(951_868_800_500_000_000));
+    assert_eq!(
+        parse_system_time("2000-03-01T00:00:00.5Z"),
+        Some(951_868_800_500_000_000)
+    );
     assert_eq!(parse_system_time("garbage"), None);
 }

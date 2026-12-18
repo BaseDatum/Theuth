@@ -995,15 +995,12 @@ impl Tool for CreateTool {
 
     async fn call(&self, a: CreateArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
         anyhow::ensure!(!a.title.trim().is_empty(), "title must not be empty");
-        let project = match tools::project_gate::resolve_tool_project(
-            a.project.as_deref(),
-            cx.session,
-        )
-        .await
-        {
-            Ok(p) => p,
-            Err(e) => return Ok(ToolOutput::err(e)),
-        };
+        let project =
+            match tools::project_gate::resolve_tool_project(a.project.as_deref(), cx.session).await
+            {
+                Ok(p) => p,
+                Err(e) => return Ok(ToolOutput::err(e)),
+            };
         if let Err(e) = tools::project_gate::check_not_archived(project.as_deref()) {
             return Ok(ToolOutput::err(e));
         }
@@ -1654,8 +1651,7 @@ mod tests {
             .await
             .unwrap();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let helper =
-            crate::helper::Helper::new(tx, rt.shutdown.clone());
+        let helper = crate::helper::Helper::new(tx, rt.shutdown.clone());
         let actor = DocumentActor::spawn(DocumentActor::new(
             store,
             helper,
@@ -1879,22 +1875,37 @@ mod tests {
         assert!(BOARDS_PROMPT.contains(
             "What and why → Map → How it works → Decisions and trade-offs → Checks → Open questions"
         ));
-        assert!(BOARDS_PROMPT.ends_with("A whiteboard is something else — a canvas the user arranges; see Whiteboards."));
+        assert!(BOARDS_PROMPT.ends_with(
+            "A whiteboard is something else — a canvas the user arranges; see Whiteboards."
+        ));
     }
 
     /// The `whiteboard` skill is well formed and carries its fixed points (218 A3).
     #[test]
     fn whiteboard_skill_is_wellformed() {
         assert!(WHITEBOARD_SKILL.starts_with("---\nname: whiteboard\n"));
-        let header = WHITEBOARD_SKILL[4..].split_once("\n---\n").expect("front matter").0;
-        let desc = header.lines().find_map(|l| l.strip_prefix("description: ")).expect("description");
-        assert!(desc.starts_with('"') && desc.ends_with('"') && desc.len() <= 402, "{desc}");
+        let header = WHITEBOARD_SKILL[4..]
+            .split_once("\n---\n")
+            .expect("front matter")
+            .0;
+        let desc = header
+            .lines()
+            .find_map(|l| l.strip_prefix("description: "))
+            .expect("description");
+        assert!(
+            desc.starts_with('"') && desc.ends_with('"') && desc.len() <= 402,
+            "{desc}"
+        );
         assert!(
             check_fences(WHITEBOARD_SKILL).is_none(),
             "{}",
             check_fences(WHITEBOARD_SKILL).unwrap().content
         );
-        assert_eq!(WHITEBOARD_SKILL.matches("```").count() % 2, 0, "unbalanced fences");
+        assert_eq!(
+            WHITEBOARD_SKILL.matches("```").count() % 2,
+            0,
+            "unbalanced fences"
+        );
         for must in [
             "wb_update",
             "wb_place",
@@ -2045,9 +2056,7 @@ mod tests {
             Some("Alpha")
         );
         let wb_id = DocId::parse(
-            out.structured
-                .as_ref()
-                .unwrap()["whiteboard"]
+            out.structured.as_ref().unwrap()["whiteboard"]
                 .as_str()
                 .unwrap(),
         )
@@ -2072,12 +2081,7 @@ mod tests {
             .await
             .unwrap();
         assert!(!out2.is_error, "{}", out2.content);
-        assert!(
-            out2.structured
-                .as_ref()
-                .unwrap()["project"]
-                .is_null()
-        );
+        assert!(out2.structured.as_ref().unwrap()["project"].is_null());
 
         // Archiving "Alpha" refuses both doc_create (defaulting to session project) and wb_create.
         tools::project_gate::set_archived_projects(["Alpha".to_owned()]);
@@ -2097,7 +2101,9 @@ mod tests {
             .unwrap();
         assert!(doc_out.is_error);
         assert!(
-            doc_out.content.contains(tools::project_gate::PROJECT_ARCHIVED),
+            doc_out
+                .content
+                .contains(tools::project_gate::PROJECT_ARCHIVED),
             "{}",
             doc_out.content
         );
@@ -2114,7 +2120,9 @@ mod tests {
             .unwrap();
         assert!(wb_arch.is_error);
         assert!(
-            wb_arch.content.contains(tools::project_gate::PROJECT_ARCHIVED),
+            wb_arch
+                .content
+                .contains(tools::project_gate::PROJECT_ARCHIVED),
             "{}",
             wb_arch.content
         );

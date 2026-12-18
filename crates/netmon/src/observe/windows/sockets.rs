@@ -6,8 +6,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, MIB_UDP6ROW_OWNER_PID,
-    MIB_UDPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
+    GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
+    MIB_UDP6ROW_OWNER_PID, MIB_UDPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
 };
 use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 
@@ -39,12 +39,20 @@ pub(super) fn tcp_state(state: u32) -> &'static str {
 
 /// An IPv4 table address/port pair (address bytes in network order as stored; port in the low 16 bits, network order).
 pub(super) fn v4(addr: u32, port: u32) -> SocketAddr {
-    SocketAddr::new(IpAddr::V4(Ipv4Addr::from(addr.to_ne_bytes())), port_of(port))
+    SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::from(addr.to_ne_bytes())),
+        port_of(port),
+    )
 }
 
 /// An IPv6 table address/scope/port triple.
 pub(super) fn v6(addr: [u8; 16], scope: u32, port: u32) -> SocketAddr {
-    SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::from(addr), port_of(port), 0, scope))
+    SocketAddr::V6(SocketAddrV6::new(
+        Ipv6Addr::from(addr),
+        port_of(port),
+        0,
+        scope,
+    ))
 }
 
 fn port_of(port: u32) -> u16 {
@@ -121,12 +129,20 @@ fn fetch<R: Copy>(table: Table) -> anyhow::Result<Vec<R>> {
     let mut buf: Vec<u64> = Vec::new();
     let mut size = 0u32;
     for _ in 0..8 {
-        let ptr = if buf.is_empty() { std::ptr::null_mut() } else { buf.as_mut_ptr().cast() };
+        let ptr = if buf.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            buf.as_mut_ptr().cast()
+        };
         // SAFETY: `ptr` is null with size 0, or `buf` with at least `size` bytes.
         let rc = unsafe {
             match table {
-                Table::Tcp(af) => GetExtendedTcpTable(ptr, &mut size, 0, af, TCP_TABLE_OWNER_PID_ALL, 0),
-                Table::Udp(af) => GetExtendedUdpTable(ptr, &mut size, 0, af, UDP_TABLE_OWNER_PID, 0),
+                Table::Tcp(af) => {
+                    GetExtendedTcpTable(ptr, &mut size, 0, af, TCP_TABLE_OWNER_PID_ALL, 0)
+                }
+                Table::Udp(af) => {
+                    GetExtendedUdpTable(ptr, &mut size, 0, af, UDP_TABLE_OWNER_PID, 0)
+                }
             }
         };
         if rc == ERROR_INSUFFICIENT_BUFFER {
@@ -136,7 +152,10 @@ fn fetch<R: Copy>(table: Table) -> anyhow::Result<Vec<R>> {
             continue;
         }
         if rc != NO_ERROR {
-            anyhow::bail!("iphlpapi table query failed: {}", std::io::Error::from_raw_os_error(rc as i32));
+            anyhow::bail!(
+                "iphlpapi table query failed: {}",
+                std::io::Error::from_raw_os_error(rc as i32)
+            );
         }
         if buf.is_empty() {
             return Ok(Vec::new());
@@ -147,7 +166,9 @@ fn fetch<R: Copy>(table: Table) -> anyhow::Result<Vec<R>> {
         let avail = (buf.len() * 8).saturating_sub(offset) / std::mem::size_of::<R>();
         let n = n.min(avail);
         // SAFETY: the API wrote `n` rows of `R` starting at `offset`; `n` is clamped to the buffer.
-        let rows = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>().add(offset).cast::<R>(), n) };
+        let rows = unsafe {
+            std::slice::from_raw_parts(buf.as_ptr().cast::<u8>().add(offset).cast::<R>(), n)
+        };
         return Ok(rows.to_vec());
     }
     anyhow::bail!("iphlpapi table kept growing")
@@ -161,7 +182,10 @@ pub(super) struct IpHelperSockets {
 
 impl IpHelperSockets {
     pub(super) fn new() -> Self {
-        Self { procs: ProcTable::new(), elevated: is_elevated() }
+        Self {
+            procs: ProcTable::new(),
+            elevated: is_elevated(),
+        }
     }
 }
 
@@ -172,10 +196,26 @@ impl SocketSource for IpHelperSockets {
 
     fn snapshot(&mut self) -> anyhow::Result<Vec<SocketRow>> {
         let mut rows: Vec<(SocketRow, u32)> = Vec::new();
-        rows.extend(fetch::<MIB_TCPROW_OWNER_PID>(Table::Tcp(u32::from(AF_INET)))?.iter().map(tcp4_row));
-        rows.extend(fetch::<MIB_TCP6ROW_OWNER_PID>(Table::Tcp(u32::from(AF_INET6)))?.iter().map(tcp6_row));
-        rows.extend(fetch::<MIB_UDPROW_OWNER_PID>(Table::Udp(u32::from(AF_INET)))?.iter().map(udp4_row));
-        rows.extend(fetch::<MIB_UDP6ROW_OWNER_PID>(Table::Udp(u32::from(AF_INET6)))?.iter().map(udp6_row));
+        rows.extend(
+            fetch::<MIB_TCPROW_OWNER_PID>(Table::Tcp(u32::from(AF_INET)))?
+                .iter()
+                .map(tcp4_row),
+        );
+        rows.extend(
+            fetch::<MIB_TCP6ROW_OWNER_PID>(Table::Tcp(u32::from(AF_INET6)))?
+                .iter()
+                .map(tcp6_row),
+        );
+        rows.extend(
+            fetch::<MIB_UDPROW_OWNER_PID>(Table::Udp(u32::from(AF_INET)))?
+                .iter()
+                .map(udp4_row),
+        );
+        rows.extend(
+            fetch::<MIB_UDP6ROW_OWNER_PID>(Table::Udp(u32::from(AF_INET6)))?
+                .iter()
+                .map(udp6_row),
+        );
         rows.truncate(MAX_SOCKETS);
         self.procs.refresh();
         Ok(rows

@@ -311,7 +311,8 @@ impl Devices {
 
     /// Whether the active device with `key` has completed a `theuth-link-2` pairing or session.
     pub fn is_v2_confirmed(&self, key: &[u8; 32]) -> bool {
-        self.by_key(key).is_some_and(|r| r.v2_confirmed_ms.is_some())
+        self.by_key(key)
+            .is_some_and(|r| r.v2_confirmed_ms.is_some())
     }
 
     /// Record that the active device with `key` completed a `theuth-link-2` session;
@@ -331,7 +332,8 @@ impl Devices {
 
     /// Whether the active device with `key` has completed a `theuth-link-3` pairing or session.
     pub fn is_v3_confirmed(&self, key: &[u8; 32]) -> bool {
-        self.by_key(key).is_some_and(|r| r.v3_confirmed_ms.is_some())
+        self.by_key(key)
+            .is_some_and(|r| r.v3_confirmed_ms.is_some())
     }
 
     /// Policy summary for an active device (used by `conn::respond`).
@@ -351,12 +353,7 @@ impl Devices {
     /// Returns `true` when the device is active and matches `mldsa_pub` (persisting
     /// `Op::ConfirmV3` only when at least one column changed), and `false` when the device is
     /// unknown, revoked, or pinned to a different `mldsa_pub`.
-    pub fn confirm_v3(
-        &mut self,
-        key: &[u8; 32],
-        mldsa_pub: Option<String>,
-        at_ms: u64,
-    ) -> bool {
+    pub fn confirm_v3(&mut self, key: &[u8; 32], mldsa_pub: Option<String>, at_ms: u64) -> bool {
         let Some(row) = self.rows.iter_mut().find(|r| &r.key == key && r.active()) else {
             return false;
         };
@@ -498,7 +495,11 @@ impl Devices {
     /// Set or clear WidgetKit push registration for an active row by `Device.id` (T-822).
     /// Writes `Op::SetWidgetPush` and returns `Some(true)` iff the target registration changed;
     /// `Some(false)` when unchanged; `None` when unknown or revoked.
-    pub fn set_widget_push(&mut self, id: &str, widget_push: Option<WidgetPushReg>) -> Option<bool> {
+    pub fn set_widget_push(
+        &mut self,
+        id: &str,
+        widget_push: Option<WidgetPushReg>,
+    ) -> Option<bool> {
         let row = self.rows.iter_mut().find(|r| r.id == id && r.active())?;
         let unchanged = match (&row.widget_push, &widget_push) {
             (None, None) => true,

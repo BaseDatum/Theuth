@@ -44,8 +44,14 @@ pub(crate) fn attr_json(v: &AttrValue) -> Value {
         AttrValue::U32Array(v) => arr(v),
         AttrValue::U64Array(v) => Value::Array(v.iter().take(64).map(|x| (*x).into()).collect()),
         AttrValue::String(s) | AttrValue::AsciiString(s) => clip(s),
-        AttrValue::StringArray(v) | AttrValue::AsciiStringArray(v) | AttrValue::VarLenAsciiCharArray(v) => {
-            if v.len() == 1 { clip(&v[0]) } else { Value::Array(v.iter().take(64).map(|s| clip(s)).collect()) }
+        AttrValue::StringArray(v)
+        | AttrValue::AsciiStringArray(v)
+        | AttrValue::VarLenAsciiCharArray(v) => {
+            if v.len() == 1 {
+                clip(&v[0])
+            } else {
+                Value::Array(v.iter().take(64).map(|s| clip(s)).collect())
+            }
         }
         other => {
             let mut s = format!("{other:?}");
@@ -68,22 +74,40 @@ fn clip(s: &str) -> Value {
     }
 }
 
-fn attrs_map(r: Result<std::collections::HashMap<String, AttrValue>, hdf5_pure::Error>) -> Map<String, Value> {
+fn attrs_map(
+    r: Result<std::collections::HashMap<String, AttrValue>, hdf5_pure::Error>,
+) -> Map<String, Value> {
     let mut v: Vec<(String, Value)> = match r {
         Ok(m) => m.iter().map(|(k, v)| (k.clone(), attr_json(v))).collect(),
         Err(e) => vec![("_error".into(), Value::String(e.to_string()))],
     };
     // Internal netCDF-4 / dimension-scale bookkeeping is noise to agents.
-    v.retain(|(k, _)| !matches!(k.as_str(), "DIMENSION_LIST" | "REFERENCE_LIST" | "_Netcdf4Dimid" | "_Netcdf4Coordinates" | "_NCProperties"));
+    v.retain(|(k, _)| {
+        !matches!(
+            k.as_str(),
+            "DIMENSION_LIST"
+                | "REFERENCE_LIST"
+                | "_Netcdf4Dimid"
+                | "_Netcdf4Coordinates"
+                | "_NCProperties"
+        )
+    });
     v.sort_by(|a, b| a.0.cmp(&b.0));
     v.into_iter().collect()
 }
 
 fn readable(dt: &DType) -> Readable {
     match dt {
-        DType::F32 | DType::F64 | DType::I8 | DType::I16 | DType::I32 | DType::I64 | DType::U8 | DType::U16 | DType::U32 | DType::U64 => {
-            Readable::Num
-        }
+        DType::F32
+        | DType::F64
+        | DType::I8
+        | DType::I16
+        | DType::I32
+        | DType::I64
+        | DType::U8
+        | DType::U16
+        | DType::U32
+        | DType::U64 => Readable::Num,
         DType::Enum(_) => Readable::Num,
         DType::String | DType::VariableLengthString => Readable::Str,
         DType::Compound(_) => Readable::Compound,
@@ -99,7 +123,11 @@ fn dataset_node(path: String, ds: &Dataset) -> Node {
             let note = match &dt {
                 DType::Compound(fields) => Some(format!(
                     "compound with fields {}; query/convert give one column per decodable field",
-                    fields.iter().map(|(n, t)| format!("{n}:{t}")).collect::<Vec<_>>().join(", ")
+                    fields
+                        .iter()
+                        .map(|(n, t)| format!("{n}:{t}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 )),
                 _ => None,
             };
@@ -112,14 +140,27 @@ fn dataset_node(path: String, ds: &Dataset) -> Node {
         attrs.insert("_chunks".into(), json!(c));
     }
     if let Ok(f) = ds.filters()
-        && !f.is_empty() {
-            attrs.insert("_filters".into(), Value::Array(f.iter().map(|x| Value::String(format!("{x:?}"))).collect()));
-        }
+        && !f.is_empty()
+    {
+        attrs.insert(
+            "_filters".into(),
+            Value::Array(f.iter().map(|x| Value::String(format!("{x:?}"))).collect()),
+        );
+    }
     if note.is_none() && readable == Readable::No {
         note = Some("not a numeric or string datatype".into());
     }
     let dims = (0..shape.len()).map(|i| format!("dim{i}")).collect();
-    Node { path, group: false, dtype, shape, dims, attrs, readable, note }
+    Node {
+        path,
+        group: false,
+        dtype,
+        shape,
+        dims,
+        attrs,
+        readable,
+        note,
+    }
 }
 
 fn walk(g: &Group, prefix: &str, out: &mut Vec<Node>) -> Result<(), FmtError> {
@@ -160,11 +201,17 @@ impl H5Store {
         let root = file.root();
         let mut nodes = vec![Node::group("/".into(), attrs_map(root.attrs()))];
         walk(&root, "", &mut nodes)?;
-        Ok(H5Store { file, nodes, size: crate::util::file_size(path) })
+        Ok(H5Store {
+            file,
+            nodes,
+            size: crate::util::file_size(path),
+        })
     }
 
     fn dataset(&self, node: &Node) -> Result<Dataset, FmtError> {
-        self.file.dataset(node.path.trim_start_matches('/')).map_err(perr)
+        self.file
+            .dataset(node.path.trim_start_matches('/'))
+            .map_err(perr)
     }
 }
 
@@ -203,13 +250,14 @@ impl ArrayStore for H5Store {
                 }
             }
             Readable::Str => {
-                let block = if scalar || node.shape.len() == 1 && start == [0] && count == node.shape {
-                    ds.read_string().map_err(perr)?
-                } else if count.contains(&0) {
-                    vec![]
-                } else {
-                    ds.read_string_region(&start, &count).map_err(perr)?
-                };
+                let block =
+                    if scalar || node.shape.len() == 1 && start == [0] && count == node.shape {
+                        ds.read_string().map_err(perr)?
+                    } else if count.contains(&0) {
+                        vec![]
+                    } else {
+                        ds.read_string_region(&start, &count).map_err(perr)?
+                    };
                 if unit || scalar {
                     Ok(SlabData::Str(block))
                 } else {
@@ -218,8 +266,12 @@ impl ArrayStore for H5Store {
             }
             Readable::Compound => {
                 let dt = ds.datatype().map_err(perr)?;
-                let (size, fields) = compound_fields(&dt)
-                    .ok_or_else(|| FmtError::Unsupported(format!("{}: compound layout without decodable fields", node.path)))?;
+                let (size, fields) = compound_fields(&dt).ok_or_else(|| {
+                    FmtError::Unsupported(format!(
+                        "{}: compound layout without decodable fields",
+                        node.path
+                    ))
+                })?;
                 let raw = if scalar {
                     ds.read_raw().map_err(perr)?
                 } else if count.contains(&0) {
@@ -236,15 +288,22 @@ impl ArrayStore for H5Store {
                         _ => SlabData::Num(elems.map(|e| f.num(e)).collect()),
                     };
                     let col = match col {
-                        SlabData::Num(v) if !(unit || scalar) => SlabData::Num(stride_gather(&v, &count, &start, sel)),
-                        SlabData::Str(v) if !(unit || scalar) => SlabData::Str(stride_gather(&v, &count, &start, sel)),
+                        SlabData::Num(v) if !(unit || scalar) => {
+                            SlabData::Num(stride_gather(&v, &count, &start, sel))
+                        }
+                        SlabData::Str(v) if !(unit || scalar) => {
+                            SlabData::Str(stride_gather(&v, &count, &start, sel))
+                        }
                         c => c,
                     };
                     out.push((f.name.clone(), col));
                 }
                 Ok(SlabData::Fields(out))
             }
-            Readable::No => Err(FmtError::Unsupported(format!("{} ({}) is not numeric or text", node.path, node.dtype))),
+            Readable::No => Err(FmtError::Unsupported(format!(
+                "{} ({}) is not numeric or text",
+                node.path, node.dtype
+            ))),
         }
     }
 }
@@ -271,7 +330,8 @@ struct Field {
 
 impl Field {
     fn bytes<'a>(&self, elem: &'a [u8]) -> &'a [u8] {
-        elem.get(self.offset..self.offset + self.size).unwrap_or(&[])
+        elem.get(self.offset..self.offset + self.size)
+            .unwrap_or(&[])
     }
 
     fn num(&self, elem: &[u8]) -> f64 {
@@ -299,7 +359,9 @@ impl Field {
     }
 
     fn text(&self, elem: &[u8]) -> String {
-        String::from_utf8_lossy(self.bytes(elem)).trim_end_matches(['\0', ' ']).to_string()
+        String::from_utf8_lossy(self.bytes(elem))
+            .trim_end_matches(['\0', ' '])
+            .to_string()
     }
 }
 
@@ -311,7 +373,9 @@ fn push_fields(prefix: &str, offset: usize, dt: &Datatype, out: &mut Vec<Field>)
             offset,
             size: t.size().get() as usize,
             big_endian: be(t.byte_order()),
-            kind: FieldKind::Int { signed: t.layout().signed() },
+            kind: FieldKind::Int {
+                signed: t.layout().signed(),
+            },
         }),
         Datatype::FloatingPoint(t) if matches!(t.size().get(), 4 | 8) => out.push(Field {
             name: prefix.to_string(),
@@ -321,16 +385,27 @@ fn push_fields(prefix: &str, offset: usize, dt: &Datatype, out: &mut Vec<Field>)
             kind: FieldKind::Float,
         }),
         Datatype::Enumeration { base_type, .. } => push_fields(prefix, offset, base_type, out),
-        Datatype::String { size, .. } => {
-            out.push(Field { name: prefix.to_string(), offset, size: *size as usize, big_endian: false, kind: FieldKind::Str })
-        }
+        Datatype::String { size, .. } => out.push(Field {
+            name: prefix.to_string(),
+            offset,
+            size: *size as usize,
+            big_endian: false,
+            kind: FieldKind::Str,
+        }),
         Datatype::Compound { members, .. } => {
             for m in members {
-                let name = if prefix.is_empty() { m.name.clone() } else { format!("{prefix}.{}", m.name) };
+                let name = if prefix.is_empty() {
+                    m.name.clone()
+                } else {
+                    format!("{prefix}.{}", m.name)
+                };
                 push_fields(&name, offset + m.byte_offset as usize, &m.datatype, out);
             }
         }
-        Datatype::Array { base_type, dimensions } => {
+        Datatype::Array {
+            base_type,
+            dimensions,
+        } => {
             let n: u64 = dimensions.iter().map(|d| *d as u64).product();
             let step = base_type.type_size() as usize;
             if n <= 16 {

@@ -154,7 +154,10 @@ pub fn parse_tool_meta(tool: &rmcp::model::Tool) -> McpAppToolMeta {
     }
 
     // `_meta.ui.visibility`: defaults to ["model", "app"] when omitted.
-    if let Some(vis) = ui.and_then(|u| u.get("visibility")).and_then(Value::as_array) {
+    if let Some(vis) = ui
+        .and_then(|u| u.get("visibility"))
+        .and_then(Value::as_array)
+    {
         let mut model = false;
         let mut app = false;
         for v in vis {
@@ -315,7 +318,9 @@ pub fn parse_resource_contents(
             _ => false,
         })
         .or_else(|| contents.first())
-        .ok_or_else(|| anyhow::anyhow!("resources/read returned empty contents for {expected_uri}"))?;
+        .ok_or_else(|| {
+            anyhow::anyhow!("resources/read returned empty contents for {expected_uri}")
+        })?;
 
     let (mime_type, html, meta) = match item {
         ResourceContents::TextResourceContents {
@@ -506,11 +511,7 @@ fn captures() -> &'static Mutex<CaptureInner> {
 }
 
 /// Record a raw MCP tool-call capture for `(session, call_id)`.
-pub(super) fn put_mcp_app_capture(
-    session: SessionId,
-    call_id: String,
-    capture: McpAppCallCapture,
-) {
+pub(super) fn put_mcp_app_capture(session: SessionId, call_id: String, capture: McpAppCallCapture) {
     let key = (session, call_id);
     let mut inner = captures().lock();
     if inner.map.contains_key(&key) {
@@ -729,7 +730,10 @@ mod tests {
                 "visibility": ["app"]
             }
         }))));
-        assert_eq!(standard.resource_uri.as_deref(), Some("ui://demo/view.html"));
+        assert_eq!(
+            standard.resource_uri.as_deref(),
+            Some("ui://demo/view.html")
+        );
         assert!(!standard.model_visible);
         assert!(standard.app_callable);
 
@@ -839,8 +843,8 @@ mod tests {
 
         // > 10 MiB fails.
         let huge = "a".repeat(MAX_MCP_APP_HTML_BYTES + 1);
-        let huge_item = ResourceContents::text(huge, "ui://demo/huge.html")
-            .with_mime_type(MCP_APP_MIME_TYPE);
+        let huge_item =
+            ResourceContents::text(huge, "ui://demo/huge.html").with_mime_type(MCP_APP_MIME_TYPE);
         assert!(parse_resource_contents("ui://demo/huge.html", &[huge_item]).is_err());
     }
 

@@ -9,9 +9,12 @@ use serde_json::json;
 use crate::model::{Element, Kind, Model, Set};
 
 const TET10: &[usize] = &[0, 1, 2, 3, 4, 5, 6, 7, 9, 8];
-const HEX20: &[usize] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 13, 9, 16, 18, 19, 17, 10, 12, 14, 15];
+const HEX20: &[usize] = &[
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 13, 9, 16, 18, 19, 17, 10, 12, 14, 15,
+];
 const HEX27: &[usize] = &[
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 13, 9, 16, 18, 19, 17, 10, 12, 14, 15, 20, 21, 22, 23, 24, 25, 26,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 13, 9, 16, 18, 19, 17, 10, 12, 14, 15, 20, 21, 22, 23, 24, 25,
+    26,
 ];
 const WEDGE15: &[usize] = &[0, 1, 2, 3, 4, 5, 6, 9, 7, 12, 14, 13, 8, 10, 11];
 const PYR13: &[usize] = &[0, 1, 2, 3, 4, 5, 8, 10, 6, 7, 9, 11, 12];
@@ -106,7 +109,9 @@ impl<'a> Cur<'a> {
     }
     fn line(&mut self) -> &'a str {
         let start = self.pos;
-        let end = memchr(b'\n', &self.b[start..]).map(|i| start + i).unwrap_or(self.b.len());
+        let end = memchr(b'\n', &self.b[start..])
+            .map(|i| start + i)
+            .unwrap_or(self.b.len());
         self.pos = (end + 1).min(self.b.len());
         let s = &self.b[start..end];
         let s = s.strip_suffix(b"\r").unwrap_or(s);
@@ -138,7 +143,8 @@ impl<'a> Cur<'a> {
     }
     fn tok<T: std::str::FromStr>(&mut self) -> Result<T, FmtError> {
         let t = self.token()?;
-        t.parse().map_err(|_| perr(format!("bad number {t:?} at byte {}", self.pos)))
+        t.parse()
+            .map_err(|_| perr(format!("bad number {t:?} at byte {}", self.pos)))
     }
     fn bytes(&mut self, n: usize) -> Result<&'a [u8], FmtError> {
         if self.pos + n > self.b.len() {
@@ -204,7 +210,12 @@ struct Entity {
 
 pub fn parse(ctx: &Ctx, bytes: &[u8]) -> Result<Model, FmtError> {
     let mut m = Model::new("gmsh");
-    let mut c = Cur { b: bytes, pos: 0, swap: false, size_t: 8 };
+    let mut c = Cur {
+        b: bytes,
+        pos: 0,
+        swap: false,
+        size_t: 8,
+    };
     let mut version = 0.0f64;
     let mut binary = false;
     let mut phys_names: HashMap<(i32, i32), String> = HashMap::new();
@@ -228,7 +239,10 @@ pub fn parse(ctx: &Ctx, bytes: &[u8]) -> Result<Model, FmtError> {
             "MeshFormat" => {
                 let f = c.line().to_string();
                 let mut it = f.split_whitespace();
-                version = it.next().and_then(|v| v.parse().ok()).ok_or_else(|| perr("bad $MeshFormat"))?;
+                version = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| perr("bad $MeshFormat"))?;
                 binary = it.next() == Some("1");
                 c.size_t = it.next().and_then(|v| v.parse().ok()).unwrap_or(8);
                 if binary {
@@ -252,8 +266,14 @@ pub fn parse(ctx: &Ctx, bytes: &[u8]) -> Result<Model, FmtError> {
                 for _ in 0..n {
                     let l = c.nonempty_line();
                     let mut it = l.splitn(3, char::is_whitespace);
-                    let d: i32 = it.next().and_then(|v| v.parse().ok()).ok_or_else(|| perr("bad physical name"))?;
-                    let t: i32 = it.next().and_then(|v| v.parse().ok()).ok_or_else(|| perr("bad physical name"))?;
+                    let d: i32 = it
+                        .next()
+                        .and_then(|v| v.parse().ok())
+                        .ok_or_else(|| perr("bad physical name"))?;
+                    let t: i32 = it
+                        .next()
+                        .and_then(|v| v.parse().ok())
+                        .ok_or_else(|| perr("bad physical name"))?;
                     let nm = it.next().unwrap_or("").trim().trim_matches('"').to_string();
                     phys_names.insert((d, t), nm);
                 }
@@ -322,7 +342,15 @@ pub fn parse(ctx: &Ctx, bytes: &[u8]) -> Result<Model, FmtError> {
             }
             "Elements" => {
                 if version >= 4.0 {
-                    read_elements4(ctx, &mut c, binary, &mut m, &entities, &phys_names, &mut phys_members)?;
+                    read_elements4(
+                        ctx,
+                        &mut c,
+                        binary,
+                        &mut m,
+                        &entities,
+                        &phys_names,
+                        &mut phys_members,
+                    )?;
                 } else {
                     read_elements2(ctx, &mut c, binary, &mut m, &phys_names, &mut phys_members)?;
                 }
@@ -335,10 +363,16 @@ pub fn parse(ctx: &Ctx, bytes: &[u8]) -> Result<Model, FmtError> {
         return Err(perr("no $MeshFormat section"));
     }
     for ((d, t), ids) in phys_members {
-        let name = phys_names.get(&(d, t)).cloned().unwrap_or_else(|| format!("physical {d}:{t}"));
+        let name = phys_names
+            .get(&(d, t))
+            .cloned()
+            .unwrap_or_else(|| format!("physical {d}:{t}"));
         m.elem_sets.push(Set { name, part: 0, ids });
     }
-    let mut pg: Vec<_> = phys_names.iter().map(|((d, t), n)| json!({"dim": d, "tag": t, "name": n})).collect();
+    let mut pg: Vec<_> = phys_names
+        .iter()
+        .map(|((d, t), n)| json!({"dim": d, "tag": t, "name": n}))
+        .collect();
     pg.sort_by_key(|v| (v["dim"].as_i64(), v["tag"].as_i64()));
     m.meta.insert("binary".into(), json!(binary));
     m.meta.insert("physical_names".into(), json!(pg));
@@ -388,15 +422,27 @@ fn read_nodes4(ctx: &Ctx, c: &mut Cur, binary: bool, m: &mut Model) -> Result<()
                     v[k] = x;
                 }
             }
-            m.nodes.push(crate::model::Node { id, part: 0, xyz: v });
+            m.nodes.push(crate::model::Node {
+                id,
+                part: 0,
+                xyz: v,
+            });
         }
     }
     Ok(())
 }
 
-fn group_name(phys_names: &HashMap<(i32, i32), String>, dim: i32, phys: &[i32], entity: i32) -> String {
+fn group_name(
+    phys_names: &HashMap<(i32, i32), String>,
+    dim: i32,
+    phys: &[i32],
+    entity: i32,
+) -> String {
     match phys.first() {
-        Some(&p) => phys_names.get(&(dim, p.abs())).cloned().unwrap_or_else(|| format!("physical {dim}:{}", p.abs())),
+        Some(&p) => phys_names
+            .get(&(dim, p.abs()))
+            .cloned()
+            .unwrap_or_else(|| format!("physical {dim}:{}", p.abs())),
         None => format!("entity {dim}:{entity}"),
     }
 }
@@ -404,13 +450,24 @@ fn group_name(phys_names: &HashMap<(i32, i32), String>, dim: i32, phys: &[i32], 
 fn make_elem(t: i32, id: u64, mut nodes: Vec<u64>, group: String) -> Result<Element, FmtError> {
     let (kind, n, perm) = type_info(t).unwrap_or((Kind::Other, nodes.len(), None));
     if nodes.len() < n {
-        return Err(perr(format!("element {id}: type {t} needs {n} nodes, got {}", nodes.len())));
+        return Err(perr(format!(
+            "element {id}: type {t} needs {n} nodes, got {}",
+            nodes.len()
+        )));
     }
     nodes.truncate(n);
     if let Some(p) = perm {
         nodes = p.iter().map(|&i| nodes[i]).collect();
     }
-    Ok(Element { id, part: 0, kind, raw: format!("gmsh:{t}"), nodes, group, prop: None })
+    Ok(Element {
+        id,
+        part: 0,
+        kind,
+        raw: format!("gmsh:{t}"),
+        nodes,
+        group,
+        prop: None,
+    })
 }
 
 fn read_elements2(
@@ -423,17 +480,18 @@ fn read_elements2(
 ) -> Result<(), FmtError> {
     let n: usize = c.line().parse().map_err(|_| perr("bad element count"))?;
     m.elements.reserve(n);
-    let mut push = |m: &mut Model, t: i32, id: u64, tags: &[i32], nodes: Vec<u64>| -> Result<(), FmtError> {
-        let dim = dim_of_type(t) as i32;
-        let phys = tags.first().copied().filter(|&p| p != 0);
-        let entity = tags.get(1).copied().unwrap_or(0);
-        let group = group_name(phys_names, dim, phys.as_slice(), entity);
-        if let Some(p) = phys {
-            members.entry((dim, p)).or_default().push(id);
-        }
-        m.elements.push(make_elem(t, id, nodes, group)?);
-        Ok(())
-    };
+    let mut push =
+        |m: &mut Model, t: i32, id: u64, tags: &[i32], nodes: Vec<u64>| -> Result<(), FmtError> {
+            let dim = dim_of_type(t) as i32;
+            let phys = tags.first().copied().filter(|&p| p != 0);
+            let entity = tags.get(1).copied().unwrap_or(0);
+            let group = group_name(phys_names, dim, phys.as_slice(), entity);
+            if let Some(p) = phys {
+                members.entry((dim, p)).or_default().push(id);
+            }
+            m.elements.push(make_elem(t, id, nodes, group)?);
+            Ok(())
+        };
     if binary {
         let mut done = 0;
         while done < n {
@@ -441,11 +499,15 @@ fn read_elements2(
             let t = c.i32()?;
             let follow = c.i32()? as usize;
             let ntags = c.i32()? as usize;
-            let nn = type_info(t).ok_or_else(|| perr(format!("unknown element type {t} in binary file")))?.1;
+            let nn = type_info(t)
+                .ok_or_else(|| perr(format!("unknown element type {t} in binary file")))?
+                .1;
             for _ in 0..follow {
                 let id = c.i32()? as u64;
                 let tags = (0..ntags).map(|_| c.i32()).collect::<Result<Vec<_>, _>>()?;
-                let nodes = (0..nn).map(|_| c.i32().map(|v| v as u64)).collect::<Result<Vec<_>, _>>()?;
+                let nodes = (0..nn)
+                    .map(|_| c.i32().map(|v| v as u64))
+                    .collect::<Result<Vec<_>, _>>()?;
                 push(m, t, id, &tags, nodes)?;
             }
             done += follow.max(1);
@@ -456,7 +518,13 @@ fn read_elements2(
                 ctx.check_deadline()?;
             }
             let l = c.nonempty_line();
-            let v: Vec<i64> = l.split_whitespace().map(|t| t.parse().map_err(|_| perr(format!("bad element line {l:?}")))).collect::<Result<_, _>>()?;
+            let v: Vec<i64> = l
+                .split_whitespace()
+                .map(|t| {
+                    t.parse()
+                        .map_err(|_| perr(format!("bad element line {l:?}")))
+                })
+                .collect::<Result<_, _>>()?;
             if v.len() < 3 {
                 return Err(perr(format!("bad element line {l:?}")));
             }
@@ -493,7 +561,10 @@ fn read_elements4(
         } else {
             (c.tok()?, c.tok()?, c.tok()?, c.tok()?)
         };
-        let phys: &[i32] = entities.get(&(dim, etag)).map(|e| e.phys.as_slice()).unwrap_or(&[]);
+        let phys: &[i32] = entities
+            .get(&(dim, etag))
+            .map(|e| e.phys.as_slice())
+            .unwrap_or(&[]);
         let group = group_name(phys_names, dim, phys, etag);
         let nn = type_info(t).map(|i| i.1);
         if !binary {
@@ -501,12 +572,22 @@ fn read_elements4(
         }
         for _ in 0..n {
             let (id, nodes) = if binary {
-                let nn = nn.ok_or_else(|| perr(format!("unknown element type {t} in binary file")))?;
+                let nn =
+                    nn.ok_or_else(|| perr(format!("unknown element type {t} in binary file")))?;
                 let id = c.usize()?;
-                (id, (0..nn).map(|_| c.usize()).collect::<Result<Vec<_>, _>>()?)
+                (
+                    id,
+                    (0..nn).map(|_| c.usize()).collect::<Result<Vec<_>, _>>()?,
+                )
             } else {
                 let l = c.nonempty_line();
-                let v: Vec<u64> = l.split_whitespace().map(|t| t.parse().map_err(|_| perr(format!("bad element line {l:?}")))).collect::<Result<_, _>>()?;
+                let v: Vec<u64> = l
+                    .split_whitespace()
+                    .map(|t| {
+                        t.parse()
+                            .map_err(|_| perr(format!("bad element line {l:?}")))
+                    })
+                    .collect::<Result<_, _>>()?;
                 if v.is_empty() {
                     return Err(perr("empty element line"));
                 }
@@ -532,7 +613,11 @@ pub fn write(m: &Model, v4: bool, warnings: &mut Vec<String>) -> String {
     for e in &m.elements {
         let (t, perm) = match gmsh_type(e.kind) {
             Some(x) => x,
-            None => match e.raw.strip_prefix("gmsh:").and_then(|t| t.parse::<i32>().ok()) {
+            None => match e
+                .raw
+                .strip_prefix("gmsh:")
+                .and_then(|t| t.parse::<i32>().ok())
+            {
                 Some(t) => (t, None),
                 None => {
                     skipped += 1;
@@ -548,10 +633,16 @@ pub fn write(m: &Model, v4: bool, warnings: &mut Vec<String>) -> String {
         elems.push((dim, tag, t, e, perm));
     }
     if skipped > 0 {
-        warnings.push(format!("{skipped} elements without a Gmsh equivalent (rigid/unknown) were skipped"));
+        warnings.push(format!(
+            "{skipped} elements without a Gmsh equivalent (rigid/unknown) were skipped"
+        ));
     }
     let mut s = String::new();
-    let _ = writeln!(s, "$MeshFormat\n{} 0 8\n$EndMeshFormat", if v4 { "4.1" } else { "2.2" });
+    let _ = writeln!(
+        s,
+        "$MeshFormat\n{} 0 8\n$EndMeshFormat",
+        if v4 { "4.1" } else { "2.2" }
+    );
     if !ents.is_empty() {
         let _ = writeln!(s, "$PhysicalNames\n{}", ents.len());
         for ((d, g), t) in &ents {
@@ -561,7 +652,10 @@ pub fn write(m: &Model, v4: bool, warnings: &mut Vec<String>) -> String {
     }
     let mut ids: Vec<u64> = m.nodes.iter().map(|n| n.id).collect();
     ids.sort_unstable();
-    let (nmin, nmax) = (ids.first().copied().unwrap_or(0), ids.last().copied().unwrap_or(0));
+    let (nmin, nmax) = (
+        ids.first().copied().unwrap_or(0),
+        ids.last().copied().unwrap_or(0),
+    );
     let fmt = |v: f64| format!("{v:?}");
     if v4 {
         let idx = m.node_index();
@@ -579,17 +673,30 @@ pub fn write(m: &Model, v4: bool, warnings: &mut Vec<String>) -> String {
                     }
                 }
             }
-            if lo[0].is_finite() { (lo, hi) } else { ([0.0; 3], [0.0; 3]) }
+            if lo[0].is_finite() {
+                (lo, hi)
+            } else {
+                ([0.0; 3], [0.0; 3])
+            }
         };
         let mut counts = next;
         let maxdim = (0..4).rev().find(|&d| next[d] > 0).unwrap_or(0);
         if counts[maxdim] == 0 {
             counts[maxdim] = 1; // a bare entity to hold the nodes of an element-less mesh
         }
-        let _ = writeln!(s, "$Entities\n{} {} {} {}", counts[0], counts[1], counts[2], counts[3]);
+        let _ = writeln!(
+            s,
+            "$Entities\n{} {} {} {}",
+            counts[0], counts[1], counts[2], counts[3]
+        );
         for d in 0..4u8 {
             if next[d as usize] == 0 && counts[d as usize] == 1 {
-                let _ = writeln!(s, "1 0 0 0{} 0{}", if d > 0 { " 0 0 0" } else { "" }, if d > 0 { " 0" } else { "" });
+                let _ = writeln!(
+                    s,
+                    "1 0 0 0{} 0{}",
+                    if d > 0 { " 0 0 0" } else { "" },
+                    if d > 0 { " 0" } else { "" }
+                );
                 continue;
             }
             for ((ed, g), t) in ents.iter().filter(|((ed, _), _)| *ed == d) {
@@ -611,7 +718,12 @@ pub fn write(m: &Model, v4: bool, warnings: &mut Vec<String>) -> String {
             }
         }
         let _ = writeln!(s, "$EndEntities");
-        let _ = writeln!(s, "$Nodes\n1 {} {nmin} {nmax}\n{maxdim} 1 0 {}", m.nodes.len(), m.nodes.len());
+        let _ = writeln!(
+            s,
+            "$Nodes\n1 {} {nmin} {nmax}\n{maxdim} 1 0 {}",
+            m.nodes.len(),
+            m.nodes.len()
+        );
         for n in &m.nodes {
             let _ = writeln!(s, "{}", n.id);
         }
@@ -619,13 +731,19 @@ pub fn write(m: &Model, v4: bool, warnings: &mut Vec<String>) -> String {
             let _ = writeln!(s, "{} {} {}", fmt(n.xyz[0]), fmt(n.xyz[1]), fmt(n.xyz[2]));
         }
         let _ = writeln!(s, "$EndNodes");
-        let mut blocks: BTreeMap<(u8, i32, i32), Vec<(&Element, Option<&'static [usize]>)>> = BTreeMap::new();
+        let mut blocks: BTreeMap<(u8, i32, i32), Vec<(&Element, Option<&'static [usize]>)>> =
+            BTreeMap::new();
         for (d, tag, t, e, perm) in &elems {
             blocks.entry((*d, *tag, *t)).or_default().push((e, *perm));
         }
         let emin = elems.iter().map(|x| x.3.id).min().unwrap_or(0);
         let emax = elems.iter().map(|x| x.3.id).max().unwrap_or(0);
-        let _ = writeln!(s, "$Elements\n{} {} {emin} {emax}", blocks.len(), elems.len());
+        let _ = writeln!(
+            s,
+            "$Elements\n{} {} {emin} {emax}",
+            blocks.len(),
+            elems.len()
+        );
         for ((d, tag, t), es) in &blocks {
             let _ = writeln!(s, "{d} {tag} {t} {}", es.len());
             for (e, perm) in es {
@@ -640,7 +758,14 @@ pub fn write(m: &Model, v4: bool, warnings: &mut Vec<String>) -> String {
     } else {
         let _ = writeln!(s, "$Nodes\n{}", m.nodes.len());
         for n in &m.nodes {
-            let _ = writeln!(s, "{} {} {} {}", n.id, fmt(n.xyz[0]), fmt(n.xyz[1]), fmt(n.xyz[2]));
+            let _ = writeln!(
+                s,
+                "{} {} {} {}",
+                n.id,
+                fmt(n.xyz[0]),
+                fmt(n.xyz[1]),
+                fmt(n.xyz[2])
+            );
         }
         let _ = writeln!(s, "$EndNodes\n$Elements\n{}", elems.len());
         for (_, tag, t, e, perm) in &elems {

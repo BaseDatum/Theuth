@@ -1,9 +1,12 @@
 //! Artifact/app grouping, transcript cards and asynchronous source-file effects.
-use std::{collections::HashMap, path::PathBuf};
-use agent::{HistoryEntry, SessionSummary};
-use rpc_compose::api::clients::{ArtifactArtifactsApiClient, AgentSessionsApiClient};
-use crate::model::{Entry, Grouped, grouped_first, grouped_step, project_order, project_heading, short, markdown_rows, output_markdown, result_line};
 use super::*;
+use crate::model::{
+    Entry, Grouped, grouped_first, grouped_step, markdown_rows, output_markdown, project_heading,
+    project_order, result_line, short,
+};
+use agent::{HistoryEntry, SessionSummary};
+use rpc_compose::api::clients::{AgentSessionsApiClient, ArtifactArtifactsApiClient};
+use std::{collections::HashMap, path::PathBuf};
 
 /// Owner-local artifact card, including async expansion state.
 pub struct Card {
@@ -41,25 +44,53 @@ pub(crate) struct ArtifactsApps {
 }
 /// Existing owner operation, retained as typed effect metadata for bindings.
 #[derive(Clone)]
-#[expect(clippy::large_enum_variant, reason = "Requests move into an already boxed effect; do not double-box artifacts.")]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Requests move into an already boxed effect; do not double-box artifacts."
+)]
 pub(crate) enum Request {
     /// List the selected tree; optionally open a filtered picker.
-    ListArtifacts { session: SessionId, pick: bool, apps: bool },
+    ListArtifacts {
+        session: SessionId,
+        pick: bool,
+        apps: bool,
+    },
     /// Export a blob for its authorized private/durable owner.
-    ExportArtifact { id: String, name: String, session: Option<SessionId> },
+    ExportArtifact {
+        id: String,
+        name: String,
+        session: Option<SessionId>,
+    },
     /// Open a harness-local path through the detached OS handler.
     OpenPath(PathBuf),
     /// Read inline source bytes off the UI thread.
-    Read { artifact: artifact::Artifact, call: Option<String>, generation: u64, epoch: u64 },
+    Read {
+        artifact: artifact::Artifact,
+        call: Option<String>,
+        generation: u64,
+        epoch: u64,
+    },
 }
 /// Typed artifact completion or borrowed-core projection.
 pub(crate) enum Msg {
     /// Live authoritative receipt.
     Shown(artifact::ArtifactShown),
     /// Owner list and grouping metadata; the transcript generation fences hydration.
-    Listed { session: SessionId, generation: u64, pick: bool, apps: bool, result: Result<(Vec<artifact::Artifact>, Vec<SessionSummary>), String> },
+    Listed {
+        session: SessionId,
+        generation: u64,
+        pick: bool,
+        apps: bool,
+        result: Result<(Vec<artifact::Artifact>, Vec<SessionSummary>), String>,
+    },
     /// File/sidecar bytes, including inline read errors rather than generic command failure.
-    Body { artifact: artifact::Artifact, call: Option<String>, generation: u64, epoch: u64, bytes: Result<Vec<u8>, String> },
+    Body {
+        artifact: artifact::Artifact,
+        call: Option<String>,
+        generation: u64,
+        epoch: u64,
+        bytes: Result<Vec<u8>, String>,
+    },
     /// Open/export completion; only exports return a display line.
     Done(Result<Option<String>, String>),
     /// Latest arguments of a current pending core call.
@@ -71,70 +102,185 @@ pub(crate) enum Msg {
 }
 impl ArtifactsApps {
     /// Construct the owner from the boot-time capability, before registration.
-    pub fn new(enabled: bool) -> Self { Self { enabled, ..Self::default() } }
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            ..Self::default()
+        }
+    }
     fn request(&self, request: Request, cx: &mut Cx<'_, '_, Msg>) {
         let generation = self.generation;
         cx.spawn_request(Lane::Concurrent, request, move |api, request| async move {
             match request {
-                Request::ListArtifacts { session, pick, apps } => {
+                Request::ListArtifacts {
+                    session,
+                    pick,
+                    apps,
+                } => {
                     let result = async {
-                        let mut items = api.list_artifacts(Some(session), Some(true), None, None, None).await.map_err(crate::reason)?;
-                        if apps { items.retain(|a| a.kind == artifact::Kind::App); }
-                        let sessions = if pick && !items.is_empty() { api.list_sessions().await.map_err(crate::reason)? } else { Vec::new() };
+                        let mut items = api
+                            .list_artifacts(Some(session), Some(true), None, None, None)
+                            .await
+                            .map_err(crate::reason)?;
+                        if apps {
+                            items.retain(|a| a.kind == artifact::Kind::App);
+                        }
+                        let sessions = if pick && !items.is_empty() {
+                            api.list_sessions().await.map_err(crate::reason)?
+                        } else {
+                            Vec::new()
+                        };
                         Ok((items, sessions))
-                    }.await;
-                    Msg::Listed { session, generation, pick, apps, result }
+                    }
+                    .await;
+                    Msg::Listed {
+                        session,
+                        generation,
+                        pick,
+                        apps,
+                        result,
+                    }
                 }
-                Request::ExportArtifact { id, name, session } => Msg::Done(export_artifact(&api, id, name, session).await.map(Some)),
+                Request::ExportArtifact { id, name, session } => {
+                    Msg::Done(export_artifact(&api, id, name, session).await.map(Some))
+                }
                 Request::OpenPath(path) => Msg::Done(open_path(&path).map(|_| None)),
-                Request::Read { artifact, call, generation, epoch } => {
+                Request::Read {
+                    artifact,
+                    call,
+                    generation,
+                    epoch,
+                } => {
                     let bytes = match artifact_read_path(&artifact) {
                         Some(path) => tokio::fs::read(path).await.map_err(|e| e.to_string()),
                         None => Ok(Vec::new()),
                     };
-                    Msg::Body { artifact, call, generation, epoch, bytes }
+                    Msg::Body {
+                        artifact,
+                        call,
+                        generation,
+                        epoch,
+                        bytes,
+                    }
                 }
             }
         });
     }
     fn attach(&mut self, artifact: artifact::Artifact, core: &CoreView<'_>) {
-        if !core.entries.iter().any(|entry| matches!(entry, Entry::Tool { call_id, .. } if *call_id == artifact.call_id)) { return; }
+        if !core.entries.iter().any(
+            |entry| matches!(entry, Entry::Tool { call_id, .. } if *call_id == artifact.call_id),
+        ) {
+            return;
+        }
         match self.cards.get_mut(&artifact.call_id) {
             Some(card) => card.artifact = artifact,
-            None => { self.cards.insert(artifact.call_id.clone(), Card { artifact, expanded: None, opening: false, read_epoch: 0 }); }
+            None => {
+                self.cards.insert(
+                    artifact.call_id.clone(),
+                    Card {
+                        artifact,
+                        expanded: None,
+                        opening: false,
+                        read_epoch: 0,
+                    },
+                );
+            }
         }
     }
     /// The newest joined artifact in the current exchange, for the existing open shortcut.
     #[cfg(test)]
     pub fn artifact_path<'a>(&'a self, entries: &[Entry]) -> Option<&'a std::path::Path> {
-        entries.iter().rev().take_while(|entry| !matches!(entry, Entry::User { .. }))
-            .find_map(|entry| entry.key().and_then(|key| self.cards.get(key)).map(|card| card.artifact.path.as_path()))
+        entries
+            .iter()
+            .rev()
+            .take_while(|entry| !matches!(entry, Entry::User { .. }))
+            .find_map(|entry| {
+                entry
+                    .key()
+                    .and_then(|key| self.cards.get(key))
+                    .map(|card| card.artifact.path.as_path())
+            })
     }
     fn owner(core: &CoreView<'_>, sessions: &[SessionSummary], id: SessionId) -> Option<Owner> {
         if let Some(session) = sessions.iter().find(|session| session.id == id) {
-            return Some(Owner { project: session.project.clone(), label: format!("{}  {}", short(id), session.title.chars().take(40).collect::<String>()) });
+            return Some(Owner {
+                project: session.project.clone(),
+                label: format!(
+                    "{}  {}",
+                    short(id),
+                    session.title.chars().take(40).collect::<String>()
+                ),
+            });
         }
         if core.session == Some(id) {
-            return Some(Owner { project: core.project.map(str::to_owned), label: format!("{}  {}", short(id), core.session_name.unwrap_or("this session")) });
+            return Some(Owner {
+                project: core.project.map(str::to_owned),
+                label: format!(
+                    "{}  {}",
+                    short(id),
+                    core.session_name.unwrap_or("this session")
+                ),
+            });
         }
-        core.members.member(id).map(|member| Owner { project: member.project.or(core.project).map(str::to_owned), label: format!("{}  {}", short(id), member.name) })
+        core.members.member(id).map(|member| Owner {
+            project: member.project.or(core.project).map(str::to_owned),
+            label: format!("{}  {}", short(id), member.name),
+        })
     }
     fn fence(cx: &mut Cx<'_, '_, Msg>) {
-        if cx.core.reasoning { cx.plain(Plain::Text("\x1b[0m\n".into())); }
+        if cx.core.reasoning {
+            cx.plain(Plain::Text("\x1b[0m\n".into()));
+        }
     }
 }
 impl Component for ArtifactsApps {
     type Msg = Msg;
     fn declaration(&self) -> Declaration {
-        Declaration { id: "artifacts-apps", bindings: &[],
-            slash: &[("/artifacts", "", "files the agent showed (picker: ⏎ opens, s shows inline, e exports to ~/Downloads)"), ("/apps", "", "interactive apps the agent built, run on desktop/web (picker: ⏎ opens, s shows source, e exports to ~/Downloads)")],
-            interests: &[Interest { topic: "artifact.shown", version: 1, variants: &["ArtifactShown"] }, Interest { topic: "agent.events", version: 1, variants: &["ToolCallProgress", "ToolCallStarted", "ToolCallFinished", "SessionMetadataChanged"] }],
+        Declaration {
+            id: "artifacts-apps",
+            bindings: &[],
+            slash: &[
+                (
+                    "/artifacts",
+                    "",
+                    "files the agent showed (picker: ⏎ opens, s shows inline, e exports to ~/Downloads)",
+                ),
+                (
+                    "/apps",
+                    "",
+                    "interactive apps the agent built, run on desktop/web (picker: ⏎ opens, s shows source, e exports to ~/Downloads)",
+                ),
+            ],
+            interests: &[
+                Interest {
+                    topic: "artifact.shown",
+                    version: 1,
+                    variants: &["ArtifactShown"],
+                },
+                Interest {
+                    topic: "agent.events",
+                    version: 1,
+                    variants: &[
+                        "ToolCallProgress",
+                        "ToolCallStarted",
+                        "ToolCallFinished",
+                        "SessionMetadataChanged",
+                    ],
+                },
+            ],
         }
     }
-    fn slash_visible(&self, name: &str) -> bool { name != "/apps" || self.enabled }
+    fn slash_visible(&self, name: &str) -> bool {
+        name != "/apps" || self.enabled
+    }
     fn decode(&self, event: &TopicEvent, core: &CoreView<'_>) -> Option<Msg> {
-        if ((event.topic() == Some("artifact.shown") && event.version() == Some(1)) || event.topic().is_none()) && event.event()["type"] == "ArtifactShown" {
-            return serde::Deserialize::deserialize(event.event()).ok().map(Msg::Shown);
+        if ((event.topic() == Some("artifact.shown") && event.version() == Some(1))
+            || event.topic().is_none())
+            && event.event()["type"] == "ArtifactShown"
+        {
+            return serde::Deserialize::deserialize(event.event())
+                .ok()
+                .map(Msg::Shown);
         }
         match core.agent? {
             agent::AgentEvent::SessionMetadataChanged { .. } => Some(Msg::Metadata),
@@ -238,34 +384,91 @@ impl Component for ArtifactsApps {
             _ => {}
         }
     }
-    fn entry_openable(&self, key: &str) -> bool { self.cards.contains_key(key) }
+    fn entry_openable(&self, key: &str) -> bool {
+        self.cards.contains_key(key)
+    }
     fn entry_height(&self, key: &str, width: usize) -> Option<usize> {
         let card = self.cards.get(key)?;
-        Some(6 + usize::from(card.artifact.title != card.artifact.name) + card.expanded.as_ref().map_or(0, |text| markdown_rows(text, width.saturating_sub(4))))
+        Some(
+            6 + usize::from(card.artifact.title != card.artifact.name)
+                + card
+                    .expanded
+                    .as_ref()
+                    .map_or(0, |text| markdown_rows(text, width.saturating_sub(4))),
+        )
     }
-    fn wake(&self) -> Option<u64> { self.refresh.then_some(0) }
+    fn wake(&self) -> Option<u64> {
+        self.refresh.then_some(0)
+    }
     fn view(&self, at: Surface<'_>, cx: &ViewCx<'_>) -> Option<View> {
         match at {
             Surface::EntrySummary { key } => {
                 let progress = self.progress.get(key)?;
-                let name = cx.core.entries.iter().find_map(|entry| match entry { Entry::Pending { call_id, name, .. } if call_id == key => Some(name.as_str()), _ => None })?;
+                let name = cx.core.entries.iter().find_map(|entry| match entry {
+                    Entry::Pending { call_id, name, .. } if call_id == key => Some(name.as_str()),
+                    _ => None,
+                })?;
                 Some(View::Text(progress_line(name, progress)))
             }
             Surface::Modal => {
                 let menu = self.menu.as_ref()?;
-                let title = if menu.apps { format!("apps · {APP_WHERE}  ⏎ open  s show source  e export to ~/Downloads  esc close") } else { "artifacts  ⏎ open  s show inline  e export to ~/Downloads  esc close".into() };
-                let rows: Vec<String> = menu.items.iter().map(|row| match row { Grouped::Heading(heading) => heading.clone(), Grouped::Item(a) => format!("    {}", artifact_row(a)) }).collect();
-                Some(View::IntrinsicElement { rows: rows.len().min(10) + 3, replace: true, element: crate::ui::menu_view(title, rows, menu.cursor, cx.width as u16, cx.height as u16, false) })
+                let title = if menu.apps {
+                    format!(
+                        "apps · {APP_WHERE}  ⏎ open  s show source  e export to ~/Downloads  esc close"
+                    )
+                } else {
+                    "artifacts  ⏎ open  s show inline  e export to ~/Downloads  esc close".into()
+                };
+                let rows: Vec<String> = menu
+                    .items
+                    .iter()
+                    .map(|row| match row {
+                        Grouped::Heading(heading) => heading.clone(),
+                        Grouped::Item(a) => format!("    {}", artifact_row(a)),
+                    })
+                    .collect();
+                Some(View::IntrinsicElement {
+                    rows: rows.len().min(10) + 3,
+                    replace: true,
+                    element: crate::ui::menu_view(
+                        title,
+                        rows,
+                        menu.cursor,
+                        cx.width as u16,
+                        cx.height as u16,
+                        false,
+                    ),
+                })
             }
             Surface::Entry { key, .. } => {
                 use iocraft::prelude::{View as BoxView, *};
-                let card = self.cards.get(key)?; let a = &card.artifact; let expanded = &card.expanded;
-                let result = cx.core.entries.iter().find_map(|entry| match entry { Entry::Tool { call_id, result, .. } if call_id == key => Some(result), _ => None })?;
+                let card = self.cards.get(key)?;
+                let a = &card.artifact;
+                let expanded = &card.expanded;
+                let result = cx.core.entries.iter().find_map(|entry| match entry {
+                    Entry::Tool {
+                        call_id, result, ..
+                    } if call_id == key => Some(result),
+                    _ => None,
+                })?;
                 let header = artifact_card_header(a, result.as_ref());
-                let error = match result { Some((output, true)) => Some(format!("✗ {}", result_line(output))), _ => None };
-                let hint = if expanded.is_some() || card.opening { "ctrl+o collapses" } else { "o open · ctrl+o" };
+                let error = match result {
+                    Some((output, true)) => Some(format!("✗ {}", result_line(output))),
+                    _ => None,
+                };
+                let hint = if expanded.is_some() || card.opening {
+                    "ctrl+o collapses"
+                } else {
+                    "o open · ctrl+o"
+                };
                 let path = a.path.display().to_string();
-                let link = vec![MixedTextContent::new(&path).color(crate::ui::SAND).decoration(TextDecoration::Underline).hyperlink(format!("file://{path}")), MixedTextContent::new(format!("   {hint}")).color(crate::ui::SAND)];
+                let link = vec![
+                    MixedTextContent::new(&path)
+                        .color(crate::ui::SAND)
+                        .decoration(TextDecoration::Underline)
+                        .hyperlink(format!("file://{path}")),
+                    MixedTextContent::new(format!("   {hint}")).color(crate::ui::SAND),
+                ];
                 Some(super::View::Element { rows: self.entry_height(key, cx.width).unwrap(), replace: true, element: element! {
                     BoxView(flex_direction: FlexDirection::Column, border_style: BorderStyle::Round, border_color: crate::ui::TOOL, padding_left: 1, padding_right: 1, margin_top: 1, margin_bottom: 1) {
                         Text(content: header, color: crate::ui::TOOL, weight: Weight::Bold)
@@ -310,7 +513,6 @@ pub fn progress_line(tool: &str, p: &Progress) -> String {
         _ => format!("preparing {tool}… {size}"),
     }
 }
-
 
 /// What `/artifacts` knows about an owner: its effective project and a label.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -424,7 +626,6 @@ fn fenced(lang: &str, body: &str) -> String {
 fn md_cell(s: &str) -> String {
     s.replace('|', "\\|").replace(['\n', '\r'], " ")
 }
-
 
 /// Build the one-line card header for an artifact (35 §6.1, 236 §7.3–§7.4).
 pub(crate) fn artifact_card_header(
@@ -669,7 +870,10 @@ pub(crate) fn artifact_text(
                 let mut out = match layers {
                     Some(n) => {
                         let noun = if n == 1 { "layer" } else { "layers" };
-                        format!("▦ scene · {n} {noun}{preview_note}\n\n{}", fenced("json", &body))
+                        format!(
+                            "▦ scene · {n} {noun}{preview_note}\n\n{}",
+                            fenced("json", &body)
+                        )
                     }
                     None if !preview_note.is_empty() => {
                         format!("▦ scene{preview_note}\n\n{}", fenced("json", &body))
@@ -696,16 +900,27 @@ pub(crate) fn artifact_text(
     t
 }
 
-
 /// Detached harness-local open operation, shared by artifact and search effects.
 pub(crate) fn open_path(path: &std::path::Path) -> Result<(), String> {
-    platform::open::open_path(path).map_err(|error| format!("could not open {}: {error}", path.display()))
+    platform::open::open_path(path)
+        .map_err(|error| format!("could not open {}: {error}", path.display()))
 }
 /// Existing export destination and display line, shared by artifact and search effects.
-pub(crate) async fn export_artifact(api: &rpc::client::Engine, id: String, name: String, session: Option<runtime::SessionId>) -> Result<String, String> {
+pub(crate) async fn export_artifact(
+    api: &rpc::client::Engine,
+    id: String,
+    name: String,
+    session: Option<runtime::SessionId>,
+) -> Result<String, String> {
     use rpc_compose::api::clients::ArtifactArtifactsApiClient;
-    let dest = std::env::home_dir().ok_or_else(|| "no home directory".to_owned())?.join("Downloads").join(name);
-    let path = api.export_artifact(id, dest, session).await.map_err(crate::reason)?;
+    let dest = std::env::home_dir()
+        .ok_or_else(|| "no home directory".to_owned())?
+        .join("Downloads")
+        .join(name);
+    let path = api
+        .export_artifact(id, dest, session)
+        .await
+        .map_err(crate::reason)?;
     Ok(format!("exported → {}", path.display()))
 }
 
@@ -714,7 +929,11 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn sample_artifact(kind: artifact::Kind, name: &str, preview: Option<PathBuf>) -> artifact::Artifact {
+    fn sample_artifact(
+        kind: artifact::Kind,
+        name: &str,
+        preview: Option<PathBuf>,
+    ) -> artifact::Artifact {
         artifact::Artifact {
             id: "0123456789abcdef".into(),
             session: runtime::SessionId::new(),
@@ -753,15 +972,24 @@ mod tests {
         assert!(header.contains("preview: artifact"), "{header}");
 
         let scene = sample_artifact(artifact::Kind::Scene, "plot.scene3d", None);
-        assert_eq!(artifact_read_path(&scene), Some(PathBuf::from("/tmp/plot.scene3d")));
-        assert_eq!(artifact_open_path(&scene), PathBuf::from("/tmp/plot.scene3d"));
+        assert_eq!(
+            artifact_read_path(&scene),
+            Some(PathBuf::from("/tmp/plot.scene3d"))
+        );
+        assert_eq!(
+            artifact_open_path(&scene),
+            PathBuf::from("/tmp/plot.scene3d")
+        );
     }
 
     #[test]
     fn scene_with_preview_shows_summary_line_and_opens_preview() {
         let preview = PathBuf::from("/tmp/scene123.preview.png");
         let scene = sample_artifact(artifact::Kind::Scene, "plot.scene3d", Some(preview.clone()));
-        assert_eq!(artifact_read_path(&scene), Some(PathBuf::from("/tmp/plot.scene3d")));
+        assert_eq!(
+            artifact_read_path(&scene),
+            Some(PathBuf::from("/tmp/plot.scene3d"))
+        );
         assert_eq!(artifact_open_path(&scene), preview);
 
         let receipt = (

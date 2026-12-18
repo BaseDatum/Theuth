@@ -34,9 +34,16 @@ pub fn svg_to_png(svg: &str, out: &Path, width_px: u32) -> Result<(), FmtError> 
     let w = width_px.clamp(1, MAX_EDGE);
     let scale = w as f32 / size.width().max(1e-3);
     let h = ((size.height() * scale).ceil() as u32).clamp(1, MAX_EDGE);
-    let mut pixmap = Pixmap::new(w, h).ok_or_else(|| FmtError::TooLarge(format!("{w}x{h} raster")))?;
-    resvg::render(&tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
-    let png = pixmap.encode_png().map_err(|e| FmtError::Other(format!("png encode: {e}")))?;
+    let mut pixmap =
+        Pixmap::new(w, h).ok_or_else(|| FmtError::TooLarge(format!("{w}x{h} raster")))?;
+    resvg::render(
+        &tree,
+        Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    let png = pixmap
+        .encode_png()
+        .map_err(|e| FmtError::Other(format!("png encode: {e}")))?;
     std::fs::write(out, png)?;
     Ok(())
 }

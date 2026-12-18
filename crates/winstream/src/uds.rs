@@ -309,8 +309,7 @@ async fn read_binary_frame(stream: &mut UnixStream) -> Result<Option<Frame>, Hos
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(e) => return Err(HostError::Io(e)),
     }
-    let header =
-        FrameHeader::decode(&hdr_bytes).map_err(|e| HostError::Protocol(e.to_string()))?;
+    let header = FrameHeader::decode(&hdr_bytes).map_err(|e| HostError::Protocol(e.to_string()))?;
     let mut payload = vec![0u8; header.payload_len as usize];
     stream.read_exact(&mut payload).await?;
     Ok(Some(Frame {
@@ -667,7 +666,10 @@ async fn handle_connection(
 
                         let ack_res = tokio::time::timeout(
                             handshake_timeout,
-                            write_json(&mut stream, &UdsResponse::StreamOpened { meta: opened.meta }),
+                            write_json(
+                                &mut stream,
+                                &UdsResponse::StreamOpened { meta: opened.meta },
+                            ),
                         )
                         .await;
                         if matches!(ack_res, Ok(Ok(()))) {
@@ -703,10 +705,12 @@ async fn dispatch_unary(
     req: UdsRequest,
 ) -> UdsResponse {
     match req {
-        UdsRequest::ListWindows { app_filter } => match host.list_windows(app_filter.as_deref()).await {
-            Ok(windows) => UdsResponse::Windows { windows },
-            Err(e) => UdsResponse::from_host_error(e),
-        },
+        UdsRequest::ListWindows { app_filter } => {
+            match host.list_windows(app_filter.as_deref()).await {
+                Ok(windows) => UdsResponse::Windows { windows },
+                Err(e) => UdsResponse::from_host_error(e),
+            }
+        }
         UdsRequest::ListDisplays => match host.list_displays().await {
             Ok(displays) => UdsResponse::Displays { displays },
             Err(e) => UdsResponse::from_host_error(e),
@@ -729,10 +733,11 @@ async fn dispatch_unary(
             }
         }
         UdsRequest::SendInput { window_id, event } => {
-            if let Err(e) = tracker
-                .lock()
-                .await
-                .check_and_apply(&window_id, &event, host.platform())
+            if let Err(e) =
+                tracker
+                    .lock()
+                    .await
+                    .check_and_apply(&window_id, &event, host.platform())
             {
                 return UdsResponse::from_host_error(e);
             }
@@ -808,7 +813,10 @@ impl RemoteHost {
     /// Discover `<data_dir>/window-driver.json`, verify the host PID is alive, and connect.
     pub async fn connect(data_dir: &Path) -> Result<Self, HostError> {
         let meta = DriverMeta::read(data_dir)?.ok_or_else(|| {
-            HostError::Unavailable(format!("{UDS_META_FILE} not found in {}", data_dir.display()))
+            HostError::Unavailable(format!(
+                "{UDS_META_FILE} not found in {}",
+                data_dir.display()
+            ))
         })?;
         if !meta.is_alive() {
             return Err(HostError::Unavailable(format!(
@@ -850,9 +858,9 @@ impl RemoteHost {
         let stream = guard.as_mut().expect("control stream initialized");
         let send_res = async {
             write_json(stream, req).await?;
-            read_json::<UdsResponse>(stream)
-                .await?
-                .ok_or_else(|| HostError::Unavailable("UDS driver closed control connection".to_owned()))
+            read_json::<UdsResponse>(stream).await?.ok_or_else(|| {
+                HostError::Unavailable("UDS driver closed control connection".to_owned())
+            })
         }
         .await;
 
@@ -866,9 +874,11 @@ impl RemoteHost {
                 }
                 let (mut stream, _) = open_authenticated_stream(&self.meta).await?;
                 write_json(&mut stream, req).await?;
-                let resp = read_json::<UdsResponse>(&mut stream).await?.ok_or_else(|| {
-                    HostError::Unavailable("UDS driver closed control connection".to_owned())
-                })?;
+                let resp = read_json::<UdsResponse>(&mut stream)
+                    .await?
+                    .ok_or_else(|| {
+                        HostError::Unavailable("UDS driver closed control connection".to_owned())
+                    })?;
                 *guard = Some(stream);
                 Ok(resp)
             }
@@ -881,10 +891,7 @@ async fn open_authenticated_stream(
 ) -> Result<(UnixStream, HostPlatform), HostError> {
     tokio::time::timeout(UDS_HANDSHAKE_TIMEOUT, async {
         let mut stream = UnixStream::connect(&meta.sock).await.map_err(|e| {
-            HostError::Unavailable(format!(
-                "failed to connect to {}: {e}",
-                meta.sock.display()
-            ))
+            HostError::Unavailable(format!("failed to connect to {}: {e}", meta.sock.display()))
         })?;
         let _cred = verify_peer_uid(&stream)?;
         write_json(
@@ -928,23 +935,33 @@ impl Host for RemoteHost {
             .await?
         {
             UdsResponse::Windows { windows } => Ok(windows),
-            UdsResponse::Error { code, message } => Err(UdsResponse::into_host_error(code, message)),
-            _ => Err(HostError::Protocol("unexpected response to list_windows".to_owned())),
+            UdsResponse::Error { code, message } => {
+                Err(UdsResponse::into_host_error(code, message))
+            }
+            _ => Err(HostError::Protocol(
+                "unexpected response to list_windows".to_owned(),
+            )),
         }
     }
 
     async fn list_displays(&self) -> Result<Vec<DisplayDescriptor>, HostError> {
         match self.rpc(&UdsRequest::ListDisplays).await? {
             UdsResponse::Displays { displays } => Ok(displays),
-            UdsResponse::Error { code, message } => Err(UdsResponse::into_host_error(code, message)),
-            _ => Err(HostError::Protocol("unexpected response to list_displays".to_owned())),
+            UdsResponse::Error { code, message } => {
+                Err(UdsResponse::into_host_error(code, message))
+            }
+            _ => Err(HostError::Protocol(
+                "unexpected response to list_displays".to_owned(),
+            )),
         }
     }
 
     async fn capture_permission(&self, prompt: bool) -> Result<CapturePermissionState, HostError> {
         match self.rpc(&UdsRequest::CapturePermission { prompt }).await? {
             UdsResponse::CapturePermission { state } => Ok(state),
-            UdsResponse::Error { code, message } => Err(UdsResponse::into_host_error(code, message)),
+            UdsResponse::Error { code, message } => {
+                Err(UdsResponse::into_host_error(code, message))
+            }
             _ => Err(HostError::Protocol(
                 "unexpected response to capture_permission".to_owned(),
             )),
@@ -966,9 +983,9 @@ impl Host for RemoteHost {
             },
         )
         .await?;
-        let resp: UdsResponse = read_json(&mut stream)
-            .await?
-            .ok_or_else(|| HostError::Unavailable("UDS driver closed during open_stream".to_owned()))?;
+        let resp: UdsResponse = read_json(&mut stream).await?.ok_or_else(|| {
+            HostError::Unavailable("UDS driver closed during open_stream".to_owned())
+        })?;
         let meta = match resp {
             UdsResponse::StreamOpened { meta } => meta,
             UdsResponse::Error { code, message } => {
@@ -1001,8 +1018,12 @@ impl Host for RemoteHost {
             .await?
         {
             UdsResponse::Ok => Ok(()),
-            UdsResponse::Error { code, message } => Err(UdsResponse::into_host_error(code, message)),
-            _ => Err(HostError::Protocol("unexpected response to close_stream".to_owned())),
+            UdsResponse::Error { code, message } => {
+                Err(UdsResponse::into_host_error(code, message))
+            }
+            _ => Err(HostError::Protocol(
+                "unexpected response to close_stream".to_owned(),
+            )),
         }
     }
 
@@ -1019,8 +1040,12 @@ impl Host for RemoteHost {
             .await?
         {
             UdsResponse::Input { reply } => Ok(reply),
-            UdsResponse::Error { code, message } => Err(UdsResponse::into_host_error(code, message)),
-            _ => Err(HostError::Protocol("unexpected response to send_input".to_owned())),
+            UdsResponse::Error { code, message } => {
+                Err(UdsResponse::into_host_error(code, message))
+            }
+            _ => Err(HostError::Protocol(
+                "unexpected response to send_input".to_owned(),
+            )),
         }
     }
 
@@ -1039,8 +1064,12 @@ impl Host for RemoteHost {
             .await?
         {
             UdsResponse::Resize { result } => Ok(result),
-            UdsResponse::Error { code, message } => Err(UdsResponse::into_host_error(code, message)),
-            _ => Err(HostError::Protocol("unexpected response to resize_window".to_owned())),
+            UdsResponse::Error { code, message } => {
+                Err(UdsResponse::into_host_error(code, message))
+            }
+            _ => Err(HostError::Protocol(
+                "unexpected response to resize_window".to_owned(),
+            )),
         }
     }
 
@@ -1053,8 +1082,12 @@ impl Host for RemoteHost {
             .await?
         {
             UdsResponse::Ok => Ok(()),
-            UdsResponse::Error { code, message } => Err(UdsResponse::into_host_error(code, message)),
-            _ => Err(HostError::Protocol("unexpected response to focus_window".to_owned())),
+            UdsResponse::Error { code, message } => {
+                Err(UdsResponse::into_host_error(code, message))
+            }
+            _ => Err(HostError::Protocol(
+                "unexpected response to focus_window".to_owned(),
+            )),
         }
     }
 
@@ -1071,8 +1104,12 @@ impl Host for RemoteHost {
             .await?
         {
             UdsResponse::Ok => Ok(()),
-            UdsResponse::Error { code, message } => Err(UdsResponse::into_host_error(code, message)),
-            _ => Err(HostError::Protocol("unexpected response to warp_pointer".to_owned())),
+            UdsResponse::Error { code, message } => {
+                Err(UdsResponse::into_host_error(code, message))
+            }
+            _ => Err(HostError::Protocol(
+                "unexpected response to warp_pointer".to_owned(),
+            )),
         }
     }
 
@@ -1089,7 +1126,9 @@ impl Host for RemoteHost {
             .await?
         {
             UdsResponse::ControlMode { reply } => Ok(reply),
-            UdsResponse::Error { code, message } => Err(UdsResponse::into_host_error(code, message)),
+            UdsResponse::Error { code, message } => {
+                Err(UdsResponse::into_host_error(code, message))
+            }
             _ => Err(HostError::Protocol(
                 "unexpected response to set_control_mode".to_owned(),
             )),
@@ -1104,8 +1143,12 @@ impl Host for RemoteHost {
             .await?
         {
             UdsResponse::Ok => Ok(()),
-            UdsResponse::Error { code, message } => Err(UdsResponse::into_host_error(code, message)),
-            _ => Err(HostError::Protocol("unexpected response to request_idr".to_owned())),
+            UdsResponse::Error { code, message } => {
+                Err(UdsResponse::into_host_error(code, message))
+            }
+            _ => Err(HostError::Protocol(
+                "unexpected response to request_idr".to_owned(),
+            )),
         }
     }
 
@@ -1122,7 +1165,9 @@ impl Host for RemoteHost {
             .await?
         {
             UdsResponse::Ok => Ok(()),
-            UdsResponse::Error { code, message } => Err(UdsResponse::into_host_error(code, message)),
+            UdsResponse::Error { code, message } => {
+                Err(UdsResponse::into_host_error(code, message))
+            }
             _ => Err(HostError::Protocol(
                 "unexpected response to update_quality".to_owned(),
             )),
@@ -1137,7 +1182,9 @@ impl Host for RemoteHost {
             .await?
         {
             UdsResponse::Ok => Ok(()),
-            UdsResponse::Error { code, message } => Err(UdsResponse::into_host_error(code, message)),
+            UdsResponse::Error { code, message } => {
+                Err(UdsResponse::into_host_error(code, message))
+            }
             _ => Err(HostError::Protocol(
                 "unexpected response to restore_orphaned".to_owned(),
             )),
@@ -1147,8 +1194,12 @@ impl Host for RemoteHost {
     async fn shutdown(&self) -> Result<(), HostError> {
         match self.rpc(&UdsRequest::Shutdown).await? {
             UdsResponse::Ok => Ok(()),
-            UdsResponse::Error { code, message } => Err(UdsResponse::into_host_error(code, message)),
-            _ => Err(HostError::Protocol("unexpected response to shutdown".to_owned())),
+            UdsResponse::Error { code, message } => {
+                Err(UdsResponse::into_host_error(code, message))
+            }
+            _ => Err(HostError::Protocol(
+                "unexpected response to shutdown".to_owned(),
+            )),
         }
     }
 }
@@ -1277,7 +1328,11 @@ mod tests {
             })
         }
 
-        async fn focus_window(&self, _window_id: &WindowId, _pop_out: bool) -> Result<(), HostError> {
+        async fn focus_window(
+            &self,
+            _window_id: &WindowId,
+            _pop_out: bool,
+        ) -> Result<(), HostError> {
             Ok(())
         }
 
@@ -1473,7 +1528,11 @@ mod tests {
             })
         }
 
-        async fn focus_window(&self, _window_id: &WindowId, _pop_out: bool) -> Result<(), HostError> {
+        async fn focus_window(
+            &self,
+            _window_id: &WindowId,
+            _pop_out: bool,
+        ) -> Result<(), HostError> {
             Ok(())
         }
 

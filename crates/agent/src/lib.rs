@@ -162,6 +162,8 @@ pub mod notebook_context;
 pub fn is_harness_opener(text: &str) -> bool {
     loop_::is_wake_or_harness_input(text)
 }
+/// System prompt section listing, overrides, and reset helpers.
+pub mod identity;
 pub mod notebooks;
 #[cfg(not(target_os = "ios"))]
 pub mod overview_audio;
@@ -171,8 +173,6 @@ pub mod peers;
 pub mod polish;
 pub mod project;
 pub mod projects;
-/// System prompt section listing, overrides, and reset helpers.
-pub mod identity;
 pub mod prompt_sections;
 pub mod providers;
 pub mod reminder_nudge;
@@ -455,8 +455,7 @@ pub use supervisor::{
 };
 pub use supervisor::{
     GetProfileMeasureConfig, GetSessionEffectiveContext, GetSessionLoadout, InstallSessionLoadout,
-    ProfileMeasureConfig, SessionEffectiveContext,
-    RecordSessionError, RestartWithProfiles,
+    ProfileMeasureConfig, RecordSessionError, RestartWithProfiles, SessionEffectiveContext,
 };
 #[cfg(not(target_os = "ios"))]
 pub use supervisor::{RegisterNode, UnregisterNode};

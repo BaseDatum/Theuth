@@ -2,9 +2,9 @@
 //! Apple provisioning profiles) is walked with the BER TLV reader, so indefinite lengths work. Signatures are not
 //! verified.
 
-use crate::util::{self, Tlv, CONTEXT, T_OCTETS, T_OID, T_SEQ, T_SET, UNIVERSAL};
+use crate::util::{self, CONTEXT, T_OCTETS, T_OID, T_SEQ, T_SET, Tlv, UNIVERSAL};
 use crate::x509;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub const SIGNED_DATA: &str = "1.2.840.113549.1.7.2";
 
@@ -20,14 +20,20 @@ pub fn content_type(t: &Tlv<'_>) -> Option<String> {
     if !t.is_seq() {
         return None;
     }
-    let o = t.children_lenient().next().filter(|o| o.is(UNIVERSAL, T_OID))?;
+    let o = t
+        .children_lenient()
+        .next()
+        .filter(|o| o.is(UNIVERSAL, T_OID))?;
     Some(util::oid_str(o.content))
 }
 
 /// Describe a ContentInfo; `max` caps listed certificates.
 pub fn content_info(t: &Tlv<'_>, max: usize) -> Result<Signed, String> {
     let ct = content_type(t).ok_or("not a CMS ContentInfo")?;
-    let body = t.child(1).filter(|c| c.class == CONTEXT && c.tag == 0).and_then(|c| c.child(0));
+    let body = t
+        .child(1)
+        .filter(|c| c.class == CONTEXT && c.tag == 0)
+        .and_then(|c| c.child(0));
     if ct != SIGNED_DATA {
         let name = util::known_oid(&ct).unwrap_or(&ct).to_string();
         return Ok(Signed {
@@ -43,7 +49,9 @@ fn attrs(set: &Tlv<'_>) -> Value {
     let mut names = Vec::new();
     let mut v = serde_json::Map::new();
     for a in set.children() {
-        let Some(oid) = a.child(0).filter(|o| o.is(UNIVERSAL, T_OID)) else { continue };
+        let Some(oid) = a.child(0).filter(|o| o.is(UNIVERSAL, T_OID)) else {
+            continue;
+        };
         let dotted = util::oid_str(oid.content);
         let val = a.child(1).and_then(|s| s.child(0));
         names.push(util::oid_name(oid.content));
@@ -113,10 +121,23 @@ fn signed_data(sd: &Tlv<'_>, max: usize) -> Result<Signed, String> {
     }
     let k: Vec<_> = sd.children().collect();
     let version = k.first().and_then(|v| util::int_u64(v.content));
-    let digests: Vec<Value> = k.get(1).map(|s| s.children().map(|a| util::alg_id(&a)["name"].clone()).collect()).unwrap_or_default();
+    let digests: Vec<Value> = k
+        .get(1)
+        .map(|s| {
+            s.children()
+                .map(|a| util::alg_id(&a)["name"].clone())
+                .collect()
+        })
+        .unwrap_or_default();
     let encap = k.get(2).ok_or("SignedData has no encapContentInfo")?;
-    let etype = encap.child(0).filter(|o| o.is(UNIVERSAL, T_OID)).map(|o| util::oid_name(o.content));
-    let content = encap.child(1).and_then(|c| c.child(0)).map(|o| o.octets().into_owned());
+    let etype = encap
+        .child(0)
+        .filter(|o| o.is(UNIVERSAL, T_OID))
+        .map(|o| util::oid_name(o.content));
+    let content = encap
+        .child(1)
+        .and_then(|c| c.child(0))
+        .map(|o| o.octets().into_owned());
     let mut certs = Vec::new();
     let mut crls = 0usize;
     let mut signers = Vec::new();
@@ -130,7 +151,11 @@ fn signed_data(sd: &Tlv<'_>, max: usize) -> Result<Signed, String> {
         }
     }
     let total_certs = certs.len();
-    let listed: Vec<Value> = certs.iter().take(max).map(|d| x509::cert(d, false)).collect();
+    let listed: Vec<Value> = certs
+        .iter()
+        .take(max)
+        .map(|d| x509::cert(d, false))
+        .collect();
     let signers: Vec<Value> = signers.iter().map(|s| signer(s, &certs)).collect();
     let mut summary = json!({
         "kind": "pkcs7",

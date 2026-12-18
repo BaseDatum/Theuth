@@ -57,8 +57,9 @@ impl M365Config {
     /// [`Self::signin_wait_secs`] as a duration (at least 1 s).
     #[must_use]
     pub fn signin_wait(&self) -> std::time::Duration {
-        self.signin_wait_secs
-            .map_or(host::CLAIMED_WAIT, |s| std::time::Duration::from_secs(s.max(1)))
+        self.signin_wait_secs.map_or(host::CLAIMED_WAIT, |s| {
+            std::time::Duration::from_secs(s.max(1))
+        })
     }
 }
 
@@ -73,7 +74,8 @@ or not signed in, tell the user exactly what it says to do; do not retry in a lo
 pub async fn declare_wire(rt: &Runtime) -> anyhow::Result<()> {
     use ::wire::RuntimeWire as _;
     rt.register_wire_event::<wire::M365TokenRequest>().await?;
-    rt.register_wire_event::<wire::M365TokenInvalidate>().await?;
+    rt.register_wire_event::<wire::M365TokenInvalidate>()
+        .await?;
     rt.register_wire_event::<wire::M365SigninShow>().await
 }
 

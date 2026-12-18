@@ -69,7 +69,9 @@ struct StoreHistory(Arc<Shared>);
 
 impl DomainHistory for StoreHistory {
     fn first_seen(&self, registrable: &str) -> Option<i64> {
-        lock(&self.0.store).as_ref().and_then(|s| s.domain_first_seen(registrable))
+        lock(&self.0.store)
+            .as_ref()
+            .and_then(|s| s.domain_first_seen(registrable))
     }
 
     fn record(&self, registrable: &str, ts: i64) {
@@ -90,7 +92,9 @@ pub struct DnsFilter {
 
 impl DnsFilter {
     fn process_ok(&self, name: Option<&str>, pid: Option<u32>) -> bool {
-        let Some(want) = self.process.as_deref() else { return true };
+        let Some(want) = self.process.as_deref() else {
+            return true;
+        };
         if let (Ok(p), Some(pid)) = (want.parse::<u32>(), pid) {
             return p == pid;
         }
@@ -98,14 +102,21 @@ impl DnsFilter {
     }
 
     fn domain_ok(&self, name: Option<&str>) -> bool {
-        let Some(want) = self.domain.as_deref() else { return true };
-        name.is_some_and(|n| n.to_ascii_lowercase().contains(&want.trim_end_matches('.').to_ascii_lowercase()))
+        let Some(want) = self.domain.as_deref() else {
+            return true;
+        };
+        name.is_some_and(|n| {
+            n.to_ascii_lowercase()
+                .contains(&want.trim_end_matches('.').to_ascii_lowercase())
+        })
     }
 
     /// Whether `ev` passes.
     pub fn event(&self, ev: &DnsEvent) -> bool {
-        self.process_ok(ev.proc_.as_ref().map(|p| p.name.as_str()), ev.proc_.as_ref().map(|p| p.pid))
-            && self.domain_ok(ev.name.as_deref())
+        self.process_ok(
+            ev.proc_.as_ref().map(|p| p.name.as_str()),
+            ev.proc_.as_ref().map(|p| p.pid),
+        ) && self.domain_ok(ev.name.as_deref())
     }
 
     /// Whether `f` passes.
@@ -236,23 +247,35 @@ impl NetmonActor {
     /// An actor over `observers`, in-memory store, no enrichment, no configured resolvers; nothing runs until
     /// [`NetmonActor::spawn`] or [`NetmonActor::tick`].
     pub fn new(observers: Observers) -> Self {
-        Self::build(observers, Store::in_memory().map_err(|e| format!("{e:#}")), Arc::new(NullEnrich))
+        Self::build(
+            observers,
+            Store::in_memory().map_err(|e| format!("{e:#}")),
+            Arc::new(NullEnrich),
+        )
     }
 
     /// An actor storing into `<data_dir>/netmon/netmon.sqlite` (memory only, reported in `net_status`, when it
     /// cannot be opened), enriching with `enrich` and judging resolver bypass against this machine's resolvers.
     pub fn with_data_dir(observers: Observers, data_dir: &Path, enrich: Arc<dyn Enrich>) -> Self {
-        let mut actor = Self::build(observers, Store::open_in(data_dir).map_err(|e| format!("{e:#}")), enrich);
+        let mut actor = Self::build(
+            observers,
+            Store::open_in(data_dir).map_err(|e| format!("{e:#}")),
+            enrich,
+        );
         actor.analyzer.set_resolvers(crate::dns::system_resolvers());
         actor
     }
 
     fn build(observers: Observers, store: Result<Store, String>, enrich: Arc<dyn Enrich>) -> Self {
         let now = now_ms();
-        let status =
-            NetStatus { started_at: now, store_error: store.as_ref().err().cloned(), ..NetStatus::of(&observers) };
-        let proc_counters =
-            (0..observers.proc_bytes.len()).map(|_| Counters::new(PROC_TTL_MS, MAX_COUNTERS)).collect();
+        let status = NetStatus {
+            started_at: now,
+            store_error: store.as_ref().err().cloned(),
+            ..NetStatus::of(&observers)
+        };
+        let proc_counters = (0..observers.proc_bytes.len())
+            .map(|_| Counters::new(PROC_TTL_MS, MAX_COUNTERS))
+            .collect();
         let state = State {
             sockets: Vec::new(),
             windows: Windows::default(),
@@ -268,7 +291,11 @@ impl NetmonActor {
             Ok(s) => history_since(s).unwrap_or(now).saturating_add(LEARN_MS),
             Err(_) => i64::MAX,
         };
-        let shared = Arc::new(Shared { state: Mutex::new(state), store: Mutex::new(store.ok()), enrich: enrich.clone() });
+        let shared = Arc::new(Shared {
+            state: Mutex::new(state),
+            store: Mutex::new(store.ok()),
+            enrich: enrich.clone(),
+        });
         let mut analyzer = Analyzer::new(Arc::new(StoreHistory(shared.clone())), enrich);
         analyzer.learning_until(learning_until);
         Self {
@@ -285,7 +312,9 @@ impl NetmonActor {
 
     /// The handle tools read through.
     pub fn handle(&self) -> NetmonHandle {
-        NetmonHandle { shared: self.shared.clone() }
+        NetmonHandle {
+            shared: self.shared.clone(),
+        }
     }
 
     /// Ticks run so far.
@@ -322,11 +351,27 @@ impl NetmonActor {
             if r.bytes_in.is_none() && r.bytes_out.is_none() {
                 return None;
             }
-            let key = SockKey { proto: r.proto, local: r.local, remote, pid: r.proc_.as_ref().map(|p| p.pid) };
+            let key = SockKey {
+                proto: r.proto,
+                local: r.local,
+                remote,
+                pid: r.proc_.as_ref().map(|p| p.pid),
+            };
             Some((key, [r.bytes_in.unwrap_or(0), r.bytes_out.unwrap_or(0)]))
         });
-        for (k, [i, o]) in self.sock_counters.poll(now, sock_samples.collect::<Vec<_>>()) {
-            deltas.push((Key::Remote(Endpoint { ip: k.remote.ip(), port: k.remote.port(), proto: k.proto }), i, o));
+        for (k, [i, o]) in self
+            .sock_counters
+            .poll(now, sock_samples.collect::<Vec<_>>())
+        {
+            deltas.push((
+                Key::Remote(Endpoint {
+                    ip: k.remote.ip(),
+                    port: k.remote.port(),
+                    proto: k.proto,
+                }),
+                i,
+                o,
+            ));
         }
 
         let mut online: Vec<String> = Vec::new();
@@ -334,9 +379,18 @@ impl NetmonActor {
             match s.poll() {
                 Ok(rows) => {
                     let samples = rows.into_iter().map(|r| {
-                        (ProcKey { pid: r.proc_.pid, name: r.proc_.name, iface: r.iface }, [r.bytes_in, r.bytes_out])
+                        (
+                            ProcKey {
+                                pid: r.proc_.pid,
+                                name: r.proc_.name,
+                                iface: r.iface,
+                            },
+                            [r.bytes_in, r.bytes_out],
+                        )
                     });
-                    for (k, [i, o]) in self.proc_counters[idx].poll(now, samples.collect::<Vec<_>>()) {
+                    for (k, [i, o]) in
+                        self.proc_counters[idx].poll(now, samples.collect::<Vec<_>>())
+                    {
                         online.push(k.name.clone());
                         deltas.push((Key::Process(k.name), i, o));
                     }
@@ -352,9 +406,15 @@ impl NetmonActor {
                 Err(e) => errors.push(format!("interfaces: {e:#}")),
             }
         }
-        let iface_samples =
-            iface_rows.into_iter().map(|r| (r.name, [r.bytes_in, r.bytes_out, r.packets_in, r.packets_out]));
-        let iface_deltas = self.iface_counters.poll(now, iface_samples.collect::<Vec<_>>());
+        let iface_samples = iface_rows.into_iter().map(|r| {
+            (
+                r.name,
+                [r.bytes_in, r.bytes_out, r.packets_in, r.packets_out],
+            )
+        });
+        let iface_deltas = self
+            .iface_counters
+            .poll(now, iface_samples.collect::<Vec<_>>());
 
         let mut events = Vec::new();
         for s in &mut self.observers.dns {
@@ -404,7 +464,14 @@ impl NetmonActor {
             let over = st.findings.len().saturating_sub(MAX_FINDINGS_MEM);
             st.findings.drain(..over);
 
-            let sightings = self.sightings(now, &sockets, &events, &online, &st.dns_map, enrich.as_ref());
+            let sightings = self.sightings(
+                now,
+                &sockets,
+                &events,
+                &online,
+                &st.dns_map,
+                enrich.as_ref(),
+            );
             let rollups = due_rollups(&mut st, now, enrich.as_ref());
 
             st.sockets = sockets;
@@ -419,8 +486,13 @@ impl NetmonActor {
             s.running = true;
             s.source_errors = errors;
             s.counters = counters;
-            let (n_sock, n_buckets, n_dns, n_answers, n_findings) =
-                (st.sockets.len(), st.windows.len(), st.dns.len(), st.dns_map.len(), st.findings.len());
+            let (n_sock, n_buckets, n_dns, n_answers, n_findings) = (
+                st.sockets.len(),
+                st.windows.len(),
+                st.dns.len(),
+                st.dns_map.len(),
+                st.findings.len(),
+            );
             let s = &mut st.status;
             s.sockets = n_sock;
             s.buckets = n_buckets;
@@ -476,16 +548,32 @@ impl NetmonActor {
             let ip_key = (SeenKind::Ip, ip.to_string());
             if !ips.insert(ip) || self.fresh(&ip_key, now) {
                 if let (Some(p), Some(name)) = (&process, dns.name(&ip)) {
-                    want.push((SeenKind::ProcessDomain, format!("{p} → {}", join::registrable(name)), None));
+                    want.push((
+                        SeenKind::ProcessDomain,
+                        format!("{p} → {}", join::registrable(name)),
+                        None,
+                    ));
                 }
                 continue;
             }
             want.push((SeenKind::Ip, ip_key.1, process.clone()));
-            let j = join::join(&Endpoint { ip, port: remote.port(), proto: r.proto }, dns, enrich);
+            let j = join::join(
+                &Endpoint {
+                    ip,
+                    port: remote.port(),
+                    proto: r.proto,
+                },
+                dns,
+                enrich,
+            );
             if let Some(name) = &j.name {
                 want.push((SeenKind::Domain, join::registrable(name), process.clone()));
                 if let Some(p) = &process {
-                    want.push((SeenKind::ProcessDomain, format!("{p} → {}", j.domain), Some(p.clone())));
+                    want.push((
+                        SeenKind::ProcessDomain,
+                        format!("{p} → {}", j.domain),
+                        Some(p.clone()),
+                    ));
                 }
             }
             let e = enrich.enrich(ip);
@@ -497,11 +585,17 @@ impl NetmonActor {
             }
         }
         for ev in events {
-            let Some(name) = ev.name.as_deref().filter(|n| !n.is_empty()) else { continue };
+            let Some(name) = ev.name.as_deref().filter(|n| !n.is_empty()) else {
+                continue;
+            };
             let domain = join::registrable(name);
             let process = ev.proc_.as_ref().map(|p| p.name.clone());
             if let Some(p) = &process {
-                want.push((SeenKind::ProcessDomain, format!("{p} → {domain}"), Some(p.clone())));
+                want.push((
+                    SeenKind::ProcessDomain,
+                    format!("{p} → {domain}"),
+                    Some(p.clone()),
+                ));
             }
             want.push((SeenKind::Domain, domain, process));
         }
@@ -525,7 +619,9 @@ impl NetmonActor {
     }
 
     fn fresh(&self, key: &(SeenKind, String), now: i64) -> bool {
-        self.seen_cache.get(key).is_some_and(|t| now - t < SEEN_REFRESH_MS)
+        self.seen_cache
+            .get(key)
+            .is_some_and(|t| now - t < SEEN_REFRESH_MS)
     }
 
     /// Run [`NetmonActor::tick`] every [`TICK`] on a dedicated thread (sources may block) until the handle stops.
@@ -533,14 +629,20 @@ impl NetmonActor {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let handle = self.handle();
-        let join = std::thread::Builder::new().name("netmon".into()).spawn(move || {
-            while !flag.load(Ordering::Relaxed) {
-                self.tick();
-                std::thread::park_timeout(TICK);
-            }
-            lock(&self.shared.state).status.running = false;
-        })?;
-        Ok(ActorHandle { stop, join: Some(join), handle })
+        let join = std::thread::Builder::new()
+            .name("netmon".into())
+            .spawn(move || {
+                while !flag.load(Ordering::Relaxed) {
+                    self.tick();
+                    std::thread::park_timeout(TICK);
+                }
+                lock(&self.shared.state).status.running = false;
+            })?;
+        Ok(ActorHandle {
+            stop,
+            join: Some(join),
+            handle,
+        })
     }
 }
 
@@ -603,7 +705,11 @@ impl NetmonHandle {
     /// When the actor's first tick ran (unix ms; 0 before it).
     pub fn started_at(&self) -> i64 {
         let st = lock(&self.shared.state);
-        if st.status.ticks == 0 { 0 } else { st.status.started_at }
+        if st.status.ticks == 0 {
+            0
+        } else {
+            st.status.started_at
+        }
     }
 
     /// The enricher the actor joins with.
@@ -630,7 +736,13 @@ impl NetmonHandle {
 
     /// Top talkers over the last `window_ms` grouped by `group`: windows up to 10 minutes from the 1 s buckets,
     /// longer ones from the stored minutes plus the buckets not flushed yet.
-    pub fn usage(&self, window_ms: i64, group: UsageGroup, direction: Direction, top: usize) -> UsageReport {
+    pub fn usage(
+        &self,
+        window_ms: i64,
+        group: UsageGroup,
+        direction: Direction,
+        top: usize,
+    ) -> UsageReport {
         self.usage_at(now_ms(), window_ms, group, direction, top)
     }
 
@@ -647,7 +759,11 @@ impl NetmonHandle {
         let start = now - window_ms;
         let (mut samples, flushed_until, started_at) = {
             let st = lock(&self.shared.state);
-            let from = if window_ms <= MEM_SPAN_MS { start } else { st.flushed_until.max(start) };
+            let from = if window_ms <= MEM_SPAN_MS {
+                start
+            } else {
+                st.flushed_until.max(start)
+            };
             (
                 mem_samples(&st, from, group, self.shared.enrich.as_ref()),
                 st.flushed_until,
@@ -673,7 +789,15 @@ impl NetmonHandle {
         };
         let covered = history.map(|h| (now - h).clamp(0, window_ms)).unwrap_or(0);
         report::usage(
-            report::UsageQuery { now, window_ms, covered_ms: covered, resolution_ms, group, direction, top },
+            report::UsageQuery {
+                now,
+                window_ms,
+                covered_ms: covered,
+                resolution_ms,
+                group,
+                direction,
+                top,
+            },
             &samples,
         )
     }
@@ -682,14 +806,30 @@ impl NetmonHandle {
     pub fn dns(&self, window_ms: i64, filter: &DnsFilter) -> (Vec<DnsEvent>, Vec<Finding>) {
         let since = now_ms() - window_ms;
         let st = lock(&self.shared.state);
-        let events = st.dns.iter().rev().filter(|e| e.ts >= since && filter.event(e)).cloned().collect();
-        let findings =
-            st.findings.iter().rev().filter(|f| f.last_seen >= since && filter.finding(f)).cloned().collect();
+        let events = st
+            .dns
+            .iter()
+            .rev()
+            .filter(|e| e.ts >= since && filter.event(e))
+            .cloned()
+            .collect();
+        let findings = st
+            .findings
+            .iter()
+            .rev()
+            .filter(|f| f.last_seen >= since && filter.finding(f))
+            .cloned()
+            .collect();
         (events, findings)
     }
 
     /// Things of `kind` first seen at or after `since` (oldest first, at most `limit`).
-    pub fn new_since(&self, since: i64, kind: NewKind, limit: usize) -> anyhow::Result<Vec<NewThing>> {
+    pub fn new_since(
+        &self,
+        since: i64,
+        kind: NewKind,
+        limit: usize,
+    ) -> anyhow::Result<Vec<NewThing>> {
         self.with_store(|s| new_since(s, self.shared.enrich.as_ref(), since, kind, limit))
             .unwrap_or_else(|| anyhow::bail!("the netmon store is not available"))
     }
@@ -728,9 +868,14 @@ pub fn new_since(
     let rows = s.new_since(sk, since, limit)?;
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
-        let (bytes_in, bytes_out) = s.bytes_of(sk.as_str(), &r.key, window::minute(r.first_seen))?;
+        let (bytes_in, bytes_out) =
+            s.bytes_of(sk.as_str(), &r.key, window::minute(r.first_seen))?;
         let list_hits = match sk {
-            SeenKind::Ip => r.key.parse().map(|ip| enrich.enrich(ip).list_hits).unwrap_or_default(),
+            SeenKind::Ip => r
+                .key
+                .parse()
+                .map(|ip| enrich.enrich(ip).list_hits)
+                .unwrap_or_default(),
             SeenKind::Domain => enrich.lookup_domain(&r.key),
             _ => Vec::new(),
         };
@@ -749,7 +894,12 @@ pub fn new_since(
 }
 
 /// Samples of the 1 s buckets from `from` on, grouped by `group`.
-fn mem_samples(st: &State, from: i64, group: UsageGroup, enrich: &dyn Enrich) -> Vec<report::Sample> {
+fn mem_samples(
+    st: &State,
+    from: i64,
+    group: UsageGroup,
+    enrich: &dyn Enrich,
+) -> Vec<report::Sample> {
     let mut joined: HashMap<Endpoint, String> = HashMap::new();
     let mut out = Vec::new();
     for b in st.windows.since(from) {
@@ -758,26 +908,35 @@ fn mem_samples(st: &State, from: i64, group: UsageGroup, enrich: &dyn Enrich) ->
             let key = match (k, group) {
                 (Key::Process(p), UsageGroup::Process) => p.clone(),
                 (Key::Iface(n), UsageGroup::Interface) => n.clone(),
-                (Key::Remote(ep), g) if !matches!(g, UsageGroup::Process | UsageGroup::Interface) => joined
-                    .entry(ep.clone())
-                    .or_insert_with(|| {
-                        let j = join::join(ep, &st.dns_map, enrich);
-                        match g {
-                            UsageGroup::Host => j.host,
-                            UsageGroup::Domain => j.domain,
-                            UsageGroup::Country => j.country,
-                            UsageGroup::Asn => j.asn,
-                            _ => j.service,
-                        }
-                    })
-                    .clone(),
+                (Key::Remote(ep), g)
+                    if !matches!(g, UsageGroup::Process | UsageGroup::Interface) =>
+                {
+                    joined
+                        .entry(ep.clone())
+                        .or_insert_with(|| {
+                            let j = join::join(ep, &st.dns_map, enrich);
+                            match g {
+                                UsageGroup::Host => j.host,
+                                UsageGroup::Domain => j.domain,
+                                UsageGroup::Country => j.country,
+                                UsageGroup::Asn => j.asn,
+                                _ => j.service,
+                            }
+                        })
+                        .clone()
+                }
                 _ => continue,
             };
             let e = per.entry(key).or_default();
             e.0 += i;
             e.1 += o;
         }
-        out.extend(per.into_iter().map(|(key, (i, o))| report::Sample { ts: b.ts, key, bytes_in: i, bytes_out: o }));
+        out.extend(per.into_iter().map(|(key, (i, o))| report::Sample {
+            ts: b.ts,
+            key,
+            bytes_in: i,
+            bytes_out: o,
+        }));
     }
     out
 }

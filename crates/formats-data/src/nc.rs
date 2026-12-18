@@ -4,7 +4,9 @@
 use std::path::Path;
 
 use formats::FmtError;
-use netcdf_reader::{NcAttrValue, NcAttribute, NcFile, NcGroup, NcSliceInfo, NcSliceInfoElem, NcType, NcVariable};
+use netcdf_reader::{
+    NcAttrValue, NcAttribute, NcFile, NcGroup, NcSliceInfo, NcSliceInfoElem, NcType, NcVariable,
+};
 use serde_json::{Map, Value, json};
 
 use crate::arrays::{ArrayStore, DimSel, Node, Readable, SlabData, slice_mem};
@@ -18,11 +20,17 @@ pub(crate) struct NcStore {
 
 fn attr_json(v: &NcAttrValue) -> Value {
     fn one<T: Copy + Into<f64>>(v: &[T]) -> Value {
-        if v.len() == 1 { num(v[0].into()) } else { Value::Array(v.iter().take(64).map(|x| num((*x).into())).collect()) }
+        if v.len() == 1 {
+            num(v[0].into())
+        } else {
+            Value::Array(v.iter().take(64).map(|x| num((*x).into())).collect())
+        }
     }
     match v {
         NcAttrValue::Bytes(x) => one(x),
-        NcAttrValue::Chars(s) => Value::String(s.trim_end_matches('\0').chars().take(1000).collect()),
+        NcAttrValue::Chars(s) => {
+            Value::String(s.trim_end_matches('\0').chars().take(1000).collect())
+        }
         NcAttrValue::Shorts(x) => one(x),
         NcAttrValue::Ints(x) => one(x),
         NcAttrValue::Floats(x) => one(x),
@@ -31,13 +39,30 @@ fn attr_json(v: &NcAttrValue) -> Value {
         NcAttrValue::UShorts(x) => one(x),
         NcAttrValue::UInts(x) => one(x),
         NcAttrValue::Int64s(x) => {
-            if x.len() == 1 { x[0].into() } else { Value::Array(x.iter().take(64).map(|v| (*v).into()).collect()) }
+            if x.len() == 1 {
+                x[0].into()
+            } else {
+                Value::Array(x.iter().take(64).map(|v| (*v).into()).collect())
+            }
         }
         NcAttrValue::UInt64s(x) => {
-            if x.len() == 1 { x[0].into() } else { Value::Array(x.iter().take(64).map(|v| (*v).into()).collect()) }
+            if x.len() == 1 {
+                x[0].into()
+            } else {
+                Value::Array(x.iter().take(64).map(|v| (*v).into()).collect())
+            }
         }
         NcAttrValue::Strings(x) => {
-            if x.len() == 1 { Value::String(x[0].clone()) } else { Value::Array(x.iter().take(64).map(|s| Value::String(s.clone())).collect()) }
+            if x.len() == 1 {
+                Value::String(x[0].clone())
+            } else {
+                Value::Array(
+                    x.iter()
+                        .take(64)
+                        .map(|s| Value::String(s.clone()))
+                        .collect(),
+                )
+            }
         }
         other => {
             let mut s = format!("{other:?}");
@@ -48,7 +73,10 @@ fn attr_json(v: &NcAttrValue) -> Value {
 }
 
 fn attrs_map(a: &[NcAttribute]) -> Map<String, Value> {
-    a.iter().filter(|a| a.name != "_NCProperties").map(|a| (a.name.clone(), attr_json(&a.value))).collect()
+    a.iter()
+        .filter(|a| a.name != "_NCProperties")
+        .map(|a| (a.name.clone(), attr_json(&a.value)))
+        .collect()
 }
 
 fn type_name(t: &NcType) -> String {
@@ -85,17 +113,40 @@ fn var_node(prefix: &str, v: &NcVariable) -> Node {
             Readable::Str
         }
         NcType::String => Readable::Str,
-        NcType::Byte | NcType::Short | NcType::Int | NcType::Float | NcType::Double | NcType::UByte | NcType::UShort | NcType::UInt
-        | NcType::Int64 | NcType::UInt64 => Readable::Num,
+        NcType::Byte
+        | NcType::Short
+        | NcType::Int
+        | NcType::Float
+        | NcType::Double
+        | NcType::UByte
+        | NcType::UShort
+        | NcType::UInt
+        | NcType::Int64
+        | NcType::UInt64 => Readable::Num,
         _ => Readable::No,
     };
     let mut attrs = attrs_map(v.attributes());
-    let unlimited: Vec<&str> = v.dimensions().iter().filter(|d| d.is_unlimited).map(|d| d.name.as_str()).collect();
+    let unlimited: Vec<&str> = v
+        .dimensions()
+        .iter()
+        .filter(|d| d.is_unlimited)
+        .map(|d| d.name.as_str())
+        .collect();
     if !unlimited.is_empty() {
         attrs.insert("_unlimited_dims".into(), json!(unlimited));
     }
-    let note = (readable == Readable::No).then(|| "user-defined type (compound, enum, vlen or opaque)".to_string());
-    Node { path: format!("{prefix}/{}", v.name()), group: false, dtype, shape, dims, attrs, readable, note }
+    let note = (readable == Readable::No)
+        .then(|| "user-defined type (compound, enum, vlen or opaque)".to_string());
+    Node {
+        path: format!("{prefix}/{}", v.name()),
+        group: false,
+        dtype,
+        shape,
+        dims,
+        attrs,
+        readable,
+        note,
+    }
 }
 
 fn walk(g: &NcGroup, prefix: &str, out: &mut Vec<Node>) {
@@ -124,7 +175,11 @@ impl NcStore {
         let root = file.root_group().map_err(perr)?;
         let mut nodes = vec![Node::group("/".into(), attrs_map(&root.attributes))];
         walk(root, "", &mut nodes);
-        Ok(NcStore { file, nodes, size: crate::util::file_size(path) })
+        Ok(NcStore {
+            file,
+            nodes,
+            size: crate::util::file_size(path),
+        })
     }
 
     fn var_name(node: &Node) -> &str {
@@ -137,7 +192,14 @@ impl ArrayStore for NcStore {
         let mut groups = Map::new();
         fn gdims(g: &NcGroup, prefix: &str, out: &mut Map<String, Value>) {
             if !g.dimensions.is_empty() {
-                out.insert(if prefix.is_empty() { "/".into() } else { prefix.to_string() }, dims_json(g));
+                out.insert(
+                    if prefix.is_empty() {
+                        "/".into()
+                    } else {
+                        prefix.to_string()
+                    },
+                    dims_json(g),
+                );
             }
             for s in &g.groups {
                 gdims(s, &format!("{prefix}/{}", s.name), out);
@@ -164,7 +226,10 @@ impl ArrayStore for NcStore {
         match node.readable {
             Readable::Num => {
                 if node.shape.is_empty() {
-                    let a = self.file.read_variable_unpacked_masked(name).map_err(perr)?;
+                    let a = self
+                        .file
+                        .read_variable_unpacked_masked(name)
+                        .map_err(perr)?;
                     return Ok(SlabData::Num(a.iter().copied().collect()));
                 }
                 if sel.iter().any(|s| s.count == 0) {
@@ -173,21 +238,34 @@ impl ArrayStore for NcStore {
                 let info = NcSliceInfo {
                     selections: sel
                         .iter()
-                        .map(|s| NcSliceInfoElem::Slice { start: s.start, end: s.last() + 1, step: s.step })
+                        .map(|s| NcSliceInfoElem::Slice {
+                            start: s.start,
+                            end: s.last() + 1,
+                            step: s.step,
+                        })
                         .collect(),
                 };
-                let a = self.file.read_variable_slice_unpacked_masked(name, &info).map_err(perr)?;
+                let a = self
+                    .file
+                    .read_variable_slice_unpacked_masked(name, &info)
+                    .map_err(perr)?;
                 Ok(SlabData::Num(a.iter().copied().collect()))
             }
             Readable::Str => {
                 let all = self.file.read_variable_as_strings(name).map_err(perr)?;
-                let all: Vec<String> = all.into_iter().map(|s| s.trim_end_matches('\0').to_string()).collect();
+                let all: Vec<String> = all
+                    .into_iter()
+                    .map(|s| s.trim_end_matches('\0').to_string())
+                    .collect();
                 if node.shape.is_empty() {
                     return Ok(SlabData::Str(all.into_iter().take(1).collect()));
                 }
                 Ok(SlabData::Str(slice_mem(&all, &node.shape, sel)))
             }
-            Readable::No | Readable::Compound => Err(FmtError::Unsupported(format!("{} has a user-defined type ({})", node.path, node.dtype))),
+            Readable::No | Readable::Compound => Err(FmtError::Unsupported(format!(
+                "{} has a user-defined type ({})",
+                node.path, node.dtype
+            ))),
         }
     }
 
@@ -198,11 +276,16 @@ impl ArrayStore for NcStore {
         let mut scope = parent.to_string();
         loop {
             let cand = format!("{scope}/{dname}");
-            if let Some(c) = self.nodes.iter().find(|n| n.path == cand && !n.group && n.readable == Readable::Num && n.shape.len() == 1) {
+            if let Some(c) = self.nodes.iter().find(|n| {
+                n.path == cand && !n.group && n.readable == Readable::Num && n.shape.len() == 1
+            }) {
                 if c.path == node.path {
                     return None;
                 }
-                let a = self.file.read_variable_unpacked_masked(Self::var_name(c)).ok()?;
+                let a = self
+                    .file
+                    .read_variable_unpacked_masked(Self::var_name(c))
+                    .ok()?;
                 return Some(a.iter().copied().collect());
             }
             match scope.rsplit_once('/') {

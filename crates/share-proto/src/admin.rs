@@ -701,10 +701,17 @@ mod tests {
             "admission": "open", "paused": false, "tunnels": 2, "routes": 3, "visitors": 4});
         let resp = AdminResponse::ok(5, m1);
         let s: StatusResult = resp.result_as().unwrap().unwrap();
-        assert_eq!((s.edge_id, s.tunnels, s.throttled, s.standby), (edge, 2, false, None));
+        assert_eq!(
+            (s.edge_id, s.tunnels, s.throttled, s.standby),
+            (edge, 2, false, None)
+        );
         let back = AdminResponse::ok_typed(5, &s);
         assert_eq!(back.result_as::<StatusResult>().unwrap().unwrap(), s);
-        assert!(AdminResponse::err(1, ErrorCode::Invalid, "x").result_as::<StatusResult>().is_none());
+        assert!(
+            AdminResponse::err(1, ErrorCode::Invalid, "x")
+                .result_as::<StatusResult>()
+                .is_none()
+        );
 
         let b = BrakeStatus {
             admission: Admission::Open,

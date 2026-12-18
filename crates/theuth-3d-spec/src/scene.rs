@@ -3,7 +3,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use crate::validate::{SpecError, ValidateOpts, validate, validate_for_png, validate_with_opts};
+pub use crate::validate::{
+    SpecError, ValidateOpts, validate, validate_for_png, validate_with_opts,
+};
 
 /// Current `.scene3d` schema version.
 pub const SCENE_VERSION: u32 = 1;

@@ -235,7 +235,10 @@ mod tests {
         let mut emitted = Vec::new();
         tap_only.emit_or_buffer_tap(PushTapPayload::default(), |ev| emitted.push(ev));
         tap_only.mark_ready(|ev| emitted.push(ev));
-        assert_eq!(emitted, vec![OutgoingEvent::Tapped(PushTapPayload::default())]);
+        assert_eq!(
+            emitted,
+            vec![OutgoingEvent::Tapped(PushTapPayload::default())]
+        );
 
         let token_only = EventBuffer::new();
         emitted.clear();
@@ -254,7 +257,10 @@ mod tests {
         buf.clear_pending_token();
 
         buf.mark_ready(|ev| emitted.push(ev));
-        assert_eq!(emitted, vec![OutgoingEvent::Tapped(PushTapPayload::default())]);
+        assert_eq!(
+            emitted,
+            vec![OutgoingEvent::Tapped(PushTapPayload::default())]
+        );
     }
 
     #[test]

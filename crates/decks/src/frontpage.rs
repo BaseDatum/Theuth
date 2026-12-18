@@ -68,16 +68,9 @@ pub fn item_link(deck_id: &str, item_id: &str) -> String {
 /// Target kind parsed from a front-page link, attachment id, or bare id (249 §9.3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FrontpageTarget {
-    Edition {
-        n: u64,
-    },
-    Story {
-        id: String,
-        edition: Option<u64>,
-    },
-    Item {
-        id: String,
-    },
+    Edition { n: u64 },
+    Story { id: String, edition: Option<u64> },
+    Item { id: String },
 }
 
 /// Parsed front-page reference (optionally carrying a deck id).
@@ -568,7 +561,8 @@ pub(crate) const FRONTPAGE_DELETE_SQL: &[&str] = &[
 
 fn validate_http_url(raw: &str, field: &str) -> Result<String> {
     let trimmed = raw.trim();
-    let parsed = Url::parse(trimmed).with_context(|| format!("{field} is not a valid URL: {raw:?}"))?;
+    let parsed =
+        Url::parse(trimmed).with_context(|| format!("{field} is not a valid URL: {raw:?}"))?;
     anyhow::ensure!(
         matches!(parsed.scheme(), "http" | "https"),
         "{field} must use http or https scheme, got {:?}",
@@ -594,10 +588,7 @@ fn validate_story_input(story: &RecordStoryInput, label: &str) -> Result<Vec<Str
         }
     }
     for it in &story.items {
-        anyhow::ensure!(
-            is_valid_item_id(it),
-            "{label} lists invalid item id {it:?}"
-        );
+        anyhow::ensure!(is_valid_item_id(it), "{label} lists invalid item id {it:?}");
         cited.push(it.clone());
     }
     Ok(cited)
@@ -999,13 +990,12 @@ async fn prune_retention_tx(
     let cutoff = (now - Duration::days(FRONTPAGE_RETENTION_DAYS)).to_rfc3339();
 
     // 1. Delete editions older than 90 days (plus their stories, cites, story FTS).
-    let old_editions: Vec<i64> = sqlx::query_scalar(
-        "SELECT edition_n FROM fp_editions WHERE deck_id = ?1 AND at < ?2",
-    )
-    .bind(deck_id)
-    .bind(&cutoff)
-    .fetch_all(&mut *conn)
-    .await?;
+    let old_editions: Vec<i64> =
+        sqlx::query_scalar("SELECT edition_n FROM fp_editions WHERE deck_id = ?1 AND at < ?2")
+            .bind(deck_id)
+            .bind(&cutoff)
+            .fetch_all(&mut *conn)
+            .await?;
     for ed_n in old_editions {
         sqlx::query("DELETE FROM fp_cites WHERE deck_id = ?1 AND edition_n = ?2")
             .bind(deck_id)
@@ -1065,11 +1055,7 @@ async fn prune_retention_tx(
     Ok(())
 }
 
-async fn delete_items_tx(
-    conn: &mut SqliteConnection,
-    deck_id: &str,
-    ids: &[String],
-) -> Result<()> {
+async fn delete_items_tx(conn: &mut SqliteConnection, deck_id: &str, ids: &[String]) -> Result<()> {
     for id in ids {
         sqlx::query("DELETE FROM fp_items WHERE deck_id = ?1 AND item_id = ?2")
             .bind(deck_id)
@@ -1171,27 +1157,28 @@ pub async fn search_frontpage(
 
     // Filter deck scope.
     let fp_decks: HashSet<String> = frontpage_deck_ids(pool).await?.into_iter().collect();
-    let target_decks: Vec<String> = if let Some(raw_deck) = q.deck.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let did = raw_deck
-            .strip_prefix("theuth://decks/")
-            .or_else(|| raw_deck.strip_prefix("/decks/"))
-            .or_else(|| raw_deck.strip_prefix("deck:"))
-            .unwrap_or(raw_deck)
-            .split(['#', '/'])
-            .next()
-            .unwrap_or(raw_deck);
-        if readable_decks.contains_key(did) {
-            vec![did.to_owned()]
+    let target_decks: Vec<String> =
+        if let Some(raw_deck) = q.deck.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let did = raw_deck
+                .strip_prefix("theuth://decks/")
+                .or_else(|| raw_deck.strip_prefix("/decks/"))
+                .or_else(|| raw_deck.strip_prefix("deck:"))
+                .unwrap_or(raw_deck)
+                .split(['#', '/'])
+                .next()
+                .unwrap_or(raw_deck);
+            if readable_decks.contains_key(did) {
+                vec![did.to_owned()]
+            } else {
+                Vec::new()
+            }
         } else {
-            Vec::new()
-        }
-    } else {
-        readable_decks
-            .keys()
-            .filter(|id| fp_decks.contains(*id))
-            .cloned()
-            .collect()
-    };
+            readable_decks
+                .keys()
+                .filter(|id| fp_decks.contains(*id))
+                .cloned()
+                .collect()
+        };
 
     if target_decks.is_empty() {
         return Ok(FrontpageSearchResult {
@@ -1202,10 +1189,7 @@ pub async fn search_frontpage(
         });
     }
 
-    let kind_filter = q
-        .kind
-        .as_deref()
-        .map(|s| s.trim().to_ascii_lowercase());
+    let kind_filter = q.kind.as_deref().map(|s| s.trim().to_ascii_lowercase());
     let include_items = matches!(kind_filter.as_deref(), None | Some("item"));
     let include_stories = matches!(kind_filter.as_deref(), None | Some("story"));
     let include_editions = matches!(kind_filter.as_deref(), Some("edition"));
@@ -1833,10 +1817,7 @@ pub async fn get_frontpage(
                     let link: String = ir.get("link");
                     let feeds: Vec<FpFeedRef> =
                         serde_json::from_str(ir.get::<&str, _>("feeds_json")).unwrap_or_default();
-                    let feed = feeds
-                        .first()
-                        .map(|f| f.name.clone())
-                        .unwrap_or_default();
+                    let feed = feeds.first().map(|f| f.name.clone()).unwrap_or_default();
                     let article = match article_cache {
                         Some(c) => c
                             .badge_for_item(&deck_id, it_id, Some(&link))
@@ -1882,11 +1863,7 @@ pub async fn get_frontpage(
                     id: deck_id,
                     title: deck_title,
                 },
-                edition: FpEditionHeader {
-                    n: ed_n,
-                    at,
-                    model,
-                },
+                edition: FpEditionHeader { n: ed_n, at, model },
                 headline,
                 dek,
                 sentences,

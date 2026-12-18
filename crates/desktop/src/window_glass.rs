@@ -94,9 +94,7 @@ mod macos {
         NSGlassEffectViewStyle, NSRectFillUsingOperation, NSView, NSVisualEffectBlendingMode,
         NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowOrderingMode,
     };
-    use objc2_foundation::{
-        NSNumber, NSPoint, NSProcessInfo, NSRect, NSSize, NSString, ns_string,
-    };
+    use objc2_foundation::{NSNumber, NSPoint, NSProcessInfo, NSRect, NSSize, NSString, ns_string};
     use tauri::WebviewWindow;
 
     /// Bleed past every edge of the superview so `NSGlassEffectView`'s own rim is clipped outside
@@ -534,7 +532,10 @@ mod macos {
 
         #[test]
         fn backdrop_rect_bleeds_all_edges() {
-            let r = backdrop_rect(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1200.0, 800.0)));
+            let r = backdrop_rect(NSRect::new(
+                NSPoint::new(0.0, 0.0),
+                NSSize::new(1200.0, 800.0),
+            ));
             assert_eq!(r.origin.x, -BACKDROP_BLEED);
             assert_eq!(r.origin.y, -BACKDROP_BLEED);
             assert_eq!(r.size.width, 1200.0 + 2.0 * BACKDROP_BLEED);
@@ -543,7 +544,10 @@ mod macos {
 
         #[test]
         fn backdrop_rect_clamps_negative_size() {
-            let r = backdrop_rect(NSRect::new(NSPoint::new(10.0, 20.0), NSSize::new(-5.0, -1.0)));
+            let r = backdrop_rect(NSRect::new(
+                NSPoint::new(10.0, 20.0),
+                NSSize::new(-5.0, -1.0),
+            ));
             assert_eq!(r.origin.x, 10.0 - BACKDROP_BLEED);
             assert_eq!(r.origin.y, 20.0 - BACKDROP_BLEED);
             assert_eq!(r.size.width, 2.0 * BACKDROP_BLEED);

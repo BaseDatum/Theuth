@@ -727,8 +727,8 @@ printf ' %s' "$(ps -o pgid= -p $$)""#,
         let v = crate::jobs::tests::settled(&fx, Duration::from_secs(5)).await;
         let tid = crate::TerminalRecordId::parse(v.terminal_id.as_deref().unwrap()).unwrap();
         assert!(crate::terminal_history::raw_zst_path(&fx.dir, &tid).is_file());
-        let plain =
-            std::fs::read_to_string(crate::terminal_history::plain_txt_path(&fx.dir, &tid)).unwrap();
+        let plain = std::fs::read_to_string(crate::terminal_history::plain_txt_path(&fx.dir, &tid))
+            .unwrap();
         assert!(plain.contains("recorded-shell"), "{plain:?}");
     }
 
@@ -840,7 +840,8 @@ printf ' %s' "$(ps -o pgid= -p $$)""#,
         assert_eq!(out.content, "none|none|none\nexit code: 0");
 
         // With `env: ["acme-prod"]`: env credentials ARE injected for that call.
-        let mut with_env = args("printf '%s|%s|%s' \"$ACME_ENV\" \"$KUBECONFIG\" \"$THEUTH_ENV_DIR\"");
+        let mut with_env =
+            args("printf '%s|%s|%s' \"$ACME_ENV\" \"$KUBECONFIG\" \"$THEUTH_ENV_DIR\"");
         with_env.env = Some(crate::spawn_wrap::EnvArg::Envs(vec![
             "acme-prod".to_owned(),
         ]));
@@ -895,7 +896,10 @@ printf ' %s' "$(ps -o pgid= -p $$)""#,
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("SpawnWrap"), "expected fail-closed error, got: {err}");
+        assert!(
+            err.contains("SpawnWrap"),
+            "expected fail-closed error, got: {err}"
+        );
 
         // 5. Guarded overlay WITH SpawnWrap installed -> runs wrapped child process.
         crate::spawn_wrap::install_spawn_wrap(Arc::new(FakeWrap));

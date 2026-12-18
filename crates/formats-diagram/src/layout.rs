@@ -33,7 +33,10 @@ fn run(src: &str) -> Result<(String, Vec<Rect>), FmtError> {
                 (a.x, a.y, b.x, b.y)
             })
             .collect();
-        let svg = svg.finalize().replace("font-family: Times, serif;", "font-family: Helvetica, Arial, sans-serif;");
+        let svg = svg.finalize().replace(
+            "font-family: Times, serif;",
+            "font-family: Helvetica, Arial, sans-serif;",
+        );
         Ok((svg, boxes))
     })?
 }
@@ -66,14 +69,28 @@ fn union(a: Option<Rect>, b: Rect) -> Rect {
 }
 
 /// Box of a cluster: its member nodes and child cluster boxes, padded, with room for the label on top.
-fn cluster_box(g: &Graph, c: &Cluster, at: &HashMap<&str, Rect>, out: &mut Vec<(usize, Rect, Cluster)>, depth: usize) -> Option<Rect> {
+fn cluster_box(
+    g: &Graph,
+    c: &Cluster,
+    at: &HashMap<&str, Rect>,
+    out: &mut Vec<(usize, Rect, Cluster)>,
+    depth: usize,
+) -> Option<Rect> {
     let mut r: Option<Rect> = None;
-    for n in g.nodes.iter().filter(|n| n.cluster.as_deref() == Some(c.id.as_str())) {
+    for n in g
+        .nodes
+        .iter()
+        .filter(|n| n.cluster.as_deref() == Some(c.id.as_str()))
+    {
         if let Some(b) = at.get(n.id.as_str()) {
             r = Some(union(r, *b));
         }
     }
-    for child in g.clusters.iter().filter(|k| k.parent.as_deref() == Some(c.id.as_str())) {
+    for child in g
+        .clusters
+        .iter()
+        .filter(|k| k.parent.as_deref() == Some(c.id.as_str()))
+    {
         if let Some(b) = cluster_box(g, child, at, out, depth + 1) {
             r = Some(union(r, b));
         }
@@ -85,18 +102,26 @@ fn cluster_box(g: &Graph, c: &Cluster, at: &HashMap<&str, Rect>, out: &mut Vec<(
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// Colour attribute values usable in SVG (`#rrggbb`, names); Graphviz lists like `red:blue` keep the first.
 fn colour(v: Option<&String>) -> Option<String> {
     let v = v?.split(':').next()?.trim();
-    (!v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '#')).then(|| v.to_string())
+    (!v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '#'))
+        .then(|| v.to_string())
 }
 
 fn draw_clusters(svg: &str, g: &Graph, at: &HashMap<&str, Rect>) -> String {
     let mut boxes = Vec::new();
-    for c in g.clusters.iter().filter(|c| c.parent.as_deref().is_none_or(|p| !g.clusters.iter().any(|k| k.id == p))) {
+    for c in g.clusters.iter().filter(|c| {
+        c.parent
+            .as_deref()
+            .is_none_or(|p| !g.clusters.iter().any(|k| k.id == p))
+    }) {
         cluster_box(g, c, at, &mut boxes, 0);
     }
     if boxes.is_empty() {
@@ -107,10 +132,17 @@ fn draw_clusters(svg: &str, g: &Graph, at: &HashMap<&str, Rect>) -> String {
     let mut layer = String::from("<g class=\"clusters\">\n");
     for (_, (x0, y0, x1, y1), c) in &boxes {
         let style = c.attrs.get("style").map(String::as_str).unwrap_or("");
-        let stroke = colour(c.attrs.get("pencolor")).or_else(|| colour(c.attrs.get("color"))).unwrap_or_else(|| "#8a94a6".into());
+        let stroke = colour(c.attrs.get("pencolor"))
+            .or_else(|| colour(c.attrs.get("color")))
+            .unwrap_or_else(|| "#8a94a6".into());
         let fill = colour(c.attrs.get("fillcolor"))
             .or_else(|| colour(c.attrs.get("bgcolor")))
-            .or_else(|| style.contains("filled").then(|| colour(c.attrs.get("color"))).flatten())
+            .or_else(|| {
+                style
+                    .contains("filled")
+                    .then(|| colour(c.attrs.get("color")))
+                    .flatten()
+            })
             .unwrap_or_else(|| "#f3f5f9".into());
         let dash = if style.contains("dashed") {
             " stroke-dasharray=\"6 4\""
@@ -142,8 +174,16 @@ fn draw_clusters(svg: &str, g: &Graph, at: &HashMap<&str, Rect>) -> String {
         hi_y = hi_y.max(*y1 + 5.0);
     }
     // Under the nodes: right after layout-rs's <style> block, else after the root tag.
-    let at_pos = svg.find("</style>").map(|i| i + "</style>".len()).or_else(|| svg.find("<svg").and_then(|i| svg[i..].find('>').map(|j| i + j + 1)));
-    let Some(pos) = at_pos else { return svg.to_string() };
+    let at_pos = svg
+        .find("</style>")
+        .map(|i| i + "</style>".len())
+        .or_else(|| {
+            svg.find("<svg")
+                .and_then(|i| svg[i..].find('>').map(|j| i + j + 1))
+        });
+    let Some(pos) = at_pos else {
+        return svg.to_string();
+    };
     let mut out = format!("{}\n{}{}", &svg[..pos], layer, &svg[pos..]);
     grow_view(&mut out, lo_x, lo_y, hi_x, hi_y);
     out
@@ -152,14 +192,18 @@ fn draw_clusters(svg: &str, g: &Graph, at: &HashMap<&str, Rect>) -> String {
 /// Widens the root viewBox (and width/height) to include `lo..hi`.
 fn grow_view(svg: &mut String, lo_x: f64, lo_y: f64, hi_x: f64, hi_y: f64) {
     let Some(s) = svg.find("<svg") else { return };
-    let Some(e) = svg[s..].find('>').map(|j| s + j) else { return };
+    let Some(e) = svg[s..].find('>').map(|j| s + j) else {
+        return;
+    };
     let tag = &svg[s..e];
     let attr = |name: &str| -> Option<f64> {
         let k = format!("{name}=\"");
         let i = tag.find(&k)? + k.len();
         tag[i..].split('"').next()?.parse().ok()
     };
-    let (Some(w), Some(h)) = (attr("width"), attr("height")) else { return };
+    let (Some(w), Some(h)) = (attr("width"), attr("height")) else {
+        return;
+    };
     let x0 = lo_x.min(0.0);
     let y0 = lo_y.min(0.0);
     let w2 = hi_x.max(w) - x0;

@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 fn fx(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
 }
 
 fn ctx() -> (tempfile::TempDir, Ctx) {
@@ -18,7 +20,9 @@ fn ctx() -> (tempfile::TempDir, Ctx) {
 }
 
 fn compile_dtb(c: &Ctx, p: &Path, args: Value) -> Vec<u8> {
-    let r = DtsFormat.convert(c, p, "dtb", &args).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    let r = DtsFormat
+        .convert(c, p, "dtb", &args)
+        .unwrap_or_else(|e| panic!("{}: {e}", p.display()));
     std::fs::read(&r.outputs[0].path).unwrap()
 }
 
@@ -33,7 +37,12 @@ fn show(c: &Ctx, blob: &[u8]) -> String {
 fn assert_same_blob(c: &Ctx, ours: &[u8], reference: &Path) {
     let want = std::fs::read(reference).unwrap();
     if ours != want.as_slice() {
-        panic!("{} differs from dtc\n--- ours ---\n{}\n--- dtc ---\n{}", reference.display(), show(c, ours), show(c, &want));
+        panic!(
+            "{} differs from dtc\n--- ours ---\n{}\n--- dtc ---\n{}",
+            reference.display(),
+            show(c, ours),
+            show(c, &want)
+        );
     }
 }
 
@@ -90,7 +99,9 @@ fn preprocessed_board_matches_cpp_plus_dtc() {
 #[test]
 fn dts_inspect() {
     let (_d, c) = ctx();
-    let r = DtsFormat.inspect(&c, &fx("dts/theuth-board.dts"), &json!({})).unwrap();
+    let r = DtsFormat
+        .inspect(&c, &fx("dts/theuth-board.dts"), &json!({}))
+        .unwrap();
     let s = &r.summary;
     assert_eq!(s["model"], "Theuth Dev Board");
     assert_eq!(s["plugin"], false);
@@ -99,27 +110,61 @@ fn dts_inspect() {
     assert_eq!(s["memory"][0]["reg"][0], "0x40000000+0x20000000");
     assert_eq!(s["source"]["files"], 4);
     assert_eq!(s["source"]["unresolved_includes"], json!([]));
-    let inc: Vec<&str> = s["source"]["includes"].as_array().unwrap().iter().map(|i| i["include"].as_str().unwrap()).collect();
-    assert_eq!(inc, ["theuth-soc.dtsi", "dt-bindings/interrupt-controller/arm-gic.h", "dt-bindings/gpio/gpio.h"]);
+    let inc: Vec<&str> = s["source"]["includes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["include"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        inc,
+        [
+            "theuth-soc.dtsi",
+            "dt-bindings/interrupt-controller/arm-gic.h",
+            "dt-bindings/gpio/gpio.h"
+        ]
+    );
     assert_eq!(s["warning_count"], 0, "{}", s["warnings"]);
     // spi0 was deleted by the #else branch.
     assert!(s["labels"].get("spi0").is_none());
     assert_eq!(s["compatible_strings"]["theuth,uart"], 2);
-    assert_eq!(s["dtb_size"], std::fs::metadata(fx("dts-ref/theuth-board.dtb")).unwrap().len());
+    assert_eq!(
+        s["dtb_size"],
+        std::fs::metadata(fx("dts-ref/theuth-board.dtb"))
+            .unwrap()
+            .len()
+    );
 }
 
 #[test]
 fn dts_inspect_overlay_source() {
     let (_d, c) = ctx();
-    let r = DtsFormat.inspect(&c, &fx("dts/theuth-cam.dtso"), &json!({})).unwrap();
+    let r = DtsFormat
+        .inspect(&c, &fx("dts/theuth-cam.dtso"), &json!({}))
+        .unwrap();
     let s = &r.summary;
     assert_eq!(s["plugin"], true);
     assert_eq!(s["is_overlay"], true);
-    assert_eq!(s["fragments"], json!([{"fragment": "fragment@0", "target": "&i2c1"}, {"fragment": "fragment@1", "target": "&/leds"}]));
-    let q = DtsFormat.query(&c, &fx("dts/theuth-cam.dtso"), &json!({"path": "/__fixups__"})).unwrap();
+    assert_eq!(
+        s["fragments"],
+        json!([{"fragment": "fragment@0", "target": "&i2c1"}, {"fragment": "fragment@1", "target": "&/leds"}])
+    );
+    let q = DtsFormat
+        .query(
+            &c,
+            &fx("dts/theuth-cam.dtso"),
+            &json!({"path": "/__fixups__"}),
+        )
+        .unwrap();
     let fixups = &q.summary["nodes"][0]["properties"];
     assert_eq!(fixups["i2c1"], "/fragment@0:target:0");
-    assert_eq!(fixups["gpio0"], json!(["/fragment@0/__overlay__/camera@3c:reset-gpios:0", "/fragment@1/__overlay__/led-1:gpios:0"]));
+    assert_eq!(
+        fixups["gpio0"],
+        json!([
+            "/fragment@0/__overlay__/camera@3c:reset-gpios:0",
+            "/fragment@1/__overlay__/led-1:gpios:0"
+        ])
+    );
 }
 
 #[test]
@@ -133,21 +178,58 @@ fn dts_query_labels_and_sources() {
     assert_eq!(n["properties"]["status"], "okay");
     assert_eq!(n["properties"]["interrupts"], json!([0, 32, 4]));
     // status was overridden in the board file; compatible comes from the macro in the .dtsi.
-    assert!(n["property_sources"]["status"].as_str().unwrap().ends_with("theuth-board.dts:51"), "{}", n["property_sources"]);
-    assert!(n["property_sources"]["compatible"].as_str().unwrap().ends_with("theuth-soc.dtsi:66"), "{}", n["property_sources"]);
-    assert!(n["defined_at"].as_str().unwrap().ends_with("theuth-soc.dtsi:66"));
+    assert!(
+        n["property_sources"]["status"]
+            .as_str()
+            .unwrap()
+            .ends_with("theuth-board.dts:51"),
+        "{}",
+        n["property_sources"]
+    );
+    assert!(
+        n["property_sources"]["compatible"]
+            .as_str()
+            .unwrap()
+            .ends_with("theuth-soc.dtsi:66"),
+        "{}",
+        n["property_sources"]
+    );
+    assert!(n["defined_at"]
+        .as_str()
+        .unwrap()
+        .ends_with("theuth-soc.dtsi:66"));
     // Path by alias, by label, unit address omitted, and status filter.
-    let r = DtsFormat.query(&c, &p, &json!({"path": "&i2c1", "recursive": true})).unwrap();
+    let r = DtsFormat
+        .query(&c, &p, &json!({"path": "&i2c1", "recursive": true}))
+        .unwrap();
     assert_eq!(r.summary["matches"], 2);
-    assert_eq!(r.summary["nodes"][1]["properties"]["compatible"], "atmel,24c32");
-    let r = DtsFormat.query(&c, &p, &json!({"status": "disabled"})).unwrap();
-    let paths: Vec<&str> = r.summary["nodes"].as_array().unwrap().iter().map(|n| n["path"].as_str().unwrap()).collect();
+    assert_eq!(
+        r.summary["nodes"][1]["properties"]["compatible"],
+        "atmel,24c32"
+    );
+    let r = DtsFormat
+        .query(&c, &p, &json!({"status": "disabled"}))
+        .unwrap();
+    let paths: Vec<&str> = r.summary["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["path"].as_str().unwrap())
+        .collect();
     assert_eq!(paths, ["/soc/bus@10000000/serial@10001000"]);
     // Phandles are assigned like dtc: gic first (interrupt-parent at the root).
     let r = DtsFormat.query(&c, &p, &json!({"phandle": 1})).unwrap();
-    assert_eq!(r.summary["nodes"][0]["path"], "/soc/interrupt-controller@8000000");
-    let r = DtsFormat.query(&c, &p, &json!({"path": "/leds/led-0"})).unwrap();
-    assert_eq!(r.summary["nodes"][0]["properties"]["gpios"], json!([3, 5, 1]));
+    assert_eq!(
+        r.summary["nodes"][0]["path"],
+        "/soc/interrupt-controller@8000000"
+    );
+    let r = DtsFormat
+        .query(&c, &p, &json!({"path": "/leds/led-0"}))
+        .unwrap();
+    assert_eq!(
+        r.summary["nodes"][0]["properties"]["gpios"],
+        json!([3, 5, 1])
+    );
 }
 
 #[test]
@@ -159,10 +241,21 @@ fn dts_overlays_merge_onto_base() {
     let cam = &r.summary["nodes"][0];
     assert_eq!(cam["properties"]["compatible"], "ovti,ov5640");
     // &gpio0 and &clk_apb resolve to the base tree's phandles.
-    let gpio = DtsFormat.query(&c, &p, &json!({"label": "gpio0", "overlays": args["overlays"]})).unwrap();
-    let gpio_ph = gpio.summary["nodes"][0]["properties"]["phandle"][0].as_u64().unwrap();
+    let gpio = DtsFormat
+        .query(
+            &c,
+            &p,
+            &json!({"label": "gpio0", "overlays": args["overlays"]}),
+        )
+        .unwrap();
+    let gpio_ph = gpio.summary["nodes"][0]["properties"]["phandle"][0]
+        .as_u64()
+        .unwrap();
     assert_eq!(cam["properties"]["reset-gpios"], json!([gpio_ph, 7, 1]));
-    assert!(cam["property_sources"]["compatible"].as_str().unwrap().contains("theuth-cam.dtso"));
+    assert!(cam["property_sources"]["compatible"]
+        .as_str()
+        .unwrap()
+        .contains("theuth-cam.dtso"));
     let r = DtsFormat.inspect(&c, &p, &args).unwrap();
     assert_eq!(r.summary["labels"]["cam_led"], "/leds/led-1");
     assert_eq!(r.summary["is_overlay"], false);
@@ -171,17 +264,28 @@ fn dts_overlays_merge_onto_base() {
 #[test]
 fn dts_render_address_map() {
     let (_d, c) = ctx();
-    let r = DtsFormat.render(&c, &fx("dts/theuth-board.dts"), &json!({})).unwrap();
+    let r = DtsFormat
+        .render(&c, &fx("dts/theuth-board.dts"), &json!({}))
+        .unwrap();
     assert_png(&r.outputs[0]);
     assert!(r.outputs[1].path.extension().unwrap() == "svg");
     let svg = std::fs::read_to_string(&r.outputs[1].path).unwrap();
-    for label in ["serial@10000000", "gpio@10002000", "interrupt-controller@8000000", "memory@40000000", "firmware@5ff00000"] {
+    for label in [
+        "serial@10000000",
+        "gpio@10002000",
+        "interrupt-controller@8000000",
+        "memory@40000000",
+        "firmware@5ff00000",
+    ] {
         assert!(svg.contains(label), "{label} missing from the map");
     }
     // eeprom@50 sits on I2C (no `ranges`), so it is not CPU-addressable.
     assert!(!svg.contains("eeprom"));
     let table = r.summary["table"].as_array().unwrap();
-    let uart = table.iter().find(|t| t["path"] == "/soc/bus@10000000/serial@10001000").unwrap();
+    let uart = table
+        .iter()
+        .find(|t| t["path"] == "/soc/bus@10000000/serial@10001000")
+        .unwrap();
     assert_eq!(uart["start"], "0x10001000");
     assert_eq!(uart["status"], "disabled");
 }
@@ -189,7 +293,9 @@ fn dts_render_address_map() {
 #[test]
 fn dtb_render_address_map() {
     let (_d, c) = ctx();
-    let r = DtbFormat.render(&c, &fx("board.dtb"), &json!({"width": 1200})).unwrap();
+    let r = DtbFormat
+        .render(&c, &fx("board.dtb"), &json!({"width": 1200}))
+        .unwrap();
     assert_png(&r.outputs[0]);
     assert_eq!(r.summary["regions"], 7);
 }
@@ -211,43 +317,98 @@ fn dts_convert_flat_source_and_csv() {
     let r = DtsFormat.convert(&c, &p, "csv", &json!({})).unwrap();
     let csv = std::fs::read_to_string(&r.outputs[0].path).unwrap();
     assert!(csv.starts_with("path,property,value,source"));
-    assert!(csv.lines().any(|l| l.starts_with("/soc/bus@10000000/i2c@10003000,clock-frequency,<0x61a80>,") && l.contains("theuth-board.dts:56")));
+    assert!(csv.lines().any(|l| l
+        .starts_with("/soc/bus@10000000/i2c@10003000,clock-frequency,<0x61a80>,")
+        && l.contains("theuth-board.dts:56")));
 }
 
 #[test]
 fn dts_diff_board_revisions() {
     let (_d, c) = ctx();
-    let r = DtsFormat.diff(&c, &fx("dts/theuth-board.dts"), &fx("dts/theuth-board-v2.dts"), &json!({})).unwrap();
+    let r = DtsFormat
+        .diff(
+            &c,
+            &fx("dts/theuth-board.dts"),
+            &fx("dts/theuth-board-v2.dts"),
+            &json!({}),
+        )
+        .unwrap();
     let s = &r.summary;
     let changes = s["changes"].as_array().unwrap();
-    let has = |kind: &str, path: &str, prop: &str| changes.iter().any(|c| c["change"] == kind && c["path"] == path && c["property"] == prop);
+    let has = |kind: &str, path: &str, prop: &str| {
+        changes
+            .iter()
+            .any(|c| c["change"] == kind && c["path"] == path && c["property"] == prop)
+    };
     assert!(has("node_added", "/soc/bus@10000000/spi@10004000", ""));
-    assert!(has("node_added", "/soc/bus@10000000/spi@10004000/flash@0", ""));
+    assert!(has(
+        "node_added",
+        "/soc/bus@10000000/spi@10004000/flash@0",
+        ""
+    ));
     assert!(has("node_removed", "/leds/led-0", ""));
-    assert!(has("property_changed", "/soc/bus@10000000/serial@10001000", "status"));
+    assert!(has(
+        "property_changed",
+        "/soc/bus@10000000/serial@10001000",
+        "status"
+    ));
     assert!(has("property_changed", "/memory@40000000", "reg"));
-    let mem = changes.iter().find(|c| c["path"] == "/memory@40000000").unwrap();
+    let mem = changes
+        .iter()
+        .find(|c| c["path"] == "/memory@40000000")
+        .unwrap();
     assert_eq!(mem["before"], "<0x0 0x40000000 0x0 0x20000000>");
     assert_eq!(mem["after"], "<0x0 0x40000000 0x0 0x40000000>");
     assert_eq!(s["nodes_added"], 2);
     assert_eq!(s["nodes_removed"], 1);
     let roles: Vec<_> = r.outputs.iter().filter_map(|o| o.role.as_deref()).collect();
     assert!(roles.contains(&"before") && roles.contains(&"after"));
-    for o in r.outputs.iter().filter(|o| o.role.as_deref() == Some("before") || o.role.as_deref() == Some("after")) {
+    for o in r
+        .outputs
+        .iter()
+        .filter(|o| o.role.as_deref() == Some("before") || o.role.as_deref() == Some("after"))
+    {
         assert_png(o);
     }
     // Shared extent: both SVGs have the same height.
-    let svgs: Vec<String> = r.outputs.iter().filter(|o| o.path.extension().unwrap() == "svg").map(|o| std::fs::read_to_string(&o.path).unwrap()).collect();
-    let h = |s: &str| s.split("height=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    let svgs: Vec<String> = r
+        .outputs
+        .iter()
+        .filter(|o| o.path.extension().unwrap() == "svg")
+        .map(|o| std::fs::read_to_string(&o.path).unwrap())
+        .collect();
+    let h = |s: &str| {
+        s.split("height=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .to_string()
+    };
     assert_eq!(h(&svgs[0]), h(&svgs[1]));
 }
 
 #[test]
 fn diff_source_against_blob() {
     let (_d, c) = ctx();
-    let r = DtsFormat.diff(&c, &fx("board.dts"), &fx("board.dtb"), &json!({"ignore_phandles": false})).unwrap();
+    let r = DtsFormat
+        .diff(
+            &c,
+            &fx("board.dts"),
+            &fx("board.dtb"),
+            &json!({"ignore_phandles": false}),
+        )
+        .unwrap();
     assert_eq!(r.summary["identical"], true, "{}", r.summary);
-    let r = DtbFormat.diff(&c, &fx("dts-ref/theuth-board.dtb"), &fx("dts/theuth-board-v2.dts"), &json!({})).unwrap();
+    let r = DtbFormat
+        .diff(
+            &c,
+            &fx("dts-ref/theuth-board.dtb"),
+            &fx("dts/theuth-board-v2.dts"),
+            &json!({}),
+        )
+        .unwrap();
     assert_eq!(r.summary["nodes_added"], 2);
 }
 
@@ -287,7 +448,11 @@ fn dts_edit_appends_overrides() {
             }),
         )
         .unwrap();
-    assert_eq!(std::fs::read_to_string(&p).unwrap(), before, "input must not change");
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        before,
+        "input must not change"
+    );
     let out = &r.outputs[0].path;
     assert_eq!(out, &work.join("theuth-board.edited.dts"));
     let text = std::fs::read_to_string(out).unwrap();
@@ -299,14 +464,18 @@ fn dts_edit_appends_overrides() {
     assert_eq!(vals[1]["path"], "/soc/bus@10000000/i2c@10003000");
     assert_eq!(vals[1]["value"], "<0x186a0>");
     // The edited source compiles, with the changes applied.
-    let q = DtsFormat.query(&c, out, &json!({"path": "/leds", "recursive": true})).unwrap();
+    let q = DtsFormat
+        .query(&c, out, &json!({"path": "/leds", "recursive": true}))
+        .unwrap();
     let nodes = q.summary["nodes"].as_array().unwrap();
     let led1 = nodes.iter().find(|n| n["path"] == "/leds/led-1").unwrap();
     assert_eq!(led1["properties"]["label"], "heartbeat");
     assert_eq!(led1["properties"]["gpios"], json!([3, 6, 0]));
     let led0 = nodes.iter().find(|n| n["path"] == "/leds/led-0").unwrap();
     assert!(led0["properties"].get("default-state").is_none());
-    assert!(DtsFormat.query(&c, out, &json!({"path": "/timer"})).is_err());
+    assert!(DtsFormat
+        .query(&c, out, &json!({"path": "/timer"}))
+        .is_err());
     // Bad edits are rejected before anything is written.
     let e = DtsFormat.edit(&c, &p, &json!({"set": [{"path": "/nope", "property": "x", "value": 1}], "out": d.path().join("bad.dts")}));
     assert!(e.is_err());
@@ -338,14 +507,34 @@ fn dtb_edit_round_trips() {
         )
         .unwrap();
     assert_eq!(r.outputs[0].path, out);
-    let q = DtbFormat.query(&c, &out, &json!({"path": "/soc", "recursive": true})).unwrap();
+    let q = DtbFormat
+        .query(&c, &out, &json!({"path": "/soc", "recursive": true}))
+        .unwrap();
     let nodes = q.summary["nodes"].as_array().unwrap();
-    let get = |p: &str| nodes.iter().find(|n| n["path"] == p).unwrap_or_else(|| panic!("{p}"));
-    assert_eq!(get("/soc/serial@9000000")["properties"]["status"], "disabled");
-    assert_eq!(get("/soc/rtc@9010000")["properties"]["interrupts"], json!([0, 9, 4]));
-    assert_eq!(get("/soc/new@0")["properties"]["compatible"], json!(["theuth,new", "simple"]));
-    assert!(get("/soc/ethernet@a000000")["properties"].get("dma-coherent").is_none());
-    let diff = DtbFormat.diff(&c, &fx("board.dtb"), &out, &json!({})).unwrap();
+    let get = |p: &str| {
+        nodes
+            .iter()
+            .find(|n| n["path"] == p)
+            .unwrap_or_else(|| panic!("{p}"))
+    };
+    assert_eq!(
+        get("/soc/serial@9000000")["properties"]["status"],
+        "disabled"
+    );
+    assert_eq!(
+        get("/soc/rtc@9010000")["properties"]["interrupts"],
+        json!([0, 9, 4])
+    );
+    assert_eq!(
+        get("/soc/new@0")["properties"]["compatible"],
+        json!(["theuth,new", "simple"])
+    );
+    assert!(get("/soc/ethernet@a000000")["properties"]
+        .get("dma-coherent")
+        .is_none());
+    let diff = DtbFormat
+        .diff(&c, &fx("board.dtb"), &out, &json!({}))
+        .unwrap();
     assert_eq!(diff.summary["nodes_removed"], 1);
     assert_eq!(diff.summary["nodes_added"], 1);
     // Unedited blobs serialise byte-identically (dtc layout).
@@ -353,21 +542,35 @@ fn dtb_edit_round_trips() {
     DtbFormat
         .edit(&c, &fx("board.dtb"), &json!({"set": [{"path": "/", "property": "model", "value": "Theuth Test Board (Cortex-A53)"}], "out": same}))
         .unwrap();
-    assert_eq!(std::fs::read(&same).unwrap(), std::fs::read(fx("board.dtb")).unwrap());
+    assert_eq!(
+        std::fs::read(&same).unwrap(),
+        std::fs::read(fx("board.dtb")).unwrap()
+    );
 }
 
 #[test]
 fn registry_and_schemas() {
     let mut r = Registry::new();
     formats_firmware::register(&mut r);
-    for (f, id) in [("dts/theuth-board.dts", "dts"), ("dts/theuth-soc.dtsi", "dts"), ("dts/theuth-cam.dtso", "dts"), ("dtc/ref/overlay_overlay.dtb", "dtb")] {
+    for (f, id) in [
+        ("dts/theuth-board.dts", "dts"),
+        ("dts/theuth-soc.dtsi", "dts"),
+        ("dts/theuth-cam.dtso", "dts"),
+        ("dtc/ref/overlay_overlay.dtb", "dtb"),
+    ] {
         assert_eq!(r.detect(&fx(f)).unwrap().info().id, id, "{f}");
     }
     for f in [&DtsFormat as &dyn Format, &DtbFormat] {
         for op in f.info().ops {
             let s = f.args_schema(*op);
             assert_eq!(s["type"], "object");
-            assert!(s["properties"].as_object().is_some_and(|p| p.values().all(|v| v.get("description").is_some() || v.get("items").is_some())), "{:?}", op);
+            assert!(
+                s["properties"].as_object().is_some_and(|p| p
+                    .values()
+                    .all(|v| v.get("description").is_some() || v.get("items").is_some())),
+                "{:?}",
+                op
+            );
         }
         assert!(f.info().ops.contains(&Op::Edit));
     }
@@ -377,7 +580,9 @@ fn registry_and_schemas() {
 /// /tmp/dtsfix/zephyr. Compared with `clang -E | dtc` when both are installed.
 #[test]
 fn zephyr_board_matches_cpp_plus_dtc() {
-    let base = std::env::var("ZEPHYR_BASE").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/tmp/dtsfix/zephyr"));
+    let base = std::env::var("ZEPHYR_BASE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/tmp/dtsfix/zephyr"));
     let board = base.join("boards/nordic/nrf52840dk/nrf52840dk_nrf52840.dts");
     if !board.is_file() {
         eprintln!("skipping: no Zephyr tree at {}", base.display());
@@ -387,16 +592,37 @@ fn zephyr_board_matches_cpp_plus_dtc() {
     let r = DtsFormat.inspect(&c, &board, &json!({})).unwrap();
     let s = &r.summary;
     assert_eq!(s["model"], "Nordic nRF52840 DK NRF52840");
-    assert_eq!(s["source"]["unresolved_includes"], json!([]), "{}", s["source"]);
+    assert_eq!(
+        s["source"]["unresolved_includes"],
+        json!([]),
+        "{}",
+        s["source"]
+    );
     assert_eq!(s["unresolved_references"], json!([]));
     assert!(s["node_count"].as_u64().unwrap() > 100);
     let render = DtsFormat.render(&c, &board, &json!({})).unwrap();
     assert_png(&render.outputs[0]);
     let ours = compile_dtb(&c, &board, json!({}));
     let pp = d.path().join("pp.dts");
-    let inc = ["dts", "dts/arm", "dts/vendor", "dts/common", "include", "include/zephyr"].map(|i| format!("-I{}", base.join(i).display()));
+    let inc = [
+        "dts",
+        "dts/arm",
+        "dts/vendor",
+        "dts/common",
+        "include",
+        "include/zephyr",
+    ]
+    .map(|i| format!("-I{}", base.join(i).display()));
     let ok = std::process::Command::new("clang")
-        .args(["-E", "-nostdinc", "-undef", "-D__DTS__", "-x", "assembler-with-cpp", "-P"])
+        .args([
+            "-E",
+            "-nostdinc",
+            "-undef",
+            "-D__DTS__",
+            "-x",
+            "assembler-with-cpp",
+            "-P",
+        ])
         .args(inc)
         .arg(format!("-I{}", board.parent().unwrap().display()))
         .arg(&board)
@@ -404,7 +630,12 @@ fn zephyr_board_matches_cpp_plus_dtc() {
         .arg(&pp)
         .status()
         .is_ok_and(|s| s.success())
-        && std::process::Command::new("dtc").args(["-q", "-I", "dts", "-O", "dtb", "-o"]).arg(d.path().join("ref.dtb")).arg(&pp).status().is_ok_and(|s| s.success());
+        && std::process::Command::new("dtc")
+            .args(["-q", "-I", "dts", "-O", "dtb", "-o"])
+            .arg(d.path().join("ref.dtb"))
+            .arg(&pp)
+            .status()
+            .is_ok_and(|s| s.success());
     if ok {
         assert_same_blob(&c, &ours, &d.path().join("ref.dtb"));
     }

@@ -19,10 +19,13 @@ pub(crate) fn entropy(b: &[u8]) -> f64 {
         c[x as usize] += 1;
     }
     let n = b.len() as f64;
-    c.iter().filter(|&&k| k > 0).map(|&k| {
-        let p = k as f64 / n;
-        -p * p.log2()
-    }).sum()
+    c.iter()
+        .filter(|&&k| k > 0)
+        .map(|&k| {
+            let p = k as f64 / n;
+            -p * p.log2()
+        })
+        .sum()
 }
 
 fn round2(x: f64) -> f64 {
@@ -34,7 +37,10 @@ fn common(ctx: &Ctx, p: &Program<'_>) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("arch".into(), json!(p.arch.name()));
     m.insert("bits".into(), json!(p.bits));
-    m.insert("endian".into(), json!(if p.little_endian { "little" } else { "big" }));
+    m.insert(
+        "endian".into(),
+        json!(if p.little_endian { "little" } else { "big" }),
+    );
     if let Some(e) = p.entry {
         m.insert("entry".into(), json!(hex(e)));
         if let Some(n) = p.name_for(e, None) {
@@ -47,7 +53,8 @@ fn common(ctx: &Ctx, p: &Program<'_>) -> Map<String, Value> {
         .iter()
         .take(cap)
         .map(|s| {
-            let mut v = json!({"name": s.name, "addr": hex(s.addr), "size": s.size, "kind": s.kind});
+            let mut v =
+                json!({"name": s.name, "addr": hex(s.addr), "size": s.size, "kind": s.kind});
             if let Some((o, l)) = s.file {
                 v["offset"] = json!(hex(p.base_off + o));
                 if s.exec || l <= 64 << 20 {
@@ -61,30 +68,54 @@ fn common(ctx: &Ctx, p: &Program<'_>) -> Map<String, Value> {
     m.insert("sections_total".into(), json!(p.sections.len()));
     m.insert("sections".into(), Value::Array(secs));
     let funcs = p.functions().len();
-    m.insert("symbols".into(), json!({"defined": p.symbols.len(), "functions": funcs}));
+    m.insert(
+        "symbols".into(),
+        json!({"defined": p.symbols.len(), "functions": funcs}),
+    );
     let packed: Vec<&str> = p
         .sections
         .iter()
-        .filter(|s| s.name.starts_with("UPX") || s.name == ".aspack" || s.name == ".themida" || s.name == ".vmp0")
+        .filter(|s| {
+            s.name.starts_with("UPX")
+                || s.name == ".aspack"
+                || s.name == ".themida"
+                || s.name == ".vmp0"
+        })
         .map(|s| s.name.as_str())
         .collect();
     let hot = p.sections.iter().any(|s| {
-        s.exec && s.file.is_some_and(|(o, l)| l > 4096 && entropy(p.data.get(o as usize..(o + l) as usize).unwrap_or(&[])) > 7.2)
+        s.exec
+            && s.file.is_some_and(|(o, l)| {
+                l > 4096 && entropy(p.data.get(o as usize..(o + l) as usize).unwrap_or(&[])) > 7.2
+            })
     });
     if !packed.is_empty() || hot {
         m.insert(
             "packing_hint".into(),
             json!(format!(
                 "{}{}disassembly of packed code shows the unpacker stub, not the program",
-                if packed.is_empty() { String::new() } else { format!("packer sections {}; ", packed.join(", ")) },
-                if hot { "high-entropy code section (compressed or encrypted); " } else { "" }
+                if packed.is_empty() {
+                    String::new()
+                } else {
+                    format!("packer sections {}; ", packed.join(", "))
+                },
+                if hot {
+                    "high-entropy code section (compressed or encrypted); "
+                } else {
+                    ""
+                }
             )),
         );
     }
     m
 }
 
-pub(crate) fn inspect(ctx: &Ctx, data: &[u8], c: Container, slice: Option<&str>) -> Result<Value, FmtError> {
+pub(crate) fn inspect(
+    ctx: &Ctx,
+    data: &[u8],
+    c: Container,
+    slice: Option<&str>,
+) -> Result<Value, FmtError> {
     if c == Container::Wasm {
         return crate::wasm::inspect(ctx, data);
     }
@@ -101,7 +132,12 @@ pub(crate) fn inspect(ctx: &Ctx, data: &[u8], c: Container, slice: Option<&str>)
             let slices = fat_slices(data)?;
             m.insert(
                 "slices".into(),
-                Value::Array(slices.iter().map(|(n, o, s)| json!({"arch": n, "offset": hex(*o), "size": s})).collect()),
+                Value::Array(
+                    slices
+                        .iter()
+                        .map(|(n, o, s)| json!({"arch": n, "offset": hex(*o), "size": s}))
+                        .collect(),
+                ),
             );
             m.insert("slice".into(), json!(p.slice));
             macho(p.data, p.base_off)
@@ -136,18 +172,35 @@ fn elf(data: &[u8]) -> Result<Value, FmtError> {
         header::ET_CORE => "core dump",
         _ => "other",
     };
-    let names = |syms: &goblin::elf::Symtab<'_>, strtab: &goblin::strtab::Strtab<'_>, undefined: bool| -> Vec<String> {
+    let names = |syms: &goblin::elf::Symtab<'_>,
+                 strtab: &goblin::strtab::Strtab<'_>,
+                 undefined: bool|
+     -> Vec<String> {
         syms.iter()
-            .filter(|s| (s.st_shndx == 0) == undefined && s.st_name != 0 && (undefined || s.st_bind() != goblin::elf::sym::STB_LOCAL))
+            .filter(|s| {
+                (s.st_shndx == 0) == undefined
+                    && s.st_name != 0
+                    && (undefined || s.st_bind() != goblin::elf::sym::STB_LOCAL)
+            })
             .filter_map(|s| strtab.get_at(s.st_name).map(str::to_string))
             .filter(|n| !n.is_empty())
             .collect()
     };
     let imports = names(&e.dynsyms, &e.dynstrtab, true);
     let exports = names(&e.dynsyms, &e.dynstrtab, false);
-    let all: Vec<String> = imports.iter().cloned().chain(names(&e.syms, &e.strtab, true)).collect();
-    let gnu_stack = e.program_headers.iter().find(|ph| ph.p_type == program_header::PT_GNU_STACK);
-    let relro = e.program_headers.iter().any(|ph| ph.p_type == program_header::PT_GNU_RELRO);
+    let all: Vec<String> = imports
+        .iter()
+        .cloned()
+        .chain(names(&e.syms, &e.strtab, true))
+        .collect();
+    let gnu_stack = e
+        .program_headers
+        .iter()
+        .find(|ph| ph.p_type == program_header::PT_GNU_STACK);
+    let relro = e
+        .program_headers
+        .iter()
+        .any(|ph| ph.p_type == program_header::PT_GNU_RELRO);
     let now = e.dynamic.as_ref().is_some_and(|d| {
         d.info.flags & dynamic::DF_BIND_NOW != 0 || d.info.flags_1 & dynamic::DF_1_NOW != 0
     });
@@ -292,8 +345,14 @@ fn pe(data: &[u8]) -> Result<Value, FmtError> {
         .collect();
         v["subsystem"] = json!(subsystem(w.subsystem));
         v["dll_characteristics"] = json!(flags);
-        v["linker_version"] = json!(format!("{}.{}", oh.standard_fields.major_linker_version, oh.standard_fields.minor_linker_version));
-        v["os_version"] = json!(format!("{}.{}", w.major_operating_system_version, w.minor_operating_system_version));
+        v["linker_version"] = json!(format!(
+            "{}.{}",
+            oh.standard_fields.major_linker_version, oh.standard_fields.minor_linker_version
+        ));
+        v["os_version"] = json!(format!(
+            "{}.{}",
+            w.major_operating_system_version, w.minor_operating_system_version
+        ));
         v["size_of_image"] = json!(w.size_of_image);
         let dd = &oh.data_directories;
         v["relocations"] = json!(dd.get_base_relocation_table().is_some_and(|d| d.size > 0));
@@ -304,7 +363,11 @@ fn pe(data: &[u8]) -> Result<Value, FmtError> {
     }
     let mut by_dll: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for i in &p.imports {
-        let n = if i.name.is_empty() || i.name.starts_with("ORDINAL") { format!("#{}", i.ordinal) } else { i.name.to_string() };
+        let n = if i.name.is_empty() || i.name.starts_with("ORDINAL") {
+            format!("#{}", i.ordinal)
+        } else {
+            i.name.to_string()
+        };
         by_dll.entry(i.dll.to_string()).or_default().push(n);
     }
     v["imports"] = Value::Array(
@@ -329,7 +392,11 @@ fn pe(data: &[u8]) -> Result<Value, FmtError> {
     );
     v["exports_total"] = json!(p.exports.len());
     if let Some(rd) = &p.resource_data {
-        let types: Vec<String> = rd.entries().flatten().map(|e| resource_type(e.name_or_id)).collect();
+        let types: Vec<String> = rd
+            .entries()
+            .flatten()
+            .map(|e| resource_type(e.name_or_id))
+            .collect();
         v["resources"] = json!(types);
         if let Some(vi) = &rd.version_info {
             let s = &vi.string_info;
@@ -356,7 +423,11 @@ fn pe(data: &[u8]) -> Result<Value, FmtError> {
         }
         if let Some(man) = &rd.manifest_data {
             let text = String::from_utf8_lossy(man.data);
-            let level = text.split("level=\"").nth(1).and_then(|r| r.split('"').next()).map(str::to_string);
+            let level = text
+                .split("level=\"")
+                .nth(1)
+                .and_then(|r| r.split('"').next())
+                .map(str::to_string);
             v["manifest"] = json!({"size": man.data.len(), "requested_execution_level": level});
         }
     }
@@ -373,9 +444,14 @@ fn pe(data: &[u8]) -> Result<Value, FmtError> {
                 u32::from_le_bytes([g[0], g[1], g[2], g[3]]),
                 u16::from_le_bytes([g[4], g[5]]),
                 u16::from_le_bytes([g[6], g[7]]),
-                g[8..].iter().map(|b| format!("{b:02X}")).collect::<String>()
+                g[8..]
+                    .iter()
+                    .map(|b| format!("{b:02X}"))
+                    .collect::<String>()
             );
-            let path = String::from_utf8_lossy(cv.filename).trim_end_matches('\0').to_string();
+            let path = String::from_utf8_lossy(cv.filename)
+                .trim_end_matches('\0')
+                .to_string();
             v["pdb"] = json!({"path": path, "guid": guid, "age": cv.age});
         }
     }
@@ -413,7 +489,8 @@ fn platform(p: u32) -> &'static str {
 fn macho(data: &[u8], base: u64) -> Result<Value, FmtError> {
     use goblin::mach::header::{filetype_to_str, MH_PIE};
     use goblin::mach::load_command::{cmd_to_str, CommandVariant as C};
-    let m = goblin::mach::MachO::parse(data, 0).map_err(|e| FmtError::Parse(format!("mach-o: {e}")))?;
+    let m =
+        goblin::mach::MachO::parse(data, 0).map_err(|e| FmtError::Parse(format!("mach-o: {e}")))?;
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     let mut dylibs = Vec::new();
     let mut v = json!({
@@ -427,7 +504,11 @@ fn macho(data: &[u8], base: u64) -> Result<Value, FmtError> {
     for lc in &m.load_commands {
         *counts.entry(cmd_to_str(lc.command.cmd())).or_default() += 1;
         match &lc.command {
-            C::LoadDylib(_) | C::LoadWeakDylib(_) | C::ReexportDylib(_) | C::LazyLoadDylib(_) | C::LoadUpwardDylib(_) => {
+            C::LoadDylib(_)
+            | C::LoadWeakDylib(_)
+            | C::ReexportDylib(_)
+            | C::LazyLoadDylib(_)
+            | C::LoadUpwardDylib(_) => {
                 let kind = match &lc.command {
                     C::LoadWeakDylib(_) => "weak",
                     C::ReexportDylib(_) => "reexport",
@@ -441,12 +522,22 @@ fn macho(data: &[u8], base: u64) -> Result<Value, FmtError> {
             }
             C::Uuid(u) => {
                 let s: String = u.uuid.iter().map(|b| format!("{b:02X}")).collect();
-                v["uuid"] = json!(format!("{}-{}-{}-{}-{}", &s[0..8], &s[8..12], &s[12..16], &s[16..20], &s[20..]));
+                v["uuid"] = json!(format!(
+                    "{}-{}-{}-{}-{}",
+                    &s[0..8],
+                    &s[8..12],
+                    &s[12..16],
+                    &s[16..20],
+                    &s[20..]
+                ));
             }
             C::BuildVersion(b) => {
                 v["build_version"] = json!({"platform": platform(b.platform), "minos": version(b.minos), "sdk": version(b.sdk)});
             }
-            C::VersionMinMacosx(b) | C::VersionMinIphoneos(b) | C::VersionMinTvos(b) | C::VersionMinWatchos(b) => {
+            C::VersionMinMacosx(b)
+            | C::VersionMinIphoneos(b)
+            | C::VersionMinTvos(b)
+            | C::VersionMinWatchos(b) => {
                 v["version_min"] = json!({"version": version(b.version), "sdk": version(b.sdk)});
             }
             C::Main(e) => v["entry_offset"] = json!(hex(e.entryoff)),
@@ -454,7 +545,9 @@ fn macho(data: &[u8], base: u64) -> Result<Value, FmtError> {
             C::EncryptionInfo64(e) => v["encrypted"] = json!(e.cryptid != 0),
             C::CodeSignature(cs) => {
                 let start = cs.dataoff as usize;
-                let blob = data.get(start..start.saturating_add(cs.datasize as usize)).unwrap_or(&[]);
+                let blob = data
+                    .get(start..start.saturating_add(cs.datasize as usize))
+                    .unwrap_or(&[]);
                 v["code_signature"] = code_signature(blob, base + start as u64);
             }
             _ => {}
@@ -469,7 +562,8 @@ fn macho(data: &[u8], base: u64) -> Result<Value, FmtError> {
 }
 
 fn be32(b: &[u8], at: usize) -> Option<u32> {
-    b.get(at..at + 4).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+    b.get(at..at + 4)
+        .map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
 }
 
 fn cstr(b: &[u8], at: usize) -> Option<String> {
@@ -488,10 +582,16 @@ fn code_signature(blob: &[u8], file_off: u64) -> Value {
     let count = be32(blob, 8).unwrap_or(0).min(64) as usize;
     let mut cms = false;
     for k in 0..count {
-        let (Some(ty), Some(off)) = (be32(blob, 12 + 8 * k), be32(blob, 16 + 8 * k)) else { break };
+        let (Some(ty), Some(off)) = (be32(blob, 12 + 8 * k), be32(blob, 16 + 8 * k)) else {
+            break;
+        };
         let off = off as usize;
-        let (Some(magic), Some(len)) = (be32(blob, off), be32(blob, off + 4)) else { continue };
-        let sub = blob.get(off..off.saturating_add(len as usize)).unwrap_or(&[]);
+        let (Some(magic), Some(len)) = (be32(blob, off), be32(blob, off + 4)) else {
+            continue;
+        };
+        let sub = blob
+            .get(off..off.saturating_add(len as usize))
+            .unwrap_or(&[]);
         match magic {
             0xfade_0c02 => {
                 let flags = be32(sub, 12).unwrap_or(0);
@@ -500,7 +600,10 @@ fn code_signature(blob: &[u8], file_off: u64) -> Value {
                     v["identifier"] = json!(id);
                 }
                 if ver >= 0x20200 {
-                    if let Some(t) = be32(sub, 48).filter(|&o| o != 0).and_then(|o| cstr(sub, o as usize)) {
+                    if let Some(t) = be32(sub, 48)
+                        .filter(|&o| o != 0)
+                        .and_then(|o| cstr(sub, o as usize))
+                    {
                         v["team_id"] = json!(t);
                     }
                 }
@@ -541,7 +644,10 @@ fn code_signature(blob: &[u8], file_off: u64) -> Value {
                                 plist::Value::Boolean(b) => json!(b),
                                 plist::Value::String(s) => json!(s),
                                 plist::Value::Integer(i) => json!(i.as_signed()),
-                                plist::Value::Array(a) => json!(a.iter().filter_map(|x| x.as_string()).collect::<Vec<_>>()),
+                                plist::Value::Array(a) => json!(a
+                                    .iter()
+                                    .filter_map(|x| x.as_string())
+                                    .collect::<Vec<_>>()),
                                 _ => json!("(complex)"),
                             };
                             o.insert(k.clone(), jv);
@@ -556,16 +662,28 @@ fn code_signature(blob: &[u8], file_off: u64) -> Value {
         }
     }
     v["cms_signature"] = json!(cms);
-    v["note"] = json!(if cms { "signed with a certificate (CMS present); not verified" } else { "ad-hoc / linker signature (no certificate)" });
+    v["note"] = json!(if cms {
+        "signed with a certificate (CMS present); not verified"
+    } else {
+        "ad-hoc / linker signature (no certificate)"
+    });
     v
 }
 
 // ---------- DOS ----------
 
 fn mz(data: &[u8]) -> Result<Value, FmtError> {
-    let w = |at: usize| data.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]])).unwrap_or(0);
+    let w = |at: usize| {
+        data.get(at..at + 2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .unwrap_or(0)
+    };
     let (cblp, cp) = (u64::from(w(2)), u64::from(w(4)));
-    let image = if cp == 0 { 0 } else { cp * 512 - if cblp == 0 { 0 } else { 512 - cblp } };
+    let image = if cp == 0 {
+        0
+    } else {
+        cp * 512 - if cblp == 0 { 0 } else { 512 - cblp }
+    };
     Ok(json!({
         "kind": "DOS MZ executable (16-bit real mode)",
         "pages": cp,
@@ -580,7 +698,16 @@ fn mz(data: &[u8]) -> Result<Value, FmtError> {
 
 fn com(ctx: &Ctx, p: &Program<'_>) -> Result<Value, FmtError> {
     let sec = &p.sections[0];
-    let insns = disasm::decode(ctx, p, sec, 0x100, u64::MAX, 16, disasm::Mode::X86(16), Syntax::Intel)?;
+    let insns = disasm::decode(
+        ctx,
+        p,
+        sec,
+        0x100,
+        u64::MAX,
+        16,
+        disasm::Mode::X86(16),
+        Syntax::Intel,
+    )?;
     Ok(json!({
         "kind": "DOS .COM program (flat 16-bit real mode, no header)",
         "load_address": "0x100",

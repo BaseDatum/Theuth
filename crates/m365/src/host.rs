@@ -11,8 +11,7 @@ use runtime::Runtime;
 
 use crate::alert::{SigninAlert, Waiter};
 use crate::token::{
-    AudienceMatch, Resource, TokenError, TokenSource, audience_match, jwt_account, jwt_aud,
-    jwt_exp,
+    AudienceMatch, Resource, TokenError, TokenSource, audience_match, jwt_account, jwt_aud, jwt_exp,
 };
 use crate::wire::{
     M365TokenAnswer, M365TokenFailure, M365TokenInvalidate, M365TokenRequest, M365TokenRequestId,
@@ -178,7 +177,11 @@ impl EngineTokenSource {
 
     /// Tokens from `host`, with explicit waits (tests).
     #[must_use]
-    pub fn with_host(host: Arc<dyn TokenHost>, claim_wait: Duration, claimed_wait: Duration) -> Self {
+    pub fn with_host(
+        host: Arc<dyn TokenHost>,
+        claim_wait: Duration,
+        claimed_wait: Duration,
+    ) -> Self {
         Self {
             host,
             cache: Mutex::new(HashMap::new()),
@@ -309,9 +312,7 @@ impl EngineTokenSource {
         let fit = aud
             .as_deref()
             .map_or(AudienceMatch::Unknown, |a| audience_match(resource, a));
-        let account = account
-            .map(str::to_owned)
-            .or_else(|| jwt_account(&token));
+        let account = account.map(str::to_owned).or_else(|| jwt_account(&token));
         let account_tag = account.as_deref().map(short_hash);
         tracing::info!(
             target: "m365",

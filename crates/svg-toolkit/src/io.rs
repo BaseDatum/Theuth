@@ -121,7 +121,9 @@ pub async fn load_svg_input(
     tool_name: &str,
 ) -> Result<(String, Option<PathBuf>), String> {
     match (svg, path) {
-        (Some(_), Some(_)) => Err(format!("{tool_name}: pass either `svg` or `path`, not both")),
+        (Some(_), Some(_)) => Err(format!(
+            "{tool_name}: pass either `svg` or `path`, not both"
+        )),
         (None, None) => Err(format!("{tool_name}: pass either `svg` or `path`")),
         (Some(s), None) => {
             if s.trim().is_empty() {

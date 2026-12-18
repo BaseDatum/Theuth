@@ -1133,11 +1133,7 @@ mod tests {
         // acceptor `push_peers` (`Msg::Peers`) moments before e was retired, so 183 R1 (S1)
         // quarantines only `n` if that frame has already landed.
         assert!(
-            b.quarantined()
-                .await
-                .unwrap()
-                .iter()
-                .all(|q| q.id == n.id),
+            b.quarantined().await.unwrap().iter().all(|q| q.id == n.id),
             "{}: nothing handed over at pairing is quarantined",
             b.id
         );

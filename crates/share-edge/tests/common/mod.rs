@@ -29,7 +29,11 @@ pub struct FakeZone {
 
 impl FakeZone {
     pub fn value(&self, t: Rtype, host: &str) -> Option<Vec<String>> {
-        self.recs.lock().unwrap().get(&(t, host.to_string())).cloned()
+        self.recs
+            .lock()
+            .unwrap()
+            .get(&(t, host.to_string()))
+            .cloned()
     }
 
     pub fn put(&self, t: Rtype, host: &str, v: &str) {
@@ -68,9 +72,13 @@ impl TxtProbe for FakeZone {
     ) -> BoxFuture<'a, anyhow::Result<()>> {
         async move {
             self.probes.lock().unwrap().push(fqdn.to_string());
-            let host = fqdn.trim_end_matches('.').strip_suffix(&format!(".{zone}")).unwrap_or(fqdn);
+            let host = fqdn
+                .trim_end_matches('.')
+                .strip_suffix(&format!(".{zone}"))
+                .unwrap_or(fqdn);
             anyhow::ensure!(
-                self.value(Rtype::Txt, host).is_some_and(|v| v.iter().any(|x| x == value)),
+                self.value(Rtype::Txt, host)
+                    .is_some_and(|v| v.iter().any(|x| x == value)),
                 "{fqdn} not visible"
             );
             Ok(())
@@ -91,13 +99,21 @@ impl DnsZone for FakeZone {
         .boxed()
     }
 
-    fn create(&self, rtype: Rtype, host: String, value: String) -> BoxFuture<'_, anyhow::Result<()>> {
+    fn create(
+        &self,
+        rtype: Rtype,
+        host: String,
+        value: String,
+    ) -> BoxFuture<'_, anyhow::Result<()>> {
         async move {
             if self.panic_on.lock().unwrap().as_deref() == Some(host.as_str()) {
                 panic!("fake provider exploded on {host}");
             }
             self.put(rtype, &host, &value);
-            self.ops.lock().unwrap().push(("create", rtype, host.clone()));
+            self.ops
+                .lock()
+                .unwrap()
+                .push(("create", rtype, host.clone()));
             let txt: usize = self
                 .recs
                 .lock()
@@ -114,7 +130,10 @@ impl DnsZone for FakeZone {
 
     fn delete_all(&self, rtype: Rtype, host: String) -> BoxFuture<'_, anyhow::Result<()>> {
         async move {
-            self.ops.lock().unwrap().push(("delete", rtype, host.clone()));
+            self.ops
+                .lock()
+                .unwrap()
+                .push(("delete", rtype, host.clone()));
             self.recs.lock().unwrap().remove(&(rtype, host));
             Ok(())
         }
@@ -134,7 +153,12 @@ pub struct FakeCa {
     pub revoked: Mutex<Vec<(String, Reason)>>,
     pub ari: Mutex<Option<Window>>,
     /// `(started, go)`: the next `issue` signals `started` after validation and waits for `go` before signing.
-    pub gate: Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>,
+    pub gate: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
     /// The next this many `revoke` calls fail.
     pub fail_revokes: AtomicUsize,
 }
@@ -198,7 +222,10 @@ impl Ca for FakeCa {
             req.params.not_after = now + time::Duration::days(90);
             let cert = req.signed_by(&self.issuer)?;
             self.issued.fetch_add(1, Ordering::SeqCst);
-            self.replaces.lock().unwrap().push(replaces.map(str::to_string));
+            self.replaces
+                .lock()
+                .unwrap()
+                .push(replaces.map(str::to_string));
             Ok(cert.pem())
         }
         .boxed()
@@ -208,7 +235,11 @@ impl Ca for FakeCa {
         async move { *self.ari.lock().unwrap() }.boxed()
     }
 
-    fn revoke<'a>(&'a self, chain_pem: &'a str, reason: Reason) -> BoxFuture<'a, anyhow::Result<()>> {
+    fn revoke<'a>(
+        &'a self,
+        chain_pem: &'a str,
+        reason: Reason,
+    ) -> BoxFuture<'a, anyhow::Result<()>> {
         async move {
             if self
                 .fail_revokes
@@ -217,7 +248,10 @@ impl Ca for FakeCa {
             {
                 anyhow::bail!("CA unavailable");
             }
-            self.revoked.lock().unwrap().push((chain_pem.to_string(), reason));
+            self.revoked
+                .lock()
+                .unwrap()
+                .push((chain_pem.to_string(), reason));
             Ok(())
         }
         .boxed()

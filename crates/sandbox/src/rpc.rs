@@ -107,7 +107,6 @@ pub trait SandboxesApi {
 
 #[async_trait]
 impl SandboxesApiServer for Server {
-
     // 79: sandbox VMs. Each method is one `ask` to the `SandboxActor` (crates/sandbox/src/actor.rs).
 
     async fn sandboxes_list(&self) -> RpcResult<Vec<sandbox::SandboxInfo>> {

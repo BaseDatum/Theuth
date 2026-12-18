@@ -362,7 +362,10 @@ mod tests {
         ShellState::ensure_exists(&state_path).unwrap();
 
         let overlay_env = BTreeMap::from([
-            ("AWS_SECRET_ACCESS_KEY".to_string(), "SUPER_SECRET_VALUE".to_string()),
+            (
+                "AWS_SECRET_ACCESS_KEY".to_string(),
+                "SUPER_SECRET_VALUE".to_string(),
+            ),
             ("OVERLAY_PLAIN_VAR".to_string(), "overlay-val".to_string()),
             ("AWS_CONFIG_FILE".to_string(), "/cfg/aws-config".to_string()),
             ("AWS_CA_BUNDLE".to_string(), "/etc/ssl/corp.pem".to_string()),

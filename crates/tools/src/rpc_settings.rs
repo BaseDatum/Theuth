@@ -40,11 +40,7 @@ impl ToolsSettingsApiServer for Server {
         &self,
         settings: ApprovalUxSettings,
     ) -> RpcResult<ApprovalUxSettings> {
-        ask::<ToolRegistry, _>(
-            tools::REGISTRY_ACTOR,
-            SetApprovalUxSettings { settings },
-        )
-        .await
+        ask::<ToolRegistry, _>(tools::REGISTRY_ACTOR, SetApprovalUxSettings { settings }).await
     }
 }
 

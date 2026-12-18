@@ -20,11 +20,18 @@ pub fn sniff(head: &[u8]) -> u8 {
     if let Some(rest) = h.strip_prefix(b"\xEF\xBB\xBF") {
         h = rest;
     }
-    let start = h.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(h.len());
+    let start = h
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(h.len());
     if !h[start..].starts_with(b"<") {
         return 0;
     }
-    if h.windows(8).any(|w| w == b"<COLLADA") { 95 } else { 0 }
+    if h.windows(8).any(|w| w == b"<COLLADA") {
+        95
+    } else {
+        0
+    }
 }
 
 fn frag(u: &d::Url) -> Option<&str> {
@@ -77,7 +84,13 @@ impl<'a> Loader<'a> {
         *self.notes.entry(s.into()).or_default() += 1;
     }
 
-    fn walk(&mut self, node: &'a d::Node, parent: Option<&str>, world: &Mat4, depth: usize) -> Result<(), FmtError> {
+    fn walk(
+        &mut self,
+        node: &'a d::Node,
+        parent: Option<&str>,
+        world: &Mat4,
+        depth: usize,
+    ) -> Result<(), FmtError> {
         if depth > MAX_DEPTH {
             self.note(format!("nodes nested deeper than {MAX_DEPTH} skipped"));
             return Ok(());
@@ -89,9 +102,10 @@ impl<'a> Loader<'a> {
                 d::Transform::Matrix(x) => row_major(&x.0),
                 d::Transform::Translate(x) => import::translate(v3(&x.0)),
                 d::Transform::Scale(x) => import::scale(v3(&x.0)),
-                d::Transform::Rotate(x) => {
-                    import::rotate([x.0[0] as f64, x.0[1] as f64, x.0[2] as f64], (x.0[3] as f64).to_radians())
-                }
+                d::Transform::Rotate(x) => import::rotate(
+                    [x.0[0] as f64, x.0[1] as f64, x.0[2] as f64],
+                    (x.0[3] as f64).to_radians(),
+                ),
                 d::Transform::LookAt(_) => {
                     self.note("<lookat> transforms ignored");
                     continue;
@@ -103,7 +117,11 @@ impl<'a> Loader<'a> {
             };
             m = import::mul(&m, &local);
         }
-        let name = node.name.clone().or_else(|| node.id.clone()).unwrap_or_else(|| format!("node{}", self.node_count));
+        let name = node
+            .name
+            .clone()
+            .or_else(|| node.id.clone())
+            .unwrap_or_else(|| format!("node{}", self.node_count));
         self.node_count += 1;
         if self.hierarchy.len() < self.ctx.max_rows {
             let ty = match node.ty {
@@ -118,8 +136,16 @@ impl<'a> Loader<'a> {
                 .instance_geometry
                 .iter()
                 .map(|g| format!("geometry {}", g.url.val))
-                .chain(node.instance_controller.iter().map(|g| format!("controller {}", g.url.val)))
-                .chain(node.instance_node.iter().map(|g| format!("node {}", g.url.val)))
+                .chain(
+                    node.instance_controller
+                        .iter()
+                        .map(|g| format!("controller {}", g.url.val)),
+                )
+                .chain(
+                    node.instance_node
+                        .iter()
+                        .map(|g| format!("node {}", g.url.val)),
+                )
                 .collect();
             if !inst.is_empty() {
                 row["instances"] = json!(inst);
@@ -175,7 +201,12 @@ impl<'a> Loader<'a> {
 
     fn positions(&mut self, mesh: &d::Mesh) -> Option<Vec<[f64; 3]>> {
         let verts = mesh.vertices.as_ref()?;
-        let input = verts.inputs.get(verts.position).or_else(|| verts.inputs.iter().find(|i| i.semantic == d::Semantic::Position))?;
+        let input = verts.inputs.get(verts.position).or_else(|| {
+            verts
+                .inputs
+                .iter()
+                .find(|i| i.semantic == d::Semantic::Position)
+        })?;
         let id = frag(&input.source)?;
         let src = mesh.sources.iter().find(|s| s.id.as_deref() == Some(id))?;
         let Some(d::ArrayElement::Float(arr)) = &src.array else {
@@ -201,7 +232,13 @@ impl<'a> Loader<'a> {
         )
     }
 
-    fn emit(&mut self, g: &'a d::Geometry, bind: Option<&'a d::BindMaterial>, m: &Mat4, node: &str) -> Result<(), FmtError> {
+    fn emit(
+        &mut self,
+        g: &'a d::Geometry,
+        bind: Option<&'a d::BindMaterial>,
+        m: &Mat4,
+        node: &str,
+    ) -> Result<(), FmtError> {
         let mesh = match &g.element {
             d::GeometryElement::Mesh(mesh) => mesh,
             d::GeometryElement::Spline(_) => {
@@ -220,7 +257,11 @@ impl<'a> Loader<'a> {
         let npos = pos.len();
         let gname = g.name.as_deref().or(g.id.as_deref()).unwrap_or("geometry");
         let flip = import::det3(m) < 0.0;
-        let tris_prims = mesh.elements.iter().filter(|p| !matches!(p, d::Primitive::Lines(_) | d::Primitive::LineStrips(_))).count();
+        let tris_prims = mesh
+            .elements
+            .iter()
+            .filter(|p| !matches!(p, d::Primitive::Lines(_) | d::Primitive::LineStrips(_)))
+            .count();
         for (k, prim) in mesh.elements.iter().enumerate() {
             self.ctx.check_deadline()?;
             let (inputs, material, count) = match prim {
@@ -244,7 +285,10 @@ impl<'a> Loader<'a> {
             let stride = inputs.stride.max(off + 1);
             // Vertex index of every corner of `p` (the interleaved stream's VERTEX column), bad indices as u32::MAX.
             let corners = |p: &[u32]| -> Vec<u32> {
-                p.chunks(stride).filter_map(|c| c.get(off).copied()).map(|i| if (i as usize) < npos { i } else { u32::MAX }).collect()
+                p.chunks(stride)
+                    .filter_map(|c| c.get(off).copied())
+                    .map(|i| if (i as usize) < npos { i } else { u32::MAX })
+                    .collect()
             };
             let mut tris: Vec<[u32; 3]> = Vec::new();
             match prim {
@@ -288,7 +332,11 @@ impl<'a> Loader<'a> {
                     for s in &p.data.prim {
                         let c = corners(s);
                         for (i, w) in c.windows(3).enumerate() {
-                            let t = if i % 2 == 0 { [w[0], w[1], w[2]] } else { [w[1], w[0], w[2]] };
+                            let t = if i % 2 == 0 {
+                                [w[0], w[1], w[2]]
+                            } else {
+                                [w[1], w[0], w[2]]
+                            };
                             import::fan(&t, npos, &mut tris);
                         }
                     }
@@ -330,8 +378,18 @@ impl<'a> Loader<'a> {
                 }
                 None => (None, None),
             };
-            let name = if tris_prims > 1 { format!("{node}/{gname}#{k}") } else { format!("{node}/{gname}") };
-            self.parts.push(Part { name, positions, triangles: tris, color, material: mat_name });
+            let name = if tris_prims > 1 {
+                format!("{node}/{gname}#{k}")
+            } else {
+                format!("{node}/{gname}")
+            };
+            self.parts.push(Part {
+                name,
+                positions,
+                triangles: tris,
+                color,
+                material: mat_name,
+            });
         }
         Ok(())
     }
@@ -379,9 +437,10 @@ fn date(d: &d::MaybeDateTime) -> String {
 
 pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtError> {
     let bytes = import::read_maybe_gz(path)?;
-    let doc = std::panic::catch_unwind(|| d::Document::from_reader(std::io::Cursor::new(&bytes[..])))
-        .map_err(|_| FmtError::Parse("COLLADA parser panicked on malformed input".into()))?
-        .map_err(|e| FmtError::Parse(format!("COLLADA: {e:?}")))?;
+    let doc =
+        std::panic::catch_unwind(|| d::Document::from_reader(std::io::Cursor::new(&bytes[..])))
+            .map_err(|_| FmtError::Parse("COLLADA parser panicked on malformed input".into()))?
+            .map_err(|e| FmtError::Parse(format!("COLLADA: {e:?}")))?;
     drop(bytes);
 
     let up = match doc.asset.up_axis {
@@ -422,7 +481,10 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
             index_nodes(n, &mut ld.nodes, 0);
         }
     }
-    let effects: HashMap<&str, &d::Effect> = doc.iter::<d::Effect>().map(|e| (e.id.as_str(), e)).collect();
+    let effects: HashMap<&str, &d::Effect> = doc
+        .iter::<d::Effect>()
+        .map(|e| (e.id.as_str(), e))
+        .collect();
     let mut mat_rows = Vec::new();
     for m in doc.iter::<d::Material>() {
         let (color, why) = match frag(&m.instance_effect.url.val).and_then(|id| effects.get(id)) {
@@ -432,7 +494,11 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
         if let Some(w) = why {
             ld.note(w);
         }
-        let name = m.name.clone().or_else(|| m.id.clone()).unwrap_or_else(|| "material".into());
+        let name = m
+            .name
+            .clone()
+            .or_else(|| m.id.clone())
+            .unwrap_or_else(|| "material".into());
         if mat_rows.len() < ctx.max_rows {
             mat_rows.push(json!({"name": name, "id": m.id, "color": color}));
         }
@@ -474,10 +540,21 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
     }
 
     let mut meta = Map::new();
-    meta.insert("up_axis".into(), json!(format!("{} (converted to Z-up)", up.label())));
-    meta.insert("unit".into(), json!({"name": doc.asset.unit.name, "meter": meter}));
+    meta.insert(
+        "up_axis".into(),
+        json!(format!("{} (converted to Z-up)", up.label())),
+    );
+    meta.insert(
+        "unit".into(),
+        json!({"name": doc.asset.unit.name, "meter": meter}),
+    );
     let mut asset = Map::new();
-    if let Some(t) = doc.asset.contributor.iter().find_map(|c| c.authoring_tool.clone()) {
+    if let Some(t) = doc
+        .asset
+        .contributor
+        .iter()
+        .find_map(|c| c.authoring_tool.clone())
+    {
         asset.insert("authoring_tool".into(), json!(t));
     }
     asset.insert("created".into(), json!(date(&doc.asset.created)));
@@ -489,12 +566,24 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
     if ld.node_count > ld.hierarchy.len() {
         meta.insert("hierarchy_truncated".into(), json!(true));
     }
-    let notes: Vec<String> =
-        ld.notes.iter().map(|(n, &c)| if c > 1 { format!("{n} (×{c})") } else { n.clone() }).collect();
+    let notes: Vec<String> = ld
+        .notes
+        .iter()
+        .map(|(n, &c)| {
+            if c > 1 {
+                format!("{n} (×{c})")
+            } else {
+                n.clone()
+            }
+        })
+        .collect();
     meta.insert("notes".into(), json!(notes));
 
     let (units, k) = import::scene_unit(meter);
-    let mut scene = Scene { parts: ld.parts, units };
+    let mut scene = Scene {
+        parts: ld.parts,
+        units,
+    };
     import::scale_scene(&mut scene, k);
     Ok((scene, meta))
 }
@@ -505,7 +594,10 @@ mod tests {
 
     #[test]
     fn sniffs_collada() {
-        assert_eq!(sniff(b"\xEF\xBB\xBF  <?xml version=\"1.0\"?>\n<COLLADA xmlns=\"x\">"), 95);
+        assert_eq!(
+            sniff(b"\xEF\xBB\xBF  <?xml version=\"1.0\"?>\n<COLLADA xmlns=\"x\">"),
+            95
+        );
         assert_eq!(sniff(b"<?xml version=\"1.0\"?><svg/>"), 0);
         assert_eq!(sniff(b"solid x <COLLADA"), 0);
     }

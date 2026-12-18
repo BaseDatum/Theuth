@@ -22,8 +22,14 @@ static INFO: FormatInfo = FormatInfo {
 };
 
 fn elf_is_dyn(head: &[u8]) -> bool {
-    let Some(t) = head.get(16..18) else { return false };
-    let et = if head.get(5) == Some(&2) { u16::from_be_bytes([t[0], t[1]]) } else { u16::from_le_bytes([t[0], t[1]]) };
+    let Some(t) = head.get(16..18) else {
+        return false;
+    };
+    let et = if head.get(5) == Some(&2) {
+        u16::from_be_bytes([t[0], t[1]])
+    } else {
+        u16::from_le_bytes([t[0], t[1]])
+    };
     et == 3
 }
 
@@ -31,8 +37,12 @@ fn elf_is_dyn(head: &[u8]) -> bool {
 pub(crate) fn load(path: &Path) -> Result<Loaded, FmtError> {
     let data = read_file(path)?;
     let head = &data[..data.len().min(formats::SNIFF_BYTES)];
-    let container = container::detect(head, &ext_of(path), data.len() as u64)
-        .ok_or_else(|| FmtError::Parse(format!("{} is not an ELF, PE, Mach-O, WebAssembly or DOS program", path.display())))?;
+    let container = container::detect(head, &ext_of(path), data.len() as u64).ok_or_else(|| {
+        FmtError::Parse(format!(
+            "{} is not an ELF, PE, Mach-O, WebAssembly or DOS program",
+            path.display()
+        ))
+    })?;
     Ok(Loaded { data, container })
 }
 
@@ -94,7 +104,9 @@ impl Format for BinaryFormat {
     }
 
     fn sniff(&self, path: &Path, head: &[u8]) -> u8 {
-        let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(head.len() as u64);
+        let len = std::fs::metadata(path)
+            .map(|m| m.len())
+            .unwrap_or(head.len() as u64);
         match container::detect(head, &ext_of(path), len) {
             // Shared libraries and PIE executables are ours; static/bare-metal ELF (firmware) goes to `elf`.
             Some(Container::Elf) => {
@@ -120,7 +132,11 @@ impl Format for BinaryFormat {
         let l = load(path)?;
         let mut summary = inspect::inspect(ctx, &l.data, l.container, arg_str(args, "arch"))?;
         summary["format"] = json!("binary");
-        Ok(OpResult { summary, outputs: Vec::new(), truncated: false })
+        Ok(OpResult {
+            summary,
+            outputs: Vec::new(),
+            truncated: false,
+        })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {

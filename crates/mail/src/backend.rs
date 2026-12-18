@@ -49,7 +49,9 @@ impl MailError {
                  the username and the vault secret in Settings › Mail (an app password, not the \
                  web login, for Fastmail/Gmail/iCloud)."
             ),
-            Self::Secret(m) => format!("{m}. Ask the user to unlock the vault or re-enter the password in Settings › Mail."),
+            Self::Secret(m) => format!(
+                "{m}. Ask the user to unlock the vault or re-enter the password in Settings › Mail."
+            ),
             other => other.to_string(),
         }
     }
@@ -428,10 +430,16 @@ mod tests {
                 email: "ada@example.com".into()
             })
         );
-        assert_eq!(Address::parse("\"Bob\" <b@x.io>").unwrap().name.as_deref(), Some("Bob"));
+        assert_eq!(
+            Address::parse("\"Bob\" <b@x.io>").unwrap().name.as_deref(),
+            Some("Bob")
+        );
         assert_eq!(Address::parse(" c@x.io ").unwrap(), Address::new("c@x.io"));
         assert_eq!(Address::parse("not an address"), None);
         assert_eq!(Address::parse("Nobody <>"), None);
-        assert_eq!(Address::parse("Ada <ada@example.com>").unwrap().display(), "Ada <ada@example.com>");
+        assert_eq!(
+            Address::parse("Ada <ada@example.com>").unwrap().display(),
+            "Ada <ada@example.com>"
+        );
     }
 }

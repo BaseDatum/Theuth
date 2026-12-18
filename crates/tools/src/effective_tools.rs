@@ -397,8 +397,8 @@ pub fn resolve_group_state(
             && group_tools
                 .iter()
                 .all(|t| builtins::set_hides_tool(builtins_disabled, t, group_id)));
-    let never_off = !all_base
-        && loadout.is_some_and(|l| !l.is_everything && l.never_groups.contains(group_id));
+    let never_off =
+        !all_base && loadout.is_some_and(|l| !l.is_everything && l.never_groups.contains(group_id));
 
     let profile_state = match loadout {
         None => GroupState::Included,
@@ -627,7 +627,10 @@ pub struct ComputedEffectiveTools {
 pub fn category_switch_state(groups: &[EffectiveGroupRow]) -> CategorySwitchState {
     let flippable: Vec<&EffectiveGroupRow> = groups.iter().filter(|g| !g.locked).collect();
     if flippable.is_empty() {
-        return if groups.iter().any(|g| g.effective_state == GroupState::Included) {
+        return if groups
+            .iter()
+            .any(|g| g.effective_state == GroupState::Included)
+        {
             CategorySwitchState::On
         } else {
             CategorySwitchState::Off
@@ -667,7 +670,10 @@ pub fn compute_effective_tools(
         match source {
             ToolSource::Native { .. } => {
                 let g = builtins::category_of(&spec.name);
-                native_by_group.entry(g).or_default().push(spec.name.clone());
+                native_by_group
+                    .entry(g)
+                    .or_default()
+                    .push(spec.name.clone());
             }
             ToolSource::Mcp { server, .. } => {
                 mcp_registered_tools
@@ -804,7 +810,10 @@ pub fn compute_effective_tools(
     let mut mcp_rows: Vec<EffectiveMcpRow> = Vec::with_capacity(mcp_by_name.len());
     let mut effective_mcp_states: BTreeMap<String, GroupState> = BTreeMap::new();
     for (name, (running, server_state, gate, tools_list)) in mcp_by_name {
-        let assigned_cat = categories_cfg.mcp_assignments.get(&name).map(String::as_str);
+        let assigned_cat = categories_cfg
+            .mcp_assignments
+            .get(&name)
+            .map(String::as_str);
         let resolved = resolve_mcp_state(
             &name,
             gate,
@@ -1114,7 +1123,11 @@ mod tests {
         fn promotable(&self) -> bool {
             false
         }
-        fn call(&self, _: serde_json::Value, _: ToolCx) -> BoxFuture<'_, anyhow::Result<ToolOutput>> {
+        fn call(
+            &self,
+            _: serde_json::Value,
+            _: ToolCx,
+        ) -> BoxFuture<'_, anyhow::Result<ToolOutput>> {
             let name = self.name;
             Box::pin(async move { Ok(ToolOutput::ok(format!("ran:{name}"))) })
         }
@@ -1141,10 +1154,7 @@ mod tests {
         })
     }
 
-    fn find_group<'a>(
-        view: &'a SessionEffectiveTools,
-        group_id: &str,
-    ) -> &'a EffectiveGroupRow {
+    fn find_group<'a>(view: &'a SessionEffectiveTools, group_id: &str) -> &'a EffectiveGroupRow {
         view.categories
             .iter()
             .flat_map(|c| c.groups.iter())
@@ -1152,10 +1162,7 @@ mod tests {
             .unwrap_or_else(|| panic!("group `{group_id}` not found"))
     }
 
-    fn find_cat<'a>(
-        view: &'a SessionEffectiveTools,
-        cat_id: &str,
-    ) -> &'a EffectiveCategorySection {
+    fn find_cat<'a>(view: &'a SessionEffectiveTools, cat_id: &str) -> &'a EffectiveCategorySection {
         view.categories
             .iter()
             .find(|c| c.id == cat_id)
@@ -1297,11 +1304,19 @@ mod tests {
         assert!(skills_row.locked);
 
         // MCP: `kubernetes` is On (you_on), `argocd` is Off (not_in_profile).
-        let k8s = view.mcp_servers.iter().find(|s| s.name == "kubernetes").unwrap();
+        let k8s = view
+            .mcp_servers
+            .iter()
+            .find(|s| s.name == "kubernetes")
+            .unwrap();
         assert_eq!(k8s.effective_state, GroupState::Included);
         assert_eq!(k8s.reason, ToolEffectiveReason::YouOn);
         assert!(k8s.changed);
-        let argo = view.mcp_servers.iter().find(|s| s.name == "argocd").unwrap();
+        let argo = view
+            .mcp_servers
+            .iter()
+            .find(|s| s.name == "argocd")
+            .unwrap();
         assert_eq!(argo.effective_state, GroupState::Off);
         assert_eq!(argo.reason, ToolEffectiveReason::NotInProfile);
         assert!(!argo.changed);
@@ -1331,11 +1346,21 @@ mod tests {
         assert!(!live_names.contains("argocd_apps"));
 
         // `GetEffectiveLoadout` keeps `sandbox` on-request.
-        let eff_loadout = reg.ask(GetEffectiveLoadout(session)).await.unwrap().unwrap();
-        assert!(eff_loadout.unloaded_on_request_groups().contains(&"sandbox"));
+        let eff_loadout = reg
+            .ask(GetEffectiveLoadout(session))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            eff_loadout
+                .unloaded_on_request_groups()
+                .contains(&"sandbox")
+        );
 
         // Reset to profile clears all session changes and restores ListTools to profile baseline.
-        reg.ask(ResetSessionToolOverrides { session }).await.unwrap();
+        reg.ask(ResetSessionToolOverrides { session })
+            .await
+            .unwrap();
         let after_reset = reg
             .ask(ComputeEffectiveTools {
                 session: Some(session),
@@ -1349,9 +1374,18 @@ mod tests {
             .unwrap();
         assert_eq!(after_reset.view.changes_count, 0);
         assert_eq!(find_cat(&after_reset.view, "engineering").on_count, 3);
-        assert_eq!(find_group(&after_reset.view, "shell").reason, ToolEffectiveReason::Profile);
-        assert_eq!(find_group(&after_reset.view, "files").effective_state, GroupState::Included);
-        assert_eq!(find_group(&after_reset.view, "plugins").reason, ToolEffectiveReason::OffEverywhere);
+        assert_eq!(
+            find_group(&after_reset.view, "shell").reason,
+            ToolEffectiveReason::Profile
+        );
+        assert_eq!(
+            find_group(&after_reset.view, "files").effective_state,
+            GroupState::Included
+        );
+        assert_eq!(
+            find_group(&after_reset.view, "plugins").reason,
+            ToolEffectiveReason::OffEverywhere
+        );
         let reset_live: BTreeSet<String> = reg
             .ask(ListTools(Some(session)))
             .await

@@ -81,12 +81,18 @@ impl PropertyAccess for V {
         };
         // 8-bit channels are 0..255; float channels 0..1.
         let is_byte = matches!(prop, Property::UChar(_) | Property::Char(_));
-        let Some(v) = scalar(&prop) else { return R::Ignored };
+        let Some(v) = scalar(&prop) else {
+            return R::Ignored;
+        };
         if k < 3 {
             self.p[k] = v;
         } else {
             let c = self.rgb.get_or_insert([0.0; 3]);
-            c[k - 3] = if is_byte { (v / 255.0) as f32 } else { v as f32 };
+            c[k - 3] = if is_byte {
+                (v / 255.0) as f32
+            } else {
+                v as f32
+            };
         }
         R::Set
     }
@@ -106,11 +112,20 @@ impl PropertyAccess for F {
         }
         // Negative indices are invalid: map them past any vertex so `fan` drops the face.
         self.0 = match prop {
-            Property::ListInt(v) => v.into_iter().map(|i| u32::try_from(i).unwrap_or(u32::MAX)).collect(),
+            Property::ListInt(v) => v
+                .into_iter()
+                .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
+                .collect(),
             Property::ListUInt(v) => v,
-            Property::ListShort(v) => v.into_iter().map(|i| u32::try_from(i).unwrap_or(u32::MAX)).collect(),
+            Property::ListShort(v) => v
+                .into_iter()
+                .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
+                .collect(),
             Property::ListUShort(v) => v.into_iter().map(u32::from).collect(),
-            Property::ListChar(v) => v.into_iter().map(|i| u32::try_from(i).unwrap_or(u32::MAX)).collect(),
+            Property::ListChar(v) => v
+                .into_iter()
+                .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
+                .collect(),
             Property::ListUChar(v) => v.into_iter().map(u32::from).collect(),
             _ => return R::Ignored,
         };
@@ -133,7 +148,9 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
     use ply_rs_bw::parser::{Parser, Reader};
     let len = std::fs::metadata(path)?.len();
     if len > MAX_MESH_FILE {
-        return Err(FmtError::TooLarge(format!("{len} bytes; mesh files above {MAX_MESH_FILE} bytes are not loaded")));
+        return Err(FmtError::TooLarge(format!(
+            "{len} bytes; mesh files above {MAX_MESH_FILE} bytes are not loaded"
+        )));
     }
     let mut r = Reader::new(std::io::BufReader::new(std::fs::File::open(path)?));
     let header = Parser::<Skip>::new().read_header(&mut r).map_err(perr)?;
@@ -147,18 +164,30 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
         match el.name.as_str() {
             "vertex" => {
                 if el.count > MAX_VERTICES {
-                    return Err(FmtError::TooLarge(format!("PLY vertex count {} exceeds {MAX_VERTICES}", el.count)));
+                    return Err(FmtError::TooLarge(format!(
+                        "PLY vertex count {} exceeds {MAX_VERTICES}",
+                        el.count
+                    )));
                 }
-                verts = Parser::<V>::new().read_payload_for_element(&mut r, el, &header).map_err(perr)?;
+                verts = Parser::<V>::new()
+                    .read_payload_for_element(&mut r, el, &header)
+                    .map_err(perr)?;
             }
             "face" => {
                 if el.count > MAX_FACES {
-                    return Err(FmtError::TooLarge(format!("PLY face count {} exceeds {MAX_FACES}", el.count)));
+                    return Err(FmtError::TooLarge(format!(
+                        "PLY face count {} exceeds {MAX_FACES}",
+                        el.count
+                    )));
                 }
-                faces = Parser::<F>::new().read_payload_for_element(&mut r, el, &header).map_err(perr)?;
+                faces = Parser::<F>::new()
+                    .read_payload_for_element(&mut r, el, &header)
+                    .map_err(perr)?;
             }
             _ => {
-                Parser::<Skip>::new().read_payload_for_element(&mut r, el, &header).map_err(perr)?;
+                Parser::<Skip>::new()
+                    .read_payload_for_element(&mut r, el, &header)
+                    .map_err(perr)?;
             }
         }
     }
@@ -175,23 +204,53 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
     let coloured: Vec<[f32; 3]> = verts.iter().filter_map(|v| v.rgb).collect();
     let color = (!coloured.is_empty()).then(|| {
         let k = coloured.len() as f32;
-        let s = coloured.iter().fold([0.0f32; 3], |a, c| [a[0] + c[0], a[1] + c[1], a[2] + c[2]]);
+        let s = coloured
+            .iter()
+            .fold([0.0f32; 3], |a, c| [a[0] + c[0], a[1] + c[1], a[2] + c[2]]);
         [s[0] / k, s[1] / k, s[2] / k, 1.0]
     });
-    let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("ply").to_string();
-    let part = Part { name, positions: verts.iter().map(|v| v.p).collect(), triangles, color, material: None };
+    let name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("ply")
+        .to_string();
+    let part = Part {
+        name,
+        positions: verts.iter().map(|v| v.p).collect(),
+        triangles,
+        color,
+        material: None,
+    };
     let mut meta = Map::new();
     meta.insert("encoding".into(), json!(format!("{:?}", header.encoding)));
-    meta.insert("version".into(), json!(format!("{}.{}", header.version.major, header.version.minor)));
+    meta.insert(
+        "version".into(),
+        json!(format!("{}.{}", header.version.major, header.version.minor)),
+    );
     meta.insert("comments".into(), json!(header.comments));
     meta.insert("elements".into(), Value::Array(elements));
-    meta.insert("faces".into(), json!({"count": faces.len(), "polygons_triangulated": polygons}));
+    meta.insert(
+        "faces".into(),
+        json!({"count": faces.len(), "polygons_triangulated": polygons}),
+    );
     meta.insert("vertex_colors".into(), json!(!coloured.is_empty()));
     if color.is_some() {
-        meta.insert("color_note".into(), json!("per-vertex colours are averaged into one part colour for renders and GLB"));
+        meta.insert(
+            "color_note".into(),
+            json!("per-vertex colours are averaged into one part colour for renders and GLB"),
+        );
     }
-    meta.insert("up_axis".into(), json!("as stored (PLY has no axis convention; read as Z-up)"));
-    Ok((Scene { parts: vec![part], units: "unitless" }, meta))
+    meta.insert(
+        "up_axis".into(),
+        json!("as stored (PLY has no axis convention; read as Z-up)"),
+    );
+    Ok((
+        Scene {
+            parts: vec![part],
+            units: "unitless",
+        },
+        meta,
+    ))
 }
 
 #[cfg(test)]
@@ -201,7 +260,10 @@ mod tests {
     #[test]
     fn sniff_needs_faces() {
         assert_eq!(sniff(b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nelement face 1\nend_header\n"), 95);
-        assert_eq!(sniff(b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nend_header\n"), 0);
+        assert_eq!(
+            sniff(b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nend_header\n"),
+            0
+        );
         assert_eq!(sniff(b"plyx"), 0);
     }
 }

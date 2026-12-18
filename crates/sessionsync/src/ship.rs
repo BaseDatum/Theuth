@@ -159,9 +159,15 @@ mod tests {
     #[test]
     fn dialer_backoff_resets_only_when_lived_and_progressed() {
         assert!(should_reset_backoff(BACKOFF_MAX, true));
-        assert!(should_reset_backoff(BACKOFF_MAX + Duration::from_secs(10), true));
+        assert!(should_reset_backoff(
+            BACKOFF_MAX + Duration::from_secs(10),
+            true
+        ));
         assert!(!should_reset_backoff(BACKOFF_MAX, false));
-        assert!(!should_reset_backoff(BACKOFF_MAX - Duration::from_millis(1), true));
+        assert!(!should_reset_backoff(
+            BACKOFF_MAX - Duration::from_millis(1),
+            true
+        ));
         assert!(!should_reset_backoff(Duration::from_secs(5), false));
     }
 }

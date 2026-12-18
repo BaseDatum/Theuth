@@ -85,7 +85,6 @@ pub enum MenuKey {
 }
 
 impl Model {
-
     /// Route a key to the open menu (no-op without one). Returns what the
     /// input box should do.
     pub fn menu_key(
@@ -99,7 +98,6 @@ impl Model {
             Some(Menu::Slash { .. }) => self.slash_key(code, input, tx),
             Some(Menu::Sessions { .. }) => self.sessions_key(code, tx),
             Some(Menu::Turns { .. }) => self.turns_key(code, tx),
-
         }
     }
 }

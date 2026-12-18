@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::ChaCha20Poly1305;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -327,10 +327,7 @@ pub fn strip_markdown_for_push(input: &str) -> String {
             }
         }
         if line.is_empty()
-            || (line.len() >= 3
-                && line
-                    .bytes()
-                    .all(|b| matches!(b, b'-' | b'*' | b'_' | b' ')))
+            || (line.len() >= 3 && line.bytes().all(|b| matches!(b, b'-' | b'*' | b'_' | b' ')))
         {
             continue;
         }
@@ -450,7 +447,10 @@ fn strip_inline_markdown(line: &str) -> String {
             }
         }
         // Escaped markdown punctuation: \* -> *
-        if chars[i] == '\\' && i + 1 < n && matches!(chars[i + 1], '*' | '_' | '`' | '[' | ']' | '~' | '#') {
+        if chars[i] == '\\'
+            && i + 1 < n
+            && matches!(chars[i + 1], '*' | '_' | '`' | '[' | ']' | '~' | '#')
+        {
             out.push(chars[i + 1]);
             i += 2;
             continue;
@@ -512,10 +512,16 @@ pub struct EncryptedAlertContent {
 
 /// Build the rich display fields for `note` (ready to be E2E encrypted for each paired device).
 pub fn build_alert_content(note: &AlertNote) -> EncryptedAlertContent {
-    let title = match note.title_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let title = match note
+        .title_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(name) if name.eq_ignore_ascii_case("theuth") => "theuth".to_owned(),
         Some(name) => {
-            let short = truncate_push_text(&strip_markdown_for_push(name), ALERT_TITLE_NAME_MAX_CHARS);
+            let short =
+                truncate_push_text(&strip_markdown_for_push(name), ALERT_TITLE_NAME_MAX_CHARS);
             if short.is_empty() {
                 "theuth".to_owned()
             } else {
@@ -616,7 +622,11 @@ fn push_x25519_dh(local_priv: &[u8; 32], remote_pub: &[u8; 32]) -> Option<Zeroiz
 }
 
 fn push_hkdf_sha256_32(salt: &[u8], ikm: &[u8], info: &[u8]) -> Zeroizing<[u8; 32]> {
-    let salt = if salt.is_empty() { &[0u8; 32][..] } else { salt };
+    let salt = if salt.is_empty() {
+        &[0u8; 32][..]
+    } else {
+        salt
+    };
     let mut extract = HmacSha256::new_from_slice(salt).expect("HMAC accepts any key size");
     extract.update(ikm);
     let prk = extract.finalize().into_bytes();
@@ -707,7 +717,8 @@ impl PushAlertKeys {
             return None;
         }
         let epk: [u8; 32] = URL_SAFE_NO_PAD.decode(&env.epk).ok()?.try_into().ok()?;
-        let nonce: [u8; PUSH_NONCE_LEN] = URL_SAFE_NO_PAD.decode(&env.nonce).ok()?.try_into().ok()?;
+        let nonce: [u8; PUSH_NONCE_LEN] =
+            URL_SAFE_NO_PAD.decode(&env.nonce).ok()?.try_into().ok()?;
         let ct = URL_SAFE_NO_PAD.decode(&env.ciphertext).ok()?;
         let salt = match env.salt.as_deref() {
             Some(s) => URL_SAFE_NO_PAD.decode(s).ok()?,
@@ -1109,7 +1120,6 @@ mod tests {
         assert!(!lim.take("dev1", tokio::time::Instant::now()));
     }
 
-
     #[test]
     fn strip_markdown_handles_code_blocks_links_and_formatting() {
         let md = "# Summary\n\nFixed **the bug** in `push.rs`! See [docs](https://example.com).\n\n```rust\nfn main() { println!(\"hi\"); }\n```\n\n- First _item_\n- Second ~~old~~ item";
@@ -1165,7 +1175,9 @@ mod tests {
             attention: Some("ask:abc".into()),
             title_name: Some("Deploy helper".into()),
             subtitle: Some("theuth".into()),
-            body: Some("Approve `git push` to **main**?\n```bash\ngit push origin main\n```".into()),
+            body: Some(
+                "Approve `git push` to **main**?\n```bash\ngit push origin main\n```".into(),
+            ),
             suppressed: false,
         };
         let reg = PushReg {
@@ -1179,8 +1191,9 @@ mod tests {
             turns: true,
         };
 
-        let payload = build_encrypted_push_payload("dev12345", &dev_pub, &eng_priv, &eng_id, &note, &reg)
-            .expect("v2 payload");
+        let payload =
+            build_encrypted_push_payload("dev12345", &dev_pub, &eng_priv, &eng_id, &note, &reg)
+                .expect("v2 payload");
         assert_eq!(&payload[..8], &push_tag("dev12345", &reg.token));
         let rec = &payload[8..];
         assert_eq!(rec[0], RECORD_VERSION_V2);
@@ -1215,12 +1228,20 @@ mod tests {
         assert!(dev_keys.open(CATEGORY_RESPONSE_READY, enc).is_none());
 
         // Category mapping check
-        assert_eq!(category_for_event(EVENT_RESPONSE_READY), Some(CATEGORY_RESPONSE_READY));
-        assert_eq!(category_for_event(EVENT_NEEDS_YOU), Some(CATEGORY_NEEDS_YOU));
-        assert_eq!(category_for_event(EVENT_TURN_FAILED), Some(CATEGORY_TURN_FAILED));
+        assert_eq!(
+            category_for_event(EVENT_RESPONSE_READY),
+            Some(CATEGORY_RESPONSE_READY)
+        );
+        assert_eq!(
+            category_for_event(EVENT_NEEDS_YOU),
+            Some(CATEGORY_NEEDS_YOU)
+        );
+        assert_eq!(
+            category_for_event(EVENT_TURN_FAILED),
+            Some(CATEGORY_TURN_FAILED)
+        );
         assert_eq!(category_for_event(EVENT_WIDGET_RELOAD), None);
     }
-
 
     mod integration_tests {
         use std::collections::HashSet;
@@ -1242,14 +1263,16 @@ mod tests {
         use crate::mesh_uplink::MeshUplink;
         use crate::mesh_uplink::testing::{ctx as test_ctx, identity, until};
         use crate::state::{ConnHandle, Ctx, UplinkHandle};
-        use crate::types::{
-            AlertNote, Alerts, DevicesList, SetPush, SetPushEnabled, Status,
-        };
+        use crate::types::{AlertNote, Alerts, DevicesList, SetPush, SetPushEnabled, Status};
         use crate::uplink::{
             CAP_PUSH, CAP_PUSH_GONE, OP_HELLO, OP_PUSH, OP_PUSH_GONE, frame, parse,
         };
 
-        fn spawn_actor(ctx: Arc<Ctx>, config_path: std::path::PathBuf, mesh_ready: bool) -> kameo::actor::ActorRef<crate::LinkActor> {
+        fn spawn_actor(
+            ctx: Arc<Ctx>,
+            config_path: std::path::PathBuf,
+            mesh_ready: bool,
+        ) -> kameo::actor::ActorRef<crate::LinkActor> {
             let actor = crate::LinkActor::spawn(crate::LinkActor {
                 ctx: ctx.clone(),
                 config_path,
@@ -1383,7 +1406,11 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(engine_caps, vec![CAP_PUSH_GONE], "engine advertises CAP_PUSH_GONE");
+            assert_eq!(
+                engine_caps,
+                vec![CAP_PUSH_GONE],
+                "engine advertises CAP_PUSH_GONE"
+            );
             until(|| ctx.lock().uplink.is_some()).await;
             assert_eq!(ctx.lock().uplink.as_ref().unwrap().caps, CAP_PUSH);
             drop(down_tx);
@@ -1404,7 +1431,11 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(mesh_caps, vec![CAP_PUSH_GONE], "mesh uplink advertises CAP_PUSH_GONE");
+            assert_eq!(
+                mesh_caps,
+                vec![CAP_PUSH_GONE],
+                "mesh uplink advertises CAP_PUSH_GONE"
+            );
             until(|| ctx2.lock().mesh_uplink.is_some()).await;
             assert_eq!(ctx2.lock().mesh_uplink.as_ref().unwrap().caps, 0);
             assert!(ctx2.lock().mesh.as_ref().unwrap().connected);
@@ -1412,7 +1443,10 @@ mod tests {
             down_tx2.send(frame(OP_PUSH_GONE, 0, &[1, 2, 3])).unwrap();
             down_tx2.send(frame(OP_PUSH_GONE, 7, &[0; 9])).unwrap();
             tokio::time::sleep(Duration::from_millis(100)).await;
-            assert!(ctx2.lock().mesh.as_ref().unwrap().connected, "malformed PUSH_GONE ignored");
+            assert!(
+                ctx2.lock().mesh.as_ref().unwrap().connected,
+                "malformed PUSH_GONE ignored"
+            );
             up.stop();
         }
 
@@ -1455,7 +1489,10 @@ mod tests {
             down_tx.send(frame(OP_PUSH_GONE, 0, &gone)).unwrap();
 
             until(|| ctx.lock().devices.by_id(&dev_id).unwrap().push.is_none()).await;
-            assert!(ctx.lock().connected, "uplink stays connected after PUSH_GONE");
+            assert!(
+                ctx.lock().connected,
+                "uplink stays connected after PUSH_GONE"
+            );
             cancel.cancel();
         }
 
@@ -1524,7 +1561,10 @@ mod tests {
             // Drop mesh_uplink (224 phone-only cloud node case): falls back to engine uplink.
             ctx.lock().mesh_uplink = None;
             actor
-                .tell(Alerts(vec![AlertNote::bare("fallback@3", EVENT_TURN_FAILED)]))
+                .tell(Alerts(vec![AlertNote::bare(
+                    "fallback@3",
+                    EVENT_TURN_FAILED,
+                )]))
                 .await
                 .unwrap();
             let Message::Binary(raw) = tokio::time::timeout(Duration::from_secs(2), eng_rx.recv())
@@ -1585,7 +1625,10 @@ mod tests {
             assert!(mesh_rx.try_recv().is_err());
 
             // Hub lease loss then gain: lease gain resets push_seeded so already-active alerts re-seed without pushing.
-            actor.tell(crate::follow::SetSelf("a".into(), None)).await.unwrap();
+            actor
+                .tell(crate::follow::SetSelf("a".into(), None))
+                .await
+                .unwrap();
             actor
                 .tell(mesh::MeshEvent::Lease(mesh::LeaseState {
                     holder: Some(mesh::EngineId("b".into())),
@@ -1606,7 +1649,10 @@ mod tests {
             let (mesh_h2, mut mesh_rx2) = mock_handle(CAP_PUSH);
             ctx.lock().mesh_uplink = Some(mesh_h2);
             actor
-                .tell(Alerts(vec![AlertNote::bare("already-active@99", EVENT_NEEDS_YOU)]))
+                .tell(Alerts(vec![AlertNote::bare(
+                    "already-active@99",
+                    EVENT_NEEDS_YOU,
+                )]))
                 .await
                 .unwrap();
             let _ = actor.ask(Status).await.unwrap();
@@ -1623,7 +1669,9 @@ mod tests {
             let ctx = test_ctx("wss://relay.test", Some(eng.clone()), Some(mesh_id.clone()));
             let dev_key = [0x66u8; 32];
             let dev_id = device_id(&dev_key);
-            ctx.lock().devices.insert(active_row(dev_key, "iPhone", None));
+            ctx.lock()
+                .devices
+                .insert(active_row(dev_key, "iPhone", None));
             let (tx, _rx) = mpsc::channel(1);
             ctx.lock().mesh_conns.insert(
                 1,
@@ -1656,7 +1704,14 @@ mod tests {
                 .unwrap();
             assert!(state.enabled && state.relay_push);
             assert_eq!(
-                ctx.lock().devices.by_id(&dev_id).unwrap().push.as_ref().unwrap().via,
+                ctx.lock()
+                    .devices
+                    .by_id(&dev_id)
+                    .unwrap()
+                    .push
+                    .as_ref()
+                    .unwrap()
+                    .via,
                 mesh_id.id
             );
 
@@ -1668,14 +1723,24 @@ mod tests {
             assert!(!status_json.contains(&"cc".repeat(32)));
             let infos = actor.ask(DevicesList).await.unwrap();
             assert!(infos[0].push);
-            assert!(!serde_json::to_string(&infos).unwrap().contains(&"cc".repeat(32)));
+            assert!(
+                !serde_json::to_string(&infos)
+                    .unwrap()
+                    .contains(&"cc".repeat(32))
+            );
 
             // Toggle link.push off.
             actor.ask(SetPushEnabled { enabled: false }).await.unwrap();
             let status = actor.ask(Status).await.unwrap();
             assert!(!status.push);
             // Clear registration.
-            let state = actor.ask(SetPush { key: dev_key, reg: None }).await.unwrap();
+            let state = actor
+                .ask(SetPush {
+                    key: dev_key,
+                    reg: None,
+                })
+                .await
+                .unwrap();
             assert!(!state.enabled && state.relay_push);
             assert!(!actor.ask(DevicesList).await.unwrap()[0].push);
 
@@ -1711,8 +1776,10 @@ mod tests {
 
             {
                 let mut st = ctx.lock();
-                st.devices.insert(active_row(key_quiet, "Quiet iPhone", None));
-                st.devices.insert(active_row(key_default, "Default iPhone", None));
+                st.devices
+                    .insert(active_row(key_quiet, "Quiet iPhone", None));
+                st.devices
+                    .insert(active_row(key_default, "Default iPhone", None));
             }
             let (mesh_h, mut mesh_rx) = mock_handle(CAP_PUSH);
             ctx.lock().mesh_uplink = Some(mesh_h);
@@ -1750,8 +1817,26 @@ mod tests {
                 .await
                 .unwrap();
 
-            assert!(!ctx.lock().devices.by_id(&id_quiet).unwrap().push.as_ref().unwrap().turns);
-            assert!(ctx.lock().devices.by_id(&id_default).unwrap().push.as_ref().unwrap().turns);
+            assert!(
+                !ctx.lock()
+                    .devices
+                    .by_id(&id_quiet)
+                    .unwrap()
+                    .push
+                    .as_ref()
+                    .unwrap()
+                    .turns
+            );
+            assert!(
+                ctx.lock()
+                    .devices
+                    .by_id(&id_default)
+                    .unwrap()
+                    .push
+                    .as_ref()
+                    .unwrap()
+                    .turns
+            );
 
             let tag_quiet = push_tag(&id_quiet, &tok_quiet);
             let tag_default = push_tag(&id_default, &tok_default);
@@ -1772,18 +1857,30 @@ mod tests {
             actor.tell(Alerts(vec![])).await.unwrap();
             actor
                 .tell(Alerts(vec![
-                    AlertNote::bare("ny@1", EVENT_NEEDS_YOU ),
-                    AlertNote::bare("rr@1", EVENT_RESPONSE_READY ),
-                    AlertNote::bare("tf@1", EVENT_TURN_FAILED ),
+                    AlertNote::bare("ny@1", EVENT_NEEDS_YOU),
+                    AlertNote::bare("rr@1", EVENT_RESPONSE_READY),
+                    AlertNote::bare("tf@1", EVENT_TURN_FAILED),
                 ]))
                 .await
                 .unwrap();
             let _ = actor.ask(Status).await.unwrap();
 
             let sent = drain_events(&mut mesh_rx);
-            let quiet_events: Vec<u8> = sent.iter().filter(|(t, _)| *t == tag_quiet).map(|(_, e)| *e).collect();
-            let default_events: Vec<u8> = sent.iter().filter(|(t, _)| *t == tag_default).map(|(_, e)| *e).collect();
-            assert_eq!(quiet_events, vec![EVENT_NEEDS_YOU], "turns=false skips Finished-class pushes");
+            let quiet_events: Vec<u8> = sent
+                .iter()
+                .filter(|(t, _)| *t == tag_quiet)
+                .map(|(_, e)| *e)
+                .collect();
+            let default_events: Vec<u8> = sent
+                .iter()
+                .filter(|(t, _)| *t == tag_default)
+                .map(|(_, e)| *e)
+                .collect();
+            assert_eq!(
+                quiet_events,
+                vec![EVENT_NEEDS_YOU],
+                "turns=false skips Finished-class pushes"
+            );
             assert_eq!(
                 default_events,
                 vec![EVENT_NEEDS_YOU, EVENT_RESPONSE_READY, EVENT_TURN_FAILED],
@@ -1820,22 +1917,48 @@ mod tests {
                 .await
                 .unwrap();
 
-            assert!(ctx.lock().devices.by_id(&id_quiet).unwrap().push.as_ref().unwrap().turns);
-            assert!(!ctx.lock().devices.by_id(&id_default).unwrap().push.as_ref().unwrap().turns);
+            assert!(
+                ctx.lock()
+                    .devices
+                    .by_id(&id_quiet)
+                    .unwrap()
+                    .push
+                    .as_ref()
+                    .unwrap()
+                    .turns
+            );
+            assert!(
+                !ctx.lock()
+                    .devices
+                    .by_id(&id_default)
+                    .unwrap()
+                    .push
+                    .as_ref()
+                    .unwrap()
+                    .turns
+            );
 
             actor
                 .tell(Alerts(vec![
-                    AlertNote::bare("ny@2", EVENT_NEEDS_YOU ),
-                    AlertNote::bare("rr@2", EVENT_RESPONSE_READY ),
-                    AlertNote::bare("tf@2", EVENT_TURN_FAILED ),
+                    AlertNote::bare("ny@2", EVENT_NEEDS_YOU),
+                    AlertNote::bare("rr@2", EVENT_RESPONSE_READY),
+                    AlertNote::bare("tf@2", EVENT_TURN_FAILED),
                 ]))
                 .await
                 .unwrap();
             let _ = actor.ask(Status).await.unwrap();
 
             let sent2 = drain_events(&mut mesh_rx);
-            let quiet_events2: Vec<u8> = sent2.iter().filter(|(t, _)| *t == tag_quiet).map(|(_, e)| *e).collect();
-            let default_events2: Vec<u8> = sent2.iter().filter(|(t, _)| *t == tag_default).map(|(_, e)| *e).collect();
+            let quiet_events2: Vec<u8> = sent2
+                .iter()
+                .filter(|(t, _)| *t == tag_quiet)
+                .map(|(_, e)| *e)
+                .collect();
+            let default_events2: Vec<u8> = sent2
+                .iter()
+                .filter(|(t, _)| *t == tag_default)
+                .map(|(_, e)| *e)
+                .collect();
             assert_eq!(
                 quiet_events2,
                 vec![EVENT_NEEDS_YOU, EVENT_RESPONSE_READY, EVENT_TURN_FAILED],
@@ -1855,7 +1978,9 @@ mod tests {
             let ctx = test_ctx("wss://relay.test", Some(eng.clone()), Some(mesh_id.clone()));
             let dev_key = [0x88u8; 32];
             let dev_id = device_id(&dev_key);
-            ctx.lock().devices.insert(active_row(dev_key, "Phone", None));
+            ctx.lock()
+                .devices
+                .insert(active_row(dev_key, "Phone", None));
 
             let dir = tempfile::tempdir().unwrap();
             let actor = spawn_actor(ctx.clone(), dir.path().join("config.yaml"), true);
@@ -1877,14 +2002,24 @@ mod tests {
                 .unwrap();
             assert!(state.enabled);
             assert!(!state.relay_push);
-            let stored = ctx.lock().devices.by_id(&dev_id).unwrap().push.clone().unwrap();
+            let stored = ctx
+                .lock()
+                .devices
+                .by_id(&dev_id)
+                .unwrap()
+                .push
+                .clone()
+                .unwrap();
             assert_eq!(stored.token, "fid-offline");
             assert!(!stored.turns);
 
             // Alerts with no uplink drop silently.
             actor.tell(Alerts(vec![])).await.unwrap();
             actor
-                .tell(Alerts(vec![AlertNote::bare("no-uplink@1", EVENT_NEEDS_YOU)]))
+                .tell(Alerts(vec![AlertNote::bare(
+                    "no-uplink@1",
+                    EVENT_NEEDS_YOU,
+                )]))
                 .await
                 .unwrap();
             let _ = actor.ask(Status).await.unwrap();
@@ -1911,7 +2046,14 @@ mod tests {
                 .unwrap();
             assert!(state2.enabled);
             assert!(!state2.relay_push);
-            let stored2 = ctx.lock().devices.by_id(&dev_id).unwrap().push.clone().unwrap();
+            let stored2 = ctx
+                .lock()
+                .devices
+                .by_id(&dev_id)
+                .unwrap()
+                .push
+                .clone()
+                .unwrap();
             assert_eq!(stored2.token, "fid-no-cap");
             assert!(stored2.turns);
 
@@ -1920,7 +2062,10 @@ mod tests {
                 .await
                 .unwrap();
             let _ = actor.ask(Status).await.unwrap();
-            assert!(no_push_rx.try_recv().is_err(), "must not send OP_PUSH when relay lacks CAP_PUSH");
+            assert!(
+                no_push_rx.try_recv().is_err(),
+                "must not send OP_PUSH when relay lacks CAP_PUSH"
+            );
             assert!(warned_flag.load(std::sync::atomic::Ordering::Relaxed));
         }
 
@@ -1932,7 +2077,9 @@ mod tests {
             let (mesh_h, mut mesh_rx) = mock_handle(CAP_PUSH);
             ctx.lock().mesh_uplink = Some(mesh_h);
 
-            let dev_kp = Builder::new(params("NK").unwrap()).generate_keypair().unwrap();
+            let dev_kp = Builder::new(params("NK").unwrap())
+                .generate_keypair()
+                .unwrap();
             let dev_priv: [u8; 32] = dev_kp.private.try_into().unwrap();
             let dev_pub: [u8; 32] = dev_kp.public.try_into().unwrap();
             let token = "cc".repeat(32);
@@ -1969,11 +2116,10 @@ mod tests {
                 .await
                 .unwrap();
 
-            let Message::Binary(raw) =
-                tokio::time::timeout(Duration::from_secs(2), mesh_rx.recv())
-                    .await
-                    .unwrap()
-                    .unwrap()
+            let Message::Binary(raw) = tokio::time::timeout(Duration::from_secs(2), mesh_rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
             else {
                 panic!("binary frame");
             };
@@ -2003,7 +2149,8 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn suppressed_response_ready_sends_nothing_across_multiple_devices_and_never_replays_after_call() {
+        async fn suppressed_response_ready_sends_nothing_across_multiple_devices_and_never_replays_after_call()
+         {
             let eng = identity();
             let mesh_id = identity();
             let ctx = test_ctx("wss://relay.test", Some(eng), Some(mesh_id.clone()));
@@ -2012,7 +2159,9 @@ mod tests {
 
             // Pair three distinct devices (e.g. iPhone in call, iPad, second phone).
             for (i, name) in ["iPhone", "iPad", "WorkPhone"].into_iter().enumerate() {
-                let kp = Builder::new(params("NK").unwrap()).generate_keypair().unwrap();
+                let kp = Builder::new(params("NK").unwrap())
+                    .generate_keypair()
+                    .unwrap();
                 let pub_key: [u8; 32] = kp.public.try_into().unwrap();
                 let token = format!("{:02x}", i + 1).repeat(32);
                 ctx.lock().devices.insert(active_row(
@@ -2046,7 +2195,10 @@ mod tests {
                 suppressed: true,
                 ..AlertNote::default()
             };
-            actor.tell(Alerts(vec![suppressed_note.clone()])).await.unwrap();
+            actor
+                .tell(Alerts(vec![suppressed_note.clone()]))
+                .await
+                .unwrap();
             tokio::task::yield_now().await;
             assert!(
                 mesh_rx.try_recv().is_err(),

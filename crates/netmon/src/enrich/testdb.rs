@@ -80,7 +80,11 @@ fn encode(out: &mut Vec<u8>, v: &V) {
 
 /// `{key: value, …}` from string keys.
 pub(crate) fn map(kv: &[(&str, V)]) -> V {
-    V::Map(kv.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect())
+    V::Map(
+        kv.iter()
+            .map(|(k, v)| ((*k).to_owned(), v.clone()))
+            .collect(),
+    )
 }
 
 /// A country record (`country.iso_code`, GeoIP2 / DB-IP Lite layout).
@@ -90,13 +94,21 @@ pub(crate) fn country(iso: &str) -> V {
 
 /// An ASN record (GeoLite2-ASN / DB-IP ASN Lite layout).
 pub(crate) fn asn(n: u32, org: &str) -> V {
-    map(&[("autonomous_system_number", V::U32(n)), ("autonomous_system_organization", V::Str(org.into()))])
+    map(&[
+        ("autonomous_system_number", V::U32(n)),
+        ("autonomous_system_organization", V::Str(org.into())),
+    ])
 }
 
 impl Writer {
     /// A database of type `db_type` (`DBIP-Country-Lite`, `DBIP-ASN-Lite`) built at `build_epoch`.
     pub(crate) fn new(db_type: &str, build_epoch: u64) -> Self {
-        Self { db_type: db_type.into(), build_epoch, nodes: vec![[Rec::Empty; 2]], data: Vec::new() }
+        Self {
+            db_type: db_type.into(),
+            build_epoch,
+            nodes: vec![[Rec::Empty; 2]],
+            data: Vec::new(),
+        }
     }
 
     /// Map `cidr` (`1.1.1.0/24`, `2606:4700::/32`) to `value`. Insert less specific networks first.
@@ -121,7 +133,11 @@ impl Writer {
                 Rec::Node(n) => n as usize,
                 other => {
                     // Empty, or a less specific network being split: both halves keep its record.
-                    let keep = if let Rec::Data(_) = other { other } else { Rec::Empty };
+                    let keep = if let Rec::Data(_) = other {
+                        other
+                    } else {
+                        Rec::Empty
+                    };
                     self.nodes.push([keep; 2]);
                     let n = self.nodes.len() - 1;
                     self.nodes[node][bit] = Rec::Node(n as u32);
@@ -158,7 +174,10 @@ impl Writer {
             ("binary_format_major_version", V::U16(2)),
             ("binary_format_minor_version", V::U16(0)),
             ("build_epoch", V::U64(self.build_epoch)),
-            ("description", map(&[("en", V::Str("netmon test database".into()))])),
+            (
+                "description",
+                map(&[("en", V::Str("netmon test database".into()))]),
+            ),
         ]);
         encode(&mut out, &meta);
         out

@@ -18216,11 +18216,11 @@ pub(crate) mod advisor_tests;
 #[cfg(test)]
 mod tail_cache_tests;
 
+#[cfg(test)]
+mod keep_warm_tests;
 /// Field bug (2026-12-18): colliding / duplicate / missing provider tool call IDs.
 #[cfg(test)]
 mod tool_call_id_tests;
-#[cfg(test)]
-mod keep_warm_tests;
 
 #[cfg(test)]
 mod tests {
@@ -19573,19 +19573,26 @@ mod tests {
     #[tokio::test]
     async fn typst_fences_are_checked_natively() {
         let mut warned = false;
-        let formula = "The roots:\n```typst\n$ x = (-b plus.minus sqrt(b^2 - 4 a c)) / (2 a) $\n```\n";
+        let formula =
+            "The roots:\n```typst\n$ x = (-b plus.minus sqrt(b^2 - 4 a c)) / (2 a) $\n```\n";
         let ok = check_fences(None, formula, &mut warned).await;
         assert!(ok.is_empty(), "{ok:?}");
 
         let broken = "Here:\n```typst\n= Title\n#frobnicate(1)\n```\nand\n```typst\n$ x^ $\n```\n";
         let failing = check_fences(None, broken, &mut warned).await;
-        let ordinals: Vec<(&str, usize)> = failing.iter().map(|f| (f.lang.as_str(), f.ordinal)).collect();
+        let ordinals: Vec<(&str, usize)> = failing
+            .iter()
+            .map(|f| (f.lang.as_str(), f.ordinal))
+            .collect();
         assert_eq!(ordinals, [("typst", 1), ("typst", 2)], "{failing:?}");
         let e = &failing[0].errors[0];
         assert!(e.path.starts_with("line:2:"), "{e:?}");
         assert!(e.message.contains("unknown variable: frobnicate"), "{e:?}");
         assert!(e.message.contains("\n  line 2: #frobnicate(1)"), "{e:?}");
-        assert!(failing[1].errors[0].path.starts_with("line:1:"), "{failing:?}");
+        assert!(
+            failing[1].errors[0].path.starts_with("line:1:"),
+            "{failing:?}"
+        );
         let msg = surface::surface_error(&failing);
         assert!(msg.contains("Block 1 (typst), errors:\n- line:2:"), "{msg}");
         assert!(msg.contains("Block 2 (typst), errors:\n- line:1:"), "{msg}");

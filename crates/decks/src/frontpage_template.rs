@@ -3514,7 +3514,9 @@ async def on_action(action, args, ctx):
 pub fn front_page_script(deck_id: &str, deck_title: &str) -> String {
     let deck_id_lit = serde_json::to_string(deck_id).expect("valid json string");
     let title_lit = serde_json::to_string(deck_title).expect("valid json string");
-    format!("DECK_ID: str = {deck_id_lit}\nDECK_TITLE: str = {title_lit}\n\n{FRONT_PAGE_SCRIPT_BODY}")
+    format!(
+        "DECK_ID: str = {deck_id_lit}\nDECK_TITLE: str = {title_lit}\n\n{FRONT_PAGE_SCRIPT_BODY}"
+    )
 }
 
 /// Create a complete `front-page` Deck with the five §8.3 sections and a `pending_review`

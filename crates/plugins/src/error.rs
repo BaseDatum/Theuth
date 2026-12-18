@@ -127,7 +127,9 @@ impl PluginsError {
 
     /// `NotImplemented { what }` — the B0 stub answer.
     pub fn not_implemented(what: &str) -> Self {
-        Self::NotImplemented { what: what.to_owned() }
+        Self::NotImplemented {
+            what: what.to_owned(),
+        }
     }
 }
 
@@ -138,7 +140,13 @@ mod tests {
     #[test]
     fn codes_match_rpc_core() {
         assert_eq!(PluginsError::NotAPress.code(), rpc_core::UNAUTHORIZED);
-        assert_eq!(PluginsError::not_implemented("x").code(), rpc_core::ASK_FAILED);
-        assert_eq!(PluginsError::not_implemented("plugin_list").to_string(), "plugin_list: not implemented yet (216)");
+        assert_eq!(
+            PluginsError::not_implemented("x").code(),
+            rpc_core::ASK_FAILED
+        );
+        assert_eq!(
+            PluginsError::not_implemented("plugin_list").to_string(),
+            "plugin_list: not implemented yet (216)"
+        );
     }
 }

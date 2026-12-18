@@ -25,18 +25,18 @@ use agent::{
     AgentEvent, CancelScope, CreateSessionOptions, HistoryEntry, PeerDelivered, PeerUplink,
     RegisterNode, UnregisterNode,
 };
+use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, CancelNotification, ConfigOptionUpdate, ContentBlock, ContentChunk, Cost,
     EmbeddedResourceResource, Implementation, InitializeRequest, InitializeResponse,
     ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse,
     NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind, Plan, PlanEntry,
     PlanEntryPriority, PlanEntryStatus, PromptCapabilities, PromptRequest, PromptResponse,
-    RequestPermissionOutcome, RequestPermissionRequest, ResourceLink, SessionId as AcpSessionId,
-    SessionConfigOption, SessionInfo, SessionNotification, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason, ToolCall, ToolCallContent,
-    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, UsageUpdate,
+    RequestPermissionOutcome, RequestPermissionRequest, ResourceLink, SessionConfigOption,
+    SessionId as AcpSessionId, SessionInfo, SessionNotification, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason, ToolCall,
+    ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, UsageUpdate,
 };
-use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{Agent, Client, ConnectTo, Error, Lines, Stdio};
 use artifact::ArtifactShown;
 use base64::Engine as _;
@@ -50,9 +50,9 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tools::{ApprovalRequested, Decision, Risk};
 
 use crate::api::clients::*;
-use rpc::client::{Engine, Local};
 use crate::client_mirror::mirror;
 use crate::methods;
+use rpc::client::{Engine, Local};
 
 /// Registry name of the process-wide [`Relay`].
 pub const ACP_RELAY_ACTOR: &str = "acp.relay";
@@ -107,7 +107,11 @@ impl runtime::Plugin for AcpPlugin {
 /// on [`runtime::subscriber_mailbox`], subscribed to the bus and registered
 /// as [`ACP_RELAY_ACTOR`]. Whichever caller comes first creates it, on `api`
 /// (default: this process's engine).
-pub async fn relay(rt: &Runtime, api: Option<Arc<Engine>>, module: rpc_core::ModuleFactory) -> ActorRef<Relay> {
+pub async fn relay(
+    rt: &Runtime,
+    api: Option<Arc<Engine>>,
+    module: rpc_core::ModuleFactory,
+) -> ActorRef<Relay> {
     if let Ok(Some(relay)) = ActorRef::<Relay>::lookup(ACP_RELAY_ACTOR) {
         return relay;
     }
@@ -192,7 +196,10 @@ pub async fn serve_mesh(rt: Runtime, module: rpc_core::ModuleFactory) {
     // 224: a peer's terminal attach (`subscribe_pty` with `engine`), on `theuth/pty/1`, and
     // tunnels to this engine's watchable desktop, on `theuth/desktop/1`.
     tokio::spawn(agent::rpc_engine::serve(rt.clone(), transport.clone()));
-    tokio::spawn(agent::rpc_engine::serve_desktop(rt.clone(), transport.clone()));
+    tokio::spawn(agent::rpc_engine::serve_desktop(
+        rt.clone(),
+        transport.clone(),
+    ));
     // 240 §3.7: live native window pane streams on `theuth/window/1` (`ALPN_WINDOW`).
     #[cfg(all(feature = "computer", not(target_os = "ios")))]
     {
@@ -342,8 +349,14 @@ async fn serve(
     let for_new = relay.clone();
     let for_load = relay.clone();
     let for_prompt = relay.clone();
-    let (api_new, api_load, api_list, api_prompt, api_set, api_cancel) =
-        (api.clone(), api.clone(), api.clone(), api.clone(), api.clone(), api);
+    let (api_new, api_load, api_list, api_prompt, api_set, api_cancel) = (
+        api.clone(),
+        api.clone(),
+        api.clone(),
+        api.clone(),
+        api.clone(),
+        api,
+    );
     let result = Agent
         .v1()
         .name("theuth")
@@ -386,7 +399,10 @@ async fn serve(
                 let options = if remote_harness {
                     None
                 } else {
-                    match api_new.load_session(session, None, Some(1), Some(false)).await {
+                    match api_new
+                        .load_session(session, None, Some(1), Some(false))
+                        .await
+                    {
                         Ok(l) => Some(model_options(&api_new, &l.model).await),
                         Err(e) => {
                             tracing::warn!(%session, error = %e, "acp: model of a new session");
@@ -394,7 +410,8 @@ async fn serve(
                         }
                     }
                 };
-                responder.respond(NewSessionResponse::new(session.to_string()).config_options(options))
+                responder
+                    .respond(NewSessionResponse::new(session.to_string()).config_options(options))
             },
             agent_client_protocol::on_receive_request!(),
         )

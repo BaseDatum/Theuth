@@ -64,7 +64,11 @@ fn ext_of(name: &str) -> String {
 }
 
 /// Whether grep reads `name` (first bytes `head`) as a document, and how. `None`: search it as text.
-pub(crate) fn classify(name: &str, head: &[u8], sources: &[std::sync::Arc<dyn TextSource>]) -> Option<Claim> {
+pub(crate) fn classify(
+    name: &str,
+    head: &[u8],
+    sources: &[std::sync::Arc<dyn TextSource>],
+) -> Option<Claim> {
     let ext = ext_of(name);
     if let Some(i) = sources.iter().position(|s| s.claims(&ext, head)) {
         return Some(Claim::Source(i));
@@ -115,17 +119,29 @@ fn is_text(bytes: &[u8]) -> bool {
 
 fn whole_text(bytes: &[u8]) -> Extracted {
     Extracted {
-        docs: vec![Doc { suffix: String::new(), units: vec![Unit::whole(String::from_utf8_lossy(bytes))] }],
+        docs: vec![Doc {
+            suffix: String::new(),
+            units: vec![Unit::whole(String::from_utf8_lossy(bytes))],
+        }],
         skips: Vec::new(),
     }
 }
 
 fn skipped(s: Skip) -> Extracted {
-    Extracted { docs: Vec::new(), skips: vec![s] }
+    Extracted {
+        docs: Vec::new(),
+        skips: vec![s],
+    }
 }
 
 fn one_doc(units: Vec<Unit>) -> Extracted {
-    Extracted { docs: vec![Doc { suffix: String::new(), units }], skips: Vec::new() }
+    Extracted {
+        docs: vec![Doc {
+            suffix: String::new(),
+            units,
+        }],
+        skips: Vec::new(),
+    }
 }
 
 /// Archive budget shared by every member of one top-level file.
@@ -184,11 +200,13 @@ pub(super) fn file(x: &Extractor, path: &Path, claim: Claim) -> Extracted {
     };
     let claim = match claim {
         // A source handed the file back: grep's own readers, else plain text.
-        Claim::Source(_) => match classify_core(&name, &ext_of(&name), &bytes[..bytes.len().min(HEAD)]) {
-            Some(c) => c,
-            None if is_text(&bytes) => return whole_text(&bytes),
-            None => return skipped(Skip::Unsupported),
-        },
+        Claim::Source(_) => {
+            match classify_core(&name, &ext_of(&name), &bytes[..bytes.len().min(HEAD)]) {
+                Some(c) => c,
+                None if is_text(&bytes) => return whole_text(&bytes),
+                None => return skipped(Skip::Unsupported),
+            }
+        }
         c => c,
     };
     let out = content(x, &name, &bytes, claim, 0, &mut budget);
@@ -200,7 +218,14 @@ pub(super) fn file(x: &Extractor, path: &Path, claim: Claim) -> Extracted {
 }
 
 /// Extract `bytes` named `name` (a file or member) as `claim`; suffixes are relative to it.
-fn content(x: &Extractor, name: &str, bytes: &[u8], claim: Claim, depth: usize, budget: &mut Budget) -> Extracted {
+fn content(
+    x: &Extractor,
+    name: &str,
+    bytes: &[u8],
+    claim: Claim,
+    depth: usize,
+    budget: &mut Budget,
+) -> Extracted {
     let archive = |kind: Kind, budget: &mut Budget| {
         let mut out = Extracted::default();
         if depth >= x.bounds.depth {
@@ -211,19 +236,30 @@ fn content(x: &Extractor, name: &str, bytes: &[u8], claim: Claim, depth: usize, 
         out
     };
     match claim {
-        Claim::Archive => match archives::detect(&bytes[..bytes.len().min(archives::HEAD_BYTES)], name) {
-            Some(Detected::Container(kind)) => archive(kind, budget),
-            Some(Detected::Stream(codec)) => {
-                let mut out = Extracted::default();
-                if depth >= x.bounds.depth {
-                    out.skips.push(Skip::Limits);
-                } else {
-                    unstream(x, &mut Cursor::new(bytes), bytes.len() as u64, codec, name, depth, budget, &mut out);
+        Claim::Archive => {
+            match archives::detect(&bytes[..bytes.len().min(archives::HEAD_BYTES)], name) {
+                Some(Detected::Container(kind)) => archive(kind, budget),
+                Some(Detected::Stream(codec)) => {
+                    let mut out = Extracted::default();
+                    if depth >= x.bounds.depth {
+                        out.skips.push(Skip::Limits);
+                    } else {
+                        unstream(
+                            x,
+                            &mut Cursor::new(bytes),
+                            bytes.len() as u64,
+                            codec,
+                            name,
+                            depth,
+                            budget,
+                            &mut out,
+                        );
+                    }
+                    out
                 }
-                out
+                None => skipped(Skip::Unreadable),
             }
-            None => skipped(Skip::Unreadable),
-        },
+        }
         Claim::Zip => match Format::from_bytes(bytes) {
             Some(Format::Pptx) => units(document(x, name, bytes, Claim::Slides)),
             Some(Format::Epub) => units(document(x, name, bytes, Claim::Epub)),
@@ -248,15 +284,23 @@ fn document(x: &Extractor, name: &str, bytes: &[u8], claim: Claim) -> Result<Vec
         return Err(Skip::TimedOut);
     }
     match claim {
-        Claim::Source(i) => match in_temp_file(name, bytes, |p| x.sources[i].extract(p, x.deadline, MAX_TEXT)) {
-            Err(Skip::Unsupported) => match classify_core(name, &ext_of(name), &bytes[..bytes.len().min(HEAD)]) {
-                Some(c @ (Claim::Pdf | Claim::Slides | Claim::Epub | Claim::Doc(_) | Claim::Email(_))) => {
-                    document(x, name, bytes, c)
+        Claim::Source(i) => match in_temp_file(name, bytes, |p| {
+            x.sources[i].extract(p, x.deadline, MAX_TEXT)
+        }) {
+            Err(Skip::Unsupported) => {
+                match classify_core(name, &ext_of(name), &bytes[..bytes.len().min(HEAD)]) {
+                    Some(
+                        c @ (Claim::Pdf
+                        | Claim::Slides
+                        | Claim::Epub
+                        | Claim::Doc(_)
+                        | Claim::Email(_)),
+                    ) => document(x, name, bytes, c),
+                    Some(Claim::Notebook) => document(x, name, bytes, Claim::Notebook),
+                    _ if is_text(bytes) => Ok(vec![Unit::whole(String::from_utf8_lossy(bytes))]),
+                    _ => Err(Skip::Unsupported),
                 }
-                Some(Claim::Notebook) => document(x, name, bytes, Claim::Notebook),
-                _ if is_text(bytes) => Ok(vec![Unit::whole(String::from_utf8_lossy(bytes))]),
-                _ => Err(Skip::Unsupported),
-            },
+            }
             r => r,
         },
         Claim::Pdf => pdf(bytes),
@@ -319,7 +363,11 @@ fn pdf(bytes: &[u8]) -> Result<Vec<Unit>, Skip> {
         .map(|p| Unit::lines(format!("page {}", p.page + 1), p.markdown))
         .collect();
     if units.is_empty() {
-        return Err(if r.pages_needing_ocr.is_empty() { Skip::Unreadable } else { Skip::Scanned });
+        return Err(if r.pages_needing_ocr.is_empty() {
+            Skip::Unreadable
+        } else {
+            Skip::Scanned
+        });
     }
     Ok(units)
 }
@@ -366,7 +414,12 @@ fn notebook(bytes: &[u8]) -> Result<Vec<Unit>, Skip> {
         .enumerate()
         .map(|(i, cell)| {
             let mut text = joined(cell.get("source").or_else(|| cell.get("input")));
-            for out in cell.get("outputs").and_then(Value::as_array).into_iter().flatten() {
+            for out in cell
+                .get("outputs")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
                 let body = joined(out.get("text").or_else(|| out.pointer("/data/text~1plain")));
                 if !body.is_empty() {
                     if !text.ends_with('\n') {
@@ -381,7 +434,11 @@ fn notebook(bytes: &[u8]) -> Result<Vec<Unit>, Skip> {
 }
 
 /// Members of a zip package whose names `want` accepts, each capped at [`MAX_DOC_BYTES`].
-fn package_parts(x: &Extractor, bytes: &[u8], want: impl Fn(&str) -> bool) -> Result<HashMap<String, Vec<u8>>, Skip> {
+fn package_parts(
+    x: &Extractor,
+    bytes: &[u8],
+    want: impl Fn(&str) -> bool,
+) -> Result<HashMap<String, Vec<u8>>, Skip> {
     struct Parts<F> {
         want: F,
         parts: HashMap<String, Vec<u8>>,
@@ -389,7 +446,11 @@ fn package_parts(x: &Extractor, bytes: &[u8], want: impl Fn(&str) -> bool) -> Re
     }
     impl<F: Fn(&str) -> bool> Visitor for Parts<F> {
         fn entry(&mut self, e: &Entry) -> anyhow::Result<Step> {
-            Ok(if e.kind == EntryKind::File && (self.want)(&e.path) { Step::Read } else { Step::Skip })
+            Ok(if e.kind == EntryKind::File && (self.want)(&e.path) {
+                Step::Read
+            } else {
+                Step::Skip
+            })
         }
         fn body(&mut self, e: &Entry, copy: &mut archives::CopyBody<'_>) -> anyhow::Result<Step> {
             let mut w = CappedBuf::new(MAX_DOC_BYTES);
@@ -399,13 +460,27 @@ fn package_parts(x: &Extractor, bytes: &[u8], want: impl Fn(&str) -> bool) -> Re
                 Err(err) => return Err(err.into()),
             }
             self.total += w.seen;
-            self.parts.insert(e.path.trim_start_matches('/').to_owned(), w.buf);
-            Ok(if self.total > MAX_UNPACKED { Step::Stop } else { Step::Skip })
+            self.parts
+                .insert(e.path.trim_start_matches('/').to_owned(), w.buf);
+            Ok(if self.total > MAX_UNPACKED {
+                Step::Stop
+            } else {
+                Step::Skip
+            })
         }
     }
-    let limits = Limits { deadline: Some(x.deadline), max_unpacked: MAX_UNPACKED, ..Limits::default() };
-    let mut v = Parts { want, parts: HashMap::new(), total: 0 };
-    archives::walk(&mut Cursor::new(bytes), Kind::Zip, &limits, &mut v).map_err(|_| Skip::Unreadable)?;
+    let limits = Limits {
+        deadline: Some(x.deadline),
+        max_unpacked: MAX_UNPACKED,
+        ..Limits::default()
+    };
+    let mut v = Parts {
+        want,
+        parts: HashMap::new(),
+        total: 0,
+    };
+    archives::walk(&mut Cursor::new(bytes), Kind::Zip, &limits, &mut v)
+        .map_err(|_| Skip::Unreadable)?;
     Ok(v.parts)
 }
 
@@ -429,7 +504,8 @@ fn resolve(dir: &str, target: &str) -> String {
 }
 
 fn attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
-    static ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap());
+    static ATTR: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap());
     ATTR.captures_iter(attrs)
         .find(|c| &c[1] == name)
         .and_then(|c| c.get(2).or_else(|| c.get(3)))
@@ -438,12 +514,19 @@ fn attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
 
 /// `Id → (Type, Target)` of a `.rels` part.
 fn rels(xml: &[u8]) -> HashMap<String, (String, String)> {
-    static REL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<(?:\w+:)?Relationship\b([^>]*)>").unwrap());
+    static REL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"<(?:\w+:)?Relationship\b([^>]*)>").unwrap());
     let xml = String::from_utf8_lossy(xml);
     REL.captures_iter(&xml)
         .filter_map(|c| {
             let a = c.get(1)?.as_str();
-            Some((attr(a, "Id")?.to_owned(), (attr(a, "Type").unwrap_or("").to_owned(), attr(a, "Target")?.to_owned())))
+            Some((
+                attr(a, "Id")?.to_owned(),
+                (
+                    attr(a, "Type").unwrap_or("").to_owned(),
+                    attr(a, "Target")?.to_owned(),
+                ),
+            ))
         })
         .collect()
 }
@@ -452,7 +535,8 @@ fn unescape(s: &str) -> String {
     if !s.contains('&') {
         return s.to_owned();
     }
-    static ENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);").unwrap());
+    static ENT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);").unwrap());
     ENT.replace_all(s, |c: &regex::Captures<'_>| {
         let e = &c[1];
         match e {
@@ -462,8 +546,12 @@ fn unescape(s: &str) -> String {
             "quot" => "\"".to_owned(),
             "apos" => "'".to_owned(),
             _ => {
-                let n = e.strip_prefix("#x").map_or_else(|| e[1..].parse().ok(), |h| u32::from_str_radix(h, 16).ok());
-                n.and_then(char::from_u32).map(String::from).unwrap_or_default()
+                let n = e
+                    .strip_prefix("#x")
+                    .map_or_else(|| e[1..].parse().ok(), |h| u32::from_str_radix(h, 16).ok());
+                n.and_then(char::from_u32)
+                    .map(String::from)
+                    .unwrap_or_default()
             }
         }
     })
@@ -473,8 +561,10 @@ fn unescape(s: &str) -> String {
 /// DrawingML text: one line per `<a:p>` paragraph, runs joined, fields (slide numbers) dropped.
 fn drawing_text(xml: &[u8]) -> String {
     static FLD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<a:fld\b.*?</a:fld>").unwrap());
-    static PARA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<a:p\b[^>]*?(?:/>|>(.*?)</a:p>)").unwrap());
-    static RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<a:t(?:\s[^>]*)?>(.*?)</a:t>|<a:br\b").unwrap());
+    static PARA: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)<a:p\b[^>]*?(?:/>|>(.*?)</a:p>)").unwrap());
+    static RUN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)<a:t(?:\s[^>]*)?>(.*?)</a:t>|<a:br\b").unwrap());
     let xml = String::from_utf8_lossy(xml);
     let xml = FLD.replace_all(&xml, "");
     let mut out = String::new();
@@ -502,14 +592,22 @@ fn slides(x: &Extractor, bytes: &[u8]) -> Result<Vec<Unit>, Skip> {
         let p = p.trim_start_matches('/');
         p.starts_with("ppt/") && (p.ends_with(".xml") || p.ends_with(".rels"))
     })?;
-    static SLD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<(?:\w+:)?sldId\b([^>]*)>").unwrap());
-    let pres_rels = parts.get("ppt/_rels/presentation.xml.rels").map(|r| rels(r)).unwrap_or_default();
+    static SLD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"<(?:\w+:)?sldId\b([^>]*)>").unwrap());
+    let pres_rels = parts
+        .get("ppt/_rels/presentation.xml.rels")
+        .map(|r| rels(r))
+        .unwrap_or_default();
     let mut order: Vec<String> = parts
         .get("ppt/presentation.xml")
         .map(|xml| {
             let xml = String::from_utf8_lossy(xml);
             SLD.captures_iter(&xml)
-                .filter_map(|c| attr(&c[1], "r:id").and_then(|id| pres_rels.get(id)).map(|(_, t)| resolve("ppt", t)))
+                .filter_map(|c| {
+                    attr(&c[1], "r:id")
+                        .and_then(|id| pres_rels.get(id))
+                        .map(|(_, t)| resolve("ppt", t))
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -518,7 +616,11 @@ fn slides(x: &Extractor, bytes: &[u8]) -> Result<Vec<Unit>, Skip> {
         let mut found: Vec<(u32, String)> = parts
             .keys()
             .filter_map(|k| {
-                let n = k.strip_prefix("ppt/slides/slide")?.strip_suffix(".xml")?.parse().ok()?;
+                let n = k
+                    .strip_prefix("ppt/slides/slide")?
+                    .strip_suffix(".xml")?
+                    .parse()
+                    .ok()?;
                 Some((n, k.clone()))
             })
             .collect();
@@ -533,7 +635,9 @@ fn slides(x: &Extractor, bytes: &[u8]) -> Result<Vec<Unit>, Skip> {
         if Instant::now() >= x.deadline {
             return Err(Skip::TimedOut);
         }
-        let Some(xml) = parts.get(slide) else { continue };
+        let Some(xml) = parts.get(slide) else {
+            continue;
+        };
         let mut text = drawing_text(xml);
         let (dir, file) = slide.rsplit_once('/').unwrap_or(("", slide));
         if let Some(r) = parts.get(&format!("{dir}/_rels/{file}.rels")) {
@@ -554,16 +658,24 @@ fn slides(x: &Extractor, bytes: &[u8]) -> Result<Vec<Unit>, Skip> {
 
 /// One unit per spine document (`chapter N`, 1-based in reading order).
 fn epub(x: &Extractor, bytes: &[u8]) -> Result<Vec<Unit>, Skip> {
-    static ROOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"full-path\s*=\s*"([^"]+)""#).unwrap());
-    static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<(?:\w+:)?item\b([^>]*)>").unwrap());
-    static ITEMREF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<(?:\w+:)?itemref\b([^>]*)>").unwrap());
-    let meta = package_parts(x, bytes, |p| p.ends_with(".opf") || p == "META-INF/container.xml")?;
+    static ROOT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"full-path\s*=\s*"([^"]+)""#).unwrap());
+    static ITEM: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"<(?:\w+:)?item\b([^>]*)>").unwrap());
+    static ITEMREF: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"<(?:\w+:)?itemref\b([^>]*)>").unwrap());
+    let meta = package_parts(x, bytes, |p| {
+        p.ends_with(".opf") || p == "META-INF/container.xml"
+    })?;
     if meta.contains_key("META-INF/encryption.xml") {
         return Err(Skip::Encrypted);
     }
     let opf_path = meta
         .get("META-INF/container.xml")
-        .and_then(|c| ROOT.captures(&String::from_utf8_lossy(c)).map(|m| m[1].to_owned()))
+        .and_then(|c| {
+            ROOT.captures(&String::from_utf8_lossy(c))
+                .map(|m| m[1].to_owned())
+        })
         .or_else(|| meta.keys().find(|k| k.ends_with(".opf")).cloned())
         .ok_or(Skip::Unreadable)?;
     let opf = String::from_utf8_lossy(meta.get(&opf_path).ok_or(Skip::Unreadable)?).into_owned();
@@ -573,12 +685,15 @@ fn epub(x: &Extractor, bytes: &[u8]) -> Result<Vec<Unit>, Skip> {
         .filter_map(|c| {
             let a = &c[1];
             let href = attr(a, "href")?;
-            let href = percent_encoding::percent_decode_str(href.split('#').next().unwrap_or(href)).decode_utf8_lossy();
+            let href = percent_encoding::percent_decode_str(href.split('#').next().unwrap_or(href))
+                .decode_utf8_lossy();
             Some((attr(a, "id")?.to_owned(), resolve(base, &unescape(&href))))
         })
         .collect();
-    let spine: Vec<String> =
-        ITEMREF.captures_iter(&opf).filter_map(|c| attr(&c[1], "idref").and_then(|id| items.get(id)).cloned()).collect();
+    let spine: Vec<String> = ITEMREF
+        .captures_iter(&opf)
+        .filter_map(|c| attr(&c[1], "idref").and_then(|id| items.get(id)).cloned())
+        .collect();
     let wanted: std::collections::HashSet<String> = spine.iter().cloned().collect();
     let docs = package_parts(x, bytes, |p| wanted.contains(p.trim_start_matches('/')))?;
     let mut units = Vec::new();
@@ -599,15 +714,32 @@ fn epub(x: &Extractor, bytes: &[u8]) -> Result<Vec<Unit>, Skip> {
 }
 
 /// Run `f` on `bytes` written to a private temp file named like the member (sources read paths).
-fn in_temp_file<T>(name: &str, bytes: &[u8], f: impl FnOnce(&Path) -> Result<T, Skip>) -> Result<T, Skip> {
+fn in_temp_file<T>(
+    name: &str,
+    bytes: &[u8],
+    f: impl FnOnce(&Path) -> Result<T, Skip>,
+) -> Result<T, Skip> {
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
         "theuth-grep-{}-{}",
         std::process::id(),
         SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    let base = name.rsplit(['/', '\\']).next().filter(|b| !b.is_empty()).unwrap_or("member");
-    let base: String = base.chars().map(|c| if c.is_alphanumeric() || ".-_".contains(c) { c } else { '_' }).collect();
+    let base = name
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|b| !b.is_empty())
+        .unwrap_or("member");
+    let base: String = base
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || ".-_".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     let path = dir.join(base);
     let r = std::fs::create_dir_all(&dir)
         .and_then(|()| std::fs::write(&path, bytes))
@@ -656,7 +788,12 @@ fn unstream(
     let inner = base.rsplit_once('.').map_or(base, |(stem, _)| stem);
     let inner = match archives::Codec::from_ext(&ext_of(base)) {
         // `x.tgz` holds `x.tar`.
-        Some(_) if matches!(ext_of(base).as_str(), "tgz" | "tbz" | "tbz2" | "txz" | "tzst" | "tlz" | "taz") => {
+        Some(_)
+            if matches!(
+                ext_of(base).as_str(),
+                "tgz" | "tbz" | "tbz2" | "txz" | "tzst" | "tlz" | "taz"
+            ) =>
+        {
             format!("{inner}.tar")
         }
         _ => inner.to_owned(),
@@ -665,7 +802,14 @@ fn unstream(
 }
 
 /// Walk an archive at `depth`, extracting each member.
-fn walk(x: &Extractor, src: &mut dyn archives::ReadSeek, kind: Kind, depth: usize, budget: &mut Budget, out: &mut Extracted) {
+fn walk(
+    x: &Extractor,
+    src: &mut dyn archives::ReadSeek,
+    kind: Kind,
+    depth: usize,
+    budget: &mut Budget,
+    out: &mut Extracted,
+) {
     struct Members<'a> {
         x: &'a Extractor,
         depth: usize,
@@ -716,7 +860,9 @@ fn walk(x: &Extractor, src: &mut dyn archives::ReadSeek, kind: Kind, depth: usiz
             }
             self.budget.unpacked += w.seen;
             if w.seen > self.x.bounds.doc_bytes as u64 {
-                if classify_core(&e.path, &ext_of(&e.path), &w.buf[..w.buf.len().min(HEAD)]).is_some() {
+                if classify_core(&e.path, &ext_of(&e.path), &w.buf[..w.buf.len().min(HEAD)])
+                    .is_some()
+                {
                     self.out.skips.push(Skip::TooLarge);
                 }
                 return Ok(Step::Skip);
@@ -736,7 +882,13 @@ fn walk(x: &Extractor, src: &mut dyn archives::ReadSeek, kind: Kind, depth: usiz
         max_unpacked: x.bounds.unpacked.saturating_sub(budget.unpacked),
         ..Limits::default()
     };
-    let mut v = Members { x, depth, budget, out, stopped: false };
+    let mut v = Members {
+        x,
+        depth,
+        budget,
+        out,
+        stopped: false,
+    };
     if let Err(e) = archives::walk(src, kind, &limits, &mut v)
         && !v.stopped
     {
@@ -754,20 +906,39 @@ fn walk(x: &Extractor, src: &mut dyn archives::ReadSeek, kind: Kind, depth: usiz
 }
 
 /// Extract archive member `path` (at nesting `depth`) into `out`, its documents suffixed `!path`.
-fn member(x: &Extractor, path: &str, bytes: &[u8], depth: usize, budget: &mut Budget, out: &mut Extracted) {
+fn member(
+    x: &Extractor,
+    path: &str,
+    bytes: &[u8],
+    depth: usize,
+    budget: &mut Budget,
+    out: &mut Extracted,
+) {
     let head = &bytes[..bytes.len().min(HEAD)];
     let got = match classify(path, head, &x.sources) {
         None if is_text(bytes) => whole_text(bytes),
         None => return,
-        Some(claim @ (Claim::Archive | Claim::Zip | Claim::Unsupported)) => content(x, path, bytes, claim, depth, budget),
+        Some(claim @ (Claim::Archive | Claim::Zip | Claim::Unsupported)) => {
+            content(x, path, bytes, claim, depth, budget)
+        }
         Some(claim) => cached_member(x, path, bytes, claim, depth, budget),
     };
     out.skips.extend(got.skips);
-    out.docs.extend(got.docs.into_iter().map(|d| Doc { suffix: format!("!{path}{}", d.suffix), units: d.units }));
+    out.docs.extend(got.docs.into_iter().map(|d| Doc {
+        suffix: format!("!{path}{}", d.suffix),
+        units: d.units,
+    }));
 }
 
 /// A document member, through the content-hash cache.
-fn cached_member(x: &Extractor, path: &str, bytes: &[u8], claim: Claim, depth: usize, budget: &mut Budget) -> Extracted {
+fn cached_member(
+    x: &Extractor,
+    path: &str,
+    bytes: &[u8],
+    claim: Claim,
+    depth: usize,
+    budget: &mut Budget,
+) -> Extracted {
     use sha2::{Digest, Sha256};
     use std::sync::atomic::Ordering::Relaxed;
     let key = x.cache.as_ref().map(|_| {

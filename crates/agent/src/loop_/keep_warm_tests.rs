@@ -114,7 +114,9 @@ async fn keep_warm_rig(
     let agents = kameo::actor::Spawn::spawn(agents_val);
     // Register as AGENT_ACTOR so `continuation::notify(InputConsumed / TurnReturned)`
     // reaches this test supervisor's ledger cleanly.
-    if let Ok(Some(prev)) = kameo::actor::ActorRef::<crate::supervisor::Agents>::lookup(crate::AGENT_ACTOR) {
+    if let Ok(Some(prev)) =
+        kameo::actor::ActorRef::<crate::supervisor::Agents>::lookup(crate::AGENT_ACTOR)
+    {
         prev.kill();
         prev.wait_for_shutdown().await;
     }
@@ -179,9 +181,7 @@ impl KeepWarmRig {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         while tokio::time::Instant::now() < deadline {
             if let Ok(map) = self.agents.ask(crate::ActivityOf(vec![sid])).await
-                && map
-                    .get(&sid)
-                    .is_none_or(|a| a.turn_started_at.is_none())
+                && map.get(&sid).is_none_or(|a| a.turn_started_at.is_none())
             {
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 break;
@@ -376,7 +376,10 @@ fn keep_warm_requires_pending_wake_caps_at_two_and_preserves_transcript() {
         // At 150 min: already sent 2 pings in this idle stretch -> NO 3rd ping!
         r.clock.advance(Duration::from_secs(50 * 60));
         let out3 = r.agents.ask(KeepWarmSweep).await.unwrap();
-        assert!(out3.is_empty(), "must cap at 2 pings per idle stretch: {out3:?}");
+        assert!(
+            out3.is_empty(),
+            "must cap at 2 pings per idle stretch: {out3:?}"
+        );
         assert_eq!(r.bodies.lock().len(), 3);
 
         // Transcript is completely untouched by the 2 pings.
@@ -499,7 +502,10 @@ fn keep_warm_two_consecutive_misses_disable_session() {
         r.run_turn(sid, "turn 2").await;
         r.clock.advance(Duration::from_secs(50 * 60));
         let out3 = r.agents.ask(KeepWarmSweep).await.unwrap();
-        assert!(out3.is_empty(), "disabled session must not ping again: {out3:?}");
+        assert!(
+            out3.is_empty(),
+            "disabled session must not ping again: {out3:?}"
+        );
         assert!(r.store.tail_cache(sid).await.unwrap().keep_warm_disabled);
         r.teardown().await;
     });

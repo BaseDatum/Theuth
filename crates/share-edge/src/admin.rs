@@ -9,10 +9,10 @@ use std::sync::atomic::Ordering;
 use anyhow::Context as _;
 use serde_json::{Value, json};
 use share_proto::admin::{
-    AdminCommand, AdminRequest, AdminResponse, AdmissionResult, BanInfo, BanKind, CaaCheckResult, CertRetryResult,
-    ClosedTunnels, EvictResult, InviteListResult, InviteMinted, InviteRevoked, InviteRow, JobKind, ListWhat,
-    MeshResult, QueueClass, QueueResult, QueueRow, RecoverResult, ReleaseResult, ReloadResult, RevokeCertResult,
-    RevokeReason, StatusResult,
+    AdminCommand, AdminRequest, AdminResponse, AdmissionResult, BanInfo, BanKind, CaaCheckResult,
+    CertRetryResult, ClosedTunnels, EvictResult, InviteListResult, InviteMinted, InviteRevoked,
+    InviteRow, JobKind, ListWhat, MeshResult, QueueClass, QueueResult, QueueRow, RecoverResult,
+    ReleaseResult, ReloadResult, RevokeCertResult, RevokeReason, StatusResult,
 };
 use share_proto::{Admission, ErrorCode, Invite, KillReason, MeshEngine, PublicKey, RekeyEntry};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
@@ -41,7 +41,10 @@ pub fn bind(path: &Path) -> anyhow::Result<UnixListener> {
     if path.exists() {
         std::fs::remove_file(path).with_context(|| format!("remove stale {}", path.display()))?;
     }
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     // Short names: the staging path must fit SUN_LEN (104 on macOS) wherever the final socket does.
     let staging = parent.join(format!(".ab{:08x}", rand::random::<u32>()));
     std::fs::DirBuilder::new()
@@ -92,7 +95,11 @@ async fn connection(edge: Arc<Edge>, stream: UnixStream) {
         }
         let too_long = buf.last() != Some(&b'\n') && buf.len() > MAX_LINE;
         let resp = if too_long {
-            AdminResponse::err(0, ErrorCode::TooLarge, format!("request line over {MAX_LINE} bytes"))
+            AdminResponse::err(
+                0,
+                ErrorCode::TooLarge,
+                format!("request line over {MAX_LINE} bytes"),
+            )
         } else {
             let line = String::from_utf8_lossy(&buf);
             if line.trim().is_empty() {
@@ -167,7 +174,9 @@ async fn run(edge: &Arc<Edge>, cmd: AdminCommand) -> AdminResult {
                 .await
                 .map_err(internal)?;
             let closed = apply_ban(edge, kind, &value);
-            typed(&ClosedTunnels { closed_tunnels: closed as u64 })
+            typed(&ClosedTunnels {
+                closed_tunnels: closed as u64,
+            })
         }
         AdminCommand::Unban { kind, value } => {
             if edge
@@ -202,7 +211,9 @@ async fn run(edge: &Arc<Edge>, cmd: AdminCommand) -> AdminResult {
                 edge.detach(&t);
                 t.conn.close(2u32.into(), b"paused");
             }
-            typed(&ClosedTunnels { closed_tunnels: n as u64 })
+            typed(&ClosedTunnels {
+                closed_tunnels: n as u64,
+            })
         }
         AdminCommand::Resume => {
             edge.store.set_paused(false).await.map_err(internal)?;
@@ -213,7 +224,8 @@ async fn run(edge: &Arc<Edge>, cmd: AdminCommand) -> AdminResult {
         AdminCommand::Mesh { id } => mesh(edge, id).await,
         AdminCommand::Release { name } => release(edge, &name, now).await,
         AdminCommand::EvictUnpublished => {
-            let after = u64::try_from(edge.live().limits.evict_unpublished_after.as_millis()).unwrap_or(u64::MAX);
+            let after = u64::try_from(edge.live().limits.evict_unpublished_after.as_millis())
+                .unwrap_or(u64::MAX);
             let names = edge
                 .store
                 .unpublished_names(&edge.cfg.domain, now.saturating_sub(after))
@@ -221,7 +233,10 @@ async fn run(edge: &Arc<Edge>, cmd: AdminCommand) -> AdminResult {
                 .map_err(internal)?;
             let mut evicted = Vec::new();
             for n in names {
-                if crate::queue::evict(edge, &n, true, now).await.map_err(internal)? {
+                if crate::queue::evict(edge, &n, true, now)
+                    .await
+                    .map_err(internal)?
+                {
                     evicted.push(n);
                 }
             }
@@ -234,7 +249,8 @@ async fn run(edge: &Arc<Edge>, cmd: AdminCommand) -> AdminResult {
             note,
         } => {
             let uses = uses.unwrap_or(1).max(1);
-            let expires_ms = now.saturating_add(expires_s.unwrap_or(7 * 86_400).saturating_mul(1000));
+            let expires_ms =
+                now.saturating_add(expires_s.unwrap_or(7 * 86_400).saturating_mul(1000));
             let invite = Invite(rand::random::<[u8; 16]>());
             edge.store
                 .mint_invite(&invite.hash(), uses, expires_ms, note.as_deref(), now)
@@ -271,23 +287,42 @@ async fn run(edge: &Arc<Edge>, cmd: AdminCommand) -> AdminResult {
             if prefix.len() < 8 || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err((ErrorCode::Invalid, "hash: at least 8 hex characters".into()));
             }
-            match edge.store.revoke_invite(&prefix, now).await.map_err(internal)? {
+            match edge
+                .store
+                .revoke_invite(&prefix, now)
+                .await
+                .map_err(internal)?
+            {
                 InviteRevoke::Revoked(hash) => typed(&InviteRevoked { hash }),
-                InviteRevoke::NotFound => Err((ErrorCode::NotFound, format!("no live invite {prefix}…"))),
-                InviteRevoke::Ambiguous => Err((ErrorCode::Invalid, format!("{prefix}… matches several invites"))),
+                InviteRevoke::NotFound => {
+                    Err((ErrorCode::NotFound, format!("no live invite {prefix}…")))
+                }
+                InviteRevoke::Ambiguous => Err((
+                    ErrorCode::Invalid,
+                    format!("{prefix}… matches several invites"),
+                )),
             }
         }
         AdminCommand::CaaCheck => typed(&caa_check(edge, now).await.map_err(internal)?),
-        AdminCommand::RevokeCert { name, reason } => revoke_cert(edge, &name, reason.unwrap_or_default(), now).await,
+        AdminCommand::RevokeCert { name, reason } => {
+            revoke_cert(edge, &name, reason.unwrap_or_default(), now).await
+        }
         AdminCommand::CertRetry { name } => cert_retry(edge, &name, now).await,
         AdminCommand::Reload => {
             let Some(path) = edge.config_path.get() else {
-                return Err((ErrorCode::Invalid, "this edge was not started from a config file".into()));
+                return Err((
+                    ErrorCode::Invalid,
+                    "this edge was not started from a config file".into(),
+                ));
             };
             let (cfg, _) = crate::config::Config::load(path).map_err(internal)?;
             typed(&reload(edge, &cfg).map_err(internal)?)
         }
-        AdminCommand::BrakeStatus => typed(&crate::ops::brake_status(edge, now).await.map_err(internal)?),
+        AdminCommand::BrakeStatus => typed(
+            &crate::ops::brake_status(edge, now)
+                .await
+                .map_err(internal)?,
+        ),
     }
 }
 
@@ -299,8 +334,13 @@ fn typed<T: serde::Serialize>(v: &T) -> AdminResult {
 pub async fn status(edge: &Edge, now: u64) -> anyhow::Result<StatusResult> {
     let live = edge.live();
     let (start, end) = crate::limits::month_bounds(now);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
-    let pace = (live.limits.egress_month as f64 * (now.saturating_sub(start) as f64 / end.saturating_sub(start).max(1) as f64))
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    let pace = (live.limits.egress_month as f64
+        * (now.saturating_sub(start) as f64 / end.saturating_sub(start).max(1) as f64))
         as u64;
     Ok(StatusResult {
         version: crate::state::VERSION.into(),
@@ -310,7 +350,8 @@ pub async fn status(edge: &Edge, now: u64) -> anyhow::Result<StatusResult> {
         paused: edge.paused.load(Ordering::Relaxed),
         tunnels: edge.tunnels.len() as u64,
         routes: edge.routes.len() as u64,
-        visitors: (edge.cfg.limits.global_conns as usize).saturating_sub(edge.visitors.available_permits()) as u64,
+        visitors: (edge.cfg.limits.global_conns as usize)
+            .saturating_sub(edge.visitors.available_permits()) as u64,
         full: edge.full(),
         names_slotted: edge.store.slotted_count(&edge.cfg.domain).await?,
         names_max: u64::from(live.limits.names_max),
@@ -326,11 +367,21 @@ pub async fn status(edge: &Edge, now: u64) -> anyhow::Result<StatusResult> {
 /// `queue`: the jobs waiting for a slot, invited class first, in §6.5 order.
 pub async fn queue(edge: &Edge, now: u64) -> anyhow::Result<QueueResult> {
     let Some(certs) = edge.certs.get() else {
-        return Ok(QueueResult { invited_tokens: 0, open_tokens: 0, next_token_s: 0, jobs: Vec::new() });
+        return Ok(QueueResult {
+            invited_tokens: 0,
+            open_tokens: 0,
+            next_token_s: 0,
+            jobs: Vec::new(),
+        });
     };
     let ca = certs.ca.id();
     let jobs = edge.store.slot_jobs(&edge.cfg.domain).await?;
-    let mut out = QueueResult { invited_tokens: 0, open_tokens: 0, next_token_s: u64::MAX, jobs: Vec::new() };
+    let mut out = QueueResult {
+        invited_tokens: 0,
+        open_tokens: 0,
+        next_token_s: u64::MAX,
+        jobs: Vec::new(),
+    };
     for (class, qc) in [("invited", QueueClass::Invited), ("open", QueueClass::Open)] {
         let v = crate::queue::view(edge, ca, class, &jobs, now).await?;
         if class == "invited" {
@@ -347,7 +398,11 @@ pub async fn queue(edge: &Edge, now: u64) -> anyhow::Result<QueueResult> {
                 mesh,
                 class: qc,
                 kind: JobKind::New,
-                position: if j.state == "ordering" { 0 } else { pos.map_or(0, |p| p.position) },
+                position: if j.state == "ordering" {
+                    0
+                } else {
+                    pos.map_or(0, |p| p.position)
+                },
                 eta_s: pos.map_or(0, |p| p.eta_s),
                 first_of_mesh: j.first_of_mesh != 0,
                 net: crate::limits::wide_key(&j.net),
@@ -367,9 +422,12 @@ async fn mesh(edge: &Arc<Edge>, id: PublicKey) -> AdminResult {
     let Some(row) = edge.store.mesh(&m).await.map_err(internal)? else {
         return Err((ErrorCode::NotFound, format!("no mesh {m}")));
     };
-    let detail = edge.store.mesh_detail(&m).await.map_err(internal)?.ok_or_else(|| {
-        (ErrorCode::NotFound, format!("no mesh {m}"))
-    })?;
+    let detail = edge
+        .store
+        .mesh_detail(&m)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| (ErrorCode::NotFound, format!("no mesh {m}")))?;
     let names = edge
         .store
         .held_names(&edge.cfg.domain, &m)
@@ -416,7 +474,11 @@ async fn mesh(edge: &Arc<Edge>, id: PublicKey) -> AdminResult {
         Some(BanInfo {
             reason: v.get("reason")?.as_str()?.to_string(),
             ms: v.get("ms").and_then(Value::as_u64).unwrap_or(0),
-            by: v.get("by").and_then(Value::as_str).unwrap_or_default().to_string(),
+            by: v
+                .get("by")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
         })
     });
     typed(&MeshResult {
@@ -441,9 +503,11 @@ async fn release(edge: &Arc<Edge>, name: &str, now: u64) -> AdminResult {
     let Some(row) = edge.store.name(domain, name).await.map_err(internal)? else {
         return Err((ErrorCode::NotFound, format!("no name {name}")));
     };
-    let owner = row.owner.clone().filter(|_| row.held()).ok_or_else(|| {
-        (ErrorCode::NotFound, format!("{name} is not held"))
-    })?;
+    let owner = row
+        .owner
+        .clone()
+        .filter(|_| row.held())
+        .ok_or_else(|| (ErrorCode::NotFound, format!("{name} is not held")))?;
     let cooldown = u64::try_from(edge.cfg.reclaim_cooldown.as_millis()).unwrap_or(u64::MAX);
     let Some(reclaim_after_ms) = edge
         .store
@@ -474,20 +538,40 @@ async fn recover(edge: &Arc<Edge>, target: &str, to: PublicKey, now: u64) -> Adm
     let to_s = to.to_string();
     let whole_mesh = target.parse::<PublicKey>().ok();
     let (from, names) = match whole_mesh {
-        Some(m) if edge.store.mesh(&m.to_string()).await.map_err(internal)?.is_some() => (m, Vec::new()),
+        Some(m)
+            if edge
+                .store
+                .mesh(&m.to_string())
+                .await
+                .map_err(internal)?
+                .is_some() =>
+        {
+            (m, Vec::new())
+        }
         _ => {
             let row = edge.store.name(domain, target).await.map_err(internal)?;
             let Some(owner) = row.filter(|r| r.held()).and_then(|r| r.owner) else {
-                return Err((ErrorCode::NotFound, format!("no held name or known mesh {target}")));
+                return Err((
+                    ErrorCode::NotFound,
+                    format!("no held name or known mesh {target}"),
+                ));
             };
-            let from: PublicKey = owner.parse().map_err(|_| internal(anyhow::anyhow!("bad owner {owner}")))?;
+            let from: PublicKey = owner
+                .parse()
+                .map_err(|_| internal(anyhow::anyhow!("bad owner {owner}")))?;
             (from, vec![target.to_string()])
         }
     };
     if from == to {
         return Err((ErrorCode::Invalid, "to_mesh already holds it".into()));
     }
-    if edge.store.ban_reason("mesh", &to_s).await.map_err(internal)?.is_some() {
+    if edge
+        .store
+        .ban_reason("mesh", &to_s)
+        .await
+        .map_err(internal)?
+        .is_some()
+    {
         return Err((ErrorCode::Banned, format!("mesh {to_s} is banned")));
     }
     let moved = edge
@@ -522,7 +606,12 @@ pub async fn caa_check(edge: &Edge, now: u64) -> anyhow::Result<CaaCheckResult> 
     let records = certs.caa.caa(&edge.cfg.domain).await?;
     let ca = certs.ca.id();
     let method = crate::acme::validation_method(&edge.cfg, ca);
-    let ok = crate::acme::caa_ok(&records, crate::acme::issuer_domain(ca), certs.ca.account_uri(), &method);
+    let ok = crate::acme::caa_ok(
+        &records,
+        crate::acme::issuer_domain(ca),
+        certs.ca.account_uri(),
+        &method,
+    );
     let missing = if ok {
         Vec::new()
     } else {
@@ -534,7 +623,10 @@ pub async fn caa_check(edge: &Edge, now: u64) -> anyhow::Result<CaaCheckResult> 
     }
     Ok(CaaCheckResult {
         ok,
-        found: records.iter().map(|r| format!("{} \"{}\"", r.tag, r.value)).collect(),
+        found: records
+            .iter()
+            .map(|r| format!("{} \"{}\"", r.tag, r.value))
+            .collect(),
         missing,
         admission: edge.admission(),
         checked_ms: now,
@@ -544,33 +636,64 @@ pub async fn caa_check(edge: &Edge, now: u64) -> anyhow::Result<CaaCheckResult> 
 async fn revoke_cert(edge: &Arc<Edge>, name: &str, reason: RevokeReason, now: u64) -> AdminResult {
     let domain = edge.cfg.domain.as_str();
     let Some(certs) = edge.certs.get() else {
-        return Err((ErrorCode::Invalid, "no certificate backends on this edge".into()));
+        return Err((
+            ErrorCode::Invalid,
+            "no certificate backends on this edge".into(),
+        ));
     };
     // `revocations.reason` has no `unspecified`: it goes out as `cessationOfOperation`.
     let (r, sent) = match reason {
-        RevokeReason::KeyCompromise => (crate::acme::Reason::KeyCompromise, RevokeReason::KeyCompromise),
+        RevokeReason::KeyCompromise => (
+            crate::acme::Reason::KeyCompromise,
+            RevokeReason::KeyCompromise,
+        ),
         RevokeReason::Superseded => (crate::acme::Reason::Superseded, RevokeReason::Superseded),
-        RevokeReason::CessationOfOperation | RevokeReason::Unspecified => {
-            (crate::acme::Reason::CessationOfOperation, RevokeReason::CessationOfOperation)
-        }
+        RevokeReason::CessationOfOperation | RevokeReason::Unspecified => (
+            crate::acme::Reason::CessationOfOperation,
+            RevokeReason::CessationOfOperation,
+        ),
     };
-    if !edge.store.revoke_name_chain(domain, name, r.as_str(), now).await.map_err(internal)? {
+    if !edge
+        .store
+        .revoke_name_chain(domain, name, r.as_str(), now)
+        .await
+        .map_err(internal)?
+    {
         return Err((ErrorCode::NotFound, format!("{name} has no certificate")));
     }
-    crate::certs::revoke_due(edge, certs, now).await.map_err(internal)?;
-    typed(&RevokeCertResult { name: name.to_string(), reason: sent })
+    crate::certs::revoke_due(edge, certs, now)
+        .await
+        .map_err(internal)?;
+    typed(&RevokeCertResult {
+        name: name.to_string(),
+        reason: sent,
+    })
 }
 
 /// `cert retry <name>`: the name's queued job due now, attempts reset, runner woken.
 async fn cert_retry(edge: &Arc<Edge>, name: &str, now: u64) -> AdminResult {
     let Some(certs) = edge.certs.get() else {
-        return Err((ErrorCode::Invalid, "no certificate backends on this edge".into()));
+        return Err((
+            ErrorCode::Invalid,
+            "no certificate backends on this edge".into(),
+        ));
     };
-    let Some(job) = edge.store.open_job(&edge.cfg.domain, name).await.map_err(internal)? else {
-        return Err((ErrorCode::NotFound, format!("{name} has no queued certificate job")));
+    let Some(job) = edge
+        .store
+        .open_job(&edge.cfg.domain, name)
+        .await
+        .map_err(internal)?
+    else {
+        return Err((
+            ErrorCode::NotFound,
+            format!("{name} has no queued certificate job"),
+        ));
     };
     if job.state != "queued" || !edge.store.retry_job(&job.id, now).await.map_err(internal)? {
-        return Err((ErrorCode::Invalid, format!("{name}: its job is being ordered now")));
+        return Err((
+            ErrorCode::Invalid,
+            format!("{name}: its job is being ordered now"),
+        ));
     }
     certs.wake.notify_one();
     typed(&CertRetryResult {
@@ -598,16 +721,44 @@ pub fn reload(edge: &Edge, cfg: &crate::config::Config) -> anyhow::Result<Reload
             changed.push(key.to_string());
         }
     };
-    diff("limits", format!("{:?}", old.limits), format!("{:?}", new.limits));
-    diff("brand_blocklist_file", format!("{:?}", old.brands), format!("{:?}", new.brands));
-    diff("reserved_words", format!("{:?}", old.reserved_words), format!("{:?}", new.reserved_words));
+    diff(
+        "limits",
+        format!("{:?}", old.limits),
+        format!("{:?}", new.limits),
+    );
+    diff(
+        "brand_blocklist_file",
+        format!("{:?}", old.brands),
+        format!("{:?}", new.brands),
+    );
+    diff(
+        "reserved_words",
+        format!("{:?}", old.reserved_words),
+        format!("{:?}", new.reserved_words),
+    );
     diff("terms_url", old.terms_url.clone(), new.terms_url.clone());
     diff("terms_rev", old.terms_rev.clone(), new.terms_rev.clone());
     diff("abuse_url", old.abuse_url.clone(), new.abuse_url.clone());
-    diff("acme.queue_max", old.queue_max.to_string(), new.queue_max.to_string());
-    diff("acme.invite_share", old.invite_share.to_string(), new.invite_share.to_string());
-    diff("brake", format!("{:?}", old.brake), format!("{:?}", new.brake));
-    diff("admission", format!("{:?}", old.admission), format!("{:?}", new.admission));
+    diff(
+        "acme.queue_max",
+        old.queue_max.to_string(),
+        new.queue_max.to_string(),
+    );
+    diff(
+        "acme.invite_share",
+        old.invite_share.to_string(),
+        new.invite_share.to_string(),
+    );
+    diff(
+        "brake",
+        format!("{:?}", old.brake),
+        format!("{:?}", new.brake),
+    );
+    diff(
+        "admission",
+        format!("{:?}", old.admission),
+        format!("{:?}", new.admission),
+    );
     let mut restart_required = Vec::new();
     let mut fixed = |key: &str, a: String, b: String| {
         if a != b {
@@ -616,38 +767,81 @@ pub fn reload(edge: &Edge, cfg: &crate::config::Config) -> anyhow::Result<Reload
     };
     let (s, n) = (&edge.cfg, cfg);
     fixed("domain", s.domain.clone(), n.domain.clone());
-    fixed("data_dir", format!("{:?}", s.data_dir), format!("{:?}", n.data_dir));
+    fixed(
+        "data_dir",
+        format!("{:?}", s.data_dir),
+        format!("{:?}", n.data_dir),
+    );
     fixed("listen", s.listen.to_string(), n.listen.to_string());
     fixed("iroh", format!("{:?}", s.iroh), format!("{:?}", n.iroh));
     fixed("admin", format!("{:?}", s.admin), format!("{:?}", n.admin));
     fixed("dns", format!("{:?}", s.dns), format!("{:?}", n.dns));
     fixed("k8s", format!("{:?}", s.k8s), format!("{:?}", n.k8s));
-    fixed("acme.cas", format!("{:?}", s.acme.cas), format!("{:?}", n.acme.cas));
+    fixed(
+        "acme.cas",
+        format!("{:?}", s.acme.cas),
+        format!("{:?}", n.acme.cas),
+    );
     let (sl, nl) = (&s.limits, &n.limits);
-    fixed("limits.global_conns", sl.global_conns.to_string(), nl.global_conns.to_string());
-    fixed("limits.pre_hello_conns", sl.pre_hello_conns.to_string(), nl.pre_hello_conns.to_string());
-    fixed("limits.new_conns_per_ip_sec", sl.new_conns_per_ip_sec.to_string(), nl.new_conns_per_ip_sec.to_string());
-    fixed("limits.info_per_ip_min", sl.info_per_ip_min.to_string(), nl.info_per_ip_min.to_string());
+    fixed(
+        "limits.global_conns",
+        sl.global_conns.to_string(),
+        nl.global_conns.to_string(),
+    );
+    fixed(
+        "limits.pre_hello_conns",
+        sl.pre_hello_conns.to_string(),
+        nl.pre_hello_conns.to_string(),
+    );
+    fixed(
+        "limits.new_conns_per_ip_sec",
+        sl.new_conns_per_ip_sec.to_string(),
+        nl.new_conns_per_ip_sec.to_string(),
+    );
+    fixed(
+        "limits.info_per_ip_min",
+        sl.info_per_ip_min.to_string(),
+        nl.info_per_ip_min.to_string(),
+    );
     fixed(
         "limits.names_status_per_net_min",
         sl.names_status_per_net_min.to_string(),
         nl.names_status_per_net_min.to_string(),
     );
-    fixed("limits.lookups_per_net_min", sl.lookups_per_net_min.to_string(), nl.lookups_per_net_min.to_string());
-    fixed("limits.lookups_per_wide_min", sl.lookups_per_wide_min.to_string(), nl.lookups_per_wide_min.to_string());
+    fixed(
+        "limits.lookups_per_net_min",
+        sl.lookups_per_net_min.to_string(),
+        nl.lookups_per_net_min.to_string(),
+    );
+    fixed(
+        "limits.lookups_per_wide_min",
+        sl.lookups_per_wide_min.to_string(),
+        nl.lookups_per_wide_min.to_string(),
+    );
     fixed(
         "limits.lookups_per_tunnel_min",
         sl.lookups_per_tunnel_min.to_string(),
         nl.lookups_per_tunnel_min.to_string(),
     );
-    fixed("standby_public", format!("{:?}", s.standby_public), format!("{:?}", n.standby_public));
-    fixed("limits.asn_db", format!("{:?}", sl.asn_db), format!("{:?}", nl.asn_db));
+    fixed(
+        "standby_public",
+        format!("{:?}", s.standby_public),
+        format!("{:?}", n.standby_public),
+    );
+    fixed(
+        "limits.asn_db",
+        format!("{:?}", sl.asn_db),
+        format!("{:?}", nl.asn_db),
+    );
     if new.admission != old.admission {
         *edge.admission.write().expect("admission lock") = new.admission;
     }
     edge.set_live(new);
     tracing::info!(?changed, ?restart_required, "config reloaded");
-    Ok(ReloadResult { changed, restart_required })
+    Ok(ReloadResult {
+        changed,
+        restart_required,
+    })
 }
 
 async fn list(edge: &Arc<Edge>, what: ListWhat) -> AdminResult {

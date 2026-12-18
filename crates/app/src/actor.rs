@@ -18,8 +18,8 @@ use artifact::{
 use kameo::actor::ActorRef;
 use kameo::message::{Context, Message};
 use kameo::reply::{DelegatedReply, ReplySender};
-use rpc_core::RpcPeer;
 use parking_lot::Mutex;
+use rpc_core::RpcPeer;
 use runtime::Runtime;
 use tools::{
     AppInvoke, AppInvoked, REGISTRY_ACTOR, ToolCall, ToolOutput, ToolRegistry, UserActivation,

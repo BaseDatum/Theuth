@@ -182,12 +182,23 @@ fn attention_body(item: &roster::attention::AttentionItem, event: u8) -> Option<
                 .or_else(|| item.detail.clone().filter(|s| !s.trim().is_empty()))
                 .or_else(|| Some(item.title.clone()).filter(|s| !s.trim().is_empty())),
             roster::attention::AttentionKind::Approval => {
-                if let Some(line) = item.ask_line.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(line) = item
+                    .ask_line
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     Some(line.to_owned())
                 } else {
                     match (
-                        item.tool.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-                        item.detail.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                        item.tool
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty()),
+                        item.detail
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty()),
                     ) {
                         (Some(tool), Some(detail)) => Some(format!("{tool}: {detail}")),
                         (Some(tool), None) => Some(format!("Approve {tool}")),
@@ -200,12 +211,16 @@ fn attention_body(item: &roster::attention::AttentionItem, event: u8) -> Option<
                 .ask_line
                 .clone()
                 .filter(|s| !s.trim().is_empty())
-                .or_else(|| match (item.title.trim(), item.detail.as_deref().map(str::trim)) {
-                    (t, Some(d)) if !t.is_empty() && !d.is_empty() => Some(format!("{t} — {d}")),
-                    (t, _) if !t.is_empty() => Some(t.to_owned()),
-                    (_, Some(d)) if !d.is_empty() => Some(d.to_owned()),
-                    _ => None,
-                }),
+                .or_else(
+                    || match (item.title.trim(), item.detail.as_deref().map(str::trim)) {
+                        (t, Some(d)) if !t.is_empty() && !d.is_empty() => {
+                            Some(format!("{t} — {d}"))
+                        }
+                        (t, _) if !t.is_empty() => Some(t.to_owned()),
+                        (_, Some(d)) if !d.is_empty() => Some(d.to_owned()),
+                        _ => None,
+                    },
+                ),
         },
         link::push::EVENT_TURN_FAILED => item
             .stop
@@ -369,11 +384,7 @@ struct AttachTalkWatch(tokio::sync::watch::Receiver<Option<talk::Active>>);
 impl kameo::message::Message<AttachTalkWatch> for PushFeed {
     type Reply = ();
 
-    async fn handle(
-        &mut self,
-        m: AttachTalkWatch,
-        _: &mut kameo::message::Context<Self, ()>,
-    ) {
+    async fn handle(&mut self, m: AttachTalkWatch, _: &mut kameo::message::Context<Self, ()>) {
         self.talk_live = Some(m.0);
     }
 }
@@ -750,9 +761,11 @@ mod push_feed_tests {
             talk::State::Holding,
             talk::State::Interrupted,
         ] {
-            let live = talk::Active { state, ..idle.clone() };
-            let notes =
-                super::alert_notes_for_push(&items, talk::active_call_session(Some(&live)));
+            let live = talk::Active {
+                state,
+                ..idle.clone()
+            };
+            let notes = super::alert_notes_for_push(&items, talk::active_call_session(Some(&live)));
             assert!(
                 notes[0].suppressed,
                 "active call in {state:?} must suppress response_ready on call session"
@@ -772,8 +785,10 @@ mod push_feed_tests {
     #[tokio::test]
     async fn talk_watch_channel_reflects_live_transitions_for_push_feed() {
         let rt = runtime::Runtime::new(figment::Figment::new(), std::env::temp_dir());
-        let talk_actor =
-            <talk::Talk as kameo::actor::Spawn>::spawn(talk::Talk::new(rt, talk::TalkConfig::default()));
+        let talk_actor = <talk::Talk as kameo::actor::Spawn>::spawn(talk::Talk::new(
+            rt,
+            talk::TalkConfig::default(),
+        ));
         let rx = talk_actor.ask(talk::WatchLiveTalk).await.unwrap();
         // Before any call connects, WatchLiveTalk yields None -> push IS sent.
         assert_eq!(talk::active_call_session(rx.borrow().as_ref()), None);
@@ -790,11 +805,13 @@ mod push_feed_tests {
         resp.session = Some(s_call.to_string());
         let items = vec![resp];
 
-        assert!(!super::alert_notes_for_push(
-            &items,
-            talk::active_call_session(rx_sim.borrow().as_ref()),
-        )[0]
-            .suppressed);
+        assert!(
+            !super::alert_notes_for_push(
+                &items,
+                talk::active_call_session(rx_sim.borrow().as_ref()),
+            )[0]
+            .suppressed
+        );
 
         tx.send(Some(talk::Active {
             id: talk::TalkId::new(),
@@ -803,18 +820,22 @@ mod push_feed_tests {
             aec: talk::Aec::None,
         }))
         .unwrap();
-        assert!(super::alert_notes_for_push(
-            &items,
-            talk::active_call_session(rx_sim.borrow().as_ref()),
-        )[0]
-            .suppressed);
+        assert!(
+            super::alert_notes_for_push(
+                &items,
+                talk::active_call_session(rx_sim.borrow().as_ref()),
+            )[0]
+            .suppressed
+        );
 
         tx.send(None).unwrap();
-        assert!(!super::alert_notes_for_push(
-            &items,
-            talk::active_call_session(rx_sim.borrow().as_ref()),
-        )[0]
-            .suppressed);
+        assert!(
+            !super::alert_notes_for_push(
+                &items,
+                talk::active_call_session(rx_sim.borrow().as_ref()),
+            )[0]
+            .suppressed
+        );
     }
 
     /// Every alert-bearing kind keeps its session (the chat a push tap opens) and, for

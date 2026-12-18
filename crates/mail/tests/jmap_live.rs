@@ -156,8 +156,14 @@ async fn jmap_live_send_read_reply_and_file() {
 
     // Alice's copy is in Sent, not Drafts.
     let (_, alice) = reg.backend(Some("alice")).await.unwrap();
-    let alice_sent = alice.list("sent", &Filter::default(), &Page::default()).await.unwrap();
-    assert!(alice_sent.items.iter().any(|m| m.subject == subject), "copy in Sent");
+    let alice_sent = alice
+        .list("sent", &Filter::default(), &Page::default())
+        .await
+        .unwrap();
+    assert!(
+        alice_sent.items.iter().any(|m| m.subject == subject),
+        "copy in Sent"
+    );
 
     let id = wait_for(&reg, "bob", &subject).await;
     let read = tools::read(
@@ -172,7 +178,10 @@ async fn jmap_live_send_read_reply_and_file() {
     .unwrap();
     assert!(read.0.contains(&format!("token {tag}")), "{}", read.0);
     assert!(read.0.contains("alice test <alice@example.test>"));
-    let part = read.1["attachments"][0]["part"].as_str().unwrap().to_owned();
+    let part = read.1["attachments"][0]["part"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let saved = tools::attachment(
         &reg,
         tools::AttachmentArgs {
@@ -209,10 +218,14 @@ async fn jmap_live_send_read_reply_and_file() {
     assert!(reply.text.unwrap().contains("> Hello Bob"));
 
     // Flags, move, delete on Bob's copy.
-    bob.set_flags(std::slice::from_ref(&id), Some(true), Some(true)).await.unwrap();
+    bob.set_flags(std::slice::from_ref(&id), Some(true), Some(true))
+        .await
+        .unwrap();
     let m = bob.get(&id).await.unwrap();
     assert!(m.summary.seen && m.summary.flagged);
-    bob.set_flags(std::slice::from_ref(&id), None, Some(false)).await.unwrap();
+    bob.set_flags(std::slice::from_ref(&id), None, Some(false))
+        .await
+        .unwrap();
     assert!(!bob.get(&id).await.unwrap().summary.flagged);
     let archive = bob
         .mailboxes()
@@ -225,7 +238,10 @@ async fn jmap_live_send_read_reply_and_file() {
         assert_eq!(bob.get(&id).await.unwrap().summary.mailbox_ids, vec![a.id]);
     }
     bob.delete(std::slice::from_ref(&id)).await.unwrap();
-    let trash = bob.list("trash", &Filter::default(), &Page::default()).await.unwrap();
+    let trash = bob
+        .list("trash", &Filter::default(), &Page::default())
+        .await
+        .unwrap();
     assert!(trash.items.iter().any(|m| m.id == id), "in Trash");
 
     let draft = tools::draft(
@@ -239,6 +255,14 @@ async fn jmap_live_send_read_reply_and_file() {
     )
     .await
     .unwrap();
-    let drafts = bob.list("drafts", &Filter::default(), &Page::default()).await.unwrap();
-    assert!(drafts.items.iter().any(|m| Some(m.id.as_str()) == draft["draft_id"].as_str()));
+    let drafts = bob
+        .list("drafts", &Filter::default(), &Page::default())
+        .await
+        .unwrap();
+    assert!(
+        drafts
+            .items
+            .iter()
+            .any(|m| Some(m.id.as_str()) == draft["draft_id"].as_str())
+    );
 }

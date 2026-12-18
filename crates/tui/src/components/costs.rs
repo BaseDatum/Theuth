@@ -1,8 +1,8 @@
 //! Authoritative owner cost summaries; no local usage summation.
-use agent::{SessionCost, CostBucket, CostScope, Coverage, Money};
-use rpc_compose::api::clients::AgentSessionsApiClient;
-use crate::model::{k, short};
 use super::*;
+use crate::model::{k, short};
+use agent::{CostBucket, CostScope, Coverage, Money, SessionCost};
+use rpc_compose::api::clients::AgentSessionsApiClient;
 
 /// Authoritative summary cache and cost detail overlay.
 #[derive(Default)]
@@ -21,7 +21,10 @@ pub enum Request {
     SessionCost(SessionId),
 }
 /// Summary completion or accepted ledger invalidation.
-#[expect(clippy::large_enum_variant, reason = "Owner replies are already boxed by the registry.")]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Owner replies are already boxed by the registry."
+)]
 pub enum Msg {
     /// Session, owner result and whether the request was manual.
     Loaded(SessionId, Result<SessionCost, String>, bool),
@@ -30,9 +33,17 @@ pub enum Msg {
 }
 impl Costs {
     fn request(&self, session: SessionId, print: bool, cx: &mut Cx<'_, '_, Msg>) {
-        cx.spawn_request(Lane::Concurrent, Request::SessionCost(session), move |api, Request::SessionCost(session)| async move {
-            Msg::Loaded(session, api.session_cost(session).await.map_err(crate::reason), print)
-        });
+        cx.spawn_request(
+            Lane::Concurrent,
+            Request::SessionCost(session),
+            move |api, Request::SessionCost(session)| async move {
+                Msg::Loaded(
+                    session,
+                    api.session_cost(session).await.map_err(crate::reason),
+                    print,
+                )
+            },
+        );
     }
     /// `/cost` rows (51 §8.3): direct, descendants and total buckets, the
     /// estimate line, unresolved attempts, history coverage, remote-meter
@@ -134,50 +145,90 @@ impl Costs {
         }
         rows
     }
-
 }
 impl Component for Costs {
     type Msg = Msg;
     fn declaration(&self) -> Declaration {
-        Declaration { id: "costs", interests: &[Interest { topic: "agent.events", version: 1, variants: &["ModelUsageChanged"] }], slash: &[("/cost", "", "model cost of this session's tree: returned, estimated, coverage, per child")], bindings: &[] }
+        Declaration {
+            id: "costs",
+            interests: &[Interest {
+                topic: "agent.events",
+                version: 1,
+                variants: &["ModelUsageChanged"],
+            }],
+            slash: &[(
+                "/cost",
+                "",
+                "model cost of this session's tree: returned, estimated, coverage, per child",
+            )],
+            bindings: &[],
+        }
     }
     fn decode(&self, event: &TopicEvent, core: &CoreView<'_>) -> Option<Msg> {
-        if event.topic().is_some() && (event.topic() != Some("agent.events") || event.version() != Some(1)) { return None; }
-        let agent::AgentEvent::ModelUsageChanged { session, .. } = core.agent? else { return None };
-        (core.session == Some(*session) || core.parent == Some(*session) || core.private_root == Some(*session)).then_some(Msg::Changed)
+        if event.topic().is_some()
+            && (event.topic() != Some("agent.events") || event.version() != Some(1))
+        {
+            return None;
+        }
+        let agent::AgentEvent::ModelUsageChanged { session, .. } = core.agent? else {
+            return None;
+        };
+        (core.session == Some(*session)
+            || core.parent == Some(*session)
+            || core.private_root == Some(*session))
+        .then_some(Msg::Changed)
     }
     fn update(&mut self, input: Input<'_, Msg>, cx: &mut Cx<'_, '_, Msg>) {
         match input {
             Input::Slash { .. } => match cx.core.session {
-                Some(session) => { self.pending = true; self.request(session, true, cx); }
+                Some(session) => {
+                    self.pending = true;
+                    self.request(session, true, cx);
+                }
                 None => cx.core(CoreAction::Notice("no session".into())),
             },
             Input::Message(Msg::Changed) => self.refresh = true,
-            Input::Message(Msg::Loaded(session, result, print)) => {
-                match result {
-                    Ok(cost) => {
-                        if print {
-                            if cx.core.reasoning { cx.plain(Plain::Text("\x1b[0m\n".into())); }
-                            for line in cost_lines(&cost.total) { cx.plain(Plain::Line(line)); }
+            Input::Message(Msg::Loaded(session, result, print)) => match result {
+                Ok(cost) => {
+                    if print {
+                        if cx.core.reasoning {
+                            cx.plain(Plain::Text("\x1b[0m\n".into()));
                         }
-                        if cx.core.session != Some(session) { return; }
-                        if let Some((shown, _)) = &mut self.menu { *shown = cost.clone(); }
-                        else if std::mem::take(&mut self.pending) {
-                            self.menu = Some((cost.clone(), 0));
-                            cx.focus(FocusClass::Modal);
+                        for line in cost_lines(&cost.total) {
+                            cx.plain(Plain::Line(line));
                         }
-                        self.cost = Some(cost);
                     }
-                    Err(error) => cx.error(error),
+                    if cx.core.session != Some(session) {
+                        return;
+                    }
+                    if let Some((shown, _)) = &mut self.menu {
+                        *shown = cost.clone();
+                    } else if std::mem::take(&mut self.pending) {
+                        self.menu = Some((cost.clone(), 0));
+                        cx.focus(FocusClass::Modal);
+                    }
+                    self.cost = Some(cost);
                 }
-            }
+                Err(error) => cx.error(error),
+            },
             Input::Lifecycle(Lifecycle::CommandFailed(_)) => self.pending = false,
             Input::Lifecycle(Lifecycle::FocusLost) => self.menu = None,
-            Input::Lifecycle(Lifecycle::SessionReset) => { self.pending = false; self.cost = None; self.menu = None; self.refresh = false; }
-            Input::Lifecycle(Lifecycle::SessionChanged | Lifecycle::History(_) | Lifecycle::Resync) => self.refresh = true,
+            Input::Lifecycle(Lifecycle::SessionReset) => {
+                self.pending = false;
+                self.cost = None;
+                self.menu = None;
+                self.refresh = false;
+            }
+            Input::Lifecycle(
+                Lifecycle::SessionChanged | Lifecycle::History(_) | Lifecycle::Resync,
+            ) => self.refresh = true,
             Input::Lifecycle(Lifecycle::EngineChanged) => self.refresh = cx.core.session.is_some(),
             Input::Tick { .. } if std::mem::take(&mut self.refresh) => {
-                if cx.core.interactive && let Some(session) = cx.core.session { self.request(session, false, cx); }
+                if cx.core.interactive
+                    && let Some(session) = cx.core.session
+                {
+                    self.request(session, false, cx);
+                }
             }
             Input::Key(key) if self.menu.is_some() => {
                 let rows = self.cost_rows().len();
@@ -185,7 +236,10 @@ impl Component for Costs {
                 match key.code {
                     KeyCode::Up => *cursor = cursor.saturating_sub(1),
                     KeyCode::Down => *cursor = (*cursor + 1).min(rows.saturating_sub(1)),
-                    KeyCode::Esc => { self.menu = None; cx.close(); }
+                    KeyCode::Esc => {
+                        self.menu = None;
+                        cx.close();
+                    }
                     _ => {}
                 }
                 cx.consume_key();
@@ -195,19 +249,44 @@ impl Component for Costs {
     }
     fn view(&self, at: Surface<'_>, cx: &ViewCx<'_>) -> Option<View> {
         match at {
-            Surface::Header(HeaderSlot::Costs) => self.cost.as_ref().map(|c| View::Text(format!("  ·  cost {}", cost_short(&c.total)))),
-            Surface::SessionBadge(session) => self.cost.as_ref()?.children.iter().find(|ch| ch.session == session).map(|ch| View::Text(format!("  ·  {}", cost_short(&ch.total)))),
+            Surface::Header(HeaderSlot::Costs) => self
+                .cost
+                .as_ref()
+                .map(|c| View::Text(format!("  ·  cost {}", cost_short(&c.total)))),
+            Surface::SessionBadge(session) => self
+                .cost
+                .as_ref()?
+                .children
+                .iter()
+                .find(|ch| ch.session == session)
+                .map(|ch| View::Text(format!("  ·  {}", cost_short(&ch.total)))),
             Surface::Modal => {
                 let (cost, cursor) = self.menu.as_ref()?;
-                let title = format!("cost · {} · rev {}   esc close   (owner summary; nothing is summed here)", short(cost.session), cost.revision);
+                let title = format!(
+                    "cost · {} · rev {}   esc close   (owner summary; nothing is summed here)",
+                    short(cost.session),
+                    cost.revision
+                );
                 let rows = self.cost_rows();
-                Some(View::IntrinsicElement { rows: rows.len().min(cx.height.saturating_sub(10).max(10)) + 3, replace: true,
-                    element: crate::ui::menu_view(title, rows, *cursor, cx.width as u16, cx.height as u16, true) })
+                Some(View::IntrinsicElement {
+                    rows: rows.len().min(cx.height.saturating_sub(10).max(10)) + 3,
+                    replace: true,
+                    element: crate::ui::menu_view(
+                        title,
+                        rows,
+                        *cursor,
+                        cx.width as u16,
+                        cx.height as u16,
+                        true,
+                    ),
+                })
             }
             _ => None,
         }
     }
-    fn wake(&self) -> Option<u64> { self.refresh.then_some(0) }
+    fn wake(&self) -> Option<u64> {
+        self.refresh.then_some(0)
+    }
 }
 /// Nanos as units with three decimals, rounded half up: `0.123`. Integer
 /// arithmetic only (51 §6.2: nanos never go through a float).
@@ -297,7 +376,6 @@ pub fn cost_short(b: &CostBucket) -> String {
     }
 }
 
-
 #[cfg(test)]
 #[test]
 fn late_cost_error_keeps_current_summary_and_global_error_effects() {
@@ -310,21 +388,42 @@ fn late_cost_error_keeps_current_summary_and_global_error_effects() {
     model.mount_components(&tx);
     let token = model.components.token("costs");
     let cost = SessionCost {
-        session: b, revision: 7, history_coverage: Coverage::Complete, scope: CostScope::Native,
-        direct: CostBucket::default(), descendants: CostBucket::default(), total: CostBucket::default(),
-        children: vec![], remote_meter_gaps: 0, delta_suspected: false, remote_tokens: vec![],
+        session: b,
+        revision: 7,
+        history_coverage: Coverage::Complete,
+        scope: CostScope::Native,
+        direct: CostBucket::default(),
+        descendants: CostBucket::default(),
+        total: CostBucket::default(),
+        children: vec![],
+        remote_meter_gaps: 0,
+        delta_suspected: false,
+        remote_tokens: vec![],
     };
-    model.apply(UiEvent::Component(LocalReply { to: token, engine_epoch: 0, body: Box::new(Msg::Loaded(b, Ok(cost), false)) }));
+    model.apply(UiEvent::Component(LocalReply {
+        to: token,
+        engine_epoch: 0,
+        body: Box::new(Msg::Loaded(b, Ok(cost), false)),
+    }));
     model.submit("/cost", &tx);
     model.compacting = true;
     assert!(model.components.get::<Costs>().unwrap().pending);
-    model.apply(UiEvent::Component(LocalReply { to: token, engine_epoch: 0, body: Box::new(Msg::Loaded(a, Err("old request failed".into()), true)) }));
+    model.apply(UiEvent::Component(LocalReply {
+        to: token,
+        engine_epoch: 0,
+        body: Box::new(Msg::Loaded(a, Err("old request failed".into()), true)),
+    }));
     let costs = model.components.get::<Costs>().unwrap();
     assert_eq!(model.session, Some(b));
-    assert_eq!(costs.cost.as_ref().map(|c| (c.session, c.revision)), Some((b, 7)));
+    assert_eq!(
+        costs.cost.as_ref().map(|c| (c.session, c.revision)),
+        Some((b, 7))
+    );
     assert!(!costs.pending);
     assert!(!model.compacting);
-    assert!(matches!(model.entries.last(), Some(Entry::Error(error)) if error == "old request failed"));
+    assert!(
+        matches!(model.entries.last(), Some(Entry::Error(error)) if error == "old request failed")
+    );
 }
 
 #[cfg(test)]
@@ -333,20 +432,35 @@ fn non_tty_composition_skips_header_cost_reads_but_keeps_explicit_cost() {
     use crate::model::{Command, Model, UiEvent};
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
     let requests = |rx: &mut UnboundedReceiver<Command>| {
-        std::iter::from_fn(|| rx.try_recv().ok()).filter_map(|command| match command {
-            Command::Component(effect) => effect.request::<Request>().map(|Request::SessionCost(session)| *session),
-            _ => None,
-        }).collect::<Vec<_>>()
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|command| match command {
+                Command::Component(effect) => effect
+                    .request::<Request>()
+                    .map(|Request::SessionCost(session)| *session),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
     };
     for interactive in [false, true] {
         let session = SessionId::new();
-        let mut model = Model::with_components(String::new(), false, super::builtin_with(false, interactive));
+        let mut model = Model::with_components(
+            String::new(),
+            false,
+            super::builtin_with(false, interactive),
+        );
         model.session = Some(session);
         let (tx, mut rx) = unbounded_channel();
         model.mount_components(&tx);
         model.apply(UiEvent::History(session, agent::Loaded::default()));
         model.component_tick(0);
-        assert_eq!(requests(&mut rx), if interactive { vec![session] } else { Vec::new() });
+        assert_eq!(
+            requests(&mut rx),
+            if interactive {
+                vec![session]
+            } else {
+                Vec::new()
+            }
+        );
         if !interactive {
             model.submit("/cost", &tx);
             assert_eq!(requests(&mut rx), vec![session]);

@@ -97,15 +97,27 @@ impl Item {
     }
     /// Stable identity used to match revisions: the tag when there is one, else the id.
     pub fn key(&self) -> String {
-        if self.tag.is_empty() { format!("{}#{}", self.kind.as_str(), self.id) } else { format!("{}:{}", self.kind.as_str(), self.tag) }
+        if self.tag.is_empty() {
+            format!("{}#{}", self.kind.as_str(), self.id)
+        } else {
+            format!("{}:{}", self.kind.as_str(), self.tag)
+        }
     }
     pub fn label(&self) -> &str {
-        if self.tag.is_empty() { &self.id } else { &self.tag }
+        if self.tag.is_empty() {
+            &self.id
+        } else {
+            &self.tag
+        }
     }
     /// First attribute whose name matches one of `names` exactly (case-insensitive) with a non-empty value.
     pub fn attr(&self, names: &[&str]) -> Option<&str> {
         for n in names {
-            if let Some(a) = self.attrs.iter().find(|a| a.name.eq_ignore_ascii_case(n) && !a.value.trim().is_empty()) {
+            if let Some(a) = self
+                .attrs
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case(n) && !a.value.trim().is_empty())
+            {
                 return Some(a.value.as_str());
             }
         }
@@ -176,7 +188,12 @@ impl Model {
         // Some exporters repeat an element with the same ID; keep the first.
         let mut ids = HashSet::new();
         self.items.retain(|i| ids.insert(i.id.clone()));
-        self.index = self.items.iter().enumerate().map(|(i, it)| (it.id.clone(), i)).collect();
+        self.index = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| (it.id.clone(), i))
+            .collect();
         // Lines without a tag of their own take their line number (often carried by the segments).
         let untagged: Vec<(usize, String)> = self
             .items
@@ -200,7 +217,10 @@ impl Model {
                 self.dangling.push(Issue {
                     kind: "unresolved_reference".into(),
                     id: via.clone(),
-                    tag: self.get(&via).map(|i| i.label().to_string()).unwrap_or_default(),
+                    tag: self
+                        .get(&via)
+                        .map(|i| i.label().to_string())
+                        .unwrap_or_default(),
                     detail: format!("connection references unknown id {bad}"),
                 });
                 continue;
@@ -226,12 +246,21 @@ impl Model {
         if self.index.contains_key(r) {
             return vec![r.to_string()];
         }
-        let exact: Vec<String> = self.items.iter().filter(|i| i.tag == r).map(|i| i.id.clone()).collect();
+        let exact: Vec<String> = self
+            .items
+            .iter()
+            .filter(|i| i.tag == r)
+            .map(|i| i.id.clone())
+            .collect();
         if !exact.is_empty() {
             return exact;
         }
         let lower = r.to_ascii_lowercase();
-        self.items.iter().filter(|i| i.tag.to_ascii_lowercase() == lower).map(|i| i.id.clone()).collect()
+        self.items
+            .iter()
+            .filter(|i| i.tag.to_ascii_lowercase() == lower)
+            .map(|i| i.id.clone())
+            .collect()
     }
 
     /// Top-level item owning `id` for connectivity purposes (nozzle → equipment, chamber → equipment).
@@ -240,7 +269,11 @@ impl Model {
         for _ in 0..8 {
             let Some(it) = self.get(&cur) else { break };
             match (&it.parent, it.kind) {
-                (Some(p), Kind::Nozzle | Kind::Equipment) if self.get(p).is_some_and(|pi| pi.kind == Kind::Equipment) => cur = p.clone(),
+                (Some(p), Kind::Nozzle | Kind::Equipment)
+                    if self.get(p).is_some_and(|pi| pi.kind == Kind::Equipment) =>
+                {
+                    cur = p.clone()
+                }
                 _ => break,
             }
         }
@@ -262,20 +295,32 @@ impl Model {
         }
     }
 
-    fn adjacency(&self, kinds: &[EdgeKind], directed: bool) -> HashMap<String, Vec<(String, Option<String>)>> {
+    fn adjacency(
+        &self,
+        kinds: &[EdgeKind],
+        directed: bool,
+    ) -> HashMap<String, Vec<(String, Option<String>)>> {
         let mut adj: HashMap<String, Vec<(String, Option<String>)>> = HashMap::new();
         for e in self.edges.iter().filter(|e| kinds.contains(&e.kind)) {
-            adj.entry(e.from.clone()).or_default().push((e.to.clone(), e.via.clone()));
+            adj.entry(e.from.clone())
+                .or_default()
+                .push((e.to.clone(), e.via.clone()));
             if !directed {
-                adj.entry(e.to.clone()).or_default().push((e.from.clone(), e.via.clone()));
+                adj.entry(e.to.clone())
+                    .or_default()
+                    .push((e.from.clone(), e.via.clone()));
             }
         }
         // Nozzles and sub-equipment are part of their equipment: connect both ways.
         for it in &self.items {
             if let (Some(p), Kind::Nozzle | Kind::Equipment) = (&it.parent, it.kind) {
                 if self.get(p).is_some_and(|pi| pi.kind == Kind::Equipment) {
-                    adj.entry(it.id.clone()).or_default().push((p.clone(), None));
-                    adj.entry(p.clone()).or_default().push((it.id.clone(), None));
+                    adj.entry(it.id.clone())
+                        .or_default()
+                        .push((p.clone(), None));
+                    adj.entry(p.clone())
+                        .or_default()
+                        .push((it.id.clone(), None));
                 }
             }
         }
@@ -290,7 +335,10 @@ impl Model {
         while changed {
             changed = false;
             for it in &self.items {
-                if matches!(it.kind, Kind::Nozzle | Kind::Equipment) && it.parent.as_ref().is_some_and(|p| out.contains(p)) && out.insert(it.id.clone()) {
+                if matches!(it.kind, Kind::Nozzle | Kind::Equipment)
+                    && it.parent.as_ref().is_some_and(|p| out.contains(p))
+                    && out.insert(it.id.clone())
+                {
                     changed = true;
                 }
             }
@@ -300,8 +348,16 @@ impl Model {
 
     /// Items reachable from `start` walking piping (and optionally signal) edges until hitting a stop item
     /// (equipment, or instrument when walking signals). Returns (reached terminal ids, ids on the way, segments used).
-    pub fn connected(&self, start: &str, include_signals: bool) -> (Vec<String>, Vec<String>, Vec<String>) {
-        let kinds: &[EdgeKind] = if include_signals { &[EdgeKind::Piping, EdgeKind::Signal] } else { &[EdgeKind::Piping] };
+    pub fn connected(
+        &self,
+        start: &str,
+        include_signals: bool,
+    ) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let kinds: &[EdgeKind] = if include_signals {
+            &[EdgeKind::Piping, EdgeKind::Signal]
+        } else {
+            &[EdgeKind::Piping]
+        };
         let adj = self.adjacency(kinds, false);
         let fam = self.family(start);
         let mut seen: HashSet<String> = fam.clone();
@@ -318,7 +374,8 @@ impl Model {
                     continue;
                 }
                 let own = self.owner(m);
-                let terminal = self.get(&own).is_some_and(|i| i.kind == Kind::Equipment) && !fam.contains(&own);
+                let terminal = self.get(&own).is_some_and(|i| i.kind == Kind::Equipment)
+                    && !fam.contains(&own);
                 if terminal {
                     if !terminals.contains(&own) {
                         terminals.push(own.clone());
@@ -359,7 +416,11 @@ impl Model {
                 for (end, at_front) in [(self.owner(from), true), (self.owner(to), false)] {
                     let edge = if at_front { path.first() } else { path.last() };
                     if edge.is_some_and(|e| *e != end) {
-                        if at_front { path.insert(0, end) } else { path.push(end) }
+                        if at_front {
+                            path.insert(0, end)
+                        } else {
+                            path.push(end)
+                        }
                     }
                 }
                 return Some(path);
@@ -375,10 +436,19 @@ impl Model {
     }
 
     /// Everything reachable following flow direction (from → to) from `start`; `upstream` walks against it.
-    pub fn flow_reach(&self, start: &str, upstream: bool, max_depth: usize) -> Vec<(String, usize)> {
+    pub fn flow_reach(
+        &self,
+        start: &str,
+        upstream: bool,
+        max_depth: usize,
+    ) -> Vec<(String, usize)> {
         let mut adj: HashMap<String, Vec<String>> = HashMap::new();
         for e in self.edges.iter().filter(|e| e.kind == EdgeKind::Piping) {
-            let (a, b) = if upstream { (&e.to, &e.from) } else { (&e.from, &e.to) };
+            let (a, b) = if upstream {
+                (&e.to, &e.from)
+            } else {
+                (&e.from, &e.to)
+            };
             adj.entry(self.owner(a)).or_default().push(b.clone());
         }
         let root = self.owner(start);
@@ -402,13 +472,29 @@ impl Model {
 
     /// Line summary row: line number, size, spec, fluid, from, to.
     pub fn line_info(&self, line: &Item) -> LineInfo {
-        let segs: Vec<&Item> = self.items.iter().filter(|i| i.kind == Kind::Segment && i.line.as_deref() == Some(line.id.as_str())).collect();
+        let segs: Vec<&Item> = self
+            .items
+            .iter()
+            .filter(|i| i.kind == Kind::Segment && i.line.as_deref() == Some(line.id.as_str()))
+            .collect();
         let pick = |names: &[&str]| -> String {
-            line.attr(names).map(str::to_string).or_else(|| segs.iter().find_map(|s| s.attr(names).map(str::to_string))).unwrap_or_default()
+            line.attr(names)
+                .map(str::to_string)
+                .or_else(|| segs.iter().find_map(|s| s.attr(names).map(str::to_string)))
+                .unwrap_or_default()
         };
         let line_number = {
-            let v = pick(&["LineNumber", "LineNumberAssignmentClass", "PipingNetworkSystemLineNumberAssignmentClass", "Line number"]);
-            if v.is_empty() { line.tag.clone() } else { v }
+            let v = pick(&[
+                "LineNumber",
+                "LineNumberAssignmentClass",
+                "PipingNetworkSystemLineNumberAssignmentClass",
+                "Line number",
+            ]);
+            if v.is_empty() {
+                line.tag.clone()
+            } else {
+                v
+            }
         };
         let size = pick(&[
             "NominalDiameterRepresentation",
@@ -418,12 +504,27 @@ impl Model {
             "NominalDiameter",
             "Size",
         ]);
-        let spec = pick(&["PipingClassCode", "PipingClassCodeAssignmentClass", "PipingClassArtefact", "Spec", "PipingMaterialsClass", "PipingClass"]);
-        let fluid = pick(&["FluidCode", "FluidCodeAssignmentClass", "Fluid code", "FluidSystem", "Medium"]);
+        let spec = pick(&[
+            "PipingClassCode",
+            "PipingClassCodeAssignmentClass",
+            "PipingClassArtefact",
+            "Spec",
+            "PipingMaterialsClass",
+            "PipingClass",
+        ]);
+        let fluid = pick(&[
+            "FluidCode",
+            "FluidCodeAssignmentClass",
+            "Fluid code",
+            "FluidSystem",
+            "Medium",
+        ]);
         // Endpoints: sources and sinks of the piping edges carried by this line's segments.
         let seg_ids: HashSet<&str> = segs.iter().map(|s| s.id.as_str()).collect();
         let mut deg: Vec<(&str, usize, usize)> = Vec::new();
-        for e in self.edges.iter().filter(|e| e.kind == EdgeKind::Piping && e.via.as_deref().is_some_and(|v| seg_ids.contains(v))) {
+        for e in self.edges.iter().filter(|e| {
+            e.kind == EdgeKind::Piping && e.via.as_deref().is_some_and(|v| seg_ids.contains(v))
+        }) {
             for (id, out) in [(e.from.as_str(), true), (e.to.as_str(), false)] {
                 let slot = match deg.iter().position(|x| x.0 == id) {
                     Some(p) => p,
@@ -439,21 +540,39 @@ impl Model {
                 }
             }
         }
-        let mut from: Vec<String> = deg.iter().filter(|x| x.1 == 0).map(|x| self.describe(x.0)).collect();
-        let mut to: Vec<String> = deg.iter().filter(|x| x.2 == 0).map(|x| self.describe(x.0)).collect();
+        let mut from: Vec<String> = deg
+            .iter()
+            .filter(|x| x.1 == 0)
+            .map(|x| self.describe(x.0))
+            .collect();
+        let mut to: Vec<String> = deg
+            .iter()
+            .filter(|x| x.2 == 0)
+            .map(|x| self.describe(x.0))
+            .collect();
         from.dedup();
         to.dedup();
         if from.is_empty() {
-            if let Some(f) = line.attr(&["From"]).or_else(|| segs.iter().find_map(|s| s.attr(&["From"]))) {
+            if let Some(f) = line
+                .attr(&["From"])
+                .or_else(|| segs.iter().find_map(|s| s.attr(&["From"])))
+            {
                 from.push(f.to_string());
             }
         }
         if to.is_empty() {
-            if let Some(t) = line.attr(&["To"]).or_else(|| segs.iter().find_map(|s| s.attr(&["To"]))) {
+            if let Some(t) = line
+                .attr(&["To"])
+                .or_else(|| segs.iter().find_map(|s| s.attr(&["To"])))
+            {
                 to.push(t.to_string());
             }
         }
-        let components = self.items.iter().filter(|i| i.kind == Kind::Component && i.line.as_deref() == Some(line.id.as_str())).count();
+        let components = self
+            .items
+            .iter()
+            .filter(|i| i.kind == Kind::Component && i.line.as_deref() == Some(line.id.as_str()))
+            .count();
         LineInfo {
             id: line.id.clone(),
             tag: line.tag.clone(),
@@ -482,15 +601,29 @@ impl Model {
 
     /// Nozzles that no piping edge touches.
     pub fn unconnected_nozzles(&self) -> Vec<&Item> {
-        let touched: HashSet<&str> = self.edges.iter().filter(|e| e.kind == EdgeKind::Piping).flat_map(|e| [e.from.as_str(), e.to.as_str()]).collect();
-        self.of_kind(Kind::Nozzle).filter(|n| !touched.contains(n.id.as_str())).collect()
+        let touched: HashSet<&str> = self
+            .edges
+            .iter()
+            .filter(|e| e.kind == EdgeKind::Piping)
+            .flat_map(|e| [e.from.as_str(), e.to.as_str()])
+            .collect();
+        self.of_kind(Kind::Nozzle)
+            .filter(|n| !touched.contains(n.id.as_str()))
+            .collect()
     }
 
     pub fn counts_by_class(&self) -> BTreeMap<String, BTreeMap<String, usize>> {
         let mut m: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
         for it in &self.items {
-            let c = if it.class.is_empty() { it.element.clone() } else { it.class.clone() };
-            *m.entry(it.kind.as_str().to_string()).or_default().entry(c).or_default() += 1;
+            let c = if it.class.is_empty() {
+                it.element.clone()
+            } else {
+                it.class.clone()
+            };
+            *m.entry(it.kind.as_str().to_string())
+                .or_default()
+                .entry(c)
+                .or_default() += 1;
         }
         m
     }

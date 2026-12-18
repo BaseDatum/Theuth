@@ -13,8 +13,8 @@ use runtime::SessionId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tools::{Risk, Tool, ToolCx, ToolOutput};
-use wire::RuntimeWire as _;
 use winstream::DisplayDescriptor;
+use wire::RuntimeWire as _;
 
 use crate::show_window::{ComputerWindowEvent, clean_title};
 use crate::tools::Ctx;
@@ -130,21 +130,17 @@ pub fn resolve_display(
     }
 
     let chosen: &DisplayDescriptor = match &args.display {
-        None => displays
-            .iter()
-            .find(|d| d.main)
-            .unwrap_or(&displays[0]),
-        Some(DisplayArg::Index(idx)) => displays
-            .iter()
-            .find(|d| d.index == *idx)
-            .ok_or_else(|| {
+        None => displays.iter().find(|d| d.main).unwrap_or(&displays[0]),
+        Some(DisplayArg::Index(idx)) => {
+            displays.iter().find(|d| d.index == *idx).ok_or_else(|| {
                 let avail = displays
                     .iter()
                     .map(|d| format!("{} ({})", d.index, d.name))
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!("show_desktop: display {idx} not found; available displays: {avail}")
-            })?,
+            })?
+        }
         Some(DisplayArg::Name(raw)) => {
             let trimmed = raw.trim();
             if trimmed.is_empty()
@@ -161,8 +157,7 @@ pub fn resolve_display(
                     .parse::<u32>()
                     .ok();
                 if let Some(d) = displays.iter().find(|d| {
-                    d.id.eq_ignore_ascii_case(trimmed)
-                        || bare_idx.is_some_and(|i| d.index == i)
+                    d.id.eq_ignore_ascii_case(trimmed) || bare_idx.is_some_and(|i| d.index == i)
                 }) {
                     d
                 } else {
@@ -292,60 +287,61 @@ impl Tool for ShowDesktopTool {
             .filter(|e| !e.is_empty() && !e.eq_ignore_ascii_case("local"))
             .map(str::to_owned);
 
-        let (resolved_engine, status): (Option<String>, DesktopStatus) =
-            if let Some(engine_name) = explicit_engine {
-                match crate::window_hub::resolve_engine_peer(&engine_name).await {
-                    EngineTarget::Local => {
-                        let st = match self
-                            .0
-                            .window_hub
-                            .desktop_status(CallerKind::Local, true)
-                            .await
-                        {
-                            Ok(s) => s,
-                            Err(e) => return Ok(ToolOutput::err(format!("show_desktop: {e}"))),
-                        };
-                        (None, st)
-                    }
-                    EngineTarget::Peer(peer) => {
-                        let mut ext = jsonrpsee::Extensions::new();
-                        ext.insert(rpc_core::RpcPeer::internal());
-                        let st: DesktopStatus = match agent::rpc_forward::call_peer(
-                            &ext,
-                            &peer,
-                            "desktop_status",
-                            (Option::<String>::None, Some(true)),
-                        )
+        let (resolved_engine, status): (Option<String>, DesktopStatus) = if let Some(engine_name) =
+            explicit_engine
+        {
+            match crate::window_hub::resolve_engine_peer(&engine_name).await {
+                EngineTarget::Local => {
+                    let st = match self
+                        .0
+                        .window_hub
+                        .desktop_status(CallerKind::Local, true)
                         .await
-                        {
-                            Ok(s) => s,
-                            Err(e) => {
-                                return Ok(ToolOutput::err(format!(
-                                    "show_desktop: failed inspecting desktop on `{engine_name}`: {}",
-                                    e.message()
-                                )));
-                            }
-                        };
-                        (Some(engine_name), st)
-                    }
-                    EngineTarget::NotFound => {
-                        return Ok(ToolOutput::err(format!(
-                            "show_desktop: remote engine `{engine_name}` is not connected"
-                        )));
-                    }
+                    {
+                        Ok(s) => s,
+                        Err(e) => return Ok(ToolOutput::err(format!("show_desktop: {e}"))),
+                    };
+                    (None, st)
                 }
-            } else {
-                let st = match self
-                    .0
-                    .window_hub
-                    .desktop_status(CallerKind::Local, true)
+                EngineTarget::Peer(peer) => {
+                    let mut ext = jsonrpsee::Extensions::new();
+                    ext.insert(rpc_core::RpcPeer::internal());
+                    let st: DesktopStatus = match agent::rpc_forward::call_peer(
+                        &ext,
+                        &peer,
+                        "desktop_status",
+                        (Option::<String>::None, Some(true)),
+                    )
                     .await
-                {
-                    Ok(s) => s,
-                    Err(e) => return Ok(ToolOutput::err(format!("show_desktop: {e}"))),
-                };
-                (None, st)
+                    {
+                        Ok(s) => s,
+                        Err(e) => {
+                            return Ok(ToolOutput::err(format!(
+                                "show_desktop: failed inspecting desktop on `{engine_name}`: {}",
+                                e.message()
+                            )));
+                        }
+                    };
+                    (Some(engine_name), st)
+                }
+                EngineTarget::NotFound => {
+                    return Ok(ToolOutput::err(format!(
+                        "show_desktop: remote engine `{engine_name}` is not connected"
+                    )));
+                }
+            }
+        } else {
+            let st = match self
+                .0
+                .window_hub
+                .desktop_status(CallerKind::Local, true)
+                .await
+            {
+                Ok(s) => s,
+                Err(e) => return Ok(ToolOutput::err(format!("show_desktop: {e}"))),
             };
+            (None, st)
+        };
 
         if !status.available {
             let reason = status
@@ -412,11 +408,7 @@ mod tests {
     impl Message<ComputerWindowEvent> for EventCollector {
         type Reply = ();
 
-        async fn handle(
-            &mut self,
-            ev: ComputerWindowEvent,
-            _: &mut Context<Self, ()>,
-        ) {
+        async fn handle(&mut self, ev: ComputerWindowEvent, _: &mut Context<Self, ()>) {
             let _ = self.0.send(ev);
         }
     }
@@ -560,7 +552,10 @@ mod tests {
             .await
             .unwrap();
         let out = tool
-            .call(ShowDesktopArgs::default(), make_cx(contact_session, dir.path()))
+            .call(
+                ShowDesktopArgs::default(),
+                make_cx(contact_session, dir.path()),
+            )
             .await
             .unwrap();
         assert!(out.is_error, "contact session must be refused: {out:?}");
@@ -588,11 +583,17 @@ mod tests {
         // 3. Owner session -> SUCCEEDS and publishes WindowViewOpened for `display-1`.
         let owner_session = SessionId::new();
         let out = tool
-            .call(ShowDesktopArgs::default(), make_cx(owner_session, dir.path()))
+            .call(
+                ShowDesktopArgs::default(),
+                make_cx(owner_session, dir.path()),
+            )
             .await
             .unwrap();
         assert!(!out.is_error, "owner session must succeed: {out:?}");
-        assert!(out.content.contains("desktop view opened · Desktop · tile window:display-1"));
+        assert!(
+            out.content
+                .contains("desktop view opened · Desktop · tile window:display-1")
+        );
         let ev = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
             .await
             .expect("expected WindowViewOpened event")
@@ -618,7 +619,10 @@ mod tests {
             reason: Some("Screen Recording permission required".to_owned()),
         };
         let out = tool
-            .call(ShowDesktopArgs::default(), make_cx(owner_session, dir.path()))
+            .call(
+                ShowDesktopArgs::default(),
+                make_cx(owner_session, dir.path()),
+            )
             .await
             .unwrap();
         assert!(out.is_error);
@@ -636,7 +640,10 @@ mod tests {
         };
         host.displays.lock().await.clear();
         let out = tool
-            .call(ShowDesktopArgs::default(), make_cx(owner_session, dir.path()))
+            .call(
+                ShowDesktopArgs::default(),
+                make_cx(owner_session, dir.path()),
+            )
             .await
             .unwrap();
         assert!(out.is_error);

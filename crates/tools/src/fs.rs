@@ -250,7 +250,8 @@ impl Tool for ReadFile {
         // svgz: the SVG source, as for a plain `.svg`.
         let (bytes, svgz_note) =
             if imagecodecs::detect(&bytes, ext.as_deref()) == Some(imagecodecs::Kind::Svgz) {
-                let svg = imagecodecs::gunzip_svg(&bytes).map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
+                let svg =
+                    imagecodecs::gunzip_svg(&bytes).map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
                 let note = format!(
                     "[{shown}: gzip-compressed SVG, {} decompressed to {} of SVG source]",
                     platform::fmt::bytes(bytes.len() as u64),
@@ -265,15 +266,33 @@ impl Tool for ReadFile {
             // A zip/ar/... the registry knows as something more specific than an
             // archive (npz, torch .pt, usdz, 3mf, apk, deb, ...) reads as that
             // format's inspect summary rather than as a member listing.
-            if looks_binary(&bytes) && registry_format(&path).await.is_some_and(|id| id != "archive") {
+            if looks_binary(&bytes)
+                && registry_format(&path)
+                    .await
+                    .is_some_and(|id| id != "archive")
+            {
                 return read_binary(&path, &shown, &bytes, &cx).await;
             }
-            if let Some(shown_archive) =
-                crate::archive_read::read(&bytes, &shown, &doc_image_cache_dir(Some(&cx.resources.root))).await
+            if let Some(shown_archive) = crate::archive_read::read(
+                &bytes,
+                &shown,
+                &doc_image_cache_dir(Some(&cx.resources.root)),
+            )
+            .await
             {
                 return match shown_archive? {
-                    crate::archive_read::Shown::Image(inner) => read_image(&shown, inner, None, &a, &cx).await,
-                    crate::archive_read::Shown::Text(note, text) => Ok(ToolOutput::ok(page("read_file", &shown, note.as_deref(), &text, &a, Vec::new(), None)?)),
+                    crate::archive_read::Shown::Image(inner) => {
+                        read_image(&shown, inner, None, &a, &cx).await
+                    }
+                    crate::archive_read::Shown::Text(note, text) => Ok(ToolOutput::ok(page(
+                        "read_file",
+                        &shown,
+                        note.as_deref(),
+                        &text,
+                        &a,
+                        Vec::new(),
+                        None,
+                    )?)),
                 };
             }
             if looks_binary(&bytes) {
@@ -359,7 +378,10 @@ async fn read_image(
 /// ESC. A UTF-8/UTF-16 byte-order mark means text; empty is text.
 pub(crate) fn looks_binary(bytes: &[u8]) -> bool {
     let head = &bytes[..bytes.len().min(8192)];
-    if head.starts_with(b"\xEF\xBB\xBF") || head.starts_with(b"\xFF\xFE") || head.starts_with(b"\xFE\xFF") {
+    if head.starts_with(b"\xEF\xBB\xBF")
+        || head.starts_with(b"\xFF\xFE")
+        || head.starts_with(b"\xFE\xFF")
+    {
         return false;
     }
     if head.contains(&0) {
@@ -380,14 +402,22 @@ const INSPECT_MAX_TEXT: usize = 32 * 1024;
 async fn registry_format(path: &Path) -> Option<String> {
     let insp = binary_inspector()?;
     let p = path.to_path_buf();
-    tokio::task::spawn_blocking(move || insp.format_id(&p)).await.ok().flatten()
+    tokio::task::spawn_blocking(move || insp.format_id(&p))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// `read_file` on a binary: the file-format registry's inspect summary when a
 /// registered format recognises it ([`BinaryInspector`]), else a type guess
 /// (magic bytes), the size, the byte entropy and a hex dump of the first 256
 /// bytes — never lossy UTF-8 of the bytes.
-async fn read_binary(path: &Path, shown: &str, bytes: &[u8], cx: &ToolCx) -> anyhow::Result<ToolOutput> {
+async fn read_binary(
+    path: &Path,
+    shown: &str,
+    bytes: &[u8],
+    cx: &ToolCx,
+) -> anyhow::Result<ToolOutput> {
     let size = platform::fmt::bytes(bytes.len() as u64);
     let mut inspect_err = None;
     if let Some(insp) = binary_inspector() {
@@ -473,9 +503,19 @@ fn hex_dump(bytes: &[u8]) -> String {
         let hex: Vec<String> = row.iter().map(|b| format!("{b:02x}")).collect();
         let ascii: String = row
             .iter()
-            .map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '.' })
+            .map(|&b| {
+                if b.is_ascii_graphic() || b == b' ' {
+                    b as char
+                } else {
+                    '.'
+                }
+            })
             .collect();
-        out.push_str(&format!("{:08x}  {:<47}  |{ascii}|\n", i * 16, hex.join(" ")));
+        out.push_str(&format!(
+            "{:08x}  {:<47}  |{ascii}|\n",
+            i * 16,
+            hex.join(" ")
+        ));
     }
     out
 }
@@ -1040,7 +1080,12 @@ fn grep(
     glob: Option<&str>,
     limit: usize,
 ) -> anyhow::Result<String> {
-    let q = GrepQuery { pattern, glob, limit, documents: Documents::Auto };
+    let q = GrepQuery {
+        pattern,
+        glob,
+        limit,
+        documents: Documents::Auto,
+    };
     let docs = crate::docsearch::Extractor::new(Vec::new(), None);
     grep_run(root, data, None, &q, &docs)
 }
@@ -1054,7 +1099,12 @@ pub fn grep_documents(
     documents: Documents,
     docs: &crate::docsearch::Extractor,
 ) -> anyhow::Result<String> {
-    let q = GrepQuery { pattern, glob: None, limit: GREP_LIMIT as usize, documents };
+    let q = GrepQuery {
+        pattern,
+        glob: None,
+        limit: GREP_LIMIT as usize,
+        documents,
+    };
     grep_run(root, root, None, &q, docs)
 }
 
@@ -1185,7 +1235,11 @@ pub(crate) fn grep_run(
                                     }
                                 }
                             }
-                            return if count.load(Relaxed) >= limit { Quit } else { Continue };
+                            return if count.load(Relaxed) >= limit {
+                                Quit
+                            } else {
+                                Continue
+                            };
                         }
                         None if documents == Documents::Only => return Continue,
                         None => {}
@@ -1200,9 +1254,12 @@ pub(crate) fn grep_run(
                         if n >= limit {
                             return Ok(false);
                         }
-                        hits.lock()
-                            .unwrap()
-                            .push((shown.clone(), line, line.to_string(), line_text(text)));
+                        hits.lock().unwrap().push((
+                            shown.clone(),
+                            line,
+                            line.to_string(),
+                            line_text(text),
+                        ));
                         Ok(n + 1 < limit)
                     }),
                 );
@@ -1760,8 +1817,9 @@ mod tests {
     async fn read_foreign_raster_is_decoded_to_a_png_picture() {
         use image::{DynamicImage, ImageBuffer, ImageFormat, Rgb};
         let dir = crate::test_dir("read-foreign");
-        let img: ImageBuffer<Rgb<u16>, Vec<u16>> =
-            ImageBuffer::from_fn(64, 48, |x, y| Rgb([x as u16 * 1000, y as u16 * 1300, 40_000]));
+        let img: ImageBuffer<Rgb<u16>, Vec<u16>> = ImageBuffer::from_fn(64, 48, |x, y| {
+            Rgb([x as u16 * 1000, y as u16 * 1300, 40_000])
+        });
         let mut tif = std::io::Cursor::new(Vec::new());
         DynamicImage::ImageRgb16(img)
             .write_to(&mut tif, ImageFormat::Tiff)
@@ -1780,18 +1838,27 @@ mod tests {
             out.content
         );
         assert!(
-            out.content.contains("16-bit reduced to 8; shown as image/png]"),
+            out.content
+                .contains("16-bit reduced to 8; shown as image/png]"),
             "{}",
             out.content
         );
         assert_eq!(image::image_dimensions(&out.files[0]).unwrap(), (64, 48));
 
         let p = dir.path().join("icon.bmp");
-        std::fs::write(&p, crate::images::tests::encoded(ImageFormat::Bmp, 5, 4, 200)).unwrap();
+        std::fs::write(
+            &p,
+            crate::images::tests::encoded(ImageFormat::Bmp, 5, 4, 200),
+        )
+        .unwrap();
         let out = Tool::call(&ReadFile, args(&p, None, None), cx())
             .await
             .unwrap();
-        assert!(out.content.contains("image/bmp 5\u{d7}4"), "{}", out.content);
+        assert!(
+            out.content.contains("image/bmp 5\u{d7}4"),
+            "{}",
+            out.content
+        );
         let png = image::open(&out.files[0]).unwrap().to_rgb8();
         assert_eq!(png.get_pixel(2, 2).0, [200, 0, 0]);
 
@@ -1827,11 +1894,19 @@ mod tests {
 
         // A zip: guessed by its magic bytes.
         let p = dir.path().join("a.data");
-        std::fs::write(&p, b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
+        std::fs::write(
+            &p,
+            b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+        )
+        .unwrap();
         let out = Tool::call(&ReadFile, args(&p, None, None), cx())
             .await
             .unwrap();
-        assert!(out.content.contains("looks like application/zip (.zip)"), "{}", out.content);
+        assert!(
+            out.content.contains("looks like application/zip (.zip)"),
+            "{}",
+            out.content
+        );
 
         assert!(!looks_binary(b"plain text\twith a tab\r\n"));
         assert!(!looks_binary(b""));
@@ -1913,7 +1988,10 @@ mod tests {
         let p = dir.path().join("broken.jxl");
         std::fs::write(&p, &jxl[..jxl.len() / 3]).unwrap();
         let e = read_err(args(&p, None, None)).await;
-        assert!(e.starts_with(&format!("{}: JPEG XL image: ", p.display())), "{e}");
+        assert!(
+            e.starts_with(&format!("{}: JPEG XL image: ", p.display())),
+            "{e}"
+        );
     }
 
     #[tokio::test]

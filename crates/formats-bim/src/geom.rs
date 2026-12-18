@@ -26,7 +26,9 @@ impl Geometry {
     /// Tessellate STEP with ifc-lite, or take the meshes IFCX carries.
     pub fn for_model(m: &crate::model::Model) -> Result<Self, formats::FmtError> {
         match (&m.meshes, m.source) {
-            (Some(meshes), _) => Ok(Self { meshes: meshes.clone() }),
+            (Some(meshes), _) => Ok(Self {
+                meshes: meshes.clone(),
+            }),
             (None, crate::model::Source::Step) => Ok(Self::build(&m.bytes)),
             (None, s) => Err(formats::FmtError::Unsupported(format!(
                 "{} carries no tessellated geometry this tool can mesh (render/glb need .ifc or .ifcx); inspect, query, convert to csv/json/ifcjson and data diff work",
@@ -98,7 +100,10 @@ pub struct Bbox {
 
 impl Bbox {
     pub fn empty() -> Self {
-        Self { min: [f64::INFINITY; 3], max: [f64::NEG_INFINITY; 3] }
+        Self {
+            min: [f64::INFINITY; 3],
+            max: [f64::NEG_INFINITY; 3],
+        }
     }
     pub fn add(&mut self, p: [f64; 3]) {
         for ((lo, hi), v) in self.min.iter_mut().zip(self.max.iter_mut()).zip(p) {
@@ -139,15 +144,28 @@ pub fn to_render_mesh(m: &WorldMesh, origin: [f64; 3], color: [f32; 4]) -> Mesh 
     let positions = m
         .positions
         .iter()
-        .map(|p| [(p[0] - origin[0]) as f32, (p[1] - origin[1]) as f32, (p[2] - origin[2]) as f32])
+        .map(|p| {
+            [
+                (p[0] - origin[0]) as f32,
+                (p[1] - origin[1]) as f32,
+                (p[2] - origin[2]) as f32,
+            ]
+        })
         .collect();
-    let normals = (m.normals.len() == m.positions.len() && !m.normals.is_empty()).then(|| m.normals.clone());
+    let normals =
+        (m.normals.len() == m.positions.len() && !m.normals.is_empty()).then(|| m.normals.clone());
     let label = match (&m.global_id, &m.name) {
         (Some(g), Some(n)) => format!("{} {} {}", m.class, g, n),
         (Some(g), None) => format!("{} {}", m.class, g),
         _ => format!("{} #{}", m.class, m.express_id),
     };
-    Mesh { name: label, positions, normals, indices: m.indices.clone(), color: Some(color) }
+    Mesh {
+        name: label,
+        positions,
+        normals,
+        indices: m.indices.clone(),
+        color: Some(color),
+    }
 }
 
 /// Fixed palette for the common classes so renders read the same across
@@ -165,7 +183,15 @@ pub fn class_color(class: &str) -> [f32; 4] {
         [0.52, 0.74, 0.92]
     } else if c.starts_with("door") {
         [0.62, 0.43, 0.27]
-    } else if c.starts_with("column") || c.starts_with("beam") || c.starts_with("member") || c.starts_with("pile") || c.starts_with("footing") || c.starts_with("bearing") || c.starts_with("tendon") || c.starts_with("reinforc") {
+    } else if c.starts_with("column")
+        || c.starts_with("beam")
+        || c.starts_with("member")
+        || c.starts_with("pile")
+        || c.starts_with("footing")
+        || c.starts_with("bearing")
+        || c.starts_with("tendon")
+        || c.starts_with("reinforc")
+    {
         [0.55, 0.58, 0.66]
     } else if c.starts_with("stair") || c.starts_with("ramp") || c.starts_with("railing") {
         [0.80, 0.66, 0.42]
@@ -173,11 +199,25 @@ pub fn class_color(class: &str) -> [f32; 4] {
         [0.90, 0.88, 0.80]
     } else if c.starts_with("furnish") || c.starts_with("furniture") {
         [0.78, 0.52, 0.32]
-    } else if c.starts_with("pipe") || c.starts_with("duct") || c.starts_with("cable") || c.starts_with("flowsegment") || c.starts_with("flowfitting") {
+    } else if c.starts_with("pipe")
+        || c.starts_with("duct")
+        || c.starts_with("cable")
+        || c.starts_with("flowsegment")
+        || c.starts_with("flowfitting")
+    {
         [0.30, 0.58, 0.82]
-    } else if c.starts_with("flowterminal") || c.starts_with("airterminal") || c.starts_with("sanitary") || c.starts_with("lightfixture") || c.starts_with("outlet") {
+    } else if c.starts_with("flowterminal")
+        || c.starts_with("airterminal")
+        || c.starts_with("sanitary")
+        || c.starts_with("lightfixture")
+        || c.starts_with("outlet")
+    {
         [0.36, 0.74, 0.58]
-    } else if c.starts_with("site") || c.starts_with("geographic") || c.starts_with("earthworks") || c.starts_with("geotechnic") {
+    } else if c.starts_with("site")
+        || c.starts_with("geographic")
+        || c.starts_with("earthworks")
+        || c.starts_with("geotechnic")
+    {
         [0.56, 0.70, 0.46]
     } else if c.starts_with("space") || c.starts_with("zone") {
         [0.62, 0.82, 0.96]
@@ -213,7 +253,12 @@ fn hsv(h: f32, s: f32, v: f32) -> [f32; 3] {
 }
 
 pub fn hex(c: [f32; 4]) -> String {
-    format!("#{:02x}{:02x}{:02x}", (c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8)
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        (c[0] * 255.0) as u8,
+        (c[1] * 255.0) as u8,
+        (c[2] * 255.0) as u8
+    )
 }
 
 /// One element offered to the camera framing.
@@ -244,7 +289,10 @@ const OUTLIER_FLOOR_M: f64 = 5.0;
 /// drawn, the rest are reported in `off`. `all` draws everything.
 pub fn choose_frame(items: &[FrameItem], all: bool) -> Framing {
     if all || items.is_empty() {
-        return Framing { drawn: vec![true; items.len()], off: Vec::new() };
+        return Framing {
+            drawn: vec![true; items.len()],
+            off: Vec::new(),
+        };
     }
     let mut cand: Vec<usize> = (0..items.len()).filter(|i| !items[*i].aux).collect();
     if cand.is_empty() {
@@ -253,9 +301,19 @@ pub fn choose_frame(items: &[FrameItem], all: bool) -> Framing {
     if cand.len() >= 3 {
         let centres: Vec<[f64; 3]> = cand.iter().map(|i| items[*i].bbox.center()).collect();
         let med = [0, 1, 2].map(|a| median(centres.iter().map(|c| c[a]).collect()));
-        let dist: Vec<f64> = centres.iter().map(|c| ((c[0] - med[0]).powi(2) + (c[1] - med[1]).powi(2) + (c[2] - med[2]).powi(2)).sqrt()).collect();
+        let dist: Vec<f64> = centres
+            .iter()
+            .map(|c| {
+                ((c[0] - med[0]).powi(2) + (c[1] - med[1]).powi(2) + (c[2] - med[2]).powi(2)).sqrt()
+            })
+            .collect();
         let limit = (OUTLIER_MEDIANS * median(dist.clone())).max(OUTLIER_FLOOR_M);
-        cand = cand.into_iter().zip(dist).filter(|(_, d)| *d <= limit).map(|(i, _)| i).collect();
+        cand = cand
+            .into_iter()
+            .zip(dist)
+            .filter(|(_, d)| *d <= limit)
+            .map(|(i, _)| i)
+            .collect();
     }
     let mut frame = Bbox::empty();
     for i in &cand {
@@ -269,7 +327,10 @@ pub fn choose_frame(items: &[FrameItem], all: bool) -> Framing {
     let mut off = Vec::new();
     for (i, it) in items.iter().enumerate() {
         let c = it.bbox.center();
-        let d = (0..3).map(|a| (lo[a] - c[a]).max(c[a] - hi[a]).max(0.0).powi(2)).sum::<f64>().sqrt();
+        let d = (0..3)
+            .map(|a| (lo[a] - c[a]).max(c[a] - hi[a]).max(0.0).powi(2))
+            .sum::<f64>()
+            .sqrt();
         if d == 0.0 {
             drawn[i] = true;
         } else {
@@ -296,27 +357,49 @@ mod tests {
     use super::*;
 
     fn bx(c: [f64; 3], s: f64) -> FrameItem {
-        FrameItem { bbox: Bbox { min: c.map(|v| v - s), max: c.map(|v| v + s) }, aux: false }
+        FrameItem {
+            bbox: Bbox {
+                min: c.map(|v| v - s),
+                max: c.map(|v| v + s),
+            },
+            aux: false,
+        }
     }
 
     #[test]
     fn far_markers_leave_the_frame() {
-        let mut items = vec![bx([0.0, 0.0, 0.0], 2.0), bx([3.0, 0.0, 0.0], 2.0), bx([0.0, 4.0, 1.0], 2.0), bx([-40.0, -20.0, 0.0], 0.2)];
+        let mut items = vec![
+            bx([0.0, 0.0, 0.0], 2.0),
+            bx([3.0, 0.0, 0.0], 2.0),
+            bx([0.0, 4.0, 1.0], 2.0),
+            bx([-40.0, -20.0, 0.0], 0.2),
+        ];
         let f = choose_frame(&items, false);
         assert_eq!(f.drawn, [true, true, true, false]);
         assert_eq!(f.off.len(), 1);
         assert!(f.off[0].1 > 30.0);
         assert!(choose_frame(&items, true).drawn.iter().all(|d| *d));
         // an annotation inside the building is drawn, one far away is not
-        items.push(FrameItem { aux: true, ..bx([1.0, 1.0, 0.0], 0.1) });
-        items.push(FrameItem { aux: true, ..bx([100.0, 0.0, 0.0], 0.1) });
+        items.push(FrameItem {
+            aux: true,
+            ..bx([1.0, 1.0, 0.0], 0.1)
+        });
+        items.push(FrameItem {
+            aux: true,
+            ..bx([100.0, 0.0, 0.0], 0.1)
+        });
         let f = choose_frame(&items, false);
         assert!(f.drawn[4] && !f.drawn[5]);
     }
 
     #[test]
     fn two_buildings_stay_framed() {
-        let items = vec![bx([0.0, 0.0, 0.0], 3.0), bx([2.0, 0.0, 0.0], 3.0), bx([60.0, 0.0, 0.0], 3.0), bx([62.0, 0.0, 0.0], 3.0)];
+        let items = vec![
+            bx([0.0, 0.0, 0.0], 3.0),
+            bx([2.0, 0.0, 0.0], 3.0),
+            bx([60.0, 0.0, 0.0], 3.0),
+            bx([62.0, 0.0, 0.0], 3.0),
+        ];
         assert!(choose_frame(&items, false).drawn.iter().all(|d| *d));
     }
 }

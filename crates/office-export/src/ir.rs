@@ -66,7 +66,10 @@ pub fn plain(inlines: &[Inline]) -> String {
 
 enum Frame {
     /// Root, block quote, footnote definition and other block containers.
-    Blocks { blocks: Vec<Block>, quote: bool },
+    Blocks {
+        blocks: Vec<Block>,
+        quote: bool,
+    },
     List {
         ordered: bool,
         start: u64,
@@ -74,9 +77,15 @@ enum Frame {
     },
     Item(Vec<Block>),
     /// `implicit`: opened for inline content outside a paragraph (tight list items).
-    Para { inlines: Vec<Inline>, implicit: bool },
+    Para {
+        inlines: Vec<Inline>,
+        implicit: bool,
+    },
     Heading(u8, Vec<Inline>),
-    Code { lang: String, text: String },
+    Code {
+        lang: String,
+        text: String,
+    },
     Table {
         head: Vec<Vec<Inline>>,
         rows: Vec<Vec<Vec<Inline>>>,
@@ -190,14 +199,18 @@ impl Builder {
                 inlines: Vec::new(),
                 implicit: false,
             }),
-            Tag::Heading { level, .. } => self.open(Frame::Heading(heading_level(level), Vec::new())),
+            Tag::Heading { level, .. } => {
+                self.open(Frame::Heading(heading_level(level), Vec::new()))
+            }
             Tag::BlockQuote(_) => self.open(Frame::Blocks {
                 blocks: Vec::new(),
                 quote: true,
             }),
             Tag::CodeBlock(kind) => {
                 let lang = match kind {
-                    CodeBlockKind::Fenced(l) => l.split_whitespace().next().unwrap_or("").to_owned(),
+                    CodeBlockKind::Fenced(l) => {
+                        l.split_whitespace().next().unwrap_or("").to_owned()
+                    }
                     CodeBlockKind::Indented => String::new(),
                 };
                 self.open(Frame::Code {
@@ -234,7 +247,9 @@ impl Builder {
             Tag::Strong => self.bold += 1,
             Tag::Strikethrough => self.strike += 1,
             Tag::Link { dest_url, .. } => self.links.push(dest_url.into_string()),
-            Tag::Image { dest_url, .. } => self.image = Some((dest_url.into_string(), String::new())),
+            Tag::Image { dest_url, .. } => {
+                self.image = Some((dest_url.into_string(), String::new()))
+            }
             Tag::MetadataBlock(_) => self.stack.push(Frame::Skip),
             Tag::Superscript | Tag::Subscript => {}
         }
@@ -242,7 +257,15 @@ impl Builder {
 
     fn end(&mut self, end: TagEnd) {
         match end {
-            TagEnd::Paragraph => self.pop_to(|f| matches!(f, Frame::Para { implicit: false, .. })),
+            TagEnd::Paragraph => self.pop_to(|f| {
+                matches!(
+                    f,
+                    Frame::Para {
+                        implicit: false,
+                        ..
+                    }
+                )
+            }),
             TagEnd::Heading(_) => self.pop_to(|f| matches!(f, Frame::Heading(..))),
             TagEnd::BlockQuote(_)
             | TagEnd::FootnoteDefinition
@@ -427,9 +450,9 @@ impl Builder {
             });
         }
         match self.stack.last_mut() {
-            Some(Frame::Para { inlines, .. } | Frame::Heading(_, inlines) | Frame::Cell(inlines)) => {
-                inlines
-            }
+            Some(
+                Frame::Para { inlines, .. } | Frame::Heading(_, inlines) | Frame::Cell(inlines),
+            ) => inlines,
             _ => unreachable!("an inline frame was just ensured"),
         }
     }

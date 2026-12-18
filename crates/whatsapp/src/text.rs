@@ -182,11 +182,8 @@ fn format_emphasis(chars: &[char], start: usize, end: usize) -> String {
             )
         {
             let m = chars[i];
-            let ok_open = m != '_'
-                || prev.is_none_or(|p| !p.is_alphanumeric());
-            if ok_open
-                && let Some(close) = find_double_close(chars, i + 2, end, m)
-            {
+            let ok_open = m != '_' || prev.is_none_or(|p| !p.is_alphanumeric());
+            if ok_open && let Some(close) = find_double_close(chars, i + 2, end, m) {
                 let wa_delim = if m == '~' { '~' } else { '*' };
                 out.push(wa_delim);
                 out.push_str(&format_emphasis(chars, i + 2, close));
@@ -251,9 +248,7 @@ fn find_single_close(chars: &[char], from: usize, end: usize, marker: char) -> O
             }
             let prev = chars[j - 1];
             let after = (j + 1 < end).then(|| chars[j + 1]);
-            if !prev.is_whitespace()
-                && prev != marker
-                && after.is_none_or(|a| !a.is_alphanumeric())
+            if !prev.is_whitespace() && prev != marker && after.is_none_or(|a| !a.is_alphanumeric())
             {
                 return Some(j);
             }
@@ -295,10 +290,7 @@ mod tests {
 
     #[test]
     fn handles_nested_bold_italic() {
-        assert_eq!(
-            markdown_to_whatsapp("***both***"),
-            "*_both_*"
-        );
+        assert_eq!(markdown_to_whatsapp("***both***"), "*_both_*");
     }
 
     #[test]

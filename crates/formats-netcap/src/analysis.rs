@@ -2,7 +2,7 @@
 //! application names, anomalies and a throughput series.
 
 use crate::capture::Frame;
-use crate::decode::{App, Decoded, L4, ACK, FIN, RST, SYN};
+use crate::decode::{App, Decoded, ACK, FIN, L4, RST, SYN};
 use crate::util::{human_bytes, iso_time};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -10,7 +10,18 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 /// Throughput categories (stack order in charts, bottom first).
-pub const CATS: [&str; 10] = ["TLS", "HTTP", "DNS", "DHCP", "Modbus", "TCP other", "UDP other", "ICMP", "ARP", "Other"];
+pub const CATS: [&str; 10] = [
+    "TLS",
+    "HTTP",
+    "DNS",
+    "DHCP",
+    "Modbus",
+    "TCP other",
+    "UDP other",
+    "ICMP",
+    "ARP",
+    "Other",
+];
 pub const NCAT: usize = CATS.len();
 
 pub fn category(d: &Decoded) -> usize {
@@ -39,7 +50,10 @@ pub struct Series {
 
 impl Default for Series {
     fn default() -> Self {
-        Series { res: 1e-4, buckets: HashMap::new() }
+        Series {
+            res: 1e-4,
+            buckets: HashMap::new(),
+        }
     }
 }
 
@@ -83,7 +97,11 @@ pub struct FlowKey {
 
 impl FlowKey {
     fn canonical(proto: u8, s: (IpAddr, u16), d: (IpAddr, u16)) -> FlowKey {
-        if s <= d { FlowKey { proto, a: s, b: d } } else { FlowKey { proto, a: d, b: s } }
+        if s <= d {
+            FlowKey { proto, a: s, b: d }
+        } else {
+            FlowKey { proto, a: d, b: s }
+        }
     }
 }
 
@@ -125,7 +143,12 @@ pub struct Flow {
 
 impl Flow {
     pub fn key_string(&self) -> String {
-        format!("{} {} > {}", proto_name(self.proto), endpoint(&self.client.0, self.client.1), endpoint(&self.server.0, self.server.1))
+        format!(
+            "{} {} > {}",
+            proto_name(self.proto),
+            endpoint(&self.client.0, self.client.1),
+            endpoint(&self.server.0, self.server.1)
+        )
     }
     pub fn duration(&self) -> f64 {
         self.last.saturating_sub(self.first).as_secs_f64()
@@ -139,7 +162,11 @@ impl Flow {
         } else if self.fin >= 2 {
             "closed"
         } else if self.syn > 0 && self.synack > 0 {
-            if self.fin > 0 { "half-closed" } else { "established" }
+            if self.fin > 0 {
+                "half-closed"
+            } else {
+                "established"
+            }
         } else if self.syn > 0 {
             "syn-only"
         } else {
@@ -150,8 +177,24 @@ impl Flow {
         self.bytes[0] + self.bytes[1]
     }
     pub const HEADERS: [&'static str; 18] = [
-        "id", "proto", "client", "server", "app", "detail", "state", "start", "duration_s", "packets", "bytes",
-        "pkts_c2s", "pkts_s2c", "bytes_c2s", "bytes_s2c", "payload_c2s", "payload_s2c", "retransmissions",
+        "id",
+        "proto",
+        "client",
+        "server",
+        "app",
+        "detail",
+        "state",
+        "start",
+        "duration_s",
+        "packets",
+        "bytes",
+        "pkts_c2s",
+        "pkts_s2c",
+        "bytes_c2s",
+        "bytes_s2c",
+        "payload_c2s",
+        "payload_s2c",
+        "retransmissions",
     ];
     pub fn row(&self, origin: Duration) -> Vec<String> {
         vec![
@@ -357,7 +400,11 @@ impl Analysis {
             let h = self.hosts.entry(t).or_default();
             h.rx_pkts += 1;
             h.rx_bytes += len;
-            let (k, ab) = if s <= t { ((s, t), true) } else { ((t, s), false) };
+            let (k, ab) = if s <= t {
+                ((s, t), true)
+            } else {
+                ((t, s), false)
+            };
             let c = self.convs.entry(k).or_default();
             c.pkts += 1;
             if ab {
@@ -374,7 +421,9 @@ impl Analysis {
 
     fn add_flow(&mut self, fr: &Frame, d: &Decoded, len: u64) {
         let Some(key) = flow_key(d) else { return };
-        let (Some(src), Some(dst)) = (d.src, d.dst) else { return };
+        let (Some(src), Some(dst)) = (d.src, d.dst) else {
+            return;
+        };
         let (sp, dp) = (d.sport().unwrap_or(0), d.dport().unwrap_or(0));
         let flags = d.tcp_flags().unwrap_or(0);
         if flags & SYN != 0 && flags & ACK == 0 {
@@ -395,7 +444,11 @@ impl Analysis {
             } else {
                 !(sp < dp && sp < 49152 && dp >= 1024) && !(sp < 1024 && dp >= 1024)
             };
-            let (client, server) = if src_is_client { ((src, sp), (dst, dp)) } else { ((dst, dp), (src, sp)) };
+            let (client, server) = if src_is_client {
+                ((src, sp), (dst, dp))
+            } else {
+                ((dst, dp), (src, sp))
+            };
             Flow {
                 id: next_id,
                 proto: key.proto,
@@ -491,7 +544,8 @@ impl Analysis {
                         }
                         let e = self.dns.entry(n.to_ascii_lowercase()).or_default();
                         if e.answers.len() < 8 {
-                            e.answers.insert(format!("{} {v}", crate::decode::rr_type(*t)));
+                            e.answers
+                                .insert(format!("{} {v}", crate::decode::rr_type(*t)));
                         }
                     }
                 }
@@ -511,7 +565,10 @@ impl Analysis {
                 if let Some(m) = &h.method {
                     *self.http_methods.entry(m.clone()).or_default() += 1;
                     if let Some(host) = &h.host {
-                        *self.http_hosts.entry(host.to_ascii_lowercase()).or_default() += 1;
+                        *self
+                            .http_hosts
+                            .entry(host.to_ascii_lowercase())
+                            .or_default() += 1;
                     }
                 }
                 if let Some(s) = h.status {
@@ -519,7 +576,10 @@ impl Analysis {
                 }
             }
             Some(App::Dhcp(x)) => {
-                let c = self.dhcp.entry(crate::decode::mac_str(&x.client_mac)).or_default();
+                let c = self
+                    .dhcp
+                    .entry(crate::decode::mac_str(&x.client_mac))
+                    .or_default();
                 if let Some(h) = &x.hostname {
                     c.hostname = Some(h.clone());
                 }
@@ -553,11 +613,16 @@ impl Analysis {
     /// Protocol hierarchy as a nested tree.
     pub fn hierarchy_json(&self) -> Value {
         fn build(h: &BTreeMap<String, (u64, u64)>, prefix: &str, total: u64) -> Vec<Value> {
-            let depth = if prefix.is_empty() { 0 } else { prefix.matches('/').count() + 1 };
+            let depth = if prefix.is_empty() {
+                0
+            } else {
+                prefix.matches('/').count() + 1
+            };
             let mut v: Vec<(u64, Value)> = h
                 .iter()
                 .filter(|(k, _)| {
-                    k.matches('/').count() == depth && (prefix.is_empty() || k.starts_with(&format!("{prefix}/")))
+                    k.matches('/').count() == depth
+                        && (prefix.is_empty() || k.starts_with(&format!("{prefix}/")))
                 })
                 .map(|(k, (p, b))| {
                     let name = k.rsplit('/').next().unwrap_or(k);
@@ -582,7 +647,11 @@ impl Analysis {
 
     pub fn top_talkers(&self, n: usize) -> Vec<Value> {
         let mut v: Vec<(&IpAddr, &HostStat)> = self.hosts.iter().collect();
-        v.sort_by(|a, b| (b.1.tx_bytes + b.1.rx_bytes).cmp(&(a.1.tx_bytes + a.1.rx_bytes)).then(a.0.cmp(b.0)));
+        v.sort_by(|a, b| {
+            (b.1.tx_bytes + b.1.rx_bytes)
+                .cmp(&(a.1.tx_bytes + a.1.rx_bytes))
+                .then(a.0.cmp(b.0))
+        });
         v.into_iter()
             .take(n)
             .map(|(ip, h)| {
@@ -593,15 +662,24 @@ impl Analysis {
 
     pub fn top_convs(&self, n: usize) -> Vec<((IpAddr, IpAddr), Conv)> {
         let mut v: Vec<(&(IpAddr, IpAddr), &Conv)> = self.convs.iter().collect();
-        v.sort_by(|a, b| (b.1.bytes_ab + b.1.bytes_ba).cmp(&(a.1.bytes_ab + a.1.bytes_ba)).then(a.0.cmp(b.0)));
-        v.into_iter().take(n).map(|(k, c)| (*k, c.clone())).collect()
+        v.sort_by(|a, b| {
+            (b.1.bytes_ab + b.1.bytes_ba)
+                .cmp(&(a.1.bytes_ab + a.1.bytes_ba))
+                .then(a.0.cmp(b.0))
+        });
+        v.into_iter()
+            .take(n)
+            .map(|(k, c)| (*k, c.clone()))
+            .collect()
     }
 
     /// Server-side ports: "tcp/443" → (flows, bytes).
     pub fn service_ports(&self) -> BTreeMap<String, (u64, u64)> {
         let mut m: BTreeMap<String, (u64, u64)> = BTreeMap::new();
         for f in self.flows.values() {
-            let e = m.entry(format!("{}/{}", proto_name(f.proto), f.server.1)).or_default();
+            let e = m
+                .entry(format!("{}/{}", proto_name(f.proto), f.server.1))
+                .or_default();
             e.0 += 1;
             e.1 += f.total_bytes();
         }
@@ -623,7 +701,11 @@ impl Analysis {
         flows.sort_by(|a, b| b.total_bytes().cmp(&a.total_bytes()).then(a.id.cmp(&b.id)));
         let top_flows: Vec<Value> = flows.iter().take(top).map(|f| f.to_json(origin)).collect();
         let mut dns: Vec<(&String, &DnsName)> = self.dns.iter().collect();
-        dns.sort_by(|a, b| (b.1.queries + b.1.responses).cmp(&(a.1.queries + a.1.responses)).then(a.0.cmp(b.0)));
+        dns.sort_by(|a, b| {
+            (b.1.queries + b.1.responses)
+                .cmp(&(a.1.queries + a.1.responses))
+                .then(a.0.cmp(b.0))
+        });
         let dns_total = dns.len();
         let dns_json: Vec<Value> = dns
             .into_iter()
@@ -647,8 +729,11 @@ impl Analysis {
             .collect();
         let mut ports: Vec<(String, (u64, u64))> = self.service_ports().into_iter().collect();
         ports.sort_by(|a, b| b.1 .1.cmp(&a.1 .1).then(a.0.cmp(&b.0)));
-        let ports: Vec<Value> =
-            ports.into_iter().take(top).map(|(p, (f, b))| json!({"service": p, "flows": f, "bytes": b})).collect();
+        let ports: Vec<Value> = ports
+            .into_iter()
+            .take(top)
+            .map(|(p, (f, b))| json!({"service": p, "flows": f, "bytes": b}))
+            .collect();
         let mut o = json!({
             "packets": self.packets,
             "bytes": self.bytes,
@@ -708,10 +793,21 @@ impl Analysis {
             m.insert("modbus".into(), json!({"function_codes": fc, "exceptions": self.modbus_exceptions, "units": self.modbus_units}));
         }
         if !self.vlans.is_empty() {
-            m.insert("vlans".into(), json!(self.vlans.iter().map(|(k, v)| (k.to_string(), *v)).collect::<BTreeMap<_, _>>()));
+            m.insert(
+                "vlans".into(),
+                json!(self
+                    .vlans
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), *v))
+                    .collect::<BTreeMap<_, _>>()),
+            );
         }
         if !self.comments.is_empty() {
-            let v: Vec<Value> = self.comments.iter().map(|(i, c)| json!({"packet": i, "comment": c})).collect();
+            let v: Vec<Value> = self
+                .comments
+                .iter()
+                .map(|(i, c)| json!({"packet": i, "comment": c}))
+                .collect();
             m.insert("packet_comments".into(), Value::Array(v));
         }
         o
@@ -740,8 +836,11 @@ impl Analysis {
             );
         }
         if !self.malformed_examples.is_empty() {
-            let v: Vec<Value> =
-                self.malformed_examples.iter().map(|(i, m)| json!({"packet": i, "error": m})).collect();
+            let v: Vec<Value> = self
+                .malformed_examples
+                .iter()
+                .map(|(i, m)| json!({"packet": i, "error": m}))
+                .collect();
             o.insert("malformed_examples".into(), Value::Array(v));
         }
         Value::Object(o)

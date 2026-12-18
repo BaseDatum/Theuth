@@ -133,9 +133,8 @@ fn legacy_v1_verify_card(card: &AgentCard, eid: &str) -> Result<(), String> {
         .map_err(|_| "bad sig len")?;
     let mut bare = card.clone();
     bare.signatures = None;
-    let payload = BASE64URL_NOPAD.encode(
-        contacts::jcs(&serde_json::to_value(&bare).map_err(|e| e.to_string())?).as_bytes(),
-    );
+    let payload = BASE64URL_NOPAD
+        .encode(contacts::jcs(&serde_json::to_value(&bare).map_err(|e| e.to_string())?).as_bytes());
     let input = format!("{}.{payload}", sig.protected);
     key.verify(input.as_bytes(), &iroh::Signature::from_bytes(&sig_bytes))
         .map_err(|_| "ed25519 verify failed".to_owned())
@@ -174,12 +173,18 @@ fn dual_signed_card_verifies_hybrid_and_legacy_v1_verifier() {
     // Check dual signatures array layout: [0] = EdDSA, [1] = ML-DSA-65.
     let sigs = card.signatures.as_ref().expect("signatures present");
     assert_eq!(sigs.len(), 2);
-    let h0: JwsProtected =
-        serde_json::from_slice(&BASE64URL_NOPAD.decode(sigs[0].protected.as_bytes()).unwrap())
-            .unwrap();
-    let h1: JwsProtected =
-        serde_json::from_slice(&BASE64URL_NOPAD.decode(sigs[1].protected.as_bytes()).unwrap())
-            .unwrap();
+    let h0: JwsProtected = serde_json::from_slice(
+        &BASE64URL_NOPAD
+            .decode(sigs[0].protected.as_bytes())
+            .unwrap(),
+    )
+    .unwrap();
+    let h1: JwsProtected = serde_json::from_slice(
+        &BASE64URL_NOPAD
+            .decode(sigs[1].protected.as_bytes())
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         h0,
         JwsProtected {
@@ -279,9 +284,8 @@ fn dual_signed_card_tamper_either_fails_and_malformed_rejected() {
     // Re-sign [0] & [1] without EXT_PQ_IDENTITY so EdDSA passes first.
     let mut re = sig_only.clone();
     re.signatures = None;
-    let payload = BASE64URL_NOPAD.encode(
-        contacts::jcs(&serde_json::to_value(&re).unwrap()).as_bytes(),
-    );
+    let payload =
+        BASE64URL_NOPAD.encode(contacts::jcs(&serde_json::to_value(&re).unwrap()).as_bytes());
     let p0 = card.signatures.as_ref().unwrap()[0].protected.clone();
     let p1 = card.signatures.as_ref().unwrap()[1].protected.clone();
     re.signatures = Some(vec![
@@ -457,7 +461,11 @@ fn roster_copy_hybrid_verify_and_old_deserializer_compat() {
     let mut wrong_input = DOMAIN.as_bytes().to_vec();
     wrong_input.extend_from_slice(contacts::jcs(&v).as_bytes());
     wrong_domain.sig_pq = Some(BASE64URL_NOPAD.encode(&n1.sign_pq(&wrong_input)));
-    assert!(wrong_domain.verify_with_pq(Some(&n1.pq_pk()), None).is_err());
+    assert!(
+        wrong_domain
+            .verify_with_pq(Some(&n1.pq_pk()), None)
+            .is_err()
+    );
 
     // 6. Anti-downgrade & anti-key-swap for pinned roster signer.
     let ed_only = n1.sign_roster_ed_only("chain-1", 1, &members);
@@ -526,7 +534,9 @@ fn roster_copy_hybrid_verify_and_old_deserializer_compat() {
         alg_pq: None,
         sig_pq: None,
     };
-    reconstructed.verify().expect("legacy Ed25519 copy verifies");
+    reconstructed
+        .verify()
+        .expect("legacy Ed25519 copy verifies");
 
     let mut carried = Carried {
         chains: vec![rosters::carried(
@@ -817,7 +827,9 @@ fn large_mesh_contact_pinned_to_rank_six_signer_verifies_without_pq_downgrade() 
     let unpinned_chain = rosters::carried("mesh-chain", &all_copies, &BTreeSet::new(), &added);
     for v in &unpinned_chain.versions {
         assert!(
-            !v.sigs.iter().any(|s| s.signer == rank6.eid() && s.sig_pq.is_none()),
+            !v.sigs
+                .iter()
+                .any(|s| s.signer == rank6.eid() && s.sig_pq.is_none()),
             "rank-6 signer must never be emitted downgraded"
         );
     }
@@ -857,6 +869,10 @@ fn pq_pins_load_backs_up_corrupt_file_instead_of_silently_overwriting() {
                 .starts_with("contact_pq_keys.json.corrupt-")
         })
         .collect();
-    assert_eq!(backups.len(), 1, "expected exactly one .corrupt-<ts> backup");
+    assert_eq!(
+        backups.len(),
+        1,
+        "expected exactly one .corrupt-<ts> backup"
+    );
     assert_eq!(std::fs::read(backups[0].path()).unwrap(), corrupt_bytes);
 }

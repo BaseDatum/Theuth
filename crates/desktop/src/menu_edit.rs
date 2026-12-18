@@ -350,12 +350,18 @@ mod tests {
             |()| false,
             || {
                 // The real `emit_to` -> `eval_script` locks `window_id`; inside the closure it never returns.
-                assert!(window_id.try_lock().is_ok(), "emit ran while with_webview held the lock");
+                assert!(
+                    window_id.try_lock().is_ok(),
+                    "emit ran while with_webview held the lock"
+                );
                 log.lock().unwrap().push("emit");
             },
         );
         assert_eq!(res, Ok(()));
-        assert_eq!(*log.lock().unwrap(), ["with_view", "with_view done", "emit"]);
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["with_view", "with_view done", "emit"]
+        );
     }
 
     #[test]

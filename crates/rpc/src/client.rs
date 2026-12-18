@@ -15,8 +15,8 @@ use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 use std::sync::Arc;
 
-use rpc_core::ModuleFactory;
 use crate::engine::Running;
+use rpc_core::ModuleFactory;
 
 /// The in-process client: the owner console's peer on every call.
 pub struct Local(Methods);
@@ -25,7 +25,9 @@ impl Local {
     /// The full API over `rt`'s actors, every call as the owner console.
     pub fn new(rt: Runtime, module: ModuleFactory) -> Self {
         let mut methods: Methods = module(rpc_core::Server::new(rt)).into();
-        methods.extensions_mut().insert(rpc_core::RpcPeer::internal());
+        methods
+            .extensions_mut()
+            .insert(rpc_core::RpcPeer::internal());
         Self(methods)
     }
 }
@@ -202,16 +204,18 @@ pub async fn connect(running: &Running) -> anyhow::Result<WsClient> {
         .await?;
     // Take the cache out while awaiting the peer: unrelated endpoints never
     // wait behind a network operation, and no old support escapes this barrier.
-    static CACHE: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<String, rpc_core::DiscoveryCache>>> = std::sync::LazyLock::new(Default::default);
+    static CACHE: std::sync::LazyLock<
+        parking_lot::Mutex<std::collections::HashMap<String, rpc_core::DiscoveryCache>>,
+    > = std::sync::LazyLock::new(Default::default);
     let caches = &*CACHE;
     let mut cache = caches.lock().remove(listen).unwrap_or_default();
-    let negotiated = cache.negotiate(&client, listen, rpc_core::DiscoveryView::Owner).await;
+    let negotiated = cache
+        .negotiate(&client, listen, rpc_core::DiscoveryView::Owner)
+        .await;
     caches.lock().insert(listen.to_owned(), cache);
     negotiated?;
     Ok(client)
 }
-
-
 
 #[cfg(test)]
 mod discovery_tests {
@@ -237,15 +241,52 @@ mod discovery_tests {
     #[tokio::test]
     async fn reconnect_fetches_fresh_summary_and_failover_invalidates_old_contract() {
         let mut cache = DiscoveryCache::default();
-        let first = cache.negotiate(&composed(&["rpc"], "old"), "engine", DiscoveryView::Owner).await.unwrap().unwrap();
-        let reconnect = cache.negotiate(&composed(&["rpc"], "rebuilt"), "engine", DiscoveryView::Owner).await.unwrap().unwrap();
-        assert_eq!(first.capabilities.schema_hash, reconnect.capabilities.schema_hash);
+        let first = cache
+            .negotiate(&composed(&["rpc"], "old"), "engine", DiscoveryView::Owner)
+            .await
+            .unwrap()
+            .unwrap();
+        let reconnect = cache
+            .negotiate(
+                &composed(&["rpc"], "rebuilt"),
+                "engine",
+                DiscoveryView::Owner,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            first.capabilities.schema_hash,
+            reconnect.capabilities.schema_hash
+        );
         assert_eq!(reconnect.capabilities.server_version, "rebuilt");
-        let failover = cache.negotiate(&composed(&["rpc", "new-plugin"], "failover"), "engine", DiscoveryView::Owner).await.unwrap().unwrap();
-        assert_ne!(first.capabilities.schema_hash, failover.capabilities.schema_hash);
+        let failover = cache
+            .negotiate(
+                &composed(&["rpc", "new-plugin"], "failover"),
+                "engine",
+                DiscoveryView::Owner,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(
+            first.capabilities.schema_hash,
+            failover.capabilities.schema_hash
+        );
         let document: serde_json::Value = serde_json::from_str(failover.document.0.get()).unwrap();
-        assert_eq!(document["x-theuth"]["plugins"], serde_json::json!(["new-plugin", "rpc"]));
-        let guest = cache.negotiate(&composed(&["rpc"], "guest-view"), "other-engine", DiscoveryView::Guest).await.unwrap().unwrap();
+        assert_eq!(
+            document["x-theuth"]["plugins"],
+            serde_json::json!(["new-plugin", "rpc"])
+        );
+        let guest = cache
+            .negotiate(
+                &composed(&["rpc"], "guest-view"),
+                "other-engine",
+                DiscoveryView::Guest,
+            )
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(guest.capabilities.server_version, "guest-view");
     }
 
@@ -256,9 +297,28 @@ mod discovery_tests {
         }
         let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
         let mut cache = DiscoveryCache::default();
-        cache.negotiate(&composed(&["rpc"], "build"), "engine", DiscoveryView::Owner).await.unwrap().unwrap();
-        assert!(cache.negotiate(&Local::new(rt.clone(), module), "engine", DiscoveryView::Owner).await.is_err());
-        assert!(cache.negotiate(&Local::new(rt, legacy), "engine", DiscoveryView::Owner).await.unwrap().is_none());
+        cache
+            .negotiate(&composed(&["rpc"], "build"), "engine", DiscoveryView::Owner)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            cache
+                .negotiate(
+                    &Local::new(rt.clone(), module),
+                    "engine",
+                    DiscoveryView::Owner
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            cache
+                .negotiate(&Local::new(rt, legacy), "engine", DiscoveryView::Owner)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]

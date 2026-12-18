@@ -69,12 +69,18 @@ pub struct Graph {
 
 impl Graph {
     pub fn new(diagram_type: &str, directed: bool) -> Self {
-        Graph { diagram_type: diagram_type.into(), directed, ..Default::default() }
+        Graph {
+            diagram_type: diagram_type.into(),
+            directed,
+            ..Default::default()
+        }
     }
 
-
     /// Adds a node unless one with this id exists; returns its index.
-    #[cfg_attr(not(any(feature = "mermaid", feature = "plantuml", feature = "d2")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "mermaid", feature = "plantuml", feature = "d2")),
+        allow(dead_code)
+    )]
     pub fn ensure_node(&mut self, id: &str, label: Option<&str>, kind: &str) -> usize {
         if let Some(i) = self.nodes.iter().position(|n| n.id == id) {
             if let Some(l) = label
@@ -120,7 +126,10 @@ impl Graph {
         let mut out = String::new();
         let kw = if self.directed { "digraph" } else { "graph" };
         let arrow = if self.directed { "->" } else { "--" };
-        out.push_str(&format!("{kw} {} {{\n", dot_id(self.title.as_deref().unwrap_or("G"))));
+        out.push_str(&format!(
+            "{kw} {} {{\n",
+            dot_id(self.title.as_deref().unwrap_or("G"))
+        ));
         for (k, v) in &self.attrs {
             if DOT_GRAPH_ATTRS.contains(&k.as_str()) {
                 out.push_str(&format!("  {}={};\n", dot_id(k), dot_id(v)));
@@ -142,7 +151,10 @@ impl Graph {
             let pad = "  ".repeat(depth);
             for n in g.nodes.iter().filter(|n| n.cluster.as_deref() == cluster) {
                 // Record shapes keep their raw `{a|b}` label; the display label flattens it.
-                let record = matches!(n.attrs.get("shape").map(String::as_str), Some("record" | "Mrecord"));
+                let record = matches!(
+                    n.attrs.get("shape").map(String::as_str),
+                    Some("record" | "Mrecord")
+                );
                 let label = match n.attrs.get("label") {
                     Some(raw) if record => raw.clone(),
                     _ => n.label.clone(),
@@ -153,11 +165,18 @@ impl Graph {
                         attrs.push((k.clone(), v.clone()));
                     }
                 }
-                out.push_str(&format!("{pad}{} [{}];\n", dot_id(&n.id), dot_attrs(&attrs)));
+                out.push_str(&format!(
+                    "{pad}{} [{}];\n",
+                    dot_id(&n.id),
+                    dot_attrs(&attrs)
+                ));
                 order.push(n.id.clone());
             }
             for c in children.get(&cluster).into_iter().flatten() {
-                out.push_str(&format!("{pad}subgraph {} {{\n", dot_id(&cluster_name(&c.id))));
+                out.push_str(&format!(
+                    "{pad}subgraph {} {{\n",
+                    dot_id(&cluster_name(&c.id))
+                ));
                 out.push_str(&format!("{pad}  label={};\n", dot_id(&c.label)));
                 emit(g, Some(c.id.as_str()), children, depth + 1, out, order);
                 out.push_str(&format!("{pad}}}\n"));
@@ -169,7 +188,11 @@ impl Graph {
             if let Some(c) = &n.cluster
                 && !self.clusters.iter().any(|k| &k.id == c)
             {
-                out.push_str(&format!("  {} [label={}];\n", dot_id(&n.id), dot_id(&n.label)));
+                out.push_str(&format!(
+                    "  {} [label={}];\n",
+                    dot_id(&n.id),
+                    dot_id(&n.label)
+                ));
                 order.push(n.id.clone());
             }
         }
@@ -181,7 +204,12 @@ impl Graph {
                 if let Some(n) = self.nodes.iter().find(|n| n.cluster.as_deref() == Some(c)) {
                     return Some(n.id.as_str());
                 }
-                stack.extend(self.clusters.iter().filter(|k| k.parent.as_deref() == Some(c)).map(|k| k.id.as_str()));
+                stack.extend(
+                    self.clusters
+                        .iter()
+                        .filter(|k| k.parent.as_deref() == Some(c))
+                        .map(|k| k.id.as_str()),
+                );
             }
             None
         };
@@ -212,8 +240,16 @@ impl Graph {
                     compound = true;
                 }
             }
-            let tail = if attrs.is_empty() { String::new() } else { format!(" [{}]", dot_attrs(&attrs)) };
-            out.push_str(&format!("  {} {arrow} {}{tail};\n", dot_id(ends[0]), dot_id(ends[1])));
+            let tail = if attrs.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", dot_attrs(&attrs))
+            };
+            out.push_str(&format!(
+                "  {} {arrow} {}{tail};\n",
+                dot_id(ends[0]),
+                dot_id(ends[1])
+            ));
         }
         if compound {
             out.push_str("  compound=true;\n");
@@ -225,13 +261,34 @@ impl Graph {
 
 /// The DOT subgraph name of a cluster: DOT's own `cluster…` ids stay as they are.
 fn cluster_name(id: &str) -> String {
-    if id.starts_with("cluster") { id.to_string() } else { format!("cluster_{id}") }
+    if id.starts_with("cluster") {
+        id.to_string()
+    } else {
+        format!("cluster_{id}")
+    }
 }
 
 const DOT_GRAPH_ATTRS: &[&str] = &["rankdir", "bgcolor", "label", "fontname", "splines"];
-const DOT_NODE_ATTRS: &[&str] =
-    &["shape", "color", "fillcolor", "style", "fontcolor", "fontname", "fontsize", "width", "height"];
-const DOT_EDGE_ATTRS: &[&str] = &["color", "style", "fontcolor", "arrowhead", "arrowtail", "dir", "penwidth"];
+const DOT_NODE_ATTRS: &[&str] = &[
+    "shape",
+    "color",
+    "fillcolor",
+    "style",
+    "fontcolor",
+    "fontname",
+    "fontsize",
+    "width",
+    "height",
+];
+const DOT_EDGE_ATTRS: &[&str] = &[
+    "color",
+    "style",
+    "fontcolor",
+    "arrowhead",
+    "arrowtail",
+    "dir",
+    "penwidth",
+];
 
 pub fn dot_id(s: &str) -> String {
     let plain = !s.is_empty()
@@ -257,7 +314,11 @@ pub fn dot_id(s: &str) -> String {
 }
 
 fn dot_attrs(attrs: &[(String, String)]) -> String {
-    attrs.iter().map(|(k, v)| format!("{}={}", dot_id(k), dot_id(v))).collect::<Vec<_>>().join(", ")
+    attrs
+        .iter()
+        .map(|(k, v)| format!("{}={}", dot_id(k), dot_id(v)))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Structural diff of two graphs: nodes by id, edges by (from, to, occurrence), clusters by id.
@@ -288,7 +349,10 @@ pub fn diff(a: &Graph, b: &Graph) -> Value {
                 changes.insert("kind".into(), json!({"before": n.kind, "after": m.kind}));
             }
             if n.cluster != m.cluster {
-                changes.insert("cluster".into(), json!({"before": n.cluster, "after": m.cluster}));
+                changes.insert(
+                    "cluster".into(),
+                    json!({"before": n.cluster, "after": m.cluster}),
+                );
             }
             for (k, before, after) in map_changes(&n.attrs, &m.attrs) {
                 changes.insert(k, json!({"before": before, "after": after}));
@@ -317,10 +381,16 @@ pub fn diff(a: &Graph, b: &Graph) -> Value {
     let ae_map: HashMap<_, _> = ae.iter().map(|(k, e)| (k.clone(), *e)).collect();
     let be_map: HashMap<_, _> = be.iter().map(|(k, e)| (k.clone(), *e)).collect();
     let edge_json = |e: &Edge| json!({"from": e.from, "to": e.to, "label": e.label});
-    let added_edges: Vec<Value> =
-        be.iter().filter(|(k, _)| !ae_map.contains_key(k)).map(|(_, e)| edge_json(e)).collect();
-    let removed_edges: Vec<Value> =
-        ae.iter().filter(|(k, _)| !be_map.contains_key(k)).map(|(_, e)| edge_json(e)).collect();
+    let added_edges: Vec<Value> = be
+        .iter()
+        .filter(|(k, _)| !ae_map.contains_key(k))
+        .map(|(_, e)| edge_json(e))
+        .collect();
+    let removed_edges: Vec<Value> = ae
+        .iter()
+        .filter(|(k, _)| !be_map.contains_key(k))
+        .map(|(_, e)| edge_json(e))
+        .collect();
     let mut relabelled_edges = Vec::new();
     let mut changed_edges = Vec::new();
     for (k, e) in &ae {
@@ -341,10 +411,18 @@ pub fn diff(a: &Graph, b: &Graph) -> Value {
 
     let ac: HashMap<&str, &Cluster> = a.clusters.iter().map(|c| (c.id.as_str(), c)).collect();
     let bc: HashMap<&str, &Cluster> = b.clusters.iter().map(|c| (c.id.as_str(), c)).collect();
-    let added_clusters: Vec<&str> =
-        b.clusters.iter().filter(|c| !ac.contains_key(c.id.as_str())).map(|c| c.id.as_str()).collect();
-    let removed_clusters: Vec<&str> =
-        a.clusters.iter().filter(|c| !bc.contains_key(c.id.as_str())).map(|c| c.id.as_str()).collect();
+    let added_clusters: Vec<&str> = b
+        .clusters
+        .iter()
+        .filter(|c| !ac.contains_key(c.id.as_str()))
+        .map(|c| c.id.as_str())
+        .collect();
+    let removed_clusters: Vec<&str> = a
+        .clusters
+        .iter()
+        .filter(|c| !bc.contains_key(c.id.as_str()))
+        .map(|c| c.id.as_str())
+        .collect();
     let relabelled_clusters: Vec<Value> = a
         .clusters
         .iter()
@@ -427,7 +505,11 @@ mod tests {
     #[test]
     fn to_dot_quotes_ids_and_nests_clusters() {
         let mut g = Graph::new("flowchart", true);
-        g.clusters.push(Cluster { id: "c1".into(), label: "Group 1".into(), ..Default::default() });
+        g.clusters.push(Cluster {
+            id: "c1".into(),
+            label: "Group 1".into(),
+            ..Default::default()
+        });
         let i = g.ensure_node("a b", Some("A \"B\""), "node");
         g.nodes[i].cluster = Some("c1".into());
         g.ensure_node("c", None, "node");

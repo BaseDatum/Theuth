@@ -80,10 +80,20 @@ struct Caps {
 
 impl Caps {
     fn summary() -> Self {
-        Self { items: 100, text: 2048, bin: 32, cut: false }
+        Self {
+            items: 100,
+            text: 2048,
+            bin: 32,
+            cut: false,
+        }
     }
     fn full() -> Self {
-        Self { items: usize::MAX, text: usize::MAX, bin: 1 << 20, cut: false }
+        Self {
+            items: usize::MAX,
+            text: usize::MAX,
+            bin: 1 << 20,
+            cut: false,
+        }
     }
     fn text(&mut self, s: &str) -> Value {
         if s.len() > self.text {
@@ -111,7 +121,12 @@ impl Caps {
         }
     }
     /// An array of `n` items built by `each`, capped at `items`.
-    fn array<T>(&mut self, items: impl Iterator<Item = T>, n: usize, mut each: impl FnMut(&mut Self, T) -> Value) -> Value {
+    fn array<T>(
+        &mut self,
+        items: impl Iterator<Item = T>,
+        n: usize,
+        mut each: impl FnMut(&mut Self, T) -> Value,
+    ) -> Value {
         let mut out: Vec<Value> = Vec::with_capacity(n.min(self.items));
         for v in items.take(self.items) {
             out.push(each(self, v));
@@ -122,7 +137,12 @@ impl Caps {
         }
         Value::Array(out)
     }
-    fn object<T>(&mut self, items: impl Iterator<Item = (String, T)>, n: usize, mut each: impl FnMut(&mut Self, T) -> Value) -> Value {
+    fn object<T>(
+        &mut self,
+        items: impl Iterator<Item = (String, T)>,
+        n: usize,
+        mut each: impl FnMut(&mut Self, T) -> Value,
+    ) -> Value {
         let mut out = Map::new();
         for (k, v) in items.take(self.items) {
             let v = each(self, v);
@@ -130,7 +150,10 @@ impl Caps {
         }
         if n > out.len() {
             self.cut = true;
-            out.insert("…".into(), Value::String(format!("+{} more keys", n - out.len())));
+            out.insert(
+                "…".into(),
+                Value::String(format!("+{} more keys", n - out.len())),
+            );
         }
         Value::Object(out)
     }
@@ -141,7 +164,11 @@ fn msgpack_json(c: &mut Caps, v: &rmpv::Value) -> Value {
     match v {
         V::Nil => Value::Null,
         V::Boolean(b) => json!(b),
-        V::Integer(i) => i.as_i64().map(|x| json!(x)).or_else(|| i.as_u64().map(|x| json!(x))).unwrap_or(Value::Null),
+        V::Integer(i) => i
+            .as_i64()
+            .map(|x| json!(x))
+            .or_else(|| i.as_u64().map(|x| json!(x)))
+            .unwrap_or(Value::Null),
         V::F32(f) => c.f64(f64::from(*f)),
         V::F64(f) => c.f64(*f),
         V::String(s) => match s.as_str() {
@@ -150,7 +177,11 @@ fn msgpack_json(c: &mut Caps, v: &rmpv::Value) -> Value {
         },
         V::Binary(b) => c.bytes(b),
         V::Array(a) => c.array(a.iter(), a.len(), msgpack_json),
-        V::Map(m) => c.object(m.iter().map(|(k, v)| (key_text(k), v)), m.len(), msgpack_json),
+        V::Map(m) => c.object(
+            m.iter().map(|(k, v)| (key_text(k), v)),
+            m.len(),
+            msgpack_json,
+        ),
         V::Ext(t, b) => {
             let bytes = c.bytes(b);
             json!({"$ext": t, "data": bytes})
@@ -180,7 +211,12 @@ fn cbor_json(c: &mut Caps, v: &ciborium::Value) -> Value {
         }
         V::Array(a) => c.array(a.iter(), a.len(), cbor_json),
         V::Map(m) => c.object(
-            m.iter().map(|(k, v)| (k.as_text().map_or_else(|| format!("{k:?}"), str::to_string), v)),
+            m.iter().map(|(k, v)| {
+                (
+                    k.as_text().map_or_else(|| format!("{k:?}"), str::to_string),
+                    v,
+                )
+            }),
             m.len(),
             cbor_json,
         ),
@@ -202,13 +238,17 @@ fn bson_json(c: &mut Caps, v: bson::RawBsonRef<'_>, depth: usize) -> Value {
         B::Int32(i) => json!(i),
         B::Int64(i) => json!(i),
         B::ObjectId(o) => json!({"$oid": o.to_hex()}),
-        B::DateTime(d) => json!({"$date": d.try_to_rfc3339_string().unwrap_or_else(|_| format!("{d:?}"))}),
+        B::DateTime(d) => {
+            json!({"$date": d.try_to_rfc3339_string().unwrap_or_else(|_| format!("{d:?}"))})
+        }
         B::Binary(b) => {
             let bytes = c.bytes(b.bytes);
             json!({"$binary": bytes, "subtype": format!("{:?}", b.subtype)})
         }
         B::Timestamp(t) => json!({"$timestamp": {"t": t.time, "i": t.increment}}),
-        B::RegularExpression(r) => json!({"$regex": r.pattern.as_str(), "$options": r.options.as_str()}),
+        B::RegularExpression(r) => {
+            json!({"$regex": r.pattern.as_str(), "$options": r.options.as_str()})
+        }
         B::Decimal128(d) => json!({"$numberDecimal": d.to_string()}),
         B::Document(d) => {
             let items: Vec<_> = d.into_iter().collect();
@@ -255,11 +295,16 @@ fn avro_json(c: &mut Caps, v: &apache_avro::types::Value) -> Value {
         V::Map(m) => {
             let mut keys: Vec<_> = m.iter().collect();
             keys.sort_by(|a, b| a.0.cmp(b.0));
-            c.object(keys.into_iter().map(|(k, v)| (k.clone(), v)), m.len(), avro_json)
+            c.object(
+                keys.into_iter().map(|(k, v)| (k.clone(), v)),
+                m.len(),
+                avro_json,
+            )
         }
         V::Record(r) => c.object(r.iter().map(|(k, v)| (k.clone(), v)), r.len(), avro_json),
         V::Uuid(u) => json!(u.to_string()),
-        other => serde_json::Value::try_from(other.clone()).unwrap_or_else(|_| Value::String(format!("{other:?}"))),
+        other => serde_json::Value::try_from(other.clone())
+            .unwrap_or_else(|_| Value::String(format!("{other:?}"))),
     }
 }
 
@@ -273,8 +318,21 @@ struct Decoded {
 }
 
 /// Decode `data`, keeping values `skip..skip+keep` (all are counted).
-fn decode(ctx: &Ctx, codec: Codec, data: &[u8], caps: &mut Caps, skip: usize, keep: usize) -> Result<Decoded, FmtError> {
-    let mut d = Decoded { values: Vec::new(), total: 0, cut: false, error: None, facts: json!({}) };
+fn decode(
+    ctx: &Ctx,
+    codec: Codec,
+    data: &[u8],
+    caps: &mut Caps,
+    skip: usize,
+    keep: usize,
+) -> Result<Decoded, FmtError> {
+    let mut d = Decoded {
+        values: Vec::new(),
+        total: 0,
+        cut: false,
+        error: None,
+        facts: json!({}),
+    };
     let push = |d: &mut Decoded, f: &mut dyn FnMut() -> Value| {
         if d.total >= skip && d.values.len() < keep {
             d.values.push(f());
@@ -288,16 +346,28 @@ fn decode(ctx: &Ctx, codec: Codec, data: &[u8], caps: &mut Caps, skip: usize, ke
             let mut pos = 0usize;
             while pos < data.len() {
                 ctx.check_deadline()?;
-                let Some(len) = data.get(pos..pos + 4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])) else {
-                    d.error = Some(format!("{} trailing bytes at offset {pos}", data.len() - pos));
+                let Some(len) = data
+                    .get(pos..pos + 4)
+                    .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                else {
+                    d.error = Some(format!(
+                        "{} trailing bytes at offset {pos}",
+                        data.len() - pos
+                    ));
                     break;
                 };
                 let len = usize::try_from(len).unwrap_or(0);
-                let Some(doc) = (len >= 5).then(|| data.get(pos..pos + len)).flatten().and_then(|b| bson::RawDocument::from_bytes(b).ok()) else {
+                let Some(doc) = (len >= 5)
+                    .then(|| data.get(pos..pos + len))
+                    .flatten()
+                    .and_then(|b| bson::RawDocument::from_bytes(b).ok())
+                else {
                     d.error = Some(format!("bad BSON document at offset {pos}"));
                     break;
                 };
-                push(&mut d, &mut || bson_json(caps, bson::RawBsonRef::Document(doc), 0));
+                push(&mut d, &mut || {
+                    bson_json(caps, bson::RawBsonRef::Document(doc), 0)
+                });
                 pos += len;
             }
         }
@@ -319,7 +389,9 @@ fn decode(ctx: &Ctx, codec: Codec, data: &[u8], caps: &mut Caps, skip: usize, ke
             // RFC 8742 sequences may carry the self-described CBOR tag only once, up front.
             while !rd.is_empty() {
                 ctx.check_deadline()?;
-                match ciborium::de::from_reader_with_recursion_limit::<ciborium::Value, _>(&mut rd, MAX_DEPTH) {
+                match ciborium::de::from_reader_with_recursion_limit::<ciborium::Value, _>(
+                    &mut rd, MAX_DEPTH,
+                ) {
                     Ok(v) => {
                         let v = match v {
                             ciborium::Value::Tag(55799, inner) => *inner,
@@ -335,12 +407,18 @@ fn decode(ctx: &Ctx, codec: Codec, data: &[u8], caps: &mut Caps, skip: usize, ke
             }
         }
         Codec::Avro => {
-            let reader = apache_avro::Reader::new(data).map_err(|e| FmtError::Parse(format!("avro: {e}")))?;
+            let reader = apache_avro::Reader::new(data)
+                .map_err(|e| FmtError::Parse(format!("avro: {e}")))?;
             let schema = reader.writer_schema().canonical_form();
             let meta: Map<String, Value> = reader
                 .user_metadata()
                 .iter()
-                .map(|(k, v)| (k.clone(), Value::String(clip(&String::from_utf8_lossy(v), 512))))
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        Value::String(clip(&String::from_utf8_lossy(v), 512)),
+                    )
+                })
                 .collect();
             d.facts = json!({
                 "schema": serde_json::from_str::<Value>(&schema).unwrap_or(Value::String(schema)),
@@ -416,7 +494,13 @@ impl Format for Serial {
 
     fn sniff(&self, _path: &Path, head: &[u8]) -> u8 {
         match self.0 {
-            Codec::Avro => if head.starts_with(b"Obj\x01") { 98 } else { 0 },
+            Codec::Avro => {
+                if head.starts_with(b"Obj\x01") {
+                    98
+                } else {
+                    0
+                }
+            }
             Codec::Bson => sniff_bson(head),
             Codec::Cbor => match head {
                 [0xd9, 0xd9, 0xf7, ..] => 95,
@@ -427,7 +511,8 @@ impl Format for Serial {
             Codec::MsgPack => match head {
                 // A map with a string first key, or an array.
                 [0x81..=0x8f, 0xa0..=0xbf | 0xd9, ..] => 20,
-                [0xde, _, _, 0xa0..=0xbf | 0xd9, ..] | [0xdf, _, _, _, _, 0xa0..=0xbf | 0xd9, ..] => 20,
+                [0xde, _, _, 0xa0..=0xbf | 0xd9, ..]
+                | [0xdf, _, _, _, _, 0xa0..=0xbf | 0xd9, ..] => 20,
                 [0x91..=0x9f | 0xdc | 0xdd, ..] => 10,
                 _ => 0,
             },
@@ -445,7 +530,9 @@ impl Format for Serial {
                 "pointer": {"type": "string", "description": "JSON Pointer applied to each value, e.g. /user/name or /items/0."},
                 "full": {"type": "boolean", "description": "Lift the per-value caps (strings 2 KiB, 100 items per container, 32-byte binary heads). Default false."}
             }}),
-            Op::Convert => json!({"type": "object", "properties": {}, "description": "json: one array of every value; jsonl: one value per line. Binary is hex (heads past 1 MiB)."}),
+            Op::Convert => {
+                json!({"type": "object", "properties": {}, "description": "json: one array of every value; jsonl: one value per line. Binary is hex (heads past 1 MiB)."})
+            }
             _ => json!({"type": "object"}),
         }
     }
@@ -478,18 +565,33 @@ impl Format for Serial {
         if let Some(e) = d.error {
             summary["decode_error"] = json!(e);
         }
-        Ok(OpResult { summary, outputs: Vec::new(), truncated: cut || caps.cut })
+        Ok(OpResult {
+            summary,
+            outputs: Vec::new(),
+            truncated: cut || caps.cut,
+        })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let data = read_capped(path, MAX_FILE)?;
         let index = arg_usize(args, "index", 0, usize::MAX);
         let limit = arg_usize(args, "limit", 20, ctx.max_rows);
-        let mut caps = if args.get("full").and_then(Value::as_bool) == Some(true) { Caps::full() } else { Caps::summary() };
+        let mut caps = if args.get("full").and_then(Value::as_bool) == Some(true) {
+            Caps::full()
+        } else {
+            Caps::summary()
+        };
         let d = decode(ctx, self.0, &data, &mut caps, index, limit)?;
-        let pointer = args.get("pointer").and_then(Value::as_str).filter(|p| !p.is_empty());
+        let pointer = args
+            .get("pointer")
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty());
         let values: Vec<Value> = match pointer {
-            Some(p) => d.values.iter().map(|v| v.pointer(p).cloned().unwrap_or(Value::Null)).collect(),
+            Some(p) => d
+                .values
+                .iter()
+                .map(|v| v.pointer(p).cloned().unwrap_or(Value::Null))
+                .collect(),
             None => d.values,
         };
         let (shown, cut) = fit(ctx, values);
@@ -497,10 +599,20 @@ impl Format for Serial {
         if let Some(e) = d.error {
             summary["decode_error"] = json!(e);
         }
-        Ok(OpResult { summary, outputs: Vec::new(), truncated: cut || d.cut })
+        Ok(OpResult {
+            summary,
+            outputs: Vec::new(),
+            truncated: cut || d.cut,
+        })
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, _args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        _args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let data = read_capped(path, MAX_FILE)?;
         let mut caps = Caps::full();
         let d = decode(ctx, self.0, &data, &mut caps, 0, usize::MAX)?;
@@ -517,13 +629,22 @@ impl Format for Serial {
                 }
                 std::fs::write(&out, buf)?;
             }
-            other => return Err(FmtError::Unsupported(format!("{} convert to {other}", self.0.as_id()))),
+            other => {
+                return Err(FmtError::Unsupported(format!(
+                    "{} convert to {other}",
+                    self.0.as_id()
+                )));
+            }
         }
         let mut summary = json!({"values": d.total, "path": out});
         if let Some(e) = d.error {
             summary["decode_error"] = json!(e);
         }
-        Ok(OpResult { summary, outputs: vec![Output::file(out)], truncated: caps.cut })
+        Ok(OpResult {
+            summary,
+            outputs: vec![Output::file(out)],
+            truncated: caps.cut,
+        })
     }
 }
 
@@ -541,7 +662,10 @@ impl Codec {
 /// A plausible first BSON document: length ≥ 5, a known element type, and a NUL-terminated first key (or an
 /// empty document).
 fn sniff_bson(head: &[u8]) -> u8 {
-    let Some(len) = head.get(..4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])) else {
+    let Some(len) = head
+        .get(..4)
+        .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    else {
         return 0;
     };
     if !(5..=16 * 1024 * 1024).contains(&len) {
@@ -551,9 +675,12 @@ fn sniff_bson(head: &[u8]) -> u8 {
     if len == 5 {
         return if head.get(4) == Some(&0) { 50 } else { 0 };
     }
-    let known = head.get(4).is_some_and(|t| matches!(t, 0x01..=0x13 | 0x7f | 0xff));
+    let known = head
+        .get(4)
+        .is_some_and(|t| matches!(t, 0x01..=0x13 | 0x7f | 0xff));
     let key_end = head.iter().skip(5).take(len.min(256)).position(|&b| b == 0);
-    let key_ok = key_end.is_some_and(|n| n > 0 && head[5..5 + n].iter().all(|b| b.is_ascii_graphic()));
+    let key_ok =
+        key_end.is_some_and(|n| n > 0 && head[5..5 + n].iter().all(|b| b.is_ascii_graphic()));
     let tail_ok = head.get(len - 1).is_none_or(|&b| b == 0);
     if known && key_ok && tail_ok { 60 } else { 0 }
 }
@@ -585,7 +712,7 @@ mod tests {
         let mut bytes = Vec::new();
         for i in 0..3 {
             let doc = bson::doc! {"_id": bson::oid::ObjectId::from_bytes([i; 12]), "n": i32::from(i), "tags": ["a", "b"],
-                                   "when": bson::DateTime::from_millis(0), "blob": bson::Binary{subtype: bson::spec::BinarySubtype::Generic, bytes: vec![1, 2, 3]}};
+            "when": bson::DateTime::from_millis(0), "blob": bson::Binary{subtype: bson::spec::BinarySubtype::Generic, bytes: vec![1, 2, 3]}};
             bytes.extend(doc.to_vec().unwrap());
         }
         // Extension-less: the content sniff alone finds it.
@@ -599,7 +726,9 @@ mod tests {
         assert_eq!(first["_id"]["$oid"], "000000000000000000000000");
         assert_eq!(first["when"]["$date"], "1970-01-01T00:00:00Z");
         assert_eq!(first["blob"]["$binary"]["hex"], "010203");
-        let q = f.query(&ctx(d.path()), &p, &json!({"index": 2, "pointer": "/n"})).unwrap();
+        let q = f
+            .query(&ctx(d.path()), &p, &json!({"index": 2, "pointer": "/n"}))
+            .unwrap();
         assert_eq!(q.summary["values"], json!([2]));
     }
 
@@ -611,7 +740,10 @@ mod tests {
             ("name".into(), "pump".into()),
             ("raw".into(), rmpv::Value::Binary(vec![0xab; 100])),
             ("long".into(), long.as_str().into()),
-            ("list".into(), rmpv::Value::Array((0..300).map(rmpv::Value::from).collect())),
+            (
+                "list".into(),
+                rmpv::Value::Array((0..300).map(rmpv::Value::from).collect()),
+            ),
         ]);
         let mut bytes = Vec::new();
         rmpv::encode::write_value(&mut bytes, &v).unwrap();
@@ -633,8 +765,14 @@ mod tests {
         assert!(text.contains(&long));
 
         let cv = ciborium::Value::Map(vec![
-            (ciborium::Value::Text("temp".into()), ciborium::Value::Float(21.5)),
-            (ciborium::Value::Text("at".into()), ciborium::Value::Tag(1, Box::new(ciborium::Value::Integer(1_700_000_000.into())))),
+            (
+                ciborium::Value::Text("temp".into()),
+                ciborium::Value::Float(21.5),
+            ),
+            (
+                ciborium::Value::Text("at".into()),
+                ciborium::Value::Tag(1, Box::new(ciborium::Value::Integer(1_700_000_000.into()))),
+            ),
         ]);
         let mut cb = vec![0xd9, 0xd9, 0xf7];
         ciborium::ser::into_writer(&cv, &mut cb).unwrap();
@@ -658,7 +796,13 @@ mod tests {
             let mut r = Record::new(&schema).unwrap();
             r.put("id", i);
             r.put("sensor", format!("s{i}"));
-            r.put("v", apache_avro::types::Value::Union(1, Box::new(apache_avro::types::Value::Double(i as f64 / 2.0))));
+            r.put(
+                "v",
+                apache_avro::types::Value::Union(
+                    1,
+                    Box::new(apache_avro::types::Value::Double(i as f64 / 2.0)),
+                ),
+            );
             w.append_value(r).unwrap();
         }
         let bytes = w.into_inner().unwrap();
@@ -667,13 +811,16 @@ mod tests {
         let reg = reg();
         let f = reg.detect(&p).unwrap();
         assert_eq!(f.info().id, "avro");
-        let r = f.inspect(&ctx(d.path()), &p, &json!({"sample": 2})).unwrap();
+        let r = f
+            .inspect(&ctx(d.path()), &p, &json!({"sample": 2}))
+            .unwrap();
         assert_eq!(r.summary["values"], 10);
         assert_eq!(r.summary["schema"]["name"], "Reading");
         assert_eq!(r.summary["sample"][1]["sensor"], "s1");
         assert_eq!(r.summary["sample"][1]["v"], 0.5);
         let c = f.convert(&ctx(d.path()), &p, "json", &json!({})).unwrap();
-        let all: Vec<Value> = serde_json::from_slice(&std::fs::read(&c.outputs[0].path).unwrap()).unwrap();
+        let all: Vec<Value> =
+            serde_json::from_slice(&std::fs::read(&c.outputs[0].path).unwrap()).unwrap();
         assert_eq!(all.len(), 10);
     }
 
@@ -694,7 +841,11 @@ mod tests {
         let r = Serial(Codec::Cbor).inspect(&c, &p, &json!({})).unwrap();
         assert!(r.summary["decode_error"].is_string());
         // bson: length past the end.
-        let p = write(d.path(), "x.bson", &[0xff, 0, 0, 0, 0x10, b'a', 0, 1, 0, 0, 0]);
+        let p = write(
+            d.path(),
+            "x.bson",
+            &[0xff, 0, 0, 0, 0x10, b'a', 0, 1, 0, 0, 0],
+        );
         let r = Serial(Codec::Bson).inspect(&c, &p, &json!({})).unwrap();
         assert_eq!(r.summary["values"], 0);
         assert!(r.summary["decode_error"].is_string());

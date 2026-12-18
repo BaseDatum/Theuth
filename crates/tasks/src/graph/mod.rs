@@ -257,9 +257,8 @@ impl Entry {
                 .as_ref()
                 .map(|v| unified_diff(&self.summary.name, &v.text, &self.current_text))
                 .or_else(|| {
-                    builtin_by_name(&self.summary.name).map(|b| {
-                        unified_diff(&self.summary.name, b.text, &self.current_text)
-                    })
+                    builtin_by_name(&self.summary.name)
+                        .map(|b| unified_diff(&self.summary.name, b.text, &self.current_text))
                 })
         } else {
             None
@@ -737,22 +736,22 @@ impl Graphs {
                     .ok_or_else(|| format!("graph '{name}' is not a built-in"))?;
                 let spec = parse_and_validate_builtin(b.name, b.text)?;
                 let sha = sha256_hex(b.text);
-                let summary = self
-                    .entries
-                    .get(name)
-                    .map(|e| e.summary.clone())
-                    .unwrap_or(GraphSummary {
-                        name: name.to_owned(),
-                        title: spec.title.clone(),
-                        description: spec.description.clone(),
-                        for_tags: spec.for_tags.clone(),
-                        status: GraphStatus::Builtin,
-                        latest_version: None,
-                        pending_edit: false,
-                        builtin: true,
-                        error: None,
-                        proposed_by: None,
-                    });
+                let summary =
+                    self.entries
+                        .get(name)
+                        .map(|e| e.summary.clone())
+                        .unwrap_or(GraphSummary {
+                            name: name.to_owned(),
+                            title: spec.title.clone(),
+                            description: spec.description.clone(),
+                            for_tags: spec.for_tags.clone(),
+                            status: GraphStatus::Builtin,
+                            latest_version: None,
+                            pending_edit: false,
+                            builtin: true,
+                            error: None,
+                            proposed_by: None,
+                        });
                 let mermaid = to_mermaid(&spec);
                 let stages = spec.stages.clone();
                 return Ok(GraphDetail {
@@ -777,22 +776,22 @@ impl Graphs {
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("graph '{name}@{ver}' not found"))?;
             let spec = parse_and_validate(name, &row.text)?;
-            let summary = self
-                .entries
-                .get(name)
-                .map(|e| e.summary.clone())
-                .unwrap_or(GraphSummary {
-                    name: name.to_owned(),
-                    title: spec.title.clone(),
-                    description: spec.description.clone(),
-                    for_tags: spec.for_tags.clone(),
-                    status: GraphStatus::Approved,
-                    latest_version: Some(row.version),
-                    pending_edit: false,
-                    builtin: builtin_by_name(name).is_some(),
-                    error: None,
-                    proposed_by: None,
-                });
+            let summary =
+                self.entries
+                    .get(name)
+                    .map(|e| e.summary.clone())
+                    .unwrap_or(GraphSummary {
+                        name: name.to_owned(),
+                        title: spec.title.clone(),
+                        description: spec.description.clone(),
+                        for_tags: spec.for_tags.clone(),
+                        status: GraphStatus::Approved,
+                        latest_version: Some(row.version),
+                        pending_edit: false,
+                        builtin: builtin_by_name(name).is_some(),
+                        error: None,
+                        proposed_by: None,
+                    });
             let mermaid = to_mermaid(&spec);
             let stages = spec.stages.clone();
             return Ok(GraphDetail {
@@ -838,11 +837,7 @@ impl Graphs {
             .get(name)
             .ok_or_else(|| format!("unknown graph '{name}'"))?;
         if ent.summary.status == GraphStatus::Broken {
-            let reason = ent
-                .summary
-                .error
-                .as_deref()
-                .unwrap_or("broken graph file");
+            let reason = ent.summary.error.as_deref().unwrap_or("broken graph file");
             return Err(format!("graph '{name}' is broken: {reason}"));
         }
         if let Some(approved) = &ent.latest_approved {
@@ -879,7 +874,9 @@ impl Graphs {
             });
         }
         let Some((name, ver_str)) = pin.split_once('@') else {
-            return Err(format!("invalid graph pin {pin:?}: expected '<name>@<version>'"));
+            return Err(format!(
+                "invalid graph pin {pin:?}: expected '<name>@<version>'"
+            ));
         };
         validate_name(name)?;
         let version: u32 = ver_str
@@ -950,8 +947,7 @@ impl Graphs {
         }
 
         let path = graph_path(&self.data_dir, name);
-        write_atomic(&path, &normalized)
-            .map_err(|e| format!("write {}: {e}", path.display()))?;
+        write_atomic(&path, &normalized).map_err(|e| format!("write {}: {e}", path.display()))?;
         let sha = sha256_hex(&normalized);
         let mermaid = to_mermaid(&spec);
 
@@ -1078,7 +1074,9 @@ impl Graphs {
         }
         let path = graph_path(&self.data_dir, name);
         if !path.exists() {
-            return Err(format!("graph '{name}' has no draft or pending edit on disk"));
+            return Err(format!(
+                "graph '{name}' has no draft or pending edit on disk"
+            ));
         }
 
         let latest = self

@@ -63,8 +63,15 @@ fn run() -> Result<(), String> {
         .ok_or_else(|| format!("invalid UTF-8 filename in path: {path_str}"))?;
     let sha256 = sha256_file(path).map_err(|e| format!("failed to read {path_str}: {e}"))?;
 
-    verify_release_optional(&pubkey_txt, &version, filename, &sha256, Some(&sig_pq), true)
-        .map_err(|e| format!("ML-DSA-65 release verification failed for {filename}: {e}"))
+    verify_release_optional(
+        &pubkey_txt,
+        &version,
+        filename,
+        &sha256,
+        Some(&sig_pq),
+        true,
+    )
+    .map_err(|e| format!("ML-DSA-65 release verification failed for {filename}: {e}"))
 }
 
 fn sha256_file(path: &Path) -> io::Result<[u8; 32]> {

@@ -113,7 +113,11 @@ impl Cutting {
                     let path = e.ok()?.path();
                     // On NTFS, `DirEntry::metadata` reads the directory index (stale while
                     // a writer still holds the file open); opening queries the live MFT size.
-                    std::fs::File::open(path).ok()?.metadata().ok().map(|m| m.len())
+                    std::fs::File::open(path)
+                        .ok()?
+                        .metadata()
+                        .ok()
+                        .map(|m| m.len())
                 })
                 .collect()
             })

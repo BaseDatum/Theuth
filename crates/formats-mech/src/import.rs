@@ -20,11 +20,17 @@ pub const MAX_RATIO: u64 = 200;
 pub fn read_maybe_gz(path: &Path) -> Result<Vec<u8>, FmtError> {
     let len = std::fs::metadata(path)?.len();
     if len > MAX_MESH_FILE {
-        return Err(FmtError::TooLarge(format!("{len} bytes; mesh files above {MAX_MESH_FILE} bytes are not loaded")));
+        return Err(FmtError::TooLarge(format!(
+            "{len} bytes; mesh files above {MAX_MESH_FILE} bytes are not loaded"
+        )));
     }
     let raw = std::fs::read(path)?;
     if raw.starts_with(&[0x1f, 0x8b]) {
-        return inflate_capped(flate2::read::MultiGzDecoder::new(&raw[..]), raw.len() as u64, "gzip");
+        return inflate_capped(
+            flate2::read::MultiGzDecoder::new(&raw[..]),
+            raw.len() as u64,
+            "gzip",
+        );
     }
     Ok(raw)
 }
@@ -33,9 +39,13 @@ pub fn read_maybe_gz(path: &Path) -> Result<Vec<u8>, FmtError> {
 pub fn inflate_capped(r: impl Read, compressed: u64, what: &str) -> Result<Vec<u8>, FmtError> {
     let cap = MAX_INFLATED.min(compressed.saturating_mul(MAX_RATIO).saturating_add(1 << 20));
     let mut out = Vec::new();
-    r.take(cap + 1).read_to_end(&mut out).map_err(|e| FmtError::Parse(format!("{what}: {e}")))?;
+    r.take(cap + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| FmtError::Parse(format!("{what}: {e}")))?;
     if out.len() as u64 > cap {
-        return Err(FmtError::TooLarge(format!("{what} inflates beyond {cap} bytes (bomb guard)")));
+        return Err(FmtError::TooLarge(format!(
+            "{what} inflates beyond {cap} bytes (bomb guard)"
+        )));
     }
     Ok(out)
 }
@@ -60,7 +70,11 @@ pub fn gunzip_head(head: &[u8], max: usize) -> Vec<u8> {
 
 /// `head`, or its gunzipped start when it is gzip.
 pub fn text_head(head: &[u8]) -> std::borrow::Cow<'_, [u8]> {
-    if head.starts_with(&[0x1f, 0x8b]) { std::borrow::Cow::Owned(gunzip_head(head, 4096)) } else { std::borrow::Cow::Borrowed(head) }
+    if head.starts_with(&[0x1f, 0x8b]) {
+        std::borrow::Cow::Owned(gunzip_head(head, 4096))
+    } else {
+        std::borrow::Cow::Borrowed(head)
+    }
 }
 
 /// The source's up axis.
@@ -122,7 +136,12 @@ pub fn scale_scene(scene: &mut Scene, k: f64) {
 /// Column-major 4×4 matrix: `m[col][row]`.
 pub type Mat4 = [[f64; 4]; 4];
 
-pub const IDENTITY: Mat4 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+pub const IDENTITY: Mat4 = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
 
 /// `a · b` (apply `b` first).
 pub fn mul(a: &Mat4, b: &Mat4) -> Mat4 {
@@ -145,7 +164,8 @@ pub fn apply(m: &Mat4, p: [f64; 3]) -> [f64; 3] {
 
 /// Determinant of the upper 3×3 (negative = mirroring: flip the winding).
 pub fn det3(m: &Mat4) -> f64 {
-    m[0][0] * (m[1][1] * m[2][2] - m[2][1] * m[1][2]) - m[1][0] * (m[0][1] * m[2][2] - m[2][1] * m[0][2])
+    m[0][0] * (m[1][1] * m[2][2] - m[2][1] * m[1][2])
+        - m[1][0] * (m[0][1] * m[2][2] - m[2][1] * m[0][2])
         + m[2][0] * (m[0][1] * m[1][2] - m[1][1] * m[0][2])
 }
 
@@ -199,7 +219,10 @@ pub fn fan(face: &[u32], nverts: usize, out: &mut Vec<[u32; 3]>) {
 /// Parse an `f64`, accepting a leading `+` and the trailing `f` some exporters write.
 pub fn num(s: &str) -> Option<f64> {
     let s = s.strip_prefix('+').unwrap_or(s);
-    s.parse::<f64>().ok().or_else(|| s.strip_suffix(['f', 'F']).and_then(|t| t.parse().ok())).filter(|v: &f64| v.is_finite())
+    s.parse::<f64>()
+        .ok()
+        .or_else(|| s.strip_suffix(['f', 'F']).and_then(|t| t.parse().ok()))
+        .filter(|v: &f64| v.is_finite())
 }
 
 #[cfg(test)]

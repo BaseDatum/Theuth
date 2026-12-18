@@ -8,7 +8,7 @@ use std::sync::Arc;
 use falcon_mdf::mdf3::Mdf3File;
 use falcon_mdf::{Conversion, Mf4File, SignalValues};
 use formats::{Ctx, FmtError};
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 
 use crate::bus::{self, BusGroup};
 use crate::model::{self, MChan, MGroup, Meas, Series, Source};
@@ -68,7 +68,8 @@ impl Mdf {
     /// Open a file; with `args.dbc`, CAN frames of bus-logging groups are decoded into extra signal groups.
     pub(crate) fn open(path: &Path, args: &Value, ctx: &Ctx) -> Result<Self, FmtError> {
         let head = formats::read_head(path)?;
-        let v = id_version(&head).ok_or_else(|| FmtError::Parse("mdf: missing MDF identification block".into()))?;
+        let v = id_version(&head)
+            .ok_or_else(|| FmtError::Parse("mdf: missing MDF identification block".into()))?;
         let mut names = Vec::new();
         let mut groups = Vec::new();
         let mut keys = Vec::new();
@@ -92,7 +93,9 @@ impl Mdf {
                                 name: ch.name.clone(),
                                 unit: ch.unit.clone(),
                                 samples: cg.sample_count,
-                                numeric: ch.is_numeric() && !ch.is_array() && ch.unreadable().is_none(),
+                                numeric: ch.is_numeric()
+                                    && !ch.is_array()
+                                    && ch.unreadable().is_none(),
                                 is_master: ch.is_master(),
                             })
                             .collect(),
@@ -105,7 +108,11 @@ impl Mdf {
             let f = Mdf3File::open(path).map_err(ferr)?;
             for (d, dg) in f.data_groups().iter().enumerate() {
                 for (c, cg) in dg.channel_groups.iter().enumerate() {
-                    let base = if cg.comment.trim().is_empty() { format!("DG{d}.CG{c}") } else { cg.comment.trim().to_string() };
+                    let base = if cg.comment.trim().is_empty() {
+                        format!("DG{d}.CG{c}")
+                    } else {
+                        cg.comment.trim().to_string()
+                    };
                     groups.push(MGroup {
                         name: unique(&mut names, base),
                         channels: cg
@@ -125,7 +132,15 @@ impl Mdf {
             }
             File::V3(Box::new(f))
         };
-        let mut m = Mdf { file, meas: Meas { groups }, keys, times: RefCell::new(HashMap::new()), bus: Vec::new(), virt: Vec::new(), decoded: None };
+        let mut m = Mdf {
+            file,
+            meas: Meas { groups },
+            keys,
+            times: RefCell::new(HashMap::new()),
+            bus: Vec::new(),
+            virt: Vec::new(),
+            decoded: None,
+        };
         if let File::V4(f) = &m.file {
             m.bus = bus::detect(f, &m.keys);
             // Frame fields (ids, payload bytes, flags) are not signals: keep them out of default plots and tables.
@@ -137,10 +152,14 @@ impl Mdf {
         }
         if let Some(dbc) = args.get("dbc").and_then(Value::as_str) {
             let File::V4(f) = &m.file else {
-                return Err(FmtError::Args("dbc: MDF 3 files have no bus-logging groups".into()));
+                return Err(FmtError::Args(
+                    "dbc: MDF 3 files have no bus-logging groups".into(),
+                ));
             };
             if m.bus.iter().all(|b| b.kind != bus::BusKind::Can) {
-                return Err(FmtError::Args("dbc: this file has no CAN bus-logging groups to decode".into()));
+                return Err(FmtError::Args(
+                    "dbc: this file has no CAN bus-logging groups to decode".into(),
+                ));
             }
             let dec = bus::decode(f, &m.bus, Path::new(dbc), ctx)?;
             for (name, sigs) in dec.groups {
@@ -148,10 +167,20 @@ impl Mdf {
                     name: unique(&mut names, name),
                     channels: sigs
                         .iter()
-                        .map(|(n, u, t, _)| MChan { name: n.clone(), unit: u.clone(), samples: t.len() as u64, numeric: true, is_master: false })
+                        .map(|(n, u, t, _)| MChan {
+                            name: n.clone(),
+                            unit: u.clone(),
+                            samples: t.len() as u64,
+                            numeric: true,
+                            is_master: false,
+                        })
                         .collect(),
                 });
-                m.virt.push(sigs.into_iter().map(|(_, _, t, v)| Series { t, v }).collect());
+                m.virt.push(
+                    sigs.into_iter()
+                        .map(|(_, _, t, v)| Series { t, v })
+                        .collect(),
+                );
             }
             m.decoded = Some(dec.summary);
         }
@@ -164,7 +193,12 @@ impl Mdf {
 
     /// True when no channel outside the bus-logging groups is numeric (a pure bus log without `dbc`).
     pub(crate) fn bus_only(&self) -> bool {
-        !self.bus.is_empty() && !self.meas.groups.iter().any(|g| g.channels.iter().any(|c| c.numeric && !c.is_master && c.samples > 0))
+        !self.bus.is_empty()
+            && !self.meas.groups.iter().any(|g| {
+                g.channels
+                    .iter()
+                    .any(|c| c.numeric && !c.is_master && c.samples > 0)
+            })
     }
 
     fn time(&self, g: usize) -> Result<Arc<Vec<f64>>, FmtError> {
@@ -210,14 +244,22 @@ impl Mdf {
             gj.insert("name".into(), json!(g.name));
             gj.insert("data_group".into(), json!(d));
             gj.insert("channel_group".into(), json!(c));
-            gj.insert("samples".into(), json!(g.channels.first().map_or(0, |c| c.samples)));
+            gj.insert(
+                "samples".into(),
+                json!(g.channels.first().map_or(0, |c| c.samples)),
+            );
             if let Some(m) = g.channels.iter().find(|c| c.is_master) {
                 gj.insert("master".into(), json!(m.name));
             }
             // Timing decodes the master channel; skip it for huge groups so inspect stays fast.
             let samples = g.channels.first().map_or(0, |c| c.samples);
             if samples > INSPECT_TIMING_MAX_SAMPLES {
-                gj.insert("timing".into(), json!(format!("skipped: {samples} samples; query with stats_only for the time span")));
+                gj.insert(
+                    "timing".into(),
+                    json!(format!(
+                        "skipped: {samples} samples; query with stats_only for the time span"
+                    )),
+                );
             } else {
                 match self.time(gi) {
                     Ok(t) => {
@@ -227,7 +269,10 @@ impl Mdf {
                             gj.insert("t_start".into(), model::num(*a));
                             gj.insert("t_end".into(), model::num(*b));
                             if t.len() > 1 && b > a {
-                                gj.insert("rate_hz".into(), model::num((t.len() - 1) as f64 / (b - a)));
+                                gj.insert(
+                                    "rate_hz".into(),
+                                    model::num((t.len() - 1) as f64 / (b - a)),
+                                );
                             }
                         }
                     }
@@ -304,7 +349,8 @@ impl Mdf {
                         if let Ok(cv) = f.channel_conversion(d, c, i) {
                             let s = format!("{cv:?}");
                             if s != "None" && !s.starts_with("Identity") {
-                                let kind: String = s.chars().take_while(|ch| ch.is_alphanumeric()).collect();
+                                let kind: String =
+                                    s.chars().take_while(|ch| ch.is_alphanumeric()).collect();
                                 cj.insert("conversion".into(), json!(kind));
                             }
                         }
@@ -326,13 +372,20 @@ impl Mdf {
                 out.insert("format".into(), json!("mdf4"));
                 out.insert("version".into(), json!(f.version().to_string()));
                 out.insert("finalized".into(), json!(f.unfinalized().is_none()));
-                out.insert("sorted".into(), json!(f.data_groups().iter().all(|d| !d.is_unsorted())));
+                out.insert(
+                    "sorted".into(),
+                    json!(f.data_groups().iter().all(|d| !d.is_unsorted())),
+                );
                 let mut h = Map::new();
                 h.insert("start_time".into(), json!(f.start_time().to_iso8601()));
                 if !f.comment().is_empty() {
                     h.insert("comment".into(), json!(clip(f.comment(), 2000)));
                 }
-                let props: Map<String, Value> = f.metadata().properties().map(|(k, v)| (k.to_string(), json!(v))).collect();
+                let props: Map<String, Value> = f
+                    .metadata()
+                    .properties()
+                    .map(|(k, v)| (k.to_string(), json!(v)))
+                    .collect();
                 if !props.is_empty() {
                     h.insert("properties".into(), Value::Object(props));
                 }
@@ -374,9 +427,17 @@ impl Mdf {
                 hj.insert("date".into(), json!(h.date));
                 hj.insert("time".into(), json!(h.time));
                 if let Some(ns) = f.start_time_ns() {
-                    hj.insert("start_time".into(), json!(crate::tdms::timestamp_iso(ns as f64 / 1e9)));
+                    hj.insert(
+                        "start_time".into(),
+                        json!(crate::tdms::timestamp_iso(ns as f64 / 1e9)),
+                    );
                 }
-                for (k, v) in [("author", &h.author), ("department", &h.department), ("project", &h.project), ("subject", &h.subject)] {
+                for (k, v) in [
+                    ("author", &h.author),
+                    ("department", &h.department),
+                    ("project", &h.project),
+                    ("subject", &h.subject),
+                ] {
                     if !v.is_empty() {
                         hj.insert(k.into(), json!(v));
                     }
@@ -388,7 +449,10 @@ impl Mdf {
                     hj.insert("program".into(), json!(f.program()));
                 }
                 out.insert("header".into(), Value::Object(hj));
-                out.insert("sorted".into(), json!(f.data_groups().iter().all(|d| d.channel_groups.len() <= 1)));
+                out.insert(
+                    "sorted".into(),
+                    json!(f.data_groups().iter().all(|d| d.channel_groups.len() <= 1)),
+                );
             }
         }
         out.insert(
@@ -402,7 +466,10 @@ impl Mdf {
         out.insert("groups".into(), Value::Array(groups));
         if let File::V4(f) = &self.file {
             if !self.bus.is_empty() {
-                out.insert("bus_logging".into(), bus::inspect(f, &self.bus, &self.group_names(), ctx)?);
+                out.insert(
+                    "bus_logging".into(),
+                    bus::inspect(f, &self.bus, &self.group_names(), ctx)?,
+                );
             }
         }
         if let Some(d) = &self.decoded {
@@ -440,27 +507,53 @@ fn conv(c: &Conversion) -> Option<Value> {
     Some(match c {
         Conversion::None => return None,
         Conversion::Linear { offset, factor } if *offset == 0.0 && *factor == 1.0 => return None,
-        Conversion::Linear { offset, factor } => json!({"kind": "linear", "factor": factor, "offset": offset}),
-        Conversion::Rational { coefficients } => json!({"kind": "rational", "coefficients": coefficients}),
+        Conversion::Linear { offset, factor } => {
+            json!({"kind": "linear", "factor": factor, "offset": offset})
+        }
+        Conversion::Rational { coefficients } => {
+            json!({"kind": "rational", "coefficients": coefficients})
+        }
         Conversion::Algebraic { formula, .. } => json!({"kind": "algebraic", "formula": formula}),
-        Conversion::TableInterpolated { keys, .. } => json!({"kind": "table_interpolated", "entries": keys.len()}),
-        Conversion::TableLookup { keys, .. } => json!({"kind": "table_lookup", "entries": keys.len()}),
-        Conversion::RangeTable { lower, .. } => json!({"kind": "range_table", "entries": lower.len()}),
+        Conversion::TableInterpolated { keys, .. } => {
+            json!({"kind": "table_interpolated", "entries": keys.len()})
+        }
+        Conversion::TableLookup { keys, .. } => {
+            json!({"kind": "table_lookup", "entries": keys.len()})
+        }
+        Conversion::RangeTable { lower, .. } => {
+            json!({"kind": "range_table", "entries": lower.len()})
+        }
         Conversion::ValueToText { keys, entries, .. } => {
             let map: Map<String, Value> = keys
                 .iter()
                 .zip(entries)
                 .take(32)
                 .map(|(k, e)| {
-                    let key = if k.fract() == 0.0 && k.abs() < 1e15 { format!("{}", *k as i64) } else { k.to_string() };
-                    (key, json!(match e { falcon_mdf::TableEntry::Text(t) => t.clone(), _ => "<nested>".into() }))
+                    let key = if k.fract() == 0.0 && k.abs() < 1e15 {
+                        format!("{}", *k as i64)
+                    } else {
+                        k.to_string()
+                    };
+                    (
+                        key,
+                        json!(match e {
+                            falcon_mdf::TableEntry::Text(t) => t.clone(),
+                            _ => "<nested>".into(),
+                        }),
+                    )
                 })
                 .collect();
             json!({"kind": "value_to_text", "entries": keys.len(), "map": map})
         }
-        Conversion::RangeToText { lower, .. } => json!({"kind": "range_to_text", "entries": lower.len()}),
-        Conversion::TextToValue { keys, .. } => json!({"kind": "text_to_value", "entries": keys.len()}),
-        Conversion::TextToText { keys, .. } => json!({"kind": "text_to_text", "entries": keys.len()}),
+        Conversion::RangeToText { lower, .. } => {
+            json!({"kind": "range_to_text", "entries": lower.len()})
+        }
+        Conversion::TextToValue { keys, .. } => {
+            json!({"kind": "text_to_value", "entries": keys.len()})
+        }
+        Conversion::TextToText { keys, .. } => {
+            json!({"kind": "text_to_text", "entries": keys.len()})
+        }
         Conversion::Bitfield { masks, .. } => json!({"kind": "bitfield", "masks": masks.len()}),
         Conversion::Unsupported { reason, .. } => json!({"kind": "unsupported", "reason": reason}),
         _ => json!({"kind": "other"}),
@@ -476,14 +569,26 @@ impl Source for Mdf {
         &self.meas
     }
 
-    fn series(&self, ctx: &Ctx, g: usize, c: usize, max_points: Option<usize>) -> Result<Series, FmtError> {
+    fn series(
+        &self,
+        ctx: &Ctx,
+        g: usize,
+        c: usize,
+        max_points: Option<usize>,
+    ) -> Result<Series, FmtError> {
         ctx.check_deadline()?;
         if let Some(vg) = g.checked_sub(self.keys.len()) {
             let src = &self.virt[vg][c];
-            let mut s = Series { t: src.t.clone(), v: src.v.clone() };
+            let mut s = Series {
+                t: src.t.clone(),
+                v: src.v.clone(),
+            };
             if let Some(m) = max_points.filter(|m| s.v.len() > *m) {
                 let step = s.v.len().div_ceil(m);
-                s = Series { t: Arc::new(s.t.iter().step_by(step).copied().collect()), v: s.v.into_iter().step_by(step).collect() };
+                s = Series {
+                    t: Arc::new(s.t.iter().step_by(step).copied().collect()),
+                    v: s.v.into_iter().step_by(step).collect(),
+                };
             }
             return Ok(s);
         }
@@ -495,11 +600,19 @@ impl Source for Mdf {
                 let sig = f.signal(ch).map_err(ferr)?;
                 let phys = sig.values().map_err(ferr)?;
                 // Text conversions (value→text) give strings; plot and summarise the raw numbers instead.
-                if phys.kind().is_numeric() { phys.to_f64() } else { sig.raw_values().map_err(ferr)?.to_f64() }
+                if phys.kind().is_numeric() {
+                    phys.to_f64()
+                } else {
+                    sig.raw_values().map_err(ferr)?.to_f64()
+                }
             }
             File::V3(f) => {
                 let phys = f.channel_physical(d, cg, c).map_err(ferr)?;
-                if phys.kind().is_numeric() { phys.to_f64() } else { f.channel_values(d, cg, c).map_err(ferr)?.to_f64() }
+                if phys.kind().is_numeric() {
+                    phys.to_f64()
+                } else {
+                    f.channel_values(d, cg, c).map_err(ferr)?.to_f64()
+                }
             }
         };
         let mut t = t;

@@ -6,9 +6,9 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use crate::clock::ParkClock;
 use super::vision_fallback_tests::Sink;
 use super::*;
+use crate::clock::ParkClock;
 
 const USAGE_429: &str = "429 OpenCode Go usage limit reached (5-hour, resets in 3h 12m)";
 
@@ -762,7 +762,10 @@ fn acp_desk_explicit_model_is_never_replaced() {
             suspended(&evs, r.sid),
             "explicit ACP model must park instead of advancing: {evs:?}"
         );
-        assert!(notices(&evs).is_empty(), "must emit no fallback notice: {evs:?}");
+        assert!(
+            notices(&evs).is_empty(),
+            "must emit no fallback notice: {evs:?}"
+        );
         assert_eq!(r.hits.load(Ordering::SeqCst), 0);
         let row = r.store.session(r.sid).await.unwrap().unwrap();
         assert_eq!(row.agent.as_deref(), Some("agy"));
@@ -1154,7 +1157,11 @@ fn explicit_model_equal_to_primary_survives_restart_and_clears_on_follow() {
 }
 
 fn server_500() -> String {
-    http("500 Internal Server Error", "text/plain", "500 internal server error")
+    http(
+        "500 Internal Server Error",
+        "text/plain",
+        "500 internal server error",
+    )
 }
 
 fn server_529_overloaded() -> String {
@@ -1301,13 +1308,7 @@ fn server_error_5xx_advances_after_retries_exhausted() {
     crate::with_test_registry(async {
         let (mut r, clock) = clocked_rig(
             "fallback-5xx",
-            vec![
-                server_500(),
-                server_500(),
-                server_500(),
-                server_500(),
-                ok(),
-            ],
+            vec![server_500(), server_500(), server_500(), server_500(), ok()],
             &["fake/n", "fake/o"],
             false,
         )
@@ -1393,13 +1394,7 @@ fn client_error_400_never_advances_fallback() {
             "text/plain",
             "400 invalid_request_error: bad parameter",
         );
-        let (mut r, clock) = clocked_rig(
-            "fallback-400",
-            vec![bad, ok()],
-            &["fake/n"],
-            false,
-        )
-        .await;
+        let (mut r, clock) = clocked_rig("fallback-400", vec![bad, ok()], &["fake/n"], false).await;
         r.say("hello").await;
         let evs = until_turn_ends_driving_retries(&mut r, &clock).await;
         assert!(finished_with(&evs, r.sid, "error"), "{evs:?}");
@@ -1419,13 +1414,7 @@ fn server_error_with_explicit_model_pick_never_advances() {
     crate::with_test_registry(async {
         let (mut r, clock) = clocked_rig(
             "fallback-5xx-explicit",
-            vec![
-                server_500(),
-                server_500(),
-                server_500(),
-                server_500(),
-                ok(),
-            ],
+            vec![server_500(), server_500(), server_500(), server_500(), ok()],
             &["fake/n"],
             true,
         )
@@ -1598,8 +1587,7 @@ fn acp_desk_server_error_switches_to_native_fallback() {
         let ns = notices(&evs);
         assert_eq!(ns.len(), 1, "expected one model fallback notice: {evs:?}");
         assert!(
-            ns[0].contains("hit a server error")
-                && ns[0].contains("anthropic/claude-sonnet-5-5"),
+            ns[0].contains("hit a server error") && ns[0].contains("anthropic/claude-sonnet-5-5"),
             "unexpected notice: {}",
             ns[0]
         );
@@ -1643,7 +1631,6 @@ fn acp_desk_server_error_with_empty_list_errors_without_parking() {
 #[test]
 fn fallback_revert_secs_config_default_and_yaml() {
     assert_eq!(crate::AgentConfig::default().fallback_revert_secs, 3600);
-    let custom: crate::AgentConfig =
-        serde_yaml::from_str("fallback_revert_secs: 120\n").unwrap();
+    let custom: crate::AgentConfig = serde_yaml::from_str("fallback_revert_secs: 120\n").unwrap();
     assert_eq!(custom.fallback_revert_secs, 120);
 }

@@ -2,12 +2,21 @@ use super::*;
 
 macro_rules! fx {
     ($name:literal) => {
-        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/", $name)).as_slice()
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/",
+            $name
+        ))
+        .as_slice()
     };
 }
 
 fn reference(alpha: bool) -> RgbaImage {
-    let png = if alpha { fx!("grad-alpha.png") } else { fx!("grad.png") };
+    let png = if alpha {
+        fx!("grad-alpha.png")
+    } else {
+        fx!("grad.png")
+    };
     image::load_from_memory(png).unwrap().to_rgba8()
 }
 
@@ -28,7 +37,10 @@ fn check(bytes: &[u8], kind: Kind, alpha: bool, tolerance: f64) -> Decoded {
     assert_eq!(sniff(bytes), Some(kind));
     let d = decode(bytes, kind).unwrap_or_else(|e| panic!("{kind:?}: {e}"));
     let diff = mean_diff(&d.image, &reference(alpha), alpha);
-    assert!(diff <= tolerance, "{kind:?}: mean diff {diff} > {tolerance}");
+    assert!(
+        diff <= tolerance,
+        "{kind:?}: mean diff {diff} > {tolerance}"
+    );
     let v = inspect(bytes, kind).unwrap();
     assert_eq!(v["codec"], kind.name());
     d
@@ -39,14 +51,24 @@ fn jpeg_xl_lossless_is_exact_and_lossy_alpha_is_close() {
     check(fx!("grad.jxl"), Kind::Jxl, false, 0.0);
     check(fx!("grad-lossy-alpha.jxl"), Kind::Jxl, true, 4.0);
     let v = inspect(fx!("grad-lossy-alpha.jxl"), Kind::Jxl).unwrap();
-    assert_eq!((v["width"].as_u64(), v["height"].as_u64(), v["alpha"].as_bool()), (Some(64), Some(48), Some(true)));
+    assert_eq!(
+        (
+            v["width"].as_u64(),
+            v["height"].as_u64(),
+            v["alpha"].as_bool()
+        ),
+        (Some(64), Some(48), Some(true))
+    );
 }
 
 #[test]
 fn jpeg_2000_container_and_codestream_decode() {
     check(fx!("grad.jp2"), Kind::Jpeg2000, false, 0.0);
     check(fx!("grad.j2k"), Kind::Jpeg2000, false, 0.0);
-    assert_eq!(inspect(fx!("grad.j2k"), Kind::Jpeg2000).unwrap()["container"], "codestream (j2k/j2c)");
+    assert_eq!(
+        inspect(fx!("grad.j2k"), Kind::Jpeg2000).unwrap()["container"],
+        "codestream (j2k/j2c)"
+    );
 }
 
 #[test]
@@ -84,7 +106,21 @@ fn basis_and_ktx2_transcode_and_list_levels() {
 /// A KTX 1 file holding `levels` of RGBA8 or one BC1 level.
 fn ktx1(internal: u32, format: u32, ty: u32, w: u32, h: u32, levels: &[Vec<u8>]) -> Vec<u8> {
     let mut b = b"\xABKTX 11\xBB\r\n\x1A\n".to_vec();
-    for v in [0x0403_0201, ty, 1, format, internal, format, w, h, 0, 0, 1, levels.len() as u32, 0] {
+    for v in [
+        0x0403_0201,
+        ty,
+        1,
+        format,
+        internal,
+        format,
+        w,
+        h,
+        0,
+        0,
+        1,
+        levels.len() as u32,
+        0,
+    ] {
         b.extend_from_slice(&u32::to_le_bytes(v));
     }
     for l in levels {
@@ -96,8 +132,17 @@ fn ktx1(internal: u32, format: u32, ty: u32, w: u32, h: u32, levels: &[Vec<u8>])
 
 #[test]
 fn ktx1_rgba8_and_bc1() {
-    let px = [255u8, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128];
-    let f = ktx1(0x8058, 0x1908, 0x1401, 2, 2, &[px.to_vec(), vec![10, 20, 30, 40]]);
+    let px = [
+        255u8, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128,
+    ];
+    let f = ktx1(
+        0x8058,
+        0x1908,
+        0x1401,
+        2,
+        2,
+        &[px.to_vec(), vec![10, 20, 30, 40]],
+    );
     assert_eq!(sniff(&f), Some(Kind::Ktx));
     let d = decode(&f, Kind::Ktx).unwrap();
     assert_eq!(d.image.as_raw().as_slice(), &px);
@@ -105,7 +150,11 @@ fn ktx1_rgba8_and_bc1() {
     // One BC1 block: colour0 = pure red (0xF800), colour1 = black, every index 0.
     let bc1 = ktx1(0x83F0, 0, 0, 4, 4, &[vec![0x00, 0xF8, 0, 0, 0, 0, 0, 0]]);
     let d = decode(&bc1, Kind::Ktx).unwrap();
-    assert!(d.image.pixels().all(|p| p.0 == [255, 0, 0, 255]), "{:?}", d.image.get_pixel(0, 0));
+    assert!(
+        d.image.pixels().all(|p| p.0 == [255, 0, 0, 255]),
+        "{:?}",
+        d.image.get_pixel(0, 0)
+    );
 }
 
 #[test]
@@ -114,7 +163,11 @@ fn psd_layers_and_composite() {
     assert_eq!(sniff(b), Some(Kind::Psd));
     let d = decode(b, Kind::Psd).unwrap();
     assert_eq!(d.image.dimensions(), (64, 48));
-    assert_eq!(d.image.get_pixel(35, 25).0, [0, 192, 0, 255], "the green square is in the composite");
+    assert_eq!(
+        d.image.get_pixel(35, 25).0,
+        [0, 192, 0, 255],
+        "the green square is in the composite"
+    );
     let ls = layers(b).unwrap();
     let names: Vec<&str> = ls.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(names, ["Background", "Green Square"]);
@@ -153,7 +206,11 @@ fn photoshop_files_with_rle_layers_and_unicode_names() {
     }
     decode(fx!("rle-3-layer-8x8.psd"), Kind::Psd).unwrap();
     let ls = layers(fx!("luni.psd")).unwrap();
-    assert!(ls.iter().any(|l| !l.name.is_ascii()), "{:?}", ls.iter().map(|l| &l.name).collect::<Vec<_>>());
+    assert!(
+        ls.iter().any(|l| !l.name.is_ascii()),
+        "{:?}",
+        ls.iter().map(|l| &l.name).collect::<Vec<_>>()
+    );
 }
 
 #[test]

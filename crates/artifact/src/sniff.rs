@@ -98,7 +98,9 @@ fn is_scene_bytes(bytes: &[u8]) -> bool {
         return false;
     }
     match serde_json::from_slice::<serde_json::Value>(trimmed) {
-        Ok(serde_json::Value::Object(map)) => map.get("v").and_then(serde_json::Value::as_u64) == Some(1),
+        Ok(serde_json::Value::Object(map)) => {
+            map.get("v").and_then(serde_json::Value::as_u64) == Some(1)
+        }
         _ => false,
     }
 }
@@ -119,7 +121,10 @@ mod tests {
     fn pdf_requires_magic_at_zero() {
         assert_eq!(demote(Kind::Pdf, b"%PDF-1.7\n", None), (Kind::Pdf, None));
         assert_eq!(demote(Kind::Pdf, b"\n%PDF-1.7", None).0, Kind::File);
-        assert_eq!(demote(Kind::Pdf, b"<!DOCTYPE html><script>", None).0, Kind::File);
+        assert_eq!(
+            demote(Kind::Pdf, b"<!DOCTYPE html><script>", None).0,
+            Kind::File
+        );
     }
 
     #[test]
@@ -137,12 +142,24 @@ mod tests {
         assert_eq!(inline::raster_mime(b"\xff\xd8\xff\xe1"), Some("image/jpeg"));
         // A picture theuth decodes (TIFF, a real BMP header, AVIF, HEIC) stays
         // an image; a `BM` stub and SVG do not.
-        assert_eq!(demote(Kind::Image, b"II*\0\x08\0\0\0", Some("tif")), (Kind::Image, None));
+        assert_eq!(
+            demote(Kind::Image, b"II*\0\x08\0\0\0", Some("tif")),
+            (Kind::Image, None)
+        );
         let bmp = b"BM\x46\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0";
         assert_eq!(demote(Kind::Image, bmp, Some("bmp")), (Kind::Image, None));
-        assert_eq!(demote(Kind::Image, b"BM\0\0\0\0\0\0\0\0", None).0, Kind::File);
-        assert_eq!(demote(Kind::Image, b"\0\0\0\x18ftypavif", None), (Kind::Image, None));
-        assert_eq!(demote(Kind::Image, b"\0\0\0\x18ftypheic", None), (Kind::Image, None));
+        assert_eq!(
+            demote(Kind::Image, b"BM\0\0\0\0\0\0\0\0", None).0,
+            Kind::File
+        );
+        assert_eq!(
+            demote(Kind::Image, b"\0\0\0\x18ftypavif", None),
+            (Kind::Image, None)
+        );
+        assert_eq!(
+            demote(Kind::Image, b"\0\0\0\x18ftypheic", None),
+            (Kind::Image, None)
+        );
         assert_eq!(demote(Kind::Image, b"<svg/>", None).0, Kind::File);
     }
 
@@ -205,7 +222,10 @@ mod tests {
         let mut glb = b"glTF".to_vec();
         glb.extend_from_slice(&[2, 0, 0, 0, 12, 0, 0, 0]);
         assert_eq!(demote(Kind::Model, &glb, None), (Kind::Model, None));
-        assert_eq!(demote(Kind::Model, b"\x89PNG\r\n\x1a\nfake", None).0, Kind::File);
+        assert_eq!(
+            demote(Kind::Model, b"\x89PNG\r\n\x1a\nfake", None).0,
+            Kind::File
+        );
 
         // 3MF requires ZIP magic + [Content_Types].xml.
         let mut threemf = b"PK\x03\x04\0\0[Content_Types].xml".to_vec();

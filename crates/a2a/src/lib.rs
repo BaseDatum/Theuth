@@ -36,23 +36,24 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-/// Messaging RPC methods and typed clients.
-pub mod rpc_messaging;
 /// Hub RPC methods and typed clients.
 pub mod rpc_hub;
+/// Messaging RPC methods and typed clients.
+pub mod rpc_messaging;
 
 /// Assemble this plugin's RPC methods.
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
     rpc_core::merge_described([
         rpc_messaging::rpc_module(server.clone()),
         rpc_hub::rpc_module(server),
-    ]).expect("a2a RPC composition")
+    ])
+    .expect("a2a RPC composition")
 }
 
-pub mod rpc_support;
 pub mod client;
 pub mod config;
 pub mod contacts;
+pub mod rpc_support;
 pub mod server;
 
 use client::{ConnectError, PeerClient, Sender};

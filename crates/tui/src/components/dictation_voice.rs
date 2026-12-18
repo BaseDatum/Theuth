@@ -1,14 +1,14 @@
 //! Dictation and voice settings owner: state, keys, effects and composer presentation.
 use super::*;
+use rpc_compose::api::clients::*;
+use serde::Deserialize;
 use std::fmt::Write as _;
 use std::time::Instant;
-use serde::Deserialize;
-use rpc_compose::api::clients::*;
 pub(crate) mod state;
-use state::{self as dictation, Dictating, Phase, Suggestion};
 use crate::model::now_ms;
 use crate::ui::{FAIENCE, OCHRE, SAND};
-use iocraft::prelude::{View as IView, element, MixedText, MixedTextContent, Text, TextWrap};
+use iocraft::prelude::{MixedText, MixedTextContent, Text, TextWrap, View as IView, element};
+use state::{self as dictation, Dictating, Phase, Suggestion};
 
 #[derive(Debug, Default)]
 pub(crate) struct DictationVoice {
@@ -21,16 +21,32 @@ pub(crate) struct DictationVoice {
 #[derive(Clone, Debug)]
 pub(crate) enum Request {
     DictationPrewarm,
-    DictationStart { pressed: Instant, commands: Vec<String> },
+    DictationStart {
+        pressed: Instant,
+        commands: Vec<String>,
+    },
     DictationStop(voice::DictationId),
-    DictationCorrection { id: voice::DictationId, text: String },
-    SuggestionAnswer { id: voice::SuggestionId, answer: voice::SuggestionAnswer },
-    VoiceStatus, SetInputDevices(Vec<String>), SetShape(voice::Preset),
+    DictationCorrection {
+        id: voice::DictationId,
+        text: String,
+    },
+    SuggestionAnswer {
+        id: voice::SuggestionId,
+        answer: voice::SuggestionAnswer,
+    },
+    VoiceStatus,
+    SetInputDevices(Vec<String>),
+    SetShape(voice::Preset),
 }
 pub(crate) enum Msg {
-    Voice(voice::VoiceEvent), Starting(voice::DictationId), Failed(String),
-    Info(Result<String, String>), Done(Result<(), String>), CorrectionDone,
-    Toggle { before: String, after: String }, Discard,
+    Voice(voice::VoiceEvent),
+    Starting(voice::DictationId),
+    Failed(String),
+    Info(Result<String, String>),
+    Done(Result<(), String>),
+    CorrectionDone,
+    Toggle { before: String, after: String },
+    Discard,
 }
 fn send(cx: &mut Cx<'_, '_, Msg>, request: Request) {
     cx.spawn_request(Lane::Concurrent, request, |api, request| async move {
@@ -41,36 +57,62 @@ fn send(cx: &mut Cx<'_, '_, Msg>, request: Request) {
             },
             Request::DictationStart { pressed, commands } => {
                 let opts = voice::DictationOpts {
-                    surface: Some(voice::Surface::Tui), destination: Some(voice::Destination::AgentPrompt),
-                    app: None, commands, press_ago_ms: u32::try_from(pressed.elapsed().as_millis()).ok(),
+                    surface: Some(voice::Surface::Tui),
+                    destination: Some(voice::Destination::AgentPrompt),
+                    app: None,
+                    commands,
+                    press_ago_ms: u32::try_from(pressed.elapsed().as_millis()).ok(),
                 };
                 match api.dictation_start(None, Some(opts)).await {
-                    Ok(id) => Msg::Starting(id), Err(error) => Msg::Failed(crate::reason(error)),
+                    Ok(id) => Msg::Starting(id),
+                    Err(error) => Msg::Failed(crate::reason(error)),
                 }
             }
-            Request::DictationStop(id) => Msg::Done(api.dictation_stop(id).await.map_err(crate::reason)),
+            Request::DictationStop(id) => {
+                Msg::Done(api.dictation_stop(id).await.map_err(crate::reason))
+            }
             Request::DictationCorrection { id, text } => {
                 if let Err(error) = api.dictation_correction(id, text).await {
                     tracing::debug!("dictation_correction: {}", crate::reason(error));
                 }
                 Msg::CorrectionDone
             }
-            Request::SuggestionAnswer { id, answer } => Msg::Done(api.dictionary_suggestion_answer(id, answer).await.map_err(crate::reason)),
-            Request::VoiceStatus => Msg::Info(async {
-                let status = api.voice_status().await.map_err(crate::reason)?;
-                let dictation = api.dictation_status().await.map_err(crate::reason)?;
-                let devices = api.list_input_devices().await.unwrap_or_default();
-                let settings = api.voice_settings().await.ok();
-                Ok(voice_line(&status, &dictation, &devices, settings.as_ref()))
-            }.await),
-            Request::SetInputDevices(names) => Msg::Info(async {
-                api.set_input_devices(names.clone()).await.map_err(crate::reason)?;
-                Ok(match names.first() { Some(name) => format!("mic → {name}"), None => "mic → system default".to_owned() })
-            }.await),
-            Request::SetShape(preset) => Msg::Info(async {
-                api.set_shape(voice::Surface::Tui, preset).await.map_err(crate::reason)?;
-                Ok(format!("voice shape (tui) → {preset:?}").to_lowercase())
-            }.await),
+            Request::SuggestionAnswer { id, answer } => Msg::Done(
+                api.dictionary_suggestion_answer(id, answer)
+                    .await
+                    .map_err(crate::reason),
+            ),
+            Request::VoiceStatus => Msg::Info(
+                async {
+                    let status = api.voice_status().await.map_err(crate::reason)?;
+                    let dictation = api.dictation_status().await.map_err(crate::reason)?;
+                    let devices = api.list_input_devices().await.unwrap_or_default();
+                    let settings = api.voice_settings().await.ok();
+                    Ok(voice_line(&status, &dictation, &devices, settings.as_ref()))
+                }
+                .await,
+            ),
+            Request::SetInputDevices(names) => Msg::Info(
+                async {
+                    api.set_input_devices(names.clone())
+                        .await
+                        .map_err(crate::reason)?;
+                    Ok(match names.first() {
+                        Some(name) => format!("mic → {name}"),
+                        None => "mic → system default".to_owned(),
+                    })
+                }
+                .await,
+            ),
+            Request::SetShape(preset) => Msg::Info(
+                async {
+                    api.set_shape(voice::Surface::Tui, preset)
+                        .await
+                        .map_err(crate::reason)?;
+                    Ok(format!("voice shape (tui) → {preset:?}").to_lowercase())
+                }
+                .await,
+            ),
         }
     });
 }
@@ -168,7 +210,12 @@ impl DictationVoice {
     /// nothing. Dictating: stop (keep the text); a key during the "send it"
     /// settle keeps editing instead of sending (153 §3.1). Starting or
     /// stopping: no-op.
-    fn toggle_dictation(&mut self, before: String, after: String, cx: &mut Cx<'_, '_, Msg>) -> Option<Request> {
+    fn toggle_dictation(
+        &mut self,
+        before: String,
+        after: String,
+        cx: &mut Cx<'_, '_, Msg>,
+    ) -> Option<Request> {
         self.stop_dictation(false).or_else(|| {
             if self.dictation.is_some() || self.dictation_pending.is_some() {
                 return None;
@@ -231,10 +278,12 @@ impl DictationVoice {
         let d = self.dictation.as_mut()?;
         d.discard = true;
         d.phase = Phase::Stopping;
-        cx.core(CoreAction::ReplaceEditor { value: format!("{}{}", d.before, d.after), caret: d.before.len() });
+        cx.core(CoreAction::ReplaceEditor {
+            value: format!("{}{}", d.before, d.after),
+            caret: d.before.len(),
+        });
         Some(Request::DictationStop(d.id))
     }
-
 }
 /// `/voice [mic <name|default> | shape <full|plain|off>]` (153 §8.1, §4.5).
 pub(crate) fn voice_cmd(arg: &str) -> Result<Request, &'static str> {
@@ -324,69 +373,171 @@ pub(crate) fn voice_line(
 impl Component for DictationVoice {
     type Msg = Msg;
     fn declaration(&self) -> Declaration {
-        Declaration { id: "dictation-voice", interests: &[Interest { topic: "voice.events", version: 1, variants: &[] }],
-            slash: &[("/dictate", "", "toggle dictation (Ctrl+D)"), ("/voice", "[mic <name|default> | shape <full|plain|off>]", "dictation: mics and last timings; pick the mic; the TUI's shaping preset")],
-            bindings: &[Binding { class: FocusClass::Spoken, code: KeyCode::Char('d'), modifiers: KeyModifiers::CONTROL }],
+        Declaration {
+            id: "dictation-voice",
+            interests: &[Interest {
+                topic: "voice.events",
+                version: 1,
+                variants: &[],
+            }],
+            slash: &[
+                ("/dictate", "", "toggle dictation (Ctrl+D)"),
+                (
+                    "/voice",
+                    "[mic <name|default> | shape <full|plain|off>]",
+                    "dictation: mics and last timings; pick the mic; the TUI's shaping preset",
+                ),
+            ],
+            bindings: &[Binding {
+                class: FocusClass::Spoken,
+                code: KeyCode::Char('d'),
+                modifiers: KeyModifiers::CONTROL,
+            }],
         }
     }
     fn decode(&self, event: &TopicEvent, _: &CoreView<'_>) -> Option<Msg> {
-        if event.topic().is_some() && (event.topic() != Some("voice.events") || event.version() != Some(1)) { return None; }
+        if event.topic().is_some()
+            && (event.topic() != Some("voice.events") || event.version() != Some(1))
+        {
+            return None;
+        }
         let ev = voice::VoiceEvent::deserialize(event.event()).ok()?;
-        if matches!(ev, voice::VoiceEvent::SpeechFinished { .. }) { return None; }
+        if matches!(ev, voice::VoiceEvent::SpeechFinished { .. }) {
+            return None;
+        }
         Some(Msg::Voice(ev))
     }
     fn update(&mut self, input: Input<'_, Msg>, cx: &mut Cx<'_, '_, Msg>) {
-        if cx.core.reasoning && matches!(&input, Input::Message(Msg::Voice(_) | Msg::Starting(_) | Msg::Failed(_) | Msg::Info(Ok(_)))) {
+        if cx.core.reasoning
+            && matches!(
+                &input,
+                Input::Message(
+                    Msg::Voice(_) | Msg::Starting(_) | Msg::Failed(_) | Msg::Info(Ok(_))
+                )
+            )
+        {
             cx.plain(Plain::Text("\x1b[0m\n".into()));
         }
         match input {
-            Input::Lifecycle(Lifecycle::Mount) if cx.core.interactive => send(cx, Request::DictationPrewarm),
-            Input::Lifecycle(Lifecycle::SessionReset) => { self.dictated = None; self.suggestion = None; }
+            Input::Lifecycle(Lifecycle::Mount) if cx.core.interactive => {
+                send(cx, Request::DictationPrewarm)
+            }
+            Input::Lifecycle(Lifecycle::SessionReset) => {
+                self.dictated = None;
+                self.suggestion = None;
+            }
             Input::Lifecycle(Lifecycle::ComposerEdited("")) => self.dictated = None,
             Input::Lifecycle(Lifecycle::ComposerSubmitted(text)) => {
-                if let Some(id) = self.dictated.take() { send(cx, Request::DictationCorrection { id, text: text.to_owned() }); }
+                if let Some(id) = self.dictated.take() {
+                    send(
+                        cx,
+                        Request::DictationCorrection {
+                            id,
+                            text: text.to_owned(),
+                        },
+                    );
+                }
             }
             Input::Message(Msg::Toggle { before, after }) => {
-                if let Some(request) = self.toggle_dictation(before, after, cx) { send(cx, request); }
+                if let Some(request) = self.toggle_dictation(before, after, cx) {
+                    send(cx, request);
+                }
             }
-            Input::Message(Msg::Discard) => { if let Some(request) = self.discard_dictation(cx) { send(cx, request); } }
+            Input::Message(Msg::Discard) => {
+                if let Some(request) = self.discard_dictation(cx) {
+                    send(cx, request);
+                }
+            }
             Input::Message(Msg::Voice(event)) => self.apply_voice(event, cx),
             Input::Message(Msg::Starting(id)) => {
                 let (before, after) = self.dictation_pending.take().unwrap_or_default();
                 self.dictation = Some(Dictating::new(id, before, after));
             }
             Input::Message(Msg::Failed(message)) => {
-                self.dictation_pending = None; self.dictation = None;
+                self.dictation_pending = None;
+                self.dictation = None;
                 cx.plain(Plain::Text(format!("dictation: {message}\n")));
                 cx.core(CoreAction::Reject(format!("dictation: {message}")));
             }
-            Input::Message(Msg::Info(Ok(text))) => { cx.plain(Plain::Text(format!("{text}\n"))); cx.core(CoreAction::Notice(text)); }
+            Input::Message(Msg::Info(Ok(text))) => {
+                cx.plain(Plain::Text(format!("{text}\n")));
+                cx.core(CoreAction::Notice(text));
+            }
             Input::Message(Msg::Done(Err(error)) | Msg::Info(Err(error))) => cx.error(error),
-            Input::Slash { name: "/dictate", .. } => self.update(Input::Message(Msg::Toggle { before: String::new(), after: String::new() }), cx),
-            Input::Slash { name: "/voice", args } => match voice_cmd(args) { Ok(request) => send(cx, request), Err(error) => cx.core(CoreAction::Reject(error.into())) },
+            Input::Slash {
+                name: "/dictate", ..
+            } => self.update(
+                Input::Message(Msg::Toggle {
+                    before: String::new(),
+                    after: String::new(),
+                }),
+                cx,
+            ),
+            Input::Slash {
+                name: "/voice",
+                args,
+            } => match voice_cmd(args) {
+                Ok(request) => send(cx, request),
+                Err(error) => cx.core(CoreAction::Reject(error.into())),
+            },
             Input::Tick { now_ms, .. } => self.expire_suggestion(now_ms),
             Input::Key(key) => {
-                let ctrl_d = key.code == KeyCode::Char('d') && key.modifiers.contains(KeyModifiers::CONTROL);
+                let ctrl_d =
+                    key.code == KeyCode::Char('d') && key.modifiers.contains(KeyModifiers::CONTROL);
                 if let Some(d) = &self.dictation {
                     let armed = d.send;
                     let request = match key.code {
                         _ if ctrl_d => self.toggle_dictation(String::new(), String::new(), cx),
-                        KeyCode::Esc => { self.update(Input::Message(Msg::Discard), cx); None },
+                        KeyCode::Esc => {
+                            self.update(Input::Message(Msg::Discard), cx);
+                            None
+                        }
                         KeyCode::Enter if armed => self.stop_dictation(true),
                         KeyCode::Char(_) if armed => self.stop_dictation(false),
                         _ => None,
                     };
-                    if let Some(request) = request { send(cx, request); }
+                    if let Some(request) = request {
+                        send(cx, request);
+                    }
                     cx.consume_key();
-                } else if ctrl_d && cx.core.input_focused && !cx.core.menu_open && !cx.core.secret_editor {
+                } else if ctrl_d
+                    && cx.core.input_focused
+                    && !cx.core.menu_open
+                    && !cx.core.secret_editor
+                {
                     let (value, at) = cx.core.editor.unwrap_or(("", 0));
-                    let at = if value.is_char_boundary(at) { at } else { value.len() };
-                    self.update(Input::Message(Msg::Toggle { before: value[..at].to_owned(), after: value[at..].to_owned() }), cx);
+                    let at = if value.is_char_boundary(at) {
+                        at
+                    } else {
+                        value.len()
+                    };
+                    self.update(
+                        Input::Message(Msg::Toggle {
+                            before: value[..at].to_owned(),
+                            after: value[at..].to_owned(),
+                        }),
+                        cx,
+                    );
                     cx.consume_key();
                 } else if self.suggestion.is_some() {
                     use voice::SuggestionAnswer::*;
-                    let answer = match key.code { KeyCode::Char('y') => Some(Add), KeyCode::Char('n') | KeyCode::Esc => Some(NotNow), KeyCode::Char('N') => Some(Never), KeyCode::Char('p') => { cx.core(CoreAction::Notice("play what you said: in the desktop's suggestion card".into())); None }, _ => None };
-                    if let Some(answer) = answer && let Some(request) = self.answer_suggestion(answer) { send(cx, request); }
+                    let answer = match key.code {
+                        KeyCode::Char('y') => Some(Add),
+                        KeyCode::Char('n') | KeyCode::Esc => Some(NotNow),
+                        KeyCode::Char('N') => Some(Never),
+                        KeyCode::Char('p') => {
+                            cx.core(CoreAction::Notice(
+                                "play what you said: in the desktop's suggestion card".into(),
+                            ));
+                            None
+                        }
+                        _ => None,
+                    };
+                    if let Some(answer) = answer
+                        && let Some(request) = self.answer_suggestion(answer)
+                    {
+                        send(cx, request);
+                    }
                     cx.consume_key();
                 }
             }
@@ -410,10 +561,26 @@ impl Component for DictationVoice {
             _ => None,
         }
     }
-    fn captures(&self, class: FocusClass) -> bool { match class { FocusClass::Spoken => self.dictation.is_some(), FocusClass::Suggestion => self.suggestion.is_some(), _ => false } }
-    fn animating(&self) -> bool { self.dictation.is_some() }
-    fn wake(&self) -> Option<u64> { self.suggestion_wake() }
-    fn composer_mode(&self) -> ComposerMode { if self.dictation.is_some() { ComposerMode::ReadOnly } else { ComposerMode::Default } }
+    fn captures(&self, class: FocusClass) -> bool {
+        match class {
+            FocusClass::Spoken => self.dictation.is_some(),
+            FocusClass::Suggestion => self.suggestion.is_some(),
+            _ => false,
+        }
+    }
+    fn animating(&self) -> bool {
+        self.dictation.is_some()
+    }
+    fn wake(&self) -> Option<u64> {
+        self.suggestion_wake()
+    }
+    fn composer_mode(&self) -> ComposerMode {
+        if self.dictation.is_some() {
+            ComposerMode::ReadOnly
+        } else {
+            ComposerMode::Default
+        }
+    }
 }
 
 /// Header row while dictating (54 §6): a blinking `●`, the level meter in
@@ -474,39 +641,75 @@ fn dictation_region(d: &Dictating) -> Vec<MixedTextContent> {
     out
 }
 
-
 #[test]
 fn active_dictation_precedes_approval_but_idle_shortcut_obeys_editor_predicates() {
     let id = voice::DictationId(uuid::Uuid::new_v4());
     let mut registry = Registry::empty();
-    registry.register(DictationVoice {
-        dictation_model: voice::ModelState::Ready,
-        dictation: Some(Dictating::new(id, "before".into(), "after".into())),
-        ..Default::default()
-    }).unwrap();
-    registry.get_mut::<DictationVoice>().unwrap().dictation.as_mut().unwrap().phase = Phase::Dictating;
-    let core = CoreView { approval: true, input_focused: false, ..tests::core() };
+    registry
+        .register(DictationVoice {
+            dictation_model: voice::ModelState::Ready,
+            dictation: Some(Dictating::new(id, "before".into(), "after".into())),
+            ..Default::default()
+        })
+        .unwrap();
+    registry
+        .get_mut::<DictationVoice>()
+        .unwrap()
+        .dictation
+        .as_mut()
+        .unwrap()
+        .phase = Phase::Dictating;
+    let core = CoreView {
+        approval: true,
+        input_focused: false,
+        ..tests::core()
+    };
     let key = KeyEvent::new(iocraft::KeyEventKind::Press, KeyCode::Esc);
     let out = registry.key(FocusClass::Spoken, &key, &core);
     assert!(out.consumed());
-    assert!(matches!(out.effects[0].request::<Request>(), Some(Request::DictationStop(stopped)) if *stopped == id));
-    assert!(matches!(&out.actions[0], CoreAction::ReplaceEditor { value, caret: 6 } if value == "beforeafter"));
+    assert!(
+        matches!(out.effects[0].request::<Request>(), Some(Request::DictationStop(stopped)) if *stopped == id)
+    );
+    assert!(
+        matches!(&out.actions[0], CoreAction::ReplaceEditor { value, caret: 6 } if value == "beforeafter")
+    );
     registry.get_mut::<DictationVoice>().unwrap().dictation = None;
     let mut key = KeyEvent::new(iocraft::KeyEventKind::Press, KeyCode::Char('d'));
     key.modifiers = KeyModifiers::CONTROL;
     for core in [
-        CoreView { approval: true, input_focused: false, ..tests::core() },
-        CoreView { menu_open: true, ..tests::core() },
-        CoreView { secret_editor: true, ..tests::core() },
+        CoreView {
+            approval: true,
+            input_focused: false,
+            ..tests::core()
+        },
+        CoreView {
+            menu_open: true,
+            ..tests::core()
+        },
+        CoreView {
+            secret_editor: true,
+            ..tests::core()
+        },
     ] {
         let out = registry.key(FocusClass::Spoken, &key, &core);
         assert!(!out.consumed() && out.effects.is_empty());
-        assert!(registry.get::<DictationVoice>().unwrap().dictation_pending.is_none());
+        assert!(
+            registry
+                .get::<DictationVoice>()
+                .unwrap()
+                .dictation_pending
+                .is_none()
+        );
     }
     key.modifiers = KeyModifiers::CONTROL | KeyModifiers::ALT;
-    let core = CoreView { editor: Some(("αβ", "α".len())), ..tests::core() };
+    let core = CoreView {
+        editor: Some(("αβ", "α".len())),
+        ..tests::core()
+    };
     let out = registry.key(FocusClass::Spoken, &key, &core);
     assert!(out.consumed());
-    assert_eq!(registry.get::<DictationVoice>().unwrap().dictation_pending, Some(("α".into(), "β".into())));
+    assert_eq!(
+        registry.get::<DictationVoice>().unwrap().dictation_pending,
+        Some(("α".into(), "β".into()))
+    );
 }
-

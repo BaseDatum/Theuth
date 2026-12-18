@@ -27,21 +27,21 @@ pub fn of(name: &str) -> Kind {
         Some("png" | "jpg" | "jpeg" | "jpe" | "jfif" | "gif" | "webp") => Kind::Image,
         // Rasters theuth decodes itself, shown through a PNG preview (`sniff::demote` checks the bytes).
         Some(
-            "apng" | "bmp" | "dib" | "ico" | "cur" | "ani" | "tif" | "tiff" | "tga" | "targa" | "dds"
-            | "hdr" | "exr" | "ff" | "qoi" | "pnm" | "pbm" | "pgm" | "ppm" | "pam" | "pfm" | "pcx"
-            | "sgi" | "rgb" | "rgba" | "bw" | "int" | "inta" | "ras" | "sun" | "xbm" | "xpm" | "wbmp"
-            | "icns" | "svgz",
+            "apng" | "bmp" | "dib" | "ico" | "cur" | "ani" | "tif" | "tiff" | "tga" | "targa"
+            | "dds" | "hdr" | "exr" | "ff" | "qoi" | "pnm" | "pbm" | "pgm" | "ppm" | "pam" | "pfm"
+            | "pcx" | "sgi" | "rgb" | "rgba" | "bw" | "int" | "inta" | "ras" | "sun" | "xbm"
+            | "xpm" | "wbmp" | "icns" | "svgz",
         ) => Kind::Image,
         // HEIC/HEIF and camera RAW, JPEG XL, JPEG 2000, AVIF, PSD/PSB and GPU textures, decoded the same way.
         Some(
-            "heic" | "heif" | "hif" | "avif" | "jxl" | "jp2" | "j2k" | "j2c" | "jpf" | "jpx" | "psd" | "psb"
-            | "ktx" | "ktx2" | "basis" | "dng" | "cr2" | "cr3" | "nef" | "nrw" | "arw" | "srf" | "sr2" | "orf"
-            | "rw2" | "pef" | "srw" | "raf",
+            "heic" | "heif" | "hif" | "avif" | "jxl" | "jp2" | "j2k" | "j2c" | "jpf" | "jpx"
+            | "psd" | "psb" | "ktx" | "ktx2" | "basis" | "dng" | "cr2" | "cr3" | "nef" | "nrw"
+            | "arw" | "srf" | "sr2" | "orf" | "rw2" | "pef" | "srw" | "raf",
         ) => Kind::Image,
         Some("mp4" | "webm" | "mov" | "m4v" | "mkv" | "avi" | "wmv" | "asf") => Kind::Video,
         Some(
-            "mp3" | "wav" | "ogg" | "m4a" | "flac" | "aac" | "m4b" | "oga" | "opus" | "aiff" | "aif" | "aifc"
-            | "caf" | "wma",
+            "mp3" | "wav" | "ogg" | "m4a" | "flac" | "aac" | "m4b" | "oga" | "opus" | "aiff"
+            | "aif" | "aifc" | "caf" | "wma",
         ) => Kind::Audio,
         Some("svg") => Kind::Svg,
         Some("pdf") => Kind::Pdf,

@@ -14,7 +14,14 @@ use crate::{Model, Tensor, numel};
 
 pub(crate) fn sniff(head: &[u8]) -> u8 {
     // Field 1 (ir_version, varint 1..=20) then another ModelProto field key.
-    if head.len() >= 3 && head[0] == 0x08 && (1..=20).contains(&head[1]) && matches!(head[2], 0x12 | 0x1a | 0x22 | 0x28 | 0x32 | 0x3a | 0x42 | 0x72) {
+    if head.len() >= 3
+        && head[0] == 0x08
+        && (1..=20).contains(&head[1])
+        && matches!(
+            head[2],
+            0x12 | 0x1a | 0x22 | 0x28 | 0x32 | 0x3a | 0x42 | 0x72
+        )
+    {
         45
     } else {
         0
@@ -81,7 +88,10 @@ impl Pb {
                 return Ok(v);
             }
         }
-        Err(io::Error::new(io::ErrorKind::InvalidData, "varint longer than 10 bytes"))
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "varint longer than 10 bytes",
+        ))
     }
     fn key(&mut self) -> io::Result<(u64, u8)> {
         let k = self.varint()?;
@@ -89,7 +99,10 @@ impl Pb {
     }
     fn skip(&mut self, n: u64) -> io::Result<()> {
         if self.pos.saturating_add(n) > self.len {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "field runs past the end of the file"));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "field runs past the end of the file",
+            ));
         }
         self.r.seek_relative(n as i64)?;
         self.pos += n;
@@ -104,7 +117,10 @@ impl Pb {
                 let n = self.varint()?;
                 self.skip(n)
             }
-            w => Err(io::Error::new(io::ErrorKind::InvalidData, format!("unsupported wire type {w}"))),
+            w => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unsupported wire type {w}"),
+            )),
         }
     }
     /// End offset of a length-delimited field whose length comes next.
@@ -112,14 +128,20 @@ impl Pb {
         let n = self.varint()?;
         let end = self.pos.saturating_add(n);
         if end > self.len {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "message runs past the end of the file"));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "message runs past the end of the file",
+            ));
         }
         Ok(end)
     }
     fn string(&mut self, keep: usize) -> io::Result<String> {
         let n = self.varint()?;
         if self.pos.saturating_add(n) > self.len {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "string runs past the end of the file"));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "string runs past the end of the file",
+            ));
         }
         let k = n.min(keep as u64) as usize;
         let mut v = vec![0u8; k];
@@ -165,7 +187,14 @@ fn io(e: io::Error) -> FmtError {
 }
 
 impl Walk {
-    fn graph(&mut self, pb: &mut Pb, ctx: &Ctx, end: u64, path: &str, depth: u32) -> Result<(), FmtError> {
+    fn graph(
+        &mut self,
+        pb: &mut Pb,
+        ctx: &Ctx,
+        end: u64,
+        path: &str,
+        depth: u32,
+    ) -> Result<(), FmtError> {
         if depth > 16 {
             return Err(FmtError::Parse("subgraphs nested deeper than 16".into()));
         }
@@ -223,8 +252,12 @@ impl Walk {
         }
         if depth == 0 {
             // IR < 4 also lists initializers as inputs; keep only the real ones.
-            let init: std::collections::HashSet<&str> = self.inits.iter().map(|t| t.name.as_str()).collect();
-            self.inputs = ins.into_iter().filter(|v| !v["name"].as_str().is_some_and(|n| init.contains(n))).collect();
+            let init: std::collections::HashSet<&str> =
+                self.inits.iter().map(|t| t.name.as_str()).collect();
+            self.inputs = ins
+                .into_iter()
+                .filter(|v| !v["name"].as_str().is_some_and(|n| init.contains(n)))
+                .collect();
             self.outputs = outs;
             self.graph_name = name;
         }
@@ -233,7 +266,10 @@ impl Walk {
 
     fn add_init(&mut self, mut t: Tensor, path: &str) {
         if let Some(loc) = t.note.strip_prefix("external: ") {
-            *self.external.entry(loc.split(" @").next().unwrap_or(loc).to_string()).or_default() += t.bytes.unwrap_or(0);
+            *self
+                .external
+                .entry(loc.split(" @").next().unwrap_or(loc).to_string())
+                .or_default() += t.bytes.unwrap_or(0);
         }
         if !path.is_empty() {
             t.name = format!("{path}/{}", t.name);
@@ -241,12 +277,22 @@ impl Walk {
         self.inits.push(t);
     }
 
-    fn node(&mut self, pb: &mut Pb, ctx: &Ctx, end: u64, path: &str, depth: u32) -> Result<(), FmtError> {
+    fn node(
+        &mut self,
+        pb: &mut Pb,
+        ctx: &Ctx,
+        end: u64,
+        path: &str,
+        depth: u32,
+    ) -> Result<(), FmtError> {
         self.node_count += 1;
         if self.node_count.is_multiple_of(1024) {
             ctx.check_deadline()?;
         }
-        let mut n = Node { graph: path.to_string(), ..Default::default() };
+        let mut n = Node {
+            graph: path.to_string(),
+            ..Default::default()
+        };
         while pb.pos < end {
             let (f, w) = pb.key().map_err(io)?;
             match (f, w) {
@@ -266,7 +312,12 @@ impl Walk {
                             (6, LEN) | (11, LEN) => {
                                 let ge = pb.sub().map_err(io)?;
                                 self.subgraphs += 1;
-                                let label = format!("{}{}:{}", if path.is_empty() { "" } else { "/" }, n.name, an);
+                                let label = format!(
+                                    "{}{}:{}",
+                                    if path.is_empty() { "" } else { "/" },
+                                    n.name,
+                                    an
+                                );
                                 let sub_path = format!("{path}{label}");
                                 self.graph(pb, ctx, ge, &sub_path, depth + 1)?;
                             }
@@ -277,7 +328,11 @@ impl Walk {
                 _ => pb.skip_field(w).map_err(io)?,
             }
         }
-        let op = if n.domain.is_empty() || n.domain == "ai.onnx" { n.op_type.clone() } else { format!("{}::{}", n.domain, n.op_type) };
+        let op = if n.domain.is_empty() || n.domain == "ai.onnx" {
+            n.op_type.clone()
+        } else {
+            format!("{}::{}", n.domain, n.op_type)
+        };
         *self.ops.entry(op).or_default() += 1;
         if self.nodes.len() < self.keep_nodes {
             self.nodes.push(n);
@@ -409,7 +464,9 @@ fn type_proto(pb: &mut Pb, end: u64, depth: u32) -> Result<String, FmtError> {
                                 while pb.pos < de {
                                     let (f, w) = pb.key().map_err(io)?;
                                     match (f, w) {
-                                        (1, VARINT) => d = (pb.varint().map_err(io)? as i64).to_string(),
+                                        (1, VARINT) => {
+                                            d = (pb.varint().map_err(io)? as i64).to_string()
+                                        }
                                         (2, LEN) => d = pb.string(128).map_err(io)?,
                                         _ => pb.skip_field(w).map_err(io)?,
                                     }
@@ -468,9 +525,16 @@ fn type_proto(pb: &mut Pb, end: u64, depth: u32) -> Result<String, FmtError> {
 fn walk(ctx: &Ctx, path: &Path, keep_nodes: usize) -> Result<(Map<String, Value>, Walk), FmtError> {
     let f = File::open(path)?;
     let len = f.metadata()?.len();
-    let mut pb = Pb { r: BufReader::new(f), pos: 0, len };
+    let mut pb = Pb {
+        r: BufReader::new(f),
+        pos: 0,
+        len,
+    };
     let mut meta = Map::new();
-    let mut w = Walk { keep_nodes, ..Default::default() };
+    let mut w = Walk {
+        keep_nodes,
+        ..Default::default()
+    };
     let mut opsets = Vec::new();
     let mut props = Map::new();
     let mut functions = Vec::new();
@@ -485,7 +549,10 @@ fn walk(ctx: &Ctx, path: &Path, keep_nodes: usize) -> Result<(Map<String, Value>
                 meta.insert("producer_name".into(), json!(pb.string(NAME).map_err(io)?));
             }
             (3, LEN) => {
-                meta.insert("producer_version".into(), json!(pb.string(NAME).map_err(io)?));
+                meta.insert(
+                    "producer_version".into(),
+                    json!(pb.string(NAME).map_err(io)?),
+                );
             }
             (4, LEN) => {
                 meta.insert("domain".into(), json!(pb.string(NAME).map_err(io)?));
@@ -545,7 +612,9 @@ fn walk(ctx: &Ctx, path: &Path, keep_nodes: usize) -> Result<(Map<String, Value>
         }
     }
     if !saw_graph {
-        return Err(FmtError::Parse("no graph field: not an ONNX ModelProto".into()));
+        return Err(FmtError::Parse(
+            "no graph field: not an ONNX ModelProto".into(),
+        ));
     }
     meta.insert("opset_import".into(), json!(opsets));
     if !props.is_empty() {
@@ -558,7 +627,8 @@ fn walk(ctx: &Ctx, path: &Path, keep_nodes: usize) -> Result<(Map<String, Value>
 }
 
 fn node_row(n: &Node) -> Value {
-    let mut v = json!({"name": n.name, "op_type": n.op_type, "inputs": n.inputs, "outputs": n.outputs});
+    let mut v =
+        json!({"name": n.name, "op_type": n.op_type, "inputs": n.inputs, "outputs": n.outputs});
     if !n.domain.is_empty() {
         v["domain"] = json!(n.domain);
     }
@@ -570,7 +640,10 @@ fn node_row(n: &Node) -> Value {
 
 pub(crate) fn load(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
     let (meta, w) = walk(ctx, path, ctx.max_rows)?;
-    let mut m = Model { meta, ..Default::default() };
+    let mut m = Model {
+        meta,
+        ..Default::default()
+    };
     m.set("graph_name", json!(w.graph_name));
     m.set("inputs", json!(w.inputs));
     m.set("outputs", json!(w.outputs));
@@ -603,20 +676,32 @@ pub(crate) fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, Fm
     let what = args.get("what").and_then(Value::as_str).unwrap_or("nodes");
     let (_, w) = walk(ctx, path, usize::MAX)?;
     let offset = crate::arg_usize(args, "offset").unwrap_or(0);
-    let limit = crate::arg_usize(args, "limit").unwrap_or(200).min(ctx.max_rows);
-    let name = args.get("name").and_then(Value::as_str).map(str::to_lowercase);
+    let limit = crate::arg_usize(args, "limit")
+        .unwrap_or(200)
+        .min(ctx.max_rows);
+    let name = args
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_lowercase);
     let op = args.get("op_type").and_then(Value::as_str);
     let rows: Vec<Value> = match what {
         "nodes" => w
             .nodes
             .iter()
             .filter(|n| op.is_none_or(|o| n.op_type.eq_ignore_ascii_case(o)))
-            .filter(|n| name.as_deref().is_none_or(|s| n.name.to_lowercase().contains(s)))
+            .filter(|n| {
+                name.as_deref()
+                    .is_none_or(|s| n.name.to_lowercase().contains(s))
+            })
             .map(node_row)
             .collect(),
         "inputs" => w.inputs,
         "outputs" => w.outputs,
-        other => return Err(FmtError::Args(format!("what={other:?}; use initializers, nodes, inputs or outputs"))),
+        other => {
+            return Err(FmtError::Args(format!(
+                "what={other:?}; use initializers, nodes, inputs or outputs"
+            )));
+        }
     };
     let total = rows.len();
     let page: Vec<Value> = rows.into_iter().skip(offset).take(limit).collect();
@@ -625,5 +710,9 @@ pub(crate) fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, Fm
     if truncated {
         summary["next_offset"] = json!(offset + limit);
     }
-    Ok(OpResult { summary, outputs: vec![], truncated })
+    Ok(OpResult {
+        summary,
+        outputs: vec![],
+        truncated,
+    })
 }

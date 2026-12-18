@@ -780,11 +780,7 @@ impl Message<search::SearchArtifactsScoped> for ArtifactActor {
 impl Message<GetRecord> for ArtifactActor {
     type Reply = DelegatedReply<Result<Artifact, String>>;
 
-    async fn handle(
-        &mut self,
-        m: GetRecord,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, m: GetRecord, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
         let states = self.stores.all();
@@ -1371,9 +1367,7 @@ impl runtime::Plugin for ArtifactPlugin {
                         stores: stores.clone(),
                     })))
                     .await;
-                let _ = reg
-                    .ask(::tools::RegisterTool(rpc_typst::tool()))
-                    .await;
+                let _ = reg.ask(::tools::RegisterTool(rpc_typst::tool())).await;
                 let _ = reg
                     .ask(::tools::RegisterTool(Arc::new(webview::ShowWebTool {
                         rt: rt.clone(),
@@ -1427,9 +1421,11 @@ impl runtime::Plugin for ArtifactPlugin {
                     )))
                     .await;
                 let _ = reg
-                    .ask(::tools::RegisterTool(Arc::new(media_notes::MediaNotesTool {
-                        stores: stores.clone(),
-                    })))
+                    .ask(::tools::RegisterTool(Arc::new(
+                        media_notes::MediaNotesTool {
+                            stores: stores.clone(),
+                        },
+                    )))
                     .await;
                 let _ = reg
                     .ask(::tools::RegisterTool(Arc::new(

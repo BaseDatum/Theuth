@@ -4,7 +4,7 @@ use crate as telegram;
 use jsonrpsee::core::RpcResult;
 use jsonrpsee::types::ErrorObjectOwned;
 use kameo::actor::ActorRef;
-use rpc_core::{lookup, NOT_RUNNING};
+use rpc_core::{NOT_RUNNING, lookup};
 
 /// The telegram actor; absent when `telegram.enabled: false` or the plugin is not loaded.
 pub fn telegram() -> RpcResult<ActorRef<telegram::Telegram>> {

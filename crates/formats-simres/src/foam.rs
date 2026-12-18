@@ -62,7 +62,11 @@ fn dict_sub<'a>(d: &'a Dict, k: &str) -> Option<&'a Dict> {
 }
 
 fn fmt_g(v: f64) -> String {
-    if v.fract() == 0.0 && v.abs() < 1e15 { format!("{}", v as i64) } else { format!("{v}") }
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
 }
 
 /// Element type of a binary list.
@@ -86,21 +90,48 @@ fn is_delim(c: u8) -> bool {
 
 fn class_bin(word: &str) -> Option<Bin> {
     let w = word.trim();
-    let inner = w.strip_prefix("List<").and_then(|r| r.strip_suffix('>')).unwrap_or(w);
+    let inner = w
+        .strip_prefix("List<")
+        .and_then(|r| r.strip_suffix('>'))
+        .unwrap_or(w);
     Some(match inner {
-        "scalar" | "scalarField" | "scalarList" => Bin { comps: 1, label: false },
-        "vector" | "vectorField" | "vectorList" => Bin { comps: 3, label: false },
-        "symmTensor" | "symmTensorField" => Bin { comps: 6, label: false },
-        "tensor" | "tensorField" => Bin { comps: 9, label: false },
-        "sphericalTensor" | "sphericalTensorField" => Bin { comps: 1, label: false },
-        "label" | "labelList" | "labelField" => Bin { comps: 1, label: true },
+        "scalar" | "scalarField" | "scalarList" => Bin {
+            comps: 1,
+            label: false,
+        },
+        "vector" | "vectorField" | "vectorList" => Bin {
+            comps: 3,
+            label: false,
+        },
+        "symmTensor" | "symmTensorField" => Bin {
+            comps: 6,
+            label: false,
+        },
+        "tensor" | "tensorField" => Bin {
+            comps: 9,
+            label: false,
+        },
+        "sphericalTensor" | "sphericalTensorField" => Bin {
+            comps: 1,
+            label: false,
+        },
+        "label" | "labelList" | "labelField" => Bin {
+            comps: 1,
+            label: true,
+        },
         _ => return None,
     })
 }
 
 impl<'a> Lex<'a> {
     fn new(b: &'a [u8]) -> Self {
-        Lex { b, i: 0, binary: false, label64: false, scalar32: false }
+        Lex {
+            b,
+            i: 0,
+            binary: false,
+            label64: false,
+            scalar32: false,
+        }
     }
     fn skip(&mut self) {
         let b = self.b;
@@ -133,7 +164,12 @@ impl<'a> Lex<'a> {
                 self.i += 1;
                 Ok(())
             }
-            other => Err(perr(format!("expected '{}' at byte {}, found {:?}", c as char, self.i, other.map(|x| x as char)))),
+            other => Err(perr(format!(
+                "expected '{}' at byte {}, found {:?}",
+                c as char,
+                self.i,
+                other.map(|x| x as char)
+            ))),
         }
     }
     /// A bare token (word or number text) or quoted string.
@@ -172,18 +208,46 @@ impl<'a> Lex<'a> {
     }
 
     fn read_bin(&mut self, n: usize, bin: Bin) -> Result<Vec<f64>, FmtError> {
-        let w = if bin.label { if self.label64 { 8 } else { 4 } } else if self.scalar32 { 4 } else { 8 };
+        let w = if bin.label {
+            if self.label64 { 8 } else { 4 }
+        } else if self.scalar32 {
+            4
+        } else {
+            8
+        };
         let len = n * bin.comps * w;
         let end = self.i + len;
         if end > self.b.len() {
-            return Err(perr(format!("binary list of {n} elements overruns the file")));
+            return Err(perr(format!(
+                "binary list of {n} elements overruns the file"
+            )));
         }
         let raw = &self.b[self.i..end];
         let v: Vec<f64> = match (bin.label, w) {
-            (true, 4) => raw.as_chunks::<4>().0.iter().map(|c| i32::from_le_bytes(*c) as f64).collect(),
-            (true, _) => raw.as_chunks::<8>().0.iter().map(|c| i64::from_le_bytes(*c) as f64).collect(),
-            (false, 4) => raw.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c) as f64).collect(),
-            (false, _) => raw.as_chunks::<8>().0.iter().map(|c| f64::from_le_bytes(*c)).collect(),
+            (true, 4) => raw
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| i32::from_le_bytes(*c) as f64)
+                .collect(),
+            (true, _) => raw
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|c| i64::from_le_bytes(*c) as f64)
+                .collect(),
+            (false, 4) => raw
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| f32::from_le_bytes(*c) as f64)
+                .collect(),
+            (false, _) => raw
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|c| f64::from_le_bytes(*c))
+                .collect(),
         };
         self.i = end;
         self.expect(b')')?;
@@ -206,14 +270,25 @@ impl<'a> Lex<'a> {
                     out.sizes.push((out.vals.len() - before) as u32);
                 }
                 Some(_) => {
-                    let t = self.token().ok_or_else(|| perr(format!("bad list element at byte {}", self.i)))?;
+                    let t = self
+                        .token()
+                        .ok_or_else(|| perr(format!("bad list element at byte {}", self.i)))?;
                     if let Ok(x) = t.parse::<f64>() {
                         // `4(0 1 2 3)` nested counted list, or a plain number.
-                        if self.peek() == Some(b'(') && x.fract() == 0.0 && hint.is_none_or(|h| h.comps > 1 || !h.label) {
+                        if self.peek() == Some(b'(')
+                            && x.fract() == 0.0
+                            && hint.is_none_or(|h| h.comps > 1 || !h.label)
+                        {
                             self.i += 1;
                             let before = out.vals.len();
                             if self.binary {
-                                let v = self.read_bin(x as usize, Bin { comps: 1, label: true })?;
+                                let v = self.read_bin(
+                                    x as usize,
+                                    Bin {
+                                        comps: 1,
+                                        label: true,
+                                    },
+                                )?;
                                 out.vals.extend(v);
                             } else {
                                 self.tuple(out)?;
@@ -272,7 +347,10 @@ impl<'a> Lex<'a> {
                     }
                     _ => {
                         let t = self.token().ok_or_else(|| perr("bad uniform list"))?;
-                        one.vals.push(t.parse::<f64>().map_err(|_| perr(format!("uniform list value {t:?}")))?);
+                        one.vals.push(
+                            t.parse::<f64>()
+                                .map_err(|_| perr(format!("uniform list value {t:?}")))?,
+                        );
                     }
                 }
                 self.expect(b'}')?;
@@ -290,7 +368,12 @@ impl<'a> Lex<'a> {
                     }
                 }
             }
-            other => return Err(perr(format!("expected list after count {n}, found {:?}", other.map(|c| c as char)))),
+            other => {
+                return Err(perr(format!(
+                    "expected list after count {n}, found {:?}",
+                    other.map(|c| c as char)
+                )));
+            }
         }
         Ok(out)
     }
@@ -328,15 +411,23 @@ impl<'a> Lex<'a> {
                         self.i += 1;
                     }
                     self.i = (self.i + 1).min(self.b.len());
-                    items.push(Item::Word(String::from_utf8_lossy(&self.b[s..self.i]).into_owned()));
+                    items.push(Item::Word(
+                        String::from_utf8_lossy(&self.b[s..self.i]).into_owned(),
+                    ));
                 }
                 Some(_) => {
-                    let t = self.token().ok_or_else(|| perr(format!("unexpected byte at {}", self.i)))?;
+                    let t = self
+                        .token()
+                        .ok_or_else(|| perr(format!("unexpected byte at {}", self.i)))?;
                     if let Some(b) = class_bin(&t) {
                         hint = Some(b);
                     }
                     match t.parse::<f64>() {
-                        Ok(x) if x.fract() == 0.0 && x >= 0.0 && matches!(self.peek(), Some(b'(') | Some(b'{')) => {
+                        Ok(x)
+                            if x.fract() == 0.0
+                                && x >= 0.0
+                                && matches!(self.peek(), Some(b'(') | Some(b'{')) =>
+                        {
                             items.push(Item::List(self.counted(x as usize, hint)?));
                         }
                         Ok(x) => items.push(Item::Num(x)),
@@ -359,14 +450,18 @@ impl<'a> Lex<'a> {
                 }
                 Some(b';') => self.i += 1,
                 Some(_) => {
-                    let k = self.token().ok_or_else(|| perr(format!("bad key at byte {}", self.i)))?;
+                    let k = self
+                        .token()
+                        .ok_or_else(|| perr(format!("bad key at byte {}", self.i)))?;
                     if k.starts_with('#') {
                         // Directive: rest of the line.
                         let s = self.i;
                         while self.i < self.b.len() && self.b[self.i] != b'\n' {
                             self.i += 1;
                         }
-                        let rest = String::from_utf8_lossy(&self.b[s..self.i]).trim().to_string();
+                        let rest = String::from_utf8_lossy(&self.b[s..self.i])
+                            .trim()
+                            .to_string();
                         d.push((k, vec![Item::Word(rest)]));
                         continue;
                     }
@@ -393,9 +488,18 @@ impl FoamFile {
 
 /// Read a file, transparently gunzipping `.gz` (or `name` with a `name.gz` sibling).
 pub fn read_bytes(path: &Path) -> Result<Vec<u8>, FmtError> {
-    let gz = if path.exists() { None } else { Some(PathBuf::from(format!("{}.gz", path.display()))) };
+    let gz = if path.exists() {
+        None
+    } else {
+        Some(PathBuf::from(format!("{}.gz", path.display())))
+    };
     let p = gz.as_deref().unwrap_or(path);
-    let raw = std::fs::read(p).map_err(|e| FmtError::Io(std::io::Error::new(e.kind(), format!("{}: {e}", p.display()))))?;
+    let raw = std::fs::read(p).map_err(|e| {
+        FmtError::Io(std::io::Error::new(
+            e.kind(),
+            format!("{}: {e}", p.display()),
+        ))
+    })?;
     if raw.starts_with(&[0x1f, 0x8b]) {
         let mut out = Vec::new();
         flate2::read::MultiGzDecoder::new(&raw[..]).read_to_end(&mut out)?;
@@ -427,14 +531,19 @@ pub fn parse(bytes: &[u8]) -> Result<FoamFile, FmtError> {
     }
     let class = dict_word(&header, "class").unwrap_or_default();
     let top_hint = match class.as_str() {
-        "faceCompactList" | "labelList" | "cellList" => Some(Bin { comps: 1, label: true }),
+        "faceCompactList" | "labelList" | "cellList" => Some(Bin {
+            comps: 1,
+            label: true,
+        }),
         "faceList" => None,
         c => class_bin(c),
     };
     while let Some(c) = lx.peek() {
         if c.is_ascii_digit() {
             let t = lx.token().unwrap_or_default();
-            let n: usize = t.parse().map_err(|_| perr(format!("bad list count {t:?}")))?;
+            let n: usize = t
+                .parse()
+                .map_err(|_| perr(format!("bad list count {t:?}")))?;
             lists.push(lx.counted(n, top_hint)?);
             continue;
         }
@@ -446,19 +555,30 @@ pub fn parse(bytes: &[u8]) -> Result<FoamFile, FmtError> {
             lx.i += 1;
             continue;
         }
-        let k = lx.token().ok_or_else(|| perr(format!("unexpected byte {:?} at {}", c as char, lx.i)))?;
+        let k = lx
+            .token()
+            .ok_or_else(|| perr(format!("unexpected byte {:?} at {}", c as char, lx.i)))?;
         if k.starts_with('#') {
             let s = lx.i;
             while lx.i < lx.b.len() && lx.b[lx.i] != b'\n' {
                 lx.i += 1;
             }
-            body.push((k, vec![Item::Word(String::from_utf8_lossy(&lx.b[s..lx.i]).trim().to_string())]));
+            body.push((
+                k,
+                vec![Item::Word(
+                    String::from_utf8_lossy(&lx.b[s..lx.i]).trim().to_string(),
+                )],
+            ));
             continue;
         }
         let v = lx.value()?;
         body.push((k, v));
     }
-    Ok(FoamFile { header, body, lists })
+    Ok(FoamFile {
+        header,
+        body,
+        lists,
+    })
 }
 
 /// Only the header (cheap: first 4 KiB).
@@ -479,7 +599,10 @@ fn header_class(path: &Path) -> Option<(String, String)> {
     lx.token()?;
     lx.expect(b'{').ok()?;
     let h = lx.dict_body().ok()?;
-    Some((dict_word(&h, "class").unwrap_or_default(), dict_word(&h, "object").unwrap_or_default()))
+    Some((
+        dict_word(&h, "class").unwrap_or_default(),
+        dict_word(&h, "object").unwrap_or_default(),
+    ))
 }
 
 // ---------------------------------------------------------------- case
@@ -487,8 +610,13 @@ fn header_class(path: &Path) -> Option<(String, String)> {
 /// Case root for a path: the directory itself, a `.foam` file's directory, or the nearest ancestor holding
 /// `system/controlDict` or `constant/polyMesh`.
 pub fn case_root(path: &Path) -> Option<PathBuf> {
-    let is_case = |d: &Path| d.join("system/controlDict").is_file() || d.join("constant/polyMesh").is_dir();
-    let start = if path.is_dir() { path.to_path_buf() } else { path.parent()?.to_path_buf() };
+    let is_case =
+        |d: &Path| d.join("system/controlDict").is_file() || d.join("constant/polyMesh").is_dir();
+    let start = if path.is_dir() {
+        path.to_path_buf()
+    } else {
+        path.parent()?.to_path_buf()
+    };
     let mut d = Some(start.as_path());
     while let Some(p) = d {
         if is_case(p) {
@@ -519,7 +647,10 @@ fn time_dirs(root: &Path) -> Vec<(f64, String)> {
         .filter(|e| e.path().is_dir())
         .filter_map(|e| {
             let n = e.file_name().to_string_lossy().into_owned();
-            n.parse::<f64>().ok().filter(|t| t.is_finite()).map(|t| (t, n))
+            n.parse::<f64>()
+                .ok()
+                .filter(|t| t.is_finite())
+                .map(|t| (t, n))
         })
         .collect();
     v.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -546,28 +677,46 @@ pub struct FoamReader {
 
 pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
     let root = case_root(path).ok_or_else(|| {
-        FmtError::Parse(format!("{}: not inside an OpenFOAM case (no system/controlDict or constant/polyMesh found)", path.display()))
+        FmtError::Parse(format!(
+            "{}: not inside an OpenFOAM case (no system/controlDict or constant/polyMesh found)",
+            path.display()
+        ))
     })?;
     let pm = root.join("constant/polyMesh");
     if !pm.join("faces").exists() && !pm.join("faces.gz").exists() {
-        let procs = std::fs::read_dir(&root).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("processor")).count();
+        let procs = std::fs::read_dir(&root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("processor"))
+            .count();
         return Err(FmtError::Unsupported(if procs > 0 {
-            format!("decomposed case ({procs} processor directories, no constant/polyMesh): run reconstructPar, or open processorN/ as its own case")
+            format!(
+                "decomposed case ({procs} processor directories, no constant/polyMesh): run reconstructPar, or open processorN/ as its own case"
+            )
         } else {
             "no constant/polyMesh/faces: run blockMesh/snappyHexMesh first".into()
         }));
     }
     let points_f = mesh_file(&pm, "points")?;
-    let pts = points_f.lists.first().ok_or_else(|| perr("points: no list"))?;
+    let pts = points_f
+        .lists
+        .first()
+        .ok_or_else(|| perr("points: no list"))?;
     let points: Vec<[f64; 3]> = pts.vals.as_chunks::<3>().0.to_vec();
     ctx.check_deadline()?;
     let faces_f = mesh_file(&pm, "faces")?;
-    let (face_off, face_nodes): (Vec<usize>, Vec<u32>) = if faces_f.class() == "faceCompactList" || faces_f.lists.len() >= 2 && faces_f.lists[0].sizes.is_empty() {
+    let (face_off, face_nodes): (Vec<usize>, Vec<u32>) = if faces_f.class() == "faceCompactList"
+        || faces_f.lists.len() >= 2 && faces_f.lists[0].sizes.is_empty()
+    {
         let offs: Vec<usize> = faces_f.lists[0].vals.iter().map(|&x| x as usize).collect();
         let flat = faces_f.lists.get(1).map(labels).unwrap_or_default();
         (offs, flat)
     } else {
-        let l = faces_f.lists.first().ok_or_else(|| perr("faces: no list"))?;
+        let l = faces_f
+            .lists
+            .first()
+            .ok_or_else(|| perr("faces: no list"))?;
         let mut offs = Vec::with_capacity(l.sizes.len() + 1);
         offs.push(0);
         let mut acc = 0;
@@ -583,14 +732,30 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
     let owner_f = mesh_file(&pm, "owner")?;
     let owner = owner_f.lists.first().map(labels).unwrap_or_default();
     let note = dict_word(&owner_f.header, "note").unwrap_or_default();
-    let neighbour = mesh_file(&pm, "neighbour")?.lists.first().map(labels).unwrap_or_default();
+    let neighbour = mesh_file(&pm, "neighbour")?
+        .lists
+        .first()
+        .map(labels)
+        .unwrap_or_default();
     let ninternal = neighbour.len();
-    let ncells = owner.iter().chain(neighbour.iter()).copied().max().map_or(0, |m| m as usize + 1);
+    let ncells = owner
+        .iter()
+        .chain(neighbour.iter())
+        .copied()
+        .max()
+        .map_or(0, |m| m as usize + 1);
     if owner.len() < nfaces {
-        return Err(perr(format!("owner has {} entries for {nfaces} faces", owner.len())));
+        return Err(perr(format!(
+            "owner has {} entries for {nfaces} faces",
+            owner.len()
+        )));
     }
     let boundary_f = mesh_file(&pm, "boundary")?;
-    let patches: Vec<(String, Dict)> = boundary_f.lists.first().map(|l| l.dicts.clone()).unwrap_or_default();
+    let patches: Vec<(String, Dict)> = boundary_f
+        .lists
+        .first()
+        .map(|l| l.dicts.clone())
+        .unwrap_or_default();
 
     // Cells → faces.
     let mut cell_faces: HashMap<u32, Vec<u32>> = HashMap::with_capacity(ncells);
@@ -601,7 +766,11 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
         }
     }
     ctx.check_deadline()?;
-    let mut mesh = Mesh { points, dim: 3, ..Default::default() };
+    let mut mesh = Mesh {
+        points,
+        dim: 3,
+        ..Default::default()
+    };
     let mut tmp: Vec<u32> = Vec::new();
     for c in 0..ncells {
         if c % 65536 == 0 {
@@ -620,7 +789,14 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
     if mesh.offs.is_empty() {
         mesh.offs.push(0);
     }
-    mesh.blocks.push(Block { name: "internalMesh".into(), id: 0, etype: "polyhedra".into(), start: 0, end: ncells, zone: String::new() });
+    mesh.blocks.push(Block {
+        name: "internalMesh".into(),
+        id: 0,
+        etype: "polyhedra".into(),
+        start: 0,
+        end: ncells,
+        zone: String::new(),
+    });
 
     // Patches → sets + boundary faces.
     let mut boundary = Vec::new();
@@ -636,7 +812,11 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
             let fnodes = face_nodes[face_off[f]..face_off[f + 1]].to_vec();
             nodes.extend_from_slice(&fnodes);
             cells.push(owner[f]);
-            boundary.push(BFace { nodes: fnodes, cell: owner[f], patch: si });
+            boundary.push(BFace {
+                nodes: fnodes,
+                cell: owner[f],
+                patch: si,
+            });
         }
         nodes.sort_unstable();
         nodes.dedup();
@@ -658,17 +838,45 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
     if pm.join("cellZones").exists()
         && let Ok(cz) = mesh_file(&pm, "cellZones")
     {
-        for (name, d) in cz.lists.first().map(|l| l.dicts.clone()).unwrap_or_default() {
+        for (name, d) in cz
+            .lists
+            .first()
+            .map(|l| l.dicts.clone())
+            .unwrap_or_default()
+        {
             let cells: Vec<u32> = dict_get(&d, "cellLabels")
-                .and_then(|v| v.iter().find_map(|i| if let Item::List(l) = i { Some(labels(l)) } else { None }))
+                .and_then(|v| {
+                    v.iter().find_map(|i| {
+                        if let Item::List(l) = i {
+                            Some(labels(l))
+                        } else {
+                            None
+                        }
+                    })
+                })
                 .unwrap_or_default();
-            let mut nodes: Vec<u32> = cells.iter().filter(|&&c| (c as usize) < ncells).flat_map(|&c| mesh.cell(c as usize).to_vec()).collect();
+            let mut nodes: Vec<u32> = cells
+                .iter()
+                .filter(|&&c| (c as usize) < ncells)
+                .flat_map(|&c| mesh.cell(c as usize).to_vec())
+                .collect();
             nodes.sort_unstable();
             nodes.dedup();
-            mesh.sets.push(Set { name, kind: "cell_zone".into(), id: mesh.sets.len() as i64, nodes, cells, ..Default::default() });
+            mesh.sets.push(Set {
+                name,
+                kind: "cell_zone".into(),
+                id: mesh.sets.len() as i64,
+                nodes,
+                cells,
+                ..Default::default()
+            });
         }
     }
-    mesh.poly = Some(Poly { cell_faces, face_off, face_nodes });
+    mesh.poly = Some(Poly {
+        cell_faces,
+        face_off,
+        face_nodes,
+    });
 
     // Time directories and fields.
     let tdirs = time_dirs(&root);
@@ -681,22 +889,42 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
         if dir.join("polyMesh").is_dir() {
             moving.push(dname.clone());
         }
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file())
+            .collect();
         entries.sort();
         for p in entries {
-            let fname = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let fname = p
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
             let name = fname.strip_suffix(".gz").unwrap_or(&fname).to_string();
             if name.starts_with('.') || name.ends_with(".orig") || name.ends_with('~') {
                 continue;
             }
-            let Some((class, _)) = header_class(&p) else { continue };
+            let Some((class, _)) = header_class(&p) else {
+                continue;
+            };
             match ncomp_of(&class) {
                 Some(nc) => match vars.iter_mut().find(|v| v.name == name) {
                     Some(v) => v.steps.push(si),
-                    None => vars.push(Var { name, loc: Loc::Cell, ncomp: nc, steps: vec![si], units: None, class: Some(class) }),
+                    None => vars.push(Var {
+                        name,
+                        loc: Loc::Cell,
+                        ncomp: nc,
+                        steps: vec![si],
+                        units: None,
+                        class: Some(class),
+                    }),
                 },
                 None => {
-                    if other_fields.len() < 50 && !other_fields.iter().any(|o| o["name"] == name.as_str()) {
+                    if other_fields.len() < 50
+                        && !other_fields.iter().any(|o| o["name"] == name.as_str())
+                    {
                         other_fields.push(json!({"name": name, "class": class, "note": "not a cell (vol) field; not rendered"}));
                     }
                 }
@@ -707,8 +935,26 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
     let control_v = if control.is_file() {
         match read_bytes(&control).and_then(|b| parse(&b)) {
             Ok(f) => {
-                let keys = ["application", "startFrom", "startTime", "stopAt", "endTime", "deltaT", "writeControl", "writeInterval", "writeFormat", "writePrecision", "timeFormat", "adjustTimeStep", "maxCo"];
-                Value::Object(keys.iter().filter_map(|k| dict_word(&f.body, k).map(|v| (k.to_string(), json!(v)))).collect())
+                let keys = [
+                    "application",
+                    "startFrom",
+                    "startTime",
+                    "stopAt",
+                    "endTime",
+                    "deltaT",
+                    "writeControl",
+                    "writeInterval",
+                    "writeFormat",
+                    "writePrecision",
+                    "timeFormat",
+                    "adjustTimeStep",
+                    "maxCo",
+                ];
+                Value::Object(
+                    keys.iter()
+                        .filter_map(|k| dict_word(&f.body, k).map(|v| (k.to_string(), json!(v))))
+                        .collect(),
+                )
             }
             Err(e) => json!({"error": e.to_string()}),
         }
@@ -732,7 +978,12 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
         "moving_mesh_times": moving,
         "processor_dirs": procs.len(),
     });
-    let reader = FoamReader { root, dirs: tdirs.iter().map(|t| t.1.clone()).collect(), patch_idx, ncells };
+    let reader = FoamReader {
+        root,
+        dirs: tdirs.iter().map(|t| t.1.clone()).collect(),
+        patch_idx,
+        ncells,
+    };
     Ok(Sim {
         format: "openfoam",
         mesh,
@@ -768,7 +1019,13 @@ fn field_values(items: &[Item], n: usize, nc: usize) -> Option<Vec<f64>> {
             }
             Some(v)
         }
-        "nonuniform" => items.iter().find_map(|i| if let Item::List(l) = i { Some(l.vals.clone()) } else { None }),
+        "nonuniform" => items.iter().find_map(|i| {
+            if let Item::List(l) = i {
+                Some(l.vals.clone())
+            } else {
+                None
+            }
+        }),
         _ => None,
     }
 }
@@ -780,16 +1037,27 @@ impl Reader for FoamReader {
         ctx.check_deadline()?;
         let f = parse(&read_bytes(&p)?).map_err(|e| perr(format!("{}: {e}", p.display())))?;
         let nc = v.ncomp;
-        let internal = dict_get(&f.body, "internalField").ok_or_else(|| perr(format!("{}: no internalField", p.display())))?;
-        let data = field_values(internal, self.ncells, nc).ok_or_else(|| perr(format!("{}: unreadable internalField", p.display())))?;
+        let internal = dict_get(&f.body, "internalField")
+            .ok_or_else(|| perr(format!("{}: no internalField", p.display())))?;
+        let data = field_values(internal, self.ncells, nc)
+            .ok_or_else(|| perr(format!("{}: unreadable internalField", p.display())))?;
         if data.len() != self.ncells * nc {
-            return Err(perr(format!("{}: internalField has {} values, expected {} cells × {nc}", p.display(), data.len(), self.ncells)));
+            return Err(perr(format!(
+                "{}: internalField has {} values, expected {} cells × {nc}",
+                p.display(),
+                data.len(),
+                self.ncells
+            )));
         }
         let mut patches = HashMap::new();
         if let Some(bf) = dict_sub(&f.body, "boundaryField") {
             for (pname, entry) in bf {
-                let Some(Item::Dict(pd)) = entry.first() else { continue };
-                let Some(&si) = self.patch_idx.get(pname) else { continue };
+                let Some(Item::Dict(pd)) = entry.first() else {
+                    continue;
+                };
+                let Some(&si) = self.patch_idx.get(pname) else {
+                    continue;
+                };
                 let nf = sim.mesh.sets[si as usize].faces;
                 if let Some(val) = dict_get(pd, "value").and_then(|it| field_values(it, nf, nc))
                     && val.len() == nf * nc
@@ -798,7 +1066,11 @@ impl Reader for FoamReader {
                 }
             }
         }
-        Ok(Field { ncomp: nc, data, patches })
+        Ok(Field {
+            ncomp: nc,
+            data,
+            patches,
+        })
     }
 }
 
@@ -826,7 +1098,11 @@ pub fn set_entry(text: &str, key: &str, value: &str) -> (String, Option<String>)
     let mut in_block_comment = false;
     for line in text.split_inclusive('\n') {
         let t = line.trim_start();
-        let code = if in_block_comment { "" } else { t.split("//").next().unwrap_or("") };
+        let code = if in_block_comment {
+            ""
+        } else {
+            t.split("//").next().unwrap_or("")
+        };
         if !done && depth == 0 && !in_block_comment {
             let mut it = code.splitn(2, |c: char| c.is_whitespace());
             if it.next() == Some(key)
@@ -869,9 +1145,16 @@ pub fn set_entry(text: &str, key: &str, value: &str) -> (String, Option<String>)
 }
 
 /// Change the `type` of patch `name` in a polyMesh/boundary text. Returns the old type.
-pub fn set_patch_type(text: &str, name: &str, new_type: &str) -> Result<(String, String), FmtError> {
+pub fn set_patch_type(
+    text: &str,
+    name: &str,
+    new_type: &str,
+) -> Result<(String, String), FmtError> {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let mut i = lines.iter().position(|l| l.trim() == name).ok_or_else(|| FmtError::Args(format!("no patch {name:?} in boundary")))?;
+    let mut i = lines
+        .iter()
+        .position(|l| l.trim() == name)
+        .ok_or_else(|| FmtError::Args(format!("no patch {name:?} in boundary")))?;
     let mut out: Vec<String> = lines[..=i].iter().map(|s| s.to_string()).collect();
     i += 1;
     let mut old = None;
@@ -887,7 +1170,12 @@ pub fn set_patch_type(text: &str, name: &str, new_type: &str) -> Result<(String,
             let o = t[4..].trim().trim_end_matches(';').trim().to_string();
             out.push(format!("{indent}type            {new_type};\n"));
             old = Some(o);
-        } else if depth == 1 && t.starts_with("inGroups") && old.as_ref().is_some_and(|o| t.contains(&format!("({o})")) || t.contains(&format!(" {o})"))) {
+        } else if depth == 1
+            && t.starts_with("inGroups")
+            && old
+                .as_ref()
+                .is_some_and(|o| t.contains(&format!("({o})")) || t.contains(&format!(" {o})")))
+        {
             let o = old.clone().unwrap_or_default();
             out.push(l.replacen(&format!("{o})"), &format!("{new_type})"), 1));
         } else {
@@ -923,12 +1211,17 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<(), FmtError> {
 }
 
 pub fn edit(_ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
-    let root = case_root(path).ok_or_else(|| FmtError::Args(format!("{}: not inside an OpenFOAM case", path.display())))?;
+    let root = case_root(path).ok_or_else(|| {
+        FmtError::Args(format!("{}: not inside an OpenFOAM case", path.display()))
+    })?;
     let mut control_sets: Vec<(String, String)> = Vec::new();
     let num_arg = |k: &str| -> Result<Option<f64>, FmtError> {
         match args.get(k) {
             None | Some(Value::Null) => Ok(None),
-            Some(v) => v.as_f64().map(Some).ok_or_else(|| FmtError::Args(format!("{k} must be a number"))),
+            Some(v) => v
+                .as_f64()
+                .map(Some)
+                .ok_or_else(|| FmtError::Args(format!("{k} must be a number"))),
         }
     };
     if let Some(v) = num_arg("end_time")? {
@@ -951,8 +1244,18 @@ pub fn edit(_ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
             let s = match v {
                 Value::String(s) => s.clone(),
                 Value::Number(n) => n.to_string(),
-                Value::Bool(b) => if *b { "yes".into() } else { "no".into() },
-                other => return Err(FmtError::Args(format!("set.{k}: unsupported value {other}"))),
+                Value::Bool(b) => {
+                    if *b {
+                        "yes".into()
+                    } else {
+                        "no".into()
+                    }
+                }
+                other => {
+                    return Err(FmtError::Args(format!(
+                        "set.{k}: unsupported value {other}"
+                    )));
+                }
             };
             if k.is_empty() || k.contains(char::is_whitespace) || s.contains(';') {
                 return Err(FmtError::Args(format!("set.{k}: invalid key or value")));
@@ -963,10 +1266,19 @@ pub fn edit(_ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
     let patch_types: Vec<(String, String)> = args
         .get("patch_types")
         .and_then(Value::as_object)
-        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect())
+        .map(|m| {
+            m.iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
+                .collect()
+        })
         .unwrap_or_default();
-    if patch_types.iter().any(|(_, t)| t.is_empty() || t.contains(char::is_whitespace)) {
-        return Err(FmtError::Args("patch_types values must be single words".into()));
+    if patch_types
+        .iter()
+        .any(|(_, t)| t.is_empty() || t.contains(char::is_whitespace))
+    {
+        return Err(FmtError::Args(
+            "patch_types values must be single words".into(),
+        ));
     }
     if control_sets.is_empty() && patch_types.is_empty() {
         return Err(FmtError::Args("nothing to edit: give end_time, delta_t, start_time, write_interval, set or patch_types".into()));
@@ -976,15 +1288,24 @@ pub fn edit(_ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
     let target = if in_place {
         root.clone()
     } else {
-        let t = match args.get("out").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        let t = match args
+            .get("out")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
             Some(o) => PathBuf::from(o),
             None => {
-                let name = root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "case".into());
+                let name = root
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "case".into());
                 root.with_file_name(format!("{name}.edited"))
             }
         };
         if t == root {
-            return Err(FmtError::Args("out is the case itself; use in_place".into()));
+            return Err(FmtError::Args(
+                "out is the case itself; use in_place".into(),
+            ));
         }
         for sub in ["system", "constant"] {
             if root.join(sub).is_dir() {
@@ -1006,27 +1327,36 @@ pub fn edit(_ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
     let mut changes = Vec::new();
     if !control_sets.is_empty() {
         let p = target.join("system/controlDict");
-        let mut text = String::from_utf8(read_bytes(&p)?).map_err(|_| perr("controlDict is not UTF-8"))?;
+        let mut text =
+            String::from_utf8(read_bytes(&p)?).map_err(|_| perr("controlDict is not UTF-8"))?;
         for (k, v) in &control_sets {
             let (t, old) = set_entry(&text, k, v);
             text = t;
             changes.push(json!({"file": "system/controlDict", "key": k, "old": old, "new": v}));
         }
-        parse(text.as_bytes()).map_err(|e| perr(format!("edited controlDict does not parse: {e}")))?;
+        parse(text.as_bytes())
+            .map_err(|e| perr(format!("edited controlDict does not parse: {e}")))?;
         std::fs::write(&p, text)?;
         outputs.push(Output::file(p));
     }
     if !patch_types.is_empty() {
         let p = target.join("constant/polyMesh/boundary");
-        let mut text = String::from_utf8(read_bytes(&p)?).map_err(|_| perr("boundary is not UTF-8"))?;
+        let mut text =
+            String::from_utf8(read_bytes(&p)?).map_err(|_| perr("boundary is not UTF-8"))?;
         for (name, ty) in &patch_types {
             let (t, old) = set_patch_type(&text, name, ty)?;
             text = t;
-            changes.push(json!({"file": "constant/polyMesh/boundary", "patch": name, "old": old, "new": ty}));
+            changes.push(
+                json!({"file": "constant/polyMesh/boundary", "patch": name, "old": old, "new": ty}),
+            );
         }
         parse(text.as_bytes()).map_err(|e| perr(format!("edited boundary does not parse: {e}")))?;
         std::fs::write(&p, text)?;
         outputs.push(Output::file(p));
     }
-    Ok(OpResult { summary: json!({"case": target.display().to_string(), "in_place": in_place, "changes": changes}), outputs, truncated: false })
+    Ok(OpResult {
+        summary: json!({"case": target.display().to_string(), "in_place": in_place, "changes": changes}),
+        outputs,
+        truncated: false,
+    })
 }

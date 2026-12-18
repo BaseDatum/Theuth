@@ -26,8 +26,8 @@ mod unarc;
 mod xar;
 mod zipr;
 
-pub use extract::{extract, ExtractOptions, ExtractReport, Skipped};
-pub use stream::{decoder, decompress, Decoded};
+pub use extract::{ExtractOptions, ExtractReport, Skipped, extract};
+pub use stream::{Decoded, decoder, decompress};
 
 /// Bytes of a file head [`detect`] wants: the ISO 9660 volume descriptor sits at 32 KiB.
 pub const HEAD_BYTES: usize = 0x8800;
@@ -70,7 +70,8 @@ impl Codec {
     pub fn sniff(head: &[u8]) -> Option<Codec> {
         if head.starts_with(&[0x1f, 0x8b]) {
             Some(Codec::Gzip)
-        } else if head.starts_with(b"BZh") && head.get(3).is_some_and(|b| (b'1'..=b'9').contains(b)) {
+        } else if head.starts_with(b"BZh") && head.get(3).is_some_and(|b| (b'1'..=b'9').contains(b))
+        {
             Some(Codec::Bzip2)
         } else if head.starts_with(&[0xfd, b'7', b'z', b'X', b'Z', 0]) {
             Some(Codec::Xz)
@@ -180,10 +181,10 @@ pub enum Detected {
 
 /// Every extension this crate answers to, lowercase without the dot (the `+30` hint in format detection).
 pub const EXTENSIONS: &[&str] = &[
-    "zip", "jar", "war", "ear", "whl", "apk", "ipa", "nupkg", "vsix", "xpi", "cbz", "crx", "aar", "egg", "kmz",
-    "tar", "tgz", "tbz", "tbz2", "txz", "tzst", "tlz", "taz", "crate", "7z", "rar", "cbr", "lzh", "lha", "arj",
-    "cab", "ar", "a", "lib", "deb", "udeb", "rpm", "cpio", "xar", "pkg", "iso", "asar", "car", "gz", "gzip",
-    "bz2", "xz", "zst", "z", "lzma",
+    "zip", "jar", "war", "ear", "whl", "apk", "ipa", "nupkg", "vsix", "xpi", "cbz", "crx", "aar",
+    "egg", "kmz", "tar", "tgz", "tbz", "tbz2", "txz", "tzst", "tlz", "taz", "crate", "7z", "rar",
+    "cbr", "lzh", "lha", "arj", "cab", "ar", "a", "lib", "deb", "udeb", "rpm", "cpio", "xar",
+    "pkg", "iso", "asar", "car", "gz", "gzip", "bz2", "xz", "zst", "z", "lzma",
 ];
 
 /// Lowercase last extension of `name` (no dot), or `""`.
@@ -199,8 +200,10 @@ fn ext(name: &str) -> String {
 fn names_tar(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     let e = ext(&lower);
-    matches!(e.as_str(), "tgz" | "tbz" | "tbz2" | "txz" | "tzst" | "tlz" | "taz" | "crate")
-        || lower.trim_end_matches(&format!(".{e}")).ends_with(".tar")
+    matches!(
+        e.as_str(),
+        "tgz" | "tbz" | "tbz2" | "txz" | "tzst" | "tlz" | "taz" | "crate"
+    ) || lower.trim_end_matches(&format!(".{e}")).ends_with(".tar")
 }
 
 /// A tar header at the start of `block` (POSIX `ustar` magic, or a v7 header whose checksum adds up).
@@ -212,13 +215,20 @@ pub fn is_tar(block: &[u8]) -> bool {
         return true;
     }
     let field = std::str::from_utf8(&block[148..156]).unwrap_or("");
-    let Ok(stored) = u32::from_str_radix(field.trim_matches(|c: char| c == '\0' || c == ' '), 8) else {
+    let Ok(stored) = u32::from_str_radix(field.trim_matches(|c: char| c == '\0' || c == ' '), 8)
+    else {
         return false;
     };
     let sum: u32 = block[..512]
         .iter()
         .enumerate()
-        .map(|(i, &b)| if (148..156).contains(&i) { u32::from(b' ') } else { u32::from(b) })
+        .map(|(i, &b)| {
+            if (148..156).contains(&i) {
+                u32::from(b' ')
+            } else {
+                u32::from(b)
+            }
+        })
         .sum();
     block[0] != 0 && sum == stored
 }
@@ -244,12 +254,21 @@ pub fn detect(head: &[u8], name: &str) -> Option<Detected> {
         return Some(Container(Kind::Cab));
     }
     if at(0, b"!<arch>\n") {
-        return Some(Container(if at(8, b"debian-binary") { Kind::Deb } else { Kind::Ar }));
+        return Some(Container(if at(8, b"debian-binary") {
+            Kind::Deb
+        } else {
+            Kind::Ar
+        }));
     }
     if at(0, &[0xed, 0xab, 0xee, 0xdb]) {
         return Some(Container(Kind::Rpm));
     }
-    if at(0, b"070701") || at(0, b"070702") || at(0, b"070707") || at(0, &[0xc7, 0x71]) || at(0, &[0x71, 0xc7]) {
+    if at(0, b"070701")
+        || at(0, b"070702")
+        || at(0, b"070707")
+        || at(0, &[0xc7, 0x71])
+        || at(0, &[0x71, 0xc7])
+    {
         return Some(Container(Kind::Cpio));
     }
     if at(0, b"xar!") {
@@ -275,7 +294,8 @@ pub fn detect(head: &[u8], name: &str) -> Option<Detected> {
     }
     let codec = Codec::sniff(head).or_else(|| {
         let e = ext(name);
-        (Codec::from_ext(&e) == Some(Codec::Lzma) && head.first().is_some_and(|&p| p < 225)).then_some(Codec::Lzma)
+        (Codec::from_ext(&e) == Some(Codec::Lzma) && head.first().is_some_and(|&p| p < 225))
+            .then_some(Codec::Lzma)
     })?;
     if names_tar(name) {
         return Some(Container(Kind::Tar(Some(codec))));
@@ -286,17 +306,25 @@ pub fn detect(head: &[u8], name: &str) -> Option<Detected> {
 /// [`detect`] on a file, and a compressed stream that unpacks to a tar header is a tar whatever its name.
 pub fn detect_path(path: &Path) -> io::Result<Option<Detected>> {
     let mut head = Vec::with_capacity(HEAD_BYTES);
-    std::fs::File::open(path)?.take(HEAD_BYTES as u64).read_to_end(&mut head)?;
+    std::fs::File::open(path)?
+        .take(HEAD_BYTES as u64)
+        .read_to_end(&mut head)?;
     let name = path.to_string_lossy();
     Ok(detect(&head, &name).map(|d| match d {
-        Detected::Stream(codec) if stream_is_tar(path, codec) => Detected::Container(Kind::Tar(Some(codec))),
+        Detected::Stream(codec) if stream_is_tar(path, codec) => {
+            Detected::Container(Kind::Tar(Some(codec)))
+        }
         d => d,
     }))
 }
 
 fn stream_is_tar(path: &Path, codec: Codec) -> bool {
-    let Ok(f) = std::fs::File::open(path) else { return false };
-    let Ok(mut d) = decoder(codec, Box::new(io::BufReader::new(f))) else { return false };
+    let Ok(f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(mut d) = decoder(codec, Box::new(io::BufReader::new(f))) else {
+        return false;
+    };
     let mut block = vec![0u8; 512];
     let mut n = 0;
     while n < 512 {
@@ -371,7 +399,10 @@ impl Entry {
 
     /// A directory entry.
     pub fn dir(path: impl Into<String>) -> Self {
-        Entry { kind: EntryKind::Dir, ..Entry::file(path, 0) }
+        Entry {
+            kind: EntryKind::Dir,
+            ..Entry::file(path, 0)
+        }
     }
 
     /// A directory.
@@ -415,7 +446,11 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { deadline: None, max_unpacked: 16 << 30, max_ratio: 1_000 }
+        Limits {
+            deadline: None,
+            max_unpacked: 16 << 30,
+            max_ratio: 1_000,
+        }
     }
 }
 
@@ -423,14 +458,22 @@ impl Limits {
     /// `Err` past the deadline.
     pub fn check(&self) -> io::Result<()> {
         match self.deadline {
-            Some(d) if Instant::now() >= d => Err(io::Error::new(io::ErrorKind::TimedOut, "archive: deadline passed")),
+            Some(d) if Instant::now() >= d => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "archive: deadline passed",
+            )),
             _ => Ok(()),
         }
     }
 }
 
 /// Walk every entry of `src` as `kind`, handing bodies to `v` on request. `src` is read from its start.
-pub fn walk(src: &mut dyn ReadSeek, kind: Kind, limits: &Limits, v: &mut dyn Visitor) -> anyhow::Result<()> {
+pub fn walk(
+    src: &mut dyn ReadSeek,
+    kind: Kind,
+    limits: &Limits,
+    v: &mut dyn Visitor,
+) -> anyhow::Result<()> {
     src.seek(io::SeekFrom::Start(0))?;
     match kind {
         Kind::Zip => zipr::walk(src, 0, limits, v),
@@ -448,7 +491,9 @@ pub fn walk(src: &mut dyn ReadSeek, kind: Kind, limits: &Limits, v: &mut dyn Vis
             };
             tarr::walk(r, "", limits, v).map(|_| ())
         }
-        Kind::SevenZ | Kind::Rar | Kind::Lzh | Kind::Arj | Kind::Cab => unarc::walk(src, kind, limits, v),
+        Kind::SevenZ | Kind::Rar | Kind::Lzh | Kind::Arj | Kind::Cab => {
+            unarc::walk(src, kind, limits, v)
+        }
         Kind::Ar => ar::walk(src, limits, v),
         Kind::Deb => ar::walk_deb(src, limits, v),
         Kind::Rpm => rpm::walk(src, limits, v),
@@ -456,7 +501,9 @@ pub fn walk(src: &mut dyn ReadSeek, kind: Kind, limits: &Limits, v: &mut dyn Vis
         Kind::Xar => xar::walk(src, limits, v),
         Kind::Iso => iso::walk(src, limits, v),
         Kind::Asar => asar::walk(src, limits, v),
-        Kind::BomStore => anyhow::bail!("Apple BOM store (Assets.car / .bom): members cannot be listed"),
+        Kind::BomStore => {
+            anyhow::bail!("Apple BOM store (Assets.car / .bom): members cannot be listed")
+        }
     }
 }
 
@@ -535,8 +582,20 @@ impl Visitor for Lister {
 }
 
 /// List `src` as `kind`: headers only, at most `cap` entries kept (the rest counted).
-pub fn list(src: &mut dyn ReadSeek, kind: Kind, cap: usize, limits: &Limits) -> anyhow::Result<Listing> {
-    let mut l = Lister { out: Listing { format: kind.name(), ..Listing::default() }, cap, compressed_known: true };
+pub fn list(
+    src: &mut dyn ReadSeek,
+    kind: Kind,
+    cap: usize,
+    limits: &Limits,
+) -> anyhow::Result<Listing> {
+    let mut l = Lister {
+        out: Listing {
+            format: kind.name(),
+            ..Listing::default()
+        },
+        cap,
+        compressed_known: true,
+    };
     walk(src, kind, limits, &mut l)?;
     if !l.compressed_known {
         l.out.total_compressed = None;
@@ -558,14 +617,18 @@ pub fn manifest_hint(path: &str) -> Option<&'static str> {
     Some(match () {
         _ if p.eq_ignore_ascii_case("META-INF/MANIFEST.MF") => "jar manifest",
         _ if base == "AndroidManifest.xml" => "android manifest",
-        _ if p.starts_with("Payload/") && base == "Info.plist" && p.matches('/').count() == 2 => "ios app info",
+        _ if p.starts_with("Payload/") && base == "Info.plist" && p.matches('/').count() == 2 => {
+            "ios app info"
+        }
         _ if p.ends_with(".dist-info/METADATA") => "python wheel metadata",
         _ if p == "EGG-INFO/PKG-INFO" => "python egg metadata",
         _ if base.ends_with(".nuspec") && !p.contains('/') => "nuget spec",
         _ if p == "extension.vsixmanifest" => "vsix manifest",
         _ if p == "manifest.json" => "extension manifest",
         _ if p == "doc.kml" => "kml document",
-        _ if p == "Cargo.toml" || (p.matches('/').count() == 1 && base == "Cargo.toml") => "cargo manifest",
+        _ if p == "Cargo.toml" || (p.matches('/').count() == 1 && base == "Cargo.toml") => {
+            "cargo manifest"
+        }
         _ if p == "package.json" || p == "package/package.json" => "npm manifest",
         _ if p == "control/control" => "debian control",
         _ if p == "PackageInfo" || p.ends_with("/PackageInfo") => "macos package info",
@@ -577,7 +640,9 @@ pub fn manifest_hint(path: &str) -> Option<&'static str> {
 /// A member name that looks like an archive itself (reported, never opened).
 pub fn is_archive_name(path: &str) -> bool {
     let e = ext(path);
-    !e.is_empty() && EXTENSIONS.contains(&e.as_str()) && !matches!(e.as_str(), "a" | "lib" | "car" | "pkg")
+    !e.is_empty()
+        && EXTENSIONS.contains(&e.as_str())
+        && !matches!(e.as_str(), "a" | "lib" | "car" | "pkg")
 }
 
 /// One member's bytes.
@@ -606,7 +671,11 @@ pub struct CappedBuf {
 impl CappedBuf {
     /// Keep at most `cap` bytes.
     pub fn new(cap: usize) -> Self {
-        CappedBuf { buf: Vec::new(), seen: 0, cap }
+        CappedBuf {
+            buf: Vec::new(),
+            seen: 0,
+            cap,
+        }
     }
 }
 
@@ -658,7 +727,9 @@ struct Finder<'a> {
 }
 
 fn norm(p: &str) -> &str {
-    p.trim_start_matches("./").trim_start_matches('/').trim_end_matches('/')
+    p.trim_start_matches("./")
+        .trim_start_matches('/')
+        .trim_end_matches('/')
 }
 
 impl Visitor for Finder<'_> {
@@ -668,11 +739,16 @@ impl Visitor for Finder<'_> {
         }
         let refuse = |why: String| Ok(Some(Err(why)));
         let r: anyhow::Result<Option<Result<Member, String>>> = match e.kind {
-            _ if e.encrypted => refuse(format!("{}: encrypted member; no password was given", e.path)),
+            _ if e.encrypted => refuse(format!(
+                "{}: encrypted member; no password was given",
+                e.path
+            )),
             EntryKind::Dir => refuse(format!("{}: is a directory", e.path)),
-            EntryKind::Symlink | EntryKind::Hardlink => {
-                refuse(format!("{}: is a link to {:?} (links are not followed)", e.path, e.link.as_deref().unwrap_or("?")))
-            }
+            EntryKind::Symlink | EntryKind::Hardlink => refuse(format!(
+                "{}: is a link to {:?} (links are not followed)",
+                e.path,
+                e.link.as_deref().unwrap_or("?")
+            )),
             EntryKind::Other => refuse(format!("{}: not a regular file", e.path)),
             EntryKind::File => Ok(None),
         };
@@ -691,15 +767,29 @@ impl Visitor for Finder<'_> {
             Err(err) => return Err(err.into()),
         }
         let truncated = w.seen > self.cap as u64 || w.buf.len() as u64 > self.cap as u64;
-        self.found =
-            Some(Ok(Member { path: e.path.clone(), size: e.size.max(w.seen), bytes: w.buf, truncated }));
+        self.found = Some(Ok(Member {
+            path: e.path.clone(),
+            size: e.size.max(w.seen),
+            bytes: w.buf,
+            truncated,
+        }));
         Ok(Step::Stop)
     }
 }
 
 /// Read the member `path` (leading `./` and `/` ignored) of `src`, keeping at most `cap` bytes.
-pub fn read_member(src: &mut dyn ReadSeek, kind: Kind, path: &str, cap: usize, limits: &Limits) -> anyhow::Result<Member> {
-    let mut f = Finder { want: path, cap, found: None };
+pub fn read_member(
+    src: &mut dyn ReadSeek,
+    kind: Kind,
+    path: &str,
+    cap: usize,
+    limits: &Limits,
+) -> anyhow::Result<Member> {
+    let mut f = Finder {
+        want: path,
+        cap,
+        found: None,
+    };
     walk(src, kind, limits, &mut f)?;
     match f.found {
         Some(Ok(m)) => Ok(m),
@@ -726,7 +816,9 @@ pub fn safe_rel_path(member: &str) -> Option<PathBuf> {
             ".." => return None,
             p => {
                 let c = Path::new(p).components().next();
-                if !matches!(c, Some(Component::Normal(_))) || Path::new(p).components().count() != 1 {
+                if !matches!(c, Some(Component::Normal(_)))
+                    || Path::new(p).components().count() != 1
+                {
                     return None;
                 }
                 out.push(p);

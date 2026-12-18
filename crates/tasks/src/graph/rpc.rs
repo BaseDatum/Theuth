@@ -102,7 +102,11 @@ impl GraphsApiServer for Server {
         send(&graphs_actor()?, ApproveGraph { name, approved_by }).await
     }
 
-    async fn graphs_discard(&self, ext: &Extensions, name: String) -> RpcResult<GraphDiscardResult> {
+    async fn graphs_discard(
+        &self,
+        ext: &Extensions,
+        name: String,
+    ) -> RpcResult<GraphDiscardResult> {
         rpc_core::owner(ext)?;
         if !is_human_press(ext) {
             confirm_owner_press("graphs.discard", &name).await?;

@@ -74,7 +74,9 @@ impl K8sConfig {
             return Ok(());
         }
         if !label_value_ok(&self.field_manager) {
-            bail!("`k8s.field_manager` must be a label value (≤63 of [A-Za-z0-9-_.], alphanumeric ends)");
+            bail!(
+                "`k8s.field_manager` must be a label value (≤63 of [A-Za-z0-9-_.], alphanumeric ends)"
+            );
         }
         if self.resync < Duration::from_secs(10) {
             bail!("`k8s.resync` must be at least 10s");
@@ -189,7 +191,10 @@ fn subst(s: &str, vars: &Vars, allowed: &[&str]) -> anyhow::Result<String> {
         };
         let var = &after[..end];
         if !allowed.contains(&var) {
-            bail!("unknown variable `${{{var}}}` in {s:?} (allowed: {})", allowed.join(", "));
+            bail!(
+                "unknown variable `${{{var}}}` in {s:?} (allowed: {})",
+                allowed.join(", ")
+            );
         }
         out.push_str(vars.get(var).context("variable without a value")?);
         rest = &after[end + 1..];
@@ -346,7 +351,11 @@ impl K8s {
     async fn build(&self, t: &Value, name: Option<&str>) -> anyhow::Result<Obj> {
         let mut body = match name {
             Some(n) => render(t, &Vars::name(n, &self.domain, &self.namespace), NAME_VARS)?,
-            None => render(t, &Vars::statics(&self.domain, &self.namespace), STATIC_VARS)?,
+            None => render(
+                t,
+                &Vars::statics(&self.domain, &self.namespace),
+                STATIC_VARS,
+            )?,
         };
         let (api_version, kind, obj_name) = ident(&body)?;
         let t = TypeKey { api_version, kind };
@@ -485,7 +494,11 @@ impl K8s {
     /// Delete every managed object labelled with `name`, whatever template made it, if `still_gone` (checked
     /// under the lock) says the name still cannot serve: a name claimed again since keeps its objects
     /// (FIX4-EDGE #14).
-    pub async fn delete_name(&self, name: &str, still_gone: impl Future<Output = bool>) -> anyhow::Result<()> {
+    pub async fn delete_name(
+        &self,
+        name: &str,
+        still_gone: impl Future<Output = bool>,
+    ) -> anyhow::Result<()> {
         let _g = self.lock.lock().await;
         if !still_gone.await {
             return Ok(());
@@ -493,7 +506,10 @@ impl K8s {
         let selector = self.selector(Some(name));
         for (t, ns) in self.scopes().await? {
             for l in self.api.list(&t, ns.as_deref(), &selector).await? {
-                self.api.delete(&l.key).await.with_context(|| describe(&l.key))?;
+                self.api
+                    .delete(&l.key)
+                    .await
+                    .with_context(|| describe(&l.key))?;
             }
         }
         Ok(())
@@ -682,7 +698,11 @@ spec:
         let cfg = |per_name: &str, statics: &str| K8sConfig {
             enabled: true,
             per_name: vec![yaml(per_name)],
-            static_objects: if statics.is_empty() { vec![] } else { vec![yaml(statics)] },
+            static_objects: if statics.is_empty() {
+                vec![]
+            } else {
+                vec![yaml(statics)]
+            },
             ..K8sConfig::default()
         };
         cfg(INGRESS, "").validate("tun.zip").unwrap();
@@ -693,10 +713,19 @@ spec:
         assert!(cfg(&fixed, "").validate("tun.zip").is_err());
         let ns = INGRESS.replace("  labels:", "  namespace: ns-${slug}\n  labels:");
         assert!(cfg(&ns, "").validate("tun.zip").is_err());
-        assert!(cfg("kind: Ingress\nmetadata: {name: 'a-${slug}'}", "").validate("tun.zip").is_err());
-        let st = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: wild}\ndata: {h: '*.${domain}'}";
+        assert!(
+            cfg("kind: Ingress\nmetadata: {name: 'a-${slug}'}", "")
+                .validate("tun.zip")
+                .is_err()
+        );
+        let st =
+            "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: wild}\ndata: {h: '*.${domain}'}";
         cfg(INGRESS, st).validate("tun.zip").unwrap();
-        assert!(cfg(INGRESS, &st.replace("${domain}", "${name}")).validate("tun.zip").is_err());
+        assert!(
+            cfg(INGRESS, &st.replace("${domain}", "${name}"))
+                .validate("tun.zip")
+                .is_err()
+        );
         // Disabled: never looked at.
         let mut off = cfg(&bad_var, "");
         off.enabled = false;
@@ -713,7 +742,10 @@ spec:
         let s = slug(&long);
         assert!(s.len() <= SLUG_MAX, "{s}");
         assert_ne!(s, slug(&format!("{}b", "a".repeat(62))));
-        assert!(s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
+        assert!(
+            s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        );
         assert_eq!(slug(&"b".repeat(SLUG_MAX)), "b".repeat(SLUG_MAX));
     }
 
@@ -735,7 +767,10 @@ spec:
                 if *self.fail_apply.lock().unwrap() {
                     bail!("conflict");
                 }
-                self.objs.lock().unwrap().insert(o.key.clone(), o.body.clone());
+                self.objs
+                    .lock()
+                    .unwrap()
+                    .insert(o.key.clone(), o.body.clone());
                 Ok(())
             })
         }
@@ -753,8 +788,10 @@ spec:
             selector: &'a str,
         ) -> BoxFuture<'a, anyhow::Result<Vec<Listed>>> {
             Box::pin(async move {
-                let want: Vec<(&str, &str)> =
-                    selector.split(',').filter_map(|p| p.split_once('=')).collect();
+                let want: Vec<(&str, &str)> = selector
+                    .split(',')
+                    .filter_map(|p| p.split_once('='))
+                    .collect();
                 Ok(self
                     .objs
                     .lock()
@@ -785,7 +822,9 @@ spec:
             enabled: true,
             per_name: vec![
                 yaml(INGRESS),
-                yaml("apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: {name: 'r-${slug}', namespace: ignored}"),
+                yaml(
+                    "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: {name: 'r-${slug}', namespace: ignored}",
+                ),
             ],
             static_objects: vec![yaml(
                 "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: wild}\ndata: {h: '*.${domain}'}",
@@ -822,8 +861,14 @@ spec:
         assert_eq!(labels[SHARE_NAME], "sky");
         assert_eq!(labels["team"], "edge");
         assert_eq!(ing.body.pointer("/metadata/namespace").unwrap(), "theuth");
-        assert_eq!(ing.body.pointer("/spec/rules/0/host").unwrap(), "*.sky.tun.zip");
-        assert_eq!(ing.body.pointer("/metadata/annotations/note").unwrap(), "$5 sky.tun.zip");
+        assert_eq!(
+            ing.body.pointer("/spec/rules/0/host").unwrap(),
+            "*.sky.tun.zip"
+        );
+        assert_eq!(
+            ing.body.pointer("/metadata/annotations/note").unwrap(),
+            "$5 sky.tun.zip"
+        );
         // Cluster-scoped: no namespace in the key or the body.
         assert_eq!(d[1].key.namespace, None);
         assert!(d[1].body.pointer("/metadata/namespace").is_none());
@@ -846,9 +891,18 @@ spec:
             body: Value::Null,
         }];
         let existing = vec![
-            Listed { key: key("share-sky"), share_name: Some("sky".into()) },
-            Listed { key: key("share-old"), share_name: Some("old".into()) },
-            Listed { key: key("wild"), share_name: None },
+            Listed {
+                key: key("share-sky"),
+                share_name: Some("sky".into()),
+            },
+            Listed {
+                key: key("share-old"),
+                share_name: Some("old".into()),
+            },
+            Listed {
+                key: key("wild"),
+                share_name: None,
+            },
         ];
         assert_eq!(diff(&desired, &existing), vec![key("share-old")]);
         assert_eq!(diff(&[], &existing).len(), 2);
@@ -861,7 +915,10 @@ spec:
         k.apply_static().await.unwrap();
         // A foreign object with the same kind but without our label is never touched.
         let foreign = ObjKey {
-            t: TypeKey { api_version: "networking.k8s.io/v1".into(), kind: "Ingress".into() },
+            t: TypeKey {
+                api_version: "networking.k8s.io/v1".into(),
+                kind: "Ingress".into(),
+            },
             namespace: Some("theuth".into()),
             name: "share-zzz".into(),
         };
@@ -870,20 +927,44 @@ spec:
             serde_json::json!({"metadata": {"labels": {SHARE_NAME: "zzz"}}}),
         );
         let p = k.reconcile(&names(&["sky", "blue"])).await.unwrap();
-        assert_eq!(p, Pass { applied: 4, deleted: 0, failed: 0 });
+        assert_eq!(
+            p,
+            Pass {
+                applied: 4,
+                deleted: 0,
+                failed: 0
+            }
+        );
         assert_eq!(fake.objs.lock().unwrap().len(), 6);
         // blue goes away: its two objects are deleted, the static and the foreign one stay.
         let p = k.reconcile(&names(&["sky"])).await.unwrap();
-        assert_eq!(p, Pass { applied: 2, deleted: 2, failed: 0 });
-        let keys: Vec<String> =
-            fake.objs.lock().unwrap().keys().map(|k| k.name.clone()).collect();
+        assert_eq!(
+            p,
+            Pass {
+                applied: 2,
+                deleted: 2,
+                failed: 0
+            }
+        );
+        let keys: Vec<String> = fake
+            .objs
+            .lock()
+            .unwrap()
+            .keys()
+            .map(|k| k.name.clone())
+            .collect();
         assert_eq!(keys, ["share-sky", "share-zzz", "r-sky", "wild"]);
         // Claim and release.
         k.apply_name("blue", async { true }).await.unwrap();
         assert_eq!(fake.objs.lock().unwrap().len(), 6);
         k.delete_name("sky", async { true }).await.unwrap();
-        let keys: Vec<String> =
-            fake.objs.lock().unwrap().keys().map(|k| k.name.clone()).collect();
+        let keys: Vec<String> = fake
+            .objs
+            .lock()
+            .unwrap()
+            .keys()
+            .map(|k| k.name.clone())
+            .collect();
         assert_eq!(keys, ["share-blue", "share-zzz", "r-blue", "wild"]);
         // A name released before its apply ran is not applied.
         k.apply_name("late", async { false }).await.unwrap();

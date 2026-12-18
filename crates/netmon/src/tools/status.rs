@@ -128,16 +128,23 @@ fn bpf_access() -> bool {
 }
 
 fn joined(v: &[String], none: &str) -> String {
-    if v.is_empty() { none.to_owned() } else { v.join(", ") }
+    if v.is_empty() {
+        none.to_owned()
+    } else {
+        v.join(", ")
+    }
 }
 
 /// The tiers of this OS (251 Part B §3.6) given the registered sources.
 fn tiers(st: &NetStatus, helper: HelperState) -> Vec<Tier> {
     let helper_up = matches!(helper, HelperState::Enabled | HelperState::Running);
     let pending = "no source on this build yet";
-    let (conn_limits, bytes_fix, dns_limits, dns_fix, pp_fix): (_, _, _, _, &'static str) = match OS {
+    let (conn_limits, bytes_fix, dns_limits, dns_fix, pp_fix): (_, _, _, _, &'static str) = match OS
+    {
         "macos" => (
-            Some("only your own processes' sockets (root and other users' processes are invisible)"),
+            Some(
+                "only your own processes' sockets (root and other users' processes are invisible)",
+            ),
             None,
             Some("names are hashed by the unified log unless private logging is enabled"),
             Some(
@@ -148,7 +155,9 @@ fn tiers(st: &NetStatus, helper: HelperState) -> Vec<Tier> {
         ),
         "windows" => (
             None,
-            Some("per-process bytes come from ETW Kernel-Network, which needs admin: enable packet capture to install the TheuthNetcap service"),
+            Some(
+                "per-process bytes come from ETW Kernel-Network, which needs admin: enable packet capture to install the TheuthNetcap service",
+            ),
             Some(
                 "the DNS client cache needs admin; the DNS-Client Operational event log is the unelevated per-process \
                  source once it is enabled",
@@ -162,13 +171,18 @@ fn tiers(st: &NetStatus, helper: HelperState) -> Vec<Tier> {
         ),
         _ => (
             Some("your own processes' sockets with pids; other users' sockets without pids"),
-            Some("exact per-process bytes need the helper's eBPF probes: enable packet capture (one pkexec prompt)"),
+            Some(
+                "exact per-process bytes need the helper's eBPF probes: enable packet capture (one pkexec prompt)",
+            ),
             Some("resolvectl monitor needs root"),
-            Some("enable packet capture (one pkexec prompt) so the helper streams resolved's monitor"),
+            Some(
+                "enable packet capture (one pkexec prompt) so the helper streams resolved's monitor",
+            ),
             "per-packet process ids need the helper's eBPF probes: enable packet capture",
         ),
     };
-    let npcap = cfg!(target_os = "windows") && std::path::Path::new(r"C:\Windows\System32\Npcap\wpcap.dll").exists();
+    let npcap = cfg!(target_os = "windows")
+        && std::path::Path::new(r"C:\Windows\System32\Npcap\wpcap.dll").exists();
     let bpf = bpf_access();
     let capture_via = if helper_up {
         "theuth-netcapd helper".to_owned()
@@ -211,7 +225,11 @@ fn tiers(st: &NetStatus, helper: HelperState) -> Vec<Tier> {
         Tier {
             tier: "process_per_packet",
             available: helper_up && OS != "windows",
-            via: if helper_up { "theuth-netcapd helper".into() } else { "the helper (not installed)".into() },
+            via: if helper_up {
+                "theuth-netcapd helper".into()
+            } else {
+                "the helper (not installed)".into()
+            },
             limits: None,
             fix: (!helper_up || OS == "windows").then_some(pp_fix),
         },
@@ -226,7 +244,9 @@ fn gather(ctx: &NetmonCtx) -> Report {
     };
     let path = crate::store::db_path(&ctx.data_dir);
     let rows = match &ctx.handle {
-        Some(h) => h.with_store(|s| s.counts().unwrap_or_default()).unwrap_or_default(),
+        Some(h) => h
+            .with_store(|s| s.counts().unwrap_or_default())
+            .unwrap_or_default(),
         None if path.exists() => match crate::store::Store::open(&path) {
             Ok(s) => {
                 status.history_since = crate::actor::history_since(&s);
@@ -261,19 +281,26 @@ fn when(ms: i64) -> String {
 
 /// A unit enum's serde name (`dbip`, `country`).
 fn label(v: impl Serialize) -> String {
-    serde_json::to_value(v).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+    serde_json::to_value(v)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 fn render(r: Report) -> ToolOutput {
     let b = platform::fmt::bytes;
     let st = &r.status;
-    let helper = serde_json::to_value(r.helper).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+    let helper = serde_json::to_value(r.helper)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
     let monitoring = if st.running {
         format!("running since {} ({} ticks)", when(st.started_at), st.ticks)
     } else {
         "not running in this process".to_owned()
     };
-    let mut text = format!("Network monitoring on {OS}: monitor {monitoring}; capture helper {helper}.");
+    let mut text =
+        format!("Network monitoring on {OS}: monitor {monitoring}; capture helper {helper}.");
     match st.history_since {
         Some(h) => text.push_str(&format!(" History since {}.", when(h))),
         None => text.push_str(" No stored history yet."),
@@ -311,7 +338,15 @@ fn render(r: Report) -> ToolOutput {
         let dbs: Vec<String> = geo
             .databases
             .iter()
-            .map(|d| format!("{} {} ({}, built {})", label(d.edition), d.version, b(d.size), when(d.build_epoch as i64 * 1000)))
+            .map(|d| {
+                format!(
+                    "{} {} ({}, built {})",
+                    label(d.edition),
+                    d.version,
+                    b(d.size),
+                    when(d.build_epoch as i64 * 1000)
+                )
+            })
             .collect();
         text.push_str(&format!("\nGeo/ASN ({provider}): {}.", dbs.join(", ")));
     }
@@ -327,7 +362,14 @@ fn render(r: Report) -> ToolOutput {
             _ => format!("{} (not downloaded yet)", l.id),
         })
         .collect();
-    text.push_str(&format!("\nThreat lists on: {}", if on.is_empty() { "none".to_owned() } else { on.join(", ") }));
+    text.push_str(&format!(
+        "\nThreat lists on: {}",
+        if on.is_empty() {
+            "none".to_owned()
+        } else {
+            on.join(", ")
+        }
+    ));
     if r.enrich.lists_updating {
         text.push_str(" (updating now)");
     }
@@ -341,8 +383,18 @@ fn render(r: Report) -> ToolOutput {
 
     let mut parts = vec![
         cards::metric_grid(&[
-            ("Monitor", if st.running { "running".into() } else { "stopped".into() }),
-            ("History since", st.history_since.map(when).unwrap_or_else(|| "—".into())),
+            (
+                "Monitor",
+                if st.running {
+                    "running".into()
+                } else {
+                    "stopped".into()
+                },
+            ),
+            (
+                "History since",
+                st.history_since.map(when).unwrap_or_else(|| "—".into()),
+            ),
             ("Capture helper", helper.clone()),
             ("Disk used", b(r.disk)),
         ]),
@@ -351,7 +403,11 @@ fn render(r: Report) -> ToolOutput {
             r.tiers.iter().map(|t| {
                 vec![
                     t.tier.to_owned(),
-                    if t.available { "available".into() } else { "missing".into() },
+                    if t.available {
+                        "available".into()
+                    } else {
+                        "missing".into()
+                    },
                     t.via.clone(),
                     t.fix.unwrap_or_default().to_owned(),
                 ]
@@ -361,22 +417,39 @@ fn render(r: Report) -> ToolOutput {
     let mut data: Vec<Vec<String>> = geo
         .databases
         .iter()
-        .map(|d| vec![format!("geo {}", label(d.edition)), d.file.clone(), d.version.clone(), b(d.size)])
+        .map(|d| {
+            vec![
+                format!("geo {}", label(d.edition)),
+                d.file.clone(),
+                d.version.clone(),
+                b(d.size),
+            ]
+        })
         .collect();
     data.extend(r.enrich.lists.iter().filter(|l| l.enabled).map(|l| {
         vec![
             "list".to_owned(),
             l.id.clone(),
-            l.fetched.map(when).unwrap_or_else(|| "not downloaded".into()),
-            l.entries.map(|n| format!("{n} entries")).unwrap_or_default(),
+            l.fetched
+                .map(when)
+                .unwrap_or_else(|| "not downloaded".into()),
+            l.entries
+                .map(|n| format!("{n} entries"))
+                .unwrap_or_default(),
         ]
     }));
     if !data.is_empty() {
-        parts.push(cards::table(&["kind", "name", "version / updated", "size"], data));
+        parts.push(cards::table(
+            &["kind", "name", "version / updated", "size"],
+            data,
+        ));
     }
     parts.push(json!({"type": "Text", "props": {"text": format!("{} ({})", geo.attribution, geo.licence)}}));
     let card = cards::card("Network monitoring status", parts);
-    let src = SourceReport { sources: st.sources.clone(), blind_spots: st.blind_spots.clone() };
+    let src = SourceReport {
+        sources: st.sources.clone(),
+        blind_spots: st.blind_spots.clone(),
+    };
     super::output(
         text,
         json!({
@@ -407,10 +480,22 @@ mod tests {
         };
         let t = tiers(&st, HelperState::NotInstalled);
         let names: Vec<&str> = t.iter().map(|t| t.tier).collect();
-        assert_eq!(names, ["connections", "process_bandwidth", "dns", "capture", "process_per_packet"]);
+        assert_eq!(
+            names,
+            [
+                "connections",
+                "process_bandwidth",
+                "dns",
+                "capture",
+                "process_per_packet"
+            ]
+        );
         assert!(t[0].available && t[2].available && !t[1].available);
         assert_eq!(t[1].via, "no source on this build yet");
-        assert!(t[4].fix.is_some(), "per-packet pids always say how to get them without a helper");
+        assert!(
+            t[4].fix.is_some(),
+            "per-packet pids always say how to get them without a helper"
+        );
         let t = tiers(&st, HelperState::Running);
         assert!(t[3].available && t[3].fix.is_none());
     }
@@ -418,8 +503,13 @@ mod tests {
     #[test]
     fn status_renders_and_validates() {
         let dir = tempfile::tempdir().unwrap();
-        let enrich = Arc::new(crate::enrich::tests::fixture(&crate::netmon_dir(dir.path())));
-        let ctx = NetmonCtx { enrich, ..NetmonCtx::offline(dir.path().to_path_buf()) };
+        let enrich = Arc::new(crate::enrich::tests::fixture(&crate::netmon_dir(
+            dir.path(),
+        )));
+        let ctx = NetmonCtx {
+            enrich,
+            ..NetmonCtx::offline(dir.path().to_path_buf())
+        };
         let out = render(gather(&ctx));
         let v = out.structured.unwrap();
         assert_eq!(v["available"], true);
@@ -431,6 +521,10 @@ mod tests {
         let card = v["card"].to_string();
         assert!(card.contains(cards::DBIP_ATTRIBUTION));
         surface::parse(&card).unwrap();
-        assert!(out.content.contains("not running in this process"), "{}", out.content);
+        assert!(
+            out.content.contains("not running in this process"),
+            "{}",
+            out.content
+        );
     }
 }

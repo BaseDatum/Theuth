@@ -45,7 +45,11 @@ pub(crate) fn human(n: u64) -> String {
         v /= 1024.0;
         i += 1;
     }
-    if i == 0 { format!("{n} B") } else { format!("{v:.1} {}", U[i]) }
+    if i == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", U[i])
+    }
 }
 
 /// A number given as JSON number, decimal string or `0x` hex string.
@@ -67,14 +71,18 @@ pub(crate) fn parse_num(v: &Value) -> Option<u64> {
 pub(crate) fn arg_num(args: &Value, key: &str) -> Result<Option<u64>, FmtError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(v) => parse_num(v)
-            .map(Some)
-            .ok_or_else(|| FmtError::Args(format!("`{key}` must be a non-negative integer or \"0x...\" string"))),
+        Some(v) => parse_num(v).map(Some).ok_or_else(|| {
+            FmtError::Args(format!(
+                "`{key}` must be a non-negative integer or \"0x...\" string"
+            ))
+        }),
     }
 }
 
 pub(crate) fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
-    args.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
 }
 
 pub(crate) fn arg_bool(args: &Value, key: &str, default: bool) -> bool {
@@ -82,14 +90,21 @@ pub(crate) fn arg_bool(args: &Value, key: &str, default: bool) -> bool {
 }
 
 pub(crate) fn file_stem(path: &std::path::Path) -> String {
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or("out").to_string()
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("out")
+        .to_string()
 }
 
 /// Read the whole file, refusing anything over [`MAX_FILE`].
 pub(crate) fn read_file(path: &std::path::Path) -> Result<Vec<u8>, FmtError> {
     let len = std::fs::metadata(path)?.len();
     if len > MAX_FILE {
-        return Err(FmtError::TooLarge(format!("{} binary; limit is {}", human(len), human(MAX_FILE))));
+        return Err(FmtError::TooLarge(format!(
+            "{} binary; limit is {}",
+            human(len),
+            human(MAX_FILE)
+        )));
     }
     Ok(std::fs::read(path)?)
 }
@@ -143,7 +158,10 @@ pub(crate) fn xml_esc(s: &str) -> String {
 
 /// Demangle Rust, Itanium C++ and MSVC names; anything else comes back unchanged.
 pub(crate) fn demangle(raw: &str) -> String {
-    let stripped = raw.strip_prefix('_').filter(|s| s.starts_with("_Z") || s.starts_with("_R")).unwrap_or(raw);
+    let stripped = raw
+        .strip_prefix('_')
+        .filter(|s| s.starts_with("_Z") || s.starts_with("_R"))
+        .unwrap_or(raw);
     if let Ok(d) = rustc_demangle::try_demangle(stripped) {
         return format!("{d:#}");
     }

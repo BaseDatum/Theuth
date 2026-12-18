@@ -38,8 +38,8 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
 
 pub mod activity;
 pub mod approval;
-pub mod archive_read;
 pub mod approval_describe;
+pub mod archive_read;
 pub mod ask;
 pub mod builtin_profiles;
 pub mod builtins;
@@ -182,10 +182,9 @@ pub use registry::{
     AllowSecretsForSession, AlwaysAskError, AlwaysAskState, BuiltinsSwitchError, BumpHiddenEpoch,
     CheckMcpServerAdmitted, CloseTreeAll, DefaultHiddenCategories, DeleteToolCategory,
     ExpectParticipants, GetAlwaysAsk, HarnessInvoke, HiddenEpoch, InvokeHumanOnly, InvokeMcpApp,
-    LOOP_LOCAL_TOOLS, ListBuiltins,
-    ListToolCategories, MCP_SERVER_HIDE_PREFIX, OpenTree, ParticipantsReady, RegisterLifecycle,
-    RestoreAlwaysAsk, SetAlwaysAsk, SetBuiltinsDisabled, SetDefaultToolCategories, SetMcpCategory,
-    SetToolCategory, UpsertToolCategory, mcp_server_key,
+    LOOP_LOCAL_TOOLS, ListBuiltins, ListToolCategories, MCP_SERVER_HIDE_PREFIX, OpenTree,
+    ParticipantsReady, RegisterLifecycle, RestoreAlwaysAsk, SetAlwaysAsk, SetBuiltinsDisabled,
+    SetDefaultToolCategories, SetMcpCategory, SetToolCategory, UpsertToolCategory, mcp_server_key,
 };
 pub use registry::{
     Allowlisted, CancelCalls, ComputeEffectiveTools, ContactScoped, EffectiveCap, EffectiveDeny,

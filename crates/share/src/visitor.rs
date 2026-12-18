@@ -368,7 +368,10 @@ mod tests {
         let (mut client, server) = tokio::io::duplex(1 << 20);
         let conn = tokio::spawn(async move {
             http_server()
-                .serve_connection_with_upgrades(TokioIo::new(server), hyper::service::service_fn(ok))
+                .serve_connection_with_upgrades(
+                    TokioIo::new(server),
+                    hyper::service::service_fn(ok),
+                )
                 .await
                 .is_err()
         });
@@ -377,7 +380,10 @@ mod tests {
             .await
             .unwrap();
         let done = tokio::time::timeout(HEADER_READ_TIMEOUT * 2, conn).await;
-        assert!(done.is_ok(), "the connection outlived the header-read timeout");
+        assert!(
+            done.is_ok(),
+            "the connection outlived the header-read timeout"
+        );
         drop(client);
     }
 
@@ -388,7 +394,10 @@ mod tests {
         let (mut client, server) = tokio::io::duplex(1 << 20);
         tokio::spawn(async move {
             let _ = http_server()
-                .serve_connection_with_upgrades(TokioIo::new(server), hyper::service::service_fn(ok))
+                .serve_connection_with_upgrades(
+                    TokioIo::new(server),
+                    hyper::service::service_fn(ok),
+                )
                 .await;
         });
         let big = format!(
@@ -402,7 +411,9 @@ mod tests {
         assert!(head.starts_with("HTTP/1.1 431"), "{head}");
     }
 
-    async fn answer(_req: http::Request<hyper::body::Incoming>) -> http::Response<crate::proxy::Body> {
+    async fn answer(
+        _req: http::Request<hyper::body::Incoming>,
+    ) -> http::Response<crate::proxy::Body> {
         crate::proxy::text(http::StatusCode::OK, "ok")
     }
 
@@ -428,13 +439,19 @@ mod tests {
         let (mut client, server) = tokio::io::duplex(1 << 20);
         let conn = served(server, answer);
         client.write_all(H2_PREFACE).await.unwrap();
-        client.write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).await.unwrap(); // empty SETTINGS
+        client
+            .write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0])
+            .await
+            .unwrap(); // empty SETTINGS
         let took = tokio::time::timeout(HEADER_READ_TIMEOUT * 3, conn)
             .await
             .expect("the h2 connection outlived the head deadline")
             .unwrap();
         assert!(took >= HEADER_READ_TIMEOUT, "closed early: {took:?}");
-        assert!(took <= HEADER_READ_TIMEOUT + CLOSE_GRACE + Duration::from_secs(1), "{took:?}");
+        assert!(
+            took <= HEADER_READ_TIMEOUT + CLOSE_GRACE + Duration::from_secs(1),
+            "{took:?}"
+        );
         drop(client);
     }
 
@@ -446,9 +463,15 @@ mod tests {
         let (mut client, server) = tokio::io::duplex(1 << 20);
         let conn = served(server, answer);
         client.write_all(H2_PREFACE).await.unwrap();
-        client.write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).await.unwrap();
+        client
+            .write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0])
+            .await
+            .unwrap();
         // HEADERS, stream 1, no END_HEADERS: `:method GET`, then the block stays open.
-        client.write_all(&[0, 0, 1, 1, 0, 0, 0, 0, 1, 0x82]).await.unwrap();
+        client
+            .write_all(&[0, 0, 1, 1, 0, 0, 0, 0, 1, 0x82])
+            .await
+            .unwrap();
         for _ in 0..3 {
             tokio::time::sleep(Duration::from_secs(3)).await;
             // CONTINUATION, stream 1, still no END_HEADERS: `accept-encoding: gzip, deflate`.
@@ -459,7 +482,10 @@ mod tests {
             .expect("the dribbling h2 connection outlived the head deadline")
             .unwrap();
         assert!(took >= HEADER_READ_TIMEOUT, "closed early: {took:?}");
-        assert!(took <= HEADER_READ_TIMEOUT + CLOSE_GRACE + Duration::from_secs(1), "{took:?}");
+        assert!(
+            took <= HEADER_READ_TIMEOUT + CLOSE_GRACE + Duration::from_secs(1),
+            "{took:?}"
+        );
         drop(client);
     }
 
@@ -510,6 +536,9 @@ mod tests {
             .await
             .expect("the idle connection was kept")
             .unwrap();
-        assert!(took >= Duration::from_secs(30) + HEADER_READ_TIMEOUT, "{took:?}");
+        assert!(
+            took >= Duration::from_secs(30) + HEADER_READ_TIMEOUT,
+            "{took:?}"
+        );
     }
 }

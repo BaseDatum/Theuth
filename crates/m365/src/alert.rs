@@ -201,8 +201,7 @@ impl SigninAlert {
                 )
             }];
         }
-        if s
-            .failed
+        if s.failed
             .as_ref()
             .is_some_and(|f| f.expires_ms.is_some_and(|e| e <= now_ms()))
         {

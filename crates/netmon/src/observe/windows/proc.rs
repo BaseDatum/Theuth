@@ -10,15 +10,15 @@ use std::collections::HashMap;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Security::{
-    GetTokenInformation, LookupAccountSidW, SID_NAME_USE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation,
-    TokenUser,
+    GetTokenInformation, LookupAccountSidW, SID_NAME_USE, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+    TokenElevation, TokenUser,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
 use crate::types::ProcRef;
@@ -38,7 +38,8 @@ impl ProcTable {
     /// Re-read the process list (one Toolhelp snapshot).
     pub(crate) fn refresh(&mut self) {
         let Some(names) = process_names() else { return };
-        self.details.retain(|pid, p| names.get(pid).is_some_and(|n| *n == p.name));
+        self.details
+            .retain(|pid, p| names.get(pid).is_some_and(|n| *n == p.name));
         self.names = names;
     }
 
@@ -53,9 +54,18 @@ impl ProcTable {
         let name = self.names.get(&pid).cloned();
         let (path, user) = open_details(pid);
         let name = name
-            .or_else(|| path.as_deref().and_then(|p| p.rsplit('\\').next()).map(short_name))
+            .or_else(|| {
+                path.as_deref()
+                    .and_then(|p| p.rsplit('\\').next())
+                    .map(short_name)
+            })
             .unwrap_or_else(|| format!("pid {pid}"));
-        let p = ProcRef { pid, name, path, user };
+        let p = ProcRef {
+            pid,
+            name,
+            path,
+            user,
+        };
         if self.names.contains_key(&pid) {
             self.details.insert(pid, p.clone());
         }
@@ -100,7 +110,8 @@ fn image_path(h: HANDLE) -> Option<String> {
     let mut buf = vec![0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: `buf` holds `len` UTF-16 units.
-    let ok = unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) };
+    let ok =
+        unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) };
     (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
 }
 
@@ -116,7 +127,13 @@ fn token_user(process: HANDLE) -> Option<String> {
     let mut len = 0u32;
     // SAFETY: `buf` is writable for its byte size.
     let ok = unsafe {
-        GetTokenInformation(token.0, TokenUser, buf.as_mut_ptr().cast(), std::mem::size_of_val(&buf) as u32, &mut len)
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            buf.as_mut_ptr().cast(),
+            std::mem::size_of_val(&buf) as u32,
+            &mut len,
+        )
     };
     if ok == 0 {
         return None;
@@ -143,7 +160,11 @@ fn token_user(process: HANDLE) -> Option<String> {
         return None;
     }
     let (name, domain) = (from_wide(&name), from_wide(&domain));
-    Some(if domain.is_empty() { name } else { format!("{domain}\\{name}") })
+    Some(if domain.is_empty() {
+        name
+    } else {
+        format!("{domain}\\{name}")
+    })
 }
 
 /// Whether this process runs with an elevated (administrator) token.

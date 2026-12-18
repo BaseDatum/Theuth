@@ -42,12 +42,24 @@ fn now_ms() -> i64 {
 fn windows_dns_proof() {
     let window = std::time::Duration::from_secs(900);
     let mut log = evtlog::DnsClientLog::new(!proc::is_elevated());
-    println!("channel enabled: {:?}", evtlog::DnsClientLog::channel_enabled());
+    println!(
+        "channel enabled: {:?}",
+        evtlog::DnsClientLog::channel_enabled()
+    );
     let evs = log.history(window).unwrap();
-    println!("dns_client_log events (15m): {}", serde_json::to_string_pretty(&evs).unwrap());
+    println!(
+        "dns_client_log events (15m): {}",
+        serde_json::to_string_pretty(&evs).unwrap()
+    );
     if proc::is_elevated() {
         let evs = cache::DnsClientCache::new().history(window).unwrap();
-        println!("dns_client_cache events: {}", serde_json::to_string_pretty(&evs).unwrap());
+        println!(
+            "dns_client_cache events: {}",
+            serde_json::to_string_pretty(&evs).unwrap()
+        );
     }
-    println!("blind_spots: {}", serde_json::to_string_pretty(&log.blind_spots()).unwrap());
+    println!(
+        "blind_spots: {}",
+        serde_json::to_string_pretty(&log.blind_spots()).unwrap()
+    );
 }

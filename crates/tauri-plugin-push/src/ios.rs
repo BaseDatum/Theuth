@@ -22,7 +22,9 @@ use std::time::Duration;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, ProtocolObject, Sel};
-use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, ffi, msg_send, sel};
+use objc2::{
+    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, ffi, msg_send, sel,
+};
 use objc2_foundation::{
     NSArray, NSBundle, NSData, NSDictionary, NSError, NSJSONSerialization, NSJSONWritingOptions,
     NSObject, NSObjectProtocol, NSSet, NSString,
@@ -40,10 +42,9 @@ use tokio::sync::oneshot;
 
 use crate::events::EventBuffer;
 use crate::models::{
-    ACTION_CALL_ME, ACTION_DEFAULT, ACTION_READ_ALOUD, CATEGORY_NEEDS_YOU,
-    CATEGORY_RESPONSE_READY, CATEGORY_TURN_FAILED, FAMILY_APNS, PushPermission,
-    PushStatusPayload, PushTapPayload, PushTokenPayload, encode_apns_token, is_theuth_category,
-    parse_push_tap_payload,
+    ACTION_CALL_ME, ACTION_DEFAULT, ACTION_READ_ALOUD, CATEGORY_NEEDS_YOU, CATEGORY_RESPONSE_READY,
+    CATEGORY_TURN_FAILED, FAMILY_APNS, PushPermission, PushStatusPayload, PushTapPayload,
+    PushTokenPayload, encode_apns_token, is_theuth_category, parse_push_tap_payload,
 };
 
 /// Timeout waiting for `didRegisterForRemoteNotificationsWithDeviceToken:` or `didFailToRegister…`.
@@ -95,7 +96,9 @@ pub(crate) fn init<R: Runtime>(app: &AppHandle<R>) {
     {
         let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
         st.emit_token = Some(Arc::new(move |payload: PushTokenPayload| {
-            token_app.state::<EventBuffer>().on_token(&token_app, payload);
+            token_app
+                .state::<EventBuffer>()
+                .on_token(&token_app, payload);
         }));
         st.emit_tapped = Some(Arc::new(move |payload: PushTapPayload| {
             tap_app.state::<EventBuffer>().on_tap(&tap_app, payload);
@@ -345,7 +348,9 @@ fn install_app_delegate_methods(mtm: MainThreadMarker) -> bool {
     // and `delegate` is retained for the duration of this call.
     let cls: &AnyClass = unsafe { (*delegate_ptr).class() };
     if std::ptr::eq(cls, NSObject::class()) {
-        tracing::warn!("push: UIApplication.delegate is raw NSObject; skipping APNs delegate install");
+        tracing::warn!(
+            "push: UIApplication.delegate is raw NSObject; skipping APNs delegate install"
+        );
         return false;
     }
 
@@ -485,8 +490,9 @@ fn extract_theuth_metadata(user_info: &NSDictionary) -> Option<serde_json::Value
 /// - `theuth.needs_you`: "Call me" (`theuth.call_me`, `.foreground`) + default tap to open chat.
 /// - `theuth.turn_failed`: no custom actions.
 fn register_notification_categories(center: &UNUserNotificationCenter) {
-    let read_aloud_icon =
-        UNNotificationActionIcon::iconWithSystemImageName(&NSString::from_str("speaker.wave.2.fill"));
+    let read_aloud_icon = UNNotificationActionIcon::iconWithSystemImageName(&NSString::from_str(
+        "speaker.wave.2.fill",
+    ));
     let read_aloud = UNNotificationAction::actionWithIdentifier_title_options_icon(
         &NSString::from_str(ACTION_READ_ALOUD),
         &NSString::from_str("Read aloud"),

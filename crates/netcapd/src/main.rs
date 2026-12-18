@@ -10,10 +10,11 @@
 
 use std::process::ExitCode;
 
-use theuth_netcapd::server::{self, CaptureBackend};
 use theuth_netcapd::backend;
+use theuth_netcapd::server::{self, CaptureBackend};
 
-const USAGE: &str = "usage: theuth-netcapd (--stdio | --socket <path> | --pipe <name>) [--allow-uid <uid>]";
+const USAGE: &str =
+    "usage: theuth-netcapd (--stdio | --socket <path> | --pipe <name>) [--allow-uid <uid>]";
 
 /// How the helper is reached.
 #[derive(Debug, PartialEq, Eq)]
@@ -40,7 +41,10 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--pipe" => Mode::Pipe(value("--pipe")?),
             "--allow-uid" => {
                 let v = value("--allow-uid")?;
-                allow_uid = Some(v.parse().map_err(|_| format!("--allow-uid {v:?} is not a uid"))?);
+                allow_uid = Some(
+                    v.parse()
+                        .map_err(|_| format!("--allow-uid {v:?} is not a uid"))?,
+                );
                 continue;
             }
             other => return Err(format!("unknown argument {other:?}")),
@@ -63,7 +67,8 @@ fn main() -> ExitCode {
     };
     let mut backend = backend();
     let result = match args.mode {
-        Mode::Stdio => server::serve(std::io::stdin(), std::io::stdout(), &mut *backend).map_err(|e| e.to_string()),
+        Mode::Stdio => server::serve(std::io::stdin(), std::io::stdout(), &mut *backend)
+            .map_err(|e| e.to_string()),
         Mode::Socket(path) => serve_socket(&path, args.allow_uid, &mut *backend),
         Mode::Pipe(name) => serve_pipe(&name, &mut *backend),
     };
@@ -78,11 +83,16 @@ fn main() -> ExitCode {
 
 /// Accept clients on a unix socket one at a time; each is peer-checked before it is served.
 #[cfg(unix)]
-fn serve_socket(path: &str, allow_uid: Option<u32>, backend: &mut dyn CaptureBackend) -> Result<(), String> {
+fn serve_socket(
+    path: &str,
+    allow_uid: Option<u32>,
+    backend: &mut dyn CaptureBackend,
+) -> Result<(), String> {
     use theuth_netcapd::auth::{self, PeerCheck};
 
     let _ = std::fs::remove_file(path);
-    let listener = std::os::unix::net::UnixListener::bind(path).map_err(|e| format!("bind {path}: {e}"))?;
+    let listener =
+        std::os::unix::net::UnixListener::bind(path).map_err(|e| format!("bind {path}: {e}"))?;
     let check = auth::UidCheck { allow_uid };
     for conn in listener.incoming() {
         let conn = match conn {
@@ -111,14 +121,20 @@ fn serve_socket(path: &str, allow_uid: Option<u32>, backend: &mut dyn CaptureBac
 }
 
 #[cfg(not(unix))]
-fn serve_socket(_path: &str, _allow_uid: Option<u32>, _backend: &mut dyn CaptureBackend) -> Result<(), String> {
+fn serve_socket(
+    _path: &str,
+    _allow_uid: Option<u32>,
+    _backend: &mut dyn CaptureBackend,
+) -> Result<(), String> {
     Err("--socket is not available on this OS; use --pipe".into())
 }
 
 /// The Windows named-pipe server (lane `winhelper`).
 fn serve_pipe(name: &str, _backend: &mut dyn CaptureBackend) -> Result<(), String> {
     if cfg!(windows) {
-        Err(format!("named pipe server {name:?} not implemented on this OS yet"))
+        Err(format!(
+            "named pipe server {name:?} not implemented on this OS yet"
+        ))
     } else {
         Err("--pipe is Windows only; use --socket or --stdio".into())
     }
@@ -134,12 +150,29 @@ mod tests {
 
     #[test]
     fn arguments() {
-        assert_eq!(p(&["--stdio"]), Ok(Args { mode: Mode::Stdio, allow_uid: None }));
         assert_eq!(
-            p(&["--socket", "/var/run/theuth-netcapd.sock", "--allow-uid", "501"]),
-            Ok(Args { mode: Mode::Socket("/var/run/theuth-netcapd.sock".into()), allow_uid: Some(501) })
+            p(&["--stdio"]),
+            Ok(Args {
+                mode: Mode::Stdio,
+                allow_uid: None
+            })
         );
-        assert_eq!(p(&["--pipe", "theuth-netcapd"]).unwrap().mode, Mode::Pipe("theuth-netcapd".into()));
+        assert_eq!(
+            p(&[
+                "--socket",
+                "/var/run/theuth-netcapd.sock",
+                "--allow-uid",
+                "501"
+            ]),
+            Ok(Args {
+                mode: Mode::Socket("/var/run/theuth-netcapd.sock".into()),
+                allow_uid: Some(501)
+            })
+        );
+        assert_eq!(
+            p(&["--pipe", "theuth-netcapd"]).unwrap().mode,
+            Mode::Pipe("theuth-netcapd".into())
+        );
         assert!(p(&[]).is_err());
         assert!(p(&["--stdio", "--pipe", "x"]).is_err());
         assert!(p(&["--socket"]).is_err());

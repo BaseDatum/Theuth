@@ -784,9 +784,7 @@ fn render_ui_tool() -> Tool {
 pub fn mcp_app_resources() -> Vec<Resource> {
     vec![
         Resource::new(JSON_RENDER_RESOURCE_URI, "theuth_json_render")
-            .with_description(
-                "Interactive renderer for theuth's 57-component json-render catalog",
-            )
+            .with_description("Interactive renderer for theuth's 57-component json-render catalog")
             .with_mime_type(MCP_APP_MIME_TYPE)
             .with_size(JSON_RENDER_HTML.len() as u64)
             .with_meta(mcp_app_resource_meta()),
@@ -895,11 +893,7 @@ fn execute_render_ui(a: RenderUiArgs) -> Result<Out, Error> {
         .map(|lines| {
             lines
                 .into_iter()
-                .map(|line| {
-                    line.into_iter()
-                        .map(|span| span.text)
-                        .collect::<String>()
-                })
+                .map(|line| line.into_iter().map(|span| span.text).collect::<String>())
                 .collect::<Vec<_>>()
                 .join("\n")
         })
@@ -1653,21 +1647,43 @@ mod mcp_app_tests {
     fn render_ui_schema_and_compact_have_57_components_and_valid_refs() {
         let compact = render_ui_compact();
         let entries: Vec<&str> = compact.split(" · ").collect();
-        assert_eq!(entries.len(), 57, "expected 57 components, got {}", entries.len());
+        assert_eq!(
+            entries.len(),
+            57,
+            "expected 57 components, got {}",
+            entries.len()
+        );
         for excluded in RENDER_UI_EXCLUDED_COMPONENTS {
             assert!(
-                !entries.iter().any(|e| e.starts_with(&format!("{excluded}("))),
+                !entries
+                    .iter()
+                    .any(|e| e.starts_with(&format!("{excluded}("))),
                 "excluded component {excluded} leaked into compact catalog"
             );
         }
-        for included in ["Card", "Graph", "StateMachine", "Entities", "Swimlane", "GraphDelta", "BarChart", "Sankey", "Fishbone"] {
+        for included in [
+            "Card",
+            "Graph",
+            "StateMachine",
+            "Entities",
+            "Swimlane",
+            "GraphDelta",
+            "BarChart",
+            "Sankey",
+            "Fishbone",
+        ] {
             assert!(
-                entries.iter().any(|e| e.starts_with(&format!("{included}("))),
+                entries
+                    .iter()
+                    .any(|e| e.starts_with(&format!("{included}("))),
                 "expected component {included} in compact catalog"
             );
         }
 
-        let tool = tools().into_iter().find(|t| t.name == "render_ui").expect("render_ui tool");
+        let tool = tools()
+            .into_iter()
+            .find(|t| t.name == "render_ui")
+            .expect("render_ui tool");
         let ann = tool.annotations.as_ref().expect("annotations");
         assert_eq!(ann.read_only_hint, Some(true));
         assert_eq!(ann.destructive_hint, Some(false));
@@ -1691,7 +1707,9 @@ mod mcp_app_tests {
         assert_eq!(one_of.len(), 57);
         for excluded in RENDER_UI_EXCLUDED_COMPONENTS {
             assert!(
-                !one_of.iter().any(|v| v["properties"]["type"]["const"] == excluded),
+                !one_of
+                    .iter()
+                    .any(|v| v["properties"]["type"]["const"] == excluded),
                 "excluded variant {excluded} leaked into Element.oneOf"
             );
             assert!(
@@ -1720,30 +1738,53 @@ mod mcp_app_tests {
             }
         });
         let res = cat
-            .call("render_ui", obj(json!({ "spec": spec, "title": "Health Check" })), "inspector")
+            .call(
+                "render_ui",
+                obj(json!({ "spec": spec, "title": "Health Check" })),
+                "inspector",
+            )
             .await
             .unwrap();
         assert!(!res.is_error, "unexpected error: {}", res.text);
-        assert!(res.text.contains("# Health Check"), "missing title in fallback: {}", res.text);
-        assert!(res.text.contains("Latency"), "missing metric in fallback: {}", res.text);
-        assert!(res.text.contains("Service"), "missing table in fallback: {}", res.text);
+        assert!(
+            res.text.contains("# Health Check"),
+            "missing title in fallback: {}",
+            res.text
+        );
+        assert!(
+            res.text.contains("Latency"),
+            "missing metric in fallback: {}",
+            res.text
+        );
+        assert!(
+            res.text.contains("Service"),
+            "missing table in fallback: {}",
+            res.text
+        );
         let structured = res.structured_content.as_ref().expect("structured_content");
         assert_eq!(structured["title"], "Health Check");
         assert_eq!(structured["spec"]["root"], "c");
         assert!(
-            structured["spec"]["elements"]["c"]["props"].get("description").is_none(),
+            structured["spec"]["elements"]["c"]["props"]
+                .get("description")
+                .is_none(),
             "omitted optional props must not serialize as null: {}",
             structured["spec"]
         );
         assert!(
-            structured["spec"]["elements"]["m"]["props"].get("spark").is_none(),
+            structured["spec"]["elements"]["m"]["props"]
+                .get("spark")
+                .is_none(),
             "omitted optional props must not serialize as null: {}",
             structured["spec"]
         );
 
         let wire = CallToolResult::from(res);
         assert_eq!(wire.is_error, Some(false));
-        assert_eq!(wire.structured_content.as_ref().unwrap()["title"], "Health Check");
+        assert_eq!(
+            wire.structured_content.as_ref().unwrap()["title"],
+            "Health Check"
+        );
     }
 
     #[tokio::test]
@@ -1762,8 +1803,16 @@ mod mcp_app_tests {
             .unwrap();
         assert!(res.is_error, "expected is_error for invalid spec");
         assert!(res.structured_content.is_none());
-        assert!(res.text.contains("/root"), "expected /root error: {}", res.text);
-        assert!(res.text.contains("/elements/t/props/rows/0"), "expected row error: {}", res.text);
+        assert!(
+            res.text.contains("/root"),
+            "expected /root error: {}",
+            res.text
+        );
+        assert!(
+            res.text.contains("/elements/t/props/rows/0"),
+            "expected row error: {}",
+            res.text
+        );
     }
 
     #[tokio::test]
@@ -1782,7 +1831,10 @@ mod mcp_app_tests {
                     }
                 }),
             ),
-            ("ActionButton", json!({ "label": "Run", "action": "deploy" })),
+            (
+                "ActionButton",
+                json!({ "label": "Run", "action": "deploy" }),
+            ),
             ("StreamControls", json!({ "title": "Stream" })),
             ("ResultBanner", json!({ "title": "Result" })),
         ];
@@ -1798,7 +1850,10 @@ mod mcp_app_tests {
                 .await
                 .unwrap();
             assert!(res.is_error, "excluded component {name} must be rejected");
-            assert!(res.structured_content.is_none(), "excluded component {name} must not return structuredContent");
+            assert!(
+                res.structured_content.is_none(),
+                "excluded component {name} must not return structuredContent"
+            );
             assert!(
                 res.text.contains("/elements/x/type"),
                 "expected located error for {name}, got: {}",
@@ -1826,7 +1881,10 @@ mod mcp_app_tests {
                 .call("render_ui", obj(json!({ "spec": spec })), "attacker")
                 .await
                 .unwrap();
-            assert!(res.is_error, "external/unsafe image src {bad_src} must be rejected");
+            assert!(
+                res.is_error,
+                "external/unsafe image src {bad_src} must be rejected"
+            );
             assert!(res.structured_content.is_none());
             assert!(
                 res.text.contains("/elements/img/props/src"),
@@ -1877,7 +1935,11 @@ mod mcp_app_tests {
             .await
             .unwrap();
         assert!(!res.is_error);
-        assert!(!res.text.contains(secret), "secret leaked in text: {}", res.text);
+        assert!(
+            !res.text.contains(secret),
+            "secret leaked in text: {}",
+            res.text
+        );
         let structured_str = serde_json::to_string(&res.structured_content).unwrap();
         assert!(
             !structured_str.contains(secret),
@@ -1931,9 +1993,18 @@ mod mcp_app_tests {
                 );
                 let head = text.get(..256).unwrap_or(text).to_ascii_lowercase();
                 assert!(head.contains("<!doctype html>"), "expected HTML5 doctype");
-                assert!(text.len() <= 10 * 1024 * 1024, "bundle exceeds 10 MiB MCP App cap");
-                assert!(!text.contains("<link "), "singlefile bundle must have no external <link> tags");
-                assert!(!text.contains("<script src=\"http"), "singlefile bundle must have no external script URLs");
+                assert!(
+                    text.len() <= 10 * 1024 * 1024,
+                    "bundle exceeds 10 MiB MCP App cap"
+                );
+                assert!(
+                    !text.contains("<link "),
+                    "singlefile bundle must have no external <link> tags"
+                );
+                assert!(
+                    !text.contains("<script src=\"http"),
+                    "singlefile bundle must have no external script URLs"
+                );
             }
             other => panic!("expected TextResourceContents, got {other:?}"),
         }

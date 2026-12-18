@@ -5,7 +5,6 @@
 
 use super::*;
 
-
 /// `tell` from `sessionsync::owner::Take::take` once `set_owner` landed:
 /// the session's reminders now fire here (139 Revision 2 D4). The old
 /// owner's timers go with its demote (`tools::CancelReminders`).
@@ -111,11 +110,7 @@ impl Message<JobActivityEdge> for Agents {
 impl Message<crate::SetSessionSchedules> for Agents {
     type Reply = ();
 
-    async fn handle(
-        &mut self,
-        m: crate::SetSessionSchedules,
-        _: &mut Context<Self, Self::Reply>,
-    ) {
+    async fn handle(&mut self, m: crate::SetSessionSchedules, _: &mut Context<Self, Self::Reply>) {
         self.display_activity.set_schedules(m.session, m.schedules);
         self.emit_activity_changed(m.session).await;
     }
@@ -134,7 +129,10 @@ impl Message<JobEvent> for CellJobWatch {
                 name,
                 pty,
                 ..
-            } if !name.as_deref().is_some_and(|n| n.starts_with(CELL_JOB_PREFIX)) => {
+            } if !name
+                .as_deref()
+                .is_some_and(|n| n.starts_with(CELL_JOB_PREFIX)) =>
+            {
                 let label = name
                     .as_deref()
                     .filter(|n| !n.trim().is_empty())

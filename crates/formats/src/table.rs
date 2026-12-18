@@ -6,7 +6,10 @@ use crate::FmtError;
 
 /// Write `headers` then `rows` as RFC 4180 CSV to `out`. Rows shorter or longer than the header are written as-is.
 pub fn write_csv(headers: &[String], rows: &[Vec<String>], out: &Path) -> Result<(), FmtError> {
-    let mut w = csv::WriterBuilder::new().flexible(true).from_path(out).map_err(csv_err)?;
+    let mut w = csv::WriterBuilder::new()
+        .flexible(true)
+        .from_path(out)
+        .map_err(csv_err)?;
     if !headers.is_empty() {
         w.write_record(headers).map_err(csv_err)?;
     }
@@ -30,7 +33,15 @@ mod tests {
     fn csv_quotes_fields() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("t.csv");
-        super::write_csv(&["a".into(), "b".into()], &[vec!["1".into(), "x,\"y\"".into()]], &p).unwrap();
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "a,b\n1,\"x,\"\"y\"\"\"\n");
+        super::write_csv(
+            &["a".into(), "b".into()],
+            &[vec!["1".into(), "x,\"y\"".into()]],
+            &p,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "a,b\n1,\"x,\"\"y\"\"\"\n"
+        );
     }
 }

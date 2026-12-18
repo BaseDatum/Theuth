@@ -209,8 +209,8 @@ fn unified(h: &[(String, String)], out: &mut Parsed) {
             history: Vec::new(),
         });
     }
-    if let Some(claim) = get(h, "anthropic-ratelimit-unified-representative-claim")
-        .and_then(normalize_unified_claim)
+    if let Some(claim) =
+        get(h, "anthropic-ratelimit-unified-representative-claim").and_then(normalize_unified_claim)
     {
         out.representative_claim = Some(claim);
     }

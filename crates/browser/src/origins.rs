@@ -19,12 +19,7 @@ impl OwnOrigins {
     /// (default `wss://relay.theuth.io`, like `link::LinkConfig`).
     #[must_use]
     pub fn from_config(rt: &Runtime) -> Self {
-        let get = |key: &str| {
-            rt.config
-                .find_value(key)
-                .ok()
-                .and_then(|v| v.into_string())
-        };
+        let get = |key: &str| rt.config.find_value(key).ok().and_then(|v| v.into_string());
         let listen = get("rpc.listen").unwrap_or_else(|| "127.0.0.1:7777".to_owned());
         let relay = get("link.relay").unwrap_or_else(|| "wss://relay.theuth.io".to_owned());
         Self::new(&listen, Some(&relay))
@@ -84,7 +79,10 @@ fn listener_host(ip: IpAddr, host: Option<url::Host<&str>>) -> bool {
 
 fn host_port(origin: &str) -> Option<(String, u16)> {
     let u = url::Url::parse(origin).ok()?;
-    Some((u.host_str()?.to_ascii_lowercase(), u.port_or_known_default()?))
+    Some((
+        u.host_str()?.to_ascii_lowercase(),
+        u.port_or_known_default()?,
+    ))
 }
 
 #[cfg(test)]

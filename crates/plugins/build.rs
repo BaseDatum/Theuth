@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 const ROOTS: &[&str] = &["templates", "python", "ts", "go", "rust", "ruby", "sh"];
 
 fn main() {
-    let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let manifest =
+        PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let sdk = manifest.join("../../sdk");
     println!("cargo:rerun-if-changed=../../sdk");
     let mut files = Vec::new();
@@ -20,7 +21,9 @@ fn main() {
         walk(&sdk, &dir, &mut files);
     }
     files.sort();
-    let mut out = String::from("/// Every bundled SDK file: (path relative to `sdk/`, bytes).\npub static SDK_FILES: &[(&str, &[u8])] = &[\n");
+    let mut out = String::from(
+        "/// Every bundled SDK file: (path relative to `sdk/`, bytes).\npub static SDK_FILES: &[(&str, &[u8])] = &[\n",
+    );
     for (rel, abs) in &files {
         let _ = writeln!(out, "    ({rel:?}, include_bytes!({abs:?})),");
     }
@@ -31,7 +34,9 @@ fn main() {
 
 /// Collect every regular file under `dir` (skipping `target/`, `node_modules/` and dot-files).
 fn walk(sdk: &Path, dir: &Path, files: &mut Vec<(String, String)>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -44,8 +49,14 @@ fn walk(sdk: &Path, dir: &Path, files: &mut Vec<(String, String)>) {
             println!("cargo:rerun-if-changed={}", path.display());
             walk(sdk, &path, files);
         } else if ft.is_file() {
-            let Ok(rel) = path.strip_prefix(sdk) else { continue };
-            let rel = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+            let Ok(rel) = path.strip_prefix(sdk) else {
+                continue;
+            };
+            let rel = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
             let abs = std::fs::canonicalize(&path).unwrap_or(path);
             files.push((rel, abs.to_string_lossy().into_owned()));
         }

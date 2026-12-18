@@ -1,10 +1,10 @@
 use crate as link;
+use crate::{LINK_ACTOR, LinkActor};
 use jsonrpsee::{core::RpcResult, types::ErrorObjectOwned};
 use kameo::actor::ActorRef;
-use rpc_core::{lookup, NOT_RUNNING};
-use crate::{LinkActor, LINK_ACTOR};
 use mesh::rpc_support::mesh_actor;
 use rpc_core::send;
+use rpc_core::{NOT_RUNNING, lookup};
 
 /// 184 §7.2 W-v (Z184-R2): only the synced lease holder mints `mesh/device_key`. `is_hub()` alone
 /// is also true on both sides of a dual-hub window, and two mints would leave the loser's mesh

@@ -9,17 +9,12 @@ use std::sync::{Arc, LazyLock};
 
 use agent::durability::{ResumeCause, ResumeKind};
 use agent::{
-    AgentEvent, AgentInfo, AgentState,
-    CompactStyle, ContextAttachment, ContextEntry, ContextRemoval,
-    ContextTarget, HistoryEntry, Loaded, ObservedMeta, ObservedSource,
-    ObservedState, QueuedInput, SessionKind,
-    SessionSummary, Usage, VisionNote, VisionStage, VisionStatus,
+    AgentEvent, AgentInfo, AgentState, CompactStyle, ContextAttachment, ContextEntry,
+    ContextRemoval, ContextTarget, HistoryEntry, Loaded, ObservedMeta, ObservedSource,
+    ObservedState, QueuedInput, SessionKind, SessionSummary, Usage, VisionNote, VisionStage,
+    VisionStatus,
 };
-use agent::{
-    CleanupStatus, CloseResult,
-    CreateSessionOptions, MemoryMode, Retention,
-    SessionOpen,
-};
+use agent::{CleanupStatus, CloseResult, CreateSessionOptions, MemoryMode, Retention, SessionOpen};
 use iocraft::KeyCode;
 use models::Catalog;
 use runtime::{InputId, SessionId, TurnId};
@@ -32,7 +27,6 @@ use uuid::Uuid;
 
 use crate::clip::Image;
 use crate::pathac::PathState;
-
 
 /// UI state.
 #[derive(Debug, Default)]
@@ -246,34 +240,40 @@ mod submission;
 mod transcript;
 mod updates;
 
-pub use fold::{fold_runs, Item, Row, Run, Tone};
-pub(crate) use fold::Role;
-pub use agents::observed_word;
 use agents::harness_word;
+pub use agents::observed_word;
 pub use approvals::Ask;
-pub use events::{UiEvent, Command};
+pub(crate) use approvals::always_ask_line;
 pub(crate) use components::Output;
-pub(crate) use events::{send};
-use history::{revision, user_entries, cell_results, FENCE};
+pub(crate) use events::send;
+pub use events::{Command, UiEvent};
+pub(crate) use fold::Role;
+pub use fold::{Item, Row, Run, Tone, fold_runs};
 pub(crate) use history::from_history;
 #[cfg(test)]
-use history::{parent_view};
-pub use menus::{window, Menu, Grouped, grouped_step, grouped_first, MenuKey};
-pub use paste::{Paste, paste_token};
-pub use sessions::{Private, session_rows, TurnAction, ESC_TAPS_WINDOW, engine_chip, session_row, owner_offline_line, owner_turn_suffix, owner_unreachable, short, PRIVATE_WARNING};
-pub(crate) use sessions::{project_heading, project_order};
+use history::parent_view;
+use history::{FENCE, cell_results, revision, user_entries};
 pub use lifecycle::removal_line;
-pub use slash::{COMMANDS, SlashRow};
-pub(crate) use slash::command_rank;
-pub(crate) use approvals::always_ask_line;
+pub use menus::{Grouped, Menu, MenuKey, grouped_first, grouped_step, window};
+pub use paste::{Paste, paste_token};
 pub(crate) use platform::time::now_ms;
-pub(crate) use status::{when, ago, on_off};
-pub use status::{Level, k};
+pub use sessions::{
+    ESC_TAPS_WINDOW, PRIVATE_WARNING, Private, TurnAction, engine_chip, owner_offline_line,
+    owner_turn_suffix, owner_unreachable, session_row, session_rows, short,
+};
+pub(crate) use sessions::{project_heading, project_order};
+pub(crate) use slash::command_rank;
+pub use slash::{COMMANDS, SlashRow};
 pub(crate) use status::elapsed;
+pub use status::{Level, k};
+pub(crate) use status::{ago, on_off, when};
 
-pub(crate) use transcript::{markdown_rows, clean, attr, unescape};
-pub use transcript::{Entry, CardKind, moved_title, injected, describe, output_markdown, result_line, Window, vision_line, note_title, attachment_label};
-use transcript::{split_engine_restart, card, attachment_labels, wrapper_kind};
+pub use transcript::{
+    CardKind, Entry, Window, attachment_label, describe, injected, moved_title, note_title,
+    output_markdown, result_line, vision_line,
+};
+use transcript::{attachment_labels, card, split_engine_restart, wrapper_kind};
+pub(crate) use transcript::{attr, clean, markdown_rows, unescape};
 
 #[cfg(test)]
 pub(crate) mod tests;

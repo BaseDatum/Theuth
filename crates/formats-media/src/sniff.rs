@@ -40,17 +40,20 @@ impl Container {
 }
 
 /// ASF Header Object GUID (75B22630-668E-11CF-A6D9-00AA0062CE6C) as stored on disk.
-pub const ASF_HEADER: [u8; 16] =
-    [0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C];
+pub const ASF_HEADER: [u8; 16] = [
+    0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C,
+];
 
 /// ISO-BMFF brands that are audio/video (not HEIF/AVIF/JPEG 2000/CR3 stills, which share the `ftyp` box).
 const AV_BRANDS: &[&[u8; 4]] = &[
-    b"M4A ", b"M4B ", b"M4P ", b"M4V ", b"M4VH", b"M4VP", b"mp41", b"mp42", b"mp71", b"isom", b"iso2", b"iso3",
-    b"iso4", b"iso5", b"iso6", b"avc1", b"qt  ", b"3gp4", b"3gp5", b"3gp6", b"3g2a", b"dash", b"f4v ", b"f4a ",
-    b"f4b ", b"MSNV", b"NDAS", b"mmp4",
+    b"M4A ", b"M4B ", b"M4P ", b"M4V ", b"M4VH", b"M4VP", b"mp41", b"mp42", b"mp71", b"isom",
+    b"iso2", b"iso3", b"iso4", b"iso5", b"iso6", b"avc1", b"qt  ", b"3gp4", b"3gp5", b"3gp6",
+    b"3g2a", b"dash", b"f4v ", b"f4a ", b"f4b ", b"MSNV", b"NDAS", b"mmp4",
 ];
-const STILL_BRANDS: &[&[u8; 4]] =
-    &[b"heic", b"heix", b"hevc", b"heim", b"heis", b"mif1", b"msf1", b"avif", b"avis", b"jp2 ", b"jpx ", b"crx "];
+const STILL_BRANDS: &[&[u8; 4]] = &[
+    b"heic", b"heix", b"hevc", b"heim", b"heis", b"mif1", b"msf1", b"avif", b"avis", b"jp2 ",
+    b"jpx ", b"crx ",
+];
 
 /// The container of `head` (the first bytes of a file), if it is one this crate reads.
 pub fn container(head: &[u8]) -> Option<Container> {
@@ -84,16 +87,32 @@ pub fn container(head: &[u8]) -> Option<Container> {
     if h(0, 4) == Some(&[0x1A, 0x45, 0xDF, 0xA3]) {
         let n = head.len().min(64);
         let webm = head[..n].windows(4).any(|w| w == b"webm");
-        return Some(if webm { Container::WebM } else { Container::Matroska });
+        return Some(if webm {
+            Container::WebM
+        } else {
+            Container::Matroska
+        });
     }
     if h(4, 8) == Some(b"ftyp") {
-        let size = head.get(0..4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize).unwrap_or(0);
+        let size = head
+            .get(0..4)
+            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize)
+            .unwrap_or(0);
         let end = size.clamp(16, 256).min(head.len());
-        let brands: Vec<&[u8]> = head.get(8..end).map(|b| b.as_chunks::<4>().0.iter().map(|c| &c[..]).collect()).unwrap_or_default();
-        if brands.first().is_some_and(|m| STILL_BRANDS.iter().any(|s| &s[..] == *m)) {
+        let brands: Vec<&[u8]> = head
+            .get(8..end)
+            .map(|b| b.as_chunks::<4>().0.iter().map(|c| &c[..]).collect())
+            .unwrap_or_default();
+        if brands
+            .first()
+            .is_some_and(|m| STILL_BRANDS.iter().any(|s| &s[..] == *m))
+        {
             return None;
         }
-        if brands.iter().any(|b| AV_BRANDS.iter().any(|a| &a[..] == *b)) {
+        if brands
+            .iter()
+            .any(|b| AV_BRANDS.iter().any(|a| &a[..] == *b))
+        {
             return Some(Container::Mp4);
         }
         return None;

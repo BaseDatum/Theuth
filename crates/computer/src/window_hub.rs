@@ -123,9 +123,9 @@ pub fn check_read_policy(
         CallerKind::RemoteOwner => match policy {
             RemoteWindowPolicy::Allow => Ok(true),
             RemoteWindowPolicy::ViewOnly => Ok(false),
-            RemoteWindowPolicy::Off => {
-                Err(HostError::PermissionDenied(REMOTE_WINDOWS_DISABLED.to_owned()))
-            }
+            RemoteWindowPolicy::Off => Err(HostError::PermissionDenied(
+                REMOTE_WINDOWS_DISABLED.to_owned(),
+            )),
         },
     }
 }
@@ -146,9 +146,9 @@ pub fn check_mutate_policy(
             RemoteWindowPolicy::ViewOnly => Err(HostError::PermissionDenied(
                 REMOTE_INPUT_DISABLED.to_owned(),
             )),
-            RemoteWindowPolicy::Off => {
-                Err(HostError::PermissionDenied(REMOTE_WINDOWS_DISABLED.to_owned()))
-            }
+            RemoteWindowPolicy::Off => Err(HostError::PermissionDenied(
+                REMOTE_WINDOWS_DISABLED.to_owned(),
+            )),
         },
     }
 }
@@ -319,7 +319,8 @@ pub fn url_matches_own_origins(raw: &str, origins: &OwnOrigins) -> bool {
 
 fn title_references_own_origin(title: &str, origins: &OwnOrigins) -> bool {
     for raw in title.split_whitespace() {
-        let trimmed = raw.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '"' | '\'' | ','));
+        let trimmed =
+            raw.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '"' | '\'' | ','));
         if trimmed.contains("://") && origins.contains(trimmed) {
             return true;
         }
@@ -841,7 +842,11 @@ impl WindowHub {
         })
     }
 
-    async fn is_self_window_live_checked(&self, info: &WindowInfo, driver_pid: Option<u32>) -> bool {
+    async fn is_self_window_live_checked(
+        &self,
+        info: &WindowInfo,
+        driver_pid: Option<u32>,
+    ) -> bool {
         is_self_window_live_with(info, driver_pid, &self.origins, self.url_probe.clone()).await
     }
 
@@ -895,7 +900,9 @@ impl WindowHub {
     ///
     /// Switching between `RemoteHost` (desktop UDS) and `LocalHost` (in-process engine)
     /// occurs ONLY when active local window stream count is 0 (or after a driver crash).
-    async fn acquire_host(self: &Arc<Self>) -> Result<(u64, Arc<dyn Host>, Option<u32>), HostError> {
+    async fn acquire_host(
+        self: &Arc<Self>,
+    ) -> Result<(u64, Arc<dyn Host>, Option<u32>), HostError> {
         if let Some(host) = &self.override_host {
             return Ok((0, Arc::clone(host), None));
         }
@@ -1179,9 +1186,7 @@ impl WindowHub {
             for id in stream_ids {
                 let _ = host.close_stream(&id).await;
             }
-            if is_local
-                && let Err(e) = host.shutdown().await
-            {
+            if is_local && let Err(e) = host.shutdown().await {
                 tracing::debug!(error = %e, "window_hub: local host shutdown error");
             }
         }
@@ -1262,14 +1267,14 @@ impl WindowHub {
         };
 
         let platform = Some(host.platform());
-        let perm = host
-            .capture_permission(prompt_permission)
-            .await
-            .unwrap_or(CapturePermissionState {
-                capture_granted: false,
-                input_granted: false,
-                reason: Some("Could not check screen capture permission".to_owned()),
-            });
+        let perm =
+            host.capture_permission(prompt_permission)
+                .await
+                .unwrap_or(CapturePermissionState {
+                    capture_granted: false,
+                    input_granted: false,
+                    reason: Some("Could not check screen capture permission".to_owned()),
+                });
         let displays = host.list_displays().await.unwrap_or_default();
         let has_display = !displays.is_empty();
         let available = has_display && perm.capture_granted;
@@ -1279,10 +1284,9 @@ impl WindowHub {
                     .unwrap_or_else(|| "No display attached on this node".to_owned()),
             )
         } else if !perm.capture_granted {
-            Some(
-                perm.reason
-                    .unwrap_or_else(|| "Screen capture permission is not granted on this node".to_owned()),
-            )
+            Some(perm.reason.unwrap_or_else(|| {
+                "Screen capture permission is not granted on this node".to_owned()
+            }))
         } else {
             None
         };
@@ -1525,7 +1529,10 @@ impl WindowHub {
         stream_id: &str,
         caller: CallerKind,
     ) -> Result<(), HostError> {
-        if self.close_local_stream_if_present(stream_id, caller).await? {
+        if self
+            .close_local_stream_if_present(stream_id, caller)
+            .await?
+        {
             return Ok(());
         }
         // Idempotent fallback to host in case host tracks it directly.
@@ -1840,8 +1847,11 @@ impl WindowHub {
             is_browser = is_browser_app(&info.app, info.app_id.as_deref());
         }
 
-        let stream_cfg =
-            StreamConfig::from_req(&req, caller == CallerKind::RemoteOwner, self.cfg.window_hevc);
+        let stream_cfg = StreamConfig::from_req(
+            &req,
+            caller == CallerKind::RemoteOwner,
+            self.cfg.window_hevc,
+        );
         let opened = host.open_stream(&window_id, stream_cfg).await?;
 
         // Re-verify after open (essential for Wayland `"wl-pick"` where target is picked interactively).
@@ -1857,7 +1867,9 @@ impl WindowHub {
         }
         if window_id.is_wayland_pick()
             && let Ok(windows) = host.list_windows(None).await
-            && let Some(info) = windows.iter().find(|w| w.window_id == opened.meta.window_id)
+            && let Some(info) = windows
+                .iter()
+                .find(|w| w.window_id == opened.meta.window_id)
         {
             if is_browser_app(&info.app, info.app_id.as_deref()) {
                 is_browser = true;
@@ -1871,9 +1883,7 @@ impl WindowHub {
         let driver_host = host.driver_host();
         let resolved_wid = opened.meta.window_id.clone();
         let stream_id = opened.meta.stream_id.clone();
-        let reply = opened
-            .meta
-            .into_open_reply(None, interactive, driver_host);
+        let reply = opened.meta.into_open_reply(None, interactive, driver_host);
 
         let (tx, rx) = bounded_frame_queue(MAX_QUEUED_FRAMES);
         let cancel = self.shutdown.child_token();
@@ -1942,8 +1952,7 @@ impl WindowHub {
                     PushOutcome::Overflow { dropped } => {
                         let now = Instant::now();
                         last_drop_at = Some(now);
-                        if last_step_down_at
-                            .is_none_or(|t| now.duration_since(t) >= DROP_COOLDOWN)
+                        if last_step_down_at.is_none_or(|t| now.duration_since(t) >= DROP_COOLDOWN)
                         {
                             last_step_down_at = Some(now);
                             bitrate_scale = (bitrate_scale * BITRATE_STEP_DOWN).max(0.25);
@@ -2195,7 +2204,10 @@ impl WindowHub {
             Err(e) => {
                 let _ = tokio::time::timeout(
                     ALPN_HANDSHAKE_TIMEOUT,
-                    write_quinn_json(&mut ctrl_send, &winstream::WindowOpenAck::err(e.to_string())),
+                    write_quinn_json(
+                        &mut ctrl_send,
+                        &winstream::WindowOpenAck::err(e.to_string()),
+                    ),
                 )
                 .await;
                 let _ = ctrl_send.finish();
@@ -2210,11 +2222,8 @@ impl WindowHub {
 
         // Install a RAII cleanup guard immediately after opening so every early return or
         // external task abort cancels and tears down the stream without leaking capture/vdisplay.
-        let mut cleanup_guard = StreamCleanupGuard::new(
-            Arc::clone(self),
-            stream_id.clone(),
-            cancel.clone(),
-        );
+        let mut cleanup_guard =
+            StreamCleanupGuard::new(Arc::clone(self), stream_id.clone(), cancel.clone());
 
         let mut reply = opened.reply;
         reply.ws_url = None;
@@ -2297,9 +2306,12 @@ impl WindowHub {
                 FrameType::Geometry => {
                     if let Ok(geom) = serde_json::from_slice::<GeometryPayload>(&frame.payload) {
                         let mut guard = ctrl_send.lock().await;
-                        if write_quinn_json(&mut guard, &winstream::ServerControlMsg::Geometry(geom))
-                            .await
-                            .is_err()
+                        if write_quinn_json(
+                            &mut guard,
+                            &winstream::ServerControlMsg::Geometry(geom),
+                        )
+                        .await
+                        .is_err()
                         {
                             break;
                         }
@@ -2462,24 +2474,27 @@ impl WindowHub {
                 .await
                 .map_err(|_| HostError::Unavailable("ALPN_WINDOW open_bi timed out".to_owned()))?
                 .map_err(|e| HostError::Unavailable(format!("ALPN_WINDOW open_bi: {e}")))?;
-        tokio::time::timeout(ALPN_HANDSHAKE_TIMEOUT, write_quinn_json(&mut ctrl_send, &req))
-            .await
-            .map_err(|_| HostError::Unavailable("ALPN_WINDOW write open req timed out".to_owned()))?
-            .map_err(|e| HostError::Protocol(format!("ALPN_WINDOW write open req: {e}")))?;
-        let ack: winstream::WindowOpenAck = tokio::time::timeout(
-            ALPN_OPEN_TIMEOUT,
-            read_quinn_json(&mut ctrl_recv),
+        tokio::time::timeout(
+            ALPN_HANDSHAKE_TIMEOUT,
+            write_quinn_json(&mut ctrl_send, &req),
         )
         .await
-        .map_err(|_| HostError::Unavailable("ALPN_WINDOW open ack timed out".to_owned()))?
-        .map_err(|e| HostError::Protocol(format!("ALPN_WINDOW read open ack: {e}")))?
-        .ok_or_else(|| {
-            HostError::Unavailable("ALPN_WINDOW peer closed before open ack".to_owned())
-        })?;
+        .map_err(|_| HostError::Unavailable("ALPN_WINDOW write open req timed out".to_owned()))?
+        .map_err(|e| HostError::Protocol(format!("ALPN_WINDOW write open req: {e}")))?;
+        let ack: winstream::WindowOpenAck =
+            tokio::time::timeout(ALPN_OPEN_TIMEOUT, read_quinn_json(&mut ctrl_recv))
+                .await
+                .map_err(|_| HostError::Unavailable("ALPN_WINDOW open ack timed out".to_owned()))?
+                .map_err(|e| HostError::Protocol(format!("ALPN_WINDOW read open ack: {e}")))?
+                .ok_or_else(|| {
+                    HostError::Unavailable("ALPN_WINDOW peer closed before open ack".to_owned())
+                })?;
         let reply = match ack {
             winstream::WindowOpenAck::Ok { ok: true, reply } => reply,
             winstream::WindowOpenAck::Ok { ok: false, .. } => {
-                return Err(HostError::Other("remote peer rejected window open".to_owned()));
+                return Err(HostError::Other(
+                    "remote peer rejected window open".to_owned(),
+                ));
             }
             winstream::WindowOpenAck::Err { error } => {
                 return Err(HostError::Other(error));
@@ -2756,8 +2771,7 @@ pub(crate) async fn resolve_engine_peer(engine: &str) -> EngineTarget {
     if !self_name.is_empty() && self_name.eq_ignore_ascii_case(trimmed) {
         return EngineTarget::Local;
     }
-    if let Ok(Some(agents)) =
-        kameo::actor::ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+    if let Ok(Some(agents)) = kameo::actor::ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
         && let Ok(store) = agents.ask(agent::DurableStore).await
         && store.engine().eq_ignore_ascii_case(trimmed)
     {
@@ -2767,11 +2781,8 @@ pub(crate) async fn resolve_engine_peer(engine: &str) -> EngineTarget {
     if let Ok(Some(mesh_actor)) = kameo::actor::ActorRef::<mesh::Mesh>::lookup(mesh::MESH_ACTOR)
         && let Ok(status) = mesh_actor.ask(mesh::Status).await
     {
-        let peers: Vec<(String, String)> = status
-            .peers
-            .into_iter()
-            .map(|p| (p.id.0, p.name))
-            .collect();
+        let peers: Vec<(String, String)> =
+            status.peers.into_iter().map(|p| (p.id.0, p.name)).collect();
         let target = classify_engine_target(
             trimmed,
             Some(&status.self_id.0),
@@ -2861,7 +2872,8 @@ impl WindowBridge for WindowHub {
         &self,
         mut req: WindowOpenReq,
     ) -> Result<BridgedWindowStream, HostError> {
-        let front_interactive = check_read_policy(CallerKind::RemoteOwner, self.cfg.remote_windows)?;
+        let front_interactive =
+            check_read_policy(CallerKind::RemoteOwner, self.cfg.remote_windows)?;
 
         let (raw_engine, bare_wid) = {
             let (prefix_engine, bare_wid) = split_engine_prefix(&req.window_id);
@@ -3093,11 +3105,8 @@ async fn handle_ws_tcp(hub: Arc<WindowHub>, tcp: tokio::net::TcpStream) -> anyho
     let (mut ws_tx, mut ws_rx) = ws.split();
     let stream_id = pending.stream_id;
     let cancel = pending.cancel;
-    let mut cleanup_guard = StreamCleanupGuard::new(
-        Arc::clone(&hub),
-        stream_id.clone(),
-        cancel.clone(),
-    );
+    let mut cleanup_guard =
+        StreamCleanupGuard::new(Arc::clone(&hub), stream_id.clone(), cancel.clone());
 
     match pending.backend {
         WsStreamBackend::Local {
@@ -3525,7 +3534,9 @@ pub(crate) mod test_support {
             app_filter: Option<&str>,
         ) -> Result<Vec<WindowInfo>, HostError> {
             if self.fail_list_windows.load(Ordering::Relaxed) {
-                return Err(HostError::Unavailable("simulated list_windows failure".into()));
+                return Err(HostError::Unavailable(
+                    "simulated list_windows failure".into(),
+                ));
             }
             let list = self.windows.lock().await;
             let out = list
@@ -3543,7 +3554,10 @@ pub(crate) mod test_support {
             Ok(self.displays.lock().await.clone())
         }
 
-        async fn capture_permission(&self, prompt: bool) -> Result<CapturePermissionState, HostError> {
+        async fn capture_permission(
+            &self,
+            prompt: bool,
+        ) -> Result<CapturePermissionState, HostError> {
             if prompt {
                 self.prompt_calls.fetch_add(1, Ordering::Relaxed);
             }
@@ -3602,10 +3616,7 @@ pub(crate) mod test_support {
             window_id: &WindowId,
             event: WindowInputEvent,
         ) -> Result<WindowInputReply, HostError> {
-            self.inputs
-                .lock()
-                .await
-                .push((window_id.clone(), event));
+            self.inputs.lock().await.push((window_id.clone(), event));
             Ok(WindowInputReply {
                 ok: true,
                 occluded_by_self: None,
@@ -3636,8 +3647,15 @@ pub(crate) mod test_support {
             })
         }
 
-        async fn focus_window(&self, _window_id: &WindowId, pop_out: bool) -> Result<(), HostError> {
-            self.focus_log.lock().await.push(format!("focus({pop_out})"));
+        async fn focus_window(
+            &self,
+            _window_id: &WindowId,
+            pop_out: bool,
+        ) -> Result<(), HostError> {
+            self.focus_log
+                .lock()
+                .await
+                .push(format!("focus({pop_out})"));
             Ok(())
         }
 
@@ -3686,7 +3704,10 @@ pub(crate) mod test_support {
             if self.fail_restore.load(Ordering::Relaxed) {
                 return Err(HostError::Other("simulated restore failure".into()));
             }
-            self.restored_orphans.lock().await.extend_from_slice(entries);
+            self.restored_orphans
+                .lock()
+                .await
+                .extend_from_slice(entries);
             Ok(())
         }
 
@@ -3761,22 +3782,17 @@ mod tests {
         }
 
         // RemoteOwner: Allow -> interactive + mutate ok.
-        assert!(
-            check_read_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::Allow).unwrap()
-        );
+        assert!(check_read_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::Allow).unwrap());
         assert!(check_mutate_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::Allow).is_ok());
 
         // RemoteOwner: ViewOnly -> read ok (interactive = false), mutate refused.
-        assert!(
-            !check_read_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::ViewOnly).unwrap()
-        );
-        let err = check_mutate_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::ViewOnly)
-            .unwrap_err();
+        assert!(!check_read_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::ViewOnly).unwrap());
+        let err =
+            check_mutate_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::ViewOnly).unwrap_err();
         assert!(err.to_string().contains(REMOTE_INPUT_DISABLED), "{err}");
 
         // RemoteOwner: Off -> both read and mutate refused.
-        let err =
-            check_read_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::Off).unwrap_err();
+        let err = check_read_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::Off).unwrap_err();
         assert!(err.to_string().contains(REMOTE_WINDOWS_DISABLED), "{err}");
         let err =
             check_mutate_policy(CallerKind::RemoteOwner, RemoteWindowPolicy::Off).unwrap_err();
@@ -3935,10 +3951,22 @@ mod tests {
         };
 
         // Push 1 key + 3 deltas without reading from `opened.outbound` -> overflow triggers IDR + 0.75 bitrate.
-        frame_tx.send(make_frame(FrameType::VideoKey, 1)).await.unwrap();
-        frame_tx.send(make_frame(FrameType::VideoDelta, 2)).await.unwrap();
-        frame_tx.send(make_frame(FrameType::VideoDelta, 3)).await.unwrap();
-        frame_tx.send(make_frame(FrameType::VideoDelta, 4)).await.unwrap();
+        frame_tx
+            .send(make_frame(FrameType::VideoKey, 1))
+            .await
+            .unwrap();
+        frame_tx
+            .send(make_frame(FrameType::VideoDelta, 2))
+            .await
+            .unwrap();
+        frame_tx
+            .send(make_frame(FrameType::VideoDelta, 3))
+            .await
+            .unwrap();
+        frame_tx
+            .send(make_frame(FrameType::VideoDelta, 4))
+            .await
+            .unwrap();
 
         tokio::time::timeout(Duration::from_secs(2), async {
             while host.idr_requests.load(Ordering::Relaxed) == 0 {
@@ -3965,10 +3993,12 @@ mod tests {
         let _approval_guard = crate::tools::tests::APPROVAL_TEST_LOCK.read().await;
         let dir = tempfile::tempdir().unwrap();
         let host = MockHost::linux_x11_default();
-        host.windows
-            .lock()
-            .await
-            .push(sample_window(WindowId::X11(2400007), "xfce4-terminal", "Term", 7000));
+        host.windows.lock().await.push(sample_window(
+            WindowId::X11(2400007),
+            "xfce4-terminal",
+            "Term",
+            7000,
+        ));
 
         let hub = WindowHub::with_host(
             test_runtime(dir.path()),
@@ -3983,7 +4013,10 @@ mod tests {
             .unwrap();
         assert_eq!(reply.control_mode, ControlMode::Hid);
         assert!(!reply.capabilities.background_input);
-        assert_eq!(reply.capabilities.platform, winstream::HostPlatform::LinuxX11);
+        assert_eq!(
+            reply.capabilities.platform,
+            winstream::HostPlatform::LinuxX11
+        );
         assert!(reply.degraded_inplace);
         assert!(reply.ws_url.is_some());
 
@@ -4003,10 +4036,12 @@ mod tests {
         let _approval_guard = crate::tools::tests::APPROVAL_TEST_LOCK.read().await;
         let dir = tempfile::tempdir().unwrap();
         let host = MockHost::macos_default();
-        host.windows
-            .lock()
-            .await
-            .push(sample_window(WindowId::MacOs(42), "TextEdit", "Draft", 5000));
+        host.windows.lock().await.push(sample_window(
+            WindowId::MacOs(42),
+            "TextEdit",
+            "Draft",
+            5000,
+        ));
 
         let hub = WindowHub::with_host(
             test_runtime(dir.path()),
@@ -4169,7 +4204,12 @@ mod tests {
             let mut own = sample_window(WindowId::MacOs(10), "Theuth", "Main", 9001);
             own.app_id = Some("io.theuth.mac".to_owned());
             list.push(own);
-            list.push(sample_window(WindowId::MacOs(11), "TextEdit", "Notes", 9002));
+            list.push(sample_window(
+                WindowId::MacOs(11),
+                "TextEdit",
+                "Notes",
+                9002,
+            ));
         }
 
         let hub = WindowHub::with_host(
@@ -4216,11 +4256,12 @@ mod tests {
 
         // ViewOnly -> opens with interactive=false, refuses ClientControl Input with Error frame.
         let host_vo = MockHost::macos_default();
-        host_vo
-            .windows
-            .lock()
-            .await
-            .push(sample_window(WindowId::MacOs(42), "TextEdit", "Doc", 5000));
+        host_vo.windows.lock().await.push(sample_window(
+            WindowId::MacOs(42),
+            "TextEdit",
+            "Doc",
+            5000,
+        ));
         let cfg_vo = ComputerConfig {
             remote_windows: RemoteWindowPolicy::ViewOnly,
             ..ComputerConfig::default()
@@ -4262,10 +4303,12 @@ mod tests {
     async fn unix_hub_prefers_live_desktop_uds_host_and_preserves_generation_while_active() {
         let dir = tempfile::tempdir().unwrap();
         let mock = MockHost::macos_default();
-        mock.windows
-            .lock()
-            .await
-            .push(sample_window(WindowId::MacOs(77), "TextEdit", "UdsDoc", 5555));
+        mock.windows.lock().await.push(sample_window(
+            WindowId::MacOs(77),
+            "TextEdit",
+            "UdsDoc",
+            5555,
+        ));
 
         let uds = winstream::UdsServer::bind(dir.path(), Arc::clone(&mock) as Arc<dyn Host>)
             .expect("bind UdsServer");
@@ -4316,9 +4359,18 @@ mod tests {
             .unwrap()
         };
 
-        assert_eq!(tx.push(make_media(FrameType::VideoKey, 1)), PushOutcome::Enqueued);
-        assert_eq!(tx.push(make_media(FrameType::VideoDelta, 2)), PushOutcome::Enqueued);
-        assert_eq!(tx.push(make_media(FrameType::VideoDelta, 3)), PushOutcome::Enqueued);
+        assert_eq!(
+            tx.push(make_media(FrameType::VideoKey, 1)),
+            PushOutcome::Enqueued
+        );
+        assert_eq!(
+            tx.push(make_media(FrameType::VideoDelta, 2)),
+            PushOutcome::Enqueued
+        );
+        assert_eq!(
+            tx.push(make_media(FrameType::VideoDelta, 3)),
+            PushOutcome::Enqueued
+        );
         // Overflow: drops queued deltas (2,3) + incoming delta (4) and latches awaiting_key.
         assert_eq!(
             tx.push(make_media(FrameType::VideoDelta, 4)),
@@ -4335,9 +4387,15 @@ mod tests {
             PushOutcome::Overflow { dropped: 1 }
         );
         // Fresh VideoKey clears the awaiting_key latch.
-        assert_eq!(tx.push(make_media(FrameType::VideoKey, 7)), PushOutcome::Enqueued);
+        assert_eq!(
+            tx.push(make_media(FrameType::VideoKey, 7)),
+            PushOutcome::Enqueued
+        );
         // Subsequent delta of the new GOP is accepted again.
-        assert_eq!(tx.push(make_media(FrameType::VideoDelta, 8)), PushOutcome::Enqueued);
+        assert_eq!(
+            tx.push(make_media(FrameType::VideoDelta, 8)),
+            PushOutcome::Enqueued
+        );
 
         let mut seqs = Vec::new();
         while !rx.is_empty() {
@@ -4351,12 +4409,10 @@ mod tests {
         let _approval_guard = crate::tools::tests::APPROVAL_TEST_LOCK.read().await;
         let dir = tempfile::tempdir().unwrap();
         let host = MockHost::macos_default();
-        host.windows.lock().await.push(sample_window(
-            WindowId::MacOs(42),
-            "TextEdit",
-            "Doc",
-            4242,
-        ));
+        host.windows
+            .lock()
+            .await
+            .push(sample_window(WindowId::MacOs(42), "TextEdit", "Doc", 4242));
         let hub = WindowHub::with_host(
             test_runtime(dir.path()),
             &ComputerConfig::default(),
@@ -4438,7 +4494,9 @@ mod tests {
                 &opened.window_id,
                 CallerKind::Local,
                 true,
-                ClientControlMsg::Input { event: kd("MetaLeft") },
+                ClientControlMsg::Input {
+                    event: kd("MetaLeft"),
+                },
             )
             .await
             .unwrap();
@@ -4555,12 +4613,10 @@ mod tests {
         );
         assert_eq!(host.open_count.load(Ordering::Relaxed), 0);
 
-        host.windows.lock().await.push(sample_window(
-            WindowId::MacOs(50),
-            "TextEdit",
-            "Doc",
-            6000,
-        ));
+        host.windows
+            .lock()
+            .await
+            .push(sample_window(WindowId::MacOs(50), "TextEdit", "Doc", 6000));
         host.fail_list_windows.store(true, Ordering::Relaxed);
         assert!(
             hub_missing
@@ -4578,12 +4634,8 @@ mod tests {
             Arc::new(move |_pid, _hwnd, _title| vec![probe_url.lock().unwrap().clone()]);
 
         let chrome_host = MockHost::macos_default();
-        let mut chrome_win = sample_window(
-            WindowId::MacOs(88),
-            "Google Chrome",
-            "Example Domain",
-            7000,
-        );
+        let mut chrome_win =
+            sample_window(WindowId::MacOs(88), "Google Chrome", "Example Domain", 7000);
         chrome_win.focused = false; // Explicitly UNFOCUSED!
         chrome_host.windows.lock().await.push(chrome_win);
 
@@ -4679,7 +4731,13 @@ mod tests {
             .open_window_rpc(make_open_req("w-42"), CallerKind::Local, None)
             .await
             .unwrap();
-        assert!(hub.state.lock().await.active_streams.contains_key(&reply.stream_id));
+        assert!(
+            hub.state
+                .lock()
+                .await
+                .active_streams
+                .contains_key(&reply.stream_id)
+        );
 
         // Backdate the unredeemed grant so it is expired, then invoke the reaper.
         {
@@ -4689,7 +4747,11 @@ mod tests {
         }
         assert_eq!(hub.reap_expired_grants().await, 1);
         assert!(
-            !hub.state.lock().await.active_streams.contains_key(&reply.stream_id),
+            !hub.state
+                .lock()
+                .await
+                .active_streams
+                .contains_key(&reply.stream_id),
             "grant reaper must remove active_streams entry"
         );
         assert!(
@@ -4784,10 +4846,8 @@ mod tests {
     #[tokio::test]
     async fn startup_restore_sweep_preserves_journal_on_error() {
         let dir = tempfile::tempdir().unwrap();
-        let journal = RestoreJournal::at_path(
-            dir.path().join(winstream::RESTORE_JOURNAL_FILE),
-            999_992,
-        );
+        let journal =
+            RestoreJournal::at_path(dir.path().join(winstream::RESTORE_JOURNAL_FILE), 999_992);
         journal
             .upsert(winstream::SavedWindowFrame {
                 native_wid: 55,
@@ -4880,10 +4940,7 @@ mod tests {
             Arc::clone(&host) as Arc<dyn Host>,
         );
 
-        let st = hub
-            .desktop_status(CallerKind::Local, false)
-            .await
-            .unwrap();
+        let st = hub.desktop_status(CallerKind::Local, false).await.unwrap();
         assert!(st.available);
         assert!(st.has_display);
         assert!(st.capture_permission);
@@ -4900,10 +4957,7 @@ mod tests {
             input_granted: true,
             reason: Some("Screen Recording permission required".to_owned()),
         };
-        let denied = hub
-            .desktop_status(CallerKind::Local, true)
-            .await
-            .unwrap();
+        let denied = hub.desktop_status(CallerKind::Local, true).await.unwrap();
         assert!(!denied.available);
         assert!(denied.has_display);
         assert!(!denied.capture_permission);
@@ -4920,10 +4974,7 @@ mod tests {
             reason: None,
         };
         host.displays.lock().await.clear();
-        let headless = hub
-            .desktop_status(CallerKind::Local, false)
-            .await
-            .unwrap();
+        let headless = hub.desktop_status(CallerKind::Local, false).await.unwrap();
         assert!(!headless.available);
         assert!(!headless.has_display);
         assert!(
@@ -4961,7 +5012,8 @@ mod tests {
         crate::declare_wire(&rt).await.unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let sink = ViewingSink::spawn_with_mailbox(ViewingSink(tx), runtime::subscriber_mailbox());
-        rt.subscribe::<ViewingSink, DesktopViewingEvent>(&sink).await;
+        rt.subscribe::<ViewingSink, DesktopViewingEvent>(&sink)
+            .await;
 
         let host = MockHost::macos_default();
         let hub = WindowHub::with_host(

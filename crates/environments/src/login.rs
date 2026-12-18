@@ -132,9 +132,15 @@ impl LoginRunner {
         sink: impl Fn(String),
     ) -> LoginOutcome {
         self.set_running(&env.name, login_name);
-        let outcome =
-            run_login_with_env(env, login_name, session, overlay_env, engine_is_headless, sink)
-                .await;
+        let outcome = run_login_with_env(
+            env,
+            login_name,
+            session,
+            overlay_env,
+            engine_is_headless,
+            sink,
+        )
+        .await;
         let now_ms = Utc::now().timestamp_millis();
         self.states.write().insert(
             (env.name.clone(), login_name.to_owned()),
@@ -309,8 +315,15 @@ pub async fn run_login(
             map
         }
     };
-    let outcome =
-        run_login_with_env(env, login_name, session, &overlay_env, engine_is_headless, sink).await;
+    let outcome = run_login_with_env(
+        env,
+        login_name,
+        session,
+        &overlay_env,
+        engine_is_headless,
+        sink,
+    )
+    .await;
     drop(temp_dir_guard);
     outcome
 }
@@ -332,12 +345,9 @@ pub async fn run_login_with_env(
             device_code,
             interactive,
             ..
-        } if name == login_name => Some((
-            command.clone(),
-            check.clone(),
-            *device_code,
-            *interactive,
-        )),
+        } if name == login_name => {
+            Some((command.clone(), check.clone(), *device_code, *interactive))
+        }
         _ => None,
     });
 
@@ -366,8 +376,7 @@ pub async fn run_login_with_env(
         match run_in_owner_pty(&env.name, login_name, &effective_cmd, overlay_env, &sink).await {
             Some(res) => res,
             None => {
-                let (ok, tail, dev) =
-                    run_piped_command(&effective_cmd, overlay_env, &sink).await;
+                let (ok, tail, dev) = run_piped_command(&effective_cmd, overlay_env, &sink).await;
                 (ok, tail, dev, None)
             }
         }
@@ -384,7 +393,13 @@ pub async fn run_login_with_env(
 
     // Re-run health check after command finishes (§16.2).
     let (final_state, expires_at_ms) = if check_cmd.is_some() {
-        let st = check_one(login_name, check_cmd.as_deref(), overlay_env, cache_expiry_ms).await;
+        let st = check_one(
+            login_name,
+            check_cmd.as_deref(),
+            overlay_env,
+            cache_expiry_ms,
+        )
+        .await;
         (st.state, st.expires_at_ms)
     } else if run_ok {
         (LoginStatus::Ok, cache_expiry_ms)
@@ -952,7 +967,10 @@ fn extract_verification_url(output: &str) -> Option<String> {
     let mut urls: Vec<String> = Vec::new();
     for token in output.split_whitespace() {
         let clean = token.trim_matches(|c: char| {
-            matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | ';')
+            matches!(
+                c,
+                '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | ';'
+            )
         });
         let clean = clean.trim_end_matches('.');
         if clean.starts_with("https://") || clean.starts_with("http://") {
@@ -1061,7 +1079,10 @@ fn clean_code_candidate(raw: &str) -> Option<String> {
     {
         return None;
     }
-    if !trimmed.chars().any(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
+    if !trimmed
+        .chars()
+        .any(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    {
         return None;
     }
     Some(trimmed.to_owned())

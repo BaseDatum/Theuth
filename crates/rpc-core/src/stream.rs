@@ -1,7 +1,7 @@
 //! Shared wire-frame backlog; admission and transport envelopes stay outside it.
-use wire::{Delta, WireFrame};
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::time::Instant;
+use wire::{Delta, WireFrame};
 
 /// 129 §3.1: the event types a connection's focus filters and a stream merges
 /// while they wait. Everything else passes untouched.
@@ -55,7 +55,10 @@ impl QueuedFrame {
                     }
                 } else if arc.event.get("text").is_some_and(|t| t.is_string()) {
                     let base = Arc::clone(arc);
-                    *self = Self::Appended { base, extra: add.to_owned() };
+                    *self = Self::Appended {
+                        base,
+                        extra: add.to_owned(),
+                    };
                 }
             }
         }

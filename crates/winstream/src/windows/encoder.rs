@@ -22,17 +22,16 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_SDK_VERSION, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
-    D3D11_VIDEO_PROCESSOR_CONTENT_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
-    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC,
-    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_STREAM,
-    D3D11_VIDEO_USAGE_PLAYBACK_NORMAL, D3D11_VPIV_DIMENSION_TEXTURE2D,
-    D3D11_VPOV_DIMENSION_TEXTURE2D, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
-    ID3D11Multithread, ID3D11Texture2D, ID3D11VideoContext, ID3D11VideoDevice,
-    ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator, ID3D11VideoProcessorInputView,
-    ID3D11VideoProcessorOutputView,
+    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION,
+    D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    D3D11_USAGE_STAGING, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
+    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
+    D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+    D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D, D3D11CreateDevice,
+    ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D, ID3D11VideoContext,
+    ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
+    ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
@@ -43,14 +42,15 @@ use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMF2DBuffer,
     IMFActivate, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType,
-    IMFSample, IMFTransform, MEError, METransformHaveOutput, METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE, MF_E_NOTACCEPTING,
-    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT,
-    MF_LOW_LATENCY, MF_MT_ALL_SAMPLES_INDEPENDENT, MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE,
-    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
-    MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
-    MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
-    MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateMemoryBuffer,
-    MFCreateSample, MFMediaType_Video, MFSTARTUP_NOSOCKET, MFStartup, MFT_CATEGORY_VIDEO_ENCODER,
+    IMFSample, IMFTransform, MEError, METransformHaveOutput, METransformNeedInput,
+    MF_E_NO_EVENTS_AVAILABLE, MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT,
+    MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT, MF_LOW_LATENCY,
+    MF_MT_ALL_SAMPLES_INDEPENDENT, MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE,
+    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG_SEQUENCE_HEADER,
+    MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_SA_D3D11_AWARE,
+    MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateDXGIDeviceManager,
+    MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
+    MFMediaType_Video, MFSTARTUP_NOSOCKET, MFStartup, MFT_CATEGORY_VIDEO_ENCODER,
     MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
     MFT_ENUM_FLAG_SYNCMFT, MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_FLUSH,
     MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
@@ -408,12 +408,12 @@ impl D3d11Context {
             HostError::Other(format!("IMFDXGIDeviceManager::ResetDevice failed: {e}"))
         })?;
 
-        let dxgi_device: IDXGIDevice = device
-            .cast()
-            .map_err(|e| HostError::Other(format!("ID3D11Device -> IDXGIDevice cast failed: {e}")))?;
+        let dxgi_device: IDXGIDevice = device.cast().map_err(|e| {
+            HostError::Other(format!("ID3D11Device -> IDXGIDevice cast failed: {e}"))
+        })?;
         // SAFETY: Wrapping `IDXGIDevice` into WinRT `IDirect3DDevice` for WGC.
-        let inspectable = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device) }
-            .map_err(|e| {
+        let inspectable =
+            unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device) }.map_err(|e| {
                 HostError::Other(format!("CreateDirect3D11DeviceFromDXGIDevice failed: {e}"))
             })?;
         let winrt_device: IDirect3DDevice = inspectable
@@ -483,9 +483,8 @@ impl VideoProcessorBgraToNv12 {
             .map_err(|e| {
                 HostError::Unavailable(format!("CreateVideoProcessorEnumerator failed: {e}"))
             })?;
-        let processor = unsafe { video_device.CreateVideoProcessor(&enumerator, 0) }.map_err(|e| {
-            HostError::Unavailable(format!("CreateVideoProcessor failed: {e}"))
-        })?;
+        let processor = unsafe { video_device.CreateVideoProcessor(&enumerator, 0) }
+            .map_err(|e| HostError::Unavailable(format!("CreateVideoProcessor failed: {e}")))?;
 
         let nv12_desc = D3D11_TEXTURE2D_DESC {
             Width: dst_w,
@@ -519,8 +518,9 @@ impl VideoProcessorBgraToNv12 {
                     .CreateTexture2D(&nv12_desc, None, Some(&mut nv12_tex))
             }
             .map_err(|e| HostError::Other(format!("CreateTexture2D(NV12) failed: {e}")))?;
-            let nv12_texture = nv12_tex
-                .ok_or_else(|| HostError::Other("CreateTexture2D(NV12) returned null".to_owned()))?;
+            let nv12_texture = nv12_tex.ok_or_else(|| {
+                HostError::Other("CreateTexture2D(NV12) returned null".to_owned())
+            })?;
 
             let mut out_view: Option<ID3D11VideoProcessorOutputView> = None;
             // SAFETY: Binding NV12 texture as video processor output view.
@@ -1036,15 +1036,16 @@ impl MfEncoder {
         }
 
         // Output media type MUST be set BEFORE input media type on MF video encoders.
-        set_output_media_type(&transform, out_stream_id, codec, width, height, fps, bitrate_bps)?;
-        set_input_media_type(
+        set_output_media_type(
             &transform,
-            in_stream_id,
+            out_stream_id,
+            codec,
             width,
             height,
             fps,
-            !is_hardware,
+            bitrate_bps,
         )?;
+        set_input_media_type(&transform, in_stream_id, width, height, fps, !is_hardware)?;
 
         // Re-apply ICodecAPI after setting media types as some drivers reset defaults on type set.
         if let Some(ref api) = codec_api {
@@ -1055,8 +1056,8 @@ impl MfEncoder {
         // SAFETY: Reading output stream buffer info.
         let out_info = unsafe { transform.GetOutputStreamInfo(out_stream_id) }
             .map_err(|e| HostError::Other(format!("GetOutputStreamInfo failed: {e}")))?;
-        let provides_mask = (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0
-            | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0) as u32;
+        let provides_mask =
+            (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0) as u32;
         let mft_provides_samples = (out_info.dwFlags & provides_mask) != 0;
         let output_buffer_min_size = out_info.cbSize.max(MIN_MFT_OUTPUT_BUFFER_BYTES);
 
@@ -1481,9 +1482,8 @@ impl MfEncoder {
                 // SAFETY: Creating output sample + memory buffer when MFT does not provide its own.
                 let s = unsafe { MFCreateSample() }
                     .map_err(|e| HostError::Other(format!("MFCreateSample(out) failed: {e}")))?;
-                let b = unsafe { MFCreateMemoryBuffer(self.output_buffer_min_size) }.map_err(
-                    |e| HostError::Other(format!("MFCreateMemoryBuffer failed: {e}")),
-                )?;
+                let b = unsafe { MFCreateMemoryBuffer(self.output_buffer_min_size) }
+                    .map_err(|e| HostError::Other(format!("MFCreateMemoryBuffer failed: {e}")))?;
                 unsafe { s.AddBuffer(&b) }.map_err(|e| {
                     HostError::Other(format!("IMFSample::AddBuffer(out) failed: {e}"))
                 })?;
@@ -1562,9 +1562,10 @@ impl MfEncoder {
         let mut negotiated = false;
         for idx in 0..32u32 {
             // SAFETY: Enumerating updated available output types after `MF_E_TRANSFORM_STREAM_CHANGE`.
-            let Ok(avail) =
-                (unsafe { self.transform.GetOutputAvailableType(self.out_stream_id, idx) })
-            else {
+            let Ok(avail) = (unsafe {
+                self.transform
+                    .GetOutputAvailableType(self.out_stream_id, idx)
+            }) else {
                 break;
             };
             let matches_subtype = unsafe { avail.GetGUID(&MF_MT_SUBTYPE) }
@@ -1577,7 +1578,8 @@ impl MfEncoder {
             // SAFETY: Setting standard MF media type attributes on the enumerated output type.
             unsafe {
                 if avail.GetUINT64(&MF_MT_FRAME_SIZE).is_err() {
-                    let _ = avail.SetUINT64(&MF_MT_FRAME_SIZE, pack_mf_u64(self.width, self.height));
+                    let _ =
+                        avail.SetUINT64(&MF_MT_FRAME_SIZE, pack_mf_u64(self.width, self.height));
                 }
                 if avail.GetUINT64(&MF_MT_FRAME_RATE).is_err() {
                     let _ = avail.SetUINT64(&MF_MT_FRAME_RATE, pack_mf_u64(self.fps.max(1), 1));
@@ -1586,10 +1588,8 @@ impl MfEncoder {
                     let _ = avail.SetUINT32(&MF_MT_AVG_BITRATE, self.bitrate_bps);
                 }
                 if avail.GetUINT32(&MF_MT_INTERLACE_MODE).is_err() {
-                    let _ = avail.SetUINT32(
-                        &MF_MT_INTERLACE_MODE,
-                        MFVideoInterlace_Progressive.0 as u32,
-                    );
+                    let _ = avail
+                        .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32);
                 }
                 if avail.GetUINT64(&MF_MT_PIXEL_ASPECT_RATIO).is_err() {
                     let _ = avail.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_mf_u64(1, 1));
@@ -1824,10 +1824,9 @@ fn wrap_nv12_texture_sample(
     fps: u32,
 ) -> Result<IMFSample, HostError> {
     // SAFETY: Wrapping GPU NV12 texture zero-copy into an `IMFMediaBuffer`.
-    let buffer: IMFMediaBuffer = unsafe {
-        MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, nv12_tex, 0, false)
-    }
-    .map_err(|e| HostError::Other(format!("MFCreateDXGISurfaceBuffer failed: {e}")))?;
+    let buffer: IMFMediaBuffer =
+        unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, nv12_tex, 0, false) }
+            .map_err(|e| HostError::Other(format!("MFCreateDXGISurfaceBuffer failed: {e}")))?;
 
     let fallback_len = width.saturating_mul(height).saturating_mul(3) / 2;
     let contiguous_len = buffer
@@ -1990,12 +1989,8 @@ impl StagingReadback {
             };
             let mut st: Option<ID3D11Texture2D> = None;
             // SAFETY: Creating CPU-readable staging texture for SW/JPEG fallback.
-            unsafe {
-                self.d3d
-                    .device
-                    .CreateTexture2D(&desc, None, Some(&mut st))
-            }
-            .map_err(|e| HostError::Other(format!("CreateTexture2D(staging) failed: {e}")))?;
+            unsafe { self.d3d.device.CreateTexture2D(&desc, None, Some(&mut st)) }
+                .map_err(|e| HostError::Other(format!("CreateTexture2D(staging) failed: {e}")))?;
             self.staging = st;
             self.width = st_w;
             self.height = st_h;
@@ -2283,9 +2278,8 @@ impl WindowsEncoder {
             && stream_cfg.allow_hevc
             && stream_cfg.codecs.contains(&CodecKind::Hvc1);
         let want_avc = stream_cfg.codecs.contains(&CodecKind::Avc1);
-        let allow_hevc_fallback = !want_avc
-            && stream_cfg.allow_hevc
-            && stream_cfg.codecs.contains(&CodecKind::Hvc1);
+        let allow_hevc_fallback =
+            !want_avc && stream_cfg.allow_hevc && stream_cfg.codecs.contains(&CodecKind::Hvc1);
 
         if want_hevc {
             let br = estimate_initial_bitrate(enc_w, enc_h, fps, CodecKind::Hvc1);
@@ -2382,7 +2376,12 @@ impl WindowsEncoder {
             let br = estimate_initial_bitrate(enc_w, enc_h, fps, CodecKind::Avc1);
             match OpenH264SwEncoder::new(d3d.clone(), br, fps) {
                 Ok(sw) => {
-                    info!(width = enc_w, height = enc_h, fps, "using openh264 CPU H.264 fallback");
+                    info!(
+                        width = enc_w,
+                        height = enc_h,
+                        fps,
+                        "using openh264 CPU H.264 fallback"
+                    );
                     return Ok(Self {
                         d3d,
                         stream_cfg,
@@ -2402,7 +2401,11 @@ impl WindowsEncoder {
             }
         }
 
-        info!(width = enc_w, height = enc_h, "using binary JPEG fallback encoder");
+        info!(
+            width = enc_w,
+            height = enc_h,
+            "using binary JPEG fallback encoder"
+        );
         Ok(Self {
             d3d: d3d.clone(),
             stream_cfg,
@@ -2914,12 +2917,9 @@ mod tests {
                 }
                 if pkt.is_keyframe {
                     assert!(pkt.data.len() > 4, "empty IDR payload");
-                    let first_nal_len = u32::from_be_bytes([
-                        pkt.data[0],
-                        pkt.data[1],
-                        pkt.data[2],
-                        pkt.data[3],
-                    ]) as usize;
+                    let first_nal_len =
+                        u32::from_be_bytes([pkt.data[0], pkt.data[1], pkt.data[2], pkt.data[3]])
+                            as usize;
                     assert!(
                         first_nal_len > 0 && first_nal_len <= pkt.data.len() - 4,
                         "expected valid 4-byte length-prefixed AVCC IDR, got first_nal_len={first_nal_len} total={}",

@@ -225,10 +225,13 @@ impl WidgetsApiServer for Server {
                 None::<()>,
             ));
         };
-        let link_actor = lookup::<link::LinkActor>(link::LINK_ACTOR).map_err(|e| match e.code() {
-            NOT_RUNNING => ErrorObjectOwned::owned(NOT_RUNNING, "link is not running", None::<()>),
-            _ => e,
-        })?;
+        let link_actor =
+            lookup::<link::LinkActor>(link::LINK_ACTOR).map_err(|e| match e.code() {
+                NOT_RUNNING => {
+                    ErrorObjectOwned::owned(NOT_RUNNING, "link is not running", None::<()>)
+                }
+                _ => e,
+            })?;
         link_actor
             .ask(link::SetWidgetPush {
                 key: caller_device_pub,

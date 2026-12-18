@@ -1,7 +1,7 @@
 //! Existing schedule text commands, with no live subscription or scheduler UI.
-use rpc_compose::api::clients::RoutinesApiClient;
-use crate::model::elapsed;
 use super::*;
+use crate::model::elapsed;
+use rpc_compose::api::clients::RoutinesApiClient;
 
 /// Existing schedule text commands.
 #[derive(Default)]
@@ -28,9 +28,20 @@ pub enum Msg {
 impl Component for Routines {
     type Msg = Msg;
     fn declaration(&self) -> Declaration {
-        Declaration { id: "routines", interests: &[], slash: &[("/schedules", "[run <name>|test <name>|history <name>|pause <name>|resume <name>]", "scheduled prompts: list, fire one now, show its runs, pause or resume a loop")], bindings: &[] }
+        Declaration {
+            id: "routines",
+            interests: &[],
+            slash: &[(
+                "/schedules",
+                "[run <name>|test <name>|history <name>|pause <name>|resume <name>]",
+                "scheduled prompts: list, fire one now, show its runs, pause or resume a loop",
+            )],
+            bindings: &[],
+        }
     }
-    fn decode(&self, _: &TopicEvent, _: &CoreView<'_>) -> Option<Msg> { None }
+    fn decode(&self, _: &TopicEvent, _: &CoreView<'_>) -> Option<Msg> {
+        None
+    }
     fn update(&mut self, input: Input<'_, Msg>, cx: &mut Cx<'_, '_, Msg>) {
         match input {
             Input::Slash { args, .. } => {
@@ -42,9 +53,15 @@ impl Component for Routines {
                         "pause" => Request::EnableSchedule(name.trim().to_owned(), false),
                         "resume" => Request::EnableSchedule(name.trim().to_owned(), true),
                         "test" => Request::TestSchedule(name.trim().to_owned()),
-                        _ => { cx.core(CoreAction::Notice(SCHEDULES_USAGE.into())); return; }
+                        _ => {
+                            cx.core(CoreAction::Notice(SCHEDULES_USAGE.into()));
+                            return;
+                        }
                     },
-                    _ => { cx.core(CoreAction::Notice(SCHEDULES_USAGE.into())); return; }
+                    _ => {
+                        cx.core(CoreAction::Notice(SCHEDULES_USAGE.into()));
+                        return;
+                    }
                 };
                 cx.spawn_request(Lane::Concurrent, request, |api, request| async move {
                     Msg::Loaded(run(&api, request).await)
@@ -52,7 +69,9 @@ impl Component for Routines {
             }
             Input::Message(Msg::Loaded(result)) => match result {
                 Ok(text) => {
-                    if cx.core.reasoning { cx.plain(Plain::Text("\x1b[0m\n".into())); }
+                    if cx.core.reasoning {
+                        cx.plain(Plain::Text("\x1b[0m\n".into()));
+                    }
                     cx.plain(Plain::Line(text.clone()));
                     cx.core(CoreAction::Notice(text));
                 }
@@ -61,24 +80,41 @@ impl Component for Routines {
             _ => {}
         }
     }
-    fn view(&self, _: Surface<'_>, _: &ViewCx<'_>) -> Option<View> { None }
+    fn view(&self, _: Surface<'_>, _: &ViewCx<'_>) -> Option<View> {
+        None
+    }
 }
 async fn run(api: &Engine, request: Request) -> Result<String, String> {
     Ok(match request {
-        Request::ListSchedules => schedules_table(&api.list_schedules().await.map_err(crate::reason)?),
+        Request::ListSchedules => {
+            schedules_table(&api.list_schedules().await.map_err(crate::reason)?)
+        }
         Request::FireSchedule(name) => {
-            let id = api.fire_schedule(name.clone()).await.map_err(crate::reason)?;
+            let id = api
+                .fire_schedule(name.clone())
+                .await
+                .map_err(crate::reason)?;
             format!("fired {name} → session {id}")
         }
         Request::ScheduleHistory(name) => {
-            let rows = api.schedule_history(name.clone(), 20).await.map_err(crate::reason)?;
+            let rows = api
+                .schedule_history(name.clone(), 20)
+                .await
+                .map_err(crate::reason)?;
             // ponytail: a second round trip for the loop header; fold into
             // `schedule_history` if the RPC ever grows a combined reply.
-            let info = api.list_schedules().await.map_err(crate::reason)?.into_iter().find(|s| s.name == name);
+            let info = api
+                .list_schedules()
+                .await
+                .map_err(crate::reason)?
+                .into_iter()
+                .find(|s| s.name == name);
             schedule_history_table(&name, info.as_ref(), &rows)
         }
         Request::EnableSchedule(name, enabled) => {
-            api.enable_schedule(name.clone(), enabled).await.map_err(crate::reason)?;
+            api.enable_schedule(name.clone(), enabled)
+                .await
+                .map_err(crate::reason)?;
             format!("{name} {}", if enabled { "resumed" } else { "paused" })
         }
         Request::TestSchedule(name) => {

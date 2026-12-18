@@ -38,12 +38,14 @@ impl Kind {
 pub fn sniff_kind(head: &[u8]) -> Option<Kind> {
     let m = head.get(..4)?;
     match m {
-        [0xa1, 0xb2, 0xc3, 0xd4] | [0xd4, 0xc3, 0xb2, 0xa1] | [0xa1, 0xb2, 0x3c, 0x4d] | [0x4d, 0x3c, 0xb2, 0xa1] => {
-            Some(Kind::Pcap)
-        }
+        [0xa1, 0xb2, 0xc3, 0xd4]
+        | [0xd4, 0xc3, 0xb2, 0xa1]
+        | [0xa1, 0xb2, 0x3c, 0x4d]
+        | [0x4d, 0x3c, 0xb2, 0xa1] => Some(Kind::Pcap),
         [0x0a, 0x0d, 0x0d, 0x0a] => {
             let bom = head.get(8..12)?;
-            (bom == [0x1a, 0x2b, 0x3c, 0x4d] || bom == [0x4d, 0x3c, 0x2b, 0x1a]).then_some(Kind::PcapNg)
+            (bom == [0x1a, 0x2b, 0x3c, 0x4d] || bom == [0x4d, 0x3c, 0x2b, 0x1a])
+                .then_some(Kind::PcapNg)
         }
         _ => None,
     }
@@ -157,7 +159,11 @@ impl Meta {
                 .map(|s| {
                     let mut o = json!({"version": s.version, "endianness": s.endianness});
                     let m = o.as_object_mut().expect("object");
-                    for (k, v) in [("hardware", &s.hardware), ("os", &s.os), ("application", &s.application)] {
+                    for (k, v) in [
+                        ("hardware", &s.hardware),
+                        ("os", &s.os),
+                        ("application", &s.application),
+                    ] {
                         if let Some(v) = v {
                             m.insert(k.into(), json!(v));
                         }
@@ -198,7 +204,11 @@ pub struct Frame<'a> {
 }
 
 fn res_label(r: InterfaceTsResolution) -> String {
-    if r.is_bin() { format!("2^-{} s", r.resolution()) } else { format!("1e-{} s", r.resolution()) }
+    if r.is_bin() {
+        format!("2^-{} s", r.resolution())
+    } else {
+        format!("1e-{} s", r.resolution())
+    }
 }
 
 fn comment_of(o: &CommonOption) -> Option<String> {
@@ -254,8 +264,12 @@ pub fn read_capture(
     let mut file = File::open(path)?;
     let mut head = [0u8; 12];
     let n = file.read(&mut head)?;
-    let kind = sniff_kind(&head[..n])
-        .ok_or_else(|| FmtError::Parse(format!("{} is not a pcap or pcapng capture (bad magic)", path.display())))?;
+    let kind = sniff_kind(&head[..n]).ok_or_else(|| {
+        FmtError::Parse(format!(
+            "{} is not a pcap or pcapng capture (bad magic)",
+            path.display()
+        ))
+    })?;
     drop(file);
     let rd = BufReader::with_capacity(1 << 20, File::open(path)?);
     let mut meta = Meta {
@@ -279,7 +293,8 @@ pub fn read_capture(
     };
     match kind {
         Kind::Pcap => {
-            let mut r = PcapReader::new(rd).map_err(|e| FmtError::Parse(format!("pcap header: {e}")))?;
+            let mut r =
+                PcapReader::new(rd).map_err(|e| FmtError::Parse(format!("pcap header: {e}")))?;
             let h = r.header();
             meta.interfaces.push(Iface {
                 linktype: h.datalink,
@@ -327,7 +342,8 @@ pub fn read_capture(
             }
         }
         Kind::PcapNg => {
-            let mut r = PcapNgReader::new(rd).map_err(|e| FmtError::Parse(format!("pcapng section header: {e}")))?;
+            let mut r = PcapNgReader::new(rd)
+                .map_err(|e| FmtError::Parse(format!("pcapng section header: {e}")))?;
             let shb = r.section().clone();
             meta.sections.push(section_of(&shb));
             meta.first_shb = Some(shb);
@@ -365,7 +381,13 @@ pub fn read_capture(
                                 _ => None,
                             })
                             .collect();
-                        Some((base + e.interface_id, e.timestamp, e.original_len, &e.data[..], comments))
+                        Some((
+                            base + e.interface_id,
+                            e.timestamp,
+                            e.original_len,
+                            &e.data[..],
+                            comments,
+                        ))
                     }
                     Block::Packet(p) => {
                         let comments = p
@@ -376,9 +398,17 @@ pub fn read_capture(
                                 _ => None,
                             })
                             .collect();
-                        Some((base + u32::from(p.interface_id), p.timestamp, p.original_len, &p.data[..], comments))
+                        Some((
+                            base + u32::from(p.interface_id),
+                            p.timestamp,
+                            p.original_len,
+                            &p.data[..],
+                            comments,
+                        ))
                     }
-                    Block::SimplePacket(s) => Some((base, Duration::ZERO, s.original_len, &s.data[..], vec![])),
+                    Block::SimplePacket(s) => {
+                        Some((base, Duration::ZERO, s.original_len, &s.data[..], vec![]))
+                    }
                     Block::NameResolution(n) => {
                         meta.name_records += n.records.len();
                         None
@@ -388,10 +418,16 @@ pub fn read_capture(
                         for o in &s.options {
                             let (k, v) = match o {
                                 InterfaceStatisticsOption::IsbIfRecv(v) => ("received", *v),
-                                InterfaceStatisticsOption::IsbIfDrop(v) => ("dropped_by_interface", *v),
+                                InterfaceStatisticsOption::IsbIfDrop(v) => {
+                                    ("dropped_by_interface", *v)
+                                }
                                 InterfaceStatisticsOption::IsbOsDrop(v) => ("dropped_by_os", *v),
-                                InterfaceStatisticsOption::IsbFilterAccept(v) => ("filter_accepted", *v),
-                                InterfaceStatisticsOption::IsbUsrDeliv(v) => ("delivered_to_user", *v),
+                                InterfaceStatisticsOption::IsbFilterAccept(v) => {
+                                    ("filter_accepted", *v)
+                                }
+                                InterfaceStatisticsOption::IsbUsrDeliv(v) => {
+                                    ("delivered_to_user", *v)
+                                }
                                 _ => continue,
                             };
                             st.insert(k.into(), json!(v));
@@ -408,10 +444,24 @@ pub fn read_capture(
                         None
                     }
                 };
-                let Some((iface, ts, orig_len, data, comments)) = pkt else { continue };
+                let Some((iface, ts, orig_len, data, comments)) = pkt else {
+                    continue;
+                };
                 check(index)?;
-                let linktype = meta.interfaces.get(iface as usize).map(|i| i.linktype).unwrap_or(DataLink::ETHERNET);
-                let fr = Frame { index, ts, iface, linktype, orig_len, data, comments };
+                let linktype = meta
+                    .interfaces
+                    .get(iface as usize)
+                    .map(|i| i.linktype)
+                    .unwrap_or(DataLink::ETHERNET);
+                let fr = Frame {
+                    index,
+                    ts,
+                    iface,
+                    linktype,
+                    orig_len,
+                    data,
+                    comments,
+                };
                 index += 1;
                 meta.packets = index;
                 if !f(&meta, &fr)? {
@@ -426,7 +476,11 @@ pub fn read_capture(
 fn section_of(s: &SectionHeaderBlock<'_>) -> Section {
     let mut out = Section {
         version: format!("{}.{}", s.major_version, s.minor_version),
-        endianness: if s.endianness.is_big() { "big".into() } else { "little".into() },
+        endianness: if s.endianness.is_big() {
+            "big".into()
+        } else {
+            "little".into()
+        },
         ..Default::default()
     };
     for o in &s.options {
@@ -460,8 +514,16 @@ pub struct WriteOpts {
 
 /// A pcap or pcapng writer fed with frames from `read_capture`.
 pub enum CapWriter {
-    Pcap { w: PcapWriter<BufWriter<File>>, linktype: DataLink, skipped_linktype: u64 },
-    PcapNg { w: Box<PcapNgWriter<BufWriter<File>>>, map: Vec<Option<u32>>, opts: WriteOpts },
+    Pcap {
+        w: PcapWriter<BufWriter<File>>,
+        linktype: DataLink,
+        skipped_linktype: u64,
+    },
+    PcapNg {
+        w: Box<PcapNgWriter<BufWriter<File>>>,
+        map: Vec<Option<u32>>,
+        opts: WriteOpts,
+    },
 }
 
 impl CapWriter {
@@ -474,18 +536,29 @@ impl CapWriter {
                 if src.pcap_header.is_none() {
                     let first = src.interfaces.first();
                     h.datalink = first.map(|i| i.linktype).unwrap_or(DataLink::ETHERNET);
-                    h.snaplen = first.map(|i| i.snaplen).filter(|s| *s > 0).unwrap_or(262144);
+                    h.snaplen = first
+                        .map(|i| i.snaplen)
+                        .filter(|s| *s > 0)
+                        .unwrap_or(262144);
                     let fine = first.map(|i| {
                         let r = i.idb.ts_resolution();
-                        if r.is_bin() { r.resolution() > 20 } else { r.resolution() > 6 }
+                        if r.is_bin() {
+                            r.resolution() > 20
+                        } else {
+                            r.resolution() > 6
+                        }
                     });
-                    h.ts_resolution =
-                        if fine == Some(true) { PcapTsResolution::NanoSecond } else { PcapTsResolution::MicroSecond };
+                    h.ts_resolution = if fine == Some(true) {
+                        PcapTsResolution::NanoSecond
+                    } else {
+                        PcapTsResolution::MicroSecond
+                    };
                     h.endianness = Endianness::native();
                 }
                 let linktype = h.datalink;
                 CapWriter::Pcap {
-                    w: PcapWriter::with_header(file, h).map_err(|e| FmtError::Other(format!("pcap write: {e}")))?,
+                    w: PcapWriter::with_header(file, h)
+                        .map_err(|e| FmtError::Other(format!("pcap write: {e}")))?,
                     linktype,
                     skipped_linktype: 0,
                 }
@@ -496,8 +569,15 @@ impl CapWriter {
                 if !opts.keep_metadata {
                     shb.options.clear();
                 }
-                if !shb.options.iter().any(|o| matches!(o, SectionHeaderOption::UserApplication(_))) {
-                    shb.options.push(SectionHeaderOption::UserApplication(Cow::Borrowed("theuth formats-netcap")));
+                if !shb
+                    .options
+                    .iter()
+                    .any(|o| matches!(o, SectionHeaderOption::UserApplication(_)))
+                {
+                    shb.options
+                        .push(SectionHeaderOption::UserApplication(Cow::Borrowed(
+                            "theuth formats-netcap",
+                        )));
                 }
                 CapWriter::PcapNg {
                     w: Box::new(
@@ -516,13 +596,19 @@ impl CapWriter {
     pub fn write(&mut self, meta: &Meta, fr: &Frame, data: &[u8]) -> Result<bool, FmtError> {
         let orig_len = fr.orig_len.max(data.len() as u32);
         match self {
-            CapWriter::Pcap { w, linktype, skipped_linktype } => {
+            CapWriter::Pcap {
+                w,
+                linktype,
+                skipped_linktype,
+            } => {
                 if fr.linktype != *linktype {
                     *skipped_linktype += 1;
                     return Ok(false);
                 }
-                let p = PcapPacket::new(fr.ts, orig_len, data).map_err(|e| FmtError::Other(format!("pcap packet: {e}")))?;
-                w.write_packet(&p).map_err(|e| FmtError::Other(format!("pcap write: {e}")))?;
+                let p = PcapPacket::new(fr.ts, orig_len, data)
+                    .map_err(|e| FmtError::Other(format!("pcap packet: {e}")))?;
+                w.write_packet(&p)
+                    .map_err(|e| FmtError::Other(format!("pcap write: {e}")))?;
             }
             CapWriter::PcapNg { w, map, opts } => {
                 let gi = fr.iface as usize;
@@ -532,15 +618,24 @@ impl CapWriter {
                 let id = match map[gi] {
                     Some(id) => id,
                     None => {
-                        let src = meta.interfaces.get(gi).ok_or_else(|| FmtError::Parse("packet on unknown interface".into()))?;
+                        let src = meta
+                            .interfaces
+                            .get(gi)
+                            .ok_or_else(|| FmtError::Parse("packet on unknown interface".into()))?;
                         let mut idb = src.idb.clone();
                         if !opts.keep_metadata {
                             idb.options.retain(|o| {
-                                matches!(o, InterfaceDescriptionOption::IfTsResol(_) | InterfaceDescriptionOption::IfTsOffset(_) | InterfaceDescriptionOption::IfFcsLen(_))
+                                matches!(
+                                    o,
+                                    InterfaceDescriptionOption::IfTsResol(_)
+                                        | InterfaceDescriptionOption::IfTsOffset(_)
+                                        | InterfaceDescriptionOption::IfFcsLen(_)
+                                )
                             });
                         }
                         let id = w.interfaces().len() as u32;
-                        w.write_pcapng_block(idb).map_err(|e| FmtError::Other(format!("pcapng write: {e}")))?;
+                        w.write_pcapng_block(idb)
+                            .map_err(|e| FmtError::Other(format!("pcapng write: {e}")))?;
                         map[gi] = Some(id);
                         id
                     }
@@ -548,7 +643,11 @@ impl CapWriter {
                 let options = if opts.keep_metadata {
                     fr.comments
                         .iter()
-                        .map(|c| EnhancedPacketOption::Common(CommonOption::Comment(Cow::Owned(c.clone()))))
+                        .map(|c| {
+                            EnhancedPacketOption::Common(CommonOption::Comment(Cow::Owned(
+                                c.clone(),
+                            )))
+                        })
                         .collect()
                 } else {
                     vec![]
@@ -560,7 +659,8 @@ impl CapWriter {
                     data: Cow::Borrowed(data),
                     options,
                 };
-                w.write_block(&epb.into_block()).map_err(|e| FmtError::Other(format!("pcapng write: {e}")))?;
+                w.write_block(&epb.into_block())
+                    .map_err(|e| FmtError::Other(format!("pcapng write: {e}")))?;
             }
         }
         Ok(true)
@@ -570,7 +670,11 @@ impl CapWriter {
     pub fn finish(self) -> Result<u64, FmtError> {
         use std::io::Write;
         match self {
-            CapWriter::Pcap { w, skipped_linktype, .. } => {
+            CapWriter::Pcap {
+                w,
+                skipped_linktype,
+                ..
+            } => {
                 w.into_inner().flush()?;
                 Ok(skipped_linktype)
             }

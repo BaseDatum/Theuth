@@ -85,7 +85,10 @@ impl Lit<'_> {
                     }
                     self.i += 1;
                 }
-                let v = String::from_utf8_lossy(self.s.get(start..self.i).ok_or("unterminated string")?).into_owned();
+                let v = String::from_utf8_lossy(
+                    self.s.get(start..self.i).ok_or("unterminated string")?,
+                )
+                .into_owned();
                 self.i += 1;
                 Ok(Py::Str(v))
             }
@@ -129,7 +132,10 @@ impl Lit<'_> {
             }
             _ => {
                 let start = self.i;
-                while self.i < self.s.len() && (self.s[self.i].is_ascii_alphanumeric() || matches!(self.s[self.i], b'-' | b'_' | b'+')) {
+                while self.i < self.s.len()
+                    && (self.s[self.i].is_ascii_alphanumeric()
+                        || matches!(self.s[self.i], b'-' | b'_' | b'+'))
+                {
                     self.i += 1;
                 }
                 let w = std::str::from_utf8(&self.s[start..self.i]).unwrap_or("");
@@ -137,7 +143,11 @@ impl Lit<'_> {
                     "True" => Ok(Py::Bool(true)),
                     "False" => Ok(Py::Bool(false)),
                     "None" => Ok(Py::None),
-                    _ => w.trim_end_matches('L').parse().map(Py::Int).map_err(|_| format!("unexpected token {w:?}")),
+                    _ => w
+                        .trim_end_matches('L')
+                        .parse()
+                        .map(Py::Int)
+                        .map_err(|_| format!("unexpected token {w:?}")),
                 }
             }
         }
@@ -162,7 +172,11 @@ fn simple(descr: &str) -> Result<Dtype, String> {
     let kind = rest.chars().next().ok_or("empty dtype")?;
     let digits: String = rest[1..].chars().take_while(char::is_ascii_digit).collect();
     let unit = &rest[1 + digits.len()..];
-    let n: u64 = if digits.is_empty() { 0 } else { digits.parse().map_err(|_| "bad dtype size")? };
+    let n: u64 = if digits.is_empty() {
+        0
+    } else {
+        digits.parse().map_err(|_| "bad dtype size")?
+    };
     let (name, itemsize, num) = match (kind, n) {
         ('b', 1) => ("bool".to_string(), 1, Some(Num::Bool)),
         ('i', 1) => ("int8".into(), 1, Some(Num::I8)),
@@ -186,8 +200,17 @@ fn simple(descr: &str) -> Result<Dtype, String> {
         ('m', n) => (format!("timedelta64{unit}"), n, None),
         (k, n) => (format!("{k}{n}"), n, None),
     };
-    let name = if itemsize > 1 && !le && num.is_some() { format!("{name} (big-endian)") } else { name };
-    Ok(Dtype { name, itemsize, num: num.map(|x| (x, le)), object: kind == 'O' })
+    let name = if itemsize > 1 && !le && num.is_some() {
+        format!("{name} (big-endian)")
+    } else {
+        name
+    };
+    Ok(Dtype {
+        name,
+        itemsize,
+        num: num.map(|x| (x, le)),
+        object: kind == 'O',
+    })
 }
 
 /// numpy's name for a dtype code (`f4` → float32), or the code itself.
@@ -206,7 +229,9 @@ fn dtype(descr: &Py, depth: u32) -> Result<Dtype, String> {
             let mut names = Vec::new();
             let mut object = false;
             for f in fields {
-                let Py::Seq(parts) = f else { return Err("structured field is not a tuple".into()) };
+                let Py::Seq(parts) = f else {
+                    return Err("structured field is not a tuple".into());
+                };
                 let fname = match parts.first() {
                     Some(Py::Str(s)) => s.clone(),
                     Some(Py::Seq(t)) => match t.get(1) {
@@ -215,9 +240,21 @@ fn dtype(descr: &Py, depth: u32) -> Result<Dtype, String> {
                     },
                     _ => "?".into(),
                 };
-                let d = dtype(parts.get(1).ok_or("structured field without a dtype")?, depth + 1)?;
+                let d = dtype(
+                    parts.get(1).ok_or("structured field without a dtype")?,
+                    depth + 1,
+                )?;
                 let count: u64 = match parts.get(2) {
-                    Some(Py::Seq(dims)) => dims.iter().map(|x| if let Py::Int(i) = x { (*i).max(0) as u64 } else { 1 }).product(),
+                    Some(Py::Seq(dims)) => dims
+                        .iter()
+                        .map(|x| {
+                            if let Py::Int(i) = x {
+                                (*i).max(0) as u64
+                            } else {
+                                1
+                            }
+                        })
+                        .product(),
                     Some(Py::Int(i)) => (*i).max(0) as u64,
                     _ => 1,
                 };
@@ -227,7 +264,12 @@ fn dtype(descr: &Py, depth: u32) -> Result<Dtype, String> {
                     names.push(format!("{fname}:{}", d.name));
                 }
             }
-            Ok(Dtype { name: format!("struct{{{}}}", names.join(", ")), itemsize: size, num: None, object })
+            Ok(Dtype {
+                name: format!("struct{{{}}}", names.join(", ")),
+                itemsize: size,
+                num: None,
+                object,
+            })
         }
         _ => Err("descr is neither a string nor a field list".into()),
     }
@@ -252,7 +294,8 @@ impl Header {
 
 pub(crate) fn read_header(r: &mut impl Read) -> Result<Header, FmtError> {
     let mut m = [0u8; 8];
-    r.read_exact(&mut m).map_err(|_| FmtError::Parse("shorter than the .npy magic".into()))?;
+    r.read_exact(&mut m)
+        .map_err(|_| FmtError::Parse("shorter than the .npy magic".into()))?;
     if &m[..6] != MAGIC {
         return Err(FmtError::Parse("missing \\x93NUMPY magic".into()));
     }
@@ -274,11 +317,21 @@ pub(crate) fn read_header(r: &mut impl Read) -> Result<Header, FmtError> {
         return Err(FmtError::TooLarge(format!("{hlen}-byte .npy header")));
     }
     let mut h = vec![0u8; hlen as usize];
-    r.read_exact(&mut h).map_err(|_| FmtError::Parse("truncated .npy header".into()))?;
-    let lit = Lit { s: &h, i: 0 }.value(0).map_err(|e| FmtError::Parse(format!(".npy header: {e}")))?;
-    let Py::Dict(d) = lit else { return Err(FmtError::Parse(".npy header is not a dict".into())) };
-    let get = |k: &str| d.iter().find(|(kk, _)| *kk == Py::Str(k.into())).map(|(_, v)| v);
-    let descr_py = get("descr").ok_or_else(|| FmtError::Parse(".npy header has no descr".into()))?;
+    r.read_exact(&mut h)
+        .map_err(|_| FmtError::Parse("truncated .npy header".into()))?;
+    let lit = Lit { s: &h, i: 0 }
+        .value(0)
+        .map_err(|e| FmtError::Parse(format!(".npy header: {e}")))?;
+    let Py::Dict(d) = lit else {
+        return Err(FmtError::Parse(".npy header is not a dict".into()));
+    };
+    let get = |k: &str| {
+        d.iter()
+            .find(|(kk, _)| *kk == Py::Str(k.into()))
+            .map(|(_, v)| v)
+    };
+    let descr_py =
+        get("descr").ok_or_else(|| FmtError::Parse(".npy header has no descr".into()))?;
     let dt = dtype(descr_py, 0).map_err(FmtError::Parse)?;
     let descr = match descr_py {
         Py::Str(s) => s.clone(),
@@ -295,7 +348,14 @@ pub(crate) fn read_header(r: &mut impl Read) -> Result<Header, FmtError> {
             .collect::<Result<Vec<_>, _>>()?,
         _ => return Err(FmtError::Parse(".npy header has no shape tuple".into())),
     };
-    Ok(Header { version, descr, dtype: dt, fortran, shape, data_start: pre + hlen })
+    Ok(Header {
+        version,
+        descr,
+        dtype: dt,
+        fortran,
+        shape,
+        data_start: pre + hlen,
+    })
 }
 
 fn header_meta(h: &Header) -> Value {
@@ -323,7 +383,11 @@ pub(crate) fn load_npy(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
     for (k, v) in header_meta(&h).as_object().into_iter().flatten() {
         m.set(k, v.clone());
     }
-    let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("array").to_string();
+    let name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("array")
+        .to_string();
     let mut t = Tensor::new(name, h.dtype.name.clone(), h.shape.clone());
     t.offset = Some(h.data_start);
     let have = file_len.saturating_sub(h.data_start);
@@ -338,9 +402,15 @@ pub(crate) fn load_npy(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
         let want = h.data_bytes();
         t.bytes = u64::try_from(want).ok();
         if u128::from(have) < want {
-            m.issues.push(format!("data is {have} bytes but {} {:?} needs {want}", h.dtype.name, h.shape));
+            m.issues.push(format!(
+                "data is {have} bytes but {} {:?} needs {want}",
+                h.dtype.name, h.shape
+            ));
         } else if u128::from(have) > want {
-            m.issues.push(format!("{} trailing bytes after the array data", u128::from(have) - want));
+            m.issues.push(format!(
+                "{} trailing bytes after the array data",
+                u128::from(have) - want
+            ));
         }
         if let Some((num, le)) = h.dtype.num
             && u128::from(have) >= want
@@ -357,7 +427,10 @@ pub(crate) fn load_npy(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
 pub(crate) fn stats_npy(path: &Path, sample: usize) -> Result<Value, FmtError> {
     let mut r = BufReader::new(File::open(path)?);
     let h = read_header(&mut r)?;
-    let (num, le) = h.dtype.num.ok_or_else(|| FmtError::Unsupported(format!("stats for dtype {}", h.dtype.name)))?;
+    let (num, le) = h
+        .dtype
+        .num
+        .ok_or_else(|| FmtError::Unsupported(format!("stats for dtype {}", h.dtype.name)))?;
     r.seek(SeekFrom::Start(h.data_start))?;
     let total = numel(&h.shape);
     let count = u64::try_from(total.min(sample as u128)).unwrap_or(0);
@@ -373,7 +446,10 @@ pub(crate) fn load_npz(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
     let mut m = Model::default();
     m.set("members", json!(z.len()));
     if z.len() > MAX_MEMBERS {
-        return Err(FmtError::TooLarge(format!("{} zip members (limit {MAX_MEMBERS})", z.len())));
+        return Err(FmtError::TooLarge(format!(
+            "{} zip members (limit {MAX_MEMBERS})",
+            z.len()
+        )));
     }
     let mut stats = Map::new();
     let mut scans = Vec::new();
@@ -408,14 +484,24 @@ pub(crate) fn load_npz(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
         if h.dtype.object {
             t.note = "object array: elements are pickled".into();
             let mut lim = scan_deadline(ctx);
-            lim.deadline = lim.deadline.min(std::time::Instant::now() + Duration::from_secs(30));
-            let s = pickle::scan(&mut Streamed((&mut f).take(MAX_PICKLE)), h.data_start, 1, lim);
+            lim.deadline = lim
+                .deadline
+                .min(std::time::Instant::now() + Duration::from_secs(30));
+            let s = pickle::scan(
+                &mut Streamed((&mut f).take(MAX_PICKLE)),
+                h.data_start,
+                1,
+                lim,
+            );
             scans.push((name.clone(), s));
         } else {
             let want = h.data_bytes();
             t.bytes = u64::try_from(want).ok();
             if u128::from(size) != u128::from(h.data_start) + want {
-                m.issues.push(format!("{member}: member is {size} bytes, header + data should be {}", u128::from(h.data_start) + want));
+                m.issues.push(format!(
+                    "{member}: member is {size} bytes, header + data should be {}",
+                    u128::from(h.data_start) + want
+                ));
             } else if let Some((num, le)) = h.dtype.num
                 && stats.len() < 50
             {
@@ -453,7 +539,10 @@ pub(crate) fn stats_npz(path: &Path, name: &str, sample: usize) -> Result<Value,
         .ok_or_else(|| FmtError::Args(format!("no member {name}.npy")))?;
     let mut f = z.by_index(idx).map_err(zip_err)?;
     let h = read_header(&mut f)?;
-    let (num, le) = h.dtype.num.ok_or_else(|| FmtError::Unsupported(format!("stats for dtype {}", h.dtype.name)))?;
+    let (num, le) = h
+        .dtype
+        .num
+        .ok_or_else(|| FmtError::Unsupported(format!("stats for dtype {}", h.dtype.name)))?;
     let total = numel(&h.shape);
     let count = u64::try_from(total.min(sample as u128)).unwrap_or(0);
     Ok(crate::num::stats(&mut f, num, le, count, total)?)

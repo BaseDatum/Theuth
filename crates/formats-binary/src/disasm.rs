@@ -3,8 +3,8 @@
 //! Decoding is a bounded linear sweep from a start address; callers pick bounds (a symbol's extent, or a count) so
 //! data in code sections is mislabelled only when nothing better is known, and say so.
 
-use crate::program::{Arch, Program, Section};
 use crate::hex;
+use crate::program::{Arch, Program, Section};
 use formats::{Ctx, FmtError};
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Formatter, SymbolResolver, SymbolResult};
 use std::collections::BTreeMap;
@@ -43,7 +43,10 @@ impl Flow {
     }
     /// Ends a basic block.
     pub(crate) fn ends_block(self) -> bool {
-        matches!(self, Flow::Jump | Flow::CondJump | Flow::IndirectJump | Flow::Return | Flow::Stop)
+        matches!(
+            self,
+            Flow::Jump | Flow::CondJump | Flow::IndirectJump | Flow::Return | Flow::Stop
+        )
     }
 }
 
@@ -76,7 +79,11 @@ impl Syntax {
             "att" | "at&t" | "gas" => Syntax::Att,
             "masm" => Syntax::Masm,
             "nasm" => Syntax::Nasm,
-            o => return Err(FmtError::Args(format!("unknown syntax {o:?}; use intel, att, masm or nasm"))),
+            o => {
+                return Err(FmtError::Args(format!(
+                    "unknown syntax {o:?}; use intel, att, masm or nasm"
+                )))
+            }
         })
     }
 }
@@ -104,7 +111,11 @@ impl Mode {
 }
 
 /// The decode mode for `addr` in `p`, honouring an explicit `mode` argument.
-pub(crate) fn mode_for(p: &Program<'_>, addr: u64, explicit: Option<&str>) -> Result<Mode, FmtError> {
+pub(crate) fn mode_for(
+    p: &Program<'_>,
+    addr: u64,
+    explicit: Option<&str>,
+) -> Result<Mode, FmtError> {
     if let Some(m) = explicit {
         return Ok(match m.to_ascii_lowercase().as_str() {
             "x86-16" | "x86_16" | "16" | "real" => Mode::X86(16),
@@ -113,7 +124,11 @@ pub(crate) fn mode_for(p: &Program<'_>, addr: u64, explicit: Option<&str>) -> Re
             "aarch64" | "arm64" | "a64" => Mode::A64,
             "arm" | "a32" => Mode::Arm,
             "thumb" | "t32" => Mode::Thumb,
-            o => return Err(FmtError::Args(format!("unknown mode {o:?}; use x86-16, x86, x86-64, aarch64, arm or thumb"))),
+            o => {
+                return Err(FmtError::Args(format!(
+                    "unknown mode {o:?}; use x86-16, x86, x86-64, aarch64, arm or thumb"
+                )))
+            }
         });
     }
     Ok(match &p.arch {
@@ -162,7 +177,10 @@ impl Names {
         for (a, n) in &p.addr_names {
             table.insert(*a, (0, n.clone()));
         }
-        Names { table, relocatable: p.relocatable }
+        Names {
+            table,
+            relocatable: p.relocatable,
+        }
     }
     fn lookup(&self, addr: u64) -> Option<(u64, &str)> {
         let (a, (size, name)) = self.table.range(..=addr).next_back()?;
@@ -173,21 +191,31 @@ impl Names {
 struct Resolver(Arc<Names>);
 
 impl SymbolResolver for Resolver {
-    fn symbol(&mut self, i: &iced_x86::Instruction, _o: u32, io: Option<u32>, address: u64, _s: u32) -> Option<SymbolResult<'_>> {
+    fn symbol(
+        &mut self,
+        i: &iced_x86::Instruction,
+        _o: u32,
+        io: Option<u32>,
+        address: u64,
+        _s: u32,
+    ) -> Option<SymbolResult<'_>> {
         use iced_x86::{OpKind, Register};
         // Name branch targets and absolute or RIP-relative memory operands; never immediates or base+disp offsets.
         match io.map(|k| i.op_kind(k))? {
             OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64 => {}
             OpKind::Memory if !self.0.relocatable => {
                 let rip = i.is_ip_rel_memory_operand();
-                let absolute = i.memory_base() == Register::None && i.memory_index() == Register::None;
+                let absolute =
+                    i.memory_base() == Register::None && i.memory_index() == Register::None;
                 if !(rip || absolute) {
                     return None;
                 }
             }
             _ => return None,
         }
-        self.0.lookup(address).map(|(a, n)| SymbolResult::with_string(a, n.to_string()))
+        self.0
+            .lookup(address)
+            .map(|(a, n)| SymbolResult::with_string(a, n.to_string()))
     }
 }
 
@@ -228,12 +256,20 @@ pub(crate) fn decode(
     for i in &mut out {
         if i.note.is_none() {
             if let Some(t) = i.target {
-                i.note = names.lookup(t).map(|(a, n)| if a == t { n.to_string() } else { format!("{n}+{}", hex(t - a)) });
+                i.note = names.lookup(t).map(|(a, n)| {
+                    if a == t {
+                        n.to_string()
+                    } else {
+                        format!("{n}+{}", hex(t - a))
+                    }
+                });
             }
         }
         if p.relocatable {
             let off = i.addr - sec.addr;
-            if let Some(r) = (0..i.bytes.len() as u64).find_map(|k| p.relocs.get(&(sec.index, off + k))) {
+            if let Some(r) =
+                (0..i.bytes.len() as u64).find_map(|k| p.relocs.get(&(sec.index, off + k)))
+            {
                 i.note = Some(format!("reloc {r}"));
             }
         }
@@ -241,7 +277,15 @@ pub(crate) fn decode(
     Ok(out)
 }
 
-fn decode_x86(ctx: &Ctx, bytes: &[u8], start: u64, max: usize, bits: u32, syntax: Syntax, names: Arc<Names>) -> Result<Vec<Insn>, FmtError> {
+fn decode_x86(
+    ctx: &Ctx,
+    bytes: &[u8],
+    start: u64,
+    max: usize,
+    bits: u32,
+    syntax: Syntax,
+    names: Arc<Names>,
+) -> Result<Vec<Insn>, FmtError> {
     let mut dec = Decoder::with_ip(bits, bytes, start, DecoderOptions::NONE);
     let mut fmt = formatter(syntax, names);
     let mut out = Vec::new();
@@ -255,28 +299,55 @@ fn decode_x86(ctx: &Ctx, bytes: &[u8], start: u64, max: usize, bits: u32, syntax
         let len = ins.len().max(1);
         let raw = bytes[pos..(pos + len).min(bytes.len())].to_vec();
         if ins.is_invalid() {
-            out.push(Insn { addr: ins.ip(), bytes: raw, text: "(bad)".into(), flow: Flow::Stop, target: None, note: None, invalid: true });
+            out.push(Insn {
+                addr: ins.ip(),
+                bytes: raw,
+                text: "(bad)".into(),
+                flow: Flow::Stop,
+                target: None,
+                note: None,
+                invalid: true,
+            });
             continue;
         }
         let mut text = String::new();
         fmt.format(&ins, &mut text);
         let near = matches!(
             ins.op0_kind(),
-            iced_x86::OpKind::NearBranch16 | iced_x86::OpKind::NearBranch32 | iced_x86::OpKind::NearBranch64
+            iced_x86::OpKind::NearBranch16
+                | iced_x86::OpKind::NearBranch32
+                | iced_x86::OpKind::NearBranch64
         );
         let (flow, target) = match ins.flow_control() {
             FlowControl::Next | FlowControl::XbeginXabortXend => (Flow::Next, None),
-            FlowControl::UnconditionalBranch => (if near { Flow::Jump } else { Flow::IndirectJump }, near.then(|| ins.near_branch_target())),
+            FlowControl::UnconditionalBranch => (
+                if near { Flow::Jump } else { Flow::IndirectJump },
+                near.then(|| ins.near_branch_target()),
+            ),
             FlowControl::ConditionalBranch => (Flow::CondJump, Some(ins.near_branch_target())),
             FlowControl::IndirectBranch => (Flow::IndirectJump, None),
-            FlowControl::Call => (if near { Flow::Call } else { Flow::IndirectCall }, near.then(|| ins.near_branch_target())),
+            FlowControl::Call => (
+                if near { Flow::Call } else { Flow::IndirectCall },
+                near.then(|| ins.near_branch_target()),
+            ),
             FlowControl::IndirectCall => (Flow::IndirectCall, None),
             FlowControl::Return => (Flow::Return, None),
             FlowControl::Interrupt => (Flow::Interrupt, None),
             FlowControl::Exception => (Flow::Stop, None),
         };
-        let target = target.or_else(|| ins.is_ip_rel_memory_operand().then(|| ins.ip_rel_memory_address()));
-        out.push(Insn { addr: ins.ip(), bytes: raw, text, flow, target, note: None, invalid: false });
+        let target = target.or_else(|| {
+            ins.is_ip_rel_memory_operand()
+                .then(|| ins.ip_rel_memory_address())
+        });
+        out.push(Insn {
+            addr: ins.ip(),
+            bytes: raw,
+            text,
+            flow,
+            target,
+            note: None,
+            invalid: false,
+        });
     }
     Ok(out)
 }
@@ -286,7 +357,9 @@ fn absolute(text: &str, target: u64) -> String {
     match text.find("$+").or_else(|| text.find("$-")) {
         Some(i) => {
             let rest = &text[i + 2..];
-            let n = rest.find(|c: char| !(c.is_ascii_hexdigit() || c == 'x')).unwrap_or(rest.len());
+            let n = rest
+                .find(|c: char| !(c.is_ascii_hexdigit() || c == 'x'))
+                .unwrap_or(rest.len());
             format!("{}{}{}", &text[..i], hex(target), &rest[n..])
         }
         None => text.to_string(),
@@ -307,14 +380,26 @@ fn decode_a64(ctx: &Ctx, bytes: &[u8], start: u64, max: usize) -> Result<Vec<Ins
         let mut r = U8Reader::new(&bytes[pos..pos + 4]);
         match dec.decode(&mut r) {
             Ok(i) => {
-                let pc = i.operands.iter().find_map(|o| if let Operand::PCOffset(off) = o { Some(*off) } else { None });
+                let pc = i.operands.iter().find_map(|o| {
+                    if let Operand::PCOffset(off) = o {
+                        Some(*off)
+                    } else {
+                        None
+                    }
+                });
                 let target = pc.map(|off| {
-                    let base = if i.opcode == Opcode::ADRP { addr & !0xfff } else { addr };
+                    let base = if i.opcode == Opcode::ADRP {
+                        addr & !0xfff
+                    } else {
+                        addr
+                    };
                     base.wrapping_add(off as u64)
                 });
                 let flow = match i.opcode {
                     Opcode::B => Flow::Jump,
-                    Opcode::Bcc(_) | Opcode::CBZ | Opcode::CBNZ | Opcode::TBZ | Opcode::TBNZ => Flow::CondJump,
+                    Opcode::Bcc(_) | Opcode::CBZ | Opcode::CBNZ | Opcode::TBZ | Opcode::TBNZ => {
+                        Flow::CondJump
+                    }
                     Opcode::BL => Flow::Call,
                     Opcode::BLR | Opcode::BLRAA | Opcode::BLRAAZ => Flow::IndirectCall,
                     Opcode::BR | Opcode::BRAA | Opcode::BRAAZ => Flow::IndirectJump,
@@ -328,18 +413,44 @@ fn decode_a64(ctx: &Ctx, bytes: &[u8], start: u64, max: usize) -> Result<Vec<Ins
                     Some(t) => absolute(&text, t),
                     None => text,
                 };
-                out.push(Insn { addr, bytes: raw, text, flow, target, note: None, invalid: false });
+                out.push(Insn {
+                    addr,
+                    bytes: raw,
+                    text,
+                    flow,
+                    target,
+                    note: None,
+                    invalid: false,
+                });
             }
-            Err(_) => out.push(Insn { addr, bytes: raw, text: "(bad)".into(), flow: Flow::Stop, target: None, note: None, invalid: true }),
+            Err(_) => out.push(Insn {
+                addr,
+                bytes: raw,
+                text: "(bad)".into(),
+                flow: Flow::Stop,
+                target: None,
+                note: None,
+                invalid: true,
+            }),
         }
         pos += 4;
     }
     Ok(out)
 }
 
-fn decode_arm(ctx: &Ctx, bytes: &[u8], start: u64, max: usize, thumb: bool) -> Result<Vec<Insn>, FmtError> {
+fn decode_arm(
+    ctx: &Ctx,
+    bytes: &[u8],
+    start: u64,
+    max: usize,
+    thumb: bool,
+) -> Result<Vec<Insn>, FmtError> {
     use yaxpeax_arm::armv7::{ConditionCode, InstDecoder, Opcode, Operand};
-    let dec = if thumb { InstDecoder::default_thumb() } else { InstDecoder::default() };
+    let dec = if thumb {
+        InstDecoder::default_thumb()
+    } else {
+        InstDecoder::default()
+    };
     let step = if thumb { 2 } else { 4 };
     let mut out = Vec::new();
     let mut pos = 0usize;
@@ -355,18 +466,34 @@ fn decode_arm(ctx: &Ctx, bytes: &[u8], start: u64, max: usize, thumb: bool) -> R
                 let raw = bytes[pos..(pos + len).min(bytes.len())].to_vec();
                 let pc = addr + if thumb { 4 } else { 8 };
                 let target = i.operands.iter().find_map(|o| match o {
-                    Operand::BranchOffset(off) => Some(pc.wrapping_add(((*off as i64) << 2) as u64)),
-                    Operand::BranchThumbOffset(off) => Some(pc.wrapping_add(((*off as i64) << 1) as u64) & !1),
+                    Operand::BranchOffset(off) => {
+                        Some(pc.wrapping_add(((*off as i64) << 2) as u64))
+                    }
+                    Operand::BranchThumbOffset(off) => {
+                        Some(pc.wrapping_add(((*off as i64) << 1) as u64) & !1)
+                    }
                     _ => None,
                 });
                 let writes_pc = i.operands.iter().any(|o| match o {
                     Operand::RegList(l) => l & 0x8000 != 0,
                     _ => false,
                 });
-                let first_reg = i.operands.iter().find_map(|o| if let Operand::Reg(r) = o { Some(r.number()) } else { None });
+                let first_reg = i.operands.iter().find_map(|o| {
+                    if let Operand::Reg(r) = o {
+                        Some(r.number())
+                    } else {
+                        None
+                    }
+                });
                 let cond = i.condition != ConditionCode::AL;
                 let flow = match i.opcode {
-                    Opcode::B if target.is_some() => if cond { Flow::CondJump } else { Flow::Jump },
+                    Opcode::B if target.is_some() => {
+                        if cond {
+                            Flow::CondJump
+                        } else {
+                            Flow::Jump
+                        }
+                    }
                     Opcode::CBZ | Opcode::CBNZ => Flow::CondJump,
                     Opcode::BL | Opcode::BLX if target.is_some() => Flow::Call,
                     Opcode::BLX => Flow::IndirectCall,
@@ -376,18 +503,38 @@ fn decode_arm(ctx: &Ctx, bytes: &[u8], start: u64, max: usize, thumb: bool) -> R
                     Opcode::UDF => Flow::Stop,
                     _ => Flow::Next,
                 };
-                let flow = if cond && matches!(flow, Flow::Return | Flow::IndirectJump) { Flow::CondJump } else { flow };
+                let flow = if cond && matches!(flow, Flow::Return | Flow::IndirectJump) {
+                    Flow::CondJump
+                } else {
+                    flow
+                };
                 let text = i.to_string();
                 let text = match target {
                     Some(t) => absolute(&text, t),
                     None => text,
                 };
-                out.push(Insn { addr, bytes: raw, text, flow, target, note: None, invalid: false });
+                out.push(Insn {
+                    addr,
+                    bytes: raw,
+                    text,
+                    flow,
+                    target,
+                    note: None,
+                    invalid: false,
+                });
                 pos += len;
             }
             Err(_) => {
                 let raw = bytes[pos..pos + step].to_vec();
-                out.push(Insn { addr, bytes: raw, text: "(bad)".into(), flow: Flow::Stop, target: None, note: None, invalid: true });
+                out.push(Insn {
+                    addr,
+                    bytes: raw,
+                    text: "(bad)".into(),
+                    flow: Flow::Stop,
+                    target: None,
+                    note: None,
+                    invalid: true,
+                });
                 pos += step;
             }
         }
@@ -398,11 +545,22 @@ fn decode_arm(ctx: &Ctx, bytes: &[u8], start: u64, max: usize, thumb: bool) -> R
 /// `0x1000:  55                    push rbp    ; classify` listing lines.
 pub(crate) fn listing(insns: &[Insn], show_bytes: bool) -> String {
     let mut s = String::new();
-    let width = insns.iter().map(|i| i.bytes.len()).max().unwrap_or(0).min(10) * 3;
+    let width = insns
+        .iter()
+        .map(|i| i.bytes.len())
+        .max()
+        .unwrap_or(0)
+        .min(10)
+        * 3;
     for i in insns {
         s.push_str(&format!("{:#010x}:  ", i.addr));
         if show_bytes {
-            let b: String = i.bytes.iter().take(10).map(|b| format!("{b:02x} ")).collect();
+            let b: String = i
+                .bytes
+                .iter()
+                .take(10)
+                .map(|b| format!("{b:02x} "))
+                .collect();
             s.push_str(&format!("{b:width$} "));
         }
         s.push_str(&i.text);

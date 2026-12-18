@@ -250,7 +250,9 @@ note: "GitHub App"
     assert!(ep.allows_ip(IpAddr::V4(Ipv4Addr::new(192, 30, 252, 5))));
     assert!(ep.allows_ip(IpAddr::V4(Ipv4Addr::new(140, 82, 112, 1))));
     // IPv4-mapped IPv6 canonicalizes to IPv4.
-    assert!(ep.allows_ip(IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xc01e, 0xfc05))));
+    assert!(ep.allows_ip(IpAddr::V6(Ipv6Addr::new(
+        0, 0, 0, 0, 0, 0xffff, 0xc01e, 0xfc05
+    ))));
     assert!(!ep.allows_ip(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))));
 
     // Bad names
@@ -275,7 +277,10 @@ note: "GitHub App"
     let zero_body = good.replace("1MiB", "0");
     assert!(parse_bytes("ok-name", zero_body.as_bytes()).is_err());
     let at_cap = good.replace("1MiB", "5MiB");
-    assert_eq!(parse_bytes("ok-name", at_cap.as_bytes()).unwrap().max_body, 5 * 1024 * 1024);
+    assert_eq!(
+        parse_bytes("ok-name", at_cap.as_bytes()).unwrap().max_body,
+        5 * 1024 * 1024
+    );
 
     // Bad CIDR
     let bad_cidr = good.replace("192.30.252.0/22", "not-an-ip/99");
@@ -316,7 +321,10 @@ id_from: json:meta.delivery_id
 fn verify_github_preset() {
     let secret = "gh-secret-123";
     let body = br#"{"action":"opened","number":42}"#;
-    let sig = format!("sha256={}", hex::encode(hmac_sha256_bytes(secret.as_bytes(), body)));
+    let sig = format!(
+        "sha256={}",
+        hex::encode(hmac_sha256_bytes(secret.as_bytes(), body))
+    );
     let ep = parse_bytes(
         "gh",
         render_yaml(&base_file("AbCdEfGh12345678", Scheme::Github, "events.gh"))
@@ -338,7 +346,14 @@ fn verify_github_preset() {
 
     // Tampered body
     assert_eq!(
-        verify_with_secrets(&ep, &headers, br#"{"action":"closed"}"#, secret, None, now_ms),
+        verify_with_secrets(
+            &ep,
+            &headers,
+            br#"{"action":"closed"}"#,
+            secret,
+            None,
+            now_ms
+        ),
         Err(VerifyError::InvalidSignature)
     );
     // Wrong secret
@@ -358,9 +373,13 @@ fn verify_stripe_preset() {
     let v1 = hex::encode(hmac_sha256_bytes(secret.as_bytes(), &payload));
     let ep = parse_bytes(
         "stripe",
-        render_yaml(&base_file("StRiPe1234567890", Scheme::Stripe, "events.stripe"))
-            .unwrap()
-            .as_bytes(),
+        render_yaml(&base_file(
+            "StRiPe1234567890",
+            Scheme::Stripe,
+            "events.stripe",
+        ))
+        .unwrap()
+        .as_bytes(),
     )
     .unwrap();
 
@@ -403,18 +422,28 @@ fn verify_slack_preset() {
     let now_secs: i64 = 1_700_000_000;
     let now_ms = (now_secs as u64) * 1000;
     let payload = [format!("v0:{now_secs}:").as_bytes(), body].concat();
-    let sig = format!("v0={}", hex::encode(hmac_sha256_bytes(secret.as_bytes(), &payload)));
+    let sig = format!(
+        "v0={}",
+        hex::encode(hmac_sha256_bytes(secret.as_bytes(), &payload))
+    );
     let ep = parse_bytes(
         "slack",
-        render_yaml(&base_file("SlAcK12345678901", Scheme::Slack, "events.slack"))
-            .unwrap()
-            .as_bytes(),
+        render_yaml(&base_file(
+            "SlAcK12345678901",
+            Scheme::Slack,
+            "events.slack",
+        ))
+        .unwrap()
+        .as_bytes(),
     )
     .unwrap();
 
     let mut headers = http::HeaderMap::new();
     headers.insert("x-slack-signature", sig.parse().unwrap());
-    headers.insert("x-slack-request-timestamp", now_secs.to_string().parse().unwrap());
+    headers.insert(
+        "x-slack-request-timestamp",
+        now_secs.to_string().parse().unwrap(),
+    );
 
     let v = verify_with_secrets(&ep, &headers, body, secret, None, now_ms).unwrap();
     assert_eq!(v.event_type, "app_mention");
@@ -450,9 +479,13 @@ fn verify_standard_webhooks_preset() {
     let sig_b64 = B64.encode(hmac_sha256_bytes(&key_bytes, &payload));
     let ep = parse_bytes(
         "std",
-        render_yaml(&base_file("StAnDaRd12345678", Scheme::Standard, "events.std"))
-            .unwrap()
-            .as_bytes(),
+        render_yaml(&base_file(
+            "StAnDaRd12345678",
+            Scheme::Standard,
+            "events.std",
+        ))
+        .unwrap()
+        .as_bytes(),
     )
     .unwrap();
 
@@ -470,7 +503,14 @@ fn verify_standard_webhooks_preset() {
 
     // Tampered body
     assert_eq!(
-        verify_with_secrets(&ep, &headers, br#"{"type":"tampered"}"#, &secret, None, now_ms),
+        verify_with_secrets(
+            &ep,
+            &headers,
+            br#"{"type":"tampered"}"#,
+            &secret,
+            None,
+            now_ms
+        ),
         Err(VerifyError::InvalidSignature)
     );
     // Wrong secret
@@ -503,7 +543,10 @@ fn verify_hmac_preset_sha256_hex_and_sha1_base64() {
     f.type_from = Some("json:kind".into());
     f.id_from = Some("json:meta.id".into());
     let ep = parse_bytes("hmac1", render_yaml(&f).unwrap().as_bytes()).unwrap();
-    let sig = format!("sha256={}", hex::encode(hmac_sha256_bytes(secret.as_bytes(), body)));
+    let sig = format!(
+        "sha256={}",
+        hex::encode(hmac_sha256_bytes(secret.as_bytes(), body))
+    );
     let mut headers = http::HeaderMap::new();
     headers.insert("x-custom-sig", sig.parse().unwrap());
     let v = verify_with_secrets(&ep, &headers, body, secret, None, now_ms).unwrap();
@@ -700,7 +743,13 @@ async fn slack_url_verification_returns_challenge_without_dispatch() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(val, serde_json::json!({ "challenge": "ch_abc123" }));
     // Not persisted and not dispatched.
-    assert!(env.service.list_events(Some("slack"), Some(10)).await.unwrap().is_empty());
+    assert!(
+        env.service
+            .list_events(Some("slack"), Some(10))
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert!(env.host.dispatched.lock().is_empty());
 
     // Invalid signature on url_verification is rejected with 401.
@@ -766,7 +815,11 @@ async fn handler_pipeline_status_codes_and_dedupe() {
     };
     let (s, _) = read_json(
         env.handler
-            .handle_request(make_req("d0", body), "/PiPeLiNe12345678", visitor_v4(10, 0, 0, 1))
+            .handle_request(
+                make_req("d0", body),
+                "/PiPeLiNe12345678",
+                visitor_v4(10, 0, 0, 1),
+            )
             .await,
     )
     .await;
@@ -781,7 +834,11 @@ async fn handler_pipeline_status_codes_and_dedupe() {
     // 403 IP denied
     let (s, _) = read_json(
         env.handler
-            .handle_request(make_req("d1", body), "/PiPeLiNe12345678", visitor_v4(192, 168, 1, 1))
+            .handle_request(
+                make_req("d1", body),
+                "/PiPeLiNe12345678",
+                visitor_v4(192, 168, 1, 1),
+            )
             .await,
     )
     .await;
@@ -818,7 +875,11 @@ async fn handler_pipeline_status_codes_and_dedupe() {
     // 202 Accepted on valid request
     let (s, val) = read_json(
         env.handler
-            .handle_request(make_req("d-dup", body), "/PiPeLiNe12345678?foo=1", visitor_v4(10, 0, 0, 1))
+            .handle_request(
+                make_req("d-dup", body),
+                "/PiPeLiNe12345678?foo=1",
+                visitor_v4(10, 0, 0, 1),
+            )
             .await,
     )
     .await;
@@ -830,14 +891,24 @@ async fn handler_pipeline_status_codes_and_dedupe() {
     // Let async dispatch task complete.
     tokio::time::sleep(Duration::from_millis(40)).await;
     assert_eq!(env.host.dispatched.lock().len(), 1);
-    let stored = env.service.store().get_event(&ev_id).await.unwrap().unwrap();
+    let stored = env
+        .service
+        .store()
+        .get_event(&ev_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.record.status, "dispatched");
     assert_eq!(stored.record.matched.len(), 1);
 
     // 200 duplicate on same delivery_id within 24 h (no second dispatch)
     let (s, val) = read_json(
         env.handler
-            .handle_request(make_req("d-dup", body), "/PiPeLiNe12345678", visitor_v4(10, 0, 0, 1))
+            .handle_request(
+                make_req("d-dup", body),
+                "/PiPeLiNe12345678",
+                visitor_v4(10, 0, 0, 1),
+            )
             .await,
     )
     .await;
@@ -856,7 +927,11 @@ async fn handler_pipeline_status_codes_and_dedupe() {
     assert_eq!(list[0].approval, ApprovalStatus::Changed);
     let (s, _) = read_json(
         env.handler
-            .handle_request(make_req("d-after-edit", body), "/PiPeLiNe12345678", visitor_v4(10, 0, 0, 1))
+            .handle_request(
+                make_req("d-after-edit", body),
+                "/PiPeLiNe12345678",
+                visitor_v4(10, 0, 0, 1),
+            )
             .await,
     )
     .await;
@@ -910,7 +985,10 @@ async fn handler_429_rate_limit_bucket() {
     .await;
     let f = base_file("RaTeLiMiT1234567", Scheme::Github, "events.rl");
     env.add_endpoint("rl", f, true).await;
-    env.vault.set("events.rl", "rl-sec", None, "test").await.unwrap();
+    env.vault
+        .set("events.rl", "rl-sec", None, "test")
+        .await
+        .unwrap();
 
     // Even invalid signatures consume bucket tokens (429 triggers BEFORE verification).
     for i in 0..2 {
@@ -955,7 +1033,13 @@ async fn grant_mac_tamper_rejected() {
         .await
         .unwrap();
 
-    let grant = env.service.store().get_grant("tamper").await.unwrap().unwrap();
+    let grant = env
+        .service
+        .store()
+        .get_grant("tamper")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(grant.mac.len(), 64);
 
     // Tamper directly with `approved_via` in SQLite without updating MAC.
@@ -986,13 +1070,32 @@ async fn grant_mac_tamper_rejected() {
 
     // Pure grant helper check: flipping any byte of mac or sha256 fails verify_grant.
     let key = [0x11u8; 32];
-    let g = grants::sign_grant(&key, "ep", "aa".repeat(32).as_str(), "2026-12-01T00:00:00Z", "desktop").unwrap();
+    let g = grants::sign_grant(
+        &key,
+        "ep",
+        "aa".repeat(32).as_str(),
+        "2026-12-01T00:00:00Z",
+        "desktop",
+    )
+    .unwrap();
     assert!(grants::verify_grant(&key, &g, "ep", &"aa".repeat(32)));
     assert!(!grants::verify_grant(&key, &g, "other", &"aa".repeat(32)));
-    assert!(!grants::verify_grant(&[0x22u8; 32], &g, "ep", &"aa".repeat(32)));
+    assert!(!grants::verify_grant(
+        &[0x22u8; 32],
+        &g,
+        "ep",
+        &"aa".repeat(32)
+    ));
     let mut bad_mac = g.clone();
-    bad_mac.mac.replace_range(0..2, if g.mac.starts_with("00") { "ff" } else { "00" });
-    assert!(!grants::verify_grant(&key, &bad_mac, "ep", &"aa".repeat(32)));
+    bad_mac
+        .mac
+        .replace_range(0..2, if g.mac.starts_with("00") { "ff" } else { "00" });
+    assert!(!grants::verify_grant(
+        &key,
+        &bad_mac,
+        "ep",
+        &"aa".repeat(32)
+    ));
 }
 
 // ============================================================================
@@ -1166,7 +1269,10 @@ async fn create_approve_reveal_dry_run_replay_and_set_enabled() {
 
     // Persist an event and test dry_run + replay.
     let body = br#"{"action":"opened"}"#;
-    let sig = format!("sha256={}", hex::encode(hmac_sha256_bytes(gh_val.as_bytes(), body)));
+    let sig = format!(
+        "sha256={}",
+        hex::encode(hmac_sha256_bytes(gh_val.as_bytes(), body))
+    );
     let req = Request::builder()
         .method(Method::POST)
         .header("x-hub-signature-256", sig)
@@ -1186,8 +1292,14 @@ async fn create_approve_reveal_dry_run_replay_and_set_enabled() {
     let _ = env.service.dry_run(&ev_id, None).await.unwrap();
     let _ = env.service.replay(&ev_id, "ci-watch".into()).await.unwrap();
     let calls = env.host.dispatched.lock();
-    assert!(calls.iter().any(|(ev, dry, only)| ev.event_id == ev_id && *dry && only.is_none()));
-    assert!(calls.iter().any(|(ev, dry, only)| ev.event_id == ev_id && !*dry && only.as_deref() == Some("ci-watch")));
+    assert!(
+        calls
+            .iter()
+            .any(|(ev, dry, only)| ev.event_id == ev_id && *dry && only.is_none())
+    );
+    assert!(calls.iter().any(|(ev, dry, only)| ev.event_id == ev_id
+        && !*dry
+        && only.as_deref() == Some("ci-watch")));
 }
 
 #[tokio::test]
@@ -1195,19 +1307,31 @@ async fn human_press_rpc_guards() {
     // Direct HumanPress checks
     let mut internal_ext = Extensions::new();
     internal_ext.insert(rpc_core::RpcPeer::internal());
-    assert_eq!(HumanPress::from_rpc(&internal_ext).unwrap_err(), WebhooksError::NotAPress);
-    assert_eq!(HumanPress::from_rpc(&Extensions::new()).unwrap_err(), WebhooksError::NotAPress);
+    assert_eq!(
+        HumanPress::from_rpc(&internal_ext).unwrap_err(),
+        WebhooksError::NotAPress
+    );
+    assert_eq!(
+        HumanPress::from_rpc(&Extensions::new()).unwrap_err(),
+        WebhooksError::NotAPress
+    );
 
     let (guest_peer, _g1) = rpc_core::RpcPeer::open_guest([1; 32], [2; 32]);
     let mut guest_ext = Extensions::new();
     guest_ext.insert(guest_peer);
-    assert_eq!(HumanPress::from_rpc(&guest_ext).unwrap_err(), WebhooksError::NotAPress);
+    assert_eq!(
+        HumanPress::from_rpc(&guest_ext).unwrap_err(),
+        WebhooksError::NotAPress
+    );
 
     let (closed_peer, guard) = rpc_core::RpcPeer::open();
     drop(guard);
     let mut closed_ext = Extensions::new();
     closed_ext.insert(closed_peer);
-    assert_eq!(HumanPress::from_rpc(&closed_ext).unwrap_err(), WebhooksError::NotAPress);
+    assert_eq!(
+        HumanPress::from_rpc(&closed_ext).unwrap_err(),
+        WebhooksError::NotAPress
+    );
 
     let (ok_peer, _g2) = rpc_core::RpcPeer::open();
     let mut ok_ext = Extensions::new();
@@ -1245,11 +1369,26 @@ fn watch_endpoint_of_filters_non_yaml_and_hidden() {
         watch::endpoint_of(root, std::path::Path::new("/d/events/github.yaml")).as_deref(),
         Some("github")
     );
-    assert_eq!(watch::endpoint_of(root, std::path::Path::new("/d/events/.github.1.tmp")), None);
-    assert_eq!(watch::endpoint_of(root, std::path::Path::new("/d/events/.hidden.yaml")), None);
-    assert_eq!(watch::endpoint_of(root, std::path::Path::new("/d/events/readme.md")), None);
-    assert_eq!(watch::endpoint_of(root, std::path::Path::new("/d/events/sub/a.yaml")), None);
-    assert_eq!(watch::endpoint_of(root, std::path::Path::new("/other/github.yaml")), None);
+    assert_eq!(
+        watch::endpoint_of(root, std::path::Path::new("/d/events/.github.1.tmp")),
+        None
+    );
+    assert_eq!(
+        watch::endpoint_of(root, std::path::Path::new("/d/events/.hidden.yaml")),
+        None
+    );
+    assert_eq!(
+        watch::endpoint_of(root, std::path::Path::new("/d/events/readme.md")),
+        None
+    );
+    assert_eq!(
+        watch::endpoint_of(root, std::path::Path::new("/d/events/sub/a.yaml")),
+        None
+    );
+    assert_eq!(
+        watch::endpoint_of(root, std::path::Path::new("/other/github.yaml")),
+        None
+    );
 }
 
 #[tokio::test]
@@ -1411,17 +1550,40 @@ async fn agent_tools_and_rpc_descriptors() {
         "events_receiver_enable",
         "events_receiver_disable",
     ] {
-        assert!(names.contains(&expected), "missing RPC method {expected} in {names:?}");
+        assert!(
+            names.contains(&expected),
+            "missing RPC method {expected} in {names:?}"
+        );
     }
 }
 
 #[test]
 fn within_grace_zero_never_accepts() {
-    assert!(!crate::verify::within_grace(Some(1000), 1000, Duration::ZERO));
-    assert!(crate::verify::within_grace(Some(1000), 1000, Duration::from_secs(1)));
-    assert!(crate::verify::within_grace(Some(1000), 2000, Duration::from_secs(1)));
-    assert!(!crate::verify::within_grace(Some(1000), 2001, Duration::from_secs(1)));
-    assert!(!crate::verify::within_grace(None, 1000, Duration::from_secs(60)));
+    assert!(!crate::verify::within_grace(
+        Some(1000),
+        1000,
+        Duration::ZERO
+    ));
+    assert!(crate::verify::within_grace(
+        Some(1000),
+        1000,
+        Duration::from_secs(1)
+    ));
+    assert!(crate::verify::within_grace(
+        Some(1000),
+        2000,
+        Duration::from_secs(1)
+    ));
+    assert!(!crate::verify::within_grace(
+        Some(1000),
+        2001,
+        Duration::from_secs(1)
+    ));
+    assert!(!crate::verify::within_grace(
+        None,
+        1000,
+        Duration::from_secs(60)
+    ));
 }
 
 // ============================================================================
@@ -1656,7 +1818,11 @@ async fn b1_unattached_vault_with_stored_grant_returns_503_no_card_then_normal_o
     // Stored grant + unattached vault -> 503 (never 404).
     let (s_unattached, _) = read_json(
         handler2
-            .handle_request(make_req("d-before-attach"), "/SeAlEdGrAnT12345", visitor_v4(1, 2, 3, 4))
+            .handle_request(
+                make_req("d-before-attach"),
+                "/SeAlEdGrAnT12345",
+                visitor_v4(1, 2, 3, 4),
+            )
             .await,
     )
     .await;
@@ -1665,7 +1831,11 @@ async fn b1_unattached_vault_with_stored_grant_returns_503_no_card_then_normal_o
     // Unapproved endpoint without grant -> 404.
     let (s_pending, _) = read_json(
         handler2
-            .handle_request(make_req("d-pending"), "/PeNdInGeP1234567", visitor_v4(1, 2, 3, 4))
+            .handle_request(
+                make_req("d-pending"),
+                "/PeNdInGeP1234567",
+                visitor_v4(1, 2, 3, 4),
+            )
             .await,
     )
     .await;
@@ -1688,7 +1858,11 @@ async fn b1_unattached_vault_with_stored_grant_returns_503_no_card_then_normal_o
 
     let (s_after, _) = read_json(
         handler2
-            .handle_request(make_req("d-after-attach"), "/SeAlEdGrAnT12345", visitor_v4(1, 2, 3, 4))
+            .handle_request(
+                make_req("d-after-attach"),
+                "/SeAlEdGrAnT12345",
+                visitor_v4(1, 2, 3, 4),
+            )
             .await,
     )
     .await;
@@ -1885,12 +2059,18 @@ async fn m4_401_flood_performs_zero_db_writes() {
         .await
         .unwrap();
     assert_eq!(counter_rows, 0, "no counters DB rows written on 401 flood");
-    assert_eq!(meta_rows, 0, "no endpoint_meta DB rows written on 401 flood");
+    assert_eq!(
+        meta_rows, 0,
+        "no endpoint_meta DB rows written on 401 flood"
+    );
 
     // In-memory rejection counters are still visible through list_endpoints().
     let list = env.service.list_endpoints().await.unwrap();
     let view = list.iter().find(|e| e.name == "flood401").unwrap();
-    assert_eq!(view.counters.rejected.get("unauthorized").copied(), Some(25));
+    assert_eq!(
+        view.counters.rejected.get("unauthorized").copied(),
+        Some(25)
+    );
 }
 
 #[test]
@@ -1913,13 +2093,21 @@ fn m4_and_minor10_stripe_and_standard_v1_capped_at_16_and_abs_diff_safe() {
 
     let mut parts_100 = vec![format!("t={now_secs}")];
     for _ in 0..99 {
-        parts_100.push("v1=0000000000000000000000000000000000000000000000000000000000000000".into());
+        parts_100
+            .push("v1=0000000000000000000000000000000000000000000000000000000000000000".into());
     }
     parts_100.push(format!("v1={valid_stripe_v1}"));
     let mut h_stripe_100 = http::HeaderMap::new();
     h_stripe_100.insert("stripe-signature", parts_100.join(",").parse().unwrap());
     assert_eq!(
-        verify_with_secrets(&ep_stripe, &h_stripe_100, stripe_body, stripe_secret, None, now_ms),
+        verify_with_secrets(
+            &ep_stripe,
+            &h_stripe_100,
+            stripe_body,
+            stripe_secret,
+            None,
+            now_ms
+        ),
         Err(VerifyError::InvalidSignature),
         "100th v1 entry must be ignored due to 16-entry cap"
     );
@@ -1932,8 +2120,15 @@ fn m4_and_minor10_stripe_and_standard_v1_capped_at_16_and_abs_diff_safe() {
     let mut h_stripe_16 = http::HeaderMap::new();
     h_stripe_16.insert("stripe-signature", parts_16.join(",").parse().unwrap());
     assert!(
-        verify_with_secrets(&ep_stripe, &h_stripe_16, stripe_body, stripe_secret, None, now_ms)
-            .is_ok(),
+        verify_with_secrets(
+            &ep_stripe,
+            &h_stripe_16,
+            stripe_body,
+            stripe_secret,
+            None,
+            now_ms
+        )
+        .is_ok(),
         "16th v1 entry must still be accepted"
     );
 
@@ -1941,10 +2136,19 @@ fn m4_and_minor10_stripe_and_standard_v1_capped_at_16_and_abs_diff_safe() {
     let mut h_extreme = http::HeaderMap::new();
     h_extreme.insert(
         "stripe-signature",
-        format!("t={},v1={valid_stripe_v1}", i64::MIN).parse().unwrap(),
+        format!("t={},v1={valid_stripe_v1}", i64::MIN)
+            .parse()
+            .unwrap(),
     );
     assert_eq!(
-        verify_with_secrets(&ep_stripe, &h_extreme, stripe_body, stripe_secret, None, now_ms),
+        verify_with_secrets(
+            &ep_stripe,
+            &h_extreme,
+            stripe_body,
+            stripe_secret,
+            None,
+            now_ms
+        ),
         Err(VerifyError::StaleTimestamp)
     );
 
@@ -1957,9 +2161,13 @@ fn m4_and_minor10_stripe_and_standard_v1_capped_at_16_and_abs_diff_safe() {
     let valid_std_v1 = B64.encode(hmac_sha256_bytes(&key_bytes, &std_payload));
     let ep_std = parse_bytes(
         "std-cap",
-        render_yaml(&base_file("StAnDaRdCaP12345", Scheme::Standard, "events.stdc"))
-            .unwrap()
-            .as_bytes(),
+        render_yaml(&base_file(
+            "StAnDaRdCaP12345",
+            Scheme::Standard,
+            "events.stdc",
+        ))
+        .unwrap()
+        .as_bytes(),
     )
     .unwrap();
 
@@ -2006,7 +2214,9 @@ hmac: { header: "  X-Trimmed-Sig  ", algo: sha256, encoding: hex, prefix: "" }
     let sig = hex::encode(hmac_sha256_bytes(b"trim-sec", body));
     let mut headers = http::HeaderMap::new();
     headers.insert("x-trimmed-sig", sig.parse().unwrap());
-    assert!(verify_with_secrets(&parsed, &headers, body, "trim-sec", None, 1_700_000_000_000).is_ok());
+    assert!(
+        verify_with_secrets(&parsed, &headers, body, "trim-sec", None, 1_700_000_000_000).is_ok()
+    );
 
     // Write file to disk (Pending) -> Minor 6: card detail shows secret name & allow_ips, and
     // reveal_secret refuses unapproved endpoints.
@@ -2021,7 +2231,10 @@ hmac: { header: "  X-Trimmed-Sig  ", algo: sha256, encoding: hex, prefix: "" }
     let card = cards.iter().find(|c| c.name == "trim-hmac").unwrap();
     let item = crate::attention::card_item(card);
     let detail = item.detail.as_deref().unwrap();
-    assert!(detail.contains("events.trim-hmac"), "missing secret name: {detail}");
+    assert!(
+        detail.contains("events.trim-hmac"),
+        "missing secret name: {detail}"
+    );
     assert!(detail.contains("10.0.0.0/8"), "missing allow_ips: {detail}");
 
     let err_pending = env
@@ -2059,12 +2272,18 @@ hmac: { header: "  X-Trimmed-Sig  ", algo: sha256, encoding: hex, prefix: "" }
     )
     .await;
     assert_eq!(s, StatusCode::ACCEPTED);
-    assert!(env.service.limiter_names().contains(&"trim-hmac".to_owned()));
+    assert!(
+        env.service
+            .limiter_names()
+            .contains(&"trim-hmac".to_owned())
+    );
 
     std::fs::remove_file(env.service.events_dir().join("trim-hmac.yaml")).unwrap();
     env.service.reload_all().await.unwrap();
     assert!(
-        !env.service.limiter_names().contains(&"trim-hmac".to_owned()),
+        !env.service
+            .limiter_names()
+            .contains(&"trim-hmac".to_owned()),
         "reload_all must prune limiters for removed endpoints"
     );
 }

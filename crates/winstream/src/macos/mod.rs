@@ -17,16 +17,13 @@ use async_trait::async_trait;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGAssociateMouseAndMouseCursorPosition, CGDirectDisplayID, CGDisplayBounds,
-    CGDisplayCopyDisplayMode, CGDisplayMode, CGError, CGEvent, CGEventSource,
-    CGEventSourceStateID, CGGetActiveDisplayList, CGMainDisplayID,
-    CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess, CGWarpMouseCursorPosition,
-    CGWindowID,
+    CGDisplayCopyDisplayMode, CGDisplayMode, CGError, CGEvent, CGEventSource, CGEventSourceStateID,
+    CGGetActiveDisplayList, CGMainDisplayID, CGPreflightScreenCaptureAccess,
+    CGRequestScreenCaptureAccess, CGWarpMouseCursorPosition, CGWindowID,
 };
 use tokio::sync::mpsc;
 
-use crate::frame::{
-    CodecKind, Frame, GeometryPayload, PointerTarget, REASON_DRIVER_EXITED,
-};
+use crate::frame::{CodecKind, Frame, GeometryPayload, PointerTarget, REASON_DRIVER_EXITED};
 use crate::host::{
     CapturePermissionState, ControlMode, ControlModeReply, DisplayDescriptor, DriverHostKind, Host,
     HostConfig, HostError, HostPlatform, OpenedStream, QualityUpdate, StreamConfig, StreamMeta,
@@ -191,10 +188,7 @@ pub fn bounds_on_virtual_display(bounds: WindowBounds, vdisp: WindowBounds) -> b
     }
     let cx = bounds.x + bounds.width * 0.5;
     let cy = bounds.y + bounds.height * 0.5;
-    cx >= vdisp.x
-        && cx < vdisp.x + vdisp.width
-        && cy >= vdisp.y
-        && cy < vdisp.y + vdisp.height
+    cx >= vdisp.x && cx < vdisp.x + vdisp.width && cy >= vdisp.y && cy < vdisp.y + vdisp.height
 }
 
 /// Outcome of refreshing bounds and checking virtual-display containment before posting HID input.
@@ -1391,9 +1385,12 @@ impl Host for MacOsHost {
                 };
                 if last_sub {
                     let removed = guard.windows.remove(&wid);
-                    let pid_still_active = removed
-                        .as_ref()
-                        .is_some_and(|r| guard.windows.values().any(|w| w.session.pid == r.session.pid));
+                    let pid_still_active = removed.as_ref().is_some_and(|r| {
+                        guard
+                            .windows
+                            .values()
+                            .any(|w| w.session.pid == r.session.pid)
+                    });
                     let any_on_vdisp = guard.windows.values().any(|w| !w.session.degraded_inplace);
                     removed.map(|w| (w, pid_still_active, any_on_vdisp))
                 } else {
@@ -1934,7 +1931,9 @@ impl Host for MacOsHost {
                 let guard = state.lock().unwrap_or_else(|e| e.into_inner());
                 let (did, _) = Self::resolve_display_id_locked(&guard, &key)?;
                 let active = guard.displays.get(&did).ok_or_else(|| {
-                    HostError::WindowNotFound(format!("no active macOS display stream for display-{key}"))
+                    HostError::WindowNotFound(format!(
+                        "no active macOS display stream for display-{key}"
+                    ))
                 })?;
                 Ok(ControlModeReply {
                     mode: active.session.capabilities.clamp_control_mode(mode),
@@ -2214,16 +2213,17 @@ fn restore_orphaned_with(
 
 /// Restore a single window from its persisted [`SavedWindowFrame`] after verifying
 /// the surviving `CGWindowID` still belongs to the recorded `pid`.
-fn restore_single_window(
-    saved: &SavedWindowFrame,
-    apply_minimized: bool,
-) -> Result<(), HostError> {
+fn restore_single_window(saved: &SavedWindowFrame, apply_minimized: bool) -> Result<(), HostError> {
     let wid = saved.native_wid as u32;
     if wid == 0 || saved.pid == 0 {
         return Ok(());
     }
     let Some(current) = ax_resize::lookup_cg_window(wid) else {
-        tracing::debug!(wid, pid = saved.pid, "window already gone; skipping restore");
+        tracing::debug!(
+            wid,
+            pid = saved.pid,
+            "window already gone; skipping restore"
+        );
         return Ok(());
     };
     if current.pid != saved.pid {
@@ -2709,7 +2709,10 @@ mod tests {
         assert_eq!(session.bounds, restored_bounds);
         assert_eq!(session.control_mode, ControlMode::Pid);
         let eject_frame = rx.try_recv().expect("eject must emit Geometry frame");
-        assert_eq!(eject_frame.header.frame_type, crate::frame::FrameType::Geometry);
+        assert_eq!(
+            eject_frame.header.frame_type,
+            crate::frame::FrameType::Geometry
+        );
         let eject_geom: GeometryPayload = serde_json::from_slice(&eject_frame.payload).unwrap();
         assert_eq!(eject_geom.control_mode, ControlMode::Pid);
 

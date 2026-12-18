@@ -581,7 +581,11 @@ impl Flavor {
     /// The flavour this binary was built as.
     #[must_use]
     pub const fn current() -> Self {
-        if cfg!(feature = "lite") { Self::Lite } else { Self::Full }
+        if cfg!(feature = "lite") {
+            Self::Lite
+        } else {
+            Self::Full
+        }
     }
 }
 

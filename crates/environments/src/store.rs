@@ -732,10 +732,7 @@ impl EnvStore {
             Ok(rd) => rd,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => {
-                return Err(StoreError::Io(format!(
-                    "read_dir {}: {e}",
-                    dir.display()
-                )));
+                return Err(StoreError::Io(format!("read_dir {}: {e}", dir.display())));
             }
         };
         let mut out = Vec::new();
@@ -764,7 +761,11 @@ impl EnvStore {
             }
             out.push(req);
         }
-        out.sort_by(|a, b| b.created_ms.cmp(&a.created_ms).then_with(|| a.id.cmp(&b.id)));
+        out.sort_by(|a, b| {
+            b.created_ms
+                .cmp(&a.created_ms)
+                .then_with(|| a.id.cmp(&b.id))
+        });
         Ok(out)
     }
 
@@ -863,9 +864,7 @@ impl EnvStore {
                 )));
             }
             let current_anc = self.get(&cursor).map_err(|_| {
-                StoreError::Invalid(format!(
-                    "parent environment `{cursor}` does not exist"
-                ))
+                StoreError::Invalid(format!("parent environment `{cursor}` does not exist"))
             })?;
             if current_anc.status == EnvStatus::Archived {
                 return Err(StoreError::Invalid(format!(
@@ -1015,8 +1014,7 @@ fn serialize_env_yaml(env: &Environment) -> Result<String, StoreError> {
         map.remove(serde_yaml::Value::String("guard".to_owned()));
         map.remove(serde_yaml::Value::String("hidden_paths".to_owned()));
     }
-    serde_yaml::to_string(&val)
-        .map_err(|e| StoreError::Io(format!("serialize {}: {e}", env.name)))
+    serde_yaml::to_string(&val).map_err(|e| StoreError::Io(format!("serialize {}: {e}", env.name)))
 }
 
 /// Validate §20.1 narrow-only constraints of `child` against a concrete (non-`machine`) `parent`.
@@ -1244,11 +1242,11 @@ pub fn validate_child_narrows_parent(
 }
 
 fn looks_like_credential_path(glob: &str) -> bool {
-    let norm = access_rules::normalize_path_with_home(glob, None).unwrap_or_else(|_| glob.to_owned());
+    let norm =
+        access_rules::normalize_path_with_home(glob, None).unwrap_or_else(|_| glob.to_owned());
     let sample = sample_path_for_glob(&norm);
     for cred in access_rules::credential_paths() {
-        let cred_norm =
-            access_rules::normalize_path_with_home(&cred, None).unwrap_or(cred);
+        let cred_norm = access_rules::normalize_path_with_home(&cred, None).unwrap_or(cred);
         let cred_grant = [access_rules::PathGrant {
             glob: cred_norm.clone(),
             write: true,
@@ -1355,8 +1353,13 @@ fn host_rule_covered_by_parent(
         None => vec![Some(443), Some(8443)],
     };
     ports_to_check.iter().all(|&p| {
-        access_rules::check_host_fenced(parent_fence.to_access_rules(), parent_rules, &sample_host, p)
-            .allow
+        access_rules::check_host_fenced(
+            parent_fence.to_access_rules(),
+            parent_rules,
+            &sample_host,
+            p,
+        )
+        .allow
     })
 }
 
@@ -1412,7 +1415,10 @@ mod tests {
 
         let approved = store.approve("acme-staging").unwrap();
         assert_eq!(approved.status, EnvStatus::Approved);
-        assert_eq!(store.get("acme-staging").unwrap().status, EnvStatus::Approved);
+        assert_eq!(
+            store.get("acme-staging").unwrap().status,
+            EnvStatus::Approved
+        );
 
         // Re-editing via put downgrades back to draft (§5)
         let (reedited, _) = store.put(approved).unwrap();
@@ -1596,7 +1602,12 @@ mod tests {
         let approved_v1 = store.approve("pinned-env").unwrap();
         assert_eq!(approved_v1.revision, 1);
         assert_eq!(approved_v1.approved_revision, Some(1));
-        assert!(store.approved_snapshot_path("pinned-env", 1).unwrap().exists());
+        assert!(
+            store
+                .approved_snapshot_path("pinned-env", 1)
+                .unwrap()
+                .exists()
+        );
 
         // Edit into draft v2: approved snapshot stays pinned to v1!
         let mut edited = approved_v1.clone();
@@ -1617,7 +1628,10 @@ mod tests {
         assert!(store.get_approved_snapshot("pinned-env").is_err());
         let unarch = store.unarchive("pinned-env").unwrap();
         assert_eq!(unarch.status, EnvStatus::Draft);
-        assert_eq!(store.get_approved_snapshot("pinned-env").unwrap().revision, 1);
+        assert_eq!(
+            store.get_approved_snapshot("pinned-env").unwrap().revision,
+            1
+        );
 
         // Once v2 is approved (approved_revision == Some(revision)), archive -> unarchive restores Approved.
         let approved_v2 = store.approve("pinned-env").unwrap();

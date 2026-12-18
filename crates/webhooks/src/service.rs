@@ -337,9 +337,9 @@ impl WebhookService {
         if let Some(k) = self.grants_key.read().await.clone() {
             return Ok(k);
         }
-        let vault = self
-            .vault()
-            .ok_or_else(|| WebhooksError::Unavailable("secrets vault is not attached".to_owned()))?;
+        let vault = self.vault().ok_or_else(|| {
+            WebhooksError::Unavailable("secrets vault is not attached".to_owned())
+        })?;
         if vault.is_sealed() {
             return Err(WebhooksError::Unavailable(
                 "secrets vault is sealed".to_owned(),
@@ -411,7 +411,10 @@ impl WebhookService {
                     let allow_ips: Vec<String> =
                         ep.allow_ips.iter().map(ToString::to_string).collect();
                     if let Some(other) = seen_ids.get(&ep.id) {
-                        let err = format!("duplicate endpoint id {:?} (already used by {other})", ep.id);
+                        let err = format!(
+                            "duplicate endpoint id {:?} (already used by {other})",
+                            ep.id
+                        );
                         cards.insert(
                             name.clone(),
                             ApprovalCard {
@@ -632,10 +635,7 @@ impl WebhookService {
         vault: &secrets::Vault,
         endpoint: &Endpoint,
     ) -> Option<u64> {
-        let vault_info = vault
-            .list()
-            .into_iter()
-            .find(|s| s.name == endpoint.secret);
+        let vault_info = vault.list().into_iter().find(|s| s.name == endpoint.secret);
         if let Some(info) = vault_info
             && let Ok(dt) = DateTime::parse_from_rfc3339(&info.updated)
             && let Ok(ms) = u64::try_from(dt.timestamp_millis())
@@ -657,11 +657,7 @@ impl WebhookService {
         endpoint: &Endpoint,
         now_ms: u64,
     ) {
-        let Some(info) = vault
-            .list()
-            .into_iter()
-            .find(|s| s.name == endpoint.secret)
-        else {
+        let Some(info) = vault.list().into_iter().find(|s| s.name == endpoint.secret) else {
             return;
         };
         let needs_update = {
@@ -847,7 +843,11 @@ impl WebhookService {
     /// and if `prev_bytes` held a valid MAC'd grant, re-signs the grant ONLY for that exact new
     /// hash (preserving `approved_at` and `approved_via`). An unapproved or concurrently modified
     /// file can NEVER receive a grant via this method.
-    pub async fn set_enabled(&self, name: &str, enabled: bool) -> Result<EndpointView, WebhooksError> {
+    pub async fn set_enabled(
+        &self,
+        name: &str,
+        enabled: bool,
+    ) -> Result<EndpointView, WebhooksError> {
         let _guard = self.mutation_lock.lock().await;
         if !valid_endpoint_name(name) {
             return Err(WebhooksError::Invalid(format!(
@@ -862,7 +862,8 @@ impl WebhookService {
                 WebhooksError::Internal(format!("read {}: {e}", path.display()))
             }
         })?;
-        self.set_enabled_from_bytes(name, enabled, &prev_bytes).await
+        self.set_enabled_from_bytes(name, enabled, &prev_bytes)
+            .await
     }
 
     /// Inner helper for [`Self::set_enabled`]: operates strictly on the caller-supplied
@@ -914,9 +915,7 @@ impl WebhookService {
         write_atomic(&self.events_dir, name, new_yaml)
             .map_err(|e| WebhooksError::Internal(format!("write {}: {e}", path.display())))?;
 
-        if was_approved
-            && let (Some(k), Some(prev_g)) = (key.as_deref(), existing_grant.as_ref())
-        {
+        if was_approved && let (Some(k), Some(prev_g)) = (key.as_deref(), existing_grant.as_ref()) {
             let updated_grant = grants::sign_grant(
                 k,
                 &ep.name,
@@ -965,9 +964,9 @@ impl WebhookService {
             })?;
             ep.secret.clone()
         };
-        let vault = self
-            .vault()
-            .ok_or_else(|| WebhooksError::Unavailable("secrets vault is not attached".to_owned()))?;
+        let vault = self.vault().ok_or_else(|| {
+            WebhooksError::Unavailable("secrets vault is not attached".to_owned())
+        })?;
         if vault.is_sealed() {
             return Err(WebhooksError::Unavailable(
                 "secrets vault is sealed".to_owned(),
@@ -1009,7 +1008,11 @@ impl WebhookService {
     }
 
     /// Replay a persisted event against a single named routine.
-    pub async fn replay(&self, event_id: &str, routine: String) -> Result<Vec<Match>, WebhooksError> {
+    pub async fn replay(
+        &self,
+        event_id: &str,
+        routine: String,
+    ) -> Result<Vec<Match>, WebhooksError> {
         if routine.trim().is_empty() {
             return Err(WebhooksError::Invalid(
                 "routine name cannot be empty".to_owned(),
@@ -1138,7 +1141,13 @@ fn entry_to_view(
             ep.enabled,
             ep.note.clone(),
         ),
-        None => (String::new(), String::new(), String::new(), false, String::new()),
+        None => (
+            String::new(),
+            String::new(),
+            String::new(),
+            false,
+            String::new(),
+        ),
     };
     let url = format_endpoint_url(receiver, &id);
     EndpointView {

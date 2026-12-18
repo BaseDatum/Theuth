@@ -27,7 +27,13 @@ const EMPTY_ZIP: [u8; 22] = [
 ];
 
 /// One authenticated connection to the shared server state.
-fn conn(methods: &jsonrpsee::Methods) -> (jsonrpsee::Methods, rpc_core::RpcPeer, rpc_core::RpcPeerGuard) {
+fn conn(
+    methods: &jsonrpsee::Methods,
+) -> (
+    jsonrpsee::Methods,
+    rpc_core::RpcPeer,
+    rpc_core::RpcPeerGuard,
+) {
     let (peer, guard) = rpc_core::RpcPeer::open();
     let mut methods = methods.clone();
     methods.extensions_mut().insert(peer.clone());
@@ -272,5 +278,7 @@ fn rpc_module(server: rpc_core::Server) -> jsonrpsee::RpcModule<rpc_core::Server
         search_providers::rpc_module(server.clone()),
         app::rpc_module(server.clone()),
         rpc::rpc_module(server),
-    ]).expect("test RPC descriptors").module
+    ])
+    .expect("test RPC descriptors")
+    .module
 }

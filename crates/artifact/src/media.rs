@@ -121,10 +121,16 @@ pub struct MediaMeta {
 pub fn no_inline_playback(ext: &str) -> Option<&'static str> {
     match ext {
         "mkv" => Some("Matroska is not played inline by the app's web view; metadata only."),
-        "avi" => Some("AVI is not played inline by the app's web view; metadata only, no poster frame."),
-        "wmv" | "asf" | "wma" => Some("Windows Media (ASF) is not played inline by the app's web view; metadata only."),
+        "avi" => {
+            Some("AVI is not played inline by the app's web view; metadata only, no poster frame.")
+        }
+        "wmv" | "asf" | "wma" => {
+            Some("Windows Media (ASF) is not played inline by the app's web view; metadata only.")
+        }
         // Same verdict as file_inspect's `inline_playback` for the Ogg container (formats-media).
-        "ogg" | "oga" | "opus" => Some("Ogg (Opus/Vorbis) is not reliably played inline by the app's web view; metadata only."),
+        "ogg" | "oga" | "opus" => Some(
+            "Ogg (Opus/Vorbis) is not reliably played inline by the app's web view; metadata only.",
+        ),
         _ => None,
     }
 }
@@ -231,7 +237,10 @@ pub fn probe_avi_asf_file(path: &Path) -> ProbeResult {
 /// [`probe_avi_asf_file`] over bytes already read.
 pub fn probe_avi_asf(head: &[u8]) -> ProbeResult {
     let u16le = |o: usize| head.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
-    let u32le = |o: usize| head.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let u32le = |o: usize| {
+        head.get(o..o + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
     let u64le = |o: usize| {
         head.get(o..o + 8)
             .map(|b| u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
@@ -263,19 +272,24 @@ pub fn probe_avi_asf(head: &[u8]) -> ProbeResult {
         return out;
     }
     const ASF_HEADER: [u8; 16] = [
-        0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C,
+        0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE,
+        0x6C,
     ];
     const FILE_PROPS: [u8; 16] = [
-        0xA1, 0xDC, 0xAB, 0x8C, 0x47, 0xA9, 0xCF, 0x11, 0x8E, 0xE4, 0x00, 0xC0, 0x0C, 0x20, 0x53, 0x65,
+        0xA1, 0xDC, 0xAB, 0x8C, 0x47, 0xA9, 0xCF, 0x11, 0x8E, 0xE4, 0x00, 0xC0, 0x0C, 0x20, 0x53,
+        0x65,
     ];
     const STREAM_PROPS: [u8; 16] = [
-        0x91, 0x07, 0xDC, 0xB7, 0xB7, 0xA9, 0xCF, 0x11, 0x8E, 0xE6, 0x00, 0xC0, 0x0C, 0x20, 0x53, 0x65,
+        0x91, 0x07, 0xDC, 0xB7, 0xB7, 0xA9, 0xCF, 0x11, 0x8E, 0xE6, 0x00, 0xC0, 0x0C, 0x20, 0x53,
+        0x65,
     ];
     const AUDIO: [u8; 16] = [
-        0x40, 0x9E, 0x69, 0xF8, 0x4D, 0x5B, 0xCF, 0x11, 0xA8, 0xFD, 0x00, 0x80, 0x5F, 0x5C, 0x44, 0x2B,
+        0x40, 0x9E, 0x69, 0xF8, 0x4D, 0x5B, 0xCF, 0x11, 0xA8, 0xFD, 0x00, 0x80, 0x5F, 0x5C, 0x44,
+        0x2B,
     ];
     const VIDEO: [u8; 16] = [
-        0xC0, 0xEF, 0x19, 0xBC, 0x4D, 0x5B, 0xCF, 0x11, 0xA8, 0xFD, 0x00, 0x80, 0x5F, 0x5C, 0x44, 0x2B,
+        0xC0, 0xEF, 0x19, 0xBC, 0x4D, 0x5B, 0xCF, 0x11, 0xA8, 0xFD, 0x00, 0x80, 0x5F, 0x5C, 0x44,
+        0x2B,
     ];
     if head.len() < 30 || head[0..16] != ASF_HEADER {
         return out;
@@ -398,8 +412,10 @@ pub fn probe_image_dims(bytes: &[u8]) -> Option<(u32, u32)> {
 fn probe_webp_dims(bytes: &[u8]) -> Option<(u32, u32)> {
     let chunk = &bytes[12..16];
     if chunk == b"VP8X" && bytes.len() >= 30 {
-        let w = 1 + (u32::from(bytes[24]) | (u32::from(bytes[25]) << 8) | (u32::from(bytes[26]) << 16));
-        let h = 1 + (u32::from(bytes[27]) | (u32::from(bytes[28]) << 8) | (u32::from(bytes[29]) << 16));
+        let w =
+            1 + (u32::from(bytes[24]) | (u32::from(bytes[25]) << 8) | (u32::from(bytes[26]) << 16));
+        let h =
+            1 + (u32::from(bytes[27]) | (u32::from(bytes[28]) << 8) | (u32::from(bytes[29]) << 16));
         return Some((w, h));
     }
     if chunk == b"VP8L" && bytes.len() >= 25 && bytes[20] == 0x2F {
@@ -499,11 +515,7 @@ pub fn probe_audio_file(path: &Path, ext: &str, compute_peaks: bool) -> ProbeRes
     probe_audio_source(Box::new(file), ext, compute_peaks)
 }
 
-fn probe_audio_source(
-    source: Box<dyn MediaSource>,
-    ext: &str,
-    compute_peaks: bool,
-) -> ProbeResult {
+fn probe_audio_source(source: Box<dyn MediaSource>, ext: &str, compute_peaks: bool) -> ProbeResult {
     let mut out = ProbeResult::default();
     let mss = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
@@ -688,8 +700,8 @@ fn probe_flac_header(bytes: &[u8]) -> Option<(u32, u16, Option<u64>)> {
     if sample_rate == 0 {
         return None;
     }
-    let duration_ms = (total_samples > 0)
-        .then(|| (total_samples.saturating_mul(1_000)) / u64::from(sample_rate));
+    let duration_ms =
+        (total_samples > 0).then(|| (total_samples.saturating_mul(1_000)) / u64::from(sample_rate));
     Some((sample_rate, channels, duration_ms))
 }
 
@@ -869,13 +881,12 @@ fn read_ebml_header_stream<R: Read + Seek>(
 /// Probe video container headers (MP4/MOV/M4V or WebM) for width, height, duration, fps,
 /// and audio track metadata.
 pub fn probe_video(bytes: &[u8], ext: &str) -> ProbeResult {
-    let mut out = if ext.eq_ignore_ascii_case("webm")
-        || bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
-    {
-        probe_webm(bytes)
-    } else {
-        probe_isobmff(bytes)
-    };
+    let mut out =
+        if ext.eq_ignore_ascii_case("webm") || bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+            probe_webm(bytes)
+        } else {
+            probe_isobmff(bytes)
+        };
 
     // Fill missing audio sample_rate/channels (and optional peaks for small clips) via symphonia.
     if out.sample_rate.is_none() || out.channels.is_none() {
@@ -1179,8 +1190,10 @@ fn parse_stts_fps(stts: &[u8], timescale: u32) -> Option<f64> {
     let mut total_delta: u64 = 0;
     let mut pos = 8usize;
     for _ in 0..entry_count.min((stts.len().saturating_sub(8)) / 8) {
-        let count = u32::from_be_bytes([stts[pos], stts[pos + 1], stts[pos + 2], stts[pos + 3]]) as u64;
-        let delta = u32::from_be_bytes([stts[pos + 4], stts[pos + 5], stts[pos + 6], stts[pos + 7]]) as u64;
+        let count =
+            u32::from_be_bytes([stts[pos], stts[pos + 1], stts[pos + 2], stts[pos + 3]]) as u64;
+        let delta =
+            u32::from_be_bytes([stts[pos + 4], stts[pos + 5], stts[pos + 6], stts[pos + 7]]) as u64;
         total_samples = total_samples.saturating_add(count);
         total_delta = total_delta.saturating_add(count.saturating_mul(delta));
         pos += 8;
@@ -1526,7 +1539,11 @@ pub fn discover_captions(origin: &Path) -> Vec<DiscoveredCaption> {
             ext,
         });
     }
-    out.sort_by(|a, b| a.lang.cmp(&b.lang).then_with(|| a.source_path.cmp(&b.source_path)));
+    out.sort_by(|a, b| {
+        a.lang
+            .cmp(&b.lang)
+            .then_with(|| a.source_path.cmp(&b.source_path))
+    });
     out
 }
 
@@ -1861,18 +1878,26 @@ mod tests {
 
     /// ffmpeg-written AVI/WMV/WMA shared with `formats-media`'s fixtures (generated from synthetic sources).
     fn media_fixture(name: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../formats-media/tests/fixtures").join(name)
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../formats-media/tests/fixtures")
+            .join(name)
     }
 
     #[test]
     fn avi_and_asf_headers_give_card_metadata() {
         let avi = probe_media_file(crate::Kind::Video, &media_fixture("clip.avi"), "avi");
-        assert_eq!((avi.width, avi.height, avi.fps), (Some(64), Some(48), Some(10.0)));
+        assert_eq!(
+            (avi.width, avi.height, avi.fps),
+            (Some(64), Some(48), Some(10.0))
+        );
         assert_eq!(avi.duration_ms, Some(1_000));
         assert_eq!((avi.sample_rate, avi.channels), (Some(8_000), Some(1)));
         let wmv = probe_media_file(crate::Kind::Video, &media_fixture("clip.wmv"), "wmv");
         assert_eq!((wmv.width, wmv.height), (Some(64), Some(48)));
-        assert!(wmv.duration_ms.is_some_and(|d| (900..=1_200).contains(&d)), "{wmv:?}");
+        assert!(
+            wmv.duration_ms.is_some_and(|d| (900..=1_200).contains(&d)),
+            "{wmv:?}"
+        );
         let wma = probe_media_file(crate::Kind::Audio, &media_fixture("tone.wma"), "wma");
         assert_eq!(wma.sample_rate, Some(8_000));
         assert!(wma.width.is_none());

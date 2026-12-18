@@ -58,7 +58,8 @@ fn chunks(data: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
             return None;
         }
         let id = u16::from_le_bytes([data[off], data[off + 1]]);
-        let len = u32::from_le_bytes([data[off + 2], data[off + 3], data[off + 4], data[off + 5]]) as usize;
+        let len = u32::from_le_bytes([data[off + 2], data[off + 3], data[off + 4], data[off + 5]])
+            as usize;
         if len < 6 || off.checked_add(len)? > data.len() {
             return None;
         }
@@ -91,7 +92,12 @@ fn read_color(body: &[u8]) -> Option<[f32; 4]> {
                 return Some([f32_at(b, 0)?, f32_at(b, 4)?, f32_at(b, 8)?, 1.0]);
             }
             COLOR_24 | COLOR_24_GAMMA if b.len() >= 3 => {
-                return Some([b[0] as f32 / 255.0, b[1] as f32 / 255.0, b[2] as f32 / 255.0, 1.0]);
+                return Some([
+                    b[0] as f32 / 255.0,
+                    b[1] as f32 / 255.0,
+                    b[2] as f32 / 255.0,
+                    1.0,
+                ]);
             }
             _ => {}
         }
@@ -108,7 +114,12 @@ struct Mesh {
 }
 
 fn read_trimesh(name: &str, body: &[u8]) -> Mesh {
-    let mut m = Mesh { name: name.to_string(), positions: Vec::new(), faces: Vec::new(), groups: Vec::new() };
+    let mut m = Mesh {
+        name: name.to_string(),
+        positions: Vec::new(),
+        faces: Vec::new(),
+        groups: Vec::new(),
+    };
     for (id, b) in chunks(body) {
         match id {
             VERTICES => {
@@ -116,7 +127,11 @@ fn read_trimesh(name: &str, body: &[u8]) -> Mesh {
                 m.positions = (0..n)
                     .map_while(|i| {
                         let o = 2 + i * 12;
-                        Some([f32_at(b, o)? as f64, f32_at(b, o + 4)? as f64, f32_at(b, o + 8)? as f64])
+                        Some([
+                            f32_at(b, o)? as f64,
+                            f32_at(b, o + 4)? as f64,
+                            f32_at(b, o + 8)? as f64,
+                        ])
                     })
                     .collect();
             }
@@ -126,7 +141,11 @@ fn read_trimesh(name: &str, body: &[u8]) -> Mesh {
                 m.faces = (0..n)
                     .map_while(|i| {
                         let o = 2 + i * 8;
-                        Some([u16_at(b, o)? as u32, u16_at(b, o + 2)? as u32, u16_at(b, o + 4)? as u32])
+                        Some([
+                            u16_at(b, o)? as u32,
+                            u16_at(b, o + 2)? as u32,
+                            u16_at(b, o + 4)? as u32,
+                        ])
                     })
                     .collect();
                 for (sid, sb) in chunks(&b[end..]) {
@@ -147,7 +166,9 @@ fn read_trimesh(name: &str, body: &[u8]) -> Mesh {
 pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtError> {
     let len = std::fs::metadata(path)?.len();
     if len > MAX_MESH_FILE {
-        return Err(FmtError::TooLarge(format!("{len} bytes; mesh files above {MAX_MESH_FILE} bytes are not loaded")));
+        return Err(FmtError::TooLarge(format!(
+            "{len} bytes; mesh files above {MAX_MESH_FILE} bytes are not loaded"
+        )));
     }
     let data = std::fs::read(path)?;
     let Some((MAIN, main)) = chunks(&data).next() else {
@@ -162,7 +183,11 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
     for (id, b) in chunks(main) {
         ctx.check_deadline()?;
         match id {
-            VERSION => version = b.get(..4).map(|v| u32::from_le_bytes(v.try_into().unwrap_or([0; 4]))),
+            VERSION => {
+                version = b
+                    .get(..4)
+                    .map(|v| u32::from_le_bytes(v.try_into().unwrap_or([0; 4])))
+            }
             EDIT => {
                 for (eid, eb) in chunks(b) {
                     ctx.check_deadline()?;
@@ -201,7 +226,9 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
                         && let Some((_, hb)) = chunks(kb).find(|(i, _)| *i == NODE_HDR)
                     {
                         let (name, rest) = cstr(hb);
-                        let parent = u16_at(rest, 4).map(|p| if p == 0xFFFF { -1 } else { p as i64 }).unwrap_or(-1);
+                        let parent = u16_at(rest, 4)
+                            .map(|p| if p == 0xFFFF { -1 } else { p as i64 })
+                            .unwrap_or(-1);
                         nodes.push(json!({"name": name, "parent": parent}));
                     }
                 }
@@ -209,27 +236,41 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
             _ => {}
         }
     }
-    let mat_color: HashMap<&str, Option<[f32; 4]>> = materials.iter().map(|(n, c)| (n.as_str(), *c)).collect();
+    let mat_color: HashMap<&str, Option<[f32; 4]>> =
+        materials.iter().map(|(n, c)| (n.as_str(), *c)).collect();
     let mut parts = Vec::new();
     for m in &meshes {
         let nv = m.positions.len() as u32;
-        let tris: Vec<[u32; 3]> =
-            m.faces.iter().copied().filter(|t| t.iter().all(|&i| i < nv) && t[0] != t[1] && t[1] != t[2] && t[0] != t[2]).collect();
+        let tris: Vec<[u32; 3]> = m
+            .faces
+            .iter()
+            .copied()
+            .filter(|t| t.iter().all(|&i| i < nv) && t[0] != t[1] && t[1] != t[2] && t[0] != t[2])
+            .collect();
         // The material covering the most faces names the part's colour.
-        let main_mat = m.groups.iter().max_by_key(|(_, f)| f.len()).map(|(n, _)| n.clone());
+        let main_mat = m
+            .groups
+            .iter()
+            .max_by_key(|(_, f)| f.len())
+            .map(|(n, _)| n.clone());
         parts.push(Part {
             name: m.name.clone(),
             positions: m.positions.clone(),
             triangles: tris,
-            color: main_mat.as_deref().and_then(|n| mat_color.get(n).copied().flatten()),
+            color: main_mat
+                .as_deref()
+                .and_then(|n| mat_color.get(n).copied().flatten()),
             material: main_mat,
         });
     }
     let mut meta = Map::new();
     meta.insert("version".into(), json!(version));
     meta.insert("master_scale".into(), json!(master_scale));
-    meta.insert("counts".into(), json!({"objects": meshes.len(), "materials": materials.len(), "lights": lights,
-        "cameras": cameras, "keyframer_nodes": nodes.len()}));
+    meta.insert(
+        "counts".into(),
+        json!({"objects": meshes.len(), "materials": materials.len(), "lights": lights,
+        "cameras": cameras, "keyframer_nodes": nodes.len()}),
+    );
     meta.insert(
         "materials".into(),
         Value::Array(
@@ -245,8 +286,17 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
         meta.insert("hierarchy".into(), Value::Array(nodes));
     }
     meta.insert("up_axis".into(), json!("Z (3D Studio convention)"));
-    meta.insert("units_note".into(), json!("3DS stores no length unit (master_scale is the editor's display scale)"));
-    Ok((Scene { parts, units: "unitless" }, meta))
+    meta.insert(
+        "units_note".into(),
+        json!("3DS stores no length unit (master_scale is the editor's display scale)"),
+    );
+    Ok((
+        Scene {
+            parts,
+            units: "unitless",
+        },
+        meta,
+    ))
 }
 
 #[cfg(test)]

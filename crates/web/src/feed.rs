@@ -274,7 +274,10 @@ fn parse_retry_after(val: &str, now: DateTime<Utc>) -> Option<u64> {
         return Some(secs);
     }
     if let Ok(dt) = DateTime::parse_from_rfc2822(trimmed) {
-        let delta = dt.with_timezone(&Utc).signed_duration_since(now).num_seconds();
+        let delta = dt
+            .with_timezone(&Utc)
+            .signed_duration_since(now)
+            .num_seconds();
         return Some(u64::try_from(delta.max(0)).unwrap_or(0));
     }
     None
@@ -340,12 +343,22 @@ pub fn discover_feed_url(html: &str, base_url: &str) -> Option<String> {
         let Some(href_val) = href.filter(|h| !h.is_empty()) else {
             continue;
         };
-        let priority = match mime.as_deref().and_then(|t| t.split(';').next()).map(str::trim) {
+        let priority = match mime
+            .as_deref()
+            .and_then(|t| t.split(';').next())
+            .map(str::trim)
+        {
             Some("application/atom+xml") => 1,
             Some("application/rss+xml") => 2,
             Some("application/feed+json") => 3,
             Some("application/json") => 4,
-            Some("application/xml" | "text/xml") if href_val.contains("feed") || href_val.contains("rss") || href_val.contains("atom") => 5,
+            Some("application/xml" | "text/xml")
+                if href_val.contains("feed")
+                    || href_val.contains("rss")
+                    || href_val.contains("atom") =>
+            {
+                5
+            }
             _ => continue,
         };
         let Ok(resolved) = base.join(&href_val) else {
@@ -394,8 +407,10 @@ fn parse_sy_ttl_min(body: &[u8]) -> Option<u64> {
     Some((base_mins / freq).max(1))
 }
 
-static TAG_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?is)<(?:script|style)\b[^>]*>.*?</(?:script|style)>|<[^>]+>").expect("valid tag strip regex"));
+static TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)<(?:script|style)\b[^>]*>.*?</(?:script|style)>|<[^>]+>")
+        .expect("valid tag strip regex")
+});
 
 /// Strip HTML tags, decode HTML entities, collapse whitespace and truncate to `max_chars`
 /// on a Unicode scalar boundary.
@@ -492,7 +507,11 @@ pub fn parse_feed_bytes(
             .map(|t| clean_html_text(&t.content, 500))
             .filter(|s| !s.is_empty());
 
-        let summary_raw = entry.summary.as_ref().map(|s| s.content.as_str()).unwrap_or("");
+        let summary_raw = entry
+            .summary
+            .as_ref()
+            .map(|s| s.content.as_str())
+            .unwrap_or("");
         let content_raw = entry
             .content
             .as_ref()
@@ -502,15 +521,17 @@ pub fn parse_feed_bytes(
         let clean_summary = clean_html_text(summary_raw, usize::MAX);
         let clean_content = clean_html_text(content_raw, usize::MAX);
 
-        let has_full_content =
-            !clean_content.is_empty() && clean_content.chars().count() >= 600 && !is_teaser_text(&clean_content);
+        let has_full_content = !clean_content.is_empty()
+            && clean_content.chars().count() >= 600
+            && !is_teaser_text(&clean_content);
 
         let chosen_full = if clean_content.chars().count() > clean_summary.chars().count() {
             &clean_content
         } else {
             &clean_summary
         };
-        let summary_only = !has_full_content || chosen_full.chars().count() < 200 || is_teaser_text(chosen_full);
+        let summary_only =
+            !has_full_content || chosen_full.chars().count() < 200 || is_teaser_text(chosen_full);
         let summary = truncate_chars(chosen_full, MAX_SUMMARY_CHARS);
 
         let author = entry
@@ -734,7 +755,10 @@ impl Tool for FeedFetchTool {
     }
 
     async fn call(&self, a: FeedFetchArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
-        let max_items = a.max_items.unwrap_or(DEFAULT_MAX_ITEMS).clamp(1, MAX_ITEMS_CAP);
+        let max_items = a
+            .max_items
+            .unwrap_or(DEFAULT_MAX_ITEMS)
+            .clamp(1, MAX_ITEMS_CAP);
         let discover = a.discover.unwrap_or(false);
         let requested_url = a.url.trim().to_owned();
 
@@ -1018,7 +1042,13 @@ mod tests {
         assert_eq!(a.items[0].guid.as_deref(), Some("urn:kestrel:42"));
         assert_eq!(a.items[0].author.as_deref(), Some("Ada Vance"));
         assert_eq!(a.items[0].summary, "Empty flight.");
-        assert!(a.items[0].link.as_deref().unwrap().ends_with("/articles/42"));
+        assert!(
+            a.items[0]
+                .link
+                .as_deref()
+                .unwrap()
+                .ends_with("/articles/42")
+        );
 
         let j = run_fetch(
             &tool,
@@ -1075,7 +1105,10 @@ mod tests {
             .get("user-agent")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        assert!(ua.starts_with("theuth-feeds/"), "unexpected User-Agent: {ua}");
+        assert!(
+            ua.starts_with("theuth-feeds/"),
+            "unexpected User-Agent: {ua}"
+        );
     }
 
     #[tokio::test]
@@ -1093,9 +1126,7 @@ mod tests {
             .await;
         Mock::given(method("GET"))
             .and(path("/old"))
-            .respond_with(
-                ResponseTemplate::new(301).insert_header("location", "/new-feed.json"),
-            )
+            .respond_with(ResponseTemplate::new(301).insert_header("location", "/new-feed.json"))
             .mount(&srv)
             .await;
         Mock::given(method("GET"))

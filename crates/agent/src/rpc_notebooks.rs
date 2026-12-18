@@ -613,7 +613,10 @@ mod tests {
     #[test]
     fn notebook_project_normalization_trims_clears_and_rejects_invalid() {
         assert_eq!(normalize_notebook_project_create(None).unwrap(), None);
-        assert_eq!(normalize_notebook_project_create(Some("   ")).unwrap(), None);
+        assert_eq!(
+            normalize_notebook_project_create(Some("   ")).unwrap(),
+            None
+        );
         assert_eq!(
             normalize_notebook_project_create(Some("  Alpha  "))
                 .unwrap()

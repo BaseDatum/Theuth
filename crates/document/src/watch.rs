@@ -44,13 +44,14 @@ pub fn start(
         // FSEvents reports resolved paths (`/tmp` → `/private/tmp`); the prefix must match them.
         let root = std::fs::canonicalize(&root)?;
         let (tx, mut rx) = mpsc::unbounded_channel::<PathBuf>();
-        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            if let Ok(ev) = res {
-                for p in ev.paths {
-                    let _ = tx.send(p);
+        let mut watcher =
+            notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                if let Ok(ev) = res {
+                    for p in ev.paths {
+                        let _ = tx.send(p);
+                    }
                 }
-            }
-        })?;
+            })?;
         watcher.watch(&root, notify::RecursiveMode::Recursive)?;
         tokio::spawn(async move {
             let _watcher = watcher;

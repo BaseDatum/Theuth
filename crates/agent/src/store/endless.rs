@@ -1568,16 +1568,13 @@ impl Store {
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(|e| format!("ledger: {e:#}"))?;
-                let mut suggested: Vec<Suggestion> =
-                    serde_json::from_str(&raw).unwrap_or_default();
+                let mut suggested: Vec<Suggestion> = serde_json::from_str(&raw).unwrap_or_default();
                 let pos = suggested
                     .iter()
                     .position(|s| s.id == id || s.unit.to_string() == id)
                     .ok_or_else(|| format!("ledger accept: no suggestion {id}"))?;
                 let s = suggested.remove(pos);
-                let target_section = section
-                    .filter(|s| s.written())
-                    .unwrap_or(s.section);
+                let target_section = section.filter(|s| s.written()).unwrap_or(s.section);
                 let entry_text = text.unwrap_or_else(|| s.text.clone());
                 let now = chrono::Utc::now().to_rfc3339();
                 sqlx::query(
@@ -1633,8 +1630,7 @@ impl Store {
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(|e| format!("ledger: {e:#}"))?;
-                let mut suggested: Vec<Suggestion> =
-                    serde_json::from_str(&raw).unwrap_or_default();
+                let mut suggested: Vec<Suggestion> = serde_json::from_str(&raw).unwrap_or_default();
                 if id == "all" {
                     let n = suggested.len();
                     let now = chrono::Utc::now().to_rfc3339();
@@ -1724,10 +1720,7 @@ pub struct LedgerOpResult {
 
 /// Lazily migrate a legacy `endless_ledger` JSON blob for `desk_id` into
 /// `desk_ledger_items` + `desk_ledger_meta` inside the caller's write tx.
-async fn ensure_ledger_migrated_in(
-    tx: &mut SqliteConnection,
-    desk_id: &str,
-) -> anyhow::Result<()> {
+async fn ensure_ledger_migrated_in(tx: &mut SqliteConnection, desk_id: &str) -> anyhow::Result<()> {
     let exists: Option<i64> =
         sqlx::query_scalar("SELECT 1 FROM desk_ledger_meta WHERE desk_id = ?1")
             .bind(desk_id)
@@ -1746,11 +1739,10 @@ async fn ensure_ledger_migrated_in(
         let ledger = crate::endless::ledger::Ledger::from_json(&body);
         let mut next_id = u64::from(ledger.next);
         for e in &ledger.entries {
-            if let Some(n) = e
-                .id
-                .strip_prefix('L')
-                .or_else(|| e.id.strip_prefix('l'))
-                .and_then(|s| s.parse::<u64>().ok())
+            if let Some(n) =
+                e.id.strip_prefix('L')
+                    .or_else(|| e.id.strip_prefix('l'))
+                    .and_then(|s| s.parse::<u64>().ok())
             {
                 next_id = next_id.max(n);
             }
@@ -2440,7 +2432,14 @@ mod tests {
 
         // First item-level write lazily migrates legacy blob and deletes legacy row.
         let added = store
-            .ledger_add(desk, Section::Constraints, "No file locks", 2, Some("s1"), false)
+            .ledger_add(
+                desk,
+                Section::Constraints,
+                "No file locks",
+                2,
+                Some("s1"),
+                false,
+            )
             .await
             .unwrap();
         assert_eq!(added.id, "L3");
@@ -2473,7 +2472,14 @@ mod tests {
             .unwrap();
 
         let seed = store
-            .ledger_add(desk, Section::Decisions, "Initial pick", 1, Some("s0"), false)
+            .ledger_add(
+                desk,
+                Section::Decisions,
+                "Initial pick",
+                1,
+                Some("s0"),
+                false,
+            )
             .await
             .unwrap();
 
@@ -2519,7 +2525,10 @@ mod tests {
             assert!(ids.insert(id.clone()), "duplicate id {id}");
         }
         let outcome = upd.await.unwrap();
-        assert!(ids.insert(outcome.entry.id.clone()), "duplicate replacement id");
+        assert!(
+            ids.insert(outcome.entry.id.clone()),
+            "duplicate replacement id"
+        );
 
         let ledger = store.ledger_load(desk).await.unwrap();
         // 1 seed (superseded) + 8 concurrent adds + 1 replacement = 10 entries total.

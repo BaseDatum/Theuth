@@ -80,7 +80,10 @@ fn code_quotes(rel: &str) -> Option<&'static [char]> {
         Some(&['"'])
     } else if rel.ends_with(".go") {
         Some(&['"', '`'])
-    } else if [".py", ".rb", ".mjs", ".js", ".ts"].iter().any(|ext| rel.ends_with(ext)) {
+    } else if [".py", ".rb", ".mjs", ".js", ".ts"]
+        .iter()
+        .any(|ext| rel.ends_with(ext))
+    {
         Some(&['"', '\'', '`'])
     } else {
         None
@@ -101,7 +104,11 @@ fn rename_code(text: &str, name: &str, quotes: &[char]) -> String {
             // Outside a string `escaped` is always false.
             if !escaped && let Some(tail) = rest.strip_prefix(PLACEHOLDER) {
                 let ident_tail = tail.starts_with('_');
-                out.push_str(if quote.is_some() && !ident_tail { name } else { &snake });
+                out.push_str(if quote.is_some() && !ident_tail {
+                    name
+                } else {
+                    &snake
+                });
                 rest = tail;
                 continue;
             }
@@ -143,7 +150,9 @@ pub fn new_plugin(
 ) -> Result<ScaffoldReport, PluginsError> {
     if !safe_name(name) {
         return Err(PluginsError::Invalid {
-            message: format!("bad plugin name {name:?}: lowercase letters, digits and '-', starting with a letter, at most 32"),
+            message: format!(
+                "bad plugin name {name:?}: lowercase letters, digits and '-', starting with a letter, at most 32"
+            ),
         });
     }
     crate::manifest::check_name(name)?;
@@ -157,7 +166,8 @@ pub fn new_plugin(
     if dest.symlink_metadata().is_ok() {
         return Err(PluginsError::Exists { name: name.into() });
     }
-    std::fs::create_dir_all(plugins_dir).map_err(|e| io(&format!("create {}", plugins_dir.display()), e))?;
+    std::fs::create_dir_all(plugins_dir)
+        .map_err(|e| io(&format!("create {}", plugins_dir.display()), e))?;
     write_schema(plugins_dir)?;
     // A dot-folder beside the destination: the watcher never sees a half-written plugin.
     let tmp = plugins_dir.join(format!(".{name}.new-{:016x}", rand::random::<u64>()));
@@ -177,7 +187,9 @@ pub fn new_plugin(
         lang,
         raw,
         files: files.into_iter().map(|(rel, _, _)| rel).collect(),
-        next: format!("awaiting approval: press Approve in theuth or run `t plugin approve {name}`"),
+        next: format!(
+            "awaiting approval: press Approve in theuth or run `t plugin approve {name}`"
+        ),
     })
 }
 
@@ -195,7 +207,10 @@ fn write_schema(plugins_dir: &Path) -> Result<(), PluginsError> {
         return Ok(());
     }
     std::fs::create_dir_all(&dir).map_err(|e| io(&format!("create {}", dir.display()), e))?;
-    let tmp = dir.join(format!(".manifest.schema.json.{:016x}", rand::random::<u64>()));
+    let tmp = dir.join(format!(
+        ".manifest.schema.json.{:016x}",
+        rand::random::<u64>()
+    ));
     let written = std::fs::write(&tmp, MANIFEST_SCHEMA)
         .and_then(|()| std::fs::rename(&tmp, &path))
         .map_err(|e| io(&format!("write {}", path.display()), e));
@@ -219,7 +234,9 @@ fn plan(name: &str, lang: Lang, raw: bool) -> Result<Planned, PluginsError> {
     let prefix = format!("templates/{}/", template_dir(lang, raw));
     let mut out: Planned = Vec::new();
     for (path, bytes) in table {
-        let Some(rel) = path.strip_prefix(&prefix) else { continue };
+        let Some(rel) = path.strip_prefix(&prefix) else {
+            continue;
+        };
         let rel = rename(rel, name);
         let bytes = match std::str::from_utf8(bytes) {
             Ok(text) => match code_quotes(&rel) {
@@ -256,7 +273,8 @@ fn write_all(root: &Path, files: &Planned) -> Result<(), PluginsError> {
     for (rel, bytes, exec) in files {
         let path: PathBuf = rel.split('/').fold(root.to_path_buf(), |p, c| p.join(c));
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| io(&format!("create {}", parent.display()), e))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| io(&format!("create {}", parent.display()), e))?;
         }
         std::fs::write(&path, bytes).map_err(|e| io(&format!("write {}", path.display()), e))?;
         if *exec {
@@ -293,23 +311,50 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("plugins");
         for lang in ALL {
-            let name = format!("demo-{}", serde_json::to_value(lang).unwrap().as_str().unwrap());
+            let name = format!(
+                "demo-{}",
+                serde_json::to_value(lang).unwrap().as_str().unwrap()
+            );
             let r = new_plugin(&root, &name, lang, false).unwrap();
             let dir = root.join(&name);
             assert_eq!(r.dir, dir.to_string_lossy());
             let manifest = std::fs::read_to_string(dir.join("plugin.yaml")).unwrap();
-            assert!(manifest.contains(&format!("name: {name}\n")), "{lang:?}: {manifest}");
-            assert!(!manifest.contains(PLACEHOLDER), "{lang:?}: placeholder left in plugin.yaml");
+            assert!(
+                manifest.contains(&format!("name: {name}\n")),
+                "{lang:?}: {manifest}"
+            );
+            assert!(
+                !manifest.contains(PLACEHOLDER),
+                "{lang:?}: placeholder left in plugin.yaml"
+            );
             // The editor header names a file that exists.
-            let schema = manifest.lines().next().unwrap().strip_prefix("# yaml-language-server: $schema=").unwrap();
-            assert_eq!(std::fs::read(dir.join(schema)).unwrap(), MANIFEST_SCHEMA, "{lang:?}: {schema}");
+            let schema = manifest
+                .lines()
+                .next()
+                .unwrap()
+                .strip_prefix("# yaml-language-server: $schema=")
+                .unwrap();
+            assert_eq!(
+                std::fs::read(dir.join(schema)).unwrap(),
+                MANIFEST_SCHEMA,
+                "{lang:?}: {schema}"
+            );
             for (src, dst) in vendored(lang) {
                 let want = sdk_files().iter().find(|(p, _)| p == src).unwrap().1;
-                assert_eq!(std::fs::read(dir.join(dst)).unwrap(), want, "{lang:?}: {dst} vendored verbatim");
+                assert_eq!(
+                    std::fs::read(dir.join(dst)).unwrap(),
+                    want,
+                    "{lang:?}: {dst} vendored verbatim"
+                );
                 assert!(r.files.iter().any(|f| f == dst), "{lang:?}: {dst} reported");
             }
             assert!(r.files.iter().any(|f| f == "plugin.yaml"));
-            assert_eq!(r.next, format!("awaiting approval: press Approve in theuth or run `t plugin approve {name}`"));
+            assert_eq!(
+                r.next,
+                format!(
+                    "awaiting approval: press Approve in theuth or run `t plugin approve {name}`"
+                )
+            );
         }
         // No temp folder or file is left behind.
         let leftovers: Vec<_> = [root, tmp.path().join("sdk")]
@@ -326,29 +371,47 @@ mod tests {
         let root = tmp.path().join("plugins");
         for lang in [Lang::Js, Lang::Go, Lang::Rb, Lang::Rs] {
             let e = new_plugin(&root, "raw-demo", lang, true).unwrap_err();
-            assert_eq!(e, PluginsError::Invalid { message: "--raw has templates for py and sh only".into() });
+            assert_eq!(
+                e,
+                PluginsError::Invalid {
+                    message: "--raw has templates for py and sh only".into()
+                }
+            );
         }
         assert!(!root.join("raw-demo").exists());
         if sdk_files().is_empty() {
             return;
         }
         for lang in [Lang::Py, Lang::Sh] {
-            let name = format!("raw-{}", serde_json::to_value(lang).unwrap().as_str().unwrap());
+            let name = format!(
+                "raw-{}",
+                serde_json::to_value(lang).unwrap().as_str().unwrap()
+            );
             let r = new_plugin(&root, &name, lang, true).unwrap();
             assert!(r.raw);
-            assert!(!r.files.iter().any(|f| f.starts_with("theuth")), "raw vendors no SDK: {:?}", r.files);
+            assert!(
+                !r.files.iter().any(|f| f.starts_with("theuth")),
+                "raw vendors no SDK: {:?}",
+                r.files
+            );
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(root.join("raw-sh/run.sh")).unwrap().permissions().mode();
+            let mode = std::fs::metadata(root.join("raw-sh/run.sh"))
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o755);
         }
     }
 
     #[test]
     fn placeholder_renamed() {
-        assert_eq!(rename("presses_count = presses", "my-tool"), "my_tool_count = my-tool");
+        assert_eq!(
+            rename("presses_count = presses", "my-tool"),
+            "my_tool_count = my-tool"
+        );
         assert_eq!(rename("presses/presses_x", "a"), "a/a_x");
         assert_eq!(
             rename_code(
@@ -360,14 +423,26 @@ mod tests {
         );
         // Rust/Go `'` is a char literal or lifetime, not a string: the rest of the line stays code.
         assert_eq!(
-            rename_code("let p: &'static str = presses(\"presses\");\n", "my-tool", code_quotes("src/main.rs").unwrap()),
+            rename_code(
+                "let p: &'static str = presses(\"presses\");\n",
+                "my-tool",
+                code_quotes("src/main.rs").unwrap()
+            ),
             "let p: &'static str = my_tool(\"my-tool\");\n"
         );
         assert_eq!(
-            rename_code("c := 'x'; presses(`presses`)\n", "my-tool", code_quotes("main.go").unwrap()),
+            rename_code(
+                "c := 'x'; presses(`presses`)\n",
+                "my-tool",
+                code_quotes("main.go").unwrap()
+            ),
             "c := 'x'; my_tool(`my-tool`)\n"
         );
-        assert!(code_quotes("run.sh").is_none() && code_quotes("plugin.yaml").is_none() && code_quotes("go.mod").is_none());
+        assert!(
+            code_quotes("run.sh").is_none()
+                && code_quotes("plugin.yaml").is_none()
+                && code_quotes("go.mod").is_none()
+        );
         if sdk_files().is_empty() {
             return;
         }
@@ -384,17 +459,35 @@ mod tests {
         std::fs::create_dir(tmp.path().join("taken")).unwrap();
         std::fs::write(tmp.path().join("taken/keep"), b"x").unwrap();
         let e = new_plugin(tmp.path(), "taken", Lang::Py, false).unwrap_err();
-        assert_eq!(e, PluginsError::Exists { name: "taken".into() });
+        assert_eq!(
+            e,
+            PluginsError::Exists {
+                name: "taken".into()
+            }
+        );
         assert_eq!(std::fs::read(tmp.path().join("taken/keep")).unwrap(), b"x");
     }
 
     #[test]
     fn name_rules_enforced() {
         let tmp = tempfile::tempdir().unwrap();
-        for bad in ["", "Caps", "1abc", "../x", "a/b", "a_b", "x".repeat(33).as_str(), "plugins"] {
+        for bad in [
+            "",
+            "Caps",
+            "1abc",
+            "../x",
+            "a/b",
+            "a_b",
+            "x".repeat(33).as_str(),
+            "plugins",
+        ] {
             let e = new_plugin(tmp.path(), bad, Lang::Py, false).unwrap_err();
             assert!(matches!(e, PluginsError::Invalid { .. }), "{bad:?}: {e:?}");
         }
-        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0, "nothing written");
+        assert_eq!(
+            std::fs::read_dir(tmp.path()).unwrap().count(),
+            0,
+            "nothing written"
+        );
     }
 }

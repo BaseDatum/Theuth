@@ -535,9 +535,14 @@ mod tests {
         );
 
         let dir = crate::test_dir("job-term-id");
-        let normal = view(row(session, "j7", 1000, &dir.path().join("j7.log")), String::new());
+        let normal = view(
+            row(session, "j7", 1000, &dir.path().join("j7.log")),
+            String::new(),
+        );
         assert_eq!(
-            lookup_terminal_id(&store, session, &normal).await.as_deref(),
+            lookup_terminal_id(&store, session, &normal)
+                .await
+                .as_deref(),
             Some(ulid)
         );
 

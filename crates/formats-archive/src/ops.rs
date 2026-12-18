@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use archives::{Codec, CopyBody, Detected, Entry, EntryKind, Kind, Limits, Step, Visitor};
 use formats::{Ctx, FmtError, OpResult, Output};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Default `max_bytes` of a member / stream read.
 pub(crate) const DEFAULT_READ: usize = 64 << 10;
@@ -31,21 +31,28 @@ const NESTED_MAX: usize = 50;
 type Src = BufReader<File>;
 
 fn limits(ctx: &Ctx) -> Limits {
-    Limits { deadline: Some(ctx.deadline), ..Limits::default() }
+    Limits {
+        deadline: Some(ctx.deadline),
+        ..Limits::default()
+    }
 }
 
 /// Map an `archives` error: deadline → Timeout, bomb guard → TooLarge, refused members → Unsupported/Args, else
 /// the file is corrupt (Parse).
 fn fmt_err(e: anyhow::Error) -> FmtError {
-    let timed_out =
-        e.chain().any(|c| c.downcast_ref::<io::Error>().is_some_and(|io| io.kind() == io::ErrorKind::TimedOut));
+    let timed_out = e.chain().any(|c| {
+        c.downcast_ref::<io::Error>()
+            .is_some_and(|io| io.kind() == io::ErrorKind::TimedOut)
+    });
     let msg = format!("{e:#}");
     if timed_out || msg.contains("deadline passed") {
         FmtError::Timeout
     } else if msg.contains("bomb guard") {
         FmtError::TooLarge(msg)
     } else if msg.contains("encrypted member") {
-        FmtError::Unsupported(format!("{msg}; passwords are only accepted via secret_request"))
+        FmtError::Unsupported(format!(
+            "{msg}; passwords are only accepted via secret_request"
+        ))
     } else if msg.contains("no such member") || msg.ends_with("is a directory") {
         FmtError::Args(format!("{msg} (query op=list shows the member paths)"))
     } else if msg.contains("is a link") || msg.contains("not a regular file") {
@@ -57,7 +64,10 @@ fn fmt_err(e: anyhow::Error) -> FmtError {
 
 fn open(path: &Path) -> Result<(Src, Detected, u64), FmtError> {
     let det = archives::detect_path(path)?.ok_or_else(|| {
-        FmtError::Unsupported(format!("{}: not a recognised archive or compressed stream", path.display()))
+        FmtError::Unsupported(format!(
+            "{}: not a recognised archive or compressed stream",
+            path.display()
+        ))
     })?;
     let f = File::open(path)?;
     let size = f.metadata()?.len();
@@ -84,7 +94,9 @@ fn text_of(bytes: &[u8], truncated: bool) -> Option<&str> {
     }
     match std::str::from_utf8(bytes) {
         Ok(s) => Some(s),
-        Err(e) if truncated && e.error_len().is_none() => std::str::from_utf8(&bytes[..e.valid_up_to()]).ok(),
+        Err(e) if truncated && e.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..e.valid_up_to()]).ok()
+        }
         Err(_) => None,
     }
 }
@@ -103,12 +115,18 @@ fn round3(x: f64) -> f64 {
 
 /// Unpacked bytes per stored byte.
 fn ratio(unpacked: u64, stored: u64) -> Value {
-    if stored == 0 { Value::Null } else { json!(round3(unpacked as f64 / stored as f64)) }
+    if stored == 0 {
+        Value::Null
+    } else {
+        json!(round3(unpacked as f64 / stored as f64))
+    }
 }
 
 /// `dir/a.csv.gz` → `a.csv`: the name a single stream unpacks to.
 fn stream_inner_name(path: &Path) -> String {
-    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "stream".into())
+    path.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "stream".into())
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -132,17 +150,29 @@ pub(crate) fn inspect(ctx: &Ctx, path: &Path) -> Result<OpResult, FmtError> {
     }
 }
 
-fn inspect_container(ctx: &Ctx, src: &mut Src, kind: Kind, file_size: u64) -> Result<OpResult, FmtError> {
+fn inspect_container(
+    ctx: &Ctx,
+    src: &mut Src,
+    kind: Kind,
+    file_size: u64,
+) -> Result<OpResult, FmtError> {
     let lim = limits(ctx);
     // Keep up to MAX_ENTRIES for the top-level aggregate; show max_rows of them.
-    let l = archives::list(src, kind, ctx.max_rows.max(archives::MAX_ENTRIES), &lim).map_err(fmt_err)?;
+    let l = archives::list(src, kind, ctx.max_rows.max(archives::MAX_ENTRIES), &lim)
+        .map_err(fmt_err)?;
 
     let mut top: Vec<(String, u64, u64)> = Vec::new();
     let mut at: HashMap<String, usize> = HashMap::new();
     for e in &l.entries {
         let p = lead(&e.path).trim_end_matches('/');
-        let Some(first) = p.split('/').next().filter(|f| !f.is_empty()) else { continue };
-        let name = if p.contains('/') || e.is_dir() { format!("{first}/") } else { first.to_string() };
+        let Some(first) = p.split('/').next().filter(|f| !f.is_empty()) else {
+            continue;
+        };
+        let name = if p.contains('/') || e.is_dir() {
+            format!("{first}/")
+        } else {
+            first.to_string()
+        };
         let i = *at.entry(name.clone()).or_insert_with(|| {
             top.push((name, 0, 0));
             top.len() - 1
@@ -153,8 +183,10 @@ fn inspect_container(ctx: &Ctx, src: &mut Src, kind: Kind, file_size: u64) -> Re
     let top_total = top.len();
     top.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
     top.truncate(TOP_LEVEL_MAX);
-    let top_level: Vec<Value> =
-        top.into_iter().map(|(name, entries, size)| json!({"name": name, "entries": entries, "size": size})).collect();
+    let top_level: Vec<Value> = top
+        .into_iter()
+        .map(|(name, entries, size)| json!({"name": name, "entries": entries, "size": size}))
+        .collect();
 
     let manifest = l.manifest.as_deref().map(|m| {
         let what = archives::manifest_hint(m);
@@ -188,7 +220,10 @@ fn inspect_container(ctx: &Ctx, src: &mut Src, kind: Kind, file_size: u64) -> Re
         ));
     }
     if l.truncated {
-        notes.push(format!("top_level aggregates the first {} entries only", l.entries.len()));
+        notes.push(format!(
+            "top_level aggregates the first {} entries only",
+            l.entries.len()
+        ));
     }
     if l.encrypted > 0 {
         notes.push(format!(
@@ -231,10 +266,20 @@ fn inspect_container(ctx: &Ctx, src: &mut Src, kind: Kind, file_size: u64) -> Re
     if !notes.is_empty() {
         summary["notes"] = json!(notes);
     }
-    Ok(OpResult { summary, outputs: Vec::new(), truncated })
+    Ok(OpResult {
+        summary,
+        outputs: Vec::new(),
+        truncated,
+    })
 }
 
-fn inspect_stream(ctx: &Ctx, path: &Path, src: &mut Src, codec: Codec, file_size: u64) -> Result<OpResult, FmtError> {
+fn inspect_stream(
+    ctx: &Ctx,
+    path: &Path,
+    src: &mut Src,
+    codec: Codec,
+    file_size: u64,
+) -> Result<OpResult, FmtError> {
     // Counting is CPU only (bounded by COUNT_CAP); leave a quarter of the remaining time for the rest of the call.
     let now = Instant::now();
     let stop_at = now + ctx.deadline.saturating_duration_since(now) * 3 / 4;
@@ -261,7 +306,9 @@ fn inspect_stream(ctx: &Ctx, path: &Path, src: &mut Src, codec: Codec, file_size
                 unpacked += n as u64;
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) if unpacked == 0 => return Err(FmtError::Parse(format!("{} stream: {e}", codec.name()))),
+            Err(e) if unpacked == 0 => {
+                return Err(FmtError::Parse(format!("{} stream: {e}", codec.name())));
+            }
             Err(e) => {
                 stopped = Some(format!("stream error after {unpacked} unpacked bytes: {e}"));
                 break;
@@ -301,7 +348,10 @@ fn inspect_stream(ctx: &Ctx, path: &Path, src: &mut Src, codec: Codec, file_size
         summary["preview"] = json!(&t[..end]);
         summary["preview_truncated"] = json!(end < t.len() || head_cut);
     }
-    Ok(OpResult { summary, ..OpResult::default() })
+    Ok(OpResult {
+        summary,
+        ..OpResult::default()
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -318,10 +368,9 @@ fn arg_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, FmtError> 
 fn arg_uint(args: &Value, key: &str) -> Result<Option<u64>, FmtError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(v) => v
-            .as_u64()
-            .map(Some)
-            .ok_or_else(|| FmtError::Args(format!("`{key}` must be a non-negative integer, got {v}"))),
+        Some(v) => v.as_u64().map(Some).ok_or_else(|| {
+            FmtError::Args(format!("`{key}` must be a non-negative integer, got {v}"))
+        }),
     }
 }
 
@@ -342,7 +391,9 @@ pub(crate) fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, Fm
         )),
         ("list", Detected::Container(kind)) => query_list(ctx, &mut src, kind, args),
         ("member", Detected::Container(kind)) => query_member(ctx, &mut src, kind, args),
-        ("stream", Detected::Stream(codec)) => query_stream(ctx, path, &mut src, codec, file_size, args),
+        ("stream", Detected::Stream(codec)) => {
+            query_stream(ctx, path, &mut src, codec, file_size, args)
+        }
         ("list" | "member", Detected::Stream(codec)) => Err(FmtError::Args(format!(
             "{} is a single {} stream, not a container: use op=stream for its decompressed content",
             path.display(),
@@ -353,7 +404,9 @@ pub(crate) fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, Fm
             path.display(),
             kind.name()
         ))),
-        (other, _) => Err(FmtError::Args(format!("unknown op {other:?}: expected list, member or stream"))),
+        (other, _) => Err(FmtError::Args(format!(
+            "unknown op {other:?}: expected list, member or stream"
+        ))),
     }
 }
 
@@ -395,9 +448,15 @@ impl Pager<'_> {
         if !p.starts_with(self.prefix) {
             return false;
         }
-        let Some((pat, full)) = &self.pattern else { return true };
+        let Some((pat, full)) = &self.pattern else {
+            return true;
+        };
         let p = p.trim_end_matches('/');
-        let target = if *full { p } else { p.rsplit('/').next().unwrap_or(p) };
+        let target = if *full {
+            p
+        } else {
+            p.rsplit('/').next().unwrap_or(p)
+        };
         glob(pat, &target.chars().collect::<Vec<_>>())
     }
 }
@@ -421,17 +480,27 @@ impl Visitor for Pager<'_> {
 
 fn query_list(ctx: &Ctx, src: &mut Src, kind: Kind, args: &Value) -> Result<OpResult, FmtError> {
     let prefix = lead(arg_str(args, "prefix")?.unwrap_or(""));
-    let pattern = arg_str(args, "pattern")?.filter(|p| !p.is_empty()).map(|p| {
-        let p = lead(p);
-        (p.chars().collect::<Vec<_>>(), p.contains('/'))
-    });
+    let pattern = arg_str(args, "pattern")?
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let p = lead(p);
+            (p.chars().collect::<Vec<_>>(), p.contains('/'))
+        });
     let offset = arg_uint(args, "offset")?.unwrap_or(0);
     let limit = match arg_uint(args, "limit")? {
         Some(0) => return Err(FmtError::Args("`limit` must be at least 1".into())),
         Some(n) => usize::try_from(n).unwrap_or(usize::MAX).min(ctx.max_rows),
         None => ctx.max_rows,
     };
-    let mut pager = Pager { prefix, pattern, offset, limit, total: 0, matched: 0, rows: Vec::new() };
+    let mut pager = Pager {
+        prefix,
+        pattern,
+        offset,
+        limit,
+        total: 0,
+        matched: 0,
+        rows: Vec::new(),
+    };
     archives::walk(src, kind, &limits(ctx), &mut pager).map_err(fmt_err)?;
     let returned = pager.rows.len() as u64;
     let more = pager.matched > offset + returned;
@@ -446,7 +515,11 @@ fn query_list(ctx: &Ctx, src: &mut Src, kind: Kind, args: &Value) -> Result<OpRe
     if more {
         summary["next_offset"] = json!(offset + returned);
     }
-    Ok(OpResult { summary, outputs: Vec::new(), truncated: more })
+    Ok(OpResult {
+        summary,
+        outputs: Vec::new(),
+        truncated: more,
+    })
 }
 
 fn query_member(ctx: &Ctx, src: &mut Src, kind: Kind, args: &Value) -> Result<OpResult, FmtError> {
@@ -472,17 +545,37 @@ fn query_stream(
     let cap = max_bytes(args)?;
     let d = archives::decompress(src, codec, file_size, cap, &limits(ctx)).map_err(fmt_err)?;
     let name = stream_inner_name(path);
-    let mut r = content(ctx, &name, &d.bytes, (!d.truncated).then_some(d.unpacked), d.truncated)?;
+    let mut r = content(
+        ctx,
+        &name,
+        &d.bytes,
+        (!d.truncated).then_some(d.unpacked),
+        d.truncated,
+    )?;
     r.summary["codec"] = json!(codec.name());
     r.summary["inner_name"] = json!(name);
     Ok(r)
 }
 
 /// The shape of a member or stream read: sizes, text or a hex head, and the bytes read saved under `out_dir`.
-fn content(ctx: &Ctx, name: &str, bytes: &[u8], size: Option<u64>, truncated: bool) -> Result<OpResult, FmtError> {
-    let base = name.trim_end_matches('/').rsplit(['/', '\\']).next().unwrap_or(name);
+fn content(
+    ctx: &Ctx,
+    name: &str,
+    bytes: &[u8],
+    size: Option<u64>,
+    truncated: bool,
+) -> Result<OpResult, FmtError> {
+    let base = name
+        .trim_end_matches('/')
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(name);
     let (stem, ext) = match base.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() && (1..=16).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric()) => {
+        Some((s, e))
+            if !s.is_empty()
+                && (1..=16).contains(&e.len())
+                && e.chars().all(|c| c.is_ascii_alphanumeric()) =>
+        {
             (s, e)
         }
         _ => (base, ""),
@@ -515,7 +608,13 @@ fn content(ctx: &Ctx, name: &str, bytes: &[u8], size: Option<u64>, truncated: bo
         }
     }
     if truncated {
-        summary["note"] = json!("only the first read_bytes were read and saved; raise max_bytes (up to 8 MiB) for more");
+        summary["note"] = json!(
+            "only the first read_bytes were read and saved; raise max_bytes (up to 8 MiB) for more"
+        );
     }
-    Ok(OpResult { summary, outputs: vec![Output::file(out).with_role("content")], truncated: truncated || capped })
+    Ok(OpResult {
+        summary,
+        outputs: vec![Output::file(out).with_role("content")],
+        truncated: truncated || capped,
+    })
 }

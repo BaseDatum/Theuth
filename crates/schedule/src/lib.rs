@@ -2374,13 +2374,9 @@ impl Schedule {
                 .await
                 .map_err(|e| format!("durable store unavailable: {e}"));
             let overlay = ::tools::spawn_wrap::env_overlay();
-            if let Err(reason) = activate_routine_environments(
-                session,
-                &environments,
-                store_res,
-                overlay.as_deref(),
-            )
-            .await
+            if let Err(reason) =
+                activate_routine_environments(session, &environments, store_res, overlay.as_deref())
+                    .await
             {
                 ::tools::registry::set_session_env_paused(
                     session,
@@ -3022,7 +3018,9 @@ async fn activate_routine_environments(
     let mat = match ov.overlay(session).await {
         Ok(Some(m)) => m,
         Ok(None) => {
-            return Err("activate routine environments: overlay missing after reconciliation".to_owned());
+            return Err(
+                "activate routine environments: overlay missing after reconciliation".to_owned(),
+            );
         }
         Err(e) => {
             return Err(format!("fetch routine environment overlay: {e:#}"));

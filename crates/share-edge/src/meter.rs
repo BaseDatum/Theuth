@@ -184,10 +184,16 @@ impl Meter {
         }
         let mesh = mesh.to_string();
         let invited = t.invited.load(Ordering::Relaxed);
-        *self.pending.entry((mesh.clone(), t.net.clone(), invited)).or_insert(0) += delta;
+        *self
+            .pending
+            .entry((mesh.clone(), t.net.clone(), invited))
+            .or_insert(0) += delta;
         *self.mesh_day.entry(mesh).or_insert(0) += delta;
         for tier in tiers(&t.net, &edge.live().limits, &edge.asn) {
-            self.net_day.entry(tier_key(&tier)).or_insert((0, tier.factor)).0 += delta;
+            self.net_day
+                .entry(tier_key(&tier))
+                .or_insert((0, tier.factor))
+                .0 += delta;
         }
         self.month_bytes.fetch_add(delta, Ordering::Relaxed);
         self.month_unflushed.fetch_add(delta, Ordering::Relaxed);
@@ -246,7 +252,9 @@ pub fn tick(edge: &Edge, now_ms: u64) {
         .filter(|k| m.over.insert(k.clone(), ()).is_none())
         .collect();
     for t in &tunnels {
-        let mesh_hit = t.mesh().is_some_and(|ms| over_mesh.contains(&ms.to_string()));
+        let mesh_hit = t
+            .mesh()
+            .is_some_and(|ms| over_mesh.contains(&ms.to_string()));
         let net_hit = !over_net.is_empty()
             && tiers(&t.net, l, &edge.asn)
                 .iter()
@@ -258,15 +266,25 @@ pub fn tick(edge: &Edge, now_ms: u64) {
         }
     }
     // Pace: the month's allowance × the elapsed fraction of the month.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
     let pace = (l.egress_month as f64 * (now_ms.saturating_sub(start) as f64 / len as f64)) as u64;
     let over = m.month_bytes.load(Ordering::Relaxed) > pace;
     if m.throttled.swap(over, Ordering::Relaxed) != over {
         tracing::info!(throttled = over, "egress pace");
         let mbit = if over { l.throttle_mbit } else { l.tunnel_mbit };
-        for t in tunnels.iter().filter(|t| !t.invited.load(Ordering::Relaxed)) {
+        for t in tunnels
+            .iter()
+            .filter(|t| !t.invited.load(Ordering::Relaxed))
+        {
             t.shaper.set_rate(mbit_bytes(mbit));
-            t.send(Event::Throttle(ThrottleEvent { throttled: over, mbit }));
+            t.send(Event::Throttle(ThrottleEvent {
+                throttled: over,
+                mbit,
+            }));
         }
     }
 }
@@ -341,8 +359,14 @@ mod tests {
         assert_eq!(s.charge(1_000_000, t0), Duration::from_secs(1));
         // Throttled to 100 kB/s: the burst shrinks to 1 MB; the 1 MB debt drains at the new rate (10 s).
         s.set_rate(100_000);
-        assert_eq!(s.charge(0, t0 + Duration::from_secs(9)), Duration::from_secs(1));
-        assert_eq!(s.charge(200_000, t0 + Duration::from_secs(10)), Duration::from_secs(2));
+        assert_eq!(
+            s.charge(0, t0 + Duration::from_secs(9)),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            s.charge(200_000, t0 + Duration::from_secs(10)),
+            Duration::from_secs(2)
+        );
         // Unshaped.
         s.set_rate(0);
         assert_eq!(s.charge(usize::MAX, t0), Duration::ZERO);
@@ -356,9 +380,23 @@ mod tests {
         h.bytes_in.fetch_add(10, Ordering::Relaxed);
         h.bytes_out.fetch_add(5, Ordering::Relaxed);
         h.open.fetch_add(1, Ordering::Relaxed);
-        h.visitors.lock().unwrap().insert("192.0.2.1".parse().unwrap());
+        h.visitors
+            .lock()
+            .unwrap()
+            .insert("192.0.2.1".parse().unwrap());
         let e = h.take("a.tun.zip", 30).unwrap();
-        assert_eq!((e.conns, e.bytes, e.bytes_in, e.bytes_out, e.visitors, e.open, e.period_s), (2, 15, 10, 5, 1, 1, 30));
+        assert_eq!(
+            (
+                e.conns,
+                e.bytes,
+                e.bytes_in,
+                e.bytes_out,
+                e.visitors,
+                e.open,
+                e.period_s
+            ),
+            (2, 15, 10, 5, 1, 1, 30)
+        );
         // Next period: only the open connection.
         let e = h.take("a.tun.zip", 30).unwrap();
         assert_eq!((e.conns, e.bytes, e.open), (0, 0, 1));

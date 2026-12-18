@@ -197,7 +197,10 @@ pub fn sniff_bytes(head: &[u8]) -> Option<Sniffed> {
             });
         }
     }
-    if head.len() >= 12 && &head[0..4] == b"FORM" && (&head[8..12] == b"AIFF" || &head[8..12] == b"AIFC") {
+    if head.len() >= 12
+        && &head[0..4] == b"FORM"
+        && (&head[8..12] == b"AIFF" || &head[8..12] == b"AIFC")
+    {
         return Some(Sniffed {
             mime: "audio/aiff",
             ext: "aiff",
@@ -402,7 +405,11 @@ pub fn save_media_blob(
         let kind = kind_from_mime(&primary);
         (primary, ext, kind)
     } else {
-        ("application/octet-stream".to_owned(), "bin", MediaKind::Other)
+        (
+            "application/octet-stream".to_owned(),
+            "bin",
+            MediaKind::Other,
+        )
     };
     let hex = platform::sha256::hex(bytes);
     let path = dir.join(format!("{}.{ext}", &hex[..16]));
@@ -422,13 +429,13 @@ mod tests {
 
     #[test]
     fn sniff_identifies_video_audio_image_and_docs() {
-        assert_eq!(
-            sniff_bytes(b"\x89PNG\r\n\x1a\nrest").unwrap().ext,
-            "png"
-        );
+        assert_eq!(sniff_bytes(b"\x89PNG\r\n\x1a\nrest").unwrap().ext, "png");
         assert_eq!(sniff_bytes(&[0xFF, 0xD8, 0xFF, 0xE0]).unwrap().ext, "jpg");
         assert_eq!(sniff_bytes(b"GIF89a......").unwrap().ext, "gif");
-        assert_eq!(sniff_bytes(b"RIFF\x00\x00\x00\x00WEBP").unwrap().ext, "webp");
+        assert_eq!(
+            sniff_bytes(b"RIFF\x00\x00\x00\x00WEBP").unwrap().ext,
+            "webp"
+        );
         assert_eq!(
             sniff_bytes(b"RIFF\x00\x00\x00\x00WAVEfmt ").unwrap(),
             Sniffed {
@@ -445,10 +452,7 @@ mod tests {
                 kind: MediaKind::Audio,
             }
         );
-        assert_eq!(
-            sniff_bytes(b"fLaC\x00\x00\x00\x22").unwrap().ext,
-            "flac"
-        );
+        assert_eq!(sniff_bytes(b"fLaC\x00\x00\x00\x22").unwrap().ext, "flac");
         assert_eq!(sniff_bytes(b"OggS\x00\x02").unwrap().ext, "ogg");
         assert_eq!(
             sniff_bytes(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00").unwrap(),
@@ -459,7 +463,9 @@ mod tests {
             }
         );
         assert_eq!(
-            sniff_bytes(b"\x00\x00\x00\x18ftypqt  \x00\x00\x00\x00").unwrap().ext,
+            sniff_bytes(b"\x00\x00\x00\x18ftypqt  \x00\x00\x00\x00")
+                .unwrap()
+                .ext,
             "mov"
         );
         assert_eq!(
@@ -484,8 +490,12 @@ mod tests {
 
     #[test]
     fn html_and_json_detection_catches_error_bodies() {
-        assert!(looks_like_html(b"<!DOCTYPE html><html><body>403</body></html>"));
-        assert!(looks_like_html(b"  \n<html><head><title>Expired</title></head>"));
+        assert!(looks_like_html(
+            b"<!DOCTYPE html><html><body>403</body></html>"
+        ));
+        assert!(looks_like_html(
+            b"  \n<html><head><title>Expired</title></head>"
+        ));
         assert!(!looks_like_html(b"\x89PNG\r\n\x1a\n"));
 
         assert!(looks_like_json(br#"{"error":"expired"}"#));

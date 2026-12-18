@@ -7,7 +7,9 @@ use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICBitmapSource, IWICImagingFactory,
     WICBitmapInterpolationModeFant, WICConvertBitmapSource, WICDecodeMetadataCacheOnDemand,
 };
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+};
 use windows::core::Interface;
 
 use crate::Error;
@@ -22,9 +24,12 @@ pub(crate) fn decode(bytes: &[u8], max_edge: Option<u32>) -> Result<RgbaImage, E
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(|e| err("factory", e))?;
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| err("factory", e))?;
         let stream = factory.CreateStream().map_err(|e| err("stream", e))?;
-        stream.InitializeFromMemory(bytes).map_err(|e| err("stream", e))?;
+        stream
+            .InitializeFromMemory(bytes)
+            .map_err(|e| err("stream", e))?;
         let decoder = factory
             .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
             .map_err(|e| err("no codec for this file", e))?;
@@ -35,15 +40,23 @@ pub(crate) fn decode(bytes: &[u8], max_edge: Option<u32>) -> Result<RgbaImage, E
         if let Some(edge) = max_edge.filter(|e| w.max(h) > *e) {
             let (sw, sh) = crate::fit_size(w, h, edge);
             let scaler = factory.CreateBitmapScaler().map_err(|e| err("scaler", e))?;
-            scaler.Initialize(&source, sw, sh, WICBitmapInterpolationModeFant).map_err(|e| err("scale", e))?;
+            scaler
+                .Initialize(&source, sw, sh, WICBitmapInterpolationModeFant)
+                .map_err(|e| err("scale", e))?;
             source = scaler.cast().map_err(|e| err("scale", e))?;
             (w, h) = (sw, sh);
         }
-        let rgba = WICConvertBitmapSource(&GUID_WICPixelFormat32bppRGBA, &source).map_err(|e| err("convert", e))?;
-        let stride = w.checked_mul(4).ok_or_else(|| Error::TooLarge("image is too wide".into()))?;
-        let len = usize::try_from(u64::from(stride) * u64::from(h)).map_err(|_| Error::TooLarge("image".into()))?;
+        let rgba = WICConvertBitmapSource(&GUID_WICPixelFormat32bppRGBA, &source)
+            .map_err(|e| err("convert", e))?;
+        let stride = w
+            .checked_mul(4)
+            .ok_or_else(|| Error::TooLarge("image is too wide".into()))?;
+        let len = usize::try_from(u64::from(stride) * u64::from(h))
+            .map_err(|_| Error::TooLarge("image".into()))?;
         let mut buf = vec![0u8; len];
-        rgba.CopyPixels(std::ptr::null(), stride, &mut buf).map_err(|e| err("pixels", e))?;
-        RgbaImage::from_raw(w, h, buf).ok_or_else(|| Error::Decode("WIC returned a short buffer".into()))
+        rgba.CopyPixels(std::ptr::null(), stride, &mut buf)
+            .map_err(|e| err("pixels", e))?;
+        RgbaImage::from_raw(w, h, buf)
+            .ok_or_else(|| Error::Decode("WIC returned a short buffer".into()))
     }
 }

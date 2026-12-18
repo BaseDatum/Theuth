@@ -4,7 +4,10 @@
 
 mod model;
 
-use crate::{arg_bool, arg_list, arg_str, arg_width, esc, f, file_stem, rows_json, write_csv, write_json, write_svg_png};
+use crate::{
+    arg_bool, arg_list, arg_str, arg_width, esc, f, file_stem, rows_json, write_csv, write_json,
+    write_svg_png,
+};
 use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult};
 use model::{Bbox, Board, Component, Geom, Pt, Shape, ShapeKind};
 use serde_json::{Value, json};
@@ -30,7 +33,9 @@ const MAX_BYTES: u64 = 512 << 20;
 fn load(path: &Path, ctx: &Ctx) -> Result<Board, FmtError> {
     let len = std::fs::metadata(path)?.len();
     if len > MAX_BYTES {
-        return Err(FmtError::TooLarge(format!("{len} bytes; IPC-2581 files over 512 MiB are not loaded")));
+        return Err(FmtError::TooLarge(format!(
+            "{len} bytes; IPC-2581 files over 512 MiB are not loaded"
+        )));
     }
     let bytes = std::fs::read(path)?;
     let text = String::from_utf8_lossy(&bytes);
@@ -43,7 +48,9 @@ fn r6(v: f64) -> f64 {
 
 /// Fab colour key of a layer (KiCad palette).
 fn layer_key(b: &Board, name: &str) -> (&'static str, &'static str) {
-    let Some(l) = b.layer(name) else { return ("other", "#A0A0A0") };
+    let Some(l) = b.layer(name) else {
+        return ("other", "#A0A0A0");
+    };
     let side = b.side_of(l);
     let fun = l.function.to_ascii_uppercase();
     let inner_idx = b
@@ -52,7 +59,9 @@ fn layer_key(b: &Board, name: &str) -> (&'static str, &'static str) {
         .filter(|x| is_copper(&x.function) && b.side_of(x) == "INTERNAL")
         .position(|x| x.name == l.name)
         .unwrap_or(0);
-    const INNER: [&str; 6] = ["#7FC87F", "#CE7D2C", "#4FCBCB", "#DB628B", "#7B76C6", "#CCBD5C"];
+    const INNER: [&str; 6] = [
+        "#7FC87F", "#CE7D2C", "#4FCBCB", "#DB628B", "#7B76C6", "#CCBD5C",
+    ];
     if is_copper(&fun) {
         return match side {
             "TOP" => ("copper_top", "#C83434"),
@@ -69,8 +78,16 @@ fn layer_key(b: &Board, name: &str) -> (&'static str, &'static str) {
         ("SOLDERPASTE" | "PASTEMASK", _) => ("paste_top", "#B5A69A"),
         ("DRILL" | "ROUT" | "V_CUT" | "SCORE", _) => ("drill", "#E8E8E8"),
         ("BOARD_OUTLINE" | "BOARDFAB" | "PROFILE", _) => ("outline", "#D0D2CD"),
-        ("ASSEMBLY" | "COMPONENT_TOP" | "COMPONENT_BOTTOM" | "DOCUMENT" | "GRAPHIC" | "COURTYARD", "BOTTOM") => ("fab_bottom", "#585D84"),
-        ("ASSEMBLY" | "COMPONENT_TOP" | "COMPONENT_BOTTOM" | "DOCUMENT" | "GRAPHIC" | "COURTYARD", _) => ("fab_top", "#AFAFAF"),
+        (
+            "ASSEMBLY" | "COMPONENT_TOP" | "COMPONENT_BOTTOM" | "DOCUMENT" | "GRAPHIC"
+            | "COURTYARD",
+            "BOTTOM",
+        ) => ("fab_bottom", "#585D84"),
+        (
+            "ASSEMBLY" | "COMPONENT_TOP" | "COMPONENT_BOTTOM" | "DOCUMENT" | "GRAPHIC"
+            | "COURTYARD",
+            _,
+        ) => ("fab_top", "#AFAFAF"),
         _ => ("other", "#A0A0A0"),
     }
 }
@@ -78,14 +95,24 @@ fn layer_key(b: &Board, name: &str) -> (&'static str, &'static str) {
 fn is_copper(fun: &str) -> bool {
     matches!(
         fun.to_ascii_uppercase().as_str(),
-        "CONDUCTOR" | "SIGNAL" | "PLANE" | "MIXED" | "CONDFILM" | "CONDFOIL" | "POWER_GROUND" | "COATINGCOND" | "EMBEDDED_COMPONENT"
+        "CONDUCTOR"
+            | "SIGNAL"
+            | "PLANE"
+            | "MIXED"
+            | "CONDFILM"
+            | "CONDFOIL"
+            | "POWER_GROUND"
+            | "COATINGCOND"
+            | "EMBEDDED_COMPONENT"
     ) && !fun.eq_ignore_ascii_case("COATINGCOND")
 }
 
 fn feature_counts(b: &Board, layer: &str) -> Value {
     match b.features.iter().find(|f| f.layer == layer) {
-        Some(lf) => json!({"shapes": lf.shapes.len(), "pads": lf.pads, "vias": lf.vias, "traces": lf.traces, "areas": lf.areas, "holes": lf.holes,
-                           "nets": lf.shapes.iter().filter_map(|s| s.net.as_deref()).collect::<HashSet<_>>().len()}),
+        Some(lf) => {
+            json!({"shapes": lf.shapes.len(), "pads": lf.pads, "vias": lf.vias, "traces": lf.traces, "areas": lf.areas, "holes": lf.holes,
+                           "nets": lf.shapes.iter().filter_map(|s| s.net.as_deref()).collect::<HashSet<_>>().len()})
+        }
         None => Value::Null,
     }
 }
@@ -105,10 +132,20 @@ fn inspect(ctx: &Ctx, path: &Path) -> Result<OpResult, FmtError> {
         .map(|s| json!({"seq": s.sequence, "layer": s.layer, "thickness": s.thickness, "material": s.material, "dk": s.dielectric_constant,
                         "function": b.layer(&s.layer).map(|l| l.function.clone())}))
         .collect();
-    let top = b.components.iter().filter(|c| b.comp_side(c) == "TOP").count();
+    let top = b
+        .components
+        .iter()
+        .filter(|c| b.comp_side(c) == "TOP")
+        .count();
     let mut mounts: BTreeMap<String, usize> = BTreeMap::new();
     for c in &b.components {
-        *mounts.entry(if c.mount.is_empty() { "UNSPECIFIED".into() } else { c.mount.clone() }).or_default() += 1;
+        *mounts
+            .entry(if c.mount.is_empty() {
+                "UNSPECIFIED".into()
+            } else {
+                c.mount.clone()
+            })
+            .or_default() += 1;
     }
     let comps: Vec<Value> = b
         .components
@@ -119,13 +156,19 @@ fn inspect(ctx: &Ctx, path: &Path) -> Result<OpResult, FmtError> {
     truncated |= b.components.len() > comps.len();
     let mut nets_by_pins: Vec<&model::LNet> = b.nets.iter().collect();
     nets_by_pins.sort_by(|a, c| c.pins.len().cmp(&a.pins.len()).then(a.name.cmp(&c.name)));
-    let top_nets: Vec<Value> = nets_by_pins.iter().take(25).map(|n| json!({"net": n.name, "pins": n.pins.len()})).collect();
+    let top_nets: Vec<Value> = nets_by_pins
+        .iter()
+        .take(25)
+        .map(|n| json!({"net": n.name, "pins": n.pins.len()}))
+        .collect();
     let packages: Vec<Value> = b
         .packages
         .iter()
         .take(ctx.max_rows.min(100))
-        .map(|p| json!({"name": p.name, "type": p.ptype, "pins": p.pins.len(), "height": p.height,
-                        "used_by": b.components.iter().filter(|c| c.package == p.name).count()}))
+        .map(|p| {
+            json!({"name": p.name, "type": p.ptype, "pins": p.pins.len(), "height": p.height,
+                        "used_by": b.components.iter().filter(|c| c.package == p.name).count()})
+        })
         .collect();
     let summary = json!({
         "format": "ipc2581",
@@ -161,7 +204,11 @@ fn inspect(ctx: &Ctx, path: &Path) -> Result<OpResult, FmtError> {
         "largest_nets": top_nets,
         "warnings": b.warnings,
     });
-    Ok(OpResult { summary, outputs: vec![], truncated })
+    Ok(OpResult {
+        summary,
+        outputs: vec![],
+        truncated,
+    })
 }
 
 /// `*`/`?` wildcard match, case-insensitive.
@@ -210,11 +257,25 @@ fn comp_rows(b: &Board, comps: &[&Component]) -> Vec<Vec<String>> {
         .collect()
 }
 
-const PNP_HEADERS: [&str; 9] = ["refdes", "x", "y", "rotation", "side", "package", "part", "value", "mount_type"];
+const PNP_HEADERS: [&str; 9] = [
+    "refdes",
+    "x",
+    "y",
+    "rotation",
+    "side",
+    "package",
+    "part",
+    "value",
+    "mount_type",
+];
 
 fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let b = load(path, ctx)?;
-    let what = arg_str(args, "what").unwrap_or(if args.get("net").is_some() { "nets" } else { "components" });
+    let what = arg_str(args, "what").unwrap_or(if args.get("net").is_some() {
+        "nets"
+    } else {
+        "components"
+    });
     let mut summary = serde_json::Map::new();
     summary.insert("units".into(), json!(b.units));
     let (headers, rows): (Vec<&str>, Vec<Vec<String>>) = match what {
@@ -223,12 +284,19 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
             let package = arg_str(args, "package");
             let part = arg_str(args, "part");
             let side = arg_str(args, "side").map(str::to_ascii_uppercase);
-            let bbox: Option<Vec<f64>> = args.get("bbox").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_f64).collect());
+            let bbox: Option<Vec<f64>> = args
+                .get("bbox")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_f64).collect());
             if bbox.as_ref().is_some_and(|v| v.len() != 4) {
                 return Err(FmtError::Args("`bbox` is [x0, y0, x1, y1]".into()));
             }
             let net_comps: Option<HashSet<String>> = arg_str(args, "net").map(|n| {
-                b.nets.iter().filter(|x| glob(n, &x.name)).flat_map(|x| x.pins.iter().map(|p| p.0.clone())).collect()
+                b.nets
+                    .iter()
+                    .filter(|x| glob(n, &x.name))
+                    .flat_map(|x| x.pins.iter().map(|p| p.0.clone()))
+                    .collect()
             });
             let comps: Vec<&Component> = b
                 .components
@@ -237,7 +305,14 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
                 .filter(|c| package.is_none_or(|p| glob(p, &c.package)))
                 .filter(|c| part.is_none_or(|p| glob(p, &c.part)))
                 .filter(|c| side.as_deref().is_none_or(|s| b.comp_side(c) == s))
-                .filter(|c| bbox.as_ref().is_none_or(|v| c.at.0 >= v[0].min(v[2]) && c.at.0 <= v[0].max(v[2]) && c.at.1 >= v[1].min(v[3]) && c.at.1 <= v[1].max(v[3])))
+                .filter(|c| {
+                    bbox.as_ref().is_none_or(|v| {
+                        c.at.0 >= v[0].min(v[2])
+                            && c.at.0 <= v[0].max(v[2])
+                            && c.at.1 >= v[1].min(v[3])
+                            && c.at.1 <= v[1].max(v[3])
+                    })
+                })
                 .filter(|c| net_comps.as_ref().is_none_or(|s| s.contains(&c.refdes)))
                 .collect();
             if comps.len() == 1 {
@@ -245,7 +320,12 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
                 let nets: Vec<Value> = b
                     .nets
                     .iter()
-                    .flat_map(|n| n.pins.iter().filter(|p| p.0 == c.refdes).map(move |p| json!({"pin": p.1, "net": n.name})))
+                    .flat_map(|n| {
+                        n.pins
+                            .iter()
+                            .filter(|p| p.0 == c.refdes)
+                            .map(move |p| json!({"pin": p.1, "net": n.name}))
+                    })
                     .collect();
                 summary.insert("pins".into(), json!(nets));
             }
@@ -257,13 +337,22 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
             let mut rows = vec![];
             let mut nets = 0;
             for n in b.nets.iter().filter(|n| glob(pat, &n.name)) {
-                let pins: Vec<&(String, String)> = n.pins.iter().filter(|p| refdes.is_none_or(|r| glob(r, &p.0))).collect();
+                let pins: Vec<&(String, String)> = n
+                    .pins
+                    .iter()
+                    .filter(|p| refdes.is_none_or(|r| glob(r, &p.0)))
+                    .collect();
                 if refdes.is_some() && pins.is_empty() {
                     continue;
                 }
                 nets += 1;
                 for p in pins {
-                    rows.push(vec![n.name.clone(), p.0.clone(), p.1.clone(), n.pins.len().to_string()]);
+                    rows.push(vec![
+                        n.name.clone(),
+                        p.0.clone(),
+                        p.1.clone(),
+                        n.pins.len().to_string(),
+                    ]);
                 }
             }
             if let Some(n) = arg_str(args, "net").filter(|n| !n.contains(['*', '?'])) {
@@ -272,7 +361,11 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
                     .features
                     .iter()
                     .filter_map(|lf| {
-                        let k = lf.shapes.iter().filter(|s| s.net.as_deref() == Some(n)).count();
+                        let k = lf
+                            .shapes
+                            .iter()
+                            .filter(|s| s.net.as_deref() == Some(n))
+                            .count();
                         (k > 0).then(|| json!({"layer": lf.layer, "shapes": k}))
                     })
                     .collect();
@@ -282,13 +375,27 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
             (vec!["net", "refdes", "pin", "net_pin_count"], rows)
         }
         "layers" => (
-            vec!["name", "function", "side", "polarity", "shapes", "pads", "vias", "traces", "areas", "holes"],
+            vec![
+                "name", "function", "side", "polarity", "shapes", "pads", "vias", "traces",
+                "areas", "holes",
+            ],
             b.layers
                 .iter()
                 .map(|l| {
                     let lf = b.features.iter().find(|f| f.layer == l.name);
                     let g = |k: fn(&model::LayerFeat) -> usize| lf.map(k).unwrap_or(0).to_string();
-                    vec![l.name.clone(), l.function.clone(), l.side.clone(), l.polarity.clone(), g(|f| f.shapes.len()), g(|f| f.pads), g(|f| f.vias), g(|f| f.traces), g(|f| f.areas), g(|f| f.holes)]
+                    vec![
+                        l.name.clone(),
+                        l.function.clone(),
+                        l.side.clone(),
+                        l.polarity.clone(),
+                        g(|f| f.shapes.len()),
+                        g(|f| f.pads),
+                        g(|f| f.vias),
+                        g(|f| f.traces),
+                        g(|f| f.areas),
+                        g(|f| f.holes),
+                    ]
                 })
                 .collect(),
         ),
@@ -305,7 +412,11 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
                             p.ptype.clone(),
                             p.pins.len().to_string(),
                             p.height.map(|h| h.to_string()).unwrap_or_default(),
-                            b.components.iter().filter(|c| c.package == p.name).count().to_string(),
+                            b.components
+                                .iter()
+                                .filter(|c| c.package == p.name)
+                                .count()
+                                .to_string(),
                         ]
                     })
                     .collect(),
@@ -313,22 +424,37 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         }
         "bom" => (BOM_HEADERS.to_vec(), bom_rows(&b)),
         "stackup" => (
-            vec!["sequence", "layer", "function", "thickness", "material", "dielectric_constant"],
+            vec![
+                "sequence",
+                "layer",
+                "function",
+                "thickness",
+                "material",
+                "dielectric_constant",
+            ],
             b.stackup
                 .iter()
                 .map(|s| {
                     vec![
                         s.sequence.map(|x| x.to_string()).unwrap_or_default(),
                         s.layer.clone(),
-                        b.layer(&s.layer).map(|l| l.function.clone()).unwrap_or_default(),
+                        b.layer(&s.layer)
+                            .map(|l| l.function.clone())
+                            .unwrap_or_default(),
                         s.thickness.map(|x| x.to_string()).unwrap_or_default(),
                         s.material.clone().unwrap_or_default(),
-                        s.dielectric_constant.map(|x| x.to_string()).unwrap_or_default(),
+                        s.dielectric_constant
+                            .map(|x| x.to_string())
+                            .unwrap_or_default(),
                     ]
                 })
                 .collect(),
         ),
-        w => return Err(FmtError::Args(format!("what {w:?}: use components, nets, layers, packages, bom or stackup"))),
+        w => {
+            return Err(FmtError::Args(format!(
+                "what {w:?}: use components, nets, layers, packages, bom or stackup"
+            )));
+        }
     };
     let (rj, truncated) = rows_json(ctx, &headers, &rows);
     summary.insert("what".into(), json!(what));
@@ -336,12 +462,30 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     summary.insert("rows".into(), rj);
     let mut outputs = vec![];
     if rows.len() > 50 {
-        outputs.push(write_csv(ctx, &format!("{}-{what}", file_stem(path)), &headers, &rows)?);
+        outputs.push(write_csv(
+            ctx,
+            &format!("{}-{what}", file_stem(path)),
+            &headers,
+            &rows,
+        )?);
     }
-    Ok(OpResult { summary: Value::Object(summary), outputs, truncated })
+    Ok(OpResult {
+        summary: Value::Object(summary),
+        outputs,
+        truncated,
+    })
 }
 
-const BOM_HEADERS: [&str; 8] = ["item", "oem_design_number", "quantity", "refdes", "package", "category", "description", "populate"];
+const BOM_HEADERS: [&str; 8] = [
+    "item",
+    "oem_design_number",
+    "quantity",
+    "refdes",
+    "package",
+    "category",
+    "description",
+    "populate",
+];
 
 fn bom_rows(b: &Board) -> Vec<Vec<String>> {
     if !b.bom.is_empty() {
@@ -354,12 +498,26 @@ fn bom_rows(b: &Board) -> Vec<Vec<String>> {
                 vec![
                     (i + 1).to_string(),
                     it.oem.clone(),
-                    it.quantity.map(|q| q.to_string()).unwrap_or_else(|| it.refs.len().to_string()),
-                    it.refs.iter().map(|r| r.refdes.as_str()).collect::<Vec<_>>().join(" "),
+                    it.quantity
+                        .map(|q| q.to_string())
+                        .unwrap_or_else(|| it.refs.len().to_string()),
+                    it.refs
+                        .iter()
+                        .map(|r| r.refdes.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "),
                     pk.into_iter().collect::<Vec<_>>().join(" "),
                     it.category.clone(),
-                    it.chars.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; "),
-                    if it.refs.iter().all(|r| r.populate) { "true".into() } else { "partial".into() },
+                    it.chars
+                        .iter()
+                        .map(|(k, v)| format!("{k}={v}"))
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                    if it.refs.iter().all(|r| r.populate) {
+                        "true".into()
+                    } else {
+                        "partial".into()
+                    },
                 ]
             })
             .collect();
@@ -367,7 +525,14 @@ fn bom_rows(b: &Board) -> Vec<Vec<String>> {
     // No <Bom>: group placed components by part + package.
     let mut groups: BTreeMap<(String, String, String), Vec<String>> = BTreeMap::new();
     for c in &b.components {
-        groups.entry((c.part.clone(), c.package.clone(), c.value.clone().unwrap_or_default())).or_default().push(c.refdes.clone());
+        groups
+            .entry((
+                c.part.clone(),
+                c.package.clone(),
+                c.value.clone().unwrap_or_default(),
+            ))
+            .or_default()
+            .push(c.refdes.clone());
     }
     groups
         .into_iter()
@@ -380,7 +545,11 @@ fn bom_rows(b: &Board) -> Vec<Vec<String>> {
                 refs.join(" "),
                 pkg,
                 String::new(),
-                if val.is_empty() { String::new() } else { format!("VALUE={val}") },
+                if val.is_empty() {
+                    String::new()
+                } else {
+                    format!("VALUE={val}")
+                },
                 "true".into(),
             ]
         })
@@ -403,7 +572,9 @@ struct RenderOpts {
 fn default_layers(b: &Board, side: &str) -> Vec<String> {
     let mut out = vec![];
     let opp = if side == "BOTTOM" { "TOP" } else { "BOTTOM" };
-    let want = |l: &model::Layer, s: &str, cat: &str| b.side_of(l) == s && layer_key(b, &l.name).0.starts_with(cat);
+    let want = |l: &model::Layer, s: &str, cat: &str| {
+        b.side_of(l) == s && layer_key(b, &l.name).0.starts_with(cat)
+    };
     if side == "ALL" {
         for l in &b.layers {
             let k = layer_key(b, &l.name).0;
@@ -439,7 +610,13 @@ fn default_layers(b: &Board, side: &str) -> Vec<String> {
 
 fn path_d(pts: &[Pt], closed: bool, d: &mut String) {
     for (i, p) in pts.iter().enumerate() {
-        let _ = write!(d, "{}{} {}", if i == 0 { "M" } else { "L" }, f(p.0), f(-p.1));
+        let _ = write!(
+            d,
+            "{}{} {}",
+            if i == 0 { "M" } else { "L" },
+            f(p.0),
+            f(-p.1)
+        );
     }
     if closed {
         d.push('Z');
@@ -447,13 +624,30 @@ fn path_d(pts: &[Pt], closed: bool, d: &mut String) {
 }
 
 fn shape_svg(s: &Shape, color: &str, opacity: f64, out: &mut String) {
-    let op = if opacity < 1.0 { format!(r#" opacity="{opacity}""#) } else { String::new() };
+    let op = if opacity < 1.0 {
+        format!(r#" opacity="{opacity}""#)
+    } else {
+        String::new()
+    };
     match &s.g {
         Geom::Circle { c, r } => {
             if s.fill {
-                let _ = write!(out, r#"<circle cx="{}" cy="{}" r="{}" fill="{color}"{op}/>"#, f(c.0), f(-c.1), f(*r));
+                let _ = write!(
+                    out,
+                    r#"<circle cx="{}" cy="{}" r="{}" fill="{color}"{op}/>"#,
+                    f(c.0),
+                    f(-c.1),
+                    f(*r)
+                );
             } else {
-                let _ = write!(out, r#"<circle cx="{}" cy="{}" r="{}" fill="none" stroke="{color}" stroke-width="{}"{op}/>"#, f(c.0), f(-c.1), f(*r), f(s.width.max(0.0)));
+                let _ = write!(
+                    out,
+                    r#"<circle cx="{}" cy="{}" r="{}" fill="none" stroke="{color}" stroke-width="{}"{op}/>"#,
+                    f(c.0),
+                    f(-c.1),
+                    f(*r),
+                    f(s.width.max(0.0))
+                );
             }
         }
         Geom::Path { pts, closed } => {
@@ -463,7 +657,14 @@ fn shape_svg(s: &Shape, color: &str, opacity: f64, out: &mut String) {
             let mut d = String::new();
             path_d(pts, *closed, &mut d);
             if *closed && s.fill {
-                let sw = if s.width > 0.0 { format!(r#" stroke="{color}" stroke-width="{}" stroke-linejoin="round""#, f(s.width)) } else { String::new() };
+                let sw = if s.width > 0.0 {
+                    format!(
+                        r#" stroke="{color}" stroke-width="{}" stroke-linejoin="round""#,
+                        f(s.width)
+                    )
+                } else {
+                    String::new()
+                };
                 let _ = write!(out, r#"<path d="{d}" fill="{color}"{sw}{op}/>"#);
             } else {
                 let w = if s.width > 0.0 { s.width } else { 0.0 };
@@ -471,7 +672,11 @@ fn shape_svg(s: &Shape, color: &str, opacity: f64, out: &mut String) {
                     out,
                     r#"<path d="{d}" fill="none" stroke="{color}" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round" vector-effect="{}"{op}/>"#,
                     f(w),
-                    if w == 0.0 { "non-scaling-stroke" } else { "none" }
+                    if w == 0.0 {
+                        "non-scaling-stroke"
+                    } else {
+                        "none"
+                    }
                 );
             }
         }
@@ -480,7 +685,10 @@ fn shape_svg(s: &Shape, color: &str, opacity: f64, out: &mut String) {
             for r in rings {
                 path_d(r, true, &mut d);
             }
-            let _ = write!(out, r#"<path d="{d}" fill="{color}" fill-rule="evenodd"{op}/>"#);
+            let _ = write!(
+                out,
+                r#"<path d="{d}" fill="{color}" fill-rule="evenodd"{op}/>"#
+            );
         }
     }
 }
@@ -495,11 +703,20 @@ fn render_svg(b: &Board, o: &RenderOpts, ctx: &Ctx) -> Result<String, FmtError> 
         }
         Some((bx.lo, bx.hi))
     });
-    let (lo, hi) = bounds.ok_or_else(|| FmtError::Unsupported("no board geometry (profile, layer features or components) to draw".into()))?;
+    let (lo, hi) = bounds.ok_or_else(|| {
+        FmtError::Unsupported(
+            "no board geometry (profile, layer features or components) to draw".into(),
+        )
+    })?;
     let (w, h) = ((hi.0 - lo.0).max(1e-6), (hi.1 - lo.1).max(1e-6));
     let pad = w.max(h) * 0.04;
     let header = w.max(h) * 0.07;
-    let (vx, vy, vw, vh) = (lo.0 - pad, -hi.1 - pad - header, w + 2.0 * pad, h + 2.0 * pad + header);
+    let (vx, vy, vw, vh) = (
+        lo.0 - pad,
+        -hi.1 - pad - header,
+        w + 2.0 * pad,
+        h + 2.0 * pad + header,
+    );
     let px_per_unit = f64::from(o.width) / vw;
     let hair = 1.0 / px_per_unit; // one pixel in board units
     let mut s = String::new();
@@ -525,17 +742,32 @@ fn render_svg(b: &Board, o: &RenderOpts, ctx: &Ctx) -> Result<String, FmtError> 
         }
     }
     if !prof.is_empty() {
-        let _ = write!(s, r##"<path d="{prof}" fill="#0F2A1C" fill-rule="evenodd"/>"##);
+        let _ = write!(
+            s,
+            r##"<path d="{prof}" fill="#0F2A1C" fill-rule="evenodd"/>"##
+        );
     }
     let mut legend: Vec<(String, &'static str)> = vec![];
     for name in &o.layers {
         ctx.check_deadline()?;
-        let Some(lf) = b.features.iter().find(|x| &x.layer == name) else { continue };
+        let Some(lf) = b.features.iter().find(|x| &x.layer == name) else {
+            continue;
+        };
         let (key, color) = layer_key(b, name);
         legend.push((name.clone(), color));
         let opacity = match key {
             k if k.starts_with("copper") => {
-                if o.layers.iter().filter(|l| layer_key(b, l).0.starts_with("copper")).count() > 1 && Some(name) != o.layers.iter().rev().find(|l| layer_key(b, l).0.starts_with("copper")) {
+                if o.layers
+                    .iter()
+                    .filter(|l| layer_key(b, l).0.starts_with("copper"))
+                    .count()
+                    > 1
+                    && Some(name)
+                        != o.layers
+                            .iter()
+                            .rev()
+                            .find(|l| layer_key(b, l).0.starts_with("copper"))
+                {
                     0.55
                 } else {
                     0.85
@@ -548,9 +780,16 @@ fn render_svg(b: &Board, o: &RenderOpts, ctx: &Ctx) -> Result<String, FmtError> 
             if key == "drill" || sh.kind == ShapeKind::Hole {
                 continue; // drawn last
             }
-            let hl = o.highlight_net.as_ref().is_some_and(|n| sh.net.as_deref() == Some(n.as_str()));
+            let hl = o
+                .highlight_net
+                .as_ref()
+                .is_some_and(|n| sh.net.as_deref() == Some(n.as_str()));
             let (c, op) = if o.highlight_net.is_some() {
-                if hl { ("#FFFFFF", 1.0) } else { (color, opacity * 0.35) }
+                if hl {
+                    ("#FFFFFF", 1.0)
+                } else {
+                    (color, opacity * 0.35)
+                }
             } else {
                 (color, opacity)
             };
@@ -561,10 +800,19 @@ fn render_svg(b: &Board, o: &RenderOpts, ctx: &Ctx) -> Result<String, FmtError> 
     // Drill holes on top: dark fill, light ring.
     let mut holes = String::new();
     for name in &o.layers {
-        let Some(lf) = b.features.iter().find(|x| &x.layer == name) else { continue };
+        let Some(lf) = b.features.iter().find(|x| &x.layer == name) else {
+            continue;
+        };
         for sh in lf.shapes.iter().filter(|x| x.kind == ShapeKind::Hole) {
             if let Geom::Circle { c, r } = sh.g {
-                let _ = write!(holes, r##"<circle cx="{}" cy="{}" r="{}" fill="#141414" stroke="#E8E8E8" stroke-width="{}"/>"##, f(c.0), f(-c.1), f(r), f(hair * 0.8));
+                let _ = write!(
+                    holes,
+                    r##"<circle cx="{}" cy="{}" r="{}" fill="#141414" stroke="#E8E8E8" stroke-width="{}"/>"##,
+                    f(c.0),
+                    f(-c.1),
+                    f(r),
+                    f(hair * 0.8)
+                );
             } else {
                 shape_svg(sh, "#E8E8E8", 1.0, &mut holes);
             }
@@ -573,12 +821,21 @@ fn render_svg(b: &Board, o: &RenderOpts, ctx: &Ctx) -> Result<String, FmtError> 
     s.push_str(&holes);
     // Board outline.
     if !prof.is_empty() {
-        let _ = write!(s, r##"<path d="{prof}" fill="none" stroke="#D0D2CD" stroke-width="{}"/>"##, f(hair * 2.0));
+        let _ = write!(
+            s,
+            r##"<path d="{prof}" fill="none" stroke="#D0D2CD" stroke-width="{}"/>"##,
+            f(hair * 2.0)
+        );
     }
     // Component outlines and labels.
     if o.components {
         let show_side: HashSet<&str> = {
-            let sides: HashSet<&str> = o.layers.iter().filter_map(|l| b.layer(l)).map(|l| b.side_of(l)).collect();
+            let sides: HashSet<&str> = o
+                .layers
+                .iter()
+                .filter_map(|l| b.layer(l))
+                .map(|l| b.side_of(l))
+                .collect();
             if sides.contains("TOP") && !sides.contains("BOTTOM") {
                 ["TOP"].into()
             } else if sides.contains("BOTTOM") && !sides.contains("TOP") {
@@ -595,16 +852,39 @@ fn render_svg(b: &Board, o: &RenderOpts, ctx: &Ctx) -> Result<String, FmtError> 
                 continue;
             }
             let hl = o.highlight_refdes.contains(&c.refdes);
-            let color = if hl { "#FF3030" } else if side == "TOP" { "#E0E0E0" } else { "#9AA6D8" };
+            let color = if hl {
+                "#FF3030"
+            } else if side == "TOP" {
+                "#E0E0E0"
+            } else {
+                "#9AA6D8"
+            };
             let mut bb = Bbox::default();
             if let Some(p) = b.package(&c.package) {
                 for sh in &p.outline {
                     let g = match &sh.g {
-                        Geom::Path { pts, closed } => Geom::Path { pts: pts.iter().map(|q| c.xf.apply(*q)).collect(), closed: *closed },
-                        Geom::Area { rings } => Geom::Area { rings: rings.iter().map(|r| r.iter().map(|q| c.xf.apply(*q)).collect()).collect() },
-                        Geom::Circle { c: cc, r } => Geom::Circle { c: c.xf.apply(*cc), r: *r },
+                        Geom::Path { pts, closed } => Geom::Path {
+                            pts: pts.iter().map(|q| c.xf.apply(*q)).collect(),
+                            closed: *closed,
+                        },
+                        Geom::Area { rings } => Geom::Area {
+                            rings: rings
+                                .iter()
+                                .map(|r| r.iter().map(|q| c.xf.apply(*q)).collect())
+                                .collect(),
+                        },
+                        Geom::Circle { c: cc, r } => Geom::Circle {
+                            c: c.xf.apply(*cc),
+                            r: *r,
+                        },
                     };
-                    let t = Shape { g, fill: false, width: if hl { hair * 3.0 } else { hair * 1.2 }, kind: ShapeKind::Other, net: None };
+                    let t = Shape {
+                        g,
+                        fill: false,
+                        width: if hl { hair * 3.0 } else { hair * 1.2 },
+                        kind: ShapeKind::Other,
+                        net: None,
+                    };
                     bb.shape(&t);
                     shape_svg(&t, color, if hl { 1.0 } else { 0.8 }, &mut s);
                 }
@@ -646,7 +926,14 @@ fn render_svg(b: &Board, o: &RenderOpts, ctx: &Ctx) -> Result<String, FmtError> 
     }
     // Title and legend.
     let fs = header * 0.32;
-    let _ = write!(s, r##"<text x="{}" y="{}" font-size="{}" font-weight="bold" fill="#FFFFFF">{}</text>"##, f(vx + pad), f(vy + header * 0.45), f(fs), esc(&o.title));
+    let _ = write!(
+        s,
+        r##"<text x="{}" y="{}" font-size="{}" font-weight="bold" fill="#FFFFFF">{}</text>"##,
+        f(vx + pad),
+        f(vy + header * 0.45),
+        f(fs),
+        esc(&o.title)
+    );
     let mut lx = vx + pad;
     let ly = vy + header * 0.85;
     for (name, color) in legend {
@@ -686,7 +973,10 @@ fn opts_from(b: &Board, args: &Value, path: &Path) -> Result<RenderOpts, FmtErro
     let mut layers = arg_list(args, "layers");
     for l in &layers {
         if b.layer(l).is_none() {
-            return Err(FmtError::Args(format!("no layer {l:?}; have {:?}", b.layers.iter().map(|l| &l.name).collect::<Vec<_>>())));
+            return Err(FmtError::Args(format!(
+                "no layer {l:?}; have {:?}",
+                b.layers.iter().map(|l| &l.name).collect::<Vec<_>>()
+            )));
         }
     }
     if layers.is_empty() {
@@ -695,7 +985,10 @@ fn opts_from(b: &Board, args: &Value, path: &Path) -> Result<RenderOpts, FmtErro
     let highlight_net = arg_str(args, "highlight_net").map(str::to_string);
     if let Some(n) = &highlight_net
         && !b.nets.iter().any(|x| &x.name == n)
-        && !b.features.iter().any(|lf| lf.shapes.iter().any(|s| s.net.as_ref() == Some(n)))
+        && !b
+            .features
+            .iter()
+            .any(|lf| lf.shapes.iter().any(|s| s.net.as_ref() == Some(n)))
     {
         return Err(FmtError::Args(format!("no net {n:?}")));
     }
@@ -707,7 +1000,15 @@ fn opts_from(b: &Board, args: &Value, path: &Path) -> Result<RenderOpts, FmtErro
         highlight_refdes: arg_list(args, "highlight_refdes").into_iter().collect(),
         width: arg_width(args),
         bounds: None,
-        title: format!("{} — {} side", if b.step.is_empty() { file_stem(path) } else { b.step.clone() }, side.to_ascii_lowercase()),
+        title: format!(
+            "{} — {} side",
+            if b.step.is_empty() {
+                file_stem(path)
+            } else {
+                b.step.clone()
+            },
+            side.to_ascii_lowercase()
+        ),
     })
 }
 
@@ -715,7 +1016,11 @@ fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let b = load(path, ctx)?;
     let o = opts_from(&b, args, path)?;
     let svg = render_svg(&b, &o, ctx)?;
-    let stem = format!("{}-{}", file_stem(path), arg_str(args, "side").unwrap_or("top"));
+    let stem = format!(
+        "{}-{}",
+        file_stem(path),
+        arg_str(args, "side").unwrap_or("top")
+    );
     let mut outputs = write_svg_png(ctx, &stem, &svg, o.width, None)?;
     let mut per = vec![];
     if arg_bool(args, "per_layer", false) {
@@ -764,24 +1069,56 @@ fn board_json(b: &Board) -> Value {
 fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
     let b = load(path, ctx)?;
     let stem = file_stem(path);
-    let to = if to == "csv" { arg_str(args, "table").unwrap_or("bom") } else { to };
+    let to = if to == "csv" {
+        arg_str(args, "table").unwrap_or("bom")
+    } else {
+        to
+    };
     let (out, rows) = match to {
         "bom" => {
             let rows = bom_rows(&b);
-            (write_csv(ctx, &format!("{stem}-bom"), &BOM_HEADERS, &rows)?, rows.len())
+            (
+                write_csv(ctx, &format!("{stem}-bom"), &BOM_HEADERS, &rows)?,
+                rows.len(),
+            )
         }
         "pnp" => {
             let side = arg_str(args, "side").map(str::to_ascii_uppercase);
-            let comps: Vec<&Component> = b.components.iter().filter(|c| side.as_deref().is_none_or(|s| b.comp_side(c) == s)).collect();
+            let comps: Vec<&Component> = b
+                .components
+                .iter()
+                .filter(|c| side.as_deref().is_none_or(|s| b.comp_side(c) == s))
+                .collect();
             let rows = comp_rows(&b, &comps);
-            (write_csv(ctx, &format!("{stem}-pnp"), &PNP_HEADERS, &rows)?, rows.len())
+            (
+                write_csv(ctx, &format!("{stem}-pnp"), &PNP_HEADERS, &rows)?,
+                rows.len(),
+            )
         }
         "netlist" | "nets" => {
             if b.nets.is_empty() {
-                return Err(FmtError::Unsupported("this file has no <LogicalNet> connectivity (assembly/BOM-only export)".into()));
+                return Err(FmtError::Unsupported(
+                    "this file has no <LogicalNet> connectivity (assembly/BOM-only export)".into(),
+                ));
             }
-            let rows: Vec<Vec<String>> = b.nets.iter().flat_map(|n| n.pins.iter().map(move |(c, p)| vec![n.name.clone(), c.clone(), p.clone()])).collect();
-            (write_csv(ctx, &format!("{stem}-netlist"), &["net", "refdes", "pin"], &rows)?, rows.len())
+            let rows: Vec<Vec<String>> = b
+                .nets
+                .iter()
+                .flat_map(|n| {
+                    n.pins
+                        .iter()
+                        .map(move |(c, p)| vec![n.name.clone(), c.clone(), p.clone()])
+                })
+                .collect();
+            (
+                write_csv(
+                    ctx,
+                    &format!("{stem}-netlist"),
+                    &["net", "refdes", "pin"],
+                    &rows,
+                )?,
+                rows.len(),
+            )
         }
         "json" => (write_json(ctx, &stem, &board_json(&b))?, b.components.len()),
         "svg" | "png" => {
@@ -795,17 +1132,36 @@ fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, F
             }
             (formats::Output::file(p), o.layers.len())
         }
-        t => return Err(FmtError::Unsupported(format!("convert to {t:?}; supported: bom, pnp, netlist, csv (table=bom|pnp|netlist), json, svg, png"))),
+        t => {
+            return Err(FmtError::Unsupported(format!(
+                "convert to {t:?}; supported: bom, pnp, netlist, csv (table=bom|pnp|netlist), json, svg, png"
+            )));
+        }
     };
-    Ok(OpResult { summary: json!({"to": to, "rows": rows, "written": out.path}), outputs: vec![out], truncated: false })
+    Ok(OpResult {
+        summary: json!({"to": to, "rows": rows, "written": out.path}),
+        outputs: vec![out],
+        truncated: false,
+    })
 }
 
 fn diff(ctx: &Ctx, a: &Path, bpath: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let ba = load(a, ctx)?;
     let bb = load(bpath, ctx)?;
-    let tol = args.get("tolerance").and_then(Value::as_f64).unwrap_or(1e-6);
-    let ca: BTreeMap<&str, &Component> = ba.components.iter().map(|c| (c.refdes.as_str(), c)).collect();
-    let cb: BTreeMap<&str, &Component> = bb.components.iter().map(|c| (c.refdes.as_str(), c)).collect();
+    let tol = args
+        .get("tolerance")
+        .and_then(Value::as_f64)
+        .unwrap_or(1e-6);
+    let ca: BTreeMap<&str, &Component> = ba
+        .components
+        .iter()
+        .map(|c| (c.refdes.as_str(), c))
+        .collect();
+    let cb: BTreeMap<&str, &Component> = bb
+        .components
+        .iter()
+        .map(|c| (c.refdes.as_str(), c))
+        .collect();
     let mut added = vec![];
     let mut removed = vec![];
     let mut moved = vec![];
@@ -851,8 +1207,26 @@ fn diff(ctx: &Ctx, a: &Path, bpath: &Path, args: &Value) -> Result<OpResult, Fmt
             highlight_b.insert(r.to_string());
         }
     }
-    let na: BTreeMap<&str, BTreeSet<String>> = ba.nets.iter().map(|n| (n.name.as_str(), n.pins.iter().map(|(c, p)| format!("{c}.{p}")).collect())).collect();
-    let nb: BTreeMap<&str, BTreeSet<String>> = bb.nets.iter().map(|n| (n.name.as_str(), n.pins.iter().map(|(c, p)| format!("{c}.{p}")).collect())).collect();
+    let na: BTreeMap<&str, BTreeSet<String>> = ba
+        .nets
+        .iter()
+        .map(|n| {
+            (
+                n.name.as_str(),
+                n.pins.iter().map(|(c, p)| format!("{c}.{p}")).collect(),
+            )
+        })
+        .collect();
+    let nb: BTreeMap<&str, BTreeSet<String>> = bb
+        .nets
+        .iter()
+        .map(|n| {
+            (
+                n.name.as_str(),
+                n.pins.iter().map(|(c, p)| format!("{c}.{p}")).collect(),
+            )
+        })
+        .collect();
     let mut nets_added = vec![];
     let mut nets_removed = vec![];
     let mut nets_changed = vec![];
@@ -879,7 +1253,14 @@ fn diff(ctx: &Ctx, a: &Path, bpath: &Path, args: &Value) -> Result<OpResult, Fmt
             Value::Array(v)
         }
     };
-    let identical = added.is_empty() && removed.is_empty() && moved.is_empty() && changed.is_empty() && nets_added.is_empty() && nets_removed.is_empty() && nets_changed.is_empty() && la == lb;
+    let identical = added.is_empty()
+        && removed.is_empty()
+        && moved.is_empty()
+        && changed.is_empty()
+        && nets_added.is_empty()
+        && nets_removed.is_empty()
+        && nets_changed.is_empty()
+        && la == lb;
     // Before/after board images with changed parts highlighted, on a shared extent.
     let mut outputs = vec![];
     if arg_bool(args, "images", true) {
@@ -889,13 +1270,25 @@ fn diff(ctx: &Ctx, a: &Path, bpath: &Path, args: &Value) -> Result<OpResult, Fmt
             bx.add(hi);
         }
         if !bx.empty() {
-            for (role, board, hl, p) in [("before", &ba, highlight_a, a), ("after", &bb, highlight_b, bpath)] {
+            for (role, board, hl, p) in [
+                ("before", &ba, highlight_a, a),
+                ("after", &bb, highlight_b, bpath),
+            ] {
                 let mut o = opts_from(board, args, p)?;
                 o.highlight_refdes = hl;
                 o.bounds = Some((bx.lo, bx.hi));
-                o.title = format!("{role}: {}", p.file_name().and_then(|n| n.to_str()).unwrap_or(""));
+                o.title = format!(
+                    "{role}: {}",
+                    p.file_name().and_then(|n| n.to_str()).unwrap_or("")
+                );
                 let svg = render_svg(board, &o, ctx)?;
-                outputs.extend(write_svg_png(ctx, &format!("{}-{role}", file_stem(p)), &svg, o.width, Some(role))?);
+                outputs.extend(write_svg_png(
+                    ctx,
+                    &format!("{}-{role}", file_stem(p)),
+                    &svg,
+                    o.width,
+                    Some(role),
+                )?);
             }
         }
     }
@@ -915,7 +1308,11 @@ fn diff(ctx: &Ctx, a: &Path, bpath: &Path, args: &Value) -> Result<OpResult, Fmt
         "units": [ba.units, bb.units],
         "note": "changed components are outlined in red on the before/after images",
     });
-    Ok(OpResult { summary, outputs, truncated })
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated,
+    })
 }
 
 fn schema(op: Op) -> Value {
@@ -930,7 +1327,9 @@ fn schema(op: Op) -> Value {
         "width": {"type": "integer", "default": 1600, "description": "PNG width in pixels."}
     });
     match op {
-        Op::Inspect => json!({"type": "object", "properties": {}, "description": "Revision, units, software, board size, layers with feature counts, stackup, counts (components/nets/vias/holes), drill sizes, packages, largest nets."}),
+        Op::Inspect => {
+            json!({"type": "object", "properties": {}, "description": "Revision, units, software, board size, layers with feature counts, stackup, counts (components/nets/vias/holes), drill sizes, packages, largest nets."})
+        }
         Op::Query => json!({"type": "object", "properties": {
             "what": {"type": "string", "enum": ["components", "nets", "layers", "packages", "bom", "stackup"], "default": "components", "description": "Table to query (default components; nets when `net` is given)."},
             "refdes": {"type": "string", "description": "Reference designator, * and ? wildcards (\"U*\", \"C1?\")."},
@@ -977,7 +1376,13 @@ impl Format for Ipc2581Format {
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         render(ctx, path, args)
     }
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         convert(ctx, path, to, args)
     }
     fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {

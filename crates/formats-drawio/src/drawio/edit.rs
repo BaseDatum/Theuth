@@ -71,11 +71,16 @@ struct Doc {
 }
 
 fn diagrams(mxfile: &mut Element) -> Vec<&mut Element> {
-    mxfile.elements_mut().filter(|e| e.name == "diagram").collect()
+    mxfile
+        .elements_mut()
+        .filter(|e| e.name == "diagram")
+        .collect()
 }
 
 fn root_of(d: &mut Element) -> Result<&mut Element, FmtError> {
-    d.child_mut("mxGraphModel").and_then(|m| m.child_mut("root")).ok_or_else(|| FmtError::Parse("diagram without mxGraphModel/root".into()))
+    d.child_mut("mxGraphModel")
+        .and_then(|m| m.child_mut("root"))
+        .ok_or_else(|| FmtError::Parse("diagram without mxGraphModel/root".into()))
 }
 
 /// The page indexes an op applies to.
@@ -91,7 +96,12 @@ fn op_pages(doc: &Doc, op: &Value) -> Result<Vec<usize>, FmtError> {
                 return Err(FmtError::Args(format!("page {i} out of range")));
             }
             let s = v.as_str().unwrap_or("");
-            diagram.pages.iter().find(|p| p.name == s || p.id == s).map(|p| vec![p.index]).ok_or_else(|| FmtError::Args(format!("no page {s:?}")))
+            diagram
+                .pages
+                .iter()
+                .find(|p| p.name == s || p.id == s)
+                .map(|p| vec![p.index])
+                .ok_or_else(|| FmtError::Args(format!("no page {s:?}")))
         }
     }
 }
@@ -111,11 +121,16 @@ fn targets(doc: &Doc, op: &Value) -> Result<Vec<(usize, String)>, FmtError> {
             return Err(FmtError::Args(format!("no cell with id {id:?}")));
         }
         if hits.len() > 1 {
-            return Err(FmtError::Args(format!("id {id:?} exists on several pages; pass page")));
+            return Err(FmtError::Args(format!(
+                "id {id:?} exists on several pages; pass page"
+            )));
         }
         return Ok(hits);
     }
-    let m = op.get("match").and_then(Value::as_str).ok_or_else(|| FmtError::Args("op needs `id` or `match`".into()))?;
+    let m = op
+        .get("match")
+        .and_then(Value::as_str)
+        .ok_or_else(|| FmtError::Args("op needs `id` or `match`".into()))?;
     let m = model::norm(m);
     for &pi in &pages {
         for c in &diagram.pages[pi].cells {
@@ -129,27 +144,62 @@ fn targets(doc: &Doc, op: &Value) -> Result<Vec<(usize, String)>, FmtError> {
     }
     // Prefer an exact label match when the substring is ambiguous.
     if hits.len() > 1 && op.get("all").and_then(Value::as_bool) != Some(true) {
-        let exact: Vec<_> = hits.iter().filter(|(pi, id)| diagram.pages[*pi].get(id).is_some_and(|c| model::norm(&c.label) == m)).cloned().collect();
+        let exact: Vec<_> = hits
+            .iter()
+            .filter(|(pi, id)| {
+                diagram.pages[*pi]
+                    .get(id)
+                    .is_some_and(|c| model::norm(&c.label) == m)
+            })
+            .cloned()
+            .collect();
         if exact.len() == 1 {
             return Ok(exact);
         }
-        let list: Vec<String> = hits.iter().take(10).map(|(pi, id)| format!("{id} ({:?})", diagram.pages[*pi].get(id).map(|c| c.label.as_str()).unwrap_or(""))).collect();
-        return Err(FmtError::Args(format!("match {m:?} hits {} cells; pass id or all=true: {}", hits.len(), list.join(", "))));
+        let list: Vec<String> = hits
+            .iter()
+            .take(10)
+            .map(|(pi, id)| {
+                format!(
+                    "{id} ({:?})",
+                    diagram.pages[*pi]
+                        .get(id)
+                        .map(|c| c.label.as_str())
+                        .unwrap_or("")
+                )
+            })
+            .collect();
+        return Err(FmtError::Args(format!(
+            "match {m:?} hits {} cells; pass id or all=true: {}",
+            hits.len(),
+            list.join(", ")
+        )));
     }
     Ok(hits)
 }
 
 /// (wrapper index or cell index in root children, whether it's a wrapper)
 fn find_node(root: &mut Element, id: &str) -> Option<usize> {
-    root.children.iter().position(|n| matches!(n, Node::Element(e) if e.attr("id") == Some(id)))
+    root.children
+        .iter()
+        .position(|n| matches!(n, Node::Element(e) if e.attr("id") == Some(id)))
 }
 
-fn with_cell<T>(doc: &mut Doc, page: usize, id: &str, f: impl FnOnce(Option<&mut Element>, &mut Element) -> T) -> Result<T, FmtError> {
+fn with_cell<T>(
+    doc: &mut Doc,
+    page: usize,
+    id: &str,
+    f: impl FnOnce(Option<&mut Element>, &mut Element) -> T,
+) -> Result<T, FmtError> {
     let mut ds = diagrams(&mut doc.mxfile);
-    let d = ds.get_mut(page).ok_or_else(|| FmtError::Args("page".into()))?;
+    let d = ds
+        .get_mut(page)
+        .ok_or_else(|| FmtError::Args("page".into()))?;
     let root = root_of(d)?;
     let i = find_node(root, id).ok_or_else(|| FmtError::Args(format!("cell {id:?} not found")))?;
-    let Node::Element(e) = &mut root.children[i] else { unreachable!() };
+    let Node::Element(e) = &mut root.children[i] else {
+        unreachable!()
+    };
     if e.name == "mxCell" {
         Ok(f(None, e))
     } else {
@@ -159,7 +209,9 @@ fn with_cell<T>(doc: &mut Doc, page: usize, id: &str, f: impl FnOnce(Option<&mut
             .iter()
             .position(|n| matches!(n, Node::Element(c) if c.name == "mxCell"))
             .ok_or_else(|| FmtError::Parse(format!("wrapper {id:?} has no mxCell")))?;
-        let Node::Element(inner) = &e.children[pos] else { unreachable!() };
+        let Node::Element(inner) = &e.children[pos] else {
+            unreachable!()
+        };
         let mut cell = inner.clone();
         let r = f(Some(e), &mut cell);
         e.children[pos] = Node::Element(cell);
@@ -168,12 +220,23 @@ fn with_cell<T>(doc: &mut Doc, page: usize, id: &str, f: impl FnOnce(Option<&mut
 }
 
 fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('\n', "<br>")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('\n', "<br>")
 }
 
 fn set_style_key(style: &str, key: &str, value: Option<&str>) -> String {
-    let mut parts: Vec<String> = style.split(';').filter(|p| !p.trim().is_empty()).map(String::from).collect();
-    let pos = parts.iter().position(|p| p.split_once('=').map(|(k, _)| k.trim() == key).unwrap_or(false));
+    let mut parts: Vec<String> = style
+        .split(';')
+        .filter(|p| !p.trim().is_empty())
+        .map(String::from)
+        .collect();
+    let pos = parts.iter().position(|p| {
+        p.split_once('=')
+            .map(|(k, _)| k.trim() == key)
+            .unwrap_or(false)
+    });
     match (pos, value) {
         (Some(i), Some(v)) => parts[i] = format!("{key}={v}"),
         (Some(i), None) => {
@@ -201,7 +264,9 @@ fn fresh_id(doc: &mut Doc, page: usize) -> String {
 }
 
 fn first_page(doc: &Doc, op: &Value) -> Result<usize, FmtError> {
-    Ok(*op_pages(doc, op)?.first().ok_or_else(|| FmtError::Args("file has no pages".into()))?)
+    Ok(*op_pages(doc, op)?
+        .first()
+        .ok_or_else(|| FmtError::Args("file has no pages".into()))?)
 }
 
 fn resolve_ref(doc: &Doc, page: usize, r: &str) -> Result<String, FmtError> {
@@ -211,28 +276,59 @@ fn resolve_ref(doc: &Doc, page: usize, r: &str) -> Result<String, FmtError> {
         return Ok(r.to_string());
     }
     let l = model::norm(r);
-    let hits: Vec<&model::Cell> = p.vertices().filter(|c| model::norm(&c.label) == l).collect();
-    let hits = if hits.is_empty() { p.vertices().filter(|c| model::norm(&c.label).contains(&l)).collect() } else { hits };
+    let hits: Vec<&model::Cell> = p
+        .vertices()
+        .filter(|c| model::norm(&c.label) == l)
+        .collect();
+    let hits = if hits.is_empty() {
+        p.vertices()
+            .filter(|c| model::norm(&c.label).contains(&l))
+            .collect()
+    } else {
+        hits
+    };
     match hits.len() {
         1 => Ok(hits[0].id.clone()),
-        0 => Err(FmtError::Args(format!("no vertex {r:?} on page {:?}", p.name))),
-        n => Err(FmtError::Args(format!("{r:?} matches {n} vertices; use an id"))),
+        0 => Err(FmtError::Args(format!(
+            "no vertex {r:?} on page {:?}",
+            p.name
+        ))),
+        n => Err(FmtError::Args(format!(
+            "{r:?} matches {n} vertices; use an id"
+        ))),
     }
 }
 
 fn apply(doc: &mut Doc, op: &Value) -> Result<Value, FmtError> {
-    let kind = op.get("op").and_then(Value::as_str).ok_or_else(|| FmtError::Args("each op needs \"op\"".into()))?;
+    let kind = op
+        .get("op")
+        .and_then(Value::as_str)
+        .ok_or_else(|| FmtError::Args("each op needs \"op\"".into()))?;
     let s = |k: &str| op.get(k).and_then(Value::as_str);
     let n = |k: &str| op.get(k).and_then(Value::as_f64);
     match kind {
         "set_label" => {
-            let value = s("value").ok_or_else(|| FmtError::Args("set_label needs value".into()))?.to_string();
+            let value = s("value")
+                .ok_or_else(|| FmtError::Args("set_label needs value".into()))?
+                .to_string();
             let raw_html = op.get("html").and_then(Value::as_bool) == Some(true);
             let mut done = vec![];
             for (p, id) in targets(doc, op)? {
                 let before = with_cell(doc, p, &id, |w, c| {
-                    let html = c.attr("style").map(|st| model::parse_style(st).1.get("html").is_some_and(|v| v == "1")).unwrap_or(false);
-                    let v = if html && !raw_html { html_escape(&value) } else { value.clone() };
+                    let html = c
+                        .attr("style")
+                        .map(|st| {
+                            model::parse_style(st)
+                                .1
+                                .get("html")
+                                .is_some_and(|v| v == "1")
+                        })
+                        .unwrap_or(false);
+                    let v = if html && !raw_html {
+                        html_escape(&value)
+                    } else {
+                        value.clone()
+                    };
                     match w {
                         Some(w) => {
                             let b = w.attr("label").unwrap_or("").to_string();
@@ -264,7 +360,9 @@ fn apply(doc: &mut Doc, op: &Value) -> Result<Value, FmtError> {
                     (before, after)
                 })?;
                 if s("style").is_none() && s("key").is_none() {
-                    return Err(FmtError::Args("set_style needs key (+value) or style".into()));
+                    return Err(FmtError::Args(
+                        "set_style needs key (+value) or style".into(),
+                    ));
                 }
                 done.push(json!({"page": p + 1, "id": id, "before": b, "after": a}));
             }
@@ -280,7 +378,12 @@ fn apply(doc: &mut Doc, op: &Value) -> Result<Value, FmtError> {
                         c.children.push(Node::Element(g));
                     }
                     let g = c.child_mut("mxGeometry").unwrap();
-                    for (k, a) in [("x", "x"), ("y", "y"), ("width", "width"), ("height", "height")] {
+                    for (k, a) in [
+                        ("x", "x"),
+                        ("y", "y"),
+                        ("width", "width"),
+                        ("height", "height"),
+                    ] {
                         if let Some(v) = n(k) {
                             g.set_attr(a, &fmt_num(v));
                         }
@@ -291,9 +394,13 @@ fn apply(doc: &mut Doc, op: &Value) -> Result<Value, FmtError> {
             Ok(json!({"op": "set_geometry", "cells": done}))
         }
         "set_data" => {
-            let key = s("key").ok_or_else(|| FmtError::Args("set_data needs key".into()))?.to_string();
+            let key = s("key")
+                .ok_or_else(|| FmtError::Args("set_data needs key".into()))?
+                .to_string();
             if matches!(key.as_str(), "id" | "label") {
-                return Err(FmtError::Args("use set_label for the label; ids cannot be changed".into()));
+                return Err(FmtError::Args(
+                    "use set_label for the label; ids cannot be changed".into(),
+                ));
             }
             let mut done = vec![];
             for (p, id) in targets(doc, op)? {
@@ -301,7 +408,8 @@ fn apply(doc: &mut Doc, op: &Value) -> Result<Value, FmtError> {
                 {
                     let mut ds = diagrams(&mut doc.mxfile);
                     let root = root_of(ds[p])?;
-                    let i = find_node(root, &id).ok_or_else(|| FmtError::Args(format!("cell {id:?} not found")))?;
+                    let i = find_node(root, &id)
+                        .ok_or_else(|| FmtError::Args(format!("cell {id:?} not found")))?;
                     if let Node::Element(e) = &mut root.children[i]
                         && e.name == "mxCell"
                     {
@@ -338,14 +446,28 @@ fn apply(doc: &mut Doc, op: &Value) -> Result<Value, FmtError> {
             }
             let parent = match s("parent") {
                 Some(pr) => resolve_ref(doc, p, pr)?,
-                None => d.pages[p].layers().next().map(|l| l.id.clone()).ok_or_else(|| FmtError::Parse("page has no layer".into()))?,
+                None => d.pages[p]
+                    .layers()
+                    .next()
+                    .map(|l| l.id.clone())
+                    .ok_or_else(|| FmtError::Parse("page has no layer".into()))?,
             };
             let style = s("style").unwrap_or("rounded=0;whiteSpace=wrap;html=1;");
             let label = s("label").unwrap_or("");
-            let html = model::parse_style(style).1.get("html").is_some_and(|v| v == "1");
+            let html = model::parse_style(style)
+                .1
+                .get("html")
+                .is_some_and(|v| v == "1");
             let mut c = Element::new("mxCell");
             c.set_attr("id", &id);
-            c.set_attr("value", &if html { html_escape(label) } else { label.to_string() });
+            c.set_attr(
+                "value",
+                &if html {
+                    html_escape(label)
+                } else {
+                    label.to_string()
+                },
+            );
             c.set_attr("style", style);
             c.set_attr("vertex", "1");
             c.set_attr("parent", &parent);
@@ -362,8 +484,16 @@ fn apply(doc: &mut Doc, op: &Value) -> Result<Value, FmtError> {
         }
         "add_edge" => {
             let p = first_page(doc, op)?;
-            let src = resolve_ref(doc, p, s("source").ok_or_else(|| FmtError::Args("add_edge needs source".into()))?)?;
-            let dst = resolve_ref(doc, p, s("target").ok_or_else(|| FmtError::Args("add_edge needs target".into()))?)?;
+            let src = resolve_ref(
+                doc,
+                p,
+                s("source").ok_or_else(|| FmtError::Args("add_edge needs source".into()))?,
+            )?;
+            let dst = resolve_ref(
+                doc,
+                p,
+                s("target").ok_or_else(|| FmtError::Args("add_edge needs target".into()))?,
+            )?;
             let id = match s("id") {
                 Some(i) => i.to_string(),
                 None => fresh_id(doc, p),
@@ -372,7 +502,11 @@ fn apply(doc: &mut Doc, op: &Value) -> Result<Value, FmtError> {
             if d.pages[p].get(&id).is_some() {
                 return Err(FmtError::Args(format!("id {id:?} already exists")));
             }
-            let parent = d.pages[p].layers().next().map(|l| l.id.clone()).ok_or_else(|| FmtError::Parse("page has no layer".into()))?;
+            let parent = d.pages[p]
+                .layers()
+                .next()
+                .map(|l| l.id.clone())
+                .ok_or_else(|| FmtError::Parse("page has no layer".into()))?;
             let mut c = Element::new("mxCell");
             c.set_attr("id", &id);
             c.set_attr("value", &html_escape(s("label").unwrap_or("")));
@@ -394,7 +528,11 @@ fn apply(doc: &mut Doc, op: &Value) -> Result<Value, FmtError> {
             for (p, id) in targets(doc, op)? {
                 let d = model::build(&doc.mxfile);
                 let page = &d.pages[p];
-                if page.get(&id).is_some_and(|c| matches!(c.kind, Kind::Root | Kind::Layer)) && page.layers().count() <= 1 {
+                if page
+                    .get(&id)
+                    .is_some_and(|c| matches!(c.kind, Kind::Root | Kind::Layer))
+                    && page.layers().count() <= 1
+                {
                     return Err(FmtError::Args("refusing to delete the only layer".into()));
                 }
                 let mut gone: HashSet<String> = HashSet::from([id.clone()]);
@@ -421,12 +559,18 @@ fn apply(doc: &mut Doc, op: &Value) -> Result<Value, FmtError> {
             }
             Ok(json!({"op": "delete", "cells": done}))
         }
-        other => Err(FmtError::Args(format!("unknown op {other:?}; ops: set_label, set_style, set_geometry, set_data, add_vertex, add_edge, delete"))),
+        other => Err(FmtError::Args(format!(
+            "unknown op {other:?}; ops: set_label, set_style, set_geometry, set_data, add_vertex, add_edge, delete"
+        ))),
     }
 }
 
 fn fmt_num(v: f64) -> String {
-    if v == v.trunc() { format!("{}", v as i64) } else { format!("{v}") }
+    if v == v.trunc() {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
 }
 
 pub fn run(path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -435,18 +579,26 @@ pub fn run(path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         Some(Value::Array(a)) => a.clone(),
         Some(_) => return Err(FmtError::Args("ops must be an array".into())),
         None if args.get("op").is_some() => vec![args.clone()],
-        None => return Err(FmtError::Args("give `ops` (array) or a single op with \"op\"".into())),
+        None => {
+            return Err(FmtError::Args(
+                "give `ops` (array) or a single op with \"op\"".into(),
+            ));
+        }
     };
     if ops.is_empty() {
         return Err(FmtError::Args("ops is empty".into()));
     }
-    let mut doc = Doc { mxfile: file.mxfile, next_id: 0 };
+    let mut doc = Doc {
+        mxfile: file.mxfile,
+        next_id: 0,
+    };
     let mut applied = vec![];
     for op in &ops {
         applied.push(apply(&mut doc, op)?);
     }
     let mut out = formats::edit_target(path, args);
-    let in_place = args.get("in_place").and_then(Value::as_bool) == Some(true) && args.get("out").is_none();
+    let in_place =
+        args.get("in_place").and_then(Value::as_bool) == Some(true) && args.get("out").is_none();
     if file.container != Container::Xml {
         if in_place {
             return Err(FmtError::Args("in_place is only allowed for .drawio/.xml files; this model is embedded in an image, so the edit is written as .drawio".into()));
@@ -459,5 +611,9 @@ pub fn run(path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     // Validate before writing: the result must load again.
     decode::load_bytes(xml.as_bytes())?;
     std::fs::write(&out, xml)?;
-    Ok(OpResult { summary: json!({"written": out, "applied": applied, "compressed": false}), outputs: vec![Output::file(out)], truncated: false })
+    Ok(OpResult {
+        summary: json!({"written": out, "applied": applied, "compressed": false}),
+        outputs: vec![Output::file(out)],
+        truncated: false,
+    })
 }

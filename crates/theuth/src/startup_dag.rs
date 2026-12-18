@@ -120,7 +120,10 @@ fn build_graph(
             .enumerate()
             .filter_map(|(i, &d)| (d > 0).then_some(names[i]))
             .collect();
-        anyhow::bail!("plugin startup dependency cycle involving: {}", stuck.join(", "));
+        anyhow::bail!(
+            "plugin startup dependency cycle involving: {}",
+            stuck.join(", ")
+        );
     }
 
     Ok((dependents, remaining_deps))
@@ -145,23 +148,26 @@ pub async fn start_with(
     let mut pending: Vec<Option<Box<dyn Plugin>>> = plugins.into_iter().map(Some).collect();
     let mut join_set: JoinSet<anyhow::Result<(usize, &'static str)>> = JoinSet::new();
 
-    let spawn_node = |idx: usize,
-                      pending: &mut [Option<Box<dyn Plugin>>],
-                      join_set: &mut JoinSet<anyhow::Result<(usize, &'static str)>>| {
-        let plugin = pending[idx].take().expect("plugin node spawned once");
-        let name = plugin.name();
-        let rt = rt.clone();
-        join_set.spawn(async move {
-            let _scope =
-                platform::startup::scope(&format!("plugin:{name}"), &format!("Starting {name}"));
-            plugin
-                .start(&rt)
-                .await
-                .map_err(|e| anyhow::anyhow!("plugin {name} failed to start: {e:#}"))?;
-            tracing::info!(plugin = name, "started");
-            Ok((idx, name))
-        });
-    };
+    let spawn_node =
+        |idx: usize,
+         pending: &mut [Option<Box<dyn Plugin>>],
+         join_set: &mut JoinSet<anyhow::Result<(usize, &'static str)>>| {
+            let plugin = pending[idx].take().expect("plugin node spawned once");
+            let name = plugin.name();
+            let rt = rt.clone();
+            join_set.spawn(async move {
+                let _scope = platform::startup::scope(
+                    &format!("plugin:{name}"),
+                    &format!("Starting {name}"),
+                );
+                plugin
+                    .start(&rt)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("plugin {name} failed to start: {e:#}"))?;
+                tracing::info!(plugin = name, "started");
+                Ok((idx, name))
+            });
+        };
 
     for (idx, &deg) in remaining_deps.iter().enumerate() {
         if deg == 0 {
@@ -203,8 +209,8 @@ pub async fn start_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use figment::Figment;

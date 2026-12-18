@@ -85,14 +85,25 @@ impl Format for ExodusFormat {
     fn sniff(&self, path: &Path, head: &[u8]) -> u8 {
         let ext = formats::ext_of(path);
         let ext_ok = EXODUS.extensions.contains(&ext.as_str());
-        if head.starts_with(b"CDF\x01") || head.starts_with(b"CDF\x02") || head.starts_with(b"CDF\x05") {
-            if contains(head, b"num_el_blk") || contains(head, b"num_nod_per_el") || contains(head, b"coordx") || contains(head, b"connect1") {
+        if head.starts_with(b"CDF\x01")
+            || head.starts_with(b"CDF\x02")
+            || head.starts_with(b"CDF\x05")
+        {
+            if contains(head, b"num_el_blk")
+                || contains(head, b"num_nod_per_el")
+                || contains(head, b"coordx")
+                || contains(head, b"connect1")
+            {
                 return 95;
             }
             return if ext_ok { 50 } else { 0 };
         }
         if head.starts_with(HDF5_MAGIC) {
-            if contains(head, b"num_el_blk") || contains(head, b"num_nod_per_el") || contains(head, b"connect1") || contains(head, b"coordx") {
+            if contains(head, b"num_el_blk")
+                || contains(head, b"num_nod_per_el")
+                || contains(head, b"connect1")
+                || contains(head, b"coordx")
+            {
                 return 95;
             }
             return if ext_ok { 50 } else { 0 };
@@ -122,7 +133,10 @@ impl Format for CgnsFormat {
     fn sniff(&self, path: &Path, head: &[u8]) -> u8 {
         let ext_ok = CGNS.extensions.contains(&formats::ext_of(path).as_str());
         if head.starts_with(HDF5_MAGIC) {
-            if contains(head, b"CGNSLibraryVersion") || contains(head, b"CGNSBase_t") || contains(head, b" hdf5version") {
+            if contains(head, b"CGNSLibraryVersion")
+                || contains(head, b"CGNSBase_t")
+                || contains(head, b" hdf5version")
+            {
                 return 95;
             }
             return if ext_ok { 60 } else { 0 };
@@ -145,7 +159,14 @@ static FOAM: FormatInfo = FormatInfo {
     family: "simulation",
     extensions: &["foam", "openfoam"],
     used_for: "OpenFOAM CFD cases: pass the case directory, its *.foam marker, system/controlDict or any case file; polyMesh (ASCII/binary), boundary patches, volScalar/Vector/Tensor fields per time directory; edit controlDict and patch types",
-    ops: &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff, Op::Edit],
+    ops: &[
+        Op::Inspect,
+        Op::Query,
+        Op::Render,
+        Op::Convert,
+        Op::Diff,
+        Op::Edit,
+    ],
     convert_to: CONVERT,
 };
 
@@ -158,11 +179,18 @@ impl Format for FoamFormat {
         if FOAM.extensions.contains(&ext.as_str()) {
             return 90;
         }
-        if path.is_dir() && (path.join("system/controlDict").is_file() || path.join("constant/polyMesh/faces").exists()) {
+        if path.is_dir()
+            && (path.join("system/controlDict").is_file()
+                || path.join("constant/polyMesh/faces").exists())
+        {
             return 90;
         }
         if contains(&head[..head.len().min(2048)], b"FoamFile") {
-            return if foam::case_root(path).is_some() { 85 } else { 40 };
+            return if foam::case_root(path).is_some() {
+                85
+            } else {
+                40
+            };
         }
         0
     }

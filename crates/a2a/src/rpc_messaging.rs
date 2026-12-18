@@ -1,9 +1,9 @@
 use crate as a2a;
 use a2a::A2aStatus;
+use a2a::rpc_support::{a2a, contacts, name_paired_on};
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
-use rpc_core::{send, failed, Server};
-use a2a::rpc_support::{a2a, contacts, name_paired_on};
+use rpc_core::{Server, failed, send};
 
 /// Messaging RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "a2a", descriptors = rpc_descriptors, audience = "owner")]
@@ -94,7 +94,6 @@ pub trait A2aMessagingApi {
 
 #[async_trait]
 impl A2aMessagingApiServer for Server {
-
     async fn a2a_status(&self) -> RpcResult<A2aStatus> {
         match a2a(&self.rt)? {
             Some(actor) => send(&actor, a2a::GetStatus).await,
@@ -209,7 +208,12 @@ impl A2aMessagingApiServer for Server {
     async fn contact_mail_list(
         &self,
     ) -> RpcResult<Vec<agent::communication::network::mail::ContactMail>> {
-        contacts(&self.rt, a2a::contacts::drops::ContactMailList, Ok(Vec::new())).await
+        contacts(
+            &self.rt,
+            a2a::contacts::drops::ContactMailList,
+            Ok(Vec::new()),
+        )
+        .await
     }
 
     async fn contact_mail_dismiss(&self, id: String) -> RpcResult<()> {

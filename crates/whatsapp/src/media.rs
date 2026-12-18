@@ -49,7 +49,8 @@ pub enum OutboundIntent {
 #[must_use]
 pub fn from_voice_clip(clip: voice::Clip) -> MediaAttachment {
     if clip.mime == OGG_OPUS_MIME {
-        let duration_secs = u32::try_from(clip.duration_ms.div_ceil(1000).max(1)).unwrap_or(u32::MAX);
+        let duration_secs =
+            u32::try_from(clip.duration_ms.div_ceil(1000).max(1)).unwrap_or(u32::MAX);
         return MediaAttachment {
             kind: MediaKind::Audio,
             mime: OGG_OPUS_MIME.to_owned(),
@@ -62,7 +63,13 @@ pub fn from_voice_clip(clip: voice::Clip) -> MediaAttachment {
             reply_to: None,
         };
     }
-    prepare_outbound(&clip.bytes, clip.mime, None, None, OutboundIntent::VoiceNote)
+    prepare_outbound(
+        &clip.bytes,
+        clip.mime,
+        None,
+        None,
+        OutboundIntent::VoiceNote,
+    )
 }
 
 /// Converts and routes an arbitrary outbound payload to a WhatsApp-native
@@ -321,14 +328,26 @@ mod tests {
     #[test]
     fn jpeg_and_png_pass_through_as_image() {
         let png = encode_image(ImageFormat::Png);
-        let out = prepare_outbound(&png, "image/png", Some("shot.png"), Some("hi"), OutboundIntent::File);
+        let out = prepare_outbound(
+            &png,
+            "image/png",
+            Some("shot.png"),
+            Some("hi"),
+            OutboundIntent::File,
+        );
         assert_eq!(out.kind, MediaKind::Image);
         assert_eq!(out.mime, "image/png");
         assert_eq!(out.bytes, png);
         assert_eq!(out.caption.as_deref(), Some("hi"));
 
         let jpg = encode_image(ImageFormat::Jpeg);
-        let out = prepare_outbound(&jpg, "image/jpeg", Some("photo.jpg"), None, OutboundIntent::File);
+        let out = prepare_outbound(
+            &jpg,
+            "image/jpeg",
+            Some("photo.jpg"),
+            None,
+            OutboundIntent::File,
+        );
         assert_eq!(out.kind, MediaKind::Image);
         assert_eq!(out.mime, "image/jpeg");
         assert_eq!(out.bytes, jpg);
@@ -344,27 +363,50 @@ mod tests {
             let out = prepare_outbound(&raw, mime, Some(name), Some("cap"), OutboundIntent::File);
             assert_eq!(out.kind, MediaKind::Image, "{mime}");
             assert_eq!(out.mime, "image/png", "{mime}");
-            assert_eq!(&out.bytes[..8], b"\x89PNG\r\n\x1a\n", "{mime} must produce PNG");
+            assert_eq!(
+                &out.bytes[..8],
+                b"\x89PNG\r\n\x1a\n",
+                "{mime} must produce PNG"
+            );
             assert_eq!(out.caption.as_deref(), Some("cap"));
             // Decodes back as valid PNG of the original 4×4 dimensions.
-            let decoded = image::load_from_memory_with_format(&out.bytes, ImageFormat::Png).unwrap();
+            let decoded =
+                image::load_from_memory_with_format(&out.bytes, ImageFormat::Png).unwrap();
             assert_eq!((decoded.width(), decoded.height()), (4, 4));
         }
     }
 
     #[test]
     fn unsupported_images_and_corrupt_webp_fall_back_to_document() {
-        let heic = prepare_outbound(b"ftypheic...", "image/heic", Some("IMG_1.heic"), None, OutboundIntent::File);
+        let heic = prepare_outbound(
+            b"ftypheic...",
+            "image/heic",
+            Some("IMG_1.heic"),
+            None,
+            OutboundIntent::File,
+        );
         assert_eq!(heic.kind, MediaKind::Document);
         assert_eq!(heic.mime, "image/heic");
         assert_eq!(heic.file_name.as_deref(), Some("IMG_1.heic"));
 
-        let svg = prepare_outbound(b"<svg/>", "image/svg+xml", Some("logo.svg"), None, OutboundIntent::File);
+        let svg = prepare_outbound(
+            b"<svg/>",
+            "image/svg+xml",
+            Some("logo.svg"),
+            None,
+            OutboundIntent::File,
+        );
         assert_eq!(svg.kind, MediaKind::Document);
         assert_eq!(svg.mime, "image/svg+xml");
         assert_eq!(svg.file_name.as_deref(), Some("logo.svg"));
 
-        let bad_webp = prepare_outbound(b"not-a-webp", "image/webp", Some("broken.webp"), None, OutboundIntent::File);
+        let bad_webp = prepare_outbound(
+            b"not-a-webp",
+            "image/webp",
+            Some("broken.webp"),
+            None,
+            OutboundIntent::File,
+        );
         assert_eq!(bad_webp.kind, MediaKind::Document);
         assert_eq!(bad_webp.mime, "image/webp");
         assert_eq!(bad_webp.file_name.as_deref(), Some("broken.webp"));
@@ -372,17 +414,35 @@ mod tests {
 
     #[test]
     fn video_mp4_is_video_and_other_videos_are_documents() {
-        let mp4 = prepare_outbound(b"mp4-bytes", "video/mp4", Some("clip.mp4"), Some("demo"), OutboundIntent::File);
+        let mp4 = prepare_outbound(
+            b"mp4-bytes",
+            "video/mp4",
+            Some("clip.mp4"),
+            Some("demo"),
+            OutboundIntent::File,
+        );
         assert_eq!(mp4.kind, MediaKind::Video);
         assert_eq!(mp4.mime, "video/mp4");
         assert_eq!(mp4.caption.as_deref(), Some("demo"));
 
-        let mov = prepare_outbound(b"mov-bytes", "video/quicktime", Some("clip.mov"), None, OutboundIntent::File);
+        let mov = prepare_outbound(
+            b"mov-bytes",
+            "video/quicktime",
+            Some("clip.mov"),
+            None,
+            OutboundIntent::File,
+        );
         assert_eq!(mov.kind, MediaKind::Document);
         assert_eq!(mov.mime, "video/quicktime");
         assert_eq!(mov.file_name.as_deref(), Some("clip.mov"));
 
-        let webm = prepare_outbound(b"webm-bytes", "video/webm", Some("clip.webm"), None, OutboundIntent::File);
+        let webm = prepare_outbound(
+            b"webm-bytes",
+            "video/webm",
+            Some("clip.webm"),
+            None,
+            OutboundIntent::File,
+        );
         assert_eq!(webm.kind, MediaKind::Document);
         assert_eq!(webm.mime, "video/webm");
     }
@@ -392,7 +452,13 @@ mod tests {
         let wav = wav_tone(24_000, 24_000);
 
         // Regular audio file -> Document with original filename & MIME.
-        let as_file = prepare_outbound(&wav, "audio/wav", Some("recording.wav"), None, OutboundIntent::File);
+        let as_file = prepare_outbound(
+            &wav,
+            "audio/wav",
+            Some("recording.wav"),
+            None,
+            OutboundIntent::File,
+        );
         assert_eq!(as_file.kind, MediaKind::Document);
         assert_eq!(as_file.mime, "audio/wav");
         assert_eq!(as_file.file_name.as_deref(), Some("recording.wav"));
@@ -400,7 +466,13 @@ mod tests {
         assert!(as_file.waveform.is_none());
 
         // Voice note -> decoded with symphonia, resampled to 48 kHz, encoded to RFC 7845 Ogg/Opus.
-        let as_ptt = prepare_outbound(&wav, "audio/wav", Some("note.wav"), None, OutboundIntent::VoiceNote);
+        let as_ptt = prepare_outbound(
+            &wav,
+            "audio/wav",
+            Some("note.wav"),
+            None,
+            OutboundIntent::VoiceNote,
+        );
         assert_eq!(as_ptt.kind, MediaKind::Audio);
         assert_eq!(as_ptt.mime, OGG_OPUS_MIME);
         assert!(as_ptt.voice_note);
@@ -451,7 +523,13 @@ mod tests {
 
     #[test]
     fn generic_files_go_as_documents_with_filename_and_mime() {
-        let pdf = prepare_outbound(b"%PDF-1.7", "application/pdf", Some("report.pdf"), Some("Q4"), OutboundIntent::File);
+        let pdf = prepare_outbound(
+            b"%PDF-1.7",
+            "application/pdf",
+            Some("report.pdf"),
+            Some("Q4"),
+            OutboundIntent::File,
+        );
         assert_eq!(pdf.kind, MediaKind::Document);
         assert_eq!(pdf.mime, "application/pdf");
         assert_eq!(pdf.file_name.as_deref(), Some("report.pdf"));

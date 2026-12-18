@@ -4,7 +4,7 @@ use crate as update;
 use jsonrpsee::core::RpcResult;
 use jsonrpsee::types::ErrorObjectOwned;
 use kameo::actor::ActorRef;
-use rpc_core::{lookup, NOT_RUNNING};
+use rpc_core::{NOT_RUNNING, lookup};
 
 /// The update actor; absent when `update.enabled: false` or the plugin is not loaded.
 pub fn update_actor() -> RpcResult<ActorRef<update::UpdateActor>> {

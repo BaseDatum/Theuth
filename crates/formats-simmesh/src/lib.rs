@@ -18,7 +18,14 @@ mod ops;
 
 use model::Model;
 
-const OPS: &[Op] = &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff, Op::Edit];
+const OPS: &[Op] = &[
+    Op::Inspect,
+    Op::Query,
+    Op::Render,
+    Op::Convert,
+    Op::Diff,
+    Op::Edit,
+];
 
 /// Register the Gmsh, Abaqus and Nastran formats.
 pub fn register(reg: &mut Registry) {
@@ -32,7 +39,9 @@ const MAX_BYTES: u64 = 8 << 30;
 fn check_size(path: &Path) -> Result<(), FmtError> {
     let len = std::fs::metadata(path)?.len();
     if len > MAX_BYTES {
-        return Err(FmtError::TooLarge(format!("{len} bytes; simulation meshes above 8 GiB are not loaded")));
+        return Err(FmtError::TooLarge(format!(
+            "{len} bytes; simulation meshes above 8 GiB are not loaded"
+        )));
     }
     Ok(())
 }
@@ -47,7 +56,11 @@ fn load_any(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
         f.read(&mut head)?
     };
     head.truncate(n);
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     if gmsh::sniff(&head) {
         return gmsh::parse(ctx, &std::fs::read(path)?);
     }
@@ -75,12 +88,21 @@ fn write_edit(target: &Path, text: &str) -> Result<(), FmtError> {
     Ok(())
 }
 
-fn edit_result(target: &Path, changes: Vec<Value>, check: Value, extra: Option<(&str, Value)>) -> OpResult {
+fn edit_result(
+    target: &Path,
+    changes: Vec<Value>,
+    check: Value,
+    extra: Option<(&str, Value)>,
+) -> OpResult {
     let mut summary = json!({"written": target, "changes": changes, "reparse_check": check});
     if let Some((k, v)) = extra {
         summary[k] = v;
     }
-    OpResult { summary, outputs: vec![Output::file(target)], truncated: false }
+    OpResult {
+        summary,
+        outputs: vec![Output::file(target)],
+        truncated: false,
+    }
 }
 
 fn string_map(v: &Value, what: &str) -> Result<Vec<(String, String)>, FmtError> {
@@ -91,10 +113,14 @@ fn string_map(v: &Value, what: &str) -> Result<Vec<(String, String)>, FmtError> 
             .map(|(k, x)| match x {
                 Value::String(s) => Ok((k.clone(), s.clone())),
                 Value::Number(n) => Ok((k.clone(), n.to_string())),
-                _ => Err(FmtError::Args(format!("{what}: value for {k:?} must be a string"))),
+                _ => Err(FmtError::Args(format!(
+                    "{what}: value for {k:?} must be a string"
+                ))),
             })
             .collect(),
-        _ => Err(FmtError::Args(format!("{what} must be an object {{\"old\": \"new\"}}"))),
+        _ => Err(FmtError::Args(format!(
+            "{what} must be an object {{\"old\": \"new\"}}"
+        ))),
     }
 }
 
@@ -109,8 +135,20 @@ macro_rules! common_ops {
         fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
             ops::render(ctx, &self.load(ctx, path)?, args, &ops::stem(path))
         }
-        fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
-            ops::convert(ctx, &self.load(ctx, path)?, &to.to_ascii_lowercase(), args, &ops::stem(path))
+        fn convert(
+            &self,
+            ctx: &Ctx,
+            path: &Path,
+            to: &str,
+            args: &Value,
+        ) -> Result<OpResult, FmtError> {
+            ops::convert(
+                ctx,
+                &self.load(ctx, path)?,
+                &to.to_ascii_lowercase(),
+                args,
+                &ops::stem(path),
+            )
         }
         fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {
             let ma = self.load(ctx, a)?;
@@ -126,7 +164,9 @@ macro_rules! common_ops {
 
 fn schema_for(op: Op, edit: Value) -> Value {
     match op {
-        Op::Inspect => json!({"type": "object", "properties": {}, "description": "No arguments. Returns counts by element kind and source type, groups, node/element sets, parts/instances, materials, sections/properties, steps, bounds, units, and quality (size and aspect ratio per element kind, worst elements)."}),
+        Op::Inspect => {
+            json!({"type": "object", "properties": {}, "description": "No arguments. Returns counts by element kind and source type, groups, node/element sets, parts/instances, materials, sections/properties, steps, bounds, units, and quality (size and aspect ratio per element kind, worst elements)."})
+        }
         Op::Query => query_args(),
         Op::Render => ops::render_schema(),
         Op::Convert => ops::convert_schema(),
@@ -179,24 +219,64 @@ impl Format for Gmsh {
         let rename = string_map(&args["rename_sets"], "rename_sets")?;
         let assign: Vec<(String, String)> = args["assign"]
             .as_array()
-            .map(|a| a.iter().map(|x| Ok((x["set"].as_str().ok_or_else(|| FmtError::Args("assign[].set required".into()))?.to_string(), x["to"].as_str().ok_or_else(|| FmtError::Args("assign[].to required".into()))?.to_string()))).collect::<Result<Vec<_>, FmtError>>())
+            .map(|a| {
+                a.iter()
+                    .map(|x| {
+                        Ok((
+                            x["set"]
+                                .as_str()
+                                .ok_or_else(|| FmtError::Args("assign[].set required".into()))?
+                                .to_string(),
+                            x["to"]
+                                .as_str()
+                                .ok_or_else(|| FmtError::Args("assign[].to required".into()))?
+                                .to_string(),
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, FmtError>>()
+            })
             .transpose()?
             .unwrap_or_default();
         let (noff, eoff) = ops::renumber_args(args);
-        let binary = before.meta.get("binary").and_then(Value::as_bool).unwrap_or(false);
+        let binary = before
+            .meta
+            .get("binary")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let (text, changes, note) = if binary {
             let (t, c) = gmsh_edit_model(&before, &rename, &assign, noff, eoff)?;
-            (t, c, Some(("note", json!("binary input rewritten as ASCII of the same version; entities regrouped one per physical group"))))
+            (
+                t,
+                c,
+                Some((
+                    "note",
+                    json!(
+                        "binary input rewritten as ASCII of the same version; entities regrouped one per physical group"
+                    ),
+                )),
+            )
         } else {
-            let (t, c) = gmsh_edit_text(&String::from_utf8_lossy(&bytes), &rename, &assign, noff, eoff)?;
+            let (t, c) = gmsh_edit_text(
+                &String::from_utf8_lossy(&bytes),
+                &rename,
+                &assign,
+                noff,
+                eoff,
+            )?;
             (t, c, None)
         };
         let target = ops::edit_target(path, args);
         let after = gmsh::parse(ctx, text.as_bytes())?;
         let check = ops::verify_edit(&before, &after, noff, eoff)?;
         for (_, new) in &rename {
-            if !after.elem_sets.iter().any(|s| &s.name == new) && !after.meta["physical_names"].as_array().is_some_and(|a| a.iter().any(|p| p["name"] == json!(new))) {
-                return Err(FmtError::Other(format!("re-parse check failed: physical group {new:?} missing")));
+            if !after.elem_sets.iter().any(|s| &s.name == new)
+                && !after.meta["physical_names"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|p| p["name"] == json!(new)))
+            {
+                return Err(FmtError::Other(format!(
+                    "re-parse check failed: physical group {new:?} missing"
+                )));
             }
         }
         write_edit(&target, &text)?;
@@ -205,7 +285,13 @@ impl Format for Gmsh {
 }
 
 /// Text-level edit of an ASCII MSH file (lossless for untouched content).
-fn gmsh_edit_text(text: &str, rename: &[(String, String)], assign: &[(String, String)], noff: i64, eoff: i64) -> Result<(String, Vec<Value>), FmtError> {
+fn gmsh_edit_text(
+    text: &str,
+    rename: &[(String, String)],
+    assign: &[(String, String)],
+    noff: i64,
+    eoff: i64,
+) -> Result<(String, Vec<Value>), FmtError> {
     let mut out = String::with_capacity(text.len() + 1024);
     let mut changes = Vec::new();
     let mut version = 4.1;
@@ -218,8 +304,14 @@ fn gmsh_edit_text(text: &str, rename: &[(String, String)], assign: &[(String, St
     let mut ent_counts = [0i64; 4];
     let mut ent_dim = 0usize;
     let mut ent_left = 0i64;
-    let shift = |t: &str, off: i64| -> String { t.parse::<i64>().map(|v| (v + off).to_string()).unwrap_or_else(|_| t.to_string()) };
-    let resolve = |names: &[(i64, i64, String)], name: &str| names.iter().find(|n| n.2 == name).map(|n| (n.0, n.1));
+    let shift = |t: &str, off: i64| -> String {
+        t.parse::<i64>()
+            .map(|v| (v + off).to_string())
+            .unwrap_or_else(|_| t.to_string())
+    };
+    let resolve = |names: &[(i64, i64, String)], name: &str| {
+        names.iter().find(|n| n.2 == name).map(|n| (n.0, n.1))
+    };
     let pairs: Vec<(Option<(i64, i64)>, Option<(i64, i64)>)> = Vec::new();
     let mut pairs = pairs;
     for line in text.lines() {
@@ -229,13 +321,22 @@ fn gmsh_edit_text(text: &str, rename: &[(String, String)], assign: &[(String, St
                 section = sec.to_string();
                 state.clear();
                 if section == "Entities" || section == "Elements" {
-                    pairs = assign.iter().map(|(a, b)| (resolve(&names, a), resolve(&names, b))).collect();
+                    pairs = assign
+                        .iter()
+                        .map(|(a, b)| (resolve(&names, a), resolve(&names, b)))
+                        .collect();
                     for (i, (a, b)) in assign.iter().enumerate() {
                         let (Some(pa), Some(pb)) = pairs[i] else {
-                            return Err(FmtError::Args(format!("assign: physical group {:?} not found", if pairs[i].0.is_none() { a } else { b })));
+                            return Err(FmtError::Args(format!(
+                                "assign: physical group {:?} not found",
+                                if pairs[i].0.is_none() { a } else { b }
+                            )));
                         };
                         if pa.0 != pb.0 {
-                            return Err(FmtError::Args(format!("assign: {a:?} is {}D but {b:?} is {}D", pa.0, pb.0)));
+                            return Err(FmtError::Args(format!(
+                                "assign: {a:?} is {}D but {b:?} is {}D",
+                                pa.0, pb.0
+                            )));
                         }
                     }
                 }
@@ -253,7 +354,13 @@ fn gmsh_edit_text(text: &str, rename: &[(String, String)], assign: &[(String, St
             "PhysicalNames" if toks.len() >= 3 => {
                 let d: i64 = toks[0].parse().unwrap_or(0);
                 let tag: i64 = toks[1].parse().unwrap_or(0);
-                let name = t.splitn(3, char::is_whitespace).nth(2).unwrap_or("").trim().trim_matches('"').to_string();
+                let name = t
+                    .splitn(3, char::is_whitespace)
+                    .nth(2)
+                    .unwrap_or("")
+                    .trim()
+                    .trim_matches('"')
+                    .to_string();
                 let mut final_name = name.clone();
                 for (i, (o, n)) in rename.iter().enumerate() {
                     if *o == name {
@@ -412,7 +519,9 @@ fn gmsh_edit_text(text: &str, rename: &[(String, String)], assign: &[(String, St
     }
     for (i, (a, b)) in assign.iter().enumerate() {
         if moved[i] == 0 {
-            return Err(FmtError::Args(format!("assign: no entities/elements carry physical group {a:?}")));
+            return Err(FmtError::Args(format!(
+                "assign: no entities/elements carry physical group {a:?}"
+            )));
         }
         changes.push(json!({"change": "assign", "from": a, "to": b, "references": moved[i]}));
     }
@@ -423,7 +532,13 @@ fn gmsh_edit_text(text: &str, rename: &[(String, String)], assign: &[(String, St
 }
 
 /// Model-level edit (binary input): apply and rewrite as ASCII of the same major version.
-fn gmsh_edit_model(m: &Model, rename: &[(String, String)], assign: &[(String, String)], noff: i64, eoff: i64) -> Result<(String, Vec<Value>), FmtError> {
+fn gmsh_edit_model(
+    m: &Model,
+    rename: &[(String, String)],
+    assign: &[(String, String)],
+    noff: i64,
+    eoff: i64,
+) -> Result<(String, Vec<Value>), FmtError> {
     let mut m = m.clone();
     let mut changes = Vec::new();
     for (o, n) in rename {
@@ -447,7 +562,9 @@ fn gmsh_edit_model(m: &Model, rename: &[(String, String)], assign: &[(String, St
     }
     for (a, b) in assign {
         if !m.elements.iter().any(|e| &e.group == b) {
-            return Err(FmtError::Args(format!("assign: physical group {b:?} not found")));
+            return Err(FmtError::Args(format!(
+                "assign: physical group {b:?} not found"
+            )));
         }
         let mut hits = 0;
         for e in &mut m.elements {
@@ -457,7 +574,9 @@ fn gmsh_edit_model(m: &Model, rename: &[(String, String)], assign: &[(String, St
             }
         }
         if hits == 0 {
-            return Err(FmtError::Args(format!("assign: physical group {a:?} not found")));
+            return Err(FmtError::Args(format!(
+                "assign: physical group {a:?} not found"
+            )));
         }
         changes.push(json!({"change": "assign", "from": a, "to": b, "elements": hits}));
     }
@@ -523,32 +642,76 @@ impl Format for Abaqus {
         let rename = string_map(&args["rename_sets"], "rename_sets")?;
         let assign: Vec<(String, String)> = args["assign"]
             .as_array()
-            .map(|a| a.iter().map(|x| Ok((x["elset"].as_str().ok_or_else(|| FmtError::Args("assign[].elset required".into()))?.to_string(), x["material"].as_str().ok_or_else(|| FmtError::Args("assign[].material required".into()))?.to_string()))).collect::<Result<Vec<_>, FmtError>>())
+            .map(|a| {
+                a.iter()
+                    .map(|x| {
+                        Ok((
+                            x["elset"]
+                                .as_str()
+                                .ok_or_else(|| FmtError::Args("assign[].elset required".into()))?
+                                .to_string(),
+                            x["material"]
+                                .as_str()
+                                .ok_or_else(|| FmtError::Args("assign[].material required".into()))?
+                                .to_string(),
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, FmtError>>()
+            })
             .transpose()?
             .unwrap_or_default();
         let (noff, eoff) = ops::renumber_args(args);
         let mut inc = Vec::new();
         let mut warn = Vec::new();
         let lines = abaqus::load_lines(path, &mut inc, &mut warn, 0)?;
-        let (out, changes) = abaqus::edit_lines(&lines, &abaqus::Edit { rename: &rename, node_offset: noff, elem_offset: eoff, assign: &assign })?;
+        let (out, changes) = abaqus::edit_lines(
+            &lines,
+            &abaqus::Edit {
+                rename: &rename,
+                node_offset: noff,
+                elem_offset: eoff,
+                assign: &assign,
+            },
+        )?;
         let mut text = out.join("\n");
         text.push('\n');
         let mut after = Model::new("abaqus");
         abaqus::parse_lines(ctx, &out, &mut after)?;
         let check = ops::verify_edit(&before, &after, noff, eoff)?;
         for (_, n) in &rename {
-            if after.find_elem_set(n).is_none() && after.find_node_set(n).is_none() && !after.sections.iter().any(|s| s["elset"].as_str().is_some_and(|e| e.eq_ignore_ascii_case(n))) {
-                return Err(FmtError::Other(format!("re-parse check failed: set {n:?} missing after rename")));
+            if after.find_elem_set(n).is_none()
+                && after.find_node_set(n).is_none()
+                && !after.sections.iter().any(|s| {
+                    s["elset"]
+                        .as_str()
+                        .is_some_and(|e| e.eq_ignore_ascii_case(n))
+                })
+            {
+                return Err(FmtError::Other(format!(
+                    "re-parse check failed: set {n:?} missing after rename"
+                )));
             }
         }
         for (set, mat) in &assign {
-            if !after.sections.iter().any(|s| s["elset"].as_str().is_some_and(|e| e.eq_ignore_ascii_case(set)) && s["material"].as_str() == Some(mat)) {
-                return Err(FmtError::Other(format!("re-parse check failed: section {set} does not use {mat}")));
+            if !after.sections.iter().any(|s| {
+                s["elset"]
+                    .as_str()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(set))
+                    && s["material"].as_str() == Some(mat)
+            }) {
+                return Err(FmtError::Other(format!(
+                    "re-parse check failed: section {set} does not use {mat}"
+                )));
             }
         }
         let target = ops::edit_target(path, args);
         write_edit(&target, &text)?;
-        Ok(edit_result(&target, changes, check, (!inc.is_empty()).then(|| ("includes_inlined", json!(inc)))))
+        Ok(edit_result(
+            &target,
+            changes,
+            check,
+            (!inc.is_empty()).then(|| ("includes_inlined", json!(inc))),
+        ))
     }
 }
 
@@ -558,7 +721,11 @@ trait TapNote {
 
 impl TapNote for Value {
     fn tap_note(mut self, note: &str) -> Value {
-        if self.get("properties").and_then(|p| p.get("in_place")).is_some() {
+        if self
+            .get("properties")
+            .and_then(|p| p.get("in_place"))
+            .is_some()
+        {
             let d = self["description"].as_str().unwrap_or("").to_string();
             self["description"] = json!(format!("{d} {note}").trim().to_string());
         }
@@ -613,44 +780,87 @@ impl Format for Nastran {
         let before = self.load(ctx, path)?;
         let rename: Vec<(String, i64)> = string_map(&args["rename_sets"], "rename_sets")?
             .into_iter()
-            .map(|(k, v)| v.trim().parse::<i64>().map(|n| (k.clone(), n)).map_err(|_| FmtError::Args(format!("rename_sets[{k:?}] must be a number"))))
+            .map(|(k, v)| {
+                v.trim()
+                    .parse::<i64>()
+                    .map(|n| (k.clone(), n))
+                    .map_err(|_| FmtError::Args(format!("rename_sets[{k:?}] must be a number")))
+            })
             .collect::<Result<_, _>>()?;
         let mut prop_material = Vec::new();
         let mut reassign = Vec::new();
         for a in args["assign"].as_array().into_iter().flatten() {
-            let pid = a["property"].as_i64().ok_or_else(|| FmtError::Args("assign[].property (integer) required".into()))?;
+            let pid = a["property"]
+                .as_i64()
+                .ok_or_else(|| FmtError::Args("assign[].property (integer) required".into()))?;
             match (a["material"].as_i64(), a["to_property"].as_i64()) {
                 (Some(mid), None) => prop_material.push((pid, mid)),
                 (None, Some(np)) => reassign.push((pid, np)),
-                _ => return Err(FmtError::Args("assign[] needs exactly one of material or to_property".into())),
+                _ => {
+                    return Err(FmtError::Args(
+                        "assign[] needs exactly one of material or to_property".into(),
+                    ));
+                }
             }
         }
         let (noff, eoff) = ops::renumber_args(args);
         let mut inc = Vec::new();
         let mut warn = Vec::new();
         let lines = nastran::load_lines(path, &mut inc, &mut warn, 0)?;
-        let (out, changes) = nastran::edit_lines(&lines, &nastran::Edit { rename: &rename, node_offset: noff, elem_offset: eoff, prop_material: &prop_material, reassign: &reassign })?;
+        let (out, changes) = nastran::edit_lines(
+            &lines,
+            &nastran::Edit {
+                rename: &rename,
+                node_offset: noff,
+                elem_offset: eoff,
+                prop_material: &prop_material,
+                reassign: &reassign,
+            },
+        )?;
         let mut text = out.join("\n");
         text.push('\n');
         let target = ops::edit_target(path, args);
         // Re-parse from a scratch copy so a failed check never touches the target.
-        let scratch = ctx.out_path(&format!("{}-edit-check", ops::stem(path)), path.extension().and_then(|e| e.to_str()).unwrap_or("bdf"));
+        let scratch = ctx.out_path(
+            &format!("{}-edit-check", ops::stem(path)),
+            path.extension().and_then(|e| e.to_str()).unwrap_or("bdf"),
+        );
         std::fs::write(&scratch, &text)?;
         let after = nastran::parse(ctx, &scratch);
         let _ = std::fs::remove_file(&scratch);
         let after = after?;
         let check = ops::verify_edit(&before, &after, noff, eoff)?;
         for (pid, mid) in &prop_material {
-            if !after.sections.iter().any(|s| s["pid"] == json!(pid) && s["mid"] == json!(mid)) {
-                return Err(FmtError::Other(format!("re-parse check failed: property {pid} does not reference material {mid}")));
+            if !after
+                .sections
+                .iter()
+                .any(|s| s["pid"] == json!(pid) && s["mid"] == json!(mid))
+            {
+                return Err(FmtError::Other(format!(
+                    "re-parse check failed: property {pid} does not reference material {mid}"
+                )));
             }
         }
         for (o, n) in &reassign {
-            if after.find_elem_set(&format!("PID {n}")).is_none() || before.find_elem_set(&format!("PID {o}")).map(|s| s.ids.len()) == after.find_elem_set(&format!("PID {o}")).map(|s| s.ids.len()) {
-                return Err(FmtError::Other(format!("re-parse check failed: elements of PID {o} not moved to {n}")));
+            if after.find_elem_set(&format!("PID {n}")).is_none()
+                || before
+                    .find_elem_set(&format!("PID {o}"))
+                    .map(|s| s.ids.len())
+                    == after
+                        .find_elem_set(&format!("PID {o}"))
+                        .map(|s| s.ids.len())
+            {
+                return Err(FmtError::Other(format!(
+                    "re-parse check failed: elements of PID {o} not moved to {n}"
+                )));
             }
         }
         write_edit(&target, &text)?;
-        Ok(edit_result(&target, changes, check, (!inc.is_empty()).then(|| ("includes_inlined", json!(inc)))))
+        Ok(edit_result(
+            &target,
+            changes,
+            check,
+            (!inc.is_empty()).then(|| ("includes_inlined", json!(inc))),
+        ))
     }
 }

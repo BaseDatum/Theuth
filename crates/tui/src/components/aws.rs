@@ -37,23 +37,41 @@ impl Aws {
                 Request::ListAwsProfiles => api.list_aws_profiles().await,
                 Request::SetAwsProfile(profile) => api.set_aws_profile(profile).await,
             };
-            match result { Ok(info) => Msg::Profiles { info, pick }, Err(error) => Msg::Failed(crate::reason(error)) }
+            match result {
+                Ok(info) => Msg::Profiles { info, pick },
+                Err(error) => Msg::Failed(crate::reason(error)),
+            }
         });
     }
     /// Default credential chain followed by SDK profile names; mark the active row.
     pub fn rows(&self) -> Vec<String> {
-        let Some((info, _)) = &self.picker else { return Vec::new() };
+        let Some((info, _)) = &self.picker else {
+            return Vec::new();
+        };
         let mark = |on: bool| if on { "●" } else { " " };
         std::iter::once(format!(
-            "{} default credential chain ({})", mark(info.selected.is_none()), info.default_profile
-        )).chain(info.profiles.iter().map(|p| format!("{} {p}", mark(info.selected.as_deref() == Some(p.as_str()))))).collect()
+            "{} default credential chain ({})",
+            mark(info.selected.is_none()),
+            info.default_profile
+        ))
+        .chain(
+            info.profiles
+                .iter()
+                .map(|p| format!("{} {p}", mark(info.selected.as_deref() == Some(p.as_str())))),
+        )
+        .collect()
     }
     fn key(&mut self, code: KeyCode, cx: &mut Cx<'_, '_, Msg>) {
-        let Some((info, cursor)) = &mut self.picker else { return };
+        let Some((info, cursor)) = &mut self.picker else {
+            return;
+        };
         match code {
             KeyCode::Up => *cursor = cursor.saturating_sub(1),
             KeyCode::Down => *cursor = (*cursor + 1).min(info.profiles.len()),
-            KeyCode::Esc => { self.picker = None; cx.close(); }
+            KeyCode::Esc => {
+                self.picker = None;
+                cx.close();
+            }
             KeyCode::Enter => {
                 let picked = cursor.checked_sub(1).map(|i| info.profiles.get(i).cloned());
                 self.picker = None;
@@ -71,29 +89,57 @@ impl Aws {
 impl Component for Aws {
     type Msg = Msg;
     fn declaration(&self) -> Declaration {
-        Declaration { id: "aws", interests: &[], slash: &[("/aws", "[profile|clear]", "AWS profile for Bedrock, harness-wide (picker without arg)")], bindings: &[] }
+        Declaration {
+            id: "aws",
+            interests: &[],
+            slash: &[(
+                "/aws",
+                "[profile|clear]",
+                "AWS profile for Bedrock, harness-wide (picker without arg)",
+            )],
+            bindings: &[],
+        }
     }
-    fn decode(&self, _: &TopicEvent, _: &CoreView<'_>) -> Option<Msg> { None }
+    fn decode(&self, _: &TopicEvent, _: &CoreView<'_>) -> Option<Msg> {
+        None
+    }
     fn update(&mut self, input: Input<'_, Msg>, cx: &mut Cx<'_, '_, Msg>) {
         match input {
-            Input::Slash { args, .. } => Self::request(if args.is_empty() { Request::ListAwsProfiles } else { Request::SetAwsProfile((args != "clear").then(|| args.to_owned())) }, cx),
+            Input::Slash { args, .. } => Self::request(
+                if args.is_empty() {
+                    Request::ListAwsProfiles
+                } else {
+                    Request::SetAwsProfile((args != "clear").then(|| args.to_owned()))
+                },
+                cx,
+            ),
             Input::Message(Msg::Profiles { info, pick }) => {
-                if cx.core.reasoning { cx.plain(Plain::Text("\x1b[0m\n".into())); }
+                if cx.core.reasoning {
+                    cx.plain(Plain::Text("\x1b[0m\n".into()));
+                }
                 let line = aws_profile_line(&info);
                 cx.plain(Plain::Line(line.clone()));
                 cx.core(CoreAction::Notice(line));
                 if pick && (info.profiles.len() > 1 || info.selected.is_some()) {
-                    self.picker = Some((info, 0)); cx.focus(FocusClass::Modal);
+                    self.picker = Some((info, 0));
+                    cx.focus(FocusClass::Modal);
                 }
             }
             Input::Message(Msg::Failed(error)) => cx.error(error),
-            Input::Key(key) if self.picker.is_some() => { self.key(key.code, cx); cx.consume_key(); }
-            Input::Lifecycle(Lifecycle::FocusLost | Lifecycle::SessionReset | Lifecycle::EngineChanged) => self.picker = None,
+            Input::Key(key) if self.picker.is_some() => {
+                self.key(key.code, cx);
+                cx.consume_key();
+            }
+            Input::Lifecycle(
+                Lifecycle::FocusLost | Lifecycle::SessionReset | Lifecycle::EngineChanged,
+            ) => self.picker = None,
             _ => {}
         }
     }
     fn view(&self, at: Surface<'_>, cx: &ViewCx<'_>) -> Option<View> {
-        if !matches!(at, Surface::Modal) { return None }
+        if !matches!(at, Surface::Modal) {
+            return None;
+        }
         let (_, cursor) = self.picker.as_ref()?;
         Some(View::IntrinsicElement { element: crate::ui::menu_view(
             "aws profile  ⏎ use for every session's Bedrock calls from the next request  esc close".into(),

@@ -2,7 +2,10 @@
 
 /// Label normalised for matching: lowercase, whitespace runs (incl. line breaks) collapsed to one space.
 pub fn norm(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 use super::dom::Element;
@@ -27,7 +30,12 @@ impl Rect {
     pub fn union(&self, o: &Rect) -> Rect {
         let x = self.x.min(o.x);
         let y = self.y.min(o.y);
-        Rect { x, y, w: (self.x + self.w).max(o.x + o.w) - x, h: (self.y + self.h).max(o.y + o.h) - y }
+        Rect {
+            x,
+            y,
+            w: (self.x + self.w).max(o.x + o.w) - x,
+            h: (self.y + self.h).max(o.y + o.h) - y,
+        }
     }
 }
 
@@ -94,7 +102,10 @@ impl Cell {
         self.style.get(k).map(|s| s.as_str())
     }
     pub fn num(&self, k: &str, default: f64) -> f64 {
-        self.st(k).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(default)
+        self.st(k)
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or(default)
     }
     pub fn flag(&self, k: &str) -> bool {
         matches!(self.st(k), Some("1") | Some("true"))
@@ -108,20 +119,41 @@ impl Cell {
             let n = n.as_str();
             if matches!(
                 n,
-                "ellipse" | "rhombus" | "triangle" | "swimlane" | "text" | "label" | "image" | "group" | "line" | "edgeLabel" | "rounded"
+                "ellipse"
+                    | "rhombus"
+                    | "triangle"
+                    | "swimlane"
+                    | "text"
+                    | "label"
+                    | "image"
+                    | "group"
+                    | "line"
+                    | "edgeLabel"
+                    | "rounded"
             ) {
                 return n.to_string();
             }
         }
-        if self.kind == Kind::Edge { "connector".into() } else { "rectangle".into() }
+        if self.kind == Kind::Edge {
+            "connector".into()
+        } else {
+            "rectangle".into()
+        }
     }
     pub fn link(&self) -> Option<&str> {
-        self.data.get("link").map(|s| s.as_str()).or(self.st("link"))
+        self.data
+            .get("link")
+            .map(|s| s.as_str())
+            .or(self.st("link"))
     }
     pub fn is_edge_label(&self, page: &Page) -> bool {
         self.kind == Kind::Vertex
             && self.geom.as_ref().is_some_and(|g| g.relative)
-            && self.parent.as_deref().and_then(|p| page.get(p)).is_some_and(|p| p.kind == Kind::Edge)
+            && self
+                .parent
+                .as_deref()
+                .and_then(|p| page.get(p))
+                .is_some_and(|p| p.kind == Kind::Edge)
     }
     pub fn to_json(&self, page: &Page) -> Value {
         let mut v = json!({
@@ -137,7 +169,10 @@ impl Cell {
             o.insert("parent".into(), json!(p));
         }
         if let Some(r) = self.abs {
-            o.insert("bounds".into(), json!({"x": r.x, "y": r.y, "w": r.w, "h": r.h}));
+            o.insert(
+                "bounds".into(),
+                json!({"x": r.x, "y": r.y, "w": r.w, "h": r.h}),
+            );
         }
         if self.kind == Kind::Edge {
             o.insert("source".into(), json!(self.source));
@@ -145,7 +180,10 @@ impl Cell {
             if let Some(g) = &self.geom
                 && !g.points.is_empty()
             {
-                o.insert("waypoints".into(), json!(g.points.iter().map(|p| [p.0, p.1]).collect::<Vec<_>>()));
+                o.insert(
+                    "waypoints".into(),
+                    json!(g.points.iter().map(|p| [p.0, p.1]).collect::<Vec<_>>()),
+                );
             }
         }
         if !self.data.is_empty() {
@@ -182,7 +220,9 @@ impl Page {
         self.cells.iter().filter(|c| c.kind == Kind::Layer)
     }
     pub fn children(&self, id: &str) -> impl Iterator<Item = &Cell> {
-        self.cells.iter().filter(move |c| c.parent.as_deref() == Some(id))
+        self.cells
+            .iter()
+            .filter(move |c| c.parent.as_deref() == Some(id))
     }
     /// Bounds of all drawable content (vertices and edge points).
     pub fn bounds(&self) -> Option<Rect> {
@@ -195,8 +235,18 @@ impl Page {
             if c.kind == Kind::Edge
                 && let Some(g) = &c.geom
             {
-                for p in g.points.iter().chain(g.source_point.iter()).chain(g.target_point.iter()) {
-                    add(Rect { x: p.0 + c.origin.0, y: p.1 + c.origin.1, w: 0.0, h: 0.0 });
+                for p in g
+                    .points
+                    .iter()
+                    .chain(g.source_point.iter())
+                    .chain(g.target_point.iter())
+                {
+                    add(Rect {
+                        x: p.0 + c.origin.0,
+                        y: p.1 + c.origin.1,
+                        w: 0.0,
+                        h: 0.0,
+                    });
                 }
             }
         }
@@ -233,10 +283,23 @@ pub fn html_to_text(s: &str) -> String {
                 out.push(ch);
                 continue;
             };
-            let tag = s[i + 1..end].trim().trim_start_matches('/').to_ascii_lowercase();
-            let name: String = tag.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+            let tag = s[i + 1..end]
+                .trim()
+                .trim_start_matches('/')
+                .to_ascii_lowercase();
+            let name: String = tag
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .collect();
             let closing = s[i + 1..].starts_with('/');
-            if matches!(name.as_str(), "br") || (matches!(name.as_str(), "div" | "p" | "li" | "tr" | "h1" | "h2" | "h3" | "h4") && !closing && !out.is_empty() && !out.ends_with('\n')) {
+            if matches!(name.as_str(), "br")
+                || (matches!(
+                    name.as_str(),
+                    "div" | "p" | "li" | "tr" | "h1" | "h2" | "h3" | "h4"
+                ) && !closing
+                    && !out.is_empty()
+                    && !out.ends_with('\n'))
+            {
                 out.push('\n');
             }
             while let Some((j, _)) = chars.peek() {
@@ -324,7 +387,11 @@ pub fn decode_entities(s: &str) -> String {
             "sup3" => Some('³'),
             "check" => Some('✓'),
             "zwnj" | "zwj" | "shy" => Some('\u{200b}'),
-            _ if ent.starts_with("#x") || ent.starts_with("#X") => u32::from_str_radix(&ent[2..], 16).ok().and_then(char::from_u32),
+            _ if ent.starts_with("#x") || ent.starts_with("#X") => {
+                u32::from_str_radix(&ent[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+            }
             _ if ent.starts_with('#') => ent[1..].parse::<u32>().ok().and_then(char::from_u32),
             _ => None,
         };
@@ -344,7 +411,10 @@ pub fn decode_entities(s: &str) -> String {
 }
 
 fn f(e: &Element, k: &str) -> f64 {
-    e.attr(k).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0)
+    e.attr(k)
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0)
 }
 
 fn point(e: &Element) -> (f64, f64) {
@@ -365,7 +435,13 @@ fn parse_geom(g: &Element) -> Geom {
             ("mxPoint", Some("sourcePoint")) => geom.source_point = Some(point(c)),
             ("mxPoint", Some("targetPoint")) => geom.target_point = Some(point(c)),
             ("mxPoint", Some("offset")) => geom.offset = Some(point(c)),
-            ("Array", Some("points")) => geom.points = c.elements().filter(|p| p.name == "mxPoint").map(point).collect(),
+            ("Array", Some("points")) => {
+                geom.points = c
+                    .elements()
+                    .filter(|p| p.name == "mxPoint")
+                    .map(point)
+                    .collect()
+            }
             _ => {}
         }
     }
@@ -373,7 +449,11 @@ fn parse_geom(g: &Element) -> Geom {
 }
 
 fn parse_cell(wrapper: Option<&Element>, cell: &Element) -> Cell {
-    let id = wrapper.and_then(|w| w.attr("id")).or(cell.attr("id")).unwrap_or("").to_string();
+    let id = wrapper
+        .and_then(|w| w.attr("id"))
+        .or(cell.attr("id"))
+        .unwrap_or("")
+        .to_string();
     let value = match wrapper {
         Some(w) => w.attr("label").unwrap_or(""),
         None => cell.attr("value").unwrap_or(""),
@@ -397,7 +477,11 @@ fn parse_cell(wrapper: Option<&Element>, cell: &Element) -> Cell {
         Kind::Other
     };
     let html = style.get("html").map(|v| v == "1").unwrap_or(false);
-    let label = if html { html_to_text(&value) } else { value.replace("\r\n", "\n") };
+    let label = if html {
+        html_to_text(&value)
+    } else {
+        value.replace("\r\n", "\n")
+    };
     Cell {
         id,
         parent: cell.attr("parent").map(String::from),
@@ -432,7 +516,11 @@ pub fn parse_page(index: usize, diagram: &Element) -> Page {
             }
         }
     }
-    let by_id: HashMap<String, usize> = cells.iter().enumerate().map(|(i, c)| (c.id.clone(), i)).collect();
+    let by_id: HashMap<String, usize> = cells
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.id.clone(), i))
+        .collect();
     // Root / layers.
     for i in 0..cells.len() {
         if cells[i].kind == Kind::Other {
@@ -455,18 +543,32 @@ pub fn parse_page(index: usize, diagram: &Element) -> Page {
                 return Some(v.clone());
             }
             depth += 1;
-            cur = cells[ci].parent.as_ref().and_then(|p| by_id.get(p)).copied().filter(|_| depth < 64);
+            cur = cells[ci]
+                .parent
+                .as_ref()
+                .and_then(|p| by_id.get(p))
+                .copied()
+                .filter(|_| depth < 64);
         }
         None
     };
     for i in 0..cells.len() {
-        let on = cells[i].style.get("placeholders").or(cells[i].data.get("placeholders")).is_some_and(|v| v == "1");
+        let on = cells[i]
+            .style
+            .get("placeholders")
+            .or(cells[i].data.get("placeholders"))
+            .is_some_and(|v| v == "1");
         if !on {
             continue;
         }
         let mut label = cells[i].label.clone();
         if let Some(key) = cells[i].data.get("placeholder").cloned() {
-            if let Some(v) = cells[i].parent.as_ref().and_then(|p| by_id.get(p)).and_then(|pi| lookup(&cells, *pi, &key)) {
+            if let Some(v) = cells[i]
+                .parent
+                .as_ref()
+                .and_then(|p| by_id.get(p))
+                .and_then(|pi| lookup(&cells, *pi, &key))
+            {
                 label = v;
             }
         } else {
@@ -475,7 +577,12 @@ pub fn parse_page(index: usize, diagram: &Element) -> Page {
             while let Some(a) = rest.find('%') {
                 let after = &rest[a + 1..];
                 match after.find('%') {
-                    Some(b) if b > 0 && after[..b].chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-' || c == '.') => {
+                    Some(b)
+                        if b > 0
+                            && after[..b].chars().all(|c| {
+                                c.is_alphanumeric() || c == '_' || c == '-' || c == '.'
+                            }) =>
+                    {
                         let key = &after[..b];
                         out.push_str(&rest[..a]);
                         match lookup(&cells, i, key) {
@@ -498,10 +605,16 @@ pub fn parse_page(index: usize, diagram: &Element) -> Page {
     let mut page = Page {
         index,
         id: diagram.attr("id").unwrap_or("").to_string(),
-        name: diagram.attr("name").map(String::from).unwrap_or_else(|| format!("Page-{}", index + 1)),
+        name: diagram
+            .attr("name")
+            .map(String::from)
+            .unwrap_or_else(|| format!("Page-{}", index + 1)),
         cells,
         by_id,
-        background: model.and_then(|m| m.attr("background")).filter(|b| *b != "none").map(String::from),
+        background: model
+            .and_then(|m| m.attr("background"))
+            .filter(|b| *b != "none")
+            .map(String::from),
     };
     resolve_abs(&mut page);
     page
@@ -515,7 +628,10 @@ fn resolve_abs(page: &mut Page) {
             return;
         }
         done[i] = true;
-        let parent = page.cells[i].parent.clone().and_then(|p| page.by_id.get(&p).copied());
+        let parent = page.cells[i]
+            .parent
+            .clone()
+            .and_then(|p| page.by_id.get(&p).copied());
         let (porigin, pabs, pkind) = match parent {
             Some(pi) => {
                 go(page, pi, done, depth + 1);
@@ -525,7 +641,11 @@ fn resolve_abs(page: &mut Page) {
             None => ((0.0, 0.0), None, Kind::Root),
         };
         let c = &mut page.cells[i];
-        let origin = if pkind == Kind::Vertex { porigin } else { (0.0, 0.0) };
+        let origin = if pkind == Kind::Vertex {
+            porigin
+        } else {
+            (0.0, 0.0)
+        };
         c.origin = origin;
         if c.kind != Kind::Vertex {
             return;
@@ -536,12 +656,22 @@ fn resolve_abs(page: &mut Page) {
                 && let Some(p) = pabs
             {
                 let off = g.offset.unwrap_or((0.0, 0.0));
-                c.abs = Some(Rect { x: p.x + g.x * p.w + off.0, y: p.y + g.y * p.h + off.1, w: g.w, h: g.h });
+                c.abs = Some(Rect {
+                    x: p.x + g.x * p.w + off.0,
+                    y: p.y + g.y * p.h + off.1,
+                    w: g.w,
+                    h: g.h,
+                });
             }
             // Edge labels are placed by the renderer along the edge path.
             return;
         }
-        c.abs = Some(Rect { x: origin.0 + g.x, y: origin.1 + g.y, w: g.w, h: g.h });
+        c.abs = Some(Rect {
+            x: origin.0 + g.x,
+            y: origin.1 + g.y,
+            w: g.w,
+            h: g.h,
+        });
     }
     for i in 0..n {
         go(page, i, &mut done, 0);
@@ -554,7 +684,14 @@ pub struct Diagram {
 }
 
 pub fn build(mxfile: &Element) -> Diagram {
-    Diagram { pages: mxfile.elements().filter(|e| e.name == "diagram").enumerate().map(|(i, d)| parse_page(i, d)).collect() }
+    Diagram {
+        pages: mxfile
+            .elements()
+            .filter(|e| e.name == "diagram")
+            .enumerate()
+            .map(|(i, d)| parse_page(i, d))
+            .collect(),
+    }
 }
 
 #[cfg(test)]
@@ -563,7 +700,10 @@ mod tests {
 
     #[test]
     fn html_labels() {
-        assert_eq!(html_to_text("<div><b>Hello</b>&nbsp;world</div><div>next&amp;line<br>3</div>"), "Hello world\nnext&line\n3");
+        assert_eq!(
+            html_to_text("<div><b>Hello</b>&nbsp;world</div><div>next&amp;line<br>3</div>"),
+            "Hello world\nnext&line\n3"
+        );
         assert_eq!(html_to_text("a &lt; b"), "a < b");
     }
 

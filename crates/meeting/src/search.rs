@@ -88,9 +88,10 @@ impl Message<SearchMeetingsScoped> for Meeting {
         let Some(tx) = tx else { return reply };
         let store = self.store.clone();
         tokio::spawn(async move {
-            tx.send(Ok(
-                search_meetings_scoped(&store, &m.query, m.limit, &m.scope).await,
-            ))
+            tx.send(Ok(search_meetings_scoped(
+                &store, &m.query, m.limit, &m.scope,
+            )
+            .await))
         });
         reply
     }

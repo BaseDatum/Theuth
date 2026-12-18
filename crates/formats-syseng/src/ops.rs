@@ -10,7 +10,13 @@ use crate::draw;
 use crate::model::{self, Model, Relation};
 
 /// Rasterise an SVG of known size so the PNG stays within the raster limits.
-pub fn svg_and_png(ctx: &Ctx, svg: &str, stem: &str, width: u32, role: Option<&str>) -> Result<Vec<Output>, FmtError> {
+pub fn svg_and_png(
+    ctx: &Ctx,
+    svg: &str,
+    stem: &str,
+    width: u32,
+    role: Option<&str>,
+) -> Result<Vec<Output>, FmtError> {
     let (w, h) = svg_size(svg);
     let max_w = (16000.0 * w / h.max(1.0)) as u32;
     let px = width.min(max_w).max(200);
@@ -38,42 +44,71 @@ fn svg_size(svg: &str) -> (f32, f32) {
 }
 
 pub fn width_arg(args: &Value) -> u32 {
-    args.get("width").and_then(Value::as_u64).map(|w| w.clamp(400, 8000) as u32).unwrap_or(1600)
+    args.get("width")
+        .and_then(Value::as_u64)
+        .map(|w| w.clamp(400, 8000) as u32)
+        .unwrap_or(1600)
 }
 
 pub fn inspect(ctx: &Ctx, m: &Model, args: &Value) -> OpResult {
     let (summary, truncated) = model::overview(m, args, ctx.max_rows);
-    OpResult { summary, outputs: vec![], truncated }
+    OpResult {
+        summary,
+        outputs: vec![],
+        truncated,
+    }
 }
 
-fn write_csv(ctx: &Ctx, stem: &str, headers: &[String], rows: &[Vec<String>]) -> Result<Output, FmtError> {
+fn write_csv(
+    ctx: &Ctx,
+    stem: &str,
+    headers: &[String],
+    rows: &[Vec<String>],
+) -> Result<Output, FmtError> {
     let p = ctx.out_path(stem, "csv");
     formats::table::write_csv(headers, rows, &p)?;
     Ok(Output::file(p))
 }
 
 pub fn query(ctx: &Ctx, m: &Model, args: &Value, stem: &str) -> Result<OpResult, FmtError> {
-    let mode = args.get("mode").and_then(Value::as_str).unwrap_or("elements");
+    let mode = args
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("elements");
     let want_csv = args.get("csv").and_then(Value::as_bool).unwrap_or(false);
     let mut outputs = Vec::new();
     match mode {
         "elements" => {
             let hits = model::filter_elements(m, args)?;
             let truncated = hits.len() > ctx.max_rows;
-            let rows: Vec<Value> = hits.iter().take(ctx.max_rows).map(|&i| m.element_json(i, ctx.max_text)).collect();
+            let rows: Vec<Value> = hits
+                .iter()
+                .take(ctx.max_rows)
+                .map(|&i| m.element_json(i, ctx.max_text))
+                .collect();
             if want_csv || hits.len() > 100 {
                 let (h, r) = model::element_table(m, &hits);
                 outputs.push(write_csv(ctx, &format!("{stem}-elements"), &h, &r)?);
             }
-            Ok(OpResult { summary: json!({"mode": mode, "count": hits.len(), "elements": rows}), outputs, truncated })
+            Ok(OpResult {
+                summary: json!({"mode": mode, "count": hits.len(), "elements": rows}),
+                outputs,
+                truncated,
+            })
         }
         "relations" => {
             let el = match args.get("element").and_then(Value::as_str) {
                 Some(e) => Some(m.find(e)?),
                 None => None,
             };
-            let rk = args.get("relation_kind").and_then(Value::as_str).map(str::to_lowercase);
-            let dir = args.get("direction").and_then(Value::as_str).unwrap_or("both");
+            let rk = args
+                .get("relation_kind")
+                .and_then(Value::as_str)
+                .map(str::to_lowercase);
+            let dir = args
+                .get("direction")
+                .and_then(Value::as_str)
+                .unwrap_or("both");
             let rels: Vec<&Relation> = m
                 .relations
                 .iter()
@@ -88,7 +123,11 @@ pub fn query(ctx: &Ctx, m: &Model, args: &Value, stem: &str) -> Result<OpResult,
                 })
                 .collect();
             let truncated = rels.len() > ctx.max_rows;
-            let rows: Vec<Value> = rels.iter().take(ctx.max_rows).map(|r| m.relation_json(r)).collect();
+            let rows: Vec<Value> = rels
+                .iter()
+                .take(ctx.max_rows)
+                .map(|r| m.relation_json(r))
+                .collect();
             let mut summary = json!({"mode": mode, "count": rels.len(), "relations": rows});
             if let Some(e) = el {
                 summary["element"] = m.element_json(e, ctx.max_text);
@@ -118,7 +157,11 @@ pub fn query(ctx: &Ctx, m: &Model, args: &Value, stem: &str) -> Result<OpResult,
                 let (h, r) = model::relation_table(m, &rels);
                 outputs.push(write_csv(ctx, &format!("{stem}-relations"), &h, &r)?);
             }
-            Ok(OpResult { summary, outputs, truncated })
+            Ok(OpResult {
+                summary,
+                outputs,
+                truncated,
+            })
         }
         "trace" => {
             let el = match args.get("element").and_then(Value::as_str) {
@@ -135,13 +178,23 @@ pub fn query(ctx: &Ctx, m: &Model, args: &Value, stem: &str) -> Result<OpResult,
             let mut per_req: Vec<Value> = Vec::new();
             let reqs: Vec<usize> = match el {
                 Some(e) => vec![e],
-                None => (0..m.elements.len()).filter(|&i| m.elements[i].requirement).collect(),
+                None => (0..m.elements.len())
+                    .filter(|&i| m.elements[i].requirement)
+                    .collect(),
             };
             let mut untraced = Vec::new();
             for &rq in &reqs {
                 let mut groups: std::collections::BTreeMap<String, Vec<Value>> = Default::default();
-                for r in m.relations.iter().filter(|r| r.trace && (r.target == rq || r.source == rq)) {
-                    let (other, dir) = if r.target == rq { (r.source, "by") } else { (r.target, "to") };
+                for r in m
+                    .relations
+                    .iter()
+                    .filter(|r| r.trace && (r.target == rq || r.source == rq))
+                {
+                    let (other, dir) = if r.target == rq {
+                        (r.source, "by")
+                    } else {
+                        (r.target, "to")
+                    };
                     let o = &m.elements[other];
                     groups
                         .entry(format!("{} {dir}", r.kind))
@@ -175,7 +228,9 @@ pub fn query(ctx: &Ctx, m: &Model, args: &Value, stem: &str) -> Result<OpResult,
                 truncated,
             })
         }
-        other => Err(FmtError::Args(format!("mode must be elements|relations|trace, got {other:?}"))),
+        other => Err(FmtError::Args(format!(
+            "mode must be elements|relations|trace, got {other:?}"
+        ))),
     }
 }
 
@@ -187,11 +242,20 @@ pub fn block_children(m: &Model, owner: usize) -> Vec<usize> {
         if !seen.insert(cur) {
             break;
         }
-        let c: Vec<usize> = m.elements[cur].children.iter().copied().filter(|&c| m.elements[c].block).collect();
+        let c: Vec<usize> = m.elements[cur]
+            .children
+            .iter()
+            .copied()
+            .filter(|&c| m.elements[c].block)
+            .collect();
         if !c.is_empty() {
             return c;
         }
-        match m.relations.iter().find(|r| r.source == cur && (r.kind == "typed_by" || r.kind == "specializes")) {
+        match m
+            .relations
+            .iter()
+            .find(|r| r.source == cur && (r.kind == "typed_by" || r.kind == "specializes"))
+        {
             Some(r) => cur = r.target,
             None => break,
         }
@@ -217,16 +281,31 @@ pub fn default_block_owner(m: &Model) -> Option<usize> {
         while let Some(x) = c {
             if anc.contains(&x) && x != l.a.block && x != l.b.block {
                 // Structural connections (component exchanges, physical links, connections) outrank dataflow.
-                *score.entry(x).or_default() += if l.kind.contains("functional") || l.kind == "flow" { 1 } else { 3 };
+                *score.entry(x).or_default() += if l.kind.contains("functional") || l.kind == "flow"
+                {
+                    1
+                } else {
+                    3
+                };
                 break;
             }
             c = m.elements[x].parent;
         }
     }
-    score.into_iter().filter(|(o, _)| !block_children(m, *o).is_empty()).max_by_key(|&(o, n)| (n, std::cmp::Reverse(o))).map(|(o, _)| o)
+    score
+        .into_iter()
+        .filter(|(o, _)| !block_children(m, *o).is_empty())
+        .max_by_key(|&(o, n)| (n, std::cmp::Reverse(o)))
+        .map(|(o, _)| o)
 }
 
-pub fn render(ctx: &Ctx, m: &Model, args: &Value, stem: &str, title: &str) -> Result<OpResult, FmtError> {
+pub fn render(
+    ctx: &Ctx,
+    m: &Model,
+    args: &Value,
+    stem: &str,
+    title: &str,
+) -> Result<OpResult, FmtError> {
     let view = args.get("view").and_then(Value::as_str).unwrap_or("auto");
     let width = width_arg(args);
     let element = match args.get("element").and_then(Value::as_str) {
@@ -270,13 +349,22 @@ pub fn render(ctx: &Ctx, m: &Model, args: &Value, stem: &str, title: &str) -> Re
                         )));
                     }
                 } else {
-                    let (svg, ne) = draw::block_svg(m, o, &blocks, &format!("{title}: {}", m.elements[o].name));
-                    outputs.extend(svg_and_png(ctx, &svg, &format!("{stem}-block"), width, Some("block"))?);
+                    let (svg, ne) =
+                        draw::block_svg(m, o, &blocks, &format!("{title}: {}", m.elements[o].name));
+                    outputs.extend(svg_and_png(
+                        ctx,
+                        &svg,
+                        &format!("{stem}-block"),
+                        width,
+                        Some("block"),
+                    )?);
                     views.push(json!({"view": "block", "element": m.elements[o].id, "blocks": blocks.len(), "connections": ne}));
                 }
             }
             None if !auto => {
-                return Err(FmtError::Args("the model has no connections between parts; pass `element` to draw".into()))
+                return Err(FmtError::Args(
+                    "the model has no connections between parts; pass `element` to draw".into(),
+                ))
             }
             None => {}
         }
@@ -292,7 +380,9 @@ pub fn render(ctx: &Ctx, m: &Model, args: &Value, stem: &str, title: &str) -> Re
                 for _ in 0..depth.max(1) {
                     let mut next = HashSet::new();
                     for (k, r) in m.relations.iter().enumerate().filter(|(_, r)| r.trace) {
-                        if (frontier.contains(&r.source) || frontier.contains(&r.target)) && !keep.contains(&k) {
+                        if (frontier.contains(&r.source) || frontier.contains(&r.target))
+                            && !keep.contains(&k)
+                        {
                             keep.push(k);
                             next.insert(r.source);
                             next.insert(r.target);
@@ -306,15 +396,30 @@ pub fn render(ctx: &Ctx, m: &Model, args: &Value, stem: &str, title: &str) -> Re
         };
         if !rels.is_empty() || !auto {
             let max_nodes = args.get("max_nodes").and_then(Value::as_u64).unwrap_or(120) as usize;
-            let (svg, n, trunc) = draw::graph_svg(m, &rels, &format!("{title}: requirement trace"), max_nodes);
-            outputs.extend(svg_and_png(ctx, &svg, &format!("{stem}-trace"), width, Some("trace"))?);
-            views.push(json!({"view": "trace", "relations": rels.len(), "nodes": n, "truncated": trunc}));
+            let (svg, n, trunc) =
+                draw::graph_svg(m, &rels, &format!("{title}: requirement trace"), max_nodes);
+            outputs.extend(svg_and_png(
+                ctx,
+                &svg,
+                &format!("{stem}-trace"),
+                width,
+                Some("trace"),
+            )?);
+            views.push(
+                json!({"view": "trace", "relations": rels.len(), "nodes": n, "truncated": trunc}),
+            );
         }
     }
     if views.is_empty() {
-        return Err(FmtError::Args(format!("view must be auto|tree|block|trace, got {view:?}")));
+        return Err(FmtError::Args(format!(
+            "view must be auto|tree|block|trace, got {view:?}"
+        )));
     }
-    Ok(OpResult { summary: json!({"views": views}), outputs, truncated: false })
+    Ok(OpResult {
+        summary: json!({"views": views}),
+        outputs,
+        truncated: false,
+    })
 }
 
 pub fn convert_common(ctx: &Ctx, m: &Model, to: &str, stem: &str) -> Result<OpResult, FmtError> {
@@ -322,7 +427,10 @@ pub fn convert_common(ctx: &Ctx, m: &Model, to: &str, stem: &str) -> Result<OpRe
         "json" => {
             let p = ctx.out_path(stem, "json");
             let v = model::model_json(m);
-            std::fs::write(&p, serde_json::to_vec_pretty(&v).map_err(|e| FmtError::Other(e.to_string()))?)?;
+            std::fs::write(
+                &p,
+                serde_json::to_vec_pretty(&v).map_err(|e| FmtError::Other(e.to_string()))?,
+            )?;
             Ok(OpResult {
                 summary: json!({"to": "json", "elements": m.elements.len(), "relations": m.relations.len()}),
                 outputs: vec![Output::file(p)],
@@ -346,7 +454,13 @@ pub fn convert_common(ctx: &Ctx, m: &Model, to: &str, stem: &str) -> Result<OpRe
     }
 }
 
-pub fn diff(ctx: &Ctx, a: &Model, b: &Model, args: &Value, stem: &str) -> Result<OpResult, FmtError> {
+pub fn diff(
+    ctx: &Ctx,
+    a: &Model,
+    b: &Model,
+    args: &Value,
+    stem: &str,
+) -> Result<OpResult, FmtError> {
     let d = model::diff_models(a, b);
     let (summary, truncated) = model::diff_summary(a, b, &d, ctx.max_rows);
     let mut outputs = Vec::new();
@@ -354,7 +468,10 @@ pub fn diff(ctx: &Ctx, a: &Model, b: &Model, args: &Value, stem: &str) -> Result
     let identical = summary["identical"].as_bool().unwrap_or(false);
     if render && !identical {
         let width = width_arg(args);
-        let side = |m: &Model, marks: Vec<(usize, &'static str)>, role: &str| -> Result<Vec<Output>, FmtError> {
+        let side = |m: &Model,
+                    marks: Vec<(usize, &'static str)>,
+                    role: &str|
+         -> Result<Vec<Output>, FmtError> {
             let mut include = HashSet::new();
             let mut hl = HashMap::new();
             for (i, c) in marks {
@@ -373,24 +490,41 @@ pub fn diff(ctx: &Ctx, a: &Model, b: &Model, args: &Value, stem: &str) -> Result
                     max_nodes: 300,
                     include: Some(&include),
                     highlight: &hl,
-                    title: format!("{role}: changed elements (green added, red removed, amber changed)"),
+                    title: format!(
+                        "{role}: changed elements (green added, red removed, amber changed)"
+                    ),
                 },
             );
             svg_and_png(ctx, &svg, &format!("{stem}-diff-{role}"), width, Some(role))
         };
-        let before: Vec<(usize, &'static str)> =
-            d.removed.iter().map(|&i| (i, "#fca5a5")).chain(d.changed.iter().map(|c| (c.0, "#fcd34d"))).collect();
-        let after: Vec<(usize, &'static str)> =
-            d.added.iter().map(|&i| (i, "#86efac")).chain(d.changed.iter().map(|c| (c.1, "#fcd34d"))).collect();
+        let before: Vec<(usize, &'static str)> = d
+            .removed
+            .iter()
+            .map(|&i| (i, "#fca5a5"))
+            .chain(d.changed.iter().map(|c| (c.0, "#fcd34d")))
+            .collect();
+        let after: Vec<(usize, &'static str)> = d
+            .added
+            .iter()
+            .map(|&i| (i, "#86efac"))
+            .chain(d.changed.iter().map(|c| (c.1, "#fcd34d")))
+            .collect();
         outputs.extend(side(a, before, "before")?);
         outputs.extend(side(b, after, "after")?);
     }
-    Ok(OpResult { summary, outputs, truncated })
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated,
+    })
 }
 
 /// Stem for output files.
 pub fn stem(path: &Path) -> String {
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or("model").to_string()
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("model")
+        .to_string()
 }
 
 // ---------- JSON Schemas shared by every format ----------

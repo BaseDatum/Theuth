@@ -305,8 +305,8 @@ mod tests {
             assert!(p.iter().all(|v| v.is_finite()));
             for other in &g1.nodes[(i + 1)..] {
                 let q = other.pos.expect("position assigned");
-                let dist = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2))
-                    .sqrt();
+                let dist =
+                    ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
                 assert!(dist > 0.05, "nodes collapsed together: {dist}");
             }
         }

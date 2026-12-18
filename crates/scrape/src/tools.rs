@@ -455,11 +455,8 @@ impl Tool for CrawlTool {
         opts.only_main_content = a.only_main_content.unwrap_or(true);
         opts.max_chars_per_page = a.max_chars_per_page.map_or(PAGE_CAP, |n| n as usize).max(1);
         let prog = progress(&cx);
-        let crawled = web::fetch::scope_session(
-            cx.session,
-            self.0.crawl(url, opts, Some(&prog)),
-        )
-        .await?;
+        let crawled =
+            web::fetch::scope_session(cx.session, self.0.crawl(url, opts, Some(&prog))).await?;
         let format = a.format.unwrap_or_default();
         let result = crawl_result(crawled, format);
         let text = crawl_text(&result, format);
@@ -817,8 +814,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/to-evil"))
             .respond_with(
-                ResponseTemplate::new(302)
-                    .insert_header("location", "https://evil.example/secret"),
+                ResponseTemplate::new(302).insert_header("location", "https://evil.example/secret"),
             )
             .mount(&server)
             .await;

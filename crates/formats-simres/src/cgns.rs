@@ -22,10 +22,17 @@ fn cstr(s: &str) -> String {
 fn attr_str(v: &AttrValue) -> Option<String> {
     match v {
         AttrValue::String(s) | AttrValue::AsciiString(s) => Some(cstr(s)),
-        AttrValue::StringSized { value, .. } | AttrValue::AsciiStringSized { value, .. } => Some(cstr(value)),
-        AttrValue::StringArraySized { values, .. } | AttrValue::AsciiStringArraySized { values, .. } => values.first().map(|s| cstr(s)),
-        AttrValue::StringArray(v) | AttrValue::AsciiStringArray(v) | AttrValue::VarLenAsciiCharArray(v) => v.first().map(|s| cstr(s)),
-        AttrValue::I8Array(b) => Some(cstr(&String::from_utf8_lossy(&b.iter().map(|&x| x as u8).collect::<Vec<_>>()))),
+        AttrValue::StringSized { value, .. } | AttrValue::AsciiStringSized { value, .. } => {
+            Some(cstr(value))
+        }
+        AttrValue::StringArraySized { values, .. }
+        | AttrValue::AsciiStringArraySized { values, .. } => values.first().map(|s| cstr(s)),
+        AttrValue::StringArray(v)
+        | AttrValue::AsciiStringArray(v)
+        | AttrValue::VarLenAsciiCharArray(v) => v.first().map(|s| cstr(s)),
+        AttrValue::I8Array(b) => Some(cstr(&String::from_utf8_lossy(
+            &b.iter().map(|&x| x as u8).collect::<Vec<_>>(),
+        ))),
         AttrValue::U8Array(b) => Some(cstr(&String::from_utf8_lossy(b))),
         _ => None,
     }
@@ -41,8 +48,17 @@ struct Node {
 }
 
 fn node_of(g: Group, path: String, name: String) -> Node {
-    let label = g.attrs().ok().and_then(|a| a.get("label").and_then(attr_str)).unwrap_or_default();
-    Node { g, path, name, label }
+    let label = g
+        .attrs()
+        .ok()
+        .and_then(|a| a.get("label").and_then(attr_str))
+        .unwrap_or_default();
+    Node {
+        g,
+        path,
+        name,
+        label,
+    }
 }
 
 impl Node {
@@ -60,10 +76,17 @@ impl Node {
     }
     fn child(&self, name: &str) -> Option<Node> {
         let g = self.g.group(name).ok()?;
-        Some(node_of(g, format!("{}/{}", self.path, name), name.to_string()))
+        Some(node_of(
+            g,
+            format!("{}/{}", self.path, name),
+            name.to_string(),
+        ))
     }
     fn by_label(&self, label: &str) -> Vec<Node> {
-        self.children().into_iter().filter(|c| c.label == label).collect()
+        self.children()
+            .into_iter()
+            .filter(|c| c.label == label)
+            .collect()
     }
     fn data_f64(&self) -> Option<Vec<f64>> {
         self.g.dataset(" data").ok()?.read_f64().ok()
@@ -74,11 +97,17 @@ impl Node {
     }
     /// Fixed-width strings of a C1 [n, width] array (Fortran order: HDF5 shape [n][width]).
     fn data_strs(&self) -> Vec<String> {
-        let Some(ds) = self.g.dataset(" data").ok() else { return vec![] };
+        let Some(ds) = self.g.dataset(" data").ok() else {
+            return vec![];
+        };
         let shape = ds.shape().unwrap_or_default();
-        let Ok(raw) = ds.read_raw() else { return vec![] };
+        let Ok(raw) = ds.read_raw() else {
+            return vec![];
+        };
         let w = shape.last().copied().unwrap_or(32).max(1) as usize;
-        raw.chunks(w).map(|c| cstr(&String::from_utf8_lossy(c))).collect()
+        raw.chunks(w)
+            .map(|c| cstr(&String::from_utf8_lossy(c)))
+            .collect()
     }
 }
 
@@ -222,10 +251,25 @@ type Section = (i64, Vec<Elem>, (i64, i64), Vec<i64>, Vec<i64>);
 fn read_section(sec: &Node) -> Result<Section, FmtError> {
     let hdr = sec.data_f64().unwrap_or_default();
     let et = hdr.first().copied().unwrap_or(0.0) as i64;
-    let range = sec.child("ElementRange").and_then(|r| r.data_f64()).unwrap_or_default();
-    let (r0, r1) = (range.first().copied().unwrap_or(1.0) as i64, range.get(1).copied().unwrap_or(0.0) as i64);
-    let conn: Vec<i64> = sec.child("ElementConnectivity").and_then(|c| c.data_f64()).unwrap_or_default().into_iter().map(|x| x as i64).collect();
-    let offs: Option<Vec<usize>> = sec.child("ElementStartOffset").and_then(|c| c.data_f64()).map(|v| v.into_iter().map(|x| x as usize).collect());
+    let range = sec
+        .child("ElementRange")
+        .and_then(|r| r.data_f64())
+        .unwrap_or_default();
+    let (r0, r1) = (
+        range.first().copied().unwrap_or(1.0) as i64,
+        range.get(1).copied().unwrap_or(0.0) as i64,
+    );
+    let conn: Vec<i64> = sec
+        .child("ElementConnectivity")
+        .and_then(|c| c.data_f64())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|x| x as i64)
+        .collect();
+    let offs: Option<Vec<usize>> = sec
+        .child("ElementStartOffset")
+        .and_then(|c| c.data_f64())
+        .map(|v| v.into_iter().map(|x| x as usize).collect());
     let n = (r1 - r0 + 1).max(0) as usize;
     let mut elems = Vec::with_capacity(n);
     let mut raw_faces = Vec::new();
@@ -238,8 +282,17 @@ fn read_section(sec: &Node) -> Result<Section, FmtError> {
                 let start = offs.as_ref().map_or(i, |o| o[e]);
                 let Some(&t) = conn.get(start) else { break };
                 let (_, sh, k) = etype(t);
-                let k = if k == 0 { offs.as_ref().map_or(0, |o| o[e + 1] - start - 1) } else { k };
-                let nodes: Vec<u32> = conn.get(start + 1..start + 1 + k).unwrap_or(&[]).iter().map(|&x| x as u32).collect();
+                let k = if k == 0 {
+                    offs.as_ref().map_or(0, |o| o[e + 1] - start - 1)
+                } else {
+                    k
+                };
+                let nodes: Vec<u32> = conn
+                    .get(start + 1..start + 1 + k)
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|&x| x as u32)
+                    .collect();
                 elems.push(Elem { shape: sh, nodes });
                 i = start + 1 + k;
             }
@@ -259,21 +312,37 @@ fn read_section(sec: &Node) -> Result<Section, FmtError> {
                 if et == 23 {
                     raw_faces.push(items.len() as i64);
                     raw_faces.extend_from_slice(items);
-                    elems.push(Elem { shape: Shape::Polyhedron, nodes: vec![] });
+                    elems.push(Elem {
+                        shape: Shape::Polyhedron,
+                        nodes: vec![],
+                    });
                 } else {
-                    elems.push(Elem { shape: Shape::Polygon, nodes: items.iter().map(|&x| x as u32).collect() });
+                    elems.push(Elem {
+                        shape: Shape::Polygon,
+                        nodes: items.iter().map(|&x| x as u32).collect(),
+                    });
                 }
                 i = s + k;
             }
         }
         _ if npe > 0 => {
             for c in conn.chunks_exact(npe).take(n) {
-                elems.push(Elem { shape, nodes: c.iter().map(|&x| x as u32).collect() });
+                elems.push(Elem {
+                    shape,
+                    nodes: c.iter().map(|&x| x as u32).collect(),
+                });
             }
         }
         _ => {}
     }
-    let parents: Vec<i64> = sec.child("ParentElements").and_then(|p| p.data_f64()).unwrap_or_default().into_iter().take(n).map(|x| x as i64).collect();
+    let parents: Vec<i64> = sec
+        .child("ParentElements")
+        .and_then(|p| p.data_f64())
+        .unwrap_or_default()
+        .into_iter()
+        .take(n)
+        .map(|x| x as i64)
+        .collect();
     Ok((et, elems, (r0, r1), raw_faces, parents))
 }
 
@@ -289,13 +358,27 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
     }
     let file = File::open_streaming(path).map_err(perr)?;
     let root = node_of(file.root(), String::new(), "/".into());
-    let version = root.child("CGNSLibraryVersion").and_then(|v| v.data_f64()).and_then(|v| v.first().copied());
+    let version = root
+        .child("CGNSLibraryVersion")
+        .and_then(|v| v.data_f64())
+        .and_then(|v| v.first().copied());
     let bases = root.by_label("CGNSBase_t");
     if bases.is_empty() {
-        let top: Vec<String> = root.children().iter().take(12).map(|c| format!("{}({})", c.name, c.label)).collect();
-        return Err(FmtError::Parse(format!("HDF5 file without a CGNSBase_t node (not CGNS); top-level groups: {}", top.join(", "))));
+        let top: Vec<String> = root
+            .children()
+            .iter()
+            .take(12)
+            .map(|c| format!("{}({})", c.name, c.label))
+            .collect();
+        return Err(FmtError::Parse(format!(
+            "HDF5 file without a CGNSBase_t node (not CGNS); top-level groups: {}",
+            top.join(", ")
+        )));
     }
-    let mut mesh = Mesh { dim: 3, ..Default::default() };
+    let mut mesh = Mesh {
+        dim: 3,
+        ..Default::default()
+    };
     mesh.offs.push(0);
     let mut poly = Poly::default();
     poly.face_off.push(0);
@@ -308,37 +391,77 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
     for base in &bases {
         ctx.check_deadline()?;
         let bd = base.data_f64().unwrap_or_default();
-        let (cell_dim, phys_dim) = (bd.first().copied().unwrap_or(3.0) as usize, bd.get(1).copied().unwrap_or(3.0) as usize);
+        let (cell_dim, phys_dim) = (
+            bd.first().copied().unwrap_or(3.0) as usize,
+            bd.get(1).copied().unwrap_or(3.0) as usize,
+        );
         cell_dim_max = cell_dim_max.max(cell_dim);
         mesh.dim = phys_dim;
         if let Some(it) = base.by_label("BaseIterativeData_t").first() {
-            let tv = it.child("TimeValues").and_then(|t| t.data_f64()).or_else(|| it.child("IterationValues").and_then(|t| t.data_f64()));
-            let n = it.data_f64().and_then(|v| v.first().copied()).unwrap_or(0.0) as usize;
+            let tv = it
+                .child("TimeValues")
+                .and_then(|t| t.data_f64())
+                .or_else(|| it.child("IterationValues").and_then(|t| t.data_f64()));
+            let n = it
+                .data_f64()
+                .and_then(|v| v.first().copied())
+                .unwrap_or(0.0) as usize;
             times = tv.unwrap_or_else(|| (0..n).map(|i| i as f64).collect());
         }
         for fam in base.by_label("Family_t") {
-            let bc = fam.by_label("FamilyBC_t").first().and_then(|b| b.data_str()).unwrap_or_default();
+            let bc = fam
+                .by_label("FamilyBC_t")
+                .first()
+                .and_then(|b| b.data_str())
+                .unwrap_or_default();
             families.push(json!({"name": fam.name, "bc": bc}));
         }
-        let units = base.by_label("DimensionalUnits_t").first().map(|u| u.data_strs());
-        let dclass = base.by_label("DataClass_t").first().and_then(|d| d.data_str());
+        let units = base
+            .by_label("DimensionalUnits_t")
+            .first()
+            .map(|u| u.data_strs());
+        let dclass = base
+            .by_label("DataClass_t")
+            .first()
+            .and_then(|d| d.data_str());
         let zone_nodes = base.by_label("Zone_t");
         bases_json.push(json!({"name": base.name, "cell_dim": cell_dim, "phys_dim": phys_dim, "zones": zone_nodes.len(), "units": units, "data_class": dclass}));
         for z in zone_nodes {
             ctx.check_deadline()?;
-            let zt = z.by_label("ZoneType_t").first().and_then(|t| t.data_str()).unwrap_or_else(|| "Unstructured".into());
+            let zt = z
+                .by_label("ZoneType_t")
+                .first()
+                .and_then(|t| t.data_str())
+                .unwrap_or_else(|| "Unstructured".into());
             let structured = zt.eq_ignore_ascii_case("Structured");
-            let sizes: Vec<usize> = z.data_f64().unwrap_or_default().into_iter().map(|x| x as usize).collect();
-            let idim = if structured { (sizes.len() / 3).max(1) } else { 1 };
+            let sizes: Vec<usize> = z
+                .data_f64()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|x| x as usize)
+                .collect();
+            let idim = if structured {
+                (sizes.len() / 3).max(1)
+            } else {
+                1
+            };
             let vsize: Vec<usize> = sizes.iter().take(idim).copied().collect();
-            let nnodes = if structured { vsize.iter().product() } else { sizes.first().copied().unwrap_or(0) };
+            let nnodes = if structured {
+                vsize.iter().product()
+            } else {
+                sizes.first().copied().unwrap_or(0)
+            };
             let node_off = mesh.points.len();
             // Coordinates.
             let grids = z.by_label("GridCoordinates_t");
             if grids.len() > 1 {
                 multi_grid.push(z.name.clone());
             }
-            let grid = grids.iter().find(|g| g.name == "GridCoordinates").or(grids.first()).cloned();
+            let grid = grids
+                .iter()
+                .find(|g| g.name == "GridCoordinates")
+                .or(grids.first())
+                .cloned();
             let mut pts = vec![[0.0f64; 3]; nnodes];
             if let Some(g) = &grid {
                 let get = |n: &str| g.child(n).and_then(|c| c.data_f64());
@@ -354,13 +477,24 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
                 } else if let (Some(r), Some(t)) = (get("CoordinateR"), get("CoordinateTheta")) {
                     let zc = get("CoordinateZ").unwrap_or_default();
                     for (i, p) in pts.iter_mut().enumerate() {
-                        let (rr, tt) = (r.get(i).copied().unwrap_or(0.0), t.get(i).copied().unwrap_or(0.0));
-                        *p = [rr * tt.cos(), rr * tt.sin(), zc.get(i).copied().unwrap_or(0.0)];
+                        let (rr, tt) = (
+                            r.get(i).copied().unwrap_or(0.0),
+                            t.get(i).copied().unwrap_or(0.0),
+                        );
+                        *p = [
+                            rr * tt.cos(),
+                            rr * tt.sin(),
+                            zc.get(i).copied().unwrap_or(0.0),
+                        ];
                     }
                 }
             }
             mesh.points.extend(pts);
-            let zone_label = if bases.len() > 1 { format!("{}/{}", base.name, z.name) } else { z.name.clone() };
+            let zone_label = if bases.len() > 1 {
+                format!("{}/{}", base.name, z.name)
+            } else {
+                z.name.clone()
+            };
             let mut cell_map = Vec::new();
             // Element number → node list (1-based within zone), for BC element lists.
             let mut elem_nodes: HashMap<i64, Vec<u32>> = HashMap::new();
@@ -370,7 +504,11 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
             let mut parents_of: HashMap<i64, i64> = HashMap::new();
             let off = node_off as u32;
             if structured {
-                let (ni, nj, nk) = (vsize.first().copied().unwrap_or(1), vsize.get(1).copied().unwrap_or(1), vsize.get(2).copied().unwrap_or(1));
+                let (ni, nj, nk) = (
+                    vsize.first().copied().unwrap_or(1),
+                    vsize.get(1).copied().unwrap_or(1),
+                    vsize.get(2).copied().unwrap_or(1),
+                );
                 let id = |i: usize, j: usize, k: usize| off + (i + ni * (j + nj * k)) as u32;
                 let start = mesh.ncells();
                 match idim {
@@ -381,7 +519,16 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
                                     cell_map.push(mesh.ncells() as u32);
                                     mesh.push_cell(
                                         Shape::Hex,
-                                        &[id(i, j, k), id(i + 1, j, k), id(i + 1, j + 1, k), id(i, j + 1, k), id(i, j, k + 1), id(i + 1, j, k + 1), id(i + 1, j + 1, k + 1), id(i, j + 1, k + 1)],
+                                        &[
+                                            id(i, j, k),
+                                            id(i + 1, j, k),
+                                            id(i + 1, j + 1, k),
+                                            id(i, j + 1, k),
+                                            id(i, j, k + 1),
+                                            id(i + 1, j, k + 1),
+                                            id(i + 1, j + 1, k + 1),
+                                            id(i, j + 1, k + 1),
+                                        ],
                                     );
                                 }
                             }
@@ -392,7 +539,15 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
                         for j in 0..nj.saturating_sub(1) {
                             for i in 0..ni.saturating_sub(1) {
                                 cell_map.push(mesh.ncells() as u32);
-                                mesh.push_cell(Shape::Quad, &[id(i, j, 0), id(i + 1, j, 0), id(i + 1, j + 1, 0), id(i, j + 1, 0)]);
+                                mesh.push_cell(
+                                    Shape::Quad,
+                                    &[
+                                        id(i, j, 0),
+                                        id(i + 1, j, 0),
+                                        id(i + 1, j + 1, 0),
+                                        id(i, j + 1, 0),
+                                    ],
+                                );
                             }
                         }
                     }
@@ -406,7 +561,14 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
                 mesh.blocks.push(Block {
                     name: zone_label.clone(),
                     id: mesh.blocks.len() as i64 + 1,
-                    etype: format!("structured {}", vsize.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("x")),
+                    etype: format!(
+                        "structured {}",
+                        vsize
+                            .iter()
+                            .map(|v| v.to_string())
+                            .collect::<Vec<_>>()
+                            .join("x")
+                    ),
                     start,
                     end: mesh.ncells(),
                     zone: zone_label.clone(),
@@ -442,14 +604,25 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
                 for (sname, et, elems, range, raw_faces, _) in &secs {
                     let (tname, _, _) = etype(*et);
                     let start = mesh.ncells();
-                    let is_volume = |sh: Shape| sh.dim() as usize == cell_dim || (sh == Shape::Polygon && !has_nface && cell_dim == 2);
+                    let is_volume = |sh: Shape| {
+                        sh.dim() as usize == cell_dim
+                            || (sh == Shape::Polygon && !has_nface && cell_dim == 2)
+                    };
                     if *et == 23 {
                         let mut i = 0;
                         for _ in 0..elems.len() {
                             let k = raw_faces.get(i).copied().unwrap_or(0) as usize;
-                            let fs: Vec<u32> = raw_faces.get(i + 1..i + 1 + k).unwrap_or(&[]).iter().filter_map(|f| ngon_face.get(&f.abs()).copied()).collect();
+                            let fs: Vec<u32> = raw_faces
+                                .get(i + 1..i + 1 + k)
+                                .unwrap_or(&[])
+                                .iter()
+                                .filter_map(|f| ngon_face.get(&f.abs()).copied())
+                                .collect();
                             i += 1 + k;
-                            let mut nodes: Vec<u32> = fs.iter().flat_map(|&f| poly.face(f as usize).to_vec()).collect();
+                            let mut nodes: Vec<u32> = fs
+                                .iter()
+                                .flat_map(|&f| poly.face(f as usize).to_vec())
+                                .collect();
                             nodes.sort_unstable();
                             nodes.dedup();
                             let c = mesh.ncells() as u32;
@@ -461,8 +634,15 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
                         let mut set_nodes = Vec::new();
                         let mut section_faces: Vec<(Vec<u32>, i64)> = Vec::new();
                         for (k, e) in elems.iter().enumerate() {
-                            let corners = if e.shape.corners() == 0 { e.nodes.len() } else { e.shape.corners().min(e.nodes.len()) };
-                            let g: Vec<u32> = e.nodes[..corners].iter().map(|&x| off + x.saturating_sub(1)).collect();
+                            let corners = if e.shape.corners() == 0 {
+                                e.nodes.len()
+                            } else {
+                                e.shape.corners().min(e.nodes.len())
+                            };
+                            let g: Vec<u32> = e.nodes[..corners]
+                                .iter()
+                                .map(|&x| off + x.saturating_sub(1))
+                                .collect();
                             elem_nodes.insert(range.0 + k as i64, e.nodes[..corners].to_vec());
                             if is_volume(e.shape) {
                                 elem_cell.insert(range.0 + k as i64, mesh.ncells() as u32);
@@ -491,7 +671,14 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
                         }
                     }
                     if mesh.ncells() > start {
-                        mesh.blocks.push(Block { name: format!("{zone_label}/{sname}"), id: mesh.blocks.len() as i64 + 1, etype: tname.into(), start, end: mesh.ncells(), zone: zone_label.clone() });
+                        mesh.blocks.push(Block {
+                            name: format!("{zone_label}/{sname}"),
+                            id: mesh.blocks.len() as i64 + 1,
+                            etype: tname.into(),
+                            start,
+                            end: mesh.ncells(),
+                            zone: zone_label.clone(),
+                        });
                     }
                 }
             }
@@ -499,18 +686,35 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
             for zbc in z.by_label("ZoneBC_t") {
                 for bc in zbc.by_label("BC_t") {
                     let btype = bc.data_str().unwrap_or_default();
-                    let loc = bc.by_label("GridLocation_t").first().and_then(|l| l.data_str()).unwrap_or_else(|| "Vertex".into());
-                    let fam = bc.by_label("FamilyName_t").first().and_then(|f| f.data_str());
-                    let pr = bc.child("PointRange").or_else(|| bc.child("ElementRange")).and_then(|r| r.data_f64());
-                    let pl = bc.child("PointList").or_else(|| bc.child("ElementList")).and_then(|r| r.data_f64());
+                    let loc = bc
+                        .by_label("GridLocation_t")
+                        .first()
+                        .and_then(|l| l.data_str())
+                        .unwrap_or_else(|| "Vertex".into());
+                    let fam = bc
+                        .by_label("FamilyName_t")
+                        .first()
+                        .and_then(|f| f.data_str());
+                    let pr = bc
+                        .child("PointRange")
+                        .or_else(|| bc.child("ElementRange"))
+                        .and_then(|r| r.data_f64());
+                    let pl = bc
+                        .child("PointList")
+                        .or_else(|| bc.child("ElementList"))
+                        .and_then(|r| r.data_f64());
                     let mut nodes: Vec<u32> = Vec::new();
                     let mut face_list: Vec<(Vec<u32>, u32)> = Vec::new();
                     let mut count = 0usize;
                     if structured {
                         if let Some(r) = pr {
                             let d = vsize.len();
-                            let lo: Vec<usize> = (0..d).map(|k| r.get(k).copied().unwrap_or(1.0) as usize).collect();
-                            let mut hi: Vec<usize> = (0..d).map(|k| r.get(d + k).copied().unwrap_or(1.0) as usize).collect();
+                            let lo: Vec<usize> = (0..d)
+                                .map(|k| r.get(k).copied().unwrap_or(1.0) as usize)
+                                .collect();
+                            let mut hi: Vec<usize> = (0..d)
+                                .map(|k| r.get(d + k).copied().unwrap_or(1.0) as usize)
+                                .collect();
                             if loc.ends_with("FaceCenter") {
                                 for k in 0..d {
                                     if hi[k] > lo[k] {
@@ -520,11 +724,17 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
                             }
                             let get = |k: usize, v: &[usize]| v.get(k).copied().unwrap_or(1);
                             // A constant-index plane of a 3D zone: its quads, with the adjacent cell.
-                            if d == 3 && let Some(flat) = (0..3).find(|&k| lo[k] == hi[k]) {
+                            if d == 3
+                                && let Some(flat) = (0..3).find(|&k| lo[k] == hi[k])
+                            {
                                 let (a, b) = ((flat + 1) % 3, (flat + 2) % 3);
                                 let (ni, nj) = (vsize[0], vsize[1]);
-                                let nid = |ijk: [usize; 3]| off + ((ijk[0] - 1) + ni * ((ijk[1] - 1) + nj * (ijk[2] - 1))) as u32;
-                                let (ci, cj) = (ni.saturating_sub(1).max(1), nj.saturating_sub(1).max(1));
+                                let nid = |ijk: [usize; 3]| {
+                                    off + ((ijk[0] - 1) + ni * ((ijk[1] - 1) + nj * (ijk[2] - 1)))
+                                        as u32
+                                };
+                                let (ci, cj) =
+                                    (ni.saturating_sub(1).max(1), nj.saturating_sub(1).max(1));
                                 let zone_cell0 = cell_map.first().copied().unwrap_or(0) as usize;
                                 for u in lo[a]..hi[a] {
                                     for w in lo[b]..hi[b] {
@@ -549,7 +759,10 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
                                 for jj in get(1, &lo)..=get(1, &hi) {
                                     for ii in get(0, &lo)..=get(0, &hi) {
                                         let (ni, nj) = (get(0, &vsize), get(1, &vsize));
-                                        nodes.push(off + ((ii - 1) + ni * ((jj - 1) + nj * (kk - 1))) as u32);
+                                        nodes.push(
+                                            off + ((ii - 1) + ni * ((jj - 1) + nj * (kk - 1)))
+                                                as u32,
+                                        );
                                     }
                                 }
                             }
@@ -567,10 +780,15 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
                         } else {
                             for i in &ids {
                                 if let Some(n) = elem_nodes.get(i) {
-                                    let g: Vec<u32> = n.iter().map(|&x| off + x.saturating_sub(1)).collect();
+                                    let g: Vec<u32> =
+                                        n.iter().map(|&x| off + x.saturating_sub(1)).collect();
                                     nodes.extend_from_slice(&g);
                                     if g.len() >= 3 {
-                                        let cell = parents_of.get(i).and_then(|p| elem_cell.get(p)).copied().unwrap_or(u32::MAX);
+                                        let cell = parents_of
+                                            .get(i)
+                                            .and_then(|p| elem_cell.get(p))
+                                            .copied()
+                                            .unwrap_or(u32::MAX);
                                         face_list.push((g, cell));
                                     }
                                 }
@@ -583,27 +801,92 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
                         Some(f) if btype == "FamilySpecified" => format!("FamilySpecified:{f}"),
                         _ => btype,
                     };
-                    mesh.sets.push(Set { name: format!("{zone_label}/{}", bc.name), kind: "bc".into(), id: mesh.sets.len() as i64, nodes, faces: count, stype, face_list, ..Default::default() });
+                    mesh.sets.push(Set {
+                        name: format!("{zone_label}/{}", bc.name),
+                        kind: "bc".into(),
+                        id: mesh.sets.len() as i64,
+                        nodes,
+                        faces: count,
+                        stype,
+                        face_list,
+                        ..Default::default()
+                    });
                 }
             }
             for (si, faces) in pending_faces {
                 mesh.sets[si].face_list = faces
                     .into_iter()
-                    .map(|(g, e)| (g, parents_of.get(&e).and_then(|p| elem_cell.get(p)).copied().unwrap_or(u32::MAX)))
+                    .map(|(g, e)| {
+                        (
+                            g,
+                            parents_of
+                                .get(&e)
+                                .and_then(|p| elem_cell.get(p))
+                                .copied()
+                                .unwrap_or(u32::MAX),
+                        )
+                    })
                     .collect();
             }
             // Solutions.
             let mut sols = Vec::new();
             for s in z.by_label("FlowSolution_t") {
-                let loc = s.by_label("GridLocation_t").first().and_then(|l| l.data_str()).unwrap_or_else(|| "Vertex".into());
-                let loc = if loc == "CellCenter" { Loc::Cell } else { Loc::Node };
-                let rind_raw: Vec<usize> = s.by_label("Rind_t").first().and_then(|r| r.data_f64()).unwrap_or_default().into_iter().map(|x| x as usize).collect();
-                let rind = (0..idim).map(|k| (rind_raw.get(2 * k).copied().unwrap_or(0), rind_raw.get(2 * k + 1).copied().unwrap_or(0))).collect();
-                let fields = s.by_label("DataArray_t").into_iter().map(|d| d.name).collect();
-                sols.push(Sol { name: s.name.clone(), path: s.path.clone(), loc, rind, fields });
+                let loc = s
+                    .by_label("GridLocation_t")
+                    .first()
+                    .and_then(|l| l.data_str())
+                    .unwrap_or_else(|| "Vertex".into());
+                let loc = if loc == "CellCenter" {
+                    Loc::Cell
+                } else {
+                    Loc::Node
+                };
+                let rind_raw: Vec<usize> = s
+                    .by_label("Rind_t")
+                    .first()
+                    .and_then(|r| r.data_f64())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|x| x as usize)
+                    .collect();
+                let rind = (0..idim)
+                    .map(|k| {
+                        (
+                            rind_raw.get(2 * k).copied().unwrap_or(0),
+                            rind_raw.get(2 * k + 1).copied().unwrap_or(0),
+                        )
+                    })
+                    .collect();
+                let fields = s
+                    .by_label("DataArray_t")
+                    .into_iter()
+                    .map(|d| d.name)
+                    .collect();
+                sols.push(Sol {
+                    name: s.name.clone(),
+                    path: s.path.clone(),
+                    loc,
+                    rind,
+                    fields,
+                });
             }
-            let pointers = z.by_label("ZoneIterativeData_t").first().and_then(|zi| zi.child("FlowSolutionPointers")).map(|p| p.data_strs()).filter(|v| !v.is_empty());
-            zones.push(Zone { name: zone_label, base: base.name.clone(), structured, vsize, node_off, nnodes, cell_map, sols, pointers });
+            let pointers = z
+                .by_label("ZoneIterativeData_t")
+                .first()
+                .and_then(|zi| zi.child("FlowSolutionPointers"))
+                .map(|p| p.data_strs())
+                .filter(|v| !v.is_empty());
+            zones.push(Zone {
+                name: zone_label,
+                base: base.name.clone(),
+                structured,
+                vsize,
+                node_off,
+                nnodes,
+                cell_map,
+                sols,
+                pointers,
+            });
         }
     }
     if !poly.cell_faces.is_empty() {
@@ -616,7 +899,13 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
     let mut vars: Vec<Var> = Vec::new();
     let mut cvars: Vec<CgVar> = Vec::new();
     if iterative {
-        let n = times.len().max(zones.iter().filter_map(|z| z.pointers.as_ref().map(Vec::len)).max().unwrap_or(0));
+        let n = times.len().max(
+            zones
+                .iter()
+                .filter_map(|z| z.pointers.as_ref().map(Vec::len))
+                .max()
+                .unwrap_or(0),
+        );
         if times.len() < n {
             times = (0..n).map(|i| i as f64).collect();
         }
@@ -624,8 +913,18 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
             for s in &z.sols {
                 for f in &s.fields {
                     if !vars.iter().any(|v| v.name == *f && v.loc == s.loc) {
-                        vars.push(Var { name: f.clone(), loc: s.loc, ncomp: 1, steps: (0..n).collect(), units: None, class: None });
-                        cvars.push(CgVar { field: f.clone(), sol: None });
+                        vars.push(Var {
+                            name: f.clone(),
+                            loc: s.loc,
+                            ncomp: 1,
+                            steps: (0..n).collect(),
+                            units: None,
+                            class: None,
+                        });
+                        cvars.push(CgVar {
+                            field: f.clone(),
+                            sol: None,
+                        });
                     }
                 }
             }
@@ -635,7 +934,10 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
         for z in &zones {
             for s in &z.sols {
                 for f in &s.fields {
-                    if !seen.iter().any(|(ff, l, sn)| ff == f && *l == s.loc && *sn == s.name) {
+                    if !seen
+                        .iter()
+                        .any(|(ff, l, sn)| ff == f && *l == s.loc && *sn == s.name)
+                    {
                         seen.push((f.clone(), s.loc, s.name.clone()));
                     }
                 }
@@ -643,10 +945,24 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
         }
         for (f, loc, sn) in &seen {
             let dup = seen.iter().filter(|(ff, _, _)| ff == f).count() > 1;
-            vars.push(Var { name: if dup { format!("{sn}/{f}") } else { f.clone() }, loc: *loc, ncomp: 1, steps: vec![0], units: None, class: None });
-            cvars.push(CgVar { field: f.clone(), sol: Some(sn.clone()) });
+            vars.push(Var {
+                name: if dup { format!("{sn}/{f}") } else { f.clone() },
+                loc: *loc,
+                ncomp: 1,
+                steps: vec![0],
+                units: None,
+                class: None,
+            });
+            cvars.push(CgVar {
+                field: f.clone(),
+                sol: Some(sn.clone()),
+            });
         }
-        times = if vars.is_empty() { vec![] } else { vec![times.first().copied().unwrap_or(0.0)] };
+        times = if vars.is_empty() {
+            vec![]
+        } else {
+            vec![times.first().copied().unwrap_or(0.0)]
+        };
     }
     let zones_json: Vec<Value> = zones
         .iter()
@@ -669,9 +985,32 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
         "iterative": iterative,
         "zones_with_extra_grids": multi_grid,
     });
-    let step_labels = times.iter().enumerate().map(|(i, t)| zones.iter().find_map(|z| z.pointers.as_ref().and_then(|p| p.get(i).cloned())).unwrap_or_else(|| format!("t={t}"))).collect();
-    let reader = CgReader { file, zones, vars: cvars };
-    Ok(Sim { format: "cgns", mesh, times, step_labels, vars, globals: vec![], set_vars: vec![], meta, reader: Box::new(reader) })
+    let step_labels = times
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            zones
+                .iter()
+                .find_map(|z| z.pointers.as_ref().and_then(|p| p.get(i).cloned()))
+                .unwrap_or_else(|| format!("t={t}"))
+        })
+        .collect();
+    let reader = CgReader {
+        file,
+        zones,
+        vars: cvars,
+    };
+    Ok(Sim {
+        format: "cgns",
+        mesh,
+        times,
+        step_labels,
+        vars,
+        globals: vec![],
+        set_vars: vec![],
+        meta,
+        reader: Box::new(reader),
+    })
 }
 
 impl Reader for CgReader {
@@ -683,23 +1022,51 @@ impl Reader for CgReader {
             ctx.check_deadline()?;
             let sol = match (&cv.sol, &z.pointers) {
                 (Some(name), _) => z.sols.iter().find(|s| s.name == *name && s.loc == v.loc),
-                (None, Some(p)) => p.get(step).and_then(|n| z.sols.iter().find(|s| s.name == *n)),
-                (None, None) => z.sols.iter().find(|s| s.loc == v.loc && s.fields.contains(&cv.field)),
+                (None, Some(p)) => p
+                    .get(step)
+                    .and_then(|n| z.sols.iter().find(|s| s.name == *n)),
+                (None, None) => z
+                    .sols
+                    .iter()
+                    .find(|s| s.loc == v.loc && s.fields.contains(&cv.field)),
             };
-            let Some(sol) = sol.filter(|s| s.loc == v.loc && s.fields.contains(&cv.field)) else { continue };
+            let Some(sol) = sol.filter(|s| s.loc == v.loc && s.fields.contains(&cv.field)) else {
+                continue;
+            };
             let dpath = format!("{}/{}/ data", sol.path.trim_start_matches('/'), cv.field);
-            let ds = self.file.dataset(&dpath).map_err(|e| perr(format!("{dpath}: {e}")))?;
+            let ds = self
+                .file
+                .dataset(&dpath)
+                .map_err(|e| perr(format!("{dpath}: {e}")))?;
             let data = ds.read_f64().map_err(|e| perr(format!("{dpath}: {e}")))?;
             // Structured: strip rind layers ([k][j][i] HDF5 order, i fastest).
             let data = if z.structured && sol.rind.iter().any(|r| r.0 + r.1 > 0) {
-                let core: Vec<usize> = z.vsize.iter().map(|&n| if v.loc == Loc::Cell { n.saturating_sub(1) } else { n }).collect();
-                let full: Vec<usize> = core.iter().zip(&sol.rind).map(|(n, r)| n + r.0 + r.1).collect();
+                let core: Vec<usize> = z
+                    .vsize
+                    .iter()
+                    .map(|&n| {
+                        if v.loc == Loc::Cell {
+                            n.saturating_sub(1)
+                        } else {
+                            n
+                        }
+                    })
+                    .collect();
+                let full: Vec<usize> = core
+                    .iter()
+                    .zip(&sol.rind)
+                    .map(|(n, r)| n + r.0 + r.1)
+                    .collect();
                 let g = |k: usize, v: &[usize]| v.get(k).copied().unwrap_or(1);
                 let mut o = Vec::with_capacity(core.iter().product());
                 for k in 0..g(2, &core) {
                     for j in 0..g(1, &core) {
                         for i in 0..g(0, &core) {
-                            let (ri, rj, rk) = (sol.rind.first().map_or(0, |r| r.0), sol.rind.get(1).map_or(0, |r| r.0), sol.rind.get(2).map_or(0, |r| r.0));
+                            let (ri, rj, rk) = (
+                                sol.rind.first().map_or(0, |r| r.0),
+                                sol.rind.get(1).map_or(0, |r| r.0),
+                                sol.rind.get(2).map_or(0, |r| r.0),
+                            );
                             let idx = (i + ri) + g(0, &full) * ((j + rj) + g(1, &full) * (k + rk));
                             o.push(data.get(idx).copied().unwrap_or(f64::NAN));
                         }
@@ -724,6 +1091,10 @@ impl Reader for CgReader {
                 }
             }
         }
-        Ok(Field { ncomp: 1, data: out, patches: Default::default() })
+        Ok(Field {
+            ncomp: 1,
+            data: out,
+            patches: Default::default(),
+        })
     }
 }

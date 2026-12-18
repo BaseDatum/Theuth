@@ -259,7 +259,10 @@ fn format_zone_suffix(instant: DateTime<Utc>, zones: &[String]) -> Option<String
             continue;
         }
         let local = instant.with_timezone(&tz);
-        let day_diff = local.date_naive().signed_duration_since(utc_date).num_days();
+        let day_diff = local
+            .date_naive()
+            .signed_duration_since(utc_date)
+            .num_days();
         let mut entry = local.format("%H:%M:%S %Z").to_string();
         if day_diff > 0 {
             let _ = write!(entry, " (+{day_diff}d)");

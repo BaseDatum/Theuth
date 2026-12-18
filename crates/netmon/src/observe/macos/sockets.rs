@@ -46,7 +46,8 @@ pub(super) type ParsedSocket = (Proto, SocketAddr, Option<SocketAddr>, Option<&'
 pub(super) fn parse_socket_fdinfo(b: &[u8; SOCKET_FDINFO_SIZE]) -> Option<ParsedSocket> {
     let family = i32_at(b, SOI_FAMILY);
     let kind = i32_at(b, SOI_KIND);
-    if !(family == AF_INET || family == AF_INET6) || !(kind == SOCKINFO_IN || kind == SOCKINFO_TCP) {
+    if !(family == AF_INET || family == AF_INET6) || !(kind == SOCKINFO_IN || kind == SOCKINFO_TCP)
+    {
         return None;
     }
     let proto = match i32_at(b, SOI_PROTOCOL) {
@@ -122,8 +123,13 @@ impl SocketSource for LibprocSockets {
                 self.denied += 1;
                 continue;
             };
-            for fd in fds.iter().filter(|f| f.proc_fdtype == libc::PROX_FDTYPE_SOCKET as u32) {
-                let Some((proto, local, remote, state)) = socket_info(pid, fd.proc_fd) else { continue };
+            for fd in fds
+                .iter()
+                .filter(|f| f.proc_fdtype == libc::PROX_FDTYPE_SOCKET as u32)
+            {
+                let Some((proto, local, remote, state)) = socket_info(pid, fd.proc_fd) else {
+                    continue;
+                };
                 rows.push(SocketRow {
                     proto,
                     local,
@@ -143,13 +149,17 @@ impl SocketSource for LibprocSockets {
 
     fn blind_spots(&self) -> Vec<String> {
         let others = if self.denied > 0 {
-            format!("sockets of {} processes owned by other users or root (macOS shows a user only their own processes' sockets; the capture helper sees all)", self.denied)
+            format!(
+                "sockets of {} processes owned by other users or root (macOS shows a user only their own processes' sockets; the capture helper sees all)",
+                self.denied
+            )
         } else {
             "sockets of processes owned by other users or root (macOS shows a user only their own processes' sockets; the capture helper sees all)".to_owned()
         };
         vec![
             others,
-            "short-lived connections and UDP exchanges that open and close between two snapshots".to_owned(),
+            "short-lived connections and UDP exchanges that open and close between two snapshots"
+                .to_owned(),
             "per-socket byte counts (per-process bytes come from nettop)".to_owned(),
         ]
     }
@@ -158,7 +168,8 @@ impl SocketSource for LibprocSockets {
 /// The descriptors of `pid`; `None` when the kernel refuses (another user's process) or the pid is gone.
 fn list_fds(pid: i32) -> Option<Vec<libc::proc_fdinfo>> {
     // SAFETY: a null buffer asks for the needed size.
-    let need = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    let need =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
     if need <= 0 {
         return None;
     }
@@ -166,7 +177,15 @@ fn list_fds(pid: i32) -> Option<Vec<libc::proc_fdinfo>> {
     let mut fds: Vec<libc::proc_fdinfo> = Vec::with_capacity(cap);
     let bytes = (cap * size_of::<libc::proc_fdinfo>()) as c_int;
     // SAFETY: `fds` has capacity for `bytes` bytes of `proc_fdinfo`; the kernel fills `got` bytes.
-    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast::<c_void>(), bytes) };
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDLISTFDS,
+            0,
+            fds.as_mut_ptr().cast::<c_void>(),
+            bytes,
+        )
+    };
     if got <= 0 {
         return None;
     }

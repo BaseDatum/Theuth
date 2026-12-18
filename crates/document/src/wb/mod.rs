@@ -23,7 +23,8 @@ pub mod tools;
 pub use outline::{quote, unquote};
 
 /// What every `doc_*` path answers for a whiteboard (§3.1).
-pub const DOC_REFUSAL: &str = "this is a whiteboard; use the wb_* tools (wb_read, wb_card, wb_place, …)";
+pub const DOC_REFUSAL: &str =
+    "this is a whiteboard; use the wb_* tools (wb_read, wb_card, wb_place, …)";
 
 /// The outline of one whiteboard, as the agent reads it. Runs `ensure_aliases` first.
 #[derive(Clone, Debug)]

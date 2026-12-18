@@ -21,8 +21,7 @@ pub mod side_call;
 pub use pause_all::{PAUSED_ERROR, PauseAll, PauseAllGate, is_paused_error};
 pub use side_call::{CallKind, ModelRole, SideCall, SideCallable, SideReply};
 
-type Extensions =
-    std::collections::HashMap<std::any::TypeId, Box<dyn std::any::Any + Send + Sync>>;
+type Extensions = std::collections::HashMap<std::any::TypeId, Box<dyn std::any::Any + Send + Sync>>;
 
 /// Shared handles handed to every plugin at start.
 #[derive(Clone)]
@@ -177,7 +176,9 @@ impl Runtime {
         }
         let value = init();
         let mut slots = self.extensions.lock();
-        let value = slots.entry(std::any::TypeId::of::<T>()).or_insert_with(|| Box::new(value));
+        let value = slots
+            .entry(std::any::TypeId::of::<T>())
+            .or_insert_with(|| Box::new(value));
         value.downcast_ref::<T>().unwrap().clone()
     }
 
@@ -589,7 +590,9 @@ pub trait Plugin: Send {
     /// Stable name used in logs and the kameo registry prefix.
     fn name(&self) -> &'static str;
     /// Declare inert contracts before any plugin starts; must not open services.
-    async fn declare_wire(&mut self, _rt: &Runtime) -> anyhow::Result<()> { Ok(()) }
+    async fn declare_wire(&mut self, _rt: &Runtime) -> anyhow::Result<()> {
+        Ok(())
+    }
     /// Wire this plugin into the runtime.
     async fn start(self: Box<Self>, rt: &Runtime) -> anyhow::Result<()>;
 }
@@ -696,12 +699,19 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let cloned = rt.clone();
         let thread = std::thread::spawn(move || {
-            tx.send(cloned.extension(|| (cloned.extension(|| 41_u32), 1_u8))).unwrap();
+            tx.send(cloned.extension(|| (cloned.extension(|| 41_u32), 1_u8)))
+                .unwrap();
         });
-        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), (41, 1));
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+            (41, 1)
+        );
         thread.join().unwrap();
         assert_eq!(rt.extension(|| 99_u32), 41);
-        assert_eq!(rt.extension::<(u32, u8)>(|| panic!("initialized twice")), (41, 1));
+        assert_eq!(
+            rt.extension::<(u32, u8)>(|| panic!("initialized twice")),
+            (41, 1)
+        );
     }
 
     #[tokio::test]

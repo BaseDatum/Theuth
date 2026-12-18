@@ -14,19 +14,47 @@ pub fn kind_of(element: &str) -> Option<Kind> {
         "Nozzle" => Kind::Nozzle,
         "PipingNetworkSystem" => Kind::Line,
         "PipingNetworkSegment" => Kind::Segment,
-        "PipingComponent" | "PipeConnectorSymbol" | "PipeOffPageConnector" | "PropertyBreak" | "PipeTee" => Kind::Component,
-        "ProcessInstrument" | "ProcessInstrumentationFunction" | "ProcessSignalGeneratingFunction" | "InstrumentComponent" | "ActuatingFunction" | "ActuatingSystem"
-        | "SensingLocation" | "ActuatingSystemComponent" | "InstrumentConnection" => Kind::Instrument,
+        "PipingComponent"
+        | "PipeConnectorSymbol"
+        | "PipeOffPageConnector"
+        | "PropertyBreak"
+        | "PipeTee" => Kind::Component,
+        "ProcessInstrument"
+        | "ProcessInstrumentationFunction"
+        | "ProcessSignalGeneratingFunction"
+        | "InstrumentComponent"
+        | "ActuatingFunction"
+        | "ActuatingSystem"
+        | "SensingLocation"
+        | "ActuatingSystemComponent"
+        | "InstrumentConnection" => Kind::Instrument,
         "InstrumentLoop" | "InstrumentationLoopFunction" => Kind::Loop,
-        "InformationFlow" | "SignalLine" | "MeasuringLineFunction" | "SignalConveyingFunction" | "SignalLineFunction" | "SignalOffPageConnector" => Kind::Signal,
+        "InformationFlow"
+        | "SignalLine"
+        | "MeasuringLineFunction"
+        | "SignalConveyingFunction"
+        | "SignalLineFunction"
+        | "SignalOffPageConnector" => Kind::Signal,
         _ => return None,
     })
 }
 
-const GEOMETRY: &[&str] = &["Line", "PolyLine", "CenterLine", "Shape", "Circle", "Ellipse", "TrimmedCurve", "BsplineCurve", "Text"];
+const GEOMETRY: &[&str] = &[
+    "Line",
+    "PolyLine",
+    "CenterLine",
+    "Shape",
+    "Circle",
+    "Ellipse",
+    "TrimmedCurve",
+    "BsplineCurve",
+    "Text",
+];
 
 fn f(n: Node, a: &str) -> f64 {
-    n.attribute(a).and_then(|v| v.trim().parse().ok()).unwrap_or(0.0)
+    n.attribute(a)
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0.0)
 }
 
 fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
@@ -42,9 +70,16 @@ struct Frame {
 }
 
 impl Frame {
-    const ID: Frame = Frame { o: [0.0, 0.0], ux: [1.0, 0.0], uy: [0.0, 1.0] };
+    const ID: Frame = Frame {
+        o: [0.0, 0.0],
+        ux: [1.0, 0.0],
+        uy: [0.0, 1.0],
+    };
     fn apply(&self, p: [f64; 2]) -> [f64; 2] {
-        [self.o[0] + p[0] * self.ux[0] + p[1] * self.uy[0], self.o[1] + p[0] * self.ux[1] + p[1] * self.uy[1]]
+        [
+            self.o[0] + p[0] * self.ux[0] + p[1] * self.uy[0],
+            self.o[1] + p[0] * self.ux[1] + p[1] * self.uy[1],
+        ]
     }
     fn scale(&self) -> f64 {
         (self.ux[0].hypot(self.ux[1]) + self.uy[0].hypot(self.uy[1])) / 2.0
@@ -75,40 +110,82 @@ impl Frame {
                 }
             }
         }
-        let (sx, sy) = scale.map(|s| (f(s, "X"), f(s, "Y"))).filter(|(x, y)| *x != 0.0 && *y != 0.0).unwrap_or((1.0, 1.0));
-        Frame { o, ux: [r[0] * sx, r[1] * sx], uy: [-r[1] * z * sy, r[0] * z * sy] }
+        let (sx, sy) = scale
+            .map(|s| (f(s, "X"), f(s, "Y")))
+            .filter(|(x, y)| *x != 0.0 && *y != 0.0)
+            .unwrap_or((1.0, 1.0));
+        Frame {
+            o,
+            ux: [r[0] * sx, r[1] * sx],
+            uy: [-r[1] * z * sy, r[0] * z * sy],
+        }
     }
     fn then(&self, outer: &Frame) -> Frame {
         let o = outer.apply(self.o);
-        let ux = [self.ux[0] * outer.ux[0] + self.ux[1] * outer.uy[0], self.ux[0] * outer.ux[1] + self.ux[1] * outer.uy[1]];
-        let uy = [self.uy[0] * outer.ux[0] + self.uy[1] * outer.uy[0], self.uy[0] * outer.ux[1] + self.uy[1] * outer.uy[1]];
+        let ux = [
+            self.ux[0] * outer.ux[0] + self.ux[1] * outer.uy[0],
+            self.ux[0] * outer.ux[1] + self.ux[1] * outer.uy[1],
+        ];
+        let uy = [
+            self.uy[0] * outer.ux[0] + self.uy[1] * outer.uy[0],
+            self.uy[0] * outer.ux[1] + self.uy[1] * outer.uy[1],
+        ];
         Frame { o, ux, uy }
     }
 }
 
 fn coords(n: Node) -> Vec<[f64; 2]> {
-    n.children().filter(|c| c.has_tag_name("Coordinate")).map(|c| [f(c, "X"), f(c, "Y")]).collect()
+    n.children()
+        .filter(|c| c.has_tag_name("Coordinate"))
+        .map(|c| [f(c, "X"), f(c, "Y")])
+        .collect()
 }
 
 fn style(n: Node) -> ([u8; 3], f64, bool) {
-    let Some(p) = child(n, "Presentation") else { return ([0, 0, 0], 0.0, false) };
+    let Some(p) = child(n, "Presentation") else {
+        return ([0, 0, 0], 0.0, false);
+    };
     let (r, g, b) = (f(p, "R"), f(p, "G"), f(p, "B"));
-    let scale = if r <= 1.0 && g <= 1.0 && b <= 1.0 { 255.0 } else { 1.0 };
-    let mut c = [(r * scale).clamp(0.0, 255.0) as u8, (g * scale).clamp(0.0, 255.0) as u8, (b * scale).clamp(0.0, 255.0) as u8];
+    let scale = if r <= 1.0 && g <= 1.0 && b <= 1.0 {
+        255.0
+    } else {
+        1.0
+    };
+    let mut c = [
+        (r * scale).clamp(0.0, 255.0) as u8,
+        (g * scale).clamp(0.0, 255.0) as u8,
+        (b * scale).clamp(0.0, 255.0) as u8,
+    ];
     if c.iter().all(|&v| v > 225) {
         c = [90, 90, 90];
     }
     let w = f(p, "LineWeight");
     let lt = p.attribute("LineType").unwrap_or("").trim();
-    let dashed = !(lt.is_empty() || lt == "0" || lt.eq_ignore_ascii_case("solid") || lt.eq_ignore_ascii_case("continuous") || lt.eq_ignore_ascii_case("bylayer"));
+    let dashed = !(lt.is_empty()
+        || lt == "0"
+        || lt.eq_ignore_ascii_case("solid")
+        || lt.eq_ignore_ascii_case("continuous")
+        || lt.eq_ignore_ascii_case("bylayer"));
     // 0 = "default weight" (drawn at 1 px); real weights are in drawing units.
     (c, w.max(0.0), dashed)
 }
 
 fn justification(j: &str) -> (i8, i8) {
     let j = j.to_ascii_lowercase();
-    let h = if j.starts_with("left") { -1 } else if j.starts_with("right") { 1 } else { 0 };
-    let v = if j.ends_with("top") { 1 } else if j.ends_with("bottom") || j.ends_with("baseline") { -1 } else { 0 };
+    let h = if j.starts_with("left") {
+        -1
+    } else if j.starts_with("right") {
+        1
+    } else {
+        0
+    };
+    let v = if j.ends_with("top") {
+        1
+    } else if j.ends_with("bottom") || j.ends_with("baseline") {
+        -1
+    } else {
+        0
+    };
     (h, v)
 }
 
@@ -116,33 +193,68 @@ fn justification(j: &str) -> (i8, i8) {
 fn geometry(n: Node, fr: &Frame, owner: Option<&str>, force_dash: bool, out: &mut Vec<Shape>) {
     let (color, width, dashed) = style(n);
     let width = width * fr.scale().max(0.2);
-    let mk = |prim: Prim| Shape { prim, color, width, dashed: dashed || force_dash, owner: owner.map(str::to_string) };
-    let filled = n.attribute("Filled").is_some_and(|v| v.eq_ignore_ascii_case("solid"));
+    let mk = |prim: Prim| Shape {
+        prim,
+        color,
+        width,
+        dashed: dashed || force_dash,
+        owner: owner.map(str::to_string),
+    };
+    let filled = n
+        .attribute("Filled")
+        .is_some_and(|v| v.eq_ignore_ascii_case("solid"));
     match n.tag_name().name() {
         "Line" | "PolyLine" | "CenterLine" | "BsplineCurve" => {
             let pts: Vec<[f64; 2]> = coords(n).into_iter().map(|p| fr.apply(p)).collect();
             if pts.len() >= 2 {
-                out.push(mk(Prim::Path { pts, closed: false, fill: false }));
+                out.push(mk(Prim::Path {
+                    pts,
+                    closed: false,
+                    fill: false,
+                }));
             }
         }
         "Shape" => {
             let pts: Vec<[f64; 2]> = coords(n).into_iter().map(|p| fr.apply(p)).collect();
             if pts.len() >= 2 {
-                out.push(mk(Prim::Path { pts, closed: true, fill: filled }));
+                out.push(mk(Prim::Path {
+                    pts,
+                    closed: true,
+                    fill: filled,
+                }));
             }
         }
         "Circle" | "Ellipse" => {
             let local = Frame::of(child(n, "Position"), None);
             let c = fr.apply(local.o);
-            let (rx, ry) = if n.has_tag_name("Circle") { (f(n, "Radius"), f(n, "Radius")) } else { (f(n, "PrimaryAxis"), f(n, "SecondaryAxis")) };
+            let (rx, ry) = if n.has_tag_name("Circle") {
+                (f(n, "Radius"), f(n, "Radius"))
+            } else {
+                (f(n, "PrimaryAxis"), f(n, "SecondaryAxis"))
+            };
             let s = fr.scale();
-            out.push(mk(Prim::Ellipse { c, rx: rx * s, ry: ry * s, rot: local.rot_deg() + fr.rot_deg(), fill: filled }));
+            out.push(mk(Prim::Ellipse {
+                c,
+                rx: rx * s,
+                ry: ry * s,
+                rot: local.rot_deg() + fr.rot_deg(),
+                fill: filled,
+            }));
         }
         "TrimmedCurve" => {
-            let Some(base) = n.children().find(|c| c.has_tag_name("Circle") || c.has_tag_name("Ellipse")) else { return };
+            let Some(base) = n
+                .children()
+                .find(|c| c.has_tag_name("Circle") || c.has_tag_name("Ellipse"))
+            else {
+                return;
+            };
             let local = Frame::of(child(base, "Position"), None);
             let c = fr.apply(local.o);
-            let (rx, ry) = if base.has_tag_name("Circle") { (f(base, "Radius"), f(base, "Radius")) } else { (f(base, "PrimaryAxis"), f(base, "SecondaryAxis")) };
+            let (rx, ry) = if base.has_tag_name("Circle") {
+                (f(base, "Radius"), f(base, "Radius"))
+            } else {
+                (f(base, "PrimaryAxis"), f(base, "SecondaryAxis"))
+            };
             let s = fr.scale();
             let (mut a0, mut a1) = (f(n, "StartAngle"), f(n, "EndAngle"));
             let mut rot = local.rot_deg();
@@ -150,18 +262,35 @@ fn geometry(n: Node, fr: &Frame, owner: Option<&str>, force_dash: bool, out: &mu
                 (a0, a1) = (-a1, -a0);
                 rot = -rot;
             }
-            out.push(mk(Prim::Arc { c, rx: rx * s, ry: ry * s, rot: rot + fr.rot_deg(), start: a0, end: a1 }));
+            out.push(mk(Prim::Arc {
+                c,
+                rx: rx * s,
+                ry: ry * s,
+                rot: rot + fr.rot_deg(),
+                start: a0,
+                end: a1,
+            }));
         }
         "Text" => {
             let s = n.attribute("String").unwrap_or("").to_string();
             if s.trim().is_empty() {
                 return;
             }
-            let p = child(n, "Position").and_then(|p| child(p, "Location")).map(|l| [f(l, "X"), f(l, "Y")]).unwrap_or([0.0, 0.0]);
+            let p = child(n, "Position")
+                .and_then(|p| child(p, "Location"))
+                .map(|l| [f(l, "X"), f(l, "Y")])
+                .unwrap_or([0.0, 0.0]);
             let (h, v) = justification(n.attribute("Justification").unwrap_or("CenterCenter"));
             let owner = n.attribute("ItemID").or(owner);
             out.push(Shape {
-                prim: Prim::Text { p: fr.apply(p), s, size: f(n, "Height").max(0.0) * fr.scale(), angle: f(n, "TextAngle") + fr.rot_deg(), h, v },
+                prim: Prim::Text {
+                    p: fr.apply(p),
+                    s,
+                    size: f(n, "Height").max(0.0) * fr.scale(),
+                    angle: f(n, "TextAngle") + fr.rot_deg(),
+                    h,
+                    v,
+                },
                 color,
                 width,
                 dashed: false,
@@ -178,7 +307,12 @@ fn attrs_of(n: Node) -> Vec<Attr> {
         if matches!(a.name(), "ID" | "ComponentClassURI") {
             continue;
         }
-        out.push(Attr { set: "xml".into(), name: a.name().to_string(), value: a.value().to_string(), units: String::new() });
+        out.push(Attr {
+            set: "xml".into(),
+            name: a.name().to_string(),
+            value: a.value().to_string(),
+            units: String::new(),
+        });
     }
     for ga in n.children().filter(|c| c.has_tag_name("GenericAttributes")) {
         let set = ga.attribute("Set").unwrap_or("").to_string();
@@ -198,18 +332,45 @@ fn derive_tag(n: Node, item: &Item) -> String {
     if let Some(t) = n.attribute("TagName").filter(|t| !t.trim().is_empty()) {
         return t.to_string();
     }
-    let ga = |names: &[&str]| item.attrs.iter().filter(|a| a.set != "xml").find(|a| names.iter().any(|n| a.name.eq_ignore_ascii_case(n)) && !a.value.trim().is_empty()).map(|a| a.value.clone());
+    let ga = |names: &[&str]| {
+        item.attrs
+            .iter()
+            .filter(|a| a.set != "xml")
+            .find(|a| {
+                names.iter().any(|n| a.name.eq_ignore_ascii_case(n)) && !a.value.trim().is_empty()
+            })
+            .map(|a| a.value.clone())
+    };
     if item.kind == Kind::Instrument {
-        let num = ga(&["ProcessInstrumentationFunctionNumberAssignmentClass", "ProcessInstrumentationFunctionNumber"]);
+        let num = ga(&[
+            "ProcessInstrumentationFunctionNumberAssignmentClass",
+            "ProcessInstrumentationFunctionNumber",
+        ]);
         if let Some(num) = num {
-            let cat = ga(&["ProcessInstrumentationFunctionCategoryAssignmentClass", "ProcessInstrumentationFunctionCategory"]).unwrap_or_default();
-            let fun = ga(&["ProcessInstrumentationFunctionsAssignmentClass", "ProcessInstrumentationFunctions"]).unwrap_or_default().replace(' ', "");
+            let cat = ga(&[
+                "ProcessInstrumentationFunctionCategoryAssignmentClass",
+                "ProcessInstrumentationFunctionCategory",
+            ])
+            .unwrap_or_default();
+            let fun = ga(&[
+                "ProcessInstrumentationFunctionsAssignmentClass",
+                "ProcessInstrumentationFunctions",
+            ])
+            .unwrap_or_default()
+            .replace(' ', "");
             let pre = format!("{cat}{fun}");
-            return if pre.is_empty() { num } else { format!("{pre}-{num}") };
+            return if pre.is_empty() {
+                num
+            } else {
+                format!("{pre}-{num}")
+            };
         }
     }
     if item.kind == Kind::Loop {
-        if let Some(t) = ga(&["InstrumentationLoopFunctionNumberAssignmentClass", "InstrumentationLoopFunctionNumber"]) {
+        if let Some(t) = ga(&[
+            "InstrumentationLoopFunctionNumberAssignmentClass",
+            "InstrumentationLoopFunctionNumber",
+        ]) {
             return t;
         }
     }
@@ -219,12 +380,22 @@ fn derive_tag(n: Node, item: &Item) -> String {
         }
     }
     if item.kind == Kind::Equipment || item.kind == Kind::Nozzle {
-        if let (Some(p), Some(s)) = (ga(&["TagNamePrefixAssignmentClass"]), ga(&["TagNameSequenceNumberAssignmentClass"])) {
+        if let (Some(p), Some(s)) = (
+            ga(&["TagNamePrefixAssignmentClass"]),
+            ga(&["TagNameSequenceNumberAssignmentClass"]),
+        ) {
             let suf = ga(&["TagNameSuffixAssignmentClass"]).unwrap_or_default();
             return format!("{p}{s}{suf}");
         }
     }
-    ga(&["TagName", "ItemTag", "Tag", "PipingComponentNumberAssignmentClass", "SubTagName"]).unwrap_or_default()
+    ga(&[
+        "TagName",
+        "ItemTag",
+        "Tag",
+        "PipingComponentNumberAssignmentClass",
+        "SubTagName",
+    ])
+    .unwrap_or_default()
 }
 
 struct Walk<'a, 'i> {
@@ -251,16 +422,24 @@ impl<'a, 'i> Walk<'a, 'i> {
     fn walk(&mut self, n: Node<'a, 'i>, sc: &Scope) {
         let name = n.tag_name().name();
         match name {
-            "ShapeCatalogue" | "PlantInformation" | "Presentation" | "Extent" | "GenericAttributes" | "PersistentID" | "Position" | "Scale" => return,
+            "ShapeCatalogue" | "PlantInformation" | "Presentation" | "Extent"
+            | "GenericAttributes" | "PersistentID" | "Position" | "Scale" => return,
             "Connection" => {
                 if let Some(p) = &sc.parent {
-                    self.connections.push((p.clone(), n.attribute("FromID").map(str::to_string), n.attribute("ToID").map(str::to_string)));
+                    self.connections.push((
+                        p.clone(),
+                        n.attribute("FromID").map(str::to_string),
+                        n.attribute("ToID").map(str::to_string),
+                    ));
                 }
                 return;
             }
             "Association" => {
-                if let (Some(p), Some(t), Some(id)) = (&sc.parent, n.attribute("Type"), n.attribute("ItemID")) {
-                    self.associations.push((p.clone(), t.to_string(), id.to_string()));
+                if let (Some(p), Some(t), Some(id)) =
+                    (&sc.parent, n.attribute("Type"), n.attribute("ItemID"))
+                {
+                    self.associations
+                        .push((p.clone(), t.to_string(), id.to_string()));
                 }
                 return;
             }
@@ -277,7 +456,13 @@ impl<'a, 'i> Walk<'a, 'i> {
             _ => {}
         }
         if GEOMETRY.contains(&name) {
-            geometry(n, &Frame::ID, sc.parent.as_deref(), sc.signal, &mut self.model.graphics.shapes);
+            geometry(
+                n,
+                &Frame::ID,
+                sc.parent.as_deref(),
+                sc.signal,
+                &mut self.model.graphics.shapes,
+            );
             return;
         }
         let mut scope = sc.clone();
@@ -286,25 +471,60 @@ impl<'a, 'i> Walk<'a, 'i> {
             it.class = n.attribute("ComponentClass").unwrap_or("").to_string();
             it.name = n.attribute("ComponentName").unwrap_or("").to_string();
             it.parent = sc.parent.clone();
-            it.line = if kind == Kind::Line { None } else { sc.line.clone() };
-            it.segment = if kind == Kind::Segment { None } else { sc.segment.clone() };
-            it.pos = child(n, "Position").and_then(|p| child(p, "Location")).map(|l| [f(l, "X"), f(l, "Y")]);
+            it.line = if kind == Kind::Line {
+                None
+            } else {
+                sc.line.clone()
+            };
+            it.segment = if kind == Kind::Segment {
+                None
+            } else {
+                sc.segment.clone()
+            };
+            it.pos = child(n, "Position")
+                .and_then(|p| child(p, "Location"))
+                .map(|l| [f(l, "X"), f(l, "Y")]);
             it.attrs = attrs_of(n);
             it.tag = derive_tag(n, &it);
             if let Some(seg) = &sc.segment {
-                if matches!(kind, Kind::Component | Kind::Instrument) && sc.parent.as_deref() == Some(seg.as_str()) {
-                    self.seg_items.entry(seg.clone()).or_default().push(id.to_string());
+                if matches!(kind, Kind::Component | Kind::Instrument)
+                    && sc.parent.as_deref() == Some(seg.as_str())
+                {
+                    self.seg_items
+                        .entry(seg.clone())
+                        .or_default()
+                        .push(id.to_string());
                 }
             }
             // Catalogue symbol when the instance carries no geometry of its own.
-            let own_geom = n.children().any(|c| GEOMETRY.contains(&c.tag_name().name()) && !c.has_tag_name("Text"));
+            let own_geom = n
+                .children()
+                .any(|c| GEOMETRY.contains(&c.tag_name().name()) && !c.has_tag_name("Text"));
             if !own_geom {
-                if let Some(cat) = n.attribute("ComponentName").and_then(|c| self.catalogue.get(c)).copied() {
+                if let Some(cat) = n
+                    .attribute("ComponentName")
+                    .and_then(|c| self.catalogue.get(c))
+                    .copied()
+                {
                     let inst = Frame::of(child(n, "Position"), child(n, "Scale"));
                     let cat_origin = Frame::of(child(cat, "Position"), None).o;
-                    let fr = Frame { o: [-cat_origin[0], -cat_origin[1]], ux: [1.0, 0.0], uy: [0.0, 1.0] }.then(&inst);
-                    for g in cat.children().filter(|c| GEOMETRY.contains(&c.tag_name().name())) {
-                        geometry(g, &fr, Some(id), kind == Kind::Signal, &mut self.model.graphics.shapes);
+                    let fr = Frame {
+                        o: [-cat_origin[0], -cat_origin[1]],
+                        ux: [1.0, 0.0],
+                        uy: [0.0, 1.0],
+                    }
+                    .then(&inst);
+                    for g in cat
+                        .children()
+                        .filter(|c| GEOMETRY.contains(&c.tag_name().name()))
+                    {
+                        geometry(
+                            g,
+                            &fr,
+                            Some(id),
+                            kind == Kind::Signal,
+                            &mut self.model.graphics.shapes,
+                        );
                     }
                 }
             }
@@ -325,17 +545,33 @@ impl<'a, 'i> Walk<'a, 'i> {
 
 pub fn parse(text: &str) -> Result<Model, FmtError> {
     let text = text.trim_start_matches('\u{feff}');
-    let doc = roxmltree::Document::parse_with_options(text, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() })
-        .map_err(|e| FmtError::Parse(format!("XML: {e}")))?;
+    let doc = roxmltree::Document::parse_with_options(
+        text,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| FmtError::Parse(format!("XML: {e}")))?;
     let root = doc.root_element();
     if !root.has_tag_name("PlantModel") {
-        return Err(FmtError::Parse(format!("expected <PlantModel> root, found <{}>", root.tag_name().name())));
+        return Err(FmtError::Parse(format!(
+            "expected <PlantModel> root, found <{}>",
+            root.tag_name().name()
+        )));
     }
-    let mut model = Model { format: "proteus".into(), ..Default::default() };
+    let mut model = Model {
+        format: "proteus".into(),
+        ..Default::default()
+    };
     if let Some(pi) = child(root, "PlantInformation") {
         model.schema_version = pi.attribute("SchemaVersion").unwrap_or("").to_string();
         model.originating_system = pi.attribute("OriginatingSystem").unwrap_or("").to_string();
-        model.units = child(pi, "UnitsOfMeasure").and_then(|u| u.attribute("Distance")).or(pi.attribute("Units")).unwrap_or("").to_string();
+        model.units = child(pi, "UnitsOfMeasure")
+            .and_then(|u| u.attribute("Distance"))
+            .or(pi.attribute("Units"))
+            .unwrap_or("")
+            .to_string();
     }
     let extent = |n: Node| -> Option<([f64; 2], [f64; 2])> {
         let e = child(n, "Extent")?;
@@ -367,14 +603,40 @@ pub fn parse(text: &str) -> Result<Model, FmtError> {
             }
         }
     }
-    let mut w = Walk { model, catalogue, node_owner: HashMap::new(), connections: Vec::new(), associations: Vec::new(), seg_items: HashMap::new() };
+    let mut w = Walk {
+        model,
+        catalogue,
+        node_owner: HashMap::new(),
+        connections: Vec::new(),
+        associations: Vec::new(),
+        seg_items: HashMap::new(),
+    };
     for c in root.children().filter(|c| c.is_element()) {
         w.walk(c, &Scope::default());
     }
-    let Walk { mut model, node_owner, connections, associations, seg_items, .. } = w;
-    let resolve = |id: &str| node_owner.get(id).cloned().unwrap_or_else(|| id.to_string());
+    let Walk {
+        mut model,
+        node_owner,
+        connections,
+        associations,
+        seg_items,
+        ..
+    } = w;
+    let resolve = |id: &str| {
+        node_owner
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| id.to_string())
+    };
     let kinds: HashMap<String, Kind> = model.items.iter().map(|i| (i.id.clone(), i.kind)).collect();
-    let tag_of = |id: &str, model: &Model| model.items.iter().find(|i| i.id == id).map(|i| i.label().to_string()).unwrap_or_default();
+    let tag_of = |id: &str, model: &Model| {
+        model
+            .items
+            .iter()
+            .find(|i| i.id == id)
+            .map(|i| i.label().to_string())
+            .unwrap_or_default()
+    };
     let mut connected_segments = std::collections::HashSet::new();
     for (owner, from, to) in &connections {
         let from = from.as_deref().filter(|s| !s.is_empty()).map(resolve);
@@ -387,20 +649,46 @@ pub fn parse(text: &str) -> Result<Model, FmtError> {
                 seq.extend(seg_items.get(owner).cloned().unwrap_or_default());
                 seq.extend(to.clone());
                 for p in seq.windows(2) {
-                    model.edges.push(Edge { from: p[0].clone(), to: p[1].clone(), kind: EdgeKind::Piping, via: Some(owner.clone()) });
+                    model.edges.push(Edge {
+                        from: p[0].clone(),
+                        to: p[1].clone(),
+                        kind: EdgeKind::Piping,
+                        via: Some(owner.clone()),
+                    });
                 }
-                let line_tag = model.items.iter().find(|i| &i.id == owner).and_then(|s| s.line.clone()).map(|l| tag_of(&l, &model)).unwrap_or_default();
+                let line_tag = model
+                    .items
+                    .iter()
+                    .find(|i| &i.id == owner)
+                    .and_then(|s| s.line.clone())
+                    .map(|l| tag_of(&l, &model))
+                    .unwrap_or_default();
                 for (end, v) in [("start", &from), ("end", &to)] {
                     if v.is_none() {
-                        model.dangling.push(Issue { kind: "dangling_line_end".into(), id: owner.clone(), tag: line_tag.clone(), detail: format!("segment {end} is not connected") });
+                        model.dangling.push(Issue {
+                            kind: "dangling_line_end".into(),
+                            id: owner.clone(),
+                            tag: line_tag.clone(),
+                            detail: format!("segment {end} is not connected"),
+                        });
                     }
                 }
             }
             Some(Kind::Signal) => {
                 if let (Some(a), Some(b)) = (&from, &to) {
-                    model.edges.push(Edge { from: a.clone(), to: b.clone(), kind: EdgeKind::Signal, via: Some(owner.clone()) });
+                    model.edges.push(Edge {
+                        from: a.clone(),
+                        to: b.clone(),
+                        kind: EdgeKind::Signal,
+                        via: Some(owner.clone()),
+                    });
                 } else {
-                    model.dangling.push(Issue { kind: "dangling_signal".into(), id: owner.clone(), tag: tag_of(owner, &model), detail: "signal line has an unconnected end".into() });
+                    model.dangling.push(Issue {
+                        kind: "dangling_signal".into(),
+                        id: owner.clone(),
+                        tag: tag_of(owner, &model),
+                        detail: "signal line has an unconnected end".into(),
+                    });
                 }
             }
             _ => {}
@@ -410,7 +698,12 @@ pub fn parse(text: &str) -> Result<Model, FmtError> {
     for (seg, items) in &seg_items {
         if !connected_segments.contains(seg) {
             for p in items.windows(2) {
-                model.edges.push(Edge { from: p[0].clone(), to: p[1].clone(), kind: EdgeKind::Piping, via: Some(seg.clone()) });
+                model.edges.push(Edge {
+                    from: p[0].clone(),
+                    to: p[1].clone(),
+                    kind: EdgeKind::Piping,
+                    via: Some(seg.clone()),
+                });
             }
         }
     }
@@ -427,15 +720,24 @@ pub fn parse(text: &str) -> Result<Model, FmtError> {
             "has logical end" => {
                 ends.insert(owner.clone(), item);
             }
-            "is a collection including" if kinds.get(owner) == Some(&Kind::Loop) => loop_of.push((item, owner.clone())),
-            "is a part of" if kinds.get(&item) == Some(&Kind::Loop) => loop_of.push((owner.clone(), item)),
+            "is a collection including" if kinds.get(owner) == Some(&Kind::Loop) => {
+                loop_of.push((item, owner.clone()))
+            }
+            "is a part of" if kinds.get(&item) == Some(&Kind::Loop) => {
+                loop_of.push((owner.clone(), item))
+            }
             _ => {}
         }
     }
     for (sig, a) in &starts {
         if let Some(b) = ends.get(sig) {
             if kinds.get(sig) == Some(&Kind::Signal) {
-                model.edges.push(Edge { from: a.clone(), to: b.clone(), kind: EdgeKind::Signal, via: Some(sig.clone()) });
+                model.edges.push(Edge {
+                    from: a.clone(),
+                    to: b.clone(),
+                    kind: EdgeKind::Signal,
+                    via: Some(sig.clone()),
+                });
             }
         }
     }
@@ -447,8 +749,17 @@ pub fn parse(text: &str) -> Result<Model, FmtError> {
         }
     }
     // Comos-style instrument tags carry only the function letters ("LT"); qualify them with the loop number.
-    let loop_tags: HashMap<String, String> = model.items.iter().filter(|i| i.kind == Kind::Loop && !i.tag.is_empty()).map(|i| (i.id.clone(), i.tag.clone())).collect();
-    for it in model.items.iter_mut().filter(|i| i.kind == Kind::Instrument && !i.tag.is_empty() && !i.tag.chars().any(|c| c.is_ascii_digit())) {
+    let loop_tags: HashMap<String, String> = model
+        .items
+        .iter()
+        .filter(|i| i.kind == Kind::Loop && !i.tag.is_empty())
+        .map(|i| (i.id.clone(), i.tag.clone()))
+        .collect();
+    for it in model.items.iter_mut().filter(|i| {
+        i.kind == Kind::Instrument
+            && !i.tag.is_empty()
+            && !i.tag.chars().any(|c| c.is_ascii_digit())
+    }) {
         if let Some(lt) = it.parent.as_ref().and_then(|p| loop_tags.get(p)) {
             it.tag = format!("{}-{lt}", it.tag);
         }

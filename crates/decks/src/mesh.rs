@@ -283,7 +283,9 @@ pub fn sanitize_and_validate_source_event(
             ));
         }
         for (k, v) in metrics {
-            if k.is_empty() || k.len() > MAX_SOURCE_METRIC_KEY_BYTES || k.chars().any(char::is_control)
+            if k.is_empty()
+                || k.len() > MAX_SOURCE_METRIC_KEY_BYTES
+                || k.chars().any(char::is_control)
             {
                 return Err(format!("invalid metric key {k:?}"));
             }
@@ -960,7 +962,8 @@ impl DeckSourceRuntime {
         if let Some(st) = outcome.effects.checkpoint_state {
             self.last_state = st;
         }
-        let mut turn_metrics = (!outcome.effects.metrics.is_empty()).then_some(outcome.effects.metrics);
+        let mut turn_metrics =
+            (!outcome.effects.metrics.is_empty()).then_some(outcome.effects.metrics);
         let mut results = Vec::new();
         let emit_count = outcome.effects.emits.len();
         for (idx, emit) in outcome.effects.emits.into_iter().enumerate() {
@@ -1084,7 +1087,11 @@ impl DeckSourceRuntime {
                 .await);
         }
 
-        match self.transport.send_event(&self.home_engine_id, &event).await {
+        match self
+            .transport
+            .send_event(&self.home_engine_id, &event)
+            .await
+        {
             Ok(ack) if ack.status == IngestStatus::RejectedRateLimited => {
                 Ok(self.enqueue_to_spool(event, "home_rate_limited").await)
             }
@@ -1122,7 +1129,11 @@ impl DeckSourceRuntime {
         Ok(ack)
     }
 
-    async fn enqueue_to_spool(&mut self, event: DeckSourceEvent, reason: &str) -> SourceEmitOutcome {
+    async fn enqueue_to_spool(
+        &mut self,
+        event: DeckSourceEvent,
+        reason: &str,
+    ) -> SourceEmitOutcome {
         match self.store.spool_enqueue(&event, self.limits).await {
             Ok(stats) => {
                 self.seq = event.seq;
@@ -1160,7 +1171,11 @@ impl DeckSourceRuntime {
         for mut event in items {
             // Replayed offline history MUST ALWAYS be tagged replay=true!
             event.replay = true;
-            match self.transport.send_event(&self.home_engine_id, &event).await {
+            match self
+                .transport
+                .send_event(&self.home_engine_id, &event)
+                .await
+            {
                 Ok(ack) if ack.status == IngestStatus::RejectedRateLimited => {
                     report.stopped_reason = Some("home_rate_limited".into());
                     break;
@@ -1173,14 +1188,24 @@ impl DeckSourceRuntime {
                     // Older epoch permanently fenced on home; drop from spool so newer epochs can proceed.
                     let _ = self
                         .store
-                        .spool_remove(&event.deck_id, &event.source_id, event.source_epoch, event.seq)
+                        .spool_remove(
+                            &event.deck_id,
+                            &event.source_id,
+                            event.source_epoch,
+                            event.seq,
+                        )
                         .await;
                     report.fenced_dropped += 1;
                 }
                 Ok(ack) if ack.accepted || ack.duplicate => {
                     let _ = self
                         .store
-                        .spool_remove(&event.deck_id, &event.source_id, event.source_epoch, event.seq)
+                        .spool_remove(
+                            &event.deck_id,
+                            &event.source_id,
+                            event.source_epoch,
+                            event.seq,
+                        )
                         .await;
                     if ack.duplicate {
                         report.duplicates += 1;

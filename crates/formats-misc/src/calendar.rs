@@ -36,9 +36,34 @@ const MAX_FILE: u64 = 64 * 1024 * 1024;
 const CELL: usize = 400;
 /// CSV column order: event / to-do fields, then contact fields.
 const COLUMNS: &[&str] = &[
-    "summary", "start", "end", "duration", "location", "status", "organizer", "attendees", "rrule", "recurrence_id", "priority", "completed",
-    "categories", "alarms", "name", "structured_name", "org", "title", "emails", "phones", "addresses", "birthday", "url", "note", "photo",
-    "uid", "version", "description",
+    "summary",
+    "start",
+    "end",
+    "duration",
+    "location",
+    "status",
+    "organizer",
+    "attendees",
+    "rrule",
+    "recurrence_id",
+    "priority",
+    "completed",
+    "categories",
+    "alarms",
+    "name",
+    "structured_name",
+    "org",
+    "title",
+    "emails",
+    "phones",
+    "addresses",
+    "birthday",
+    "url",
+    "note",
+    "photo",
+    "uid",
+    "version",
+    "description",
 ];
 
 pub(crate) fn register(reg: &mut Registry) {
@@ -63,7 +88,10 @@ struct Prop {
 
 impl Prop {
     fn param(&self, key: &str) -> Option<&str> {
-        self.params.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.as_str())
+        self.params
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -92,7 +120,10 @@ fn unfold(text: &str) -> Vec<String> {
     for line in text.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
         match line.as_bytes().first() {
-            Some(b' ' | b'\t') if !out.is_empty() => out.last_mut().unwrap_or_else(|| unreachable!()).push_str(&line[1..]),
+            Some(b' ' | b'\t') if !out.is_empty() => out
+                .last_mut()
+                .unwrap_or_else(|| unreachable!())
+                .push_str(&line[1..]),
             _ if line.is_empty() => {}
             _ => out.push(line.to_string()),
         }
@@ -136,7 +167,11 @@ fn content_line(line: &str) -> Option<Prop> {
             None => (p.to_ascii_uppercase(), String::new()), // vCard 2.1 bare type: TEL;CELL:…
         })
         .collect();
-    Some(Prop { name, params, value: value.to_string() })
+    Some(Prop {
+        name,
+        params,
+        value: value.to_string(),
+    })
 }
 
 fn unescape(v: &str) -> String {
@@ -164,13 +199,19 @@ fn parse(ctx: &Ctx, text: &str) -> Result<Vec<Comp>, FmtError> {
         if n % 4096 == 0 {
             ctx.check_deadline()?;
         }
-        let Some(p) = content_line(line) else { continue };
+        let Some(p) = content_line(line) else {
+            continue;
+        };
         match p.name.as_str() {
             "BEGIN" => {
                 if stack.len() >= 32 {
                     return Err(FmtError::Parse("components nested deeper than 32".into()));
                 }
-                stack.push(Comp { name: p.value.trim().to_ascii_uppercase(), props: Vec::new(), children: Vec::new() });
+                stack.push(Comp {
+                    name: p.value.trim().to_ascii_uppercase(),
+                    props: Vec::new(),
+                    children: Vec::new(),
+                });
             }
             "END" => {
                 let Some(done) = stack.pop() else { continue };
@@ -220,10 +261,17 @@ fn prop_lines(c: &Comp) -> String {
         if !out.is_empty() {
             out.push('\n');
         }
-        let binary = p.param("ENCODING").is_some_and(|e| e.eq_ignore_ascii_case("b") || e.eq_ignore_ascii_case("base64"))
-            || p.param("VALUE").is_some_and(|v| v.eq_ignore_ascii_case("binary"))
+        let binary = p
+            .param("ENCODING")
+            .is_some_and(|e| e.eq_ignore_ascii_case("b") || e.eq_ignore_ascii_case("base64"))
+            || p.param("VALUE")
+                .is_some_and(|v| v.eq_ignore_ascii_case("binary"))
             || p.value.starts_with("data:");
-        let v = if binary { format!("<inline data, {} bytes>", p.value.len()) } else { unescape(&p.value) };
+        let v = if binary {
+            format!("<inline data, {} bytes>", p.value.len())
+        } else {
+            unescape(&p.value)
+        };
         out.push_str(&p.name);
         out.push_str(": ");
         out.push_str(&v.replace("\r\n", "\n").replace('\n', " "));
@@ -242,7 +290,10 @@ fn when(c: &Comp, name: &str) -> Option<String> {
 
 fn mail(v: &str) -> String {
     let v = v.trim();
-    v.strip_prefix("mailto:").or_else(|| v.strip_prefix("MAILTO:")).unwrap_or(v).to_string()
+    v.strip_prefix("mailto:")
+        .or_else(|| v.strip_prefix("MAILTO:"))
+        .unwrap_or(v)
+        .to_string()
 }
 
 fn event_row(c: &Comp) -> Map<String, Value> {
@@ -258,7 +309,15 @@ fn event_row(c: &Comp) -> Map<String, Value> {
     put("duration", c.text("DURATION"));
     put("location", c.text("LOCATION"));
     put("status", c.text("STATUS"));
-    put("organizer", c.get("ORGANIZER").map(|p| p.param("CN").map_or_else(|| mail(&p.value), |cn| format!("{} <{}>", cn.trim_matches('"'), mail(&p.value)))));
+    put(
+        "organizer",
+        c.get("ORGANIZER").map(|p| {
+            p.param("CN").map_or_else(
+                || mail(&p.value),
+                |cn| format!("{} <{}>", cn.trim_matches('"'), mail(&p.value)),
+            )
+        }),
+    );
     let att: Vec<String> = c.all("ATTENDEE").map(|p| mail(&p.value)).collect();
     put("attendees", (!att.is_empty()).then(|| att.join("; ")));
     put("rrule", c.text("RRULE"));
@@ -286,7 +345,11 @@ fn contact_row(c: &Comp) -> Map<String, Value> {
             .map(|(k, v)| if v.is_empty() { k.as_str() } else { v.as_str() })
             .collect();
         let v = unescape(&p.value);
-        if t.is_empty() { v } else { format!("{v} ({})", t.join(",").to_ascii_lowercase()) }
+        if t.is_empty() {
+            v
+        } else {
+            format!("{v} ({})", t.join(",").to_ascii_lowercase())
+        }
     };
     let mut put = |k: &str, v: Option<String>| {
         if let Some(v) = v.filter(|v| !v.trim().is_empty()) {
@@ -294,8 +357,28 @@ fn contact_row(c: &Comp) -> Map<String, Value> {
         }
     };
     put("name", c.text("FN"));
-    put("structured_name", c.get("N").map(|p| p.value.split(';').map(unescape).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")));
-    put("org", c.get("ORG").map(|p| p.value.split(';').map(unescape).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")));
+    put(
+        "structured_name",
+        c.get("N").map(|p| {
+            p.value
+                .split(';')
+                .map(unescape)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        }),
+    );
+    put(
+        "org",
+        c.get("ORG").map(|p| {
+            p.value
+                .split(';')
+                .map(unescape)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
+        }),
+    );
     put("title", c.text("TITLE"));
     let join = |name: &str| {
         let v: Vec<String> = c.all(name).map(typed).collect();
@@ -307,7 +390,15 @@ fn contact_row(c: &Comp) -> Map<String, Value> {
         "addresses",
         Some(
             c.all("ADR")
-                .map(|p| p.value.split(';').map(unescape).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "))
+                .map(|p| {
+                    p.value
+                        .split(';')
+                        .map(unescape)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
                 .collect::<Vec<_>>()
                 .join("; "),
         ),
@@ -319,7 +410,11 @@ fn contact_row(c: &Comp) -> Map<String, Value> {
     put("version", c.text("VERSION"));
     if let Some(p) = c.get("PHOTO") {
         let inline = p.value.starts_with("data:") || p.param("ENCODING").is_some();
-        let desc = if inline { format!("inline, {} base64 chars", p.value.len()) } else { clip(&p.value, 200) };
+        let desc = if inline {
+            format!("inline, {} base64 chars", p.value.len())
+        } else {
+            clip(&p.value, 200)
+        };
         put("photo", Some(desc));
     }
     m
@@ -343,8 +438,16 @@ fn rows(kind: Kind, roots: &[Comp], component: &str) -> Result<Vec<Map<String, V
         (Kind::Ics, "todo") => find(roots, "VTODO").into_iter().map(event_row).collect(),
         (Kind::Ics, "journal") => find(roots, "VJOURNAL").into_iter().map(event_row).collect(),
         (Kind::Vcf, "contact") => find(roots, "VCARD").into_iter().map(contact_row).collect(),
-        (Kind::Ics, c) => return Err(FmtError::Args(format!("component {c:?}: use event, todo or journal"))),
-        (Kind::Vcf, c) => return Err(FmtError::Args(format!("component {c:?}: a vCard file has contacts"))),
+        (Kind::Ics, c) => {
+            return Err(FmtError::Args(format!(
+                "component {c:?}: use event, todo or journal"
+            )));
+        }
+        (Kind::Vcf, c) => {
+            return Err(FmtError::Args(format!(
+                "component {c:?}: a vCard file has contacts"
+            )));
+        }
     })
 }
 
@@ -354,15 +457,27 @@ fn day(v: &str) -> String {
 }
 
 fn filtered(args: &Value, rows: Vec<Map<String, Value>>) -> Vec<Map<String, Value>> {
-    let needle = args.get("contains").and_then(Value::as_str).map(str::to_lowercase);
+    let needle = args
+        .get("contains")
+        .and_then(Value::as_str)
+        .map(str::to_lowercase);
     let from = args.get("from").and_then(Value::as_str).map(day);
     let to = args.get("to").and_then(Value::as_str).map(day);
     rows.into_iter()
         .filter(|r| {
-            let start = r.get("start").and_then(Value::as_str).map(day).unwrap_or_default();
+            let start = r
+                .get("start")
+                .and_then(Value::as_str)
+                .map(day)
+                .unwrap_or_default();
             from.as_ref().is_none_or(|f| start.as_str() >= f.as_str())
-                && to.as_ref().is_none_or(|t| !start.is_empty() && start.as_str() <= t.as_str())
-                && needle.as_ref().is_none_or(|n| r.values().any(|v| v.as_str().is_some_and(|s| s.to_lowercase().contains(n))))
+                && to
+                    .as_ref()
+                    .is_none_or(|t| !start.is_empty() && start.as_str() <= t.as_str())
+                && needle.as_ref().is_none_or(|n| {
+                    r.values()
+                        .any(|v| v.as_str().is_some_and(|s| s.to_lowercase().contains(n)))
+                })
         })
         .collect()
 }
@@ -419,7 +534,10 @@ impl Format for Pim {
                 let name = c.text(title).unwrap_or_default().replace(['\r', '\n'], " ");
                 let text = prop_lines(c);
                 total += text.len();
-                units.push(TextUnit::lines(format!("{label} {} \"{}\"", i + 1, name.trim()), text));
+                units.push(TextUnit::lines(
+                    format!("{label} {} \"{}\"", i + 1, name.trim()),
+                    text,
+                ));
             }
         }
         Ok(units)
@@ -427,7 +545,12 @@ impl Format for Pim {
 
     fn sniff(&self, _path: &Path, head: &[u8]) -> u8 {
         let start = head.strip_prefix(b"\xef\xbb\xbf").unwrap_or(head);
-        let start: Vec<u8> = start.iter().skip_while(|b| b.is_ascii_whitespace()).take(16).map(u8::to_ascii_uppercase).collect();
+        let start: Vec<u8> = start
+            .iter()
+            .skip_while(|b| b.is_ascii_whitespace())
+            .take(16)
+            .map(u8::to_ascii_uppercase)
+            .collect();
         let want: &[u8] = match self.0 {
             Kind::Ics => b"BEGIN:VCALENDAR",
             Kind::Vcf => b"BEGIN:VCARD",
@@ -437,8 +560,12 @@ impl Format for Pim {
 
     fn args_schema(&self, op: Op) -> Value {
         let comp = match self.0 {
-            Kind::Ics => json!({"type": "string", "enum": ["event", "todo", "journal"], "description": "Rows to list (default event)."}),
-            Kind::Vcf => json!({"type": "string", "enum": ["contact"], "description": "Rows to list (contact)."}),
+            Kind::Ics => {
+                json!({"type": "string", "enum": ["event", "todo", "journal"], "description": "Rows to list (default event)."})
+            }
+            Kind::Vcf => {
+                json!({"type": "string", "enum": ["contact"], "description": "Rows to list (contact)."})
+            }
         };
         match op {
             Op::Query => json!({"type": "object", "properties": {
@@ -449,7 +576,9 @@ impl Format for Pim {
                 "offset": {"type": "integer", "description": "Rows skipped first."},
                 "limit": {"type": "integer", "description": "Rows returned (default 100, capped by max_rows)."}
             }}),
-            Op::Convert => json!({"type": "object", "properties": {"component": comp, "contains": {"type": "string"}, "from": {"type": "string"}, "to": {"type": "string"}}}),
+            Op::Convert => {
+                json!({"type": "object", "properties": {"component": comp, "contains": {"type": "string"}, "from": {"type": "string"}, "to": {"type": "string"}}})
+            }
             _ => json!({"type": "object"}),
         }
     }
@@ -472,13 +601,26 @@ impl Format for Pim {
         if self.0 == Kind::Ics {
             let mut cal = Map::new();
             for r in roots.iter().filter(|r| r.name == "VCALENDAR") {
-                for key in ["PRODID", "VERSION", "METHOD", "X-WR-CALNAME", "X-WR-TIMEZONE", "CALSCALE"] {
+                for key in [
+                    "PRODID",
+                    "VERSION",
+                    "METHOD",
+                    "X-WR-CALNAME",
+                    "X-WR-TIMEZONE",
+                    "CALSCALE",
+                ] {
                     if let Some(v) = r.text(key) {
-                        cal.entry(key.to_ascii_lowercase()).or_insert(Value::String(clip(&v, CELL)));
+                        cal.entry(key.to_ascii_lowercase())
+                            .or_insert(Value::String(clip(&v, CELL)));
                     }
                 }
             }
-            let mut starts: Vec<String> = rows.iter().filter_map(|r| r.get("start").and_then(Value::as_str)).map(day).filter(|d| d.len() == 8).collect();
+            let mut starts: Vec<String> = rows
+                .iter()
+                .filter_map(|r| r.get("start").and_then(Value::as_str))
+                .map(day)
+                .filter(|d| d.len() == 8)
+                .collect();
             starts.sort();
             summary["calendar"] = Value::Object(cal);
             summary["first_start"] = json!(starts.first());
@@ -488,12 +630,19 @@ impl Format for Pim {
         let n = rows.len().min(20).min(ctx.max_rows);
         summary["rows"] = json!(rows.len());
         summary["first_rows"] = Value::Array(rows.into_iter().take(n).map(clip_row).collect());
-        Ok(OpResult { summary, outputs: Vec::new(), truncated: false })
+        Ok(OpResult {
+            summary,
+            outputs: Vec::new(),
+            truncated: false,
+        })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let roots = self.load(ctx, path)?;
-        let component = args.get("component").and_then(Value::as_str).unwrap_or(self.default_component());
+        let component = args
+            .get("component")
+            .and_then(Value::as_str)
+            .unwrap_or(self.default_component());
         let all = filtered(args, rows(self.0, &roots, component)?);
         let offset = arg_usize(args, "offset", 0, usize::MAX);
         let limit = arg_usize(args, "limit", 100, ctx.max_rows);
@@ -509,30 +658,74 @@ impl Format for Pim {
             out.push(r);
         }
         let truncated = offset + out.len() < total;
-        let summary = json!({"component": component, "matched": total, "offset": offset, "rows": out});
-        Ok(OpResult { summary, outputs: Vec::new(), truncated })
+        let summary =
+            json!({"component": component, "matched": total, "offset": offset, "rows": out});
+        Ok(OpResult {
+            summary,
+            outputs: Vec::new(),
+            truncated,
+        })
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let roots = self.load(ctx, path)?;
-        let component = args.get("component").and_then(Value::as_str).unwrap_or(self.default_component());
+        let component = args
+            .get("component")
+            .and_then(Value::as_str)
+            .unwrap_or(self.default_component());
         let all = filtered(args, rows(self.0, &roots, component)?);
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("calendar");
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("calendar");
         let out = ctx.out_path(&format!("{stem}-{component}s"), to);
         match to {
             "csv" => {
                 // Fixed column order (a serde_json map may sort its keys), keeping only columns some row has.
-                let headers: Vec<String> = COLUMNS.iter().filter(|c| all.iter().any(|r| r.contains_key(**c))).map(|c| (*c).to_string()).collect();
+                let headers: Vec<String> = COLUMNS
+                    .iter()
+                    .filter(|c| all.iter().any(|r| r.contains_key(**c)))
+                    .map(|c| (*c).to_string())
+                    .collect();
                 let cells: Vec<Vec<String>> = all
                     .iter()
-                    .map(|r| headers.iter().map(|h| r.get(h).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).unwrap_or_default()).collect())
+                    .map(|r| {
+                        headers
+                            .iter()
+                            .map(|h| {
+                                r.get(h)
+                                    .map(|v| {
+                                        v.as_str().map_or_else(|| v.to_string(), str::to_string)
+                                    })
+                                    .unwrap_or_default()
+                            })
+                            .collect()
+                    })
                     .collect();
                 formats::table::write_csv(&headers, &cells, &out)?;
             }
-            "json" => std::fs::write(&out, serde_json::to_vec_pretty(&all).map_err(|e| FmtError::Other(e.to_string()))?)?,
-            other => return Err(FmtError::Unsupported(format!("{} convert to {other}", self.info().id))),
+            "json" => std::fs::write(
+                &out,
+                serde_json::to_vec_pretty(&all).map_err(|e| FmtError::Other(e.to_string()))?,
+            )?,
+            other => {
+                return Err(FmtError::Unsupported(format!(
+                    "{} convert to {other}",
+                    self.info().id
+                )));
+            }
         }
-        Ok(OpResult { summary: json!({"rows": all.len(), "path": out}), outputs: vec![Output::file(out)], truncated: false })
+        Ok(OpResult {
+            summary: json!({"rows": all.len(), "path": out}),
+            outputs: vec![Output::file(out)],
+            truncated: false,
+        })
     }
 }
 
@@ -574,7 +767,10 @@ PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQSkZJRgABAQ\nEND:VCARD\nBEGIN:VCARD\nVERSION:2
         assert_eq!(e["start"], "20240105T090000 (Europe/Berlin)");
         assert_eq!(e["organizer"], "Ada L <ada@example.com>");
         assert_eq!(e["attendees"], "bob@example.com; cy@example.com");
-        assert_eq!(e["description"], "Line one\nline two that is folded and continues");
+        assert_eq!(
+            e["description"],
+            "Line one\nline two that is folded and continues"
+        );
         assert_eq!(e["alarms"], 1);
         let q = f.query(&c, &p, &json!({"from": "2024-02-01"})).unwrap();
         assert_eq!(q.summary["matched"], 1);
@@ -617,14 +813,27 @@ PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQSkZJRgABAQ\nEND:VCARD\nBEGIN:VCARD\nVERSION:2
         let u = Pim(Kind::Ics).text(&c, &p).unwrap();
         assert_eq!(u.len(), 3);
         assert_eq!(u[1].loc.as_deref(), Some("event 2 \"Shutdown\""));
-        assert!(u[1].numbered && u[1].text.lines().any(|l| l == "SUMMARY: Shutdown"), "{}", u[1].text);
-        assert!(u[0].text.contains("DESCRIPTION: Line one line two that is folded and continues"), "{}", u[0].text);
+        assert!(
+            u[1].numbered && u[1].text.lines().any(|l| l == "SUMMARY: Shutdown"),
+            "{}",
+            u[1].text
+        );
+        assert!(
+            u[0].text
+                .contains("DESCRIPTION: Line one line two that is folded and continues"),
+            "{}",
+            u[0].text
+        );
         assert_eq!(u[2].loc.as_deref(), Some("todo 1 \"Order seals\""));
         let p = d.path().join("people.vcf");
         std::fs::write(&p, VCF_TEXT).unwrap();
         let u = Pim(Kind::Vcf).text(&c, &p).unwrap();
         assert_eq!(u[0].loc.as_deref(), Some("card 1 \"Ada Lovelace\""));
-        assert!(u[0].text.lines().any(|l| l == "EMAIL: ada@example.com"), "{}", u[0].text);
+        assert!(
+            u[0].text.lines().any(|l| l == "EMAIL: ada@example.com"),
+            "{}",
+            u[0].text
+        );
         assert!(u[0].text.contains("PHOTO: <inline data"), "{}", u[0].text);
         assert_eq!(u[1].loc.as_deref(), Some("card 2 \"Bob\""));
         assert_eq!(u[1].text, "VERSION: 2.1\nFN: Bob\nTEL: 123");

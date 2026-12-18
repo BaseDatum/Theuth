@@ -78,12 +78,14 @@ pub fn print_markdown(text: &str, images: &BTreeMap<String, impl AsRef<Path>>) -
             .or_else(|| images.get(&format!("__fence_{idx}")))
             .map(AsRef::as_ref);
         match PictureLang::of(f.lang) {
-            Some(PictureLang::Mermaid | PictureLang::Openui | PictureLang::Model3d) => match image {
-                Some(path) => {
-                    let _ = write!(out, "![]({})", path.display());
+            Some(PictureLang::Mermaid | PictureLang::Openui | PictureLang::Model3d) => {
+                match image {
+                    Some(path) => {
+                        let _ = write!(out, "![]({})", path.display());
+                    }
+                    None => out.push_str(&text[f.range.clone()]),
                 }
-                None => out.push_str(&text[f.range.clone()]),
-            },
+            }
             Some(PictureLang::JsonRender) => {
                 let Ok(parsed) = parse(f.body) else {
                     out.push_str(&text[f.range.clone()]);

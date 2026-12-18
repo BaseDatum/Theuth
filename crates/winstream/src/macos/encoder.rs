@@ -349,7 +349,8 @@ impl MacEncoder {
         }
         let next = ((self.bitrate_bps as f64) * f64::from(factor))
             .round()
-            .clamp(f64::from(MIN_BITRATE_BPS), f64::from(MAX_BITRATE_BPS)) as u32;
+            .clamp(f64::from(MIN_BITRATE_BPS), f64::from(MAX_BITRATE_BPS))
+            as u32;
         self.set_bitrate(next);
     }
 
@@ -358,7 +359,11 @@ impl MacEncoder {
         let clamped = bps.clamp(MIN_BITRATE_BPS, MAX_BITRATE_BPS);
         self.bitrate_bps = clamped;
         if let Some(ref session) = self.session {
-            set_session_i32(session, unsafe { kVTCompressionPropertyKey_AverageBitRate }, clamped as i32);
+            set_session_i32(
+                session,
+                unsafe { kVTCompressionPropertyKey_AverageBitRate },
+                clamped as i32,
+            );
         }
     }
 
@@ -429,7 +434,10 @@ impl MacEncoder {
         if status != 0 {
             // SAFETY: VideoToolbox will not invoke the callback when `encode_frame` fails synchronously.
             unsafe { drop(Box::from_raw(ctx)) };
-            tracing::warn!(status, "VTCompressionSessionEncodeFrame failed; requesting IDR");
+            tracing::warn!(
+                status,
+                "VTCompressionSessionEncodeFrame failed; requesting IDR"
+            );
             self.force_idr.store(true, Ordering::Release);
             return Err(HostError::Other(format!(
                 "VTCompressionSessionEncodeFrame failed with OSStatus {status}"
@@ -488,8 +496,8 @@ impl MacEncoder {
         // Create the replacement VTCompressionSession BEFORE committing width/height or
         // tearing down the old session so a failed resize never leaves stale committed dims.
         // Try low-latency rate control first; fall back to standard RC if rejected (§2.1).
-        let session = create_vt_session(width, height, codec_type, true, refcon)
-            .or_else(|err| {
+        let session =
+            create_vt_session(width, height, codec_type, true, refcon).or_else(|err| {
                 tracing::debug!(
                     error = %err,
                     codec = ?self.codec,
@@ -508,7 +516,10 @@ impl MacEncoder {
         // SAFETY: Pre-allocate encoder resources.
         let prep = unsafe { session.prepare_to_encode_frames() };
         if prep != 0 {
-            tracing::debug!(status = prep, "VTCompressionSessionPrepareToEncodeFrames returned non-zero");
+            tracing::debug!(
+                status = prep,
+                "VTCompressionSessionPrepareToEncodeFrames returned non-zero"
+            );
         }
 
         self.width = width;
@@ -602,7 +613,11 @@ fn configure_vt_session(
     // SAFETY: All `kVTCompressionPropertyKey_*` statics are valid VideoToolbox CFStrings.
     unsafe {
         set_session_bool(session, kVTCompressionPropertyKey_RealTime, true);
-        set_session_bool(session, kVTCompressionPropertyKey_AllowFrameReordering, false);
+        set_session_bool(
+            session,
+            kVTCompressionPropertyKey_AllowFrameReordering,
+            false,
+        );
         set_session_bool(session, kVTCompressionPropertyKey_EnableLTR, false);
         set_session_bool(session, kVTCompressionPropertyKey_AllowOpenGOP, false);
 
@@ -632,7 +647,11 @@ fn configure_vt_session(
 fn apply_fps_properties(session: &VTCompressionSession, fps: u32) {
     // SAFETY: Valid VideoToolbox property keys.
     unsafe {
-        set_session_i32(session, kVTCompressionPropertyKey_ExpectedFrameRate, fps as i32);
+        set_session_i32(
+            session,
+            kVTCompressionPropertyKey_ExpectedFrameRate,
+            fps as i32,
+        );
         set_session_i32(
             session,
             kVTCompressionPropertyKey_MaxKeyFrameInterval,
@@ -978,18 +997,15 @@ pub fn format_rfc6381_codec(codec: CodecKind, extradata: &[u8]) -> String {
                 };
                 let tier = if (b1 & 0x20) != 0 { 'H' } else { 'L' };
                 let profile_idc = b1 & 0x1F;
-                let compat = u32::from_be_bytes([
-                    extradata[2],
-                    extradata[3],
-                    extradata[4],
-                    extradata[5],
-                ])
-                .reverse_bits();
+                let compat =
+                    u32::from_be_bytes([extradata[2], extradata[3], extradata[4], extradata[5]])
+                        .reverse_bits();
                 let level_idc = extradata[12];
                 // Strictly `hvc1.*`, never `hev1.*` (§3.6).
                 // Format `general_constraint_indicator_flags` (`extradata[6..12]`) up to the
                 // last non-zero byte, matching `crate::avcc::hvc1_codec_string`.
-                let mut s = format!("hvc1.{profile_space}{profile_idc}.{compat:X}.{tier}{level_idc}");
+                let mut s =
+                    format!("hvc1.{profile_space}{profile_idc}.{compat:X}.{tier}{level_idc}");
                 let constraints = &extradata[6..12];
                 if let Some(last) = constraints.iter().rposition(|&b| b != 0) {
                     use std::fmt::Write as _;
@@ -1019,7 +1035,8 @@ pub fn cv_pixel_buffer_to_jpeg(
     }
 
     // SAFETY: Lock read-only and unconditionally unlock below.
-    let lock_rc = unsafe { CVPixelBufferLockBaseAddress(image_buffer, CVPixelBufferLockFlags::ReadOnly) };
+    let lock_rc =
+        unsafe { CVPixelBufferLockBaseAddress(image_buffer, CVPixelBufferLockFlags::ReadOnly) };
     if lock_rc != 0 {
         return Err(HostError::Other(format!(
             "CVPixelBufferLockBaseAddress failed: {lock_rc}"
@@ -1071,7 +1088,11 @@ fn align_even(v: u32) -> u32 {
 fn default_bitrate_bps(width: u32, height: u32, fps: u32, codec: CodecKind) -> u32 {
     let pixels_per_sec = f64::from(width) * f64::from(height) * f64::from(fps);
     // Target ~0.12 bits/pixel for H.264 screen content, ~0.085 for HEVC.
-    let bpp = if codec == CodecKind::Hvc1 { 0.085 } else { 0.12 };
+    let bpp = if codec == CodecKind::Hvc1 {
+        0.085
+    } else {
+        0.12
+    };
     (pixels_per_sec * bpp)
         .round()
         .clamp(f64::from(MIN_BITRATE_BPS), f64::from(MAX_BITRATE_BPS)) as u32
@@ -1230,7 +1251,8 @@ mod tests {
             "expected VideoConfig on initial IDR and forced IDR, got {}",
             configs.len()
         );
-        let parsed_cfg = VideoConfigPayload::decode(&configs[0].payload).expect("decode VideoConfig");
+        let parsed_cfg =
+            VideoConfigPayload::decode(&configs[0].payload).expect("decode VideoConfig");
         assert!(parsed_cfg.codec.starts_with("avc1."));
         assert!(parsed_cfg.extradata.len() > 6 && parsed_cfg.extradata[0] == 1);
 
@@ -1245,9 +1267,12 @@ mod tests {
         );
         let key = keys[0];
         assert!(key.payload.len() > 4);
-        let nal_len =
-            u32::from_be_bytes([key.payload[0], key.payload[1], key.payload[2], key.payload[3]])
-                as usize;
+        let nal_len = u32::from_be_bytes([
+            key.payload[0],
+            key.payload[1],
+            key.payload[2],
+            key.payload[3],
+        ]) as usize;
         assert!(nal_len > 0 && 4 + nal_len <= key.payload.len());
     }
 }

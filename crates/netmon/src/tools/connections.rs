@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::NetmonCtx;
-use crate::cards;
 use crate::actor::NetmonHandle;
+use crate::cards;
 use crate::enrich::Enrich;
 use crate::types::{AddrScope, Enrichment, ListHit, ProcRef, Proto, SocketRow, SourceReport};
 
@@ -158,8 +158,16 @@ pub struct ConnGroupRow {
 /// Keep the rows `a` asks for.
 pub(crate) fn select(rows: Vec<SocketRow>, a: &NetConnectionsArgs) -> Vec<SocketRow> {
     let remote_only = a.remote_only.unwrap_or(true);
-    let states: Option<Vec<String>> = a.state.as_ref().map(|s| s.iter().map(|x| norm_state(x)).collect());
-    let matcher = a.process.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ProcMatch::new);
+    let states: Option<Vec<String>> = a
+        .state
+        .as_ref()
+        .map(|s| s.iter().map(|x| norm_state(x)).collect());
+    let matcher = a
+        .process
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ProcMatch::new);
     rows.into_iter()
         .filter(|r| {
             let proto_ok = match a.proto {
@@ -167,9 +175,11 @@ pub(crate) fn select(rows: Vec<SocketRow>, a: &NetConnectionsArgs) -> Vec<Socket
                 Some(NetProto::Udp) => r.proto == Proto::Udp,
                 None => true,
             };
-            let state_ok = states
-                .as_ref()
-                .is_none_or(|st| r.state.as_deref().is_some_and(|s| st.contains(&norm_state(s))));
+            let state_ok = states.as_ref().is_none_or(|st| {
+                r.state
+                    .as_deref()
+                    .is_some_and(|s| st.contains(&norm_state(s)))
+            });
             proto_ok
                 && state_ok
                 && (!remote_only || is_remote(r))
@@ -185,7 +195,8 @@ fn norm_state(s: &str) -> String {
 /// A connection to another machine: not listening, with a remote that is neither loopback nor unspecified.
 fn is_remote(r: &SocketRow) -> bool {
     r.state.as_deref() != Some("listen")
-        && r.remote.is_some_and(|a| !a.ip().is_loopback() && !a.ip().is_unspecified())
+        && r.remote
+            .is_some_and(|a| !a.ip().is_loopback() && !a.ip().is_unspecified())
 }
 
 /// The `process` argument.
@@ -216,16 +227,20 @@ impl ProcMatch {
         match self {
             Self::Pid(pid) => p.pid == *pid,
             Self::Name(n) => names.into_iter().flatten().any(|c| c.to_lowercase() == *n),
-            Self::Glob(g) => {
-                names.into_iter().chain([p.path.as_deref()]).flatten().any(|c| glob(g, &c.to_lowercase()))
-            }
+            Self::Glob(g) => names
+                .into_iter()
+                .chain([p.path.as_deref()])
+                .flatten()
+                .any(|c| glob(g, &c.to_lowercase())),
         }
     }
 }
 
 /// The outermost application bundle of an executable path: `/Applications/Google Chrome.app/…` → `Google Chrome`.
 pub(crate) fn app_name(path: &str) -> Option<&str> {
-    path.split('/').find_map(|c| c.strip_suffix(".app")).filter(|s| !s.is_empty())
+    path.split('/')
+        .find_map(|c| c.strip_suffix(".app"))
+        .filter(|s| !s.is_empty())
 }
 
 /// `*` (any run) and `?` (one character) wildcard match of the whole `text`.
@@ -267,7 +282,12 @@ pub(crate) fn enrich_rows(rows: Vec<SocketRow>, e: &dyn Enrich, resolve: bool) -
     let mut out: Vec<ConnRow> = rows
         .into_iter()
         .map(|r| {
-            let en = r.remote.map(|a| cache.entry(a.ip()).or_insert_with(|| e.enrich(a.ip())).clone());
+            let en = r.remote.map(|a| {
+                cache
+                    .entry(a.ip())
+                    .or_insert_with(|| e.enrich(a.ip()))
+                    .clone()
+            });
             let en = en.as_ref();
             // The enricher's `domain` is the last DNS answer for this IP (the running actor's DNS map, [`WithDns`]).
             let domain = en.and_then(|x| x.domain.clone()).filter(|_| resolve);
@@ -297,7 +317,8 @@ pub(crate) fn enrich_rows(rows: Vec<SocketRow>, e: &dyn Enrich, resolve: bool) -
                 as_name: en.and_then(|x| x.as_name.clone()),
                 service: en.and_then(|x| x.service.clone()).or_else(|| {
                     let remote = r.remote?;
-                    crate::enrich::services::guess(r.local.port(), remote.port(), r.proto, None).map(str::to_owned)
+                    crate::enrich::services::guess(r.local.port(), remote.port(), r.proto, None)
+                        .map(str::to_owned)
                 }),
                 scope: en.map(|x| x.scope),
                 threat_hits,
@@ -307,15 +328,28 @@ pub(crate) fn enrich_rows(rows: Vec<SocketRow>, e: &dyn Enrich, resolve: bool) -
         })
         .collect();
     out.sort_by_cached_key(|r| {
-        let who = r.app.as_ref().or(r.process.as_ref()).map(|s| s.to_lowercase()).unwrap_or_default();
-        (r.pid.is_none(), who, r.pid, r.remote.clone(), r.proto.clone(), r.local.clone())
+        let who = r
+            .app
+            .as_ref()
+            .or(r.process.as_ref())
+            .map(|s| s.to_lowercase())
+            .unwrap_or_default();
+        (
+            r.pid.is_none(),
+            who,
+            r.pid,
+            r.remote.clone(),
+            r.proto.clone(),
+            r.local.clone(),
+        )
     });
     out
 }
 
 /// The IP of a `SocketAddr` string (the string itself when it is not one).
 fn ip_of(addr: &str) -> String {
-    addr.parse::<std::net::SocketAddr>().map_or_else(|_| addr.to_owned(), |a| a.ip().to_string())
+    addr.parse::<std::net::SocketAddr>()
+        .map_or_else(|_| addr.to_owned(), |a| a.ip().to_string())
 }
 
 const UNKNOWN: &str = "unknown";
@@ -333,14 +367,19 @@ pub(crate) fn group(rows: &[ConnRow], by: ConnGroup) -> Vec<ConnGroupRow> {
     for r in rows {
         let key = match by {
             ConnGroup::Process => r.process.clone(),
-            ConnGroup::Host => r.remote_host.clone().or_else(|| r.remote.as_deref().map(ip_of)),
+            ConnGroup::Host => r
+                .remote_host
+                .clone()
+                .or_else(|| r.remote.as_deref().map(ip_of)),
             ConnGroup::Country => r.country.clone(),
             ConnGroup::Asn => r.asn.map(|n| match &r.as_name {
                 Some(name) => format!("AS{n} {name}"),
                 None => format!("AS{n}"),
             }),
         };
-        let a = map.entry(key.unwrap_or_else(|| UNKNOWN.to_owned())).or_default();
+        let a = map
+            .entry(key.unwrap_or_else(|| UNKNOWN.to_owned()))
+            .or_default();
         a.n += 1;
         if let Some(rm) = &r.remote {
             a.remotes.insert(ip_of(rm));
@@ -362,12 +401,22 @@ pub(crate) fn group(rows: &[ConnRow], by: ConnGroup) -> Vec<ConnGroupRow> {
             pids: a.pids.into_iter().take(10).collect(),
         })
         .collect();
-    out.sort_by_cached_key(|g| (std::cmp::Reverse(g.connections), g.key == UNKNOWN, g.key.to_lowercase()));
+    out.sort_by_cached_key(|g| {
+        (
+            std::cmp::Reverse(g.connections),
+            g.key == UNKNOWN,
+            g.key.to_lowercase(),
+        )
+    });
     out
 }
 
 /// The page `[start, end)` of `len` items and the next offset when more follow (limit 1–200, default 200).
-pub(crate) fn page(len: usize, offset: Option<u32>, limit: Option<u32>) -> (usize, usize, Option<usize>) {
+pub(crate) fn page(
+    len: usize,
+    offset: Option<u32>,
+    limit: Option<u32>,
+) -> (usize, usize, Option<usize>) {
     let limit = (limit.unwrap_or(MAX_ROWS as u32) as usize).clamp(1, MAX_ROWS);
     let start = (offset.unwrap_or(0) as usize).min(len);
     let end = start.saturating_add(limit).min(len);
@@ -398,7 +447,11 @@ fn where_(r: &ConnRow) -> String {
     v.extend(r.service.clone());
     v.extend(r.country.clone());
     if let Some(n) = r.asn {
-        v.push(r.as_name.as_ref().map_or_else(|| format!("AS{n}"), |a| format!("AS{n} {a}")));
+        v.push(
+            r.as_name
+                .as_ref()
+                .map_or_else(|| format!("AS{n}"), |a| format!("AS{n} {a}")),
+        );
     }
     for h in &r.threat_hits {
         v.push(if crate::enrich::lists::is_threat(h) {
@@ -407,16 +460,33 @@ fn where_(r: &ConnRow) -> String {
             "public DNS-over-HTTPS resolver".to_owned()
         });
     }
-    if v.is_empty() { String::new() } else { format!(" [{}]", v.join(", ")) }
+    if v.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", v.join(", "))
+    }
 }
 
 /// The full answer for a snapshot: filtered, enriched, grouped or listed, paged, with a card.
-pub(crate) fn answer(rows: Vec<SocketRow>, report: SourceReport, a: &NetConnectionsArgs, e: &dyn Enrich) -> ToolOutput {
+pub(crate) fn answer(
+    rows: Vec<SocketRow>,
+    report: SourceReport,
+    a: &NetConnectionsArgs,
+    e: &dyn Enrich,
+) -> ToolOutput {
     let rows = enrich_rows(select(rows, a), e, a.resolve.unwrap_or(true));
     let total = rows.len();
-    let processes = rows.iter().filter_map(|r| r.pid).collect::<BTreeSet<_>>().len();
+    let processes = rows
+        .iter()
+        .filter_map(|r| r.pid)
+        .collect::<BTreeSet<_>>()
+        .len();
     let geo = rows.iter().any(|r| r.country.is_some() || r.asn.is_some());
-    let scope = a.process.as_deref().map(|p| format!(" matching process {p:?}")).unwrap_or_default();
+    let scope = a
+        .process
+        .as_deref()
+        .map(|p| format!(" matching process {p:?}"))
+        .unwrap_or_default();
     let mut text = String::new();
     let (fields, card) = if let Some(by) = a.group_by {
         let groups = group(&rows, by);
@@ -429,19 +499,30 @@ pub(crate) fn answer(rows: Vec<SocketRow>, report: SourceReport, a: &NetConnecti
             (s + 1).min(end)
         ));
         for g in shown {
-            let procs = if g.processes.is_empty() { UNKNOWN.to_owned() } else { g.processes.join(", ") };
+            let procs = if g.processes.is_empty() {
+                UNKNOWN.to_owned()
+            } else {
+                g.processes.join(", ")
+            };
             text.push_str(&format!(
                 "- {}: {} sockets to {} remote IPs; processes: {procs}\n",
                 g.key, g.connections, g.remotes
             ));
         }
         if let Some(n) = next {
-            text.push_str(&format!("More groups: call again with offset={n} (next_offset={n}).\n"));
+            text.push_str(&format!(
+                "More groups: call again with offset={n} (next_offset={n}).\n"
+            ));
         }
         let mut parts = vec![cards::table(
             &[label, "Sockets", "Remote IPs", "Processes"],
             shown.iter().map(|g| {
-                vec![g.key.clone(), g.connections.to_string(), g.remotes.to_string(), g.processes.join(", ")]
+                vec![
+                    g.key.clone(),
+                    g.connections.to_string(),
+                    g.remotes.to_string(),
+                    g.processes.join(", "),
+                ]
             }),
         )];
         if geo && matches!(by, ConnGroup::Country | ConnGroup::Asn) {
@@ -451,7 +532,10 @@ pub(crate) fn answer(rows: Vec<SocketRow>, report: SourceReport, a: &NetConnecti
             "group_by": label, "total": total, "processes": processes, "groups_total": groups.len(),
             "offset": s, "next_offset": next, "groups": shown,
         });
-        (fields, cards::card(&format!("Connections by {label}"), parts))
+        (
+            fields,
+            cards::card(&format!("Connections by {label}"), parts),
+        )
     } else {
         let (s, end, next) = page(total, a.offset, a.limit);
         let shown = &rows[s..end];
@@ -470,16 +554,25 @@ pub(crate) fn answer(rows: Vec<SocketRow>, report: SourceReport, a: &NetConnecti
                 r.proto,
                 r.local,
                 r.remote.as_deref().unwrap_or("*"),
-                r.state.as_deref().map(|s| format!(" {s}")).unwrap_or_default(),
+                r.state
+                    .as_deref()
+                    .map(|s| format!(" {s}"))
+                    .unwrap_or_default(),
                 where_(r)
             ));
         }
         if let Some(n) = next {
-            text.push_str(&format!("More rows: call again with offset={n} (next_offset={n}).\n"));
+            text.push_str(&format!(
+                "More rows: call again with offset={n} (next_offset={n}).\n"
+            ));
         }
         let hosts = rows
             .iter()
-            .filter_map(|r| r.remote_host.clone().or_else(|| r.remote.as_deref().map(ip_of)))
+            .filter_map(|r| {
+                r.remote_host
+                    .clone()
+                    .or_else(|| r.remote.as_deref().map(ip_of))
+            })
             .collect::<BTreeSet<_>>()
             .len();
         let mut parts = vec![
@@ -492,8 +585,13 @@ pub(crate) fn answer(rows: Vec<SocketRow>, report: SourceReport, a: &NetConnecti
                 &["App", "Process", "Remote", "Host", "State", "Country"],
                 shown.iter().map(|r| {
                     vec![
-                        r.app.clone().or(r.process.clone()).unwrap_or_else(|| UNKNOWN.to_owned()),
-                        r.pid.map(|p| format!("{} ({p})", r.process.as_deref().unwrap_or_default())).unwrap_or_default(),
+                        r.app
+                            .clone()
+                            .or(r.process.clone())
+                            .unwrap_or_else(|| UNKNOWN.to_owned()),
+                        r.pid
+                            .map(|p| format!("{} ({p})", r.process.as_deref().unwrap_or_default()))
+                            .unwrap_or_default(),
                         r.remote.clone().unwrap_or_default(),
                         r.remote_host.clone().unwrap_or_default(),
                         r.state.clone().unwrap_or_else(|| r.proto.clone()),
@@ -512,7 +610,10 @@ pub(crate) fn answer(rows: Vec<SocketRow>, report: SourceReport, a: &NetConnecti
         (fields, cards::card("Connections by app", parts))
     };
     if !report.blind_spots.is_empty() {
-        text.push_str(&format!("Not visible here: {}.", report.blind_spots.join("; ")));
+        text.push_str(&format!(
+            "Not visible here: {}.",
+            report.blind_spots.join("; ")
+        ));
     }
     super::output(text.trim_end().to_owned(), fields, Some(card), &report)
 }
@@ -539,7 +640,9 @@ fn snapshot(handle: Option<NetmonHandle>) -> Option<(Vec<SocketRow>, SourceRepor
                 rows.extend(r);
                 report.sources.push(s.name().to_owned());
             }
-            Err(e) => report.blind_spots.push(format!("{} failed: {e:#}", s.name())),
+            Err(e) => report
+                .blind_spots
+                .push(format!("{} failed: {e:#}", s.name())),
         }
         report.blind_spots.extend(s.blind_spots());
     }
@@ -595,7 +698,9 @@ impl Tool for NetConnectionsTool {
     async fn call(&self, a: NetConnectionsArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
         super::run(Self::NAME, a.engine.as_deref(), async || {
             let handle = self.ctx.handle.clone();
-            let Some((rows, report)) = tokio::task::spawn_blocking(move || snapshot(handle)).await? else {
+            let Some((rows, report)) =
+                tokio::task::spawn_blocking(move || snapshot(handle)).await?
+            else {
                 return Ok(super::unavailable(
                     "no socket table on this OS yet",
                     None,
@@ -604,7 +709,15 @@ impl Tool for NetConnectionsTool {
             };
             let enrich = self.ctx.enrich.as_ref();
             Ok(match &self.ctx.handle {
-                Some(handle) => answer(rows, report, &a, &WithDns { inner: enrich, handle }),
+                Some(handle) => answer(
+                    rows,
+                    report,
+                    &a,
+                    &WithDns {
+                        inner: enrich,
+                        handle,
+                    },
+                ),
                 None => answer(rows, report, &a, enrich),
             })
         })
@@ -626,10 +739,21 @@ mod tests {
     const CHROME_HELPER: &str = "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/143.0.7499.170/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper";
 
     fn proc_(pid: u32, name: &str, path: Option<&str>) -> Option<ProcRef> {
-        Some(ProcRef { pid, name: name.into(), path: path.map(str::to_owned), user: None })
+        Some(ProcRef {
+            pid,
+            name: name.into(),
+            path: path.map(str::to_owned),
+            user: None,
+        })
     }
 
-    fn row(proto: Proto, local: &str, remote: Option<&str>, state: Option<&str>, p: Option<ProcRef>) -> SocketRow {
+    fn row(
+        proto: Proto,
+        local: &str,
+        remote: Option<&str>,
+        state: Option<&str>,
+        p: Option<ProcRef>,
+    ) -> SocketRow {
         SocketRow {
             proto,
             local: local.parse().unwrap(),
@@ -643,18 +767,70 @@ mod tests {
 
     /// Chrome (main + helper), curl, an ownerless socket, a listener, a loopback pair and an unconnected UDP.
     fn fixture() -> Vec<SocketRow> {
-        let chrome = proc_(800, "Google Chrome", Some("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"));
+        let chrome = proc_(
+            800,
+            "Google Chrome",
+            Some("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+        );
         let helper = proc_(811, "Google Chrome Helper", Some(CHROME_HELPER));
         let curl = proc_(5, "curl", Some("/usr/bin/curl"));
         vec![
-            row(Proto::Tcp, "192.168.1.5:50001", Some("142.250.74.46:443"), Some("established"), helper.clone()),
-            row(Proto::Tcp, "192.168.1.5:50002", Some("142.250.74.78:443"), Some("established"), helper.clone()),
-            row(Proto::Udp, "192.168.1.5:50003", Some("142.250.74.46:443"), None, helper),
-            row(Proto::Tcp, "192.168.1.5:50004", Some("17.253.144.10:443"), Some("close_wait"), chrome),
-            row(Proto::Tcp, "192.168.1.5:50005", Some("93.184.216.34:80"), Some("established"), curl.clone()),
-            row(Proto::Tcp, "10.0.0.2:40000", Some("1.1.1.1:853"), Some("established"), None),
-            row(Proto::Tcp, "0.0.0.0:8080", None, Some("listen"), curl.clone()),
-            row(Proto::Tcp, "127.0.0.1:50006", Some("127.0.0.1:8080"), Some("established"), curl.clone()),
+            row(
+                Proto::Tcp,
+                "192.168.1.5:50001",
+                Some("142.250.74.46:443"),
+                Some("established"),
+                helper.clone(),
+            ),
+            row(
+                Proto::Tcp,
+                "192.168.1.5:50002",
+                Some("142.250.74.78:443"),
+                Some("established"),
+                helper.clone(),
+            ),
+            row(
+                Proto::Udp,
+                "192.168.1.5:50003",
+                Some("142.250.74.46:443"),
+                None,
+                helper,
+            ),
+            row(
+                Proto::Tcp,
+                "192.168.1.5:50004",
+                Some("17.253.144.10:443"),
+                Some("close_wait"),
+                chrome,
+            ),
+            row(
+                Proto::Tcp,
+                "192.168.1.5:50005",
+                Some("93.184.216.34:80"),
+                Some("established"),
+                curl.clone(),
+            ),
+            row(
+                Proto::Tcp,
+                "10.0.0.2:40000",
+                Some("1.1.1.1:853"),
+                Some("established"),
+                None,
+            ),
+            row(
+                Proto::Tcp,
+                "0.0.0.0:8080",
+                None,
+                Some("listen"),
+                curl.clone(),
+            ),
+            row(
+                Proto::Tcp,
+                "127.0.0.1:50006",
+                Some("127.0.0.1:8080"),
+                Some("established"),
+                curl.clone(),
+            ),
             row(Proto::Udp, "0.0.0.0:5353", None, None, curl),
         ]
     }
@@ -664,7 +840,9 @@ mod tests {
     }
 
     fn pids(rows: &[SocketRow]) -> Vec<Option<u32>> {
-        rows.iter().map(|r| r.proc_.as_ref().map(|p| p.pid)).collect()
+        rows.iter()
+            .map(|r| r.proc_.as_ref().map(|p| p.pid))
+            .collect()
     }
 
     /// Countries and ASNs by first octet; a DNS name for the Google IPs; a list hit for 93.184.216.34.
@@ -692,7 +870,11 @@ mod tests {
                 }
                 93 => {
                     e.country = Some("GB".into());
-                    e.list_hits = vec![ListHit { list: "user:bad.txt".into(), entry: "93.184.216.0/24".into(), licence: "user".into() }];
+                    e.list_hits = vec![ListHit {
+                        list: "user:bad.txt".into(),
+                        entry: "93.184.216.0/24".into(),
+                        licence: "user".into(),
+                    }];
                 }
                 _ => {}
             }
@@ -705,26 +887,55 @@ mod tests {
 
     #[test]
     fn process_filter_takes_pid_name_app_and_glob() {
-        let sel = |p: &str| pids(&select(fixture(), &args(json!({"process": p, "remote_only": false}))));
-        assert_eq!(sel("Google Chrome*"), vec![Some(811), Some(811), Some(811), Some(800)]);
-        assert_eq!(sel("google chrome"), vec![Some(811), Some(811), Some(811), Some(800)], "name or app bundle");
+        let sel = |p: &str| {
+            pids(&select(
+                fixture(),
+                &args(json!({"process": p, "remote_only": false})),
+            ))
+        };
+        assert_eq!(
+            sel("Google Chrome*"),
+            vec![Some(811), Some(811), Some(811), Some(800)]
+        );
+        assert_eq!(
+            sel("google chrome"),
+            vec![Some(811), Some(811), Some(811), Some(800)],
+            "name or app bundle"
+        );
         assert_eq!(sel("Google Chrome Helper"), vec![Some(811); 3]);
         assert_eq!(sel("*helper*"), vec![Some(811); 3]);
         assert_eq!(sel("5"), vec![Some(5); 4]);
         assert_eq!(sel("CURL"), vec![Some(5); 4]);
         assert_eq!(sel("*/usr/bin/*"), vec![Some(5); 4], "glob over the path");
-        assert_eq!(sel("chrome"), Vec::<Option<u32>>::new(), "a plain name is not a substring match");
+        assert_eq!(
+            sel("chrome"),
+            Vec::<Option<u32>>::new(),
+            "a plain name is not a substring match"
+        );
     }
 
     #[test]
     fn remote_only_state_and_proto_filters() {
         let all = fixture();
-        assert_eq!(select(all.clone(), &args(json!({}))).len(), 6, "listener, loopback and unconnected UDP left out");
-        assert_eq!(select(all.clone(), &args(json!({"remote_only": false}))).len(), 9);
+        assert_eq!(
+            select(all.clone(), &args(json!({}))).len(),
+            6,
+            "listener, loopback and unconnected UDP left out"
+        );
+        assert_eq!(
+            select(all.clone(), &args(json!({"remote_only": false}))).len(),
+            9
+        );
         let est = select(all.clone(), &args(json!({"state": ["ESTABLISHED"]})));
         assert_eq!(est.len(), 4);
-        assert!(est.iter().all(|r| r.state.as_deref() == Some("established")));
-        let listen = select(all.clone(), &args(json!({"state": ["listen"], "remote_only": false})));
+        assert!(
+            est.iter()
+                .all(|r| r.state.as_deref() == Some("established"))
+        );
+        let listen = select(
+            all.clone(),
+            &args(json!({"state": ["listen"], "remote_only": false})),
+        );
         assert_eq!(pids(&listen), vec![Some(5)]);
         let udp = select(all, &args(json!({"proto": "udp", "remote_only": false})));
         assert_eq!(udp.len(), 2);
@@ -733,7 +944,10 @@ mod tests {
     #[test]
     fn rows_are_enriched_and_sorted_by_app() {
         let rows = enrich_rows(select(fixture(), &args(json!({}))), &FakeEnrich, true);
-        let order: Vec<_> = rows.iter().map(|r| (r.app.clone().or(r.process.clone()), r.pid)).collect();
+        let order: Vec<_> = rows
+            .iter()
+            .map(|r| (r.app.clone().or(r.process.clone()), r.pid))
+            .collect();
         assert_eq!(
             order,
             vec![
@@ -745,35 +959,75 @@ mod tests {
                 (None, None),
             ]
         );
-        let g = rows.iter().find(|r| r.remote.as_deref() == Some("142.250.74.46:443") && r.proto == "tcp").unwrap();
-        assert_eq!(g.remote_host.as_deref(), Some("www.google.com"), "the DNS name beats rDNS");
-        assert_eq!((g.country.as_deref(), g.asn, g.scope), (Some("US"), Some(15169), Some(AddrScope::Public)));
+        let g = rows
+            .iter()
+            .find(|r| r.remote.as_deref() == Some("142.250.74.46:443") && r.proto == "tcp")
+            .unwrap();
+        assert_eq!(
+            g.remote_host.as_deref(),
+            Some("www.google.com"),
+            "the DNS name beats rDNS"
+        );
+        assert_eq!(
+            (g.country.as_deref(), g.asn, g.scope),
+            (Some("US"), Some(15169), Some(AddrScope::Public))
+        );
         assert_eq!(g.app.as_deref(), Some("Google Chrome"));
         let apple = rows.iter().find(|r| r.pid == Some(800)).unwrap();
-        assert_eq!(apple.remote_host.as_deref(), Some("usscz2-vip-bx-008.aaplimg.com"), "rDNS when no DNS name");
+        assert_eq!(
+            apple.remote_host.as_deref(),
+            Some("usscz2-vip-bx-008.aaplimg.com"),
+            "rDNS when no DNS name"
+        );
         assert_eq!(rows[0].threat_hits.len(), 1);
         let bare = enrich_rows(select(fixture(), &args(json!({}))), &FakeEnrich, false);
-        assert!(bare.iter().all(|r| r.remote_host.is_none() && r.rdns.is_none() && r.domain.is_none()));
-        assert!(bare.iter().any(|r| r.country.is_some()), "resolve=false keeps offline geo");
+        assert!(
+            bare.iter()
+                .all(|r| r.remote_host.is_none() && r.rdns.is_none() && r.domain.is_none())
+        );
+        assert!(
+            bare.iter().any(|r| r.country.is_some()),
+            "resolve=false keeps offline geo"
+        );
     }
 
     #[test]
     fn grouping_counts_sockets_remotes_and_processes() {
         let rows = enrich_rows(select(fixture(), &args(json!({}))), &FakeEnrich, true);
-        let by = |g: ConnGroup| group(&rows, g).into_iter().map(|g| (g.key, g.connections, g.remotes)).collect::<Vec<_>>();
+        let by = |g: ConnGroup| {
+            group(&rows, g)
+                .into_iter()
+                .map(|g| (g.key, g.connections, g.remotes))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
             by(ConnGroup::Process),
-            vec![("Google Chrome Helper".into(), 3, 2), ("curl".into(), 1, 1), ("Google Chrome".into(), 1, 1), ("unknown".into(), 1, 1)]
+            vec![
+                ("Google Chrome Helper".into(), 3, 2),
+                ("curl".into(), 1, 1),
+                ("Google Chrome".into(), 1, 1),
+                ("unknown".into(), 1, 1)
+            ]
         );
         assert_eq!(
             by(ConnGroup::Country),
-            vec![("US".into(), 4, 3), ("GB".into(), 1, 1), ("unknown".into(), 1, 1)]
+            vec![
+                ("US".into(), 4, 3),
+                ("GB".into(), 1, 1),
+                ("unknown".into(), 1, 1)
+            ]
         );
         assert_eq!(by(ConnGroup::Asn)[0], ("AS15169 GOOGLE".into(), 3, 2));
         let hosts = group(&rows, ConnGroup::Host);
-        assert_eq!((hosts[0].key.as_str(), hosts[0].connections), ("www.google.com", 3));
+        assert_eq!(
+            (hosts[0].key.as_str(), hosts[0].connections),
+            ("www.google.com", 3)
+        );
         assert_eq!(hosts[0].processes, vec!["Google Chrome Helper".to_owned()]);
-        assert!(hosts.iter().any(|h| h.key == "1.1.1.1"), "no name: the IP is the host");
+        assert!(
+            hosts.iter().any(|h| h.key == "1.1.1.1"),
+            "no name: the IP is the host"
+        );
     }
 
     #[test]
@@ -790,18 +1044,34 @@ mod tests {
         (0..n)
             .map(|i| {
                 let remote = format!("142.250.{}.{}:443", i / 250, i % 250);
-                row(Proto::Tcp, &format!("10.0.0.2:{}", 20_000 + i), Some(&remote), Some("established"), proc_(9, "busy", None))
+                row(
+                    Proto::Tcp,
+                    &format!("10.0.0.2:{}", 20_000 + i),
+                    Some(&remote),
+                    Some("established"),
+                    proc_(9, "busy", None),
+                )
             })
             .collect()
     }
 
     #[test]
     fn answer_has_rows_page_card_sources_and_blind_spots() {
-        let report = SourceReport { sources: vec!["socket_table".into()], blind_spots: vec!["other users".into()] };
+        let report = SourceReport {
+            sources: vec!["socket_table".into()],
+            blind_spots: vec!["other users".into()],
+        };
         let out = answer(many(450), report.clone(), &args(json!({})), &FakeEnrich);
         let v = out.structured.unwrap();
         assert_eq!(v["available"], true);
-        assert_eq!((v["total"].as_u64(), v["offset"].as_u64(), v["next_offset"].as_u64()), (Some(450), Some(0), Some(200)));
+        assert_eq!(
+            (
+                v["total"].as_u64(),
+                v["offset"].as_u64(),
+                v["next_offset"].as_u64()
+            ),
+            (Some(450), Some(0), Some(200))
+        );
         assert_eq!(v["rows"].as_array().unwrap().len(), 200);
         assert_eq!(v["rows"][0]["process"], "busy");
         assert_eq!(v["rows"][0]["remote_host"], "www.google.com");
@@ -810,22 +1080,48 @@ mod tests {
         let card = &v["card"];
         surface::parse(&card.to_string()).unwrap_or_else(|e| panic!("{e:?}\n{card:#}"));
         let s = card.to_string();
-        assert!(s.contains("\"Table\"") && s.contains(cards::DBIP_ATTRIBUTION), "{s}");
-        assert!(out.content.contains("450") && out.content.contains("next_offset=200"), "{}", out.content);
+        assert!(
+            s.contains("\"Table\"") && s.contains(cards::DBIP_ATTRIBUTION),
+            "{s}"
+        );
+        assert!(
+            out.content.contains("450") && out.content.contains("next_offset=200"),
+            "{}",
+            out.content
+        );
 
-        let last = answer(many(450), report.clone(), &args(json!({"offset": 400})), &FakeEnrich).structured.unwrap();
+        let last = answer(
+            many(450),
+            report.clone(),
+            &args(json!({"offset": 400})),
+            &FakeEnrich,
+        )
+        .structured
+        .unwrap();
         assert_eq!(last["rows"].as_array().unwrap().len(), 50);
         assert_eq!(last["next_offset"], Value::Null);
 
-        let grouped = answer(fixture(), report, &args(json!({"group_by": "process"})), &NullEnrich);
+        let grouped = answer(
+            fixture(),
+            report,
+            &args(json!({"group_by": "process"})),
+            &NullEnrich,
+        );
         let g = grouped.structured.unwrap();
         assert_eq!(g["group_by"], "process");
         assert_eq!(g["groups"][0]["key"], "Google Chrome Helper");
         assert_eq!(g["groups"][0]["connections"], 3);
         assert!(g.get("rows").is_none());
         surface::parse(&g["card"].to_string()).unwrap();
-        assert!(!g["card"].to_string().contains(cards::DBIP_ATTRIBUTION), "no geo shown, no attribution");
-        assert!(grouped.content.contains("Google Chrome Helper"), "{}", grouped.content);
+        assert!(
+            !g["card"].to_string().contains(cards::DBIP_ATTRIBUTION),
+            "no geo shown, no attribution"
+        );
+        assert!(
+            grouped.content.contains("Google Chrome Helper"),
+            "{}",
+            grouped.content
+        );
     }
 
     #[tokio::test]
@@ -835,8 +1131,9 @@ mod tests {
         let _c = std::net::TcpStream::connect(addr).unwrap();
         let _s = l.accept().unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let tool: Arc<dyn ErasedTool> =
-            Arc::new(NetConnectionsTool { ctx: Arc::new(NetmonCtx::offline(dir.path().to_path_buf())) });
+        let tool: Arc<dyn ErasedTool> = Arc::new(NetConnectionsTool {
+            ctx: Arc::new(NetmonCtx::offline(dir.path().to_path_buf())),
+        });
         let cx = ::tools::ToolCx {
             session: runtime::SessionId::new(),
             call_id: "c".into(),
@@ -846,12 +1143,19 @@ mod tests {
             promote_after: None,
         };
         let me = std::process::id().to_string();
-        let out = tool.call(json!({"process": me, "remote_only": false}), cx).await.unwrap();
+        let out = tool
+            .call(json!({"process": me, "remote_only": false}), cx)
+            .await
+            .unwrap();
         let v = out.structured.unwrap();
         assert_eq!(v["available"], true, "{v}");
         let rows = v["rows"].as_array().unwrap();
         let want = addr.to_string();
-        assert!(rows.iter().any(|r| r["remote"] == want.as_str() && r["state"] == "established"), "{v:#}");
+        assert!(
+            rows.iter()
+                .any(|r| r["remote"] == want.as_str() && r["state"] == "established"),
+            "{v:#}"
+        );
         assert!(!v["sources"].as_array().unwrap().is_empty());
         assert!(!v["blind_spots"].as_array().unwrap().is_empty());
     }

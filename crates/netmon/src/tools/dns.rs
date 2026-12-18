@@ -14,8 +14,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::NetmonCtx;
-use crate::cards::{self, Tone};
 use crate::actor::DnsFilter;
+use crate::cards::{self, Tone};
 use crate::dns::{self, Analyzer, MemoryHistory};
 use crate::types::{DnsEvent, Finding, Severity, SocketRow, SourceReport};
 
@@ -136,7 +136,9 @@ fn gather(ctx: &NetmonCtx, a: &NetDnsArgs, window: Duration) -> anyhow::Result<T
         for s in &mut sources {
             match s.history(window) {
                 Ok(ev) => events.extend(ev),
-                Err(e) => report.blind_spots.push(format!("{} history could not be read: {e:#}", s.name())),
+                Err(e) => report
+                    .blind_spots
+                    .push(format!("{} history could not be read: {e:#}", s.name())),
             }
         }
         events.retain(|e| e.ts >= from && e.ts < history_until);
@@ -173,7 +175,8 @@ fn gather(ctx: &NetmonCtx, a: &NetDnsArgs, window: Duration) -> anyhow::Result<T
         live.reverse(); // oldest first, after the history part
         events.extend(live);
         // The actor's version of a finding (more evidence, newer last_seen) wins.
-        let ids: std::collections::HashSet<&str> = live_findings.iter().map(|f| f.id.as_str()).collect();
+        let ids: std::collections::HashSet<&str> =
+            live_findings.iter().map(|f| f.id.as_str()).collect();
         findings.retain(|f| !ids.contains(f.id.as_str()));
         findings.extend(live_findings);
         report.sources.push("netmon_monitor".to_owned());

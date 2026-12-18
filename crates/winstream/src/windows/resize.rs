@@ -36,7 +36,8 @@ static DPI_INIT: Once = Once::new();
 pub fn ensure_per_monitor_dpi_v2() {
     DPI_INIT.call_once(|| {
         // SAFETY: Setting process-wide DPI awareness context is thread-safe and idempotent.
-        let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let _ =
+            unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     });
 }
 
@@ -291,7 +292,10 @@ pub fn get_window_normal_physical_rect(hwnd: HWND) -> Result<RectI32, HostError>
 
 /// Capture the physical screen-pixel rectangle to persist in [`SavedWindowFrame`] before
 /// un-minimizing or moving `hwnd` onto a virtual display (hosts #15).
-pub fn get_window_save_physical_rect(hwnd: HWND, was_minimized: bool) -> Result<RectI32, HostError> {
+pub fn get_window_save_physical_rect(
+    hwnd: HWND,
+    was_minimized: bool,
+) -> Result<RectI32, HostError> {
     if was_minimized {
         get_window_normal_physical_rect(hwnd)
     } else {

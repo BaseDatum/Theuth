@@ -415,7 +415,10 @@ pub fn source(
         })
         .collect();
     let cards: Vec<String> = (1..=routines.len()).map(|i| format!("c{i}")).collect();
-    let mut out = format!("root = Card([intro, drafts], \"clear\")\ndrafts = Stack([{}])\n", cards.join(", "));
+    let mut out = format!(
+        "root = Card([intro, drafts], \"clear\")\ndrafts = Stack([{}])\n",
+        cards.join(", ")
+    );
     let n = routines.len();
     let s = if n == 1 { "" } else { "s" };
     let intro = format!(
@@ -562,7 +565,9 @@ mod tests {
         let drafts = vec![watcher("argo"), draft("brief")];
         let (src, ids) = source(&drafts, &existing, "ab12");
         assert_eq!(ids, ["r1-ab12", "r2-ab12"]);
-        assert!(src.starts_with("root = Card([intro, drafts], \"clear\")\ndrafts = Stack([c1, c2])\n"));
+        assert!(
+            src.starts_with("root = Card([intro, drafts], \"clear\")\ndrafts = Stack([c1, c2])\n")
+        );
         for (id, c) in ids.iter().zip(["c1", "c2"]) {
             assert!(src.contains(&format!("{c}_paused = Button(\"Create paused\", @ToAssistant(\"routine draft {id}: create paused\"))")), "{src}");
             assert!(src.contains(&format!("{c}_start = Button(\"Create and start\", @ToAssistant(\"routine draft {id}: create and start\"), \"secondary\")")), "{src}");

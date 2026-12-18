@@ -5,7 +5,8 @@
 
 use formats::FmtError;
 use ifc_lite_processing::data_model::{
-    DataModel, EntityMetadata, Property, PropertySet, Quantity, QuantitySet, Relationship, SpatialHierarchyData, SpatialNode,
+    DataModel, EntityMetadata, Property, PropertySet, Quantity, QuantitySet, Relationship,
+    SpatialHierarchyData, SpatialNode,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -29,7 +30,12 @@ impl Val {
             Val::Num(n) => Some(fmt_num(*n)),
             Val::Bool(b) => Some(b.to_string()),
             Val::Typed(_, v) => v.text(),
-            Val::List(l) => Some(l.iter().filter_map(Val::text).collect::<Vec<_>>().join("; ")),
+            Val::List(l) => Some(
+                l.iter()
+                    .filter_map(Val::text)
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            ),
             _ => None,
         }
     }
@@ -51,7 +57,11 @@ impl Val {
 }
 
 fn fmt_num(n: f64) -> String {
-    if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", n as i64) } else { n.to_string() }
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        format!("{}", n as i64)
+    } else {
+        n.to_string()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -100,7 +110,11 @@ impl Graph {
     /// Relationships written inline under an inverse attribute (`isDefinedBy`,
     /// `containsElements`) often omit the side that is the enclosing entity.
     fn fill_inline_rel(&mut self, rel: usize, parent: usize) {
-        if !self.nodes[rel].ty.to_ascii_lowercase().starts_with(REL_PREFIX) {
+        if !self.nodes[rel]
+            .ty
+            .to_ascii_lowercase()
+            .starts_with(REL_PREFIX)
+        {
             return;
         }
         let attrs = &mut self.nodes[rel].attrs;
@@ -125,7 +139,9 @@ impl Graph {
             }
             (Some(_), None) => {
                 let key = related_key(&self.nodes[rel].ty);
-                self.nodes[rel].attrs.insert(key, Val::List(vec![Val::Ref(parent)]));
+                self.nodes[rel]
+                    .attrs
+                    .insert(key, Val::List(vec![Val::Ref(parent)]));
             }
         }
     }
@@ -152,11 +168,24 @@ fn related_key(ty: &str) -> String {
 // ------------------------------------------------------------- ifcJSON
 
 pub fn from_ifcjson(doc: &Value) -> Result<Graph, FmtError> {
-    let data = doc.get("data").and_then(Value::as_array).ok_or_else(|| FmtError::Parse("ifcJSON: no data array".into()))?;
+    let data = doc
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| FmtError::Parse("ifcJSON: no data array".into()))?;
     let mut g = Graph {
-        schema: doc.get("schemaIdentifier").and_then(Value::as_str).unwrap_or("IFC4").to_ascii_uppercase(),
-        originating_system: doc.get("originatingSystem").and_then(Value::as_str).map(str::to_string),
-        time_stamp: doc.get("timeStamp").and_then(Value::as_str).map(str::to_string),
+        schema: doc
+            .get("schemaIdentifier")
+            .and_then(Value::as_str)
+            .unwrap_or("IFC4")
+            .to_ascii_uppercase(),
+        originating_system: doc
+            .get("originatingSystem")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        time_stamp: doc
+            .get("timeStamp")
+            .and_then(Value::as_str)
+            .map(str::to_string),
         ..Default::default()
     };
     for obj in data {
@@ -168,9 +197,16 @@ pub fn from_ifcjson(doc: &Value) -> Result<Graph, FmtError> {
 }
 
 fn json_entity(g: &mut Graph, obj: &Value, parent: Option<usize>) -> usize {
-    let key = obj.get("globalId").or_else(|| obj.get("id")).and_then(Value::as_str);
+    let key = obj
+        .get("globalId")
+        .or_else(|| obj.get("id"))
+        .and_then(Value::as_str);
     let i = g.node_for(key);
-    g.nodes[i].ty = obj.get("type").and_then(Value::as_str).unwrap_or("").to_string();
+    g.nodes[i].ty = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     if let Some(m) = obj.as_object() {
         for (k, v) in m {
             if k == "type" {
@@ -197,12 +233,18 @@ fn json_val(g: &mut Graph, v: &Value, owner: usize) -> Val {
             if let Some(r) = o.get("ref").and_then(Value::as_str) {
                 let i = g.node_for(Some(r));
                 if g.nodes[i].ty.is_empty() {
-                    g.nodes[i].ty = o.get("type").and_then(Value::as_str).unwrap_or("").to_string();
+                    g.nodes[i].ty = o
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
                 }
                 return Val::Ref(i);
             }
             match (o.get("type").and_then(Value::as_str), o.get("value")) {
-                (Some(t), Some(val)) if o.len() == 2 => Val::Typed(t.to_string(), Box::new(json_val(g, val, owner))),
+                (Some(t), Some(val)) if o.len() == 2 => {
+                    Val::Typed(t.to_string(), Box::new(json_val(g, val, owner)))
+                }
                 (Some(_), _) => Val::Ref(json_entity(g, v, Some(owner))),
                 _ => Val::Str(v.to_string()),
             }
@@ -214,17 +256,41 @@ fn json_val(g: &mut Graph, v: &Value, owner: usize) -> Val {
 
 pub fn from_ifcxml(text: &str) -> Result<Graph, FmtError> {
     let text = text.trim_start_matches('\u{feff}');
-    let doc = roxmltree::Document::parse(text).map_err(|e| FmtError::Parse(format!("ifcXML: {e}")))?;
+    let doc =
+        roxmltree::Document::parse(text).map_err(|e| FmtError::Parse(format!("ifcXML: {e}")))?;
     let root = doc.root_element();
     if !root.tag_name().name().eq_ignore_ascii_case("ifcXML") {
-        return Err(FmtError::Parse(format!("ifcXML: root element is <{}>, expected <ifcXML>", root.tag_name().name())));
+        return Err(FmtError::Parse(format!(
+            "ifcXML: root element is <{}>, expected <ifcXML>",
+            root.tag_name().name()
+        )));
     }
-    let ns = root.tag_name().namespace().unwrap_or("").to_ascii_uppercase();
-    let schema = if ns.contains("IFC4X3") { "IFC4X3" } else if ns.contains("IFC2X3") { "IFC2X3" } else { "IFC4" };
-    let mut g = Graph { schema: schema.into(), ..Default::default() };
-    if let Some(h) = root.children().find(|c| c.is_element() && c.tag_name().name().eq_ignore_ascii_case("header")) {
+    let ns = root
+        .tag_name()
+        .namespace()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    let schema = if ns.contains("IFC4X3") {
+        "IFC4X3"
+    } else if ns.contains("IFC2X3") {
+        "IFC2X3"
+    } else {
+        "IFC4"
+    };
+    let mut g = Graph {
+        schema: schema.into(),
+        ..Default::default()
+    };
+    if let Some(h) = root
+        .children()
+        .find(|c| c.is_element() && c.tag_name().name().eq_ignore_ascii_case("header"))
+    {
         for c in h.children().filter(|c| c.is_element()) {
-            let t = c.text().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+            let t = c
+                .text()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string);
             match c.tag_name().name() {
                 "originating_system" => g.originating_system = t,
                 "time_stamp" => g.time_stamp = t,
@@ -232,7 +298,10 @@ pub fn from_ifcxml(text: &str) -> Result<Graph, FmtError> {
             }
         }
     }
-    for c in root.children().filter(|c| c.is_element() && is_entity_tag(*c)) {
+    for c in root
+        .children()
+        .filter(|c| c.is_element() && is_entity_tag(*c))
+    {
         xml_entity(&mut g, c, None);
     }
     Ok(g)
@@ -242,7 +311,9 @@ const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
 fn is_entity_tag(n: roxmltree::Node) -> bool {
     let t = n.tag_name().name();
-    (t.starts_with("Ifc") && !t.ends_with("-wrapper")) || n.attribute((XSI, "type")).is_some_and(|t| !t.ends_with("-wrapper"))
+    (t.starts_with("Ifc") && !t.ends_with("-wrapper"))
+        || n.attribute((XSI, "type"))
+            .is_some_and(|t| !t.ends_with("-wrapper"))
 }
 
 /// An element that is an entity (its tag or xsi:type names the class).
@@ -250,17 +321,26 @@ fn xml_entity(g: &mut Graph, n: roxmltree::Node, parent: Option<usize>) -> usize
     if let Some(r) = n.attribute("href").or_else(|| n.attribute("ref")) {
         let i = g.node_for(Some(r));
         if g.nodes[i].ty.is_empty() {
-            g.nodes[i].ty = n.attribute((XSI, "type")).unwrap_or(n.tag_name().name()).to_string();
+            g.nodes[i].ty = n
+                .attribute((XSI, "type"))
+                .unwrap_or(n.tag_name().name())
+                .to_string();
         }
         return i;
     }
     let i = g.node_for(n.attribute("id"));
-    g.nodes[i].ty = n.attribute((XSI, "type")).unwrap_or(n.tag_name().name()).to_string();
+    g.nodes[i].ty = n
+        .attribute((XSI, "type"))
+        .unwrap_or(n.tag_name().name())
+        .to_string();
     for a in n.attributes() {
         if a.namespace().is_some() || a.name() == "id" {
             continue;
         }
-        g.nodes[i].attrs.insert(a.name().to_ascii_lowercase(), Val::Str(a.value().to_string()));
+        g.nodes[i].attrs.insert(
+            a.name().to_ascii_lowercase(),
+            Val::Str(a.value().to_string()),
+        );
     }
     for c in n.children().filter(|c| c.is_element()) {
         let key = c.tag_name().name().to_ascii_lowercase();
@@ -275,23 +355,38 @@ fn xml_entity(g: &mut Graph, n: roxmltree::Node, parent: Option<usize>) -> usize
 
 /// An attribute element: a single entity (xsi:type / href), a wrapper value or a list.
 fn xml_attr_value(g: &mut Graph, c: roxmltree::Node, owner: usize) -> Val {
-    if c.attribute((XSI, "type")).is_some_and(|t| t.ends_with("-wrapper")) {
-        let t = c.attribute((XSI, "type")).unwrap().trim_end_matches("-wrapper").to_string();
+    if c.attribute((XSI, "type"))
+        .is_some_and(|t| t.ends_with("-wrapper"))
+    {
+        let t = c
+            .attribute((XSI, "type"))
+            .unwrap()
+            .trim_end_matches("-wrapper")
+            .to_string();
         return Val::Typed(t, Box::new(Val::Str(c.text().unwrap_or("").to_string())));
     }
-    if c.attribute((XSI, "type")).is_some() || c.attribute("href").is_some() || c.attribute("id").is_some() {
+    if c.attribute((XSI, "type")).is_some()
+        || c.attribute("href").is_some()
+        || c.attribute("id").is_some()
+    {
         return Val::Ref(xml_entity(g, c, Some(owner)));
     }
     let kids: Vec<roxmltree::Node> = c.children().filter(|k| k.is_element()).collect();
     if kids.is_empty() {
-        return c.text().map(|t| Val::Str(t.to_string())).unwrap_or(Val::Null);
+        return c
+            .text()
+            .map(|t| Val::Str(t.to_string()))
+            .unwrap_or(Val::Null);
     }
     let items: Vec<Val> = kids
         .into_iter()
         .map(|k| {
             let t = k.tag_name().name();
             if let Some(ty) = t.strip_suffix("-wrapper") {
-                Val::Typed(ty.to_string(), Box::new(Val::Str(k.text().unwrap_or("").to_string())))
+                Val::Typed(
+                    ty.to_string(),
+                    Box::new(Val::Str(k.text().unwrap_or("").to_string())),
+                )
             } else {
                 Val::Ref(xml_entity(g, k, Some(owner)))
             }
@@ -345,7 +440,13 @@ pub fn to_data_model(g: &Graph, lookup_schema: &str) -> DataModel {
                 qset_id: id(i),
                 qset_name: n.text("name").unwrap_or_default(),
                 method_of_measurement: n.text("methodofmeasurement"),
-                quantities: n.get("quantities").map(Val::refs).unwrap_or_default().into_iter().filter_map(|r| quantity(&g.nodes[r])).collect(),
+                quantities: n
+                    .get("quantities")
+                    .map(Val::refs)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|r| quantity(&g.nodes[r]))
+                    .collect(),
             }),
             _ => {}
         }
@@ -357,11 +458,28 @@ pub fn to_data_model(g: &Graph, lookup_schema: &str) -> DataModel {
         if !lt.starts_with(REL_PREFIX) {
             continue;
         }
-        let Some(relating) = n.attrs.iter().find(|(k, _)| k.starts_with("relating")).and_then(|(_, v)| v.refs().first().copied()) else { continue };
-        let related: Vec<usize> = n.attrs.iter().filter(|(k, _)| k.starts_with("related")).flat_map(|(_, v)| v.refs()).collect();
+        let Some(relating) = n
+            .attrs
+            .iter()
+            .find(|(k, _)| k.starts_with("relating"))
+            .and_then(|(_, v)| v.refs().first().copied())
+        else {
+            continue;
+        };
+        let related: Vec<usize> = n
+            .attrs
+            .iter()
+            .filter(|(k, _)| k.starts_with("related"))
+            .flat_map(|(_, v)| v.refs())
+            .collect();
         for r in related {
             if seen.insert((i, r)) {
-                relationships.push(Relationship { rel_type: upper(&n.ty), rel_id: id(i), relating_id: id(relating), related_id: id(r) });
+                relationships.push(Relationship {
+                    rel_type: upper(&n.ty),
+                    rel_id: id(i),
+                    relating_id: id(relating),
+                    related_id: id(r),
+                });
             }
         }
     }
@@ -383,7 +501,11 @@ fn property(n: &Node) -> Option<Property> {
     let name = n.text("name")?;
     let (value, data_type, values) = match n.ty.to_ascii_lowercase().as_str() {
         "ifcpropertysinglevalue" => match n.get("nominalvalue") {
-            Some(Val::Typed(t, v)) => (v.text().unwrap_or_default(), Some(t.to_ascii_uppercase()), None),
+            Some(Val::Typed(t, v)) => (
+                v.text().unwrap_or_default(),
+                Some(t.to_ascii_uppercase()),
+                None,
+            ),
             Some(v) => (v.text().unwrap_or_default(), None, None),
             None => (String::new(), None, None),
         },
@@ -402,7 +524,14 @@ fn property(n: &Node) -> Option<Property> {
         Some(t) if t.contains("MEASURE") || t == "IFCREAL" || t == "IFCINTEGER" => "number",
         _ => "string",
     };
-    Some(Property { property_name: name, property_value: value, property_type: property_type.into(), data_type, data_type_mixed: false, values })
+    Some(Property {
+        property_name: name,
+        property_value: value,
+        property_type: property_type.into(),
+        data_type,
+        data_type_mixed: false,
+        values,
+    })
 }
 
 fn quantity(n: &Node) -> Option<Quantity> {
@@ -410,7 +539,11 @@ fn quantity(n: &Node) -> Option<Quantity> {
     let lt = n.ty.to_ascii_lowercase();
     let kind = lt.strip_prefix("ifcquantity")?;
     let value = n.get(&format!("{kind}value"))?.num()?;
-    Some(Quantity { quantity_name: name, quantity_value: value, quantity_type: kind.into() })
+    Some(Quantity {
+        quantity_name: name,
+        quantity_value: value,
+        quantity_type: kind.into(),
+    })
 }
 
 fn spatial(g: &Graph, rels: &[Relationship], schema: &str) -> SpatialHierarchyData {
@@ -426,15 +559,28 @@ fn spatial(g: &Graph, rels: &[Relationship], schema: &str) -> SpatialHierarchyDa
     let mut contained: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     for r in rels {
         match r.rel_type.as_str() {
-            "IFCRELAGGREGATES" if is_spatial(ty_of(r.relating_id)) && is_spatial(ty_of(r.related_id)) => {
+            "IFCRELAGGREGATES"
+                if is_spatial(ty_of(r.relating_id)) && is_spatial(ty_of(r.related_id)) =>
+            {
                 parent.insert(r.related_id, r.relating_id);
-                children.entry(r.relating_id).or_default().push(r.related_id);
+                children
+                    .entry(r.relating_id)
+                    .or_default()
+                    .push(r.related_id);
             }
-            "IFCRELCONTAINEDINSPATIALSTRUCTURE" => contained.entry(r.relating_id).or_default().push(r.related_id),
+            "IFCRELCONTAINEDINSPATIALSTRUCTURE" => contained
+                .entry(r.relating_id)
+                .or_default()
+                .push(r.related_id),
             _ => {}
         }
     }
-    let project_id = g.nodes.iter().position(|n| n.ty.eq_ignore_ascii_case("IfcProject")).map(|i| (i + 1) as u32).unwrap_or(0);
+    let project_id = g
+        .nodes
+        .iter()
+        .position(|n| n.ty.eq_ignore_ascii_case("IfcProject"))
+        .map(|i| (i + 1) as u32)
+        .unwrap_or(0);
     let mut nodes = Vec::new();
     let mut element_to_storey = Vec::new();
     let mut element_to_building = Vec::new();
@@ -448,7 +594,11 @@ fn spatial(g: &Graph, rels: &[Relationship], schema: &str) -> SpatialHierarchyDa
         }
         let n = &g.nodes[(id - 1) as usize];
         let name = n.text("name");
-        let path = if path.is_empty() { name.clone().unwrap_or_default() } else { format!("{path}/{}", name.clone().unwrap_or_default()) };
+        let path = if path.is_empty() {
+            name.clone().unwrap_or_default()
+        } else {
+            format!("{path}/{}", name.clone().unwrap_or_default())
+        };
         let kids = children.get(&id).cloned().unwrap_or_default();
         let els = contained.get(&id).cloned().unwrap_or_default();
         let ty = n.ty.to_ascii_uppercase();
@@ -476,5 +626,12 @@ fn spatial(g: &Graph, rels: &[Relationship], schema: &str) -> SpatialHierarchyDa
             element_ids: els,
         });
     }
-    SpatialHierarchyData { nodes, project_id, element_to_storey, element_to_building, element_to_site, element_to_space }
+    SpatialHierarchyData {
+        nodes,
+        project_id,
+        element_to_storey,
+        element_to_building,
+        element_to_site,
+        element_to_space,
+    }
 }

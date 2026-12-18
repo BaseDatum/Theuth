@@ -67,6 +67,9 @@ impl Tool for NetWatchTool {
     }
 
     async fn call(&self, a: NetWatchArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
-        super::run(Self::NAME, a.engine.as_deref(), async || Ok(super::not_implemented(Self::NAME))).await
+        super::run(Self::NAME, a.engine.as_deref(), async || {
+            Ok(super::not_implemented(Self::NAME))
+        })
+        .await
     }
 }

@@ -69,10 +69,7 @@ fn mac_for(
 pub async fn load_or_create_key(vault: &secrets::Vault) -> anyhow::Result<Zeroizing<[u8; 32]>> {
     if let Some(bytes) = vault.local_secret(GRANTS_KEY_NAME).await? {
         let arr: [u8; 32] = bytes.as_slice().try_into().map_err(|_| {
-            anyhow::anyhow!(
-                "{GRANTS_KEY_NAME}: expected 32 bytes, got {}",
-                bytes.len()
-            )
+            anyhow::anyhow!("{GRANTS_KEY_NAME}: expected 32 bytes, got {}", bytes.len())
         })?;
         return Ok(Zeroizing::new(arr));
     }

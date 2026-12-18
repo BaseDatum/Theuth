@@ -254,8 +254,14 @@ mod tests {
             .unwrap();
         let s1 = SessionId::new();
         let s2 = SessionId::new();
-        store.create_session(s1, "m", None, None, None).await.unwrap();
-        store.create_session(s2, "m", None, None, None).await.unwrap();
+        store
+            .create_session(s1, "m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .create_session(s2, "m", None, None, None)
+            .await
+            .unwrap();
 
         let shared_sha = "a".repeat(64);
         let unique_sha = "b".repeat(64);

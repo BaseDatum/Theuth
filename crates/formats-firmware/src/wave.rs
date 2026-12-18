@@ -1,6 +1,8 @@
 //! Digital waveforms: VCD and FST through wellen (inspect, query, GTKWave-style render, CSV/VCD export, diff).
 
-use crate::{arg_bool, arg_num, arg_str, arg_usize, file_stem, rows_result, write_svg_png, xml_esc};
+use crate::{
+    arg_bool, arg_num, arg_str, arg_usize, file_stem, rows_result, write_svg_png, xml_esc,
+};
 use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output};
 use regex::Regex;
 use serde_json::{json, Value};
@@ -98,7 +100,9 @@ fn time_unit(h: &Hierarchy) -> (u32, Option<i8>) {
 
 /// Axis label for tick `t` (file units): scaled to the SI unit that keeps the tick step under 1000.
 fn tick_label(t: u64, step: f64, unit: (u32, Option<i8>)) -> String {
-    let Some(exp) = unit.1 else { return t.to_string() };
+    let Some(exp) = unit.1 else {
+        return t.to_string();
+    };
     let step_val = step * unit.0 as f64;
     let mut k = 0i32;
     while step_val / 10f64.powi(3 * (k + 1)) >= 1.0 && exp as i32 + 3 * (k + 1) <= 0 {
@@ -116,7 +120,10 @@ fn tick_label(t: u64, step: f64, unit: (u32, Option<i8>)) -> String {
         _ => "",
     };
     let num = format!("{v:.3}");
-    format!("{}{suffix}", num.trim_end_matches('0').trim_end_matches('.'))
+    format!(
+        "{}{suffix}",
+        num.trim_end_matches('0').trim_end_matches('.')
+    )
 }
 
 fn var_kind(h: &Hierarchy, v: VarRef) -> String {
@@ -145,7 +152,11 @@ fn to_hex(bits: &str) -> String {
         return bits.to_string();
     }
     let pad = (4 - bits.len() % 4) % 4;
-    let lead = if bits.starts_with(['x', 'X', 'z', 'Z']) { bits.as_bytes()[0] as char } else { '0' };
+    let lead = if bits.starts_with(['x', 'X', 'z', 'Z']) {
+        bits.as_bytes()[0] as char
+    } else {
+        '0'
+    };
     let full: String = std::iter::repeat_n(lead, pad).chain(bits.chars()).collect();
     full.as_bytes()
         .chunks(4)
@@ -189,7 +200,11 @@ fn glob_re(p: &str) -> Regex {
     Regex::new(&r).unwrap()
 }
 
-fn select(all: &[(String, VarRef)], args: &Value, default_cap: usize) -> Result<Vec<usize>, FmtError> {
+fn select(
+    all: &[(String, VarRef)],
+    args: &Value,
+    default_cap: usize,
+) -> Result<Vec<usize>, FmtError> {
     let globs: Vec<Regex> = match args.get("signals") {
         Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(glob_re).collect(),
         Some(Value::String(s)) => s.split(',').map(|x| glob_re(x.trim())).collect(),
@@ -213,7 +228,10 @@ fn select(all: &[(String, VarRef)], args: &Value, default_cap: usize) -> Result<
         }
         if idx.is_empty() {
             let names: Vec<&str> = all.iter().map(|(p, _)| p.as_str()).take(40).collect();
-            return Err(FmtError::Args(format!("no signal matched `signals`; available: {}", names.join(", "))));
+            return Err(FmtError::Args(format!(
+                "no signal matched `signals`; available: {}",
+                names.join(", ")
+            )));
         }
     } else {
         idx = (0..all.len()).collect();
@@ -229,13 +247,18 @@ fn select(all: &[(String, VarRef)], args: &Value, default_cap: usize) -> Result<
 fn open(path: &Path) -> Result<wellen::simple::Waveform, FmtError> {
     let len = std::fs::metadata(path)?.len();
     if len > 4 << 30 {
-        return Err(FmtError::TooLarge(format!("{len} byte waveform; limit is 4 GiB")));
+        return Err(FmtError::TooLarge(format!(
+            "{len} byte waveform; limit is 4 GiB"
+        )));
     }
     wellen::simple::read(path).map_err(|e| FmtError::Parse(format!("{e}")))
 }
 
 /// Load the variables at `which` (indices into `collect_vars`).
-fn load(path: &Path, which: impl FnOnce(&[(String, VarRef)]) -> Result<Vec<usize>, FmtError>) -> Result<Wave, FmtError> {
+fn load(
+    path: &Path,
+    which: impl FnOnce(&[(String, VarRef)]) -> Result<Vec<usize>, FmtError>,
+) -> Result<Wave, FmtError> {
     let mut w = open(path)?;
     let all = collect_vars(w.hierarchy());
     let idx = which(&all)?;
@@ -248,7 +271,10 @@ fn load(path: &Path, which: impl FnOnce(&[(String, VarRef)]) -> Result<Vec<usize
     let mut cache: HashMap<SignalRef, Vec<(u64, String)>> = HashMap::new();
     for r in &refs {
         if let Some(s) = w.get_signal(*r) {
-            let ch = s.iter_changes().map(|(ti, v)| (times[ti as usize], value_str(v))).collect();
+            let ch = s
+                .iter_changes()
+                .map(|(ti, v)| (times[ti as usize], value_str(v)))
+                .collect();
             cache.insert(*r, ch);
         }
     }
@@ -271,11 +297,19 @@ fn load(path: &Path, which: impl FnOnce(&[(String, VarRef)]) -> Result<Vec<usize
         let (h, t) = (w.hierarchy().clone(), times);
         (h, t)
     };
-    Ok(Wave { hier, times, sigs, all })
+    Ok(Wave {
+        hier,
+        times,
+        sigs,
+        all,
+    })
 }
 
 fn span(w: &Wave) -> (u64, u64) {
-    (w.times.first().copied().unwrap_or(0), w.times.last().copied().unwrap_or(0))
+    (
+        w.times.first().copied().unwrap_or(0),
+        w.times.last().copied().unwrap_or(0),
+    )
 }
 
 fn scope_tree(h: &Hierarchy, s: ScopeRef, depth: usize, max_depth: usize, out: &mut Vec<Value>) {
@@ -306,7 +340,8 @@ fn inspect(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         .map(|s| json!({"path": s.path, "width": s.width, "type": s.kind, "transitions": s.changes.len().saturating_sub(1),
                          "initial": s.changes.first().map(|c| display(s, &c.1)), "final": s.changes.last().map(|c| display(s, &c.1))}))
         .collect();
-    let truncated = signals.len() > ctx.max_rows || w.all.len() > w.sigs.len() || scopes.len() > ctx.max_rows;
+    let truncated =
+        signals.len() > ctx.max_rows || w.all.len() > w.sigs.len() || scopes.len() > ctx.max_rows;
     signals.truncate(ctx.max_rows);
     scopes.truncate(ctx.max_rows);
     let mut busiest: Vec<&Sig> = w.sigs.iter().collect();
@@ -323,25 +358,49 @@ fn inspect(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         "signals": signals,
         "busiest": busiest.iter().take(10).map(|s| json!({"path": s.path, "transitions": s.changes.len().saturating_sub(1)})).collect::<Vec<_>>(),
     });
-    Ok(OpResult { summary, outputs: vec![], truncated })
+    Ok(OpResult {
+        summary,
+        outputs: vec![],
+        truncated,
+    })
 }
 
 fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let w = load(path, |all| select(all, args, 200))?;
-    let kind = arg_str(args, "kind").unwrap_or(if args.get("time").is_some() { "values_at" } else { "transitions" });
+    let kind = arg_str(args, "kind").unwrap_or(if args.get("time").is_some() {
+        "values_at"
+    } else {
+        "transitions"
+    });
     match kind {
         "values_at" | "value" => {
-            let t = arg_num(args, "time")?.ok_or_else(|| FmtError::Args("`time` is required for values_at".into()))?;
+            let t = arg_num(args, "time")?
+                .ok_or_else(|| FmtError::Args("`time` is required for values_at".into()))?;
             let rows = w
                 .sigs
                 .iter()
                 .map(|s| {
                     let v = s.value_at(t).unwrap_or("");
-                    vec![s.path.clone(), s.width.map(|x| x.to_string()).unwrap_or_default(), v.to_string(), display(s, v)]
+                    vec![
+                        s.path.clone(),
+                        s.width.map(|x| x.to_string()).unwrap_or_default(),
+                        v.to_string(),
+                        display(s, v),
+                    ]
                 })
                 .collect();
-            let (rows, outputs, truncated) = rows_result(ctx, "values-at", &["signal", "width", "value", "display"], rows, false)?;
-            Ok(OpResult { summary: json!({"query": "values_at", "time": t, "timescale": timescale_str(&w.hier), "rows": rows}), outputs, truncated })
+            let (rows, outputs, truncated) = rows_result(
+                ctx,
+                "values-at",
+                &["signal", "width", "value", "display"],
+                rows,
+                false,
+            )?;
+            Ok(OpResult {
+                summary: json!({"query": "values_at", "time": t, "timescale": timescale_str(&w.hier), "rows": rows}),
+                outputs,
+                truncated,
+            })
         }
         "transitions" => {
             let (t0, t1) = span(&w);
@@ -359,9 +418,22 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
             let n = ev.len();
             let rows = ev
                 .into_iter()
-                .map(|(t, i, v)| vec![t.to_string(), w.sigs[i].path.clone(), v.to_string(), display(&w.sigs[i], v)])
+                .map(|(t, i, v)| {
+                    vec![
+                        t.to_string(),
+                        w.sigs[i].path.clone(),
+                        v.to_string(),
+                        display(&w.sigs[i], v),
+                    ]
+                })
                 .collect();
-            let (rows, outputs, truncated) = rows_result(ctx, "transitions", &["time", "signal", "value", "display"], rows, false)?;
+            let (rows, outputs, truncated) = rows_result(
+                ctx,
+                "transitions",
+                &["time", "signal", "value", "display"],
+                rows,
+                false,
+            )?;
             Ok(OpResult {
                 summary: json!({"query": "transitions", "from": from, "to": to, "timescale": timescale_str(&w.hier),
                                 "signals": w.sigs.len(), "transitions": n, "rows": rows}),
@@ -369,7 +441,9 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
                 truncated,
             })
         }
-        k => Err(FmtError::Args(format!("unknown query kind `{k}`; use values_at or transitions"))),
+        k => Err(FmtError::Args(format!(
+            "unknown query kind `{k}`; use values_at or transitions"
+        ))),
     }
 }
 
@@ -432,19 +506,40 @@ fn wave_svg(
         s,
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{W}\" height=\"{height}\" viewBox=\"0 0 {W} {height}\" font-family=\"Helvetica Neue, Helvetica, Arial, sans-serif\">"
     );
-    let _ = writeln!(s, "<rect width=\"{W}\" height=\"{height}\" fill=\"#ffffff\"/>");
-    let _ = writeln!(s, "<text x=\"16\" y=\"32\" font-size=\"20\" font-weight=\"700\" fill=\"#1d1d1f\">{}</text>", xml_esc(title));
-    let _ = writeln!(s, "<text x=\"16\" y=\"54\" font-size=\"13\" fill=\"#555\">{}</text>", xml_esc(subtitle));
+    let _ = writeln!(
+        s,
+        "<rect width=\"{W}\" height=\"{height}\" fill=\"#ffffff\"/>"
+    );
+    let _ = writeln!(
+        s,
+        "<text x=\"16\" y=\"32\" font-size=\"20\" font-weight=\"700\" fill=\"#1d1d1f\">{}</text>",
+        xml_esc(title)
+    );
+    let _ = writeln!(
+        s,
+        "<text x=\"16\" y=\"54\" font-size=\"13\" fill=\"#555\">{}</text>",
+        xml_esc(subtitle)
+    );
     // Time axis.
     let span = (view.to - view.from).max(1) as f64;
     let step = nice_step(span, 8).max(1.0);
     let mut t = (view.from as f64 / step).ceil() * step;
     let bottom = TOP + sigs.len() as f32 * ROW_H;
-    let _ = writeln!(s, "<line x1=\"{X0}\" y1=\"{}\" x2=\"{X1}\" y2=\"{}\" stroke=\"#999\"/>", TOP - 12.0, TOP - 12.0);
+    let _ = writeln!(
+        s,
+        "<line x1=\"{X0}\" y1=\"{}\" x2=\"{X1}\" y2=\"{}\" stroke=\"#999\"/>",
+        TOP - 12.0,
+        TOP - 12.0
+    );
     while t <= view.to as f64 + 0.5 {
         let x = view.x(t as u64);
         let _ = writeln!(s, "<line x1=\"{x:.1}\" y1=\"{:.1}\" x2=\"{x:.1}\" y2=\"{bottom:.1}\" stroke=\"#ececec\"/>", TOP - 12.0);
-        let _ = writeln!(s, "<line x1=\"{x:.1}\" y1=\"{:.1}\" x2=\"{x:.1}\" y2=\"{:.1}\" stroke=\"#999\"/>", TOP - 16.0, TOP - 12.0);
+        let _ = writeln!(
+            s,
+            "<line x1=\"{x:.1}\" y1=\"{:.1}\" x2=\"{x:.1}\" y2=\"{:.1}\" stroke=\"#999\"/>",
+            TOP - 16.0,
+            TOP - 12.0
+        );
         let label = tick_label(t as u64, step, unit);
         let _ = writeln!(s, "<text x=\"{x:.1}\" y=\"{:.1}\" font-size=\"11\" fill=\"#555\" text-anchor=\"middle\">{label}</text>", TOP - 20.0);
         t += step;
@@ -454,11 +549,18 @@ fn wave_svg(
         let y = TOP + i as f32 * ROW_H;
         let (hi, lo, mid) = (y + 6.0, y + ROW_H - 8.0, y + ROW_H / 2.0 - 1.0);
         if i % 2 == 1 {
-            let _ = writeln!(s, "<rect x=\"0\" y=\"{y:.1}\" width=\"{W}\" height=\"{ROW_H}\" fill=\"#f7f8fa\"/>");
+            let _ = writeln!(
+                s,
+                "<rect x=\"0\" y=\"{y:.1}\" width=\"{W}\" height=\"{ROW_H}\" fill=\"#f7f8fa\"/>"
+            );
         }
         let tint = tints.get(i).and_then(Option::as_ref);
         if let Some(t) = tint {
-            let _ = writeln!(s, "<rect x=\"0\" y=\"{y:.1}\" width=\"{W}\" height=\"{ROW_H}\" fill=\"{}\"/>", t.fill);
+            let _ = writeln!(
+                s,
+                "<rect x=\"0\" y=\"{y:.1}\" width=\"{W}\" height=\"{ROW_H}\" fill=\"{}\"/>",
+                t.fill
+            );
             let _ = writeln!(
                 s,
                 "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"14\" rx=\"7\" fill=\"#ffffff\" stroke=\"{}\"/><text x=\"{:.1}\" y=\"{:.1}\" font-size=\"10\" font-weight=\"700\" fill=\"{}\" text-anchor=\"middle\">{}</text>",
@@ -475,8 +577,20 @@ fn wave_svg(
         // Menlo 12px is ~7.2px per char; keep the tail of long paths inside the label column.
         let n = sig.path.chars().count();
         let budget = if tint.is_some() { 18usize } else { 26 };
-        let keep = budget.saturating_sub(sig.width.filter(|w| *w > 1).map(|w| format!("[{}:0]", w - 1).len()).unwrap_or(0));
-        let name = if n > keep { format!("…{}", sig.path.chars().skip(n - keep + 1).collect::<String>()) } else { sig.path.clone() };
+        let keep = budget.saturating_sub(
+            sig.width
+                .filter(|w| *w > 1)
+                .map(|w| format!("[{}:0]", w - 1).len())
+                .unwrap_or(0),
+        );
+        let name = if n > keep {
+            format!(
+                "…{}",
+                sig.path.chars().skip(n - keep + 1).collect::<String>()
+            )
+        } else {
+            sig.path.clone()
+        };
         let width_txt = match sig.width {
             Some(w) if w > 1 => format!("[{}:0]", w - 1),
             _ => String::new(),
@@ -503,7 +617,11 @@ fn wave_svg(
         let start_val = sig.value_at(view.from);
         let mut cur_t = view.from;
         let mut cur_v = start_val;
-        for (t, v) in sig.changes.iter().filter(|c| c.0 > view.from && c.0 <= view.to) {
+        for (t, v) in sig
+            .changes
+            .iter()
+            .filter(|c| c.0 > view.from && c.0 <= view.to)
+        {
             if let Some(cv) = cur_v {
                 segs.push((cur_t, *t, cv));
             }
@@ -514,7 +632,11 @@ fn wave_svg(
             segs.push((cur_t, view.to, cv));
         }
         if sig.kind == "event" {
-            for (t, _) in sig.changes.iter().filter(|c| c.0 >= view.from && c.0 <= view.to) {
+            for (t, _) in sig
+                .changes
+                .iter()
+                .filter(|c| c.0 >= view.from && c.0 <= view.to)
+            {
                 let x = view.x(*t);
                 let _ = writeln!(s, "<line x1=\"{x:.1}\" y1=\"{hi:.1}\" x2=\"{x:.1}\" y2=\"{lo:.1}\" stroke=\"#1b7f3b\" stroke-width=\"1.5\"/><path d=\"M{:.1},{:.1} L{x:.1},{hi:.1} L{:.1},{:.1}\" fill=\"none\" stroke=\"#1b7f3b\"/>", x - 3.0, hi + 4.0, x + 3.0, hi + 4.0);
             }
@@ -530,14 +652,22 @@ fn wave_svg(
                         if let Some(py) = prev_y {
                             let _ = write!(d, "L{xa:.1},{py:.1} ");
                         }
-                        let _ = write!(d, "{}{xa:.1},{hi:.1} L{xb:.1},{hi:.1} ", if prev_y.is_some() { "L" } else { "M" });
+                        let _ = write!(
+                            d,
+                            "{}{xa:.1},{hi:.1} L{xb:.1},{hi:.1} ",
+                            if prev_y.is_some() { "L" } else { "M" }
+                        );
                         prev_y = Some(hi);
                     }
                     "0" | "l" | "L" => {
                         if let Some(py) = prev_y {
                             let _ = write!(d, "L{xa:.1},{py:.1} ");
                         }
-                        let _ = write!(d, "{}{xa:.1},{lo:.1} L{xb:.1},{lo:.1} ", if prev_y.is_some() { "L" } else { "M" });
+                        let _ = write!(
+                            d,
+                            "{}{xa:.1},{lo:.1} L{xb:.1},{lo:.1} ",
+                            if prev_y.is_some() { "L" } else { "M" }
+                        );
                         prev_y = Some(lo);
                     }
                     "z" | "Z" => {
@@ -551,7 +681,11 @@ fn wave_svg(
                 }
             }
             if !d.is_empty() {
-                let _ = writeln!(s, "<path d=\"{}\" fill=\"none\" stroke=\"#1b7f3b\" stroke-width=\"1.6\"/>", d.trim());
+                let _ = writeln!(
+                    s,
+                    "<path d=\"{}\" fill=\"none\" stroke=\"#1b7f3b\" stroke-width=\"1.6\"/>",
+                    d.trim()
+                );
             }
         } else {
             for &(a, b, v) in &segs {
@@ -622,7 +756,10 @@ fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         return Err(FmtError::Args("no signals selected".into()));
     }
     let view = window(args, span(&w))?;
-    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("waveform");
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("waveform");
     let sub = format!(
         "{} of {} signals · time {}–{} · timescale {}",
         sigs.len(),
@@ -632,7 +769,13 @@ fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         timescale_str(&w.hier).unwrap_or_else(|| "unknown".into())
     );
     let svg = wave_svg(name, &sub, &sigs, &[], &view, time_unit(&w.hier), None);
-    let outputs = write_svg_png(ctx, &format!("{}-wave", file_stem(path)), &svg, arg_usize(args, "width", 1600)? as u32, None)?;
+    let outputs = write_svg_png(
+        ctx,
+        &format!("{}-wave", file_stem(path)),
+        &svg,
+        arg_usize(args, "width", 1600)? as u32,
+        None,
+    )?;
     Ok(OpResult {
         summary: json!({"signals_drawn": sigs.len(), "signal_count": w.all.len(), "from": view.from, "to": view.to}),
         outputs,
@@ -676,9 +819,17 @@ fn write_vcd(w: &Wave, out: &Path) -> Result<usize, FmtError> {
         }
         m
     };
-    let by_ref: HashMap<VarRef, &Sig> = w.all.iter().filter_map(|(p, v)| w.sigs.iter().find(|s| &s.path == p).map(|s| (*v, s))).collect();
+    let by_ref: HashMap<VarRef, &Sig> = w
+        .all
+        .iter()
+        .filter_map(|(p, v)| w.sigs.iter().find(|s| &s.path == p).map(|s| (*v, s)))
+        .collect();
     writeln!(f, "$date {} $end", h.date().trim())?;
-    writeln!(f, "$version {} (converted by theuth formats-firmware) $end", h.version().trim())?;
+    writeln!(
+        f,
+        "$version {} (converted by theuth formats-firmware) $end",
+        h.version().trim()
+    )?;
     if let Some(ts) = timescale_str(h) {
         writeln!(f, "$timescale {ts} $end")?;
     }
@@ -693,7 +844,11 @@ fn write_vcd(w: &Wave, out: &Path) -> Result<usize, FmtError> {
             "reg" => "reg",
             _ => "wire",
         };
-        format!("$var {tpe} {} {id} {} $end", sig.width.unwrap_or(1), var.name(h))
+        format!(
+            "$var {tpe} {} {id} {} $end",
+            sig.width.unwrap_or(1),
+            var.name(h)
+        )
     }
     fn scope_rec(
         h: &Hierarchy,
@@ -703,7 +858,12 @@ fn write_vcd(w: &Wave, out: &Path) -> Result<usize, FmtError> {
         ids: &HashMap<SignalRef, String>,
     ) -> std::io::Result<()> {
         let sc = &h[s];
-        writeln!(f, "$scope {} {} $end", vcd_scope_type(sc.scope_type()), sc.name(h))?;
+        writeln!(
+            f,
+            "$scope {} {} $end",
+            vcd_scope_type(sc.scope_type()),
+            sc.name(h)
+        )?;
         for v in sc.vars(h) {
             if let Some(sig) = by_ref.get(&v) {
                 writeln!(f, "{}", var_line(h, v, sig, &ids[&sig.sref]))?;
@@ -761,15 +921,36 @@ fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, F
             let mut ev: Vec<(u64, usize, &str)> = Vec::new();
             for (i, s) in w.sigs.iter().enumerate() {
                 ctx.check_deadline()?;
-                ev.extend(s.changes.iter().filter(|c| c.0 >= from && c.0 <= till).map(|(t, v)| (*t, i, v.as_str())));
+                ev.extend(
+                    s.changes
+                        .iter()
+                        .filter(|c| c.0 >= from && c.0 <= till)
+                        .map(|(t, v)| (*t, i, v.as_str())),
+                );
             }
             ev.sort_by_key(|e| (e.0, e.1));
             let rows: Vec<Vec<String>> = ev
                 .iter()
-                .map(|(t, i, v)| vec![t.to_string(), w.sigs[*i].path.clone(), v.to_string(), display(&w.sigs[*i], v)])
+                .map(|(t, i, v)| {
+                    vec![
+                        t.to_string(),
+                        w.sigs[*i].path.clone(),
+                        v.to_string(),
+                        display(&w.sigs[*i], v),
+                    ]
+                })
                 .collect();
             let out = ctx.out_path(&file_stem(path), "csv");
-            formats::table::write_csv(&["time".into(), "signal".into(), "value".into(), "display".into()], &rows, &out)?;
+            formats::table::write_csv(
+                &[
+                    "time".into(),
+                    "signal".into(),
+                    "value".into(),
+                    "display".into(),
+                ],
+                &rows,
+                &out,
+            )?;
             Ok(OpResult {
                 summary: json!({"written": out.display().to_string(), "rows": rows.len(), "signals": w.sigs.len(), "timescale": timescale_str(&w.hier)}),
                 outputs: vec![Output::file(out)],
@@ -789,7 +970,9 @@ fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, F
                 truncated: false,
             })
         }
-        t => Err(FmtError::Unsupported(format!("convert waveform to `{t}`; targets: csv, vcd"))),
+        t => Err(FmtError::Unsupported(format!(
+            "convert waveform to `{t}`; targets: csv, vcd"
+        ))),
     }
 }
 
@@ -808,8 +991,16 @@ fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, FmtEr
     let wb = load(pb, |all| select(all, args, usize::MAX))?;
     let ma: BTreeMap<&str, &Sig> = wa.sigs.iter().map(|s| (s.path.as_str(), s)).collect();
     let mb: BTreeMap<&str, &Sig> = wb.sigs.iter().map(|s| (s.path.as_str(), s)).collect();
-    let added: Vec<&str> = mb.keys().filter(|k| !ma.contains_key(*k)).copied().collect();
-    let removed: Vec<&str> = ma.keys().filter(|k| !mb.contains_key(*k)).copied().collect();
+    let added: Vec<&str> = mb
+        .keys()
+        .filter(|k| !ma.contains_key(*k))
+        .copied()
+        .collect();
+    let removed: Vec<&str> = ma
+        .keys()
+        .filter(|k| !mb.contains_key(*k))
+        .copied()
+        .collect();
     let mut diverged: Vec<(u64, &str)> = Vec::new();
     let mut rows = Vec::new();
     let mut width_changed = Vec::new();
@@ -822,14 +1013,34 @@ fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, FmtEr
         if let Some(t) = first_divergence(a, b) {
             diverged.push((t, p));
             let (va, vb) = (a.value_at(t).unwrap_or(""), b.value_at(t).unwrap_or(""));
-            rows.push(vec![p.to_string(), t.to_string(), display(a, va), display(b, vb), a.changes.len().to_string(), b.changes.len().to_string()]);
+            rows.push(vec![
+                p.to_string(),
+                t.to_string(),
+                display(a, va),
+                display(b, vb),
+                a.changes.len().to_string(),
+                b.changes.len().to_string(),
+            ]);
         }
     }
     diverged.sort();
     rows.sort_by_key(|r| r[1].parse::<u64>().unwrap_or(0));
     let first = diverged.first().copied();
     let n_div = rows.len();
-    let (rows, mut outputs, truncated) = rows_result(ctx, "wave-diff", &["signal", "first_divergence", "before", "after", "changes_before", "changes_after"], rows, false)?;
+    let (rows, mut outputs, truncated) = rows_result(
+        ctx,
+        "wave-diff",
+        &[
+            "signal",
+            "first_divergence",
+            "before",
+            "after",
+            "changes_before",
+            "changes_after",
+        ],
+        rows,
+        false,
+    )?;
     let ts_a = timescale_str(&wa.hier);
     let ts_b = timescale_str(&wb.hier);
     let summary = json!({
@@ -846,7 +1057,11 @@ fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, FmtEr
         let max = arg_usize(args, "max_signals", 24)?;
         // Diverged signals first (earliest first), then the rest of the common ones.
         let mut pick: Vec<&str> = diverged.iter().map(|d| d.1).collect();
-        let rest: Vec<&str> = ma.keys().filter(|k| mb.contains_key(*k) && !pick.contains(k)).copied().collect();
+        let rest: Vec<&str> = ma
+            .keys()
+            .filter(|k| mb.contains_key(*k) && !pick.contains(k))
+            .copied()
+            .collect();
         pick.extend(rest);
         pick.truncate(max - (added.len() + removed.len()).min(max / 2));
         let (sa, sb) = (span(&wa), span(&wb));
@@ -854,17 +1069,42 @@ fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, FmtEr
         let view = window(args, full)?;
         // Same rows in both images: common signals, then added ones, then removed ones.
         let room = max.saturating_sub(pick.len());
-        let added_show: Vec<&str> = added.iter().copied().take(room.div_ceil(2).max(room.saturating_sub(removed.len()))).collect();
-        let removed_show: Vec<&str> = removed.iter().copied().take(room - added_show.len()).collect();
-        let empty = |s: &Sig| Sig { changes: vec![], ..s.clone() };
+        let added_show: Vec<&str> = added
+            .iter()
+            .copied()
+            .take(room.div_ceil(2).max(room.saturating_sub(removed.len())))
+            .collect();
+        let removed_show: Vec<&str> = removed
+            .iter()
+            .copied()
+            .take(room - added_show.len())
+            .collect();
+        let empty = |s: &Sig| Sig {
+            changes: vec![],
+            ..s.clone()
+        };
         let ghosts_a: Vec<Sig> = added_show.iter().map(|p| empty(mb[p])).collect();
         let ghosts_b: Vec<Sig> = removed_show.iter().map(|p| empty(ma[p])).collect();
         let mut sigs_a: Vec<&Sig> = pick.iter().map(|p| ma[p]).collect();
         let mut sigs_b: Vec<&Sig> = pick.iter().map(|p| mb[p]).collect();
         let mut tints_a: Vec<Option<RowTint>> = pick.iter().map(|_| None).collect();
         let mut tints_b: Vec<Option<RowTint>> = pick.iter().map(|_| None).collect();
-        let green = |absent| Some(RowTint { fill: "#e6f4ea", color: "#1b7f3b", tag: "added", absent });
-        let red = |absent| Some(RowTint { fill: "#fbe7e7", color: "#c0392b", tag: "removed", absent });
+        let green = |absent| {
+            Some(RowTint {
+                fill: "#e6f4ea",
+                color: "#1b7f3b",
+                tag: "added",
+                absent,
+            })
+        };
+        let red = |absent| {
+            Some(RowTint {
+                fill: "#fbe7e7",
+                color: "#c0392b",
+                tag: "removed",
+                absent,
+            })
+        };
         for (i, p) in added_show.iter().enumerate() {
             sigs_a.push(&ghosts_a[i]);
             tints_a.push(green(true));
@@ -881,17 +1121,44 @@ fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, FmtEr
         let marker = label.as_ref().map(|(t, l)| (*t, l.as_str()));
         let na = pa.file_name().and_then(|s| s.to_str()).unwrap_or("before");
         let nb = pb.file_name().and_then(|s| s.to_str()).unwrap_or("after");
-        let sub = format!("{} diverged · {} added · {} removed · time {}–{}", n_div, added.len(), removed.len(), view.from, view.to);
+        let sub = format!(
+            "{} diverged · {} added · {} removed · time {}–{}",
+            n_div,
+            added.len(),
+            removed.len(),
+            view.from,
+            view.to
+        );
         let unit = time_unit(&wa.hier);
-        let svg_a = wave_svg(&format!("Before: {na}"), &sub, &sigs_a, &tints_a, &view, unit, marker);
-        let svg_b = wave_svg(&format!("After: {nb}"), &sub, &sigs_b, &tints_b, &view, unit, marker);
+        let svg_a = wave_svg(
+            &format!("Before: {na}"),
+            &sub,
+            &sigs_a,
+            &tints_a,
+            &view,
+            unit,
+            marker,
+        );
+        let svg_b = wave_svg(
+            &format!("After: {nb}"),
+            &sub,
+            &sigs_b,
+            &tints_b,
+            &view,
+            unit,
+            marker,
+        );
         let w = arg_usize(args, "width", 1600)? as u32;
         let mut o = write_svg_png(ctx, "wave-before", &svg_a, w, Some("before"))?;
         o.extend(write_svg_png(ctx, "wave-after", &svg_b, w, Some("after"))?);
         o.append(&mut outputs);
         outputs = o;
     }
-    Ok(OpResult { summary, outputs, truncated })
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated,
+    })
 }
 
 fn schema(op: Op) -> Value {
@@ -914,20 +1181,26 @@ fn schema(op: Op) -> Value {
             "max_depth": {"type": "integer", "default": 6, "description": "Deepest scope level listed"},
             "max_signals": {"type": "integer", "default": 2000, "description": "Load at most this many signals for transition counts"}
         }}),
-        Op::Query => json!({"type": "object", "properties": merge(&merge(&sel, window.clone()), json!({
-            "kind": {"type": "string", "enum": ["values_at", "transitions"], "description": "values_at: every selected signal's value at `time`; transitions: value changes in [from, to]. Default: values_at when `time` is given"},
-            "time": {"type": ["integer", "string"], "description": "values_at: the time, in file time units"}
-        }))}),
+        Op::Query => {
+            json!({"type": "object", "properties": merge(&merge(&sel, window.clone()), json!({
+                "kind": {"type": "string", "enum": ["values_at", "transitions"], "description": "values_at: every selected signal's value at `time`; transitions: value changes in [from, to]. Default: values_at when `time` is given"},
+                "time": {"type": ["integer", "string"], "description": "values_at: the time, in file time units"}
+            }))})
+        }
         Op::Render => json!({"type": "object", "properties": merge(&merge(&sel, window), json!({
             "max_signals": {"type": "integer", "default": 40, "description": "Rows drawn"},
             "width": {"type": "integer", "default": 1600, "description": "PNG width in pixels"}
         }))}),
-        Op::Convert => json!({"type": "object", "description": "to=csv: one row per value change (time, signal, binary value, hex display); to=vcd: VCD text of the selected signals (FST → VCD)", "properties": merge(&sel, window)}),
-        Op::Diff => json!({"type": "object", "description": "Signals added/removed and, per common signal, the first time the values diverge.", "properties": merge(&merge(&sel, window), json!({
-            "visual": {"type": "boolean", "default": true, "description": "Before/after waveform PNGs on one time axis, diverged signals first, with a marker at the first divergence"},
-            "max_signals": {"type": "integer", "default": 24, "description": "Rows in the diff images"},
-            "width": {"type": "integer", "default": 1600, "description": "PNG width in pixels"}
-        }))}),
+        Op::Convert => {
+            json!({"type": "object", "description": "to=csv: one row per value change (time, signal, binary value, hex display); to=vcd: VCD text of the selected signals (FST → VCD)", "properties": merge(&sel, window)})
+        }
+        Op::Diff => {
+            json!({"type": "object", "description": "Signals added/removed and, per common signal, the first time the values diverge.", "properties": merge(&merge(&sel, window), json!({
+                "visual": {"type": "boolean", "default": true, "description": "Before/after waveform PNGs on one time axis, diverged signals first, with a marker at the first divergence"},
+                "max_signals": {"type": "integer", "default": 24, "description": "Rows in the diff images"},
+                "width": {"type": "integer", "default": 1600, "description": "PNG width in pixels"}
+            }))})
+        }
         Op::Edit => json!({"type": "object"}),
     }
 }
@@ -954,10 +1227,22 @@ macro_rules! wave_format {
             fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
                 render(ctx, path, args)
             }
-            fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+            fn convert(
+                &self,
+                ctx: &Ctx,
+                path: &Path,
+                to: &str,
+                args: &Value,
+            ) -> Result<OpResult, FmtError> {
                 convert(ctx, path, to, args)
             }
-            fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {
+            fn diff(
+                &self,
+                ctx: &Ctx,
+                a: &Path,
+                b: &Path,
+                args: &Value,
+            ) -> Result<OpResult, FmtError> {
                 diff(ctx, a, b, args)
             }
         }
@@ -967,7 +1252,16 @@ macro_rules! wave_format {
 wave_format!(VcdFormat, VCD_INFO, |path, head| {
     let text = String::from_utf8_lossy(head);
     let t = text.trim_start();
-    let looks = ["$date", "$version", "$timescale", "$scope", "$comment", "$var"].iter().any(|k| t.starts_with(k));
+    let looks = [
+        "$date",
+        "$version",
+        "$timescale",
+        "$scope",
+        "$comment",
+        "$var",
+    ]
+    .iter()
+    .any(|k| t.starts_with(k));
     match (crate::lower_ext(path) == "vcd", looks) {
         (true, true) => 100,
         (false, true) => 70,
@@ -988,7 +1282,10 @@ wave_format!(FstFormat, FST_INFO, |path, head| {
 });
 
 wave_format!(GhwFormat, GHW_INFO, |path, head| {
-    match (crate::lower_ext(path) == "ghw", head.starts_with(b"GHDLwave\n")) {
+    match (
+        crate::lower_ext(path) == "ghw",
+        head.starts_with(b"GHDLwave\n"),
+    ) {
         (_, true) => 100,
         (true, false) => 30,
         _ => 0,

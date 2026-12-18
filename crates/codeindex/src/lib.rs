@@ -35,14 +35,14 @@ pub mod profile;
 pub mod rank;
 pub mod resolve;
 pub mod root;
+/// Code map RPC server and client traits.
+pub mod rpc;
+pub mod rpc_support;
 pub mod skill;
 pub mod store;
 pub mod syntax_hook;
 pub mod tools;
 pub mod walk;
-pub mod rpc_support;
-/// Code map RPC server and client traits.
-pub mod rpc;
 pub use rpc::rpc_module;
 
 pub use event::{CodeToolSummary, CodeindexEvent, SummaryDefinition, SummaryImpact, SummaryRange};
@@ -357,7 +357,10 @@ const STALE_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30 * 2
 /// workspace root directory no longer exists on disk or that haven't been
 /// modified in longer than `max_age` (skipping any currently open root).
 /// Also removes `-wal`/`-shm` and companion `-map.sqlite` files.
-pub(crate) async fn cleanup_stale_indexes(dir: &std::path::Path, max_age: std::time::Duration) -> usize {
+pub(crate) async fn cleanup_stale_indexes(
+    dir: &std::path::Path,
+    max_age: std::time::Duration,
+) -> usize {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return 0,
@@ -573,4 +576,3 @@ mod tests {
         assert!(open_db.exists(), "currently open DB must be kept");
     }
 }
-

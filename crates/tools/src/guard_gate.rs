@@ -242,64 +242,354 @@ struct PathArgRule {
 /// Generic per-tool table mapping built-in tools to their filesystem path arguments (§17.1 H1).
 /// `grep` and `glob` are handled separately via result filtering (never hard-errored).
 const PATH_ARG_RULES: &[PathArgRule] = &[
-    PathArgRule { tool: "read_file", field: "path", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "write_file", field: "path", kind: PathArgKind::Path, write: true },
-    PathArgRule { tool: "archive_extract", field: "path", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "archive_extract", field: "out_dir", kind: PathArgKind::Path, write: true },
-    PathArgRule { tool: "edit", field: "path", kind: PathArgKind::Path, write: true },
-    PathArgRule { tool: "list_dir", field: "path", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "move_text", field: "src", kind: PathArgKind::TextRef, write: true },
-    PathArgRule { tool: "move_text", field: "before", kind: PathArgKind::TextRef, write: true },
-    PathArgRule { tool: "move_text", field: "after", kind: PathArgKind::TextRef, write: true },
-    PathArgRule { tool: "move_text", field: "at", kind: PathArgKind::TextRef, write: true },
-    PathArgRule { tool: "copy_text", field: "src", kind: PathArgKind::TextRef, write: false },
-    PathArgRule { tool: "copy_text", field: "before", kind: PathArgKind::TextRef, write: true },
-    PathArgRule { tool: "copy_text", field: "after", kind: PathArgKind::TextRef, write: true },
-    PathArgRule { tool: "copy_text", field: "at", kind: PathArgKind::TextRef, write: true },
-    PathArgRule { tool: "clip", field: "src", kind: PathArgKind::TextRef, write: false },
-    PathArgRule { tool: "indent", field: "path", kind: PathArgKind::Path, write: true },
-    PathArgRule { tool: "doc_attach", field: "path", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "doc_export", field: "dest", kind: PathArgKind::Path, write: true },
-    PathArgRule { tool: "doc_read", field: "doc", kind: PathArgKind::MaybePath, write: false },
-    PathArgRule { tool: "doc_read_attachment", field: "path", kind: PathArgKind::MaybePath, write: false },
-    PathArgRule { tool: "artifact_read", field: "artifact", kind: PathArgKind::MaybePath, write: false },
-    PathArgRule { tool: "show", field: "path", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "show_file", field: "path", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "show_diff", field: "file_a", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "show_diff", field: "file_b", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "file_inspect", field: "path", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "file_query", field: "path", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "file_render", field: "path", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "file_convert", field: "path", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "file_diff", field: "path", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "file_diff", field: "b", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "file_edit", field: "path", kind: PathArgKind::Path, write: true },
-    PathArgRule { tool: "file_edit", field: "out", kind: PathArgKind::Path, write: true },
-    PathArgRule { tool: "show_diff", field: "paths", kind: PathArgKind::PathArray, write: false },
-    PathArgRule { tool: "code_find", field: "root", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "code_outline", field: "root", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "code_outline", field: "path", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "code_refs", field: "root", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "code_map", field: "root", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "code_map", field: "edited", kind: PathArgKind::PathArray, write: false },
-    PathArgRule { tool: "code_symbol", field: "root", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "code_impact", field: "root", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "code_impact", field: "files", kind: PathArgKind::PathArray, write: false },
-    PathArgRule { tool: "code_overview", field: "root", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "project_profile", field: "root", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "interpreters", field: "cwd", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "shell", field: "cwd", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "start", field: "cwd", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "show_pty", field: "cwd", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "spawn_subagent", field: "cwd", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "source_add", field: "path", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "page_preview", field: "path", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "send_message", field: "files", kind: PathArgKind::PathArray, write: false },
-    PathArgRule { tool: "message_user", field: "files", kind: PathArgKind::PathArray, write: false },
-    PathArgRule { tool: "doc_create", field: "root", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "schedule", field: "cwd", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "computer_clipboard_write", field: "image_path", kind: PathArgKind::Path, write: false },
-    PathArgRule { tool: "computer_clipboard_write", field: "files", kind: PathArgKind::PathArray, write: false },
+    PathArgRule {
+        tool: "read_file",
+        field: "path",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "write_file",
+        field: "path",
+        kind: PathArgKind::Path,
+        write: true,
+    },
+    PathArgRule {
+        tool: "archive_extract",
+        field: "path",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "archive_extract",
+        field: "out_dir",
+        kind: PathArgKind::Path,
+        write: true,
+    },
+    PathArgRule {
+        tool: "edit",
+        field: "path",
+        kind: PathArgKind::Path,
+        write: true,
+    },
+    PathArgRule {
+        tool: "list_dir",
+        field: "path",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "move_text",
+        field: "src",
+        kind: PathArgKind::TextRef,
+        write: true,
+    },
+    PathArgRule {
+        tool: "move_text",
+        field: "before",
+        kind: PathArgKind::TextRef,
+        write: true,
+    },
+    PathArgRule {
+        tool: "move_text",
+        field: "after",
+        kind: PathArgKind::TextRef,
+        write: true,
+    },
+    PathArgRule {
+        tool: "move_text",
+        field: "at",
+        kind: PathArgKind::TextRef,
+        write: true,
+    },
+    PathArgRule {
+        tool: "copy_text",
+        field: "src",
+        kind: PathArgKind::TextRef,
+        write: false,
+    },
+    PathArgRule {
+        tool: "copy_text",
+        field: "before",
+        kind: PathArgKind::TextRef,
+        write: true,
+    },
+    PathArgRule {
+        tool: "copy_text",
+        field: "after",
+        kind: PathArgKind::TextRef,
+        write: true,
+    },
+    PathArgRule {
+        tool: "copy_text",
+        field: "at",
+        kind: PathArgKind::TextRef,
+        write: true,
+    },
+    PathArgRule {
+        tool: "clip",
+        field: "src",
+        kind: PathArgKind::TextRef,
+        write: false,
+    },
+    PathArgRule {
+        tool: "indent",
+        field: "path",
+        kind: PathArgKind::Path,
+        write: true,
+    },
+    PathArgRule {
+        tool: "doc_attach",
+        field: "path",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "doc_export",
+        field: "dest",
+        kind: PathArgKind::Path,
+        write: true,
+    },
+    PathArgRule {
+        tool: "doc_read",
+        field: "doc",
+        kind: PathArgKind::MaybePath,
+        write: false,
+    },
+    PathArgRule {
+        tool: "doc_read_attachment",
+        field: "path",
+        kind: PathArgKind::MaybePath,
+        write: false,
+    },
+    PathArgRule {
+        tool: "artifact_read",
+        field: "artifact",
+        kind: PathArgKind::MaybePath,
+        write: false,
+    },
+    PathArgRule {
+        tool: "show",
+        field: "path",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "show_file",
+        field: "path",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "show_diff",
+        field: "file_a",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "show_diff",
+        field: "file_b",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "file_inspect",
+        field: "path",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "file_query",
+        field: "path",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "file_render",
+        field: "path",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "file_convert",
+        field: "path",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "file_diff",
+        field: "path",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "file_diff",
+        field: "b",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "file_edit",
+        field: "path",
+        kind: PathArgKind::Path,
+        write: true,
+    },
+    PathArgRule {
+        tool: "file_edit",
+        field: "out",
+        kind: PathArgKind::Path,
+        write: true,
+    },
+    PathArgRule {
+        tool: "show_diff",
+        field: "paths",
+        kind: PathArgKind::PathArray,
+        write: false,
+    },
+    PathArgRule {
+        tool: "code_find",
+        field: "root",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "code_outline",
+        field: "root",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "code_outline",
+        field: "path",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "code_refs",
+        field: "root",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "code_map",
+        field: "root",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "code_map",
+        field: "edited",
+        kind: PathArgKind::PathArray,
+        write: false,
+    },
+    PathArgRule {
+        tool: "code_symbol",
+        field: "root",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "code_impact",
+        field: "root",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "code_impact",
+        field: "files",
+        kind: PathArgKind::PathArray,
+        write: false,
+    },
+    PathArgRule {
+        tool: "code_overview",
+        field: "root",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "project_profile",
+        field: "root",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "interpreters",
+        field: "cwd",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "shell",
+        field: "cwd",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "start",
+        field: "cwd",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "show_pty",
+        field: "cwd",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "spawn_subagent",
+        field: "cwd",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "source_add",
+        field: "path",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "page_preview",
+        field: "path",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "send_message",
+        field: "files",
+        kind: PathArgKind::PathArray,
+        write: false,
+    },
+    PathArgRule {
+        tool: "message_user",
+        field: "files",
+        kind: PathArgKind::PathArray,
+        write: false,
+    },
+    PathArgRule {
+        tool: "doc_create",
+        field: "root",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "schedule",
+        field: "cwd",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "computer_clipboard_write",
+        field: "image_path",
+        kind: PathArgKind::Path,
+        write: false,
+    },
+    PathArgRule {
+        tool: "computer_clipboard_write",
+        field: "files",
+        kind: PathArgKind::PathArray,
+        write: false,
+    },
 ];
 
 fn looks_like_fs_path(s: &str) -> bool {
@@ -379,7 +669,8 @@ fn check_fs_args(
                     && !s.trim().is_empty()
                 {
                     let resolved = resolve_arg_path(session, base, s);
-                    let d = check_path_for_overlay(session, overlay, &resolved, rule.write, data_dir);
+                    let d =
+                        check_path_for_overlay(session, overlay, &resolved, rule.write, data_dir);
                     if !d.allow {
                         return Err(deny_msg(overlay, &format!("{} ({s})", d.reason)));
                     }
@@ -393,11 +684,7 @@ fn check_fs_args(
                         {
                             let resolved = resolve_arg_path(session, base, s);
                             let d = check_path_for_overlay(
-                                session,
-                                overlay,
-                                &resolved,
-                                rule.write,
-                                data_dir,
+                                session, overlay, &resolved, rule.write, data_dir,
                             );
                             if !d.allow {
                                 return Err(deny_msg(overlay, &format!("{} ({s})", d.reason)));
@@ -411,7 +698,8 @@ fn check_fs_args(
                     && let Some(path_str) = extract_textref_path(s)
                 {
                     let resolved = resolve_arg_path(session, None, path_str);
-                    let d = check_path_for_overlay(session, overlay, &resolved, rule.write, data_dir);
+                    let d =
+                        check_path_for_overlay(session, overlay, &resolved, rule.write, data_dir);
                     if !d.allow {
                         return Err(deny_msg(overlay, &format!("{} ({path_str})", d.reason)));
                     }
@@ -422,7 +710,8 @@ fn check_fs_args(
                     && looks_like_fs_path(s)
                 {
                     let resolved = resolve_arg_path(session, None, s);
-                    let d = check_path_for_overlay(session, overlay, &resolved, rule.write, data_dir);
+                    let d =
+                        check_path_for_overlay(session, overlay, &resolved, rule.write, data_dir);
                     if !d.allow {
                         return Err(deny_msg(overlay, &format!("{} ({s})", d.reason)));
                     }
@@ -568,7 +857,9 @@ fn check_source_add_mcp(tool: &str, args: &Value, overlay: &SessionOverlay) -> R
     if !overlay.mcp_servers.iter().any(|s| s == server) {
         return Err(deny_msg(
             overlay,
-            &format!("source_add with unlisted MCP server `{server}` is denied in guarded sessions"),
+            &format!(
+                "source_add with unlisted MCP server `{server}` is denied in guarded sessions"
+            ),
         ));
     }
     Ok(())
@@ -592,10 +883,7 @@ fn check_wb_source(
     let Some(src_obj) = source.as_object() else {
         return Ok(());
     };
-    let kind = src_obj
-        .get("t")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let kind = src_obj.get("t").and_then(Value::as_str).unwrap_or_default();
     match kind {
         "image" => {
             if let Some(raw_path) = src_obj
@@ -698,9 +986,7 @@ fn check_network_args(
         if !has_proxy {
             return Err(deny_msg(
                 overlay,
-                &format!(
-                    "{tool} is denied in guarded sessions without a per-session guard proxy"
-                ),
+                &format!("{tool} is denied in guarded sessions without a per-session guard proxy"),
             ));
         }
     }
@@ -760,9 +1046,7 @@ fn check_network_args(
                 if !allowed {
                     return Err(deny_msg(
                         overlay,
-                        &format!(
-                            "default deny (search_web provider `{prov}` host not granted)"
-                        ),
+                        &format!("default deny (search_web provider `{prov}` host not granted)"),
                     ));
                 }
             }
@@ -824,12 +1108,17 @@ fn check_host_automation(
     }
 
     if tool.starts_with("computer_")
-        || matches!(tool, "applescript" | "shortcuts" | "powershell" | "node_shell")
+        || matches!(
+            tool,
+            "applescript" | "shortcuts" | "powershell" | "node_shell"
+        )
         || tool.starts_with("sandbox_")
     {
         return Err(deny_msg(
             overlay,
-            &format!("{tool} is denied in guarded sessions (set policy.allow_host_automation: true to allow)"),
+            &format!(
+                "{tool} is denied in guarded sessions (set policy.allow_host_automation: true to allow)"
+            ),
         ));
     }
 
@@ -1572,10 +1861,7 @@ pub fn check_path_for_session_overlay(
 }
 
 /// Evaluate whether `server` is on `overlay`'s MCP server allowlist for a guarded session.
-pub fn check_mcp_server_for_overlay(
-    overlay: &SessionOverlay,
-    server: &str,
-) -> Result<(), String> {
+pub fn check_mcp_server_for_overlay(overlay: &SessionOverlay, server: &str) -> Result<(), String> {
     if !overlay.guarded {
         return Ok(());
     }
@@ -1682,7 +1968,8 @@ impl reqwest::dns::Resolve for GuardedDnsResolver {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     msg,
-                )) as Box<dyn std::error::Error + Send + Sync>);
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
             }
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
@@ -2232,28 +2519,24 @@ pub fn attribute_call_envs(
     let mut used = Vec::new();
     for pe in per_envs {
         // 1a: MCP
-        let uses_mcp = [mcp_server, source_add_mcp].into_iter().flatten().any(|srv| {
-            pe.mcp_servers.iter().any(|s| s == srv) || pe.mcp_env.contains_key(srv)
-        });
+        let uses_mcp = [mcp_server, source_add_mcp]
+            .into_iter()
+            .flatten()
+            .any(|srv| pe.mcp_servers.iter().any(|s| s == srv) || pe.mcp_env.contains_key(srv));
 
         // 1b: File paths matching E's explicit path grants
         let uses_path = !pe.path_grants.is_empty()
-            && file_paths.iter().any(|p| {
-                check_path_with_home(&pe.path_grants, p, false, None, false).allow
-            });
+            && file_paths
+                .iter()
+                .any(|p| check_path_with_home(&pe.path_grants, p, false, None, false).allow);
 
         // 1c: Network host/URL matching E's positive allow rules (never deny-only)
-        let has_positive_host_rule = pe
-            .host_rules
-            .iter()
-            .any(|r| {
-                let t = r.trim();
-                !t.is_empty() && !t.starts_with('!')
-            });
+        let has_positive_host_rule = pe.host_rules.iter().any(|r| {
+            let t = r.trim();
+            !t.is_empty() && !t.starts_with('!')
+        });
         let uses_network = has_positive_host_rule
-            && (net_urls
-                .iter()
-                .any(|u| check_url(&pe.host_rules, u).allow)
+            && (net_urls.iter().any(|u| check_url(&pe.host_rules, u).allow)
                 || net_hosts
                     .iter()
                     .any(|(h, port)| check_host(&pe.host_rules, h, *port).allow));
@@ -2302,9 +2585,21 @@ mod tests {
             allow_host_automation: true,
             ..Default::default()
         };
-        let err = check_call(session, "net_connections", &json!({"engine": "p50"}), &ov, None).unwrap_err();
+        let err = check_call(
+            session,
+            "net_connections",
+            &json!({"engine": "p50"}),
+            &ov,
+            None,
+        )
+        .unwrap_err();
         assert!(err.contains("another engine"), "{err}");
-        for args in [json!({}), json!({"engine": ""}), json!({"engine": "local"}), json!({"process": "x"})] {
+        for args in [
+            json!({}),
+            json!({"engine": ""}),
+            json!({"engine": "local"}),
+            json!({"process": "x"}),
+        ] {
             check_call(session, "net_connections", &args, &ov, None).unwrap();
         }
         // Unguarded sessions forward freely.
@@ -2372,30 +2667,138 @@ mod tests {
         let ov = strict_overlay(&allowed, None);
 
         // source_add path/url/mcp
-        assert!(check_call(session, "source_add", &json!({ "path": secret_file }), &ov, None).is_err());
-        assert!(check_call(session, "source_add", &json!({ "path": ok_file }), &ov, None).is_ok());
-        assert!(check_call(session, "source_add", &json!({ "url": "https://evil.example/x" }), &ov, None).is_err());
-        assert!(check_call(session, "source_add", &json!({ "url": "https://api.allowed.example/x" }), &ov, None).is_ok());
-        assert!(check_call(session, "source_add", &json!({ "mcp": { "server": "github", "tool": "get", "args": {} } }), &ov, None).is_err());
+        assert!(
+            check_call(
+                session,
+                "source_add",
+                &json!({ "path": secret_file }),
+                &ov,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            check_call(
+                session,
+                "source_add",
+                &json!({ "path": ok_file }),
+                &ov,
+                None
+            )
+            .is_ok()
+        );
+        assert!(
+            check_call(
+                session,
+                "source_add",
+                &json!({ "url": "https://evil.example/x" }),
+                &ov,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            check_call(
+                session,
+                "source_add",
+                &json!({ "url": "https://api.allowed.example/x" }),
+                &ov,
+                None
+            )
+            .is_ok()
+        );
+        assert!(
+            check_call(
+                session,
+                "source_add",
+                &json!({ "mcp": { "server": "github", "tool": "get", "args": {} } }),
+                &ov,
+                None
+            )
+            .is_err()
+        );
         assert!(check_call(session, "source_add", &json!({ "mcp": {} }), &ov, None).is_err());
-        assert!(check_call(session, "source_add", &json!({ "mcp": { "server": "kubernetes", "tool": "pods", "args": {} } }), &ov, None).is_ok());
+        assert!(
+            check_call(
+                session,
+                "source_add",
+                &json!({ "mcp": { "server": "kubernetes", "tool": "pods", "args": {} } }),
+                &ov,
+                None
+            )
+            .is_ok()
+        );
 
         // page_preview path
-        assert!(check_call(session, "page_preview", &json!({ "path": secret_file }), &ov, None).is_err());
-        assert!(check_call(session, "page_preview", &json!({ "path": ok_file }), &ov, None).is_ok());
+        assert!(
+            check_call(
+                session,
+                "page_preview",
+                &json!({ "path": secret_file }),
+                &ov,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            check_call(
+                session,
+                "page_preview",
+                &json!({ "path": ok_file }),
+                &ov,
+                None
+            )
+            .is_ok()
+        );
 
         // code_map root
         assert!(check_call(session, "code_map", &json!({ "root": denied }), &ov, None).is_err());
         assert!(check_call(session, "code_map", &json!({ "root": allowed }), &ov, None).is_ok());
 
         // Registry-audit additions: send_message/message_user files, show_pty cwd, doc_create root, schedule cwd, desktop_handoff url
-        assert!(check_call(session, "send_message", &json!({ "files": [secret_file] }), &ov, None).is_err());
-        assert!(check_call(session, "send_message", &json!({ "files": [ok_file] }), &ov, None).is_ok());
-        assert!(check_call(session, "message_user", &json!({ "files": [secret_file] }), &ov, None).is_err());
+        assert!(
+            check_call(
+                session,
+                "send_message",
+                &json!({ "files": [secret_file] }),
+                &ov,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            check_call(
+                session,
+                "send_message",
+                &json!({ "files": [ok_file] }),
+                &ov,
+                None
+            )
+            .is_ok()
+        );
+        assert!(
+            check_call(
+                session,
+                "message_user",
+                &json!({ "files": [secret_file] }),
+                &ov,
+                None
+            )
+            .is_err()
+        );
         assert!(check_call(session, "show_pty", &json!({ "cwd": denied }), &ov, None).is_err());
         assert!(check_call(session, "doc_create", &json!({ "root": denied }), &ov, None).is_err());
         assert!(check_call(session, "schedule", &json!({ "cwd": denied }), &ov, None).is_err());
-        assert!(check_call(session, "desktop_handoff", &json!({ "url": "https://evil.example/" }), &ov, None).is_err());
+        assert!(
+            check_call(
+                session,
+                "desktop_handoff",
+                &json!({ "url": "https://evil.example/" }),
+                &ov,
+                None
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -2421,18 +2824,39 @@ mod tests {
             );
             // Writing any file in config_dir other than shell-state.json is DENIED.
             assert!(
-                check_call(session, "write_file", &json!({ "path": aws_cfg }), &ov, None).is_err(),
+                check_call(
+                    session,
+                    "write_file",
+                    &json!({ "path": aws_cfg }),
+                    &ov,
+                    None
+                )
+                .is_err(),
                 "fence={fence}: writing aws_config must be denied"
             );
             // Writing shell-state.json is allowed (unless read_only).
             assert!(
-                check_call(session, "write_file", &json!({ "path": shell_state }), &ov, None).is_ok(),
+                check_call(
+                    session,
+                    "write_file",
+                    &json!({ "path": shell_state }),
+                    &ov,
+                    None
+                )
+                .is_ok(),
                 "fence={fence}: writing shell-state.json must succeed"
             );
             // In read_only mode, even shell-state.json is not writable.
             ov.rules = Some("read_only".to_owned());
             assert!(
-                check_call(session, "write_file", &json!({ "path": shell_state }), &ov, None).is_err(),
+                check_call(
+                    session,
+                    "write_file",
+                    &json!({ "path": shell_state }),
+                    &ov,
+                    None
+                )
+                .is_err(),
                 "fence={fence}: read_only must deny writing shell-state.json"
             );
         }
@@ -2454,14 +2878,36 @@ mod tests {
             "unparsed secret line\nweird:notanum:secret\n{}:1: needle",
             ok_file.display()
         ));
-        filter_output_with_data_dir(session, "grep", &json!({ "path": tmp.path() }), &ov, None, &mut out);
-        assert!(!out.content.contains("unparsed secret line"), "{}", out.content);
-        assert!(!out.content.contains("weird:notanum:secret"), "{}", out.content);
+        filter_output_with_data_dir(
+            session,
+            "grep",
+            &json!({ "path": tmp.path() }),
+            &ov,
+            None,
+            &mut out,
+        );
+        assert!(
+            !out.content.contains("unparsed secret line"),
+            "{}",
+            out.content
+        );
+        assert!(
+            !out.content.contains("weird:notanum:secret"),
+            "{}",
+            out.content
+        );
         assert!(out.content.contains("ok.txt:1: needle"), "{}", out.content);
 
         // If ALL non-header lines are unparseable, rewrite to "no matches" (never pass through).
         let mut all_bad = ToolOutput::ok("leaked line without colons\nanother bad line");
-        filter_output_with_data_dir(session, "grep", &json!({ "path": tmp.path() }), &ov, None, &mut all_bad);
+        filter_output_with_data_dir(
+            session,
+            "grep",
+            &json!({ "path": tmp.path() }),
+            &ov,
+            None,
+            &mut all_bad,
+        );
         assert_eq!(all_bad.content, "no matches");
 
         // send/screen/wait/cancel_job fail closed when id is missing or Jobs actor is absent.
@@ -2471,7 +2917,11 @@ mod tests {
                 "{tool} without id must fail closed"
             );
             // When JOBS_ACTOR is not registered in this unit test, ownership lookup fails closed.
-            if ActorRef::<Jobs>::lookup(JOBS_ACTOR).ok().flatten().is_none() {
+            if ActorRef::<Jobs>::lookup(JOBS_ACTOR)
+                .ok()
+                .flatten()
+                .is_none()
+            {
                 let err = check_call(session, tool, &json!({ "id": "j1" }), &ov, None)
                     .expect_err(&format!("{tool} must fail closed without Jobs actor"));
                 assert!(err.contains("ownership registry unavailable"), "{err}");
@@ -2489,16 +2939,32 @@ mod tests {
             ..Default::default()
         };
         assert!(
-            check_resolved_ips_for_overlay(&std_ov, "rebind.example", Some(443), &["169.254.169.254".parse().unwrap()]).is_err()
+            check_resolved_ips_for_overlay(
+                &std_ov,
+                "rebind.example",
+                Some(443),
+                &["169.254.169.254".parse().unwrap()]
+            )
+            .is_err()
         );
         assert!(
-            check_resolved_ips_for_overlay(&std_ov, "rebind.example", Some(443), &["10.0.0.5".parse().unwrap()]).is_err()
+            check_resolved_ips_for_overlay(
+                &std_ov,
+                "rebind.example",
+                Some(443),
+                &["10.0.0.5".parse().unwrap()]
+            )
+            .is_err()
         );
+        assert!(check_resolved_ips_for_overlay(&std_ov, "empty.example", Some(443), &[]).is_err());
         assert!(
-            check_resolved_ips_for_overlay(&std_ov, "empty.example", Some(443), &[]).is_err()
-        );
-        assert!(
-            check_resolved_ips_for_overlay(&std_ov, "public.example", Some(443), &["93.184.216.34".parse().unwrap()]).is_ok()
+            check_resolved_ips_for_overlay(
+                &std_ov,
+                "public.example",
+                Some(443),
+                &["93.184.216.34".parse().unwrap()]
+            )
+            .is_ok()
         );
 
         // 2. Redirect hop from an allowed loopback server to a disallowed host is blocked.

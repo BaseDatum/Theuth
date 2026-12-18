@@ -320,7 +320,9 @@ impl From<js_runtime::Error> for Error {
             js_runtime::Error::OutOfMemory => Self::Crashed(
                 "documents runtime reached its heap limit; it was terminated and is rebuilt".into(),
             ),
-            js_runtime::Error::Crashed(m) => Self::Crashed(format!("documents runtime failed: {m}")),
+            js_runtime::Error::Crashed(m) => {
+                Self::Crashed(format!("documents runtime failed: {m}"))
+            }
             js_runtime::Error::TooLarge { len, max } => {
                 Self::Protocol(format!("request is {len} bytes; the helper accepts {max}"))
             }

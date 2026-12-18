@@ -115,17 +115,22 @@ pub fn parse_time_arg(s: &str) -> Result<DateTime<Utc>, String> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
         return Ok(dt.with_timezone(&Utc));
     }
-    let naive = ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"]
-        .iter()
-        .find_map(|f| NaiveDateTime::parse_from_str(s, f).ok())
-        .or_else(|| {
-            NaiveDate::parse_from_str(s, "%Y-%m-%d")
-                .ok()
-                .and_then(|d| d.and_hms_opt(0, 0, 0))
-        })
-        .ok_or_else(|| {
-            format!("`{s}` is not a date or time; use 2026-05-04, 2026-05-04T09:00 or RFC 3339")
-        })?;
+    let naive = [
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+    ]
+    .iter()
+    .find_map(|f| NaiveDateTime::parse_from_str(s, f).ok())
+    .or_else(|| {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d")
+            .ok()
+            .and_then(|d| d.and_hms_opt(0, 0, 0))
+    })
+    .ok_or_else(|| {
+        format!("`{s}` is not a date or time; use 2026-05-04, 2026-05-04T09:00 or RFC 3339")
+    })?;
     Local
         .from_local_datetime(&naive)
         .earliest()
@@ -156,12 +161,15 @@ pub fn odata_str(s: &str) -> String {
 /// The engine's IANA zone name when known (for outputs that name the zone).
 #[must_use]
 pub fn local_zone_name() -> Option<String> {
-    std::env::var("TZ").ok().filter(|z| !z.is_empty()).or_else(|| {
-        std::fs::read_link("/etc/localtime").ok().and_then(|p| {
-            let s = p.to_string_lossy().into_owned();
-            s.split("zoneinfo/").nth(1).map(str::to_owned)
+    std::env::var("TZ")
+        .ok()
+        .filter(|z| !z.is_empty())
+        .or_else(|| {
+            std::fs::read_link("/etc/localtime").ok().and_then(|p| {
+                let s = p.to_string_lossy().into_owned();
+                s.split("zoneinfo/").nth(1).map(str::to_owned)
+            })
         })
-    })
 }
 
 #[cfg(test)]
@@ -172,7 +180,10 @@ mod tests {
     fn local_time_carries_an_offset_and_keeps_the_instant() {
         let s = local_time("2026-05-04T09:00:00.0000000").expect("parses");
         let back = DateTime::parse_from_rfc3339(&s).expect("rfc3339");
-        assert_eq!(back.with_timezone(&Utc).to_rfc3339(), "2026-05-04T09:00:00+00:00");
+        assert_eq!(
+            back.with_timezone(&Utc).to_rfc3339(),
+            "2026-05-04T09:00:00+00:00"
+        );
         assert!(local_time("not a time").is_none());
     }
 

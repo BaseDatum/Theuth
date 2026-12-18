@@ -75,17 +75,27 @@ pub fn spec_schema(kind: OfficeKind) -> Value {
 /// Structure check of an OOXML package (contract §9c): every part `[Content_Types].xml` names and every internal
 /// relationship target exists, and every `.xml`/`.rels` part parses. Returns the number of parts in the package.
 pub fn check_package(bytes: &[u8]) -> Result<usize, String> {
-    let mut z = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("not a zip package: {e}"))?;
-    let names: HashSet<String> =
-        z.file_names().map(|n| n.map(|s| s.into_owned())).collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+    let mut z =
+        zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("not a zip package: {e}"))?;
+    let names: HashSet<String> = z
+        .file_names()
+        .map(|n| n.map(|s| s.into_owned()))
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
     let mut read = |n: &str| -> Result<String, String> {
         let mut s = String::new();
-        z.by_name(n).map_err(|e| format!("{n}: {e}"))?.read_to_string(&mut s).map_err(|e| format!("{n}: {e}"))?;
+        z.by_name(n)
+            .map_err(|e| format!("{n}: {e}"))?
+            .read_to_string(&mut s)
+            .map_err(|e| format!("{n}: {e}"))?;
         Ok(s)
     };
     let ct = read("[Content_Types].xml")?;
     let mut xml = Vec::new();
-    for n in names.iter().filter(|n| n.ends_with(".xml") || n.ends_with(".rels")) {
+    for n in names
+        .iter()
+        .filter(|n| n.ends_with(".xml") || n.ends_with(".rels"))
+    {
         xml.push((n.clone(), read(n)?));
     }
     for (n, x) in &xml {
@@ -99,20 +109,34 @@ pub fn check_package(bytes: &[u8]) -> Result<usize, String> {
         }
     }
     for part in ct.split("PartName=\"").skip(1) {
-        let p = part.split('"').next().unwrap_or_default().trim_start_matches('/');
+        let p = part
+            .split('"')
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches('/');
         if !names.contains(p) {
             return Err(format!("[Content_Types].xml names missing part {p}"));
         }
     }
     for (n, x) in xml.iter().filter(|(n, _)| n.ends_with(".rels")) {
         // `word/_rels/document.xml.rels` describes `word/document.xml`; targets resolve against `word/`.
-        let dir = n.split("_rels/").next().unwrap_or_default().trim_end_matches('/');
+        let dir = n
+            .split("_rels/")
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('/');
         for rel in x.split("<Relationship ").skip(1) {
             let tag = rel.split('>').next().unwrap_or_default();
             if tag.contains("TargetMode=\"External\"") {
                 continue;
             }
-            let Some(t) = tag.split("Target=\"").nth(1).and_then(|r| r.split('"').next()) else { continue };
+            let Some(t) = tag
+                .split("Target=\"")
+                .nth(1)
+                .and_then(|r| r.split('"').next())
+            else {
+                continue;
+            };
             let full = match t.strip_prefix('/') {
                 Some(abs) => normalize_part(abs),
                 None if dir.is_empty() => normalize_part(t),

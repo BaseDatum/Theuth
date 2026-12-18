@@ -41,9 +41,9 @@ pub(crate) const EV_SERVER_RESPONSE: u16 = 3011;
 /// Resolver addresses remembered per (client pid, name) between a 3011 and its 3008.
 const MAX_PENDING: usize = 4096;
 
+use netcap_proto::PropValue;
 /// One decoded ETW event: the helper's 251 C4 `kind 3` Record (`capture_id` 0 for event-log records).
 pub(crate) use netcap_proto::Record as EtwRecord;
-use netcap_proto::PropValue;
 
 /// Typed access to a record's properties.
 trait Props {
@@ -96,7 +96,10 @@ impl DnsClientParser {
         }
         match r.event_id {
             EV_SERVER_RESPONSE => {
-                let client = r.num("ClientPID").and_then(|p| u32::try_from(p).ok()).unwrap_or(r.pid);
+                let client = r
+                    .num("ClientPID")
+                    .and_then(|p| u32::try_from(p).ok())
+                    .unwrap_or(r.pid);
                 let name = normalise_name(&r.text("QueryName")?);
                 let server = r.text("DnsServerIpAddress").filter(|s| !s.is_empty())?;
                 if self.resolvers.len() >= MAX_PENDING {
@@ -116,7 +119,10 @@ impl DnsClientParser {
                     name_hash: None,
                     qtype: r.num("QueryType").map(type_name),
                     rcode: Some(status_name(status)),
-                    answers: r.text("QueryResults").map(|s| parse_results(&s)).unwrap_or_default(),
+                    answers: r
+                        .text("QueryResults")
+                        .map(|s| parse_results(&s))
+                        .unwrap_or_default(),
                     ttl: None,
                     resolver,
                     transport: DnsTransport::Unknown,
@@ -212,7 +218,9 @@ pub(crate) fn records_from_xml(xml: &str) -> Vec<XmlEvent> {
     let mut rest = xml;
     while let Some(start) = rest.find("<Event ").or_else(|| rest.find("<Event>")) {
         let body = &rest[start..];
-        let Some(end) = body.find("</Event>") else { break };
+        let Some(end) = body.find("</Event>") else {
+            break;
+        };
         if let Some(ev) = parse_event(&body[..end]) {
             out.push(ev);
         }
@@ -224,8 +232,12 @@ pub(crate) fn records_from_xml(xml: &str) -> Vec<XmlEvent> {
 fn parse_event(ev: &str) -> Option<XmlEvent> {
     let provider = attr(ev, "<Provider ", "Name")?;
     let event_id = element(ev, "EventID")?.trim().parse().ok()?;
-    let ts_unix_ns = attr(ev, "<TimeCreated ", "SystemTime").and_then(|t| parse_system_time(&t)).unwrap_or(0);
-    let pid = attr(ev, "<Execution ", "ProcessID").and_then(|p| p.parse().ok()).unwrap_or(0);
+    let ts_unix_ns = attr(ev, "<TimeCreated ", "SystemTime")
+        .and_then(|t| parse_system_time(&t))
+        .unwrap_or(0);
+    let pid = attr(ev, "<Execution ", "ProcessID")
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(0);
     let record_id = element(ev, "EventRecordID").and_then(|s| s.trim().parse().ok());
     let mut props = BTreeMap::new();
     let mut rest = ev;
@@ -240,11 +252,23 @@ fn parse_event(ev: &str) -> Option<XmlEvent> {
             continue;
         }
         let after = &tag[close + 1..];
-        let Some(end) = after.find("</Data>") else { break };
+        let Some(end) = after.find("</Data>") else {
+            break;
+        };
         props.insert(name, PropValue::Str(unescape(&after[..end])));
         rest = &after[end..];
     }
-    Some(XmlEvent { record_id, record: EtwRecord { capture_id: 0, provider, event_id, ts_unix_ns, pid, props } })
+    Some(XmlEvent {
+        record_id,
+        record: EtwRecord {
+            capture_id: 0,
+            provider,
+            event_id,
+            ts_unix_ns,
+            pid,
+            props,
+        },
+    })
 }
 
 /// Text of the first `<tag>…</tag>`.
@@ -316,10 +340,21 @@ pub(crate) fn parse_system_time(s: &str) -> Option<u64> {
     let (hms, frac) = time.split_once('.').unwrap_or((time, ""));
     let mut t = hms.split(':').map(|x| x.parse::<i64>().ok());
     let (h, mi, sec) = (t.next()??, t.next()??, t.next()??);
-    let digits: String = frac.chars().take_while(char::is_ascii_digit).take(9).collect();
-    let nanos: i64 = if digits.is_empty() { 0 } else { format!("{digits:0<9}").parse().ok()? };
+    let digits: String = frac
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .take(9)
+        .collect();
+    let nanos: i64 = if digits.is_empty() {
+        0
+    } else {
+        format!("{digits:0<9}").parse().ok()?
+    };
     let secs = days_from_civil(y, m, day) * 86_400 + h * 3600 + mi * 60 + sec;
-    u64::try_from(secs).ok()?.checked_mul(1_000_000_000)?.checked_add(u64::try_from(nanos).ok()?)
+    u64::try_from(secs)
+        .ok()?
+        .checked_mul(1_000_000_000)?
+        .checked_add(u64::try_from(nanos).ok()?)
 }
 
 /// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's algorithm).

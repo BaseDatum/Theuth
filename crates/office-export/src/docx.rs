@@ -2,10 +2,9 @@
 //! lists, grid tables, shaded monospace code, block quotes, pictures sized to the page width.
 
 use docx_rs::{
-    AbstractNumbering, AlignmentType, Docx, Hyperlink, HyperlinkType, IndentLevel, Level,
-    LevelJc, LevelText, NumberFormat, Numbering, NumberingId, Paragraph, Pic, Run, RunFonts,
-    Shading, ShdType, SpecialIndentType, Start, Style, StyleType, Table, TableCell, TableRow,
-    WidthType,
+    AbstractNumbering, AlignmentType, Docx, Hyperlink, HyperlinkType, IndentLevel, Level, LevelJc,
+    LevelText, NumberFormat, Numbering, NumberingId, Paragraph, Pic, Run, RunFonts, Shading,
+    ShdType, SpecialIndentType, Start, Style, StyleType, Table, TableCell, TableRow, WidthType,
 };
 
 use crate::Asset;
@@ -41,9 +40,11 @@ pub fn write(title: &str, blocks: &[Block], assets: &[Asset<'_>]) -> Result<Vec<
         next_num: 2,
     };
     if !title.trim().is_empty() {
-        w.doc = w
-            .doc
-            .add_paragraph(Paragraph::new().style("Title").add_run(Run::new().add_text(title)));
+        w.doc = w.doc.add_paragraph(
+            Paragraph::new()
+                .style("Title")
+                .add_run(Run::new().add_text(title)),
+        );
     }
     w.blocks(blocks, 0, 0);
     let mut out = std::io::Cursor::new(Vec::new());
@@ -59,7 +60,12 @@ fn base() -> Docx {
     let sizes = [32, 28, 26, 24, 22, 22];
     let mut doc = Docx::new()
         .page_size(PAGE_W, PAGE_H)
-        .default_fonts(RunFonts::new().ascii("Calibri").hi_ansi("Calibri").cs("Calibri"))
+        .default_fonts(
+            RunFonts::new()
+                .ascii("Calibri")
+                .hi_ansi("Calibri")
+                .cs("Calibri"),
+        )
         .default_size(22)
         .add_style(
             Style::new("Title", StyleType::Paragraph)
@@ -208,7 +214,9 @@ impl Writer<'_> {
             }
         }
         if !numbered {
-            self.push(Paragraph::new().numbering(NumberingId::new(num), IndentLevel::new(depth.min(8))));
+            self.push(
+                Paragraph::new().numbering(NumberingId::new(num), IndentLevel::new(depth.min(8))),
+            );
         }
     }
 
@@ -281,7 +289,9 @@ impl Writer<'_> {
                 ..RunStyle::default()
             };
             let p = self.inlines(Paragraph::new(), inlines, style);
-            let mut cell = TableCell::new().add_paragraph(p).width(col_w, WidthType::Dxa);
+            let mut cell = TableCell::new()
+                .add_paragraph(p)
+                .width(col_w, WidthType::Dxa);
             if header {
                 cell = cell.shading(Shading::new().shd_type(ShdType::Clear).fill("D9E2F3"));
             }

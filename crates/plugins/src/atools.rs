@@ -108,15 +108,28 @@ fn info_line(i: &PluginInfo) -> String {
 
 /// The card's lines, one per row: `- [risk] text (new)`.
 fn card_lines(card: &InstallCard) -> String {
-    let mut s = format!("{} card for {} {}:", tag(&card.kind), card.plugin, card.version);
+    let mut s = format!(
+        "{} card for {} {}:",
+        tag(&card.kind),
+        card.plugin,
+        card.version
+    );
     for l in &card.lines {
-        s.push_str(&format!("\n- [{}] {}{}", tag(&l.risk), l.text, if l.new { " (new)" } else { "" }));
+        s.push_str(&format!(
+            "\n- [{}] {}{}",
+            tag(&l.risk),
+            l.text,
+            if l.new { " (new)" } else { "" }
+        ));
     }
     if !card.changed_paths.is_empty() {
         s.push_str(&format!("\nchanged: {}", card.changed_paths.join(", ")));
     }
     if card.unverified {
-        s.push_str(&format!("\nthe saved approval for {} could not be verified", card.plugin));
+        s.push_str(&format!(
+            "\nthe saved approval for {} could not be verified",
+            card.plugin
+        ));
     }
     s
 }
@@ -274,7 +287,11 @@ tool_impl!(
             tail: a.tail.min(2000),
         })
         .await?;
-        let text = if t.lines.is_empty() { format!("{}: empty log", t.path) } else { t.lines.join("\n") };
+        let text = if t.lines.is_empty() {
+            format!("{}: empty log", t.path)
+        } else {
+            t.lines.join("\n")
+        };
         Ok(out(text, &t))
     }
 );
@@ -286,9 +303,15 @@ tool_impl!(
     NameArgs,
     "Enable a plugin: it starts if the owner approved exactly its current manifest and code; otherwise it stays awaiting approval.",
     |a| async move {
-        let i: PluginInfo = ask(SetEnabled { name: a.name, on: true }).await?;
+        let i: PluginInfo = ask(SetEnabled {
+            name: a.name,
+            on: true,
+        })
+        .await?;
         let text = match i.state {
-            PluginRunState::AwaitingApproval => "awaiting approval — the owner must approve first".to_owned(),
+            PluginRunState::AwaitingApproval => {
+                "awaiting approval — the owner must approve first".to_owned()
+            }
             PluginRunState::Starting | PluginRunState::Running => "started".to_owned(),
             ref s => format!("enabled; state {}", tag(s)),
         };
@@ -303,7 +326,11 @@ tool_impl!(
     NameArgs,
     "Disable a plugin: stop its process and keep it stopped across restarts.",
     |a| async move {
-        let i: PluginInfo = ask(SetEnabled { name: a.name, on: false }).await?;
+        let i: PluginInfo = ask(SetEnabled {
+            name: a.name,
+            on: false,
+        })
+        .await?;
         Ok(out("stopped", &i))
     }
 );
@@ -333,7 +360,10 @@ tool_impl!(
             raw: a.raw,
         })
         .await?;
-        Ok(out(format!("wrote {}: {}\n{}", r.dir, r.files.join(", "), r.next), &r))
+        Ok(out(
+            format!("wrote {}: {}\n{}", r.dir, r.files.join(", "), r.next),
+            &r,
+        ))
     }
 );
 
@@ -346,10 +376,16 @@ tool_impl!(
     |a| async move {
         let path = PathBuf::from(&a.path);
         if !path.is_absolute() {
-            return Err(ToolOutput::err(format!("path must be absolute: {}", a.path)));
+            return Err(ToolOutput::err(format!(
+                "path must be absolute: {}",
+                a.path
+            )));
         }
         let r: InstallReport = ask(Install { path }).await?;
-        Ok(out(format!("installed {} at {}\n{}", r.name, r.dir, r.next), &r))
+        Ok(out(
+            format!("installed {} at {}\n{}", r.name, r.dir, r.next),
+            &r,
+        ))
     }
 );
 
@@ -366,7 +402,10 @@ tool_impl!(
             keep_data: a.keep_data,
         })
         .await?;
-        Ok(out("uninstalled; folder in plugins/.trash", &serde_json::json!({ "name": name })))
+        Ok(out(
+            "uninstalled; folder in plugins/.trash",
+            &serde_json::json!({ "name": name }),
+        ))
     }
 );
 
@@ -378,7 +417,11 @@ tool_impl!(
     "Put a plugin's approval card in front of the owner again (an inbox item). Does not approve: only the owner can, in theuth or with `t plugin approve`.",
     |a| async move {
         let card: InstallCard = ask(RequestApproval { name: a.name }).await?;
-        let text = format!("{}\n{}", card_lines(&card), OWNER_MUST_APPROVE.replace("{name}", &card.plugin));
+        let text = format!(
+            "{}\n{}",
+            card_lines(&card),
+            OWNER_MUST_APPROVE.replace("{name}", &card.plugin)
+        );
         Ok(out(text, &card))
     }
 );
@@ -419,7 +462,9 @@ mod tests {
         ];
         assert_eq!(all, want);
         // No tool is an approval path of its own (checked at compile time).
-        const _: () = assert!(!ListTool::HUMAN_ONLY && !StatusTool::HUMAN_ONLY && !ApproveRequestTool::HUMAN_ONLY);
+        const _: () = assert!(
+            !ListTool::HUMAN_ONLY && !StatusTool::HUMAN_ONLY && !ApproveRequestTool::HUMAN_ONLY
+        );
         const _: () = assert!(!ApproveRequestTool::CONSUMES_SECRETS && !ApproveRequestTool::DIRECT);
     }
 
@@ -431,8 +476,14 @@ mod tests {
         for l in ["py", "js", "sh", "go", "rb", "rs"] {
             assert!(langs.contains(&format!("\"{l}\"")), "{l} in {langs}");
         }
-        assert_eq!(schema::<UninstallArgs>()["required"], serde_json::json!(["name"]));
-        assert_eq!(schema::<InstallArgs>()["required"], serde_json::json!(["path"]));
+        assert_eq!(
+            schema::<UninstallArgs>()["required"],
+            serde_json::json!(["name"])
+        );
+        assert_eq!(
+            schema::<InstallArgs>()["required"],
+            serde_json::json!(["path"])
+        );
         // Defaults: lang py, raw false, keep_data false, tail 100.
         let a: NewArgs = serde_json::from_value(serde_json::json!({"name": "x"})).unwrap();
         assert_eq!((a.lang, a.raw), (Lang::Py, false));
@@ -467,6 +518,9 @@ mod tests {
             approved_at: None,
             order: 0,
         };
-        assert_eq!(info_line(&i), "turns 1.0.0 awaiting_approval · needs approval · boom");
+        assert_eq!(
+            info_line(&i),
+            "turns 1.0.0 awaiting_approval · needs approval · boom"
+        );
     }
 }

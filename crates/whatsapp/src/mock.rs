@@ -362,9 +362,10 @@ impl WhatsAppTransport for MockTransport {
             let _ = tx.send(qr);
         }
         *lock(&self.inner.qr_sink) = Some(tx);
-        futures::stream::unfold(rx, |mut rx| async move {
-            rx.recv().await.map(|qr| (qr, rx))
-        })
+        futures::stream::unfold(
+            rx,
+            |mut rx| async move { rx.recv().await.map(|qr| (qr, rx)) },
+        )
         .boxed()
     }
 
@@ -398,9 +399,10 @@ impl WhatsAppTransport for MockTransport {
             let _ = tx.send(ev);
         }
         *lock(&self.inner.event_sink) = Some(tx);
-        futures::stream::unfold(rx, |mut rx| async move {
-            rx.recv().await.map(|ev| (ev, rx))
-        })
+        futures::stream::unfold(
+            rx,
+            |mut rx| async move { rx.recv().await.map(|ev| (ev, rx)) },
+        )
         .boxed()
     }
 

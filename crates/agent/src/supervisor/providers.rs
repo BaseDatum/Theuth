@@ -5,7 +5,6 @@
 
 use super::*;
 
-
 #[cfg(not(target_os = "ios"))]
 impl Message<ListAwsProfiles> for Agents {
     type Reply = Result<AwsProfiles, String>;

@@ -5,9 +5,9 @@
 //! The wire records are read through a local serde mirror of the fields shown, so the TUI does not depend on
 //! the `share` crate (the dependency ratchet in `tests/dependency_limit.rs`).
 use super::*;
-use std::collections::BTreeMap;
-use serde::Deserialize;
 use rpc_compose::api::clients::ShareApiClient;
+use serde::Deserialize;
+use std::collections::BTreeMap;
 
 /// One share as the TUI shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -111,12 +111,20 @@ pub fn list_text(shares: &[Live], now_ms: u64) -> String {
     if active.is_empty() {
         return "public sharing: nothing is public".into();
     }
-    let mut out = format!("public sharing: {} live  ·  /share stop stops all", active.len());
+    let mut out = format!(
+        "public sharing: {} live  ·  /share stop stops all",
+        active.len()
+    );
     for s in active {
-        let expiry = s
-            .expires_ms
-            .map_or_else(|| "no expiry".to_owned(), |at| format!("expires in {}", until(at, now_ms)));
-        let state = if s.state == "live" { String::new() } else { format!(" ({})", s.state) };
+        let expiry = s.expires_ms.map_or_else(
+            || "no expiry".to_owned(),
+            |at| format!("expires in {}", until(at, now_ms)),
+        );
+        let state = if s.state == "live" {
+            String::new()
+        } else {
+            format!(" ({})", s.state)
+        };
         out.push_str(&format!("\n  {}{state}  ·  {expiry}  ·  {}", s.url, s.id));
     }
     out
@@ -145,7 +153,12 @@ impl Share {
         let domain = self
             .domain
             .as_deref()
-            .or_else(|| self.shares.values().find(|s| s.active()).map(|s| s.domain.as_str()))
+            .or_else(|| {
+                self.shares
+                    .values()
+                    .find(|s| s.active())
+                    .map(|s| s.domain.as_str())
+            })
             .filter(|d| !d.is_empty());
         Some(match domain {
             Some(d) => format!("  ● LIVE {n} · {d}"),
@@ -212,10 +225,22 @@ impl Component for Share {
         Declaration {
             id: "share",
             interests: &[
-                Interest { topic: "share.changed", version: 1, variants: &["ShareChanged"] },
-                Interest { topic: "share.status", version: 1, variants: &["ShareStatus"] },
+                Interest {
+                    topic: "share.changed",
+                    version: 1,
+                    variants: &["ShareChanged"],
+                },
+                Interest {
+                    topic: "share.status",
+                    version: 1,
+                    variants: &["ShareStatus"],
+                },
             ],
-            slash: &[("/share", "[list|stop [id|all]]", "public web sharing: list live shares, stop one or all (never asks)")],
+            slash: &[(
+                "/share",
+                "[list|stop [id|all]]",
+                "public web sharing: list live shares, stop one or all (never asks)",
+            )],
             bindings: &[],
         }
     }
@@ -226,10 +251,14 @@ impl Component for Share {
         let topic = event.topic();
         match event.event()["type"].as_str()? {
             "ShareChanged" if matches!(topic, None | Some("share.changed")) => {
-                Changed::deserialize(event.event()).ok().map(|c| Msg::Changed(c.share))
+                Changed::deserialize(event.event())
+                    .ok()
+                    .map(|c| Msg::Changed(c.share))
             }
             "ShareStatus" if matches!(topic, None | Some("share.status")) => {
-                Status::deserialize(event.event()).ok().map(|s| Msg::Domain(s.domain))
+                Status::deserialize(event.event())
+                    .ok()
+                    .map(|s| Msg::Domain(s.domain))
             }
             _ => None,
         }
@@ -240,7 +269,9 @@ impl Component for Share {
                 *self = Self::default();
                 send(cx, Request::List { print: false });
             }
-            Input::Lifecycle(Lifecycle::Mount | Lifecycle::Resync) => send(cx, Request::List { print: false }),
+            Input::Lifecycle(Lifecycle::Mount | Lifecycle::Resync) => {
+                send(cx, Request::List { print: false })
+            }
             Input::Slash { args, .. } => match parse(args) {
                 Ok(request) => send(cx, request),
                 Err(usage) => cx.error(usage.into()),
@@ -251,7 +282,10 @@ impl Component for Share {
                     self.domain = domain;
                 }
             }
-            Input::Message(Msg::Listed { shares: Ok(shares), print }) => {
+            Input::Message(Msg::Listed {
+                shares: Ok(shares),
+                print,
+            }) => {
                 if print {
                     say(cx, list_text(&shares, now_ms()));
                 }
@@ -261,7 +295,10 @@ impl Component for Share {
                 }
             }
             // A quiet refresh on an engine without sharing (`NOT_RUNNING`, an old engine) stays quiet.
-            Input::Message(Msg::Listed { shares: Err(error), print }) => {
+            Input::Message(Msg::Listed {
+                shares: Err(error),
+                print,
+            }) => {
                 if print {
                     cx.error(error);
                 }
@@ -304,8 +341,18 @@ mod tests {
 
     /// Views the registry renders in the status slot (one red element while anything is active).
     fn segment(registry: &Registry) -> usize {
-        let cx = ViewCx { core: core(), width: 80, height: 24, frame: 0, commands: None, endpoint: None, session_badge: None };
-        registry.views(Surface::Status(StatusSlot::AfterCore), &cx).count()
+        let cx = ViewCx {
+            core: core(),
+            width: 80,
+            height: 24,
+            frame: 0,
+            commands: None,
+            endpoint: None,
+            session_badge: None,
+        };
+        registry
+            .views(Surface::Status(StatusSlot::AfterCore), &cx)
+            .count()
     }
 
     fn registry() -> Registry {
@@ -323,7 +370,9 @@ mod tests {
         assert_eq!(segment(&reg), 1);
         let mut s = Share::default();
         for (id, state) in [("a", "live"), ("b", "pending")] {
-            let Some(Msg::Changed(live)) = s.decode(&topic("share.changed", 1, share(id, state)), &core()) else {
+            let Some(Msg::Changed(live)) =
+                s.decode(&topic("share.changed", 1, share(id, state)), &core())
+            else {
                 panic!("decodes")
             };
             s.put(live);
@@ -337,7 +386,9 @@ mod tests {
         assert_eq!(s.segment().as_deref(), Some("  ● LIVE 2 · edge.example"));
         // Stopping removes; the last stop clears the segment, on the registry too.
         for id in ["a", "b"] {
-            let Some(Msg::Changed(live)) = s.decode(&topic("share.changed", 1, share(id, "stopped")), &core()) else {
+            let Some(Msg::Changed(live)) =
+                s.decode(&topic("share.changed", 1, share(id, "stopped")), &core())
+            else {
                 panic!("decodes")
             };
             s.put(live);
@@ -346,7 +397,10 @@ mod tests {
         assert_eq!(s.segment(), None);
         assert_eq!(segment(&reg), 0);
         // Other versions are not this contract.
-        assert!(s.decode(&topic("share.changed", 2, share("c", "live")), &core()).is_none());
+        assert!(
+            s.decode(&topic("share.changed", 2, share("c", "live")), &core())
+                .is_none()
+        );
     }
 
     #[test]
@@ -354,10 +408,19 @@ mod tests {
         let mut reg = registry();
         let out = reg.slash("/share", "stop", &core()).expect("routed");
         assert_eq!(out.effects.len(), 1);
-        assert_eq!(out.effects[0].request::<Request>(), Some(&Request::Stop("all".into())));
-        assert!(out.claimed.is_none() && out.actions.is_empty(), "no confirmation prompt");
+        assert_eq!(
+            out.effects[0].request::<Request>(),
+            Some(&Request::Stop("all".into()))
+        );
+        assert!(
+            out.claimed.is_none() && out.actions.is_empty(),
+            "no confirmation prompt"
+        );
         let out = reg.slash("/share", "list", &core()).expect("routed");
-        assert_eq!(out.effects[0].request::<Request>(), Some(&Request::List { print: true }));
+        assert_eq!(
+            out.effects[0].request::<Request>(),
+            Some(&Request::List { print: true })
+        );
     }
 
     #[test]
@@ -373,10 +436,28 @@ mod tests {
 
     #[test]
     fn texts() {
-        let a = Live { id: "a".into(), url: "https://a.tun.zip/".into(), domain: "tun.zip".into(), state: "live".into(), expires_ms: Some(3 * 3_600_000 + 5 * 60_000) };
-        let b = Live { state: "pending".into(), id: "b".into(), expires_ms: None, ..a.clone() };
-        let gone = Live { state: "stopped".into(), id: "c".into(), ..a.clone() };
-        assert_eq!(list_text(std::slice::from_ref(&gone), 0), "public sharing: nothing is public");
+        let a = Live {
+            id: "a".into(),
+            url: "https://a.tun.zip/".into(),
+            domain: "tun.zip".into(),
+            state: "live".into(),
+            expires_ms: Some(3 * 3_600_000 + 5 * 60_000),
+        };
+        let b = Live {
+            state: "pending".into(),
+            id: "b".into(),
+            expires_ms: None,
+            ..a.clone()
+        };
+        let gone = Live {
+            state: "stopped".into(),
+            id: "c".into(),
+            ..a.clone()
+        };
+        assert_eq!(
+            list_text(std::slice::from_ref(&gone), 0),
+            "public sharing: nothing is public"
+        );
         assert_eq!(
             list_text(&[a, b, gone], 0),
             "public sharing: 2 live  ·  /share stop stops all\n  https://a.tun.zip/  ·  expires in 3h05m  ·  a\n  https://a.tun.zip/ (pending)  ·  no expiry  ·  b"

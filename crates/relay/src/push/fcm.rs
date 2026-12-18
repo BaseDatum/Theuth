@@ -143,7 +143,10 @@ impl Fcm {
         let res = self
             .http
             .post(&self.token_uri)
-            .form(&[("grant_type", GRANT_TYPE), ("assertion", assertion.as_str())])
+            .form(&[
+                ("grant_type", GRANT_TYPE),
+                ("assertion", assertion.as_str()),
+            ])
             .send()
             .await
             .context("FCM OAuth token exchange request failed")?;
@@ -348,13 +351,13 @@ pub(crate) mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+    use aws_lc_rs::rsa::KeySize;
+    use aws_lc_rs::signature::{KeyPair, UnparsedPublicKey};
     use axum::Router;
     use axum::extract::Form;
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::post;
-    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
-    use aws_lc_rs::rsa::KeySize;
-    use aws_lc_rs::signature::{KeyPair, UnparsedPublicKey};
     use base64::Engine;
     use tokio::sync::Mutex as AsyncMutex;
 
@@ -400,7 +403,10 @@ pub(crate) mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(claims["iss"], "fcm-sender@theuth-test.iam.gserviceaccount.com");
+        assert_eq!(
+            claims["iss"],
+            "fcm-sender@theuth-test.iam.gserviceaccount.com"
+        );
         assert_eq!(claims["scope"], FCM_SCOPE);
         assert_eq!(claims["aud"], "https://oauth2.googleapis.com/token");
         assert_eq!(claims["iat"], 1_700_000_000);
@@ -439,7 +445,10 @@ pub(crate) mod tests {
                     let hits = hits_r.clone();
                     async move {
                         assert_eq!(f.get("grant_type").map(String::as_str), Some(GRANT_TYPE));
-                        assert!(f.get("assertion").is_some_and(|a| a.split('.').count() == 3));
+                        assert!(
+                            f.get("assertion")
+                                .is_some_and(|a| a.split('.').count() == 3)
+                        );
                         let n = hits.fetch_add(1, Ordering::SeqCst) + 1;
                         (
                             StatusCode::OK,

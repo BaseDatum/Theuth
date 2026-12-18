@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use share_edge::config::{Config, DEFAULT_CONFIG};
-use share_proto::admin::{AdminCommand, AdminRequest, BanKind, InviteMinted, ListWhat, RevokeReason};
+use share_proto::admin::{
+    AdminCommand, AdminRequest, BanKind, InviteMinted, ListWhat, RevokeReason,
+};
 use share_proto::{Admission, PublicKey};
 
 /// Public web sharing edge: routes visitors by SNI to hosting engines over iroh (`theuth/share/1`), never
@@ -218,7 +220,11 @@ fn admin_command(cmd: AdminCmd) -> AdminCommand {
         AdminCmd::EvictUnpublished => AdminCommand::EvictUnpublished,
         AdminCmd::Recover { target, to_mesh } => AdminCommand::Recover { target, to_mesh },
         AdminCmd::Invite { cmd } => match cmd {
-            InviteCmd::Mint { uses, expires, note } => AdminCommand::InviteNew {
+            InviteCmd::Mint {
+                uses,
+                expires,
+                note,
+            } => AdminCommand::InviteNew {
                 uses,
                 expires_s: expires.map(|d| d.as_secs()),
                 note,
@@ -266,7 +272,10 @@ fn main() -> anyhow::Result<()> {
                 let public = share_edge::keygen(out)?;
                 println!("{public}");
                 println!("z32: {}", public.to_z32());
-                eprintln!("secret key written to {} (0600); keep it offline", out.display());
+                eprintln!(
+                    "secret key written to {} (0600); keep it offline",
+                    out.display()
+                );
                 return Ok(());
             }
             Cmd::Retire {
@@ -328,7 +337,10 @@ fn main() -> anyhow::Result<()> {
             } => {
                 let (uri, lines) = share_edge::acme::register(&cfg, &secrets, &ca).await?;
                 println!("account: {uri}");
-                println!("Add these CAA records to {} before `run` (§8.2):", cfg.domain);
+                println!(
+                    "Add these CAA records to {} before `run` (§8.2):",
+                    cfg.domain
+                );
                 for l in lines {
                     println!("{l}");
                 }
@@ -348,7 +360,9 @@ fn main() -> anyhow::Result<()> {
                 refuse_running(&cfg).await?;
                 let now = share_edge::state::now_ms();
                 let signed = match standby_key {
-                    Some(p) => share_edge::retire_offline(&p, &cfg.key_path(), cfg.standby_public, now)?,
+                    Some(p) => {
+                        share_edge::retire_offline(&p, &cfg.key_path(), cfg.standby_public, now)?
+                    }
                     None => share_edge::retire(&cfg, now)?,
                 };
                 println!("{}", serde_json::to_string(&signed)?);
@@ -361,7 +375,10 @@ fn main() -> anyhow::Result<()> {
 
 /// `retire` needs the edge stopped: refused while the admin socket answers.
 async fn refuse_running(cfg: &Config) -> anyhow::Result<()> {
-    if tokio::net::UnixStream::connect(cfg.admin_socket()).await.is_ok() {
+    if tokio::net::UnixStream::connect(cfg.admin_socket())
+        .await
+        .is_ok()
+    {
         anyhow::bail!("the edge is running (admin socket answers): stop it before `retire`");
     }
     Ok(())

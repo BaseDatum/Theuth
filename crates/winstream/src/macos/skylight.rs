@@ -57,16 +57,8 @@ type SlEventPostToPidFn = unsafe extern "C" fn(libc::pid_t, *const c_void) -> i3
 type SlEventSetIntFieldFn = unsafe extern "C" fn(*const c_void, i32, i64);
 type SlEventSetAuthMsgFn = unsafe extern "C" fn(*const c_void, *const c_void);
 type CgEventSetWindowLocationFn = unsafe extern "C" fn(*const c_void, CGPoint);
-type SlsFindWindowAndOwnerFn = unsafe extern "C" fn(
-    i32,
-    u32,
-    i32,
-    u32,
-    *mut CGPoint,
-    *mut CGPoint,
-    *mut u32,
-    *mut i32,
-) -> i32;
+type SlsFindWindowAndOwnerFn =
+    unsafe extern "C" fn(i32, u32, i32, u32, *mut CGPoint, *mut CGPoint, *mut u32, *mut i32) -> i32;
 
 /// Dynamically resolved private SkyLight / CoreGraphics function table.
 pub struct SkyLight {
@@ -141,11 +133,11 @@ impl SkyLight {
         let sls_main_connection_id = resolve!(c"SLSMainConnectionID", SlsMainConnectionIdFn);
         let sl_event_post_to_pid = resolve!(c"SLEventPostToPid", SlEventPostToPidFn);
         let sl_event_set_int_field = resolve!(c"SLEventSetIntegerValueField", SlEventSetIntFieldFn);
-        let sl_event_set_auth_msg = resolve!(c"SLEventSetAuthenticationMessage", SlEventSetAuthMsgFn);
+        let sl_event_set_auth_msg =
+            resolve!(c"SLEventSetAuthenticationMessage", SlEventSetAuthMsgFn);
         let cg_event_set_window_location =
             resolve!(c"CGEventSetWindowLocation", CgEventSetWindowLocationFn);
-        let sls_find_window_and_owner =
-            resolve!(c"SLSFindWindowAndOwner", SlsFindWindowAndOwnerFn);
+        let sls_find_window_and_owner = resolve!(c"SLSFindWindowAndOwner", SlsFindWindowAndOwnerFn);
 
         tracing::debug!(
             loaded = !handle.is_null(),
@@ -261,11 +253,7 @@ impl SkyLight {
         let mut owner_cid: i32 = 0;
         // SAFETY: All out-pointers are valid stack locals.
         let rc = unsafe { find(cid, 0, 1, 0, &mut pt, &mut win_pt, &mut wid, &mut owner_cid) };
-        if rc == 0 && wid != 0 {
-            Some(wid)
-        } else {
-            None
-        }
+        if rc == 0 && wid != 0 { Some(wid) } else { None }
     }
 
     /// Check whether global `screen_pt` is currently covered by one of `theuth`'s own windows.
@@ -303,7 +291,11 @@ impl SkyLight {
         };
         CGEvent::set_type(Some(&act), CGEventType(EVENT_TYPE_APPKIT_DEFINED));
         CGEvent::set_flags(Some(&act), CGEventFlags(APPKIT_ACTIVATION_FLAGS));
-        self.set_int_field(&act, FIELD_CONNECTION_ID, i64::from(self.main_connection_id()));
+        self.set_int_field(
+            &act,
+            FIELD_CONNECTION_ID,
+            i64::from(self.main_connection_id()),
+        );
         self.set_int_field(&act, FIELD_APPKIT_ACTIVATION_FLAG, 1);
         self.set_int_field(&act, FIELD_TARGET_UNIX_PID, i64::from(pid));
         self.set_int_field(&act, FIELD_EVENT_WINDOW_NUMBER, i64::from(wid));
@@ -485,8 +477,9 @@ impl SkyLight {
                     let _ = self.send_pid_appkit_activation(pid, wid, bounds);
                 }
                 let keycode = dom_code_to_cg_keycode(dom_code).unwrap_or(0);
-                let ev = CGEvent::new_keyboard_event(source, keycode, true)
-                    .ok_or_else(|| HostError::Other("CGEventCreateKeyboardEvent failed".to_owned()))?;
+                let ev = CGEvent::new_keyboard_event(source, keycode, true).ok_or_else(|| {
+                    HostError::Other("CGEventCreateKeyboardEvent failed".to_owned())
+                })?;
                 CGEvent::set_flags(Some(&ev), modifiers_to_cg_flags(*modifiers));
                 if *repeat {
                     self.set_int_field(&ev, FIELD_KEYBOARD_AUTOREPEAT, 1);
@@ -497,7 +490,8 @@ impl SkyLight {
                     && !modifiers.meta
                     && !modifiers.ctrl
                 {
-                    let units: Vec<u16> = txt.encode_utf16().take(MAX_UNICODE_CHUNK_UTF16).collect();
+                    let units: Vec<u16> =
+                        txt.encode_utf16().take(MAX_UNICODE_CHUNK_UTF16).collect();
                     if !units.is_empty() {
                         // SAFETY: `units.as_ptr()` points to `units.len()` valid UTF-16 code units.
                         unsafe {
@@ -517,8 +511,9 @@ impl SkyLight {
                 modifiers,
             } => {
                 let keycode = dom_code_to_cg_keycode(dom_code).unwrap_or(0);
-                let ev = CGEvent::new_keyboard_event(source, keycode, false)
-                    .ok_or_else(|| HostError::Other("CGEventCreateKeyboardEvent failed".to_owned()))?;
+                let ev = CGEvent::new_keyboard_event(source, keycode, false).ok_or_else(|| {
+                    HostError::Other("CGEventCreateKeyboardEvent failed".to_owned())
+                })?;
                 CGEvent::set_flags(Some(&ev), modifiers_to_cg_flags(*modifiers));
                 self.stamp_key_pid_fields(&ev, pid, wid);
                 self.post_to_pid(pid, &ev)?;
@@ -553,9 +548,10 @@ impl SkyLight {
                 let (keycode, mods) = parse_chord_to_macos(chord)?;
                 let flags = modifiers_to_cg_flags(mods);
                 for down in [true, false] {
-                    let ev = CGEvent::new_keyboard_event(source, keycode, down).ok_or_else(|| {
-                        HostError::Other("CGEventCreateKeyboardEvent failed".to_owned())
-                    })?;
+                    let ev =
+                        CGEvent::new_keyboard_event(source, keycode, down).ok_or_else(|| {
+                            HostError::Other("CGEventCreateKeyboardEvent failed".to_owned())
+                        })?;
                     CGEvent::set_flags(Some(&ev), flags);
                     self.stamp_key_pid_fields(&ev, pid, wid);
                     self.post_to_pid(pid, &ev)?;
@@ -759,9 +755,10 @@ impl HidEventPoster for SystemHidPoster {
             } => {
                 ensure_hid_target_active(pid, wid);
                 let keycode = dom_code_to_cg_keycode(&dom_code).unwrap_or(0);
-                let ev = CGEvent::new_keyboard_event(source_ref, keycode, true).ok_or_else(|| {
-                    HostError::Other("CGEventCreateKeyboardEvent failed".to_owned())
-                })?;
+                let ev =
+                    CGEvent::new_keyboard_event(source_ref, keycode, true).ok_or_else(|| {
+                        HostError::Other("CGEventCreateKeyboardEvent failed".to_owned())
+                    })?;
                 CGEvent::set_flags(Some(&ev), modifiers_to_cg_flags(modifiers));
                 if repeat {
                     CGEvent::set_integer_value_field(
@@ -775,7 +772,8 @@ impl HidEventPoster for SystemHidPoster {
                     && !modifiers.meta
                     && !modifiers.ctrl
                 {
-                    let units: Vec<u16> = txt.encode_utf16().take(MAX_UNICODE_CHUNK_UTF16).collect();
+                    let units: Vec<u16> =
+                        txt.encode_utf16().take(MAX_UNICODE_CHUNK_UTF16).collect();
                     if !units.is_empty() {
                         // SAFETY: `units` holds valid UTF-16 code units.
                         unsafe {
@@ -830,10 +828,9 @@ impl HidEventPoster for SystemHidPoster {
                 let (keycode, mods) = parse_chord_to_macos(&chord)?;
                 let flags = modifiers_to_cg_flags(mods);
                 for down in [true, false] {
-                    let ev =
-                        CGEvent::new_keyboard_event(source_ref, keycode, down).ok_or_else(|| {
-                            HostError::Other("CGEventCreateKeyboardEvent failed".to_owned())
-                        })?;
+                    let ev = CGEvent::new_keyboard_event(source_ref, keycode, down).ok_or_else(
+                        || HostError::Other("CGEventCreateKeyboardEvent failed".to_owned()),
+                    )?;
                     CGEvent::set_flags(Some(&ev), flags);
                     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
                 }
@@ -1011,8 +1008,12 @@ fn build_scroll_event(
     };
     // DOM WheelEvent has positive dy = scroll down, while macOS CGEvent scroll wheel
     // uses negative wheel1 = scroll down and negative wheel2 = scroll right.
-    let wheel1 = (-dy).round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
-    let wheel2 = (-dx).round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+    let wheel1 = (-dy)
+        .round()
+        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+    let wheel2 = (-dx)
+        .round()
+        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
     let ev = CGEvent::new_scroll_wheel_event2(source, units, 2, wheel1, wheel2, 0)
         .ok_or_else(|| HostError::Other("CGEventCreateScrollWheelEvent2 failed".to_owned()))?;
     CGEvent::set_location(Some(&ev), global);
@@ -1240,8 +1241,9 @@ pub fn parse_chord_to_macos(chord: &str) -> Result<(CGKeyCode, KeyModifiers), Ho
         }
     };
 
-    let kc = dom_code_to_cg_keycode(&dom_code)
-        .ok_or_else(|| HostError::Other(format!("unrecognized key {token:?} in chord {chord:?}")))?;
+    let kc = dom_code_to_cg_keycode(&dom_code).ok_or_else(|| {
+        HostError::Other(format!("unrecognized key {token:?} in chord {chord:?}"))
+    })?;
     Ok((kc, mods))
 }
 
@@ -1308,7 +1310,9 @@ fn handle_app_activated(notif: &NSNotification) {
     }
 
     let should_reclaim = {
-        let mut st = focus_guard_state().lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = focus_guard_state()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let watched = st.watched_pids.contains(&activated_pid);
         let recent_input = st
             .last_input_at
@@ -1372,13 +1376,17 @@ impl FocusGuard {
 
     /// Begin watching `pid` while it is streamed in background PID mode.
     pub fn watch_pid(&self, pid: u32) {
-        let mut st = focus_guard_state().lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = focus_guard_state()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         st.watched_pids.insert(pid);
     }
 
     /// Stop watching `pid` when its stream closes or switches to HID/pop-out.
     pub fn unwatch_pid(&self, pid: u32) {
-        let mut st = focus_guard_state().lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = focus_guard_state()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         st.watched_pids.remove(&pid);
     }
 
@@ -1386,7 +1394,9 @@ impl FocusGuard {
     /// any immediate activation of a watched PID was caused by our synthetic input
     /// (not by the human clicking that app in the Dock).
     pub fn note_background_input(&self) {
-        let mut st = focus_guard_state().lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = focus_guard_state()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         st.last_input_at = Some(Instant::now());
     }
 }
@@ -1405,7 +1415,9 @@ impl Drop for FocusGuard {
                 unsafe { center.removeObserver(&obs) };
             }
         }
-        let mut st = focus_guard_state().lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = focus_guard_state()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         st.watched_pids.clear();
     }
 }

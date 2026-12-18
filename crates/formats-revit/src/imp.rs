@@ -10,8 +10,8 @@ use formats::mesh::Mesh;
 use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output};
 use rvt::RevitFile;
 use rvt::control::{CancelToken, WalkerControl};
-use rvt::ifc::entities::{IfcEntity, PropertyValue};
 use rvt::ifc::ExportRun;
+use rvt::ifc::entities::{IfcEntity, PropertyValue};
 use rvt::ifc::{ExportOptions, IfcModel, run_export_with_limits_and_control};
 use rvt::part_atom::PartAtom;
 use serde_json::{Value, json};
@@ -65,7 +65,8 @@ fn is_project(path: &Path) -> bool {
 }
 
 fn opt(s: Option<&str>) -> Value {
-    s.map(|s| Value::String(s.to_string())).unwrap_or(Value::Null)
+    s.map(|s| Value::String(s.to_string()))
+        .unwrap_or(Value::Null)
 }
 
 fn atom_json(a: &PartAtom) -> Value {
@@ -117,13 +118,19 @@ fn read_meta(rf: &mut RevitFile, path: &Path) -> Result<Meta, FmtError> {
     let atom = rf.part_atom().ok();
     let proj_info = rf.project_information().ok().flatten();
     let preview = rf.preview_png().ok().filter(|p| p.len() > 8);
-    let mut streams: Vec<(String, u64)> =
-        rf.stream_names().into_iter().map(|n| (n.clone(), rf.stream_size(&n).unwrap_or(0))).collect();
+    let mut streams: Vec<(String, u64)> = rf
+        .stream_names()
+        .into_iter()
+        .map(|n| (n.clone(), rf.stream_size(&n).unwrap_or(0)))
+        .collect();
     streams.sort_by(|a, b| a.0.cmp(&b.0));
     let classes = rf.class_names().ok();
     let partitions = rf.partition_stream_names();
-    let bfi_props: BTreeMap<String, String> =
-        bfi.properties.iter().map(|p| (p.key.clone(), p.value.clone())).collect();
+    let bfi_props: BTreeMap<String, String> = bfi
+        .properties
+        .iter()
+        .map(|p| (p.key.clone(), p.value.clone()))
+        .collect();
     let file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let total_stream_bytes: u64 = streams.iter().map(|s| s.1).sum();
     let preview_dims = preview.as_deref().and_then(png_dims);
@@ -131,7 +138,10 @@ fn read_meta(rf: &mut RevitFile, path: &Path) -> Result<Meta, FmtError> {
     let name = proj_info
         .as_ref()
         .and_then(|p| p.entry_title.clone().or_else(|| p.title.clone()))
-        .or_else(|| atom.as_ref().and_then(|a| a.entry_title.clone().or_else(|| a.title.clone())))
+        .or_else(|| {
+            atom.as_ref()
+                .and_then(|a| a.entry_title.clone().or_else(|| a.title.clone()))
+        })
         .or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()));
 
     let json = json!({
@@ -230,7 +240,12 @@ fn with_deadline<T>(ctx: &Ctx, f: impl FnOnce(&WalkerControl) -> T) -> T {
 fn decode_model(ctx: &Ctx, rf: &mut RevitFile) -> Result<ExportRun, FmtError> {
     ctx.check_deadline()?;
     with_deadline(ctx, |control| {
-        run_export_with_limits_and_control(rf, &ExportOptions::default(), rvt::walker::WalkerLimits::default(), control)
+        run_export_with_limits_and_control(
+            rf,
+            &ExportOptions::default(),
+            rvt::walker::WalkerLimits::default(),
+            control,
+        )
     })
     .map_err(rvt_err)
 }
@@ -252,19 +267,27 @@ struct Elem {
 
 fn pv(v: &PropertyValue) -> String {
     match v {
-        PropertyValue::Text(s) | PropertyValue::Label(s) | PropertyValue::Identifier(s) => s.clone(),
+        PropertyValue::Text(s) | PropertyValue::Label(s) | PropertyValue::Identifier(s) => {
+            s.clone()
+        }
         PropertyValue::Integer(i) | PropertyValue::CountValue(i) => i.to_string(),
         PropertyValue::Real(f) | PropertyValue::Ratio(f) => fmt_num(*f),
         PropertyValue::Boolean(b) => b.to_string(),
         PropertyValue::Logical(b) => b.map(|b| b.to_string()).unwrap_or_else(|| "unknown".into()),
-        PropertyValue::LengthFeet(f) | PropertyValue::PositiveLengthFeet(f) => format!("{} m", fmt_num(f * FT)),
+        PropertyValue::LengthFeet(f) | PropertyValue::PositiveLengthFeet(f) => {
+            format!("{} m", fmt_num(f * FT))
+        }
         PropertyValue::AreaSquareFeet(f) => format!("{} m2", fmt_num(f * FT * FT)),
         PropertyValue::VolumeCubicFeet(f) => format!("{} m3", fmt_num(f * FT * FT * FT)),
         PropertyValue::AngleRadians(f) => format!("{} deg", fmt_num(f.to_degrees())),
         PropertyValue::List(items) => items.iter().map(pv).collect::<Vec<_>>().join(", "),
         PropertyValue::Enumerated(items) => items.join(", "),
         other => match serde_json::to_value(other) {
-            Ok(Value::Object(m)) => m.iter().map(|(k, v)| format!("{v} ({k})")).collect::<Vec<_>>().join(" "),
+            Ok(Value::Object(m)) => m
+                .iter()
+                .map(|(k, v)| format!("{v} ({k})"))
+                .collect::<Vec<_>>()
+                .join(" "),
             Ok(v) => v.to_string(),
             Err(_) => format!("{other:?}"),
         },
@@ -318,8 +341,12 @@ fn elements(model: &IfcModel) -> Vec<Elem> {
                 ifc_type: ifc_type.clone(),
                 name: name.clone(),
                 predefined_type: predefined_type.clone(),
-                storey: storey_index.and_then(|i| model.building_storeys.get(i)).map(|s| s.name.clone()),
-                material: material_index.and_then(|i| model.materials.get(i)).map(|m| m.name.clone()),
+                storey: storey_index
+                    .and_then(|i| model.building_storeys.get(i))
+                    .map(|s| s.name.clone()),
+                material: material_index
+                    .and_then(|i| model.materials.get(i))
+                    .map(|m| m.name.clone()),
                 location_m: location_feet.map(|l| [l[0] * FT, l[1] * FT, l[2] * FT]),
                 properties,
             });
@@ -336,10 +363,21 @@ fn model_summary(run: &ExportRun, elems: &[Elem], max_notes: usize) -> Value {
     }
     let mut by_storey: BTreeMap<&str, usize> = BTreeMap::new();
     for e in elems {
-        *by_storey.entry(e.storey.as_deref().unwrap_or("(none)")).or_default() += 1;
+        *by_storey
+            .entry(e.storey.as_deref().unwrap_or("(none)"))
+            .or_default() += 1;
     }
-    let types = model.entities.iter().filter(|e| matches!(e, IfcEntity::BuildingElementType { .. })).count();
-    let notes: Vec<String> = run.notes.iter().take(max_notes).map(|n| n.to_string()).collect();
+    let types = model
+        .entities
+        .iter()
+        .filter(|e| matches!(e, IfcEntity::BuildingElementType { .. }))
+        .count();
+    let notes: Vec<String> = run
+        .notes
+        .iter()
+        .take(max_notes)
+        .map(|n| n.to_string())
+        .collect();
     json!({
         "project_name": model.project_name,
         "building_elements": elems.len(),
@@ -377,33 +415,52 @@ fn mat_mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
     o
 }
 
-const IDENTITY: [f32; 16] = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
+const IDENTITY: [f32; 16] = [
+    1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+];
 
 fn meshes_from_model(model: &IfcModel) -> Vec<Mesh> {
     use rvt::ifc::gltf::build_gltf;
     let (doc, bin) = build_gltf(model);
     let mut by_type: BTreeMap<String, Mesh> = BTreeMap::new();
-    let roots: Vec<usize> = doc.scenes.iter().flat_map(|s| s.nodes.iter().copied()).collect();
-    let mut stack: Vec<(usize, [f32; 16], Option<String>)> = roots.into_iter().map(|n| (n, IDENTITY, None)).collect();
+    let roots: Vec<usize> = doc
+        .scenes
+        .iter()
+        .flat_map(|s| s.nodes.iter().copied())
+        .collect();
+    let mut stack: Vec<(usize, [f32; 16], Option<String>)> =
+        roots.into_iter().map(|n| (n, IDENTITY, None)).collect();
     let mut guard = 0usize;
     while let Some((ni, parent, inherited)) = stack.pop() {
         guard += 1;
         if guard > 4_000_000 {
             break;
         }
-        let Some(node) = doc.nodes.get(ni) else { continue };
+        let Some(node) = doc.nodes.get(ni) else {
+            continue;
+        };
         let m = node.matrix.map(|m| mat_mul(&parent, &m)).unwrap_or(parent);
-        let ifc_type = node.extras.as_ref().map(|x| x.ifc_type.clone()).or(inherited);
+        let ifc_type = node
+            .extras
+            .as_ref()
+            .map(|x| x.ifc_type.clone())
+            .or(inherited);
         for &c in &node.children {
             stack.push((c, m, ifc_type.clone()));
         }
-        let Some(mesh) = node.mesh.and_then(|i| doc.meshes.get(i)) else { continue };
+        let Some(mesh) = node.mesh.and_then(|i| doc.meshes.get(i)) else {
+            continue;
+        };
         let key = ifc_type.unwrap_or_else(|| "Other".into());
         for prim in &mesh.primitives {
             if prim.mode != 4 {
                 continue;
             }
-            let Some(pos) = prim.attributes.get("POSITION").and_then(|&a| read_vec3(&doc, &bin, a)) else {
+            let Some(pos) = prim
+                .attributes
+                .get("POSITION")
+                .and_then(|&a| read_vec3(&doc, &bin, a))
+            else {
                 continue;
             };
             let idx = match prim.indices {
@@ -430,10 +487,17 @@ fn meshes_from_model(model: &IfcModel) -> Vec<Mesh> {
                 // glTF is Y-up; formats meshes are Z-up.
                 out.positions.push([x, -z, y]);
             }
-            out.indices.extend(idx.iter().filter(|&&i| (i as usize) < pos.len()).map(|i| i + base));
+            out.indices.extend(
+                idx.iter()
+                    .filter(|&&i| (i as usize) < pos.len())
+                    .map(|i| i + base),
+            );
         }
     }
-    by_type.into_values().filter(|m| !m.indices.is_empty()).collect()
+    by_type
+        .into_values()
+        .filter(|m| !m.indices.is_empty())
+        .collect()
 }
 
 /// rvt's glTF colours are linear (Revit's default 50% grey is 0.212); the core rasteriser draws colours as given,
@@ -441,7 +505,11 @@ fn meshes_from_model(model: &IfcModel) -> Vec<Mesh> {
 fn legible(c: [f32; 4]) -> [f32; 4] {
     let s = |v: f32| {
         let v = v.clamp(0.0, 1.0);
-        if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+        if v <= 0.003_130_8 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        }
     };
     [s(c[0]), s(c[1]), s(c[2]), c[3]]
 }
@@ -475,14 +543,20 @@ fn read_vec3(doc: &rvt::ifc::gltf::GltfDocument, bin: &[u8], a: usize) -> Option
         return None;
     }
     let f = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-    Some((0..count).map(|i| [f(i * 12), f(i * 12 + 4), f(i * 12 + 8)]).collect())
+    Some(
+        (0..count)
+            .map(|i| [f(i * 12), f(i * 12 + 4), f(i * 12 + 8)])
+            .collect(),
+    )
 }
 
 fn read_indices(doc: &rvt::ifc::gltf::GltfDocument, bin: &[u8], a: usize) -> Option<Vec<u32>> {
     let (b, count, ct) = accessor_bytes(doc, bin, a, 1)?;
     Some(match ct {
         5121 => b.iter().map(|&v| v as u32).collect(),
-        5123 => (0..count).map(|i| u16::from_le_bytes([b[i * 2], b[i * 2 + 1]]) as u32).collect(),
+        5123 => (0..count)
+            .map(|i| u16::from_le_bytes([b[i * 2], b[i * 2 + 1]]) as u32)
+            .collect(),
         5125 => (0..count)
             .map(|i| u32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]))
             .collect(),
@@ -521,20 +595,31 @@ fn view(a: &Value) -> Result<&str, FmtError> {
     if ["iso", "top", "front", "right"].contains(&v) {
         Ok(v)
     } else {
-        Err(FmtError::Args(format!("view must be iso|top|front|right, got {v:?}")))
+        Err(FmtError::Args(format!(
+            "view must be iso|top|front|right, got {v:?}"
+        )))
     }
 }
 
 fn stem(path: &Path) -> String {
-    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "revit".into())
+    path.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "revit".into())
 }
 
 fn contains_ci(hay: &str, needle: &str) -> bool {
     hay.to_lowercase().contains(&needle.to_lowercase())
 }
 
-fn write_preview(ctx: &Ctx, path: &Path, meta: &Meta, suffix: &str) -> Result<Option<Output>, FmtError> {
-    let Some(png) = &meta.preview else { return Ok(None) };
+fn write_preview(
+    ctx: &Ctx,
+    path: &Path,
+    meta: &Meta,
+    suffix: &str,
+) -> Result<Option<Output>, FmtError> {
+    let Some(png) = &meta.preview else {
+        return Ok(None);
+    };
     let out = ctx.out_path(&format!("{}{suffix}", stem(path)), "png");
     std::fs::write(&out, png)?;
     Ok(Some(Output::file(out)))
@@ -557,7 +642,11 @@ impl Format for Revit {
             return 0;
         }
         let ext = formats::ext_of(path);
-        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        let utf16 = |s: &str| {
+            s.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<u8>>()
+        };
         let marker = |s: &str| {
             let n = utf16(s);
             head.windows(n.len()).any(|w| w == n.as_slice())
@@ -684,7 +773,11 @@ impl Format for Revit {
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let mut rf = open(path)?;
-        let default_source = if is_project(path) { "elements" } else { "types" };
+        let default_source = if is_project(path) {
+            "elements"
+        } else {
+            "types"
+        };
         let source = arg_str(args, "source").unwrap_or(default_source);
         let name_f = arg_str(args, "name");
         let ids: Vec<String> = match args.get("id") {
@@ -711,15 +804,29 @@ impl Format for Revit {
                         .iter()
                         .filter(|s| name_f.is_none_or(|n| contains_ci(&s.name, n)))
                         .map(|s| {
-                            vec![s.name.clone(), fmt_num(round3(s.elevation_feet * FT)), fmt_num(round3(s.elevation_feet))]
+                            vec![
+                                s.name.clone(),
+                                fmt_num(round3(s.elevation_feet * FT)),
+                                fmt_num(round3(s.elevation_feet)),
+                            ]
                         })
                         .collect();
                     (vec!["name", "elevation_m", "elevation_ft"], rows)
                 } else {
                     let prop_f = arg_str(args, "property");
                     let mut headers = vec![
-                        "index", "revit_id", "global_id", "ifc_class", "name", "predefined_type", "storey", "material", "x_m", "y_m",
-                        "z_m", "property_count",
+                        "index",
+                        "revit_id",
+                        "global_id",
+                        "ifc_class",
+                        "name",
+                        "predefined_type",
+                        "storey",
+                        "material",
+                        "x_m",
+                        "y_m",
+                        "z_m",
+                        "property_count",
                     ];
                     if prop_f.is_some() {
                         headers.push("matched_properties");
@@ -765,7 +872,11 @@ impl Format for Revit {
                         if prop_f.is_some() && matched.is_empty() {
                             continue;
                         }
-                        let loc = |k: usize| e.location_m.map(|l| fmt_num(round3(l[k]))).unwrap_or_default();
+                        let loc = |k: usize| {
+                            e.location_m
+                                .map(|l| fmt_num(round3(l[k])))
+                                .unwrap_or_default()
+                        };
                         let mut row = vec![
                             e.index.to_string(),
                             e.revit_id.map(|r| r.to_string()).unwrap_or_default(),
@@ -785,7 +896,11 @@ impl Format for Revit {
                         }
                         if with_props {
                             row.push(
-                                e.properties.iter().map(|(s, n, v)| format!("{s}.{n}={v}")).collect::<Vec<_>>().join("; "),
+                                e.properties
+                                    .iter()
+                                    .map(|(s, n, v)| format!("{s}.{n}={v}"))
+                                    .collect::<Vec<_>>()
+                                    .join("; "),
                             );
                         }
                         rows.push(row);
@@ -815,9 +930,13 @@ impl Format for Revit {
                 let kept: Vec<rvt::walker::DecodedElement> = decoded
                     .into_iter()
                     .filter(|e| class_f.is_none_or(|c| contains_ci(&e.class, c)))
-                    .filter(|e| ids.is_empty() || e.id.is_some_and(|id| ids.contains(&id.to_string())))
+                    .filter(|e| {
+                        ids.is_empty() || e.id.is_some_and(|id| ids.contains(&id.to_string()))
+                    })
                     .collect();
-                let saved = with_props.then(|| rvt::elements::parameters::saved_parameters_lossy(&mut rf, &kept).value);
+                let saved = with_props.then(|| {
+                    rvt::elements::parameters::saved_parameters_lossy(&mut rf, &kept).value
+                });
                 let mut headers = vec!["id", "class", "field_count", "confidence", "fields"];
                 if with_props {
                     headers.push("parameters");
@@ -839,11 +958,12 @@ impl Format for Revit {
                             fields.join("; "),
                         ];
                         if let Some(saved) = &saved {
-                            let params: Vec<Value> = rvt::elements::parameters::parameter_entries_from_decoded(e)
-                                .iter()
-                                .map(|p| p.to_json_value())
-                                .chain(saved.entries_for(e))
-                                .collect();
+                            let params: Vec<Value> =
+                                rvt::elements::parameters::parameter_entries_from_decoded(e)
+                                    .iter()
+                                    .map(|p| p.to_json_value())
+                                    .chain(saved.entries_for(e))
+                                    .collect();
                             row.push(Value::Array(params).to_string());
                         }
                         row
@@ -871,18 +991,33 @@ impl Format for Revit {
                                 p.type_of_parameter.clone().unwrap_or_default(),
                                 p.kind.clone().unwrap_or_default(),
                             ];
-                            if name_f.is_none_or(|n| contains_ci(&t.name, n) || contains_ci(&p.name, n)) {
+                            if name_f
+                                .is_none_or(|n| contains_ci(&t.name, n) || contains_ci(&p.name, n))
+                            {
                                 rows.push(row);
                             }
                         }
                     }
                 }
                 if meta.atom.is_none() {
-                    note = Some("this file has no PartAtom stream, so no family types are readable".into());
+                    note = Some(
+                        "this file has no PartAtom stream, so no family types are readable".into(),
+                    );
                 } else if rows.is_empty() && name_f.is_none() {
                     note = Some("PartAtom lists no family types with parameters".into());
                 }
-                (vec!["type", "parameter", "display_name", "value", "units", "parameter_type", "kind"], rows)
+                (
+                    vec![
+                        "type",
+                        "parameter",
+                        "display_name",
+                        "value",
+                        "units",
+                        "parameter_type",
+                        "kind",
+                    ],
+                    rows,
+                )
             }
             "file_info" => {
                 let meta = read_meta(&mut rf, path)?;
@@ -907,14 +1042,23 @@ impl Format for Revit {
             "classes" => {
                 let classes = rf.class_names().map_err(rvt_err)?;
                 let f = arg_str(args, "class").or(name_f);
-                let rows = classes.into_iter().filter(|c| f.is_none_or(|f| contains_ci(c, f))).map(|c| vec![c]).collect();
+                let rows = classes
+                    .into_iter()
+                    .filter(|c| f.is_none_or(|f| contains_ci(c, f)))
+                    .map(|c| vec![c])
+                    .collect();
                 (vec!["class"], rows)
             }
             other => return Err(FmtError::Args(format!("unknown source {other:?}"))),
         };
 
         let total = rows.len();
-        let limit = args.get("limit").and_then(Value::as_u64).map(|l| l as usize).unwrap_or(ctx.max_rows).min(ctx.max_rows);
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .map(|l| l as usize)
+            .unwrap_or(ctx.max_rows)
+            .min(ctx.max_rows);
         let mut res = OpResult::default();
         if arg_bool(args, "csv", total > 50) && total > 0 {
             let out = ctx.out_path(&format!("{}-{source}", stem(path)), "csv");
@@ -926,7 +1070,15 @@ impl Format for Revit {
         let shown: Vec<Value> = rows
             .iter()
             .take(limit)
-            .map(|r| Value::Object(headers.iter().zip(r).map(|(h, v)| (h.to_string(), json!(v))).collect()))
+            .map(|r| {
+                Value::Object(
+                    headers
+                        .iter()
+                        .zip(r)
+                        .map(|(h, v)| (h.to_string(), json!(v)))
+                        .collect(),
+                )
+            })
             .collect();
         res.summary = json!({
             "source": source,
@@ -959,7 +1111,9 @@ impl Format for Revit {
         } else {
             match decode_model(ctx, &mut rf) {
                 Err(FmtError::Timeout) => return Err(FmtError::Timeout),
-                Err(e) => json!({"rendered": false, "reason": format!("element decode failed: {e}")}),
+                Err(e) => {
+                    json!({"rendered": false, "reason": format!("element decode failed: {e}")})
+                }
                 Ok(run) => {
                     let meshes = meshes_from_model(&run.model);
                     if meshes.is_empty() {
@@ -1001,14 +1155,21 @@ impl Format for Revit {
         Ok(res)
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let mut rf = open(path)?;
         let mut res = OpResult::default();
         match to {
             "png" => {
                 let meta = read_meta(&mut rf, path)?;
-                let o = write_preview(ctx, path, &meta, "")?
-                    .ok_or_else(|| FmtError::Unsupported("png: this file has no RevitPreview4.0 thumbnail".into()))?;
+                let o = write_preview(ctx, path, &meta, "")?.ok_or_else(|| {
+                    FmtError::Unsupported("png: this file has no RevitPreview4.0 thumbnail".into())
+                })?;
                 res.summary = json!({"to": "png", "source": "RevitPreview4.0 thumbnail", "preview": meta.json["preview"]});
                 res.outputs.push(o);
             }
@@ -1037,11 +1198,16 @@ impl Format for Revit {
                                 .collect();
                         }
                         Err(FmtError::Timeout) => return Err(FmtError::Timeout),
-                        Err(e) => doc["elements"] = json!({"decoded": false, "reason": e.to_string()}),
+                        Err(e) => {
+                            doc["elements"] = json!({"decoded": false, "reason": e.to_string()})
+                        }
                     }
                 }
                 let out = ctx.out_path(&stem(path), "json");
-                std::fs::write(&out, serde_json::to_vec_pretty(&doc).map_err(|e| FmtError::Other(e.to_string()))?)?;
+                std::fs::write(
+                    &out,
+                    serde_json::to_vec_pretty(&doc).map_err(|e| FmtError::Other(e.to_string()))?,
+                )?;
                 res.summary = json!({
                     "to": "json",
                     "elements": doc["elements"]["building_elements"],
@@ -1079,7 +1245,11 @@ impl Format for Revit {
                 });
                 res.outputs.push(Output::file(out));
             }
-            other => return Err(FmtError::Unsupported(format!("convert to {other:?}; supported: json, png, glb, ifc"))),
+            other => {
+                return Err(FmtError::Unsupported(format!(
+                    "convert to {other:?}; supported: json, png, glb, ifc"
+                )));
+            }
         }
         Ok(res)
     }
@@ -1097,14 +1267,38 @@ impl Format for Revit {
         // Release / identity.
         let mut identity = serde_json::Map::new();
         for (k, va, vb) in [
-            ("release", &ma.json["revit"]["release"], &mb.json["revit"]["release"]),
-            ("build", &ma.json["revit"]["build"], &mb.json["revit"]["build"]),
-            ("document_guid", &ma.json["revit"]["document_guid"], &mb.json["revit"]["document_guid"]),
+            (
+                "release",
+                &ma.json["revit"]["release"],
+                &mb.json["revit"]["release"],
+            ),
+            (
+                "build",
+                &ma.json["revit"]["build"],
+                &mb.json["revit"]["build"],
+            ),
+            (
+                "document_guid",
+                &ma.json["revit"]["document_guid"],
+                &mb.json["revit"]["document_guid"],
+            ),
             ("name", &ma.json["name"], &mb.json["name"]),
             ("category", &ma.json["category"], &mb.json["category"]),
-            ("worksharing", &ma.json["worksharing"]["status"], &mb.json["worksharing"]["status"]),
-            ("central_model_path", &ma.json["worksharing"]["central_model_path"], &mb.json["worksharing"]["central_model_path"]),
-            ("file_size", &ma.json["file"]["size_bytes"], &mb.json["file"]["size_bytes"]),
+            (
+                "worksharing",
+                &ma.json["worksharing"]["status"],
+                &mb.json["worksharing"]["status"],
+            ),
+            (
+                "central_model_path",
+                &ma.json["worksharing"]["central_model_path"],
+                &mb.json["worksharing"]["central_model_path"],
+            ),
+            (
+                "file_size",
+                &ma.json["file"]["size_bytes"],
+                &mb.json["file"]["size_bytes"],
+            ),
         ] {
             if va != vb {
                 identity.insert(k.into(), json!({"before": va, "after": vb}));
@@ -1155,7 +1349,9 @@ impl Format for Revit {
         if is_project(a) && is_project(b) && arg_bool(args, "elements", true) {
             let runs = (decode_model(ctx, &mut ra), decode_model(ctx, &mut rb));
             match runs {
-                (Err(FmtError::Timeout), _) | (_, Err(FmtError::Timeout)) => return Err(FmtError::Timeout),
+                (Err(FmtError::Timeout), _) | (_, Err(FmtError::Timeout)) => {
+                    return Err(FmtError::Timeout);
+                }
                 (Ok(xa), Ok(xb)) => {
                     let ea = elements(&xa.model);
                     let eb = elements(&xb.model);
@@ -1169,17 +1365,33 @@ impl Format for Revit {
                     let (ca, cb) = (count(&ea), count(&eb));
                     let mut counts = serde_json::Map::new();
                     for k in ca.keys().chain(cb.keys()).collect::<BTreeSet<_>>() {
-                        let (x, y) = (ca.get(k).copied().unwrap_or(0), cb.get(k).copied().unwrap_or(0));
+                        let (x, y) = (
+                            ca.get(k).copied().unwrap_or(0),
+                            cb.get(k).copied().unwrap_or(0),
+                        );
                         if x != y {
-                            counts.insert(k.clone(), json!({"before": x, "after": y, "delta": y as i64 - x as i64}));
+                            counts.insert(
+                                k.clone(),
+                                json!({"before": x, "after": y, "delta": y as i64 - x as i64}),
+                            );
                         }
                     }
                     let key = |e: &Elem| e.global_id.clone();
-                    let ia: BTreeMap<String, &Elem> = ea.iter().filter_map(|e| key(e).map(|k| (k, e))).collect();
-                    let ib: BTreeMap<String, &Elem> = eb.iter().filter_map(|e| key(e).map(|k| (k, e))).collect();
+                    let ia: BTreeMap<String, &Elem> =
+                        ea.iter().filter_map(|e| key(e).map(|k| (k, e))).collect();
+                    let ib: BTreeMap<String, &Elem> =
+                        eb.iter().filter_map(|e| key(e).map(|k| (k, e))).collect();
                     let brief = |e: &Elem| json!({"global_id": e.global_id, "revit_id": e.revit_id, "ifc_class": e.ifc_type, "name": e.name, "storey": e.storey});
-                    let added: Vec<Value> = ib.iter().filter(|(k, _)| !ia.contains_key(*k)).map(|(_, e)| brief(e)).collect();
-                    let removed: Vec<Value> = ia.iter().filter(|(k, _)| !ib.contains_key(*k)).map(|(_, e)| brief(e)).collect();
+                    let added: Vec<Value> = ib
+                        .iter()
+                        .filter(|(k, _)| !ia.contains_key(*k))
+                        .map(|(_, e)| brief(e))
+                        .collect();
+                    let removed: Vec<Value> = ia
+                        .iter()
+                        .filter(|(k, _)| !ib.contains_key(*k))
+                        .map(|(_, e)| brief(e))
+                        .collect();
                     let mut changed = Vec::new();
                     for (k, x) in &ia {
                         let Some(y) = ib.get(k) else { continue };
@@ -1197,14 +1409,19 @@ impl Format for Revit {
                             what.insert("material".into(), json!([x.material, y.material]));
                         }
                         let moved = match (x.location_m, y.location_m) {
-                            (Some(p), Some(q)) => (0..3).map(|i| (p[i] - q[i]).powi(2)).sum::<f64>().sqrt() > 1e-3,
+                            (Some(p), Some(q)) => {
+                                (0..3).map(|i| (p[i] - q[i]).powi(2)).sum::<f64>().sqrt() > 1e-3
+                            }
                             (p, q) => p.is_some() != q.is_some(),
                         };
                         if moved {
                             what.insert("location_m".into(), json!([x.location_m, y.location_m]));
                         }
                         let props = |e: &Elem| -> BTreeMap<String, String> {
-                            e.properties.iter().map(|(s, n, v)| (format!("{s}.{n}"), v.clone())).collect()
+                            e.properties
+                                .iter()
+                                .map(|(s, n, v)| (format!("{s}.{n}"), v.clone()))
+                                .collect()
                         };
                         let mut t = false;
                         let pd = map_diff(&props(x), &props(y), 50, &mut t);
@@ -1260,7 +1477,11 @@ impl Format for Revit {
         }
 
         // Preview thumbnails: the compare pair when no geometry was rendered.
-        let (ra_role, rb_role) = if rendered { ("preview-before", "preview-after") } else { ("before", "after") };
+        let (ra_role, rb_role) = if rendered {
+            ("preview-before", "preview-after")
+        } else {
+            ("before", "after")
+        };
         if let Some(o) = write_preview(ctx, a, &ma, "-preview-before")? {
             res.outputs.push(o.with_role(ra_role));
         }
@@ -1337,13 +1558,23 @@ fn map_diff<V: PartialEq + Clone + Into<Value>>(
     truncated: &mut bool,
 ) -> Value {
     let val = |v: &V| -> Value { v.clone().into() };
-    let added: Vec<Value> =
-        b.iter().filter(|(k, _)| !a.contains_key(*k)).map(|(k, v)| json!({"key": k, "value": val(v)})).collect();
-    let removed: Vec<Value> =
-        a.iter().filter(|(k, _)| !b.contains_key(*k)).map(|(k, v)| json!({"key": k, "value": val(v)})).collect();
+    let added: Vec<Value> = b
+        .iter()
+        .filter(|(k, _)| !a.contains_key(*k))
+        .map(|(k, v)| json!({"key": k, "value": val(v)}))
+        .collect();
+    let removed: Vec<Value> = a
+        .iter()
+        .filter(|(k, _)| !b.contains_key(*k))
+        .map(|(k, v)| json!({"key": k, "value": val(v)}))
+        .collect();
     let changed: Vec<Value> = a
         .iter()
-        .filter_map(|(k, v)| b.get(k).filter(|w| *w != v).map(|w| json!({"key": k, "before": val(v), "after": val(w)})))
+        .filter_map(|(k, v)| {
+            b.get(k)
+                .filter(|w| *w != v)
+                .map(|w| json!({"key": k, "before": val(v), "after": val(w)}))
+        })
         .collect();
     *truncated |= added.len() > cap || removed.len() > cap || changed.len() > cap;
     json!({

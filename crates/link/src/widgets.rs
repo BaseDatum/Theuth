@@ -105,7 +105,10 @@ impl fmt::Display for WidgetMailboxError {
         match self {
             Self::InvalidWidgetId(id) => write!(f, "invalid widget_id {id:?}"),
             Self::SnapshotTooLarge { len, max } => {
-                write!(f, "widget snapshot ({len} bytes) exceeds maximum ({max} bytes)")
+                write!(
+                    f,
+                    "widget snapshot ({len} bytes) exceeds maximum ({max} bytes)"
+                )
             }
             Self::InvalidPairingKey => f.write_str("invalid X25519 pairing key"),
             Self::CryptoFailed(msg) => write!(f, "widget snapshot crypto failed: {msg}"),
@@ -303,11 +306,11 @@ impl MailboxKeys {
             return Err(WidgetMailboxError::CryptoFailed("ciphertext too short"));
         }
         if blob[0] != SNAPSHOT_CIPHER_VERSION {
-            return Err(WidgetMailboxError::CryptoFailed("unsupported cipher version"));
+            return Err(WidgetMailboxError::CryptoFailed(
+                "unsupported cipher version",
+            ));
         }
-        let nonce: [u8; NONCE_LEN] = blob[1..1 + NONCE_LEN]
-            .try_into()
-            .expect("checked length");
+        let nonce: [u8; NONCE_LEN] = blob[1..1 + NONCE_LEN].try_into().expect("checked length");
         let ct = &blob[1 + NONCE_LEN..];
         let cipher = ChaCha20Poly1305::new((&*self.enc_key).into());
         cipher
@@ -703,7 +706,10 @@ mod tests {
         let eng_keys = MailboxKeys::derive_engine(&eng.private, &dev.public).unwrap();
         let dev_keys = MailboxKeys::derive_device(&dev.private, &eng.public).unwrap();
 
-        assert_eq!(eng_keys.engine_id, "e06Qm75__kTEZaIgA31gjuNYl9Me-XLwf3SJLLD3PxM");
+        assert_eq!(
+            eng_keys.engine_id,
+            "e06Qm75__kTEZaIgA31gjuNYl9Me-XLwf3SJLLD3PxM"
+        );
         assert_eq!(
             b64(&dev.public),
             "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA"
@@ -800,7 +806,10 @@ mod tests {
             PushDecision::CoalesceAfter(Duration::from_secs(50))
         );
         tokio::time::advance(Duration::from_secs(10)).await;
-        assert_eq!(budget.decide("dev1", Instant::now()), PushDecision::Coalesced);
+        assert_eq!(
+            budget.decide("dev1", Instant::now()),
+            PushDecision::Coalesced
+        );
 
         tokio::time::advance(Duration::from_secs(40)).await;
         assert!(budget.flush("dev1", Instant::now()));
@@ -839,8 +848,7 @@ mod tests {
         use crate::devices::{PushReg, Row, device_id};
         use crate::mesh_uplink::testing::ctx as test_ctx;
         use crate::push::{
-            EVENT_WIDGET_RELOAD, FAMILY_APNS, FLAG_APNS_SANDBOX, PushRateLimiter,
-            widget_push_tag,
+            EVENT_WIDGET_RELOAD, FAMILY_APNS, FLAG_APNS_SANDBOX, PushRateLimiter, widget_push_tag,
         };
         use crate::state::UplinkHandle;
         use crate::types::{PushGone, SetWidgetPush, WidgetPushRegistration};
@@ -1062,7 +1070,10 @@ mod tests {
             .widget_push
             .clone()
             .unwrap();
-        assert_eq!(stored_wp.app, "io.theuth.ios", "suffix normalized to base bundle id");
+        assert_eq!(
+            stored_wp.app, "io.theuth.ios",
+            "suffix normalized to base bundle id"
+        );
         assert_eq!(stored_wp.token, wtok);
         assert!(stored_wp.sandbox());
 

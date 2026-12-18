@@ -444,7 +444,9 @@ pub(super) async fn call_tool(
             poll_task(service, server, &tool, created, timeouts, cx).await
         }
         ServerResult::InputRequiredResult(_) => {
-            anyhow::bail!("server requested interactive input (input_required), which is not supported")
+            anyhow::bail!(
+                "server requested interactive input (input_required), which is not supported"
+            )
         }
         _ => Err(ServiceError::UnexpectedResponse.into()),
     }
@@ -594,8 +596,10 @@ async fn handle_detailed_task(
     match detailed.payload {
         TaskPayload::Working => Ok(None),
         TaskPayload::Completed { result } => {
-            let parsed: CallToolResult = serde_json::from_value(Value::Object(result))
-                .map_err(|e| anyhow::anyhow!("MCP task {task_id} returned invalid CallToolResult: {e}"))?;
+            let parsed: CallToolResult =
+                serde_json::from_value(Value::Object(result)).map_err(|e| {
+                    anyhow::anyhow!("MCP task {task_id} returned invalid CallToolResult: {e}")
+                })?;
             Ok(Some(parsed))
         }
         TaskPayload::Failed { error } => {
@@ -739,9 +743,11 @@ mod tests {
                         if let Some(tok) = token.clone() {
                             let _ = context
                                 .peer
-                                .notify_progress(ProgressNotificationParam::new(tok, i as f64)
-                                    .with_total(*ticks as f64)
-                                    .with_message(format!("step {i}")))
+                                .notify_progress(
+                                    ProgressNotificationParam::new(tok, i as f64)
+                                        .with_total(*ticks as f64)
+                                        .with_message(format!("step {i}")),
+                                )
                                 .await;
                         }
                     }
@@ -794,9 +800,8 @@ mod tests {
                     .with_poll_interval_ms(*poll_interval_ms)
                     .with_status_message(format!("poll {n}"));
                     let detailed = if n >= *polls_until_done {
-                        let result = CallToolResult::success(vec![ContentBlock::text(
-                            "task-complete",
-                        )]);
+                        let result =
+                            CallToolResult::success(vec![ContentBlock::text("task-complete")]);
                         let obj = serde_json::to_value(result)
                             .unwrap()
                             .as_object()

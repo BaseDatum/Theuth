@@ -7,7 +7,9 @@ use std::io::{self, Read};
 use crate::{Codec, Entry, EntryKind, Limits, ReadSeek, Step, Visitor};
 
 fn entry_of(h: &ar::Header) -> Entry {
-    let name = String::from_utf8_lossy(h.identifier()).trim_end_matches('/').to_owned();
+    let name = String::from_utf8_lossy(h.identifier())
+        .trim_end_matches('/')
+        .to_owned();
     Entry {
         path: name,
         size: h.size(),
@@ -20,7 +22,11 @@ fn entry_of(h: &ar::Header) -> Entry {
     }
 }
 
-pub(crate) fn walk(src: &mut dyn ReadSeek, limits: &Limits, v: &mut dyn Visitor) -> anyhow::Result<()> {
+pub(crate) fn walk(
+    src: &mut dyn ReadSeek,
+    limits: &Limits,
+    v: &mut dyn Visitor,
+) -> anyhow::Result<()> {
     let mut a = ar::Archive::new(src);
     while let Some(m) = a.next_entry() {
         limits.check()?;
@@ -42,7 +48,9 @@ pub(crate) fn walk(src: &mut dyn ReadSeek, limits: &Limits, v: &mut dyn Visitor)
 
 /// The codec of a deb member name (`data.tar.xz` → xz, `data.tar` → none).
 fn deb_codec(name: &str) -> Option<Option<Codec>> {
-    let rest = name.strip_prefix("control.tar").or_else(|| name.strip_prefix("data.tar"))?;
+    let rest = name
+        .strip_prefix("control.tar")
+        .or_else(|| name.strip_prefix("data.tar"))?;
     match rest {
         "" => Some(None),
         ".gz" => Some(Some(Codec::Gzip)),
@@ -54,7 +62,11 @@ fn deb_codec(name: &str) -> Option<Option<Codec>> {
     }
 }
 
-pub(crate) fn walk_deb(src: &mut dyn ReadSeek, limits: &Limits, v: &mut dyn Visitor) -> anyhow::Result<()> {
+pub(crate) fn walk_deb(
+    src: &mut dyn ReadSeek,
+    limits: &Limits,
+    v: &mut dyn Visitor,
+) -> anyhow::Result<()> {
     let total = src.seek(io::SeekFrom::End(0))?;
     src.seek(io::SeekFrom::Start(0))?;
     let mut a = ar::Archive::new(src);
@@ -64,10 +76,18 @@ pub(crate) fn walk_deb(src: &mut dyn ReadSeek, limits: &Limits, v: &mut dyn Visi
         let e = entry_of(m.header());
         let stopped = match deb_codec(&e.path) {
             Some(codec) => {
-                let prefix = if e.path.starts_with("control") { "control/" } else { "data/" };
+                let prefix = if e.path.starts_with("control") {
+                    "control/"
+                } else {
+                    "data/"
+                };
                 let raw: Box<dyn Read + '_> = Box::new(&mut m);
                 let r: Box<dyn Read + '_> = match codec {
-                    Some(c) => Box::new(crate::stream::Guard::new(crate::decoder(c, raw)?, limits.clone(), total)),
+                    Some(c) => Box::new(crate::stream::Guard::new(
+                        crate::decoder(c, raw)?,
+                        limits.clone(),
+                        total,
+                    )),
                     None => raw,
                 };
                 crate::tarr::walk(r, prefix, limits, v)?
@@ -88,7 +108,10 @@ pub(crate) fn walk_deb(src: &mut dyn ReadSeek, limits: &Limits, v: &mut dyn Visi
 }
 
 /// The `control` file's fields (Package, Version, Architecture, Maintainer, Description's first line, …).
-pub(crate) fn deb_meta(src: &mut dyn ReadSeek, limits: &Limits) -> anyhow::Result<serde_json::Map<String, serde_json::Value>> {
+pub(crate) fn deb_meta(
+    src: &mut dyn ReadSeek,
+    limits: &Limits,
+) -> anyhow::Result<serde_json::Map<String, serde_json::Value>> {
     let m = crate::read_member(src, crate::Kind::Deb, "control/control", 256 << 10, limits)?;
     let text = String::from_utf8_lossy(&m.bytes);
     let mut out = serde_json::Map::new();
@@ -98,7 +121,18 @@ pub(crate) fn deb_meta(src: &mut dyn ReadSeek, limits: &Limits) -> anyhow::Resul
         }
         if let Some((k, v)) = line.split_once(':') {
             let k = k.trim();
-            if matches!(k, "Package" | "Version" | "Architecture" | "Maintainer" | "Description" | "Depends" | "Section" | "Installed-Size" | "Homepage") {
+            if matches!(
+                k,
+                "Package"
+                    | "Version"
+                    | "Architecture"
+                    | "Maintainer"
+                    | "Description"
+                    | "Depends"
+                    | "Section"
+                    | "Installed-Size"
+                    | "Homepage"
+            ) {
                 out.insert(k.to_ascii_lowercase().replace('-', "_"), v.trim().into());
             }
         }

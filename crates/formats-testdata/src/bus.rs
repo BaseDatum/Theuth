@@ -6,8 +6,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use falcon_mdf::{Channel, ChannelGroup, Mf4File};
-use formats::{Ctx, FmtError, Output, OpResult};
-use serde_json::{Value, json};
+use formats::{Ctx, FmtError, OpResult, Output};
+use serde_json::{json, Value};
 
 use crate::model;
 
@@ -53,12 +53,17 @@ fn ferr(e: falcon_mdf::Mf4Error) -> FmtError {
 }
 
 pub(crate) fn is_can_group(cg: &ChannelGroup) -> bool {
-    cg.find_channel("CAN_DataFrame.ID").is_some() && cg.find_channel("CAN_DataFrame.DataBytes").is_some()
+    cg.find_channel("CAN_DataFrame.ID").is_some()
+        && cg.find_channel("CAN_DataFrame.DataBytes").is_some()
 }
 
 /// Bus-logging groups of the file, given the model groups' (data group, channel group) keys.
 pub(crate) fn detect(f: &Mf4File, keys: &[(usize, usize)]) -> Vec<BusGroup> {
-    let lin: Vec<*const ChannelGroup> = f.lin_frame_groups().into_iter().map(|g| g as *const _).collect();
+    let lin: Vec<*const ChannelGroup> = f
+        .lin_frame_groups()
+        .into_iter()
+        .map(|g| g as *const _)
+        .collect();
     keys.iter()
         .enumerate()
         .filter_map(|(g, &(d, c))| {
@@ -77,7 +82,12 @@ pub(crate) fn detect(f: &Mf4File, keys: &[(usize, usize)]) -> Vec<BusGroup> {
 
 fn numbers(f: &Mf4File, ch: Option<&Channel>, n: usize) -> Result<Option<Vec<f64>>, FmtError> {
     let Some(ch) = ch else { return Ok(None) };
-    let v = f.signal(ch).map_err(ferr)?.raw_values().map_err(ferr)?.to_f64();
+    let v = f
+        .signal(ch)
+        .map_err(ferr)?
+        .raw_values()
+        .map_err(ferr)?
+        .to_f64();
     Ok((v.len() == n).then_some(v))
 }
 
@@ -107,7 +117,9 @@ pub(crate) fn for_each_frame(
         BusKind::Can => {
             let frames = f.can_frames(cg).map_err(ferr)?;
             let n = frames.len();
-            let flag = |name: &str| -> Result<Option<Vec<f64>>, FmtError> { numbers(f, cg.find_channel(&format!("CAN_DataFrame.{name}")), n) };
+            let flag = |name: &str| -> Result<Option<Vec<f64>>, FmtError> {
+                numbers(f, cg.find_channel(&format!("CAN_DataFrame.{name}")), n)
+            };
             let (edl, brs, dir, dlc) = (flag("EDL")?, flag("BRS")?, flag("Dir")?, flag("DLC")?);
             let at = |v: &Option<Vec<f64>>, i: usize| v.as_ref().map(|v| v[i] != 0.0);
             for (i, fr) in frames.iter().enumerate() {
@@ -157,7 +169,11 @@ pub(crate) fn for_each_frame(
 }
 
 pub(crate) fn id_hex(id: u32, ext: Option<bool>) -> String {
-    if ext == Some(true) || id > 0x7FF { format!("0x{id:08X}") } else { format!("0x{id:03X}") }
+    if ext == Some(true) || id > 0x7FF {
+        format!("0x{id:08X}")
+    } else {
+        format!("0x{id:03X}")
+    }
 }
 
 fn hex(data: &[u8]) -> String {
@@ -198,11 +214,17 @@ struct IdStat {
 }
 
 /// Per bus group: frame count, time span, buses, FD/extended counts and the busiest ids.
-pub(crate) fn inspect(f: &Mf4File, groups: &[BusGroup], names: &[String], ctx: &Ctx) -> Result<Value, FmtError> {
+pub(crate) fn inspect(
+    f: &Mf4File,
+    groups: &[BusGroup],
+    names: &[String],
+    ctx: &Ctx,
+) -> Result<Value, FmtError> {
     let mut out = Vec::new();
     for bg in groups {
         let mut ids: BTreeMap<u32, IdStat> = BTreeMap::new();
-        let (mut n, mut fd, mut ext, mut lo, mut hi) = (0u64, 0u64, 0u64, f64::INFINITY, f64::NEG_INFINITY);
+        let (mut n, mut fd, mut ext, mut lo, mut hi) =
+            (0u64, 0u64, 0u64, f64::INFINITY, f64::NEG_INFINITY);
         let mut buses = BTreeSet::new();
         for_each_frame(f, bg, ctx, |fr| {
             n += 1;
@@ -211,7 +233,11 @@ pub(crate) fn inspect(f: &Mf4File, groups: &[BusGroup], names: &[String], ctx: &
             buses.insert(fr.bus);
             fd += u64::from(fr.fd == Some(true));
             ext += u64::from(fr.ext == Some(true));
-            let s = ids.entry(fr.id).or_insert_with(|| IdStat { first: fr.t, min_len: usize::MAX, ..Default::default() });
+            let s = ids.entry(fr.id).or_insert_with(|| IdStat {
+                first: fr.t,
+                min_len: usize::MAX,
+                ..Default::default()
+            });
             s.count += 1;
             s.last = fr.t;
             s.min_len = s.min_len.min(fr.data.len());
@@ -258,7 +284,12 @@ pub(crate) struct Decoded {
     pub summary: Value,
 }
 
-pub(crate) fn decode(f: &Mf4File, groups: &[BusGroup], dbc: &Path, ctx: &Ctx) -> Result<Decoded, FmtError> {
+pub(crate) fn decode(
+    f: &Mf4File,
+    groups: &[BusGroup],
+    dbc: &Path,
+    ctx: &Ctx,
+) -> Result<Decoded, FmtError> {
     let db = formats_can::CanDb::load(dbc)?;
     // (bus, message index) -> (message name, signal name -> (unit, t, v)), signal order preserved.
     type Sigs = Vec<(String, String, Vec<f64>, Vec<f64>)>;
@@ -275,12 +306,19 @@ pub(crate) fn decode(f: &Mf4File, groups: &[BusGroup], dbc: &Path, ctx: &Ctx) ->
             };
             decoded += 1;
             buses.insert(fr.bus);
-            let slot = acc.entry((fr.bus, m.index)).or_insert_with(|| (m.name.to_string(), Vec::new()));
+            let slot = acc
+                .entry((fr.bus, m.index))
+                .or_insert_with(|| (m.name.to_string(), Vec::new()));
             for s in &m.signals {
                 let i = match slot.1.iter().position(|(n, ..)| n == s.name) {
                     Some(i) => i,
                     None => {
-                        slot.1.push((s.name.to_string(), s.unit.to_string(), Vec::new(), Vec::new()));
+                        slot.1.push((
+                            s.name.to_string(),
+                            s.unit.to_string(),
+                            Vec::new(),
+                            Vec::new(),
+                        ));
                         slot.1.len() - 1
                     }
                 };
@@ -294,7 +332,11 @@ pub(crate) fn decode(f: &Mf4File, groups: &[BusGroup], dbc: &Path, ctx: &Ctx) ->
     let mut out = Vec::new();
     let mut msgs = Vec::new();
     for ((bus, _), (name, sigs)) in acc {
-        let gname = if multi_bus { format!("CAN{bus}.{name}") } else { name.clone() };
+        let gname = if multi_bus {
+            format!("CAN{bus}.{name}")
+        } else {
+            name.clone()
+        };
         msgs.push(json!({"group": gname, "message": name, "bus": bus, "frames": sigs.first().map_or(0, |s| s.2.len()),
                          "signals": sigs.iter().map(|s| s.0.as_str()).collect::<Vec<_>>()}));
         // Signals of one message usually share the frame times; share the Arc then.
@@ -323,12 +365,17 @@ pub(crate) fn decode(f: &Mf4File, groups: &[BusGroup], dbc: &Path, ctx: &Ctx) ->
         "unknown_ids": unk.iter().take(50).map(|(id, n)| json!({"id": id_hex(*id, None), "frames": n})).collect::<Vec<_>>(),
         "messages": msgs,
     });
-    Ok(Decoded { groups: out, summary })
+    Ok(Decoded {
+        groups: out,
+        summary,
+    })
 }
 
 // ---------- frames query / convert ----------
 
-const FRAME_HEAD: [&str; 10] = ["time_s", "group", "bus", "id", "extended", "fd", "brs", "dir", "dlc", "data"];
+const FRAME_HEAD: [&str; 10] = [
+    "time_s", "group", "bus", "id", "extended", "fd", "brs", "dir", "dlc", "data",
+];
 
 pub(crate) fn frames_schema() -> Value {
     json!({
@@ -348,10 +395,26 @@ struct FrameRows {
     total: usize,
 }
 
-fn frame_rows(f: &Mf4File, groups: &[BusGroup], names: &[String], ctx: &Ctx, a: &Value, keep_all: bool) -> Result<FrameRows, FmtError> {
-    let ids: Option<Vec<u32>> = a.get("ids").and_then(Value::as_array).map(|v| v.iter().filter_map(parse_id).collect());
-    let bus = a.get("bus_channel").and_then(Value::as_u64).map(|b| b as u8);
-    let (lo, hi) = (model::f64_arg(a, "t_start").unwrap_or(f64::NEG_INFINITY), model::f64_arg(a, "t_end").unwrap_or(f64::INFINITY));
+fn frame_rows(
+    f: &Mf4File,
+    groups: &[BusGroup],
+    names: &[String],
+    ctx: &Ctx,
+    a: &Value,
+    keep_all: bool,
+) -> Result<FrameRows, FmtError> {
+    let ids: Option<Vec<u32>> = a
+        .get("ids")
+        .and_then(Value::as_array)
+        .map(|v| v.iter().filter_map(parse_id).collect());
+    let bus = a
+        .get("bus_channel")
+        .and_then(Value::as_u64)
+        .map(|b| b as u8);
+    let (lo, hi) = (
+        model::f64_arg(a, "t_start").unwrap_or(f64::NEG_INFINITY),
+        model::f64_arg(a, "t_end").unwrap_or(f64::INFINITY),
+    );
     let db = match a.get("dbc").and_then(Value::as_str) {
         Some(p) => Some(formats_can::CanDb::load(Path::new(p))?),
         None => None,
@@ -366,7 +429,11 @@ fn frame_rows(f: &Mf4File, groups: &[BusGroup], names: &[String], ctx: &Ctx, a: 
     let opt = |b: Option<bool>| b.map_or(String::new(), |b| u8::from(b).to_string());
     for bg in groups {
         for_each_frame(f, bg, ctx, |fr| {
-            if fr.t < lo || fr.t > hi || bus.is_some_and(|b| b != fr.bus) || ids.as_ref().is_some_and(|v| !v.contains(&fr.id)) {
+            if fr.t < lo
+                || fr.t > hi
+                || bus.is_some_and(|b| b != fr.bus)
+                || ids.as_ref().is_some_and(|v| !v.contains(&fr.id))
+            {
                 return Ok(true);
             }
             total += 1;
@@ -379,12 +446,16 @@ fn frame_rows(f: &Mf4File, groups: &[BusGroup], names: &[String], ctx: &Ctx, a: 
                     opt(fr.ext),
                     opt(fr.fd),
                     opt(fr.brs),
-                    fr.tx.map_or(String::new(), |t| if t { "Tx".into() } else { "Rx".into() }),
+                    fr.tx
+                        .map_or(String::new(), |t| if t { "Tx".into() } else { "Rx".into() }),
                     fr.dlc.unwrap_or_else(|| dlc_of(fr.data.len())).to_string(),
                     hex(fr.data),
                 ];
                 if let Some(db) = &db {
-                    r.push(db.decode(fr.id, fr.ext, fr.data).map_or(String::new(), |m| m.name.to_string()));
+                    r.push(
+                        db.decode(fr.id, fr.ext, fr.data)
+                            .map_or(String::new(), |m| m.name.to_string()),
+                    );
                 }
                 rows.push(r);
             }
@@ -395,14 +466,26 @@ fn frame_rows(f: &Mf4File, groups: &[BusGroup], names: &[String], ctx: &Ctx, a: 
 }
 
 /// `query` with bus=frames.
-pub(crate) fn query_frames(f: &Mf4File, groups: &[BusGroup], names: &[String], ctx: &Ctx, path: &Path, a: &Value) -> Result<OpResult, FmtError> {
+pub(crate) fn query_frames(
+    f: &Mf4File,
+    groups: &[BusGroup],
+    names: &[String],
+    ctx: &Ctx,
+    path: &Path,
+    a: &Value,
+) -> Result<OpResult, FmtError> {
     if groups.is_empty() {
-        return Err(FmtError::Args("bus=frames: this file has no bus-logging (CAN/LIN frame) groups".into()));
+        return Err(FmtError::Args(
+            "bus=frames: this file has no bus-logging (CAN/LIN frame) groups".into(),
+        ));
     }
     let want_csv = a.get("csv").and_then(Value::as_bool);
     let fr = frame_rows(f, groups, names, ctx, a, want_csv != Some(false))?;
     let shown = fr.rows.len().min(ctx.max_rows);
-    let mut res = OpResult { truncated: shown < fr.total, ..Default::default() };
+    let mut res = OpResult {
+        truncated: shown < fr.total,
+        ..Default::default()
+    };
     if want_csv.unwrap_or(fr.total > 20) && fr.total > 0 {
         let out = ctx.out_path(&format!("{}-frames", model::stem(path)), "csv");
         formats::table::write_csv(&fr.head, &fr.rows, &out)?;
@@ -413,9 +496,18 @@ pub(crate) fn query_frames(f: &Mf4File, groups: &[BusGroup], names: &[String], c
 }
 
 /// `convert to=csv` with bus=frames.
-pub(crate) fn convert_frames(f: &Mf4File, groups: &[BusGroup], names: &[String], ctx: &Ctx, path: &Path, a: &Value) -> Result<OpResult, FmtError> {
+pub(crate) fn convert_frames(
+    f: &Mf4File,
+    groups: &[BusGroup],
+    names: &[String],
+    ctx: &Ctx,
+    path: &Path,
+    a: &Value,
+) -> Result<OpResult, FmtError> {
     if groups.is_empty() {
-        return Err(FmtError::Args("bus=frames: this file has no bus-logging (CAN/LIN frame) groups".into()));
+        return Err(FmtError::Args(
+            "bus=frames: this file has no bus-logging (CAN/LIN frame) groups".into(),
+        ));
     }
     let fr = frame_rows(f, groups, names, ctx, a, true)?;
     let out = ctx.out_path(&format!("{}-frames", model::stem(path)), "csv");
@@ -428,7 +520,13 @@ pub(crate) fn convert_frames(f: &Mf4File, groups: &[BusGroup], names: &[String],
 }
 
 /// Render of a bus log without a DBC: frames per id (bar chart, busiest 40 ids).
-pub(crate) fn render_overview(f: &Mf4File, groups: &[BusGroup], ctx: &Ctx, path: &Path, a: &Value) -> Result<OpResult, FmtError> {
+pub(crate) fn render_overview(
+    f: &Mf4File,
+    groups: &[BusGroup],
+    ctx: &Ctx,
+    path: &Path,
+    a: &Value,
+) -> Result<OpResult, FmtError> {
     let mut counts: HashMap<(u32, bool), u64> = HashMap::new();
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for bg in groups {
@@ -440,7 +538,9 @@ pub(crate) fn render_overview(f: &Mf4File, groups: &[BusGroup], ctx: &Ctx, path:
         })?;
     }
     if counts.is_empty() {
-        return Err(FmtError::Args("the bus-logging groups hold no frames".into()));
+        return Err(FmtError::Args(
+            "the bus-logging groups hold no frames".into(),
+        ));
     }
     let mut v: Vec<((u32, bool), u64)> = counts.into_iter().collect();
     v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -448,16 +548,27 @@ pub(crate) fn render_overview(f: &Mf4File, groups: &[BusGroup], ctx: &Ctx, path:
     v.truncate(40);
     v.sort_by_key(|(k, _)| *k);
     let dur = (hi - lo).max(f64::MIN_POSITIVE);
-    let title = a.get("title").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| {
-        format!("{}: frames per id ({} ids, {:.1} s; add `dbc` to chart decoded signals)", model::file_name(path), total_ids, hi - lo)
-    });
+    let title = a
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            format!(
+                "{}: frames per id ({} ids, {:.1} s; add `dbc` to chart decoded signals)",
+                model::file_name(path),
+                total_ids,
+                hi - lo
+            )
+        });
     let spec = json!({
         "kind": "bar", "title": title, "x_label": "frame id", "y_label": "frames/s",
         "x": v.iter().map(|((id, ext), _)| id_hex(*id, Some(*ext))).collect::<Vec<_>>(),
         "series": [{"name": "frames/s", "values": v.iter().map(|(_, n)| *n as f64 / dur).collect::<Vec<_>>()}],
     });
     let svg = formats::render::chart_svg(&spec)?;
-    let width = model::usize_arg(a, "width").unwrap_or(1600).clamp(200, 8000) as u32;
+    let width = model::usize_arg(a, "width")
+        .unwrap_or(1600)
+        .clamp(200, 8000) as u32;
     let stem = format!("{}-bus", model::stem(path));
     let svg_p = ctx.out_path(&stem, "svg");
     std::fs::write(&svg_p, &svg)?;

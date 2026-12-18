@@ -5,8 +5,8 @@ use std::path::Path;
 
 use formats::FmtError;
 use rust_xlsxwriter::{
-    Chart, ChartType, Color, DocProperties, ExcelDateTime, Format, FormatAlign, FormatBorder, FormatUnderline,
-    Formula, Table, TableColumn, TableStyle, Workbook, Worksheet, XlsxError,
+    Chart, ChartType, Color, DocProperties, ExcelDateTime, Format, FormatAlign, FormatBorder,
+    FormatUnderline, Formula, Table, TableColumn, TableStyle, Workbook, Worksheet, XlsxError,
 };
 use serde_json::{Map, Value, json};
 
@@ -14,10 +14,31 @@ use super::{a1, calc, pkg};
 use crate::CreateReport;
 
 const SPEC_KEYS: &[&str] = &["properties", "sheets"];
-const SHEET_KEYS: &[&str] =
-    &["name", "rows", "start", "cells", "columns", "header_style", "freeze", "merge", "autofilter", "tables", "charts"];
+const SHEET_KEYS: &[&str] = &[
+    "name",
+    "rows",
+    "start",
+    "cells",
+    "columns",
+    "header_style",
+    "freeze",
+    "merge",
+    "autofilter",
+    "tables",
+    "charts",
+];
 const STYLE_KEYS: &[&str] = &[
-    "bold", "italic", "underline", "font", "font_size", "font_color", "bg_color", "align", "valign", "wrap", "border",
+    "bold",
+    "italic",
+    "underline",
+    "font",
+    "font_size",
+    "font_color",
+    "bg_color",
+    "align",
+    "valign",
+    "wrap",
+    "border",
     "num_format",
 ];
 
@@ -66,7 +87,11 @@ fn color(v: &Value, key: &str, warnings: &mut Vec<String>) -> Option<Color> {
 }
 
 /// A rust_xlsxwriter Format from a style object (+ number format).
-fn format_of(style: &Map<String, Value>, num_format: Option<&str>, warnings: &mut Vec<String>) -> Format {
+fn format_of(
+    style: &Map<String, Value>,
+    num_format: Option<&str>,
+    warnings: &mut Vec<String>,
+) -> Format {
     let mut f = Format::new();
     for (k, v) in style {
         f = match k.as_str() {
@@ -134,20 +159,30 @@ fn format_of(style: &Map<String, Value>, num_format: Option<&str>, warnings: &mu
 fn table_style(name: &str) -> Option<TableStyle> {
     use TableStyle::*;
     const LIGHT: [TableStyle; 21] = [
-        Light1, Light2, Light3, Light4, Light5, Light6, Light7, Light8, Light9, Light10, Light11, Light12, Light13,
-        Light14, Light15, Light16, Light17, Light18, Light19, Light20, Light21,
+        Light1, Light2, Light3, Light4, Light5, Light6, Light7, Light8, Light9, Light10, Light11,
+        Light12, Light13, Light14, Light15, Light16, Light17, Light18, Light19, Light20, Light21,
     ];
     const MEDIUM: [TableStyle; 28] = [
-        Medium1, Medium2, Medium3, Medium4, Medium5, Medium6, Medium7, Medium8, Medium9, Medium10, Medium11, Medium12,
-        Medium13, Medium14, Medium15, Medium16, Medium17, Medium18, Medium19, Medium20, Medium21, Medium22, Medium23,
-        Medium24, Medium25, Medium26, Medium27, Medium28,
+        Medium1, Medium2, Medium3, Medium4, Medium5, Medium6, Medium7, Medium8, Medium9, Medium10,
+        Medium11, Medium12, Medium13, Medium14, Medium15, Medium16, Medium17, Medium18, Medium19,
+        Medium20, Medium21, Medium22, Medium23, Medium24, Medium25, Medium26, Medium27, Medium28,
     ];
-    const DARK: [TableStyle; 11] = [Dark1, Dark2, Dark3, Dark4, Dark5, Dark6, Dark7, Dark8, Dark9, Dark10, Dark11];
-    let n = name.trim().trim_start_matches("TableStyle").to_ascii_lowercase();
+    const DARK: [TableStyle; 11] = [
+        Dark1, Dark2, Dark3, Dark4, Dark5, Dark6, Dark7, Dark8, Dark9, Dark10, Dark11,
+    ];
+    let n = name
+        .trim()
+        .trim_start_matches("TableStyle")
+        .to_ascii_lowercase();
     if n == "none" {
         return Some(None);
     }
-    let pick = |list: &[TableStyle], rest: &str| rest.parse::<usize>().ok().filter(|i| *i >= 1).and_then(|i| list.get(i - 1).copied());
+    let pick = |list: &[TableStyle], rest: &str| {
+        rest.parse::<usize>()
+            .ok()
+            .filter(|i| *i >= 1)
+            .and_then(|i| list.get(i - 1).copied())
+    };
     if let Some(r) = n.strip_prefix("light") {
         pick(&LIGHT, r)
     } else if let Some(r) = n.strip_prefix("medium") {
@@ -176,18 +211,31 @@ fn chart_type(t: &str) -> Option<ChartType> {
 fn chart_range(r: &str, sheet: &str) -> Result<(String, u32, u16, u32, u16), FmtError> {
     let (s, rest) = a1::split_sheet(r);
     let rc = a1::rect(rest)?;
-    Ok((s.unwrap_or_else(|| sheet.to_string()), rc.r0, rc.c0, rc.r1, rc.c1))
+    Ok((
+        s.unwrap_or_else(|| sheet.to_string()),
+        rc.r0,
+        rc.c0,
+        rc.r1,
+        rc.c1,
+    ))
 }
 
 fn cell_from(v: &Value) -> CellSpec {
     match v {
         Value::Object(o) if o.contains_key("v") || o.contains_key("value") => CellSpec {
-            value: o.get("v").or_else(|| o.get("value")).cloned().unwrap_or(Value::Null),
+            value: o
+                .get("v")
+                .or_else(|| o.get("value"))
+                .cloned()
+                .unwrap_or(Value::Null),
             num_format: o.get("format").and_then(Value::as_str).map(str::to_string),
             style: o.get("style").and_then(Value::as_object).cloned(),
             date: o.get("type").and_then(Value::as_str) == Some("date"),
         },
-        other => CellSpec { value: other.clone(), ..CellSpec::default() },
+        other => CellSpec {
+            value: other.clone(),
+            ..CellSpec::default()
+        },
     }
 }
 
@@ -212,9 +260,13 @@ fn build_sheet(
     };
     let mut header_row = None;
     if let Some(rows) = sheet.get("rows") {
-        let rows = rows.as_array().ok_or_else(|| FmtError::Args(format!("{at}.rows must be an array of arrays")))?;
+        let rows = rows
+            .as_array()
+            .ok_or_else(|| FmtError::Args(format!("{at}.rows must be an array of arrays")))?;
         for (i, row) in rows.iter().enumerate() {
-            let row = row.as_array().ok_or_else(|| FmtError::Args(format!("{at}.rows[{i}] must be an array")))?;
+            let row = row
+                .as_array()
+                .ok_or_else(|| FmtError::Args(format!("{at}.rows[{i}] must be an array")))?;
             let r = sr + i as u32;
             if r > a1::MAX_ROW {
                 return Err(FmtError::TooLarge(format!("{at}.rows: past row 1048576")));
@@ -222,7 +274,9 @@ fn build_sheet(
             for (j, v) in row.iter().enumerate() {
                 let c = u32::from(sc) + j as u32;
                 if c > u32::from(a1::MAX_COL) {
-                    return Err(FmtError::TooLarge(format!("{at}.rows[{i}]: past column XFD")));
+                    return Err(FmtError::TooLarge(format!(
+                        "{at}.rows[{i}]: past column XFD"
+                    )));
                 }
                 cells.insert((r, c as u16), cell_from(v));
             }
@@ -232,10 +286,17 @@ fn build_sheet(
         }
     }
     if let Some(list) = sheet.get("cells") {
-        let list = list.as_array().ok_or_else(|| FmtError::Args(format!("{at}.cells must be an array")))?;
+        let list = list
+            .as_array()
+            .ok_or_else(|| FmtError::Args(format!("{at}.cells must be an array")))?;
         for (i, c) in list.iter().enumerate() {
-            let o = c.as_object().ok_or_else(|| FmtError::Args(format!("{at}.cells[{i}] must be an object")))?;
-            let r = o.get("ref").and_then(Value::as_str).ok_or_else(|| FmtError::Args(format!("{at}.cells[{i}].ref missing")))?;
+            let o = c
+                .as_object()
+                .ok_or_else(|| FmtError::Args(format!("{at}.cells[{i}] must be an object")))?;
+            let r = o
+                .get("ref")
+                .and_then(Value::as_str)
+                .ok_or_else(|| FmtError::Args(format!("{at}.cells[{i}].ref missing")))?;
             let key = a1::cell(r)?;
             let mut cs = cell_from(o.get("value").unwrap_or(&Value::Null));
             if let Some(f) = o.get("format").and_then(Value::as_str) {
@@ -254,17 +315,25 @@ fn build_sheet(
     // Columns: width + default number format per column.
     let mut col_fmt: HashMap<u16, String> = HashMap::new();
     if let Some(list) = sheet.get("columns") {
-        let list = list.as_array().ok_or_else(|| FmtError::Args(format!("{at}.columns must be an array")))?;
+        let list = list
+            .as_array()
+            .ok_or_else(|| FmtError::Args(format!("{at}.columns must be an array")))?;
         for (i, c) in list.iter().enumerate() {
-            let o = c.as_object().ok_or_else(|| FmtError::Args(format!("{at}.columns[{i}] must be an object")))?;
-            let span = o.get("col").and_then(Value::as_str).ok_or_else(|| FmtError::Args(format!("{at}.columns[{i}].col missing")))?;
+            let o = c
+                .as_object()
+                .ok_or_else(|| FmtError::Args(format!("{at}.columns[{i}] must be an object")))?;
+            let span = o
+                .get("col")
+                .and_then(Value::as_str)
+                .ok_or_else(|| FmtError::Args(format!("{at}.columns[{i}].col missing")))?;
             let (c0, c1) = a1::cols(span)?;
             for col in c0..=c1 {
                 if let Some(w) = o.get("width").and_then(Value::as_f64) {
                     ws.set_column_width(col, w).map_err(xerr("column width"))?;
                 }
                 if let Some(f) = o.get("format").and_then(Value::as_str) {
-                    ws.set_column_format(col, &Format::new().set_num_format(f)).map_err(xerr("column format"))?;
+                    ws.set_column_format(col, &Format::new().set_num_format(f))
+                        .map_err(xerr("column format"))?;
                     col_fmt.insert(col, f.into());
                 }
             }
@@ -303,14 +372,31 @@ fn build_sheet(
         }
     }
 
-    let mut out = SheetOut { cells: 0, formulas: 0, cached: 0 };
+    let mut out = SheetOut {
+        cells: 0,
+        formulas: 0,
+        cached: 0,
+    };
     for (&(r, c), cs) in &cells {
         if let Some(s) = &cs.style {
-            warn_keys(s, STYLE_KEYS, &format!("{at} {}", a1::cell_name(r, c.into())), warnings);
+            warn_keys(
+                s,
+                STYLE_KEYS,
+                &format!("{at} {}", a1::cell_name(r, c.into())),
+                warnings,
+            );
         }
-        let hs = if header_row == Some(r) { header_style } else { None };
+        let hs = if header_row == Some(r) {
+            header_style
+        } else {
+            None
+        };
         let style = merged(&[hs, cs.style.as_ref()]);
-        let nf = cs.num_format.clone().or_else(|| col_fmt.get(&c).cloned()).or_else(|| cs.date.then(|| "yyyy-mm-dd".into()));
+        let nf = cs
+            .num_format
+            .clone()
+            .or_else(|| col_fmt.get(&c).cloned())
+            .or_else(|| cs.date.then(|| "yyyy-mm-dd".into()));
         let fmt = format_of(&style, nf.as_deref(), warnings);
         let res = match &cs.value {
             Value::Null => {
@@ -333,13 +419,19 @@ fn build_sheet(
             Value::String(s) if cs.date => match ExcelDateTime::parse_from_str(s) {
                 Ok(d) => ws.write_datetime_with_format(r, c, &d, &fmt),
                 Err(e) => {
-                    warnings.push(format!("{at} {}: {s:?} is not an ISO date ({e}); written as text", a1::cell_name(r, c.into())));
+                    warnings.push(format!(
+                        "{at} {}: {s:?} is not an ISO date ({e}); written as text",
+                        a1::cell_name(r, c.into())
+                    ));
                     ws.write_string_with_format(r, c, s, &fmt)
                 }
             },
             Value::String(s) => ws.write_string_with_format(r, c, s, &fmt),
             other => {
-                warnings.push(format!("{at} {}: unsupported value {other}; written as text", a1::cell_name(r, c.into())));
+                warnings.push(format!(
+                    "{at} {}: unsupported value {other}; written as text",
+                    a1::cell_name(r, c.into())
+                ));
                 ws.write_string_with_format(r, c, other.to_string(), &fmt)
             }
         };
@@ -352,24 +444,36 @@ fn build_sheet(
             let (range, value, style) = match m {
                 Value::String(s) => (s.as_str(), Value::Null, None),
                 Value::Object(o) => (
-                    o.get("range").and_then(Value::as_str).ok_or_else(|| FmtError::Args(format!("{at}.merge[{i}].range missing")))?,
+                    o.get("range")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| FmtError::Args(format!("{at}.merge[{i}].range missing")))?,
                     o.get("value").cloned().unwrap_or(Value::Null),
                     o.get("style").and_then(Value::as_object),
                 ),
-                _ => return Err(FmtError::Args(format!("{at}.merge[{i}] must be a range string or an object"))),
+                _ => {
+                    return Err(FmtError::Args(format!(
+                        "{at}.merge[{i}] must be a range string or an object"
+                    )));
+                }
             };
             let rc = a1::rect(range)?;
             let existing = cells.get(&(rc.r0, rc.c0));
-            let value = if value.is_null() { existing.map(|c| c.value.clone()).unwrap_or(Value::Null) } else { value };
+            let value = if value.is_null() {
+                existing.map(|c| c.value.clone()).unwrap_or(Value::Null)
+            } else {
+                value
+            };
             let fmt = format_of(&style.cloned().unwrap_or_default(), None, warnings);
             let text = match &value {
                 Value::String(s) => s.clone(),
                 Value::Null => String::new(),
                 v => v.to_string(),
             };
-            ws.merge_range(rc.r0, rc.c0, rc.r1, rc.c1, &text, &fmt).map_err(xerr(&format!("{at}.merge[{i}]")))?;
+            ws.merge_range(rc.r0, rc.c0, rc.r1, rc.c1, &text, &fmt)
+                .map_err(xerr(&format!("{at}.merge[{i}]")))?;
             if let Some(n) = value.as_f64() {
-                ws.write_number_with_format(rc.r0, rc.c0, n, &fmt).map_err(xerr("merge value"))?;
+                ws.write_number_with_format(rc.r0, rc.c0, n, &fmt)
+                    .map_err(xerr("merge value"))?;
             }
         }
     }
@@ -380,18 +484,28 @@ fn build_sheet(
                 o.get("row").and_then(Value::as_u64).unwrap_or(0) as u32,
                 o.get("col").and_then(Value::as_u64).unwrap_or(0) as u16,
             ),
-            _ => return Err(FmtError::Args(format!("{at}.freeze must be {{row, col}} or a cell like \"B2\""))),
+            _ => {
+                return Err(FmtError::Args(format!(
+                    "{at}.freeze must be {{row, col}} or a cell like \"B2\""
+                )));
+            }
         };
         ws.set_freeze_panes(r, c).map_err(xerr("freeze"))?;
     }
     if let Some(af) = sheet.get("autofilter").and_then(Value::as_str) {
         let rc = a1::rect(af)?;
-        ws.autofilter(rc.r0, rc.c0, rc.r1, rc.c1).map_err(xerr("autofilter"))?;
+        ws.autofilter(rc.r0, rc.c0, rc.r1, rc.c1)
+            .map_err(xerr("autofilter"))?;
     }
     if let Some(list) = sheet.get("tables").and_then(Value::as_array) {
         for (i, t) in list.iter().enumerate() {
-            let o = t.as_object().ok_or_else(|| FmtError::Args(format!("{at}.tables[{i}] must be an object")))?;
-            let range = o.get("range").and_then(Value::as_str).ok_or_else(|| FmtError::Args(format!("{at}.tables[{i}].range missing")))?;
+            let o = t
+                .as_object()
+                .ok_or_else(|| FmtError::Args(format!("{at}.tables[{i}] must be an object")))?;
+            let range = o
+                .get("range")
+                .and_then(Value::as_str)
+                .ok_or_else(|| FmtError::Args(format!("{at}.tables[{i}].range missing")))?;
             let rc = a1::rect(range)?;
             let mut tb = Table::new();
             if let Some(n) = o.get("name").and_then(Value::as_str) {
@@ -417,20 +531,41 @@ fn build_sheet(
                 })
                 .collect();
             tb = tb.set_columns(&headers);
-            ws.add_table(rc.r0, rc.c0, rc.r1, rc.c1, &tb).map_err(xerr(&format!("{at}.tables[{i}]")))?;
+            ws.add_table(rc.r0, rc.c0, rc.r1, rc.c1, &tb)
+                .map_err(xerr(&format!("{at}.tables[{i}]")))?;
         }
     }
     if let Some(list) = sheet.get("charts").and_then(Value::as_array) {
         for (i, ch) in list.iter().enumerate() {
             let cat = format!("{at}.charts[{i}]");
-            let o = ch.as_object().ok_or_else(|| FmtError::Args(format!("{cat} must be an object")))?;
+            let o = ch
+                .as_object()
+                .ok_or_else(|| FmtError::Args(format!("{cat} must be an object")))?;
             let t = o.get("type").and_then(Value::as_str).unwrap_or("column");
-            let ty = chart_type(t).ok_or_else(|| FmtError::Args(format!("{cat}.type {t:?}: use column|bar|line|pie|doughnut|scatter|area")))?;
+            let ty = chart_type(t).ok_or_else(|| {
+                FmtError::Args(format!(
+                    "{cat}.type {t:?}: use column|bar|line|pie|doughnut|scatter|area"
+                ))
+            })?;
             let mut chart = Chart::new(ty);
-            let series = o.get("series").and_then(Value::as_array).filter(|s| !s.is_empty()).ok_or_else(|| FmtError::Args(format!("{cat}.series must list at least one {{values}}")))?;
-            let categories = o.get("categories").and_then(Value::as_str).map(|c| chart_range(c, name)).transpose()?;
+            let series = o
+                .get("series")
+                .and_then(Value::as_array)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    FmtError::Args(format!("{cat}.series must list at least one {{values}}"))
+                })?;
+            let categories = o
+                .get("categories")
+                .and_then(Value::as_str)
+                .map(|c| chart_range(c, name))
+                .transpose()?;
             for (k, s) in series.iter().enumerate() {
-                let values = s.get("values").and_then(Value::as_str).ok_or_else(|| FmtError::Args(format!("{cat}.series[{k}].values must be a range like \"B2:B9\"")))?;
+                let values = s.get("values").and_then(Value::as_str).ok_or_else(|| {
+                    FmtError::Args(format!(
+                        "{cat}.series[{k}].values must be a range like \"B2:B9\""
+                    ))
+                })?;
                 let (vs, r0, c0, r1, c1) = chart_range(values, name)?;
                 let se = chart.add_series();
                 se.set_values((vs.as_str(), r0, c0, r1, c1));
@@ -468,39 +603,64 @@ fn build_sheet(
 
 /// A cached formula result as Excel writes it.
 fn fmt_num(v: f64) -> String {
-    if v.fract() == 0.0 && v.abs() < 1e15 { format!("{}", v as i64) } else { format!("{v}") }
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
 }
 
 /// Write a new workbook at `out`.
 pub fn create(spec: &Value, out: &Path) -> Result<CreateReport, FmtError> {
     let mut warnings = Vec::new();
-    let spec = spec.as_object().ok_or_else(|| FmtError::Args("xlsx spec must be an object {properties?, sheets: [...]}".into()))?;
+    let spec = spec.as_object().ok_or_else(|| {
+        FmtError::Args("xlsx spec must be an object {properties?, sheets: [...]}".into())
+    })?;
     warn_keys(spec, SPEC_KEYS, "spec", &mut warnings);
     let ext = formats::ext_of(out);
     if !matches!(ext.as_str(), "xlsx" | "xltx") {
-        return Err(FmtError::Args(format!("xlsx create writes .xlsx or .xltx, not {:?} (macros cannot be created)", ext)));
+        return Err(FmtError::Args(format!(
+            "xlsx create writes .xlsx or .xltx, not {:?} (macros cannot be created)",
+            ext
+        )));
     }
     let sheets = spec
         .get("sheets")
         .and_then(Value::as_array)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| FmtError::Args("spec.sheets must list at least one sheet (see the xlsx spec schema)".into()))?;
+        .ok_or_else(|| {
+            FmtError::Args(
+                "spec.sheets must list at least one sheet (see the xlsx spec schema)".into(),
+            )
+        })?;
     let mut wb = Workbook::new();
     let mut summary_sheets = Vec::new();
     let (mut cells, mut formulas, mut cached, mut tables, mut charts) = (0, 0, 0, 0, 0);
     for (i, s) in sheets.iter().enumerate() {
         let at = format!("sheets[{i}]");
-        let s = s.as_object().ok_or_else(|| FmtError::Args(format!("{at} must be an object")))?;
+        let s = s
+            .as_object()
+            .ok_or_else(|| FmtError::Args(format!("{at} must be an object")))?;
         warn_keys(s, SHEET_KEYS, &at, &mut warnings);
-        let name = s.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("Sheet{}", i + 1));
+        let name = s
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Sheet{}", i + 1));
         let ws = wb.add_worksheet();
         ws.set_name(&name).map_err(xerr(&format!("{at}.name")))?;
         let o = build_sheet(ws, s, &name, &at, &mut warnings)?;
         cells += o.cells;
         formulas += o.formulas;
         cached += o.cached;
-        let nt = s.get("tables").and_then(Value::as_array).map_or(0, Vec::len);
-        let nc = s.get("charts").and_then(Value::as_array).map_or(0, Vec::len);
+        let nt = s
+            .get("tables")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let nc = s
+            .get("charts")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
         tables += nt;
         charts += nc;
         summary_sheets.push(json!({"name": name, "cells": o.cells, "tables": nt, "charts": nc}));

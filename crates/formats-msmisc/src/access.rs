@@ -4,8 +4,9 @@
 use crate::{arg_str, arg_usize, guarded, stem, write_json};
 use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output, TextUnit};
 use jetdb::{
-    CatalogEntry, CsvOptions, FileError, PageReader, TableDef, TableRows, Value as JValue, calculated_column_types_in,
-    find_table, query_to_sql, read_catalog, read_queries_in, read_relationships_in, read_table_def, table_names,
+    CatalogEntry, CsvOptions, FileError, PageReader, TableDef, TableRows, Value as JValue,
+    calculated_column_types_in, find_table, query_to_sql, read_catalog, read_queries_in,
+    read_relationships_in, read_table_def, table_names,
 };
 use serde_json::{Map, Value, json};
 use std::path::Path;
@@ -32,9 +33,12 @@ const MAX_BINARY_HEX: usize = 64;
 fn file_err(e: FileError) -> FmtError {
     match e {
         FileError::PasswordRequired => FmtError::Args(
-            "this Access database is password-protected; pass its password as `args.password`".into(),
+            "this Access database is password-protected; pass its password as `args.password`"
+                .into(),
         ),
-        FileError::InvalidPassword => FmtError::Args("wrong password for this Access database (`args.password`)".into()),
+        FileError::InvalidPassword => {
+            FmtError::Args("wrong password for this Access database (`args.password`)".into())
+        }
         FileError::TableNotFound { name } => FmtError::Args(format!("no table `{name}`")),
         FileError::Io(e) => FmtError::Io(e),
         other => FmtError::Parse(format!("access: {other}")),
@@ -45,7 +49,9 @@ fn open(path: &Path, args: &Value) -> Result<PageReader, FmtError> {
     let head = formats::read_head(path)?;
     let sig = head.get(4..19);
     if sig != Some(JET_SIG) && sig != Some(ACE_SIG) {
-        return Err(FmtError::Parse("not an Access database: no `Standard Jet DB`/`Standard ACE DB` signature".into()));
+        return Err(FmtError::Parse(
+            "not an Access database: no `Standard Jet DB`/`Standard ACE DB` signature".into(),
+        ));
     }
     let pw = arg_str(args, "password");
     guarded("access", || {
@@ -62,7 +68,11 @@ fn user_tables(reader: &mut PageReader) -> Result<Vec<String>, FmtError> {
     table_names(reader).map_err(file_err)
 }
 
-fn table_def(reader: &mut PageReader, catalog: &[CatalogEntry], name: &str) -> Result<TableDef, FmtError> {
+fn table_def(
+    reader: &mut PageReader,
+    catalog: &[CatalogEntry],
+    name: &str,
+) -> Result<TableDef, FmtError> {
     let entry = find_table(catalog, name).map_err(file_err)?;
     read_table_def(reader, &entry.name, entry.table_page).map_err(file_err)
 }
@@ -80,9 +90,15 @@ fn cell(v: &JValue) -> Value {
         JValue::Int(n) => json!(n),
         JValue::Long(n) => json!(n),
         JValue::BigInt(n) => json!(n),
-        JValue::Float(f) => serde_json::Number::from_f64(f64::from(*f)).map_or(Value::Null, Value::Number),
+        JValue::Float(f) => {
+            serde_json::Number::from_f64(f64::from(*f)).map_or(Value::Null, Value::Number)
+        }
         JValue::Double(f) => serde_json::Number::from_f64(*f).map_or(Value::Null, Value::Number),
-        JValue::Text(s) | JValue::Money(s) | JValue::Numeric(s) | JValue::Guid(s) | JValue::DateTimeExtended(s) => {
+        JValue::Text(s)
+        | JValue::Money(s)
+        | JValue::Numeric(s)
+        | JValue::Guid(s)
+        | JValue::DateTimeExtended(s) => {
             json!(s)
         }
         JValue::Timestamp(t) => json!(jetdb::timestamp::format_default(*t)),
@@ -119,18 +135,29 @@ fn rows(
     filter: &Map<String, Value>,
     limit: usize,
 ) -> Result<(Vec<Value>, bool, usize), FmtError> {
-    let idx = |name: &str| table.columns.iter().position(|c| c.name.eq_ignore_ascii_case(name));
+    let idx = |name: &str| {
+        table
+            .columns
+            .iter()
+            .position(|c| c.name.eq_ignore_ascii_case(name))
+    };
     let pick: Vec<usize> = match columns {
         Some(cols) => cols
             .iter()
-            .map(|c| idx(c).ok_or_else(|| FmtError::Args(format!("table `{}` has no column `{c}`", table.name))))
+            .map(|c| {
+                idx(c).ok_or_else(|| {
+                    FmtError::Args(format!("table `{}` has no column `{c}`", table.name))
+                })
+            })
             .collect::<Result<_, _>>()?,
         None => (0..table.columns.len()).collect(),
     };
     let conds: Vec<(usize, &Value)> = filter
         .iter()
         .map(|(k, v)| {
-            idx(k).map(|i| (i, v)).ok_or_else(|| FmtError::Args(format!("table `{}` has no column `{k}`", table.name)))
+            idx(k).map(|i| (i, v)).ok_or_else(|| {
+                FmtError::Args(format!("table `{}` has no column `{k}`", table.name))
+            })
         })
         .collect::<Result<_, _>>()?;
     let calculated = calculated_column_types_in(catalog, table);
@@ -139,7 +166,10 @@ fn rows(
     let mut more = false;
     while let Some(row) = it.next_row(reader).map_err(file_err)? {
         ctx.check_deadline()?;
-        if !conds.iter().all(|(i, want)| row.values.get(*i).is_some_and(|v| same(&cell(v), want))) {
+        if !conds
+            .iter()
+            .all(|(i, want)| row.values.get(*i).is_some_and(|v| same(&cell(v), want)))
+        {
             continue;
         }
         if out.len() >= limit {
@@ -148,7 +178,10 @@ fn rows(
         }
         let mut obj = Map::new();
         for &i in &pick {
-            obj.insert(table.columns[i].name.clone(), row.values.get(i).map_or(Value::Null, cell));
+            obj.insert(
+                table.columns[i].name.clone(),
+                row.values.get(i).map_or(Value::Null, cell),
+            );
         }
         out.push(Value::Object(obj));
     }
@@ -205,11 +238,22 @@ fn string_list(args: &Value, key: &str) -> Result<Option<Vec<String>>, FmtError>
         None | Some(Value::Null) => Ok(None),
         Some(Value::Array(a)) => a
             .iter()
-            .map(|v| v.as_str().map(str::to_string).ok_or_else(|| FmtError::Args(format!("`{key}` holds strings"))))
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| FmtError::Args(format!("`{key}` holds strings")))
+            })
             .collect::<Result<Vec<_>, _>>()
             .map(Some),
-        Some(Value::String(s)) => Ok(Some(s.split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect())),
-        Some(_) => Err(FmtError::Args(format!("`{key}` must be an array of column names"))),
+        Some(Value::String(s)) => Ok(Some(
+            s.split(',')
+                .map(|c| c.trim().to_string())
+                .filter(|c| !c.is_empty())
+                .collect(),
+        )),
+        Some(_) => Err(FmtError::Args(format!(
+            "`{key}` must be an array of column names"
+        ))),
     }
 }
 
@@ -316,26 +360,46 @@ impl Format for Access {
                 "relationships": relationships,
                 "queries": queries,
             });
-            Ok(OpResult { summary, outputs: vec![], truncated })
+            Ok(OpResult {
+                summary,
+                outputs: vec![],
+                truncated,
+            })
         })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let Some(table) = arg_str(args, "table") else {
-            return Err(FmtError::Args("`table` is required (inspect lists the tables)".into()));
+            return Err(FmtError::Args(
+                "`table` is required (inspect lists the tables)".into(),
+            ));
         };
         let columns = string_list(args, "columns")?;
         let filter = match args.get("where") {
             None | Some(Value::Null) => Map::new(),
             Some(Value::Object(m)) => m.clone(),
-            Some(_) => return Err(FmtError::Args("`where` must be an object {column: value}".into())),
+            Some(_) => {
+                return Err(FmtError::Args(
+                    "`where` must be an object {column: value}".into(),
+                ));
+            }
         };
-        let limit = arg_usize(args, "limit")?.unwrap_or(ctx.max_rows).clamp(1, ctx.max_rows.max(1));
+        let limit = arg_usize(args, "limit")?
+            .unwrap_or(ctx.max_rows)
+            .clamp(1, ctx.max_rows.max(1));
         let mut reader = open(path, args)?;
         guarded("access", || {
             let catalog = read_catalog(&mut reader).map_err(file_err)?;
             let t = table_def(&mut reader, &catalog, table)?;
-            let (rows, more, skipped) = rows(ctx, &mut reader, &catalog, &t, columns.as_deref(), &filter, limit)?;
+            let (rows, more, skipped) = rows(
+                ctx,
+                &mut reader,
+                &catalog,
+                &t,
+                columns.as_deref(),
+                &filter,
+                limit,
+            )?;
             let summary = json!({
                 "table": t.name,
                 "count": rows.len(),
@@ -343,14 +407,26 @@ impl Format for Access {
                 "skipped_rows": skipped,
                 "rows": rows,
             });
-            Ok(OpResult { summary, outputs: vec![], truncated: more })
+            Ok(OpResult {
+                summary,
+                outputs: vec![],
+                truncated: more,
+            })
         })
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let to = to.trim().trim_start_matches('.').to_ascii_lowercase();
         if to != "csv" && to != "json" {
-            return Err(FmtError::Unsupported(format!("access converts to csv, json; not `{to}`")));
+            return Err(FmtError::Unsupported(format!(
+                "access converts to csv, json; not `{to}`"
+            )));
         }
         let mut reader = open(path, args)?;
         let only = arg_str(args, "table").map(str::to_string);
@@ -369,27 +445,53 @@ impl Format for Access {
                     let t = table_def(&mut reader, &catalog, name)?;
                     let out = ctx.out_path(&format!("{st}-{name}"), "csv");
                     let mut f = std::io::BufWriter::new(std::fs::File::create(&out)?);
-                    let n = jetdb::write_csv(&mut reader, &catalog, &t, &CsvOptions::default(), &mut f, None)
-                        .map_err(file_err)?;
+                    let n = jetdb::write_csv(
+                        &mut reader,
+                        &catalog,
+                        &t,
+                        &CsvOptions::default(),
+                        &mut f,
+                        None,
+                    )
+                    .map_err(file_err)?;
                     std::io::Write::flush(&mut f)?;
-                    written.push(json!({"table": name, "rows": n, "path": out.display().to_string()}));
+                    written
+                        .push(json!({"table": name, "rows": n, "path": out.display().to_string()}));
                     outputs.push(Output::file(&out).with_role(name.clone()));
                 }
             } else {
                 let mut tables = Map::new();
                 for name in &names {
                     let t = table_def(&mut reader, &catalog, name)?;
-                    let (rows, _, _) = rows(ctx, &mut reader, &catalog, &t, None, &Map::new(), usize::MAX)?;
-                    let cols: Vec<Value> =
-                        t.columns.iter().map(|c| json!({"name": c.name, "type": c.col_type.to_string()})).collect();
+                    let (rows, _, _) = rows(
+                        ctx,
+                        &mut reader,
+                        &catalog,
+                        &t,
+                        None,
+                        &Map::new(),
+                        usize::MAX,
+                    )?;
+                    let cols: Vec<Value> = t
+                        .columns
+                        .iter()
+                        .map(|c| json!({"name": c.name, "type": c.col_type.to_string()}))
+                        .collect();
                     written.push(json!({"table": name, "rows": rows.len()}));
                     tables.insert(name.clone(), json!({"columns": cols, "rows": rows}));
                 }
                 let out = ctx.out_path(&st, "json");
-                write_json(&json!({"version": format!("{:?}", reader.header().version), "tables": tables}), &out)?;
+                write_json(
+                    &json!({"version": format!("{:?}", reader.header().version), "tables": tables}),
+                    &out,
+                )?;
                 outputs.push(Output::file(&out));
             }
-            Ok(OpResult { summary: json!({"to": to, "tables": written}), outputs, truncated: false })
+            Ok(OpResult {
+                summary: json!({"to": to, "tables": written}),
+                outputs,
+                truncated: false,
+            })
         })
     }
 }
@@ -406,7 +508,10 @@ mod tests {
         let units = Access.text(&c, &p).unwrap();
         assert!(!units[0].numbered);
         assert_eq!(units[0].loc.as_deref(), Some("table Table1, row 1"));
-        assert_eq!(units[0].text, "A=a | B=b | C=0 | D=0 | E=0 | F=0.0 | G=1981-12-12 | H=0.0000 | I=false");
+        assert_eq!(
+            units[0].text,
+            "A=a | B=b | C=0 | D=0 | E=0 | F=0.0 | G=1981-12-12 | H=0.0000 | I=false"
+        );
         assert_eq!(units[1].loc.as_deref(), Some("table Table1, row 2"));
     }
 }

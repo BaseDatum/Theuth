@@ -4,7 +4,10 @@
 
 use crate::geom::WorldMesh;
 use formats::FmtError;
-use ifc_lite_processing::data_model::{DataModel, EntityMetadata, Property, PropertySet, Relationship, SpatialHierarchyData, SpatialNode};
+use ifc_lite_processing::data_model::{
+    DataModel, EntityMetadata, Property, PropertySet, Relationship, SpatialHierarchyData,
+    SpatialNode,
+};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -35,7 +38,9 @@ pub struct Ifcx {
 fn compose(data: &[Value]) -> HashMap<String, Composed> {
     let mut out: HashMap<String, Composed> = HashMap::new();
     for e in data {
-        let Some(path) = e.get("path").and_then(Value::as_str) else { continue };
+        let Some(path) = e.get("path").and_then(Value::as_str) else {
+            continue;
+        };
         let c = out.entry(path.to_string()).or_default();
         for (field, target) in [("children", &mut c.children), ("inherits", &mut c.inherits)] {
             if let Some(m) = e.get(field).and_then(Value::as_object) {
@@ -61,7 +66,12 @@ fn compose(data: &[Value]) -> HashMap<String, Composed> {
 }
 
 /// Attributes and children with `inherits` resolved (own values win).
-fn resolve(nodes: &HashMap<String, Composed>, path: &str, depth: usize, memo: &mut HashMap<String, Composed>) -> Composed {
+fn resolve(
+    nodes: &HashMap<String, Composed>,
+    path: &str,
+    depth: usize,
+    memo: &mut HashMap<String, Composed>,
+) -> Composed {
     if let Some(c) = memo.get(path) {
         return c.clone();
     }
@@ -83,7 +93,12 @@ fn resolve(nodes: &HashMap<String, Composed>, path: &str, depth: usize, memo: &m
 
 /// Row-vector 4x4 (USD): p' = p · M.
 type M4 = [[f64; 4]; 4];
-const IDENTITY: M4 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+const IDENTITY: M4 = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
 
 fn mul(a: &M4, b: &M4) -> M4 {
     let mut r = [[0.0; 4]; 4];
@@ -96,7 +111,13 @@ fn mul(a: &M4, b: &M4) -> M4 {
 }
 
 fn xform(attrs: &Map<String, Value>) -> M4 {
-    let Some(rows) = attrs.get(XFORM).and_then(|x| x.get("transform")).and_then(Value::as_array) else { return IDENTITY };
+    let Some(rows) = attrs
+        .get(XFORM)
+        .and_then(|x| x.get("transform"))
+        .and_then(Value::as_array)
+    else {
+        return IDENTITY;
+    };
     let mut m = IDENTITY;
     for (i, row) in rows.iter().take(4).enumerate() {
         if let Some(r) = row.as_array() {
@@ -114,8 +135,16 @@ fn apply(m: &M4, p: [f64; 3]) -> [f64; 3] {
 
 /// `#12=IfcWall('2JUHr...',$,'Wall',...)` -> (GlobalId, Name).
 fn step_origin(attrs: &Map<String, Value>) -> (Option<String>, Option<String>) {
-    let Some(s) = attrs.get(STEP_ORIGIN).and_then(|c| c.get("originalStepInstance")).and_then(Value::as_str) else { return (None, None) };
-    let Some(open) = s.find('(') else { return (None, None) };
+    let Some(s) = attrs
+        .get(STEP_ORIGIN)
+        .and_then(|c| c.get("originalStepInstance"))
+        .and_then(Value::as_str)
+    else {
+        return (None, None);
+    };
+    let Some(open) = s.find('(') else {
+        return (None, None);
+    };
     let mut out = Vec::new();
     let b = s.as_bytes();
     let mut i = open + 1;
@@ -144,14 +173,22 @@ fn step_origin(attrs: &Map<String, Value>) -> (Option<String>, Option<String>) {
         i += 1;
     }
     let unq = |t: Option<&String>| {
-        t.and_then(|t| t.strip_prefix('\'')?.strip_suffix('\'').map(|x| ifc_lite_core::decode_ifc_string(&x.replace("''", "'")).into_owned()))
-            .filter(|x| !x.is_empty())
+        t.and_then(|t| {
+            t.strip_prefix('\'')?
+                .strip_suffix('\'')
+                .map(|x| ifc_lite_core::decode_ifc_string(&x.replace("''", "'")).into_owned())
+        })
+        .filter(|x| !x.is_empty())
     };
     (unq(out.first()), unq(out.get(2)))
 }
 
 fn class_of(attrs: &Map<String, Value>) -> Option<String> {
-    attrs.get(CLASS).and_then(|c| c.get("code")).and_then(Value::as_str).map(str::to_string)
+    attrs
+        .get(CLASS)
+        .and_then(|c| c.get("code"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 fn value_text(v: &Value) -> (String, &'static str) {
@@ -159,7 +196,13 @@ fn value_text(v: &Value) -> (String, &'static str) {
         Value::Bool(b) => (b.to_string(), "boolean"),
         Value::Number(n) => (n.to_string(), "number"),
         Value::String(s) => (s.clone(), "string"),
-        Value::Object(o) if o.contains_key("code") => (o.get("code").and_then(Value::as_str).unwrap_or("").to_string(), "string"),
+        Value::Object(o) if o.contains_key("code") => (
+            o.get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            "string",
+        ),
         other => (other.to_string(), "string"),
     }
 }
@@ -170,7 +213,12 @@ fn prop_key(k: &str) -> Option<(String, String)> {
         return Some((k[..p + 6].to_string(), k[p + 8..].to_string()));
     }
     // Classification-like attributes (nlsfb::class, bsi::ifc::material) become properties too.
-    if k == CLASS || k.starts_with("usd::") || k.starts_with("bsi::ifc::presentation") || k == STEP_ORIGIN || k == "bsi::ifc::spaceBoundary" {
+    if k == CLASS
+        || k.starts_with("usd::")
+        || k.starts_with("bsi::ifc::presentation")
+        || k == STEP_ORIGIN
+        || k == "bsi::ifc::spaceBoundary"
+    {
         return None;
     }
     let (ns, name) = k.rsplit_once("::")?;
@@ -178,9 +226,17 @@ fn prop_key(k: &str) -> Option<(String, String)> {
 }
 
 pub fn read(doc: &Value) -> Result<Ifcx, FmtError> {
-    let data = doc.get("data").and_then(Value::as_array).ok_or_else(|| FmtError::Parse("IFCX: no data array".into()))?;
+    let data = doc
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| FmtError::Parse("IFCX: no data array".into()))?;
     let header = doc.get("header");
-    let hs = |k: &str| header.and_then(|h| h.get(k)).and_then(Value::as_str).map(str::to_string);
+    let hs = |k: &str| {
+        header
+            .and_then(|h| h.get(k))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
     let nodes = compose(data);
     let mut memo = HashMap::new();
 
@@ -193,8 +249,9 @@ pub fn read(doc: &Value) -> Result<Ifcx, FmtError> {
     roots.sort();
     let project_root = roots.iter().find(|p| {
         let r = resolve(&nodes, p, 0, &mut memo);
-        r.children.values().any(|c| class_of(&resolve(&nodes, c, 0, &mut memo).attrs).as_deref() == Some("IfcProject"))
-            || class_of(&r.attrs).as_deref() == Some("IfcProject")
+        r.children.values().any(|c| {
+            class_of(&resolve(&nodes, c, 0, &mut memo).attrs).as_deref() == Some("IfcProject")
+        }) || class_of(&r.attrs).as_deref() == Some("IfcProject")
     });
     let starts: Vec<String> = match project_root {
         Some(p) => vec![(*p).clone()],
@@ -206,7 +263,13 @@ pub fn read(doc: &Value) -> Result<Ifcx, FmtError> {
         let attrs = resolve(&nodes, &s, 0, &mut memo).attrs;
         b.walk(&nodes, &mut memo, &s, None, 0, IDENTITY, None, &attrs);
     }
-    Ok(Ifcx { model: b.finish(), meshes: b.meshes, author: hs("author"), time_stamp: hs("timestamp"), id: hs("id") })
+    Ok(Ifcx {
+        model: b.finish(),
+        meshes: b.meshes,
+        author: hs("author"),
+        time_stamp: hs("timestamp"),
+        id: hs("id"),
+    })
 }
 
 #[derive(Default)]
@@ -222,7 +285,24 @@ struct Builder {
     next_id: u32,
 }
 
-const SPATIAL: &[&str] = &["IfcProject", "IfcSite", "IfcBuilding", "IfcBuildingStorey", "IfcSpace", "IfcFacility", "IfcFacilityPart", "IfcBridge", "IfcBridgePart", "IfcRoad", "IfcRoadPart", "IfcRailway", "IfcRailwayPart", "IfcMarineFacility", "IfcSpatialZone", "IfcExternalSpatialElement"];
+const SPATIAL: &[&str] = &[
+    "IfcProject",
+    "IfcSite",
+    "IfcBuilding",
+    "IfcBuildingStorey",
+    "IfcSpace",
+    "IfcFacility",
+    "IfcFacilityPart",
+    "IfcBridge",
+    "IfcBridgePart",
+    "IfcRoad",
+    "IfcRoadPart",
+    "IfcRailway",
+    "IfcRailwayPart",
+    "IfcMarineFacility",
+    "IfcSpatialZone",
+    "IfcExternalSpatialElement",
+];
 
 impl Builder {
     fn id(&mut self) -> u32 {
@@ -284,8 +364,17 @@ impl Builder {
             }
             for (ns, props) in sets {
                 let pid = self.id();
-                self.psets.push(PropertySet { pset_id: pid, pset_name: ns, properties: props });
-                self.rels.push(Relationship { rel_type: "IFCRELDEFINESBYPROPERTIES".into(), rel_id: 0, relating_id: pid, related_id: id });
+                self.psets.push(PropertySet {
+                    pset_id: pid,
+                    pset_name: ns,
+                    properties: props,
+                });
+                self.rels.push(Relationship {
+                    rel_type: "IFCRELDEFINESBYPROPERTIES".into(),
+                    rel_id: 0,
+                    relating_id: pid,
+                    related_id: id,
+                });
             }
             let spatial = SPATIAL.contains(&class.as_str());
             let parent_spatial = ctx.as_ref().and_then(|c| c.spatial);
@@ -321,19 +410,36 @@ impl Builder {
                 }
             } else if let Some(c) = &ctx {
                 // A part nested in an element (window frame etc.): aggregate.
-                self.rels.push(Relationship { rel_type: "IFCRELAGGREGATES".into(), rel_id: 0, relating_id: c.owner.0, related_id: id });
+                self.rels.push(Relationship {
+                    rel_type: "IFCRELAGGREGATES".into(),
+                    rel_id: 0,
+                    relating_id: c.owner.0,
+                    related_id: id,
+                });
             }
             let prev = ctx.clone().unwrap_or_default();
             ctx = Some(Ctx {
                 owner: (id, class.clone()),
                 spatial: if spatial { Some(id) } else { None },
-                storey: if class == "IfcBuildingStorey" { Some(id) } else { prev.storey },
-                space: if class == "IfcSpace" { Some(id) } else { prev.space },
+                storey: if class == "IfcBuildingStorey" {
+                    Some(id)
+                } else {
+                    prev.storey
+                },
+                space: if class == "IfcSpace" {
+                    Some(id)
+                } else {
+                    prev.space
+                },
             });
         }
         // Geometry on this node belongs to the nearest element.
         if let (Some(mesh), Some(c)) = (attrs.get(MESH), &ctx) {
-            let invisible = attrs.get(VISIBILITY).and_then(|v| v.get("visibility")).and_then(Value::as_str) == Some("invisible");
+            let invisible = attrs
+                .get(VISIBILITY)
+                .and_then(|v| v.get("visibility"))
+                .and_then(Value::as_str)
+                == Some("invisible");
             if !invisible && let Some(wm) = mesh_of(mesh, &m, c, attrs) {
                 if let Some(e) = self.entities.iter_mut().find(|e| e.entity_id == c.owner.0) {
                     e.has_geometry = true;
@@ -343,14 +449,33 @@ impl Builder {
         }
         for (k, child) in &r.children {
             let cattrs = resolve(nodes, child, 0, memo).attrs;
-            self.walk(nodes, memo, child, Some(k), depth + 1, m, ctx.clone(), &cattrs);
+            self.walk(
+                nodes,
+                memo,
+                child,
+                Some(k),
+                depth + 1,
+                m,
+                ctx.clone(),
+                &cattrs,
+            );
         }
     }
 
     fn finish(&mut self) -> DataModel {
-        let project_id = self.spatial.iter().find(|n| n.type_name == "IFCPROJECT").map(|n| n.entity_id).unwrap_or(0);
+        let project_id = self
+            .spatial
+            .iter()
+            .find(|n| n.type_name == "IFCPROJECT")
+            .map(|n| n.entity_id)
+            .unwrap_or(0);
         // Paths in the tree: parent path + name.
-        let by_id: HashMap<u32, usize> = self.spatial.iter().enumerate().map(|(i, n)| (n.entity_id, i)).collect();
+        let by_id: HashMap<u32, usize> = self
+            .spatial
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.entity_id, i))
+            .collect();
         let paths: Vec<(u16, String)> = (0..self.spatial.len())
             .map(|i| {
                 let mut parts = Vec::new();
@@ -405,11 +530,30 @@ fn mesh_of(mesh: &Value, m: &M4, c: &Ctx, attrs: &Map<String, Value>) -> Option<
         .iter()
         .filter_map(|p| {
             let a = p.as_array()?;
-            Some(apply(m, [a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(Value::as_f64).unwrap_or(0.0)]))
+            Some(apply(
+                m,
+                [
+                    a.first()?.as_f64()?,
+                    a.get(1)?.as_f64()?,
+                    a.get(2).and_then(Value::as_f64).unwrap_or(0.0),
+                ],
+            ))
         })
         .collect();
-    let idx: Vec<u32> = mesh.get("faceVertexIndices")?.as_array()?.iter().filter_map(|v| v.as_u64().map(|x| x as u32)).collect();
-    let counts: Option<Vec<usize>> = mesh.get("faceVertexCounts").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_u64().map(|x| x as usize)).collect());
+    let idx: Vec<u32> = mesh
+        .get("faceVertexIndices")?
+        .as_array()?
+        .iter()
+        .filter_map(|v| v.as_u64().map(|x| x as u32))
+        .collect();
+    let counts: Option<Vec<usize>> =
+        mesh.get("faceVertexCounts")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_u64().map(|x| x as usize))
+                    .collect()
+            });
     let mut indices = Vec::with_capacity(idx.len());
     match counts {
         Some(counts) if counts.iter().any(|c| *c != 3) => {
@@ -429,9 +573,14 @@ fn mesh_of(mesh: &Value, m: &M4, c: &Ctx, attrs: &Map<String, Value>) -> Option<
     if indices.is_empty() || indices.iter().any(|i| *i >= n) {
         return None;
     }
-    let rgb = attrs.get(COLOR).and_then(Value::as_array).map(|a| [0, 1, 2].map(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.8) as f32));
+    let rgb = attrs
+        .get(COLOR)
+        .and_then(Value::as_array)
+        .map(|a| [0, 1, 2].map(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.8) as f32));
     let alpha = attrs.get(OPACITY).and_then(Value::as_f64).unwrap_or(1.0) as f32;
-    let style_color = rgb.map(|c| [c[0], c[1], c[2], alpha]).unwrap_or([0.8, 0.8, 0.8, alpha]);
+    let style_color = rgb
+        .map(|c| [c[0], c[1], c[2], alpha])
+        .unwrap_or([0.8, 0.8, 0.8, alpha]);
     Some(WorldMesh {
         express_id: c.owner.0,
         class: c.owner.1.clone(),

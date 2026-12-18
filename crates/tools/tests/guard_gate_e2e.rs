@@ -73,7 +73,11 @@ impl EnvOverlay for FakeEnvOverlay {
         Ok(self.overlays.read().get(&session).cloned())
     }
 
-    async fn session_changed(&self, _session: SessionId, _active: Vec<String>) -> anyhow::Result<()> {
+    async fn session_changed(
+        &self,
+        _session: SessionId,
+        _active: Vec<String>,
+    ) -> anyhow::Result<()> {
         Ok(())
     }
 }
@@ -349,7 +353,10 @@ async fn h1_fs_tools_denials_and_grep_glob_filtering() {
     )
     .await;
     assert!(out.is_error, "write_file on read-only grant must be denied");
-    assert_eq!(std::fs::read_to_string(&ro_file).unwrap(), "readonly content\n");
+    assert_eq!(
+        std::fs::read_to_string(&ro_file).unwrap(),
+        "readonly content\n"
+    );
 
     let new_file = allowed_dir.join("created.txt");
     let out = invoke(
@@ -360,7 +367,10 @@ async fn h1_fs_tools_denials_and_grep_glob_filtering() {
     )
     .await;
     assert!(!out.is_error, "write_file inside cwd failed: {out:?}");
-    assert_eq!(std::fs::read_to_string(&new_file).unwrap(), "allowed write\n");
+    assert_eq!(
+        std::fs::read_to_string(&new_file).unwrap(),
+        "allowed write\n"
+    );
 
     // 4. edit: read-only grant & ungranted path denied; allowed cwd succeeds.
     let out = invoke(
@@ -389,7 +399,11 @@ async fn h1_fs_tools_denials_and_grep_glob_filtering() {
     )
     .await;
     assert!(!out.is_error, "edit inside cwd failed: {out:?}");
-    assert!(std::fs::read_to_string(&ok_file).unwrap().contains("guarded"));
+    assert!(
+        std::fs::read_to_string(&ok_file)
+            .unwrap()
+            .contains("guarded")
+    );
 
     // 5. grep: searches root containing allowed + secret, filters secret hits without erroring.
     let out = invoke(
@@ -433,7 +447,10 @@ async fn h1_fs_tools_denials_and_grep_glob_filtering() {
 
     // 7. Bare session (no overlay) reads secret_file normally.
     let bare_out = invoke(h, bare_session, "read_file", json!({ "path": secret_file })).await;
-    assert!(!bare_out.is_error, "bare session should remain unaffected: {bare_out:?}");
+    assert!(
+        !bare_out.is_error,
+        "bare session should remain unaffected: {bare_out:?}"
+    );
     assert!(bare_out.content.contains("SUPER_SECRET"));
 
     h.overlay.set(session, None);
@@ -486,7 +503,10 @@ async fn h2_network_tools_http_request_read_url_and_search_denial() {
     )
     .await;
     assert!(!out.is_error, "granted http_request failed: {out:?}");
-    assert_eq!(h.counters["http_request"].load(Ordering::SeqCst), http_before + 1);
+    assert_eq!(
+        h.counters["http_request"].load(Ordering::SeqCst),
+        http_before + 1
+    );
 
     // read_url denied for ungranted host, allowed for granted host.
     let read_before = h.counters["read_url"].load(Ordering::SeqCst);
@@ -509,18 +529,27 @@ async fn h2_network_tools_http_request_read_url_and_search_denial() {
     )
     .await;
     assert!(!out.is_error, "granted read_url failed: {out:?}");
-    assert_eq!(h.counters["read_url"].load(Ordering::SeqCst), read_before + 1);
+    assert_eq!(
+        h.counters["read_url"].load(Ordering::SeqCst),
+        read_before + 1
+    );
 
     // search_web and search_x denied when search provider hosts are not granted.
     let sw_before = h.counters["search_web"].load(Ordering::SeqCst);
     let out = invoke(h, session, "search_web", json!({ "query": "rust" })).await;
-    assert!(out.is_error, "search_web without provider host grant must be denied");
+    assert!(
+        out.is_error,
+        "search_web without provider host grant must be denied"
+    );
     assert!(out.content.contains("denied by environment net-strict"));
     assert_eq!(h.counters["search_web"].load(Ordering::SeqCst), sw_before);
 
     let sx_before = h.counters["search_x"].load(Ordering::SeqCst);
     let out = invoke(h, session, "search_x", json!({ "query": "rust" })).await;
-    assert!(out.is_error, "search_x without api.x.ai grant must be denied");
+    assert!(
+        out.is_error,
+        "search_x without api.x.ai grant must be denied"
+    );
     assert!(out.content.contains("api.x.ai"));
     assert_eq!(h.counters["search_x"].load(Ordering::SeqCst), sx_before);
 
@@ -542,8 +571,14 @@ async fn h2_network_tools_http_request_read_url_and_search_denial() {
         json!({ "query": "rust", "providers": ["github"] }),
     )
     .await;
-    assert!(!out.is_error, "search_web with granted github host failed: {out:?}");
-    assert_eq!(h.counters["search_web"].load(Ordering::SeqCst), sw_before + 1);
+    assert!(
+        !out.is_error,
+        "search_web with granted github host failed: {out:?}"
+    );
+    assert_eq!(
+        h.counters["search_web"].load(Ordering::SeqCst),
+        sw_before + 1
+    );
 
     h.overlay.set(session, None);
 }
@@ -594,13 +629,19 @@ async fn h3_mcp_listing_filtered_in_guarded_session() {
         "expected unknown tool error, got: {}",
         out.content
     );
-    assert_eq!(h.counters["stripe_charge"].load(Ordering::SeqCst), stripe_before);
+    assert_eq!(
+        h.counters["stripe_charge"].load(Ordering::SeqCst),
+        stripe_before
+    );
 
     // Invoking the listed MCP tool succeeds.
     let dd_before = h.counters["datadog_query"].load(Ordering::SeqCst);
     let out = invoke(h, guarded_session, "datadog_query", json!({})).await;
     assert!(!out.is_error, "listed MCP tool should succeed: {out:?}");
-    assert_eq!(h.counters["datadog_query"].load(Ordering::SeqCst), dd_before + 1);
+    assert_eq!(
+        h.counters["datadog_query"].load(Ordering::SeqCst),
+        dd_before + 1
+    );
 
     // Bare session sees both MCP tools.
     let bare_specs = h.registry.ask(ListTools(Some(bare_session))).await.unwrap();
@@ -635,7 +676,10 @@ async fn h4_host_automation_and_remote_spawn_subagent_denied() {
     let out = invoke(h, session, "computer_click", json!({ "x": 10, "y": 20 })).await;
     assert!(out.is_error, "computer_* must be denied while guarded");
     assert!(out.content.contains("denied by environment guarded-dev"));
-    assert_eq!(h.counters["computer_click"].load(Ordering::SeqCst), click_before);
+    assert_eq!(
+        h.counters["computer_click"].load(Ordering::SeqCst),
+        click_before
+    );
 
     let as_before = h.counters["applescript"].load(Ordering::SeqCst);
     let out = invoke(h, session, "applescript", json!({ "script": "return 1" })).await;
@@ -651,13 +695,19 @@ async fn h4_host_automation_and_remote_spawn_subagent_denied() {
         json!({ "agent": "omp@prod-node", "prompt": "check" }),
     )
     .await;
-    assert!(out.is_error, "remote spawn_subagent must be denied while guarded");
+    assert!(
+        out.is_error,
+        "remote spawn_subagent must be denied while guarded"
+    );
     assert!(
         out.content.contains("remote node"),
         "expected remote node denial, got: {}",
         out.content
     );
-    assert_eq!(h.counters["spawn_subagent"].load(Ordering::SeqCst), spawn_before);
+    assert_eq!(
+        h.counters["spawn_subagent"].load(Ordering::SeqCst),
+        spawn_before
+    );
 
     // Local native subagent (no remote agent field) is permitted.
     let out = invoke(
@@ -667,7 +717,10 @@ async fn h4_host_automation_and_remote_spawn_subagent_denied() {
         json!({ "prompt": "local helper" }),
     )
     .await;
-    assert!(!out.is_error, "local native spawn_subagent should succeed: {out:?}");
+    assert!(
+        !out.is_error,
+        "local native spawn_subagent should succeed: {out:?}"
+    );
     assert_eq!(
         h.counters["spawn_subagent"].load(Ordering::SeqCst),
         spawn_before + 1
@@ -684,9 +737,15 @@ async fn h4_host_automation_and_remote_spawn_subagent_denied() {
         }),
     );
     let out = invoke(h, session, "computer_click", json!({ "x": 1, "y": 2 })).await;
-    assert!(!out.is_error, "allow_host_automation should permit computer_click: {out:?}");
+    assert!(
+        !out.is_error,
+        "allow_host_automation should permit computer_click: {out:?}"
+    );
     let out = invoke(h, session, "applescript", json!({ "script": "return 1" })).await;
-    assert!(!out.is_error, "allow_host_automation should permit applescript: {out:?}");
+    assert!(
+        !out.is_error,
+        "allow_host_automation should permit applescript: {out:?}"
+    );
 
     h.overlay.set(session, None);
 }
@@ -712,7 +771,10 @@ async fn paused_session_refuses_every_tool_fail_closed() {
     for (tool, args) in [
         ("read_file", json!({ "path": sample })),
         ("list_dir", json!({ "path": dir.path() })),
-        ("write_file", json!({ "path": dir.path().join("x.txt"), "content": "x" })),
+        (
+            "write_file",
+            json!({ "path": dir.path().join("x.txt"), "content": "x" }),
+        ),
         ("http_request", json!({ "url": "https://example.com" })),
         ("datadog_query", json!({})),
     ] {
@@ -728,7 +790,10 @@ async fn paused_session_refuses_every_tool_fail_closed() {
     // Unpausing restores normal execution.
     set_session_env_paused(session, None);
     let out = invoke(h, session, "read_file", json!({ "path": sample })).await;
-    assert!(!out.is_error, "unpaused session should execute read_file: {out:?}");
+    assert!(
+        !out.is_error,
+        "unpaused session should execute read_file: {out:?}"
+    );
     tools::seat::forget(session);
 }
 
@@ -749,7 +814,10 @@ async fn invoke_expecting_approval_prompt(
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let approval_id = loop {
         let pending = h.approval.ask(PendingApprovals).await.unwrap();
-        if let Some(req) = pending.into_iter().find(|p| p.session == session && p.tool == name) {
+        if let Some(req) = pending
+            .into_iter()
+            .find(|p| p.session == session && p.tool == name)
+        {
             break req.id;
         }
         assert!(
@@ -787,13 +855,8 @@ async fn l6_allow_pattern_honoured_for_non_destructive_and_never_for_destructive
         }),
     );
 
-    let pat = add_env_allow_pattern(
-        session,
-        "acme-prod".to_owned(),
-        "kubectl".to_owned(),
-        3600,
-    )
-    .unwrap();
+    let pat =
+        add_env_allow_pattern(session, "acme-prod".to_owned(), "kubectl".to_owned(), 3600).unwrap();
     let echo_pat = add_env_allow_pattern(
         session,
         "acme-prod".to_owned(),
@@ -815,7 +878,10 @@ async fn l6_allow_pattern_honoured_for_non_destructive_and_never_for_destructive
         !out.is_error,
         "matching non-destructive allow-pattern should execute without approval prompt: {out:?}"
     );
-    assert_eq!(h.counters["start_job"].load(Ordering::SeqCst), sj_before + 1);
+    assert_eq!(
+        h.counters["start_job"].load(Ordering::SeqCst),
+        sj_before + 1
+    );
 
     // 2. Shell chaining with the same prefix MUST NOT match the allow pattern -> prompts.
     let out = invoke_expecting_approval_prompt(
@@ -825,7 +891,10 @@ async fn l6_allow_pattern_honoured_for_non_destructive_and_never_for_destructive
         json!({ "command": "kubectl get pods && rm -rf /tmp/x", "env": ["acme-prod"] }),
     )
     .await;
-    assert!(out.is_error && out.content.contains("denied by user"), "{out:?}");
+    assert!(
+        out.is_error && out.content.contains("denied by user"),
+        "{out:?}"
+    );
     assert_eq!(
         h.counters["start_job"].load(Ordering::SeqCst),
         sj_before + 1,
@@ -853,7 +922,10 @@ async fn l6_allow_pattern_honoured_for_non_destructive_and_never_for_destructive
         json!({ "command": "kubectl delete pod web-0 -n prod", "env": ["acme-prod"] }),
     )
     .await;
-    assert!(out.is_error && out.content.contains("denied by user"), "{out:?}");
+    assert!(
+        out.is_error && out.content.contains("denied by user"),
+        "{out:?}"
+    );
 
     // 5. Non-shell Risk::Destructive tool is NEVER waived -> prompts.
     let out = invoke_expecting_approval_prompt(
@@ -863,7 +935,10 @@ async fn l6_allow_pattern_honoured_for_non_destructive_and_never_for_destructive
         json!({ "command": "kubectl get pods -n prod" }),
     )
     .await;
-    assert!(out.is_error && out.content.contains("denied by user"), "{out:?}");
+    assert!(
+        out.is_error && out.content.contains("denied by user"),
+        "{out:?}"
+    );
 
     // 6. Revoking the allow pattern restores prompting for the previously waived prefix.
     assert!(revoke_env_allow_pattern(session, &pat.id));
@@ -875,7 +950,10 @@ async fn l6_allow_pattern_honoured_for_non_destructive_and_never_for_destructive
         json!({ "command": "kubectl get pods -n prod", "env": ["acme-prod"] }),
     )
     .await;
-    assert!(out.is_error && out.content.contains("denied by user"), "{out:?}");
+    assert!(
+        out.is_error && out.content.contains("denied by user"),
+        "{out:?}"
+    );
 
     clear_env_allow_patterns(session);
     h.overlay.set(session, None);
@@ -945,7 +1023,10 @@ async fn per_call_shell_approval_and_vars_scoped_to_explicit_env() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let requested = loop {
         let pending = h.approval.ask(PendingApprovals).await.unwrap();
-        if let Some(req) = pending.into_iter().find(|p| p.session == session && p.tool == "shell") {
+        if let Some(req) = pending
+            .into_iter()
+            .find(|p| p.session == session && p.tool == "shell")
+        {
             break req;
         }
         assert!(
@@ -972,7 +1053,10 @@ async fn per_call_shell_approval_and_vars_scoped_to_explicit_env() {
         .unwrap();
 
     let out = call_task.await.unwrap();
-    assert!(!out.is_error, "approved shell with env should succeed: {out:?}");
+    assert!(
+        !out.is_error,
+        "approved shell with env should succeed: {out:?}"
+    );
     assert!(
         out.content.contains("VAL=secret-prod-99"),
         "approved shell with env must receive env vars: {}",
@@ -1046,25 +1130,37 @@ async fn open_fence_in_daemon_read_and_http_uses_denylist_not_strict_allowlist()
         json!({ "path": "~/.aws/credentials" }),
     )
     .await;
-    assert!(aws_out.is_error, "open fence must deny ~/.aws/credentials: {aws_out:?}");
+    assert!(
+        aws_out.is_error,
+        "open fence must deny ~/.aws/credentials: {aws_out:?}"
+    );
     assert!(aws_out.content.contains("denied by environment open-env"));
 
     // 3. File under a denied directory is denied.
     let cred_out = invoke(h, session, "read_file", json!({ "path": fake_creds })).await;
-    assert!(cred_out.is_error, "open fence must deny file under deny_paths: {cred_out:?}");
+    assert!(
+        cred_out.is_error,
+        "open fence must deny file under deny_paths: {cred_out:?}"
+    );
     assert!(!cred_out.content.contains("FAKE_CRED_DO_NOT_READ"));
 
     // 4. Symlink to a denied file is denied via realpath.
     #[cfg(unix)]
     {
         let sym_out = invoke(h, session, "read_file", json!({ "path": cred_symlink })).await;
-        assert!(sym_out.is_error, "symlink to denied path must be denied: {sym_out:?}");
+        assert!(
+            sym_out.is_error,
+            "symlink to denied path must be denied: {sym_out:?}"
+        );
         assert!(!sym_out.content.contains("FAKE_CRED_DO_NOT_READ"));
     }
 
     // 5. Theuth data_dir is always denied in open fence even if absent from deny_paths.
     let data_out = invoke(h, session, "read_file", json!({ "path": data_file })).await;
-    assert!(data_out.is_error, "theuth data_dir must be denied: {data_out:?}");
+    assert!(
+        data_out.is_error,
+        "theuth data_dir must be denied: {data_out:?}"
+    );
     assert!(!data_out.content.contains("VAULT_DATA"));
 
     // 6. Open fence allows both public and private hosts.
@@ -1125,7 +1221,10 @@ async fn standard_fence_allows_public_and_denies_private_metadata_and_cred_paths
 
     // Files: non-credential outside cwd allowed, ~/.aws/credentials denied.
     let read_out = invoke(h, session, "read_file", json!({ "path": note })).await;
-    assert!(!read_out.is_error, "standard fence should allow non-cred read: {read_out:?}");
+    assert!(
+        !read_out.is_error,
+        "standard fence should allow non-cred read: {read_out:?}"
+    );
 
     let aws_out = invoke(
         h,
@@ -1134,7 +1233,10 @@ async fn standard_fence_allows_public_and_denies_private_metadata_and_cred_paths
         json!({ "path": "~/.aws/credentials" }),
     )
     .await;
-    assert!(aws_out.is_error, "standard fence must deny ~/.aws/credentials: {aws_out:?}");
+    assert!(
+        aws_out.is_error,
+        "standard fence must deny ~/.aws/credentials: {aws_out:?}"
+    );
 
     // Network: public host allowed; private LAN 10.0.0.5 and cloud metadata 169.254.169.254 denied.
     let pub_out = invoke(
@@ -1156,7 +1258,10 @@ async fn standard_fence_allows_public_and_denies_private_metadata_and_cred_paths
         json!({ "url": "http://10.0.0.5/internal" }),
     )
     .await;
-    assert!(lan_out.is_error, "standard fence must deny 10.0.0.5: {lan_out:?}");
+    assert!(
+        lan_out.is_error,
+        "standard fence must deny 10.0.0.5: {lan_out:?}"
+    );
     assert!(lan_out.content.contains("denied by environment std-env"));
 
     let imds_out = invoke(

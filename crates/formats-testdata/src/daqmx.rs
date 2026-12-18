@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 mod tc;
 
@@ -30,15 +30,25 @@ pub(crate) struct Thermocouple {
     exponential: Option<[f64; 3]>,
 }
 
-const THERMOCOUPLES: [&Thermocouple; 8] =
-    [&tc::TYPE_B, &tc::TYPE_E, &tc::TYPE_J, &tc::TYPE_K, &tc::TYPE_N, &tc::TYPE_R, &tc::TYPE_S, &tc::TYPE_T];
+const THERMOCOUPLES: [&Thermocouple; 8] = [
+    &tc::TYPE_B,
+    &tc::TYPE_E,
+    &tc::TYPE_J,
+    &tc::TYPE_K,
+    &tc::TYPE_N,
+    &tc::TYPE_R,
+    &tc::TYPE_S,
+    &tc::TYPE_T,
+];
 
 fn polyval(c: &[f64], x: f64) -> f64 {
     c.iter().rev().fold(0.0, |acc, k| acc * x + k)
 }
 
 fn piecewise(ps: &[Piece], x: f64) -> f64 {
-    ps.iter().find(|p| x >= p.lo && x < p.hi).map_or(f64::NAN, |p| polyval(p.c, x))
+    ps.iter()
+        .find(|p| x >= p.lo && x < p.hi)
+        .map_or(f64::NAN, |p| polyval(p.c, x))
 }
 
 impl Thermocouple {
@@ -69,17 +79,72 @@ enum StrainCfg {
 enum Scale {
     /// Values of the DAQmx raw scaler with this scale id.
     Scaler(u32),
-    NoOp { input: u32 },
-    Linear { slope: f64, intercept: f64, input: u32 },
-    Polynomial { coeffs: Vec<f64>, input: u32 },
-    Reciprocal { input: u32 },
-    Table { x: Vec<f64>, y: Vec<f64>, input: u32 },
-    Rtd { excitation: f64, r0: f64, a: f64, b: f64, c: f64, lead: f64, config: i64, input: u32 },
-    Thermistor { exc_type: i64, exc: f64, config: i64, r1: f64, lead: f64, a: f64, b: f64, c: f64, offset: f64, input: u32 },
-    Thermocouple { tc: &'static Thermocouple, to_voltage: bool, input: u32 },
-    Strain { cfg: StrainCfg, poisson: f64, gage_r: f64, lead: f64, v0: f64, gf: f64, gain: f64, vex: f64, input: u32 },
-    Add { left: u32, right: u32 },
-    Subtract { left: u32, right: u32 },
+    NoOp {
+        input: u32,
+    },
+    Linear {
+        slope: f64,
+        intercept: f64,
+        input: u32,
+    },
+    Polynomial {
+        coeffs: Vec<f64>,
+        input: u32,
+    },
+    Reciprocal {
+        input: u32,
+    },
+    Table {
+        x: Vec<f64>,
+        y: Vec<f64>,
+        input: u32,
+    },
+    Rtd {
+        excitation: f64,
+        r0: f64,
+        a: f64,
+        b: f64,
+        c: f64,
+        lead: f64,
+        config: i64,
+        input: u32,
+    },
+    Thermistor {
+        exc_type: i64,
+        exc: f64,
+        config: i64,
+        r1: f64,
+        lead: f64,
+        a: f64,
+        b: f64,
+        c: f64,
+        offset: f64,
+        input: u32,
+    },
+    Thermocouple {
+        tc: &'static Thermocouple,
+        to_voltage: bool,
+        input: u32,
+    },
+    Strain {
+        cfg: StrainCfg,
+        poisson: f64,
+        gage_r: f64,
+        lead: f64,
+        v0: f64,
+        gf: f64,
+        gain: f64,
+        vex: f64,
+        input: u32,
+    },
+    Add {
+        left: u32,
+        right: u32,
+    },
+    Subtract {
+        left: u32,
+        right: u32,
+    },
 }
 
 /// A channel's scaling chain; the last scale gives the channel's values.
@@ -100,7 +165,9 @@ impl Props<'_> {
         self.0.iter().find(|(n, _)| n == k).map(|(_, v)| v)
     }
     fn f(&self, k: &str) -> Result<f64, String> {
-        self.get(k).and_then(num).ok_or_else(|| format!("missing scaling property {k}"))
+        self.get(k)
+            .and_then(num)
+            .ok_or_else(|| format!("missing scaling property {k}"))
     }
     fn i(&self, k: &str) -> Result<i64, String> {
         self.f(k).map(|v| v as i64)
@@ -123,7 +190,12 @@ fn scale_count(p: &Props) -> Option<usize> {
         return Some(n as usize);
     }
     p.0.iter()
-        .filter_map(|(k, _)| k.strip_prefix("NI_Scale[")?.strip_suffix("]_Scale_Type")?.parse::<usize>().ok())
+        .filter_map(|(k, _)| {
+            k.strip_prefix("NI_Scale[")?
+                .strip_suffix("]_Scale_Type")?
+                .parse::<usize>()
+                .ok()
+        })
         .max()
         .map(|m| m + 1)
 }
@@ -131,7 +203,11 @@ fn scale_count(p: &Props) -> Option<usize> {
 impl Scaling {
     /// The chain from channel properties, else the group's, else the file's. `Ok(None)` when no scaling applies
     /// (none defined, or `NI_Scaling_Status` = "scaled"); `Err` names a scale type that cannot be applied.
-    pub(crate) fn find(chan: &[(String, Value)], group: &[(String, Value)], file: &[(String, Value)]) -> Result<Option<Scaling>, String> {
+    pub(crate) fn find(
+        chan: &[(String, Value)],
+        group: &[(String, Value)],
+        file: &[(String, Value)],
+    ) -> Result<Option<Scaling>, String> {
         for props in [chan, group, file] {
             if let Some(s) = Self::from_props(&Props(props))? {
                 return Ok(Some(s));
@@ -141,7 +217,9 @@ impl Scaling {
     }
 
     fn from_props(p: &Props) -> Result<Option<Scaling>, String> {
-        let Some(n) = scale_count(p).filter(|n| *n > 0) else { return Ok(None) };
+        let Some(n) = scale_count(p).filter(|n| *n > 0) else {
+            return Ok(None);
+        };
         if n > 1024 {
             return Err(format!("{n} scales"));
         }
@@ -162,19 +240,33 @@ impl Scaling {
                     input: p.input(&k("Linear_Input_Source")),
                 },
                 "Polynomial" => {
-                    let count = p.get(&k("Polynomial_Coefficients_Size")).and_then(num).map_or(4, |v| v as usize);
-                    let coeffs = (0..count.min(64)).map(|j| p.f(&k(&format!("Polynomial_Coefficients[{j}]")))).collect::<Result<_, _>>()?;
-                    Scale::Polynomial { coeffs, input: p.input(&k("Polynomial_Input_Source")) }
+                    let count = p
+                        .get(&k("Polynomial_Coefficients_Size"))
+                        .and_then(num)
+                        .map_or(4, |v| v as usize);
+                    let coeffs = (0..count.min(64))
+                        .map(|j| p.f(&k(&format!("Polynomial_Coefficients[{j}]"))))
+                        .collect::<Result<_, _>>()?;
+                    Scale::Polynomial {
+                        coeffs,
+                        input: p.input(&k("Polynomial_Input_Source")),
+                    }
                 }
-                "Reciprocal" => Scale::Reciprocal { input: p.input(&k("Reciprocal_Input_Source")) },
+                "Reciprocal" => Scale::Reciprocal {
+                    input: p.input(&k("Reciprocal_Input_Source")),
+                },
                 "Table" => {
                     let nx = p.i(&k("Table_Pre_Scaled_Values_Size"))? as usize;
                     let ny = p.i(&k("Table_Scaled_Values_Size"))? as usize;
                     if nx != ny || nx > 65536 {
                         return Err(format!("table scale {i}: {nx} inputs vs {ny} outputs"));
                     }
-                    let mut x: Vec<f64> = (0..nx).map(|j| p.f(&k(&format!("Table_Pre_Scaled_Values[{j}]")))).collect::<Result<_, _>>()?;
-                    let mut y: Vec<f64> = (0..ny).map(|j| p.f(&k(&format!("Table_Scaled_Values[{j}]")))).collect::<Result<_, _>>()?;
+                    let mut x: Vec<f64> = (0..nx)
+                        .map(|j| p.f(&k(&format!("Table_Pre_Scaled_Values[{j}]"))))
+                        .collect::<Result<_, _>>()?;
+                    let mut y: Vec<f64> = (0..ny)
+                        .map(|j| p.f(&k(&format!("Table_Scaled_Values[{j}]"))))
+                        .collect::<Result<_, _>>()?;
                     if !x.windows(2).all(|w| w[1] > w[0]) {
                         x.reverse();
                         y.reverse();
@@ -182,7 +274,11 @@ impl Scaling {
                     if !x.windows(2).all(|w| w[1] > w[0]) {
                         return Err(format!("table scale {i}: inputs not monotonic"));
                     }
-                    Scale::Table { x, y, input: p.input(&k("Table_Input_Source")) }
+                    Scale::Table {
+                        x,
+                        y,
+                        input: p.input(&k("Table_Input_Source")),
+                    }
                 }
                 "RTD" => Scale::Rtd {
                     excitation: p.f(&k("RTD_Current_Excitation"))?,
@@ -207,10 +303,23 @@ impl Scaling {
                     input: p.input(&k("Thermistor_Input_Source")),
                 },
                 "Thermocouple" => {
-                    let code = p.get(&k("Thermocouple_Thermocouple_Type")).and_then(num).map_or(10072, |v| v as i64);
-                    let tc = THERMOCOUPLES.iter().find(|t| t.code == code).ok_or_else(|| format!("thermocouple type code {code}"))?;
-                    let dir = p.get(&k("Thermocouple_Scaling_Direction")).and_then(num).unwrap_or(0.0);
-                    Scale::Thermocouple { tc, to_voltage: dir == 1.0, input: p.input(&k("Thermocouple_Input_Source")) }
+                    let code = p
+                        .get(&k("Thermocouple_Thermocouple_Type"))
+                        .and_then(num)
+                        .map_or(10072, |v| v as i64);
+                    let tc = THERMOCOUPLES
+                        .iter()
+                        .find(|t| t.code == code)
+                        .ok_or_else(|| format!("thermocouple type code {code}"))?;
+                    let dir = p
+                        .get(&k("Thermocouple_Scaling_Direction"))
+                        .and_then(num)
+                        .unwrap_or(0.0);
+                    Scale::Thermocouple {
+                        tc,
+                        to_voltage: dir == 1.0,
+                        input: p.input(&k("Thermocouple_Input_Source")),
+                    }
                 }
                 "Strain" => {
                     let cfg = match p.i(&k("Strain_Configuration"))? {
@@ -242,7 +351,9 @@ impl Scaling {
                     left: p.input(&k("Subtract_Left_Operand_Input_Source")),
                     right: p.input(&k("Subtract_Right_Operand_Input_Source")),
                 },
-                "AdvancedAPI" => Scale::NoOp { input: p.input(&k("AdvancedAPI_Input_Source")) },
+                "AdvancedAPI" => Scale::NoOp {
+                    input: p.input(&k("AdvancedAPI_Input_Source")),
+                },
                 o => return Err(format!("scale type {o:?}")),
             };
             scales.push(Some(s));
@@ -271,7 +382,9 @@ impl Scaling {
                         ids.push(*id);
                     }
                 }
-                Some(Scale::Add { left, right } | Scale::Subtract { left, right }) => stack.extend([*left, *right]),
+                Some(Scale::Add { left, right } | Scale::Subtract { left, right }) => {
+                    stack.extend([*left, *right])
+                }
                 Some(s) => stack.push(s.input()),
                 None => {}
             }
@@ -281,34 +394,88 @@ impl Scaling {
 
     /// Apply the chain. `raw` is the channel's stored values (None for DAQmx raw channels), `scalers` the raw
     /// scaler values by scale id; every input has the same length.
-    pub(crate) fn apply(&self, raw: Option<&[f64]>, scalers: &HashMap<u32, Vec<f64>>) -> Result<Vec<f64>, String> {
+    pub(crate) fn apply(
+        &self,
+        raw: Option<&[f64]>,
+        scalers: &HashMap<u32, Vec<f64>>,
+    ) -> Result<Vec<f64>, String> {
         self.eval((self.scales.len() - 1) as u32, raw, scalers, 0)
     }
 
-    fn eval(&self, i: u32, raw: Option<&[f64]>, sc: &HashMap<u32, Vec<f64>>, depth: usize) -> Result<Vec<f64>, String> {
+    fn eval(
+        &self,
+        i: u32,
+        raw: Option<&[f64]>,
+        sc: &HashMap<u32, Vec<f64>>,
+        depth: usize,
+    ) -> Result<Vec<f64>, String> {
         if depth > 64 {
             return Err("scaling chain loops".into());
         }
         if i == RAW {
-            return raw.map(<[f64]>::to_vec).ok_or_else(|| "scale reads raw data but the channel is DAQmx raw data".into());
+            return raw
+                .map(<[f64]>::to_vec)
+                .ok_or_else(|| "scale reads raw data but the channel is DAQmx raw data".into());
         }
-        let s = self.scales.get(i as usize).and_then(Option::as_ref).ok_or_else(|| format!("scale {i} is not defined"))?;
+        let s = self
+            .scales
+            .get(i as usize)
+            .and_then(Option::as_ref)
+            .ok_or_else(|| format!("scale {i} is not defined"))?;
         let input = |src: u32| self.eval(src, raw, sc, depth + 1);
         Ok(match s {
-            Scale::Scaler(id) => sc.get(id).cloned().ok_or_else(|| format!("no DAQmx scaler with scale id {id}"))?,
+            Scale::Scaler(id) => sc
+                .get(id)
+                .cloned()
+                .ok_or_else(|| format!("no DAQmx scaler with scale id {id}"))?,
             Scale::NoOp { input: src } => input(*src)?,
-            Scale::Linear { slope, intercept, input: src } => input(*src)?.into_iter().map(|x| x * slope + intercept).collect(),
-            Scale::Polynomial { coeffs, input: src } => input(*src)?.into_iter().map(|x| polyval(coeffs, x)).collect(),
-            Scale::Reciprocal { input: src } => input(*src)?.into_iter().map(|x| if x == 0.0 { 0.0 } else { 1.0 / x }).collect(),
-            Scale::Table { x, y, input: src } => input(*src)?.into_iter().map(|v| interp(x, y, v)).collect(),
-            Scale::Rtd { excitation, r0, a, b, c, lead, config, input: src } => input(*src)?
+            Scale::Linear {
+                slope,
+                intercept,
+                input: src,
+            } => input(*src)?
+                .into_iter()
+                .map(|x| x * slope + intercept)
+                .collect(),
+            Scale::Polynomial { coeffs, input: src } => input(*src)?
+                .into_iter()
+                .map(|x| polyval(coeffs, x))
+                .collect(),
+            Scale::Reciprocal { input: src } => input(*src)?
+                .into_iter()
+                .map(|x| if x == 0.0 { 0.0 } else { 1.0 / x })
+                .collect(),
+            Scale::Table { x, y, input: src } => {
+                input(*src)?.into_iter().map(|v| interp(x, y, v)).collect()
+            }
+            Scale::Rtd {
+                excitation,
+                r0,
+                a,
+                b,
+                c,
+                lead,
+                config,
+                input: src,
+            } => input(*src)?
                 .into_iter()
                 .map(|v| {
                     let r = adjust_lead(v / excitation, CURRENT_EXCITATION, *config, *lead);
                     rtd_temperature(r, *r0, *a, *b, *c)
                 })
                 .collect(),
-            Scale::Thermistor { exc_type, exc, config, r1, lead, a, b, c, offset, input: src } => {
+            Scale::Thermistor {
+                exc_type,
+                exc,
+                config,
+                r1,
+                lead,
+                a,
+                b,
+                c,
+                offset,
+                input: src,
+            } => {
                 let v = input(*src)?;
                 let mut out = Vec::with_capacity(v.len());
                 for x in v {
@@ -323,13 +490,34 @@ impl Scaling {
                 }
                 out
             }
-            Scale::Thermocouple { tc, to_voltage, input: src } => input(*src)?
+            Scale::Thermocouple {
+                tc,
+                to_voltage,
+                input: src,
+            } => input(*src)?
                 .into_iter()
-                .map(|x| if *to_voltage { 1000.0 * tc.celsius_to_mv(x) } else { tc.mv_to_celsius(x / 1000.0) })
+                .map(|x| {
+                    if *to_voltage {
+                        1000.0 * tc.celsius_to_mv(x)
+                    } else {
+                        tc.mv_to_celsius(x / 1000.0)
+                    }
+                })
                 .collect(),
-            Scale::Strain { cfg, poisson, gage_r, lead, v0, gf, gain, vex, input: src } => {
-                input(*src)?.into_iter().map(|x| strain(*cfg, x - v0, *poisson, *gage_r, *lead, *gf, *gain, *vex)).collect()
-            }
+            Scale::Strain {
+                cfg,
+                poisson,
+                gage_r,
+                lead,
+                v0,
+                gf,
+                gain,
+                vex,
+                input: src,
+            } => input(*src)?
+                .into_iter()
+                .map(|x| strain(*cfg, x - v0, *poisson, *gage_r, *lead, *gf, *gain, *vex))
+                .collect(),
             Scale::Add { left, right } => {
                 let (l, r) = (input(*left)?, input(*right)?);
                 l.iter().zip(&r).map(|(a, b)| a + b).collect()
@@ -443,7 +631,16 @@ fn rtd_temperature(r: f64, r0: f64, a: f64, b: f64, c: f64) -> f64 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn strain(cfg: StrainCfg, vo: f64, nu: f64, gage_r: f64, lead: f64, gf: f64, gain: f64, vex: f64) -> f64 {
+fn strain(
+    cfg: StrainCfg,
+    vo: f64,
+    nu: f64,
+    gage_r: f64,
+    lead: f64,
+    gf: f64,
+    gain: f64,
+    vex: f64,
+) -> f64 {
     let lead_adj = 1.0 / (1.0 + lead / gage_r);
     match cfg {
         StrainCfg::FullBridge1 => vo * (-gain / (vex * gf)),
@@ -457,7 +654,9 @@ fn strain(cfg: StrainCfg, vo: f64, nu: f64, gage_r: f64, lead: f64, gf: f64, gai
             vo / (vo * k * 2.0 * (1.0 - nu) / vex + k * (1.0 + nu))
         }
         StrainCfg::HalfBridge2 => vo * (-2.0 * gain / (gf * vex * lead_adj)),
-        StrainCfg::QuarterBridge => (1.0 / (vo * 2.0 / vex + 1.0) - 1.0) * 2.0 * gain / (gf * lead_adj),
+        StrainCfg::QuarterBridge => {
+            (1.0 / (vo * 2.0 / vex + 1.0) - 1.0) * 2.0 * gain / (gf * lead_adj)
+        }
     }
 }
 
@@ -466,7 +665,11 @@ mod tests {
     use super::*;
 
     fn props(v: Value) -> Vec<(String, Value)> {
-        v.as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+        v.as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
     }
 
     fn scale(p: Value, data: &[f64]) -> Vec<f64> {
@@ -503,8 +706,16 @@ mod tests {
                 "NI_Scale[0]_RTD_C": -4.183e-12, "NI_Scale[0]_RTD_Lead_Wire_Resistance": lead,
                 "NI_Scale[0]_RTD_Resistance_Configuration": config, "NI_Scale[0]_RTD_Input_Source": RAW})
         };
-        close(&scale(p(2, 100.0), &[0.5, 0.6]), &[557.6879004146, 882.7374139697], 1e-3);
-        close(&scale(p(3, 100.0), &[0.5, 0.6]), &[882.7374139697, 1256.896275222], 1e-3);
+        close(
+            &scale(p(2, 100.0), &[0.5, 0.6]),
+            &[557.6879004146, 882.7374139697],
+            1e-3,
+        );
+        close(
+            &scale(p(3, 100.0), &[0.5, 0.6]),
+            &[882.7374139697, 1256.896275222],
+            1e-3,
+        );
         close(
             &scale(p(2, 0.0), &[0.08, 0.09, 0.095, 0.1, 0.12, 0.24]),
             &[-50.77114, -25.48835, -12.76894, 0.0, 51.56605, 379.49189],
@@ -519,8 +730,16 @@ mod tests {
                 "NI_Scale[0]_Thermocouple_Thermocouple_Type": 10073, "NI_Scale[0]_Thermocouple_Scaling_Direction": dir,
                 "NI_Scale[0]_Thermocouple_Input_Source": RAW})
         };
-        close(&scale(p(0), &[0.0, 10.0, 100.0, 1000.0]), &[0.0, 0.250843, 2.508899, 24.983648], 1e-3);
-        close(&scale(p(1), &[0.0, 10.0, 50.0, 100.0]), &[0.0, 396.8619078, 2023.0778862, 4096.2302187], 1e-3);
+        close(
+            &scale(p(0), &[0.0, 10.0, 100.0, 1000.0]),
+            &[0.0, 0.250843, 2.508899, 24.983648],
+            1e-3,
+        );
+        close(
+            &scale(p(1), &[0.0, 10.0, 50.0, 100.0]),
+            &[0.0, 396.8619078, 2023.0778862, 4096.2302187],
+            1e-3,
+        );
     }
 
     #[test]

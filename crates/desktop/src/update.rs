@@ -550,8 +550,7 @@ async fn download_with_watchdog<D: UpdateDownloader>(
                 std::future::pending::<()>().await;
             }
             let last_ms = last_progress_ms.load(SeqCst);
-            let elapsed_ms =
-                u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
             let idle = Duration::from_millis(elapsed_ms.saturating_sub(last_ms));
             if idle >= idle_timeout {
                 return;
@@ -837,22 +836,25 @@ async fn check_locked(
             }
         };
 
-        let (stable_candidate, stable_ok, stable_err) =
-            match builder_for_channel(app, Channel::Dev).build()?.check().await {
-                Ok(Some(u)) => (Some(u), true, None),
-                Ok(None) => (None, true, None),
-                Err(
-                    tauri_plugin_updater::Error::TargetNotFound(_)
-                    | tauri_plugin_updater::Error::TargetsNotFound(_),
-                ) => (None, true, None),
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        "update: stable manifest check failed: {e}"
-                    );
-                    (None, false, Some(e))
-                }
-            };
+        let (stable_candidate, stable_ok, stable_err) = match builder_for_channel(app, Channel::Dev)
+            .build()?
+            .check()
+            .await
+        {
+            Ok(Some(u)) => (Some(u), true, None),
+            Ok(None) => (None, true, None),
+            Err(
+                tauri_plugin_updater::Error::TargetNotFound(_)
+                | tauri_plugin_updater::Error::TargetsNotFound(_),
+            ) => (None, true, None),
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "update: stable manifest check failed: {e}"
+                );
+                (None, false, Some(e))
+            }
+        };
 
         match (dev_candidate, stable_candidate) {
             (Some(dev), Some(stable)) => {
@@ -1122,10 +1124,7 @@ async fn write_json_response(
     let _ = stream.flush().await;
 }
 
-async fn write_ndjson_chunk(
-    stream: &mut tokio::net::TcpStream,
-    line: &str,
-) -> std::io::Result<()> {
+async fn write_ndjson_chunk(stream: &mut tokio::net::TcpStream, line: &str) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt as _;
     let chunk = format!("{:x}\r\n{line}\n\r\n", line.len() + 1);
     stream.write_all(chunk.as_bytes()).await?;
@@ -1281,10 +1280,7 @@ pub fn start_host(app: &AppHandle) {
 /// Stop the desktop update host and remove `<data_dir>/desktop-update.json` if owned by this PID.
 /// Idempotent: safe to call from both `RunEvent::Exit` and `quit::on_exit`.
 pub fn shutdown_host() {
-    let taken = host_slot()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take();
+    let taken = host_slot().lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(host) = taken {
         host.shutdown();
     }
@@ -1721,7 +1717,15 @@ mod tests {
             Channel::Dev,
         ));
         // Normal downgrade stays refused.
-        assert!(!should_install_parts(2, "", 2, "", false, true, Channel::Stable));
+        assert!(!should_install_parts(
+            2,
+            "",
+            2,
+            "",
+            false,
+            true,
+            Channel::Stable
+        ));
         // Cross-major stays refused.
         assert!(!should_install_parts(
             2,
@@ -1861,7 +1865,8 @@ mod tests {
             pqsig::parse_release_pubkey(PUBKEY_PQ).unwrap().is_none(),
             "committed PUBKEY_PQ must stay empty until the owner generates the release key"
         );
-        let url = "https://s3.rwx.dev/theuth/releases/2.40.0/theuth_2.40.0_macos-aarch64.app.tar.gz";
+        let url =
+            "https://s3.rwx.dev/theuth/releases/2.40.0/theuth_2.40.0_macos-aarch64.app.tar.gz";
         let bytes = b"fake-app-bundle-bytes";
 
         let without_pq = serde_json::json!({
@@ -1951,8 +1956,15 @@ mod tests {
             }
         });
         assert!(
-            verify_pq_release_with(&pubkey_pq, &mismatched_target, "darwin", version, &url, bytes)
-                .is_ok()
+            verify_pq_release_with(
+                &pubkey_pq,
+                &mismatched_target,
+                "darwin",
+                version,
+                &url,
+                bytes
+            )
+            .is_ok()
         );
 
         // Dynamic manifest with top-level `signature_pq`.
@@ -2021,10 +2033,9 @@ mod tests {
         let parsed = parsed_fallback_urls();
         assert_eq!(parsed.len(), 3);
 
-        let s3_artifact: Url =
-            "https://s3.rwx.dev/theuth/releases/2.40.1/theuth.app.tar.gz"
-                .parse()
-                .unwrap();
+        let s3_artifact: Url = "https://s3.rwx.dev/theuth/releases/2.40.1/theuth.app.tar.gz"
+            .parse()
+            .unwrap();
         assert_eq!(remaining_fallback_urls(&parsed, &s3_artifact), &parsed[1..]);
 
         let gh_artifact: Url =
@@ -2217,8 +2228,7 @@ mod tests {
         const TWO_MIB: usize = 2 * ONE_MIB;
 
         let (addr1, srv1) = spawn_fake_update_server("2.40.1", TWO_MIB, ONE_MIB, 0xAA, true).await;
-        let (addr2, srv2) =
-            spawn_fake_update_server("2.40.1", TWO_MIB, TWO_MIB, 0xBB, false).await;
+        let (addr2, srv2) = spawn_fake_update_server("2.40.1", TWO_MIB, TWO_MIB, 0xBB, false).await;
 
         let ep1_manifest: Url = format!("http://{addr1}/latest.json").parse().unwrap();
         let ep2_manifest: Url = format!("http://{addr2}/latest.json").parse().unwrap();
@@ -2382,14 +2392,10 @@ mod tests {
         let downloader = HttpTestDownloader::new();
 
         let noop_sink: StageSink = Arc::new(|_| {});
-        let res = download_with_watchdog(
-            &downloader,
-            &candidate,
-            Duration::from_secs(1),
-            &noop_sink,
-        )
-        .with_subscriber(subscriber)
-        .await;
+        let res =
+            download_with_watchdog(&downloader, &candidate, Duration::from_secs(1), &noop_sink)
+                .with_subscriber(subscriber)
+                .await;
 
         srv1.abort();
 

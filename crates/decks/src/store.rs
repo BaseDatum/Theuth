@@ -84,9 +84,7 @@ impl DeckRecord {
     /// owner override (`deck_limits_set`) when set, else the active approved revision's
     /// `limits`, else D6 defaults ($0.50/day, 60 calls/day).
     pub fn effective_limits(&self, active_script: Option<&ScriptRevision>) -> DeckInvokeLimits {
-        let base = active_script
-            .and_then(|s| s.limits)
-            .unwrap_or_default();
+        let base = active_script.and_then(|s| s.limits).unwrap_or_default();
         if self.limits_override {
             DeckInvokeLimits {
                 invoke_usd_per_day: self.invoke_usd_per_day.unwrap_or(base.invoke_usd_per_day),
@@ -598,10 +596,9 @@ impl DeckStore {
         let _ = sqlx::query("ALTER TABLE deck_meta ADD COLUMN invoke_calls_per_day INTEGER")
             .execute(&self.pool)
             .await;
-        let _ =
-            sqlx::query("ALTER TABLE deck_meta ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
-                .execute(&self.pool)
-                .await;
+        let _ = sqlx::query("ALTER TABLE deck_meta ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+            .execute(&self.pool)
+            .await;
         let _ = sqlx::query("ALTER TABLE deck_meta ADD COLUMN pin_icon TEXT")
             .execute(&self.pool)
             .await;
@@ -1038,9 +1035,7 @@ impl DeckStore {
                 "interval_secs ({secs}) must be between {MIN_SCHEDULE_INTERVAL_SECS} and {MAX_SCHEDULE_INTERVAL_SECS} seconds"
             );
         }
-        let normalized_cron = cron
-            .map(|c| c.trim().to_owned())
-            .filter(|c| !c.is_empty());
+        let normalized_cron = cron.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
         if let Some(ref expr) = normalized_cron {
             <croner::Cron as std::str::FromStr>::from_str(expr)
                 .map_err(|e| anyhow::anyhow!("invalid cron expression {expr:?}: {e}"))?;
@@ -2520,11 +2515,7 @@ impl DeckStore {
 
     /// Clear in-progress sustained windows for a source (e.g. after a stale/offline/replay gap),
     /// preserving latch, cooldown, and deduplicated fire history.
-    pub async fn clear_source_trigger_streaks(
-        &self,
-        deck_id: &str,
-        source_id: &str,
-    ) -> Result<()> {
+    pub async fn clear_source_trigger_streaks(&self, deck_id: &str, source_id: &str) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         sqlx::query(
             "UPDATE deck_source_trigger_state
@@ -2905,7 +2896,10 @@ impl DeckStore {
         .bind(deck_id)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.into_iter().map(parse_source_registration_row).collect())
+        Ok(rows
+            .into_iter()
+            .map(parse_source_registration_row)
+            .collect())
     }
 
     pub async fn get_source_status(
@@ -2982,7 +2976,9 @@ impl DeckStore {
         deck_id: &str,
         source_id: &str,
     ) -> Result<(u64, u64, SourceHealthState)> {
-        let (epoch, seq, health, _) = self.get_source_cursor_and_live_ts(deck_id, source_id).await?;
+        let (epoch, seq, health, _) = self
+            .get_source_cursor_and_live_ts(deck_id, source_id)
+            .await?;
         Ok((epoch, seq, health))
     }
 
@@ -3641,7 +3637,8 @@ impl DeckStore {
             let depth = row.get::<i64, _>(0).max(0) as usize;
             let bytes = row.get::<i64, _>(1).max(0) as usize;
 
-            if depth >= limits.max_events || bytes.saturating_add(payload_bytes) > limits.max_bytes {
+            if depth >= limits.max_events || bytes.saturating_add(payload_bytes) > limits.max_bytes
+            {
                 return Err(SpoolError::Backpressure {
                     depth,
                     max_events: limits.max_events,

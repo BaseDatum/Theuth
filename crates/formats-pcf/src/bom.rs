@@ -23,7 +23,11 @@ impl BomRow {
     pub fn qty(&self, pcf: &Pcf) -> String {
         if self.kind.starts_with("PIPE") {
             let mm = self.length * pcf.units.coord_to_mm();
-            if pcf.units.coords.to_ascii_uppercase().starts_with("INCH") { format!("{:.1} ft", mm / 304.8) } else { format!("{:.2} m", mm / 1000.0) }
+            if pcf.units.coords.to_ascii_uppercase().starts_with("INCH") {
+                format!("{:.1} ft", mm / 304.8)
+            } else {
+                format!("{:.2} m", mm / 1000.0)
+            }
         } else {
             self.count.to_string()
         }
@@ -68,14 +72,19 @@ pub fn size_label(pcf: &Pcf, c: &Component) -> String {
         .enumerate()
         .map(|(i, b)| {
             let l = pcf.bore_label(*b);
-            if i > 0 { l.trim_start_matches("DN").to_string() } else { l }
+            if i > 0 {
+                l.trim_start_matches("DN").to_string()
+            } else {
+                l
+            }
         })
         .collect::<Vec<_>>()
         .join("x")
 }
 
 pub fn in_bom(c: &Component) -> bool {
-    c.kind != "WELD" && (c.item_code.is_some() || c.description.is_some() || c.kind.starts_with("PIPE"))
+    c.kind != "WELD"
+        && (c.item_code.is_some() || c.description.is_some() || c.kind.starts_with("PIPE"))
 }
 
 pub fn bom(pcf: &Pcf) -> Vec<BomRow> {
@@ -84,7 +93,9 @@ pub fn bom(pcf: &Pcf) -> Vec<BomRow> {
         let code = c.item_code.clone().unwrap_or_default();
         let desc = c.description.clone().unwrap_or_default();
         let size = size_label(pcf, c);
-        let pos = rows.iter().position(|r| r.item_code == code && r.size == size && r.description == desc && r.kind == c.kind);
+        let pos = rows.iter().position(|r| {
+            r.item_code == code && r.size == size && r.description == desc && r.kind == c.kind
+        });
         let row = match pos {
             Some(p) => &mut rows[p],
             None => {
@@ -120,7 +131,12 @@ pub fn bom(pcf: &Pcf) -> Vec<BomRow> {
         "support" => 7,
         _ => 6,
     };
-    rows.sort_by(|a, b| rank(&a.kind).cmp(&rank(&b.kind)).then(a.item_code.cmp(&b.item_code)).then(a.size.cmp(&b.size)));
+    rows.sort_by(|a, b| {
+        rank(&a.kind)
+            .cmp(&rank(&b.kind))
+            .then(a.item_code.cmp(&b.item_code))
+            .then(a.size.cmp(&b.size))
+    });
     for (i, r) in rows.iter_mut().enumerate() {
         r.pt = i + 1;
     }
@@ -139,7 +155,16 @@ pub fn component_row(pcf: &Pcf, c: &Component) -> Value {
         .filter(|(k, _)| {
             !matches!(
                 k.split('#').next().unwrap_or(""),
-                "END-POINT" | "CENTRE-POINT" | "BRANCH1-POINT" | "BRANCH2-POINT" | "CO-ORDS" | "SKEY" | "ITEM-CODE" | "ITEM-DESCRIPTION" | "DESCRIPTION" | "WEIGHT"
+                "END-POINT"
+                    | "CENTRE-POINT"
+                    | "BRANCH1-POINT"
+                    | "BRANCH2-POINT"
+                    | "CO-ORDS"
+                    | "SKEY"
+                    | "ITEM-CODE"
+                    | "ITEM-DESCRIPTION"
+                    | "DESCRIPTION"
+                    | "WEIGHT"
             )
         })
         .map(|(k, v)| (k, Value::String(v)))
@@ -165,21 +190,53 @@ pub fn component_row(pcf: &Pcf, c: &Component) -> Value {
     })
 }
 
-pub const CSV_HEADERS: &[&str] =
-    &["record", "type", "skey", "item_code", "description", "size", "bore", "length", "x1", "y1", "z1", "x2", "y2", "z2", "identifier", "pipeline", "weight", "attributes"];
+pub const CSV_HEADERS: &[&str] = &[
+    "record",
+    "type",
+    "skey",
+    "item_code",
+    "description",
+    "size",
+    "bore",
+    "length",
+    "x1",
+    "y1",
+    "z1",
+    "x2",
+    "y2",
+    "z2",
+    "identifier",
+    "pipeline",
+    "weight",
+    "attributes",
+];
 
 pub fn component_csv_row(pcf: &Pcf, c: &Component) -> Vec<String> {
     let p = |i: usize, k: usize| {
         c.end_points
             .get(i)
             .map(|e| e.pos[k])
-            .or_else(|| if i == 0 { c.co_ords.as_ref().map(|e| e.pos[k]).or(c.centre.map(|p| p[k])) } else { None })
+            .or_else(|| {
+                if i == 0 {
+                    c.co_ords
+                        .as_ref()
+                        .map(|e| e.pos[k])
+                        .or(c.centre.map(|p| p[k]))
+                } else {
+                    None
+                }
+            })
             .map(|v| round(v).to_string())
             .unwrap_or_default()
     };
     let attrs = component_row(pcf, c)["attributes"]
         .as_object()
-        .map(|m| m.iter().map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or(""))).collect::<Vec<_>>().join("; "))
+        .map(|m| {
+            m.iter()
+                .map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or("")))
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
         .unwrap_or_default();
     vec![
         (c.record + 1).to_string(),
@@ -189,7 +246,11 @@ pub fn component_csv_row(pcf: &Pcf, c: &Component) -> Vec<String> {
         c.description.clone().unwrap_or_default(),
         size_label(pcf, c),
         c.main_bore().map(|b| b.to_string()).unwrap_or_default(),
-        if c.end_points.len() >= 2 { round(c.length()).to_string() } else { String::new() },
+        if c.end_points.len() >= 2 {
+            round(c.length()).to_string()
+        } else {
+            String::new()
+        },
         p(0, 0),
         p(0, 1),
         p(0, 2),
@@ -197,7 +258,9 @@ pub fn component_csv_row(pcf: &Pcf, c: &Component) -> Vec<String> {
         p(1, 1),
         p(1, 2),
         c.identifier.clone().unwrap_or_default(),
-        c.pipeline.map(|p| pcf.pipelines[p].reference.clone()).unwrap_or_default(),
+        c.pipeline
+            .map(|p| pcf.pipelines[p].reference.clone())
+            .unwrap_or_default(),
         c.weight.map(|w| w.to_string()).unwrap_or_default(),
         attrs,
     ]

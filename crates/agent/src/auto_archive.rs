@@ -304,8 +304,7 @@ pub struct ChildCandidate {
 
 /// Idle timestamp of one row: the later of `updated_at` and `finished_at`.
 fn row_idle_at(r: &SessionSummary) -> DateTime<Utc> {
-    r.finished_at
-        .map_or(r.updated_at, |f| f.max(r.updated_at))
+    r.finished_at.map_or(r.updated_at, |f| f.max(r.updated_at))
 }
 
 /// Whether `r` is a subagent child session eligible for child archiving rules
@@ -355,8 +354,7 @@ pub fn child_candidates(
         d
     };
 
-    let own_finished: HashMap<SessionId, bool> =
-        rows.iter().map(|r| (r.id, finished(r))).collect();
+    let own_finished: HashMap<SessionId, bool> = rows.iter().map(|r| (r.id, finished(r))).collect();
     let own_busy: HashMap<SessionId, bool> = rows.iter().map(|r| (r.id, busy(r))).collect();
 
     let mut out = Vec::new();
@@ -617,9 +615,18 @@ mod tests {
         let c = cfg();
         assert_eq!(c.subagents_after, Duration::from_secs(24 * 3600));
         assert_eq!(format_subagents_after(c.subagents_after), "24h");
-        assert_eq!(parse_subagents_after("24h").unwrap(), Duration::from_secs(24 * 3600));
-        assert_eq!(parse_subagents_after("1d").unwrap(), Duration::from_secs(24 * 3600));
-        assert_eq!(parse_subagents_after("30m").unwrap(), Duration::from_secs(1800));
+        assert_eq!(
+            parse_subagents_after("24h").unwrap(),
+            Duration::from_secs(24 * 3600)
+        );
+        assert_eq!(
+            parse_subagents_after("1d").unwrap(),
+            Duration::from_secs(24 * 3600)
+        );
+        assert_eq!(
+            parse_subagents_after("30m").unwrap(),
+            Duration::from_secs(1800)
+        );
         assert_eq!(parse_subagents_after("0").unwrap(), Duration::ZERO);
         assert_eq!(parse_subagents_after("0s").unwrap(), Duration::ZERO);
         assert_eq!(format_subagents_after(Duration::ZERO), "0s");
@@ -668,11 +675,7 @@ mod tests {
             row(done_gc, Some(parent_done_gc), 2),
             r_stream,
         ];
-        let cands = child_candidates(
-            &rows,
-            |r| r.id != live_gc,
-            |r| r.id == live_gc,
-        );
+        let cands = child_candidates(&rows, |r| r.id != live_gc, |r| r.id == live_gc);
         // Desk streams are excluded from child candidates.
         assert!(cands.iter().all(|c| c.session != stream));
 
@@ -683,8 +686,14 @@ mod tests {
         let by_id = |id: SessionId| cands.iter().find(|c| c.session == id).unwrap();
         assert!(child_eligible(&cfg(), by_id(done_old), now()).is_some());
         assert!(child_eligible(&cfg(), by_id(done_recent), now()).is_none());
-        assert!(child_eligible_bulk(by_id(done_recent)), "bulk ignores 24h delay");
-        assert!(by_id(parent_live_gc).busy, "live grandchild marks parent busy");
+        assert!(
+            child_eligible_bulk(by_id(done_recent)),
+            "bulk ignores 24h delay"
+        );
+        assert!(
+            by_id(parent_live_gc).busy,
+            "live grandchild marks parent busy"
+        );
         assert!(child_eligible(&cfg(), by_id(parent_live_gc), now()).is_none());
         assert!(!child_eligible_bulk(by_id(parent_live_gc)));
         assert!(!child_eligible_bulk(by_id(live_gc)));

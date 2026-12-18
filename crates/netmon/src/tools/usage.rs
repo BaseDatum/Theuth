@@ -102,8 +102,10 @@ impl Tool for NetUsageTool {
             let direction = a.direction.unwrap_or(Direction::Both);
             let top = a.top.unwrap_or(10).clamp(1, cards::MAX_TABLE_ROWS as u32) as usize;
             let ctx = self.ctx.clone();
-            let (r, src) =
-                tokio::task::spawn_blocking(move || usage_report(&ctx, window, group, direction, top)).await??;
+            let (r, src) = tokio::task::spawn_blocking(move || {
+                usage_report(&ctx, window, group, direction, top)
+            })
+            .await??;
             Ok(render(&window_text, &r, src))
         })
         .await
@@ -142,14 +144,27 @@ fn usage_report(
         let rows = store.rollups(report::group_kind(group), now - window, now)?;
         let samples: Vec<report::Sample> = rows
             .into_iter()
-            .map(|r| report::Sample { ts: r.ts, key: r.key, bytes_in: r.bytes_in, bytes_out: r.bytes_out })
+            .map(|r| report::Sample {
+                ts: r.ts,
+                key: r.key,
+                bytes_in: r.bytes_in,
+                bytes_out: r.bytes_out,
+            })
             .collect();
         (samples, crate::actor::history_since(&store))
     } else {
         (Vec::new(), None)
     };
     let covered = history.map(|h| (now - h).clamp(0, window)).unwrap_or(0);
-    let q = UsageQuery { now, window_ms: window, covered_ms: covered, resolution_ms: 60_000, group, direction, top };
+    let q = UsageQuery {
+        now,
+        window_ms: window,
+        covered_ms: covered,
+        resolution_ms: 60_000,
+        group,
+        direction,
+        top,
+    };
     Ok((report::usage(q, &samples), src))
 }
 
@@ -195,15 +210,29 @@ fn render(window: &str, r: &UsageReport, mut src: SourceReport) -> ToolOutput {
         ));
     }
     if let Some(o) = &r.others {
-        text.push_str(&format!("\n{} — {} in, {} out", o.key, b(o.bytes_in), b(o.bytes_out)));
+        text.push_str(&format!(
+            "\n{} — {} in, {} out",
+            o.key,
+            b(o.bytes_in),
+            b(o.bytes_out)
+        ));
     }
-    let top = r.rows.first().map(|t| format!("{} {:.0}%", t.key, t.share * 100.0)).unwrap_or_else(|| "—".into());
+    let top = r
+        .rows
+        .first()
+        .map(|t| format!("{} {:.0}%", t.key, t.share * 100.0))
+        .unwrap_or_else(|| "—".into());
     let mut parts = vec![
         cards::metric_grid(&[
             ("Down", b(r.total_in)),
             ("Up", b(r.total_out)),
             ("Top", top),
-            ("Covered", report::ago(r.covered_secs as i64 * 1_000).trim_start_matches('-').to_owned()),
+            (
+                "Covered",
+                report::ago(r.covered_secs as i64 * 1_000)
+                    .trim_start_matches('-')
+                    .to_owned(),
+            ),
         ]),
         cards::table(
             &["#", r.group_by.as_str(), "in", "out", "share", "rate"],
@@ -220,8 +249,12 @@ fn render(window: &str, r: &UsageReport, mut src: SourceReport) -> ToolOutput {
         ),
     ];
     if !r.series.series.is_empty() {
-        let series: Vec<(&str, Vec<f64>)> =
-            r.series.series.iter().map(|l| (l.name.as_str(), l.values.clone())).collect();
+        let series: Vec<(&str, Vec<f64>)> = r
+            .series
+            .series
+            .iter()
+            .map(|l| (l.name.as_str(), l.values.clone()))
+            .collect();
         parts.push(cards::area_chart(
             &format!("Bytes per {} s ({})", r.series.bin_secs, r.direction),
             "B",
@@ -232,7 +265,10 @@ fn render(window: &str, r: &UsageReport, mut src: SourceReport) -> ToolOutput {
     if matches!(r.group_by.as_str(), "country" | "asn") {
         parts.push(cards::attribution());
     }
-    let card = cards::card(&format!("Network usage — last {window} by {}", r.group_by), parts);
+    let card = cards::card(
+        &format!("Network usage — last {window} by {}", r.group_by),
+        parts,
+    );
     let mut fields = serde_json::to_value(r).unwrap_or_else(|_| json!({}));
     fields["window"] = json!(window);
     super::output(text, fields, Some(card), &src)
@@ -253,16 +289,29 @@ mod tests {
             direction: "both".into(),
             total_in: 2_000,
             total_out: 100,
-            rows: vec![UsageRow { key: "US".into(), bytes_in: 2_000, bytes_out: 100, share: 1.0, rate_bps: 17.5 }],
+            rows: vec![UsageRow {
+                key: "US".into(),
+                bytes_in: 2_000,
+                bytes_out: 100,
+                share: 1.0,
+                rate_bps: 17.5,
+            }],
             others: None,
             series: UsageSeries {
                 bin_secs: 60,
                 labels: vec!["-2m".into(), "-1m".into()],
-                series: vec![SeriesLine { name: "US".into(), values: vec![1_000.0, 1_100.0] }],
+                series: vec![SeriesLine {
+                    name: "US".into(),
+                    values: vec![1_000.0, 1_100.0],
+                }],
             },
         };
         let out = render("1h", &r, SourceReport::default());
-        assert!(out.content.contains("covers only the last 2m of the 1h"), "{}", out.content);
+        assert!(
+            out.content.contains("covers only the last 2m of the 1h"),
+            "{}",
+            out.content
+        );
         assert!(out.content.contains("1. US"), "{}", out.content);
         let v = out.structured.unwrap();
         assert_eq!(v["rows"][0]["key"], "US");
@@ -286,7 +335,15 @@ mod tests {
             },
             &[],
         );
-        let v = render("1m", &r, SourceReport::default()).structured.unwrap();
-        assert!(v["blind_spots"][0].as_str().unwrap().contains("per-connection byte counters"), "{v}");
+        let v = render("1m", &r, SourceReport::default())
+            .structured
+            .unwrap();
+        assert!(
+            v["blind_spots"][0]
+                .as_str()
+                .unwrap()
+                .contains("per-connection byte counters"),
+            "{v}"
+        );
     }
 }

@@ -540,14 +540,25 @@ mod tests {
                 None
             ))
         );
-        let cmd_anchor = TheuthAnchor::parse("theuth://terminals/01JXYZ00000000000000000001#cmd-3").unwrap();
+        let cmd_anchor =
+            TheuthAnchor::parse("theuth://terminals/01JXYZ00000000000000000001#cmd-3").unwrap();
         assert_eq!(cmd_anchor.kind, TheuthKind::Terminals);
-        assert_eq!(cmd_anchor.locator.as_ref().and_then(Locator::command_seq), Some(3));
+        assert_eq!(
+            cmd_anchor.locator.as_ref().and_then(Locator::command_seq),
+            Some(3)
+        );
         assert_eq!(cmd_anchor.locator.as_ref().and_then(Locator::line), None);
-        let line_anchor = TheuthAnchor::parse("theuth://terminals/01JXYZ00000000000000000001#L42").unwrap();
+        let line_anchor =
+            TheuthAnchor::parse("theuth://terminals/01JXYZ00000000000000000001#L42").unwrap();
         assert_eq!(line_anchor.kind, TheuthKind::Terminals);
-        assert_eq!(line_anchor.locator.as_ref().and_then(Locator::line), Some(42));
-        assert_eq!(line_anchor.locator.as_ref().and_then(Locator::command_seq), None);
+        assert_eq!(
+            line_anchor.locator.as_ref().and_then(Locator::line),
+            Some(42)
+        );
+        assert_eq!(
+            line_anchor.locator.as_ref().and_then(Locator::command_seq),
+            None
+        );
         // Round trip.
         for href in [
             format!("theuth://notes/{id}#b12?s=7f2a9c1e"),

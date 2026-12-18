@@ -1880,7 +1880,12 @@ impl Tool for ArchiveFinishedSubagentsTool {
             Ok(a) => a,
             Err(out) => return Ok(ToolOutput::err(out)),
         };
-        let target = match args.session.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let target = match args
+            .session
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             None => cx.session,
             Some(raw) => {
                 let id_str = raw.strip_prefix("session:").unwrap_or(raw);

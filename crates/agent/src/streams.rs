@@ -239,7 +239,11 @@ impl StreamRegistry {
     ) -> Vec<(String, SessionId)> {
         let mut seen: HashSet<SessionId> = HashSet::new();
         let mut others: Vec<(String, SessionId)> = Vec::new();
-        for (lbl, id) in self.live_streams_of(root).into_iter().chain(extra.iter().cloned()) {
+        for (lbl, id) in self
+            .live_streams_of(root)
+            .into_iter()
+            .chain(extra.iter().cloned())
+        {
             if id != root && id != exclude && seen.insert(id) {
                 others.push((lbl, id));
             }
@@ -772,7 +776,11 @@ mod tests {
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].0, s0);
         assert!(notes[0].1.starts_with("<sibling s1> "));
-        assert!(notes[0].1.contains("touched deploy/certs.yaml"), "{}", notes[0].1);
+        assert!(
+            notes[0].1.contains("touched deploy/certs.yaml"),
+            "{}",
+            notes[0].1
+        );
         assert!(notes[0].1.contains("knowledge facts/tls"), "{}", notes[0].1);
         assert!(!notes[0].1.contains("s1-only.txt"), "{}", notes[0].1);
         assert!(!notes[0].1.contains("facts/bad"), "{}", notes[0].1);

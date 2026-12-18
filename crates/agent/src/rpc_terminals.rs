@@ -98,11 +98,8 @@ pub trait TerminalStoreBackend: Send + Sync {
     ) -> anyhow::Result<Option<TerminalRecord>>;
 
     /// Delete a terminal record and its local files.
-    async fn terminal_delete(
-        &self,
-        data_dir: &Path,
-        id: &TerminalRecordId,
-    ) -> anyhow::Result<bool>;
+    async fn terminal_delete(&self, data_dir: &Path, id: &TerminalRecordId)
+    -> anyhow::Result<bool>;
 
     /// Run one retention GC pass under `max_total_bytes`.
     async fn terminal_gc(
@@ -182,7 +179,9 @@ impl TerminalStoreBackend for StoreTerminalBackend {
         req: &TerminalReadPageReq,
         scope: VisibilityScope,
     ) -> anyhow::Result<TerminalReadPage> {
-        self.store.terminal_read_page(data_dir, id, req, scope).await
+        self.store
+            .terminal_read_page(data_dir, id, req, scope)
+            .await
     }
 
     async fn terminal_read_events(
@@ -355,7 +354,9 @@ impl TerminalRemoteFetcher for NoopRemoteFetcher {
         _engine: &str,
         _req: &TerminalHistoryReadReq,
     ) -> Result<TerminalReadPage, RemoteFetchError> {
-        Err(RemoteFetchError::Offline("remote engine offline".to_owned()))
+        Err(RemoteFetchError::Offline(
+            "remote engine offline".to_owned(),
+        ))
     }
 
     async fn read_remote_events(
@@ -366,7 +367,9 @@ impl TerminalRemoteFetcher for NoopRemoteFetcher {
         _limit: Option<u32>,
         _agent_scope: bool,
     ) -> Result<TerminalHistoryEventsResp, RemoteFetchError> {
-        Err(RemoteFetchError::Offline("remote engine offline".to_owned()))
+        Err(RemoteFetchError::Offline(
+            "remote engine offline".to_owned(),
+        ))
     }
 
     async fn delete_remote(
@@ -374,7 +377,9 @@ impl TerminalRemoteFetcher for NoopRemoteFetcher {
         _engine: &str,
         _id: &TerminalRecordId,
     ) -> Result<bool, RemoteFetchError> {
-        Err(RemoteFetchError::Offline("remote engine offline".to_owned()))
+        Err(RemoteFetchError::Offline(
+            "remote engine offline".to_owned(),
+        ))
     }
 }
 
@@ -404,8 +409,10 @@ pub(crate) fn is_remote(record_engine: &str, local_engine: &str) -> bool {
 pub trait TerminalHistoryApi {
     /// Cursor-paginated list of recorded terminals (owner sees all, including private owner PTYs).
     #[method(name = "terminal_history_list", with_extensions)]
-    async fn terminal_history_list(&self, filter: TerminalListFilter)
-    -> RpcResult<TerminalListPage>;
+    async fn terminal_history_list(
+        &self,
+        filter: TerminalListFilter,
+    ) -> RpcResult<TerminalListPage>;
 
     /// Full metadata for one recorded terminal by ULID.
     #[method(name = "terminal_history_get", with_extensions)]
@@ -414,8 +421,10 @@ pub trait TerminalHistoryApi {
     /// Paged scrubbed transcript read (`plain` or `raw`); forwards over `ALPN_RPC` when remote
     /// and degrades to replicated `plain_summary` if the owning engine is offline.
     #[method(name = "terminal_history_read", with_extensions)]
-    async fn terminal_history_read(&self, req: TerminalHistoryReadReq)
-    -> RpcResult<TerminalReadPage>;
+    async fn terminal_history_read(
+        &self,
+        req: TerminalHistoryReadReq,
+    ) -> RpcResult<TerminalReadPage>;
 
     /// Paged actor-attributed `events.jsonl` reader; forwards over `ALPN_RPC` when remote.
     #[method(name = "terminal_history_events", with_extensions)]
@@ -550,7 +559,9 @@ impl TerminalHistoryApiServer for Server {
     ) -> RpcResult<TerminalRecord> {
         rpc_core::owner(ext)?;
         let backend = store_backend().await?;
-        handle_pin(backend.as_ref(), &id, pinned).await.map_err(failed)
+        handle_pin(backend.as_ref(), &id, pinned)
+            .await
+            .map_err(failed)
     }
 
     async fn terminal_history_delete(
@@ -788,14 +799,9 @@ pub(crate) fn slice_text_page(
     grep: Option<&str>,
     truncated_middle_bytes: u64,
 ) -> TerminalReadPage {
-    slice_text_page_with(
-        source,
-        offset,
-        limit,
-        grep,
-        truncated_middle_bytes,
-        &|s| tools::secrets::redact(s).into_owned(),
-    )
+    slice_text_page_with(source, offset, limit, grep, truncated_middle_bytes, &|s| {
+        tools::secrets::redact(s).into_owned()
+    })
 }
 
 fn slice_text_page_with(
@@ -947,12 +953,8 @@ pub async fn recover_crashed_terminals(
 
             if cap > 0
                 && raw_len_before > cap
-                && let Ok((_new_len, head_bytes, dropped)) = compact_raw_log_for_recovery(
-                    &raw_path,
-                    cap,
-                    total_raw_bytes,
-                    raw_head_bytes,
-                )
+                && let Ok((_new_len, head_bytes, dropped)) =
+                    compact_raw_log_for_recovery(&raw_path, cap, total_raw_bytes, raw_head_bytes)
             {
                 raw_head_bytes = head_bytes;
                 raw_truncated_bytes = dropped;
@@ -1400,7 +1402,11 @@ pub mod test_support {
                 .values()
                 .filter(|r| r.session_id == Some(session) && r.job_id.as_deref() == Some(job_id))
                 .collect();
-            matches.sort_by(|a, b| b.started_ms.cmp(&a.started_ms).then_with(|| b.id.cmp(&a.id)));
+            matches.sort_by(|a, b| {
+                b.started_ms
+                    .cmp(&a.started_ms)
+                    .then_with(|| b.id.cmp(&a.id))
+            });
             Ok(matches.first().map(|r| r.id.clone()))
         }
 
@@ -1437,7 +1443,11 @@ pub mod test_support {
                 })
                 .cloned()
                 .collect();
-            rows.sort_by(|a, b| b.started_ms.cmp(&a.started_ms).then_with(|| b.id.cmp(&a.id)));
+            rows.sort_by(|a, b| {
+                b.started_ms
+                    .cmp(&a.started_ms)
+                    .then_with(|| b.id.cmp(&a.id))
+            });
             let lim = filter.limit.unwrap_or(50).clamp(1, 200) as usize;
             let has_more = rows.len() > lim;
             rows.truncate(lim);
@@ -1478,11 +1488,7 @@ pub mod test_support {
                         || c.output_preview.to_lowercase().contains(&ql)
                 });
                 let haystack = if let Some(cmd) = matched_cmd {
-                    if cmd
-                        .output_preview
-                        .to_lowercase()
-                        .contains(&ql)
-                    {
+                    if cmd.output_preview.to_lowercase().contains(&ql) {
                         cmd.output_preview.as_str()
                     } else {
                         cmd.command_text.as_deref().unwrap_or("")
@@ -1526,7 +1532,11 @@ pub mod test_support {
                     }],
                 });
             }
-            hits.sort_by(|a, b| b.started_ms.cmp(&a.started_ms).then_with(|| b.id.cmp(&a.id)));
+            hits.sort_by(|a, b| {
+                b.started_ms
+                    .cmp(&a.started_ms)
+                    .then_with(|| b.id.cmp(&a.id))
+            });
             Ok(SearchPage::ready(hits, limit))
         }
 
@@ -1660,7 +1670,13 @@ pub mod test_support {
                 .filter(|r| {
                     r.engine == self.engine && !r.pinned && r.state != TerminalState::Running
                 })
-                .map(|r| (r.ended_ms.unwrap_or(r.started_ms), r.id.clone(), r.disk_bytes))
+                .map(|r| {
+                    (
+                        r.ended_ms.unwrap_or(r.started_ms),
+                        r.id.clone(),
+                        r.disk_bytes,
+                    )
+                })
                 .collect();
             candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
@@ -1873,8 +1889,24 @@ mod tests {
         let store = FakeTerminalStore::new("local-eng");
         let s1 = SessionId::new();
 
-        let owner_rec = sample_record(ID_OWNER, TerminalKind::OwnerPty, "local-eng", None, Some("main"), false, 1000);
-        let agent_rec = sample_record(ID_AGENT, TerminalKind::AgentPty, "local-eng", Some(s1), Some("j1"), true, 2000);
+        let owner_rec = sample_record(
+            ID_OWNER,
+            TerminalKind::OwnerPty,
+            "local-eng",
+            None,
+            Some("main"),
+            false,
+            1000,
+        );
+        let agent_rec = sample_record(
+            ID_AGENT,
+            TerminalKind::AgentPty,
+            "local-eng",
+            Some(s1),
+            Some("j1"),
+            true,
+            2000,
+        );
         let mut remote_rec = sample_record(
             ID_REMOTE,
             TerminalKind::AgentPty,
@@ -1886,7 +1918,13 @@ mod tests {
         );
         remote_rec.plain_summary = "replicated summary line\nsecond line".to_owned();
 
-        store.insert(owner_rec, "owner private output", "\x1b[31mowner\x1b[0m", vec![], vec![]);
+        store.insert(
+            owner_rec,
+            "owner private output",
+            "\x1b[31mowner\x1b[0m",
+            vec![],
+            vec![],
+        );
         store.insert(
             agent_rec,
             "agent output\nerror: boom",
@@ -2072,7 +2110,11 @@ mod tests {
             .unwrap()
         );
         assert!(spy.0.load(Ordering::SeqCst));
-        assert!(store.record(&TerminalRecordId::parse(ID_REMOTE).unwrap()).is_none());
+        assert!(
+            store
+                .record(&TerminalRecordId::parse(ID_REMOTE).unwrap())
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -2080,15 +2122,36 @@ mod tests {
         let dir = crate::test_dir("rpc-terminals-gc");
         let store = FakeTerminalStore::new("local-eng");
 
-        let mut old_unpinned =
-            sample_record(ID_OWNER, TerminalKind::OwnerPty, "local-eng", None, None, false, 1000);
+        let mut old_unpinned = sample_record(
+            ID_OWNER,
+            TerminalKind::OwnerPty,
+            "local-eng",
+            None,
+            None,
+            false,
+            1000,
+        );
         old_unpinned.disk_bytes = 600;
-        let mut pinned =
-            sample_record(ID_AGENT, TerminalKind::AgentPty, "local-eng", None, None, true, 500);
+        let mut pinned = sample_record(
+            ID_AGENT,
+            TerminalKind::AgentPty,
+            "local-eng",
+            None,
+            None,
+            true,
+            500,
+        );
         pinned.pinned = true;
         pinned.disk_bytes = 600;
-        let mut running =
-            sample_record(ID_REMOTE, TerminalKind::AgentPty, "local-eng", None, None, true, 400);
+        let mut running = sample_record(
+            ID_REMOTE,
+            TerminalKind::AgentPty,
+            "local-eng",
+            None,
+            None,
+            true,
+            400,
+        );
         running.state = TerminalState::Running;
         running.ended_ms = None;
         running.disk_bytes = 600;
@@ -2102,9 +2165,21 @@ mod tests {
         assert_eq!(report.freed_bytes, 600);
         assert_eq!(report.remaining_bytes, 1200);
         assert!(report.over_cap_pinned_or_running);
-        assert!(store.record(&TerminalRecordId::parse(ID_OWNER).unwrap()).is_none());
-        assert!(store.record(&TerminalRecordId::parse(ID_AGENT).unwrap()).is_some());
-        assert!(store.record(&TerminalRecordId::parse(ID_REMOTE).unwrap()).is_some());
+        assert!(
+            store
+                .record(&TerminalRecordId::parse(ID_OWNER).unwrap())
+                .is_none()
+        );
+        assert!(
+            store
+                .record(&TerminalRecordId::parse(ID_AGENT).unwrap())
+                .is_some()
+        );
+        assert!(
+            store
+                .record(&TerminalRecordId::parse(ID_REMOTE).unwrap())
+                .is_some()
+        );
     }
 
     #[test]
@@ -2114,8 +2189,14 @@ mod tests {
         let redact = |s: &str| s.replace(secret, "[REDACTED]");
 
         // 1. Grep must NOT match the raw secret (redaction runs BEFORE grep).
-        let grep_page =
-            slice_text_page_with(&source, Some(0), Some(1024), Some("sk-live-secret"), 0, &redact);
+        let grep_page = slice_text_page_with(
+            &source,
+            Some(0),
+            Some(1024),
+            Some("sk-live-secret"),
+            0,
+            &redact,
+        );
         assert!(
             grep_page.text.is_empty(),
             "grep matched raw secret before redaction: {:?}",
@@ -2182,7 +2263,10 @@ mod tests {
         recover_crashed_terminals(&backend, data_dir, &cfg, &recovered, &cancel).await;
 
         // raw.log compressed atomically into raw.log.zst; plain.txt rendered and scrubbed.
-        assert!(!raw_path.exists(), "raw.log should be unlinked after zst compression");
+        assert!(
+            !raw_path.exists(),
+            "raw.log should be unlinked after zst compression"
+        );
         let zst_path = raw_zst_path(data_dir, &id);
         assert!(zst_path.exists(), "raw.log.zst should exist");
         let decompressed = tools::terminal_log::decompress_zst(&zst_path).unwrap();
@@ -2203,7 +2287,11 @@ mod tests {
         assert_eq!(updated.state, TerminalState::Lost);
         assert!(updated.raw_compressed);
         assert!(updated.disk_bytes > 0);
-        assert!(updated.plain_summary.contains("crashed_recovery_unique_needle"));
+        assert!(
+            updated
+                .plain_summary
+                .contains("crashed_recovery_unique_needle")
+        );
 
         let hits = store
             .terminal_search("crashed_recovery_unique_needle", 10, VisibilityScope::Agent)
@@ -2335,7 +2423,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
 
-        assert!(!dir1.exists(), "evicted oldest terminal dir must be removed");
+        assert!(
+            !dir1.exists(),
+            "evicted oldest terminal dir must be removed"
+        );
         assert!(
             store
                 .terminal_get(&ids[1], VisibilityScope::Owner)

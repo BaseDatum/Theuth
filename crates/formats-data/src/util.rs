@@ -44,7 +44,9 @@ pub(crate) fn arg_strs(args: &Value, key: &str) -> Result<Option<Vec<String>>, F
             })
             .collect::<Result<Vec<_>, _>>()
             .map(Some),
-        Some(_) => Err(FmtError::Args(format!("`{key}` must be a string or a list of strings"))),
+        Some(_) => Err(FmtError::Args(format!(
+            "`{key}` must be a string or a list of strings"
+        ))),
     }
 }
 

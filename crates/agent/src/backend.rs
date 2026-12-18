@@ -1459,8 +1459,7 @@ async fn resolve_genai_target(
         .map_err(provider_error)?;
     if target.model.adapter_kind == AdapterKind::OpenAI
         && (responses_remembered(resolved)
-            || (openai_api_host(target.endpoint.base_url())
-                && openai_prefers_responses(resolved)))
+            || (openai_api_host(target.endpoint.base_url()) && openai_prefers_responses(resolved)))
     {
         target.model = ModelIden::new(
             AdapterKind::OpenAIResp,
@@ -3008,8 +3007,11 @@ mod tests {
         };
         let gateways = crate::providers::load(&data_dir, vault.as_deref());
         let mut auth = Auth::stub(&data_dir);
-        auth.oauth = oauth::Store::new(&data_dir)
-            .with_grants(vault.clone().map(|v| v as std::sync::Arc<dyn oauth::Grants>));
+        auth.oauth = oauth::Store::new(&data_dir).with_grants(
+            vault
+                .clone()
+                .map(|v| v as std::sync::Arc<dyn oauth::Grants>),
+        );
         auth.set_vault(vault);
         *auth.gateways.write().unwrap() = gateways;
         *auth.instances.write().unwrap() = crate::providers::accounts(&data_dir);
@@ -3049,7 +3051,10 @@ mod tests {
             })
             .or_else(|| crate::frame::default_effort(&resolved))
             .unwrap_or(ReasoningEffort::Medium);
-        eprintln!("[probe] configured_effort={:?} effective_effort={:?}", cfg_effort, effort);
+        eprintln!(
+            "[probe] configured_effort={:?} effective_effort={:?}",
+            cfg_effort, effort
+        );
 
         let session = SessionId::new();
         let nonce = uuid::Uuid::now_v7().to_string();
@@ -3118,9 +3123,8 @@ mod tests {
             ) {
             }
         }
-        let opts1 = opts1.with_raw_frame_sink_arc(std::sync::Arc::new(UsageCapture(
-            sse_usage1.clone(),
-        )));
+        let opts1 =
+            opts1.with_raw_frame_sink_arc(std::sync::Arc::new(UsageCapture(sse_usage1.clone())));
         let mut s1 = backend
             .stream(&resolved, req1, &opts1, session)
             .await
@@ -3217,7 +3221,11 @@ mod tests {
         } else {
             reply1_text
         });
-        let history3 = vec![user1, assistant1, ChatMessage::user("Reply with the single word: OK")];
+        let history3 = vec![
+            user1,
+            assistant1,
+            ChatMessage::user("Reply with the single word: OK"),
+        ];
         let frame3 = crate::frame::Frame {
             tools: &tools,
             system: &system,
@@ -3235,9 +3243,8 @@ mod tests {
             crate::frame::TailCacheTier::OneHour,
         );
         let sse_usage3 = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
-        let opts3 = opts3.with_raw_frame_sink_arc(std::sync::Arc::new(UsageCapture(
-            sse_usage3.clone(),
-        )));
+        let opts3 =
+            opts3.with_raw_frame_sink_arc(std::sync::Arc::new(UsageCapture(sse_usage3.clone())));
         let mut s3 = backend
             .stream(&resolved, req3, &opts3, session)
             .await
@@ -3269,7 +3276,10 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        vault.set("openai", "sk-test-openai", None, "test").await.unwrap();
+        vault
+            .set("openai", "sk-test-openai", None, "test")
+            .await
+            .unwrap();
         let auth = Auth::stub(scratch.path());
         auth.set_vault(Some(vault));
         let shared = crate::supervisor::client(auth.clone()).unwrap();
@@ -3519,7 +3529,11 @@ mod tests {
             ev.expect("stream2 event");
         }
         let reqs = server.received_requests().await.unwrap();
-        assert_eq!(reqs.len(), 3, "second call should hit /v1/responses directly");
+        assert_eq!(
+            reqs.len(),
+            3,
+            "second call should hit /v1/responses directly"
+        );
         assert_eq!(reqs[2].url.path(), "/v1/responses");
     }
 
@@ -3646,8 +3660,11 @@ mod tests {
         };
         let gateways = crate::providers::load(&data_dir, vault.as_deref());
         let mut auth = Auth::stub(&data_dir);
-        auth.oauth = oauth::Store::new(&data_dir)
-            .with_grants(vault.clone().map(|v| v as std::sync::Arc<dyn oauth::Grants>));
+        auth.oauth = oauth::Store::new(&data_dir).with_grants(
+            vault
+                .clone()
+                .map(|v| v as std::sync::Arc<dyn oauth::Grants>),
+        );
         auth.set_vault(vault);
         *auth.gateways.write().unwrap() = gateways;
         *auth.instances.write().unwrap() = crate::providers::accounts(&data_dir);

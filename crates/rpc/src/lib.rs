@@ -15,18 +15,16 @@ use jsonrpsee::server::{
 };
 use runtime::Runtime;
 
-
 use rpc_core::{Client, ConnId};
-
 
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tower::Service;
 
-/// Transport-only methods and typed clients.
-pub mod infra;
 pub mod client;
 pub mod engine;
+/// Transport-only methods and typed clients.
+pub mod infra;
 
 mod diag;
 mod wslog;
@@ -52,17 +50,11 @@ impl Default for RpcConfig {
     }
 }
 
-
-
-
-
 /// `rpc.listen` as the config (file or `THEUTH_RPC__LISTEN`) sets it, `None`
 /// when it only comes from [`RpcConfig::default`].
 pub fn configured_listen(rt: &Runtime) -> Option<String> {
     rt.config.find_value("rpc.listen").ok()?.into_string()
 }
-
-
 
 /// Maximum JSON-RPC request and response body size on the local owner socket (160 MiB):
 /// `artifact_bytes` (design 236) returns base64-encoded 3D models up to `MAX_MODEL_BYTES`
@@ -189,8 +181,6 @@ fn is_fatal_accept_error(err: &std::io::Error) -> bool {
     }
     false
 }
-
-
 
 /// Per-connection HTTP middleware: 401 unless `Authorization: Bearer <token>`
 /// or `?token=<token>`; an admitted request carries the connection's

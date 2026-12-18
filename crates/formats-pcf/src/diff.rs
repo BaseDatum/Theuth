@@ -12,7 +12,13 @@ use crate::geom::{Frame, bounds_m, build_meshes};
 use crate::iso::{self, Extent, Mark};
 use crate::model::{Component, Pcf, dist};
 
-const GEOMETRY_KEYS: &[&str] = &["END-POINT", "CENTRE-POINT", "BRANCH1-POINT", "BRANCH2-POINT", "CO-ORDS"];
+const GEOMETRY_KEYS: &[&str] = &[
+    "END-POINT",
+    "CENTRE-POINT",
+    "BRANCH1-POINT",
+    "BRANCH2-POINT",
+    "CO-ORDS",
+];
 
 /// Geometry key: type plus every coordinate snapped to the tolerance grid (millimetres), sorted.
 fn geo_key(pcf: &Pcf, c: &Component, tol_mm: f64) -> String {
@@ -20,7 +26,14 @@ fn geo_key(pcf: &Pcf, c: &Component, tol_mm: f64) -> String {
     let mut pts: Vec<String> = c
         .coords()
         .iter()
-        .map(|p| format!("{},{},{}", (p[0] * mm / tol_mm).round() as i64, (p[1] * mm / tol_mm).round() as i64, (p[2] * mm / tol_mm).round() as i64))
+        .map(|p| {
+            format!(
+                "{},{},{}",
+                (p[0] * mm / tol_mm).round() as i64,
+                (p[1] * mm / tol_mm).round() as i64,
+                (p[2] * mm / tol_mm).round() as i64
+            )
+        })
         .collect();
     pts.sort();
     pts.dedup();
@@ -28,7 +41,10 @@ fn geo_key(pcf: &Pcf, c: &Component, tol_mm: f64) -> String {
 }
 
 fn non_geo_attrs(pcf: &Pcf, c: &Component) -> BTreeMap<String, String> {
-    pcf.attributes(c.record).into_iter().filter(|(k, _)| !GEOMETRY_KEYS.contains(&k.split('#').next().unwrap_or(""))).collect()
+    pcf.attributes(c.record)
+        .into_iter()
+        .filter(|(k, _)| !GEOMETRY_KEYS.contains(&k.split('#').next().unwrap_or("")))
+        .collect()
 }
 
 fn describe(pcf: &Pcf, c: &Component) -> Value {
@@ -54,17 +70,35 @@ fn field_changes(a: &Pcf, ca: &Component, b: &Pcf, cb: &Component) -> BTreeMap<S
             out.insert(k.clone(), json!([va, vb]));
         }
     }
-    let bores = |c: &Component| c.all_points().map(|p| (p.bore, p.end_type.clone())).collect::<Vec<_>>();
+    let bores = |c: &Component| {
+        c.all_points()
+            .map(|p| (p.bore, p.end_type.clone()))
+            .collect::<Vec<_>>()
+    };
     if bores(ca) != bores(cb) {
-        out.insert("bores".into(), json!([size_label(a, ca), size_label(b, cb)]));
+        out.insert(
+            "bores".into(),
+            json!([size_label(a, ca), size_label(b, cb)]),
+        );
     }
-    if ca.description != cb.description && !out.contains_key("ITEM-DESCRIPTION") && !out.contains_key("DESCRIPTION") {
-        out.insert("description".into(), json!([ca.description, cb.description]));
+    if ca.description != cb.description
+        && !out.contains_key("ITEM-DESCRIPTION")
+        && !out.contains_key("DESCRIPTION")
+    {
+        out.insert(
+            "description".into(),
+            json!([ca.description, cb.description]),
+        );
     }
     out
 }
 
-fn record_attr_changes(a: &Pcf, ra: Option<usize>, b: &Pcf, rb: Option<usize>) -> BTreeMap<String, Value> {
+fn record_attr_changes(
+    a: &Pcf,
+    ra: Option<usize>,
+    b: &Pcf,
+    rb: Option<usize>,
+) -> BTreeMap<String, Value> {
     let aa = ra.map(|r| a.attributes(r)).unwrap_or_default();
     let ab = rb.map(|r| b.attributes(r)).unwrap_or_default();
     let mut out = BTreeMap::new();
@@ -79,7 +113,11 @@ fn record_attr_changes(a: &Pcf, ra: Option<usize>, b: &Pcf, rb: Option<usize>) -
 pub fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let a = crate::load(pa)?;
     let b = crate::load(pb)?;
-    let tol = args.get("tolerance").and_then(Value::as_f64).unwrap_or(1.0).max(1e-6);
+    let tol = args
+        .get("tolerance")
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0)
+        .max(1e-6);
     let images = args.get("images").and_then(Value::as_bool).unwrap_or(true);
 
     let mut b_by_key: HashMap<String, Vec<usize>> = HashMap::new();
@@ -94,7 +132,10 @@ pub fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, F
         let key = geo_key(&a, c, tol);
         let cand = b_by_key.get(&key).and_then(|v| {
             // Prefer the candidate with the same item code.
-            v.iter().copied().filter(|j| !matched_b[*j]).min_by_key(|j| (b.components[*j].item_code != c.item_code) as u8)
+            v.iter()
+                .copied()
+                .filter(|j| !matched_b[*j])
+                .min_by_key(|j| (b.components[*j].item_code != c.item_code) as u8)
         });
         match cand {
             Some(j) => {
@@ -121,9 +162,21 @@ pub fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, F
             .components
             .iter()
             .enumerate()
-            .filter(|(j, cb)| !matched_b[*j] && cb.kind == ca.kind && cb.item_code == ca.item_code && (ca.item_code.is_some() || ca.identifier.is_some() && cb.identifier == ca.identifier))
-            .filter_map(|(j, cb)| cb.centroid().map(|p| (j, dist(pa_mm, [p[0] * mm_b, p[1] * mm_b, p[2] * mm_b]))))
-            .filter(|(j, d)| *d <= 2000.0 || (ca.identifier.is_some() && b.components[*j].identifier == ca.identifier))
+            .filter(|(j, cb)| {
+                !matched_b[*j]
+                    && cb.kind == ca.kind
+                    && cb.item_code == ca.item_code
+                    && (ca.item_code.is_some()
+                        || ca.identifier.is_some() && cb.identifier == ca.identifier)
+            })
+            .filter_map(|(j, cb)| {
+                cb.centroid()
+                    .map(|p| (j, dist(pa_mm, [p[0] * mm_b, p[1] * mm_b, p[2] * mm_b])))
+            })
+            .filter(|(j, d)| {
+                *d <= 2000.0
+                    || (ca.identifier.is_some() && b.components[*j].identifier == ca.identifier)
+            })
             .min_by(|x, y| x.1.total_cmp(&y.1));
         match best {
             Some((j, d)) => {
@@ -144,7 +197,8 @@ pub fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, F
         if !f.is_empty() {
             marks_a.insert(ca.record, Mark::Changed);
             marks_b.insert(cb.record, Mark::Changed);
-            changed.push(json!({"before": describe(&a, ca), "after": describe(&b, cb), "changes": f}));
+            changed
+                .push(json!({"before": describe(&a, ca), "after": describe(&b, cb), "changes": f}));
         }
     }
     for &(i, j, d) in &moved {
@@ -152,7 +206,10 @@ pub fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, F
         marks_a.insert(ca.record, Mark::Changed);
         marks_b.insert(cb.record, Mark::Changed);
         let mut f = field_changes(&a, ca, &b, cb);
-        f.insert("geometry".into(), json!({"moved_mm": round(d), "length": [round(ca.length()), round(cb.length())]}));
+        f.insert(
+            "geometry".into(),
+            json!({"moved_mm": round(d), "length": [round(ca.length()), round(cb.length())]}),
+        );
         changed.push(json!({"before": describe(&a, ca), "after": describe(&b, cb), "changes": f}));
     }
     for &i in &removed {
@@ -165,7 +222,13 @@ pub fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, F
     // Header and pipeline changes.
     let mut header = BTreeMap::new();
     let hk = |p: &Pcf| -> BTreeMap<String, String> {
-        p.doc.records.iter().zip(&p.classes).filter(|(_, c)| **c == crate::model::Class::Header).map(|(r, _)| (r.keyword().to_string(), r.head.value.clone())).collect()
+        p.doc
+            .records
+            .iter()
+            .zip(&p.classes)
+            .filter(|(_, c)| **c == crate::model::Class::Header)
+            .map(|(r, _)| (r.keyword().to_string(), r.head.value.clone()))
+            .collect()
     };
     let (ha, hb) = (hk(&a), hk(&b));
     for k in ha.keys().chain(hb.keys()) {
@@ -179,7 +242,10 @@ pub fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, F
         let (pa_, pb_) = (a.pipelines.get(k), b.pipelines.get(k));
         let mut ch = record_attr_changes(&a, pa_.map(|p| p.record), &b, pb_.map(|p| p.record));
         if pa_.map(|p| &p.reference) != pb_.map(|p| &p.reference) {
-            ch.insert("PIPELINE-REFERENCE".into(), json!([pa_.map(|p| &p.reference), pb_.map(|p| &p.reference)]));
+            ch.insert(
+                "PIPELINE-REFERENCE".into(),
+                json!([pa_.map(|p| &p.reference), pb_.map(|p| &p.reference)]),
+            );
         }
         if !ch.is_empty() {
             pipelines.push(json!({"pipeline": pb_.or(pa_).map(|p| &p.reference), "changes": ch}));
@@ -190,17 +256,39 @@ pub fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, F
     let truncated = added.len() > cap || removed.len() > cap || changed.len() > cap;
     let mut outputs = Vec::new();
     if images {
-        let stem_a = format!("{}-before", pa.file_stem().and_then(|s| s.to_str()).unwrap_or("a"));
-        let stem_b = format!("{}-after", pb.file_stem().and_then(|s| s.to_str()).unwrap_or("b"));
+        let stem_a = format!(
+            "{}-before",
+            pa.file_stem().and_then(|s| s.to_str()).unwrap_or("a")
+        );
+        let stem_b = format!(
+            "{}-after",
+            pb.file_stem().and_then(|s| s.to_str()).unwrap_or("b")
+        );
         // One shared extent so the pair overlays: same scale and position in both images.
         let extent = Extent::of(&a).union(Extent::of(&b));
-        let oa = crate::iso_outputs(ctx, &stem_a, &iso::draw(&a, &marks_a, " — BEFORE", Some(extent)), 1600, "before")?;
-        let ob = crate::iso_outputs(ctx, &stem_b, &iso::draw(&b, &marks_b, " — AFTER", Some(extent)), 1600, "after")?;
+        let oa = crate::iso_outputs(
+            ctx,
+            &stem_a,
+            &iso::draw(&a, &marks_a, " — BEFORE", Some(extent)),
+            1600,
+            "before",
+        )?;
+        let ob = crate::iso_outputs(
+            ctx,
+            &stem_b,
+            &iso::draw(&b, &marks_b, " — AFTER", Some(extent)),
+            1600,
+            "after",
+        )?;
         ctx.check_deadline()?;
         // 3D pair in one frame: a shared recentring origin and shared camera bounds.
         let origin = match (bounds_m(&a), bounds_m(&b)) {
-            (Some((la, ha)), Some((lb, hb))) => Some([0, 1, 2].map(|k| (la[k].min(lb[k]) + ha[k].max(hb[k])) / 2.0)),
-            (Some((l, h)), None) | (None, Some((l, h))) => Some([0, 1, 2].map(|k| (l[k] + h[k]) / 2.0)),
+            (Some((la, ha)), Some((lb, hb))) => {
+                Some([0, 1, 2].map(|k| (la[k].min(lb[k]) + ha[k].max(hb[k])) / 2.0))
+            }
+            (Some((l, h)), None) | (None, Some((l, h))) => {
+                Some([0, 1, 2].map(|k| (l[k] + h[k]) / 2.0))
+            }
             (None, None) => None,
         };
         let mesh_of = |p: &Pcf, marks: &HashMap<usize, Mark>| {

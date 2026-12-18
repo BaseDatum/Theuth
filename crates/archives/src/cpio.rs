@@ -56,8 +56,10 @@ struct Header {
 }
 
 fn parse_num(field: &[u8], radix: u32) -> anyhow::Result<u64> {
-    let s = std::str::from_utf8(field).map_err(|_| anyhow::anyhow!("cpio: corrupt header field"))?;
-    u64::from_str_radix(s.trim_end_matches(['\0', ' ']), radix).map_err(|_| anyhow::anyhow!("cpio: corrupt header field {s:?}"))
+    let s =
+        std::str::from_utf8(field).map_err(|_| anyhow::anyhow!("cpio: corrupt header field"))?;
+    u64::from_str_radix(s.trim_end_matches(['\0', ' ']), radix)
+        .map_err(|_| anyhow::anyhow!("cpio: corrupt header field {s:?}"))
 }
 
 fn read_exact(r: &mut Counted<'_>, buf: &mut [u8]) -> anyhow::Result<()> {
@@ -80,7 +82,11 @@ fn read_header(r: &mut Counted<'_>) -> anyhow::Result<Header> {
         read_exact(r, &mut h)?;
         let u16_at = |i: usize| {
             let b = [h[i - 2], h[i - 1]];
-            u64::from(if big { u16::from_be_bytes(b) } else { u16::from_le_bytes(b) })
+            u64::from(if big {
+                u16::from_be_bytes(b)
+            } else {
+                u16::from_le_bytes(b)
+            })
         };
         // Offsets from the start of the 26-byte header; 32-bit values are two 16-bit words, high first.
         let word32 = |i: usize| (u16_at(i) << 16) | u16_at(i + 2);
@@ -98,7 +104,13 @@ fn read_header(r: &mut Counted<'_>) -> anyhow::Result<Header> {
             let mut h = [0u8; 104];
             read_exact(r, &mut h)?;
             let f = |i: usize| parse_num(&h[i * 8..i * 8 + 8], 16);
-            Ok(Header { mode: f(1)? as u32, mtime: f(5)?, file_size: f(6)?, name_size: f(11)?, align: 4 })
+            Ok(Header {
+                mode: f(1)? as u32,
+                mtime: f(5)?,
+                file_size: f(6)?,
+                name_size: f(11)?,
+                align: 4,
+            })
         }
         b"070707" => {
             let mut h = [0u8; 70];
@@ -111,7 +123,11 @@ fn read_header(r: &mut Counted<'_>) -> anyhow::Result<Header> {
                 align: 1,
             })
         }
-        _ => anyhow::bail!("cpio: bad header magic {:02x?} at offset {}", magic, r.pos - 6),
+        _ => anyhow::bail!(
+            "cpio: bad header magic {:02x?} at offset {}",
+            magic,
+            r.pos - 6
+        ),
     }
 }
 
@@ -125,7 +141,12 @@ fn kind_of(mode: u32) -> EntryKind {
 }
 
 /// Walk a cpio stream; member paths get `prefix`. Returns `true` when the visitor stopped the walk.
-pub(crate) fn walk(r: Box<dyn Read + '_>, prefix: &str, limits: &Limits, v: &mut dyn Visitor) -> anyhow::Result<bool> {
+pub(crate) fn walk(
+    r: Box<dyn Read + '_>,
+    prefix: &str,
+    limits: &Limits,
+    v: &mut dyn Visitor,
+) -> anyhow::Result<bool> {
     let mut r = Counted { inner: r, pos: 0 };
     loop {
         limits.check()?;
@@ -182,13 +203,27 @@ pub(crate) fn walk(r: Box<dyn Read + '_>, prefix: &str, limits: &Limits, v: &mut
 pub(crate) mod tests {
     use std::io::Cursor;
 
-    use crate::{detect, list, read_member, Detected, EntryKind, Kind, Limits};
+    use crate::{Detected, EntryKind, Kind, Limits, detect, list, read_member};
 
     /// A `newc` archive of `(name, mode, body)` members, with its trailer.
     pub(crate) fn newc(members: &[(&str, u32, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut add = |name: &str, mode: u32, body: &[u8]| {
-            let fields = [1, mode, 0, 0, 1, 1_700_000_000, body.len() as u32, 0, 0, 0, 0, name.len() as u32 + 1, 0];
+            let fields = [
+                1,
+                mode,
+                0,
+                0,
+                1,
+                1_700_000_000,
+                body.len() as u32,
+                0,
+                0,
+                0,
+                0,
+                name.len() as u32 + 1,
+                0,
+            ];
             out.extend_from_slice(b"070701");
             for f in fields {
                 out.extend_from_slice(format!("{f:08X}").as_bytes());
@@ -211,14 +246,28 @@ pub(crate) mod tests {
     }
 
     fn fixture(name: &str) -> Vec<u8> {
-        std::fs::read(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+        std::fs::read(format!(
+            "{}/tests/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
     }
 
     fn check_fixture(name: &str, with_link: bool) {
         let bytes = fixture(name);
         assert_eq!(detect(&bytes, name), Some(Detected::Container(Kind::Cpio)));
-        let l = list(&mut Cursor::new(&bytes), Kind::Cpio, 100, &Limits::default()).unwrap();
-        let paths: Vec<_> = l.entries.iter().map(|e| (e.path.as_str(), e.kind, e.size)).collect();
+        let l = list(
+            &mut Cursor::new(&bytes),
+            Kind::Cpio,
+            100,
+            &Limits::default(),
+        )
+        .unwrap();
+        let paths: Vec<_> = l
+            .entries
+            .iter()
+            .map(|e| (e.path.as_str(), e.kind, e.size))
+            .collect();
         for want in [
             ("hello.txt", EntryKind::File, 10),
             ("docs", EntryKind::Dir, 0),
@@ -231,13 +280,42 @@ pub(crate) mod tests {
         assert_eq!(l.dirs, 2);
         if with_link {
             let link = l.entries.iter().find(|e| e.path == "link").unwrap();
-            assert_eq!((link.kind, link.link.as_deref()), (EntryKind::Symlink, Some("hello.txt")));
-            assert!(read_member(&mut Cursor::new(&bytes), Kind::Cpio, "link", 100, &Limits::default()).is_err());
+            assert_eq!(
+                (link.kind, link.link.as_deref()),
+                (EntryKind::Symlink, Some("hello.txt"))
+            );
+            assert!(
+                read_member(
+                    &mut Cursor::new(&bytes),
+                    Kind::Cpio,
+                    "link",
+                    100,
+                    &Limits::default()
+                )
+                .is_err()
+            );
         }
-        let m = read_member(&mut Cursor::new(&bytes), Kind::Cpio, "docs/deep/note.md", 100, &Limits::default()).unwrap();
+        let m = read_member(
+            &mut Cursor::new(&bytes),
+            Kind::Cpio,
+            "docs/deep/note.md",
+            100,
+            &Limits::default(),
+        )
+        .unwrap();
         assert_eq!(m.bytes, b"nested file body\n");
-        let m = read_member(&mut Cursor::new(&bytes), Kind::Cpio, "hello.txt", 4, &Limits::default()).unwrap();
-        assert_eq!((m.bytes.as_slice(), m.truncated, m.size), (&b"hell"[..], true, 10));
+        let m = read_member(
+            &mut Cursor::new(&bytes),
+            Kind::Cpio,
+            "hello.txt",
+            4,
+            &Limits::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            (m.bytes.as_slice(), m.truncated, m.size),
+            (&b"hell"[..], true, 10)
+        );
     }
 
     #[test]
@@ -261,14 +339,35 @@ pub(crate) mod tests {
         let l = list(&mut Cursor::new(&a), Kind::Cpio, 10, &Limits::default()).unwrap();
         assert_eq!(l.entries.len(), 2);
         assert_eq!(l.entries[1].path, "a/b.txt");
-        let m = read_member(&mut Cursor::new(&a), Kind::Cpio, "a/b.txt", 10, &Limits::default()).unwrap();
+        let m = read_member(
+            &mut Cursor::new(&a),
+            Kind::Cpio,
+            "a/b.txt",
+            10,
+            &Limits::default(),
+        )
+        .unwrap();
         assert_eq!(m.bytes, b"abc");
 
         // Old binary, big-endian: one 3-byte file, then the trailer.
         let mut b = Vec::new();
         for (name, mode, body) in [("x", 0o100644u16, &b"xyz"[..]), ("TRAILER!!!", 0, &b""[..])] {
             let n = name.len() as u16 + 1;
-            for w in [0x71c7u16, 0, 0, mode, 0, 0, 1, 0, 0, 0, n, 0, body.len() as u16] {
+            for w in [
+                0x71c7u16,
+                0,
+                0,
+                mode,
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                n,
+                0,
+                body.len() as u16,
+            ] {
                 b.extend_from_slice(&w.to_be_bytes());
             }
             b.extend_from_slice(name.as_bytes());
@@ -282,19 +381,34 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(detect(&b, ""), Some(Detected::Container(Kind::Cpio)));
-        let m = read_member(&mut Cursor::new(&b), Kind::Cpio, "x", 10, &Limits::default()).unwrap();
+        let m = read_member(
+            &mut Cursor::new(&b),
+            Kind::Cpio,
+            "x",
+            10,
+            &Limits::default(),
+        )
+        .unwrap();
         assert_eq!(m.bytes, b"xyz");
     }
 
     #[test]
     fn garbage_and_truncation_are_errors() {
         let limits = Limits::default();
-        for bad in [&b"070701zzzzzzzz"[..], b"070707", b"\xc7\x71\x01", b"0707019999"] {
+        for bad in [
+            &b"070701zzzzzzzz"[..],
+            b"070707",
+            b"\xc7\x71\x01",
+            b"0707019999",
+        ] {
             assert!(list(&mut Cursor::new(bad), Kind::Cpio, 10, &limits).is_err());
         }
         let a = newc(&[("big", 0o100644, &[7u8; 100])]);
         for cut in [10, 120, 200, a.len() - 20] {
-            assert!(list(&mut Cursor::new(&a[..cut]), Kind::Cpio, 10, &limits).is_err(), "cut {cut}");
+            assert!(
+                list(&mut Cursor::new(&a[..cut]), Kind::Cpio, 10, &limits).is_err(),
+                "cut {cut}"
+            );
         }
         // A name size far past the cap is refused before any allocation.
         let mut huge = newc(&[]);

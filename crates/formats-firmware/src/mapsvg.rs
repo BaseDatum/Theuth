@@ -47,7 +47,9 @@ pub const PALETTE: [(&str, &str); 10] = [
 ];
 
 pub fn palette(key: &str) -> (&'static str, &'static str) {
-    let h = key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    let h = key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
+    });
     PALETTE[(h % PALETTE.len() as u64) as usize]
 }
 
@@ -59,8 +61,17 @@ const GUTTER: f32 = 10.0;
 const GAP_H: f32 = 20.0;
 
 enum Row {
-    Covered { start: u64, end: u64, y: f32, h: f32 },
-    Gap { start: u64, end: u64, y: f32 },
+    Covered {
+        start: u64,
+        end: u64,
+        y: f32,
+        h: f32,
+    },
+    Gap {
+        start: u64,
+        end: u64,
+        y: f32,
+    },
 }
 
 fn row_h(size: u64) -> f32 {
@@ -79,7 +90,12 @@ fn fit(s: &str, width: f32, font: f32) -> String {
 }
 
 /// Render the map. `legend` is `(label, fill, stroke)`.
-pub fn memory_map_svg(title: &str, subtitle: &str, lanes: &[Lane], legend: &[(String, &str, &str)]) -> String {
+pub fn memory_map_svg(
+    title: &str,
+    subtitle: &str,
+    lanes: &[Lane],
+    legend: &[(String, &str, &str)],
+) -> String {
     memory_map_svg_aligned(title, subtitle, lanes, legend, &[])
 }
 
@@ -92,11 +108,21 @@ pub fn memory_map_svg_aligned(
     legend: &[(String, &str, &str)],
     ghost: &[Lane],
 ) -> String {
-    let all = || lanes.iter().chain(ghost).flat_map(|l| l.blocks.iter()).filter(|b| b.size > 0);
-    let mut bounds: Vec<u64> = all().flat_map(|b| [b.start, b.start.saturating_add(b.size)]).collect();
+    let all = || {
+        lanes
+            .iter()
+            .chain(ghost)
+            .flat_map(|l| l.blocks.iter())
+            .filter(|b| b.size > 0)
+    };
+    let mut bounds: Vec<u64> = all()
+        .flat_map(|b| [b.start, b.start.saturating_add(b.size)])
+        .collect();
     bounds.sort_unstable();
     bounds.dedup();
-    let mut spans: Vec<(u64, u64)> = all().map(|b| (b.start, b.start.saturating_add(b.size))).collect();
+    let mut spans: Vec<(u64, u64)> = all()
+        .map(|b| (b.start, b.start.saturating_add(b.size)))
+        .collect();
     spans.sort_unstable();
     // Prefix maximum of span ends: an interval [s, e) is covered when some span starting at or before s reaches e.
     let mut reach = Vec::with_capacity(spans.len());
@@ -116,10 +142,19 @@ pub fn memory_map_svg_aligned(
         let (s, e) = (w[0], w[1]);
         if covered(s, e) {
             let h = row_h(e - s);
-            rows.push(Row::Covered { start: s, end: e, y, h });
+            rows.push(Row::Covered {
+                start: s,
+                end: e,
+                y,
+                h,
+            });
             y += h;
         } else {
-            rows.push(Row::Gap { start: s, end: e, y });
+            rows.push(Row::Gap {
+                start: s,
+                end: e,
+                y,
+            });
             y += GAP_H;
         }
     }
@@ -160,7 +195,9 @@ pub fn memory_map_svg_aligned(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{W}\" height=\"{height}\" viewBox=\"0 0 {W} {height}\" \
          font-family=\"Helvetica Neue, Helvetica, Arial, sans-serif\">\n"
     ));
-    s.push_str(&format!("<rect width=\"{W}\" height=\"{height}\" fill=\"#ffffff\"/>\n"));
+    s.push_str(&format!(
+        "<rect width=\"{W}\" height=\"{height}\" fill=\"#ffffff\"/>\n"
+    ));
     s.push_str(&format!(
         "<text x=\"16\" y=\"34\" font-size=\"21\" font-weight=\"700\" fill=\"#1d1d1f\">{}</text>\n",
         xml_esc(&fit(title, W - 32.0, 21.0))
@@ -254,7 +291,9 @@ pub fn memory_map_svg_aligned(
         merged.sort_by_key(|m| std::cmp::Reverse(m.1));
         for (start, size, label, b) in merged {
             let end = start.saturating_add(size);
-            let (Some(&t), Some(&bt)) = (top_of.get(&start), bottom_of.get(&end)) else { continue };
+            let (Some(&t), Some(&bt)) = (top_of.get(&start), bottom_of.get(&end)) else {
+                continue;
+            };
             let h = (bt - t - 2.0).max(4.0);
             let (x0, w) = (lx + 1.0, lw - 2.0);
             s.push_str(&format!(
@@ -264,7 +303,11 @@ pub fn memory_map_svg_aligned(
                 b.stroke
             ));
             let size_txt = human(size);
-            let detail = if b.sub.is_empty() { size_txt.clone() } else { format!("{size_txt} · {}", b.sub) };
+            let detail = if b.sub.is_empty() {
+                size_txt.clone()
+            } else {
+                format!("{size_txt} · {}", b.sub)
+            };
             if h >= 34.0 {
                 s.push_str(&format!(
                     "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"13\" font-weight=\"700\" fill=\"#1d1d1f\">{}</text>\n",

@@ -45,7 +45,11 @@ fn wait_ms(tokens: f64, b: &BucketSpec) -> u64 {
 impl Store {
     /// Check every counter against its limit and, when all pass and `bump`, add one to each, in one
     /// transaction. `Err(i)`: the first counter at its limit; nothing is bumped.
-    pub async fn counters_check(&self, checks: &[CounterCheck], bump: bool) -> anyhow::Result<Result<(), usize>> {
+    pub async fn counters_check(
+        &self,
+        checks: &[CounterCheck],
+        bump: bool,
+    ) -> anyhow::Result<Result<(), usize>> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         for (i, c) in checks.iter().enumerate() {
             let n: Option<i64> = sqlx::query_scalar(
@@ -81,7 +85,13 @@ impl Store {
     }
 
     /// The current count of one counter row.
-    pub async fn counter(&self, scope: &str, key: &str, period: &str, start_ms: u64) -> anyhow::Result<u64> {
+    pub async fn counter(
+        &self,
+        scope: &str,
+        key: &str,
+        period: &str,
+        start_ms: u64,
+    ) -> anyhow::Result<u64> {
         let n: Option<i64> = sqlx::query_scalar(
             "SELECT count FROM counters WHERE scope = ? AND key = ? AND period = ? AND start_ms = ?",
         )
@@ -95,15 +105,20 @@ impl Store {
     }
 
     /// Take one token from each bucket, all or none. `Err((i, wait_ms))`: bucket `i` is empty for `wait_ms`.
-    pub async fn buckets_take(&self, specs: &[BucketSpec], now_ms: u64) -> anyhow::Result<Result<(), (usize, u64)>> {
+    pub async fn buckets_take(
+        &self,
+        specs: &[BucketSpec],
+        now_ms: u64,
+    ) -> anyhow::Result<Result<(), (usize, u64)>> {
         let now = ms(now_ms);
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let mut left = Vec::with_capacity(specs.len());
         for (i, b) in specs.iter().enumerate() {
-            let row: Option<(f64, i64)> = sqlx::query_as("SELECT tokens, updated_ms FROM buckets WHERE name = ?")
-                .bind(&b.name)
-                .fetch_optional(&mut *tx)
-                .await?;
+            let row: Option<(f64, i64)> =
+                sqlx::query_as("SELECT tokens, updated_ms FROM buckets WHERE name = ?")
+                    .bind(&b.name)
+                    .fetch_optional(&mut *tx)
+                    .await?;
             let t = refilled(row, b, now);
             if t < 1.0 {
                 return Ok(Err((i, wait_ms(t, b))));
@@ -127,10 +142,11 @@ impl Store {
 
     /// Tokens in a bucket at `now_ms`, without taking any.
     pub async fn bucket_tokens(&self, b: &BucketSpec, now_ms: u64) -> anyhow::Result<f64> {
-        let row: Option<(f64, i64)> = sqlx::query_as("SELECT tokens, updated_ms FROM buckets WHERE name = ?")
-            .bind(&b.name)
-            .fetch_optional(&self.pool)
-            .await?;
+        let row: Option<(f64, i64)> =
+            sqlx::query_as("SELECT tokens, updated_ms FROM buckets WHERE name = ?")
+                .bind(&b.name)
+                .fetch_optional(&self.pool)
+                .await?;
         Ok(refilled(row, b, ms(now_ms)))
     }
 
@@ -138,10 +154,11 @@ impl Store {
     pub async fn bucket_refund(&self, b: &BucketSpec, now_ms: u64) -> anyhow::Result<()> {
         let now = ms(now_ms);
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let row: Option<(f64, i64)> = sqlx::query_as("SELECT tokens, updated_ms FROM buckets WHERE name = ?")
-            .bind(&b.name)
-            .fetch_optional(&mut *tx)
-            .await?;
+        let row: Option<(f64, i64)> =
+            sqlx::query_as("SELECT tokens, updated_ms FROM buckets WHERE name = ?")
+                .bind(&b.name)
+                .fetch_optional(&mut *tx)
+                .await?;
         let t = (refilled(row, b, now) + 1.0).min(b.cap);
         sqlx::query(
             "INSERT INTO buckets (name, tokens, updated_ms) VALUES (?, ?, ?)
@@ -196,16 +213,21 @@ impl Store {
 
     /// Names holding a slot (`slotted` or `valid`), the `names_max` count.
     pub async fn slotted_count(&self, domain: &str) -> anyhow::Result<u64> {
-        let n: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM names WHERE domain = ? AND state IN ('slotted','valid')")
-                .bind(domain)
-                .fetch_one(&self.pool)
-                .await?;
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM names WHERE domain = ? AND state IN ('slotted','valid')",
+        )
+        .bind(domain)
+        .fetch_one(&self.pool)
+        .await?;
         Ok(u64::try_from(n).unwrap_or(0))
     }
 
     /// Slotted or valid names never live (`first_live_ms` null) and allocated before `before_ms`, oldest first.
-    pub async fn unpublished_names(&self, domain: &str, before_ms: u64) -> anyhow::Result<Vec<String>> {
+    pub async fn unpublished_names(
+        &self,
+        domain: &str,
+        before_ms: u64,
+    ) -> anyhow::Result<Vec<String>> {
         Ok(sqlx::query_scalar(
             "SELECT name FROM names WHERE domain = ? AND state IN ('slotted','valid') AND first_live_ms IS NULL
                AND created_ms < ? ORDER BY created_ms",
@@ -217,7 +239,11 @@ impl Store {
     }
 
     /// `allocated` names without a CSR, allocated before `before_ms` (`allocated_ttl`).
-    pub async fn stale_allocated(&self, domain: &str, before_ms: u64) -> anyhow::Result<Vec<String>> {
+    pub async fn stale_allocated(
+        &self,
+        domain: &str,
+        before_ms: u64,
+    ) -> anyhow::Result<Vec<String>> {
         Ok(sqlx::query_scalar(
             "SELECT name FROM names WHERE domain = ? AND state = 'allocated' AND csr IS NULL AND created_ms < ?
              ORDER BY created_ms",
@@ -251,7 +277,14 @@ impl Store {
         let Some(owner) = owner else {
             return Ok(None);
         };
-        super::certs::move_chain_to_revocations(&mut tx, domain, name, "cessation_of_operation", now_ms).await?;
+        super::certs::move_chain_to_revocations(
+            &mut tx,
+            domain,
+            name,
+            "cessation_of_operation",
+            now_ms,
+        )
+        .await?;
         sqlx::query(
             "UPDATE cert_jobs SET state = 'dropped', lease_until_ms = NULL, last_error = 'evicted'
              WHERE domain = ? AND name = ? AND state IN ('queued','ordering')",
@@ -270,7 +303,12 @@ impl Store {
     }
 
     /// Stamp `first_live_ms` once (§9.4). True when this call set it.
-    pub async fn set_first_live(&self, domain: &str, name: &str, now_ms: u64) -> anyhow::Result<bool> {
+    pub async fn set_first_live(
+        &self,
+        domain: &str,
+        name: &str,
+        now_ms: u64,
+    ) -> anyhow::Result<bool> {
         let r = sqlx::query(
             "UPDATE names SET first_live_ms = ? WHERE domain = ? AND name = ? AND first_live_ms IS NULL
                AND state IN ('allocated','queued','slotted','valid')",
@@ -307,7 +345,14 @@ impl Store {
     }
 
     /// Add visitor bytes to the day's `usage` row of `(mesh, net)`.
-    pub async fn usage_add(&self, day_ms: u64, mesh: &str, net: &str, invited: bool, bytes: u64) -> anyhow::Result<()> {
+    pub async fn usage_add(
+        &self,
+        day_ms: u64,
+        mesh: &str,
+        net: &str,
+        invited: bool,
+        bytes: u64,
+    ) -> anyhow::Result<()> {
         sqlx::query(
             "INSERT INTO usage (day, mesh, net, invited, bytes) VALUES (?, ?, ?, ?, ?)
              ON CONFLICT(day, mesh, net) DO UPDATE SET bytes = bytes + excluded.bytes",
@@ -324,10 +369,12 @@ impl Store {
 
     /// Every `(mesh, net, bytes)` of a day: the in-memory day totals after a restart.
     pub async fn usage_day(&self, day_ms: u64) -> anyhow::Result<Vec<(String, String, i64)>> {
-        Ok(sqlx::query_as("SELECT mesh, net, bytes FROM usage WHERE day = ?")
-            .bind(ms(day_ms))
-            .fetch_all(&self.pool)
-            .await?)
+        Ok(
+            sqlx::query_as("SELECT mesh, net, bytes FROM usage WHERE day = ?")
+                .bind(ms(day_ms))
+                .fetch_all(&self.pool)
+                .await?,
+        )
     }
 
     /// Delete `conn_log` rows before `before_ms` (the 30-day retention); the number deleted.
@@ -348,7 +395,11 @@ impl Store {
     }
 }
 
-async fn counter_add(conn: &mut sqlx::SqliteConnection, c: &CounterCheck, n: u64) -> anyhow::Result<()> {
+async fn counter_add(
+    conn: &mut sqlx::SqliteConnection,
+    c: &CounterCheck,
+    n: u64,
+) -> anyhow::Result<()> {
     sqlx::query(
         "INSERT INTO counters (scope, key, period, start_ms, count) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(scope, key, period, start_ms) DO UPDATE SET count = count + excluded.count",
@@ -372,7 +423,9 @@ mod tests {
     const DAY: u64 = 86_400_000;
 
     async fn open(dir: &std::path::Path) -> Store {
-        Store::open(&dir.join("edge.sqlite"), DbJournal::Wal).await.unwrap()
+        Store::open(&dir.join("edge.sqlite"), DbJournal::Wal)
+            .await
+            .unwrap()
     }
 
     fn check(key: &str, limit: u64) -> CounterCheck {
@@ -393,11 +446,31 @@ mod tests {
             scope: "meshes:wide".into(),
             ..check("203.0.113.0/24", 2)
         };
-        assert_eq!(s.counters_check(&[check("203.0.113.1", 5), wide.clone()], true).await.unwrap(), Ok(()));
-        assert_eq!(s.counters_check(&[check("203.0.113.2", 5), wide.clone()], true).await.unwrap(), Ok(()));
+        assert_eq!(
+            s.counters_check(&[check("203.0.113.1", 5), wide.clone()], true)
+                .await
+                .unwrap(),
+            Ok(())
+        );
+        assert_eq!(
+            s.counters_check(&[check("203.0.113.2", 5), wide.clone()], true)
+                .await
+                .unwrap(),
+            Ok(())
+        );
         // The /24 is full: refused at index 1, and the /32 of the refused call is not bumped.
-        assert_eq!(s.counters_check(&[check("203.0.113.3", 5), wide.clone()], true).await.unwrap(), Err(1));
-        assert_eq!(s.counter("meshes:net", "203.0.113.3", "day", DAY).await.unwrap(), 0);
+        assert_eq!(
+            s.counters_check(&[check("203.0.113.3", 5), wide.clone()], true)
+                .await
+                .unwrap(),
+            Err(1)
+        );
+        assert_eq!(
+            s.counter("meshes:net", "203.0.113.3", "day", DAY)
+                .await
+                .unwrap(),
+            0
+        );
         let b = BucketSpec {
             name: "claims:net:x".into(),
             cap: 2.0,
@@ -408,22 +481,45 @@ mod tests {
             cap: 1.0,
             refill_ms: 10_000.0,
         };
-        assert_eq!(s.buckets_take(&[b.clone(), g.clone()], 0).await.unwrap(), Ok(()));
+        assert_eq!(
+            s.buckets_take(&[b.clone(), g.clone()], 0).await.unwrap(),
+            Ok(())
+        );
         // The global bucket is empty: nothing taken from the first either.
-        assert_eq!(s.buckets_take(&[b.clone(), g.clone()], 0).await.unwrap(), Err((1, 10_000)));
+        assert_eq!(
+            s.buckets_take(&[b.clone(), g.clone()], 0).await.unwrap(),
+            Err((1, 10_000))
+        );
         assert!((s.bucket_tokens(&b, 0).await.unwrap() - 1.0).abs() < 1e-9);
         s.bucket_refund(&g, 0).await.unwrap();
-        s.usage_add(DAY, "m", "203.0.113.1", false, 700).await.unwrap();
-        s.usage_add(DAY, "m", "203.0.113.1", false, 300).await.unwrap();
+        s.usage_add(DAY, "m", "203.0.113.1", false, 700)
+            .await
+            .unwrap();
+        s.usage_add(DAY, "m", "203.0.113.1", false, 300)
+            .await
+            .unwrap();
         s.close().await;
         // Restart.
         let s = open(dir.path()).await;
-        assert_eq!(s.counter("meshes:wide", "203.0.113.0/24", "day", DAY).await.unwrap(), 2);
+        assert_eq!(
+            s.counter("meshes:wide", "203.0.113.0/24", "day", DAY)
+                .await
+                .unwrap(),
+            2
+        );
         // A new day is a new row.
-        assert_eq!(s.counter("meshes:wide", "203.0.113.0/24", "day", 2 * DAY).await.unwrap(), 0);
+        assert_eq!(
+            s.counter("meshes:wide", "203.0.113.0/24", "day", 2 * DAY)
+                .await
+                .unwrap(),
+            0
+        );
         assert!((s.bucket_tokens(&b, 0).await.unwrap() - 1.0).abs() < 1e-9);
         assert!((s.bucket_tokens(&g, 0).await.unwrap() - 1.0).abs() < 1e-9);
-        assert_eq!(s.usage_day(DAY).await.unwrap(), vec![("m".into(), "203.0.113.1".into(), 1000)]);
+        assert_eq!(
+            s.usage_day(DAY).await.unwrap(),
+            vec![("m".into(), "203.0.113.1".into(), 1000)]
+        );
     }
 
     #[tokio::test]
@@ -441,23 +537,50 @@ mod tests {
                 net: "203.0.113.1",
             };
             // One random name per mesh: the later ones go in as reserved.
-            let r = s.claim(NewName { kind: if name == "old" { "random" } else { "reserved" }, ..n }, 5).await.unwrap();
+            let r = s
+                .claim(
+                    NewName {
+                        kind: if name == "old" { "random" } else { "reserved" },
+                        ..n
+                    },
+                    5,
+                )
+                .await
+                .unwrap();
             assert!(matches!(r, Claimed::Granted), "{name}: {r:?}");
         }
         // Allocated without a CSR for over an hour: all three are stale.
-        assert_eq!(s.stale_allocated("tun.zip", 3_600_001).await.unwrap().len(), 3);
+        assert_eq!(
+            s.stale_allocated("tun.zip", 3_600_001).await.unwrap().len(),
+            3
+        );
         for n in ["old", "live"] {
             s.set_name_state("tun.zip", n, "slotted").await.unwrap();
         }
         assert_eq!(s.slotted_count("tun.zip").await.unwrap(), 2);
         assert!(s.set_first_live("tun.zip", "live", 5).await.unwrap());
-        assert!(!s.set_first_live("tun.zip", "live", 9).await.unwrap(), "stamped once");
+        assert!(
+            !s.set_first_live("tun.zip", "live", 9).await.unwrap(),
+            "stamped once"
+        );
         assert_eq!(s.first_live("tun.zip", "live").await.unwrap(), Some(5));
         // Never published 7 days after allocation: only "old".
-        assert_eq!(s.unpublished_names("tun.zip", 7 * DAY).await.unwrap(), vec!["old".to_string()]);
-        assert_eq!(s.evict("tun.zip", "live", true, 7 * DAY).await.unwrap(), None);
-        assert_eq!(s.evict("tun.zip", "old", true, 7 * DAY).await.unwrap(), Some("m".into()));
-        assert!(s.name("tun.zip", "old").await.unwrap().is_none(), "evicted: no row, no cooldown");
+        assert_eq!(
+            s.unpublished_names("tun.zip", 7 * DAY).await.unwrap(),
+            vec!["old".to_string()]
+        );
+        assert_eq!(
+            s.evict("tun.zip", "live", true, 7 * DAY).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            s.evict("tun.zip", "old", true, 7 * DAY).await.unwrap(),
+            Some("m".into())
+        );
+        assert!(
+            s.name("tun.zip", "old").await.unwrap().is_none(),
+            "evicted: no row, no cooldown"
+        );
         assert_eq!(s.slotted_count("tun.zip").await.unwrap(), 1);
         // conn_log: 30-day retention.
         let row = |ms| crate::store::ConnLogRow {

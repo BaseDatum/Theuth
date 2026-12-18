@@ -22,7 +22,14 @@ static INFO: FormatInfo = FormatInfo {
     family: "diagram",
     extensions: &["drawio", "dio", "xml"],
     used_for: "Flowcharts, architecture, network, P&ID-style and org diagrams from draw.io/diagrams.net (.drawio, .xml mxfile, .drawio.svg/.drawio.png with an embedded model)",
-    ops: &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff, Op::Edit],
+    ops: &[
+        Op::Inspect,
+        Op::Query,
+        Op::Render,
+        Op::Convert,
+        Op::Diff,
+        Op::Edit,
+    ],
     convert_to: &["svg", "png", "json", "csv", "drawio"],
 };
 
@@ -41,11 +48,29 @@ fn select_pages<'a>(d: &'a Diagram, args: &Value) -> Result<Vec<&'a Page>, FmtEr
 }
 
 fn find_page<'a>(d: &'a Diagram, v: &Value) -> Result<&'a Page, FmtError> {
-    let names = || d.pages.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
-    if let Some(i) = v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()).filter(|_| !d.pages.iter().any(|p| Some(p.name.as_str()) == v.as_str()))) {
-        return d.pages.get((i as usize).wrapping_sub(1)).ok_or_else(|| FmtError::Args(format!("page {i} out of range (1..={}); pages: {}", d.pages.len(), names())));
+    let names = || {
+        d.pages
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if let Some(i) = v.as_u64().or_else(|| {
+        v.as_str()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|_| !d.pages.iter().any(|p| Some(p.name.as_str()) == v.as_str()))
+    }) {
+        return d.pages.get((i as usize).wrapping_sub(1)).ok_or_else(|| {
+            FmtError::Args(format!(
+                "page {i} out of range (1..={}); pages: {}",
+                d.pages.len(),
+                names()
+            ))
+        });
     }
-    let s = v.as_str().ok_or_else(|| FmtError::Args("page must be a 1-based index or a page name".into()))?;
+    let s = v
+        .as_str()
+        .ok_or_else(|| FmtError::Args("page must be a 1-based index or a page name".into()))?;
     d.pages
         .iter()
         .find(|p| p.name == s || p.id == s)
@@ -67,17 +92,36 @@ fn resolve<'a>(page: &'a Page, r: &str) -> Result<&'a Cell, FmtError> {
         return Ok(c);
     }
     let lower = model::norm(r);
-    let exact: Vec<&Cell> = page.cells.iter().filter(|c| c.kind == Kind::Vertex && model::norm(&c.label) == lower).collect();
+    let exact: Vec<&Cell> = page
+        .cells
+        .iter()
+        .filter(|c| c.kind == Kind::Vertex && model::norm(&c.label) == lower)
+        .collect();
     if exact.len() == 1 {
         return Ok(exact[0]);
     }
-    let sub: Vec<&Cell> = page.cells.iter().filter(|c| c.kind == Kind::Vertex && model::norm(&c.label).contains(&lower)).collect();
+    let sub: Vec<&Cell> = page
+        .cells
+        .iter()
+        .filter(|c| c.kind == Kind::Vertex && model::norm(&c.label).contains(&lower))
+        .collect();
     match (exact.len(), sub.len()) {
         (0, 1) => Ok(sub[0]),
-        (0, 0) => Err(FmtError::Args(format!("no cell with id or label {r:?} on page {:?}", page.name))),
+        (0, 0) => Err(FmtError::Args(format!(
+            "no cell with id or label {r:?} on page {:?}",
+            page.name
+        ))),
         _ => {
-            let c: Vec<String> = (if exact.is_empty() { sub } else { exact }).iter().take(10).map(|c| format!("{} ({:?})", c.id, c.label)).collect();
-            Err(FmtError::Args(format!("{r:?} is ambiguous on page {:?}; use an id: {}", page.name, c.join(", "))))
+            let c: Vec<String> = (if exact.is_empty() { sub } else { exact })
+                .iter()
+                .take(10)
+                .map(|c| format!("{} ({:?})", c.id, c.label))
+                .collect();
+            Err(FmtError::Args(format!(
+                "{r:?} is ambiguous on page {:?}; use an id: {}",
+                page.name,
+                c.join(", ")
+            )))
         }
     }
 }
@@ -88,18 +132,33 @@ fn adjacency(page: &Page) -> HashMap<String, Vec<(String, String, &'static str)>
     let mut adj: HashMap<String, Vec<(String, String, &'static str)>> = HashMap::new();
     for e in page.edges() {
         if let (Some(s), Some(t)) = (&e.source, &e.target) {
-            adj.entry(s.clone()).or_default().push((t.clone(), e.id.clone(), "out"));
-            adj.entry(t.clone()).or_default().push((s.clone(), e.id.clone(), "in"));
+            adj.entry(s.clone())
+                .or_default()
+                .push((t.clone(), e.id.clone(), "out"));
+            adj.entry(t.clone())
+                .or_default()
+                .push((s.clone(), e.id.clone(), "in"));
         }
     }
     adj
 }
 
 fn label_or_id(page: &Page, id: &str) -> String {
-    page.get(id).map(|c| if c.label.is_empty() { c.id.clone() } else { c.label.clone() }).unwrap_or_else(|| id.to_string())
+    page.get(id)
+        .map(|c| {
+            if c.label.is_empty() {
+                c.id.clone()
+            } else {
+                c.label.clone()
+            }
+        })
+        .unwrap_or_else(|| id.to_string())
 }
 
-const CSV_HEADERS: [&str; 15] = ["page", "id", "kind", "shape", "label", "parent", "source", "target", "x", "y", "width", "height", "link", "data", "style"];
+const CSV_HEADERS: [&str; 15] = [
+    "page", "id", "kind", "shape", "label", "parent", "source", "target", "x", "y", "width",
+    "height", "link", "data", "style",
+];
 
 fn csv_row(page: &Page, c: &Cell) -> Vec<String> {
     let r = c.abs;
@@ -118,12 +177,23 @@ fn csv_row(page: &Page, c: &Cell) -> Vec<String> {
         f(r.map(|r| r.w)),
         f(r.map(|r| r.h)),
         c.link().unwrap_or("").to_string(),
-        if c.data.is_empty() { String::new() } else { serde_json::to_string(&c.data).unwrap_or_default() },
+        if c.data.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(&c.data).unwrap_or_default()
+        },
         c.style_raw.clone(),
     ]
 }
 
-fn render_pages(ctx: &Ctx, stem: &str, pages: &[&Page], args: &Value, want_svg: bool, want_png: bool) -> Result<Vec<Output>, FmtError> {
+fn render_pages(
+    ctx: &Ctx,
+    stem: &str,
+    pages: &[&Page],
+    args: &Value,
+    want_svg: bool,
+    want_png: bool,
+) -> Result<Vec<Output>, FmtError> {
     let mut outs = Vec::new();
     for p in pages {
         ctx.check_deadline()?;
@@ -156,12 +226,20 @@ impl Format for Drawio {
     fn sniff(&self, _path: &Path, head: &[u8]) -> u8 {
         let has = |n: &[u8]| head.windows(n.len()).any(|w| w == n);
         if head.starts_with(b"\x89PNG") {
-            return if has(b"mxfile") || has(b"mxGraphModel") { 95 } else { 0 };
+            return if has(b"mxfile") || has(b"mxGraphModel") {
+                95
+            } else {
+                0
+            };
         }
         if has(b"<mxfile") || has(b"<mxGraphModel") {
             return 95;
         }
-        if has(b"<svg") && (has(b"content=\"&lt;mxfile") || has(b"content=\"&lt;mxGraphModel") || has(b"content=\"<mxfile")) {
+        if has(b"<svg")
+            && (has(b"content=\"&lt;mxfile")
+                || has(b"content=\"&lt;mxGraphModel")
+                || has(b"content=\"<mxfile"))
+        {
             return 95;
         }
         0
@@ -266,14 +344,19 @@ impl Format for Drawio {
                     }
                     Kind::Edge => {
                         ne += 1;
-                        *edge_styles.entry(c.st("edgeStyle").unwrap_or("straight").to_string()).or_default() += 1;
+                        *edge_styles
+                            .entry(c.st("edgeStyle").unwrap_or("straight").to_string())
+                            .or_default() += 1;
                         if c.source.is_none() || c.target.is_none() {
                             dangling += 1;
                         }
                     }
                     _ => {}
                 }
-                if want_labels && !c.label.trim().is_empty() && matches!(c.kind, Kind::Vertex | Kind::Edge) {
+                if want_labels
+                    && !c.label.trim().is_empty()
+                    && matches!(c.kind, Kind::Vertex | Kind::Edge)
+                {
                     if labels.len() < ctx.max_rows {
                         labels.push(json!({"page": p.name, "id": c.id, "kind": c.kind.as_str(), "label": c.label}));
                     } else {
@@ -283,7 +366,11 @@ impl Format for Drawio {
                 if let Some(l) = c.link() {
                     links.push(json!({"page": p.name, "id": c.id, "label": c.label, "link": l}));
                 }
-                for k in c.data.keys().filter(|k| !matches!(k.as_str(), "link" | "placeholders")) {
+                for k in c
+                    .data
+                    .keys()
+                    .filter(|k| !matches!(k.as_str(), "link" | "placeholders"))
+                {
                     *data_keys.entry(k.clone()).or_default() += 1;
                 }
             }
@@ -349,13 +436,27 @@ impl Format for Drawio {
                 }
             }
             if !found {
-                return Err(FmtError::Args(format!("no node {n:?} found (by id, exact label or unique label substring)")));
+                return Err(FmtError::Args(format!(
+                    "no node {n:?} found (by id, exact label or unique label substring)"
+                )));
             }
-            return Ok(common::rows_result(ctx, &stem, json!({"neighbors_of": n}), rows, args));
+            return Ok(common::rows_result(
+                ctx,
+                &stem,
+                json!({"neighbors_of": n}),
+                rows,
+                args,
+            ));
         }
         if let Some(pq) = args.get("path") {
-            let from = pq.get("from").and_then(Value::as_str).ok_or_else(|| FmtError::Args("path.from required".into()))?;
-            let to = pq.get("to").and_then(Value::as_str).ok_or_else(|| FmtError::Args("path.to required".into()))?;
+            let from = pq
+                .get("from")
+                .and_then(Value::as_str)
+                .ok_or_else(|| FmtError::Args("path.from required".into()))?;
+            let to = pq
+                .get("to")
+                .and_then(Value::as_str)
+                .ok_or_else(|| FmtError::Args("path.to required".into()))?;
             let directed = pq.get("directed").and_then(Value::as_bool).unwrap_or(false);
             let mut last_err = None;
             for p in &pages {
@@ -385,7 +486,10 @@ impl Format for Drawio {
                     }
                 }
                 if !seen.contains(&b.id) {
-                    return Ok(OpResult { summary: json!({"page": p.name, "from": a.id, "to": b.id, "connected": false, "directed": directed}), ..Default::default() });
+                    return Ok(OpResult {
+                        summary: json!({"page": p.name, "from": a.id, "to": b.id, "connected": false, "directed": directed}),
+                        ..Default::default()
+                    });
                 }
                 let mut steps = vec![];
                 let mut cur = b.id.clone();
@@ -403,14 +507,23 @@ impl Format for Drawio {
         }
         let kind = args.get("kind").and_then(Value::as_str).unwrap_or("any");
         let label = args.get("label").and_then(Value::as_str).map(model::norm);
-        let re = args.get("label_regex").and_then(Value::as_str).map(regex::Regex::new).transpose().map_err(|e| FmtError::Args(format!("label_regex: {e}")))?;
+        let re = args
+            .get("label_regex")
+            .and_then(Value::as_str)
+            .map(regex::Regex::new)
+            .transpose()
+            .map_err(|e| FmtError::Args(format!("label_regex: {e}")))?;
         let id = args.get("id").and_then(Value::as_str);
         let shape = args.get("shape").and_then(Value::as_str);
         let style = args.get("style").and_then(Value::as_object);
         let data = args.get("data").and_then(Value::as_object);
-        let matches_map = |m: &serde_json::Map<String, Value>, get: &dyn Fn(&str) -> Option<String>| {
+        let matches_map = |m: &serde_json::Map<String, Value>,
+                           get: &dyn Fn(&str) -> Option<String>| {
             m.iter().all(|(k, v)| {
-                let want = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
+                let want = v
+                    .as_str()
+                    .map(String::from)
+                    .unwrap_or_else(|| v.to_string());
                 match get(k) {
                     Some(have) => want == "*" || have == want,
                     None => false,
@@ -428,10 +541,21 @@ impl Format for Drawio {
                 };
                 if !ok_kind
                     || id.is_some_and(|i| i != c.id)
-                    || label.as_ref().is_some_and(|l| !model::norm(&c.label).contains(l))
+                    || label
+                        .as_ref()
+                        .is_some_and(|l| !model::norm(&c.label).contains(l))
                     || re.as_ref().is_some_and(|r| !r.is_match(&c.label))
                     || shape.is_some_and(|s| !c.shape().starts_with(s))
-                    || style.is_some_and(|m| !matches_map(m, &|k| c.style.get(k).cloned().or_else(|| c.style_names.iter().any(|n| n == k).then(|| "1".to_string()))))
+                    || style.is_some_and(|m| {
+                        !matches_map(m, &|k| {
+                            c.style.get(k).cloned().or_else(|| {
+                                c.style_names
+                                    .iter()
+                                    .any(|n| n == k)
+                                    .then(|| "1".to_string())
+                            })
+                        })
+                    })
                     || data.is_some_and(|m| !matches_map(m, &|k| c.data.get(k).cloned()))
                 {
                     continue;
@@ -442,12 +566,20 @@ impl Format for Drawio {
         let csv_rows: Vec<Vec<String>> = pages
             .iter()
             .flat_map(|p| p.cells.iter().map(move |c| (p, c)))
-            .filter(|(p, c)| rows.iter().any(|r| r["id"] == c.id.as_str() && r["page"] == p.name.as_str()))
+            .filter(|(p, c)| {
+                rows.iter()
+                    .any(|r| r["id"] == c.id.as_str() && r["page"] == p.name.as_str())
+            })
             .map(|(p, c)| csv_row(p, c))
             .collect();
         let mut res = common::rows_result(ctx, &stem, json!({"filters": args}), rows, &json!({}));
         if csv_rows.len() > 50 || args.get("csv").and_then(Value::as_bool) == Some(true) {
-            res.outputs.push(write_rows_csv(ctx, &format!("{stem}-query"), &CSV_HEADERS, &csv_rows)?);
+            res.outputs.push(write_rows_csv(
+                ctx,
+                &format!("{stem}-query"),
+                &CSV_HEADERS,
+                &csv_rows,
+            )?);
         }
         Ok(res)
     }
@@ -464,7 +596,13 @@ impl Format for Drawio {
         })
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let (f, d) = load(path)?;
         let pages = select_pages(&d, args)?;
         let stem = common::stem(path);
@@ -484,11 +622,22 @@ impl Format for Drawio {
                     })).collect::<Vec<_>>()
                 });
                 let out = ctx.out_path(&stem, "json");
-                std::fs::write(&out, serde_json::to_vec_pretty(&v).map_err(|e| FmtError::Other(e.to_string()))?)?;
+                std::fs::write(
+                    &out,
+                    serde_json::to_vec_pretty(&v).map_err(|e| FmtError::Other(e.to_string()))?,
+                )?;
                 vec![Output::file(out)]
             }
             "csv" => {
-                let rows: Vec<Vec<String>> = pages.iter().flat_map(|p| p.cells.iter().filter(|c| matches!(c.kind, Kind::Vertex | Kind::Edge)).map(move |c| csv_row(p, c))).collect();
+                let rows: Vec<Vec<String>> = pages
+                    .iter()
+                    .flat_map(|p| {
+                        p.cells
+                            .iter()
+                            .filter(|c| matches!(c.kind, Kind::Vertex | Kind::Edge))
+                            .map(move |c| csv_row(p, c))
+                    })
+                    .collect();
                 vec![write_rows_csv(ctx, &stem, &CSV_HEADERS, &rows)?]
             }
             "drawio" | "xml" => {
@@ -496,9 +645,17 @@ impl Format for Drawio {
                 std::fs::write(&out, decode::to_drawio_xml(&f.mxfile))?;
                 vec![Output::file(out)]
             }
-            other => return Err(FmtError::Unsupported(format!("drawio -> {other}; targets: svg, png, json, csv, drawio"))),
+            other => {
+                return Err(FmtError::Unsupported(format!(
+                    "drawio -> {other}; targets: svg, png, json, csv, drawio"
+                )));
+            }
         };
-        Ok(OpResult { summary: json!({"to": to, "pages": pages.len(), "files": outputs.len()}), outputs, truncated: false })
+        Ok(OpResult {
+            summary: json!({"to": to, "pages": pages.len(), "files": outputs.len()}),
+            outputs,
+            truncated: false,
+        })
     }
 
     fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -516,13 +673,27 @@ impl Format for Drawio {
             {
                 continue;
             }
-            let pb = db.pages.iter().find(|p| p.name == pa.name && !matched_b.contains(&p.index)).or_else(|| db.pages.get(pa.index).filter(|p| !matched_b.contains(&p.index)));
+            let pb = db
+                .pages
+                .iter()
+                .find(|p| p.name == pa.name && !matched_b.contains(&p.index))
+                .or_else(|| {
+                    db.pages
+                        .get(pa.index)
+                        .filter(|p| !matched_b.contains(&p.index))
+                });
             let Some(pb) = pb else {
                 page_diffs.push(json!({"page": pa.name, "status": "removed"}));
                 continue;
             };
             matched_b.insert(pb.index);
-            let cells = |p: &Page| -> BTreeMap<String, Cell> { p.cells.iter().filter(|c| matches!(c.kind, Kind::Vertex | Kind::Edge | Kind::Layer)).map(|c| (c.id.clone(), c.clone())).collect() };
+            let cells = |p: &Page| -> BTreeMap<String, Cell> {
+                p.cells
+                    .iter()
+                    .filter(|c| matches!(c.kind, Kind::Vertex | Kind::Edge | Kind::Layer))
+                    .map(|c| (c.id.clone(), c.clone()))
+                    .collect()
+            };
             let (ca, cb) = (cells(pa), cells(pb));
             let mut added = vec![];
             let mut removed = vec![];
@@ -581,17 +752,38 @@ impl Format for Drawio {
                 (Some(x), Some(y)) => Some(x.union(&y)),
                 (x, y) => x.or(y),
             };
-            let sa = svg::page_svg(pa, &svg::Options { highlight: hb, caption: Some(format!("before: {}", pa.name)), extent });
-            let sb = svg::page_svg(pb, &svg::Options { highlight: ha, caption: Some(format!("after: {}", pb.name)), extent });
+            let sa = svg::page_svg(
+                pa,
+                &svg::Options {
+                    highlight: hb,
+                    caption: Some(format!("before: {}", pa.name)),
+                    extent,
+                },
+            );
+            let sb = svg::page_svg(
+                pb,
+                &svg::Options {
+                    highlight: ha,
+                    caption: Some(format!("after: {}", pb.name)),
+                    extent,
+                },
+            );
             let width = png_width(&sa, args).max(png_width(&sb, args));
             let w = &json!({"width": width});
-            for (svg, role, stem) in [(sa, "before", common::stem(a)), (sb, "after", common::stem(b))] {
+            for (svg, role, stem) in [
+                (sa, "before", common::stem(a)),
+                (sb, "after", common::stem(b)),
+            ] {
                 let out = ctx.out_path(&format!("{stem}-{role}"), "png");
                 formats::render::svg_to_png(&svg, &out, png_width(&svg, w))?;
                 outputs.push(Output::file(out).with_role(role));
             }
         }
-        let truncated = page_diffs.iter().any(|p| ["added", "removed", "changed"].iter().any(|k| p[k].as_array().is_some_and(|a| a.len() >= ctx.max_rows)));
+        let truncated = page_diffs.iter().any(|p| {
+            ["added", "removed", "changed"]
+                .iter()
+                .any(|k| p[k].as_array().is_some_and(|a| a.len() >= ctx.max_rows))
+        });
         Ok(OpResult {
             summary: json!({
                 "identical": na + nr + nc == 0 && pages_added.is_empty() && page_diffs.iter().all(|p| p["status"] == "unchanged"),
@@ -619,11 +811,17 @@ fn cell_changes(pa: &Page, a: &Cell, pb: &Page, b: &Cell) -> Vec<Value> {
     };
     cmp("label", json!(a.label), json!(b.label));
     if a.style != b.style {
-        let keys: std::collections::BTreeSet<&String> = a.style.keys().chain(b.style.keys()).collect();
+        let keys: std::collections::BTreeSet<&String> =
+            a.style.keys().chain(b.style.keys()).collect();
         let diffs: BTreeMap<&String, Value> = keys
             .into_iter()
             .filter(|k| a.style.get(*k) != b.style.get(*k))
-            .map(|k| (k, json!({"before": a.style.get(k), "after": b.style.get(k)})))
+            .map(|k| {
+                (
+                    k,
+                    json!({"before": a.style.get(k), "after": b.style.get(k)}),
+                )
+            })
             .collect();
         cmp("style", json!(a.style_raw), json!(b.style_raw));
         if let Some(last) = out.last_mut() {
@@ -632,7 +830,10 @@ fn cell_changes(pa: &Page, a: &Cell, pb: &Page, b: &Cell) -> Vec<Value> {
     } else if a.style_names != b.style_names {
         out.push(json!({"field": "style", "before": a.style_raw, "after": b.style_raw}));
     }
-    let r = |c: &Cell| c.abs.map(|r| json!([round(r.x), round(r.y), round(r.w), round(r.h)]));
+    let r = |c: &Cell| {
+        c.abs
+            .map(|r| json!([round(r.x), round(r.y), round(r.w), round(r.h)]))
+    };
     let mut cmp2 = |field: &str, x: Value, y: Value| {
         if x != y {
             out.push(json!({"field": field, "before": x, "after": y}));
@@ -641,9 +842,28 @@ fn cell_changes(pa: &Page, a: &Cell, pb: &Page, b: &Cell) -> Vec<Value> {
     cmp2("bounds", json!(r(a)), json!(r(b)));
     cmp2("parent", json!(a.parent), json!(b.parent));
     if a.kind == Kind::Edge {
-        cmp2("source", json!(a.source.as_ref().map(|s| label_or_id(pa, s))), json!(b.source.as_ref().map(|s| label_or_id(pb, s))));
-        cmp2("target", json!(a.target.as_ref().map(|s| label_or_id(pa, s))), json!(b.target.as_ref().map(|s| label_or_id(pb, s))));
-        let pts = |c: &Cell| json!(c.geom.as_ref().map(|g| g.points.iter().map(|p| [round(p.0), round(p.1)]).collect::<Vec<_>>()).unwrap_or_default());
+        cmp2(
+            "source",
+            json!(a.source.as_ref().map(|s| label_or_id(pa, s))),
+            json!(b.source.as_ref().map(|s| label_or_id(pb, s))),
+        );
+        cmp2(
+            "target",
+            json!(a.target.as_ref().map(|s| label_or_id(pa, s))),
+            json!(b.target.as_ref().map(|s| label_or_id(pb, s))),
+        );
+        let pts = |c: &Cell| {
+            json!(
+                c.geom
+                    .as_ref()
+                    .map(|g| g
+                        .points
+                        .iter()
+                        .map(|p| [round(p.0), round(p.1)])
+                        .collect::<Vec<_>>())
+                    .unwrap_or_default()
+            )
+        };
         cmp2("waypoints", pts(a), pts(b));
     }
     cmp2("data", json!(a.data), json!(b.data));

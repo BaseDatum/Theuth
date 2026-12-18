@@ -139,13 +139,16 @@ impl Validator for Dns01 {
             let budget = self.propagation + Duration::from_secs(15);
             let seen = tokio::time::timeout(
                 budget,
-                self.probe.wait(&self.dns_zone, &fqdn, value, self.propagation),
+                self.probe
+                    .wait(&self.dns_zone, &fqdn, value, self.propagation),
             )
             .await;
             match seen {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => tracing::warn!(%fqdn, "challenge TXT: {e:#}"),
-                Err(_) => tracing::warn!(%fqdn, "challenge TXT: authoritative poll over {budget:?}"),
+                Err(_) => {
+                    tracing::warn!(%fqdn, "challenge TXT: authoritative poll over {budget:?}")
+                }
             }
             Ok(())
         }
@@ -197,7 +200,13 @@ fn spki_of(row: &CertRow) -> Option<SpkiHash> {
         .map(SpkiHash)
 }
 
-async fn new_job(edge: &Edge, row: &CertRow, mesh: &str, kind: &str, now: u64) -> anyhow::Result<JobRow> {
+async fn new_job(
+    edge: &Edge,
+    row: &CertRow,
+    mesh: &str,
+    kind: &str,
+    now: u64,
+) -> anyhow::Result<JobRow> {
     let invited = edge.store.mesh(mesh).await?.is_some_and(|m| m.invited != 0);
     let first = edge
         .store
@@ -271,12 +280,20 @@ pub async fn submit(
     let now = now_ms();
     // A job still open from the name's previous holder (released mid-order) is not this mesh's: its result is
     // refused by `store_chain` and revoked.
-    let open = edge.store.open_job(domain, name).await?.filter(|j| j.mesh == mesh_s);
+    let open = edge
+        .store
+        .open_job(domain, name)
+        .await?
+        .filter(|j| j.mesh == mesh_s);
     let slotted = matches!(row.state.as_str(), "slotted" | "valid");
     // §6.5, §9.4: a CSR that will queue for a slot passes `queue_max`, the mesh's and (open meshes) the
     // network's weekly certificates and the network's queued names first.
     if !slotted && open.is_none() && row.chain_pem.is_none() {
-        let invited = edge.store.mesh(&mesh_s).await?.is_some_and(|m| m.invited != 0);
+        let invited = edge
+            .store
+            .mesh(&mesh_s)
+            .await?
+            .is_some_and(|m| m.invited != 0);
         if let Err(b) = crate::limits::cert_request(edge, &mesh_s, invited, &row.net, now).await? {
             return Ok(Err(b));
         }
@@ -303,16 +320,24 @@ pub async fn submit(
             return Ok(Err(ErrorBody::csr_mismatch(held)));
         }
         Some(_) => {
-            edge.store.set_csr(domain, name, der, &info.spki.0, None).await?;
+            edge.store
+                .set_csr(domain, name, der, &info.spki.0, None)
+                .await?;
             // Sticky until the new chain is out: a later plain rotation still replaces the same compromised leaf.
             if q.compromised {
-                edge.store.set_rotate_compromised(domain, name, true).await?;
+                edge.store
+                    .set_rotate_compromised(domain, name, true)
+                    .await?;
             }
             match open {
                 // A queued job reads the CSR when it runs.
                 Some(j) => pending(edge, &j, slotted).await?,
                 None => {
-                    let kind = if row.chain_pem.is_some() { "rotate" } else { "new" };
+                    let kind = if row.chain_pem.is_some() {
+                        "rotate"
+                    } else {
+                        "new"
+                    };
                     let j = new_job(edge, &row, &mesh_s, kind, now).await?;
                     pending(edge, &j, slotted).await?
                 }
@@ -320,16 +345,27 @@ pub async fn submit(
         }
         None => {
             let state = (!slotted).then_some("queued");
-            if !edge.store.set_first_csr(domain, name, der, &info.spki.0, state).await? {
+            if !edge
+                .store
+                .set_first_csr(domain, name, der, &info.spki.0, state)
+                .await?
+            {
                 // Another engine's first CSR landed since the row was read (P0-6 sync-gap race).
                 let now_row = edge.store.cert_row(domain, name).await?;
                 let same = now_row.as_ref().and_then(|r| r.csr.as_deref()) == Some(der);
                 if !same {
-                    let held = now_row.as_ref().and_then(spki_of).unwrap_or(SpkiHash([0; 32]));
+                    let held = now_row
+                        .as_ref()
+                        .and_then(spki_of)
+                        .unwrap_or(SpkiHash([0; 32]));
                     return Ok(Err(ErrorBody::csr_mismatch(held)));
                 }
             }
-            let open = edge.store.open_job(domain, name).await?.filter(|j| j.mesh == mesh_s);
+            let open = edge
+                .store
+                .open_job(domain, name)
+                .await?
+                .filter(|j| j.mesh == mesh_s);
             let j = match open {
                 Some(j) => j,
                 None => new_job(edge, &row, &mesh_s, "new", now).await?,
@@ -342,7 +378,11 @@ pub async fn submit(
 }
 
 /// `GET /v1/names/{name}/cert`: `Ok(Err(body))` is a refusal.
-pub async fn chain(edge: &Edge, mesh: &PublicKey, name: &str) -> anyhow::Result<Result<CertChain, ErrorBody>> {
+pub async fn chain(
+    edge: &Edge,
+    mesh: &PublicKey,
+    name: &str,
+) -> anyhow::Result<Result<CertChain, ErrorBody>> {
     let mesh = mesh.to_string();
     let Some(row) = edge.store.cert_row(&edge.cfg.domain, name).await? else {
         return Ok(Err(ErrorBody::new(ErrorCode::NotFound)));
@@ -365,7 +405,10 @@ async fn ensure_records(edge: &Edge, certs: &Certs, name: &str, mesh: &str) -> a
     let _held = certs.lock_name(name).await;
     let target = edge.cfg.dns_target();
     for host in dns::name_hosts(name, &edge.cfg.domain, edge.cfg.dns_zone())? {
-        anyhow::ensure!(still_held(edge, name, mesh).await?, "{name} is no longer held by {mesh}");
+        anyhow::ensure!(
+            still_held(edge, name, mesh).await?,
+            "{name} is no longer held by {mesh}"
+        );
         edge.store
             .dns_add(&host, Rtype::Cname.as_str(), &target, name, now_ms())
             .await?;
@@ -408,7 +451,9 @@ async fn remove_records(edge: &Edge, certs: &Certs, name: &str) -> anyhow::Resul
 /// by the runner), try that revocation now, delete its records. Errors are logged; what is left in DNS is
 /// removed by the next start's reconciliation, a failed revocation by the runner.
 pub async fn retire(edge: &Edge, name: &str, reason: Reason) {
-    let Some(certs) = edge.certs.get() else { return };
+    let Some(certs) = edge.certs.get() else {
+        return;
+    };
     let domain = edge.cfg.domain.as_str();
     if let Err(e) = retire_inner(edge, certs, domain, name, reason).await {
         tracing::warn!(name, "retire: {e:#}");
@@ -424,7 +469,9 @@ async fn retire_inner(
 ) -> anyhow::Result<()> {
     let now = now_ms();
     // A release moved the chain already; a ban moves it here.
-    edge.store.retire_chain(domain, name, reason.as_str(), now).await?;
+    edge.store
+        .retire_chain(domain, name, reason.as_str(), now)
+        .await?;
     revoke_due(edge, certs, now).await?;
     let _held = certs.lock_name(name).await;
     match edge.store.cert_row(domain, name).await? {
@@ -445,17 +492,26 @@ pub async fn revoke_due(edge: &Edge, certs: &Certs, now: u64) -> anyhow::Result<
     for r in edge.store.due_revocations(now).await? {
         let reason = Reason::parse(&r.reason).unwrap_or(Reason::CessationOfOperation);
         match dns::contain(certs.ca.revoke(&r.chain_pem, reason)).await {
-            Ok(()) => edge.store.revocation_attempt(r.id, "done", now, None).await?,
+            Ok(()) => {
+                edge.store
+                    .revocation_attempt(r.id, "done", now, None)
+                    .await?
+            }
             Err(e) => {
                 let msg = format!("{e:#}");
                 let attempts = r.attempts + 1;
                 if attempts >= i64::from(edge.cfg.acme.max_attempts) {
                     tracing::error!(name = %r.name, "revocation failed for good: {msg}");
-                    edge.store.revocation_attempt(r.id, "failed", now, Some(&msg)).await?;
+                    edge.store
+                        .revocation_attempt(r.id, "failed", now, Some(&msg))
+                        .await?;
                 } else {
                     tracing::warn!(name = %r.name, attempt = attempts, "revocation: {msg}");
-                    let next = now.saturating_add(u64::try_from(backoff(attempts).as_millis()).unwrap_or(0));
-                    edge.store.revocation_attempt(r.id, "queued", next, Some(&msg)).await?;
+                    let next = now
+                        .saturating_add(u64::try_from(backoff(attempts).as_millis()).unwrap_or(0));
+                    edge.store
+                        .revocation_attempt(r.id, "queued", next, Some(&msg))
+                        .await?;
                 }
             }
         }
@@ -477,12 +533,16 @@ pub async fn reconcile(edge: &Edge) -> anyhow::Result<()> {
 /// re-ensures them idempotently. Runs at start and hourly from the runner, between ticks, so no order of
 /// this runner has a challenge TXT out while it runs (FIX4-EDGE #14).
 pub async fn reconcile_dns(edge: &Edge) -> anyhow::Result<()> {
-    let Some(certs) = edge.certs.get() else { return Ok(()) };
+    let Some(certs) = edge.certs.get() else {
+        return Ok(());
+    };
     let mut rows = edge.store.dns_all().await?;
     // `<n>` before `*.<n>`, as `remove_records` (see `dns::name_hosts`).
     rows.sort_by_key(|(host, ..)| host.starts_with("*."));
     for (host, rtype, _value, name) in rows {
-        let Some(rt) = Rtype::parse(&rtype) else { continue };
+        let Some(rt) = Rtype::parse(&rtype) else {
+            continue;
+        };
         let _held = match name.as_deref() {
             Some(n) => Some(certs.lock_name(n).await),
             None => None,
@@ -527,7 +587,9 @@ fn backoff(attempt: i64) -> Duration {
 /// Run due jobs and, every `acme.renew_check`, the renewal scan, as of `now`. The ms until the next due job, if
 /// any is waiting.
 pub async fn tick(edge: &Arc<Edge>, now: u64) -> anyhow::Result<()> {
-    let Some(certs) = edge.certs.get() else { return Ok(()) };
+    let Some(certs) = edge.certs.get() else {
+        return Ok(());
+    };
     let scan_every = u64::try_from(edge.cfg.acme.renew_check.as_millis()).unwrap_or(u64::MAX);
     let due_scan = {
         let mut last = certs.last_scan_ms.lock().expect("scan lock");
@@ -546,7 +608,9 @@ pub async fn tick(edge: &Arc<Edge>, now: u64) -> anyhow::Result<()> {
             Ok(()) => {}
             Err(e) => {
                 let msg = format!("{e:#}");
-                edge.ops.cert_failures.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                edge.ops
+                    .cert_failures
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let limits = &edge.live().limits;
                 if job.attempts >= i64::from(edge.cfg.acme.max_attempts) {
                     tracing::error!(name = %job.name, "certificate job failed for good: {msg}");
@@ -555,11 +619,16 @@ pub async fn tick(edge: &Arc<Edge>, now: u64) -> anyhow::Result<()> {
                     let mut wait = u64::try_from(backoff(job.attempts).as_millis()).unwrap_or(0);
                     // A name that failed `name_fail_max` times in a row pauses for `name_fail_cooldown` (§9.4).
                     if edge.ops.name_failed(&job.name, limits.name_fail_max) {
-                        wait = wait.max(u64::try_from(limits.name_fail_cooldown.as_millis()).unwrap_or(u64::MAX));
+                        wait = wait.max(
+                            u64::try_from(limits.name_fail_cooldown.as_millis())
+                                .unwrap_or(u64::MAX),
+                        );
                         tracing::warn!(name = %job.name, "certificate job: failure cool-down");
                     }
                     tracing::warn!(name = %job.name, attempt = job.attempts, "certificate job: {msg}");
-                    edge.store.requeue_job(&job.id, now.saturating_add(wait), Some(&msg), false).await?;
+                    edge.store
+                        .requeue_job(&job.id, now.saturating_add(wait), Some(&msg), false)
+                        .await?;
                 }
             }
         }
@@ -571,17 +640,24 @@ pub async fn tick(edge: &Arc<Edge>, now: u64) -> anyhow::Result<()> {
 async fn process(edge: &Arc<Edge>, certs: &Certs, job: &JobRow, now: u64) -> anyhow::Result<()> {
     let domain = edge.cfg.domain.as_str();
     let row = edge.store.cert_row(domain, &job.name).await?;
-    let Some(row) = row.filter(|r| r.held() && r.owner.as_deref() == Some(job.mesh.as_str())) else {
-        edge.store.finish_job(&job.id, "dropped", Some("name not held")).await?;
+    let Some(row) = row.filter(|r| r.held() && r.owner.as_deref() == Some(job.mesh.as_str()))
+    else {
+        edge.store
+            .finish_job(&job.id, "dropped", Some("name not held"))
+            .await?;
         return Ok(());
     };
     let Some(csr) = row.csr.clone() else {
-        edge.store.finish_job(&job.id, "dropped", Some("no CSR")).await?;
+        edge.store
+            .finish_job(&job.id, "dropped", Some("no CSR"))
+            .await?;
         return Ok(());
     };
     // The CSR rule again before any order (§6.2): the edge never orders for a name the CSR does not match.
     if let Err(e) = share_proto::check_csr(&csr, &job.name, domain) {
-        edge.store.finish_job(&job.id, "failed", Some(&format!("CSR: {e:?}"))).await?;
+        edge.store
+            .finish_job(&job.id, "failed", Some(&format!("CSR: {e:?}")))
+            .await?;
         return Ok(());
     }
     // Only a first certificate of a name not yet slotted draws on the slot queue; renewals and rotations
@@ -589,8 +665,12 @@ async fn process(edge: &Arc<Edge>, certs: &Certs, job: &JobRow, now: u64) -> any
     if job.kind == "new" && matches!(row.state.as_str(), "allocated" | "queued") {
         match crate::queue::try_slot(edge, certs.ca.id(), job, now).await? {
             crate::queue::Slot::Wait { pos, retry_ms } => {
-                edge.store.requeue_job(&job.id, now.saturating_add(retry_ms), None, true).await?;
-                edge.store.set_name_state(domain, &job.name, "queued").await?;
+                edge.store
+                    .requeue_job(&job.id, now.saturating_add(retry_ms), None, true)
+                    .await?;
+                edge.store
+                    .set_name_state(domain, &job.name, "queued")
+                    .await?;
                 if let Ok(mesh) = job.mesh.parse::<PublicKey>() {
                     for t in edge.mesh_tunnels(&mesh) {
                         t.send(Event::Queue(QueueEvent {
@@ -600,12 +680,19 @@ async fn process(edge: &Arc<Edge>, certs: &Certs, job: &JobRow, now: u64) -> any
                         }));
                     }
                 }
-                certs.positions.lock().expect("positions").insert(job.id.clone(), pos.position);
+                certs
+                    .positions
+                    .lock()
+                    .expect("positions")
+                    .insert(job.id.clone(), pos.position);
                 return Ok(());
             }
             crate::queue::Slot::Slotted => {
-                edge.store.set_name_state(domain, &job.name, "slotted").await?;
-                crate::limits::count_slot(edge, &job.mesh, job.class == "invited", &job.net, now).await?;
+                edge.store
+                    .set_name_state(domain, &job.name, "slotted")
+                    .await?;
+                crate::limits::count_slot(edge, &job.mesh, job.class == "invited", &job.net, now)
+                    .await?;
             }
         }
     }
@@ -618,7 +705,9 @@ async fn process(edge: &Arc<Edge>, certs: &Certs, job: &JobRow, now: u64) -> any
         refill_ms: (3.0 * 3_600_000.0) / f64::from(per_3h),
     };
     if let Err((_, wait_ms)) = edge.store.buckets_take(&[orders], now).await? {
-        edge.store.requeue_job(&job.id, now.saturating_add(wait_ms.max(1000)), None, true).await?;
+        edge.store
+            .requeue_job(&job.id, now.saturating_add(wait_ms.max(1000)), None, true)
+            .await?;
         return Ok(());
     }
     if row.records == 0 {
@@ -626,7 +715,12 @@ async fn process(edge: &Arc<Edge>, certs: &Certs, job: &JobRow, now: u64) -> any
     }
     let sans = share_proto::expected_sans(&job.name, domain);
     let old = row.chain_pem.clone().filter(|_| job.kind != "new");
-    let issued = dns::contain(certs.ca.issue(&sans, &csr, old.as_deref(), &certs.validator)).await;
+    let issued = dns::contain(
+        certs
+            .ca
+            .issue(&sans, &csr, old.as_deref(), &certs.validator),
+    )
+    .await;
     let pem = match issued {
         Ok(p) => p,
         Err(e) => {
@@ -644,7 +738,13 @@ async fn process(edge: &Arc<Edge>, certs: &Certs, job: &JobRow, now: u64) -> any
         .spki;
     if leaf.spki != want {
         edge.store
-            .queue_revocation(domain, &job.name, &pem, Reason::CessationOfOperation.as_str(), now)
+            .queue_revocation(
+                domain,
+                &job.name,
+                &pem,
+                Reason::CessationOfOperation.as_str(),
+                now,
+            )
             .await?;
         bail!("issued certificate's key differs from the CSR's");
     }
@@ -655,15 +755,34 @@ async fn process(edge: &Arc<Edge>, certs: &Certs, job: &JobRow, now: u64) -> any
         .map(|w| (w.start_ms, w.end_ms));
     let stored = edge
         .store
-        .store_chain(domain, &job.name, &job.mesh, &want.0, certs.ca.id(), &pem, leaf.not_after_ms, ari)
+        .store_chain(
+            domain,
+            &job.name,
+            &job.mesh,
+            &want.0,
+            certs.ca.id(),
+            &pem,
+            leaf.not_after_ms,
+            ari,
+        )
         .await?;
     if !stored {
         // Released, re-claimed or re-keyed while ordering (FIX-EDGE M6): the leaf belongs to nobody.
         edge.store
-            .queue_revocation(domain, &job.name, &pem, Reason::CessationOfOperation.as_str(), now)
+            .queue_revocation(
+                domain,
+                &job.name,
+                &pem,
+                Reason::CessationOfOperation.as_str(),
+                now,
+            )
             .await?;
         edge.store
-            .finish_job(&job.id, "dropped", Some("name or CSR changed during the order"))
+            .finish_job(
+                &job.id,
+                "dropped",
+                Some("name or CSR changed during the order"),
+            )
             .await?;
         return Ok(());
     }
@@ -690,7 +809,9 @@ async fn process(edge: &Arc<Edge>, certs: &Certs, job: &JobRow, now: u64) -> any
         edge.store
             .queue_revocation(domain, &job.name, &old, reason.as_str(), now)
             .await?;
-        edge.store.set_rotate_compromised(domain, &job.name, false).await?;
+        edge.store
+            .set_rotate_compromised(domain, &job.name, false)
+            .await?;
     }
     Ok(())
 }
@@ -722,7 +843,9 @@ async fn renewal_scan(edge: &Edge, certs: &Certs, now: u64) -> anyhow::Result<()
             .map(|(s, e)| (ms_u64(Some(s)), ms_u64(Some(e))));
         if let Some(w) = certs.ca.renewal_window(&chain).await {
             ari = Some((w.start_ms, w.end_ms));
-            edge.store.set_ari(domain, &row.name, (w.start_ms, w.end_ms)).await?;
+            edge.store
+                .set_ari(domain, &row.name, (w.start_ms, w.end_ms))
+                .await?;
         }
         let leaf = match leaf_info(&chain) {
             Ok(l) => l,
@@ -731,7 +854,8 @@ async fn renewal_scan(edge: &Edge, certs: &Certs, now: u64) -> anyhow::Result<()
                 continue;
             }
         };
-        let two_thirds = leaf.not_before_ms + (leaf.not_after_ms.saturating_sub(leaf.not_before_ms)) * 2 / 3;
+        let two_thirds =
+            leaf.not_before_ms + (leaf.not_after_ms.saturating_sub(leaf.not_before_ms)) * 2 / 3;
         let due = ari.map_or(now >= two_thirds, |(start, _)| now >= start);
         if due {
             new_job(edge, &row, &owner, "renew", now).await?;
@@ -749,7 +873,9 @@ pub async fn run(edge: Arc<Edge>) {
     if let Err(e) = reconcile(&edge).await {
         tracing::warn!("DNS reconciliation: {e:#}");
     }
-    let Some(certs) = edge.certs.get() else { return };
+    let Some(certs) = edge.certs.get() else {
+        return;
+    };
     let mut next_dns = tokio::time::Instant::now() + DNS_RECONCILE_EVERY;
     loop {
         if let Err(e) = tick(&edge, now_ms()).await {

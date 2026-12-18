@@ -5,7 +5,6 @@
 
 use super::*;
 
-
 impl Message<SendInput> for Agents {
     type Reply = Result<SessionId, String>;
 

@@ -74,15 +74,33 @@ fn shape_of(dims: &[usize]) -> Vec<u64> {
 }
 
 fn dim_names(n: usize) -> Vec<String> {
-    (0..n).map(|i| match i {
-        0 => "row".to_string(),
-        1 => "col".to_string(),
-        k => format!("dim{}", k + 1),
-    }).collect()
+    (0..n)
+        .map(|i| match i {
+            0 => "row".to_string(),
+            1 => "col".to_string(),
+            k => format!("dim{}", k + 1),
+        })
+        .collect()
 }
 
-fn leaf(path: String, dtype: String, dims: &[usize], readable: Readable, attrs: Map<String, Value>, note: Option<String>) -> Node {
-    Node { path, group: false, dtype, shape: shape_of(dims), dims: dim_names(dims.len()), attrs, readable, note }
+fn leaf(
+    path: String,
+    dtype: String,
+    dims: &[usize],
+    readable: Readable,
+    attrs: Map<String, Value>,
+    note: Option<String>,
+) -> Node {
+    Node {
+        path,
+        group: false,
+        dtype,
+        shape: shape_of(dims),
+        dims: dim_names(dims.len()),
+        attrs,
+        readable,
+        note,
+    }
 }
 
 fn walk(path: String, v: &MValue, nodes: &mut Vec<Node>, data: &mut Vec<Payload>) {
@@ -93,26 +111,64 @@ fn walk(path: String, v: &MValue, nodes: &mut Vec<Node>, data: &mut Vec<Payload>
             if n.is_logical() {
                 attrs.insert("logical".into(), true.into());
             }
-            let note = n.is_complex().then(|| "complex: values are the real part".to_string());
+            let note = n
+                .is_complex()
+                .then(|| "complex: values are the real part".to_string());
             if n.is_complex() {
                 attrs.insert("complex".into(), true.into());
             }
-            nodes.push(leaf(path, if n.is_logical() { "logical".into() } else { n.class().to_string() }, n.dims(), Readable::Num, attrs, note));
+            nodes.push(leaf(
+                path,
+                if n.is_logical() {
+                    "logical".into()
+                } else {
+                    n.class().to_string()
+                },
+                n.dims(),
+                Readable::Num,
+                attrs,
+                note,
+            ));
             data.push(Payload::Num(cm_to_rm(&data_f64(n.real()), n.dims())));
         }
         MValue::Char(c) => {
             let rows = c.rows().unwrap_or_default();
             let dims = [rows.len()];
-            nodes.push(leaf(path, "char".into(), &dims, Readable::Str, Map::new(), None));
+            nodes.push(leaf(
+                path,
+                "char".into(),
+                &dims,
+                Readable::Str,
+                Map::new(),
+                None,
+            ));
             data.push(Payload::Str(rows));
         }
         MValue::String(s) => {
-            let strs: Vec<String> = s.strings().iter().map(|x| x.clone().unwrap_or_default()).collect();
-            nodes.push(leaf(path, "string".into(), s.dims(), Readable::Str, Map::new(), None));
+            let strs: Vec<String> = s
+                .strings()
+                .iter()
+                .map(|x| x.clone().unwrap_or_default())
+                .collect();
+            nodes.push(leaf(
+                path,
+                "string".into(),
+                s.dims(),
+                Readable::Str,
+                Map::new(),
+                None,
+            ));
             data.push(Payload::Str(cm_to_rm(&strs, s.dims())));
         }
         MValue::DateTime(t) => {
-            nodes.push(leaf(path, "datetime (ms since 1970-01-01)".into(), t.dims(), Readable::Num, Map::new(), None));
+            nodes.push(leaf(
+                path,
+                "datetime (ms since 1970-01-01)".into(),
+                t.dims(),
+                Readable::Num,
+                Map::new(),
+                None,
+            ));
             data.push(Payload::Num(cm_to_rm(t.millis(), t.dims())));
         }
         MValue::Sparse(s) => {
@@ -120,9 +176,25 @@ fn walk(path: String, v: &MValue, nodes: &mut Vec<Node>, data: &mut Vec<Payload>
             attrs.insert("nnz".into(), s.nnz().into());
             attrs.insert("sparse".into(), true.into());
             let dense_ok = s.nrows() * s.ncols() <= MAX_DENSE_SPARSE;
-            let note = (!dense_ok).then(|| format!("sparse {}x{} too large to densify", s.nrows(), s.ncols()));
-            nodes.push(leaf(path, "sparse double".into(), s.dims(), if dense_ok { Readable::Num } else { Readable::No }, attrs, note));
-            data.push(if dense_ok { Payload::Num(cm_to_rm(&s.to_dense(), s.dims())) } else { Payload::None });
+            let note = (!dense_ok)
+                .then(|| format!("sparse {}x{} too large to densify", s.nrows(), s.ncols()));
+            nodes.push(leaf(
+                path,
+                "sparse double".into(),
+                s.dims(),
+                if dense_ok {
+                    Readable::Num
+                } else {
+                    Readable::No
+                },
+                attrs,
+                note,
+            ));
+            data.push(if dense_ok {
+                Payload::Num(cm_to_rm(&s.to_dense(), s.dims()))
+            } else {
+                Payload::None
+            });
         }
         MValue::Cell(c) => {
             let mut attrs = Map::new();
@@ -142,7 +214,11 @@ fn walk(path: String, v: &MValue, nodes: &mut Vec<Node>, data: &mut Vec<Payload>
             nodes.push(Node::group(path.clone(), attrs));
             data.push(Payload::None);
             for i in 0..s.len().min(MAX_CHILDREN) {
-                let base = if s.len() == 1 { path.clone() } else { format!("{path}({})", i + 1) };
+                let base = if s.len() == 1 {
+                    path.clone()
+                } else {
+                    format!("{path}({})", i + 1)
+                };
                 if s.len() > 1 {
                     nodes.push(Node::group(base.clone(), Map::new()));
                     data.push(Payload::None);
@@ -168,13 +244,22 @@ fn walk(path: String, v: &MValue, nodes: &mut Vec<Node>, data: &mut Vec<Payload>
             for (i, (name, col)) in t.names().iter().zip(t.columns()).enumerate() {
                 let start = nodes.len();
                 walk(format!("{path}/{name}"), col, nodes, data);
-                if let (Some(u), Some(n)) = (units.get(i).filter(|u| !u.is_empty()), nodes.get_mut(start)) {
+                if let (Some(u), Some(n)) =
+                    (units.get(i).filter(|u| !u.is_empty()), nodes.get_mut(start))
+                {
                     n.attrs.insert("units".into(), u.clone().into());
                 }
             }
         }
         MValue::Unsupported { class, dims } => {
-            nodes.push(leaf(path, class.to_string(), dims, Readable::No, Map::new(), Some(format!("MATLAB class {class} is not decoded"))));
+            nodes.push(leaf(
+                path,
+                class.to_string(),
+                dims,
+                Readable::No,
+                Map::new(),
+                Some(format!("MATLAB class {class} is not decoded")),
+            ));
             data.push(Payload::None);
         }
     }
@@ -209,11 +294,18 @@ impl ArrayStore for MatStore {
     }
 
     fn read(&self, node: &Node, sel: &[DimSel]) -> Result<SlabData, FmtError> {
-        let i = self.nodes.iter().position(|n| n.path == node.path).ok_or_else(|| FmtError::Args(format!("no variable {}", node.path)))?;
+        let i = self
+            .nodes
+            .iter()
+            .position(|n| n.path == node.path)
+            .ok_or_else(|| FmtError::Args(format!("no variable {}", node.path)))?;
         match &self.data[i] {
             Payload::Num(v) => Ok(SlabData::Num(slice_mem(v, &node.shape, sel))),
             Payload::Str(v) => Ok(SlabData::Str(slice_mem(v, &node.shape, sel))),
-            Payload::None => Err(FmtError::Unsupported(format!("{} ({}) has no array data", node.path, node.dtype))),
+            Payload::None => Err(FmtError::Unsupported(format!(
+                "{} ({}) has no array data",
+                node.path, node.dtype
+            ))),
         }
     }
 }

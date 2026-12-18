@@ -42,9 +42,7 @@ pub(crate) fn attach_invoke(text: &str, record: &crate::invoke::InvokeCallRecord
 
 /// Extract the trailing `InvokeCallRecord` anchored at the very end of `output`,
 /// returning `(visible_text_before_carrier, record)`.
-pub(crate) fn split_invoke_record(
-    output: &str,
-) -> Option<(&str, crate::invoke::InvokeCallRecord)> {
+pub(crate) fn split_invoke_record(output: &str) -> Option<(&str, crate::invoke::InvokeCallRecord)> {
     let before_end = output.strip_suffix(INVOKE_END)?;
     let (range_start, json) = if let Some(idx) = before_end.rfind(INVOKE_START) {
         (idx, &before_end[idx + INVOKE_START.len()..])

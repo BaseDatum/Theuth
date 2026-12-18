@@ -840,9 +840,14 @@ mod tests {
         let redir_meta = xtool
             .run_for_session(args("rust"), Some(guarded_session))
             .await;
-        assert!(redir_meta.is_error, "redirect to 169.254.169.254 must be refused");
         assert!(
-            redir_meta.content.contains("denied by environment acme-prod"),
+            redir_meta.is_error,
+            "redirect to 169.254.169.254 must be refused"
+        );
+        assert!(
+            redir_meta
+                .content
+                .contains("denied by environment acme-prod"),
             "expected explain-style denial on redirect, got: {}",
             redir_meta.content
         );
@@ -877,9 +882,14 @@ mod tests {
         let redir_evil = xtool2
             .run_for_session(args("rust"), Some(guarded_session))
             .await;
-        assert!(redir_evil.is_error, "redirect to evil.example must be refused");
         assert!(
-            redir_evil.content.contains("denied by environment acme-prod"),
+            redir_evil.is_error,
+            "redirect to evil.example must be refused"
+        );
+        assert!(
+            redir_evil
+                .content
+                .contains("denied by environment acme-prod"),
             "expected explain-style denial on evil redirect, got: {}",
             redir_evil.content
         );
@@ -975,17 +985,27 @@ mod tests {
             vec![crate::brave::SEARCH_URL.to_owned()]
         );
         assert_eq!(
-            crate::firecrawl::Firecrawl::new("https://api.firecrawl.dev/", "k", Duration::from_secs(1))
-                .api_urls(),
+            crate::firecrawl::Firecrawl::new(
+                "https://api.firecrawl.dev/",
+                "k",
+                Duration::from_secs(1)
+            )
+            .api_urls(),
             vec!["https://api.firecrawl.dev".to_owned()]
         );
         assert_eq!(
-            crate::openserp::Openserp::new("http://127.0.0.1:7000/", &[], None, Duration::from_secs(1))
-                .api_urls(),
+            crate::openserp::Openserp::new(
+                "http://127.0.0.1:7000/",
+                &[],
+                None,
+                Duration::from_secs(1)
+            )
+            .api_urls(),
             vec!["http://127.0.0.1:7000".to_owned()]
         );
         assert_eq!(
-            crate::searxng::Searxng::new("http://127.0.0.1:8080/", Duration::from_secs(1)).api_urls(),
+            crate::searxng::Searxng::new("http://127.0.0.1:8080/", Duration::from_secs(1))
+                .api_urls(),
             vec!["http://127.0.0.1:8080".to_owned()]
         );
 

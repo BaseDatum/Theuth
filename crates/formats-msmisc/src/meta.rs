@@ -102,7 +102,8 @@ fn u16_at(b: &[u8], o: usize) -> Option<u16> {
     b.get(o..o + 2).map(|s| u16::from_le_bytes([s[0], s[1]]))
 }
 fn u32_at(b: &[u8], o: usize) -> Option<u32> {
-    b.get(o..o + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    b.get(o..o + 4)
+        .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 fn i32_at(b: &[u8], o: usize) -> Option<i32> {
     u32_at(b, o).map(|v| v as i32)
@@ -118,20 +119,31 @@ fn is_emf(head: &[u8]) -> bool {
 /// A placeable WMF, or a standard one (type 1 memory / 2 disk, header size 9 words).
 fn is_wmf(head: &[u8]) -> bool {
     head.starts_with(&WMF_PLACEABLE)
-        || (matches!(u16_at(head, 0), Some(1 | 2)) && u16_at(head, 2) == Some(9) && matches!(u16_at(head, 4), Some(0x0100 | 0x0300)))
+        || (matches!(u16_at(head, 0), Some(1 | 2))
+            && u16_at(head, 2) == Some(9)
+            && matches!(u16_at(head, 4), Some(0x0100 | 0x0300)))
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, FmtError> {
     let len = std::fs::metadata(path)?.len();
     if len > MAX_BYTES {
-        return Err(FmtError::TooLarge(format!("{len} bytes; metafiles over {MAX_BYTES} bytes are refused")));
+        return Err(FmtError::TooLarge(format!(
+            "{len} bytes; metafiles over {MAX_BYTES} bytes are refused"
+        )));
     }
     Ok(std::fs::read(path)?)
 }
 
 fn rect(b: &[u8], o: usize) -> Value {
-    match (i32_at(b, o), i32_at(b, o + 4), i32_at(b, o + 8), i32_at(b, o + 12)) {
-        (Some(l), Some(t), Some(r), Some(bt)) => json!({"left": l, "top": t, "right": r, "bottom": bt}),
+    match (
+        i32_at(b, o),
+        i32_at(b, o + 4),
+        i32_at(b, o + 8),
+        i32_at(b, o + 12),
+    ) {
+        (Some(l), Some(t), Some(r), Some(bt)) => {
+            json!({"left": l, "top": t, "right": r, "bottom": bt})
+        }
         _ => Value::Null,
     }
 }
@@ -139,7 +151,9 @@ fn rect(b: &[u8], o: usize) -> Value {
 /// EMF header and record census.
 fn inspect_emf(ctx: &Ctx, b: &[u8]) -> Result<Value, FmtError> {
     if !is_emf(b) {
-        return Err(FmtError::Parse("not an EMF: no EMR_HEADER with the ` EMF` signature".into()));
+        return Err(FmtError::Parse(
+            "not an EMF: no EMR_HEADER with the ` EMF` signature".into(),
+        ));
     }
     let header_size = u32_at(b, 4).unwrap_or(0) as usize;
     let mut counts: BTreeMap<String, u64> = BTreeMap::new();
@@ -150,13 +164,18 @@ fn inspect_emf(ctx: &Ctx, b: &[u8]) -> Result<Value, FmtError> {
     let mut ended = false;
     while off + 8 <= b.len() {
         ctx.check_deadline()?;
-        let (Some(ty), Some(size)) = (u32_at(b, off), u32_at(b, off + 4)) else { break };
+        let (Some(ty), Some(size)) = (u32_at(b, off), u32_at(b, off + 4)) else {
+            break;
+        };
         let size = size as usize;
         if size < 8 || !size.is_multiple_of(4) || off + size > b.len() {
-            return Err(FmtError::Parse(format!("EMF record at byte {off} has a bad size {size}")));
+            return Err(FmtError::Parse(format!(
+                "EMF record at byte {off} has a bad size {size}"
+            )));
         }
         total += 1;
-        let name = EmrType::from_repr(ty).map_or_else(|| format!("unknown 0x{ty:08X}"), |t| format!("{t:?}"));
+        let name = EmrType::from_repr(ty)
+            .map_or_else(|| format!("unknown 0x{ty:08X}"), |t| format!("{t:?}"));
         // EMR_COMMENT carrying EMF+ records: CommentIdentifier "EMF+" (0x2B464D45) after the DataSize field.
         if ty == 0x46 && u32_at(b, off + 12) == Some(0x2B46_4D45) {
             emf_plus = true;
@@ -176,15 +195,24 @@ fn inspect_emf(ctx: &Ctx, b: &[u8]) -> Result<Value, FmtError> {
     let description = if desc_len > 0 && header_size >= 88 {
         b.get(desc_off..desc_off.saturating_add(desc_len.saturating_mul(2)))
             .map(|d| {
-                let u: Vec<u16> = d.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
-                String::from_utf16_lossy(&u).trim_end_matches('\0').replace('\0', " | ")
+                let u: Vec<u16> = d
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_le_bytes(*c))
+                    .collect();
+                String::from_utf16_lossy(&u)
+                    .trim_end_matches('\0')
+                    .replace('\0', " | ")
             })
             .unwrap_or_default()
     } else {
         String::new()
     };
     if !ended {
-        return Err(FmtError::Parse(format!("EMF is truncated: no EMR_EOF after {total} records")));
+        return Err(FmtError::Parse(format!(
+            "EMF is truncated: no EMR_EOF after {total} records"
+        )));
     }
     Ok(json!({
         "kind": "emf",
@@ -209,12 +237,16 @@ fn inspect_emf(ctx: &Ctx, b: &[u8]) -> Result<Value, FmtError> {
 /// WMF header and record census.
 fn inspect_wmf(ctx: &Ctx, b: &[u8]) -> Result<Value, FmtError> {
     if !is_wmf(b) {
-        return Err(FmtError::Parse("not a WMF: no placeable key and no META_HEADER".into()));
+        return Err(FmtError::Parse(
+            "not a WMF: no placeable key and no META_HEADER".into(),
+        ));
     }
     let placeable = b.starts_with(&WMF_PLACEABLE);
     let (bounds, inch, h) = if placeable {
         let bb = match (i16_at(b, 6), i16_at(b, 8), i16_at(b, 10), i16_at(b, 12)) {
-            (Some(l), Some(t), Some(r), Some(bt)) => json!({"left": l, "top": t, "right": r, "bottom": bt}),
+            (Some(l), Some(t), Some(r), Some(bt)) => {
+                json!({"left": l, "top": t, "right": r, "bottom": bt})
+            }
             _ => Value::Null,
         };
         (bb, u16_at(b, 14), 22)
@@ -229,13 +261,18 @@ fn inspect_wmf(ctx: &Ctx, b: &[u8]) -> Result<Value, FmtError> {
     let mut ended = false;
     while off + 6 <= b.len() {
         ctx.check_deadline()?;
-        let (Some(words), Some(func)) = (u32_at(b, off), u16_at(b, off + 4)) else { break };
+        let (Some(words), Some(func)) = (u32_at(b, off), u16_at(b, off + 4)) else {
+            break;
+        };
         let size = (words as usize).saturating_mul(2);
         if size < 6 || off + size > b.len() {
-            return Err(FmtError::Parse(format!("WMF record at byte {off} has a bad size {size}")));
+            return Err(FmtError::Parse(format!(
+                "WMF record at byte {off} has a bad size {size}"
+            )));
         }
         total += 1;
-        let name = WmfType::from_repr(func).map_or_else(|| format!("unknown 0x{func:04X}"), |t| format!("{t:?}"));
+        let name = WmfType::from_repr(func)
+            .map_or_else(|| format!("unknown 0x{func:04X}"), |t| format!("{t:?}"));
         if WMF_UNSUPPORTED.contains(&name.as_str()) || name.starts_with("unknown") {
             *unsupported.entry(name.clone()).or_default() += 1;
         }
@@ -247,7 +284,9 @@ fn inspect_wmf(ctx: &Ctx, b: &[u8]) -> Result<Value, FmtError> {
         }
     }
     if !ended {
-        return Err(FmtError::Parse(format!("WMF is truncated: no META_EOF after {total} records")));
+        return Err(FmtError::Parse(format!(
+            "WMF is truncated: no META_EOF after {total} records"
+        )));
     }
     Ok(json!({
         "kind": "wmf",
@@ -269,16 +308,26 @@ fn inspect_wmf(ctx: &Ctx, b: &[u8]) -> Result<Value, FmtError> {
 /// The metafile as SVG text.
 fn to_svg(b: &[u8]) -> Result<String, FmtError> {
     let svg = guarded("metafile", || {
-        emf_core::converter::convert_to_svg(b).map_err(|e| FmtError::Parse(format!("metafile: {e}")))
+        emf_core::converter::convert_to_svg(b)
+            .map_err(|e| FmtError::Parse(format!("metafile: {e}")))
     })?;
     String::from_utf8(svg).map_err(|_| FmtError::Parse("metafile: SVG output is not UTF-8".into()))
 }
 
 /// Write the SVG and/or PNG for `want` ("svg", "png", or both for render).
-fn draw(ctx: &Ctx, path: &Path, b: &[u8], args: &Value, svg: bool, png: bool) -> Result<OpResult, FmtError> {
+fn draw(
+    ctx: &Ctx,
+    path: &Path,
+    b: &[u8],
+    args: &Value,
+    svg: bool,
+    png: bool,
+) -> Result<OpResult, FmtError> {
     let text = to_svg(b)?;
     let st = stem(path);
-    let width = arg_usize(args, "width")?.unwrap_or(DEFAULT_WIDTH).clamp(16, 8192) as u32;
+    let width = arg_usize(args, "width")?
+        .unwrap_or(DEFAULT_WIDTH)
+        .clamp(16, 8192) as u32;
     let mut outputs = Vec::new();
     let mut summary = json!({"svg_bytes": text.len()});
     if svg {
@@ -294,7 +343,11 @@ fn draw(ctx: &Ctx, path: &Path, b: &[u8], args: &Value, svg: bool, png: bool) ->
         summary["width"] = json!(width);
         outputs.push(Output::file(&p));
     }
-    Ok(OpResult { summary, outputs, truncated: false })
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated: false,
+    })
 }
 
 fn render_schema() -> Value {
@@ -302,11 +355,24 @@ fn render_schema() -> Value {
         "width": {"type": "integer", "minimum": 16, "maximum": 8192, "description": "PNG width in pixels (default 1200)"}}})
 }
 
-fn convert_common(ctx: &Ctx, path: &Path, to: &str, args: &Value, b: &[u8]) -> Result<OpResult, FmtError> {
-    match to.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
+fn convert_common(
+    ctx: &Ctx,
+    path: &Path,
+    to: &str,
+    args: &Value,
+    b: &[u8],
+) -> Result<OpResult, FmtError> {
+    match to
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "svg" => draw(ctx, path, b, args, true, false),
         "png" => draw(ctx, path, b, args, false, true),
-        other => Err(FmtError::Unsupported(format!("metafiles convert to svg, png; not `{other}`"))),
+        other => Err(FmtError::Unsupported(format!(
+            "metafiles convert to svg, png; not `{other}`"
+        ))),
     }
 }
 
@@ -328,7 +394,11 @@ impl Format for Emf {
 
     fn inspect(&self, ctx: &Ctx, path: &Path, _args: &Value) -> Result<OpResult, FmtError> {
         let b = read(path)?;
-        Ok(OpResult { summary: inspect_emf(ctx, &b)?, outputs: vec![], truncated: false })
+        Ok(OpResult {
+            summary: inspect_emf(ctx, &b)?,
+            outputs: vec![],
+            truncated: false,
+        })
     }
 
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -339,7 +409,13 @@ impl Format for Emf {
         draw(ctx, path, &b, args, true, true)
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let b = read(path)?;
         if !is_emf(&b) {
             return Err(FmtError::Parse("not an EMF".into()));
@@ -372,7 +448,11 @@ impl Format for Wmf {
 
     fn inspect(&self, ctx: &Ctx, path: &Path, _args: &Value) -> Result<OpResult, FmtError> {
         let b = read(path)?;
-        Ok(OpResult { summary: inspect_wmf(ctx, &b)?, outputs: vec![], truncated: false })
+        Ok(OpResult {
+            summary: inspect_wmf(ctx, &b)?,
+            outputs: vec![],
+            truncated: false,
+        })
     }
 
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -383,7 +463,13 @@ impl Format for Wmf {
         draw(ctx, path, &b, args, true, true)
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let b = read(path)?;
         if !is_wmf(&b) {
             return Err(FmtError::Parse("not a WMF".into()));

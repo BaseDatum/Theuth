@@ -1131,22 +1131,14 @@ async fn pq_roster_ingest_pins_key_and_rejects_downgrade_and_swap() {
     let n2_pk_bytes: [u8; 32] = *n2_ed_sk.public().as_bytes();
     let n2_pq_sk = pqsig::SigningKey::from_seed(&[0x5a; pqsig::SEED_LEN]);
     let n2_pq_vk = n2_pq_sk.verifying_key();
-    let n2_binding = pqsig::IdentityBinding::create(
-        &n2_pk_bytes,
-        |m| n2_ed_sk.sign(m).to_bytes(),
-        &n2_pq_sk,
-    );
+    let n2_binding =
+        pqsig::IdentityBinding::create(&n2_pk_bytes, |m| n2_ed_sk.sign(m).to_bytes(), &n2_pq_sk);
     assert_eq!(c.ctx.pq_pin(&n2_eid), None);
 
     let m2 = vec![n1.eid(), n2_eid.clone()];
-    let v2 = rosters::sign_with_pq(
-        &chain,
-        2,
-        &m2,
-        &n1.eid(),
-        &|m| n1.net.sign(m),
-        &|m| n1.net.sign_pq(m),
-    );
+    let v2 = rosters::sign_with_pq(&chain, 2, &m2, &n1.eid(), &|m| n1.net.sign(m), &|m| {
+        n1.net.sign_pq(m)
+    });
     let carried_v2 = rosters::Carried {
         chains: vec![rosters::carried(
             &chain,
@@ -1178,7 +1170,10 @@ async fn pq_roster_ingest_pins_key_and_rejects_downgrade_and_swap() {
         )],
         ..rosters::Carried::default()
     };
-    rosters::attach_pq_bindings(&mut carried_v3, &BTreeMap::from([(n2_eid.clone(), n2_binding)]));
+    rosters::attach_pq_bindings(
+        &mut carried_v3,
+        &BTreeMap::from([(n2_eid.clone(), n2_binding)]),
+    );
     assert!(c.ctx.ingest(&carried_v3, &n1.eid()).await);
     assert_eq!(version(&c).await, Some(3));
     assert_eq!(c.ctx.pq_pin(&n2_eid), Some(n2_pq_vk.clone()));
@@ -1207,11 +1202,8 @@ async fn pq_roster_ingest_pins_key_and_rejects_downgrade_and_swap() {
 
     // v4 key swap (different ML-DSA-65 key + valid binding) -> rejected.
     let pq_sk_swap = pqsig::SigningKey::from_seed(&[0x99; pqsig::SEED_LEN]);
-    let swap_binding = pqsig::IdentityBinding::create(
-        &n2_pk_bytes,
-        |m| n2_ed_sk.sign(m).to_bytes(),
-        &pq_sk_swap,
-    );
+    let swap_binding =
+        pqsig::IdentityBinding::create(&n2_pk_bytes, |m| n2_ed_sk.sign(m).to_bytes(), &pq_sk_swap);
     let v4_swap = rosters::sign_with_pq(
         &chain,
         4,
@@ -1229,7 +1221,10 @@ async fn pq_roster_ingest_pins_key_and_rejects_downgrade_and_swap() {
         )],
         ..rosters::Carried::default()
     };
-    rosters::attach_pq_bindings(&mut carried_swap, &BTreeMap::from([(n2_eid.clone(), swap_binding)]));
+    rosters::attach_pq_bindings(
+        &mut carried_swap,
+        &BTreeMap::from([(n2_eid.clone(), swap_binding)]),
+    );
     assert!(
         !c.ctx.ingest(&carried_swap, &n1.eid()).await,
         "pinned signer must reject PQ key swap"
@@ -1412,8 +1407,15 @@ async fn malicious_proof_path_never_pins_unrelated_or_rejected_pq_keys() {
         .ctx
         .paths(std::slice::from_ref(&evil_eid), chain, &pins, None)
         .await;
-    assert_eq!(hits.load(Ordering::SeqCst), 1, "must actually query evil server");
-    assert!(got.is_empty(), "path signed only by unrelated eids must not verify");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "must actually query evil server"
+    );
+    assert!(
+        got.is_empty(),
+        "path signed only by unrelated eids must not verify"
+    );
     assert!(
         victim.ctx.pq_pin(&rogue1_eid).is_none(),
         "rejected path must not pin rogue1"
@@ -1479,7 +1481,11 @@ async fn malicious_proof_path_never_pins_unrelated_or_rejected_pq_keys() {
         .ctx
         .paths(std::slice::from_ref(&evil_eid), chain, &pins, None)
         .await;
-    assert_eq!(hits.load(Ordering::SeqCst), 2, "must query evil server again");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        2,
+        "must query evil server again"
+    );
     assert_eq!(got_mixed.len(), 1);
     assert!(
         victim.ctx.pq_pin(&real_pin_eid).is_none(),

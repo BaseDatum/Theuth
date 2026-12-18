@@ -52,7 +52,8 @@ impl Header {
     fn read(src: &mut dyn ReadSeek, at: u64) -> anyhow::Result<Header> {
         src.seek(SeekFrom::Start(at))?;
         let mut h = [0u8; 16];
-        src.read_exact(&mut h).map_err(|_| anyhow::anyhow!("rpm: truncated header at offset {at}"))?;
+        src.read_exact(&mut h)
+            .map_err(|_| anyhow::anyhow!("rpm: truncated header at offset {at}"))?;
         if h[..4] != HEADER_MAGIC {
             anyhow::bail!("rpm: bad header magic at offset {at}");
         }
@@ -62,7 +63,12 @@ impl Header {
             anyhow::bail!("rpm: implausible header ({count} index entries, {data_len} data bytes)");
         }
         let index = at + 16;
-        Ok(Header { index, count, data: index + u64::from(count) * 16, data_len })
+        Ok(Header {
+            index,
+            count,
+            data: index + u64::from(count) * 16,
+            data_len,
+        })
     }
 
     fn end(&self) -> u64 {
@@ -75,7 +81,8 @@ impl Header {
         let mut r = BufReader::new((&mut *src).take(u64::from(self.count) * 16));
         let mut e = [0u8; 16];
         for _ in 0..self.count {
-            r.read_exact(&mut e).map_err(|_| anyhow::anyhow!("rpm: truncated header index"))?;
+            r.read_exact(&mut e)
+                .map_err(|_| anyhow::anyhow!("rpm: truncated header index"))?;
             let w = |i: usize| u32::from_be_bytes([e[i], e[i + 1], e[i + 2], e[i + 3]]);
             if w(0) == tag {
                 return Ok(Some((w(4), w(8), w(12))));
@@ -86,7 +93,9 @@ impl Header {
 
     /// The value of `tag` as a string (first element of an array or translation table).
     fn string(&self, src: &mut dyn ReadSeek, tag: u32) -> anyhow::Result<Option<String>> {
-        let Some((ty, off, count)) = self.find(src, tag)? else { return Ok(None) };
+        let Some((ty, off, count)) = self.find(src, tag)? else {
+            return Ok(None);
+        };
         if off >= self.data_len || count == 0 {
             return Ok(None);
         }
@@ -116,7 +125,8 @@ impl Header {
 fn layout(src: &mut dyn ReadSeek) -> anyhow::Result<(Header, u64)> {
     src.seek(SeekFrom::Start(0))?;
     let mut lead = [0u8; LEAD_LEN as usize];
-    src.read_exact(&mut lead).map_err(|_| anyhow::anyhow!("rpm: truncated lead"))?;
+    src.read_exact(&mut lead)
+        .map_err(|_| anyhow::anyhow!("rpm: truncated lead"))?;
     if lead[..4] != LEAD_MAGIC {
         anyhow::bail!("rpm: bad lead magic");
     }
@@ -126,7 +136,11 @@ fn layout(src: &mut dyn ReadSeek) -> anyhow::Result<(Header, u64)> {
     Ok((main, payload))
 }
 
-pub(crate) fn walk(src: &mut dyn ReadSeek, limits: &Limits, v: &mut dyn Visitor) -> anyhow::Result<()> {
+pub(crate) fn walk(
+    src: &mut dyn ReadSeek,
+    limits: &Limits,
+    v: &mut dyn Visitor,
+) -> anyhow::Result<()> {
     let (main, payload) = layout(src)?;
     if let Some(format) = main.string(src, TAG_PAYLOADFORMAT)?
         && format != "cpio"
@@ -150,13 +164,19 @@ pub(crate) fn walk(src: &mut dyn ReadSeek, limits: &Limits, v: &mut dyn Visitor)
     };
     let raw: Box<dyn Read + '_> = Box::new(BufReader::new(src));
     let r: Box<dyn Read + '_> = match codec {
-        Some(c) => Box::new(crate::stream::Guard::new(crate::decoder(c, raw)?, limits.clone(), total - payload)),
+        Some(c) => Box::new(crate::stream::Guard::new(
+            crate::decoder(c, raw)?,
+            limits.clone(),
+            total - payload,
+        )),
         None => raw,
     };
     crate::cpio::walk(r, "", limits, v).map(|_| ())
 }
 
-pub(crate) fn meta(src: &mut dyn ReadSeek) -> anyhow::Result<serde_json::Map<String, serde_json::Value>> {
+pub(crate) fn meta(
+    src: &mut dyn ReadSeek,
+) -> anyhow::Result<serde_json::Map<String, serde_json::Value>> {
     let (main, _) = layout(src)?;
     let mut out = serde_json::Map::new();
     for &(tag, key) in TAGS {
@@ -172,7 +192,7 @@ mod tests {
     use std::io::{Cursor, Write};
 
     use super::*;
-    use crate::{detect, list, read_member, Detected, EntryKind, Kind};
+    use crate::{Detected, EntryKind, Kind, detect, list, read_member};
 
     /// A header structure of `(tag, type, value)` entries (strings NUL-terminated, int32 aligned).
     fn header(tags: &[(u32, u32, &[u8])]) -> Vec<u8> {
@@ -201,7 +221,10 @@ mod tests {
     fn sample() -> Vec<u8> {
         let mut out = LEAD_MAGIC.to_vec();
         out.resize(LEAD_LEN as usize, 0);
-        out.extend(header(&[(1000, TYPE_INT32, &[0, 0, 0, 1]), (1004, TYPE_STRING, b"md5\0")]));
+        out.extend(header(&[
+            (1000, TYPE_INT32, &[0, 0, 0, 1]),
+            (1004, TYPE_STRING, b"md5\0"),
+        ]));
         while !out.len().is_multiple_of(8) {
             out.push(0);
         }
@@ -229,10 +252,17 @@ mod tests {
     #[test]
     fn lists_reads_and_describes() {
         let bytes = sample();
-        assert_eq!(detect(&bytes, "x.rpm"), Some(Detected::Container(Kind::Rpm)));
+        assert_eq!(
+            detect(&bytes, "x.rpm"),
+            Some(Detected::Container(Kind::Rpm))
+        );
         let limits = Limits::default();
         let l = list(&mut Cursor::new(&bytes), Kind::Rpm, 10, &limits).unwrap();
-        let got: Vec<_> = l.entries.iter().map(|e| (e.path.as_str(), e.kind, e.size)).collect();
+        let got: Vec<_> = l
+            .entries
+            .iter()
+            .map(|e| (e.path.as_str(), e.kind, e.size))
+            .collect();
         assert_eq!(
             got,
             [
@@ -250,7 +280,14 @@ mod tests {
         assert_eq!(m("arch").as_deref(), Some("noarch"));
         assert_eq!(m("payload_compressor").as_deref(), Some("gzip"));
         assert_eq!(m("license"), None);
-        let member = read_member(&mut Cursor::new(&bytes), Kind::Rpm, "usr/share/hello/README", 100, &limits).unwrap();
+        let member = read_member(
+            &mut Cursor::new(&bytes),
+            Kind::Rpm,
+            "usr/share/hello/README",
+            100,
+            &limits,
+        )
+        .unwrap();
         assert_eq!(member.bytes, b"hello from rpm\n");
     }
 
@@ -260,7 +297,10 @@ mod tests {
         let bytes = sample();
         for cut in [3, 50, 100, 130, bytes.len() - 10] {
             let part = &bytes[..cut];
-            assert!(list(&mut Cursor::new(part), Kind::Rpm, 10, &limits).is_err(), "cut {cut}");
+            assert!(
+                list(&mut Cursor::new(part), Kind::Rpm, 10, &limits).is_err(),
+                "cut {cut}"
+            );
         }
         let mut junk = LEAD_MAGIC.to_vec();
         junk.resize(400, 0xff);

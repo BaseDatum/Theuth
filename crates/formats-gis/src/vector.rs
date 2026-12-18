@@ -1,9 +1,14 @@
 //! The vector formats (GeoJSON, Shapefile, KML/KMZ) and their ops over the common model.
 
-use crate::geoops::{Filter, Reproj, centroid, coords_to_native, distance, effective_crs, layer_bounds, looks_geographic, rect_json, reproject_layer};
+use crate::geoops::{
+    Filter, Reproj, centroid, coords_to_native, distance, effective_crs, layer_bounds,
+    looks_geographic, rect_json, reproject_layer,
+};
 use crate::io;
 use crate::map::{self, Display, LegendItem, MapSpec, Styled};
-use crate::model::{Crs, Feat, Field, Layer, geom_family, geom_type, json_type, to_wkt, value_text};
+use crate::model::{
+    Crs, Feat, Field, Layer, geom_family, geom_type, json_type, to_wkt, value_text,
+};
 use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output};
 use geo::BoundingRect;
 use geo_types::{Coord, Geometry, Point, Rect};
@@ -20,7 +25,14 @@ pub enum Kind {
     GeoPackage,
 }
 
-const VOPS: &[Op] = &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff, Op::Edit];
+const VOPS: &[Op] = &[
+    Op::Inspect,
+    Op::Query,
+    Op::Render,
+    Op::Convert,
+    Op::Diff,
+    Op::Edit,
+];
 
 pub static GEOJSON: FormatInfo = FormatInfo {
     id: "geojson",
@@ -71,13 +83,20 @@ pub fn read_any(path: &Path, args: &Value) -> Result<Layer, FmtError> {
         "kml" | "kmz" => io::read_kml(path),
         "geojson" | "json" => io::read_geojson(path),
         "gpkg" => crate::gpkg::Gpkg::open(path)?.layer(args.get("layer").and_then(Value::as_str)),
-        e => Err(FmtError::Unsupported(format!("not a vector file this crate reads: .{e}"))),
+        e => Err(FmtError::Unsupported(format!(
+            "not a vector file this crate reads: .{e}"
+        ))),
     }
 }
 
 fn name_field(layer: &Layer) -> Option<String> {
-    const CANDS: &[&str] = &["name", "NAME", "Name", "NAME_EN", "name_en", "ADMIN", "title", "label", "id"];
-    CANDS.iter().find(|c| layer.fields.iter().any(|f| f.name == **c)).map(|s| s.to_string())
+    const CANDS: &[&str] = &[
+        "name", "NAME", "Name", "NAME_EN", "name_en", "ADMIN", "title", "label", "id",
+    ];
+    CANDS
+        .iter()
+        .find(|c| layer.fields.iter().any(|f| f.name == **c))
+        .map(|s| s.to_string())
 }
 
 fn wgs84_reproj(layer_crs: &Crs) -> Option<Reproj> {
@@ -93,7 +112,9 @@ fn field_stats(layer: &Layer, f: &Field) -> Value {
     let mut samples: Vec<Value> = Vec::new();
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for ft in &layer.feats {
-        let Some(v) = ft.props.get(&f.name) else { continue };
+        let Some(v) = ft.props.get(&f.name) else {
+            continue;
+        };
         if v.is_null() || v.as_str().is_some_and(str::is_empty) {
             continue;
         }
@@ -109,7 +130,10 @@ fn field_stats(layer: &Layer, f: &Field) -> Value {
                 if let Value::String(st) = &mut s
                     && st.len() > 80
                 {
-                    let cut = (0..=80).rev().find(|i| st.is_char_boundary(*i)).unwrap_or(0);
+                    let cut = (0..=80)
+                        .rev()
+                        .find(|i| st.is_char_boundary(*i))
+                        .unwrap_or(0);
                     st.truncate(cut);
                     st.push('…');
                 }
@@ -122,7 +146,11 @@ fn field_stats(layer: &Layer, f: &Field) -> Value {
     if let Some(d) = &f.declared {
         o["declared"] = json!(d);
     }
-    o["distinct"] = if distinct.len() >= 1000 { json!(">=1000") } else { json!(distinct.len()) };
+    o["distinct"] = if distinct.len() >= 1000 {
+        json!(">=1000")
+    } else {
+        json!(distinct.len())
+    };
     if lo.is_finite() {
         o["min"] = json!(lo);
         o["max"] = json!(hi);
@@ -143,7 +171,12 @@ fn inspect_layer(ctx: &Ctx, layer: &Layer) -> OpResult {
     let bounds = layer_bounds(&layer.feats);
     let wgs = bounds.and_then(|b| wgs84_reproj(&crs).and_then(|r| r.rect(b)));
     let truncated = layer.fields.len() > ctx.max_rows;
-    let fields: Vec<Value> = layer.fields.iter().take(ctx.max_rows).map(|f| field_stats(layer, f)).collect();
+    let fields: Vec<Value> = layer
+        .fields
+        .iter()
+        .take(ctx.max_rows)
+        .map(|f| field_stats(layer, f))
+        .collect();
     let nf = name_field(layer);
     let sample: Vec<Value> = layer
         .feats
@@ -171,12 +204,23 @@ fn inspect_layer(ctx: &Ctx, layer: &Layer) -> OpResult {
     for (k, v) in &layer.extra {
         summary[k] = v.clone();
     }
-    OpResult { summary, outputs: vec![], truncated }
+    OpResult {
+        summary,
+        outputs: vec![],
+        truncated,
+    }
 }
 
 // ---------------------------------------------------------------- query
 
-fn row_for(layer: &Layer, i: usize, f: &Feat, to_wgs: Option<&Reproj>, fields: Option<&[String]>, include_wkt: bool) -> Value {
+fn row_for(
+    layer: &Layer,
+    i: usize,
+    f: &Feat,
+    to_wgs: Option<&Reproj>,
+    fields: Option<&[String]>,
+    include_wkt: bool,
+) -> Value {
     let mut props = Map::new();
     match fields {
         Some(list) => {
@@ -218,8 +262,15 @@ fn query_layer(ctx: &Ctx, layer: &Layer, args: &Value) -> Result<OpResult, FmtEr
     layer.crs = effective_crs(&layer);
     let filter = Filter::parse(&layer.crs, args)?;
     let to_wgs = wgs84_reproj(&layer.crs);
-    let fields: Option<Vec<String>> = args.get("fields").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect());
-    let include_wkt = args.get("include_wkt").and_then(Value::as_bool).unwrap_or(false);
+    let fields: Option<Vec<String>> = args.get("fields").and_then(Value::as_array).map(|a| {
+        a.iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect()
+    });
+    let include_wkt = args
+        .get("include_wkt")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let mut hits: Vec<(usize, Option<f64>)> = Vec::new();
     for (i, f) in layer.feats.iter().enumerate() {
         if i % 4096 == 0 {
@@ -231,29 +282,60 @@ fn query_layer(ctx: &Ctx, layer: &Layer, args: &Value) -> Result<OpResult, FmtEr
     }
     let mut dist_units = None;
     if let Some(n) = args.get("nearest").filter(|v| !v.is_null()) {
-        let p = n.get("point").and_then(Value::as_array).ok_or_else(|| FmtError::Args("nearest.point must be [x, y]".into()))?;
-        let (x, y) = (p.first().and_then(Value::as_f64), p.get(1).and_then(Value::as_f64));
-        let (Some(x), Some(y)) = (x, y) else { return Err(FmtError::Args("nearest.point must be numbers".into())) };
+        let p = n
+            .get("point")
+            .and_then(Value::as_array)
+            .ok_or_else(|| FmtError::Args("nearest.point must be [x, y]".into()))?;
+        let (x, y) = (
+            p.first().and_then(Value::as_f64),
+            p.get(1).and_then(Value::as_f64),
+        );
+        let (Some(x), Some(y)) = (x, y) else {
+            return Err(FmtError::Args("nearest.point must be numbers".into()));
+        };
         let rp = coords_to_native(&layer.crs, args)?;
-        let (x, y) = rp.pt(x, y).ok_or_else(|| FmtError::Args("nearest.point cannot be transformed to the layer CRS".into()))?;
-        let geographic = layer.crs.is_geographic() || (layer.crs.def.is_none() && layer_bounds(&layer.feats).is_some_and(|b| looks_geographic(&b)));
-        dist_units = Some(if geographic { "metres (haversine)" } else { "CRS units" });
+        let (x, y) = rp.pt(x, y).ok_or_else(|| {
+            FmtError::Args("nearest.point cannot be transformed to the layer CRS".into())
+        })?;
+        let geographic = layer.crs.is_geographic()
+            || (layer.crs.def.is_none()
+                && layer_bounds(&layer.feats).is_some_and(|b| looks_geographic(&b)));
+        dist_units = Some(if geographic {
+            "metres (haversine)"
+        } else {
+            "CRS units"
+        });
         let p = Point::new(x, y);
         for h in &mut hits {
-            h.1 = layer.feats[h.0].geom.as_ref().and_then(|g| distance(g, &p, geographic));
+            h.1 = layer.feats[h.0]
+                .geom
+                .as_ref()
+                .and_then(|g| distance(g, &p, geographic));
         }
         hits.retain(|h| h.1.is_some());
         hits.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
         let k = n.get("n").and_then(Value::as_u64).unwrap_or(5) as usize;
         hits.truncate(k);
     }
-    let limit = args.get("limit").and_then(Value::as_u64).map(|l| l as usize).unwrap_or(ctx.max_rows).min(ctx.max_rows);
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|l| l as usize)
+        .unwrap_or(ctx.max_rows)
+        .min(ctx.max_rows);
     let matched = hits.len();
     let rows: Vec<Value> = hits
         .iter()
         .take(limit)
         .map(|(i, d)| {
-            let mut r = row_for(&layer, *i, &layer.feats[*i], to_wgs.as_ref(), fields.as_deref(), include_wkt);
+            let mut r = row_for(
+                &layer,
+                *i,
+                &layer.feats[*i],
+                to_wgs.as_ref(),
+                fields.as_deref(),
+                include_wkt,
+            );
             if let Some(d) = d {
                 r["distance"] = json!((d * 1000.0).round() / 1000.0);
             }
@@ -262,7 +344,10 @@ fn query_layer(ctx: &Ctx, layer: &Layer, args: &Value) -> Result<OpResult, FmtEr
         .collect();
     let mut outputs = vec![];
     if matched > 50 || args.get("csv").and_then(Value::as_bool) == Some(true) {
-        let sub = Layer { feats: hits.iter().map(|(i, _)| layer.feats[*i].clone()).collect(), ..layer.clone() };
+        let sub = Layer {
+            feats: hits.iter().map(|(i, _)| layer.feats[*i].clone()).collect(),
+            ..layer.clone()
+        };
         let p = ctx.out_path(&format!("{}-query", layer.name), "csv");
         io::write_csv(&sub, &p)?;
         outputs.push(Output::file(p));
@@ -295,13 +380,17 @@ fn default_style(fam: u8) -> (&'static str, &'static str, f64) {
 /// Clamp latitudes for Web Mercator.
 fn clamp_lat(g: &Geometry<f64>) -> Geometry<f64> {
     use geo::MapCoords;
-    g.map_coords(|c| Coord { x: c.x.clamp(-180.0, 180.0), y: c.y.clamp(-85.0, 85.0) })
+    g.map_coords(|c| Coord {
+        x: c.x.clamp(-180.0, 180.0),
+        y: c.y.clamp(-85.0, 85.0),
+    })
 }
 
 /// Features → display plane.
 fn to_display(layer: &Layer, display: Display) -> Result<Vec<Option<Geometry<f64>>>, FmtError> {
     let fwd = display.forward(&layer.crs)?;
-    let pre = display == Display::WebMercator && (layer.crs.is_geographic() || layer.crs.def.is_none());
+    let pre =
+        display == Display::WebMercator && (layer.crs.is_geographic() || layer.crs.def.is_none());
     layer
         .feats
         .iter()
@@ -315,14 +404,28 @@ fn to_display(layer: &Layer, display: Display) -> Result<Vec<Option<Geometry<f64
         .collect()
 }
 
-fn extent_arg(args: &Value, layer_crs: &Crs, display: Display) -> Result<Option<Rect<f64>>, FmtError> {
-    let Some(e) = args.get("extent").filter(|v| !v.is_null()) else { return Ok(None) };
-    let a: Vec<f64> = e.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+fn extent_arg(
+    args: &Value,
+    layer_crs: &Crs,
+    display: Display,
+) -> Result<Option<Rect<f64>>, FmtError> {
+    let Some(e) = args.get("extent").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let a: Vec<f64> = e
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_f64).collect())
+        .unwrap_or_default();
     if a.len() != 4 {
-        return Err(FmtError::Args("extent must be [minx, miny, maxx, maxy]".into()));
+        return Err(FmtError::Args(
+            "extent must be [minx, miny, maxx, maxy]".into(),
+        ));
     }
     let r = Rect::new(Coord { x: a[0], y: a[1] }, Coord { x: a[2], y: a[3] });
-    let c = args.get("coords").and_then(Value::as_str).unwrap_or("wgs84");
+    let c = args
+        .get("coords")
+        .and_then(Value::as_str)
+        .unwrap_or("wgs84");
     let from = if c.eq_ignore_ascii_case("native") {
         layer_crs.clone()
     } else if c.eq_ignore_ascii_case("wgs84") {
@@ -344,15 +447,24 @@ fn extent_arg(args: &Value, layer_crs: &Crs, display: Display) -> Result<Option<
 fn union(a: Option<Rect<f64>>, b: Option<Rect<f64>>) -> Option<Rect<f64>> {
     match (a, b) {
         (Some(a), Some(b)) => Some(Rect::new(
-            Coord { x: a.min().x.min(b.min().x), y: a.min().y.min(b.min().y) },
-            Coord { x: a.max().x.max(b.max().x), y: a.max().y.max(b.max().y) },
+            Coord {
+                x: a.min().x.min(b.min().x),
+                y: a.min().y.min(b.min().y),
+            },
+            Coord {
+                x: a.max().x.max(b.max().x),
+                y: a.max().y.max(b.max().y),
+            },
         )),
         (a, b) => a.or(b),
     }
 }
 
 fn bounds_of(gs: &[Option<Geometry<f64>>]) -> Option<Rect<f64>> {
-    gs.iter().flatten().filter_map(|g| g.bounding_rect()).fold(None, |acc, b| union(acc, Some(b)))
+    gs.iter()
+        .flatten()
+        .filter_map(|g| g.bounding_rect())
+        .fold(None, |acc, b| union(acc, Some(b)))
 }
 
 pub struct Drawn {
@@ -360,7 +472,15 @@ pub struct Drawn {
     pub svg: std::path::PathBuf,
 }
 
-fn finish_map(ctx: &Ctx, stem: &str, spec: &MapSpec, styled: &[Styled], crs: &Crs, display: Display, width: u32) -> Result<Drawn, FmtError> {
+fn finish_map(
+    ctx: &Ctx,
+    stem: &str,
+    spec: &MapSpec,
+    styled: &[Styled],
+    crs: &Crs,
+    display: Display,
+    width: u32,
+) -> Result<Drawn, FmtError> {
     let tw = display.to_wgs84(crs);
     let fw = display.from_wgs84(crs);
     let svg = map::map_svg(spec, styled, tw.as_ref(), fw.as_ref());
@@ -368,7 +488,10 @@ fn finish_map(ctx: &Ctx, stem: &str, spec: &MapSpec, styled: &[Styled], crs: &Cr
     std::fs::write(&svg_p, &svg)?;
     let png_p = ctx.out_path(stem, "png");
     formats::render::svg_to_png(&svg, &png_p, width)?;
-    Ok(Drawn { png: png_p, svg: svg_p })
+    Ok(Drawn {
+        png: png_p,
+        svg: svg_p,
+    })
 }
 
 fn render_layer(ctx: &Ctx, layer: &Layer, args: &Value) -> Result<OpResult, FmtError> {
@@ -380,13 +503,25 @@ fn render_layer(ctx: &Ctx, layer: &Layer, args: &Value) -> Result<OpResult, FmtE
     }
     let display = Display::parse(args.get("projection").and_then(Value::as_str), &layer.crs)?;
     let geoms = to_display(&layer, display)?;
-    let width = args.get("width").and_then(Value::as_u64).unwrap_or(1600).clamp(200, 8000) as u32;
+    let width = args
+        .get("width")
+        .and_then(Value::as_u64)
+        .unwrap_or(1600)
+        .clamp(200, 8000) as u32;
     let label_by = args.get("label_by").and_then(Value::as_str);
     let color_by = args.get("color_by").and_then(Value::as_str);
     if let Some(c) = color_by
         && !layer.fields.iter().any(|f| f.name == c)
     {
-        return Err(FmtError::Args(format!("color_by field {c:?} not found; fields: {}", layer.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", "))));
+        return Err(FmtError::Args(format!(
+            "color_by field {c:?} not found; fields: {}",
+            layer
+                .fields
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
     }
     let mut fam_counts = [0usize; 4];
     for g in geoms.iter().flatten() {
@@ -398,9 +533,20 @@ fn render_layer(ctx: &Ctx, layer: &Layer, args: &Value) -> Result<OpResult, FmtE
     let mut colorbar = None;
     let mut colors: Vec<Option<String>> = vec![None; layer.feats.len()];
     if let Some(cb) = color_by {
-        let vals: Vec<&Value> = layer.feats.iter().map(|f| f.props.get(cb).unwrap_or(&Value::Null)).collect();
-        let numeric = vals.iter().filter(|v| !v.is_null()).all(|v| matches!(json_type(v), "integer" | "number"));
-        let distinct: std::collections::BTreeSet<String> = vals.iter().filter(|v| !v.is_null()).map(|v| value_text(v)).collect();
+        let vals: Vec<&Value> = layer
+            .feats
+            .iter()
+            .map(|f| f.props.get(cb).unwrap_or(&Value::Null))
+            .collect();
+        let numeric = vals
+            .iter()
+            .filter(|v| !v.is_null())
+            .all(|v| matches!(json_type(v), "integer" | "number"));
+        let distinct: std::collections::BTreeSet<String> = vals
+            .iter()
+            .filter(|v| !v.is_null())
+            .map(|v| value_text(v))
+            .collect();
         if numeric && distinct.len() > 12 {
             // Colour by rank (quantiles) so skewed data such as populations still spreads over the ramp.
             let mut nums: Vec<f64> = vals.iter().filter_map(|v| v.as_f64()).collect();
@@ -408,10 +554,17 @@ fn render_layer(ctx: &Ctx, layer: &Layer, args: &Value) -> Result<OpResult, FmtE
             let (lo, hi) = (nums[0], nums[nums.len() - 1]);
             let denom = (nums.len() - 1).max(1) as f64;
             for (i, v) in vals.iter().enumerate() {
-                colors[i] = v.as_f64().map(|x| map::ramp(nums.partition_point(|n| *n < x) as f64 / denom));
+                colors[i] = v
+                    .as_f64()
+                    .map(|x| map::ramp(nums.partition_point(|n| *n < x) as f64 / denom));
             }
             let median = nums[nums.len() / 2];
-            colorbar = Some((format!("{cb} · quantile scale, median {}", map::fmt_num(median)), lo, hi, (0..=10).map(|i| map::ramp(i as f64 / 10.0)).collect()));
+            colorbar = Some((
+                format!("{cb} · quantile scale, median {}", map::fmt_num(median)),
+                lo,
+                hi,
+                (0..=10).map(|i| map::ramp(i as f64 / 10.0)).collect(),
+            ));
         } else {
             let mut freq: HashMap<String, usize> = HashMap::new();
             for v in vals.iter().filter(|v| !v.is_null()) {
@@ -425,16 +578,29 @@ fn render_layer(ctx: &Ctx, layer: &Layer, args: &Value) -> Result<OpResult, FmtE
             }
             let mut top_sorted = top.clone();
             if numeric {
-                top_sorted.sort_by(|a, b| a.parse::<f64>().unwrap_or(0.0).partial_cmp(&b.parse::<f64>().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal));
+                top_sorted.sort_by(|a, b| {
+                    a.parse::<f64>()
+                        .unwrap_or(0.0)
+                        .partial_cmp(&b.parse::<f64>().unwrap_or(0.0))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
             }
             for (k, c) in top_sorted.iter().enumerate() {
                 let n = cats.iter().find(|x| &x.0 == c).map(|x| x.1).unwrap_or(0);
-                legend.push(LegendItem { color: map::PALETTE[k % map::PALETTE.len()].into(), kind: dominant_fam, label: format!("{c} ({n})") });
+                legend.push(LegendItem {
+                    color: map::PALETTE[k % map::PALETTE.len()].into(),
+                    kind: dominant_fam,
+                    label: format!("{c} ({n})"),
+                });
             }
             let other = cats.len() > top.len();
             if other {
                 let n: usize = cats.iter().skip(11).map(|c| c.1).sum();
-                legend.push(LegendItem { color: "#a0aec0".into(), kind: dominant_fam, label: format!("other ({n})") });
+                legend.push(LegendItem {
+                    color: "#a0aec0".into(),
+                    kind: dominant_fam,
+                    label: format!("other ({n})"),
+                });
             }
             for (i, v) in vals.iter().enumerate() {
                 if v.is_null() {
@@ -451,7 +617,11 @@ fn render_layer(ctx: &Ctx, layer: &Layer, args: &Value) -> Result<OpResult, FmtE
         for (fam, label) in [(2u8, "polygons"), (1, "lines"), (0, "points")] {
             if fam_counts[fam as usize] > 0 {
                 let (fill, stroke, _) = default_style(fam);
-                legend.push(LegendItem { color: if fam == 1 { stroke.into() } else { fill.into() }, kind: fam, label: format!("{} {label}", fam_counts[fam as usize]) });
+                legend.push(LegendItem {
+                    color: if fam == 1 { stroke.into() } else { fill.into() },
+                    kind: fam,
+                    label: format!("{} {label}", fam_counts[fam as usize]),
+                });
             }
         }
     }
@@ -467,8 +637,18 @@ fn render_layer(ctx: &Ctx, layer: &Layer, args: &Value) -> Result<OpResult, FmtE
             (None, _) if color_by.is_some() && fam != 1 => ("#e2e8f0".into(), stroke.to_string()),
             (None, _) => (fill.to_string(), stroke.to_string()),
         };
-        let label = label_by.and_then(|l| layer.feats[i].props.get(l)).filter(|v| !v.is_null()).map(value_text);
-        styled.push(Styled { geom: g, fill, stroke, stroke_width: sw, opacity: if fam == 2 { 0.9 } else { 1.0 }, label });
+        let label = label_by
+            .and_then(|l| layer.feats[i].props.get(l))
+            .filter(|v| !v.is_null())
+            .map(value_text);
+        styled.push(Styled {
+            geom: g,
+            fill,
+            stroke,
+            stroke_width: sw,
+            opacity: if fam == 2 { 0.9 } else { 1.0 },
+            label,
+        });
     }
     let ext = match extent_arg(args, &layer.crs, display)? {
         Some(e) => e,
@@ -477,28 +657,64 @@ fn render_layer(ctx: &Ctx, layer: &Layer, args: &Value) -> Result<OpResult, FmtE
                 .iter()
                 .filter_map(|s| s.geom.bounding_rect())
                 .fold(None, |a, b| union(a, Some(b)))
-                .ok_or_else(|| FmtError::Args("nothing to draw: no feature has a geometry (after filters)".into()))?;
-            if display == Display::WebMercator && e.max().y > -12_000_000.0 && e.min().y < 12_000_000.0 {
+                .ok_or_else(|| {
+                    FmtError::Args(
+                        "nothing to draw: no feature has a geometry (after filters)".into(),
+                    )
+                })?;
+            if display == Display::WebMercator
+                && e.max().y > -12_000_000.0
+                && e.min().y < 12_000_000.0
+            {
                 // Keep polar areas (Antarctica at ±85°) from dominating world maps: clip the view to ±80°.
                 const Y80: f64 = 15_538_711.1;
-                e = Rect::new(Coord { x: e.min().x, y: e.min().y.max(-Y80) }, Coord { x: e.max().x, y: e.max().y.min(Y80) });
+                e = Rect::new(
+                    Coord {
+                        x: e.min().x,
+                        y: e.min().y.max(-Y80),
+                    },
+                    Coord {
+                        x: e.max().x,
+                        y: e.max().y.min(Y80),
+                    },
+                );
             }
             e
         }
     };
     let (extent, _, _) = map::fit_extent(ext, 0.04);
-    let title = args.get("title").and_then(Value::as_str).map(String::from).unwrap_or_else(|| layer.name.clone());
+    let title = args
+        .get("title")
+        .and_then(Value::as_str)
+        .map(String::from)
+        .unwrap_or_else(|| layer.name.clone());
     let spec = MapSpec {
         title,
-        subtitle: format!("{} features · {} · drawn in {}", styled.len(), layer.crs.name, display.name(&layer.crs)),
+        subtitle: format!(
+            "{} features · {} · drawn in {}",
+            styled.len(),
+            layer.crs.name,
+            display.name(&layer.crs)
+        ),
         extent,
         legend_title: color_by.map(String::from),
         legend,
-        graticule: args.get("graticule").and_then(Value::as_bool).unwrap_or(true),
+        graticule: args
+            .get("graticule")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
         image: None,
         colorbar,
     };
-    let d = finish_map(ctx, &format!("{}-map", layer.name), &spec, &styled, &layer.crs, display, width)?;
+    let d = finish_map(
+        ctx,
+        &format!("{}-map", layer.name),
+        &spec,
+        &styled,
+        &layer.crs,
+        display,
+        width,
+    )?;
     Ok(OpResult {
         summary: json!({
             "layer": layer.name,
@@ -515,7 +731,13 @@ fn render_layer(ctx: &Ctx, layer: &Layer, args: &Value) -> Result<OpResult, FmtE
 
 // ---------------------------------------------------------------- convert
 
-fn convert_layer(ctx: &Ctx, path: &Path, layer: &Layer, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+fn convert_layer(
+    ctx: &Ctx,
+    path: &Path,
+    layer: &Layer,
+    to: &str,
+    args: &Value,
+) -> Result<OpResult, FmtError> {
     let to = to.trim_start_matches('.').to_ascii_lowercase();
     if to == "png" || to == "svg" {
         return render_layer(ctx, layer, args);
@@ -527,7 +749,11 @@ fn convert_layer(ctx: &Ctx, path: &Path, layer: &Layer, to: &str, args: &Value) 
         layer = reproject_layer(&layer, t)?;
         reprojected = Some(layer.crs.name.clone());
     }
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("out").to_string();
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("out")
+        .to_string();
     let mut extra = json!({});
     let out = match to.as_str() {
         "geojson" | "json" => {
@@ -564,7 +790,11 @@ fn convert_layer(ctx: &Ctx, path: &Path, layer: &Layer, to: &str, args: &Value) 
             io::write_csv(&layer, &p)?;
             p
         }
-        other => return Err(FmtError::Unsupported(format!("convert to {other:?}; supported: geojson, shp, kml, kmz, csv, png, svg"))),
+        other => {
+            return Err(FmtError::Unsupported(format!(
+                "convert to {other:?}; supported: geojson, shp, kml, kmz, csv, png, svg"
+            )));
+        }
     };
     let mut outputs = vec![Output::file(&out)];
     if to == "shp" || to == "shapefile" {
@@ -595,7 +825,11 @@ fn convert_layer(ctx: &Ctx, path: &Path, layer: &Layer, to: &str, args: &Value) 
 fn hash_str(s: &str) -> String {
     let mut h = Sha256::new();
     h.update(s.as_bytes());
-    h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
+    h.finalize()
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn geom_hash(f: &Feat) -> String {
@@ -603,7 +837,8 @@ fn geom_hash(f: &Feat) -> String {
 }
 
 fn props_hash(f: &Feat) -> String {
-    let sorted: BTreeMap<&String, String> = f.props.iter().map(|(k, v)| (k, v.to_string())).collect();
+    let sorted: BTreeMap<&String, String> =
+        f.props.iter().map(|(k, v)| (k, v.to_string())).collect();
     hash_str(&format!("{sorted:?}"))
 }
 
@@ -611,7 +846,10 @@ fn prop_changes(a: &Feat, b: &Feat) -> Map<String, Value> {
     let mut out = Map::new();
     let keys: std::collections::BTreeSet<&String> = a.props.keys().chain(b.props.keys()).collect();
     for k in keys {
-        let (va, vb) = (a.props.get(k).unwrap_or(&Value::Null), b.props.get(k).unwrap_or(&Value::Null));
+        let (va, vb) = (
+            a.props.get(k).unwrap_or(&Value::Null),
+            b.props.get(k).unwrap_or(&Value::Null),
+        );
         if va != vb {
             out.insert(k.clone(), json!({"before": va, "after": vb}));
         }
@@ -665,7 +903,11 @@ fn diff_layers(ctx: &Ctx, a: &Layer, b: &Layer, args: &Value) -> Result<OpResult
         }
     } else {
         // Exact matches first, then same geometry, then same properties.
-        let keyers: [&dyn Fn(&Feat) -> String; 3] = [&|f| format!("{}{}", geom_hash(f), props_hash(f)), &geom_hash, &props_hash];
+        let keyers: [&dyn Fn(&Feat) -> String; 3] = [
+            &|f| format!("{}{}", geom_hash(f), props_hash(f)),
+            &geom_hash,
+            &props_hash,
+        ];
         a_left = (0..a.feats.len()).collect();
         for key in keyers {
             let mut bmap: HashMap<String, Vec<usize>> = HashMap::new();
@@ -676,7 +918,13 @@ fn diff_layers(ctx: &Ctx, a: &Layer, b: &Layer, args: &Value) -> Result<OpResult
             }
             let mut still = Vec::new();
             for i in a_left {
-                match bmap.get_mut(&key(&a.feats[i])).and_then(|v| if v.is_empty() { None } else { Some(v.remove(0)) }) {
+                match bmap.get_mut(&key(&a.feats[i])).and_then(|v| {
+                    if v.is_empty() {
+                        None
+                    } else {
+                        Some(v.remove(0))
+                    }
+                }) {
                     Some(j) => {
                         b_used[j] = true;
                         pairs.push((i, j));
@@ -722,8 +970,18 @@ fn diff_layers(ctx: &Ctx, a: &Layer, b: &Layer, args: &Value) -> Result<OpResult
         })
         .collect();
     let unchanged = pairs.len() - changed.len();
-    let schema_added: Vec<&str> = b.fields.iter().filter(|f| !a.fields.iter().any(|x| x.name == f.name)).map(|f| f.name.as_str()).collect();
-    let schema_removed: Vec<&str> = a.fields.iter().filter(|f| !b.fields.iter().any(|x| x.name == f.name)).map(|f| f.name.as_str()).collect();
+    let schema_added: Vec<&str> = b
+        .fields
+        .iter()
+        .filter(|f| !a.fields.iter().any(|x| x.name == f.name))
+        .map(|f| f.name.as_str())
+        .collect();
+    let schema_removed: Vec<&str> = a
+        .fields
+        .iter()
+        .filter(|f| !b.fields.iter().any(|x| x.name == f.name))
+        .map(|f| f.name.as_str())
+        .collect();
     let cap = ctx.max_rows;
     let truncated = added.len() > cap || removed.len() > cap || changed.len() > cap;
     // Visuals on a shared extent.
@@ -752,24 +1010,60 @@ fn diff_layers(ctx: &Ctx, a: &Layer, b: &Layer, args: &Value) -> Result<OpResult
                     (Some(c), _) => (c.to_string(), "#2d3748".into()),
                 };
                 let _ = (base_fill, base_stroke);
-                Styled { geom: g, fill, stroke, stroke_width: if st > 0 && fam == 1 { 2.6 } else { sw }, opacity: 0.95, label: None }
+                Styled {
+                    geom: g,
+                    fill,
+                    stroke,
+                    stroke_width: if st > 0 && fam == 1 { 2.6 } else { sw },
+                    opacity: 0.95,
+                    label: None,
+                }
             };
             let mk = |gs: Vec<Option<Geometry<f64>>>, states: &[u8]| -> Vec<Styled> {
-                let mut v: Vec<(u8, Styled)> = gs.into_iter().zip(states).filter_map(|(g, s)| g.map(|g| (*s, style(g, *s)))).collect();
+                let mut v: Vec<(u8, Styled)> = gs
+                    .into_iter()
+                    .zip(states)
+                    .filter_map(|(g, s)| g.map(|g| (*s, style(g, *s))))
+                    .collect();
                 v.sort_by_key(|x| x.0 > 0); // changes on top
                 v.into_iter().map(|x| x.1).collect()
             };
-            let fam = if a.feats.iter().chain(&b.feats).filter_map(|f| f.geom.as_ref()).all(|g| geom_family(g) == 0) { 0 } else { 2 };
-            let leg = |items: &[(&str, &str, usize)]| -> Vec<LegendItem> {
-                items.iter().map(|(c, l, n)| LegendItem { color: c.to_string(), kind: fam, label: format!("{l} ({n})") }).collect()
+            let fam = if a
+                .feats
+                .iter()
+                .chain(&b.feats)
+                .filter_map(|f| f.geom.as_ref())
+                .all(|g| geom_family(g) == 0)
+            {
+                0
+            } else {
+                2
             };
-            let w = args.get("width").and_then(Value::as_u64).unwrap_or(1600).clamp(200, 8000) as u32;
+            let leg = |items: &[(&str, &str, usize)]| -> Vec<LegendItem> {
+                items
+                    .iter()
+                    .map(|(c, l, n)| LegendItem {
+                        color: c.to_string(),
+                        kind: fam,
+                        label: format!("{l} ({n})"),
+                    })
+                    .collect()
+            };
+            let w = args
+                .get("width")
+                .and_then(Value::as_u64)
+                .unwrap_or(1600)
+                .clamp(200, 8000) as u32;
             let spec_a = MapSpec {
                 title: format!("Before: {}", a.name),
                 subtitle: format!("{} features · {}", a.feats.len(), display.name(&a.crs)),
                 extent,
                 legend_title: Some("Diff".into()),
-                legend: leg(&[("#d5dae1", "unchanged", unchanged), ("#e53e3e", "removed", removed.len()), ("#dd6b20", "changed", changed.len())]),
+                legend: leg(&[
+                    ("#d5dae1", "unchanged", unchanged),
+                    ("#e53e3e", "removed", removed.len()),
+                    ("#dd6b20", "changed", changed.len()),
+                ]),
                 graticule: true,
                 image: None,
                 colorbar: None,
@@ -777,11 +1071,31 @@ fn diff_layers(ctx: &Ctx, a: &Layer, b: &Layer, args: &Value) -> Result<OpResult
             let spec_b = MapSpec {
                 title: format!("After: {}", b.name),
                 subtitle: format!("{} features · {}", b.feats.len(), display.name(&a.crs)),
-                legend: leg(&[("#d5dae1", "unchanged", unchanged), ("#38a169", "added", added.len()), ("#dd6b20", "changed", changed.len())]),
+                legend: leg(&[
+                    ("#d5dae1", "unchanged", unchanged),
+                    ("#38a169", "added", added.len()),
+                    ("#dd6b20", "changed", changed.len()),
+                ]),
                 ..spec_a.clone_shallow()
             };
-            let da = finish_map(ctx, &format!("{}-before", a.name), &spec_a, &mk(ga, &a_state), &a.crs, display, w)?;
-            let db = finish_map(ctx, &format!("{}-after", b.name), &spec_b, &mk(gb, &b_state), &a.crs, display, w)?;
+            let da = finish_map(
+                ctx,
+                &format!("{}-before", a.name),
+                &spec_a,
+                &mk(ga, &a_state),
+                &a.crs,
+                display,
+                w,
+            )?;
+            let db = finish_map(
+                ctx,
+                &format!("{}-after", b.name),
+                &spec_b,
+                &mk(gb, &b_state),
+                &a.crs,
+                display,
+                w,
+            )?;
             outputs.push(Output::file(da.png).with_role("before"));
             outputs.push(Output::file(db.png).with_role("after"));
         }
@@ -824,7 +1138,11 @@ impl MapSpec {
 // ---------------------------------------------------------------- edit
 
 fn parse_set(args: &Value) -> Result<Map<String, Value>, FmtError> {
-    let set = args.get("set").and_then(Value::as_object).cloned().ok_or_else(|| FmtError::Args("edit needs \"set\": {field: value, ...}".into()))?;
+    let set = args
+        .get("set")
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(|| FmtError::Args("edit needs \"set\": {field: value, ...}".into()))?;
     if set.is_empty() {
         return Err(FmtError::Args("\"set\" is empty".into()));
     }
@@ -855,10 +1173,18 @@ fn edit_file(ctx: &Ctx, kind: Kind, path: &Path, args: &Value) -> Result<OpResul
             Some(f) => {
                 let t = json_type(v);
                 if f.ty != t && t != "null" && !(f.ty == "number" && t == "integer") {
-                    f.ty = if f.ty == "integer" && t == "number" { "number".into() } else { "string".into() };
+                    f.ty = if f.ty == "integer" && t == "number" {
+                        "number".into()
+                    } else {
+                        "string".into()
+                    };
                 }
             }
-            None => layer.fields.push(Field { name: k.clone(), ty: json_type(v).to_string(), declared: None }),
+            None => layer.fields.push(Field {
+                name: k.clone(),
+                ty: json_type(v).to_string(),
+                declared: None,
+            }),
         }
     }
     let mut outputs = vec![];
@@ -874,7 +1200,9 @@ fn edit_file(ctx: &Ctx, kind: Kind, path: &Path, args: &Value) -> Result<OpResul
                 }
             }
         }
-        Kind::Kml | Kind::GeoPackage => unreachable!("KML handled above; GeoPackage has no edit op"),
+        Kind::Kml | Kind::GeoPackage => {
+            unreachable!("KML handled above; GeoPackage has no edit op")
+        }
     }
     outputs.insert(0, Output::file(&target));
     Ok(OpResult {
@@ -891,7 +1219,12 @@ fn edit_file(ctx: &Ctx, kind: Kind, path: &Path, args: &Value) -> Result<OpResul
 }
 
 /// Edit KML in its own tree so styles, folders and everything else survive.
-fn edit_kml(path: &Path, target: &Path, args: &Value, set: &Map<String, Value>) -> Result<OpResult, FmtError> {
+fn edit_kml(
+    path: &Path,
+    target: &Path,
+    args: &Value,
+    set: &Map<String, Value>,
+) -> Result<OpResult, FmtError> {
     let layer = io::read_kml(path)?;
     let filter = Filter::parse(&layer.crs, args)?;
     let hits: Vec<bool> = layer.feats.iter().map(|f| filter.test(f)).collect();
@@ -904,7 +1237,12 @@ fn edit_kml(path: &Path, target: &Path, args: &Value, set: &Map<String, Value>) 
     } else {
         std::fs::write(target, &bytes)?;
     }
-    let idx: Vec<usize> = hits.iter().enumerate().filter(|x| *x.1).map(|x| x.0).collect();
+    let idx: Vec<usize> = hits
+        .iter()
+        .enumerate()
+        .filter(|x| *x.1)
+        .map(|x| x.0)
+        .collect();
     Ok(OpResult {
         summary: json!({"matched": idx.len(), "set": set, "indices": idx, "output": target.display().to_string()}),
         outputs: vec![Output::file(target)],
@@ -934,7 +1272,10 @@ fn set_extended(children: &mut Vec<kml::types::Element>, key: &str, text: &str) 
     let ed = match children.iter().position(|c| c.name == "ExtendedData") {
         Some(p) => &mut children[p],
         None => {
-            children.push(Element { name: "ExtendedData".into(), ..Default::default() });
+            children.push(Element {
+                name: "ExtendedData".into(),
+                ..Default::default()
+            });
             children.last_mut().expect("just pushed")
         }
     };
@@ -943,7 +1284,11 @@ fn set_extended(children: &mut Vec<kml::types::Element>, key: &str, text: &str) 
         if c.name == "Data" && c.attrs.get("name").map(String::as_str) == Some(key) {
             match c.children.iter_mut().find(|x| x.name == "value") {
                 Some(v) => v.content = Some(text.into()),
-                None => c.children.push(Element { name: "value".into(), content: Some(text.into()), ..Default::default() }),
+                None => c.children.push(Element {
+                    name: "value".into(),
+                    content: Some(text.into()),
+                    ..Default::default()
+                }),
             }
             return;
         }
@@ -958,7 +1303,16 @@ fn set_extended(children: &mut Vec<kml::types::Element>, key: &str, text: &str) 
     }
     let mut attrs = std::collections::HashMap::new();
     attrs.insert("name".to_string(), key.to_string());
-    ed.children.push(Element { name: "Data".into(), attrs, content: None, children: vec![Element { name: "value".into(), content: Some(text.into()), ..Default::default() }] });
+    ed.children.push(Element {
+        name: "Data".into(),
+        attrs,
+        content: None,
+        children: vec![Element {
+            name: "value".into(),
+            content: Some(text.into()),
+            ..Default::default()
+        }],
+    });
 }
 
 // ---------------------------------------------------------------- schemas
@@ -976,40 +1330,88 @@ fn schema(op: Op) -> Value {
             for (k, v) in f.as_object().into_iter().flatten() {
                 add(k, v.clone());
             }
-            add("nearest", json!({"type": "object", "required": ["point"], "description": "Rank by distance to a point and keep the n nearest (after the other filters). Distance is metres for lon/lat data, CRS units otherwise.", "properties": {"point": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "n": {"type": "integer", "default": 5}}}));
-            add("fields", json!({"type": "array", "items": {"type": "string"}, "description": "Only these properties in each row (default: all)."}));
-            add("limit", json!({"type": "integer", "description": "Max rows returned (capped by the server's max_rows)."}));
-            add("include_wkt", json!({"type": "boolean", "default": false, "description": "Add each geometry as WKT."}));
-            add("csv", json!({"type": "boolean", "default": false, "description": "Always write all matches to a CSV (written anyway above 50 matches)."}));
+            add(
+                "nearest",
+                json!({"type": "object", "required": ["point"], "description": "Rank by distance to a point and keep the n nearest (after the other filters). Distance is metres for lon/lat data, CRS units otherwise.", "properties": {"point": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "n": {"type": "integer", "default": 5}}}),
+            );
+            add(
+                "fields",
+                json!({"type": "array", "items": {"type": "string"}, "description": "Only these properties in each row (default: all)."}),
+            );
+            add(
+                "limit",
+                json!({"type": "integer", "description": "Max rows returned (capped by the server's max_rows)."}),
+            );
+            add(
+                "include_wkt",
+                json!({"type": "boolean", "default": false, "description": "Add each geometry as WKT."}),
+            );
+            add(
+                "csv",
+                json!({"type": "boolean", "default": false, "description": "Always write all matches to a CSV (written anyway above 50 matches)."}),
+            );
         }
         Op::Render | Op::Convert => {
             for (k, v) in f.as_object().into_iter().flatten() {
                 add(k, v.clone());
             }
             add("projection", proj);
-            add("color_by", json!({"type": "string", "description": "Property to colour by: numbers with many values get a continuous ramp + colour bar, otherwise categories with a legend."}));
-            add("label_by", json!({"type": "string", "description": "Property drawn as a text label at each feature's centroid (first 300)."}));
-            add("extent", json!({"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "View window [minx, miny, maxx, maxy] in `coords` CRS (lon/lat by default). Default: fit the features."}));
+            add(
+                "color_by",
+                json!({"type": "string", "description": "Property to colour by: numbers with many values get a continuous ramp + colour bar, otherwise categories with a legend."}),
+            );
+            add(
+                "label_by",
+                json!({"type": "string", "description": "Property drawn as a text label at each feature's centroid (first 300)."}),
+            );
+            add(
+                "extent",
+                json!({"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "View window [minx, miny, maxx, maxy] in `coords` CRS (lon/lat by default). Default: fit the features."}),
+            );
             add("title", json!({"type": "string"}));
-            add("graticule", json!({"type": "boolean", "default": true, "description": "Draw lon/lat grid lines with edge labels."}));
-            add("width", json!({"type": "integer", "default": 1600, "description": "PNG width in pixels."}));
+            add(
+                "graticule",
+                json!({"type": "boolean", "default": true, "description": "Draw lon/lat grid lines with edge labels."}),
+            );
+            add(
+                "width",
+                json!({"type": "integer", "default": 1600, "description": "PNG width in pixels."}),
+            );
             if op == Op::Convert {
-                add("to_crs", json!({"type": "string", "description": "Reproject vectors on the way, e.g. \"EPSG:3857\", \"EPSG:32633\" or WKT/PROJ. GeoJSON/KML outputs default to WGS84."}));
+                add(
+                    "to_crs",
+                    json!({"type": "string", "description": "Reproject vectors on the way, e.g. \"EPSG:3857\", \"EPSG:32633\" or WKT/PROJ. GeoJSON/KML outputs default to WGS84."}),
+                );
             }
         }
         Op::Diff => {
-            add("id_field", json!({"type": "string", "description": "Property that identifies a feature in both files. Without it features are paired by geometry+properties hash, then by geometry, then by properties."}));
+            add(
+                "id_field",
+                json!({"type": "string", "description": "Property that identifies a feature in both files. Without it features are paired by geometry+properties hash, then by geometry, then by properties."}),
+            );
             add("projection", proj);
-            add("render", json!({"type": "boolean", "default": true, "description": "Write before/after map PNGs on a shared extent (removed red, added green, changed orange)."}));
+            add(
+                "render",
+                json!({"type": "boolean", "default": true, "description": "Write before/after map PNGs on a shared extent (removed red, added green, changed orange)."}),
+            );
             add("width", json!({"type": "integer", "default": 1600}));
         }
         Op::Edit => {
             for (k, v) in f.as_object().into_iter().flatten() {
                 add(k, v.clone());
             }
-            add("set", json!({"type": "object", "description": "Properties to set on every matching feature, e.g. {\"status\": \"closed\"}. New fields are added. With no filter every feature matches. KML: name/description/style_url set the Placemark element, other keys go to ExtendedData."}));
-            add("out", json!({"type": "string", "description": "Output path. Default <stem>.edited.<ext> next to the input."}));
-            add("in_place", json!({"type": "boolean", "default": false, "description": "Overwrite the input instead."}));
+            add(
+                "set",
+                json!({"type": "object", "description": "Properties to set on every matching feature, e.g. {\"status\": \"closed\"}. New fields are added. With no filter every feature matches. KML: name/description/style_url set the Placemark element, other keys go to ExtendedData."}),
+            );
+            add(
+                "out",
+                json!({"type": "string", "description": "Output path. Default <stem>.edited.<ext> next to the input."}),
+            );
+            add(
+                "in_place",
+                json!({"type": "boolean", "default": false, "description": "Overwrite the input instead."}),
+            );
         }
     }
     let mut s = json!({"type": "object", "properties": props});
@@ -1034,7 +1436,9 @@ impl Format for VectorFormat {
         match self.0 {
             Kind::GeoJson => {
                 let text = String::from_utf8_lossy(&head[..head.len().min(4096)]);
-                let gj = text.contains("\"FeatureCollection\"") || text.contains("\"Feature\"") || (text.contains("\"coordinates\"") && text.contains("\"type\""));
+                let gj = text.contains("\"FeatureCollection\"")
+                    || text.contains("\"Feature\"")
+                    || (text.contains("\"coordinates\"") && text.contains("\"type\""));
                 match (ext.as_str(), gj) {
                     ("geojson", _) => 100,
                     ("json", true) => 90,
@@ -1063,7 +1467,9 @@ impl Format for VectorFormat {
             }
             Kind::GeoPackage => {
                 let sqlite = head.starts_with(b"SQLite format 3\0");
-                let app = head.get(68..72).is_some_and(|a| a == b"GPKG" || a == b"GP10" || a == b"GP11");
+                let app = head
+                    .get(68..72)
+                    .is_some_and(|a| a == b"GPKG" || a == b"GP10" || a == b"GP11");
                 match (ext.as_str(), sqlite, app) {
                     (_, true, true) => 100,
                     ("gpkg", true, _) => 90,
@@ -1089,7 +1495,11 @@ impl Format for VectorFormat {
         let g = crate::gpkg::Gpkg::open(path)?;
         let overview = g.overview()?;
         let mut out = if g.feature_tables().is_empty() {
-            OpResult { summary: json!({}), outputs: vec![], truncated: false }
+            OpResult {
+                summary: json!({}),
+                outputs: vec![],
+                truncated: false,
+            }
         } else {
             inspect_layer(ctx, &g.layer(args.get("layer").and_then(Value::as_str))?)
         };
@@ -1106,7 +1516,13 @@ impl Format for VectorFormat {
         render_layer(ctx, &read_any(path, args)?, args)
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         convert_layer(ctx, path, &read_any(path, args)?, to, args)
     }
 
@@ -1116,7 +1532,9 @@ impl Format for VectorFormat {
 
     fn edit(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         if self.0 == Kind::GeoPackage {
-            return Err(FmtError::Unsupported("edit: GeoPackage is read-only here; convert to geojson/shp and edit that".into()));
+            return Err(FmtError::Unsupported(
+                "edit: GeoPackage is read-only here; convert to geojson/shp and edit that".into(),
+            ));
         }
         edit_file(ctx, self.0, path, args)
     }

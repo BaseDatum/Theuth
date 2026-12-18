@@ -16,7 +16,14 @@ use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Registry};
 use serde_json::{json, Value};
 use std::path::Path;
 
-const OPS: &[Op] = &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff, Op::Edit];
+const OPS: &[Op] = &[
+    Op::Inspect,
+    Op::Query,
+    Op::Render,
+    Op::Convert,
+    Op::Diff,
+    Op::Edit,
+];
 const CONVERT_TO: &[&str] = &["csv", "jsonl", "pcap", "pcapng"];
 
 static PCAP: FormatInfo = FormatInfo {
@@ -47,10 +54,16 @@ pub struct NetCapture {
 
 impl NetCapture {
     pub fn pcap() -> Self {
-        NetCapture { info: &PCAP, kind: capture::Kind::Pcap }
+        NetCapture {
+            info: &PCAP,
+            kind: capture::Kind::Pcap,
+        }
     }
     pub fn pcapng() -> Self {
-        NetCapture { info: &PCAPNG, kind: capture::Kind::PcapNg }
+        NetCapture {
+            info: &PCAPNG,
+            kind: capture::Kind::PcapNg,
+        }
     }
 }
 
@@ -154,7 +167,13 @@ impl Format for NetCapture {
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         ops::render(ctx, path, args)
     }
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         ops::convert(ctx, path, &to.to_ascii_lowercase(), args)
     }
     fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {

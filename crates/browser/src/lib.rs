@@ -215,12 +215,11 @@ impl Browsers {
         if let Some(url) = ::tools::spawn_wrap::spawn_wrap().and_then(|w| w.proxy_url(session)) {
             return Some(url);
         }
-        let is_open_fence = ::tools::spawn_wrap::cached_session_overlay(session).is_some_and(
-            |ov| {
+        let is_open_fence =
+            ::tools::spawn_wrap::cached_session_overlay(session).is_some_and(|ov| {
                 let f = ov.fence.trim();
                 f.is_empty() || f.eq_ignore_ascii_case("open")
-            },
-        );
+            });
         if is_open_fence {
             return self.cfg.proxy.clone();
         }
@@ -490,7 +489,11 @@ impl Message<webprofile::WebProfileChanged> for Browsers {
     /// forgotten, or a sign out everywhere, leaves the known sites and every session's isolate
     /// before that session's next call ([`profile::changed`]). Here or on another engine. The
     /// read-back runs on the actor's event worker, never awaited here.
-    async fn handle(&mut self, e: webprofile::WebProfileChanged, _: &mut Context<Self, Self::Reply>) {
+    async fn handle(
+        &mut self,
+        e: webprofile::WebProfileChanged,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
         profile::changed_later(&mut self.profile_events, e);
     }
 }
@@ -563,8 +566,10 @@ impl Message<CloseTree> for Browsers {
 pub async fn declare_wire(rt: &Runtime) -> anyhow::Result<()> {
     use wire::RuntimeWire as _;
     rt.register_wire_event::<BrowserEvent>().await?;
-    rt.register_wire_event::<show_element::ElementFormRequested>().await?;
-    rt.register_wire_event::<show_element::ElementFormResolved>().await?;
+    rt.register_wire_event::<show_element::ElementFormRequested>()
+        .await?;
+    rt.register_wire_event::<show_element::ElementFormResolved>()
+        .await?;
     Ok(())
 }
 
@@ -573,7 +578,8 @@ pub async fn declare_wire(rt: &Runtime) -> anyhow::Result<()> {
 /// forget or sign out everywhere, local or replicated, reaches live isolates).
 pub async fn subscribe(rt: &Runtime, actor: &kameo::actor::ActorRef<Browsers>) {
     rt.subscribe::<Browsers, agent::AgentEvent>(actor).await;
-    rt.subscribe::<Browsers, webprofile::WebProfileChanged>(actor).await;
+    rt.subscribe::<Browsers, webprofile::WebProfileChanged>(actor)
+        .await;
 }
 
 /// The plugin (23 §3.1): reads `browser`, runs the sweeper, spawns

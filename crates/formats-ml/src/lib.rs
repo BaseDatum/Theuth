@@ -88,7 +88,15 @@ static PICKLE: FormatInfo = FormatInfo {
 
 /// Register the ML formats.
 pub fn register(reg: &mut Registry) {
-    for kind in [Kind::Safetensors, Kind::Gguf, Kind::Onnx, Kind::Npy, Kind::Npz, Kind::Torch, Kind::Pickle] {
+    for kind in [
+        Kind::Safetensors,
+        Kind::Gguf,
+        Kind::Onnx,
+        Kind::Npy,
+        Kind::Npz,
+        Kind::Torch,
+        Kind::Pickle,
+    ] {
         reg.add(Box::new(Ml(kind)));
     }
 }
@@ -122,7 +130,14 @@ pub(crate) struct Tensor {
 
 impl Tensor {
     pub(crate) fn new(name: impl Into<String>, dtype: impl Into<String>, shape: Vec<u64>) -> Self {
-        Self { name: name.into(), dtype: dtype.into(), shape, bytes: None, offset: None, note: String::new() }
+        Self {
+            name: name.into(),
+            dtype: dtype.into(),
+            shape,
+            bytes: None,
+            offset: None,
+            note: String::new(),
+        }
     }
 
     pub(crate) fn numel(&self) -> u128 {
@@ -145,7 +160,9 @@ impl Tensor {
 }
 
 pub(crate) fn numel(shape: &[u64]) -> u128 {
-    shape.iter().fold(1u128, |a, &d| a.saturating_mul(u128::from(d)))
+    shape
+        .iter()
+        .fold(1u128, |a, &d| a.saturating_mul(u128::from(d)))
 }
 
 fn sat(v: u128) -> u64 {
@@ -192,7 +209,11 @@ pub(crate) fn human_bytes(b: u64) -> String {
         v /= 1024.0;
         i += 1;
     }
-    if i == 0 { format!("{b} B") } else { format!("{v:.2} {}", U[i]) }
+    if i == 0 {
+        format!("{b} B")
+    } else {
+        format!("{v:.2} {}", U[i])
+    }
 }
 
 pub(crate) fn human_count(n: u128) -> String {
@@ -209,17 +230,32 @@ pub(crate) fn human_count(n: u128) -> String {
 }
 
 pub(crate) fn arg_usize(args: &Value, k: &str) -> Option<usize> {
-    args.get(k).and_then(Value::as_u64).map(|v| usize::try_from(v).unwrap_or(usize::MAX))
+    args.get(k)
+        .and_then(Value::as_u64)
+        .map(|v| usize::try_from(v).unwrap_or(usize::MAX))
 }
 
 /// Tensor filter shared by query and convert.
 fn filter<'a>(ts: &'a [Tensor], args: &Value) -> Vec<&'a Tensor> {
-    let name = args.get("name").and_then(Value::as_str).map(str::to_lowercase);
-    let dtype = args.get("dtype").and_then(Value::as_str).map(str::to_lowercase);
+    let name = args
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_lowercase);
+    let dtype = args
+        .get("dtype")
+        .and_then(Value::as_str)
+        .map(str::to_lowercase);
     let min = args.get("min_params").and_then(Value::as_u64).unwrap_or(0);
     ts.iter()
-        .filter(|t| name.as_deref().is_none_or(|n| t.name.to_lowercase().contains(n)))
-        .filter(|t| dtype.as_deref().is_none_or(|d| t.dtype.eq_ignore_ascii_case(d)))
+        .filter(|t| {
+            name.as_deref()
+                .is_none_or(|n| t.name.to_lowercase().contains(n))
+        })
+        .filter(|t| {
+            dtype
+                .as_deref()
+                .is_none_or(|d| t.dtype.eq_ignore_ascii_case(d))
+        })
         .filter(|t| sat(t.numel()) >= min)
         .collect()
 }
@@ -233,7 +269,11 @@ fn summary(ctx: &Ctx, m: &Model, args: &Value) -> (Value, bool) {
     let mut truncated = false;
     if !m.tensors.is_empty() {
         let params: u128 = m.tensors.iter().map(Tensor::numel).sum();
-        let bytes: u128 = m.tensors.iter().map(|t| u128::from(t.bytes.unwrap_or(0))).sum();
+        let bytes: u128 = m
+            .tensors
+            .iter()
+            .map(|t| u128::from(t.bytes.unwrap_or(0)))
+            .sum();
         out.insert("tensor_count".into(), json!(m.tensors.len()));
         out.insert("parameters".into(), json!(sat(params)));
         out.insert("parameters_human".into(), json!(human_count(params)));
@@ -355,7 +395,9 @@ impl Format for Ml {
                 }
             }
             (_, Op::Convert) => {
-                if self.0 != Kind::Pickle && let Value::Object(f) = schema_filter() {
+                if self.0 != Kind::Pickle
+                    && let Value::Object(f) = schema_filter()
+                {
                     props.extend(f);
                 }
             }
@@ -367,13 +409,22 @@ impl Format for Ml {
     fn inspect(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let m = load(self.0, ctx, path, args)?;
         let (summary, truncated) = summary(ctx, &m, args);
-        Ok(OpResult { summary, outputs: vec![], truncated })
+        Ok(OpResult {
+            summary,
+            outputs: vec![],
+            truncated,
+        })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         match self.0 {
             Kind::Pickle => return torch::disassemble(ctx, path, args),
-            Kind::Onnx if args.get("what").and_then(Value::as_str).is_some_and(|w| w != "initializers") => {
+            Kind::Onnx
+                if args
+                    .get("what")
+                    .and_then(Value::as_str)
+                    .is_some_and(|w| w != "initializers") =>
+            {
                 return onnx::query(ctx, path, args);
             }
             Kind::Gguf if args.get("key").is_some() => return gguf::query_key(ctx, path, args),
@@ -385,7 +436,9 @@ impl Format for Ml {
         let limit = arg_usize(args, "limit").unwrap_or(200).min(ctx.max_rows);
         let page: Vec<&Tensor> = hits.iter().skip(offset).take(limit).copied().collect();
         let want_stats = args.get("stats").and_then(Value::as_bool) == Some(true);
-        let sample = arg_usize(args, "sample").unwrap_or(1_000_000).clamp(1, 100_000_000);
+        let sample = arg_usize(args, "sample")
+            .unwrap_or(1_000_000)
+            .clamp(1, 100_000_000);
         let mut rows = Vec::with_capacity(page.len());
         for t in &page {
             ctx.check_deadline()?;
@@ -395,7 +448,9 @@ impl Format for Ml {
                     Kind::Safetensors => safetensors::stats(path, t, sample),
                     Kind::Npy => npy::stats_npy(path, sample),
                     Kind::Npz => npy::stats_npz(path, &t.name, sample),
-                    _ => Err(FmtError::Unsupported("stats are available for safetensors, npy and npz".into())),
+                    _ => Err(FmtError::Unsupported(
+                        "stats are available for safetensors, npy and npz".into(),
+                    )),
                 };
                 r["stats"] = st.unwrap_or_else(|e| json!({"error": e.to_string()}));
             }
@@ -407,10 +462,20 @@ impl Format for Ml {
             summary["next_offset"] = json!(offset + page.len());
         }
         let truncated = truncated | cap_value(ctx, &mut summary);
-        Ok(OpResult { summary, outputs: vec![], truncated })
+        Ok(OpResult {
+            summary,
+            outputs: vec![],
+            truncated,
+        })
     }
 
-    fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+    fn convert(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        to: &str,
+        args: &Value,
+    ) -> Result<OpResult, FmtError> {
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
         if self.0 == Kind::Pickle {
             return torch::convert_pickle(ctx, path, to, args, stem);
@@ -420,15 +485,23 @@ impl Format for Ml {
         let out = match to {
             "csv" => {
                 let out = ctx.out_path(&format!("{stem}.tensors"), "csv");
-                let headers: Vec<String> =
-                    ["name", "dtype", "shape", "params", "bytes", "offset", "note"].iter().map(|s| s.to_string()).collect();
+                let headers: Vec<String> = [
+                    "name", "dtype", "shape", "params", "bytes", "offset", "note",
+                ]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
                 let rows: Vec<Vec<String>> = hits
                     .iter()
                     .map(|t| {
                         vec![
                             t.name.clone(),
                             t.dtype.clone(),
-                            t.shape.iter().map(u64::to_string).collect::<Vec<_>>().join("x"),
+                            t.shape
+                                .iter()
+                                .map(u64::to_string)
+                                .collect::<Vec<_>>()
+                                .join("x"),
                             sat(t.numel()).to_string(),
                             t.bytes.map(|b| b.to_string()).unwrap_or_default(),
                             t.offset.map(|b| b.to_string()).unwrap_or_default(),
@@ -444,15 +517,23 @@ impl Format for Ml {
                 let mut v = Map::new();
                 v.insert("format".into(), json!(self.info().id));
                 v.extend(m.meta.clone());
-                v.insert("tensors".into(), Value::Array(hits.iter().map(|t| t.row()).collect()));
+                v.insert(
+                    "tensors".into(),
+                    Value::Array(hits.iter().map(|t| t.row()).collect()),
+                );
                 if !m.issues.is_empty() {
                     v.insert("issues".into(), json!(m.issues));
                 }
-                let s = serde_json::to_vec_pretty(&Value::Object(v)).map_err(|e| FmtError::Other(e.to_string()))?;
+                let s = serde_json::to_vec_pretty(&Value::Object(v))
+                    .map_err(|e| FmtError::Other(e.to_string()))?;
                 std::fs::write(&out, s)?;
                 out
             }
-            other => return Err(FmtError::Unsupported(format!("convert to {other:?}; supported: csv, json"))),
+            other => {
+                return Err(FmtError::Unsupported(format!(
+                    "convert to {other:?}; supported: csv, json"
+                )));
+            }
         };
         Ok(OpResult {
             summary: json!({"written": out.display().to_string(), "tensors": hits.len()}),
@@ -468,7 +549,11 @@ impl Format for Ml {
         let ma = load(self.0, ctx, a, args)?;
         let mb = load(self.0, ctx, b, args)?;
         let (summary, truncated) = diff_tensors(ctx, &ma, &mb);
-        Ok(OpResult { summary, outputs: vec![], truncated })
+        Ok(OpResult {
+            summary,
+            outputs: vec![],
+            truncated,
+        })
     }
 }
 
@@ -487,7 +572,12 @@ fn diff_tensors(ctx: &Ctx, a: &Model, b: &Model) -> (Value, bool) {
             Some(_) => same += 1,
         }
     }
-    let added: Vec<Value> = b.tensors.iter().filter(|t| !ia.contains_key(t.name.as_str())).map(Tensor::row).collect();
+    let added: Vec<Value> = b
+        .tensors
+        .iter()
+        .filter(|t| !ia.contains_key(t.name.as_str()))
+        .map(Tensor::row)
+        .collect();
     let pa: u128 = a.tensors.iter().map(Tensor::numel).sum();
     let pb: u128 = b.tensors.iter().map(Tensor::numel).sum();
     let mut meta_changed = Vec::new();

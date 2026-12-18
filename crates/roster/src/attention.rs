@@ -1464,7 +1464,11 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
                     .iter()
                     .any(|b| !b.starts_with("decision:") && !b.starts_with(tasks::LEFT_PREFIX))
                 {
-                    let detail = if t.blockers.iter().any(|b| b == tasks::ledger::WAKE_RETRY_CAP) {
+                    let detail = if t
+                        .blockers
+                        .iter()
+                        .any(|b| b == tasks::ledger::WAKE_RETRY_CAP)
+                    {
                         let others: Vec<&str> = t
                             .blockers
                             .iter()
@@ -2159,11 +2163,11 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
                 kind: EffortKind::Item,
                 project: item_obj.project.clone().or_else(|| i.project.clone()),
             }
-        } else if let Some(desk_name) = i
-            .agent
-            .as_deref()
-            .or_else(|| i.session.as_deref().and_then(|s| inputs.desks.get(s).map(String::as_str)))
-        {
+        } else if let Some(desk_name) = i.agent.as_deref().or_else(|| {
+            i.session
+                .as_deref()
+                .and_then(|s| inputs.desks.get(s).map(String::as_str))
+        }) {
             let eid = format!("desk:{desk_name}");
             let name = agent_by_name
                 .get(desk_name)
@@ -2218,14 +2222,14 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
             let eid = format!("item:{}", i.id);
             let name = match i.kind {
                 AttentionKind::Node | AttentionKind::Home => "Mesh".to_owned(),
-                AttentionKind::ContactFirst | AttentionKind::ContactMail => i
-                    .id
-                    .strip_prefix("contact_first:")
-                    .or_else(|| i.id.strip_prefix("contact_mail:"))
-                    .and_then(|r| r.split(':').next())
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| "Contact".to_owned()),
+                AttentionKind::ContactFirst | AttentionKind::ContactMail => {
+                    i.id.strip_prefix("contact_first:")
+                        .or_else(|| i.id.strip_prefix("contact_mail:"))
+                        .and_then(|r| r.split(':').next())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| "Contact".to_owned())
+                }
                 _ => clip_line(&i.title, 48),
             };
             AttentionEffort {
@@ -2248,10 +2252,9 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
                 .filter(|t| !t.is_empty())
                 .unwrap_or(a)
                 .to_owned()
-        } else if let Some(rest) = i
-            .id
-            .strip_prefix("contact_first:")
-            .or_else(|| i.id.strip_prefix("contact_mail:"))
+        } else if let Some(rest) =
+            i.id.strip_prefix("contact_first:")
+                .or_else(|| i.id.strip_prefix("contact_mail:"))
         {
             rest.split(':')
                 .next()
@@ -2356,16 +2359,23 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
 
         let outcomes = match i.kind {
             AttentionKind::Approval => {
-                let allow_consequence = explain
-                    .and_then(|e| e.on_allow.clone())
-                    .unwrap_or_else(|| {
+                let allow_consequence =
+                    explain.and_then(|e| e.on_allow.clone()).unwrap_or_else(|| {
                         if !i.waiting_behind.is_empty() {
                             let names: Vec<&str> =
                                 i.waiting_behind.iter().map(|w| w.role.as_str()).collect();
-                            let verb = if names.len() == 1 { "resumes" } else { "resume" };
+                            let verb = if names.len() == 1 {
+                                "resumes"
+                            } else {
+                                "resume"
+                            };
                             format!("continues; {} {verb}.", names.join(", "))
                         } else if i.blocks > 0 {
-                            let unit = if i.blocks == 1 { "agent resumes" } else { "agents resume" };
+                            let unit = if i.blocks == 1 {
+                                "agent resumes"
+                            } else {
+                                "agents resume"
+                            };
                             format!("continues; {} {unit}.", i.blocks)
                         } else if let Some(tool) = i.tool.as_deref() {
                             format!("runs {tool} and continues.")
@@ -3283,7 +3293,12 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
         wanted.extend(
             tasks
                 .iter()
-                .filter(|t| matches!(t.state, tasks::TaskState::Blocked | tasks::TaskState::Review))
+                .filter(|t| {
+                    matches!(
+                        t.state,
+                        tasks::TaskState::Blocked | tasks::TaskState::Review
+                    )
+                })
                 .filter_map(|t| {
                     t.checkout
                         .as_ref()
@@ -4347,10 +4362,15 @@ impl Message<agent::AgentEvent> for Attention {
                 session, status, ..
             } => {
                 let sid = session.to_string();
-                let changed = self.session_status.get(&sid).map(String::as_str) != Some(status.as_str());
+                let changed =
+                    self.session_status.get(&sid).map(String::as_str) != Some(status.as_str());
                 if changed {
                     self.session_status.insert(sid, status);
-                    if self.cached.iter().any(|i| i.session.as_deref() == Some(&session.to_string())) {
+                    if self
+                        .cached
+                        .iter()
+                        .any(|i| i.session.as_deref() == Some(&session.to_string()))
+                    {
                         self.schedule_gather(ctx.actor_ref().clone(), Some(GATHER_DEBOUNCE));
                     }
                 }
@@ -4469,11 +4489,7 @@ impl Message<ClearBoot> for Attention {
 impl Message<agent::WatchdogRecovered> for Attention {
     type Reply = ();
 
-    async fn handle(
-        &mut self,
-        m: agent::WatchdogRecovered,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) {
+    async fn handle(&mut self, m: agent::WatchdogRecovered, ctx: &mut Context<Self, Self::Reply>) {
         self.watchdog_recoveries.insert(m.session.to_string(), m);
         self.schedule_gather(ctx.actor_ref().clone(), None);
     }
@@ -5929,7 +5945,9 @@ mod tests {
             let _guard = crate::tests::RegistryGuard::new(&[ATTENTION_ACTOR]);
             let dir = tempfile::tempdir().unwrap();
             let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
-            let store = Store::open(&dir.path().join("roster.sqlite")).await.unwrap();
+            let store = Store::open(&dir.path().join("roster.sqlite"))
+                .await
+                .unwrap();
             let actor = Attention::start(&rt, &store).await.unwrap();
 
             let session = runtime::SessionId::new();
@@ -8334,10 +8352,7 @@ mod tests {
             async fn read(&self, doc: &str) -> Option<String> {
                 self.0.lock().unwrap().get(doc).map(|v| v.join("\n"))
             }
-            async fn headings(
-                &self,
-                _doc: &str,
-            ) -> Result<Option<document::DocHeadings>, String> {
+            async fn headings(&self, _doc: &str) -> Result<Option<document::DocHeadings>, String> {
                 Ok(None)
             }
         }
@@ -8452,7 +8467,11 @@ mod tests {
         assert!(history.contains("turn timed_out #5"), "{history}");
 
         let items = derive_for_task(cur.clone(), clock.load(Ordering::SeqCst));
-        assert_eq!(items.len(), 1, "expected exactly one attention item: {items:?}");
+        assert_eq!(
+            items.len(),
+            1,
+            "expected exactly one attention item: {items:?}"
+        );
         assert_eq!(items[0].id, format!("blocked:{}", created.id));
         assert_eq!(items[0].kind, AttentionKind::Blocked);
         assert!(
@@ -8538,7 +8557,8 @@ mod tests {
             session: mig_id,
             questions: vec![tools::Question {
                 id: "v1".into(),
-                question: "Keep the v1 export endpoint for one more release, or remove it now?".into(),
+                question: "Keep the v1 export endpoint for one more release, or remove it now?"
+                    .into(),
                 options: vec![
                     tools::Choice {
                         label: "Keep one release".into(),
@@ -8628,7 +8648,10 @@ mod tests {
                 ),
                 (test_id.to_string(), "Waiting for a fresh build".into()),
             ]),
-            session_todos: HashMap::from([(build_id.to_string(), [3, 7]), (mig_id.to_string(), [5, 9])]),
+            session_todos: HashMap::from([
+                (build_id.to_string(), [3, 7]),
+                (mig_id.to_string(), [5, 9]),
+            ]),
             session_harness: HashMap::from([
                 (build_id.to_string(), Some("claude-acp".into())),
                 (mig_id.to_string(), None),
@@ -8643,7 +8666,9 @@ mod tests {
                 },
             )]),
             waiting_behind: HashMap::from([(build_id.to_string(), vec![test_id.to_string()])]),
-            live: [build_id.to_string(), mig_id.to_string()].into_iter().collect(),
+            live: [build_id.to_string(), mig_id.to_string()]
+                .into_iter()
+                .collect(),
             ..Default::default()
         };
 
@@ -8714,7 +8739,10 @@ mod tests {
         );
 
         // Every lane-1 item has non-empty role, mission, and ask_line (acceptance §9 P2)
-        for it in derived.iter().filter(|i| i.lane == Some(AttentionLane::Stopped)) {
+        for it in derived
+            .iter()
+            .filter(|i| i.lane == Some(AttentionLane::Stopped))
+        {
             let a = it.asker.as_ref().expect("asker");
             assert!(!a.role.is_empty());
             assert!(a.mission.as_deref().is_some_and(|m| !m.is_empty()));
@@ -8728,7 +8756,9 @@ mod tests {
             let _guard = crate::tests::RegistryGuard::new(&[ATTENTION_ACTOR]);
             let dir = tempfile::tempdir().unwrap();
             let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
-            let store = Store::open(&dir.path().join("roster.sqlite")).await.unwrap();
+            let store = Store::open(&dir.path().join("roster.sqlite"))
+                .await
+                .unwrap();
             set_state(store.pool(), "mail:personal:m1", None, 100)
                 .await
                 .unwrap();

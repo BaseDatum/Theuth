@@ -2310,7 +2310,10 @@ impl Cells {
             };
         };
         if let Some(meta) = meta {
-            let _ = std::fs::write(self.inner.paths.run_dir(&run).join("meta.json"), json(&meta));
+            let _ = std::fs::write(
+                self.inner.paths.run_dir(&run).join("meta.json"),
+                json(&meta),
+            );
         }
         if let Some(kernel) = kernel
             && kernel.size().is_some_and(|cur| cur != (rows, cols))
@@ -2495,34 +2498,36 @@ impl Cells {
             .await?
             .ok_or_else(|| CellsError::NotFound(run.0.clone()))?;
         let dir = self.inner.paths.run_dir(&run);
-        let (outputs, total_lines, truncated) = match std::fs::read_to_string(dir.join("outputs.json")) {
-            Ok(s) => (serde_json::from_str(&s).unwrap_or_default(), None, false),
-            Err(_) => match std::fs::read_to_string(dir.join("out.ansi")) {
-                Ok(text) => {
-                    let lines: Vec<&str> = text.split("\r\n").collect();
-                    let total = if text.is_empty() {
-                        0
-                    } else {
-                        lines.len() as u64
-                    };
-                    let keep = self.inner.config.ui_tail_lines as usize;
-                    let (shown, truncated) = if text.len() <= UI_FULL_BYTES || lines.len() <= keep {
-                        (text, false)
-                    } else {
-                        (lines[lines.len().saturating_sub(keep)..].join("\r\n"), true)
-                    };
-                    (
-                        vec![CellOutput::Stream {
-                            name: "stdout".into(),
-                            text: shown,
-                        }],
-                        Some(total),
-                        truncated,
-                    )
-                }
-                Err(_) => (Vec::new(), None, false),
-            },
-        };
+        let (outputs, total_lines, truncated) =
+            match std::fs::read_to_string(dir.join("outputs.json")) {
+                Ok(s) => (serde_json::from_str(&s).unwrap_or_default(), None, false),
+                Err(_) => match std::fs::read_to_string(dir.join("out.ansi")) {
+                    Ok(text) => {
+                        let lines: Vec<&str> = text.split("\r\n").collect();
+                        let total = if text.is_empty() {
+                            0
+                        } else {
+                            lines.len() as u64
+                        };
+                        let keep = self.inner.config.ui_tail_lines as usize;
+                        let (shown, truncated) =
+                            if text.len() <= UI_FULL_BYTES || lines.len() <= keep {
+                                (text, false)
+                            } else {
+                                (lines[lines.len().saturating_sub(keep)..].join("\r\n"), true)
+                            };
+                        (
+                            vec![CellOutput::Stream {
+                                name: "stdout".into(),
+                                text: shown,
+                            }],
+                            Some(total),
+                            truncated,
+                        )
+                    }
+                    Err(_) => (Vec::new(), None, false),
+                },
+            };
         Ok(RunGet {
             run: rec,
             outputs,

@@ -66,14 +66,27 @@ impl Pix {
         let (w, h) = (u64::from(w), u64::from(h));
         let blocks = |bw: u64, bh: u64, bytes: u64| w.div_ceil(bw) * h.div_ceil(bh) * bytes;
         Some(match self {
-            Pix::Bc1 | Pix::Bc1a | Pix::Bc4 | Pix::Etc1 | Pix::Etc2Rgb | Pix::Etc2A1 | Pix::EacR | Pix::EacRs => {
-                blocks(4, 4, 8)
-            }
-            Pix::Bc2 | Pix::Bc3 | Pix::Bc5 | Pix::Bc6u | Pix::Bc6s | Pix::Bc7 | Pix::Etc2Rgba | Pix::EacRg | Pix::EacRgs => {
-                blocks(4, 4, 16)
-            }
+            Pix::Bc1
+            | Pix::Bc1a
+            | Pix::Bc4
+            | Pix::Etc1
+            | Pix::Etc2Rgb
+            | Pix::Etc2A1
+            | Pix::EacR
+            | Pix::EacRs => blocks(4, 4, 8),
+            Pix::Bc2
+            | Pix::Bc3
+            | Pix::Bc5
+            | Pix::Bc6u
+            | Pix::Bc6s
+            | Pix::Bc7
+            | Pix::Etc2Rgba
+            | Pix::EacRg
+            | Pix::EacRgs => blocks(4, 4, 16),
             Pix::Astc(bw, bh) => blocks(u64::from(bw), u64::from(bh), 16),
-            Pix::Pvrtc(two) => (w.max(if two { 16 } else { 8 }) * h.max(8) * if two { 2 } else { 4 }).div_ceil(8),
+            Pix::Pvrtc(two) => {
+                (w.max(if two { 16 } else { 8 }) * h.max(8) * if two { 2 } else { 4 }).div_ceil(8)
+            }
             Pix::Rgba8 | Pix::Bgra8 | Pix::Bgrx8 => w * h * 4,
             Pix::Rgb8 | Pix::Bgr8 => w * h * 3,
             Pix::R8 => w * h,
@@ -98,8 +111,16 @@ fn f16(h: u16) -> f32 {
 
 /// Linear float to an 8-bit sRGB value (values over 1.0 clip: no tone mapping).
 fn tone(v: f32) -> u8 {
-    let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
-    let e = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    let v = if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let e = if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    };
     (e * 255.0 + 0.5) as u8
 }
 
@@ -120,9 +141,15 @@ type BlockFn = fn(&[u8], usize, usize, &mut [u32]) -> std::result::Result<(), &'
 /// Decode one image of `fmt` to RGBA8.
 fn pixels(fmt: Pix, w: u32, h: u32, data: &[u8]) -> Result<RgbaImage> {
     check_size(w, h)?;
-    let need = fmt.size(w, h).ok_or_else(|| Error::Unsupported(fmt.name()))?;
+    let need = fmt
+        .size(w, h)
+        .ok_or_else(|| Error::Unsupported(fmt.name()))?;
     if (data.len() as u64) < need {
-        return Err(terr(format!("{}: {} bytes for {w}\u{d7}{h}, need {need}", fmt.name(), data.len())));
+        return Err(terr(format!(
+            "{}: {} bytes for {w}\u{d7}{h}, need {need}",
+            fmt.name(),
+            data.len()
+        )));
     }
     let (wu, hu) = (w as usize, h as usize);
     let n = wu * hu;
@@ -157,7 +184,8 @@ fn pixels(fmt: Pix, w: u32, h: u32, data: &[u8]) -> Result<RgbaImage> {
         Pix::EacRgs => block(t::decode_eacrg_signed)?,
         Pix::Astc(bw, bh) => {
             let mut buf = vec![0u32; n];
-            t::decode_astc(data, wu, hu, usize::from(bw), usize::from(bh), &mut buf).map_err(|e| terr(format!("ASTC: {e}")))?;
+            t::decode_astc(data, wu, hu, usize::from(bw), usize::from(bh), &mut buf)
+                .map_err(|e| terr(format!("ASTC: {e}")))?;
             for (p, v) in out.pixels_mut().zip(buf) {
                 let [b, g, r, a] = v.to_le_bytes();
                 p.0 = [r, g, b, a];
@@ -165,7 +193,8 @@ fn pixels(fmt: Pix, w: u32, h: u32, data: &[u8]) -> Result<RgbaImage> {
         }
         Pix::Pvrtc(two) => {
             let mut buf = vec![0u32; n];
-            t::decode_pvrtc(data, wu, hu, &mut buf, two).map_err(|e| terr(format!("PVRTC: {e}")))?;
+            t::decode_pvrtc(data, wu, hu, &mut buf, two)
+                .map_err(|e| terr(format!("PVRTC: {e}")))?;
             for (p, v) in out.pixels_mut().zip(buf) {
                 let [b, g, r, a] = v.to_le_bytes();
                 p.0 = [r, g, b, a];
@@ -184,17 +213,34 @@ fn pixels(fmt: Pix, w: u32, h: u32, data: &[u8]) -> Result<RgbaImage> {
                     Pix::Rg8 => [s[0], s[1], 0, 255],
                     Pix::RgbaF16 => {
                         let c = |i: usize| f16(u16::from_le_bytes([s[2 * i], s[2 * i + 1]]));
-                        [tone(c(0)), tone(c(1)), tone(c(2)), (c(3).clamp(0.0, 1.0) * 255.0 + 0.5) as u8]
+                        [
+                            tone(c(0)),
+                            tone(c(1)),
+                            tone(c(2)),
+                            (c(3).clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+                        ]
                     }
                     Pix::RgbaF32 => {
-                        let c = |i: usize| f32::from_le_bytes([s[4 * i], s[4 * i + 1], s[4 * i + 2], s[4 * i + 3]]);
-                        [tone(c(0)), tone(c(1)), tone(c(2)), (c(3).clamp(0.0, 1.0) * 255.0 + 0.5) as u8]
+                        let c = |i: usize| {
+                            f32::from_le_bytes([s[4 * i], s[4 * i + 1], s[4 * i + 2], s[4 * i + 3]])
+                        };
+                        [
+                            tone(c(0)),
+                            tone(c(1)),
+                            tone(c(2)),
+                            (c(3).clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+                        ]
                     }
                     Pix::Mask(_, [r, g, b, a]) => {
                         let mut v = [0u8; 4];
                         v[..bpp].copy_from_slice(&s[..bpp]);
                         let px = u32::from_le_bytes(v);
-                        [mask_val(px, r), mask_val(px, g), mask_val(px, b), if a == 0 { 255 } else { mask_val(px, a) }]
+                        [
+                            mask_val(px, r),
+                            mask_val(px, g),
+                            mask_val(px, b),
+                            if a == 0 { 255 } else { mask_val(px, a) },
+                        ]
                     }
                     Pix::Lum(_, l, a) => {
                         let mut v = [0u8; 4];
@@ -274,7 +320,9 @@ impl Tex {
 }
 
 fn le32(b: &[u8], o: usize) -> Result<u32> {
-    b.get(o..o + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]])).ok_or_else(|| terr("truncated header"))
+    b.get(o..o + 4)
+        .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+        .ok_or_else(|| terr("truncated header"))
 }
 
 fn mip(v: u32, level: u32) -> u32 {
@@ -312,7 +360,11 @@ fn dds(b: &[u8]) -> Result<Tex> {
     let bits = le32(b, 88)?;
     let masks = [le32(b, 92)?, le32(b, 96)?, le32(b, 100)?, le32(b, 104)?];
     let caps2 = le32(b, 112)?;
-    let mut faces = if caps2 & 0x200 != 0 { (caps2 & 0xFC00).count_ones().max(1) } else { 1 };
+    let mut faces = if caps2 & 0x200 != 0 {
+        (caps2 & 0xFC00).count_ones().max(1)
+    } else {
+        1
+    };
     let mut layers = 1;
     let mut data_off: usize = 128;
     let (pix, format): (Option<Pix>, String) = if pf_flags & 0x4 != 0 {
@@ -343,11 +395,26 @@ fn dds(b: &[u8]) -> Result<Tex> {
             (32, [0xff_0000, 0xff00, 0xff, 0xff00_0000]) => Pix::Bgra8,
             (24, [0xff_0000, 0xff00, 0xff, _]) => Pix::Bgr8,
             (24, [0xff, 0xff00, 0xff_0000, _]) => Pix::Rgb8,
-            (_, [r, g, bb, a]) => Pix::Mask(bits, [r, g, bb, if pf_flags & 0x1 != 0 { a } else { 0 }]),
+            (_, [r, g, bb, a]) => {
+                Pix::Mask(bits, [r, g, bb, if pf_flags & 0x1 != 0 { a } else { 0 }])
+            }
         };
-        (Some(p), format!("uncompressed {bits}-bit RGB{}", if pf_flags & 0x1 != 0 { "A" } else { "" }))
+        (
+            Some(p),
+            format!(
+                "uncompressed {bits}-bit RGB{}",
+                if pf_flags & 0x1 != 0 { "A" } else { "" }
+            ),
+        )
     } else if pf_flags & 0x20000 != 0 && (8..=16).contains(&bits) {
-        (Some(Pix::Lum(bits, masks[0], if pf_flags & 0x1 != 0 { masks[3] } else { 0 })), format!("luminance {bits}-bit"))
+        (
+            Some(Pix::Lum(
+                bits,
+                masks[0],
+                if pf_flags & 0x1 != 0 { masks[3] } else { 0 },
+            )),
+            format!("luminance {bits}-bit"),
+        )
     } else if pf_flags & 0x2 != 0 && bits == 8 {
         (Some(Pix::Lum(8, 0xff, 0)), "alpha 8-bit".into())
     } else {
@@ -403,8 +470,22 @@ fn gl(internal: u32, format: u32, ty: u32) -> Option<Pix> {
         0x8C00 | 0x8C02 => Pix::Pvrtc(false),
         0x8C01 | 0x8C03 => Pix::Pvrtc(true),
         0x93B0..=0x93BD | 0x93D0..=0x93DD => {
-            const D: [(u8, u8); 14] =
-                [(4, 4), (5, 4), (5, 5), (6, 5), (6, 6), (8, 5), (8, 6), (8, 8), (10, 5), (10, 6), (10, 8), (10, 10), (12, 10), (12, 12)];
+            const D: [(u8, u8); 14] = [
+                (4, 4),
+                (5, 4),
+                (5, 5),
+                (6, 5),
+                (6, 6),
+                (8, 5),
+                (8, 6),
+                (8, 8),
+                (10, 5),
+                (10, 6),
+                (10, 8),
+                (10, 10),
+                (12, 10),
+                (12, 12),
+            ];
             let (w, h) = D[(internal & 0xF) as usize];
             Pix::Astc(w, h)
         }
@@ -439,7 +520,9 @@ fn ktx1(b: &[u8]) -> Result<Tex> {
     let levels = le32(b, 56)?.max(1);
     let kvd = le32(b, 60)? as usize;
     let pix = gl(internal, format, ty);
-    let mut off = 64usize.checked_add(kvd).ok_or_else(|| terr("KTX: bad key/value length"))?;
+    let mut off = 64usize
+        .checked_add(kvd)
+        .ok_or_else(|| terr("KTX: bad key/value length"))?;
     let mut level_index = Vec::new();
     for l in 0..levels.min(32) {
         let Ok(size) = le32(b, off) else { break };
@@ -447,12 +530,21 @@ fn ktx1(b: &[u8]) -> Result<Tex> {
         level_index.push((l, w, h, off + 4, size as usize, u64::from(size)));
         // A non-array cubemap stores `size` per face, each padded to 4.
         let per = (size as usize).div_ceil(4) * 4;
-        let count = if faces == 6 && le32(b, 48)? == 0 { 6 } else { 1 };
-        off = off.saturating_add(4).saturating_add(per.saturating_mul(count));
+        let count = if faces == 6 && le32(b, 48)? == 0 {
+            6
+        } else {
+            1
+        };
+        off = off
+            .saturating_add(4)
+            .saturating_add(per.saturating_mul(count));
     }
     Ok(Tex {
         container: "KTX 1",
-        format: pix.map_or_else(|| format!("glInternalFormat {internal:#x}"), |p| format!("{} (glInternalFormat {internal:#x})", p.name())),
+        format: pix.map_or_else(
+            || format!("glInternalFormat {internal:#x}"),
+            |p| format!("{} (glInternalFormat {internal:#x})", p.name()),
+        ),
         pix,
         width,
         height,
@@ -494,8 +586,22 @@ fn vk(f: u32) -> Option<Pix> {
         155 => Pix::EacRg,
         156 => Pix::EacRgs,
         157..=184 => {
-            const D: [(u8, u8); 14] =
-                [(4, 4), (5, 4), (5, 5), (6, 5), (6, 6), (8, 5), (8, 6), (8, 8), (10, 5), (10, 6), (10, 8), (10, 10), (12, 10), (12, 12)];
+            const D: [(u8, u8); 14] = [
+                (4, 4),
+                (5, 4),
+                (5, 5),
+                (6, 5),
+                (6, 6),
+                (8, 5),
+                (8, 6),
+                (8, 8),
+                (10, 5),
+                (10, 6),
+                (10, 8),
+                (10, 10),
+                (12, 10),
+                (12, 12),
+            ];
             let (w, h) = D[((f - 157) / 2) as usize];
             Pix::Astc(w, h)
         }
@@ -510,7 +616,10 @@ fn ktx2(b: &[u8]) -> Result<Tex> {
     let h = r.header();
     let vkf = h.format.map_or(0, |f| f.value());
     let scheme = h.supercompression_scheme.map_or(0, |s| s.value());
-    let model = r.basic_dfd().and_then(|d| d.color_model).map_or(0, |m| m.value());
+    let model = r
+        .basic_dfd()
+        .and_then(|d| d.color_model)
+        .map_or(0, |m| m.value());
     // Basis payloads: BasisLZ (ETC1S) supercompression, or the UASTC / XUASTC colour models.
     let basis = scheme == 1 || (vkf == 0 && matches!(model, 163 | 166 | 167 | 168));
     let pix = if basis { None } else { vk(vkf) };
@@ -520,7 +629,14 @@ fn ktx2(b: &[u8]) -> Result<Tex> {
         .enumerate()
         .map(|(i, l)| {
             let i = i as u32;
-            (i, mip(h.pixel_width, i), mip(h.pixel_height.max(1), i), l.data.as_ptr() as usize - base, l.data.len(), l.uncompressed_byte_length)
+            (
+                i,
+                mip(h.pixel_width, i),
+                mip(h.pixel_height.max(1), i),
+                l.data.as_ptr() as usize - base,
+                l.data.len(),
+                l.uncompressed_byte_length,
+            )
         })
         .collect();
     let sc = match scheme {
@@ -536,10 +652,19 @@ fn ktx2(b: &[u8]) -> Result<Tex> {
             163 => "Basis ETC1S".to_string(),
             166 => "Basis UASTC".into(),
             167 => "Basis UASTC HDR".into(),
-            m => if scheme == 1 { "Basis ETC1S".into() } else { format!("Basis (colour model {m})") },
+            m => {
+                if scheme == 1 {
+                    "Basis ETC1S".into()
+                } else {
+                    format!("Basis (colour model {m})")
+                }
+            }
         }
     } else {
-        pix.map_or_else(|| format!("VkFormat {vkf}"), |p| format!("{} (VkFormat {vkf})", p.name()))
+        pix.map_or_else(
+            || format!("VkFormat {vkf}"),
+            |p| format!("{} (VkFormat {vkf})", p.name()),
+        )
     };
     Ok(Tex {
         container: "KTX 2",
@@ -563,7 +688,11 @@ fn basis_file(b: &[u8]) -> Result<Tex> {
     let t = basisu::Transcoder::new(b).map_err(|e| terr(format!("Basis: {e:?}")))?;
     let (w, h) = t.base_dimensions();
     let level_index = (0..t.level_count().min(32))
-        .filter_map(|l| t.image_level_info(l).ok().map(|i| (l, i.width, i.height, 0, 0, 0)))
+        .filter_map(|l| {
+            t.image_level_info(l)
+                .ok()
+                .map(|i| (l, i.width, i.height, 0, 0, 0))
+        })
         .collect();
     Ok(Tex {
         container: "Basis Universal (.basis)",
@@ -595,12 +724,16 @@ fn parse(b: &[u8], kind: Kind) -> Result<Tex> {
 /// Transcode a Basis level (`.basis` or Basis-KTX2) to RGBA8.
 fn basis_level(b: &[u8], level: u32, layer: u32, face: u32) -> Result<RgbaImage> {
     let t = basisu::Transcoder::new(b).map_err(|e| terr(format!("Basis: {e:?}")))?;
-    let info = t.image_level_info(level).map_err(|e| terr(format!("Basis: {e:?}")))?;
+    let info = t
+        .image_level_info(level)
+        .map_err(|e| terr(format!("Basis: {e:?}")))?;
     check_size(info.width, info.height)?;
     let flags = basisu::DecodeFlags::NONE;
     let hdr = matches!(
         t.source_format(),
-        basisu::SourceFormat::UastcHdr4x4 | basisu::SourceFormat::AstcHdr6x6 | basisu::SourceFormat::UastcHdr6x6
+        basisu::SourceFormat::UastcHdr4x4
+            | basisu::SourceFormat::AstcHdr6x6
+            | basisu::SourceFormat::UastcHdr6x6
     );
     if hdr {
         let raw = t
@@ -617,17 +750,22 @@ fn basis_level(b: &[u8], level: u32, layer: u32, face: u32) -> Result<RgbaImage>
 /// Level bytes after supercompression is undone (bounded by the declared uncompressed length).
 fn level_bytes<'a>(b: &'a [u8], t: &Tex, i: usize) -> Result<std::borrow::Cow<'a, [u8]>> {
     let &(_, w, h, off, len, ulen) = t.level_index.get(i).ok_or_else(|| terr("no such level"))?;
-    let raw = b.get(off..off.saturating_add(len)).ok_or_else(|| terr(format!("level {i} past end of file")))?;
+    let raw = b
+        .get(off..off.saturating_add(len))
+        .ok_or_else(|| terr(format!("level {i} past end of file")))?;
     let expect = t.pix.and_then(|p| p.size(w, h)).unwrap_or(ulen);
     let cap = ulen.max(expect).min(crate::MAX_PIXELS * 16);
     let inflate = |r: &mut dyn Read| -> Result<Vec<u8>> {
         let mut out = Vec::new();
-        r.take(cap).read_to_end(&mut out).map_err(|e| terr(format!("level {i}: {e}")))?;
+        r.take(cap)
+            .read_to_end(&mut out)
+            .map_err(|e| terr(format!("level {i}: {e}")))?;
         Ok(out)
     };
     Ok(match t.supercompression.as_str() {
         "Zstandard" => {
-            let mut d = ruzstd::decoding::StreamingDecoder::new(raw).map_err(|e| terr(format!("zstd: {e}")))?;
+            let mut d = ruzstd::decoding::StreamingDecoder::new(raw)
+                .map_err(|e| terr(format!("zstd: {e}")))?;
             std::borrow::Cow::Owned(inflate(&mut d)?)
         }
         "zlib" => std::borrow::Cow::Owned(inflate(&mut flate2::read::ZlibDecoder::new(raw))?),
@@ -645,7 +783,9 @@ pub(crate) fn decode(b: &[u8], kind: Kind) -> Result<Decoded> {
         let image = if t.basis {
             basis_level(b, 0, 0, 0)?
         } else {
-            let pix = t.pix.ok_or_else(|| Error::Unsupported(format!("{} {}", t.container, t.format)))?;
+            let pix = t
+                .pix
+                .ok_or_else(|| Error::Unsupported(format!("{} {}", t.container, t.format)))?;
             let data = level_bytes(b, &t, 0)?;
             pixels(pix, t.width, t.height.max(1), &data)?
         };
@@ -654,9 +794,21 @@ pub(crate) fn decode(b: &[u8], kind: Kind) -> Result<Decoded> {
             notes.push(format!(
                 "mip 0 of {} levels{}{}{}",
                 t.levels,
-                if t.faces > 1 { format!(", face 0 of {}", t.faces) } else { String::new() },
-                if t.layers > 1 { format!(", layer 0 of {}", t.layers) } else { String::new() },
-                if t.depth > 1 { format!(", slice 0 of {}", t.depth) } else { String::new() },
+                if t.faces > 1 {
+                    format!(", face 0 of {}", t.faces)
+                } else {
+                    String::new()
+                },
+                if t.layers > 1 {
+                    format!(", layer 0 of {}", t.layers)
+                } else {
+                    String::new()
+                },
+                if t.depth > 1 {
+                    format!(", slice 0 of {}", t.depth)
+                } else {
+                    String::new()
+                },
             ));
         }
         notes.push(format!("{} {}", t.container, t.format));
@@ -673,10 +825,19 @@ pub fn surfaces(b: &[u8], kind: Kind, max_levels: usize) -> Result<Vec<Surface>>
             let image = if t.basis {
                 basis_level(b, level, 0, 0)?
             } else {
-                let pix = t.pix.ok_or_else(|| Error::Unsupported(format!("{} {}", t.container, t.format)))?;
+                let pix = t
+                    .pix
+                    .ok_or_else(|| Error::Unsupported(format!("{} {}", t.container, t.format)))?;
                 pixels(pix, w, h, &level_bytes(b, &t, i)?)?
             };
-            out.push(Surface { level, layer: 0, face: 0, width: image.width(), height: image.height(), image });
+            out.push(Surface {
+                level,
+                layer: 0,
+                face: 0,
+                width: image.width(),
+                height: image.height(),
+                image,
+            });
         }
         Ok(out)
     })

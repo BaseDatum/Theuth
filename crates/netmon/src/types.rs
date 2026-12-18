@@ -156,7 +156,9 @@ pub struct DnsEvent {
 }
 
 /// Severity of a finding or watch event, lowest first (ordered).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Severity {
     /// Worth knowing.
@@ -455,7 +457,11 @@ pub struct WatchFile {
 
 impl Default for WatchFile {
     fn default() -> Self {
-        Self { version: 1, rules: Vec::new(), events: Vec::new() }
+        Self {
+            version: 1,
+            rules: Vec::new(),
+            events: Vec::new(),
+        }
     }
 }
 

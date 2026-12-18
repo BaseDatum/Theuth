@@ -146,11 +146,7 @@ fn is_same_site_nav(resolved: &Url, base: &Url) -> bool {
     if resolved.path() == base.path() && resolved.query() == base.query() {
         return true;
     }
-    let first = path
-        .split('/')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let first = path.split('/').next().unwrap_or("").to_ascii_lowercase();
     NAV_PATH_SEGMENTS.contains(&first.as_str())
 }
 
@@ -461,7 +457,10 @@ pub fn detect_paywall(html: &str) -> Option<String> {
 
 /// Classify a fetched [`Page`] into `(ArticleStatus, Option<issue>)` (249 §9.6).
 #[must_use]
-pub fn classify_article(page: &Page, feed_summary_len: Option<usize>) -> (ArticleStatus, Option<String>) {
+pub fn classify_article(
+    page: &Page,
+    feed_summary_len: Option<usize>,
+) -> (ArticleStatus, Option<String>) {
     if let Some(pw) = detect_paywall(&page.html) {
         return (ArticleStatus::Paywalled, Some(pw));
     }
@@ -574,10 +573,7 @@ Skip [Home](/) and [About](/about) and [Email](mailto:hi@example.com) and [JS](j
         assert_eq!(imgs.len(), 1);
         assert_eq!(imgs[0].url, "https://orbitweekly.example/img/pad.jpg");
         assert_eq!(imgs[0].alt, "Petrel on pad");
-        assert_eq!(
-            imgs[0].caption.as_deref(),
-            Some("Petrel after touchdown.")
-        );
+        assert_eq!(imgs[0].caption.as_deref(), Some("Petrel after touchdown."));
     }
 
     #[test]

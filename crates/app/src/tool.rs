@@ -150,7 +150,9 @@ Example:\n```openui\n");
     out.push_str(EXAMPLE);
     out.push_str("\n```\nComponents (positional args, `?` optional):\n- Layout & content: ");
     out.push_str(&compact_signatures(PROMPT_LAYOUT).join("; "));
-    out.push_str("\n- Rich card blocks & inline pieces (inline pieces go inside card items only): ");
+    out.push_str(
+        "\n- Rich card blocks & inline pieces (inline pieces go inside card items only): ",
+    );
     out.push_str(&compact_signatures(PROMPT_CARDS).join("; "));
     out.push_str("\n- Data, tables & charts: ");
     out.push_str(&compact_signatures(PROMPT_DATA).join("; "));
@@ -616,8 +618,10 @@ mod tests {
             "{sigs:?}"
         );
         assert!(
-            sigs.iter()
-                .all(|s| !s.contains(':') && !s.contains('"') && !s.contains('<') && !s.contains('>')),
+            sigs.iter().all(|s| !s.contains(':')
+                && !s.contains('"')
+                && !s.contains('<')
+                && !s.contains('>')),
             "no types leak: {sigs:?}"
         );
         assert!(sigs.contains(&"Accordion(items)".to_owned()), "{sigs:?}");

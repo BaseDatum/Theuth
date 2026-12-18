@@ -2,7 +2,9 @@
 
 use crate::mapsvg::{self, Block, Lane};
 use crate::memimg::{self, diff_images, preview, range_str, Change, MemImage, Start};
-use crate::{arg_bool, arg_num, arg_str, arg_usize, file_stem, hex, human, rows_result, write_svg_png};
+use crate::{
+    arg_bool, arg_num, arg_str, arg_usize, file_stem, hex, human, rows_result, write_svg_png,
+};
 use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -56,7 +58,10 @@ fn load(kind: Kind, path: &Path, args: &Value) -> Result<MemImage, FmtError> {
             let base = arg_num(args, "base_address")?.unwrap_or(0);
             let meta = std::fs::metadata(path)?;
             if meta.len() > 1 << 30 {
-                return Err(FmtError::TooLarge(format!("{} raw binary; limit is 1 GiB", human(meta.len()))));
+                return Err(FmtError::TooLarge(format!(
+                    "{} raw binary; limit is 1 GiB",
+                    human(meta.len())
+                )));
             }
             Ok(memimg::from_bin(std::fs::read(path)?, base))
         }
@@ -75,10 +80,16 @@ fn start_json(s: Option<Start>) -> Value {
 
 /// Cortex-M images begin with the initial stack pointer and the Thumb reset vector.
 fn vector_table_guess(img: &MemImage) -> Value {
-    let Some(base) = img.min_addr() else { return Value::Null };
-    let (Some(sp), Some(reset)) = (img.read_u32_le(base), img.read_u32_le(base + 4)) else { return Value::Null };
+    let Some(base) = img.min_addr() else {
+        return Value::Null;
+    };
+    let (Some(sp), Some(reset)) = (img.read_u32_le(base), img.read_u32_le(base + 4)) else {
+        return Value::Null;
+    };
     let sp_ok = (0x1000_0000..=0x3FFF_FFFF).contains(&sp) && sp % 4 == 0;
-    let reset_ok = reset & 1 == 1 && (reset as u64) > base && (reset as u64) < img.end_addr().unwrap_or(0) + 0x1000_0000;
+    let reset_ok = reset & 1 == 1
+        && (reset as u64) > base
+        && (reset as u64) < img.end_addr().unwrap_or(0) + 0x1000_0000;
     if sp_ok && reset_ok {
         json!({"likely_cortex_m": true, "initial_sp": hex(sp as u64), "reset_handler": hex((reset & !1) as u64)})
     } else {
@@ -126,7 +137,10 @@ fn inspect_img(ctx: &Ctx, kind: Kind, path: &Path, args: &Value) -> Result<OpRes
     }
     if kind == Kind::Srec {
         summary["header"] = json!(img.header);
-        let data_recs: usize = ["S1", "S2", "S3"].iter().map(|k| img.records.get(*k).copied().unwrap_or(0)).sum();
+        let data_recs: usize = ["S1", "S2", "S3"]
+            .iter()
+            .map(|k| img.records.get(*k).copied().unwrap_or(0))
+            .sum();
         summary["declared_record_count"] = json!(img.declared_count);
         summary["record_count_ok"] = json!(img.declared_count.map(|c| c as usize == data_recs));
     }
@@ -138,7 +152,11 @@ fn inspect_img(ctx: &Ctx, kind: Kind, path: &Path, args: &Value) -> Result<OpRes
         summary["trailing_zero"] = json!(trailing_00);
         summary["base_address"] = json!(hex(arg_num(args, "base_address")?.unwrap_or(0)));
     }
-    Ok(OpResult { summary, outputs: vec![], truncated: total_ranges > ctx.max_rows })
+    Ok(OpResult {
+        summary,
+        outputs: vec![],
+        truncated: total_ranges > ctx.max_rows,
+    })
 }
 
 fn render_img(ctx: &Ctx, kind: Kind, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -165,10 +183,21 @@ fn render_img(ctx: &Ctx, kind: Kind, path: &Path, args: &Value) -> Result<OpResu
         "{} in {} range(s) · start {} · CRC-32 {:#010x}",
         human(img.total_bytes()),
         img.chunks.len(),
-        img.start.map(|s| hex(s.linear())).unwrap_or_else(|| "none".into()),
+        img.start
+            .map(|s| hex(s.linear()))
+            .unwrap_or_else(|| "none".into()),
         img.crc32()
     );
-    let svg = mapsvg::memory_map_svg(name, &sub, &[Lane { title: "Data ranges".into(), weight: 1.0, blocks }], &[]);
+    let svg = mapsvg::memory_map_svg(
+        name,
+        &sub,
+        &[Lane {
+            title: "Data ranges".into(),
+            weight: 1.0,
+            blocks,
+        }],
+        &[],
+    );
     let outputs = write_svg_png(ctx, &format!("{}-map", file_stem(path)), &svg, width, None)?;
     Ok(OpResult {
         summary: json!({"ranges_drawn": img.chunks.len().min(400), "range_count": img.chunks.len()}),
@@ -177,7 +206,13 @@ fn render_img(ctx: &Ctx, kind: Kind, path: &Path, args: &Value) -> Result<OpResu
     })
 }
 
-pub(crate) fn write_image(ctx: &Ctx, img: &MemImage, stem: &str, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+pub(crate) fn write_image(
+    ctx: &Ctx,
+    img: &MemImage,
+    stem: &str,
+    to: &str,
+    args: &Value,
+) -> Result<OpResult, FmtError> {
     let mut img = img.clone();
     if let (Some(f), t) = (arg_num(args, "from")?, arg_num(args, "to")?) {
         img = img.clip(f, t.unwrap_or(u64::MAX));
@@ -188,7 +223,9 @@ pub(crate) fn write_image(ctx: &Ctx, img: &MemImage, stem: &str, to: &str, args:
         img.start = Some(Start::Linear(s));
     }
     if img.chunks.is_empty() {
-        return Err(FmtError::Args("no data in the selected address range".into()));
+        return Err(FmtError::Args(
+            "no data in the selected address range".into(),
+        ));
     }
     let record_len = arg_usize(args, "record_len", if to == "hex" { 16 } else { 32 })?;
     let lo = img.min_addr().unwrap_or(0);
@@ -223,10 +260,17 @@ pub(crate) fn write_image(ctx: &Ctx, img: &MemImage, stem: &str, to: &str, args:
             let p = ctx.out_path(stem, "bin");
             std::fs::write(&p, img.flatten(lo, hi, fill as u8))?;
             let gaps = img.chunks.len().saturating_sub(1);
-            (p, json!({"base_address": hex(lo), "filled_gaps": gaps, "fill": format!("{fill:#04x}"),
-                       "note": "a raw binary has no addresses: reload it with base_address set to base_address"}))
+            (
+                p,
+                json!({"base_address": hex(lo), "filled_gaps": gaps, "fill": format!("{fill:#04x}"),
+                       "note": "a raw binary has no addresses: reload it with base_address set to base_address"}),
+            )
         }
-        other => return Err(FmtError::Unsupported(format!("convert to `{other}`; targets: hex, srec, bin"))),
+        other => {
+            return Err(FmtError::Unsupported(format!(
+                "convert to `{other}`; targets: hex, srec, bin"
+            )))
+        }
     };
     let mut summary = json!({
         "written": path.display().to_string(),
@@ -241,10 +285,20 @@ pub(crate) fn write_image(ctx: &Ctx, img: &MemImage, stem: &str, to: &str, args:
     if let (Value::Object(m), Value::Object(e)) = (&mut summary, extra) {
         m.extend(e);
     }
-    Ok(OpResult { summary, outputs: vec![Output::file(path)], truncated: false })
+    Ok(OpResult {
+        summary,
+        outputs: vec![Output::file(path)],
+        truncated: false,
+    })
 }
 
-fn convert_img(ctx: &Ctx, kind: Kind, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+fn convert_img(
+    ctx: &Ctx,
+    kind: Kind,
+    path: &Path,
+    to: &str,
+    args: &Value,
+) -> Result<OpResult, FmtError> {
     if kind == Kind::Bin && arg_num(args, "base_address")?.is_none() && to != "bin" {
         return Err(FmtError::Args(
             "raw binaries carry no address: pass `base_address` (e.g. \"0x08000000\") for the first byte".into(),
@@ -271,12 +325,25 @@ pub(crate) fn diff_mem(
             hex(s),
             hex(s + len),
             len.to_string(),
-            if c == Change::Added { String::new() } else { preview(a, s, len, 16) },
-            if c == Change::Removed { String::new() } else { preview(b, s, len, 16) },
+            if c == Change::Added {
+                String::new()
+            } else {
+                preview(a, s, len, 16)
+            },
+            if c == Change::Removed {
+                String::new()
+            } else {
+                preview(b, s, len, 16)
+            },
         ]);
     }
-    let (rows_json, mut outputs, truncated) =
-        rows_result(ctx, "byte-diff", &["change", "start", "end", "bytes", "before", "after"], rows, false)?;
+    let (rows_json, mut outputs, truncated) = rows_result(
+        ctx,
+        "byte-diff",
+        &["change", "start", "end", "bytes", "before", "after"],
+        rows,
+        false,
+    )?;
     let identical = changes.is_empty();
     let mut summary = json!({
         "identical": identical,
@@ -292,7 +359,8 @@ pub(crate) fn diff_mem(
     if arg_bool(args, "visual", true) && !identical {
         let width = arg_usize(args, "width", 1600)? as u32;
         // For the picture, fold same-kind change ranges separated by small gaps into one mark.
-        let span = a.end_addr().max(b.end_addr()).unwrap_or(0) - a.min_addr().min(b.min_addr()).unwrap_or(0);
+        let span = a.end_addr().max(b.end_addr()).unwrap_or(0)
+            - a.min_addr().min(b.min_addr()).unwrap_or(0);
         let join_gap = (span / 100).max(32);
         let mut vis: Vec<(u64, u64, Change, usize)> = Vec::new();
         for &(s, len, c) in &changes {
@@ -328,13 +396,32 @@ pub(crate) fn diff_mem(
                         Change::Removed => mapsvg::REMOVED,
                         Change::Changed => mapsvg::CHANGED,
                     };
-                    let label = if n > 1 { format!("{} ×{n}", c.as_str()) } else { c.as_str().into() };
-                    Block { start: s, size: len, label, sub: range_str(s, len), fill: f, stroke: st }
+                    let label = if n > 1 {
+                        format!("{} ×{n}", c.as_str())
+                    } else {
+                        c.as_str().into()
+                    };
+                    Block {
+                        start: s,
+                        size: len,
+                        label,
+                        sub: range_str(s, len),
+                        fill: f,
+                        stroke: st,
+                    }
                 })
                 .collect();
             vec![
-                Lane { title: "Data ranges".into(), weight: 1.0, blocks: data },
-                Lane { title: "Differences".into(), weight: 1.0, blocks: marks },
+                Lane {
+                    title: "Data ranges".into(),
+                    weight: 1.0,
+                    blocks: data,
+                },
+                Lane {
+                    title: "Differences".into(),
+                    weight: 1.0,
+                    blocks: marks,
+                },
             ]
         };
         let legend = vec![
@@ -349,17 +436,37 @@ pub(crate) fn diff_mem(
             human(counts[2])
         );
         let (la, lb) = (lane_for(a, Change::Removed), lane_for(b, Change::Added));
-        let svg_a = mapsvg::memory_map_svg_aligned(&format!("Before: {}", names.0), &sub, &la, &legend, &lb);
-        let svg_b = mapsvg::memory_map_svg_aligned(&format!("After: {}", names.1), &sub, &lb, &legend, &la);
+        let svg_a = mapsvg::memory_map_svg_aligned(
+            &format!("Before: {}", names.0),
+            &sub,
+            &la,
+            &legend,
+            &lb,
+        );
+        let svg_b =
+            mapsvg::memory_map_svg_aligned(&format!("After: {}", names.1), &sub, &lb, &legend, &la);
         let mut o = write_svg_png(ctx, "diff-before", &svg_a, width, Some("before"))?;
-        o.extend(write_svg_png(ctx, "diff-after", &svg_b, width, Some("after"))?);
+        o.extend(write_svg_png(
+            ctx,
+            "diff-after",
+            &svg_b,
+            width,
+            Some("after"),
+        )?);
         o.append(&mut outputs);
         outputs = o;
     }
     if let Some(m) = summary.as_object_mut() {
-        m.insert("note".into(), json!("byte ranges compare memory contents by address; record layout is ignored"));
+        m.insert(
+            "note".into(),
+            json!("byte ranges compare memory contents by address; record layout is ignored"),
+        );
     }
-    Ok(OpResult { summary, outputs, truncated })
+    Ok(OpResult {
+        summary,
+        outputs,
+        truncated,
+    })
 }
 
 /// Load any memory-image-like file (hex, srec, bin, ELF load segments) for cross-format diffs.
@@ -376,7 +483,10 @@ pub(crate) fn load_any(path: &Path, args: &Value) -> Result<MemImage, FmtError> 
     } else if ext == "bin" || ext.is_empty() {
         load(Kind::Bin, path, args)
     } else {
-        Err(FmtError::Parse(format!("{} is not a HEX, S-record, ELF or bin image", path.display())))
+        Err(FmtError::Parse(format!(
+            "{} is not a HEX, S-record, ELF or bin image",
+            path.display()
+        )))
     }
 }
 
@@ -410,7 +520,10 @@ fn schema(kind: Kind, op: Op) -> Value {
         _ => json!({}),
     };
     if kind == Kind::Bin {
-        props.as_object_mut().unwrap().extend(base.as_object().unwrap().clone());
+        props
+            .as_object_mut()
+            .unwrap()
+            .extend(base.as_object().unwrap().clone());
     }
     let mut s = json!({"type": "object", "properties": props, "additionalProperties": false});
     if op == Op::Diff {
@@ -420,13 +533,22 @@ fn schema(kind: Kind, op: Op) -> Value {
 }
 
 fn text_sniff(head: &[u8], ihex: bool) -> bool {
-    let line = head.split(|&b| b == b'\n').find(|l| !l.iter().all(u8::is_ascii_whitespace));
+    let line = head
+        .split(|&b| b == b'\n')
+        .find(|l| !l.iter().all(u8::is_ascii_whitespace));
     let Some(line) = line else { return false };
-    let line: Vec<u8> = line.iter().copied().filter(|b| !b.is_ascii_whitespace()).collect();
+    let line: Vec<u8> = line
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
     if ihex {
         line.len() >= 11 && line[0] == b':' && line[1..].iter().all(u8::is_ascii_hexdigit)
     } else {
-        line.len() >= 8 && line[0] == b'S' && line[1].is_ascii_digit() && line[2..].iter().all(u8::is_ascii_hexdigit)
+        line.len() >= 8
+            && line[0] == b'S'
+            && line[1].is_ascii_digit()
+            && line[2..].iter().all(u8::is_ascii_hexdigit)
     }
 }
 
@@ -448,14 +570,28 @@ macro_rules! image_format {
             }
             fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
                 if $kind == Kind::Bin {
-                    return Err(FmtError::Unsupported("render of raw binaries; convert to hex first".into()));
+                    return Err(FmtError::Unsupported(
+                        "render of raw binaries; convert to hex first".into(),
+                    ));
                 }
                 render_img(ctx, $kind, path, args)
             }
-            fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+            fn convert(
+                &self,
+                ctx: &Ctx,
+                path: &Path,
+                to: &str,
+                args: &Value,
+            ) -> Result<OpResult, FmtError> {
                 convert_img(ctx, $kind, path, to, args)
             }
-            fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {
+            fn diff(
+                &self,
+                ctx: &Ctx,
+                a: &Path,
+                b: &Path,
+                args: &Value,
+            ) -> Result<OpResult, FmtError> {
                 diff_img(ctx, a, b, args)
             }
         }
@@ -464,7 +600,10 @@ macro_rules! image_format {
 
 image_format!(IhexFormat, Kind::Ihex, IHEX_INFO, |path, head| {
     let ext = crate::lower_ext(path);
-    match (text_sniff(head, true), IHEX_INFO.extensions.contains(&ext.as_str())) {
+    match (
+        text_sniff(head, true),
+        IHEX_INFO.extensions.contains(&ext.as_str()),
+    ) {
         (true, true) => 100,
         (true, false) => 80,
         (false, true) => 5,
@@ -474,7 +613,10 @@ image_format!(IhexFormat, Kind::Ihex, IHEX_INFO, |path, head| {
 
 image_format!(SrecFormat, Kind::Srec, SREC_INFO, |path, head| {
     let ext = crate::lower_ext(path);
-    match (text_sniff(head, false), SREC_INFO.extensions.contains(&ext.as_str())) {
+    match (
+        text_sniff(head, false),
+        SREC_INFO.extensions.contains(&ext.as_str()),
+    ) {
         (true, true) => 100,
         (true, false) => 75,
         (false, true) => 5,

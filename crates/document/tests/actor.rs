@@ -2850,7 +2850,9 @@ async fn snapshot_markdown_preview_is_read_only_and_exposed_over_rpc() {
         !rpc_core::GUEST_METHODS.contains(&"doc_snapshot_markdown"),
         "doc_snapshot_markdown must remain owner-only like doc_snapshots"
     );
-    let methods: jsonrpsee::Methods = document::rpc_module(rpc_core::Server::new(rt)).module.into();
+    let methods: jsonrpsee::Methods = document::rpc_module(rpc_core::Server::new(rt))
+        .module
+        .into();
     let req = serde_json::json!({
         "jsonrpc": "2.0",
         "method": "doc_snapshot_markdown",
@@ -2859,7 +2861,11 @@ async fn snapshot_markdown_preview_is_read_only_and_exposed_over_rpc() {
     });
     let (resp, _) = methods.raw_json_request(&req.to_string(), 1).await.unwrap();
     let parsed: serde_json::Value = serde_json::from_str(resp.get()).unwrap();
-    assert_eq!(parsed["result"].as_str(), Some(preview.as_str()), "{parsed}");
+    assert_eq!(
+        parsed["result"].as_str(),
+        Some(preview.as_str()),
+        "{parsed}"
+    );
 
     // Missing and invalid snapshot names fail cleanly.
     let missing = actor

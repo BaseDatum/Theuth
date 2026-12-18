@@ -10,12 +10,17 @@ use formats::{Ctx, FmtError};
 use roxmltree::Node;
 use serde_json::{Map, Value, json};
 
-use crate::import::{IDENTITY, Mat4, apply, det3, inflate_capped, mul, num, read_maybe_gz, rotate, scene_unit, translate};
+use crate::import::{
+    IDENTITY, Mat4, apply, det3, inflate_capped, mul, num, read_maybe_gz, rotate, scene_unit,
+    translate,
+};
 use crate::model::{Part, Scene};
 
 pub fn sniff(path: &Path, head: &[u8]) -> u8 {
     let t = String::from_utf8_lossy(&head[..head.len().min(2048)]);
-    if t.contains("<amf") && (t.trim_start().starts_with("<?xml") || t.trim_start().starts_with("<amf")) {
+    if t.contains("<amf")
+        && (t.trim_start().starts_with("<?xml") || t.trim_start().starts_with("<amf"))
+    {
         return 95;
     }
     if head.starts_with(b"PK\x03\x04") && formats::ext_of(path) == "amf" {
@@ -30,15 +35,24 @@ fn xml_bytes(path: &Path) -> Result<Vec<u8>, FmtError> {
     if !raw.starts_with(b"PK\x03\x04") {
         return Ok(raw);
     }
-    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&raw)).map_err(|e| FmtError::Parse(format!("AMF zip: {e}")))?;
-    let names: Vec<String> = z.file_names().filter_map(|n| n.ok()).map(|n| n.into_owned()).collect();
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&raw))
+        .map_err(|e| FmtError::Parse(format!("AMF zip: {e}")))?;
+    let names: Vec<String> = z
+        .file_names()
+        .filter_map(|n| n.ok())
+        .map(|n| n.into_owned())
+        .collect();
     let pick = names
         .iter()
         .find(|n| n.to_ascii_lowercase().ends_with(".amf"))
         .or_else(|| (names.len() == 1).then(|| &names[0]))
-        .ok_or_else(|| FmtError::Parse(format!("AMF zip holds no .amf member (members: {names:?})")))?
+        .ok_or_else(|| {
+            FmtError::Parse(format!("AMF zip holds no .amf member (members: {names:?})"))
+        })?
         .clone();
-    let f = z.by_name(&pick).map_err(|e| FmtError::Parse(format!("AMF zip member: {e}")))?;
+    let f = z
+        .by_name(&pick)
+        .map_err(|e| FmtError::Parse(format!("AMF zip member: {e}")))?;
     let compressed = f.compressed_size();
     inflate_capped(f.take(u64::MAX), compressed, "AMF zip member")
 }
@@ -48,7 +62,9 @@ fn child<'a, 'i>(n: Node<'a, 'i>, tag: &str) -> Option<Node<'a, 'i>> {
 }
 
 fn child_num(n: Node, tag: &str) -> Option<f64> {
-    child(n, tag).and_then(|c| c.text()).and_then(|t| num(t.trim()))
+    child(n, tag)
+        .and_then(|c| c.text())
+        .and_then(|t| num(t.trim()))
 }
 
 fn color_of(n: Node) -> Option<[f32; 4]> {
@@ -80,11 +96,16 @@ struct Obj {
 
 pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtError> {
     let bytes = xml_bytes(path)?;
-    let text = std::str::from_utf8(&bytes).map_err(|e| FmtError::Parse(format!("AMF is not UTF-8: {e}")))?;
-    let doc = roxmltree::Document::parse(text).map_err(|e| FmtError::Parse(format!("AMF XML: {e}")))?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|e| FmtError::Parse(format!("AMF is not UTF-8: {e}")))?;
+    let doc =
+        roxmltree::Document::parse(text).map_err(|e| FmtError::Parse(format!("AMF XML: {e}")))?;
     let root = doc.root_element();
     if !root.has_tag_name("amf") {
-        return Err(FmtError::Parse(format!("root element <{}> is not <amf>", root.tag_name().name())));
+        return Err(FmtError::Parse(format!(
+            "root element <{}> is not <amf>",
+            root.tag_name().name()
+        )));
     }
     let unit = root.attribute("unit").unwrap_or("millimeter").to_string();
     let mut materials: HashMap<String, (String, Option<[f32; 4]>)> = HashMap::new();
@@ -110,19 +131,36 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
                     .and_then(|c| c.text())
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("object {id}"));
-                let mut o = Obj { name, positions: Vec::new(), volumes: Vec::new(), color: color_of(n) };
+                let mut o = Obj {
+                    name,
+                    positions: Vec::new(),
+                    volumes: Vec::new(),
+                    color: color_of(n),
+                };
                 if let Some(mesh) = child(n, "mesh") {
                     if let Some(vs) = child(mesh, "vertices") {
-                        for (i, v) in vs.children().filter(|c| c.has_tag_name("vertex")).enumerate() {
+                        for (i, v) in vs
+                            .children()
+                            .filter(|c| c.has_tag_name("vertex"))
+                            .enumerate()
+                        {
                             if i.is_multiple_of(65536) {
                                 ctx.check_deadline()?;
                             }
                             let c = child(v, "coordinates");
-                            let p = c.and_then(|c| Some([child_num(c, "x")?, child_num(c, "y")?, child_num(c, "z")?]));
-                            o.positions.push(p.ok_or_else(|| FmtError::Parse(format!("AMF object {id}: vertex {i} lacks x/y/z")))?);
+                            let p = c.and_then(|c| {
+                                Some([child_num(c, "x")?, child_num(c, "y")?, child_num(c, "z")?])
+                            });
+                            o.positions.push(p.ok_or_else(|| {
+                                FmtError::Parse(format!("AMF object {id}: vertex {i} lacks x/y/z"))
+                            })?);
                         }
                     }
-                    for (k, vol) in mesh.children().filter(|c| c.has_tag_name("volume")).enumerate() {
+                    for (k, vol) in mesh
+                        .children()
+                        .filter(|c| c.has_tag_name("volume"))
+                        .enumerate()
+                    {
                         let nv = o.positions.len() as u32;
                         let tris: Vec<[u32; 3]> = vol
                             .children()
@@ -133,7 +171,12 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
                             })
                             .filter(|t| t.iter().all(|&i| i < nv))
                             .collect();
-                        o.volumes.push((format!("volume {}", k + 1), vol.attribute("materialid").map(str::to_string), color_of(vol), tris));
+                        o.volumes.push((
+                            format!("volume {}", k + 1),
+                            vol.attribute("materialid").map(str::to_string),
+                            color_of(vol),
+                            tris,
+                        ));
                     }
                 }
                 objects.push((id, o));
@@ -144,17 +187,28 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
     // Build: constellation instances, else every object once.
     let by_id: HashMap<&str, &Obj> = objects.iter().map(|(id, o)| (id.as_str(), o)).collect();
     let mut placements: Vec<(&Obj, Mat4)> = Vec::new();
-    let constellations: Vec<Node> = root.children().filter(|c| c.has_tag_name("constellation")).collect();
+    let constellations: Vec<Node> = root
+        .children()
+        .filter(|c| c.has_tag_name("constellation"))
+        .collect();
     let mut instanced = 0usize;
     for c in &constellations {
         for inst in c.children().filter(|i| i.has_tag_name("instance")) {
-            let Some(o) = inst.attribute("objectid").and_then(|id| by_id.get(id)) else { continue };
+            let Some(o) = inst.attribute("objectid").and_then(|id| by_id.get(id)) else {
+                continue;
+            };
             let g = |t: &str| child_num(inst, t).unwrap_or(0.0);
             let rad = |d: f64| d.to_radians();
             // AMF: rotate about x, then y, then z (degrees), then translate.
             let m = mul(
                 &translate([g("deltax"), g("deltay"), g("deltaz")]),
-                &mul(&rotate([0.0, 0.0, 1.0], rad(g("rz"))), &mul(&rotate([0.0, 1.0, 0.0], rad(g("ry"))), &rotate([1.0, 0.0, 0.0], rad(g("rx"))))),
+                &mul(
+                    &rotate([0.0, 0.0, 1.0], rad(g("rz"))),
+                    &mul(
+                        &rotate([0.0, 1.0, 0.0], rad(g("ry"))),
+                        &rotate([1.0, 0.0, 0.0], rad(g("rx"))),
+                    ),
+                ),
             );
             placements.push((o, m));
             instanced += 1;
@@ -176,7 +230,11 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
             }
             let mref = mat.as_deref().and_then(|id| materials.get(id));
             parts.push(Part {
-                name: if multi { format!("{}/{label}", o.name) } else { o.name.clone() },
+                name: if multi {
+                    format!("{}/{label}", o.name)
+                } else {
+                    o.name.clone()
+                },
                 positions: positions.clone(),
                 triangles: tris,
                 color: vcol.or(mref.and_then(|m| m.1)).or(o.color),
@@ -190,12 +248,21 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
     let mut meta = Map::new();
     meta.insert("unit".into(), json!(unit));
     meta.insert("version".into(), json!(root.attribute("version")));
-    meta.insert("counts".into(), json!({"objects": objects.len(), "materials": materials.len(),
+    meta.insert(
+        "counts".into(),
+        json!({"objects": objects.len(), "materials": materials.len(),
         "constellations": constellations.len(), "instances": instanced,
-        "volumes": objects.iter().map(|(_, o)| o.volumes.len()).sum::<usize>()}));
+        "volumes": objects.iter().map(|(_, o)| o.volumes.len()).sum::<usize>()}),
+    );
     meta.insert(
         "materials".into(),
-        Value::Array(materials.iter().take(ctx.max_rows).map(|(id, (n, c))| json!({"id": id, "name": n, "color": c})).collect()),
+        Value::Array(
+            materials
+                .iter()
+                .take(ctx.max_rows)
+                .map(|(id, (n, c))| json!({"id": id, "name": n, "color": c}))
+                .collect(),
+        ),
     );
     meta.insert("up_axis".into(), json!("Z (AMF build-platform convention)"));
     Ok((scene, meta))
@@ -207,7 +274,16 @@ mod tests {
 
     #[test]
     fn sniffs_xml_root() {
-        assert_eq!(sniff(Path::new("a.xml"), b"<?xml version=\"1.0\"?>\n<amf unit=\"inch\">"), 95);
-        assert_eq!(sniff(Path::new("a.xml"), b"<?xml version=\"1.0\"?>\n<COLLADA>"), 0);
+        assert_eq!(
+            sniff(
+                Path::new("a.xml"),
+                b"<?xml version=\"1.0\"?>\n<amf unit=\"inch\">"
+            ),
+            95
+        );
+        assert_eq!(
+            sniff(Path::new("a.xml"), b"<?xml version=\"1.0\"?>\n<COLLADA>"),
+            0
+        );
     }
 }

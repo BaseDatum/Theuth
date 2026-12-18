@@ -93,7 +93,14 @@ impl Replica {
             }
             let version = expected.unwrap_or(0) + 1;
             let hlc = self.mesh.clock.fetch_add(1, Ordering::SeqCst) + 1;
-            l.insert(row.to_owned(), Cell { version, value, hlc });
+            l.insert(
+                row.to_owned(),
+                Cell {
+                    version,
+                    value,
+                    hlc,
+                },
+            );
             version
         };
         if online {
@@ -244,7 +251,11 @@ struct Edges(Vec<Arc<Edge>>);
 
 impl Edges {
     fn of(&self, row: &EdgeRow) -> anyhow::Result<&Arc<Edge>> {
-        let e = self.0.iter().find(|e| e.row().id == row.id).context("no such edge")?;
+        let e = self
+            .0
+            .iter()
+            .find(|e| e.row().id == row.id)
+            .context("no such edge")?;
         anyhow::ensure!(!e.st.lock().unwrap().down, "edge unreachable");
         Ok(e)
     }
@@ -354,7 +365,10 @@ fn mint(mesh: &Arc<Mesh>, first: &Replica, ids: &[&str]) -> SecretKey {
 #[tokio::test]
 async fn rekey_runs_with_the_hub_switch_off_only_where_registered() {
     let mesh = Arc::new(Mesh::default());
-    let (e1, e2) = (Edge::new(fresh_secret().public()), Edge::new(fresh_secret().public()));
+    let (e1, e2) = (
+        Edge::new(fresh_secret().public()),
+        Edge::new(fresh_secret().public()),
+    );
     let hub = Engine::new(&mesh, &[e1.clone(), e2.clone()]).await;
     let removed = fresh_secret().public().to_string();
     let k = mint(&mesh, &hub.vault, &[&hub.id]);
@@ -365,14 +379,22 @@ async fn rekey_runs_with_the_hub_switch_off_only_where_registered() {
     let edges = Edges(vec![e1.clone(), e2.clone()]);
     let rk = hub.rekeyer(&edges);
 
-    let row = rk.on_removal(vec![removed.clone()], 0).await.unwrap().expect("row");
+    let row = rk
+        .on_removal(vec![removed.clone()], 0)
+        .await
+        .unwrap()
+        .expect("row");
     assert_eq!(row.state, RekeyState::Revoking);
     // Same removal again (subscription + RemovedPeers): one row.
     rk.on_removal(vec![removed.clone()], 1).await.unwrap();
     assert_eq!(hub.store.rekeys().await.unwrap().len(), 1);
 
     assert!(rk.run(0).await.unwrap().is_empty());
-    assert_eq!(hub.state().await, RekeyState::Settling, "revoked, vault ok, written");
+    assert_eq!(
+        hub.state().await,
+        RekeyState::Settling,
+        "revoked, vault ok, written"
+    );
     for e in [&e1, &e2] {
         assert_eq!(e.revoked(), vec![removed.parse::<PublicKey>().unwrap()]);
         assert_eq!(e.mesh(), k.public(), "not before the settle");
@@ -381,7 +403,10 @@ async fn rekey_runs_with_the_hub_switch_off_only_where_registered() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
     let done = rk.run(MIN).await.unwrap();
     let (_, s) = hub.vault.current().unwrap().unwrap();
@@ -399,7 +424,13 @@ async fn rekey_runs_with_the_hub_switch_off_only_where_registered() {
     // No `share_edges` row: no duty, no row.
     let lone = Engine::new(&mesh, &[]).await;
     let none = Edges(Vec::new());
-    assert!(lone.rekeyer(&none).on_removal(vec![removed], 0).await.unwrap().is_none());
+    assert!(
+        lone.rekeyer(&none)
+            .on_removal(vec![removed], 0)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(lone.store.rekeys().await.unwrap().is_empty());
 }
 
@@ -418,10 +449,16 @@ async fn removal_with_a_failed_vault_rotation_waits_and_resumes() {
     let rk = hub.rekeyer(&edges);
 
     edge.st.lock().unwrap().down = true;
-    rk.on_removal(vec![removed.clone()], 0).await.unwrap().unwrap();
+    rk.on_removal(vec![removed.clone()], 0)
+        .await
+        .unwrap()
+        .unwrap();
     rk.run(0).await.unwrap();
     let row = &hub.store.rekeys().await.unwrap()[0];
-    assert_eq!((row.state, row.attempts, row.next_at_ms), (RekeyState::Revoking, 1, MIN));
+    assert_eq!(
+        (row.state, row.attempts, row.next_at_ms),
+        (RekeyState::Revoking, 1, MIN)
+    );
     edge.st.lock().unwrap().down = false;
     rk.run(MIN).await.unwrap();
     assert_eq!(edge.revoked().len(), 1, "revoked before any vault work");
@@ -431,15 +468,25 @@ async fn removal_with_a_failed_vault_rotation_waits_and_resumes() {
     let row = &hub.store.rekeys().await.unwrap()[0];
     assert_eq!(row.state, RekeyState::WaitingVault);
     assert_eq!(row.attention(5 * MIN, 60 * MIN), None);
-    assert_eq!(row.attention(11 * MIN, 60 * MIN), Some(Attention::VaultStalled));
-    assert_eq!(hub.vault.current().unwrap().unwrap().1.public(), k.public(), "no rekey yet");
+    assert_eq!(
+        row.attention(11 * MIN, 60 * MIN),
+        Some(Attention::VaultStalled)
+    );
+    assert_eq!(
+        hub.vault.current().unwrap().unwrap().1.public(),
+        k.public(),
+        "no rekey yet"
+    );
 
     // The rotation finally excludes the removed engine.
     *mesh.members.lock().unwrap() = vec![hub.id.clone()];
     rk.run(12 * MIN).await.unwrap();
     assert_eq!(hub.state().await, RekeyState::Settling);
     assert_eq!(rk.run(13 * MIN).await.unwrap().len(), 1);
-    assert_eq!(edge.mesh(), hub.vault.current().unwrap().unwrap().1.public());
+    assert_eq!(
+        edge.mesh(),
+        hub.vault.current().unwrap().unwrap().1.public()
+    );
 }
 
 /// P0-6: two holders after a partition (each its own holder, F-m2) both rekey. The one whose
@@ -462,12 +509,20 @@ async fn rekey_after_a_partition_heal_with_two_holders_chains() {
     a.vault.partition();
     b.vault.partition();
     for e in [&a, &b] {
-        e.rekeyer(&edges).on_removal(vec![removed.clone()], 0).await.unwrap().unwrap();
+        e.rekeyer(&edges)
+            .on_removal(vec![removed.clone()], 0)
+            .await
+            .unwrap()
+            .unwrap();
     }
     // Both write in the sync gap; B sends while partitioned, so the edge moves K → Kb.
     ra.run(0).await.unwrap();
     rb.run(0).await.unwrap();
-    assert_eq!(rb.run(MIN).await.unwrap().len(), 1, "B done against its own view");
+    assert_eq!(
+        rb.run(MIN).await.unwrap().len(),
+        1,
+        "B done against its own view"
+    );
     let kb = b.vault.current().unwrap().unwrap().1.public();
     assert_eq!(edge.mesh(), kb);
 
@@ -479,7 +534,11 @@ async fn rekey_after_a_partition_heal_with_two_holders_chains() {
     a.vault.heal();
     b.vault.heal();
     let ka = a.vault.current().unwrap().unwrap().1.public();
-    assert_eq!(b.vault.current().unwrap().unwrap().1.public(), ka, "settled on A's key");
+    assert_eq!(
+        b.vault.current().unwrap().unwrap().1.public(),
+        ka,
+        "settled on A's key"
+    );
     assert_ne!(ka, kb);
 
     // A sends K → Ka: the edge answers `to = Kb`, which A cannot sign for.
@@ -487,12 +546,19 @@ async fn rekey_after_a_partition_heal_with_two_holders_chains() {
     assert_eq!(a.state().await, RekeyState::Contested);
     assert_eq!(edge.mesh(), kb);
     let row = &a.store.rekeys().await.unwrap()[0];
-    assert_eq!(row.attention(MIN + 60 * MIN, 60 * MIN), Some(Attention::Contested));
+    assert_eq!(
+        row.attention(MIN + 60 * MIN, 60 * MIN),
+        Some(Attention::Contested)
+    );
 
     // B's stash still holds Kb (done rows keep it for the heal window): B heals Kb → Ka.
     assert_eq!(rb.heal(2 * MIN).await.unwrap(), vec![edge.row().id]);
     assert_eq!(edge.mesh(), ka);
-    assert_eq!(edge.revoked(), vec![removed.parse::<PublicKey>().unwrap()], "revoke list kept");
+    assert_eq!(
+        edge.revoked(),
+        vec![removed.parse::<PublicKey>().unwrap()],
+        "revoke list kept"
+    );
 
     // A confirms; B's own row, re-run, sees the vault moved and confirms the settled key too.
     assert_eq!(ra.run(3 * MIN).await.unwrap(), vec![ka]);
@@ -517,7 +583,10 @@ async fn rekey_loser_confirms_the_winners_key() {
     a.vault.partition();
     b.vault.partition();
     for e in [&a, &b] {
-        e.rekeyer(&edges).on_removal(vec![removed.clone()], 0).await.unwrap();
+        e.rekeyer(&edges)
+            .on_removal(vec![removed.clone()], 0)
+            .await
+            .unwrap();
     }
     ra.run(0).await.unwrap();
     rb.run(0).await.unwrap();
@@ -545,15 +614,25 @@ async fn first_name_in_one_sync_gap_heals_to_the_vault_row() {
     let b = Replica::new(&mesh);
     a.partition();
     b.partition();
-    let ka = holder::ensure_name_key(&*a, &NoWait, "tun.zip", "sky").await.unwrap();
-    let kb = holder::ensure_name_key(&*b, &NoWait, "tun.zip", "sky").await.unwrap();
+    let ka = holder::ensure_name_key(&*a, &NoWait, "tun.zip", "sky")
+        .await
+        .unwrap();
+    let kb = holder::ensure_name_key(&*b, &NoWait, "tun.zip", "sky")
+        .await
+        .unwrap();
     assert_ne!(ka, kb, "two keys in one sync gap");
     edge.csr(&ka.csr_der, false).unwrap();
     let mismatch = edge.csr(&kb.csr_der, false).unwrap_err();
     a.heal();
     b.heal();
-    let row_a = NameKeyStore::get(&*a, "tun.zip", "sky").await.unwrap().unwrap();
-    let row_b = NameKeyStore::get(&*b, "tun.zip", "sky").await.unwrap().unwrap();
+    let row_a = NameKeyStore::get(&*a, "tun.zip", "sky")
+        .await
+        .unwrap()
+        .unwrap();
+    let row_b = NameKeyStore::get(&*b, "tun.zip", "sky")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(row_a, row_b, "one settled row");
     assert_eq!(row_a, kb, "the later write won");
     let row_spki = holder::row_spki(&row_a, "sky", "tun.zip").unwrap();
@@ -564,17 +643,31 @@ async fn first_name_in_one_sync_gap_heals_to_the_vault_row() {
         other => panic!("{other:?}"),
     };
     assert_eq!(
-        holder::csr_heal(Some(&mismatch), &row_spki, Some(since), holder::CSR_HEAL_MS, holder::CSR_HEAL_MS),
+        holder::csr_heal(
+            Some(&mismatch),
+            &row_spki,
+            Some(since),
+            holder::CSR_HEAL_MS,
+            holder::CSR_HEAL_MS
+        ),
         CsrHeal::Rotate
     );
     edge.csr(&row_a.csr_der, true).unwrap();
     let edge_spki = edge.st.lock().unwrap().spki.unwrap();
     for r in [&a, &b] {
-        let row = NameKeyStore::get(&**r, "tun.zip", "sky").await.unwrap().unwrap();
+        let row = NameKeyStore::get(&**r, "tun.zip", "sky")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(holder::row_spki(&row, "sky", "tun.zip").unwrap(), edge_spki);
     }
     // A later ensure returns the settled row, never a third key.
-    assert_eq!(holder::ensure_name_key(&*a, &NoWait, "tun.zip", "sky").await.unwrap(), row_a);
+    assert_eq!(
+        holder::ensure_name_key(&*a, &NoWait, "tun.zip", "sky")
+            .await
+            .unwrap(),
+        row_a
+    );
 }
 
 /// 241 §3.2: rekey rotates `mesh/share_key_mldsa` in lockstep with `mesh/share_key`, stashes the
@@ -598,7 +691,11 @@ async fn pq_rekey_rotates_mldsa_sibling_and_selects_v2_by_edge_capability() {
     #[async_trait::async_trait]
     impl RekeyEdges for PqEdges {
         async fn supports_pq(&self, edge: &EdgeRow) -> anyhow::Result<bool> {
-            let e = self.0.iter().find(|e| e.id.edge == edge.edge).context("edge")?;
+            let e = self
+                .0
+                .iter()
+                .find(|e| e.id.edge == edge.edge)
+                .context("edge")?;
             Ok(e.supports_pq)
         }
         async fn revoke(
@@ -608,11 +705,17 @@ async fn pq_rekey_rotates_mldsa_sibling_and_selects_v2_by_edge_capability() {
             key_pq: Option<&pqsig::SigningKey>,
             _engines: &[PublicKey],
         ) -> anyhow::Result<()> {
-            let e = self.0.iter().find(|e| e.id.edge == edge.edge).context("edge")?;
+            let e = self
+                .0
+                .iter()
+                .find(|e| e.id.edge == edge.edge)
+                .context("edge")?;
             let st = e.st.lock().unwrap();
             anyhow::ensure!(st.mesh == key.public());
             if let Some(pinned) = &st.mesh_pq {
-                anyhow::ensure!(key_pq.map(pqsig::SigningKey::verifying_key).as_ref() == Some(pinned));
+                anyhow::ensure!(
+                    key_pq.map(pqsig::SigningKey::verifying_key).as_ref() == Some(pinned)
+                );
             }
             Ok(())
         }
@@ -623,7 +726,11 @@ async fn pq_rekey_rotates_mldsa_sibling_and_selects_v2_by_edge_capability() {
             _key_pq: Option<&pqsig::SigningKey>,
             signed: &SignedRekey,
         ) -> anyhow::Result<RekeyAnswer> {
-            let e = self.0.iter().find(|e| e.id.edge == edge.edge).context("edge")?;
+            let e = self
+                .0
+                .iter()
+                .find(|e| e.id.edge == edge.edge)
+                .context("edge")?;
             let r = Rekey::verify(signed, &e.id).map_err(|err| anyhow::anyhow!("{err}"))?;
             let mut st = e.st.lock().unwrap();
             anyhow::ensure!(st.mesh == r.old);
@@ -646,11 +753,17 @@ async fn pq_rekey_rotates_mldsa_sibling_and_selects_v2_by_edge_capability() {
             key: &SecretKey,
             key_pq: Option<&pqsig::SigningKey>,
         ) -> anyhow::Result<Result<PublicKey, PublicKey>> {
-            let e = self.0.iter().find(|e| e.id.edge == edge.edge).context("edge")?;
+            let e = self
+                .0
+                .iter()
+                .find(|e| e.id.edge == edge.edge)
+                .context("edge")?;
             let st = e.st.lock().unwrap();
             if st.mesh == key.public() {
                 if let Some(pinned) = &st.mesh_pq {
-                    anyhow::ensure!(key_pq.map(pqsig::SigningKey::verifying_key).as_ref() == Some(pinned));
+                    anyhow::ensure!(
+                        key_pq.map(pqsig::SigningKey::verifying_key).as_ref() == Some(pinned)
+                    );
                 }
                 Ok(Ok(st.mesh))
             } else {
@@ -700,7 +813,10 @@ async fn pq_rekey_rotates_mldsa_sibling_and_selects_v2_by_edge_capability() {
         .await
         .unwrap();
     store
-        .put_share_edge(&EdgeRow::new(legacy_edge.id.edge, &legacy_edge.id.domain, "t2"), 1)
+        .put_share_edge(
+            &EdgeRow::new(legacy_edge.id.edge, &legacy_edge.id.domain, "t2"),
+            1,
+        )
         .await
         .unwrap();
     let stash = Stash::in_data_dir(dir.path());
@@ -749,7 +865,10 @@ async fn pq_rekey_rotates_mldsa_sibling_and_selects_v2_by_edge_capability() {
 #[test]
 fn unhandled_removals_skip_known_rows() {
     let row = RekeyRow::new(vec!["x".into()], 0);
-    assert_eq!(unhandled_removals(&["x".into(), "y".into()], &[row]), vec!["y".to_string()]);
+    assert_eq!(
+        unhandled_removals(&["x".into(), "y".into()], &[row]),
+        vec!["y".to_string()]
+    );
 }
 
 /// 241 review blocker 3a: crash between `replace` (Ed25519) and `replace_pq` (ML-DSA-65);
@@ -895,9 +1014,11 @@ async fn pq_rekey_replace_pq_cas_miss_reconciles_stash() {
         ) -> anyhow::Result<Option<u32>> {
             if !self.raced.swap(true, Ordering::SeqCst) {
                 // Another writer sneaks in and wins the CAS on `mesh/share_key_mldsa`.
-                let won = self
-                    .inner
-                    .cas(SHARE_KEY_PQ, self.winner_pq.to_seed().as_slice().to_vec(), expected);
+                let won = self.inner.cas(
+                    SHARE_KEY_PQ,
+                    self.winner_pq.to_seed().as_slice().to_vec(),
+                    expected,
+                );
                 assert!(won.is_some());
             }
             // Now caller's CAS with the stale `expected` misses (`Ok(None)`).

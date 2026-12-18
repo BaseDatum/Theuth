@@ -88,8 +88,12 @@ pub async fn read_proxy_header<R: AsyncRead + Unpin>(
             let (src, len) = match parsed {
                 HeaderResult::V1(Ok(h)) => (
                     match h.addresses {
-                        v1::Addresses::Tcp4(a) => Some(SocketAddr::from((a.source_address, a.source_port))),
-                        v1::Addresses::Tcp6(a) => Some(SocketAddr::from((a.source_address, a.source_port))),
+                        v1::Addresses::Tcp4(a) => {
+                            Some(SocketAddr::from((a.source_address, a.source_port)))
+                        }
+                        v1::Addresses::Tcp6(a) => {
+                            Some(SocketAddr::from((a.source_address, a.source_port)))
+                        }
                         v1::Addresses::Unknown => None,
                     },
                     h.header.len(),
@@ -319,27 +323,41 @@ async fn visitor(edge: Arc<Edge>, mut tcp: TcpStream, peer: SocketAddr) {
         .mesh_tunnels(&route.mesh)
         .iter()
         .any(|t| t.net == vnet || wide_key(&t.net) == vwide);
-    let on_live: Option<Box<dyn FnOnce() + Send>> = if outside && !stats.live.load(Ordering::Relaxed) {
-        let (edge, name, stats) = (edge.clone(), route.name.clone(), stats.clone());
-        Some(Box::new(move || {
-            stats.live.store(true, Ordering::Relaxed);
-            tokio::spawn(async move {
-                if let Err(e) = edge.store.set_first_live(&edge.cfg.domain, &name, now_ms()).await {
-                    tracing::warn!(%name, "first_live_ms: {e:#}");
-                }
-            });
-        }))
-    } else {
-        None
-    };
+    let on_live: Option<Box<dyn FnOnce() + Send>> =
+        if outside && !stats.live.load(Ordering::Relaxed) {
+            let (edge, name, stats) = (edge.clone(), route.name.clone(), stats.clone());
+            Some(Box::new(move || {
+                stats.live.store(true, Ordering::Relaxed);
+                tokio::spawn(async move {
+                    if let Err(e) = edge
+                        .store
+                        .set_first_live(&edge.cfg.domain, &name, now_ms())
+                        .await
+                    {
+                        tracing::warn!(%name, "first_live_ms: {e:#}");
+                    }
+                });
+            }))
+        } else {
+            None
+        };
     let activity = Arc::new(AtomicU64::new(now_ms()));
     let up = Arc::new(AtomicU64::new(hello_len));
     let down = Arc::new(AtomicU64::new(0));
-    let mut visitor = Metered::new(tcp, up.clone(), down.clone(), activity.clone(), edge.live().limits.write_stall);
+    let mut visitor = Metered::new(
+        tcp,
+        up.clone(),
+        down.clone(),
+        activity.clone(),
+        edge.live().limits.write_stall,
+    );
     visitor.tunnel = Some(tunnel.clone());
     visitor.host = Some(stats);
     visitor.totals = Some(edge.ops.bytes.clone());
-    edge.ops.bytes.inbound.fetch_add(hello_len, Ordering::Relaxed);
+    edge.ops
+        .bytes
+        .inbound
+        .fetch_add(hello_len, Ordering::Relaxed);
     visitor.on_live = on_live;
     let mut engine = tokio::io::join(recv, send);
     let idle = Duration::from_secs(edge.live().limits.idle_secs);
@@ -463,7 +481,11 @@ impl<T> Metered<T> {
 }
 
 impl<T: AsyncRead + Unpin> AsyncRead for Metered<T> {
-    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         ready!(this.poll_delay(cx));
         let before = buf.filled().len();
@@ -488,7 +510,11 @@ impl<T: AsyncRead + Unpin> AsyncRead for Metered<T> {
 }
 
 impl<T: AsyncWrite + Unpin> AsyncWrite for Metered<T> {
-    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         ready!(this.poll_delay(cx));
         let r = Pin::new(&mut this.inner).poll_write(cx, buf);
@@ -499,7 +525,10 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Metered<T> {
                     .stall
                     .get_or_insert_with(|| Box::pin(tokio::time::sleep(after)));
                 if stall.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "visitor write stall")));
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "visitor write stall",
+                    )));
                 }
             }
             Poll::Ready(Ok(n)) if *n > 0 => {
@@ -689,8 +718,16 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn proxy_v1_source_is_the_visitor() {
-        through(b"PROXY TCP4 198.51.100.7 10.0.0.1 50000 443\r\n", "198.51.100.7:50000").await;
-        through(b"PROXY TCP6 2001:db8::7 2001:db8::1 50001 443\r\n", "[2001:db8::7]:50001").await;
+        through(
+            b"PROXY TCP4 198.51.100.7 10.0.0.1 50000 443\r\n",
+            "198.51.100.7:50000",
+        )
+        .await;
+        through(
+            b"PROXY TCP6 2001:db8::7 2001:db8::1 50001 443\r\n",
+            "[2001:db8::7]:50001",
+        )
+        .await;
         // UNKNOWN keeps the load balancer's address.
         through(b"PROXY UNKNOWN\r\n", LB).await;
     }
@@ -700,24 +737,29 @@ pub(crate) mod tests {
         use ppp::v2::{Builder, Command, Protocol, Version};
         let src: SocketAddr = "198.51.100.8:50002".parse().unwrap();
         let dst: SocketAddr = "10.0.0.1:443".parse().unwrap();
-        let h = Builder::with_addresses(Version::Two | Command::Proxy, Protocol::Stream, (src, dst))
-            .write_tlv(TLV_AUTHORITY, b"app.sky.tun.zip")
-            .unwrap()
-            .build()
-            .unwrap();
+        let h =
+            Builder::with_addresses(Version::Two | Command::Proxy, Protocol::Stream, (src, dst))
+                .write_tlv(TLV_AUTHORITY, b"app.sky.tun.zip")
+                .unwrap()
+                .build()
+                .unwrap();
         through(&h, "198.51.100.8:50002").await;
         let h = Builder::with_addresses(
             Version::Two | Command::Proxy,
             Protocol::Stream,
-            ("[2001:db8::8]:1".parse::<SocketAddr>().unwrap(), "[::1]:443".parse().unwrap()),
+            (
+                "[2001:db8::8]:1".parse::<SocketAddr>().unwrap(),
+                "[::1]:443".parse().unwrap(),
+            ),
         )
         .build()
         .unwrap();
         through(&h, "[2001:db8::8]:1").await;
         // LOCAL (a health check) keeps the load balancer's address.
-        let h = Builder::with_addresses(Version::Two | Command::Local, Protocol::Stream, (src, dst))
-            .build()
-            .unwrap();
+        let h =
+            Builder::with_addresses(Version::Two | Command::Local, Protocol::Stream, (src, dst))
+                .build()
+                .unwrap();
         through(&h, LB).await;
     }
 
