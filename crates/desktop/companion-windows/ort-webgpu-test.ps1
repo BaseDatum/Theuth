@@ -81,7 +81,7 @@ Remove-Item Env:ORT_DYLIB_PATH -ErrorAction SilentlyContinue
 Push-Location $repo
 try {
     $t = [Diagnostics.Stopwatch]::StartNew()
-    & cargo test -p meeting --test webgpu_concurrency -- --ignored --nocapture
+    & cargo test -p meeting --test it -- webgpu_concurrency:: --ignored --nocapture
     $code = $LASTEXITCODE
     Write-Host ("webgpu_concurrency: exit $code after {0:n1} s" -f $t.Elapsed.TotalSeconds)
 } finally { Pop-Location }

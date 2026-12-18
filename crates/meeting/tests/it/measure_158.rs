@@ -1,6 +1,6 @@
 //! 158 §13/§14 (W6): measure the later-quality gates over real meetings, read-only. Prints
 //! counts only — never a transcript line, a title or a name. Run:
-//! `THEUTH_MEETINGS_DIR=~/.theuth/meetings mbx test -p meeting --test measure_158 -- --ignored --nocapture`
+//! `THEUTH_MEETINGS_DIR=~/.theuth/meetings mbx test -p meeting --test it -- measure_158:: --ignored --nocapture`
 //! (`THEUTH_SPEAKERS_DIR` optional: enrolled profiles for the suggestion gate).
 
 use std::collections::HashMap;

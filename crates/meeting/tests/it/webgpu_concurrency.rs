@@ -12,7 +12,7 @@
 //! Needs the real models and a discrete GPU, so `#[ignore]`:
 //!
 //! ```text
-//! cargo test -p meeting --test webgpu_concurrency -- --ignored --nocapture
+//! cargo test -p meeting --test it -- webgpu_concurrency:: --ignored --nocapture
 //! ```
 //!
 //! Models and the runtime come from `$THEUTH_DATA_DIR`, else `~/.theuth` (the engine's
