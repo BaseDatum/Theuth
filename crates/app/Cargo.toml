@@ -12,6 +12,7 @@ runtime = { workspace = true }
 wire = { workspace = true }
 tools = { workspace = true }
 js-runtime = { workspace = true }  # the OpenUI check/merge validator and mermaid check in-process (js-runtime-unified-as-built.md)
+app-helper = { workspace = true }  # 46 §2.1 `helper`, `HASH`, `AppBinding`, `AppDiagnostic` (re-exported; 253 row 1.4)
 artifact = { workspace = true }
 rpc-core = { workspace = true }
 rpc-core-macros = { workspace = true }
@@ -42,7 +43,7 @@ tracing-subscriber = { workspace = true }
 tempfile = "3"
 
 [features]
-ts = ["dep:ts-rs", "runtime/ts", "tools/ts", "artifact/ts", "agent/ts", "schedule/ts", "autoresearch/ts"]
+ts = ["dep:ts-rs", "runtime/ts", "tools/ts", "artifact/ts", "agent/ts", "schedule/ts", "autoresearch/ts", "app-helper/ts"]
 
 [lints]
 workspace = true

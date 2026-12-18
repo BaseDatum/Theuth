@@ -129,7 +129,7 @@ pub struct PluginsActor {
     inbox: SharedInbox,
     targets: Targets,
     wire_catalog: Option<Vec<CatalogEntry>>,
-    helper: Option<Arc<app::helper::Helper>>,
+    helper: Option<Arc<app_helper::helper::Helper>>,
 }
 
 /// Spawn the actor on its own mailbox and register it as PLUGINS_ACTOR.
@@ -1417,7 +1417,7 @@ impl PluginsActor {
             Some(
                 self.helper
                     .get_or_insert_with(|| {
-                        Arc::new(app::helper::Helper::new(self.rt.shutdown.clone()))
+                        Arc::new(app_helper::helper::Helper::new(self.rt.shutdown.clone()))
                     })
                     .clone(),
             )

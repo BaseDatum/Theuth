@@ -1,0 +1,23 @@
+[package]
+name = "app-helper"
+version = "2.49.2"  # frozen: only the binaries carry the product version (platform::version)
+edition.workspace = true
+publish = false
+license.workspace = true
+description = "The app plugin's in-process headless OpenUI/mermaid validator and the contract it shares with `app` (design doc 46 §2.1), split out of `app` so `plugins` does not wait on the app body (design doc 253 row 1.4)"
+
+[dependencies]
+tools = { workspace = true }
+js-runtime = { workspace = true }  # the OpenUI check/merge validator and mermaid check in-process (js-runtime-unified-as-built.md)
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+schemars = { workspace = true }
+ts-rs = { workspace = true, optional = true }
+
+[features]
+ts = ["dep:ts-rs", "tools/ts"]
+
+[lints]
+workspace = true

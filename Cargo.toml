@@ -109,6 +109,7 @@ dom_smoothie = "0.20"
 lol_html = "3"
 typeset = { path = "crates/typeset" }  # 250: Typst display surfaces — compile to SVG pages, doc sessions, export
 app = { path = "crates/app" }  # interactive OpenUI apps: publish, app RPC, one-press tool bridge (46)
+app-helper = { path = "crates/app-helper" }  # 46 §2.1 the in-process validator, split out of `app` (253 row 1.4)
 secrets = { path = "crates/secrets" }  # secrets vault (37)
 update = { path = "crates/update" }  # self-update from the release bucket (39)
 voice = { path = "crates/voice" }  # read replies aloud: Pocket TTS in-process (43)

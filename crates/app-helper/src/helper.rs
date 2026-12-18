@@ -180,7 +180,7 @@ impl Lane {
 /// Runtime input (a test's closure), so `OnceLock`, not `LazyLock`.
 static CANNED: std::sync::OnceLock<Responder> = std::sync::OnceLock::new();
 
-/// Make every later [`crate::AppPlugin`] start use `respond` instead of the
+/// Make every later `app::AppPlugin` start use `respond` instead of the
 /// validator (process-global; for integration tests of the plugin whose
 /// verdict must be scripted). Returns false when one is already installed.
 #[doc(hidden)]
@@ -220,9 +220,9 @@ impl Helper {
         Self::with(Backend::Canned(respond.clone()), Backend::Canned(respond))
     }
 
-    /// What [`crate::AppPlugin`] starts: the in-process parsers, or the
+    /// What `app::AppPlugin` starts: the in-process parsers, or the
     /// responder a test installed with [`install_canned`].
-    pub(crate) fn for_plugin(shutdown: CancellationToken) -> Self {
+    pub fn for_plugin(shutdown: CancellationToken) -> Self {
         match CANNED.get() {
             Some(respond) => Self::canned(respond.clone()),
             None => Self::new(shutdown),

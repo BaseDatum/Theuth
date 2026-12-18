@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
-use app::helper::{Helper, ToolSnapshot};
+use app_helper::helper::{Helper, ToolSnapshot};
 use serde_json::{Map, Value};
 
 use crate::error::PluginsError;

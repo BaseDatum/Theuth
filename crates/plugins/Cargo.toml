@@ -16,7 +16,7 @@ jsonrpsee = { workspace = true }
 secrets = { workspace = true }
 tools = { workspace = true }
 agent = { workspace = true }
-app = { workspace = true }
+app-helper = { workspace = true }  # 216 §9.2 ui validation (`app_helper::helper`; 253 row 1.4)
 surface = { workspace = true }
 roster = { workspace = true }
 meeting = { workspace = true, optional = true }  # off in the lite `t`

@@ -867,6 +867,7 @@ version = "2.22.2"
 dependencies = [
  "agent",
  "anyhow",
+ "app-helper",
  "artifact",
  "async-trait",
  "autoresearch",
@@ -894,6 +895,20 @@ dependencies = [
  "ts-rs",
  "uuid",
  "wire",
+]
+
+[[package]]
+name = "app-helper"
+version = "2.49.2"
+dependencies = [
+ "js-runtime",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tools",
+ "ts-rs",
 ]
 
 [[package]]
@@ -23360,7 +23375,7 @@ version = "2.22.2"
 dependencies = [
  "agent",
  "anyhow",
- "app",
+ "app-helper",
  "async-trait",
  "base64 0.23.1",
  "chrono",
