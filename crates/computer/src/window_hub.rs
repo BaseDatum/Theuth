@@ -1312,9 +1312,8 @@ impl WindowHub {
             state
                 .active_streams
                 .iter()
-                .filter_map(|(sid, entry)| {
-                    (!entry.remote_mesh && entry.window_id.is_display()).then(|| sid.clone())
-                })
+                .filter(|(_, entry)| !entry.remote_mesh && entry.window_id.is_display())
+                .map(|(sid, _)| sid.clone())
                 .collect()
         };
         if target_ids.is_empty() {
@@ -4986,8 +4985,10 @@ mod tests {
         );
 
         // Remote policy `off` reports unavailable reason to remote owner.
-        let mut off_cfg = ComputerConfig::default();
-        off_cfg.remote_windows = RemoteWindowPolicy::Off;
+        let off_cfg = ComputerConfig {
+            remote_windows: RemoteWindowPolicy::Off,
+            ..Default::default()
+        };
         let off_hub = WindowHub::with_host(
             test_runtime(dir.path()),
             &off_cfg,

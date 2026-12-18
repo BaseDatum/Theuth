@@ -261,10 +261,10 @@ mod generic {
                     .or_else(|| app.primary_monitor().ok().flatten())
                     .or_else(|| monitors.first().cloned())
                     .ok_or("no monitors")?;
-                if let Some(name) = monitor.name() {
-                    if remembered.insert(key.clone(), name.clone()) != Some(name.clone()) {
-                        save_monitors(app, &remembered);
-                    }
+                if let Some(name) = monitor.name()
+                    && remembered.insert(key.clone(), name.clone()) != Some(name.clone())
+                {
+                    save_monitors(app, &remembered);
                 }
                 let scale = monitor.scale_factor();
                 let wa = monitor.work_area();

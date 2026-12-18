@@ -212,6 +212,7 @@ pub fn apply_action(app: &AppHandle, win: &WebviewWindow, action: Action) -> Res
 }
 
 /// Apply `action` to whichever zoomable window currently has focus (used by the macOS View menu).
+#[cfg(target_os = "macos")]
 pub fn apply_action_on_focused(app: &AppHandle, action: Action) {
     let target = app
         .webview_windows()

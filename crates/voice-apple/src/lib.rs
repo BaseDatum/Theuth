@@ -457,8 +457,10 @@ mod tests {
             .expect("WAV data chunk")
             + 8;
         let pcm: Vec<f32> = raw[data_pos..]
-            .chunks_exact(2)
-            .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / i16::MAX as f32)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| i16::from_le_bytes(c) as f32 / i16::MAX as f32)
             .collect();
 
         let t_pcm = transcribe_pcm(&pcm, 16_000, Some("en_US")).unwrap();
