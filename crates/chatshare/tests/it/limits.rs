@@ -1,7 +1,7 @@
 //! T13 / §3 per-frame checks (design 251): socket caps, frame and send rates, queue caps, sizes,
 //! name rules, the key alphabet and the per-IP API budget.
 
-mod common;
+use crate::common;
 
 use std::collections::HashSet;
 use std::time::Duration;

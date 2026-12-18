@@ -7,7 +7,7 @@
 //! The workspace has no `proptest`; cases come from a fixed-seed xorshift generator so every run
 //! is the same and a failure prints its seed.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

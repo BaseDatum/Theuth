@@ -4,7 +4,7 @@
 //! the harness's fake (the agent's own guest turn is `agent` `loop_` tests). With
 //! `CHATSHARE_PROOF_DIR` set, the transcript is also written there as `journey.txt`.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::Duration;
