@@ -3923,6 +3923,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "briefing"
+version = "2.22.2"
+dependencies = [
+ "agent",
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "decision",
+ "figment",
+ "jsonrpsee",
+ "kameo",
+ "roster",
+ "rpc-core",
+ "rpc-core-macros",
+ "runtime",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tasks",
+ "tokio",
+ "tools",
+ "tracing",
+ "ts-rs",
+ "uuid",
+ "wire",
+]
+
+[[package]]
 name = "brotli"
 version = "9.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4974,6 +5003,51 @@ dependencies = [
  "tokio",
  "tools",
  "uuid",
+]
+
+[[package]]
+name = "chatshare"
+version = "2.25.5"
+dependencies = [
+ "agent",
+ "anyhow",
+ "argon2 0.6.0-rc.8",
+ "async-trait",
+ "bytes",
+ "chrono",
+ "data-encoding",
+ "figment",
+ "flate2",
+ "futures",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "jsonrpsee",
+ "kameo",
+ "parking_lot 0.12.5",
+ "platform",
+ "rand 0.10.5",
+ "regex",
+ "rpc-core",
+ "rpc-core-macros",
+ "runtime",
+ "schemars 1.2.3",
+ "secrets",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "share",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tokio-util",
+ "tools",
+ "tracing",
+ "ts-rs",
+ "uuid",
+ "wire",
 ]
 
 [[package]]
@@ -25603,8 +25677,10 @@ dependencies = [
  "async-trait",
  "autoresearch",
  "base64 0.23.1",
+ "briefing",
  "browser",
  "cells",
+ "chatshare",
  "chrono",
  "cloudnodes",
  "codeindex",
@@ -28352,6 +28428,7 @@ dependencies = [
  "anyhow",
  "artifact",
  "async-trait",
+ "briefing",
  "chat-common",
  "chrono",
  "double",
@@ -28766,6 +28843,7 @@ dependencies = [
  "anyhow",
  "artifact",
  "async-trait",
+ "briefing",
  "chat-common",
  "chrono",
  "double",
@@ -30335,6 +30413,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.23.1",
+ "briefing",
  "figment",
  "jsonrpsee",
  "kameo",
@@ -31008,6 +31087,7 @@ dependencies = [
  "anyhow",
  "artifact",
  "async-trait",
+ "briefing",
  "chat-common",
  "chrono",
  "double",
@@ -31222,10 +31302,12 @@ dependencies = [
  "artifact",
  "async-trait",
  "autoresearch",
+ "briefing",
  "browser",
  "cad",
  "cells",
  "chat-common",
+ "chatshare",
  "chrono",
  "clap",
  "cloudnodes",
@@ -35433,6 +35515,7 @@ dependencies = [
  "artifact",
  "async-trait",
  "base64 0.23.1",
+ "briefing",
  "chat-common",
  "chrono",
  "double",

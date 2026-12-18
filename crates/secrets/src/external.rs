@@ -1232,6 +1232,10 @@ impl ::tools::secrets::Secrets for Hook {
         self.vault.max_literal_len()
     }
 
+    fn partial_tail(&self, text: &str) -> usize {
+        self.vault.partial_tail(text)
+    }
+
     fn has_secret(&self, name: &str, back: u8) -> Option<bool> {
         Some(self.vault.contains(name, back))
     }

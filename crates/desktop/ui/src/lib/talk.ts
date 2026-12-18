@@ -234,6 +234,9 @@ export function useTalk(): Talk {
   return useSyncExternalStore(subscribe, snapshot, snapshot)
 }
 
+/** The store's change feed outside React (`briefing-talk.ts` waits on a fresh talk's id). Returns the unsubscribe. */
+export const subscribeTalk = subscribe
+
 function endAudio(delayReleaseMs = 0): void {
   clearReleaseTimer()
   if (tap) {

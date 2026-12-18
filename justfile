@@ -179,6 +179,29 @@ mcp-app-bundle:
     rm -rf crates/desktop/ui/dist-mcp-app
     ls -lh crates/mcp-server/assets/json-render.html
 
+# Chat-share guest page (design 251 §7 lane 3): one self-contained HTML file (every script and style inline, so the
+# chat host's CSP pins it by hash) built from `crates/desktop/ui/chat-guest.html` via `vite.chat-guest.config.ts`,
+# committed at `crates/chatshare/assets/guest.html` so `cargo build` never needs bun.
+chat-guest-bundle:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    (cd crates/desktop/ui && bun install --frozen-lockfile && bun run build:chat-guest)
+    mkdir -p crates/chatshare/assets
+    cp crates/desktop/ui/dist-chat-guest/chat-guest.html crates/chatshare/assets/guest.html
+    rm -rf crates/desktop/ui/dist-chat-guest
+    ls -lh crates/chatshare/assets/guest.html
+
+# Fails when the committed guest page is not byte-identical to a fresh build of its sources.
+chat-guest-bundle-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    (cd crates/desktop/ui && bun install --frozen-lockfile && bun run build:chat-guest)
+    trap 'rm -rf crates/desktop/ui/dist-chat-guest' EXIT
+    if ! cmp -s crates/desktop/ui/dist-chat-guest/chat-guest.html crates/chatshare/assets/guest.html; then
+        echo "crates/chatshare/assets/guest.html is stale: run \`just chat-guest-bundle\` and commit the result" >&2
+        exit 1
+    fi
+
 # `inputs <sha256>`: over packages/documents/src/**, package.json, bun.lock, tsconfig.json, scripts/build-inproc.ts
 # (sorted per-file sha256 lines, hashed); `bundle <sha256>`: the committed bundle. Shared by `documents-bundle`
 # and `documents-bundle-check`.

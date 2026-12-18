@@ -43,6 +43,7 @@ import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
 import { freshness, on, useSessionField, useSessions } from '@/store/sessions'
 import { type StampTries, stampTried, stampWanted, unstampedKey } from '@/store/reduce'
 import { ContactAllowStrip } from '@/components/chat/ContactAllowStrip'
+import { SharedBanner } from '@/components/chatshare/SharedBanner'
 
 const PAGE = 60
 /** cells-midturn D2: rows of the newest page read for a running turn's stored replies; a round is a reply and its tool rows. */
@@ -200,6 +201,7 @@ export function LiveSession({ session, first, aboveComposer }: { session: string
       <PrivateStrip session={session} />
       <OrphansBanner session={session} />
       <ResumeBanner session={session} />
+      <SharedBanner session={session} />
       <div ref={stageRowRef} className="flex min-h-0 min-w-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {fromSearch && (

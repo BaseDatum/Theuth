@@ -94,12 +94,24 @@ pub fn plan(
                     crate::mcp::MCP_LABEL
                 ));
             }
+            if l == crate::chat::CHAT_LABEL {
+                return Err(format!(
+                    "label \"{}\" is reserved for shared chats",
+                    crate::chat::CHAT_LABEL
+                ));
+            }
             Some(l)
         }
         (Source::Port(_), None) => {
             let mut alt = random;
             let mut drawn = names::random_name(alt);
-            while drawn == crate::receiver::RECEIVER_LABEL || drawn == crate::mcp::MCP_LABEL {
+            while [
+                crate::receiver::RECEIVER_LABEL,
+                crate::mcp::MCP_LABEL,
+                crate::chat::CHAT_LABEL,
+            ]
+            .contains(&drawn.as_str())
+            {
                 alt[0] = alt[0].wrapping_add(1);
                 drawn = names::random_name(alt);
             }
@@ -111,6 +123,9 @@ pub fn plan(
         }
         (Source::Mcp, None) => {
             return Err("MCP shares cannot be published with share_publish".into());
+        }
+        (Source::Chat, None) => {
+            return Err("chat shares cannot be published with share_publish".into());
         }
     };
     if matches!(source, Source::Port(_)) && path != "/" {
@@ -451,6 +466,15 @@ mod tests {
         assert!(mcp_port.contains("mcp") && mcp_port.contains("reserved"), "{mcp_port}");
         let mcp_dir = bad(serde_json::json!({"source": {"dir": "/srv/site"}, "label": "mcp"}));
         assert!(mcp_dir.contains("mcp") && mcp_dir.contains("reserved"), "{mcp_dir}");
+        let chat_port = bad(serde_json::json!({"source": {"port": 5173}, "label": "chat"}));
+        assert!(
+            chat_port.contains("chat") && chat_port.contains("reserved"),
+            "{chat_port}"
+        );
+        assert!(
+            args(serde_json::json!({"source": "chat"})).is_err(),
+            "share_publish has no chat source"
+        );
 
         // Even if the 6 random bytes spell "events", port default label avoids colliding with it.
         let events_bytes = [4u8, 21, 4, 13, 19, 18];

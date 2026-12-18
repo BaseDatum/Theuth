@@ -10926,6 +10926,29 @@
         "format": "uuid",
         "type": "string"
       },
+      "event.agent_2epeer_2ddelivered.output.ChatGuest": {
+        "description": "251: a guest of a chat share — on the user rows they wrote (`messages.peer.guest`) and on\nthe approvals their turn raised ([`ApprovalRequested::requested_by`]).",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The chat share id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest",
+          "name"
+        ],
+        "type": "object"
+      },
       "event.agent_2epeer_2ddelivered.output.ContactFile": {
         "description": "One file between contacts as a card shows it (`ContactFileChanged`,\n`PeerDelivered.files`, `contact_file`). Keys: `(holder, id)`.",
         "oneOf": [
@@ -11193,6 +11216,17 @@
             "description": "Authenticated sender endpoint (`session:<uuid>` | `peer:<binding-uuid>`).",
             "type": "string"
           },
+          "guest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.agent_2epeer_2ddelivered.output.ChatGuest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "251: the chat-share guest who wrote the row through a shared link; `None` otherwise."
+          },
           "id": {
             "description": "Exchange id (`peer_message { id }` shows the full record).",
             "format": "uuid",
@@ -11248,6 +11282,29 @@
         "description": "One model round trip within a session.",
         "format": "uuid",
         "type": "string"
+      },
+      "event.agent_2epeer_2ddelivered.receiver.ChatGuest": {
+        "description": "251: a guest of a chat share — on the user rows they wrote (`messages.peer.guest`) and on\nthe approvals their turn raised ([`ApprovalRequested::requested_by`]).",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The chat share id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest",
+          "name"
+        ],
+        "type": "object"
       },
       "event.agent_2epeer_2ddelivered.receiver.ContactFile": {
         "description": "One file between contacts as a card shows it (`ContactFileChanged`,\n`PeerDelivered.files`, `contact_file`). Keys: `(holder, id)`.",
@@ -11514,6 +11571,17 @@
           "from": {
             "description": "Authenticated sender endpoint (`session:<uuid>` | `peer:<binding-uuid>`).",
             "type": "string"
+          },
+          "guest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.agent_2epeer_2ddelivered.receiver.ChatGuest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "251: the chat-share guest who wrote the row through a shared link; `None` otherwise."
           },
           "id": {
             "description": "Exchange id (`peer_message { id }` shows the full record).",
@@ -17202,6 +17270,1396 @@
           }
         ]
       },
+      "event.briefing_2eevents.output.AnswerOutcome": {
+        "description": "What happened to an answer.",
+        "oneOf": [
+          {
+            "description": "Held for the undo window, then committed.",
+            "properties": {
+              "action": {
+                "description": "`ItemOutcome.action` (or `snooze:<preset>`).",
+                "type": "string"
+              },
+              "kind": {
+                "const": "acted",
+                "type": "string"
+              },
+              "undo_until_ms": {
+                "description": "Undo is possible until this wall-clock ms.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "action",
+              "undo_until_ms"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Waiting for yes/no.",
+            "properties": {
+              "kind": {
+                "const": "read_back",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Talk to it / answer plus a note.",
+            "properties": {
+              "kind": {
+                "const": "forwarded",
+                "type": "string"
+              },
+              "session": {
+                "description": "The session the owner turn went to.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Skip / later / more / repeat / go back.",
+            "properties": {
+              "kind": {
+                "const": "moved",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The held action was reverted.",
+            "properties": {
+              "action": {
+                "description": "The reverted action.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "undone",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Stop → paused.",
+            "properties": {
+              "kind": {
+                "const": "paused",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "`\"echo\"` | `\"empty\"` | `\"no_current_item\"`.",
+            "properties": {
+              "kind": {
+                "const": "ignored",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Why.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Secret, hand-off, MFA/human-only, always-allow, two misses.",
+            "properties": {
+              "kind": {
+                "const": "needs_screen",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Why.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The action path failed.",
+            "properties": {
+              "error": {
+                "description": "Its error.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "failed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "event.briefing_2eevents.output.BriefingEvent": {
+        "description": "`WireEvent` `briefing.events` (`\"type\": \"BriefingEvent\"` like every bus event).",
+        "properties": {
+          "briefing": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.briefing_2eevents.output.BriefingId"
+              }
+            ],
+            "description": "The briefing."
+          },
+          "event": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.briefing_2eevents.output.BriefingEventKind"
+              }
+            ],
+            "description": "What happened."
+          },
+          "surface": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.briefing_2eevents.output.BriefingSurface"
+              }
+            ],
+            "description": "Its surface."
+          },
+          "type": {
+            "const": "BriefingEvent",
+            "type": "string"
+          }
+        },
+        "required": [
+          "briefing",
+          "surface",
+          "event",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.briefing_2eevents.output.BriefingEventKind": {
+        "description": "What happened, for a second screen (contract §5).",
+        "oneOf": [
+          {
+            "description": "A briefing started.",
+            "properties": {
+              "kind": {
+                "const": "started",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Something was said.",
+            "properties": {
+              "kind": {
+                "const": "said",
+                "type": "string"
+              },
+              "utterance": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.briefing_2eevents.output.BriefingUtterance"
+                  }
+                ],
+                "description": "It."
+              }
+            },
+            "required": [
+              "kind",
+              "utterance"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An answer was handled.",
+            "properties": {
+              "heard": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.briefing_2eevents.output.BriefingHeard"
+                  }
+                ],
+                "description": "It."
+              },
+              "kind": {
+                "const": "answered",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "heard"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A held action was reverted.",
+            "properties": {
+              "action": {
+                "description": "The action.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "undone",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Stopped (resumable).",
+            "properties": {
+              "kind": {
+                "const": "paused",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Picked up again.",
+            "properties": {
+              "kind": {
+                "const": "resumed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Finished.",
+            "properties": {
+              "kind": {
+                "const": "ended",
+                "type": "string"
+              },
+              "recap": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.briefing_2eevents.output.BriefingRecap"
+                  }
+                ],
+                "description": "The counts."
+              }
+            },
+            "required": [
+              "kind",
+              "recap"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "event.briefing_2eevents.output.BriefingHeard": {
+        "description": "One answer: transcript + mapping + outcome, with the seq it followed.",
+        "properties": {
+          "after_seq": {
+            "description": "The utterance seq it answered.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.briefing_2eevents.output.MappedAnswer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The mapping, when the classifier ran."
+          },
+          "at_ms": {
+            "description": "When.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outcome": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.briefing_2eevents.output.AnswerOutcome"
+              }
+            ],
+            "description": "What happened."
+          },
+          "transcript": {
+            "description": "What was heard (redacted).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "after_seq",
+          "transcript",
+          "answer",
+          "outcome",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "event.briefing_2eevents.output.BriefingId": {
+        "description": "`\"brf_<uuid v7 simple>\"` — time-ordered like a ULID.",
+        "type": "string"
+      },
+      "event.briefing_2eevents.output.BriefingRecap": {
+        "description": "The closing counts.",
+        "properties": {
+          "acted": {
+            "description": "Items acted on.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "answered_elsewhere": {
+            "description": "Items resolved elsewhere meanwhile.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed": {
+            "description": "Items whose action failed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "forwarded": {
+            "description": "Items forwarded to their session.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "later": {
+            "description": "Items snoozed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "needs_screen": {
+            "description": "Items that need the screen.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skipped": {
+            "description": "Items skipped.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "The spoken recap.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "acted",
+          "forwarded",
+          "later",
+          "skipped",
+          "needs_screen",
+          "answered_elsewhere",
+          "failed",
+          "text"
+        ],
+        "type": "object"
+      },
+      "event.briefing_2eevents.output.BriefingSentence": {
+        "description": "One spoken sentence and where every word of it came from (§5.5 traceability).",
+        "properties": {
+          "item": {
+            "default": null,
+            "description": "The item this sentence is about.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "refs": {
+            "description": "`\"<item_id>.<field>\"`, e.g. `\"approval:42.asker.role\"`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "text": {
+            "description": "Already redacted; what TTS says.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "refs",
+          "item"
+        ],
+        "type": "object"
+      },
+      "event.briefing_2eevents.output.BriefingSurface": {
+        "description": "Where the briefing is heard.",
+        "oneOf": [
+          {
+            "const": "desktop",
+            "description": "Desktop panel (Talk responder mode).",
+            "type": "string"
+          },
+          {
+            "const": "phone",
+            "description": "The phone briefing screen / CallKit call.",
+            "type": "string"
+          },
+          {
+            "const": "telegram",
+            "description": "Telegram voice note + numbered list.",
+            "type": "string"
+          },
+          {
+            "const": "signal",
+            "description": "Signal.",
+            "type": "string"
+          },
+          {
+            "const": "whatsapp",
+            "description": "WhatsApp.",
+            "type": "string"
+          },
+          {
+            "const": "slack",
+            "description": "Slack.",
+            "type": "string"
+          },
+          {
+            "const": "test",
+            "description": "Tests and scripted proofs.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.briefing_2eevents.output.BriefingUtterance": {
+        "description": "One thing to say, in order.",
+        "properties": {
+          "earcon": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.briefing_2eevents.output.Earcon"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Tone to play first."
+          },
+          "expects_answer": {
+            "description": "The surface should listen after it.",
+            "type": "boolean"
+          },
+          "item": {
+            "default": null,
+            "description": "The item it is about.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.briefing_2eevents.output.UtteranceKind"
+              }
+            ],
+            "description": "What it is."
+          },
+          "labels": {
+            "default": [],
+            "description": "Answer chips for the screen / channel buttons.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "polished": {
+            "default": false,
+            "description": "`true` only if a polish pass was accepted.",
+            "type": "boolean"
+          },
+          "sentences": {
+            "description": "Sentences, in order.",
+            "items": {
+              "$ref": "#/components/schemas/event.briefing_2eevents.output.BriefingSentence"
+            },
+            "type": "array"
+          },
+          "seq": {
+            "description": "Per briefing, monotonic.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "words": {
+            "description": "Word count over all sentences.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "kind",
+          "item",
+          "sentences",
+          "earcon",
+          "expects_answer",
+          "labels",
+          "words",
+          "polished"
+        ],
+        "type": "object"
+      },
+      "event.briefing_2eevents.output.Earcon": {
+        "description": "Short tone a surface may play before a `Confirm`.",
+        "oneOf": [
+          {
+            "const": "done",
+            "description": "The action went through.",
+            "type": "string"
+          },
+          {
+            "const": "declined",
+            "description": "A deny / decline went through.",
+            "type": "string"
+          },
+          {
+            "const": "error",
+            "description": "The action failed.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.briefing_2eevents.output.MappedAnswer": {
+        "description": "What the classifier made of an answer.",
+        "properties": {
+          "action": {
+            "default": null,
+            "description": "`ItemOutcome.action` when an item label won.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "classifier": {
+            "description": "`\"decision:<checkpoint>\"` | `\"keywords\"` | `\"button\"`.",
+            "type": "string"
+          },
+          "confidence": {
+            "description": "The decision model's raw margin.",
+            "format": "float",
+            "type": "number"
+          },
+          "label": {
+            "description": "An item label (an `ItemOutcome.label`) or a fixed one (§5).",
+            "type": "string"
+          },
+          "note": {
+            "default": null,
+            "description": "\"Answer plus a note\": the full transcript.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "action",
+          "confidence",
+          "note",
+          "classifier"
+        ],
+        "type": "object"
+      },
+      "event.briefing_2eevents.output.UtteranceKind": {
+        "description": "What an utterance is.",
+        "oneOf": [
+          {
+            "const": "overview",
+            "description": "The opening count and shape of the queue.",
+            "type": "string"
+          },
+          {
+            "const": "item",
+            "description": "One item.",
+            "type": "string"
+          },
+          {
+            "const": "more",
+            "description": "\"Tell me more\" detail.",
+            "type": "string"
+          },
+          {
+            "const": "read_back",
+            "description": "\"… — allow, right?\" before a destructive / low-confidence action.",
+            "type": "string"
+          },
+          {
+            "const": "confirm",
+            "description": "Earcon + ≤ 3 words after an action.",
+            "type": "string"
+          },
+          {
+            "const": "boundary",
+            "description": "\"That's everything stopped on you …\"",
+            "type": "string"
+          },
+          {
+            "const": "recap",
+            "description": "The closing counts.",
+            "type": "string"
+          },
+          {
+            "const": "notice",
+            "description": "\"New: …\" or another out-of-band notice.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.briefing_2eevents.receiver.AnswerOutcome": {
+        "description": "What happened to an answer.",
+        "oneOf": [
+          {
+            "description": "Held for the undo window, then committed.",
+            "properties": {
+              "action": {
+                "description": "`ItemOutcome.action` (or `snooze:<preset>`).",
+                "type": "string"
+              },
+              "kind": {
+                "const": "acted",
+                "type": "string"
+              },
+              "undo_until_ms": {
+                "description": "Undo is possible until this wall-clock ms.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "action",
+              "undo_until_ms"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Waiting for yes/no.",
+            "properties": {
+              "kind": {
+                "const": "read_back",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Talk to it / answer plus a note.",
+            "properties": {
+              "kind": {
+                "const": "forwarded",
+                "type": "string"
+              },
+              "session": {
+                "description": "The session the owner turn went to.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Skip / later / more / repeat / go back.",
+            "properties": {
+              "kind": {
+                "const": "moved",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The held action was reverted.",
+            "properties": {
+              "action": {
+                "description": "The reverted action.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "undone",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Stop → paused.",
+            "properties": {
+              "kind": {
+                "const": "paused",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "`\"echo\"` | `\"empty\"` | `\"no_current_item\"`.",
+            "properties": {
+              "kind": {
+                "const": "ignored",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Why.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Secret, hand-off, MFA/human-only, always-allow, two misses.",
+            "properties": {
+              "kind": {
+                "const": "needs_screen",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Why.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The action path failed.",
+            "properties": {
+              "error": {
+                "description": "Its error.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "failed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "event.briefing_2eevents.receiver.BriefingEvent": {
+        "description": "`WireEvent` `briefing.events` (`\"type\": \"BriefingEvent\"` like every bus event).",
+        "properties": {
+          "briefing": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.briefing_2eevents.receiver.BriefingId"
+              }
+            ],
+            "description": "The briefing."
+          },
+          "event": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.briefing_2eevents.receiver.BriefingEventKind"
+              }
+            ],
+            "description": "What happened."
+          },
+          "surface": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.briefing_2eevents.receiver.BriefingSurface"
+              }
+            ],
+            "description": "Its surface."
+          },
+          "type": {
+            "const": "BriefingEvent",
+            "type": "string"
+          }
+        },
+        "required": [
+          "briefing",
+          "surface",
+          "event",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.briefing_2eevents.receiver.BriefingEventKind": {
+        "description": "What happened, for a second screen (contract §5).",
+        "oneOf": [
+          {
+            "description": "A briefing started.",
+            "properties": {
+              "kind": {
+                "const": "started",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Something was said.",
+            "properties": {
+              "kind": {
+                "const": "said",
+                "type": "string"
+              },
+              "utterance": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.briefing_2eevents.receiver.BriefingUtterance"
+                  }
+                ],
+                "description": "It."
+              }
+            },
+            "required": [
+              "kind",
+              "utterance"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An answer was handled.",
+            "properties": {
+              "heard": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.briefing_2eevents.receiver.BriefingHeard"
+                  }
+                ],
+                "description": "It."
+              },
+              "kind": {
+                "const": "answered",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "heard"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A held action was reverted.",
+            "properties": {
+              "action": {
+                "description": "The action.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "undone",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Stopped (resumable).",
+            "properties": {
+              "kind": {
+                "const": "paused",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Picked up again.",
+            "properties": {
+              "kind": {
+                "const": "resumed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Finished.",
+            "properties": {
+              "kind": {
+                "const": "ended",
+                "type": "string"
+              },
+              "recap": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.briefing_2eevents.receiver.BriefingRecap"
+                  }
+                ],
+                "description": "The counts."
+              }
+            },
+            "required": [
+              "kind",
+              "recap"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "event.briefing_2eevents.receiver.BriefingHeard": {
+        "description": "One answer: transcript + mapping + outcome, with the seq it followed.",
+        "properties": {
+          "after_seq": {
+            "description": "The utterance seq it answered.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.briefing_2eevents.receiver.MappedAnswer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The mapping, when the classifier ran."
+          },
+          "at_ms": {
+            "description": "When.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outcome": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.briefing_2eevents.receiver.AnswerOutcome"
+              }
+            ],
+            "description": "What happened."
+          },
+          "transcript": {
+            "description": "What was heard (redacted).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "after_seq",
+          "transcript",
+          "outcome",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "event.briefing_2eevents.receiver.BriefingId": {
+        "description": "`\"brf_<uuid v7 simple>\"` — time-ordered like a ULID.",
+        "type": "string"
+      },
+      "event.briefing_2eevents.receiver.BriefingRecap": {
+        "description": "The closing counts.",
+        "properties": {
+          "acted": {
+            "description": "Items acted on.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "answered_elsewhere": {
+            "description": "Items resolved elsewhere meanwhile.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed": {
+            "description": "Items whose action failed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "forwarded": {
+            "description": "Items forwarded to their session.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "later": {
+            "description": "Items snoozed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "needs_screen": {
+            "description": "Items that need the screen.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skipped": {
+            "description": "Items skipped.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "The spoken recap.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "acted",
+          "forwarded",
+          "later",
+          "skipped",
+          "needs_screen",
+          "answered_elsewhere",
+          "failed",
+          "text"
+        ],
+        "type": "object"
+      },
+      "event.briefing_2eevents.receiver.BriefingSentence": {
+        "description": "One spoken sentence and where every word of it came from (§5.5 traceability).",
+        "properties": {
+          "item": {
+            "default": null,
+            "description": "The item this sentence is about.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "refs": {
+            "description": "`\"<item_id>.<field>\"`, e.g. `\"approval:42.asker.role\"`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "text": {
+            "description": "Already redacted; what TTS says.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "refs"
+        ],
+        "type": "object"
+      },
+      "event.briefing_2eevents.receiver.BriefingSurface": {
+        "description": "Where the briefing is heard.",
+        "oneOf": [
+          {
+            "const": "desktop",
+            "description": "Desktop panel (Talk responder mode).",
+            "type": "string"
+          },
+          {
+            "const": "phone",
+            "description": "The phone briefing screen / CallKit call.",
+            "type": "string"
+          },
+          {
+            "const": "telegram",
+            "description": "Telegram voice note + numbered list.",
+            "type": "string"
+          },
+          {
+            "const": "signal",
+            "description": "Signal.",
+            "type": "string"
+          },
+          {
+            "const": "whatsapp",
+            "description": "WhatsApp.",
+            "type": "string"
+          },
+          {
+            "const": "slack",
+            "description": "Slack.",
+            "type": "string"
+          },
+          {
+            "const": "test",
+            "description": "Tests and scripted proofs.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.briefing_2eevents.receiver.BriefingUtterance": {
+        "description": "One thing to say, in order.",
+        "properties": {
+          "earcon": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.briefing_2eevents.receiver.Earcon"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Tone to play first."
+          },
+          "expects_answer": {
+            "description": "The surface should listen after it.",
+            "type": "boolean"
+          },
+          "item": {
+            "default": null,
+            "description": "The item it is about.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.briefing_2eevents.receiver.UtteranceKind"
+              }
+            ],
+            "description": "What it is."
+          },
+          "labels": {
+            "default": [],
+            "description": "Answer chips for the screen / channel buttons.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "polished": {
+            "default": false,
+            "description": "`true` only if a polish pass was accepted.",
+            "type": "boolean"
+          },
+          "sentences": {
+            "description": "Sentences, in order.",
+            "items": {
+              "$ref": "#/components/schemas/event.briefing_2eevents.receiver.BriefingSentence"
+            },
+            "type": "array"
+          },
+          "seq": {
+            "description": "Per briefing, monotonic.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "words": {
+            "description": "Word count over all sentences.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "kind",
+          "sentences",
+          "expects_answer",
+          "words"
+        ],
+        "type": "object"
+      },
+      "event.briefing_2eevents.receiver.Earcon": {
+        "description": "Short tone a surface may play before a `Confirm`.",
+        "oneOf": [
+          {
+            "const": "done",
+            "description": "The action went through.",
+            "type": "string"
+          },
+          {
+            "const": "declined",
+            "description": "A deny / decline went through.",
+            "type": "string"
+          },
+          {
+            "const": "error",
+            "description": "The action failed.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.briefing_2eevents.receiver.MappedAnswer": {
+        "description": "What the classifier made of an answer.",
+        "properties": {
+          "action": {
+            "default": null,
+            "description": "`ItemOutcome.action` when an item label won.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "classifier": {
+            "description": "`\"decision:<checkpoint>\"` | `\"keywords\"` | `\"button\"`.",
+            "type": "string"
+          },
+          "confidence": {
+            "description": "The decision model's raw margin.",
+            "format": "float",
+            "type": "number"
+          },
+          "label": {
+            "description": "An item label (an `ItemOutcome.label`) or a fixed one (§5).",
+            "type": "string"
+          },
+          "note": {
+            "default": null,
+            "description": "\"Answer plus a note\": the full transcript.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "confidence",
+          "classifier"
+        ],
+        "type": "object"
+      },
+      "event.briefing_2eevents.receiver.UtteranceKind": {
+        "description": "What an utterance is.",
+        "oneOf": [
+          {
+            "const": "overview",
+            "description": "The opening count and shape of the queue.",
+            "type": "string"
+          },
+          {
+            "const": "item",
+            "description": "One item.",
+            "type": "string"
+          },
+          {
+            "const": "more",
+            "description": "\"Tell me more\" detail.",
+            "type": "string"
+          },
+          {
+            "const": "read_back",
+            "description": "\"… — allow, right?\" before a destructive / low-confidence action.",
+            "type": "string"
+          },
+          {
+            "const": "confirm",
+            "description": "Earcon + ≤ 3 words after an action.",
+            "type": "string"
+          },
+          {
+            "const": "boundary",
+            "description": "\"That's everything stopped on you …\"",
+            "type": "string"
+          },
+          {
+            "const": "recap",
+            "description": "The closing counts.",
+            "type": "string"
+          },
+          {
+            "const": "notice",
+            "description": "\"New: …\" or another out-of-band notice.",
+            "type": "string"
+          }
+        ]
+      },
       "event.browser_2eelement_2dform_2drequested.output.ElementFormField": {
         "description": "One control of the card (209 §4.4): `index` is its `data-theuth-field`.",
         "properties": {
@@ -18340,6 +19798,632 @@
             "type": "string"
           }
         ]
+      },
+      "event.chatshare_2echanged.output.ChatShare": {
+        "description": "One chat share (no token, no key: safe to show anywhere in the owner's app).",
+        "properties": {
+          "ceiling": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.output.Risk"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tool ceiling of guest turns; `None` iff observe."
+          },
+          "created_by": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.output.ChatShareCreatedBy"
+              }
+            ],
+            "description": "The app or an agent (after the owner's approval)."
+          },
+          "created_ms": {
+            "description": "Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.output.ChatShareEndedBy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it ended."
+          },
+          "ended_ms": {
+            "description": "Unix ms, once ended.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "expires_ms": {
+            "description": "Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "host": {
+            "description": "`chat.<name>.<domain>` (no token).",
+            "type": "string"
+          },
+          "id": {
+            "description": "UUIDv7.",
+            "type": "string"
+          },
+          "key_required": {
+            "description": "Guests must enter the access key.",
+            "type": "boolean"
+          },
+          "label": {
+            "description": "The owner's note (\"for Ana\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.output.ChatShareMode"
+              }
+            ],
+            "description": "Observe or interact."
+          },
+          "session": {
+            "description": "The shared chat's `SessionId`.",
+            "type": "string"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.output.ChatShareState"
+              }
+            ],
+            "description": "Live, locked or ended."
+          },
+          "viewers": {
+            "description": "Distinct guests with a live socket.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "session",
+          "mode",
+          "ceiling",
+          "key_required",
+          "label",
+          "host",
+          "created_ms",
+          "expires_ms",
+          "ended_ms",
+          "ended_by",
+          "created_by",
+          "state",
+          "viewers"
+        ],
+        "type": "object"
+      },
+      "event.chatshare_2echanged.output.ChatShareChanged": {
+        "description": "Event `chatshare.changed@1`: the full record after any change (create, end, lock, rotate).",
+        "properties": {
+          "share": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.output.ChatShare"
+              }
+            ],
+            "description": "The record."
+          },
+          "type": {
+            "const": "ChatShareChanged",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.chatshare_2echanged.output.ChatShareCreatedBy": {
+        "description": "Who created the share.",
+        "oneOf": [
+          {
+            "const": "ui",
+            "description": "The owner's own press in the app.",
+            "type": "string"
+          },
+          {
+            "const": "agent",
+            "description": "`chat_share`, after the owner allowed the in-person card.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2echanged.output.ChatShareEndedBy": {
+        "description": "Why a share ended.",
+        "oneOf": [
+          {
+            "const": "user",
+            "description": "Revoked by the owner (chat, Settings, or `chat_share_revoke`).",
+            "type": "string"
+          },
+          {
+            "const": "expiry",
+            "description": "Its expiry passed.",
+            "type": "string"
+          },
+          {
+            "const": "switch_off",
+            "description": "Public sharing was switched off.",
+            "type": "string"
+          },
+          {
+            "const": "stop_all",
+            "description": "Stop all.",
+            "type": "string"
+          },
+          {
+            "const": "session_deleted",
+            "description": "The shared session was deleted or moved.",
+            "type": "string"
+          },
+          {
+            "const": "edge",
+            "description": "The edge stopped the chat mount.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2echanged.output.ChatShareMode": {
+        "description": "What a guest may do: watch, or also type into the chat.",
+        "oneOf": [
+          {
+            "const": "observe",
+            "description": "Read-only live view.",
+            "type": "string"
+          },
+          {
+            "const": "interact",
+            "description": "Live view plus a composer; guest messages run as capped guest turns.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2echanged.output.ChatShareState": {
+        "description": "A share's state as the owner sees it.",
+        "oneOf": [
+          {
+            "const": "live",
+            "description": "Open to guests.",
+            "type": "string"
+          },
+          {
+            "const": "locked",
+            "description": "The global wrong-key cap was hit; the owner must rotate the key to reopen it.",
+            "type": "string"
+          },
+          {
+            "const": "ended",
+            "description": "Revoked, expired or stopped.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2echanged.output.Risk": {
+        "description": "How much damage a tool can do; the only input to the approval policy.",
+        "oneOf": [
+          {
+            "const": "read_only",
+            "description": "Observes only.",
+            "type": "string"
+          },
+          {
+            "const": "mutating",
+            "description": "Changes state that can be undone or is scoped.",
+            "type": "string"
+          },
+          {
+            "const": "destructive",
+            "description": "Irreversible or unbounded (arbitrary shell, delete, network writes).",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2echanged.receiver.ChatShare": {
+        "description": "One chat share (no token, no key: safe to show anywhere in the owner's app).",
+        "properties": {
+          "ceiling": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.receiver.Risk"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tool ceiling of guest turns; `None` iff observe."
+          },
+          "created_by": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.receiver.ChatShareCreatedBy"
+              }
+            ],
+            "description": "The app or an agent (after the owner's approval)."
+          },
+          "created_ms": {
+            "description": "Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.receiver.ChatShareEndedBy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it ended."
+          },
+          "ended_ms": {
+            "description": "Unix ms, once ended.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "expires_ms": {
+            "description": "Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "host": {
+            "description": "`chat.<name>.<domain>` (no token).",
+            "type": "string"
+          },
+          "id": {
+            "description": "UUIDv7.",
+            "type": "string"
+          },
+          "key_required": {
+            "description": "Guests must enter the access key.",
+            "type": "boolean"
+          },
+          "label": {
+            "description": "The owner's note (\"for Ana\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.receiver.ChatShareMode"
+              }
+            ],
+            "description": "Observe or interact."
+          },
+          "session": {
+            "description": "The shared chat's `SessionId`.",
+            "type": "string"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.receiver.ChatShareState"
+              }
+            ],
+            "description": "Live, locked or ended."
+          },
+          "viewers": {
+            "description": "Distinct guests with a live socket.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "session",
+          "mode",
+          "key_required",
+          "host",
+          "created_ms",
+          "expires_ms",
+          "created_by",
+          "state",
+          "viewers"
+        ],
+        "type": "object"
+      },
+      "event.chatshare_2echanged.receiver.ChatShareChanged": {
+        "description": "Event `chatshare.changed@1`: the full record after any change (create, end, lock, rotate).",
+        "properties": {
+          "share": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.receiver.ChatShare"
+              }
+            ],
+            "description": "The record."
+          },
+          "type": {
+            "const": "ChatShareChanged",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.chatshare_2echanged.receiver.ChatShareCreatedBy": {
+        "description": "Who created the share.",
+        "oneOf": [
+          {
+            "const": "ui",
+            "description": "The owner's own press in the app.",
+            "type": "string"
+          },
+          {
+            "const": "agent",
+            "description": "`chat_share`, after the owner allowed the in-person card.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2echanged.receiver.ChatShareEndedBy": {
+        "description": "Why a share ended.",
+        "oneOf": [
+          {
+            "const": "user",
+            "description": "Revoked by the owner (chat, Settings, or `chat_share_revoke`).",
+            "type": "string"
+          },
+          {
+            "const": "expiry",
+            "description": "Its expiry passed.",
+            "type": "string"
+          },
+          {
+            "const": "switch_off",
+            "description": "Public sharing was switched off.",
+            "type": "string"
+          },
+          {
+            "const": "stop_all",
+            "description": "Stop all.",
+            "type": "string"
+          },
+          {
+            "const": "session_deleted",
+            "description": "The shared session was deleted or moved.",
+            "type": "string"
+          },
+          {
+            "const": "edge",
+            "description": "The edge stopped the chat mount.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2echanged.receiver.ChatShareMode": {
+        "description": "What a guest may do: watch, or also type into the chat.",
+        "oneOf": [
+          {
+            "const": "observe",
+            "description": "Read-only live view.",
+            "type": "string"
+          },
+          {
+            "const": "interact",
+            "description": "Live view plus a composer; guest messages run as capped guest turns.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2echanged.receiver.ChatShareState": {
+        "description": "A share's state as the owner sees it.",
+        "oneOf": [
+          {
+            "const": "live",
+            "description": "Open to guests.",
+            "type": "string"
+          },
+          {
+            "const": "locked",
+            "description": "The global wrong-key cap was hit; the owner must rotate the key to reopen it.",
+            "type": "string"
+          },
+          {
+            "const": "ended",
+            "description": "Revoked, expired or stopped.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2echanged.receiver.Risk": {
+        "description": "How much damage a tool can do; the only input to the approval policy.",
+        "oneOf": [
+          {
+            "const": "read_only",
+            "description": "Observes only.",
+            "type": "string"
+          },
+          {
+            "const": "mutating",
+            "description": "Changes state that can be undone or is scoped.",
+            "type": "string"
+          },
+          {
+            "const": "destructive",
+            "description": "Irreversible or unbounded (arbitrary shell, delete, network writes).",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2epresence.output.ChatSharePresence": {
+        "description": "Event `chatshare.presence@1`: at most one per second per share.",
+        "properties": {
+          "count": {
+            "description": "`viewers.len()`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "description": "The shared chat's `SessionId`.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The share id.",
+            "type": "string"
+          },
+          "type": {
+            "const": "ChatSharePresence",
+            "type": "string"
+          },
+          "viewers": {
+            "description": "Guests present.",
+            "items": {
+              "$ref": "#/components/schemas/event.chatshare_2epresence.output.ChatShareViewer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "share",
+          "session",
+          "viewers",
+          "count",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.chatshare_2epresence.output.ChatShareViewer": {
+        "description": "One guest present on a share.",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "since_ms": {
+            "description": "First socket of this join, Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sockets": {
+            "description": "Open sockets (tabs).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "guest",
+          "name",
+          "since_ms",
+          "sockets"
+        ],
+        "type": "object"
+      },
+      "event.chatshare_2epresence.receiver.ChatSharePresence": {
+        "description": "Event `chatshare.presence@1`: at most one per second per share.",
+        "properties": {
+          "count": {
+            "description": "`viewers.len()`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "description": "The shared chat's `SessionId`.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The share id.",
+            "type": "string"
+          },
+          "type": {
+            "const": "ChatSharePresence",
+            "type": "string"
+          },
+          "viewers": {
+            "description": "Guests present.",
+            "items": {
+              "$ref": "#/components/schemas/event.chatshare_2epresence.receiver.ChatShareViewer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "share",
+          "session",
+          "viewers",
+          "count",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.chatshare_2epresence.receiver.ChatShareViewer": {
+        "description": "One guest present on a share.",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "since_ms": {
+            "description": "First socket of this join, Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sockets": {
+            "description": "Open sockets (tabs).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "guest",
+          "name",
+          "since_ms",
+          "sockets"
+        ],
+        "type": "object"
       },
       "event.cloudnodes_2eevents.output.CloudEvent": {
         "description": "Bus events on `cloudnodes.events` (variant tags unique across topics).",
@@ -36003,6 +38087,17 @@
             ],
             "description": "Use in [`Resolve`]."
           },
+          "requested_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.rpc_2estream.output.ChatGuest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "251 §5: the chat-share guest whose turn raised this call (\"asked while answering Ana\").\nThe card still goes to the owner only; the double never answers it ([`ResolveBy`])."
+          },
           "risk": {
             "allOf": [
               {
@@ -36130,6 +38225,29 @@
             "type": "string"
           }
         ]
+      },
+      "event.rpc_2estream.output.ChatGuest": {
+        "description": "251: a guest of a chat share — on the user rows they wrote (`messages.peer.guest`) and on\nthe approvals their turn raised ([`ApprovalRequested::requested_by`]).",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The chat share id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest",
+          "name"
+        ],
+        "type": "object"
       },
       "event.rpc_2estream.output.Choice": {
         "description": "One selectable answer.",
@@ -37285,6 +39403,17 @@
             ],
             "description": "Use in [`Resolve`]."
           },
+          "requested_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.rpc_2estream.receiver.ChatGuest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "251 §5: the chat-share guest whose turn raised this call (\"asked while answering Ana\").\nThe card still goes to the owner only; the double never answers it ([`ResolveBy`])."
+          },
           "risk": {
             "allOf": [
               {
@@ -37411,6 +39540,29 @@
             "type": "string"
           }
         ]
+      },
+      "event.rpc_2estream.receiver.ChatGuest": {
+        "description": "251: a guest of a chat share — on the user rows they wrote (`messages.peer.guest`) and on\nthe approvals their turn raised ([`ApprovalRequested::requested_by`]).",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The chat share id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest",
+          "name"
+        ],
+        "type": "object"
       },
       "event.rpc_2estream.receiver.Choice": {
         "description": "One selectable answer.",
@@ -41859,6 +44011,11 @@
             "const": "mcp",
             "description": "In-process MCP server over the edge (design 237).",
             "type": "string"
+          },
+          {
+            "const": "chat",
+            "description": "In-process shared-chat host over the edge (design 251).",
+            "type": "string"
           }
         ]
       },
@@ -42182,6 +44339,11 @@
           {
             "const": "mcp",
             "description": "In-process MCP server over the edge (design 237).",
+            "type": "string"
+          },
+          {
+            "const": "chat",
+            "description": "In-process shared-chat host over the edge (design 251).",
             "type": "string"
           }
         ]
@@ -45874,6 +48036,17 @@
             ],
             "description": "Use in [`Resolve`]."
           },
+          "requested_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.tools_2eapproval_2drequested.output.ChatGuest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "251 §5: the chat-share guest whose turn raised this call (\"asked while answering Ana\").\nThe card still goes to the owner only; the double never answers it ([`ResolveBy`])."
+          },
           "risk": {
             "allOf": [
               {
@@ -45925,6 +48098,29 @@
           "risk",
           "human_only",
           "type"
+        ],
+        "type": "object"
+      },
+      "event.tools_2eapproval_2drequested.output.ChatGuest": {
+        "description": "251: a guest of a chat share — on the user rows they wrote (`messages.peer.guest`) and on\nthe approvals their turn raised ([`ApprovalRequested::requested_by`]).",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The chat share id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest",
+          "name"
         ],
         "type": "object"
       },
@@ -46152,6 +48348,17 @@
             ],
             "description": "Use in [`Resolve`]."
           },
+          "requested_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.tools_2eapproval_2drequested.receiver.ChatGuest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "251 §5: the chat-share guest whose turn raised this call (\"asked while answering Ana\").\nThe card still goes to the owner only; the double never answers it ([`ResolveBy`])."
+          },
           "risk": {
             "allOf": [
               {
@@ -46202,6 +48409,29 @@
           "args",
           "risk",
           "type"
+        ],
+        "type": "object"
+      },
+      "event.tools_2eapproval_2drequested.receiver.ChatGuest": {
+        "description": "251: a guest of a chat share — on the user rows they wrote (`messages.peer.guest`) and on\nthe approvals their turn raised ([`ApprovalRequested::requested_by`]).",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The chat share id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest",
+          "name"
         ],
         "type": "object"
       },
@@ -58079,6 +60309,29 @@
           }
         ]
       },
+      "method.agent.output.ChatGuest": {
+        "description": "251: a guest of a chat share — on the user rows they wrote (`messages.peer.guest`) and on\nthe approvals their turn raised ([`ApprovalRequested::requested_by`]).",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The chat share id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest",
+          "name"
+        ],
+        "type": "object"
+      },
       "method.agent.output.ChildCost": {
         "description": "One immediate accounting child with its recursive total.",
         "properties": {
@@ -65178,6 +67431,17 @@
           "from": {
             "description": "Authenticated sender endpoint (`session:<uuid>` | `peer:<binding-uuid>`).",
             "type": "string"
+          },
+          "guest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.ChatGuest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "251: the chat-share guest who wrote the row through a shared link; `None` otherwise."
           },
           "id": {
             "description": "Exchange id (`peer_message { id }` shows the full record).",
@@ -73336,6 +75600,29 @@
           }
         ]
       },
+      "method.agent.receiver.ChatGuest": {
+        "description": "251: a guest of a chat share — on the user rows they wrote (`messages.peer.guest`) and on\nthe approvals their turn raised ([`ApprovalRequested::requested_by`]).",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The chat share id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest",
+          "name"
+        ],
+        "type": "object"
+      },
       "method.agent.receiver.ChildCost": {
         "description": "One immediate accounting child with its recursive total.",
         "properties": {
@@ -80258,6 +82545,17 @@
           "from": {
             "description": "Authenticated sender endpoint (`session:<uuid>` | `peer:<binding-uuid>`).",
             "type": "string"
+          },
+          "guest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.ChatGuest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "251: the chat-share guest who wrote the row through a shared link; `None` otherwise."
           },
           "id": {
             "description": "Exchange id (`peer_message { id }` shows the full record).",
@@ -103511,6 +105809,1931 @@
         },
         "type": "object"
       },
+      "method.briefing.input.AnswerSource": {
+        "description": "How an answer arrived.",
+        "oneOf": [
+          {
+            "const": "voice",
+            "description": "Speech-to-text.",
+            "type": "string"
+          },
+          {
+            "const": "text",
+            "description": "Typed.",
+            "type": "string"
+          },
+          {
+            "const": "button",
+            "description": "A chip / inline button; `label` is set and skips the classifier.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.briefing.input.BriefingAnswer": {
+        "description": "The owner's answer.",
+        "properties": {
+          "briefing": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.input.BriefingId"
+              }
+            ],
+            "description": "The briefing."
+          },
+          "item": {
+            "default": null,
+            "description": "Channels: the numbered item a clause answers; `None` = current.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "default": null,
+            "description": "Button: the pressed label; skips the classifier.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.input.AnswerSource"
+              }
+            ],
+            "description": "How it arrived."
+          },
+          "transcript": {
+            "description": "What was said or typed.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "briefing",
+          "transcript",
+          "source"
+        ],
+        "type": "object"
+      },
+      "method.briefing.input.BriefingId": {
+        "description": "`\"brf_<uuid v7 simple>\"` — time-ordered like a ULID.",
+        "type": "string"
+      },
+      "method.briefing.input.BriefingStart": {
+        "description": "`briefing_start` parameters.",
+        "properties": {
+          "aec": {
+            "default": null,
+            "description": "Surface reports echo cancellation; `false` → push-to-talk.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "resume": {
+            "default": true,
+            "description": "Resume a paused briefing < `briefing.resume_ms` old.",
+            "type": "boolean"
+          },
+          "skip_overview": {
+            "default": null,
+            "description": "`None` = config.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "surface": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.input.BriefingSurface"
+              }
+            ],
+            "description": "Where it is heard."
+          },
+          "talk": {
+            "default": null,
+            "description": "The `TalkId` driving it, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "surface"
+        ],
+        "type": "object"
+      },
+      "method.briefing.input.BriefingSurface": {
+        "description": "Where the briefing is heard.",
+        "oneOf": [
+          {
+            "const": "desktop",
+            "description": "Desktop panel (Talk responder mode).",
+            "type": "string"
+          },
+          {
+            "const": "phone",
+            "description": "The phone briefing screen / CallKit call.",
+            "type": "string"
+          },
+          {
+            "const": "telegram",
+            "description": "Telegram voice note + numbered list.",
+            "type": "string"
+          },
+          {
+            "const": "signal",
+            "description": "Signal.",
+            "type": "string"
+          },
+          {
+            "const": "whatsapp",
+            "description": "WhatsApp.",
+            "type": "string"
+          },
+          {
+            "const": "slack",
+            "description": "Slack.",
+            "type": "string"
+          },
+          {
+            "const": "test",
+            "description": "Tests and scripted proofs.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.briefing.output.AnswerOutcome": {
+        "description": "What happened to an answer.",
+        "oneOf": [
+          {
+            "description": "Held for the undo window, then committed.",
+            "properties": {
+              "action": {
+                "description": "`ItemOutcome.action` (or `snooze:<preset>`).",
+                "type": "string"
+              },
+              "kind": {
+                "const": "acted",
+                "type": "string"
+              },
+              "undo_until_ms": {
+                "description": "Undo is possible until this wall-clock ms.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "action",
+              "undo_until_ms"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Waiting for yes/no.",
+            "properties": {
+              "kind": {
+                "const": "read_back",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Talk to it / answer plus a note.",
+            "properties": {
+              "kind": {
+                "const": "forwarded",
+                "type": "string"
+              },
+              "session": {
+                "description": "The session the owner turn went to.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Skip / later / more / repeat / go back.",
+            "properties": {
+              "kind": {
+                "const": "moved",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The held action was reverted.",
+            "properties": {
+              "action": {
+                "description": "The reverted action.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "undone",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Stop → paused.",
+            "properties": {
+              "kind": {
+                "const": "paused",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "`\"echo\"` | `\"empty\"` | `\"no_current_item\"`.",
+            "properties": {
+              "kind": {
+                "const": "ignored",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Why.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Secret, hand-off, MFA/human-only, always-allow, two misses.",
+            "properties": {
+              "kind": {
+                "const": "needs_screen",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Why.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The action path failed.",
+            "properties": {
+              "error": {
+                "description": "Its error.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "failed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.briefing.output.AttentionLane": {
+        "description": "Design 248 §3.1: which lane an [`AttentionItem`] sits in.",
+        "oneOf": [
+          {
+            "const": "stopped",
+            "description": "Lane 1 — an agent or task is idle until the owner answers (counts on the badge).",
+            "type": "string"
+          },
+          {
+            "const": "when_you_can",
+            "description": "Lane 2 — yours to act on, nobody idle behind it.",
+            "type": "string"
+          },
+          {
+            "const": "digest",
+            "description": "Lane 3 — information only, cleared by looking at it.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.briefing.output.BriefingHeard": {
+        "description": "One answer: transcript + mapping + outcome, with the seq it followed.",
+        "properties": {
+          "after_seq": {
+            "description": "The utterance seq it answered.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.output.MappedAnswer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The mapping, when the classifier ran."
+          },
+          "at_ms": {
+            "description": "When.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outcome": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.output.AnswerOutcome"
+              }
+            ],
+            "description": "What happened."
+          },
+          "transcript": {
+            "description": "What was heard (redacted).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "after_seq",
+          "transcript",
+          "answer",
+          "outcome",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "method.briefing.output.BriefingId": {
+        "description": "`\"brf_<uuid v7 simple>\"` — time-ordered like a ULID.",
+        "type": "string"
+      },
+      "method.briefing.output.BriefingItem": {
+        "description": "One item of the briefing queue.",
+        "properties": {
+          "action": {
+            "default": null,
+            "description": "The action taken, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "item": {
+            "description": "`AttentionItem.id`.",
+            "type": "string"
+          },
+          "lane": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.output.AttentionLane"
+              }
+            ],
+            "description": "Its lane at snapshot time."
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.output.ItemBriefState"
+              }
+            ],
+            "description": "Its state in this briefing."
+          }
+        },
+        "required": [
+          "item",
+          "lane",
+          "state",
+          "action"
+        ],
+        "type": "object"
+      },
+      "method.briefing.output.BriefingListEntry": {
+        "description": "Channel surfaces get the whole queue as a numbered list next to the overview voice note.",
+        "properties": {
+          "item": {
+            "description": "`AttentionItem.id`.",
+            "type": "string"
+          },
+          "labels": {
+            "description": "Its answer labels.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "line": {
+            "description": "One line about it.",
+            "type": "string"
+          },
+          "n": {
+            "description": "1-based number the owner answers with.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "n",
+          "item",
+          "line",
+          "labels"
+        ],
+        "type": "object"
+      },
+      "method.briefing.output.BriefingLogRow": {
+        "description": "One row of the briefing log (store + `briefing_log`).",
+        "properties": {
+          "at_ms": {
+            "description": "When.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "item": {
+            "description": "The item it is about.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "The polish model, when one ran.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "refs": {
+            "description": "Its refs.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "seq": {
+            "description": "Utterance seq.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "The sentence (redacted).",
+            "type": "string"
+          },
+          "validator": {
+            "description": "`\"template\"` | `\"accepted\"` | `\"rejected:<reason>\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "item",
+          "text",
+          "refs",
+          "model",
+          "validator",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "method.briefing.output.BriefingRecap": {
+        "description": "The closing counts.",
+        "properties": {
+          "acted": {
+            "description": "Items acted on.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "answered_elsewhere": {
+            "description": "Items resolved elsewhere meanwhile.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed": {
+            "description": "Items whose action failed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "forwarded": {
+            "description": "Items forwarded to their session.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "later": {
+            "description": "Items snoozed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "needs_screen": {
+            "description": "Items that need the screen.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skipped": {
+            "description": "Items skipped.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "The spoken recap.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "acted",
+          "forwarded",
+          "later",
+          "skipped",
+          "needs_screen",
+          "answered_elsewhere",
+          "failed",
+          "text"
+        ],
+        "type": "object"
+      },
+      "method.briefing.output.BriefingSentence": {
+        "description": "One spoken sentence and where every word of it came from (§5.5 traceability).",
+        "properties": {
+          "item": {
+            "default": null,
+            "description": "The item this sentence is about.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "refs": {
+            "description": "`\"<item_id>.<field>\"`, e.g. `\"approval:42.asker.role\"`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "text": {
+            "description": "Already redacted; what TTS says.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "refs",
+          "item"
+        ],
+        "type": "object"
+      },
+      "method.briefing.output.BriefingState": {
+        "description": "The whole briefing.",
+        "properties": {
+          "cursor": {
+            "description": "Index into `items`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "heard": {
+            "description": "Every answer.",
+            "items": {
+              "$ref": "#/components/schemas/method.briefing.output.BriefingHeard"
+            },
+            "type": "array"
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.output.BriefingId"
+              }
+            ],
+            "description": "Its id."
+          },
+          "items": {
+            "description": "The queue.",
+            "items": {
+              "$ref": "#/components/schemas/method.briefing.output.BriefingItem"
+            },
+            "type": "array"
+          },
+          "push_to_talk": {
+            "description": "`true` when the surface reported no echo cancellation (§5.7).",
+            "type": "boolean"
+          },
+          "recap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.output.BriefingRecap"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Set once done."
+          },
+          "said": {
+            "description": "Everything spoken so far, in order (the transcript panel).",
+            "items": {
+              "$ref": "#/components/schemas/method.briefing.output.BriefingUtterance"
+            },
+            "type": "array"
+          },
+          "started_ms": {
+            "description": "Wall-clock start.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.output.BriefingStatus"
+              }
+            ],
+            "description": "Where it is."
+          },
+          "surface": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.output.BriefingSurface"
+              }
+            ],
+            "description": "Where it is heard."
+          },
+          "undo_until_ms": {
+            "default": null,
+            "description": "A held action can be undone until this ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "surface",
+          "status",
+          "started_ms",
+          "cursor",
+          "items",
+          "said",
+          "heard",
+          "undo_until_ms",
+          "recap",
+          "push_to_talk"
+        ],
+        "type": "object"
+      },
+      "method.briefing.output.BriefingStatus": {
+        "description": "Where a briefing is.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "Walking the queue.",
+            "type": "string"
+          },
+          {
+            "const": "awaiting_read_back",
+            "description": "A read-back waits for yes/no.",
+            "type": "string"
+          },
+          {
+            "const": "paused",
+            "description": "Stopped; resumable for `briefing.resume_ms`.",
+            "type": "string"
+          },
+          {
+            "const": "done",
+            "description": "Finished.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.briefing.output.BriefingStep": {
+        "description": "What every call returns: the new state and what to say now, in order.",
+        "properties": {
+          "list": {
+            "default": [],
+            "description": "Channel surfaces: the numbered queue (with the overview).",
+            "items": {
+              "$ref": "#/components/schemas/method.briefing.output.BriefingListEntry"
+            },
+            "type": "array"
+          },
+          "say": {
+            "description": "What to say now, in order.",
+            "items": {
+              "$ref": "#/components/schemas/method.briefing.output.BriefingUtterance"
+            },
+            "type": "array"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.output.BriefingState"
+              }
+            ],
+            "description": "The new state."
+          }
+        },
+        "required": [
+          "state",
+          "say",
+          "list"
+        ],
+        "type": "object"
+      },
+      "method.briefing.output.BriefingSurface": {
+        "description": "Where the briefing is heard.",
+        "oneOf": [
+          {
+            "const": "desktop",
+            "description": "Desktop panel (Talk responder mode).",
+            "type": "string"
+          },
+          {
+            "const": "phone",
+            "description": "The phone briefing screen / CallKit call.",
+            "type": "string"
+          },
+          {
+            "const": "telegram",
+            "description": "Telegram voice note + numbered list.",
+            "type": "string"
+          },
+          {
+            "const": "signal",
+            "description": "Signal.",
+            "type": "string"
+          },
+          {
+            "const": "whatsapp",
+            "description": "WhatsApp.",
+            "type": "string"
+          },
+          {
+            "const": "slack",
+            "description": "Slack.",
+            "type": "string"
+          },
+          {
+            "const": "test",
+            "description": "Tests and scripted proofs.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.briefing.output.BriefingUtterance": {
+        "description": "One thing to say, in order.",
+        "properties": {
+          "earcon": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.output.Earcon"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Tone to play first."
+          },
+          "expects_answer": {
+            "description": "The surface should listen after it.",
+            "type": "boolean"
+          },
+          "item": {
+            "default": null,
+            "description": "The item it is about.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.output.UtteranceKind"
+              }
+            ],
+            "description": "What it is."
+          },
+          "labels": {
+            "default": [],
+            "description": "Answer chips for the screen / channel buttons.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "polished": {
+            "default": false,
+            "description": "`true` only if a polish pass was accepted.",
+            "type": "boolean"
+          },
+          "sentences": {
+            "description": "Sentences, in order.",
+            "items": {
+              "$ref": "#/components/schemas/method.briefing.output.BriefingSentence"
+            },
+            "type": "array"
+          },
+          "seq": {
+            "description": "Per briefing, monotonic.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "words": {
+            "description": "Word count over all sentences.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "kind",
+          "item",
+          "sentences",
+          "earcon",
+          "expects_answer",
+          "labels",
+          "words",
+          "polished"
+        ],
+        "type": "object"
+      },
+      "method.briefing.output.Earcon": {
+        "description": "Short tone a surface may play before a `Confirm`.",
+        "oneOf": [
+          {
+            "const": "done",
+            "description": "The action went through.",
+            "type": "string"
+          },
+          {
+            "const": "declined",
+            "description": "A deny / decline went through.",
+            "type": "string"
+          },
+          {
+            "const": "error",
+            "description": "The action failed.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.briefing.output.ItemBriefState": {
+        "description": "One item's state within a briefing.",
+        "oneOf": [
+          {
+            "const": "pending",
+            "description": "Not reached yet.",
+            "type": "string"
+          },
+          {
+            "const": "current",
+            "description": "Being briefed.",
+            "type": "string"
+          },
+          {
+            "const": "acted",
+            "description": "An action ran (or is held).",
+            "type": "string"
+          },
+          {
+            "const": "skipped",
+            "description": "Skipped.",
+            "type": "string"
+          },
+          {
+            "const": "later",
+            "description": "Snoozed.",
+            "type": "string"
+          },
+          {
+            "const": "forwarded",
+            "description": "Sent to the asking session.",
+            "type": "string"
+          },
+          {
+            "const": "needs_screen",
+            "description": "Never by voice.",
+            "type": "string"
+          },
+          {
+            "const": "answered_elsewhere",
+            "description": "Resolved on another surface while the briefing ran.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "The action path failed.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.briefing.output.MappedAnswer": {
+        "description": "What the classifier made of an answer.",
+        "properties": {
+          "action": {
+            "default": null,
+            "description": "`ItemOutcome.action` when an item label won.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "classifier": {
+            "description": "`\"decision:<checkpoint>\"` | `\"keywords\"` | `\"button\"`.",
+            "type": "string"
+          },
+          "confidence": {
+            "description": "The decision model's raw margin.",
+            "format": "float",
+            "type": "number"
+          },
+          "label": {
+            "description": "An item label (an `ItemOutcome.label`) or a fixed one (§5).",
+            "type": "string"
+          },
+          "note": {
+            "default": null,
+            "description": "\"Answer plus a note\": the full transcript.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "action",
+          "confidence",
+          "note",
+          "classifier"
+        ],
+        "type": "object"
+      },
+      "method.briefing.output.UtteranceKind": {
+        "description": "What an utterance is.",
+        "oneOf": [
+          {
+            "const": "overview",
+            "description": "The opening count and shape of the queue.",
+            "type": "string"
+          },
+          {
+            "const": "item",
+            "description": "One item.",
+            "type": "string"
+          },
+          {
+            "const": "more",
+            "description": "\"Tell me more\" detail.",
+            "type": "string"
+          },
+          {
+            "const": "read_back",
+            "description": "\"… — allow, right?\" before a destructive / low-confidence action.",
+            "type": "string"
+          },
+          {
+            "const": "confirm",
+            "description": "Earcon + ≤ 3 words after an action.",
+            "type": "string"
+          },
+          {
+            "const": "boundary",
+            "description": "\"That's everything stopped on you …\"",
+            "type": "string"
+          },
+          {
+            "const": "recap",
+            "description": "The closing counts.",
+            "type": "string"
+          },
+          {
+            "const": "notice",
+            "description": "\"New: …\" or another out-of-band notice.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.briefing.receiver.AnswerOutcome": {
+        "description": "What happened to an answer.",
+        "oneOf": [
+          {
+            "description": "Held for the undo window, then committed.",
+            "properties": {
+              "action": {
+                "description": "`ItemOutcome.action` (or `snooze:<preset>`).",
+                "type": "string"
+              },
+              "kind": {
+                "const": "acted",
+                "type": "string"
+              },
+              "undo_until_ms": {
+                "description": "Undo is possible until this wall-clock ms.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "action",
+              "undo_until_ms"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Waiting for yes/no.",
+            "properties": {
+              "kind": {
+                "const": "read_back",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Talk to it / answer plus a note.",
+            "properties": {
+              "kind": {
+                "const": "forwarded",
+                "type": "string"
+              },
+              "session": {
+                "description": "The session the owner turn went to.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Skip / later / more / repeat / go back.",
+            "properties": {
+              "kind": {
+                "const": "moved",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The held action was reverted.",
+            "properties": {
+              "action": {
+                "description": "The reverted action.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "undone",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Stop → paused.",
+            "properties": {
+              "kind": {
+                "const": "paused",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "`\"echo\"` | `\"empty\"` | `\"no_current_item\"`.",
+            "properties": {
+              "kind": {
+                "const": "ignored",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Why.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Secret, hand-off, MFA/human-only, always-allow, two misses.",
+            "properties": {
+              "kind": {
+                "const": "needs_screen",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Why.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The action path failed.",
+            "properties": {
+              "error": {
+                "description": "Its error.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "failed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.briefing.receiver.AttentionLane": {
+        "description": "Design 248 §3.1: which lane an [`AttentionItem`] sits in.",
+        "oneOf": [
+          {
+            "const": "stopped",
+            "description": "Lane 1 — an agent or task is idle until the owner answers (counts on the badge).",
+            "type": "string"
+          },
+          {
+            "const": "when_you_can",
+            "description": "Lane 2 — yours to act on, nobody idle behind it.",
+            "type": "string"
+          },
+          {
+            "const": "digest",
+            "description": "Lane 3 — information only, cleared by looking at it.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.briefing.receiver.BriefingHeard": {
+        "description": "One answer: transcript + mapping + outcome, with the seq it followed.",
+        "properties": {
+          "after_seq": {
+            "description": "The utterance seq it answered.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.receiver.MappedAnswer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The mapping, when the classifier ran."
+          },
+          "at_ms": {
+            "description": "When.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outcome": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.receiver.AnswerOutcome"
+              }
+            ],
+            "description": "What happened."
+          },
+          "transcript": {
+            "description": "What was heard (redacted).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "after_seq",
+          "transcript",
+          "outcome",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "method.briefing.receiver.BriefingId": {
+        "description": "`\"brf_<uuid v7 simple>\"` — time-ordered like a ULID.",
+        "type": "string"
+      },
+      "method.briefing.receiver.BriefingItem": {
+        "description": "One item of the briefing queue.",
+        "properties": {
+          "action": {
+            "default": null,
+            "description": "The action taken, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "item": {
+            "description": "`AttentionItem.id`.",
+            "type": "string"
+          },
+          "lane": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.receiver.AttentionLane"
+              }
+            ],
+            "description": "Its lane at snapshot time."
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.receiver.ItemBriefState"
+              }
+            ],
+            "description": "Its state in this briefing."
+          }
+        },
+        "required": [
+          "item",
+          "lane",
+          "state"
+        ],
+        "type": "object"
+      },
+      "method.briefing.receiver.BriefingListEntry": {
+        "description": "Channel surfaces get the whole queue as a numbered list next to the overview voice note.",
+        "properties": {
+          "item": {
+            "description": "`AttentionItem.id`.",
+            "type": "string"
+          },
+          "labels": {
+            "description": "Its answer labels.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "line": {
+            "description": "One line about it.",
+            "type": "string"
+          },
+          "n": {
+            "description": "1-based number the owner answers with.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "n",
+          "item",
+          "line",
+          "labels"
+        ],
+        "type": "object"
+      },
+      "method.briefing.receiver.BriefingLogRow": {
+        "description": "One row of the briefing log (store + `briefing_log`).",
+        "properties": {
+          "at_ms": {
+            "description": "When.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "item": {
+            "description": "The item it is about.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "The polish model, when one ran.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "refs": {
+            "description": "Its refs.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "seq": {
+            "description": "Utterance seq.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "The sentence (redacted).",
+            "type": "string"
+          },
+          "validator": {
+            "description": "`\"template\"` | `\"accepted\"` | `\"rejected:<reason>\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "text",
+          "refs",
+          "validator",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "method.briefing.receiver.BriefingRecap": {
+        "description": "The closing counts.",
+        "properties": {
+          "acted": {
+            "description": "Items acted on.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "answered_elsewhere": {
+            "description": "Items resolved elsewhere meanwhile.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed": {
+            "description": "Items whose action failed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "forwarded": {
+            "description": "Items forwarded to their session.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "later": {
+            "description": "Items snoozed.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "needs_screen": {
+            "description": "Items that need the screen.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skipped": {
+            "description": "Items skipped.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "The spoken recap.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "acted",
+          "forwarded",
+          "later",
+          "skipped",
+          "needs_screen",
+          "answered_elsewhere",
+          "failed",
+          "text"
+        ],
+        "type": "object"
+      },
+      "method.briefing.receiver.BriefingSentence": {
+        "description": "One spoken sentence and where every word of it came from (§5.5 traceability).",
+        "properties": {
+          "item": {
+            "default": null,
+            "description": "The item this sentence is about.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "refs": {
+            "description": "`\"<item_id>.<field>\"`, e.g. `\"approval:42.asker.role\"`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "text": {
+            "description": "Already redacted; what TTS says.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "refs"
+        ],
+        "type": "object"
+      },
+      "method.briefing.receiver.BriefingState": {
+        "description": "The whole briefing.",
+        "properties": {
+          "cursor": {
+            "description": "Index into `items`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "heard": {
+            "description": "Every answer.",
+            "items": {
+              "$ref": "#/components/schemas/method.briefing.receiver.BriefingHeard"
+            },
+            "type": "array"
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.receiver.BriefingId"
+              }
+            ],
+            "description": "Its id."
+          },
+          "items": {
+            "description": "The queue.",
+            "items": {
+              "$ref": "#/components/schemas/method.briefing.receiver.BriefingItem"
+            },
+            "type": "array"
+          },
+          "push_to_talk": {
+            "description": "`true` when the surface reported no echo cancellation (§5.7).",
+            "type": "boolean"
+          },
+          "recap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.receiver.BriefingRecap"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Set once done."
+          },
+          "said": {
+            "description": "Everything spoken so far, in order (the transcript panel).",
+            "items": {
+              "$ref": "#/components/schemas/method.briefing.receiver.BriefingUtterance"
+            },
+            "type": "array"
+          },
+          "started_ms": {
+            "description": "Wall-clock start.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.receiver.BriefingStatus"
+              }
+            ],
+            "description": "Where it is."
+          },
+          "surface": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.receiver.BriefingSurface"
+              }
+            ],
+            "description": "Where it is heard."
+          },
+          "undo_until_ms": {
+            "default": null,
+            "description": "A held action can be undone until this ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "surface",
+          "status",
+          "started_ms",
+          "cursor",
+          "items",
+          "said",
+          "heard",
+          "push_to_talk"
+        ],
+        "type": "object"
+      },
+      "method.briefing.receiver.BriefingStatus": {
+        "description": "Where a briefing is.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "Walking the queue.",
+            "type": "string"
+          },
+          {
+            "const": "awaiting_read_back",
+            "description": "A read-back waits for yes/no.",
+            "type": "string"
+          },
+          {
+            "const": "paused",
+            "description": "Stopped; resumable for `briefing.resume_ms`.",
+            "type": "string"
+          },
+          {
+            "const": "done",
+            "description": "Finished.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.briefing.receiver.BriefingStep": {
+        "description": "What every call returns: the new state and what to say now, in order.",
+        "properties": {
+          "list": {
+            "default": [],
+            "description": "Channel surfaces: the numbered queue (with the overview).",
+            "items": {
+              "$ref": "#/components/schemas/method.briefing.receiver.BriefingListEntry"
+            },
+            "type": "array"
+          },
+          "say": {
+            "description": "What to say now, in order.",
+            "items": {
+              "$ref": "#/components/schemas/method.briefing.receiver.BriefingUtterance"
+            },
+            "type": "array"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.receiver.BriefingState"
+              }
+            ],
+            "description": "The new state."
+          }
+        },
+        "required": [
+          "state",
+          "say"
+        ],
+        "type": "object"
+      },
+      "method.briefing.receiver.BriefingSurface": {
+        "description": "Where the briefing is heard.",
+        "oneOf": [
+          {
+            "const": "desktop",
+            "description": "Desktop panel (Talk responder mode).",
+            "type": "string"
+          },
+          {
+            "const": "phone",
+            "description": "The phone briefing screen / CallKit call.",
+            "type": "string"
+          },
+          {
+            "const": "telegram",
+            "description": "Telegram voice note + numbered list.",
+            "type": "string"
+          },
+          {
+            "const": "signal",
+            "description": "Signal.",
+            "type": "string"
+          },
+          {
+            "const": "whatsapp",
+            "description": "WhatsApp.",
+            "type": "string"
+          },
+          {
+            "const": "slack",
+            "description": "Slack.",
+            "type": "string"
+          },
+          {
+            "const": "test",
+            "description": "Tests and scripted proofs.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.briefing.receiver.BriefingUtterance": {
+        "description": "One thing to say, in order.",
+        "properties": {
+          "earcon": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.receiver.Earcon"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Tone to play first."
+          },
+          "expects_answer": {
+            "description": "The surface should listen after it.",
+            "type": "boolean"
+          },
+          "item": {
+            "default": null,
+            "description": "The item it is about.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.receiver.UtteranceKind"
+              }
+            ],
+            "description": "What it is."
+          },
+          "labels": {
+            "default": [],
+            "description": "Answer chips for the screen / channel buttons.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "polished": {
+            "default": false,
+            "description": "`true` only if a polish pass was accepted.",
+            "type": "boolean"
+          },
+          "sentences": {
+            "description": "Sentences, in order.",
+            "items": {
+              "$ref": "#/components/schemas/method.briefing.receiver.BriefingSentence"
+            },
+            "type": "array"
+          },
+          "seq": {
+            "description": "Per briefing, monotonic.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "words": {
+            "description": "Word count over all sentences.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "kind",
+          "sentences",
+          "expects_answer",
+          "words"
+        ],
+        "type": "object"
+      },
+      "method.briefing.receiver.Earcon": {
+        "description": "Short tone a surface may play before a `Confirm`.",
+        "oneOf": [
+          {
+            "const": "done",
+            "description": "The action went through.",
+            "type": "string"
+          },
+          {
+            "const": "declined",
+            "description": "A deny / decline went through.",
+            "type": "string"
+          },
+          {
+            "const": "error",
+            "description": "The action failed.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.briefing.receiver.ItemBriefState": {
+        "description": "One item's state within a briefing.",
+        "oneOf": [
+          {
+            "const": "pending",
+            "description": "Not reached yet.",
+            "type": "string"
+          },
+          {
+            "const": "current",
+            "description": "Being briefed.",
+            "type": "string"
+          },
+          {
+            "const": "acted",
+            "description": "An action ran (or is held).",
+            "type": "string"
+          },
+          {
+            "const": "skipped",
+            "description": "Skipped.",
+            "type": "string"
+          },
+          {
+            "const": "later",
+            "description": "Snoozed.",
+            "type": "string"
+          },
+          {
+            "const": "forwarded",
+            "description": "Sent to the asking session.",
+            "type": "string"
+          },
+          {
+            "const": "needs_screen",
+            "description": "Never by voice.",
+            "type": "string"
+          },
+          {
+            "const": "answered_elsewhere",
+            "description": "Resolved on another surface while the briefing ran.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "The action path failed.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.briefing.receiver.MappedAnswer": {
+        "description": "What the classifier made of an answer.",
+        "properties": {
+          "action": {
+            "default": null,
+            "description": "`ItemOutcome.action` when an item label won.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "classifier": {
+            "description": "`\"decision:<checkpoint>\"` | `\"keywords\"` | `\"button\"`.",
+            "type": "string"
+          },
+          "confidence": {
+            "description": "The decision model's raw margin.",
+            "format": "float",
+            "type": "number"
+          },
+          "label": {
+            "description": "An item label (an `ItemOutcome.label`) or a fixed one (§5).",
+            "type": "string"
+          },
+          "note": {
+            "default": null,
+            "description": "\"Answer plus a note\": the full transcript.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "confidence",
+          "classifier"
+        ],
+        "type": "object"
+      },
+      "method.briefing.receiver.UtteranceKind": {
+        "description": "What an utterance is.",
+        "oneOf": [
+          {
+            "const": "overview",
+            "description": "The opening count and shape of the queue.",
+            "type": "string"
+          },
+          {
+            "const": "item",
+            "description": "One item.",
+            "type": "string"
+          },
+          {
+            "const": "more",
+            "description": "\"Tell me more\" detail.",
+            "type": "string"
+          },
+          {
+            "const": "read_back",
+            "description": "\"… — allow, right?\" before a destructive / low-confidence action.",
+            "type": "string"
+          },
+          {
+            "const": "confirm",
+            "description": "Earcon + ≤ 3 words after an action.",
+            "type": "string"
+          },
+          {
+            "const": "boundary",
+            "description": "\"That's everything stopped on you …\"",
+            "type": "string"
+          },
+          {
+            "const": "recap",
+            "description": "The closing counts.",
+            "type": "string"
+          },
+          {
+            "const": "notice",
+            "description": "\"New: …\" or another out-of-band notice.",
+            "type": "string"
+          }
+        ]
+      },
       "method.browser.input.ElementFormAnswer": {
         "description": "The card's answer (209 §4.4): `{ \"submit\": { \"values\": { \"<index>\": \"…\" } } }` or\n`{ \"cancel\": {} }` (the bare string `\"cancel\"` is taken too). Its `Debug` never shows a value.",
         "oneOf": [
@@ -107506,6 +111729,738 @@
           "kernels"
         ],
         "type": "object"
+      },
+      "method.chatshare.input.ChatShareMode": {
+        "description": "What a guest may do: watch, or also type into the chat.",
+        "oneOf": [
+          {
+            "const": "observe",
+            "description": "Read-only live view.",
+            "type": "string"
+          },
+          {
+            "const": "interact",
+            "description": "Live view plus a composer; guest messages run as capped guest turns.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.input.Expiry": {
+        "description": "A share's lifetime, counted from going live (§7.1).",
+        "oneOf": [
+          {
+            "const": "1h",
+            "description": "One hour.",
+            "type": "string"
+          },
+          {
+            "const": "8h",
+            "description": "Eight hours (the default, D11).",
+            "type": "string"
+          },
+          {
+            "const": "24h",
+            "description": "One day.",
+            "type": "string"
+          },
+          {
+            "const": "7d",
+            "description": "One week.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.input.Risk": {
+        "description": "How much damage a tool can do; the only input to the approval policy.",
+        "oneOf": [
+          {
+            "const": "read_only",
+            "description": "Observes only.",
+            "type": "string"
+          },
+          {
+            "const": "mutating",
+            "description": "Changes state that can be undone or is scoped.",
+            "type": "string"
+          },
+          {
+            "const": "destructive",
+            "description": "Irreversible or unbounded (arbitrary shell, delete, network writes).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.input.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "method.chatshare.output.ChatShare": {
+        "description": "One chat share (no token, no key: safe to show anywhere in the owner's app).",
+        "properties": {
+          "ceiling": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.output.Risk"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tool ceiling of guest turns; `None` iff observe."
+          },
+          "created_by": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.output.ChatShareCreatedBy"
+              }
+            ],
+            "description": "The app or an agent (after the owner's approval)."
+          },
+          "created_ms": {
+            "description": "Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.output.ChatShareEndedBy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it ended."
+          },
+          "ended_ms": {
+            "description": "Unix ms, once ended.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "expires_ms": {
+            "description": "Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "host": {
+            "description": "`chat.<name>.<domain>` (no token).",
+            "type": "string"
+          },
+          "id": {
+            "description": "UUIDv7.",
+            "type": "string"
+          },
+          "key_required": {
+            "description": "Guests must enter the access key.",
+            "type": "boolean"
+          },
+          "label": {
+            "description": "The owner's note (\"for Ana\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.output.ChatShareMode"
+              }
+            ],
+            "description": "Observe or interact."
+          },
+          "session": {
+            "description": "The shared chat's `SessionId`.",
+            "type": "string"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.output.ChatShareState"
+              }
+            ],
+            "description": "Live, locked or ended."
+          },
+          "viewers": {
+            "description": "Distinct guests with a live socket.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "session",
+          "mode",
+          "ceiling",
+          "key_required",
+          "label",
+          "host",
+          "created_ms",
+          "expires_ms",
+          "ended_ms",
+          "ended_by",
+          "created_by",
+          "state",
+          "viewers"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.output.ChatShareCreated": {
+        "description": "`chat_share_create` / `chat_share_rotate_key` answer: the only place the key appears.",
+        "properties": {
+          "key": {
+            "description": "`ABCD-EFGH`; shown once, never again. `None` = key off.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "share": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.output.ChatShare"
+              }
+            ],
+            "description": "The record."
+          },
+          "url": {
+            "description": "`https://chat.<name>.<domain>/c/#<token>`; again later through `chat_share_link`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "url",
+          "key"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.output.ChatShareCreatedBy": {
+        "description": "Who created the share.",
+        "oneOf": [
+          {
+            "const": "ui",
+            "description": "The owner's own press in the app.",
+            "type": "string"
+          },
+          {
+            "const": "agent",
+            "description": "`chat_share`, after the owner allowed the in-person card.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.output.ChatShareEndedBy": {
+        "description": "Why a share ended.",
+        "oneOf": [
+          {
+            "const": "user",
+            "description": "Revoked by the owner (chat, Settings, or `chat_share_revoke`).",
+            "type": "string"
+          },
+          {
+            "const": "expiry",
+            "description": "Its expiry passed.",
+            "type": "string"
+          },
+          {
+            "const": "switch_off",
+            "description": "Public sharing was switched off.",
+            "type": "string"
+          },
+          {
+            "const": "stop_all",
+            "description": "Stop all.",
+            "type": "string"
+          },
+          {
+            "const": "session_deleted",
+            "description": "The shared session was deleted or moved.",
+            "type": "string"
+          },
+          {
+            "const": "edge",
+            "description": "The edge stopped the chat mount.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.output.ChatShareLink": {
+        "description": "`chat_share_link` answer.",
+        "properties": {
+          "url": {
+            "description": "The guest link with its token.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.output.ChatShareMode": {
+        "description": "What a guest may do: watch, or also type into the chat.",
+        "oneOf": [
+          {
+            "const": "observe",
+            "description": "Read-only live view.",
+            "type": "string"
+          },
+          {
+            "const": "interact",
+            "description": "Live view plus a composer; guest messages run as capped guest turns.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.output.ChatSharePresence": {
+        "description": "Event `chatshare.presence@1`: at most one per second per share.",
+        "properties": {
+          "count": {
+            "description": "`viewers.len()`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "description": "The shared chat's `SessionId`.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The share id.",
+            "type": "string"
+          },
+          "type": {
+            "const": "ChatSharePresence",
+            "type": "string"
+          },
+          "viewers": {
+            "description": "Guests present.",
+            "items": {
+              "$ref": "#/components/schemas/method.chatshare.output.ChatShareViewer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "share",
+          "session",
+          "viewers",
+          "count",
+          "type"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.output.ChatShareState": {
+        "description": "A share's state as the owner sees it.",
+        "oneOf": [
+          {
+            "const": "live",
+            "description": "Open to guests.",
+            "type": "string"
+          },
+          {
+            "const": "locked",
+            "description": "The global wrong-key cap was hit; the owner must rotate the key to reopen it.",
+            "type": "string"
+          },
+          {
+            "const": "ended",
+            "description": "Revoked, expired or stopped.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.output.ChatShareViewer": {
+        "description": "One guest present on a share.",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "since_ms": {
+            "description": "First socket of this join, Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sockets": {
+            "description": "Open sockets (tabs).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "guest",
+          "name",
+          "since_ms",
+          "sockets"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.output.Risk": {
+        "description": "How much damage a tool can do; the only input to the approval policy.",
+        "oneOf": [
+          {
+            "const": "read_only",
+            "description": "Observes only.",
+            "type": "string"
+          },
+          {
+            "const": "mutating",
+            "description": "Changes state that can be undone or is scoped.",
+            "type": "string"
+          },
+          {
+            "const": "destructive",
+            "description": "Irreversible or unbounded (arbitrary shell, delete, network writes).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.receiver.ChatShare": {
+        "description": "One chat share (no token, no key: safe to show anywhere in the owner's app).",
+        "properties": {
+          "ceiling": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.receiver.Risk"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tool ceiling of guest turns; `None` iff observe."
+          },
+          "created_by": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.receiver.ChatShareCreatedBy"
+              }
+            ],
+            "description": "The app or an agent (after the owner's approval)."
+          },
+          "created_ms": {
+            "description": "Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.receiver.ChatShareEndedBy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it ended."
+          },
+          "ended_ms": {
+            "description": "Unix ms, once ended.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "expires_ms": {
+            "description": "Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "host": {
+            "description": "`chat.<name>.<domain>` (no token).",
+            "type": "string"
+          },
+          "id": {
+            "description": "UUIDv7.",
+            "type": "string"
+          },
+          "key_required": {
+            "description": "Guests must enter the access key.",
+            "type": "boolean"
+          },
+          "label": {
+            "description": "The owner's note (\"for Ana\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.receiver.ChatShareMode"
+              }
+            ],
+            "description": "Observe or interact."
+          },
+          "session": {
+            "description": "The shared chat's `SessionId`.",
+            "type": "string"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.receiver.ChatShareState"
+              }
+            ],
+            "description": "Live, locked or ended."
+          },
+          "viewers": {
+            "description": "Distinct guests with a live socket.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "session",
+          "mode",
+          "key_required",
+          "host",
+          "created_ms",
+          "expires_ms",
+          "created_by",
+          "state",
+          "viewers"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.receiver.ChatShareCreated": {
+        "description": "`chat_share_create` / `chat_share_rotate_key` answer: the only place the key appears.",
+        "properties": {
+          "key": {
+            "description": "`ABCD-EFGH`; shown once, never again. `None` = key off.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "share": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.receiver.ChatShare"
+              }
+            ],
+            "description": "The record."
+          },
+          "url": {
+            "description": "`https://chat.<name>.<domain>/c/#<token>`; again later through `chat_share_link`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "url"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.receiver.ChatShareCreatedBy": {
+        "description": "Who created the share.",
+        "oneOf": [
+          {
+            "const": "ui",
+            "description": "The owner's own press in the app.",
+            "type": "string"
+          },
+          {
+            "const": "agent",
+            "description": "`chat_share`, after the owner allowed the in-person card.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.receiver.ChatShareEndedBy": {
+        "description": "Why a share ended.",
+        "oneOf": [
+          {
+            "const": "user",
+            "description": "Revoked by the owner (chat, Settings, or `chat_share_revoke`).",
+            "type": "string"
+          },
+          {
+            "const": "expiry",
+            "description": "Its expiry passed.",
+            "type": "string"
+          },
+          {
+            "const": "switch_off",
+            "description": "Public sharing was switched off.",
+            "type": "string"
+          },
+          {
+            "const": "stop_all",
+            "description": "Stop all.",
+            "type": "string"
+          },
+          {
+            "const": "session_deleted",
+            "description": "The shared session was deleted or moved.",
+            "type": "string"
+          },
+          {
+            "const": "edge",
+            "description": "The edge stopped the chat mount.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.receiver.ChatShareLink": {
+        "description": "`chat_share_link` answer.",
+        "properties": {
+          "url": {
+            "description": "The guest link with its token.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.receiver.ChatShareMode": {
+        "description": "What a guest may do: watch, or also type into the chat.",
+        "oneOf": [
+          {
+            "const": "observe",
+            "description": "Read-only live view.",
+            "type": "string"
+          },
+          {
+            "const": "interact",
+            "description": "Live view plus a composer; guest messages run as capped guest turns.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.receiver.ChatSharePresence": {
+        "description": "Event `chatshare.presence@1`: at most one per second per share.",
+        "properties": {
+          "count": {
+            "description": "`viewers.len()`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "description": "The shared chat's `SessionId`.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The share id.",
+            "type": "string"
+          },
+          "type": {
+            "const": "ChatSharePresence",
+            "type": "string"
+          },
+          "viewers": {
+            "description": "Guests present.",
+            "items": {
+              "$ref": "#/components/schemas/method.chatshare.receiver.ChatShareViewer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "share",
+          "session",
+          "viewers",
+          "count",
+          "type"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.receiver.ChatShareState": {
+        "description": "A share's state as the owner sees it.",
+        "oneOf": [
+          {
+            "const": "live",
+            "description": "Open to guests.",
+            "type": "string"
+          },
+          {
+            "const": "locked",
+            "description": "The global wrong-key cap was hit; the owner must rotate the key to reopen it.",
+            "type": "string"
+          },
+          {
+            "const": "ended",
+            "description": "Revoked, expired or stopped.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.receiver.ChatShareViewer": {
+        "description": "One guest present on a share.",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "since_ms": {
+            "description": "First socket of this join, Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sockets": {
+            "description": "Open sockets (tabs).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "guest",
+          "name",
+          "since_ms",
+          "sockets"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.receiver.Risk": {
+        "description": "How much damage a tool can do; the only input to the approval policy.",
+        "oneOf": [
+          {
+            "const": "read_only",
+            "description": "Observes only.",
+            "type": "string"
+          },
+          {
+            "const": "mutating",
+            "description": "Changes state that can be undone or is scoped.",
+            "type": "string"
+          },
+          {
+            "const": "destructive",
+            "description": "Irreversible or unbounded (arbitrary shell, delete, network writes).",
+            "type": "string"
+          }
+        ]
       },
       "method.cloudnodes.input.K8sOptions": {
         "description": "Kubernetes-only options (wizard step 2, Kubernetes variant).",
@@ -161701,6 +166656,11 @@
             "const": "contact",
             "description": "A contact (183). Id: the contact name.",
             "type": "string"
+          },
+          {
+            "const": "chat_share",
+            "description": "A chat shared by link (251). Id: the chat share id. Declared last so the wire enum only\ngrows at its end; [`ALL`] lists it beside `PublicShare`.",
+            "type": "string"
           }
         ]
       },
@@ -164453,6 +169413,11 @@
           {
             "const": "contact",
             "description": "A contact (183). Id: the contact name.",
+            "type": "string"
+          },
+          {
+            "const": "chat_share",
+            "description": "A chat shared by link (251). Id: the chat share id. Declared last so the wire enum only\ngrows at its end; [`ALL`] lists it beside `PublicShare`.",
             "type": "string"
           }
         ]
@@ -167661,6 +172626,11 @@
           {
             "const": "contact",
             "description": "A contact (183). Id: the contact name.",
+            "type": "string"
+          },
+          {
+            "const": "chat_share",
+            "description": "A chat shared by link (251). Id: the chat share id. Declared last so the wire enum only\ngrows at its end; [`ALL`] lists it beside `PublicShare`.",
             "type": "string"
           }
         ]
@@ -178458,6 +183428,11 @@
             "const": "mcp",
             "description": "In-process MCP server over the edge (design 237).",
             "type": "string"
+          },
+          {
+            "const": "chat",
+            "description": "In-process shared-chat host over the edge (design 251).",
+            "type": "string"
           }
         ]
       },
@@ -179079,6 +184054,11 @@
           {
             "const": "mcp",
             "description": "In-process MCP server over the edge (design 237).",
+            "type": "string"
+          },
+          {
+            "const": "chat",
+            "description": "In-process shared-chat host over the edge (design 251).",
             "type": "string"
           }
         ]
@@ -180753,6 +185733,29 @@
             "required": [
               "kind",
               "attention"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.talk.input.TalkResponder": {
+        "description": "What produces the talk's next utterance instead of the session's turn (contract §7).\nWire: `{\"kind\":\"briefing\",\"id\":\"brf_…\"}`.",
+        "oneOf": [
+          {
+            "description": "The briefing `id` answers each turn.",
+            "properties": {
+              "id": {
+                "description": "`BriefingId`, `\"brf_<ulid>\"`.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "briefing",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id"
             ],
             "type": "object"
           }
@@ -199026,6 +204029,251 @@
       "x-theuth-owner": "meeting"
     },
     {
+      "name": "briefing_answer",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "answer",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.briefing.input.BriefingAnswer"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.briefing.output.BriefingStep"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.briefing.receiver.BriefingStep"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "briefing"
+    },
+    {
+      "name": "briefing_heard",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.briefing.input.BriefingId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "seq",
+          "required": true,
+          "schema": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "briefing"
+    },
+    {
+      "name": "briefing_log",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.briefing.input.BriefingId"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.briefing.output.BriefingLogRow"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.briefing.receiver.BriefingLogRow"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "briefing"
+    },
+    {
+      "name": "briefing_next",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.briefing.input.BriefingId"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.briefing.output.BriefingStep"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.briefing.receiver.BriefingStep"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "briefing"
+    },
+    {
+      "name": "briefing_start",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "start",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.briefing.input.BriefingStart"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.briefing.output.BriefingStep"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.briefing.receiver.BriefingStep"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "briefing"
+    },
+    {
+      "name": "briefing_state",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.briefing.input.BriefingId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/method.briefing.output.BriefingState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "x-theuth-receiverSchema": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/method.briefing.receiver.BriefingState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "briefing"
+    },
+    {
+      "name": "briefing_stop",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.briefing.input.BriefingId"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.briefing.output.BriefingState"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.briefing.receiver.BriefingState"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "briefing"
+    },
+    {
+      "name": "briefing_undo",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.briefing.input.BriefingId"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.briefing.output.BriefingStep"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.briefing.receiver.BriefingStep"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "briefing"
+    },
+    {
       "name": "broadcast",
       "paramStructure": "by-position",
       "params": [
@@ -200479,6 +205727,275 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "cells"
+    },
+    {
+      "name": "chat_share_create",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.chatshare.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "mode",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.chatshare.input.ChatShareMode"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "expiry",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.input.Expiry"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "key",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "ceiling",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.input.Risk"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "label",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.chatshare.output.ChatShareCreated"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.chatshare.receiver.ChatShareCreated"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "chatshare"
+    },
+    {
+      "name": "chat_share_link",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.chatshare.output.ChatShareLink"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.chatshare.receiver.ChatShareLink"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "chatshare"
+    },
+    {
+      "name": "chat_share_list",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.input.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "include_ended",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "includeEnded"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.chatshare.output.ChatShare"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.chatshare.receiver.ChatShare"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "chatshare"
+    },
+    {
+      "name": "chat_share_presence",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.input.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.chatshare.output.ChatSharePresence"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.chatshare.receiver.ChatSharePresence"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "chatshare"
+    },
+    {
+      "name": "chat_share_revoke",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.chatshare.output.ChatShare"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.chatshare.receiver.ChatShare"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "chatshare"
+    },
+    {
+      "name": "chat_share_rotate_key",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "key",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.chatshare.output.ChatShareCreated"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.chatshare.receiver.ChatShareCreated"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "chatshare"
     },
     {
       "name": "check_environment_logins",
@@ -226849,6 +232366,40 @@
       "x-theuth-owner": "talk"
     },
     {
+      "name": "talk_push_to_talk",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.talk.input.TalkId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "down",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "talk"
+    },
+    {
       "name": "talk_reattach",
       "paramStructure": "by-position",
       "params": [
@@ -226868,6 +232419,47 @@
         },
         "x-theuth-receiverSchema": {
           "$ref": "#/components/schemas/method.talk.receiver.Active"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "talk"
+    },
+    {
+      "name": "talk_set_responder",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.talk.input.TalkId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "responder",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.input.TalkResponder"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
         }
       },
       "x-theuth-audience": "owner",
@@ -226925,6 +232517,21 @@
           "x-theuth-aliases": [
             "openWith"
           ]
+        },
+        {
+          "name": "responder",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.input.TalkResponder"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
         }
       ],
       "result": {
@@ -232375,6 +237982,17 @@
         "version": 1
       },
       {
+        "exposure": "private",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.briefing_2eevents.receiver.BriefingEvent"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.briefing_2eevents.output.BriefingEvent"
+        },
+        "topic": "briefing.events",
+        "version": 1
+      },
+      {
         "exposure": "internal",
         "receiverSchema": {
           "$ref": "#/components/schemas/event.browser_2eelement_2dform_2drequested.receiver.ElementFormRequested"
@@ -232427,6 +238045,28 @@
           "$ref": "#/components/schemas/event.cells_2eevents.output.CellEvent"
         },
         "topic": "cells.events",
+        "version": 1
+      },
+      {
+        "exposure": "private",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.chatshare_2echanged.receiver.ChatShareChanged"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.chatshare_2echanged.output.ChatShareChanged"
+        },
+        "topic": "chatshare.changed",
+        "version": 1
+      },
+      {
+        "exposure": "private",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.chatshare_2epresence.receiver.ChatSharePresence"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.chatshare_2epresence.output.ChatSharePresence"
+        },
+        "topic": "chatshare.presence",
         "version": 1
       },
       {
@@ -233184,9 +238824,11 @@
       "app",
       "artifact",
       "autoresearch",
+      "briefing",
       "browser",
       "cad",
       "cells",
+      "chatshare",
       "cloudnodes",
       "codeindex",
       "computer",

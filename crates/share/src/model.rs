@@ -16,6 +16,8 @@ pub enum Source {
     Receiver,
     /// In-process MCP server over the edge (design 237).
     Mcp,
+    /// In-process shared-chat host over the edge (design 251).
+    Chat,
 }
 
 /// Who may open a share.

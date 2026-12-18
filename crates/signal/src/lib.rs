@@ -34,6 +34,7 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
 
 pub mod approvals;
 pub mod asks;
+pub mod brief;
 pub mod channel;
 pub mod commands;
 pub mod error;

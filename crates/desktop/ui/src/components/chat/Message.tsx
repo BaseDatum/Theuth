@@ -33,6 +33,8 @@ export const ReadOnlyContext = createContext(false)
 import { Details, DisclosureScope, useScopedDisclosure } from './disclosure'
 import { ResultCard } from '@/components/cells/ResultCard'
 import { resolveSender, useDirectory } from './peer-identity'
+import { GuestMessage } from '@/components/chatshare/GuestMessage'
+import { guestOf } from '@/components/chatshare/chatshare-wire'
 
 /** `readOnly`: an archive/inspection rendering (search's Earlier messages page): no turn, fork or context-removal controls. */
 function body(entry: Entry, session: string, readOnly?: boolean) {
@@ -76,6 +78,9 @@ function body(entry: Entry, session: string, readOnly?: boolean) {
       )
     }
     case 'peer': {
+      // 251 §5: a shared-link guest's message, "Ana · guest" on the guest's side.
+      const guest = guestOf(entry.origin)
+      if (guest) return <GuestMessage guest={guest} text={entry.text} at={entry.at} />
       // The remove control sits in the card's header row (after the time), never over the outside band.
       // A removed row's archived original (shown under its tombstone) is already outside the context: no control.
       const ctx = readOnly || entry.context?.removed ? undefined : entry.context

@@ -10,6 +10,7 @@
 //! - seams for other crates: [`edge::EdgeDialer`], [`edge::DelegationSource`],
 //!   [`keys::NameKeyStore`], [`sources::OwnPorts`], [`sources::ProcessCheck`]
 
+pub mod chat;
 pub mod config;
 pub mod duties;
 pub mod edge;

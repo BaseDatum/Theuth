@@ -1,0 +1,60 @@
+[package]
+name = "chatshare"
+version = "2.25.5"  # frozen: only the binaries carry the product version (platform::version)
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Share a chat by link (observe / interact) over the share edge's chat host (design doc 251)"
+
+[dependencies]
+runtime = { workspace = true }
+wire = { workspace = true }
+tools = { workspace = true }
+share = { workspace = true }
+agent = { workspace = true }
+secrets = { workspace = true }
+platform = { workspace = true }
+rpc-core = { workspace = true }
+rpc-core-macros = { workspace = true }
+jsonrpsee = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+async-trait = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+schemars = { workspace = true }
+tracing = { workspace = true }
+sqlx = { workspace = true }
+uuid = { workspace = true }
+kameo = { workspace = true }
+parking_lot = { workspace = true }
+regex = { workspace = true }
+sha2 = { workspace = true }
+rand = { workspace = true }
+data-encoding = { workspace = true }
+chrono = { workspace = true }
+# Same pin as `share` (one semver slot): the key's argon2id verify.
+argon2 = "=0.6.0-rc.8"
+ts-rs = { workspace = true, optional = true }
+# 251 lane 2: the chat host router (src/http.rs).
+bytes = { workspace = true }
+flate2 = { workspace = true }
+http = { workspace = true }
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+http-body-util = "0.1"
+tokio-tungstenite = { workspace = true }
+futures = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+futures = { workspace = true }
+hyper = { version = "1", features = ["client", "server", "http1"] }
+figment = { workspace = true }
+
+[features]
+ts = ["dep:ts-rs", "runtime/ts", "tools/ts", "share/ts", "agent/ts"]
+
+[lints]
+workspace = true

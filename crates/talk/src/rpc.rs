@@ -193,7 +193,21 @@ pub trait SpeechApi {
         sink: talk::Sink,
         sample_rate: Option<u32>,
         open_with: Option<talk::TalkOpenWith>,
+        responder: Option<talk::TalkResponder>,
     ) -> RpcResult<talk::TalkId>;
+    /// 248: switch talk `id` to a briefing (`{"kind":"briefing","id":…}`: it speaks what the
+    /// briefing said since its last answer, then the briefing answers every turn) or back to
+    /// its session (`null`, which pauses the briefing).
+    #[method(name = "talk_set_responder", with_extensions)]
+    async fn talk_set_responder(
+        &self,
+        id: talk::TalkId,
+        responder: Option<talk::TalkResponder>,
+    ) -> RpcResult<()>;
+    /// 248 §5.7: the voice key went down (`true`) or up. While a briefing runs on a talk
+    /// without echo cancellation the microphone is heard only while it is held.
+    #[method(name = "talk_push_to_talk", with_extensions)]
+    async fn talk_push_to_talk(&self, id: talk::TalkId, down: bool) -> RpcResult<()>;
     /// Stop talk `id`; `TalkFinished` follows as an event. Idempotent. Any
     /// authenticated peer may stop, including a relay peer.
     #[method(name = "talk_stop", with_extensions)]
@@ -623,6 +637,7 @@ impl SpeechApiServer for Server {
         sink: talk::Sink,
         sample_rate: Option<u32>,
         open_with: Option<talk::TalkOpenWith>,
+        responder: Option<talk::TalkResponder>,
     ) -> RpcResult<talk::TalkId> {
         let peer = peer(ext)?;
         match (sink, sample_rate) {
@@ -644,6 +659,7 @@ impl SpeechApiServer for Server {
                 sink,
                 sample_rate,
                 open_with,
+                responder,
             },
         )
         .await?;
@@ -658,6 +674,26 @@ impl SpeechApiServer for Server {
     async fn talk_stop(&self, ext: &Extensions, id: talk::TalkId) -> RpcResult<()> {
         peer(ext)?;
         send(&talk()?, talk::StopTalk { id }).await
+    }
+
+    async fn talk_set_responder(
+        &self,
+        ext: &Extensions,
+        id: talk::TalkId,
+        responder: Option<talk::TalkResponder>,
+    ) -> RpcResult<()> {
+        peer(ext)?;
+        send(&talk()?, talk::SetResponder { id, responder }).await
+    }
+
+    async fn talk_push_to_talk(
+        &self,
+        ext: &Extensions,
+        id: talk::TalkId,
+        down: bool,
+    ) -> RpcResult<()> {
+        peer(ext)?;
+        send(&talk()?, talk::PushToTalk { id, down }).await
     }
 
     async fn talk_reattach(&self, ext: &Extensions, id: talk::TalkId) -> RpcResult<talk::Active> {
@@ -830,6 +866,7 @@ mod tests {
                 ("sink", false),
                 ("sample_rate", true),
                 ("open_with", true),
+                ("responder", true),
             ]
         );
     }

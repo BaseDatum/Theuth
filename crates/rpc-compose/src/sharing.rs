@@ -37,12 +37,16 @@ pub enum SharingKind {
     Export,
     /// A contact (183). Id: the contact name.
     Contact,
+    /// A chat shared by link (251). Id: the chat share id. Declared last so the wire enum only
+    /// grows at its end; [`ALL`] lists it beside `PublicShare`.
+    ChatShare,
 }
 
-const ALL: [SharingKind; 5] = [
+const ALL: [SharingKind; 6] = [
     SharingKind::DocumentMember,
     SharingKind::DocumentLink,
     SharingKind::PublicShare,
+    SharingKind::ChatShare,
     SharingKind::Export,
     SharingKind::Contact,
 ];
@@ -236,6 +240,36 @@ pub(crate) fn share_row(s: &Share, machines: &HashMap<String, String>) -> Sharin
     }
 }
 
+/// A chat share's row.
+pub(crate) fn chat_share_row(s: &chatshare::ChatShare) -> SharingRow {
+    SharingRow {
+        kind: SharingKind::ChatShare,
+        id: s.id.clone(),
+        title: s.label.clone().unwrap_or_else(|| "Shared chat".to_owned()),
+        audience: if s.key_required {
+            "anyone with the link and key".to_owned()
+        } else {
+            ANYONE.to_owned()
+        },
+        permission: Some(s.mode.as_str().to_owned()),
+        state: match s.state {
+            chatshare::ChatShareState::Live => "live",
+            chatshare::ChatShareState::Locked => "locked",
+            chatshare::ChatShareState::Ended => "stopped",
+        }
+        .to_owned(),
+        created_ms: Some(s.created_ms as i64),
+        expires_ms: Some(s.expires_ms as i64),
+        last_access_ms: None,
+        count: Some(u64::from(s.viewers)),
+        url: None,
+        engine: None,
+        parent: None,
+        revocable: s.state != chatshare::ChatShareState::Ended,
+        open: Some(s.session.clone()),
+    }
+}
+
 /// Export rows: `count` = contacts granted, `audience` their names.
 pub(crate) fn export_rows(exports: &[Export], contacts: &[Contact]) -> Vec<SharingRow> {
     exports
@@ -326,6 +360,8 @@ pub(crate) enum Revoke {
     },
     /// `share_stop(id)`.
     ShareStop(String),
+    /// `chat_share_revoke(id)`.
+    ChatShare(String),
     /// `a2a_export_remove(name)`.
     ExportRemove(String),
     /// `contact_update(contact, revoke: [export])`.
@@ -375,6 +411,7 @@ pub(crate) fn plan(kind: SharingKind, id: &str, sub: Option<&str>) -> RpcResult<
             Err(bad("one share id; Stop all is `share_stop`"))
         }
         SharingKind::PublicShare => no_sub(Revoke::ShareStop(id.to_owned())),
+        SharingKind::ChatShare => no_sub(Revoke::ChatShare(id.to_owned())),
         SharingKind::Export => Ok(match sub {
             None => Revoke::ExportRemove(id.to_owned()),
             Some(contact) => Revoke::Ungrant {
@@ -413,6 +450,14 @@ pub(crate) async fn revoke(
             }
         }
         Revoke::ShareStop(id) => pending = server.share_stop(ext, id).await?.edge_pending.is_some(),
+        Revoke::ChatShare(id) => {
+            let engine = chatshare::engine()
+                .ok_or_else(|| rpc_core::failed("chat sharing is not running"))?;
+            engine
+                .revoke(&id)
+                .await
+                .map_err(|e| rpc_core::failed(format!("{e:#}")))?;
+        }
         Revoke::ExportRemove(name) => server.a2a_export_remove(name).await?,
         Revoke::Ungrant { contact, export } => {
             let patch = a2a::contacts::ContactPatch {
@@ -479,6 +524,20 @@ pub(crate) async fn list(
                 &mut out,
                 &[SharingKind::PublicShare],
                 e.message().to_owned(),
+            ),
+        }
+    }
+
+    if want(SharingKind::ChatShare) {
+        match chatshare::engine() {
+            Some(engine) => match engine.list(None, false).await {
+                Ok(shares) => out.rows.extend(shares.iter().map(chat_share_row)),
+                Err(e) => partial(&mut out, &[SharingKind::ChatShare], format!("{e:#}")),
+            },
+            None => partial(
+                &mut out,
+                &[SharingKind::ChatShare],
+                "chat sharing is not running".to_owned(),
             ),
         }
     }

@@ -94,6 +94,7 @@ autoresearch.events#ExperimentProgress public
 autoresearch.events#ExperimentStarted public
 autoresearch.events#StudyChanged public
 autoresearch.events#StudyFinished public
+briefing.events private
 browser.element-form-requested internal
 browser.element-form-resolved internal
 browser.events#BrowserShowLive public
@@ -103,6 +104,8 @@ cells.events#kernel_changed public
 cells.events#run_finished public
 cells.events#run_queued public
 cells.events#run_started public
+chatshare.changed private
+chatshare.presence private
 cloudnodes.events#CloudCredentialChanged public
 cloudnodes.events#CloudNodeChanged public
 cloudnodes.events#CloudNodeProgress public

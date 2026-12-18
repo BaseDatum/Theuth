@@ -20,6 +20,8 @@ double = { workspace = true }
 artifact = { workspace = true }
 secrets = { workspace = true }
 voice = { workspace = true }
+# 248 §5.4: "brief me" voice-note briefings (clause parser + engine messages).
+briefing = { workspace = true }
 roster = { workspace = true }
 mesh = { workspace = true }
 link = { workspace = true }

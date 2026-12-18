@@ -775,7 +775,7 @@ fn typed_peer_delivery_and_legacy_echo_share_one_card_above_streaming_assistant(
     let event = |event| UiEvent::Wire(super::tests::topic("agent.events", 1, serde_json::to_value(event).unwrap()));
     model.apply(event(AgentEvent::TextDelta { session, turn, text: "before".into() }));
     model.apply(UiEvent::Wire(super::tests::topic("agent.peer-delivered", 1, serde_json::to_value(PeerDelivered {
-        session, origin: agent::PeerOrigin { id: Uuid::nil(), from: "session:source".into(), reply_to: None, scope: None, contact_mode: None },
+        session, origin: agent::PeerOrigin { id: Uuid::nil(), from: "session:source".into(), reply_to: None, scope: None, contact_mode: None, guest: None },
         text: "PONG".into(), seq: 1, turn, files: Vec::new(),
     }).unwrap())));
     model.apply(event(AgentEvent::MessageDelivered { session, from: "session:source".into(), text: "PONG".into(), contact: false }));

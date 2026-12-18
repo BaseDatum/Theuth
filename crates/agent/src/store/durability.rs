@@ -6,6 +6,7 @@
 //! of an open turn into the [`ResumePlan`] §4.2 acts on. 139 §5.1: every
 //! reader of open turns / jobs / child waits takes an explicit [`Scope`].
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
@@ -960,7 +961,14 @@ impl Store {
             .is_some_and(|s| {
                 matches!(
                     json(&s.payload)["source"].as_str(),
-                    Some("peer" | "scoped" | "contact" | "contact_full" | "contact_inbox")
+                    Some(
+                        "peer"
+                            | "scoped"
+                            | "contact"
+                            | "contact_full"
+                            | "contact_inbox"
+                            | "chat_guest"
+                    )
                 )
             });
         let mut kind = ResumeKind::Interrupted;
@@ -1097,6 +1105,33 @@ impl Store {
         Ok(seq)
     }
 
+    /// 251 §5: [`Store::append_input`] for a chat-share guest's message: the row, its
+    /// `messages.peer` (`origin`, carrying the guest) and the `input_accepted` step (source
+    /// `chat_guest`, `input_id` = the input's id) in one transaction.
+    pub async fn append_guest_input(
+        &self,
+        session: SessionId,
+        turn: TurnId,
+        message: &ChatMessage,
+        origin: &crate::PeerOrigin,
+    ) -> anyhow::Result<i64> {
+        let mut tx = self.begin_write().await?;
+        let sid = session.to_string();
+        let seq = insert_in(&mut tx, &sid, message, None, None).await?;
+        super::communication::peer_in(&mut tx, &sid, seq, origin).await?;
+        step_in(
+            &mut tx,
+            session,
+            turn,
+            StepKind::InputAccepted,
+            None,
+            &serde_json::json!({ "input_id": origin.id.to_string(), "source": "chat_guest" }),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(seq)
+    }
+
     /// §3.3 step 1 for a peer input already consumed by `consume_exchange`
     /// (its own transaction, 50 §7): the step alone.
     pub async fn input_accepted(
@@ -1120,7 +1155,9 @@ impl Store {
     /// `input_accepted` source is `contact` (written with the opener's consumption, so harness
     /// rows later in the turn cannot hide it). `Some(the opener's exchange id)`. A turn
     /// whose journal has no `input_accepted` at all (its step failed) is not known to be
-    /// the owner's, so it counts as one too (fail closed, `Some(None)`).
+    /// the owner's, so it counts as one too (fail closed, `Some(None)`). 251 §5: so does a
+    /// chat-share guest's turn (`chat_guest`): its ceiling and deny set died with the
+    /// process, so it resumes read-only with no tools, and no exchange to answer.
     pub async fn contact_turn_input(
         &self,
         session: SessionId,
@@ -1137,10 +1174,14 @@ impl Store {
         if rows.is_empty() {
             return Ok(Some(None));
         }
-        Ok(rows.iter().map(|(p,)| json(p)).find_map(|p| {
-            (p["source"].as_str() == Some("contact"))
-                .then(|| p["input_id"].as_str().map(str::to_owned))
-        }))
+        Ok(rows
+            .iter()
+            .map(|(p,)| json(p))
+            .find_map(|p| match p["source"].as_str() {
+                Some("contact") => Some(p["input_id"].as_str().map(str::to_owned)),
+                Some("chat_guest") => Some(None),
+                _ => None,
+            }))
     }
 
     /// 199 D17: whether file notice `notice` is committed in `session` (`notice_committed_in`).
@@ -1257,17 +1298,37 @@ impl Store {
         Ok(())
     }
 
+    /// Every tool call id already claimed in this session's durable tables
+    /// (`tool_calls`, `inner_calls.parent_id`, `mcp_app_views`, `waits`), so
+    /// the agent loop can rewrite colliding or missing provider-issued ids
+    /// before streaming events or inserting into `tool_calls`.
+    pub async fn used_call_ids(&self, session: SessionId) -> anyhow::Result<HashSet<String>> {
+        let sid = session.to_string();
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT call_id FROM tool_calls WHERE session_id = ?1 \
+             UNION SELECT DISTINCT parent_id FROM inner_calls WHERE session_id = ?1 \
+             UNION SELECT call_id FROM mcp_app_views WHERE session_id = ?1 \
+             UNION SELECT tool_call_id FROM waits WHERE session_id = ?1",
+        )
+        .bind(&sid)
+        .fetch_all(&self.read)
+        .await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
     /// §3.3 step 8: the batch's one tool message, the plan it changed (47
     /// §5.1, when `todos` is set), the rows' spill-capped `output` (step 7)
     /// and the `skipped` rows of a cancel / landing (step 9), one transaction.
     pub async fn append_batch(
         &self,
         session: SessionId,
+        turn: TurnId,
         message: &ChatMessage,
         todos: Option<(TodoSource, &[Todo])>,
         rows: &[BatchRow<'_>],
     ) -> anyhow::Result<(i64, Option<TodoSnapshot>)> {
         let sid = session.to_string();
+        let tid = turn.to_string();
         let mut tx = self.begin_write().await?;
         let seq = insert_in(&mut tx, &sid, message, None, None).await?;
         let snapshot = match todos {
@@ -1280,22 +1341,25 @@ impl Store {
                 true => {
                     sqlx::query(
                         "UPDATE tool_calls SET state = 'skipped', finished_at = ?, output = ?, is_error = ? \
-                         WHERE session_id = ? AND call_id = ? AND state IN ('planned', 'started')",
+                         WHERE session_id = ? AND turn_id = ? AND call_id = ? AND state IN ('planned', 'started')",
                     )
                     .bind(&ts)
                     .bind(r.output)
                     .bind(i64::from(r.is_error))
                     .bind(&sid)
+                    .bind(&tid)
                     .bind(r.call_id)
                     .execute(&mut *tx)
                     .await?;
                 }
                 false => {
                     sqlx::query(
-                        "UPDATE tool_calls SET output = ? WHERE session_id = ? AND call_id = ? AND output IS NOT ?",
+                        "UPDATE tool_calls SET output = ? \
+                         WHERE session_id = ? AND turn_id = ? AND call_id = ? AND output IS NOT ?",
                     )
                     .bind(r.output)
                     .bind(&sid)
+                    .bind(&tid)
                     .bind(r.call_id)
                     .bind(r.output)
                     .execute(&mut *tx)

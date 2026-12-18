@@ -92,9 +92,10 @@ pub use activity::{
 };
 pub use approval::{
     AlwaysAskWhy, Approval, ApprovalExplainState, ApprovalExplained, ApprovalId, ApprovalOutlier,
-    ApprovalRequested, ApprovalResolved, Approved, Decision, Dismiss, ForgetSession, IsHumanOnly,
-    PendingApprovals, PendingHumanOnly, RequestHumanOnly, Resolve, ResolveBy, ResolveWithReason,
-    approved, approved_scope, ask_human_only, ask_human_only_on, pending_human_only,
+    ApprovalRequested, ApprovalResolved, Approved, ChatGuest, Decision, Dismiss, ForgetSession,
+    GuestOf, IsHumanOnly, PendingApprovals, PendingHumanOnly, RequestHumanOnly, Resolve, ResolveBy,
+    ResolveWithReason, SetSubagentGuest, SetTurnGuest, approved, approved_scope, ask_human_only,
+    ask_human_only_on, guest_of, pending_human_only, set_subagent_guest, set_turn_guest,
 };
 pub use approval_describe::{describe_approval_args, is_obvious_approval};
 pub use ask::{
@@ -107,7 +108,7 @@ pub use builtin_profiles::{
 };
 pub use builtins::{
     BUILTIN_CATEGORY_PREFIX, BuiltinCategory, BuiltinTool, BuiltinsConfig, CATEGORY_ALIASES,
-    CategoryAlias, category_alias, category_key, category_of, expand_category_key,
+    CategoryAlias, category_alias, category_key, category_of, expand_category_key, guest_turn_deny,
     is_known_category_or_alias, set_hides_group, set_hides_tool,
 };
 pub use categories::{
@@ -187,11 +188,11 @@ pub use registry::{
     SetToolCategory, UpsertToolCategory, mcp_server_key,
 };
 pub use registry::{
-    Allowlisted, CancelCalls, ComputeEffectiveTools, ContactScoped, EffectiveCap,
+    Allowlisted, CancelCalls, ComputeEffectiveTools, ContactScoped, EffectiveCap, EffectiveDeny,
     GetEffectiveLoadout, GetLoadout, InstallResources, IsOwnerAbsent, ListToolCatalog, LoadGroup,
     RemoveResources, ResetSessionToolOverrides, RestoreApprovals, RestoreHidden, SetAllowOnly,
-    SetLoadout, SetNoLan, SetNonOwnerThread, SetPromoteAfter, SetSessionToolOverride, SetTurnCap,
-    mark_non_owner_thread,
+    SetDeny, SetLoadout, SetNoLan, SetNonOwnerThread, SetPromoteAfter, SetSessionToolOverride,
+    SetTurnCap, SetTurnDeny, mark_non_owner_thread,
 };
 pub use reminder::{
     CancelReminder, CancelReminders, RearmReminder, ReminderEvent, ReminderView, SetReminder,

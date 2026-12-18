@@ -6469,6 +6469,7 @@ mod tests {
             secret_reads: Vec::new(),
             root_session: None,
             deadline_ms: None,
+            requested_by: None,
         };
         let q = ask(s, &[("Ship?", &["Yes"])]);
         let inputs = Inputs {
@@ -6509,6 +6510,7 @@ mod tests {
             secret_reads: Vec::new(),
             root_session: None,
             deadline_ms: None,
+            requested_by: None,
         };
         let mut inputs = Inputs {
             approvals: vec![(a, 40)],
@@ -7181,6 +7183,7 @@ mod tests {
             secret_reads: Vec::new(),
             root_session: None,
             deadline_ms: None,
+            requested_by: None,
         };
         let approval_id = format!("approval:{}", a.id.0);
         let ops = tasks::Owner::Agent("ops".into());
@@ -8564,6 +8567,7 @@ mod tests {
             human_only: false,
             secret_reads: vec![],
             deadline_ms: None,
+            requested_by: None,
         };
 
         let inputs = Inputs {

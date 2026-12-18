@@ -1,5 +1,5 @@
-// Dev proof fixture for iPhone NewChat with LOCAL selected and 2+ paired meshes.
-// Run `bunx vite`, then open `/src/dev/phone-newchat-mesh-fixture.html` at 390x844 (dark, `data-container="ios"`).
+// Dev proof fixture for NewChat with LOCAL selected and 2+ paired meshes across phone, iPad, and desktop viewports.
+// Run `bunx vite`, then open `/src/dev/phone-newchat-mesh-fixture.html` (dark; supports `?container=ios|macos&name=...`).
 import '@/styles.css'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider, createMemoryHistory, createRootRoute, createRouter } from '@tanstack/react-router'
@@ -67,8 +67,9 @@ useEngines.setState({
   hydrated: true,
 })
 
+const deviceName = query.get('name') ?? 'This iPhone'
 const info = {
-  name: 'This iPhone',
+  name: deviceName,
   default_model: OPUS.id,
   default_effort: 'high',
   favorite_models: [OPUS.id],
@@ -107,7 +108,7 @@ const base: Record<string, (...a: never[]) => Promise<unknown>> = {
   log_index_status: () => ok({ ready: true }),
   log_settings_get: () => ok({}),
   voice_status: () => ok({ model: { state: 'failed' }, accelerator: '', voice: 'af', voices: [], speaking: null, queued: [], input_devices: [] }),
-  mesh_status: () => ok({ self_id: 'iphone', self_name: 'This iPhone', mesh_name: null, peers: [], stats: [], lease: { holder: null } }),
+  mesh_status: () => ok({ self_id: 'local-device', self_name: deviceName, mesh_name: null, peers: [], stats: [], lease: { holder: null } }),
   pause_all_get: () => ok({ paused: false }),
   advisor_status: () => ok({ available: false }),
 }
@@ -196,7 +197,7 @@ function Fixture() {
   return (
     <TooltipProvider>
       <SidebarProvider defaultOpen={false}>
-        <div className="flex h-[844px] w-[390px] flex-col overflow-hidden bg-background text-foreground">
+        <div className="flex h-dvh w-screen flex-col overflow-hidden bg-background text-foreground">
           <div className="flex min-h-0 flex-1 flex-col">
             <Guard>
               <NewChat first />

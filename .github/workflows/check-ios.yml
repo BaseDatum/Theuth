@@ -79,6 +79,15 @@ jobs:
       - name: Check iOS compile
         run: just check-ios
 
+      - name: Test call plugin headset commands
+        run: |
+          set -euo pipefail
+          swiftc \
+            crates/tauri-plugin-call/ios/Sources/RemoteCommandTargets.swift \
+            crates/tauri-plugin-call/ios/Tests/RemoteCommandTargetsTests.swift \
+            -o "$RUNNER_TEMP/remote-command-tests"
+          "$RUNNER_TEMP/remote-command-tests"
+
       - name: Test & compile-check iOS Share Extension
         run: |
           set -euo pipefail

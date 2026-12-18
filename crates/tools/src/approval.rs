@@ -145,6 +145,79 @@ pub struct ApprovalRequested {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub deadline_ms: Option<u64>,
+    /// 251 §5: the chat-share guest whose turn raised this call ("asked while answering Ana").
+    /// The card still goes to the owner only; the double never answers it ([`ResolveBy`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub requested_by: Option<ChatGuest>,
+}
+
+/// 251: a guest of a chat share — on the user rows they wrote (`messages.peer.guest`) and on
+/// the approvals their turn raised ([`ApprovalRequested::requested_by`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ChatGuest {
+    /// The chat share id.
+    pub share: String,
+    /// `g_` + 8 hex, random per join.
+    pub guest: String,
+    /// The display name the guest picked.
+    pub name: String,
+}
+
+/// `ask` → `()` (251 §5): the chat-share guest whose turn runs in `session` now; `None` when it
+/// ends. Approvals and `ask_user` questions the session raises meanwhile carry it
+/// (`requested_by`) and answer only to a human.
+#[derive(Clone, Debug)]
+pub struct SetTurnGuest {
+    /// The shared chat.
+    pub session: SessionId,
+    /// The guest; `None` clears.
+    pub guest: Option<ChatGuest>,
+}
+
+/// `ask` → `()` (251 §5): `session` is a subagent a chat-share guest's turn spawned (or one
+/// below it), for its whole life: its approvals and `ask_user` questions name the guest and
+/// answer only to a human, as the turn's own do.
+#[derive(Clone, Debug)]
+pub struct SetSubagentGuest {
+    /// The subagent.
+    pub session: SessionId,
+    /// The guest whose turn spawned it.
+    pub guest: ChatGuest,
+}
+
+/// `ask` → `Option<ChatGuest>` (251 §5): the chat-share guest `session` acts for now — its
+/// running guest turn's ([`SetTurnGuest`]) or, for a subagent a guest turn spawned, that
+/// turn's guest ([`SetSubagentGuest`]).
+#[derive(Clone, Copy, Debug)]
+pub struct GuestOf(pub SessionId);
+
+/// 251 §5: who a session acts for, as the approval and ask actors each keep it.
+#[derive(Default)]
+pub(crate) struct Guests {
+    turn: HashMap<SessionId, ChatGuest>,
+    subagent: HashMap<SessionId, ChatGuest>,
+}
+
+impl Guests {
+    /// The guest `session` acts for: its guest turn's, else its spawning guest turn's.
+    pub(crate) fn of(&self, session: SessionId) -> Option<&ChatGuest> {
+        self.turn
+            .get(&session)
+            .or_else(|| self.subagent.get(&session))
+    }
+
+    pub(crate) fn set_turn(&mut self, m: SetTurnGuest) {
+        match m.guest {
+            Some(g) => self.turn.insert(m.session, g),
+            None => self.turn.remove(&m.session),
+        };
+    }
+
+    pub(crate) fn set_subagent(&mut self, m: SetSubagentGuest) {
+        self.subagent.insert(m.session, m.guest);
+    }
 }
 
 /// Why a call is always ask (219 §2.2, 221 D10): it raises a card even with approvals off,
@@ -463,6 +536,8 @@ pub struct Approval {
     honoured: HashMap<(SessionId, String), (Decision, bool, Option<Answerer>)>,
     /// 109 §6.1: the journal seam the `questions` rows go through.
     pub(crate) journal: Arc<dyn Journal>,
+    /// 251 §5: who each session acts for ([`SetTurnGuest`], [`SetSubagentGuest`]).
+    guests: Guests,
 }
 
 impl Approval {
@@ -474,6 +549,7 @@ impl Approval {
             pending: HashMap::new(),
             honoured: HashMap::new(),
             journal: Arc::new(crate::NoopJournal),
+            guests: Guests::default(),
         }
     }
 
@@ -562,13 +638,15 @@ impl Approval {
         let (reply, tx) = ctx.reply_sender();
         let id = ApprovalId(uuid::Uuid::now_v7());
         // 219 §2.3: the stored answer of a call that is always ask or reads secrets counts only
-        // if a human gave it; otherwise it is dropped and the card is raised.
+        // if a human gave it; otherwise it is dropped and the card is raised. 251 §5: so does
+        // the stored answer of a call a chat-share guest's turn raised.
+        let guest_turn = self.guests.of(m.session).is_some();
         if let Some((decision, dismissed, _)) = m
             .call_id
             .as_ref()
             .and_then(|c| self.honoured.remove(&(m.session, c.clone())))
             .filter(|(_, _, by)| {
-                (m.always_ask.is_none() && m.secret_reads.is_empty())
+                (m.always_ask.is_none() && m.secret_reads.is_empty() && !guest_turn)
                     || *by == Some(Answerer::Human)
             })
         {
@@ -600,6 +678,7 @@ impl Approval {
             secret_reads: m.secret_reads,
             root_session: m.root_session,
             deadline_ms,
+            requested_by: self.guests.of(m.session).cloned(),
         };
         let row = QuestionRow {
             id: id.0.to_string(),
@@ -750,19 +829,111 @@ impl Message<ResolveBy> for Approval {
     /// 210 §7.2: a human-only row answers only to [`Answerer::Human`]; any other answerer
     /// (the double) is refused with `false` and the row stays pending for the owner. 219
     /// §2.3: so does an always-ask row (any human may answer it). Secret-read approvals also
-    /// require a human answer.
+    /// require a human answer, and so (251 §5) does a row a chat-share guest's turn raised.
     async fn handle(&mut self, m: ResolveBy, _: &mut Context<Self, Self::Reply>) -> bool {
         if m.by != Answerer::Human
             && self.pending.get(&m.id).is_some_and(|p| {
                 p.requested.human_only
                     || p.requested.always_ask
                     || !p.requested.secret_reads.is_empty()
+                    || p.requested.requested_by.is_some()
             })
         {
-            tracing::warn!(id = ?m.id, by = ?m.by, "refused: a human-only, always-ask, or secret-read approval answers only to a human");
+            tracing::warn!(id = ?m.id, by = ?m.by, "refused: a human-only, always-ask, secret-read or guest-turn approval answers only to a human");
             return false;
         }
         self.resolve(m.id, m.decision, m.by, None).await
+    }
+}
+
+impl Message<SetTurnGuest> for Approval {
+    type Reply = ();
+
+    async fn handle(&mut self, m: SetTurnGuest, _: &mut Context<Self, Self::Reply>) {
+        self.guests.set_turn(m);
+    }
+}
+
+impl Message<SetSubagentGuest> for Approval {
+    type Reply = ();
+
+    async fn handle(&mut self, m: SetSubagentGuest, _: &mut Context<Self, Self::Reply>) {
+        self.guests.set_subagent(m);
+    }
+}
+
+impl Message<GuestOf> for Approval {
+    type Reply = Option<ChatGuest>;
+
+    async fn handle(
+        &mut self,
+        m: GuestOf,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Option<ChatGuest> {
+        self.guests.of(m.0).cloned()
+    }
+}
+
+/// An actor's answer error, or `None` when the actor is no longer running (it raises no card
+/// then, as when none is registered).
+fn running_err<M, E: std::fmt::Display>(
+    e: kameo::error::SendError<M, E>,
+    what: &str,
+) -> Option<String> {
+    match e {
+        kameo::error::SendError::ActorNotRunning(_) => None,
+        e => Some(format!("{what}: {e}")),
+    }
+}
+
+/// [`SetTurnGuest`] on the registered approval and ask actors; `Ok` for one that does not run
+/// (no card can be raised there).
+pub async fn set_turn_guest(session: SessionId, guest: Option<ChatGuest>) -> Result<(), String> {
+    let m = SetTurnGuest { session, guest };
+    if let Ok(Some(approval)) = kameo::actor::ActorRef::<Approval>::lookup(crate::APPROVAL_ACTOR)
+        && let Err(e) = approval.ask(m.clone()).await
+        && let Some(e) = running_err(e, "turn guest")
+    {
+        return Err(e);
+    }
+    if let Ok(Some(ask)) = kameo::actor::ActorRef::<crate::AskUser>::lookup(crate::ASK_ACTOR)
+        && let Err(e) = ask.ask(m).await
+        && let Some(e) = running_err(e, "turn guest")
+    {
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// [`SetSubagentGuest`] on the registered approval and ask actors; `Ok` for one that does not
+/// run.
+pub async fn set_subagent_guest(session: SessionId, guest: ChatGuest) -> Result<(), String> {
+    let m = SetSubagentGuest { session, guest };
+    if let Ok(Some(approval)) = kameo::actor::ActorRef::<Approval>::lookup(crate::APPROVAL_ACTOR)
+        && let Err(e) = approval.ask(m.clone()).await
+        && let Some(e) = running_err(e, "subagent guest")
+    {
+        return Err(e);
+    }
+    if let Ok(Some(ask)) = kameo::actor::ActorRef::<crate::AskUser>::lookup(crate::ASK_ACTOR)
+        && let Err(e) = ask.ask(m).await
+        && let Some(e) = running_err(e, "subagent guest")
+    {
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// [`GuestOf`] on the registered approval actor. `Err` when it cannot answer (a caller that
+/// gates on it fails closed); `Ok(None)` when none runs.
+pub async fn guest_of(session: SessionId) -> Result<Option<ChatGuest>, String> {
+    let Ok(Some(approval)) = kameo::actor::ActorRef::<Approval>::lookup(crate::APPROVAL_ACTOR)
+    else {
+        return Ok(None);
+    };
+    match approval.ask(GuestOf(session)).await {
+        Ok(g) => Ok(g),
+        Err(e) => running_err(e, "guest of").map_or(Ok(None), Err),
     }
 }
 
@@ -1167,6 +1338,88 @@ pub(crate) mod tests {
         assert_eq!(rows[1].state, QuestionState::Answered);
         assert_eq!(rows[1].answer, Some(serde_json::json!("allow")));
         assert_eq!(rows[1].answered_by, Some(Answerer::Double));
+    }
+
+    /// 251 §5: a guest turn's card carries `requested_by`, the double cannot answer it, the
+    /// owner can; once the turn ends the session's cards no longer name the guest.
+    #[tokio::test]
+    async fn guest_turn_card_names_the_guest_and_refuses_the_double() {
+        let (_rt, actor, _journal) = actor(Duration::from_secs(5)).await;
+        let session = SessionId::new();
+        let ana = ChatGuest {
+            share: "s1".into(),
+            guest: "g_0a1b2c3d".into(),
+            name: "Ana".into(),
+        };
+        actor
+            .ask(SetTurnGuest {
+                session,
+                guest: Some(ana.clone()),
+            })
+            .await
+            .unwrap();
+        let pending = tokio::spawn({
+            let actor = actor.clone();
+            async move { actor.ask(request(session, Some("c1"))).await.unwrap() }
+        });
+        let card = loop {
+            if let Some(r) = actor.ask(PendingApprovals).await.unwrap().first() {
+                break r.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        assert_eq!(card.requested_by, Some(ana));
+        assert!(
+            !actor
+                .ask(ResolveBy {
+                    id: card.id,
+                    decision: Decision::Allow,
+                    by: Answerer::Double,
+                })
+                .await
+                .unwrap(),
+            "the double never answers a guest turn's card"
+        );
+        assert!(
+            actor
+                .ask(ResolveBy {
+                    id: card.id,
+                    decision: Decision::Deny,
+                    by: Answerer::Human,
+                })
+                .await
+                .unwrap()
+        );
+        assert_eq!(pending.await.unwrap().decision, Decision::Deny);
+        actor
+            .ask(SetTurnGuest {
+                session,
+                guest: None,
+            })
+            .await
+            .unwrap();
+        let pending = tokio::spawn({
+            let actor = actor.clone();
+            async move { actor.ask(request(session, Some("c2"))).await.unwrap() }
+        });
+        let card = loop {
+            if let Some(r) = actor.ask(PendingApprovals).await.unwrap().first() {
+                break r.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        assert_eq!(card.requested_by, None, "an owner turn's card names nobody");
+        assert!(
+            actor
+                .ask(ResolveBy {
+                    id: card.id,
+                    decision: Decision::Allow,
+                    by: Answerer::Double,
+                })
+                .await
+                .unwrap()
+        );
+        pending.await.unwrap();
     }
 
     /// §6.3: nobody answers → `Deny`, `timed_out`, and the row is `timed_out`.

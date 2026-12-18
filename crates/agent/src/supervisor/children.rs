@@ -617,6 +617,24 @@ impl Message<SpawnChild> for Agents {
                 .flatten(),
             None => None,
         };
+        // 251 §5: a child spawned in a chat-share guest's turn (or below such a child) keeps the
+        // guest's deny set and the guest's card rules for its whole life, as it keeps the
+        // ceiling. An external harness or another engine would enforce neither, so a guest's
+        // turn spawns only theuth subagents. A registry that cannot answer refuses the spawn
+        // (fail closed); one that is not running enforces no tool for anyone, as with no
+        // registry at all.
+        let guest_deny = match &registry {
+            Some(reg) => match reg.ask(::tools::EffectiveDeny(m.parent)).await {
+                Ok(d) => d,
+                Err(kameo::error::SendError::ActorNotRunning(_)) => Vec::new(),
+                Err(e) => return Err(format!("guest deny set: {e}")),
+            },
+            None => Vec::new(),
+        };
+        let guest = ::tools::guest_of(m.parent).await?;
+        if (guest.is_some() || !guest_deny.is_empty()) && m.agent.is_some() {
+            return Err("a shared chat's guest turn spawns only theuth subagents".into());
+        }
         let m = SpawnChild {
             cap: child_cap(m.cap, ceiling, external),
             ..m
@@ -772,6 +790,20 @@ impl Message<SpawnChild> for Agents {
         // registry before the child's first `ListTools`.
         if let Some(cap) = m.cap {
             self.install_cap(id, cap).await;
+        }
+        // 251 §5: likewise the guest's deny set and card rules.
+        if !guest_deny.is_empty()
+            && let Some(reg) = &registry
+        {
+            reg.ask(tools::SetDeny {
+                session: id,
+                tools: Some(guest_deny),
+            })
+            .await
+            .map_err(|e| format!("guest deny set: {e}"))?;
+        }
+        if let Some(g) = guest {
+            tools::set_subagent_guest(id, g).await?;
         }
         // 245 Ruling 6: subagent gets its parent's effective frozen loadout or narrower,
         // NEVER wider (intersect with parent's frozen loadout before child's first ListTools).

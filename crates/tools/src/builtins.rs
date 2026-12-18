@@ -550,8 +550,8 @@ pub const CATEGORIES: &[CategoryDef] = &[
     CategoryDef {
         id: "shares",
         label: "Public shares",
-        description: "Publish, list and stop public web shares",
-        exact: &[],
+        description: "Publish, list and stop public web shares and chat share links",
+        exact: &["chat_share", "chat_share_list", "chat_share_revoke"],
         prefixes: &["share_"],
     },
     CategoryDef {
@@ -725,6 +725,20 @@ pub fn category_key_of(tool_name: &str) -> String {
 /// The category with this id.
 pub fn category(id: &str) -> Option<&'static CategoryDef> {
     CATEGORIES.iter().find(|c| c.id == id)
+}
+
+/// 251 §5: the fixed deny set of a chat-share guest's turn, whatever its ceiling: every tool
+/// of the `secrets` and `shares` categories (exact names, prefixes as `name*`), `vault_*` and
+/// `chat_share*`. Feed it to [`crate::SetTurnDeny`].
+pub fn guest_turn_deny() -> Vec<String> {
+    let mut out: Vec<String> = ["chat_share*", "vault_*"].map(str::to_owned).to_vec();
+    for id in ["secrets", "shares"] {
+        if let Some(c) = category(id) {
+            out.extend(c.exact.iter().map(|t| (*t).to_owned()));
+            out.extend(c.prefixes.iter().map(|p| format!("{p}*")));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1035,7 +1049,17 @@ mod tests {
             ("plugins", &["plugin_list", "plugin_install"]),
             ("environments", &["env_list", "env_put", "env_request"]),
             ("webhooks", &["event_log", "event_endpoint_create"]),
-            ("shares", &["share_list", "share_publish", "share_stop"]),
+            (
+                "shares",
+                &[
+                    "share_list",
+                    "share_publish",
+                    "share_stop",
+                    "chat_share",
+                    "chat_share_list",
+                    "chat_share_revoke",
+                ],
+            ),
             (
                 "channels",
                 &[
