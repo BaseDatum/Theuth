@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-const WAV: &[u8] = include_bytes!("fixtures/ingest/tone-3s.wav");
+const WAV: &[u8] = include_bytes!("../fixtures/ingest/tone-3s.wav");
 
 #[test]
 fn the_three_second_wav_decodes_to_three_seconds_and_transcribes_with_word_times() {
