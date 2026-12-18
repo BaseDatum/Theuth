@@ -768,7 +768,7 @@ Export/review recipe (no live engine, stores or listeners):
 
 ```sh
 just wire-schema
-cargo test -p theuth --test wire_schema_snapshot
+cargo test -p theuth --test it -- wire_schema_snapshot::
 # Review the classified diff; preserve old ABI or obtain explicit major-cut approval.
 just wire-schema-accept
 ```
