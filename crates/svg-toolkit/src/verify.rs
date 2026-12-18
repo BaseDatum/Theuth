@@ -363,16 +363,12 @@ fn normalize_stroke_width(val: &str) -> Option<String> {
 
 fn is_hardcoded_paint(val: &str) -> bool {
     let v = val.trim();
-    if v.is_empty()
+    !(v.is_empty()
         || v.eq_ignore_ascii_case("none")
         || v.eq_ignore_ascii_case("transparent")
         || v.eq_ignore_ascii_case("currentcolor")
         || v.eq_ignore_ascii_case("inherit")
-        || v.starts_with("url(")
-    {
-        return false;
-    }
-    true
+        || v.starts_with("url("))
 }
 
 fn inspect_inline_style(
