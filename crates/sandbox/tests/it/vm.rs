@@ -1,5 +1,5 @@
 //! Against the microsandbox runtime (Apple Silicon or Linux+KVM):
-//! `cargo test -p sandbox --test vm -- --ignored` creates `spike-s2-test`, exercises the
+//! `cargo test -p sandbox --test it -- vm:: --ignored` creates `spike-s2-test`, exercises the
 //! `VmRuntime` surface and destroys it. The non-ignored test only builds the runtime and runs
 //! preflight on this host.
 use std::{collections::BTreeMap, time::Duration};
