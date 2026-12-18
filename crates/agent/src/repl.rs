@@ -431,11 +431,11 @@ pub async fn test_pool(max_processes: usize) -> Option<Arc<Pool>> {
     for var in ["THEUTH_WORKER", "THEUTH_MONTY_WORKER"] {
         candidates.extend(std::env::var_os(var).map(PathBuf::from));
     }
-    if let Some(own) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.parent()?.join("t")))
-    {
-        candidates.push(own);
+    // The `t` that `cargo test` built sits in the profile dir: two levels up from the test
+    // binary in the old `deps/` layout, deeper in Cargo 1.100's `build/<pkg>/<hash>/out/`
+    // (253 row 0.2 pins 1.100.1). Look in every ancestor; the first `t` found wins.
+    if let Ok(exe) = std::env::current_exe() {
+        candidates.extend(exe.ancestors().skip(1).map(|dir| dir.join("t")));
     }
     if let Some(path) = std::env::var_os("PATH") {
         for name in ["monty", "t"] {
