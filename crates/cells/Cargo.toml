@@ -18,6 +18,7 @@ jsonrpsee = { workspace = true }
 tools = { workspace = true }  # 171 §5.5 `StartPty{program, cell}`, `Mark`, `PtyChunk`, `RegisterPrompt`, `secrets::redact`
 agent = { workspace = true }  # 171 §9.3 `HarnessDeliver{wake}`, `AgentEvent` (parked runs consumed)
 surface = { workspace = true }  # 171 §3 the grammar: `surface::cell`
+cells-types = { workspace = true }  # 171 §15 the wire types (`types.rs` re-exports them; 253 row 1.4)
 document = { workspace = true }  # 171 §15.2 `CodeBlockText`, `RunAnnotations`, `CellLatest`, `NoteKey`
 mesh = { workspace = true }  # 184 §6.4 `self_id` stamps `CellLatest.engine`
 platform = { workspace = true }  # 171 §5.4 `env::login_env`, process groups
@@ -50,7 +51,7 @@ tempfile = "3"
 figment = { workspace = true }
 
 [features]
-ts = ["dep:ts-rs", "runtime/ts", "tools/ts", "agent/ts", "surface/ts", "document/ts"]
+ts = ["dep:ts-rs", "runtime/ts", "tools/ts", "agent/ts", "surface/ts", "document/ts", "cells-types/ts"]
 
 [lints]
 workspace = true

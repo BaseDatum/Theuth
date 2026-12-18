@@ -1,0 +1,26 @@
+[package]
+name = "cells-types"
+version = "2.49.2"  # frozen: only the binaries carry the product version (platform::version)
+edition.workspace = true
+publish = false
+license.workspace = true
+description = "Wire types of user cells (design doc 171 §15), split out of `cells` so crates that only read them (sessionsync) do not wait on the cells body (design doc 253 row 1.4)"
+
+[dependencies]
+runtime = { workspace = true }
+tools = { workspace = true }  # `tools::pty::{Mark, MarkKind, PtyChunk}` re-exported
+surface = { workspace = true }  # 171 §3 the grammar: `surface::cell`
+document = { workspace = true }  # `CellLatest`, `DocId`, `NoteKey`, `Principal` re-exported
+serde = { workspace = true }
+serde_json = { workspace = true }
+schemars = { workspace = true }
+ts-rs = { workspace = true, optional = true }
+
+[dev-dependencies]
+uuid = { workspace = true }
+
+[features]
+ts = ["dep:ts-rs", "runtime/ts", "tools/ts", "surface/ts", "document/ts"]
+
+[lints]
+workspace = true

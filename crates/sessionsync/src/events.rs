@@ -335,7 +335,7 @@ impl EventRelay {
         rt.subscribe::<Self, AskResolved>(&actor).await;
         rt.subscribe::<Self, JobEvent>(&actor).await;
         rt.subscribe::<Self, PeerMessageChanged>(&actor).await;
-        rt.subscribe::<Self, cells::CellEvent>(&actor).await;
+        rt.subscribe::<Self, cells_types::CellEvent>(&actor).await;
         watch_wire(rt, actor.clone());
         actor
     }
@@ -702,11 +702,11 @@ impl Message<JobEvent> for EventRelay {
     }
 }
 
-impl Message<cells::CellEvent> for EventRelay {
+impl Message<cells_types::CellEvent> for EventRelay {
     type Reply = ();
 
-    async fn handle(&mut self, ev: cells::CellEvent, _: &mut Context<Self, ()>) {
-        use cells::CellEvent as C;
+    async fn handle(&mut self, ev: cells_types::CellEvent, _: &mut Context<Self, ()>) {
+        use cells_types::CellEvent as C;
         let (C::RunQueued { scope, .. }
         | C::RunStarted { scope, .. }
         | C::RunFinished { scope, .. }
@@ -714,7 +714,7 @@ impl Message<cells::CellEvent> for EventRelay {
         else {
             return; // `KernelChanged` names no session.
         };
-        if let cells::Scope::Session(session) = scope {
+        if let cells_types::Scope::Session(session) = scope {
             self.bus(*session, "CellEvent", &ev);
         }
     }

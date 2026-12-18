@@ -4782,6 +4782,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.23.1",
+ "cells-types",
  "chrono",
  "document",
  "figment",
@@ -4815,6 +4816,21 @@ dependencies = [
  "uuid",
  "vt100",
  "wire",
+]
+
+[[package]]
+name = "cells-types"
+version = "2.49.2"
+dependencies = [
+ "document",
+ "runtime",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "surface",
+ "tools",
+ "ts-rs",
+ "uuid",
 ]
 
 [[package]]
@@ -28194,7 +28210,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "bytes",
- "cells",
+ "cells-types",
  "chrono",
  "figment",
  "futures",

@@ -121,6 +121,7 @@ double = { path = "crates/double", default-features = false }  # the owner's dou
 dreaming = { path = "crates/dreaming" }  # nightly own-context routine: knowledge tidy, cases, gated skill edits (136)
 autoresearch = { path = "crates/autoresearch" }  # measured experiment loop: noise gate, evaluator custody, git ratchet (140)
 cells = { path = "crates/cells" }  # user-run code cells: kernels, run store, RPC (171)
+cells-types = { path = "crates/cells-types" }  # 171 §15 wire types, split out of `cells` (253 row 1.4)
 decks = { path = "crates/decks" }  # native collaborative live Decks (229)
 widgets = { path = "crates/widgets" }  # agent-made declarative iOS widgets (T-820)
 environments = { path = "crates/environments" }  # toggleable per-session access bundles (232)
