@@ -10,8 +10,11 @@ and windows-11-arm (aarch64):
       Restore probes `${RUSTC_KEY}-${LOCK_HASH}.tar.{zst|gz}` then `${RUSTC_KEY}-latest.tar.{zst|gz}`.
       Save uploads a single `${RUSTC_KEY}-latest.tar.{zst|gz}` object (no Wasabi storage bloat).
   - Pruning:
-      Whitelists only `.fingerprint`, `build`, `deps` (and `mlx-metal` if present) under each
-      profile dir, excluding *.pdb, *.dSYM, *.dmg, *.AppImage, *.deb, *.rpm, *.msi, *.ipa,
+      Whitelists only `build` (and `mlx-metal`, plus the pre-1.100 `.fingerprint` and `deps`
+      when present) under each profile dir. Cargo 1.100 always uses the new build-dir layout:
+      every unit lives under <profile>/build/<package>/<hash>/ and there is no top-level
+      `.fingerprint` or `deps` (design 253 §2.5, row 0.4), so the save guard is a non-empty
+      `build`. Excluding *.pdb, *.dSYM, *.dmg, *.AppImage, *.deb, *.rpm, *.msi, *.ipa,
       *.xcarchive. Does NOT exclude *.exe so `build/**/build-script-build*.exe` are preserved!
   - Compression & binary safety:
       Uses Windows native System32\tar.exe (avoids MSYS tar drive-letter issues) piped via
@@ -239,21 +242,34 @@ function Get-NormalizedProfileDirs([string[]]$Dirs) {
     return ,$out
 }
 
-function Test-HasNonEmptyDeps([string[]]$Dirs) {
+# A non-empty <profile>/build: every compiled unit lives there under Cargo 1.100's build-dir layout.
+function Test-HasNonEmptyBuild([string[]]$Dirs) {
     foreach ($pdir in $Dirs) {
-        $depsDir = Join-Path $pdir 'deps'
-        if (Test-Path $depsDir -PathType Container) {
-            $first = Get-ChildItem -Path $depsDir -Force -ErrorAction SilentlyContinue | Select-Object -First 1
+        $buildDir = Join-Path $pdir 'build'
+        if (Test-Path $buildDir -PathType Container) {
+            $first = Get-ChildItem -Path $buildDir -Force -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($null -ne $first) { return $true }
         }
     }
     return $false
 }
 
+# One line per profile dir with its top-level entries, so the run log shows the Cargo layout (253 row 0.4).
+function Show-TargetLayout([string[]]$Dirs) {
+    foreach ($pdir in $Dirs) {
+        if (Test-Path $pdir -PathType Container) {
+            $names = (Get-ChildItem -Path $pdir -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ' '
+            Write-Host "target layout: ls ${pdir}: $names"
+        } else {
+            Write-Host "target layout: $pdir does not exist"
+        }
+    }
+}
+
 function Get-IncludePaths([string[]]$Dirs) {
     $paths = @()
     foreach ($pdir in $Dirs) {
-        foreach ($sub in @('.fingerprint', 'build', 'deps', 'mlx-metal')) {
+        foreach ($sub in @('build', 'mlx-metal', '.fingerprint', 'deps')) {
             $candidate = "$pdir/$sub"
             if (Test-Path $candidate -PathType Container) {
                 $paths += $candidate
@@ -390,10 +406,11 @@ function Invoke-Restore([string]$Platform, [string[]]$Dirs) {
 
 function Invoke-Save([string]$Platform, [string[]]$Dirs) {
     Add-ToolPaths
+    Show-TargetLayout $Dirs
     if (-not (Test-S3Prereqs 'save')) { return }
 
-    if (-not (Test-HasNonEmptyDeps $Dirs)) {
-        Write-Host "Skipping target/ cache save for ${Platform}: no non-empty deps/ directory under: $($Dirs -join ', ')"
+    if (-not (Test-HasNonEmptyBuild $Dirs)) {
+        Write-Host "Skipping target/ cache save for ${Platform}: no non-empty build/ directory under: $($Dirs -join ', ')"
         return
     }
 
@@ -439,8 +456,8 @@ function Invoke-Save([string]$Platform, [string[]]$Dirs) {
 
 function Invoke-PackOnly([string]$OutArchive, [string[]]$Dirs) {
     Add-ToolPaths
-    if (-not (Test-HasNonEmptyDeps $Dirs)) {
-        throw "No non-empty deps/ directory under: $($Dirs -join ', ')"
+    if (-not (Test-HasNonEmptyBuild $Dirs)) {
+        throw "No non-empty build/ directory under: $($Dirs -join ', ')"
     }
     $includePaths = Get-IncludePaths $Dirs
     if ($includePaths.Count -eq 0) {

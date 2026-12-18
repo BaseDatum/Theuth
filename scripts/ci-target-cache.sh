@@ -5,9 +5,17 @@
 #   sccache caches Rust `.rlib` crates (~98% hit rate) and C/C++ objects via
 #   CMAKE_*_COMPILER_LAUNCHER, but it cannot cache proc-macro crates (~155) or
 #   binary crates / build.rs scripts (~288) on an empty target/. Restoring a
-#   pruned target/ (.fingerprint/, build/, deps/, plus mlx-metal/ on macOS)
-#   lets Cargo treat external deps, proc-macros, and CMake build/ outputs as
-#   Fresh on disk while still recompiling changed workspace crates.
+#   pruned target/ (build/, plus mlx-metal/ on macOS) lets Cargo treat external
+#   deps, proc-macros, and CMake build/ outputs as Fresh on disk while still
+#   recompiling changed workspace crates.
+#
+# Cargo layout (design 253 §2.5, row 0.4):
+#   Cargo 1.100 always uses the new build-dir layout: every unit keeps its state
+#   (fingerprint, rlibs, build-script output) under <profile>/build/<package>/<hash>/,
+#   and <profile>/ has no top-level .fingerprint/ or deps/ any more. So the guard
+#   looks for a non-empty build/ and the archive is build/ (+ mlx-metal/). The old
+#   top-level .fingerprint/ and deps/ are still archived when an older Cargo wrote
+#   them, so the script works on either layout.
 #
 # Cargo mtime safety note:
 #   - actions/checkout gives workspace source files current timestamps (newer
@@ -142,9 +150,11 @@ collect_include_paths() {
   for raw in "$@"; do
     pdir="${raw%/}"
     # Whitelist strictly what Cargo needs (+ mlx-metal on macOS for mlx.metallib when mlx-sys is Fresh).
-    # Top-level dist/, bundle/, incremental/, .microsandbox-runtime-cache/, companion/, onnxruntime-*,
-    # and final top-level binaries (t, theuth*, desktop*) are never included.
-    for sub in .fingerprint build deps mlx-metal; do
+    # build/ holds every unit under Cargo 1.100's layout; .fingerprint/ and deps/ exist only under the
+    # pre-1.100 layout and are skipped when absent. Top-level dist/, bundle/, incremental/,
+    # .microsandbox-runtime-cache/, companion/, onnxruntime-*, and final top-level binaries
+    # (t, theuth*, desktop*) are never included.
+    for sub in build mlx-metal .fingerprint deps; do
       candidate="${pdir}/${sub}"
       if [[ -d "$candidate" ]]; then
         INCLUDE_PATHS+=("$candidate")
@@ -153,15 +163,31 @@ collect_include_paths() {
   done
 }
 
-has_nonempty_deps() {
+# has_nonempty_build: a non-empty <profile>/build/ — every compiled unit lives there under
+# Cargo 1.100's build-dir layout (and build-script output under the old one).
+has_nonempty_build() {
   local raw pdir
   for raw in "$@"; do
     pdir="${raw%/}"
-    if [[ -d "${pdir}/deps" ]] && [[ -n "$(ls -A "${pdir}/deps" 2>/dev/null)" ]]; then
+    if [[ -d "${pdir}/build" ]] && [[ -n "$(ls -A "${pdir}/build" 2>/dev/null)" ]]; then
       return 0
     fi
   done
   return 1
+}
+
+# show_layout: one line per profile dir with its top-level entries, so a run log shows which
+# Cargo target layout this toolchain wrote (253 row 0.4).
+show_layout() {
+  local raw pdir
+  for raw in "$@"; do
+    pdir="${raw%/}"
+    if [[ -d "$pdir" ]]; then
+      echo "target layout: ls ${pdir}: $(ls -A "$pdir" 2>/dev/null | tr '\n' ' ')"
+    else
+      echo "target layout: ${pdir} does not exist"
+    fi
+  done
 }
 
 tar_pack_stream() {
@@ -222,9 +248,10 @@ run_restore() {
 run_save() {
   local platform="$1"
   shift
+  show_layout "$@"
   check_s3_prereqs || return 0
-  if ! has_nonempty_deps "$@"; then
-    echo "Skipping target/ cache save for ${platform}: no non-empty deps/ directory under: $*"
+  if ! has_nonempty_build "$@"; then
+    echo "Skipping target/ cache save for ${platform}: no non-empty build/ directory under: $*"
     return 0
   fi
 
@@ -259,8 +286,8 @@ run_save() {
 run_pack() {
   local out_archive="$1"
   shift
-  if ! has_nonempty_deps "$@"; then
-    echo "error: no non-empty deps/ directory under: $*" >&2
+  if ! has_nonempty_build "$@"; then
+    echo "error: no non-empty build/ directory under: $*" >&2
     return 1
   fi
   collect_include_paths "$@"
