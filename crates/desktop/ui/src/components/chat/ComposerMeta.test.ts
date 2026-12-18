@@ -26,6 +26,7 @@ import {
   shieldState,
   tailTone,
 } from './ComposerMeta'
+import { type LimitTone, type PaceTone, resolveWindowPace } from './subscription-limit'
 
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => vi.fn() }))
 vi.mock('@/lib/notify', () => ({ notify: Object.assign(vi.fn(), { error: vi.fn(), message: vi.fn() }) }))
@@ -891,51 +892,347 @@ test('rotating a phone portrait -> landscape -> portrait with the Context popove
   }
 })
 
-test('ComposerMeta pace bar: vertical tick height is strictly <= bar height and sits inside the bar', () => {
-  host = document.createElement('div')
-  document.body.append(host)
-  root = createRoot(host)
-  act(() =>
-    root!.render(
-      h(ComposerMeta, {
-        session: 's1',
-        meta: {
-          limit: {
-            text: '7d 60% · Mon 09:00',
-            tone: 'ok',
-            title: 'Weekly limit · 60% used · day 4 of 7 · resets Mon 09:00',
-            ariaLabel: 'Claude · subscription · Weekly limit · 60% used · day 4 of 7 · resets Mon 09:00',
-            windowId: 'seven_day',
-            rowId: 'anthropic:oauth',
-            pace: {
-              used: 0.6,
-              elapsed: 0.5,
-              tone: 'amber',
-              pctText: '60%',
-            },
+/** Parse a CSS pixel length (returns `NaN` if absent or non-px). */
+function parsePx(value: string): number {
+  const m = /^(-?\d+(?:\.\d+)?)px$/.exec(value.trim())
+  return m ? Number(m[1]) : Number.NaN
+}
+
+/**
+ * Resolve any Tailwind height/min-height utility classes (`h-full`, `h-px`, `h-2`, `h-[6px]`, `min-h-*`) to px
+ * so class-based heights cannot silently exceed the bar's height.
+ */
+function parseClassHeightsPx(className: string, containerHeightPx: number): number[] {
+  const heights: number[] = []
+  for (const token of className.trim().split(/\s+/).filter(Boolean)) {
+    const base = token.includes(':') ? token.slice(token.lastIndexOf(':') + 1) : token
+    if (base === 'h-full' || base === 'min-h-full') {
+      heights.push(containerHeightPx)
+      continue
+    }
+    if (base === 'h-px' || base === 'min-h-px') {
+      heights.push(1)
+      continue
+    }
+    const arb = /^(?:min-)?h-\[(-?\d+(?:\.\d+)?)px\]$/.exec(base)
+    if (arb) {
+      heights.push(Number(arb[1]))
+      continue
+    }
+    const scale = /^(?:min-)?h-(\d+(?:\.\d+)?)$/.exec(base)
+    if (scale) {
+      heights.push(Number(scale[1]) * 4)
+    }
+  }
+  return heights
+}
+
+/** Resolve the tick's top offset in px from inline `style.top` or Tailwind `top-*` / `inset-y-*` classes. */
+function parseTopOffsetPx(el: HTMLElement): number {
+  if (el.style.top) {
+    const px = parsePx(el.style.top)
+    if (!Number.isNaN(px)) return px
+  }
+  for (const token of el.className.trim().split(/\s+/).filter(Boolean)) {
+    const base = token.includes(':') ? token.slice(token.lastIndexOf(':') + 1) : token
+    if (base === 'top-0' || base === 'inset-y-0') return 0
+    if (base === 'top-px' || base === 'inset-y-px') return 1
+    if (base === '-top-px' || base === '-inset-y-px') return -1
+    const arb = /^(-?)(?:top|inset-y)-\[(-?\d+(?:\.\d+)?)px\]$/.exec(base)
+    if (arb) return (arb[1] === '-' ? -1 : 1) * Number(arb[2])
+    const scale = /^(-?)(?:top|inset-y)-(\d+(?:\.\d+)?)$/.exec(base)
+    if (scale) return (scale[1] === '-' ? -1 : 1) * Number(scale[2]) * 4
+  }
+  return Number.NaN
+}
+
+const EXPECTED_PACE_TONE_CLASSES: Record<PaceTone, { fill: string; text: string }> = {
+  muted: { fill: 'bg-fg-tertiary', text: 'text-fg-tertiary' },
+  amber: { fill: 'bg-[var(--share-amber)]', text: 'text-[var(--share-amber)]' },
+  red: { fill: 'bg-danger', text: 'text-danger' },
+}
+
+type PaceTickCase = {
+  name: string
+  used: number
+  elapsed: number
+  tone: PaceTone
+  pctText: string
+  expectedFillPct: number
+  windowId: string
+  limitTone: LimitTone
+  phone320?: boolean
+}
+
+const PACE_TICK_CASES: readonly PaceTickCase[] = [
+  {
+    name: 'under pace (30% used, 50% elapsed, muted)',
+    used: 0.3,
+    elapsed: 0.5,
+    tone: 'muted',
+    pctText: '30%',
+    expectedFillPct: 30,
+    windowId: 'seven_day',
+    limitTone: 'ok',
+  },
+  {
+    name: 'on pace (50% used, 50% elapsed, muted)',
+    used: 0.5,
+    elapsed: 0.5,
+    tone: 'muted',
+    pctText: '50%',
+    expectedFillPct: 50,
+    windowId: 'seven_day',
+    limitTone: 'ok',
+  },
+  {
+    name: 'ahead of pace (60% used, 50% elapsed, amber)',
+    used: 0.6,
+    elapsed: 0.5,
+    tone: 'amber',
+    pctText: '60%',
+    expectedFillPct: 60,
+    windowId: 'seven_day',
+    limitTone: 'ok',
+  },
+  {
+    name: 'well ahead of pace (78% used, 50% elapsed, red)',
+    used: 0.78,
+    elapsed: 0.5,
+    tone: 'red',
+    pctText: '78%',
+    expectedFillPct: 78,
+    windowId: 'seven_day',
+    limitTone: 'ok',
+  },
+  {
+    name: '5-hour window (70% used, 0.633 elapsed, amber)',
+    used: 0.7,
+    elapsed: 0.633,
+    tone: 'amber',
+    pctText: '70%',
+    expectedFillPct: 70,
+    windowId: 'five_hour',
+    limitTone: 'ok',
+  },
+  {
+    name: '0% used at 0 elapsed (muted)',
+    used: 0,
+    elapsed: 0,
+    tone: 'muted',
+    pctText: '0%',
+    expectedFillPct: 0,
+    windowId: 'seven_day',
+    limitTone: 'ok',
+  },
+  {
+    name: '100% used at elapsed 1 (red)',
+    used: 1,
+    elapsed: 1,
+    tone: 'red',
+    pctText: '100%',
+    expectedFillPct: 100,
+    windowId: 'seven_day',
+    limitTone: 'limited',
+  },
+  {
+    name: 'used overshoot above 1 (1.2 clamps to 100%, red)',
+    used: 1.2,
+    elapsed: 0.5,
+    tone: 'red',
+    pctText: '120%',
+    expectedFillPct: 100,
+    windowId: 'seven_day',
+    limitTone: 'limited',
+  },
+  {
+    name: 'elapsed 0 edge with usage (25% used, 0 elapsed, red)',
+    used: 0.25,
+    elapsed: 0,
+    tone: 'red',
+    pctText: '25%',
+    expectedFillPct: 25,
+    windowId: 'five_hour',
+    limitTone: 'ok',
+  },
+  {
+    name: 'elapsed 1 edge with partial usage (40% used, 1 elapsed, muted)',
+    used: 0.4,
+    elapsed: 1,
+    tone: 'muted',
+    pctText: '40%',
+    expectedFillPct: 40,
+    windowId: 'five_hour',
+    limitTone: 'ok',
+  },
+  {
+    name: 'narrow phone layout (320px container, mobile viewport, 100% used, 0.4 elapsed, red)',
+    used: 1,
+    elapsed: 0.4,
+    tone: 'red',
+    pctText: '100%',
+    expectedFillPct: 100,
+    windowId: 'five_hour',
+    limitTone: 'limited',
+    phone320: true,
+  },
+]
+
+test.each(PACE_TICK_CASES)('ComposerMeta pace bar: $name', (c) => {
+  const mobile = c.phone320 ? phone({ w: 320, h: 568 }) : null
+  try {
+    host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+    const metaNode = h(ComposerMeta, {
+      session: 's1',
+      meta: {
+        limit: {
+          text: `${c.windowId === 'five_hour' ? '5h' : '7d'} ${c.pctText} · Mon 09:00`,
+          tone: c.limitTone,
+          title: `Limit · ${c.pctText} used · resets Mon 09:00`,
+          ariaLabel: `Claude · subscription · Limit · ${c.pctText} used · resets Mon 09:00`,
+          windowId: c.windowId,
+          rowId: 'anthropic:oauth',
+          pace: {
+            used: c.used,
+            elapsed: c.elapsed,
+            tone: c.tone,
+            pctText: c.pctText,
           },
         },
-      }),
-    ),
+      },
+    })
+    // Mirror Composer.tsx's composer box wrapper (`data-composer=""`) on a 320px phone width when `phone320` is set.
+    const tree = c.phone320
+      ? h(
+          'div',
+          {
+            'data-composer': '',
+            className: 'relative w-[320px] rounded-2xl border border-border-subtle bg-elevated px-3 pt-1 pb-2 shadow-sm',
+            style: { width: '320px' },
+          },
+          metaNode,
+        )
+      : metaNode
+    act(() => root!.render(tree))
+
+    const button = host.querySelector<HTMLButtonElement>('[data-meta="limit"]')!
+    const bar = host.querySelector<HTMLElement>('[data-pace-bar]')!
+    const fill = host.querySelector<HTMLElement>('[data-pace-fill]')!
+    const tick = host.querySelector<HTMLElement>('[data-pace-tick]')!
+    const pct = host.querySelector<HTMLElement>('[data-pace-pct]')!
+
+    expect(button).not.toBeNull()
+    expect(bar).not.toBeNull()
+    expect(fill).not.toBeNull()
+    expect(tick).not.toBeNull()
+    expect(pct.textContent).toBe(c.pctText)
+
+    // 1. Tick height <= bar height (inline dimensions + any class-based heights).
+    const barHeight = parsePx(bar.style.height)
+    const tickHeight = parsePx(tick.style.height)
+    expect(barHeight).toBeGreaterThan(0)
+    expect(tickHeight).toBeGreaterThan(0)
+    // Owner constraint: tick must never be taller than the bar it crosses.
+    expect(tickHeight).toBeLessThanOrEqual(barHeight)
+    for (const hPx of parseClassHeightsPx(tick.className, barHeight)) {
+      expect(hPx).toBeLessThanOrEqual(barHeight)
+    }
+    expect(tick.className).not.toMatch(/(^|\s)(?:min-)?h-(?:screen|dvh|svh|lvh|auto)\b/)
+
+    // 2. Tick top offset >= 0 and top + height <= bar height (no vertical overhang above or below).
+    expect(tick.className).not.toMatch(/(^|\s)-(top|bottom|inset-y)-/)
+    const tickTop = parseTopOffsetPx(tick)
+    expect(Number.isFinite(tickTop)).toBe(true)
+    expect(tickTop).toBeGreaterThanOrEqual(0)
+    expect(tickTop + tickHeight).toBeLessThanOrEqual(barHeight)
+
+    // 3. Tick sits inside the bar horizontally (left in 0..100% and never spills past right edge at elapsed = 1).
+    const barWidth = parsePx(bar.style.width)
+    const tickWidth = parsePx(tick.style.width)
+    expect(barWidth).toBeGreaterThan(0)
+    expect(tickWidth).toBeGreaterThan(0)
+    const leftRaw = tick.style.left.trim()
+    const tickLeftPx = leftRaw.endsWith('%') ? (Number.parseFloat(leftRaw) / 100) * barWidth : parsePx(leftRaw)
+    expect(Number.isFinite(tickLeftPx)).toBe(true)
+    const tickLeftPct = (tickLeftPx / barWidth) * 100
+    expect(tickLeftPct).toBeGreaterThanOrEqual(0)
+    expect(tickLeftPct).toBeLessThanOrEqual(100)
+    expect(tickLeftPx).toBeGreaterThanOrEqual(0)
+    expect(tickLeftPx + tickWidth).toBeLessThanOrEqual(barWidth + 1e-6)
+    if (c.elapsed <= 0) expect(tickLeftPx).toBe(0)
+    if (c.elapsed >= 1) expect(tickLeftPx).toBeCloseTo(barWidth - tickWidth, 2)
+
+    // 4. Bar keeps overflow-hidden.
+    const barClasses = bar.className.split(/\s+/)
+    expect(barClasses).toContain('overflow-hidden')
+    if (c.phone320) {
+      const box = host.querySelector<HTMLElement>('[data-composer]')!
+      expect(parsePx(box.style.width)).toBe(320)
+      expect(barClasses).toContain('shrink-0')
+      expect(barWidth).toBeLessThanOrEqual(320)
+    }
+
+    // 5. Fill width equals the used percentage, clamped to 0–100%.
+    expect(fill.style.width).toBe(`${c.expectedFillPct}%`)
+    const fillPctNum = Number.parseFloat(fill.style.width)
+    expect(fillPctNum).toBeGreaterThanOrEqual(0)
+    expect(fillPctNum).toBeLessThanOrEqual(100)
+
+    // 6. Tone attribute and classes match the case.
+    const expectedTone = EXPECTED_PACE_TONE_CLASSES[c.tone]
+    expect(button.dataset.paceTone).toBe(c.tone)
+    expect(fill.className.split(/\s+/)).toContain(expectedTone.fill)
+    expect(button.className.split(/\s+/)).toContain(expectedTone.text)
+  } finally {
+    mobile?.restore()
+  }
+})
+
+test('ComposerMeta pace bar: no bar or tick renders when pace is null or window period is unknown', () => {
+  const now = new Date(2026, 11, 17, 12, 30, 0).getTime()
+  const unknownPace = resolveWindowPace(
+    { id: 'primary', label: 'Window', used_fraction: 0.42, resets_at_ms: now + 3_600_000, window_secs: null, history: [] },
+    now,
   )
+  expect(unknownPace).toBeNull()
 
-  const bar = host.querySelector<HTMLElement>('[data-pace-bar]')!
-  const fill = host.querySelector<HTMLElement>('[data-pace-fill]')!
-  const tick = host.querySelector<HTMLElement>('[data-pace-tick]')!
-  const pct = host.querySelector<HTMLElement>('[data-pace-pct]')!
+  for (const pace of [null, unknownPace] as const) {
+    host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+    act(() =>
+      root!.render(
+        h(ComposerMeta, {
+          session: 's1',
+          meta: {
+            limit: {
+              text: 'Window 42% · 13:30',
+              tone: 'ok',
+              title: 'Window limit · 42% used · resets 13:30',
+              ariaLabel: 'ChatGPT · Codex usage limit Window 42% · 13:30',
+              windowId: 'primary',
+              rowId: 'openai:oauth',
+              pace,
+            },
+          },
+        }),
+      ),
+    )
 
-  expect(bar).not.toBeNull()
-  expect(fill).not.toBeNull()
-  expect(tick).not.toBeNull()
-  expect(pct.textContent).toBe('60%')
+    const button = host.querySelector<HTMLButtonElement>('[data-meta="limit"]')!
+    expect(button).not.toBeNull()
+    expect(button.textContent).toBe('Window 42% · 13:30')
+    expect(button.dataset.paceTone).toBeUndefined()
+    expect(host.querySelector('[data-pace-bar]')).toBeNull()
+    expect(host.querySelector('[data-pace-fill]')).toBeNull()
+    expect(host.querySelector('[data-pace-tick]')).toBeNull()
+    expect(host.querySelector('[data-pace-pct]')).toBeNull()
 
-  const barHeight = Number.parseFloat(bar.style.height)
-  const tickHeight = Number.parseFloat(tick.style.height)
-  expect(barHeight).toBeGreaterThan(0)
-  expect(tickHeight).toBeGreaterThan(0)
-  // Owner constraint: tick must never be taller than the bar it crosses.
-  expect(tickHeight).toBeLessThanOrEqual(barHeight)
-  expect(bar.className).toContain('overflow-hidden')
-  expect(tick.style.top === '0px' || tick.className.includes('top-0')).toBe(true)
-  expect(fill.style.width).toBe('60%')
+    act(() => root!.unmount())
+    host.remove()
+    root = null
+    host = null
+  }
 })
