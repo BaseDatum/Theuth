@@ -1338,11 +1338,7 @@ impl IosCompositionApiServer for Server {
         search_run_scoped(&self.rt, query, categories, limit, SearchScope::Owner)
             .await
             .map_err(|e| {
-                ErrorObjectOwned::owned(
-                    jsonrpsee::types::error::INVALID_PARAMS_CODE,
-                    e,
-                    None::<()>,
-                )
+                ErrorObjectOwned::owned(jsonrpsee::types::error::INVALID_PARAMS_CODE, e, None::<()>)
             })
     }
 
@@ -1533,11 +1529,7 @@ impl IosCompositionApiServer for Server {
 
     async fn set_peek_threshold(&self, value: f32) -> RpcResult<()> {
         let value = knowledge::tools::check_peek_threshold(value).map_err(|e| {
-            ErrorObjectOwned::owned(
-                jsonrpsee::types::error::INVALID_PARAMS_CODE,
-                e,
-                None::<()>,
-            )
+            ErrorObjectOwned::owned(jsonrpsee::types::error::INVALID_PARAMS_CODE, e, None::<()>)
         })?;
         let path = self.rt.data_dir.join("config.yaml");
         runtime::write_config_value(&path, "knowledge", "peek_threshold", &value.to_string())
@@ -1775,7 +1767,10 @@ impl EventSink {
 
     fn selected(&self, frame: &WireFrame) -> bool {
         matches!(self, Self::Legacy)
-            || frame.descriptor.as_ref().is_some_and(|d| self.topic(d.topic))
+            || frame
+                .descriptor
+                .as_ref()
+                .is_some_and(|d| self.topic(d.topic))
     }
 
     fn message<T: Serialize>(
@@ -1865,11 +1860,7 @@ fn admitted(policy: &EventPolicy, peer: u64, private: &PrivateMap) -> bool {
     .all(|s| map.get(&s).is_none_or(|&(_, owner)| owner == peer))
 }
 
-fn wanted(
-    policy: &EventPolicy,
-    session: Option<&str>,
-    tree: Option<&mut HashSet<String>>,
-) -> bool {
+fn wanted(policy: &EventPolicy, session: Option<&str>, tree: Option<&mut HashSet<String>>) -> bool {
     if policy.always_wanted {
         return true;
     }
@@ -2896,7 +2887,9 @@ mod lifecycle {
             let expire_app = app.clone();
             let expire_slot = slot.clone();
             let expired = block2::RcBlock::new(move || {
-                tracing::warn!("ios_engine: UIBackgroundTask expired before suspend_engine finished");
+                tracing::warn!(
+                    "ios_engine: UIBackgroundTask expired before suspend_engine finished"
+                );
                 end_background_task(&expire_app, &expire_slot);
             });
             let id = UIApplication::sharedApplication(mtm)
@@ -2976,7 +2969,10 @@ mod lifecycle {
                     );
                 }
                 Err(e) => {
-                    tracing::error!(reason, "ios_engine: failed to restore loopback listener: {e:#}");
+                    tracing::error!(
+                        reason,
+                        "ios_engine: failed to restore loopback listener: {e:#}"
+                    );
                 }
             }
             if should_thaw {
@@ -3041,7 +3037,10 @@ mod tests {
         assert_eq!(IOS_DEFAULT_SEARCH_CATEGORIES.len(), 8);
         assert!(IOS_DEFAULT_SEARCH_CATEGORIES.contains(&SearchCategory::Terminals));
         assert!(!IOS_DEFAULT_SEARCH_CATEGORIES.contains(&SearchCategory::Meetings));
-        assert_eq!(select_categories(None), IOS_DEFAULT_SEARCH_CATEGORIES.to_vec());
+        assert_eq!(
+            select_categories(None),
+            IOS_DEFAULT_SEARCH_CATEGORIES.to_vec()
+        );
         assert_eq!(
             select_categories(Some(vec![SearchCategory::Terminals])),
             vec![SearchCategory::Terminals]

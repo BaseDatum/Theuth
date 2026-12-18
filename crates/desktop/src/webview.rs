@@ -526,7 +526,15 @@ pub async fn web_view_bounds<R: Runtime>(
     height: f64,
     viewport: Option<f64>,
 ) -> Result<(), String> {
-    place(&webview(&app, &label)?, &page, viewport, x, y, width, height)
+    place(
+        &webview(&app, &label)?,
+        &page,
+        viewport,
+        x,
+        y,
+        width,
+        height,
+    )
 }
 
 /// Show or hide it without destroying it (205 §4.3).
@@ -966,7 +974,10 @@ mod tests {
         // A pop-out under a `Visible` title bar: the 500 pt frame spans the 32 pt bar, the viewport is 468.
         assert_eq!(viewport_origin(0.0, 0.0, 500.0, Some(468.0)), (0.0, 32.0));
         // A page webview that is itself offset in its window.
-        assert_eq!(viewport_origin(10.0, 20.0, 400.0, Some(372.0)), (10.0, 48.0));
+        assert_eq!(
+            viewport_origin(10.0, 20.0, 400.0, Some(372.0)),
+            (10.0, 48.0)
+        );
         // No (or a nonsensical) measurement: no inset; a viewport taller than the frame is no negative inset.
         assert_eq!(viewport_origin(0.0, 0.0, 500.0, None), (0.0, 0.0));
         assert_eq!(viewport_origin(0.0, 0.0, 500.0, Some(0.0)), (0.0, 0.0));

@@ -27,8 +27,8 @@ use std::path::Path;
 use anyhow::Context as _;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::XChaCha20Poly1305;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
@@ -45,7 +45,11 @@ const KEYCHAIN_DOMAIN: &[u8] = b"theuth-vault-keychain-kek-1\0";
 
 /// An unlock method's kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, rename = "VaultMethodKind"))]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, rename = "VaultMethodKind")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     /// OS keychain (desktops).
@@ -171,7 +175,13 @@ fn aad(kind: Kind, id: &str) -> Vec<u8> {
 pub fn wrap(kek: &[u8; 32], dek: &[u8; 32], kind: Kind, id: &str) -> String {
     let nonce: [u8; NONCE] = rand::random();
     let ct = XChaCha20Poly1305::new(kek.into())
-        .encrypt(&nonce.into(), Payload { msg: dek, aad: &aad(kind, id) })
+        .encrypt(
+            &nonce.into(),
+            Payload {
+                msg: dek,
+                aad: &aad(kind, id),
+            },
+        )
         .expect("XChaCha20-Poly1305 encrypt cannot fail on in-memory data");
     let mut out = Vec::with_capacity(NONCE + ct.len());
     out.extend_from_slice(&nonce);
@@ -189,7 +199,13 @@ pub fn unwrap(kek: &[u8; 32], w: &Wrapped) -> Option<LockedKey> {
     let nonce: [u8; NONCE] = nonce.try_into().ok()?;
     let plain = Zeroizing::new(
         XChaCha20Poly1305::new(kek.into())
-            .decrypt(&nonce.into(), Payload { msg: ct, aad: &aad(w.kind, &w.id) })
+            .decrypt(
+                &nonce.into(),
+                Payload {
+                    msg: ct,
+                    aad: &aad(w.kind, &w.id),
+                },
+            )
             .ok()?,
     );
     let mut k: [u8; 32] = plain.as_slice().try_into().ok()?;
@@ -358,7 +374,9 @@ pub fn boot(data_dir: &Path, ks: KeyStore, kc: &dyn Keychain) -> anyhow::Result<
                         k.zeroize();
                         return Ok(Boot::Unsealed { dek, by: "file" });
                     }
-                    None => tracing::warn!("secrets: vault-keys.json names a key file but secrets.key is gone"),
+                    None => tracing::warn!(
+                        "secrets: vault-keys.json names a key file but secrets.key is gone"
+                    ),
                 },
                 Kind::Keychain if !matches!(ks, KeyStore::File | KeyStore::Sealed) => {
                     match kc.read(data_dir) {
@@ -366,8 +384,15 @@ pub fn boot(data_dir: &Path, ks: KeyStore, kc: &dyn Keychain) -> anyhow::Result<
                             let kek = keychain_kek(&item);
                             item.zeroize();
                             match unwrap(&kek, m) {
-                                Some(dek) => return Ok(Boot::Unsealed { dek, by: "keychain" }),
-                                None => tracing::warn!("secrets: the keychain item does not open the vault key"),
+                                Some(dek) => {
+                                    return Ok(Boot::Unsealed {
+                                        dek,
+                                        by: "keychain",
+                                    });
+                                }
+                                None => tracing::warn!(
+                                    "secrets: the keychain item does not open the vault key"
+                                ),
                             }
                         }
                         Ok(None) => tracing::warn!("secrets: the vault's keychain item is gone"),
@@ -379,12 +404,16 @@ pub fn boot(data_dir: &Path, ks: KeyStore, kc: &dyn Keychain) -> anyhow::Result<
         }
         if f.methods.is_empty() && !data_dir.join(crate::store::DB).exists() {
             // A `sealed` vault restarted before anything was stored or protected: start over.
-            return Ok(Boot::Unsealed { dek: LockedKey::random(), by: "memory" });
+            return Ok(Boot::Unsealed {
+                dek: LockedKey::random(),
+                by: "memory",
+            });
         }
         let reason = if f.methods.is_empty() {
             "no unlock method was ever added to this vault; its secrets cannot be opened".to_owned()
         } else {
-            "the vault is sealed: unlock it from an owner device or with the master password".to_owned()
+            "the vault is sealed: unlock it from an owner device or with the master password"
+                .to_owned()
         };
         return Ok(Boot::Sealed { reason });
     }
@@ -392,20 +421,34 @@ pub fn boot(data_dir: &Path, ks: KeyStore, kc: &dyn Keychain) -> anyhow::Result<
         let dek = LockedKey::new(&k);
         k.zeroize();
         save(data_dir, &file_only())?;
-        tracing::warn!("secrets: vault key stored unprotected on disk (secrets.key) — add a master password (`t vault add-password`)");
+        tracing::warn!(
+            "secrets: vault key stored unprotected on disk (secrets.key) — add a master password (`t vault add-password`)"
+        );
         return Ok(Boot::Unsealed { dek, by: "file" });
     }
     match ks {
         KeyStore::File => fresh_file(data_dir),
         KeyStore::Sealed => {
-            save(data_dir, &KeyFile { version: 1, methods: Vec::new() })?;
-            Ok(Boot::Unsealed { dek: LockedKey::random(), by: "memory" })
+            save(
+                data_dir,
+                &KeyFile {
+                    version: 1,
+                    methods: Vec::new(),
+                },
+            )?;
+            Ok(Boot::Unsealed {
+                dek: LockedKey::random(),
+                by: "memory",
+            })
         }
         KeyStore::Keychain | KeyStore::Auto => match keychain_boot(data_dir, kc) {
             Ok(b) => Ok(b),
             Err(e) if ks == KeyStore::Auto => match crate::key::fallback_reason(&e) {
                 Some(reason) => {
-                    tracing::warn!("{reason}; vault key in {} (mode 0600)", data_dir.join(crate::key::FILE).display());
+                    tracing::warn!(
+                        "{reason}; vault key in {} (mode 0600)",
+                        data_dir.join(crate::key::FILE).display()
+                    );
                     fresh_file(data_dir)
                 }
                 None => Err(e),
@@ -455,8 +498,17 @@ fn keychain_boot(data_dir: &Path, kc: &dyn Keychain) -> anyhow::Result<Boot> {
         wrapped: wrap(&keychain_kek(&item), &dek, Kind::Keychain, "keychain"),
         created_ms: platform::time::now_ms(),
     };
-    save(data_dir, &KeyFile { version: 1, methods: vec![w] })?;
-    Ok(Boot::Unsealed { dek, by: "keychain" })
+    save(
+        data_dir,
+        &KeyFile {
+            version: 1,
+            methods: vec![w],
+        },
+    )?;
+    Ok(Boot::Unsealed {
+        dek,
+        by: "keychain",
+    })
 }
 
 /// A `password` method for `dek` (Argon2id; slow — off the async runtime).
@@ -483,7 +535,11 @@ pub fn open_password(f: &KeyFile, password: &str) -> anyhow::Result<Option<Locke
         .find("password")
         .filter(|w| w.kind == Kind::Password)
         .context("no master password is set for this vault")?;
-    let kek = w.kdf.as_ref().context("password method without kdf")?.derive(password)?;
+    let kek = w
+        .kdf
+        .as_ref()
+        .context("password method without kdf")?
+        .derive(password)?;
     Ok(unwrap(&kek, w))
 }
 
@@ -502,13 +558,21 @@ pub fn methods_offline(data_dir: &Path) -> anyhow::Result<Vec<crate::seal::Metho
 /// then boots sealed and opens with the password.
 pub fn init_password(data_dir: &Path, password: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
-        load(data_dir)?.is_none() && !data_dir.join(crate::store::DB).exists() && !data_dir.join(crate::key::FILE).exists(),
+        load(data_dir)?.is_none()
+            && !data_dir.join(crate::store::DB).exists()
+            && !data_dir.join(crate::key::FILE).exists(),
         "{} already has a vault; use `t vault add-password` on the running engine",
         data_dir.display()
     );
     let dek = LockedKey::random();
     let w = password_method(&dek, password)?;
-    save(data_dir, &KeyFile { version: 1, methods: vec![w] })
+    save(
+        data_dir,
+        &KeyFile {
+            version: 1,
+            methods: vec![w],
+        },
+    )
 }
 
 #[cfg(test)]
@@ -526,13 +590,19 @@ pub(crate) mod tests {
     impl Keychain for MemKeychain {
         fn read(&self, _: &Path) -> anyhow::Result<Option<[u8; 32]>> {
             if self.fail {
-                return Err(keyring::Error::NoStorageAccess(Box::new(std::io::Error::other("no keychain"))).into());
+                return Err(
+                    keyring::Error::NoStorageAccess(Box::new(std::io::Error::other("no keychain")))
+                        .into(),
+                );
             }
             Ok(*self.item.lock().unwrap())
         }
         fn write(&self, _: &Path, key: &[u8; 32]) -> anyhow::Result<()> {
             if self.fail {
-                return Err(keyring::Error::NoStorageAccess(Box::new(std::io::Error::other("no keychain"))).into());
+                return Err(
+                    keyring::Error::NoStorageAccess(Box::new(std::io::Error::other("no keychain")))
+                        .into(),
+                );
             }
             *self.item.lock().unwrap() = Some(*key);
             Ok(())
@@ -560,9 +630,18 @@ pub(crate) mod tests {
             created_ms: 0,
         };
         assert_eq!(*unwrap(&kek, &w(Kind::Device, "peer-a")).unwrap(), dek);
-        assert!(unwrap(&[8u8; 32], &w(Kind::Device, "peer-a")).is_none(), "wrong kek");
-        assert!(unwrap(&kek, &w(Kind::Device, "peer-b")).is_none(), "moved to another id");
-        assert!(unwrap(&kek, &w(Kind::Password, "peer-a")).is_none(), "moved to another kind");
+        assert!(
+            unwrap(&[8u8; 32], &w(Kind::Device, "peer-a")).is_none(),
+            "wrong kek"
+        );
+        assert!(
+            unwrap(&kek, &w(Kind::Device, "peer-b")).is_none(),
+            "moved to another id"
+        );
+        assert!(
+            unwrap(&kek, &w(Kind::Password, "peer-a")).is_none(),
+            "moved to another kind"
+        );
     }
 
     #[test]
@@ -570,8 +649,14 @@ pub(crate) mod tests {
         let dek = [3u8; 32];
         assert!(password_method(&dek, "short").is_err());
         let w = password_method(&dek, "correct horse battery").unwrap();
-        let f = KeyFile { version: 1, methods: vec![w] };
-        assert_eq!(*open_password(&f, "correct horse battery").unwrap().unwrap(), dek);
+        let f = KeyFile {
+            version: 1,
+            methods: vec![w],
+        };
+        assert_eq!(
+            *open_password(&f, "correct horse battery").unwrap().unwrap(),
+            dek
+        );
         assert!(open_password(&f, "wrong horse battery!").unwrap().is_none());
         // Params ride with the blob.
         assert_eq!(f.methods[0].kdf.as_ref().unwrap().alg, "argon2id");
@@ -591,21 +676,26 @@ pub(crate) mod tests {
         };
         let kek = kdf.derive("correct horse battery staple").unwrap();
         let hex: String = kek.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(hex, "d0c1a0d96cab2a8fd9676440e30068ffa064dc88a8b987c28649434ef9173942");
+        assert_eq!(
+            hex,
+            "d0c1a0d96cab2a8fd9676440e30068ffa064dc88a8b987c28649434ef9173942"
+        );
     }
 
     #[test]
     fn migrates_a_file_key_without_changing_it() {
         let dir = tempfile::tempdir().unwrap();
         let k = crate::key::file_create(dir.path()).unwrap();
-        let (dek, by) = unsealed(boot(dir.path(), KeyStore::Auto, &MemKeychain::default()).unwrap());
+        let (dek, by) =
+            unsealed(boot(dir.path(), KeyStore::Auto, &MemKeychain::default()).unwrap());
         assert_eq!((*dek, by), (k, "file"));
         let f = load(dir.path()).unwrap().unwrap();
         assert_eq!(f.methods.len(), 1);
         assert_eq!(f.methods[0].kind, Kind::File);
         assert!(!f.protected());
         // Second boot: same key from the same file.
-        let (again, _) = unsealed(boot(dir.path(), KeyStore::Auto, &MemKeychain::default()).unwrap());
+        let (again, _) =
+            unsealed(boot(dir.path(), KeyStore::Auto, &MemKeychain::default()).unwrap());
         assert_eq!(*again, k);
     }
 
@@ -613,10 +703,17 @@ pub(crate) mod tests {
     fn migrates_a_keychain_key_without_a_keychain_write() {
         let dir = tempfile::tempdir().unwrap();
         let legacy = [5u8; 32];
-        let kc = MemKeychain { item: Mutex::new(Some(legacy)), fail: false };
+        let kc = MemKeychain {
+            item: Mutex::new(Some(legacy)),
+            fail: false,
+        };
         let (dek, by) = unsealed(boot(dir.path(), KeyStore::Auto, &kc).unwrap());
         assert_eq!((*dek, by), (legacy, "keychain"));
-        assert_eq!(*kc.item.lock().unwrap(), Some(legacy), "item untouched (older builds still open it)");
+        assert_eq!(
+            *kc.item.lock().unwrap(),
+            Some(legacy),
+            "item untouched (older builds still open it)"
+        );
         let (again, by) = unsealed(boot(dir.path(), KeyStore::Auto, &kc).unwrap());
         assert_eq!((*again, by), (legacy, "keychain"));
         assert!(!dir.path().join(crate::key::FILE).exists());
@@ -636,7 +733,10 @@ pub(crate) mod tests {
     #[test]
     fn no_keychain_falls_back_to_the_file_as_before() {
         let dir = tempfile::tempdir().unwrap();
-        let kc = MemKeychain { fail: true, ..Default::default() };
+        let kc = MemKeychain {
+            fail: true,
+            ..Default::default()
+        };
         let (_, by) = unsealed(boot(dir.path(), KeyStore::Auto, &kc).unwrap());
         assert_eq!(by, "file");
         assert!(boot(tempfile::tempdir().unwrap().path(), KeyStore::Keychain, &kc).is_err());
@@ -646,14 +746,21 @@ pub(crate) mod tests {
     fn password_only_vault_boots_sealed_and_never_writes_a_key_file() {
         let dir = tempfile::tempdir().unwrap();
         init_password(dir.path(), "a long enough password").unwrap();
-        assert!(init_password(dir.path(), "a long enough password").is_err(), "only once");
+        assert!(
+            init_password(dir.path(), "a long enough password").is_err(),
+            "only once"
+        );
         match boot(dir.path(), KeyStore::Auto, &MemKeychain::default()).unwrap() {
             Boot::Sealed { reason } => assert!(reason.contains("sealed"), "{reason}"),
             Boot::Unsealed { .. } => panic!("must start sealed"),
         }
         assert!(!dir.path().join(crate::key::FILE).exists());
         let f = load(dir.path()).unwrap().unwrap();
-        assert!(open_password(&f, "a long enough password").unwrap().is_some());
+        assert!(
+            open_password(&f, "a long enough password")
+                .unwrap()
+                .is_some()
+        );
         let raw = std::fs::read_to_string(dir.path().join(KEYS_FILE)).unwrap();
         assert!(!raw.contains("a long enough password"));
     }
@@ -661,7 +768,8 @@ pub(crate) mod tests {
     #[test]
     fn sealed_store_keeps_the_dek_in_memory_only() {
         let dir = tempfile::tempdir().unwrap();
-        let (_, by) = unsealed(boot(dir.path(), KeyStore::Sealed, &MemKeychain::default()).unwrap());
+        let (_, by) =
+            unsealed(boot(dir.path(), KeyStore::Sealed, &MemKeychain::default()).unwrap());
         assert_eq!(by, "memory");
         assert!(!dir.path().join(crate::key::FILE).exists());
         assert!(load(dir.path()).unwrap().unwrap().methods.is_empty());

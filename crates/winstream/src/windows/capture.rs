@@ -28,7 +28,7 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninit
 use windows::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
     WTS_SESSIONSTATE_UNLOCK, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW,
-    WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, WTSSessionInfoEx,
+    WTSRegisterSessionNotification, WTSSessionInfoEx, WTSUnRegisterSessionNotification,
 };
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, GetUserObjectInformationW,
@@ -95,11 +95,7 @@ pub struct CaptureSharedState {
 
 impl CaptureSharedState {
     /// Construct initial shared capture control state.
-    pub fn new(
-        background_input: bool,
-        degraded_inplace: bool,
-        initial_mode: ControlMode,
-    ) -> Self {
+    pub fn new(background_input: bool, degraded_inplace: bool, initial_mode: ControlMode) -> Self {
         Self {
             stop: AtomicBool::new(false),
             force_idr: AtomicBool::new(true),
@@ -325,7 +321,8 @@ impl WgcCaptureHandle {
         tx: mpsc::Sender<Frame>,
     ) -> Result<(Self, CaptureInitInfo), HostError> {
         let raw_hwnd = hwnd.0 as usize;
-        let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<CaptureInitInfo, HostError>>(1);
+        let (init_tx, init_rx) =
+            std::sync::mpsc::sync_channel::<Result<CaptureInitInfo, HostError>>(1);
         let shared_worker = Arc::clone(&shared);
 
         let worker = thread::Builder::new()
@@ -371,7 +368,8 @@ impl WgcCaptureHandle {
         tx: mpsc::Sender<Frame>,
     ) -> Result<(Self, CaptureInitInfo), HostError> {
         let raw_mon = hmonitor.0 as usize;
-        let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<CaptureInitInfo, HostError>>(1);
+        let (init_tx, init_rx) =
+            std::sync::mpsc::sync_channel::<Result<CaptureInitInfo, HostError>>(1);
         let shared_worker = Arc::clone(&shared);
 
         let worker = thread::Builder::new()
@@ -529,7 +527,8 @@ fn configure_wgc_session(session: &GraphicsCaptureSession, fps: u32, is_monitor:
 
     // Win11 24H2+: include popups/menus/secondary windows belonging to the captured window.
     if !is_monitor
-        && ApiInformation::IsPropertyPresent(type_name, h!("IncludeSecondaryWindows")).unwrap_or(false)
+        && ApiInformation::IsPropertyPresent(type_name, h!("IncludeSecondaryWindows"))
+            .unwrap_or(false)
         && let Err(err) = session.SetIncludeSecondaryWindows(true)
     {
         debug!(%err, "WGC SetIncludeSecondaryWindows(true) declined");
@@ -714,10 +713,8 @@ pub fn format_session_locked_message(machine_name: Option<&str>) -> String {
         Some(name) => {
             format!("{name} is locked \u{2014} unlock it to view; the view resumes automatically")
         }
-        None => {
-            "This machine is locked \u{2014} unlock it to view; the view resumes automatically"
-                .to_owned()
-        }
+        None => "This machine is locked \u{2014} unlock it to view; the view resumes automatically"
+            .to_owned(),
     }
 }
 
@@ -1765,7 +1762,8 @@ fn run_capture_thread(
         if let Ok(mut slot) = shared.quality_update.lock()
             && let Some(q) = slot.take()
         {
-            cap.encoder.update_quality(q.max_edge, q.fps, q.bitrate_factor);
+            cap.encoder
+                .update_quality(q.max_edge, q.fps, q.bitrate_factor);
             if let Some(new_fps) = q.fps {
                 configure_wgc_session(&cap.session, new_fps, is_monitor);
             }
@@ -1990,7 +1988,9 @@ fn run_capture_thread(
                 had_drop_since_recovery = true;
                 cap.encoder.adjust_bitrate_factor(0.75);
                 shared.force_idr.store(true, Ordering::Release);
-                debug!("Windows capture outbound channel full; stepping bitrate down 25% and forcing IDR");
+                debug!(
+                    "Windows capture outbound channel full; stepping bitrate down 25% and forcing IDR"
+                );
             }
             Err(mpsc::error::TrySendError::Closed(_)) => {
                 break;
@@ -2026,8 +2026,14 @@ mod tests {
         // Dropping/unregistering stream 1 must NOT wipe WTS notifications for stream 2.
         unregister_wts_subscriber(&w1);
         broadcast_wts_session_lock(false);
-        assert!(s1.is_session_locked(), "unregistered stream 1 should stay untouched");
-        assert!(!s2.is_session_locked(), "stream 2 must still receive unlock notifications");
+        assert!(
+            s1.is_session_locked(),
+            "unregistered stream 1 should stay untouched"
+        );
+        assert!(
+            !s2.is_session_locked(),
+            "stream 2 must still receive unlock notifications"
+        );
 
         broadcast_wts_session_lock(true);
         assert!(s2.is_session_locked());
@@ -2069,7 +2075,9 @@ mod tests {
 
         let cfg = VideoConfigPayload {
             codec: "avc1.640028".to_owned(),
-            extradata: vec![1, 0x64, 0x00, 0x28, 0xFF, 0xE1, 0x00, 0x01, 0x67, 0x01, 0x00, 0x01, 0x68],
+            extradata: vec![
+                1, 0x64, 0x00, 0x28, 0xFF, 0xE1, 0x00, 0x01, 0x67, 0x01, 0x00, 0x01, 0x68,
+            ],
         };
         let cfg_frame =
             Frame::video_config(FrameHeader::control(FrameType::VideoConfig, 0), &cfg).unwrap();
@@ -2082,9 +2090,14 @@ mod tests {
         assert_eq!(first.header.frame_type, FrameType::Closed);
 
         let delivered = sender.join().expect("sender thread panicked");
-        assert!(delivered, "send_non_droppable should succeed once space opens");
+        assert!(
+            delivered,
+            "send_non_droppable should succeed once space opens"
+        );
 
-        let second = rx.blocking_recv().expect("VideoConfig frame must not be dropped");
+        let second = rx
+            .blocking_recv()
+            .expect("VideoConfig frame must not be dropped");
         assert_eq!(second.header.frame_type, FrameType::VideoConfig);
     }
 
@@ -2169,7 +2182,10 @@ mod tests {
         );
         assert!(matches!(mon_err, HostError::Unavailable(_)), "{mon_err:?}");
         assert!(
-            !mon_err.to_string().to_ascii_lowercase().contains("permission denied"),
+            !mon_err
+                .to_string()
+                .to_ascii_lowercase()
+                .contains("permission denied"),
             "E_INVALIDARG must not say permission denied: {mon_err}"
         );
 
@@ -2181,34 +2197,45 @@ mod tests {
             false,
             false,
         );
-        assert!(matches!(win_err, HostError::WindowNotFound(_)), "{win_err:?}");
+        assert!(
+            matches!(win_err, HostError::WindowNotFound(_)),
+            "{win_err:?}"
+        );
 
         // Locked session is NEVER PermissionDenied, even if HRESULT is E_ACCESSDENIED or E_INVALIDARG.
         for hr in [invalid_arg, access_denied, generic_fail] {
             let err = classify_wgc_create_error(hr, "detail", "hmon-10001", true, true);
             assert!(matches!(err, HostError::Unavailable(_)), "{err:?}");
             assert!(
-                !err.to_string().to_ascii_lowercase().contains("permission denied"),
+                !err.to_string()
+                    .to_ascii_lowercase()
+                    .contains("permission denied"),
                 "locked session error must not say permission denied: {err}"
             );
             assert!(err.to_string().contains("locked"), "{err}");
         }
 
         // Genuine E_ACCESSDENIED while unlocked maps to PermissionDenied.
-        let perm_err = classify_wgc_create_error(
-            access_denied,
-            "Access is denied.",
-            "hwnd-42",
-            false,
-            false,
+        let perm_err =
+            classify_wgc_create_error(access_denied, "Access is denied.", "hwnd-42", false, false);
+        assert!(
+            matches!(perm_err, HostError::PermissionDenied(_)),
+            "{perm_err:?}"
         );
-        assert!(matches!(perm_err, HostError::PermissionDenied(_)), "{perm_err:?}");
 
         // Stale handles and unknown HRESULTs are not PermissionDenied.
-        let stale_mon = classify_wgc_create_error(invalid_handle, "invalid handle", "hmon-10001", true, false);
-        assert!(matches!(stale_mon, HostError::Unavailable(_)), "{stale_mon:?}");
-        let other_mon = classify_wgc_create_error(generic_fail, "E_FAIL", "hmon-10001", true, false);
-        assert!(matches!(other_mon, HostError::Unavailable(_)), "{other_mon:?}");
+        let stale_mon =
+            classify_wgc_create_error(invalid_handle, "invalid handle", "hmon-10001", true, false);
+        assert!(
+            matches!(stale_mon, HostError::Unavailable(_)),
+            "{stale_mon:?}"
+        );
+        let other_mon =
+            classify_wgc_create_error(generic_fail, "E_FAIL", "hmon-10001", true, false);
+        assert!(
+            matches!(other_mon, HostError::Unavailable(_)),
+            "{other_mon:?}"
+        );
     }
 
     #[test]
@@ -2275,14 +2302,20 @@ mod tests {
         // Second attempt succeeds and resumes streaming.
         lc.on_start_succeeded();
         assert_eq!(lc.phase(), CapturePhase::Streaming);
-        assert_eq!(lc.next_step(false, false, true), CaptureStep::ContinueStreaming);
+        assert_eq!(
+            lc.next_step(false, false, true),
+            CaptureStep::ContinueStreaming
+        );
     }
 
     #[test]
     fn capture_lifecycle_locks_mid_session_tears_down_and_resumes_repeatedly() {
         let mut lc = CaptureLifecycle::new(false, true);
         assert_eq!(lc.phase(), CapturePhase::Streaming);
-        assert_eq!(lc.next_step(false, false, true), CaptureStep::ContinueStreaming);
+        assert_eq!(
+            lc.next_step(false, false, true),
+            CaptureStep::ContinueStreaming
+        );
 
         // Workstation locks mid-session: tears down active WGC session and emits locked frame once.
         assert_eq!(
@@ -2366,6 +2399,9 @@ mod tests {
                 emit_locked_frame: true,
             }
         );
-        assert_eq!(win2.next_step(false, false, false), CaptureStep::CloseWindow);
+        assert_eq!(
+            win2.next_step(false, false, false),
+            CaptureStep::CloseWindow
+        );
     }
 }

@@ -1148,7 +1148,8 @@ mod macos {
         }
 
         let mut queue: VecDeque<(CFRetained<AXUIElement>, usize)> = VecDeque::new();
-        if let Some(children) = attr(window, "AXChildren").and_then(|v| v.downcast::<CFArray>().ok())
+        if let Some(children) =
+            attr(window, "AXChildren").and_then(|v| v.downcast::<CFArray>().ok())
         {
             for i in 0..children.count().min(32) {
                 // SAFETY: `i < count` in a valid `CFArray`.
@@ -1171,7 +1172,8 @@ mod macos {
             visited += 1;
             let r = role(&el);
             if r == "AXWebArea" {
-                if let Some(u) = string_attr(&el, "AXURL").or_else(|| string_attr(&el, "AXDocument"))
+                if let Some(u) =
+                    string_attr(&el, "AXURL").or_else(|| string_attr(&el, "AXDocument"))
                 {
                     out.push(u);
                 }

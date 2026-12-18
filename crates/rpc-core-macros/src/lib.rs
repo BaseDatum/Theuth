@@ -19,7 +19,10 @@ use heck::{ToLowerCamelCase, ToSnakeCase};
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as Tokens;
 use quote::quote;
-use syn::{Attribute, FnArg, GenericArgument, Ident, ItemTrait, LitStr, Pat, PathArguments, ReceiverKind, ReturnType, Safety, Token, TraitItem, Type, parse::Parser, spanned::Spanned};
+use syn::{
+    Attribute, FnArg, GenericArgument, Ident, ItemTrait, LitStr, Pat, PathArguments, ReceiverKind,
+    ReturnType, Safety, Token, TraitItem, Type, parse::Parser, spanned::Spanned,
+};
 
 /// Generate a named `fn() -> rpc_core::Descriptors` for an owner RPC trait.
 /// Options: required `owner = "..."`, `descriptors = function_name`, and optional
@@ -27,7 +30,8 @@ use syn::{Attribute, FnArg, GenericArgument, Ident, ItemTrait, LitStr, Pat, Path
 #[proc_macro_attribute]
 pub fn rpc_descriptors(args: TokenStream, input: TokenStream) -> TokenStream {
     expand(args.into(), syn::parse_macro_input!(input as ItemTrait))
-        .unwrap_or_else(syn::Error::into_compile_error).into()
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }
 
 struct Config {
@@ -44,21 +48,33 @@ impl Config {
         let mut seen = BTreeSet::new();
         syn::meta::parser(|meta| {
             unique(&mut seen, &meta.path)?;
-            if meta.path.is_ident("owner") { owner = Some(meta.value()?.parse()?); }
-            else if meta.path.is_ident("descriptors") { descriptors = Some(meta.value()?.parse()?); }
-            else if meta.path.is_ident("audience") {
+            if meta.path.is_ident("owner") {
+                owner = Some(meta.value()?.parse()?);
+            } else if meta.path.is_ident("descriptors") {
+                descriptors = Some(meta.value()?.parse()?);
+            } else if meta.path.is_ident("audience") {
                 let value: LitStr = meta.value()?.parse()?;
                 audience = match value.value().as_str() {
                     "owner" => quote!(::rpc_core::Audience::Owner),
                     "mesh" => quote!(::rpc_core::Audience::Mesh),
-                    _ => return Err(syn::Error::new_spanned(value, "audience must be owner or mesh")),
+                    _ => {
+                        return Err(syn::Error::new_spanned(
+                            value,
+                            "audience must be owner or mesh",
+                        ));
+                    }
                 };
-            } else { return Err(meta.error("unsupported rpc_descriptors option")); }
+            } else {
+                return Err(meta.error("unsupported rpc_descriptors option"));
+            }
             Ok(())
-        }).parse2(args.clone())?;
+        })
+        .parse2(args.clone())?;
         Ok(Self {
             owner: owner.ok_or_else(|| syn::Error::new_spanned(&args, "owner is required"))?,
-            descriptors: descriptors.ok_or_else(|| syn::Error::new_spanned(&args, "descriptors function name is required"))?,
+            descriptors: descriptors.ok_or_else(|| {
+                syn::Error::new_spanned(&args, "descriptors function name is required")
+            })?,
             audience,
         })
     }
@@ -75,7 +91,10 @@ fn check_attrs(attrs: &[Attribute], allowed: &[&str]) -> syn::Result<()> {
     for attr in attrs {
         let name = attr.path().segments.last().unwrap().ident.to_string();
         if !allowed.contains(&name.as_str()) {
-            return Err(syn::Error::new_spanned(attr, "unsupported discovery annotation (cfg_attr and transforming attributes must not silently change the contract)"));
+            return Err(syn::Error::new_spanned(
+                attr,
+                "unsupported discovery annotation (cfg_attr and transforming attributes must not silently change the contract)",
+            ));
         }
     }
     Ok(())
@@ -104,62 +123,149 @@ impl RpcOptions {
                     value.parse::<Token![=>]>()?;
                     options.notification = Some(value.parse()?);
                 }
-            } else if meta.path.is_ident("aliases") || (subscription && meta.path.is_ident("unsubscribe_aliases")) {
+            } else if meta.path.is_ident("aliases")
+                || (subscription && meta.path.is_ident("unsubscribe_aliases"))
+            {
                 let content;
                 let value = meta.value()?;
                 syn::bracketed!(content in value);
-                let values = content.parse_terminated(|input| input.parse::<LitStr>(), Token![,])?.into_iter().collect();
-                if meta.path.is_ident("aliases") { options.aliases = values; }
-                else { options.unsubscribe_aliases = values; }
-            } else if subscription && meta.path.is_ident("item") { options.item = Some(meta.value()?.parse()?); }
-            else if subscription && meta.path.is_ident("unsubscribe") { options.unsubscribe = Some(meta.value()?.parse()?); }
-            else if meta.path.is_ident("param_kind") {
+                let values = content
+                    .parse_terminated(|input| input.parse::<LitStr>(), Token![,])?
+                    .into_iter()
+                    .collect();
+                if meta.path.is_ident("aliases") {
+                    options.aliases = values;
+                } else {
+                    options.unsubscribe_aliases = values;
+                }
+            } else if subscription && meta.path.is_ident("item") {
+                options.item = Some(meta.value()?.parse()?);
+            } else if subscription && meta.path.is_ident("unsubscribe") {
+                options.unsubscribe = Some(meta.value()?.parse()?);
+            } else if meta.path.is_ident("param_kind") {
                 let kind: Ident = meta.value()?.parse()?;
-                if kind != "array" && kind != "map" { return Err(meta.error("param_kind must be array or map")); }
+                if kind != "array" && kind != "map" {
+                    return Err(meta.error("param_kind must be array or map"));
+                }
                 // This controls generated clients only; the server accepts both forms.
-            } else if meta.path.is_ident("with_extensions") || (!subscription && meta.path.is_ident("blocking")) {
+            } else if meta.path.is_ident("with_extensions")
+                || (!subscription && meta.path.is_ident("blocking"))
+            {
                 // jsonrpsee injects Extensions/sinks into the generated server trait,
                 // not the owner's user-parameter declaration.
-            } else { return Err(meta.error("unsupported RPC annotation option")); }
+            } else {
+                return Err(meta.error("unsupported RPC annotation option"));
+            }
             Ok(())
         })?;
-        if options.name.is_none() { return Err(syn::Error::new_spanned(attr, "RPC name is required")); }
+        if options.name.is_none() {
+            return Err(syn::Error::new_spanned(attr, "RPC name is required"));
+        }
         Ok(options)
     }
 }
 
 fn expand(args: Tokens, mut item: ItemTrait) -> syn::Result<Tokens> {
     let config = Config::parse(args.clone())?;
-    check_attrs(&item.attrs, &["rpc", "cfg", "doc", "allow", "warn", "deny", "forbid", "deprecated"])?;
-    if !item.generics.params.is_empty() || item.generics.where_clause.is_some() || !item.supertraits.is_empty() || item.unsafety.is_some() || item.modifiers.require_empty().is_err() {
-        return Err(syn::Error::new_spanned(&item, "discovery requires a concrete, safe RPC trait without supertraits"));
+    check_attrs(
+        &item.attrs,
+        &[
+            "rpc",
+            "cfg",
+            "doc",
+            "allow",
+            "warn",
+            "deny",
+            "forbid",
+            "deprecated",
+        ],
+    )?;
+    if !item.generics.params.is_empty()
+        || item.generics.where_clause.is_some()
+        || !item.supertraits.is_empty()
+        || item.unsafety.is_some()
+        || item.modifiers.require_empty().is_err()
+    {
+        return Err(syn::Error::new_spanned(
+            &item,
+            "discovery requires a concrete, safe RPC trait without supertraits",
+        ));
     }
-    let rpc: Vec<_> = item.attrs.iter().filter(|a| a.path().segments.last().unwrap().ident == "rpc").collect();
-    if rpc.len() != 1 { return Err(syn::Error::new_spanned(&item, "put rpc_descriptors before exactly one #[rpc(server, client)]")); }
+    let rpc: Vec<_> = item
+        .attrs
+        .iter()
+        .filter(|a| a.path().segments.last().unwrap().ident == "rpc")
+        .collect();
+    if rpc.len() != 1 {
+        return Err(syn::Error::new_spanned(
+            &item,
+            "put rpc_descriptors before exactly one #[rpc(server, client)]",
+        ));
+    }
     let mut namespace: Option<LitStr> = None;
     let mut separator = "_".to_owned();
     let mut server = false;
     let mut seen = BTreeSet::new();
     rpc[0].parse_nested_meta(|meta| {
         unique(&mut seen, &meta.path)?;
-        if meta.path.is_ident("server") { server = true; }
-        else if meta.path.is_ident("client") {}
-        else if meta.path.is_ident("namespace") { namespace = Some(meta.value()?.parse()?); }
-        else if meta.path.is_ident("namespace_separator") { separator = meta.value()?.parse::<LitStr>()?.value(); }
-        else { return Err(meta.error("unsupported #[rpc] discovery option")); }
+        if meta.path.is_ident("server") {
+            server = true;
+        } else if meta.path.is_ident("client") {
+        } else if meta.path.is_ident("namespace") {
+            namespace = Some(meta.value()?.parse()?);
+        } else if meta.path.is_ident("namespace_separator") {
+            separator = meta.value()?.parse::<LitStr>()?.value();
+        } else {
+            return Err(meta.error("unsupported #[rpc] discovery option"));
+        }
         Ok(())
     })?;
-    if !server { return Err(syn::Error::new_spanned(rpc[0], "discovery requires #[rpc(server)]")); }
-    let cfg: Vec<_> = item.attrs.iter().filter(|a| a.path().is_ident("cfg")).collect();
+    if !server {
+        return Err(syn::Error::new_spanned(
+            rpc[0],
+            "discovery requires #[rpc(server)]",
+        ));
+    }
+    let cfg: Vec<_> = item
+        .attrs
+        .iter()
+        .filter(|a| a.path().is_ident("cfg"))
+        .collect();
     // jsonrpsee 0.26 drops method cfg attrs. Let rustc select a declaration
     // before jsonrpsee sees it, rather than advertising an unregistered method.
     for (index, entry) in item.items.iter().enumerate() {
-        let TraitItem::Fn(method) = entry else { return Err(syn::Error::new_spanned(entry, "only RPC methods are supported")); };
-        check_attrs(&method.attrs, &["method", "subscription", "rpc_audience", "cfg", "doc", "allow", "warn", "deny", "forbid", "deprecated"])?;
-        if let Some((attr_index, attr)) = method.attrs.iter().enumerate().find(|(_, a)| a.path().is_ident("cfg")) {
+        let TraitItem::Fn(method) = entry else {
+            return Err(syn::Error::new_spanned(
+                entry,
+                "only RPC methods are supported",
+            ));
+        };
+        check_attrs(
+            &method.attrs,
+            &[
+                "method",
+                "subscription",
+                "rpc_audience",
+                "cfg",
+                "doc",
+                "allow",
+                "warn",
+                "deny",
+                "forbid",
+                "deprecated",
+            ],
+        )?;
+        if let Some((attr_index, attr)) = method
+            .attrs
+            .iter()
+            .enumerate()
+            .find(|(_, a)| a.path().is_ident("cfg"))
+        {
             let predicate = &attr.meta.require_list()?.tokens;
             let mut enabled = item.clone();
-            let TraitItem::Fn(method) = &mut enabled.items[index] else { unreachable!() };
+            let TraitItem::Fn(method) = &mut enabled.items[index] else {
+                unreachable!()
+            };
             method.attrs.remove(attr_index);
             let mut disabled = item.clone();
             disabled.items.remove(index);
@@ -177,7 +283,10 @@ fn expand(args: Tokens, mut item: ItemTrait) -> syn::Result<Tokens> {
     }
     let qualify = |name: &LitStr| -> LitStr {
         match &namespace {
-            Some(ns) => LitStr::new(&format!("{}{separator}{}", ns.value(), name.value()), name.span()),
+            Some(ns) => LitStr::new(
+                &format!("{}{separator}{}", ns.value(), name.value()),
+                name.span(),
+            ),
             None => name.clone(),
         }
     };
@@ -185,10 +294,19 @@ fn expand(args: Tokens, mut item: ItemTrait) -> syn::Result<Tokens> {
     let mut methods = Vec::new();
     let mut subscriptions = Vec::new();
     for entry in &item.items {
-        let TraitItem::Fn(method) = entry else { unreachable!() };
-        let overrides: Vec<_> = method.attrs.iter().filter(|a| a.path().is_ident("rpc_audience")).collect();
+        let TraitItem::Fn(method) = entry else {
+            unreachable!()
+        };
+        let overrides: Vec<_> = method
+            .attrs
+            .iter()
+            .filter(|a| a.path().is_ident("rpc_audience"))
+            .collect();
         if overrides.len() > 1 {
-            return Err(syn::Error::new_spanned(method, "duplicate rpc_audience annotation"));
+            return Err(syn::Error::new_spanned(
+                method,
+                "duplicate rpc_audience annotation",
+            ));
         }
         let audience = match overrides.first() {
             Some(attr) => {
@@ -196,21 +314,50 @@ fn expand(args: Tokens, mut item: ItemTrait) -> syn::Result<Tokens> {
                 match value.value().as_str() {
                     "owner" => quote!(::rpc_core::Audience::Owner),
                     "mesh" => quote!(::rpc_core::Audience::Mesh),
-                    _ => return Err(syn::Error::new_spanned(value, "audience must be owner or mesh")),
+                    _ => {
+                        return Err(syn::Error::new_spanned(
+                            value,
+                            "audience must be owner or mesh",
+                        ));
+                    }
                 }
             }
             None => config.audience.clone(),
         };
         let sig = &method.sig;
-        if !sig.generics.params.is_empty() || sig.generics.where_clause.is_some() || sig.variadic.is_some() || !matches!(sig.safety, Safety::Default) || sig.constness.is_some() || sig.abi.is_some() || method.default.is_some() {
+        if !sig.generics.params.is_empty()
+            || sig.generics.where_clause.is_some()
+            || sig.variadic.is_some()
+            || !matches!(sig.safety, Safety::Default)
+            || sig.constness.is_some()
+            || sig.abi.is_some()
+            || method.default.is_some()
+        {
             return Err(syn::Error::new_spanned(sig, "unsupported RPC signature"));
         }
-        let receiver = sig.receiver().ok_or_else(|| syn::Error::new_spanned(sig, "RPC methods require &self"))?;
-        if !matches!(receiver.kind, ReceiverKind::Reference(_, _, None)) || receiver.mutability.is_some() || !receiver.attrs.is_empty() {
-            return Err(syn::Error::new_spanned(receiver, "RPC methods require plain &self"));
+        let receiver = sig
+            .receiver()
+            .ok_or_else(|| syn::Error::new_spanned(sig, "RPC methods require &self"))?;
+        if !matches!(receiver.kind, ReceiverKind::Reference(_, _, None))
+            || receiver.mutability.is_some()
+            || !receiver.attrs.is_empty()
+        {
+            return Err(syn::Error::new_spanned(
+                receiver,
+                "RPC methods require plain &self",
+            ));
         }
-        let annotations: Vec<_> = method.attrs.iter().filter(|a| a.path().is_ident("method") || a.path().is_ident("subscription")).collect();
-        if annotations.len() != 1 { return Err(syn::Error::new_spanned(method, "exactly one method or subscription annotation is required")); }
+        let annotations: Vec<_> = method
+            .attrs
+            .iter()
+            .filter(|a| a.path().is_ident("method") || a.path().is_ident("subscription"))
+            .collect();
+        if annotations.len() != 1 {
+            return Err(syn::Error::new_spanned(
+                method,
+                "exactly one method or subscription annotation is required",
+            ));
+        }
         let subscription = annotations[0].path().is_ident("subscription");
         let options = RpcOptions::parse(annotations[0], subscription)?;
         let name = options.name.as_ref().unwrap();
@@ -218,10 +365,20 @@ fn expand(args: Tokens, mut item: ItemTrait) -> syn::Result<Tokens> {
         let aliases = &options.aliases;
         let params = params(sig)?;
         if subscription {
-            let item_type = options.item.ok_or_else(|| syn::Error::new_spanned(method, "subscription item is required"))?;
+            let item_type = options
+                .item
+                .ok_or_else(|| syn::Error::new_spanned(method, "subscription item is required"))?;
             let unsubscribe = match options.unsubscribe {
                 Some(name) => name,
-                None => LitStr::new(&format!("unsubscribe{}", name.value().strip_prefix("subscribe").ok_or_else(|| syn::Error::new_spanned(name, "explicit unsubscribe name is required"))?), name.span()),
+                None => LitStr::new(
+                    &format!(
+                        "unsubscribe{}",
+                        name.value().strip_prefix("subscribe").ok_or_else(|| {
+                            syn::Error::new_spanned(name, "explicit unsubscribe name is required")
+                        })?
+                    ),
+                    name.span(),
+                ),
             };
             let unsubscribe = qualify(&unsubscribe);
             let notification = qualify(options.notification.as_ref().unwrap_or(name));
@@ -232,7 +389,12 @@ fn expand(args: Tokens, mut item: ItemTrait) -> syn::Result<Tokens> {
                 params:vec![#(#params),*], item: ::rpc_core::schema_for::<#item_type>, audience:#audience,
             }));
         } else {
-            let ReturnType::Type(_, result) = &sig.output else { return Err(syn::Error::new_spanned(sig, "unary results must be RpcResult<T>")); };
+            let ReturnType::Type(_, result) = &sig.output else {
+                return Err(syn::Error::new_spanned(
+                    sig,
+                    "unary results must be RpcResult<T>",
+                ));
+            };
             let result = rpc_result(result)?;
             methods.push(quote!(::rpc_core::MethodDescriptor {
                 owner:#owner, name:#qualified, aliases:vec![#(#aliases),*], params:vec![#(#params),*],
@@ -293,7 +455,10 @@ fn rpc_result(ty: &Type) -> syn::Result<&Type> {
     {
         return Ok(ty);
     }
-    Err(syn::Error::new_spanned(ty, "unary results must be RpcResult<T>; custom result aliases are unsupported"))
+    Err(syn::Error::new_spanned(
+        ty,
+        "unary results must be RpcResult<T>; custom result aliases are unsupported",
+    ))
 }
 
 #[cfg(test)]

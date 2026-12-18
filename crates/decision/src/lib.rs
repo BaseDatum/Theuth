@@ -10,8 +10,6 @@
 //! one is [`DECISION_ACTOR`], the others `decision/<name>` ([`actor_name`]); an `Ask` sent to
 //! any of them is routed to the one its family's gate names.
 
-/// Provider-owned RPC extension contracts.
-pub mod rpc_support;
 pub mod candle;
 pub mod classify;
 pub mod embed;
@@ -22,6 +20,8 @@ pub mod gliner;
 pub mod laya;
 pub mod log;
 pub mod question;
+/// Provider-owned RPC extension contracts.
+pub mod rpc_support;
 pub mod subject;
 pub mod tokenize;
 pub mod tool;

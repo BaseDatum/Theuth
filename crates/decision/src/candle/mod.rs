@@ -14,10 +14,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::tokenize::{self, Tokenizer};
 use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
 use parking_lot::Mutex;
-use crate::tokenize::{self, Tokenizer};
 
 use self::config::{AgentConfig, EncoderConfig};
 use self::model::DecisionModel;

@@ -315,14 +315,19 @@ pub const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 /// Read a unary response body, failing once it exceeds [`MAX_RESPONSE_BYTES`].
 /// A declared `Content-Length` over the cap is refused before the first byte.
 pub(crate) async fn read_bounded_body(response: reqwest::Response) -> Result<Vec<u8>, A2AError> {
-    let too_large = || A2AError::internal(format!("response body exceeds {MAX_RESPONSE_BYTES} bytes"));
-    if response.content_length().is_some_and(|n| n > MAX_RESPONSE_BYTES as u64) {
+    let too_large =
+        || A2AError::internal(format!("response body exceeds {MAX_RESPONSE_BYTES} bytes"));
+    if response
+        .content_length()
+        .is_some_and(|n| n > MAX_RESPONSE_BYTES as u64)
+    {
         return Err(too_large());
     }
     let mut body = Vec::new();
     let mut chunks = response.bytes_stream();
     while let Some(chunk) = chunks.next().await {
-        let chunk = chunk.map_err(|e| A2AError::internal(format!("failed to read response body: {e}")))?;
+        let chunk =
+            chunk.map_err(|e| A2AError::internal(format!("failed to read response body: {e}")))?;
         if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
             return Err(too_large());
         }
@@ -436,7 +441,9 @@ where
                                     Ok(s) => s,
                                     Err(e) => {
                                         pending.push_back(ParsedEvent::deliver(Err(
-                                            A2AError::internal(format!("SSE UTF-8 decode error: {e}")),
+                                            A2AError::internal(format!(
+                                                "SSE UTF-8 decode error: {e}"
+                                            )),
                                         )));
                                         continue;
                                     }
@@ -1915,15 +1922,16 @@ mod tests {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let request = read_http_request(&mut socket).await;
                 let request_body = request.split_once("\r\n\r\n").unwrap().1;
-                let request_id =
-                    serde_json::from_str::<Value>(request_body).unwrap()["id"].clone();
+                let request_id = serde_json::from_str::<Value>(request_body).unwrap()["id"].clone();
                 let body = envelope(padding, &request_id);
                 let length = if declare_length {
                     format!("content-length: {}\r\n", body.len())
                 } else {
                     String::new()
                 };
-                let head = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n{length}connection: close\r\n\r\n");
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n{length}connection: close\r\n\r\n"
+                );
                 // The client may hang up before the body is written.
                 let _ = socket.write_all(head.as_bytes()).await;
                 let _ = socket.write_all(body.as_bytes()).await;
@@ -1940,7 +1948,10 @@ mod tests {
             let endpoint = spawn(MAX_RESPONSE_BYTES + 1, declare_length).await;
             let transport =
                 JsonRpcTransport::new(crate::default_reqwest_client(None).unwrap(), endpoint);
-            let error = transport.get_task(&ServiceParams::new(), &req).await.unwrap_err();
+            let error = transport
+                .get_task(&ServiceParams::new(), &req)
+                .await
+                .unwrap_err();
             assert_eq!(error.code, error_code::INTERNAL_ERROR);
             assert!(
                 error.message.starts_with("response body exceeds"),
@@ -1950,8 +1961,12 @@ mod tests {
         }
 
         let endpoint = spawn(MAX_RESPONSE_BYTES, false).await;
-        let transport = JsonRpcTransport::new(crate::default_reqwest_client(None).unwrap(), endpoint);
-        let task = transport.get_task(&ServiceParams::new(), &req).await.unwrap();
+        let transport =
+            JsonRpcTransport::new(crate::default_reqwest_client(None).unwrap(), endpoint);
+        let task = transport
+            .get_task(&ServiceParams::new(), &req)
+            .await
+            .unwrap();
         assert_eq!(task.id, "t");
     }
 
@@ -2680,7 +2695,9 @@ mod tests {
         chunks.push(b"\n\r".to_vec());
         chunks.push(format!("\n{small}\n\n").into_bytes());
 
-        let items: Vec<_> = parse_sse_stream_rest(raw_byte_stream(chunks)).collect().await;
+        let items: Vec<_> = parse_sse_stream_rest(raw_byte_stream(chunks))
+            .collect()
+            .await;
 
         assert_eq!(items.len(), 2, "{items:?}");
         let ids: Vec<usize> = items
@@ -2708,7 +2725,11 @@ mod tests {
 
         assert_eq!(items.len(), 1, "{items:?}");
         let error = items.into_iter().next().unwrap().unwrap_err();
-        assert!(error.message.contains("exceeds 65536 bytes"), "{}", error.message);
+        assert!(
+            error.message.contains("exceeds 65536 bytes"),
+            "{}",
+            error.message
+        );
         assert_eq!(polled.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
@@ -2728,7 +2749,10 @@ mod tests {
         let error = items[1].as_ref().unwrap_err();
         assert!(error.message.contains("exceeds"), "{}", error.message);
         // 1 event chunk + 64 KiB of filler + the chunk that crosses the cap.
-        assert_eq!(polled.load(std::sync::atomic::Ordering::Relaxed), 1 + 64 + 1);
+        assert_eq!(
+            polled.load(std::sync::atomic::Ordering::Relaxed),
+            1 + 64 + 1
+        );
     }
 
     /// The bound is per event, not per HTTP chunk: one 200 KiB chunk holding
@@ -2739,9 +2763,15 @@ mod tests {
         let chunk = event.repeat(2000).into_bytes();
         assert!(chunk.len() > 3 * MAX_SSE_EVENT_BYTES);
 
-        let items: Vec<_> = parse_sse_stream_rest(raw_byte_stream(vec![chunk])).collect().await;
+        let items: Vec<_> = parse_sse_stream_rest(raw_byte_stream(vec![chunk]))
+            .collect()
+            .await;
 
         assert_eq!(items.len(), 2000);
-        assert!(items.iter().all(Result::is_ok), "{:?}", items.iter().find(|i| i.is_err()));
+        assert!(
+            items.iter().all(Result::is_ok),
+            "{:?}",
+            items.iter().find(|i| i.is_err())
+        );
     }
 }

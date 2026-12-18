@@ -156,8 +156,8 @@ pub fn render_lottie_frames(
     size: u32,
     bg: Option<[u8; 4]>,
 ) -> anyhow::Result<FramesBundle> {
-    let comp = Composition::from_str(lottie_json)
-        .map_err(|e| anyhow!("invalid Lottie JSON: {e:?}"))?;
+    let comp =
+        Composition::from_str(lottie_json).map_err(|e| anyhow!("invalid Lottie JSON: {e:?}"))?;
 
     let start_f = comp.frames.start;
     let end_f = comp.frames.end;
@@ -533,9 +533,10 @@ fn evaluate_svg_at_time(svg: &str, meta: &EmbeddedAnimMeta, t_ms: f64) -> anyhow
                         let pos = (progress * segs).clamp(0.0, segs);
                         let i0 = (pos.floor() as usize).min(paths.len() - 2);
                         let local_t = pos - i0 as f64;
-                        if let (Ok(p0), Ok(p1)) =
-                            (BezPath::from_svg(&paths[i0]), BezPath::from_svg(&paths[i0 + 1]))
-                        {
+                        if let (Ok(p0), Ok(p1)) = (
+                            BezPath::from_svg(&paths[i0]),
+                            BezPath::from_svg(&paths[i0 + 1]),
+                        ) {
                             let interp = interpolate_bezpaths(&p0, &p1, local_t);
                             d_override = Some(interp.to_svg());
                         }
@@ -698,9 +699,21 @@ pub fn encode_animated_gif(frames: &[RgbaImage], fps: u16, bg: [u8; 3]) -> anyho
             for px in frame_img.pixels() {
                 let a = px[3] as f32 / 255.0;
                 let inv = 1.0 - a;
-                flat.push((px[0] as f32 * a + bg[0] as f32 * inv).round().clamp(0.0, 255.0) as u8);
-                flat.push((px[1] as f32 * a + bg[1] as f32 * inv).round().clamp(0.0, 255.0) as u8);
-                flat.push((px[2] as f32 * a + bg[2] as f32 * inv).round().clamp(0.0, 255.0) as u8);
+                flat.push(
+                    (px[0] as f32 * a + bg[0] as f32 * inv)
+                        .round()
+                        .clamp(0.0, 255.0) as u8,
+                );
+                flat.push(
+                    (px[1] as f32 * a + bg[1] as f32 * inv)
+                        .round()
+                        .clamp(0.0, 255.0) as u8,
+                );
+                flat.push(
+                    (px[2] as f32 * a + bg[2] as f32 * inv)
+                        .round()
+                        .clamp(0.0, 255.0) as u8,
+                );
                 flat.push(255);
             }
             let mut gif_frame = gif::Frame::from_rgba_speed(w, h, &mut flat, 10);
@@ -881,8 +894,11 @@ impl Tool for SvgFramesTool {
             for (i, img) in bundle.frames.iter().enumerate() {
                 let p = frames_dir.join(format!("frame-{i:03}.png"));
                 let mut png_bytes = Vec::new();
-                img.write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
-                    .context("encode frame png")?;
+                img.write_to(
+                    &mut std::io::Cursor::new(&mut png_bytes),
+                    image::ImageFormat::Png,
+                )
+                .context("encode frame png")?;
                 write_atomic(&p, &png_bytes).await?;
                 frame_paths.push(p.display().to_string());
             }

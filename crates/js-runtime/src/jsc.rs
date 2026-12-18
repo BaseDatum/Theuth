@@ -569,8 +569,7 @@ unsafe extern "C" fn cb_print(
         guarded_op(ctx, exception, |_host| {
             if argument_count >= 1 && !arguments.is_null() {
                 let msg = js_value_to_string(ctx, *arguments)?;
-                let is_err =
-                    argument_count >= 2 && sys::JSValueToBoolean(ctx, *arguments.add(1));
+                let is_err = argument_count >= 2 && sys::JSValueToBoolean(ctx, *arguments.add(1));
                 if is_err {
                     eprint!("{msg}");
                 } else {

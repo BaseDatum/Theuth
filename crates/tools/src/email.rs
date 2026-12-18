@@ -646,7 +646,11 @@ fn render_rfc5322_message(msg: MessageRef<'_>, depth: usize, ctx: &mut EmailCtx)
         }
         let content_id = part
             .content_id()
-            .map(|c| c.trim().trim_matches(|ch| ch == '<' || ch == '>').to_owned())
+            .map(|c| {
+                c.trim()
+                    .trim_matches(|ch| ch == '<' || ch == '>')
+                    .to_owned()
+            })
             .filter(|s| !s.is_empty());
 
         let is_nested_msg = part.is_message() || part.is_content_type("message", "rfc822");
@@ -655,12 +659,19 @@ fn render_rfc5322_message(msg: MessageRef<'_>, depth: usize, ctx: &mut EmailCtx)
         let mut mime = part
             .content_type()
             .map(|ct| match ct.subtype() {
-                Some(sub) => format!("{}/{}", ct.ctype().to_ascii_lowercase(), sub.to_ascii_lowercase()),
+                Some(sub) => format!(
+                    "{}/{}",
+                    ct.ctype().to_ascii_lowercase(),
+                    sub.to_ascii_lowercase()
+                ),
                 None => ct.ctype().to_ascii_lowercase(),
             })
             .unwrap_or_default();
 
-        let raw_name = part.attachment_name().map(str::trim).filter(|s| !s.is_empty());
+        let raw_name = part
+            .attachment_name()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         if mime.is_empty() || mime == "application/octet-stream" {
             if is_nested_msg {
                 mime = "message/rfc822".to_owned();
@@ -895,9 +906,7 @@ fn render_attachments_section(
                 ctx.push_str(&format!("\n#### {}\n\n", clean_inline(&att.name)));
                 if depth < MAX_DEPTH {
                     if let Some(cfb) = msg_cfb.as_deref_mut() {
-                        if let Err(e) =
-                            render_msg_storage(cfb, storage_path, depth + 1, ctx)
-                        {
+                        if let Err(e) = render_msg_storage(cfb, storage_path, depth + 1, ctx) {
                             ctx.push_str(&format!("*(could not convert: {e})*\n"));
                         }
                     } else {
@@ -1049,7 +1058,9 @@ fn read_mapi_binary(
     ctx: &mut EmailCtx,
 ) -> Option<Vec<u8>> {
     let bin_name = format!("__SUBSTG1.0_{prop_hex}0102");
-    let child = children.iter().find(|c| c.is_stream && c.upper == bin_name)?;
+    let child = children
+        .iter()
+        .find(|c| c.is_stream && c.upper == bin_name)?;
     read_cfb_stream(cfb, &child.path, ctx)
 }
 
@@ -1079,9 +1090,9 @@ fn render_msg_storage(
     }
 
     let children = list_cfb_children(cfb, storage)?;
-    let has_mapi = children.iter().any(|c| {
-        c.upper == "__PROPERTIES_VERSION1.0" || c.upper.starts_with("__SUBSTG1.0_")
-    });
+    let has_mapi = children
+        .iter()
+        .any(|c| c.upper == "__PROPERTIES_VERSION1.0" || c.upper.starts_with("__SUBSTG1.0_"));
     if !has_mapi {
         return Err(DocError::Failed(
             "not a valid Outlook .msg file (no MAPI property streams found)".into(),
@@ -1249,8 +1260,8 @@ fn render_msg_storage(
             .or_else(|| content_id.clone())
             .unwrap_or_else(|| default_attachment_name(i + 1, &mime, false));
 
-        let is_image =
-            !data.is_empty() && (mime.starts_with("image/") || crate::images::sniff(&data).is_some());
+        let is_image = !data.is_empty()
+            && (mime.starts_with("image/") || crate::images::sniff(&data).is_some());
 
         let size = Some(data.len());
         let (image_index, payload) = if is_image {
@@ -1345,7 +1356,9 @@ fn extract_recip_type(
         let ptype = u16::from_le_bytes([chunk[0], chunk[1]]);
         let pid = u16::from_le_bytes([chunk[2], chunk[3]]);
         if ptype == 0x0003 && pid == 0x0C15 {
-            return Some(u32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]));
+            return Some(u32::from_le_bytes([
+                chunk[8], chunk[9], chunk[10], chunk[11],
+            ]));
         }
     }
     None
@@ -1531,7 +1544,11 @@ mod tests {
         };
         assert_eq!(EmailCtx::default().cfb_byte_budget, crate::doc::MAX_BYTES);
         convert_msg_sync(&msg_bytes, 0, &mut ctx).unwrap();
-        assert!(ctx.cfb_bytes_read <= 4096, "read {} bytes", ctx.cfb_bytes_read);
+        assert!(
+            ctx.cfb_bytes_read <= 4096,
+            "read {} bytes",
+            ctx.cfb_bytes_read
+        );
         assert!(ctx.cfb_budget_exceeded, "expected budget exceeded flag");
         assert!(ctx.out.contains("attachments not shown"), "{}", ctx.out);
     }
@@ -1581,8 +1598,7 @@ mod tests {
             full.images.push(dummy_img(i));
         }
         full.merge_child_converted(Converted {
-            markdown: "See ![Chart A](theuth-image:0) and ![Chart B](theuth-image:1)!\n"
-                .to_owned(),
+            markdown: "See ![Chart A](theuth-image:0) and ![Chart B](theuth-image:1)!\n".to_owned(),
             images: vec![dummy_img(2000), dummy_img(2001)],
         });
         assert_eq!(full.images.len(), MAX_IMAGES);
@@ -1608,8 +1624,7 @@ mod tests {
         assert_eq!(sniff_email_text(&bad), None);
 
         // Truncated invalid UTF-8 at EOF (< 8192 bytes) must still be rejected.
-        let mut short_trunc =
-            b"From: alice@example.com\r\nSubject: Short\r\n\r\n".to_vec();
+        let mut short_trunc = b"From: alice@example.com\r\nSubject: Short\r\n\r\n".to_vec();
         short_trunc.extend_from_slice(&[0xF0, 0x9F]); // incomplete 4-byte char at EOF
         assert_eq!(sniff_email_text(&short_trunc), None);
     }
