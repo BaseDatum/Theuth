@@ -17,36 +17,59 @@
 # `cargo update --precise` pins that to 0.36.0, the version the vendored copy forks, with its `bundled`
 # SQLite (sqlx's feature). The edge does not use SQLCipher. The build then runs `--locked`.
 
-FROM --platform=$BUILDPLATFORM rust:1-trixie AS build
-ARG TARGETARCH
-# Cargo features of share-edge, e.g. `--build-arg FEATURES=k8s` (the edge manages its Ingresses; rwx-dev overlay).
-ARG FEATURES=""
+FROM --platform=$BUILDPLATFORM rust:1-trixie AS chef
 # Zig + cargo-zigbuild from PyPI, pinned.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3-pip \
  && rm -rf /var/lib/apt/lists/* \
  && pip3 install --break-system-packages --no-cache-dir ziglang==0.17.1 cargo-zigbuild==0.25.0
+# Dependency layer (design doc 253 §6 row 1.7): cargo-chef splits the build into planner → cook →
+# build, as deploy/relay/Dockerfile. `cook` compiles only the crates.io dependencies from a recipe of
+# the manifests and Cargo.lock, so its layer is reused (locally, and in CI through the buildx cache that
+# release.yml exports with mode=max) until a manifest or the lock changes. The registry lives in the
+# layers rather than a cache mount: cache mounts are never exported to the buildx cache. cargo-chef from
+# crates.io, pinned and --locked; it is rebuilt only when the base image changes.
+RUN cargo install --locked cargo-chef --version 0.1.78 \
+ && rm -rf /usr/local/cargo/registry
 WORKDIR /src
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+# Install the repo's toolchain once here, so planner and build do not each fetch it.
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install \
+ && rustc -vV
+
+# The narrowed workspace (crates/relay/tests/dockerfile_copies.rs checks these COPY lines and the
+# members list). Trim the workspace, drop the patches, re-resolve and pin libsqlite3-sys (see the header).
+FROM chef AS source
+COPY Cargo.toml Cargo.lock ./
+COPY crates/share-edge ./crates/share-edge
+COPY crates/share-proto ./crates/share-proto
+COPY crates/platform ./crates/platform
+COPY crates/pqsig ./crates/pqsig
+RUN sed -i 's|members = \["crates/\*"\]|members = ["crates/share-edge", "crates/share-proto", "crates/platform", "crates/pqsig"]|' Cargo.toml \
+ && sed -i '/^\[patch\.crates-io\]/,$d' Cargo.toml \
+ && cargo metadata --format-version 1 >/dev/null \
+ && cargo update -p libsqlite3-sys --precise 0.36.0
+
+FROM chef AS planner
+COPY --from=source /src ./
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS build
+ARG TARGETARCH
 RUN case "$TARGETARCH" in \
       amd64) echo x86_64-unknown-linux-musl ;; \
       arm64) echo aarch64-unknown-linux-musl ;; \
       *) echo "unsupported TARGETARCH $TARGETARCH" >&2; exit 1 ;; \
     esac > /target \
  && rustup target add "$(cat /target)"
-COPY crates/share-edge ./crates/share-edge
-COPY crates/share-proto ./crates/share-proto
-COPY crates/platform ./crates/platform
-COPY crates/pqsig ./crates/pqsig
-# Trim the workspace, drop the patches, re-resolve and pin libsqlite3-sys (see the header).
-RUN --mount=type=cache,id=theuth-share-edge-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    sed -i 's|members = \["crates/\*"\]|members = ["crates/share-edge", "crates/share-proto", "crates/platform", "crates/pqsig"]|' Cargo.toml \
- && sed -i '/^\[patch\.crates-io\]/,$d' Cargo.toml \
- && cargo metadata --format-version 1 >/dev/null \
- && cargo update -p libsqlite3-sys --precise 0.36.0
-RUN --mount=type=cache,id=theuth-share-edge-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=theuth-share-edge-cargo-target-${TARGETARCH},target=/src/target \
-    target="$(cat /target)" \
+# Cargo features of share-edge, e.g. `--build-arg FEATURES=k8s` (the edge manages its Ingresses; rwx-dev overlay).
+ARG FEATURES=""
+COPY --from=planner /src/recipe.json recipe.json
+# The cacheable layer: dependencies only, with the same target, features and --locked lock as below.
+RUN target="$(cat /target)" \
+ && cargo chef cook --zigbuild --locked --release -p share-edge ${FEATURES:+--features "$FEATURES"} --target "$target" --recipe-path recipe.json
+COPY --from=source /src ./
+RUN target="$(cat /target)" \
  && cargo zigbuild --locked --release -p share-edge ${FEATURES:+--features "$FEATURES"} --target "$target" \
  && cp "target/$target/release/theuth-share-edge" /theuth-share-edge
 
