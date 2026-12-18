@@ -155264,6 +155264,20 @@
             "minimum": 0,
             "type": "integer"
           },
+          "settling_ms": {
+            "default": 0,
+            "description": "254 P5: how long the oldest of [`Self::settling_tables`] has been reconciling (ms; 0 = none).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "settling_tables": {
+            "default": 0,
+            "description": "254 P5: tables whose deferred attach is still reconciling in the background.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "skewed": {
             "default": 0,
             "description": "Batches parked for excessive future HLC clock skew since start.",
@@ -155280,7 +155294,9 @@
           "outbox_rows",
           "skewed",
           "reconciled_sent",
-          "reconciled_received"
+          "reconciled_received",
+          "settling_tables",
+          "settling_ms"
         ],
         "type": "object"
       },
@@ -156516,6 +156532,20 @@
           },
           "relayed": {
             "description": "Sent on a stream on behalf of another origin.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "settling_ms": {
+            "default": 0,
+            "description": "254 P5: how long the oldest of [`Self::settling_tables`] has been reconciling (ms; 0 = none).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "settling_tables": {
+            "default": 0,
+            "description": "254 P5: tables whose deferred attach is still reconciling in the background.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
