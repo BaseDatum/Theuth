@@ -36,7 +36,7 @@ fn dirs() -> Option<(PathBuf, PathBuf)> {
 }
 
 fn config() -> DecisionConfig {
-    serde_yaml::from_str(include_str!("fixtures/gliner.yaml")).unwrap()
+    serde_yaml::from_str(include_str!("../fixtures/gliner.yaml")).unwrap()
 }
 
 fn engine(cfg: DecisionConfig, models: &Path, dir: PathBuf, log: Log) -> Engine {
