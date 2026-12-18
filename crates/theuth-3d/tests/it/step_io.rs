@@ -16,7 +16,7 @@ use theuth_3d::tools::{
 };
 use tools::{SessionResources, Tool, ToolCx};
 
-const SAMPLE_STEP_FIXTURE: &[u8] = include_bytes!("fixtures/sample_box.step");
+const SAMPLE_STEP_FIXTURE: &[u8] = include_bytes!("../fixtures/sample_box.step");
 
 struct TestHarness {
     engine: Arc<ThreeD>,
