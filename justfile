@@ -456,6 +456,10 @@ desktop-bundle: package-macos
 desktop-check:
     cd crates/desktop/ui && bun run check && bun run test && bun run build
 
+# 254 §7: isolated startup benchmark (engine paths; `--app <theuth-desktop>` adds the app paths). Never touches ~/.theuth.
+bench-startup t="target/debug/t" runs="10" *args="":
+    python3 scripts/startup-bench.py {{t}} {{runs}} --json {{args}}
+
 # Builds the UI and imports every built chunk alone in a fresh headless Chrome page (release gate, needs Chrome).
 # Run it before handing a UI-heavy merge to a release build: vendor-chunk cycles only crash in release bundles.
 ui-chunk-sweep:

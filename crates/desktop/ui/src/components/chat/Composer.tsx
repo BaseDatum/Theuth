@@ -1,4 +1,5 @@
 import { useQuerySupport } from '@/rpc/capabilities'
+import { markStartup } from '@/lib/startup-marks'
 import { supports, UnsupportedCapability } from '@/rpc/discovery'
 import { privateRequirements, endlessRequirements, logRequirements } from './requirements'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -441,6 +442,10 @@ export function Composer({
   variant?: 'default' | 'broadcast'
 }) {
   const broadcast = variant === 'broadcast'
+  // 254 §7: the composer is mounted and takes keystrokes (Send may still wait for the connection).
+  useEffect(() => {
+    if (!readOnly) markStartup('interactive')
+  }, [readOnly])
   const client = useConnection(s => s.client)
   const canQuery1 = useQuerySupport(["list_models"])
   const canQuery1_2 = useQuerySupport(["vision_model"])

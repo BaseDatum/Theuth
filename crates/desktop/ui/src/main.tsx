@@ -4,7 +4,7 @@ import './openui-devtools-off'
    app renderer is set in it through `font-variation-settings` (`components/apps/openui-theme.tsx`). */
 import '@fontsource-variable/inter'
 import '@/styles.css'
-import { type ReactNode, StrictMode } from 'react'
+import { type ReactNode, StrictMode, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { isGuest } from '@/link/guest'
 import { notify } from '@/lib/notify'
@@ -18,6 +18,7 @@ import { initAnimations } from '@/lib/animations'
 import { initLiquidGlass } from '@/lib/liquid-glass'
 import { initTheme } from '@/lib/theme'
 import { installTrace } from '@/lib/trace'
+import { markStartup } from '@/lib/startup-marks'
 import { trackViewport } from '@/lib/viewport'
 
 initTheme()
@@ -36,9 +37,23 @@ if (container() !== 'web') installWindowOpen(window, (err) => notify.error(Strin
 const root = document.getElementById('root')
 if (!root) throw new Error('#root missing')
 
+/** 254 §7: `theuth:first-frame` once the first commit has painted (a frame after the effect, so the paint happened). */
+function FirstFrame() {
+  useEffect(() => {
+    const id = requestAnimationFrame(() => markStartup('first-frame'))
+    return () => cancelAnimationFrame(id)
+  }, [])
+  return null
+}
+
 const mount = (element: ReactNode) => {
   delete document.documentElement.dataset.popoutBoot
-  createRoot(root).render(<StrictMode>{element}</StrictMode>)
+  createRoot(root).render(
+    <StrictMode>
+      {element}
+      <FirstFrame />
+    </StrictMode>,
+  )
 }
 
 const handleBootError = (err: unknown) => {

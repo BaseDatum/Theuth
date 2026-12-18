@@ -73,6 +73,8 @@ mod share;
 #[cfg(desktop)]
 mod sso;
 #[cfg(desktop)]
+mod startup_trace;
+#[cfg(desktop)]
 mod update;
 #[cfg(any(desktop, target_os = "ios"))]
 mod web_rules;
@@ -95,6 +97,9 @@ async fn wb_capture(rect: serde_json::Value, width: Option<f64>) -> Result<(), S
 /// everything else is one `cfg` side or the other.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 254 §7: the process start the app's startup marks are measured from.
+    #[cfg(desktop)]
+    startup_trace::process_started();
     // The library crates that read the product version link on desktop and iOS (embedded engine).
     #[cfg(not(target_os = "android"))]
     platform::version::set(env!("CARGO_PKG_VERSION"));
@@ -825,6 +830,7 @@ mod desktop {
             commands::cli_path,
             commands::relaunch,
             commands::startup_status,
+            commands::startup_mark,
             commands::quit_ack,
             commands::share_tray,
             commands::share_stop_all,
@@ -1000,6 +1006,7 @@ mod desktop {
         update::start(app);
         update::start_host(app);
         models::start(app);
+        crate::startup_trace::shell_ready();
         Ok(())
     }
 

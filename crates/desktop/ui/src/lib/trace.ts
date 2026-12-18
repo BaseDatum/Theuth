@@ -30,6 +30,7 @@
  *   cli.enter / cli.exit / cli.done openInCli: `session`, then every early exit with its `reason`, and the final outcome
  */
 import { active } from '@/store/engine-scope'
+import { setStartupSink } from '@/lib/startup-marks'
 
 /** localStorage key and `?` query name that turn the trace on. */
 export const TRACE_KEY = 'theuth.trace'
@@ -254,6 +255,18 @@ export function installTrace(): void {
   window.addEventListener('storage', (e) => {
     if (e.key === TRACE_KEY || e.key === null) setTrace(flagged(), false)
   })
+  // 254 §7: the startup marks go to the engine log (source `startup`) once the active engine's API is wired.
+  const wire = () => {
+    const api = active().connection.getState().api
+    if (!api) return false
+    setStartupSink((line) => api.client_log('info', 'startup', line))
+    return true
+  }
+  if (!wire()) {
+    const off = active().connection.subscribe(() => {
+      if (wire()) off()
+    })
+  }
 }
 
 /** The Session menu's `onOpenChange`, with the input event that caused it. */

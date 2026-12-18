@@ -49,6 +49,7 @@ import { hydratePushPrefs, installPushForegroundWatcher, primePush, registerPush
 import { onOwnerChanged, onPeerChange, remoteAmong, settleAfterFollowLoss, withdrawRelayed } from '@/lib/owner'
 import { usePrivateOwner } from '@/lib/private'
 import { forgetLastRoute, hasLastRoute, loadLastRoute, saveLastRoute } from '@/lib/last-route'
+import { markStartup } from '@/lib/startup-marks'
 import { queueing } from '@/lib/outbox'
 import { queryKeys, useInvalidateOn } from '@/lib/rpc'
 import { useSuffixSync } from '@/lib/suffix-sync'
@@ -185,6 +186,8 @@ function loadInfo(st: Stores, api: Api): Promise<void> {
   return api.info().then((info) => {
     if (client !== st.connection.getState().client || generation !== client?.generation || !client || !ready(client.discovery)) return
     st.connection.getState().setInfo(info)
+    // 254 §7: the engine answered; live data replaces whatever the first frame showed.
+    if (!AUX) markStartup('live')
     const kind = POPOUT?.kind
     if (!kind) void autoPair(st.id, api)
     if (useEngines.getState().engines.find((h) => h.id === st.id)?.kind === 'mesh') void api.mesh_status().then((s) => applyMeshStatus(st.id, s)).catch(() => undefined)

@@ -184,6 +184,14 @@ pub fn startup_status(launch: State<'_, Launch>) -> StartupProgress {
     launch.startup_status()
 }
 
+/// 254 §7: one UI startup mark (`lib/startup-marks.ts`) into `<data_dir>/startup-app.json` when the app runs with
+/// `THEUTH_STARTUP_TRACE` (the benchmark's `--app` mode); a no-op otherwise.
+#[cfg(desktop)]
+#[tauri::command]
+pub fn startup_mark(name: String, epoch_ms: u64, detail: Option<String>) {
+    crate::startup_trace::mark(&name, epoch_ms, detail.as_deref());
+}
+
 /// Connect to the in-process embedded iOS engine (starting it lazily if needed) and return its
 /// loopback WebSocket URL, token, and data directory.
 #[cfg(target_os = "ios")]

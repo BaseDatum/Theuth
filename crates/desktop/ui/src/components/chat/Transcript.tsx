@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { bucket, counters, estimateRow, heights, MeasuredContext, persist, remember } from '@/lib/measured'
 import { useNudges } from '@/lib/nudges'
+import { markStartup, snapshotStale } from '@/lib/startup-marks'
 import { useApi } from '@/lib/rpc'
 import { useToolRuns } from '@/lib/tool-runs'
 import { useTranscriptWidth } from '@/lib/transcript-width'
@@ -283,6 +284,11 @@ export function Transcript({
   const showNudges = useNudges((s) => s.show)
   // Display-only: hidden nudges remain in the session and its context.
   const entries = useMemo(() => (showNudges ? all : all.filter((e) => e.kind !== 'engine')), [all, showNudges])
+  // 254 §7: the last session's tail is in the DOM (from the boot snapshot, or live).
+  const hasEntries = entries.length > 0
+  useEffect(() => {
+    if (hasEntries) markStartup('last-session-visible', snapshotStale() ? 'stale' : 'live')
+  }, [hasEntries])
   const approvals = useApprovals((s) => s.pending)
   const asks = useAsks((s) => s.pending)
   const secrets = useSecretRequests((s) => s.pending)
