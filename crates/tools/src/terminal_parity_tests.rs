@@ -5,6 +5,7 @@
 //! parity across all three targets.
 
 use std::borrow::Cow;
+#[cfg(unix)]
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -19,17 +20,21 @@ use runtime::{Runtime, SessionId};
 
 use crate::activity::{ActivitySink, Admission, Admit, Notice, Settle};
 use crate::approval::{Approval, ApprovalRequested, Decision, Resolve};
+#[cfg(unix)]
+use crate::jobs::InstallTerminalMesh;
 use crate::jobs::tests::{Fx, fixture};
 use crate::jobs::{
-    CancelJob, CancelJobArgs, CancelJobTool, CancelOrigin, InstallActivity, InstallTerminalMesh,
-    JobEvent, JobExit, JobId, Jobs, JobsArgs, JobsTool, SetOwnerIdle,
+    CancelJob, CancelJobArgs, CancelJobTool, CancelOrigin, InstallActivity, JobEvent, JobExit,
+    JobId, Jobs, JobsArgs, JobsTool, SetOwnerIdle,
 };
 use crate::pty::{
     AttachWatcher, CloseOwnerTerminal, Key, ListAllTerminals, OpenOwnerTerminal,
     OwnerTerminalInput, OwnerTerminalResize, Screen, ScreenArgs, ScreenTool, SendArgs, SendInput,
-    SendTool, Signal, StartArgs, StartTool, TerminalInfo, TerminalMesh, TerminalOpener,
-    TerminalWake, Wait, WaitArgs, WaitTool,
+    SendTool, StartArgs, StartTool, TerminalInfo, TerminalMesh, TerminalWake, Wait, WaitArgs,
+    WaitTool,
 };
+#[cfg(unix)]
+use crate::pty::{Signal, TerminalOpener};
 use crate::registry::tests::registry_with;
 use crate::registry::{Invoke, SetApprovals};
 use crate::secrets::{Secrets, test_override};

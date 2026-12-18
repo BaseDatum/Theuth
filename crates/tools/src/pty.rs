@@ -1577,10 +1577,10 @@ impl OwnerTerminal {
     pub(crate) fn hangup_and_kill(&self) {
         self.task.abort();
         self.pty.release();
-        let pid = self.pty.pid;
         let tree = self.pty.tree.clone();
         #[cfg(unix)]
         {
+            let pid = self.pty.pid;
             // SAFETY: pid is the leader of our own pty session/process group.
             unsafe {
                 let _ = libc::kill(-(pid as libc::pid_t), libc::SIGHUP);

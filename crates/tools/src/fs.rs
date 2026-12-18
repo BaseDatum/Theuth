@@ -2308,6 +2308,7 @@ mod tests {
         std::fs::write(jobs.join("j1.cell.log"), "SECRET\n").unwrap();
         std::fs::write(jobs.join("j2.log"), "agent SECRET\n").unwrap();
         std::fs::write(data.join("briefs/x.md"), "brief SECRET\n").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(run.join("out.txt"), data.join("briefs/link.txt")).unwrap();
         let mut cx = cx();
         cx.resources = crate::SessionResources::durable_arc(&data);
@@ -2315,12 +2316,14 @@ mod tests {
             r.err()
                 .is_some_and(|e| e.to_string().contains(crate::seat::CELL_RECORD))
         };
-        for p in [
+        let mut blocked = vec![
             run.join("out.txt"),
             data.join("briefs/../cells/runs/r_1/out.txt"),
             jobs.join("j1.cell.log"),
-            data.join("briefs/link.txt"),
-        ] {
+        ];
+        #[cfg(unix)]
+        blocked.push(data.join("briefs/link.txt"));
+        for p in blocked {
             let r = Tool::call(&ReadFile, args(&p, None, None), cx.clone()).await;
             assert!(refused(r), "{}", p.display());
         }

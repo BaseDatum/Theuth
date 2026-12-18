@@ -1570,12 +1570,12 @@ fn write_vtu(sim: &Sim, ctx: &Ctx, step: usize, out: &Path) -> Result<Vec<String
         writeln!(w, r#"<DataArray type="Int64" Name="faces" format="ascii">"#)?;
         let mut offs = Vec::with_capacity(nc);
         let mut pos = 0usize;
-        for c in 0..nc {
+        for (c, shape) in m.shapes.iter().enumerate().take(nc) {
             if c % 65536 == 0 {
                 ctx.check_deadline()?;
             }
             match p.cell_faces.get(&(c as u32)) {
-                Some(fs) if m.shapes[c] == crate::model::Shape::Polyhedron => {
+                Some(fs) if *shape == crate::model::Shape::Polyhedron => {
                     let mut line = vec![fs.len().to_string()];
                     for &f in fs {
                         let nodes = p.face(f as usize);

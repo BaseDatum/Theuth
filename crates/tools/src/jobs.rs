@@ -2001,7 +2001,10 @@ impl Message<Launch<StartShell>> for Jobs {
                         .map_err(|e| format!("{e:#}"))?;
                 (
                     file,
-                    ShellExec::Wrapped { child, policy_file },
+                    ShellExec::Wrapped {
+                        child: Box::new(child),
+                        policy_file,
+                    },
                     out_r,
                     err_r,
                 )
@@ -3380,7 +3383,7 @@ enum ShellExec {
         params: ExecutionParameters,
     },
     Wrapped {
-        child: tokio::process::Child,
+        child: Box<tokio::process::Child>,
         policy_file: Option<PathBuf>,
     },
 }

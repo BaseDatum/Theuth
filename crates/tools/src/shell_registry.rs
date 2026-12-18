@@ -296,9 +296,11 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    use crate::pty::OwnerTerminalCwd;
     use crate::pty::{
-        CloseOwnerTerminal, Key, OpenOwnerTerminal, OwnerTerminalAttach, OwnerTerminalCwd,
-        OwnerTerminalInput, OwnerTerminalPid, OwnerTerminalResize, PtyOut,
+        CloseOwnerTerminal, Key, OpenOwnerTerminal, OwnerTerminalAttach, OwnerTerminalInput,
+        OwnerTerminalPid, OwnerTerminalResize, PtyOut,
     };
 
     #[cfg(unix)]

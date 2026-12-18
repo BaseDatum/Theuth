@@ -250,6 +250,7 @@ pub struct Push {
     identity: Arc<CallerIdentity>,
     limits: Arc<Limits>,
     widget_budget: Arc<WidgetBudget>,
+    #[cfg_attr(not(any(unix, test)), allow(dead_code))]
     callers_path: Option<PathBuf>,
     inflight: Arc<Semaphore>,
 }

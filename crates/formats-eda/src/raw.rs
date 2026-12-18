@@ -446,8 +446,8 @@ fn read_binary(
             ))
         }
     };
-    for v in 0..nv {
-        plot.re[v].reserve(npoints);
+    for col in plot.re.iter_mut().take(nv) {
+        col.reserve(npoints);
     }
     if plot.complex {
         let im = plot.im.as_mut().expect("complex");
@@ -467,7 +467,7 @@ fn read_binary(
         }
     } else if fast {
         // Column-major: the axis column, then each trace.
-        for v in 0..nv {
+        for (v, col) in plot.re.iter_mut().enumerate().take(nv) {
             ctx.check_deadline()?;
             let (start, size) = if v == 0 {
                 (pos, chosen.1)
@@ -478,7 +478,7 @@ fn read_binary(
                 )
             };
             for p in 0..npoints {
-                plot.re[v].push(rd(start + p * size, size));
+                col.push(rd(start + p * size, size));
             }
         }
     } else {
@@ -488,8 +488,8 @@ fn read_binary(
             }
             let base = pos + p * rs;
             plot.re[0].push(rd(base, chosen.1));
-            for v in 1..nv {
-                plot.re[v].push(rd(base + chosen.1 + (v - 1) * chosen.2, chosen.2));
+            for (v, col) in plot.re.iter_mut().enumerate().take(nv).skip(1) {
+                col.push(rd(base + chosen.1 + (v - 1) * chosen.2, chosen.2));
             }
         }
     }
