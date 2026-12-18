@@ -1728,6 +1728,11 @@ struct Shared {
     /// (`Turn::refuse_images`); `None` until read from the store
     /// (table `image_refusals`) at the first round. Shared with the turn.
     image_refusals: Arc<parking_lot::Mutex<Option<HashSet<String>>>>,
+    /// Tool call ids already claimed by this session (`tool_calls`, `inner_calls`,
+    /// `mcp_app_views`, `waits`, and active frame history); `None` until lazily
+    /// loaded at the first live round. Used to rewrite colliding or missing
+    /// provider-issued tool call ids to session-unique theuth-local ids.
+    used_call_ids: Arc<parking_lot::Mutex<Option<HashSet<String>>>>,
     /// read-file-images §3: the vision fallback that failed in this session.
     /// While down, images get the notice instead of a consultation.
     fallback_down: Arc<parking_lot::Mutex<Option<FallbackDown>>>,
@@ -2237,6 +2242,7 @@ impl Session {
                 title_model,
                 vision_model,
                 image_refusals: Arc::default(),
+                used_call_ids: Arc::default(),
                 fallback_down: Arc::default(),
                 images_off: Arc::default(),
                 image_notice: Arc::default(),
@@ -11501,6 +11507,12 @@ impl Turn {
             r = open => r.map_err(Abort::Model)?,
         };
         let session = self.shared.id;
+        let mut call_ids = if live.is_some() {
+            self.load_used_call_ids().await;
+            Some(CallIdRewriter::new(self.snapshot_used_call_ids()))
+        } else {
+            None
+        };
         let mut pending: Vec<String> = Vec::new();
         let mut progress: HashMap<String, Progress> = HashMap::new();
         let idle = Duration::from_secs(self.shared.cfg.stream_idle_secs);
@@ -11574,7 +11586,13 @@ impl Turn {
             match ev {
                 None => return Err(Abort::Model("stream ended without End event".into())),
                 Some(Err(e)) => return Err(Abort::Model(e)),
-                Some(Ok(ChatStreamEvent::End(end))) => return Ok(end),
+                Some(Ok(ChatStreamEvent::End(mut end))) => {
+                    if let Some(rewriter) = call_ids.as_mut() {
+                        let committed = rewriter.rewrite_end(&mut end);
+                        self.commit_used_call_ids(committed);
+                    }
+                    return Ok(end);
+                }
                 Some(Ok(ChatStreamEvent::Chunk(c))) => {
                     // Reasoning → text is a block boundary (§8.1); `thinking`
                     // was just set by the arm above when it is.
@@ -11616,21 +11634,29 @@ impl Turn {
                     *calls = true;
                     let Some(turn) = live else { continue };
                     let tc = c.tool_call;
-                    if !tc.fn_name.is_empty() && !pending.contains(&tc.call_id) {
-                        pending.push(tc.call_id.clone());
+                    let cum_str = match &tc.fn_arguments {
+                        serde_json::Value::String(s) => s.as_str(),
+                        _ => "",
+                    };
+                    let assigned_id = match call_ids.as_mut() {
+                        Some(rewriter) => rewriter.on_chunk(&tc.call_id, &tc.fn_name, cum_str),
+                        None => tc.call_id.clone(),
+                    };
+                    if !tc.fn_name.is_empty() && !pending.contains(&assigned_id) {
+                        pending.push(assigned_id.clone());
                         self.publish(AgentEvent::ToolCallPending {
                             session,
                             turn,
-                            call_id: tc.call_id.clone(),
+                            call_id: assigned_id.clone(),
                             name: tc.fn_name,
                         })
                         .await;
                     }
                     if let serde_json::Value::String(cum) = tc.fn_arguments {
                         let now = Instant::now();
-                        if progress_due(progress.get(&tc.call_id), now, cum.len()) {
+                        if progress_due(progress.get(&assigned_id), now, cum.len()) {
                             progress.insert(
-                                tc.call_id.clone(),
+                                assigned_id.clone(),
                                 Progress {
                                     last: now,
                                     bytes: cum.len(),
@@ -11639,7 +11665,7 @@ impl Turn {
                             self.publish(AgentEvent::ToolCallProgress {
                                 session,
                                 turn,
-                                call_id: tc.call_id,
+                                call_id: assigned_id,
                                 args: Arc::from(cum.as_str()),
                             })
                             .await;
@@ -13568,7 +13594,7 @@ impl Turn {
         // 47 §3.3: the display string above defaults; the classification does
         // not. The landing call is excluded whatever it says (36 §5).
         let mut natural = natural_stop(&end) && !self.landing;
-        let calls: Vec<ToolCall> = end
+        let mut calls: Vec<ToolCall> = end
             .captured_tool_calls()
             .map(|v| v.into_iter().cloned().collect())
             .unwrap_or_default();
@@ -13689,11 +13715,44 @@ impl Turn {
             .iter()
             .map(|c| (c.clone(), self.risk_of(&c.fn_name)))
             .collect();
-        let r = self
+        let mut r = self
             .shared
             .store
             .append_tool_use(self.shared.id, turn, &assistant, thinking, round, &planned)
             .await;
+        // Defense-in-depth: if a concurrent replica/writer raced us and caused
+        // a UNIQUE constraint violation on `tool_calls`, refresh the session's
+        // claimed call_ids from the store, re-mint fresh unique theuth-local
+        // ids for any colliding calls, and retry transparently without surfacing
+        // a red error card or dropping the assistant tool_use row.
+        if let Err(ref e) = r
+            && is_tool_call_unique_violation(e)
+        {
+            tracing::warn!(
+                session = %self.shared.id,
+                %turn,
+                "append_tool_use hit tool_calls unique violation; re-minting colliding call_ids and retrying: {e:#}"
+            );
+            self.refresh_used_call_ids().await;
+            let reminted = self.remint_colliding_calls(&mut assistant, &mut calls);
+            self.commit_used_call_ids(reminted);
+            let retry_planned: Vec<(ToolCall, Risk)> = calls
+                .iter()
+                .map(|c| (c.clone(), self.risk_of(&c.fn_name)))
+                .collect();
+            r = self
+                .shared
+                .store
+                .append_tool_use(
+                    self.shared.id,
+                    turn,
+                    &assistant,
+                    thinking,
+                    round,
+                    &retry_planned,
+                )
+                .await;
+        }
         self.record(assistant, r).await;
         crash_point(crash::BATCH_AFTER_TOOL_USE_PERSIST);
         let n = calls.len();
@@ -13761,7 +13820,7 @@ impl Turn {
             let r = self
                 .shared
                 .store
-                .append_batch(session, &msg, None, &rows)
+                .append_batch(session, turn, &msg, None, &rows)
                 .await
                 .map(|(seq, _)| seq);
             self.record(msg, r).await;
@@ -14428,7 +14487,7 @@ impl Turn {
                 let r = self
                     .shared
                     .store
-                    .append_batch(session, &msg, None, &rows)
+                    .append_batch(session, turn, &msg, None, &rows)
                     .await
                     .map(|(seq, _)| seq);
                 crate::diff_output::strip_message(&mut msg);
@@ -14440,6 +14499,7 @@ impl Turn {
                     .store
                     .append_batch(
                         session,
+                        turn,
                         &msg,
                         Some((todo::TodoSource::Native, &items)),
                         &rows,
@@ -16219,6 +16279,95 @@ impl Turn {
             .extend(ids);
     }
 
+    /// Lazily hydrate [`Shared::used_call_ids`] from the store plus active
+    /// in-memory history once per session actor.
+    async fn load_used_call_ids(&self) {
+        if self.shared.used_call_ids.lock().is_some() {
+            return;
+        }
+        self.refresh_used_call_ids().await;
+    }
+
+    /// Re-read durable claimed tool call ids from the store and union with the
+    /// active frame history (covering pre-0033 rows and in-memory state).
+    async fn refresh_used_call_ids(&self) {
+        let mut ids = Box::pin(self.shared.store.used_call_ids(self.shared.id))
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(session = %self.shared.id, "used_call_ids: {e:#}");
+                HashSet::new()
+            });
+        for (_, m) in &self.state.history {
+            for c in m.content.tool_calls() {
+                if !c.call_id.is_empty() {
+                    ids.insert(c.call_id.clone());
+                }
+            }
+            for r in m.content.tool_responses() {
+                if !r.call_id.is_empty() {
+                    ids.insert(r.call_id.clone());
+                }
+            }
+        }
+        let mut guard = self.shared.used_call_ids.lock();
+        guard.get_or_insert_with(HashSet::new).extend(ids);
+    }
+
+    fn snapshot_used_call_ids(&self) -> HashSet<String> {
+        self.shared
+            .used_call_ids
+            .lock()
+            .clone()
+            .unwrap_or_default()
+    }
+
+    fn commit_used_call_ids(&self, ids: impl IntoIterator<Item = String>) {
+        self.shared
+            .used_call_ids
+            .lock()
+            .get_or_insert_with(HashSet::new)
+            .extend(ids);
+    }
+
+    /// Replace any call ids in `assistant` and `calls` that collide with
+    /// [`Shared::used_call_ids`] (or with each other) with fresh unique
+    /// theuth-local ids; returns every newly assigned id.
+    fn remint_colliding_calls(
+        &self,
+        assistant: &mut ChatMessage,
+        calls: &mut [ToolCall],
+    ) -> Vec<String> {
+        let mut used = self.snapshot_used_call_ids();
+        let mut assigned = Vec::with_capacity(calls.len());
+        let mut new_ids: Vec<String> = Vec::with_capacity(calls.len());
+        for c in calls.iter_mut() {
+            if !is_usable_provider_call_id(&c.call_id) || used.contains(&c.call_id) {
+                let id = mint_tool_call_id();
+                c.call_id = id.clone();
+            }
+            used.insert(c.call_id.clone());
+            assigned.push(c.call_id.clone());
+            new_ids.push(c.call_id.clone());
+        }
+        let mut idx = 0usize;
+        let parts: Vec<ContentPart> = std::mem::take(&mut assistant.content)
+            .into_parts()
+            .into_iter()
+            .map(|part| match part {
+                ContentPart::ToolCall(mut tc) => {
+                    if let Some(id) = new_ids.get(idx) {
+                        tc.call_id = id.clone();
+                    }
+                    idx += 1;
+                    ContentPart::ToolCall(tc)
+                }
+                other => other,
+            })
+            .collect();
+        assistant.content = MessageContent::from_parts(parts);
+        assigned
+    }
+
     /// read-file-images §2: what round error `e` means for the images `current`
     /// was sent; `true` = retry the round, its images now on the 52 path
     /// (fallback description, else the notice).
@@ -17592,6 +17741,140 @@ struct Progress {
     bytes: usize,
 }
 
+/// Whether a provider-issued tool call id can be preserved verbatim as a
+/// session-local key: non-empty, no leading/trailing whitespace, and no `.`
+/// (which `store::inner_call_id` and the UI's nested-card matcher reserve for
+/// `<parent>.<n>` inner python calls).
+fn is_usable_provider_call_id(id: &str) -> bool {
+    !id.is_empty() && id.trim() == id && !id.contains('.')
+}
+
+/// Mint a globally unique, provider-safe theuth-local tool call id:
+/// `tc_<32 hex chars>` (35 chars total: fits OpenAI's 40-char limit and
+/// Anthropic/Bedrock's 64-char `^[a-zA-Z0-9_-]+$` rule, and contains no `.`).
+fn mint_tool_call_id() -> String {
+    format!("tc_{}", Uuid::now_v7().simple())
+}
+
+/// Whether a store error is a SQLite UNIQUE constraint failure on `tool_calls`.
+fn is_tool_call_unique_violation(err: &anyhow::Error) -> bool {
+    let msg = format!("{err:#}");
+    msg.contains("UNIQUE constraint failed: tool_calls")
+        || err
+            .downcast_ref::<sqlx::Error>()
+            .and_then(|e| e.as_database_error())
+            .is_some_and(|d| d.is_unique_violation())
+}
+
+struct StreamCallSlot {
+    raw_id: String,
+    assigned_id: String,
+    fn_name: String,
+    last_args: String,
+    claimed: bool,
+}
+
+/// Rewrites colliding, duplicate, or missing/empty provider tool call ids to
+/// session-unique theuth-local ids consistently across streaming `ToolCallChunk`
+/// events and the final `StreamEnd`.
+struct CallIdRewriter {
+    used: HashSet<String>,
+    slots: Vec<StreamCallSlot>,
+}
+
+impl CallIdRewriter {
+    fn new(used: HashSet<String>) -> Self {
+        Self {
+            used,
+            slots: Vec::new(),
+        }
+    }
+
+    fn allocate(&mut self, raw_id: &str) -> String {
+        let assigned = if is_usable_provider_call_id(raw_id) && !self.used.contains(raw_id) {
+            raw_id.to_owned()
+        } else {
+            loop {
+                let id = mint_tool_call_id();
+                if !self.used.contains(&id) {
+                    break id;
+                }
+            }
+        };
+        self.used.insert(assigned.clone());
+        assigned
+    }
+
+    /// Resolve a streaming `ToolCallChunk`'s id so `ToolCallPending` and
+    /// `ToolCallProgress` carry the same id `rewrite_end` will persist.
+    fn on_chunk(&mut self, raw_id: &str, fn_name: &str, cum_args: &str) -> String {
+        if let Some(slot) = self.slots.iter_mut().rev().find(|s| {
+            if s.raw_id != raw_id {
+                return false;
+            }
+            if !fn_name.is_empty() && !s.fn_name.is_empty() && s.fn_name != fn_name {
+                return false;
+            }
+            if s.last_args.is_empty() {
+                !(cum_args.is_empty() && !fn_name.is_empty() && !s.fn_name.is_empty())
+            } else {
+                cum_args.starts_with(&s.last_args) && cum_args.len() > s.last_args.len()
+            }
+        }) {
+            if slot.fn_name.is_empty() && !fn_name.is_empty() {
+                slot.fn_name = fn_name.to_owned();
+            }
+            if cum_args.len() >= slot.last_args.len() {
+                slot.last_args = cum_args.to_owned();
+            }
+            return slot.assigned_id.clone();
+        }
+        let assigned_id = self.allocate(raw_id);
+        self.slots.push(StreamCallSlot {
+            raw_id: raw_id.to_owned(),
+            assigned_id: assigned_id.clone(),
+            fn_name: fn_name.to_owned(),
+            last_args: cum_args.to_owned(),
+            claimed: false,
+        });
+        assigned_id
+    }
+
+    /// Rewrite every `ContentPart::ToolCall` in `end.captured_content` so every
+    /// call in the batch has a unique, provider-safe session-local id, matching
+    /// any id already emitted via `on_chunk`.
+    fn rewrite_end(&mut self, end: &mut StreamEnd) -> Vec<String> {
+        let Some(content) = end.captured_content.take() else {
+            return Vec::new();
+        };
+        let mut committed = Vec::new();
+        let parts: Vec<ContentPart> = content
+            .into_parts()
+            .into_iter()
+            .map(|part| match part {
+                ContentPart::ToolCall(mut tc) => {
+                    let assigned = if let Some(slot) = self.slots.iter_mut().find(|s| {
+                        !s.claimed
+                            && s.raw_id == tc.call_id
+                            && (s.fn_name == tc.fn_name || s.fn_name.is_empty())
+                    }) {
+                        slot.claimed = true;
+                        slot.assigned_id.clone()
+                    } else {
+                        self.allocate(&tc.call_id)
+                    };
+                    tc.call_id = assigned.clone();
+                    committed.push(assigned);
+                    ContentPart::ToolCall(tc)
+                }
+                other => other,
+            })
+            .collect();
+        end.captured_content = Some(MessageContent::from_parts(parts));
+        committed
+    }
+}
+
 /// Whether a cumulative argument string of `len` bytes warrants a new
 /// `ToolCallProgress`: first once ≥ 512 bytes, then only after ≥ 512 new
 /// bytes *and* ≥ 250 ms since the last publish.
@@ -17717,6 +18000,10 @@ mod fallback_tests;
 pub(crate) mod advisor_tests;
 #[cfg(test)]
 mod tail_cache_tests;
+
+/// Field bug (2026-12-18): colliding / duplicate / missing provider tool call IDs.
+#[cfg(test)]
+mod tool_call_id_tests;
 #[cfg(test)]
 mod keep_warm_tests;
 
