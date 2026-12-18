@@ -2611,6 +2611,103 @@ mod tests {
         e.store.put_approval(s, 0).await.unwrap();
     }
 
+    /// Forwards every published [`ShareChanged`] to a channel.
+    #[derive(kameo::Actor)]
+    struct ChangedTap(tokio::sync::mpsc::UnboundedSender<crate::ShareChanged>);
+
+    impl kameo::message::Message<crate::ShareChanged> for ChangedTap {
+        type Reply = ();
+
+        async fn handle(
+            &mut self,
+            m: crate::ShareChanged,
+            _: &mut kameo::message::Context<Self, Self::Reply>,
+        ) -> Self::Reply {
+            let _ = self.0.send(m);
+        }
+    }
+
+    /// 254 P5: a peer's `shares` row that parked (this engine's share tables not
+    /// attached yet) is announced as `share.changed` once the deferred attach's
+    /// reconciliation applies it.
+    #[tokio::test]
+    async fn a_parked_share_row_is_announced_once_its_tables_settle() {
+        use kameo::actor::Spawn as _;
+        // The peer writes a share.
+        let peer = tempfile::tempdir().unwrap();
+        let peer_replica = replica::Engine::open(&peer.path().join("replica.sqlite"))
+            .await
+            .unwrap();
+        let peer_store = Store::open(&peer.path().join("share.sqlite"))
+            .await
+            .unwrap();
+        let peer_handle = peer_replica
+            .attach(peer_store.pool(), &crate::store::REPLICATED)
+            .await
+            .unwrap();
+        peer_store
+            .put(&share("s1", 1, ShareState::Live, Access::Public))
+            .await
+            .unwrap();
+        let batch = peer_handle
+            .flush()
+            .await
+            .unwrap()
+            .expect("the peer's batch");
+
+        // Here the batch arrives before the share tables attach: it parks.
+        let dir = tempfile::Builder::new().prefix("data").tempdir().unwrap();
+        let rt = runtime::Runtime::new(Default::default(), dir.path().to_path_buf());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let tap = ChangedTap::spawn(ChangedTap(tx));
+        rt.subscribe::<ChangedTap, crate::ShareChanged>(&tap).await;
+        let here = replica::Engine::open(&dir.path().join("replica.sqlite"))
+            .await
+            .unwrap();
+        let store = Store::open(&dir.path().join("share.sqlite")).await.unwrap();
+        here.apply(&batch).await.unwrap();
+        assert!(
+            store.get("s1").await.unwrap().is_none(),
+            "parked, not applied"
+        );
+
+        let hooks = Hooks {
+            dialer: None,
+            delegation: None,
+            name_keys: None,
+            own_ports: Arc::new(OwnListeners),
+            process: Arc::new(NotTheuth),
+        };
+        let e = Engine::new(
+            ShareConfig::default(),
+            store.clone(),
+            dir.path().to_path_buf(),
+            "me".into(),
+            hooks,
+            Some(rt.clone()),
+        )
+        .unwrap();
+        // As `SharePlugin::start` does: attach deferred, subscribe at once.
+        let h = here
+            .attach_deferred(store.pool(), &crate::store::REPLICATED)
+            .await
+            .unwrap();
+        let feed = h.subscribe();
+        tokio::spawn(crate::announce_replicated(e, h.clone(), feed));
+        tokio::time::timeout(std::time::Duration::from_secs(10), h.settled())
+            .await
+            .expect("never settled");
+        assert!(
+            store.get("s1").await.unwrap().is_some(),
+            "the parked row landed"
+        );
+        let changed = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+            .await
+            .expect("no share.changed")
+            .expect("tap closed");
+        assert_eq!(changed.share.id, "s1");
+    }
+
     fn share(id: &str, created_ms: u64, state: ShareState, access: Access) -> Share {
         Share {
             id: id.into(),
@@ -4797,7 +4894,6 @@ mod tests {
         assert!(!e.store.receiver_disabled().await.unwrap());
         let new_id = back.share_id.unwrap();
         assert!(e.table.routes(&new_id));
-
         // Once re-enabled, engine restart keeps the receiver live.
         e.start().await.unwrap();
         assert_eq!(

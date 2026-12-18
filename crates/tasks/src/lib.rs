@@ -2397,7 +2397,6 @@ impl Message<RaiseWake> for Tasks {
 
 impl Message<ListWakes> for Tasks {
     type Reply = Result<Vec<Wake>, String>;
-
     async fn handle(&mut self, _: ListWakes, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.ledger
             .store
@@ -2934,6 +2933,8 @@ fn watch_upkeep_dedup(store: store::Store, handle: replica::ReplicaHandle) {
             }
         };
 
+        // 254 P5: the first pass sees what peers wrote while this engine was down.
+        handle.settled().await;
         run_once().await;
         loop {
             match feed.recv().await {
@@ -2983,6 +2984,8 @@ fn watch_key_reconcile(store: store::Store, handle: replica::ReplicaHandle) {
             }
         };
 
+        // 254 P5: the first pass sees what peers wrote while this engine was down.
+        handle.settled().await;
         run_once().await;
         loop {
             match feed.recv().await {
@@ -3015,6 +3018,22 @@ pub async fn attach_replica(
     engine.set_column_merge("tasks", "state", state_merge_policy());
     engine.set_column_merge("project_keys", "next_num", keys::max_int_merge_policy());
     let handle = engine.attach(store.pool(), REPLICATED_TABLES).await?;
+    watch_upkeep_dedup(store.clone(), handle.clone());
+    watch_key_reconcile(store.clone(), handle.clone());
+    Ok(handle)
+}
+
+/// [`attach_replica`] the way [`TasksPlugin`] attaches (254 P5): returns before the
+/// reconciliation; the watchers' first pass waits for it ([`replica::ReplicaHandle::settled`]).
+pub async fn attach_replica_deferred(
+    engine: &Arc<replica::Engine>,
+    store: &store::Store,
+) -> anyhow::Result<replica::ReplicaHandle> {
+    engine.set_column_merge("tasks", "state", state_merge_policy());
+    engine.set_column_merge("project_keys", "next_num", keys::max_int_merge_policy());
+    let handle = engine
+        .attach_deferred(store.pool(), REPLICATED_TABLES)
+        .await?;
     watch_upkeep_dedup(store.clone(), handle.clone());
     watch_key_reconcile(store.clone(), handle.clone());
     Ok(handle)
@@ -3294,6 +3313,12 @@ impl runtime::Plugin for TasksPlugin {
                         let ga = graphs_actor.clone();
                         tokio::spawn(async move {
                             use tokio::sync::broadcast::error::RecvError;
+                            // 254 P5: `Graphs::load` read `graph_versions` before the
+                            // tables settled; reconcile once what peers wrote meanwhile landed.
+                            handle.settled().await;
+                            if ga.tell(graph::Reconcile).await.is_err() {
+                                return;
+                            }
                             loop {
                                 match feed.recv().await {
                                     Ok(batch) => {

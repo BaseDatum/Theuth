@@ -2159,3 +2159,81 @@ async fn concurrent_two_node_task_and_item_converge_to_distinct_keys() {
         .unwrap();
     assert_eq!(tb.key.as_deref(), Some("T-3"));
 }
+
+/// 254 P5: the plugin attaches deferred. A peer's task whose key duplicates a
+/// local one arrives before the attach (parked); the settle applies it, and the
+/// key-reconcile watcher — whose first pass waits for the settle, and which sees
+/// the settle's batches on the feed — renumbers the duplicate.
+#[tokio::test]
+async fn a_parked_duplicate_key_is_reconciled_after_a_deferred_attach_settles() {
+    let t0 = base_time_ms();
+    let switch = Arc::new(Switch::default());
+    let a = Node::new("node-a", &switch, t0).await;
+    let tc = |title: &str| {
+        let mut t = new_task(title, Owner::User);
+        t.project = Some("Theuth".into());
+        t
+    };
+    a.set_time(t0 + 1_000);
+    let a1 = a
+        .ledger
+        .create(tc("node-a task"), "user", None, WakeReason::Assigned)
+        .await
+        .unwrap();
+    assert_eq!(a1.key.as_deref(), Some("T-2"));
+    let mut a_batches = Vec::new();
+    while let Some(batch) = a.handle.flush().await.unwrap() {
+        a_batches.push(batch);
+    }
+    assert!(!a_batches.is_empty());
+
+    // Node B: its tasks tables not attached yet (the plugin has not started).
+    let dir = tempfile::tempdir().unwrap();
+    let engine_b = Engine::open(&dir.path().join("replica.sqlite"))
+        .await
+        .unwrap();
+    let store_b = Store::open(&dir.path().join("tasks.sqlite"))
+        .await
+        .unwrap()
+        .with_hlc_origin("node-b");
+    // A's changes arrive first and park.
+    for batch in &a_batches {
+        engine_b.apply(batch).await.unwrap();
+    }
+    let clock_b = Arc::new(AtomicU64::new(t0 + 2_000));
+    let clk = clock_b.clone();
+    let mut ledger_b = Ledger::new(
+        store_b.clone(),
+        TasksConfig::default(),
+        Arc::new(NoopThread),
+        Arc::new(move || clk.load(Ordering::SeqCst)),
+        "node-b".to_owned(),
+    );
+    ledger_b.homed = true;
+    ledger_b.synced = Arc::new(|| true);
+    ledger_b.lease = Arc::new(|| false);
+    let b1 = ledger_b
+        .create(tc("node-b task"), "user", None, WakeReason::Assigned)
+        .await
+        .unwrap();
+    assert_eq!(
+        b1.key.as_deref(),
+        Some("T-2"),
+        "the same key, minted offline"
+    );
+
+    let handle_b = tasks::attach_replica_deferred(&engine_b, &store_b)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), handle_b.settled())
+        .await
+        .expect("never settled");
+
+    wait_for("B renumbers the duplicate key", || async {
+        let (Ok(x), Ok(y)) = (ledger_b.get(&a1.id).await, ledger_b.get(&b1.id).await) else {
+            return false;
+        };
+        x.key.is_some() && y.key.is_some() && x.key != y.key
+    })
+    .await;
+}

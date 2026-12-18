@@ -114,7 +114,12 @@ impl runtime::Plugin for SharePlugin {
         let store = store::Store::open(&rt.data_dir.join("share.sqlite")).await?;
         // 254 P5: the start does not wait for the reconciliation; remote changes park until it is done.
         let replica = match replica::attach_deferred(store.pool(), &store::REPLICATED).await {
-            Ok(h) => Some(h),
+            // Subscribed now: the reconciliation publishes the rows it applies (a peer's
+            // share parked while this engine was down) as it settles, before the engine starts.
+            Ok(h) => {
+                let rx = h.subscribe();
+                Some((h, rx))
+            }
             Err(e) => {
                 tracing::warn!("share: replicated tables not attached: {e:#}");
                 None
@@ -146,8 +151,8 @@ impl runtime::Plugin for SharePlugin {
         )?;
         engine.start().await?;
         let _ = ENGINE.set(engine.clone());
-        if let Some(h) = replica {
-            tokio::spawn(announce_replicated(engine.clone(), h));
+        if let Some((h, rx)) = replica {
+            tokio::spawn(announce_replicated(engine.clone(), h, rx));
         }
         tokio::spawn(csr_heal_timer(engine.clone()));
         let rt = rt.clone();
@@ -178,9 +183,13 @@ impl runtime::Plugin for SharePlugin {
 }
 
 /// `share.changed` for `shares` rows another machine wrote, as they arrive by replication
-/// (local writes announce themselves).
-async fn announce_replicated(engine: Arc<Engine>, h: replica::ReplicaHandle) {
-    let mut rx = h.subscribe();
+/// (local writes announce themselves) — including those a deferred attach's reconciliation
+/// applies (254 P5): `rx` was subscribed right after the attach.
+pub(crate) async fn announce_replicated(
+    engine: Arc<Engine>,
+    h: replica::ReplicaHandle,
+    mut rx: tokio::sync::broadcast::Receiver<replica::ChangeBatch>,
+) {
     loop {
         let batch = match rx.recv().await {
             Ok(b) => b,

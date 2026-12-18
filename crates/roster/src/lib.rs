@@ -365,6 +365,12 @@ struct Synced;
 #[derive(Clone, Copy, Debug)]
 struct Reconcile;
 
+/// Internal `tell` (254 P5): the replicated tables settled after a deferred attach. What
+/// peers wrote while this engine was down landed after [`Roster::load`] read the `agents`
+/// mirror: read it again and reconcile the directory against it, as `load` would have.
+#[derive(Clone, Copy, Debug)]
+struct ReplicaSettled;
+
 /// Internal `tell`, every [`TICK`]: idle episodes, closing deadlines, desks
 /// that could not open yet (the agent actor was not up).
 #[derive(Clone, Copy, Debug)]
@@ -932,19 +938,23 @@ impl Roster {
             }
             Err(e) => tracing::warn!("open episodes not read: {e:#}"),
         }
-        // Seed `before` from the SQLite mirror so unchanged `agents/*.md` files
-        // do not trigger replicated UPSERTs on every boot.
-        if let Ok(existing) = me.store.list_agents().await
+        me.seed_from_mirror().await;
+        me.reconcile().await;
+        me
+    }
+
+    /// Seed `before` from the SQLite mirror so unchanged `agents/*.md` files
+    /// do not trigger replicated UPSERTs on every boot.
+    async fn seed_from_mirror(&mut self) {
+        if let Ok(existing) = self.store.list_agents().await
             && !existing.is_empty()
         {
             let seeded: BTreeMap<String, desk::Parsed> = existing
                 .into_iter()
                 .map(|f| (f.name.as_str().to_owned(), Ok(f)))
                 .collect();
-            me.shared.set_files(seeded, me.theuth_file());
+            self.shared.set_files(seeded, self.theuth_file());
         }
-        me.reconcile().await;
-        me
     }
 
     /// Read the directory, update the read model and the `agents` mirror.
@@ -5849,6 +5859,15 @@ impl Message<Reconcile> for Roster {
     }
 }
 
+impl Message<ReplicaSettled> for Roster {
+    type Reply = ();
+
+    async fn handle(&mut self, _: ReplicaSettled, _: &mut Context<Self, Self::Reply>) {
+        self.seed_from_mirror().await;
+        self.reconcile().await;
+    }
+}
+
 impl Message<DesksRunning> for Roster {
     type Reply = u32;
 
@@ -7428,6 +7447,14 @@ impl runtime::Plugin for RosterPlugin {
         let health_tracker = roster_loaded.health.clone();
         let actor = Roster::spawn_with_mailbox(roster_loaded, runtime::subscriber_mailbox());
         actor.register(ROSTER_ACTOR)?;
+        // 254 P5: `load` read the mirror before the replicated tables settled.
+        if let Some(h) = replica_handle.clone() {
+            let me = actor.clone();
+            tokio::spawn(async move {
+                h.settled().await;
+                let _ = me.tell(ReplicaSettled).await;
+            });
+        }
         match attention::Attention::start(rt, &attention_store).await {
             Ok(attn) => {
                 let sink = Arc::new(attention::UnpinnedRoutineSink::new(attn.downgrade()));
@@ -12797,7 +12824,6 @@ pub(crate) mod tests {
                 .await
                 .unwrap();
             finish_active_wake(&tasks_actor, &roster_actor, &task.id, false).await;
-
             // 2. Single comment from another actor produces a comment wake carrying the text.
             tasks_actor
                 .ask(tasks::CommentTask {
@@ -15197,7 +15223,6 @@ pub(crate) mod tests {
                 info.loadout.effective_group_state("files"),
                 ::tools::GroupState::Off
             );
-
             // 5. Off-group tool refused at dispatch; base floor tool still callable.
             let read_out = reg2
                 .ask(::tools::Invoke(::tools::ToolCall {
