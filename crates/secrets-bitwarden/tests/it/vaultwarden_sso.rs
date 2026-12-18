@@ -14,7 +14,7 @@
 //!   -e SIGNUPS_ALLOWED=true -e SSO_ENABLED=true -e SSO_AUTHORITY=http://127.0.0.1:8081/realms/test \
 //!   -e SSO_CLIENT_ID=warden -e SSO_CLIENT_SECRET=warden -e SSO_SIGNUPS_MATCH_EMAIL=true \
 //!   -e LOGIN_RATELIMIT_MAX_BURST=1000 -e LOGIN_RATELIMIT_SECONDS=1 vaultwarden/server:1.37.5
-//! cargo test -p secrets-bitwarden --test vaultwarden_sso -- --ignored
+//! cargo test -p secrets-bitwarden --test it -- vaultwarden_sso:: --ignored
 //! docker stop sso-vw sso-kc
 //! ```
 //!

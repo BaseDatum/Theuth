@@ -3,7 +3,7 @@
 //! `USER_SEND_LIMIT=2048`):
 //!
 //! ```sh
-//! BW_VAULTWARDEN_URL=http://127.0.0.1:18221 cargo test -p secrets-bitwarden --test vaultwarden_send -- --ignored
+//! BW_VAULTWARDEN_URL=http://127.0.0.1:18221 cargo test -p secrets-bitwarden --test it -- vaultwarden_send:: --ignored
 //! ```
 
 use bitwarden_auth::send_access::{
