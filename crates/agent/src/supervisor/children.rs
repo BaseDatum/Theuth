@@ -620,12 +620,15 @@ impl Message<SpawnChild> for Agents {
         // 251 §5: a child spawned in a chat-share guest's turn (or below such a child) keeps the
         // guest's deny set and the guest's card rules for its whole life, as it keeps the
         // ceiling. An external harness or another engine would enforce neither, so a guest's
-        // turn spawns only theuth subagents. Unanswerable here: no spawn (fail closed).
+        // turn spawns only theuth subagents. A registry that cannot answer refuses the spawn
+        // (fail closed); one that is not running enforces no tool for anyone, as with no
+        // registry at all.
         let guest_deny = match &registry {
-            Some(reg) => reg
-                .ask(::tools::EffectiveDeny(m.parent))
-                .await
-                .map_err(|e| format!("guest deny set: {e}"))?,
+            Some(reg) => match reg.ask(::tools::EffectiveDeny(m.parent)).await {
+                Ok(d) => d,
+                Err(kameo::error::SendError::ActorNotRunning(_)) => Vec::new(),
+                Err(e) => return Err(format!("guest deny set: {e}")),
+            },
             None => Vec::new(),
         };
         let guest = ::tools::guest_of(m.parent).await?;

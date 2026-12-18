@@ -153,6 +153,10 @@ pub struct Live {
     flush_armed: AtomicBool,
 }
 
+/// [`Live::attach`]: the seq the socket's `welcome` carries, the kept events to replay first,
+/// and the share's signals from then on.
+pub type Attached = (u64, Vec<(u64, Arc<GuestEvent>)>, broadcast::Receiver<Signal>);
+
 impl Live {
     /// The token sockets of this share select on now.
     pub fn cancel_token(&self) -> CancellationToken {
@@ -197,14 +201,7 @@ impl Live {
     /// when `after` is older than the ring keeps), and the signals from then on — taken under
     /// the feed's lock, so nothing is lost or doubled between the three. A fresh socket
     /// (`None`, or an `after` ahead of this share's stream) replays nothing.
-    pub fn attach(
-        &self,
-        after: Option<u64>,
-    ) -> (
-        u64,
-        Vec<(u64, Arc<GuestEvent>)>,
-        broadcast::Receiver<Signal>,
-    ) {
+    pub fn attach(&self, after: Option<u64>) -> Attached {
         let f = self.feed.lock();
         let rx = self.tx.subscribe();
         match after.filter(|a| *a <= f.seq) {

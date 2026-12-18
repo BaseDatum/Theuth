@@ -874,18 +874,33 @@ impl Message<GuestOf> for Approval {
     }
 }
 
+/// An actor's answer error, or `None` when the actor is no longer running (it raises no card
+/// then, as when none is registered).
+fn running_err<M, E: std::fmt::Display>(
+    e: kameo::error::SendError<M, E>,
+    what: &str,
+) -> Option<String> {
+    match e {
+        kameo::error::SendError::ActorNotRunning(_) => None,
+        e => Some(format!("{what}: {e}")),
+    }
+}
+
 /// [`SetTurnGuest`] on the registered approval and ask actors; `Ok` for one that does not run
 /// (no card can be raised there).
 pub async fn set_turn_guest(session: SessionId, guest: Option<ChatGuest>) -> Result<(), String> {
     let m = SetTurnGuest { session, guest };
-    if let Ok(Some(approval)) = kameo::actor::ActorRef::<Approval>::lookup(crate::APPROVAL_ACTOR) {
-        approval
-            .ask(m.clone())
-            .await
-            .map_err(|e| format!("turn guest: {e}"))?;
+    if let Ok(Some(approval)) = kameo::actor::ActorRef::<Approval>::lookup(crate::APPROVAL_ACTOR)
+        && let Err(e) = approval.ask(m.clone()).await
+        && let Some(e) = running_err(e, "turn guest")
+    {
+        return Err(e);
     }
-    if let Ok(Some(ask)) = kameo::actor::ActorRef::<crate::AskUser>::lookup(crate::ASK_ACTOR) {
-        ask.ask(m).await.map_err(|e| format!("turn guest: {e}"))?;
+    if let Ok(Some(ask)) = kameo::actor::ActorRef::<crate::AskUser>::lookup(crate::ASK_ACTOR)
+        && let Err(e) = ask.ask(m).await
+        && let Some(e) = running_err(e, "turn guest")
+    {
+        return Err(e);
     }
     Ok(())
 }
@@ -894,16 +909,17 @@ pub async fn set_turn_guest(session: SessionId, guest: Option<ChatGuest>) -> Res
 /// run.
 pub async fn set_subagent_guest(session: SessionId, guest: ChatGuest) -> Result<(), String> {
     let m = SetSubagentGuest { session, guest };
-    if let Ok(Some(approval)) = kameo::actor::ActorRef::<Approval>::lookup(crate::APPROVAL_ACTOR) {
-        approval
-            .ask(m.clone())
-            .await
-            .map_err(|e| format!("subagent guest: {e}"))?;
+    if let Ok(Some(approval)) = kameo::actor::ActorRef::<Approval>::lookup(crate::APPROVAL_ACTOR)
+        && let Err(e) = approval.ask(m.clone()).await
+        && let Some(e) = running_err(e, "subagent guest")
+    {
+        return Err(e);
     }
-    if let Ok(Some(ask)) = kameo::actor::ActorRef::<crate::AskUser>::lookup(crate::ASK_ACTOR) {
-        ask.ask(m)
-            .await
-            .map_err(|e| format!("subagent guest: {e}"))?;
+    if let Ok(Some(ask)) = kameo::actor::ActorRef::<crate::AskUser>::lookup(crate::ASK_ACTOR)
+        && let Err(e) = ask.ask(m).await
+        && let Some(e) = running_err(e, "subagent guest")
+    {
+        return Err(e);
     }
     Ok(())
 }
@@ -911,12 +927,13 @@ pub async fn set_subagent_guest(session: SessionId, guest: ChatGuest) -> Result<
 /// [`GuestOf`] on the registered approval actor. `Err` when it cannot answer (a caller that
 /// gates on it fails closed); `Ok(None)` when none runs.
 pub async fn guest_of(session: SessionId) -> Result<Option<ChatGuest>, String> {
-    match kameo::actor::ActorRef::<Approval>::lookup(crate::APPROVAL_ACTOR) {
-        Ok(Some(approval)) => approval
-            .ask(GuestOf(session))
-            .await
-            .map_err(|e| format!("guest of: {e}")),
-        _ => Ok(None),
+    let Ok(Some(approval)) = kameo::actor::ActorRef::<Approval>::lookup(crate::APPROVAL_ACTOR)
+    else {
+        return Ok(None);
+    };
+    match approval.ask(GuestOf(session)).await {
+        Ok(g) => Ok(g),
+        Err(e) => running_err(e, "guest of").map_or(Ok(None), Err),
     }
 }
 
