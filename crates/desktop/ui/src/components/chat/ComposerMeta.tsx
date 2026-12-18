@@ -29,7 +29,7 @@ import { useApprovals } from '@/store/approvals'
 import { sessionCaps } from '@/lib/sessionCaps'
 import { useConnection } from '@/store/connection'
 import { useSessionField } from '@/store/sessions'
-import { type ApprovalLevel, type ApprovalsChoice, approvalsChoice, setApprovalsLevel } from './approvals-level'
+import { type ApprovalLevel, type ApprovalsChoice, applyApprovalsChanged, approvalsChoice, setApprovalsLevel, shieldFallback } from './approvals-level'
 import { type AlwaysAskScope, alwaysAskEntries, alwaysAskSummary, alwaysAskWhere, useAlwaysAsk } from '@/lib/always-ask'
 import { useToolsSheet } from './tools-sheet'
 import { type ContextReading, isTailReading, type TailContextReading, useContextReading } from './ContextMeter'
@@ -454,8 +454,10 @@ export function ApprovalShield({ session, targetEngine }: { session: string | nu
   const draftEngine = !session ? (targetEngine !== undefined ? targetEngine : draftEngineStore) : null
   const remoteDraft = draftEngine !== null && draftEngine !== '' && draftEngine !== mesh.data?.self_id
   const effective = useQuery({
+    // 183 §12.2: a session's reading is its owner's alone (kept current by `ApprovalsChanged`), never keyed on this
+    // engine's own switch.
     queryKey: session
-      ? ['approvals', session, info?.approvals?.global]
+      ? ['approvals', session]
       : remoteDraft
         ? ['approvals', null, draftEngine]
         : ['approvals', null, info?.approvals?.global],
@@ -485,7 +487,8 @@ export function ApprovalShield({ session, targetEngine }: { session: string | nu
     oldOwner: owner !== undefined && effective.error instanceof RpcError && effective.error.code === -32601,
     approvals: reading,
   })
-  const state = shieldState(waiting.length, approvalsOff(reading, remoteDraft ? null : info?.approvals ?? null))
+  const own = shieldFallback({ session, here: row?.here, remoteDraft, own: info?.approvals ?? null })
+  const state = shieldState(waiting.length, approvalsOff(reading, own))
   const pick = (level: ApprovalLevel) => {
     setOpen(false)
     if (!session) {
@@ -493,7 +496,7 @@ export function ApprovalShield({ session, targetEngine }: { session: string | nu
       return
     }
     void routed(session, () => setApprovalsLevel(api, session, level, effective.data?.global))
-      .then(() => queryClient.invalidateQueries({ queryKey: ['approvals', session] }))
+      .then((state) => state && applyApprovalsChanged(queryClient, { session, state }))
       .catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)))
   }
   const jump = () => {

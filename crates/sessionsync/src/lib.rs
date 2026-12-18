@@ -361,6 +361,7 @@ pub async fn declare_wire(rt: &Runtime) -> anyhow::Result<()> {
             "ApprovalRequested" => Some(tools::ApprovalRequested::TOPIC),
             "ApprovalResolved" => Some(tools::ApprovalResolved::TOPIC),
             "ApprovalExplained" => Some(tools::ApprovalExplained::TOPIC),
+            "ApprovalsChanged" => Some(tools::ApprovalsChanged::TOPIC),
             "AskRequested" => Some(tools::AskRequested::TOPIC),
             "AskResolved" => Some(tools::AskResolved::TOPIC),
             "JobEvent" => Some(tools::JobEvent::TOPIC),

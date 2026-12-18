@@ -318,6 +318,49 @@ impl wire::WireEvent for ApprovalResolved {
     const VERSION: u32 = 1;
 }
 
+/// Event (183 §4.5 / §12.2): approval prompts were switched on the engine that applies them —
+/// for `session` (its pin set or cleared) or, with `None`, that engine's global
+/// `tools.approvals`. `state` is that engine's reading after the change, exactly what
+/// `get_approvals(session)` answers there, so a client writes it into its view instead of
+/// keeping a copy of its own. A viewer of a session owned elsewhere gets it relayed from the
+/// owner (the session's `Watch` stream), so every client of every engine shows the mode the
+/// owner gates by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[schemars(transform = wire::serde_type_tag::<Self>)]
+#[serde(tag = "type")]
+pub struct ApprovalsChanged {
+    /// The session whose pin changed; `None` for the engine's global switch.
+    pub session: Option<SessionId>,
+    /// The switches after the change, as `get_approvals(session)` reads them.
+    pub state: crate::ApprovalsState,
+}
+
+impl wire::WireEvent for ApprovalsChanged {
+    const TOPIC: &'static str = "tools.approvals-changed";
+    const VERSION: u32 = 1;
+    /// Reviewed: `pin` is the session's approval pin (`on`/`off`/inherit), not a PIN code.
+    const REVIEWED_PUBLIC: &'static [&'static str] = &["ApprovalsChanged.state.pin"];
+
+    /// Every subscription gets it: a pin on an ancestor (or the global switch) changes the
+    /// effective value of sessions the event does not name.
+    fn policy(json: &serde_json::Value) -> wire::EventPolicy {
+        wire::EventPolicy {
+            always_wanted: true,
+            ..wire::EventPolicy::legacy_fields(json)
+        }
+    }
+}
+
+impl Message<ApprovalsChanged> for Approval {
+    type Reply = ();
+
+    /// The registry's notice of a switch (it holds no runtime): published on this engine's bus.
+    async fn handle(&mut self, ev: ApprovalsChanged, _: &mut Context<Self, Self::Reply>) {
+        self.rt.publish(ev).await;
+    }
+}
+
 /// State of an approval (single or group) explanation (design doc 239).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]

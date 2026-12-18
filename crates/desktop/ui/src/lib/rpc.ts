@@ -12,6 +12,7 @@ import { RpcError } from '@/rpc/client'
 import { type ConnectionApi, useConnection } from '@/store/connection'
 import { useScope } from '@/store/engine-scope'
 import { on, onTopic } from '@/store/sessions'
+import { applyApprovalsChanged } from '@/components/chat/approvals-level'
 import { isPopout, openPopout } from '@/lib/popout'
 import { isIos } from '@/lib/platform'
 import { closeAuthBrowser } from '@/lib/tauri'
@@ -432,6 +433,11 @@ export function useInvalidateOn(): void {
       on("secrets.events@1", 'ExternalUnlockResolved', (e) => {
         useUnlockRequests.getState().resolve(e.id)
         if (e.unlocked) void qc.invalidateQueries({ queryKey: queryKeys.secretConnections })
+      }),
+      // 183 §12.2: an approvals switch on the engine that applies it (relayed for a session owned elsewhere).
+      on("tools.approvals-changed@1", 'ApprovalsChanged', (e) => {
+        applyApprovalsChanged(qc, e)
+        if (e.session == null) void qc.invalidateQueries({ queryKey: queryKeys.info })
       }),
       on("agent.communication@1", 'CommunicationChanged', () => {
         void qc.invalidateQueries({ queryKey: ['communication'] })

@@ -2264,7 +2264,18 @@ impl Message<SetApprovals> for ToolRegistry {
                 }
             }
         }
-        self.approvals_state(m.session)
+        let state = self.approvals_state(m.session);
+        // 183 §12.2: every client of this engine (and, relayed, every viewer of the session on
+        // another engine) shows the switch it gates by; the approval actor holds the runtime.
+        if let Ok(Some(approval)) = ActorRef::<crate::Approval>::lookup(crate::APPROVAL_ACTOR) {
+            let _ = approval
+                .tell(crate::ApprovalsChanged {
+                    session: m.session,
+                    state,
+                })
+                .try_send();
+        }
+        state
     }
 }
 

@@ -1,3 +1,4 @@
+import type { QueryClient } from '@tanstack/react-query'
 import type { Api } from '@/rpc/bindings/client'
 import type { ApprovalsState } from '@/rpc/bindings/method.agent.output'
 
@@ -45,4 +46,27 @@ export function approvalsChoice(o: { owner?: string; offline?: boolean; approval
 /** The one RPC that sets a session's level: a pin (`on`/`off`), or `clear` back to the default (`enabled` is then ignored). */
 export function setApprovalsLevel(api: Api, session: string, level: ApprovalLevel, global: boolean | undefined) {
   return level === 'default' ? api.set_approvals(session, global ?? true, true) : api.set_approvals(session, level === 'on')
+}
+
+/**
+ * 183 §12.2: `tools.approvals-changed@1` — the engine that applies a session's approvals switched them (from any client of
+ * any engine; a session owned elsewhere has it relayed from its owner). Its reading goes straight into every reader of that
+ * session (the composer shield and the ⋯ menu share the `['approvals', session]` prefix): no client keeps its own copy. A
+ * pin also changes what its descendants inherit, and a machine switch (`session` null) what every unpinned session reads,
+ * so the other readers refetch from their owners.
+ */
+export function applyApprovalsChanged(qc: QueryClient, e: { session?: string | null; state: ApprovalsState }): void {
+  const session = e.session ?? null
+  if (session) qc.setQueriesData<ApprovalsState>({ queryKey: ['approvals', session] }, e.state)
+  void qc.invalidateQueries({ queryKey: ['approvals'], predicate: (q) => session === null || q.queryKey[1] !== session })
+}
+
+/**
+ * The switch the composer shield falls back to until the session's reading answers: this engine's own only for a session
+ * known to run here (or a new chat that will). A session owned elsewhere (or not listed yet) shows nothing of ours — the
+ * owner's answer, or its `ApprovalsChanged`, is the only source.
+ */
+export function shieldFallback<T>(o: { session: string | null; here?: boolean; remoteDraft: boolean; own: T | null }): T | null {
+  if (o.session) return o.here === true ? o.own : null
+  return o.remoteDraft ? null : o.own
 }

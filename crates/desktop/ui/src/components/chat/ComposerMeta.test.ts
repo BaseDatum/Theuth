@@ -11,7 +11,7 @@ import { EMPTY, NO_PICK, useDraftTarget, useDrafts } from '@/lib/drafts'
 import type { Api } from '@/rpc/bindings/client'
 import { useConnection } from '@/store/connection'
 import { phone } from './test-rotate'
-import { approvalsChoice, setApprovalsLevel } from './approvals-level'
+import { applyApprovalsChanged, approvalsChoice, setApprovalsLevel } from './approvals-level'
 import type { TailContextReading } from './ContextMeter'
 import {
   ApprovalShield,
@@ -588,6 +588,40 @@ test('ApprovalShield with session=null reads approvals from a remote draft targe
   click(shield())
   const levels = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
   expect(levels.find((l) => l.dataset.level === 'default')?.textContent).toBe('Studio default (off)')
+})
+
+test('183 §12.2: ApprovalShield on a session owned elsewhere shows only the owner\'s reading and follows its ApprovalsChanged', async () => {
+  const get_approvals = vi.fn(async (_session: string | null) => ({ global: true, session: false, pin: false }))
+  const list_sessions = vi.fn(async () => [{ id: 'remote', owner: 'p50', here: false }])
+  const get_always_ask = vi.fn(async () => ({ global: [], session: [], inherited: [] }))
+  const mesh_status = vi.fn(async () => ({ self_id: 'self', self_name: 'This Mac', peers: [{ id: 'p50', name: 'Studio', reachable: true }] }))
+  const fakeApi = { get_approvals, list_sessions, get_always_ask, mesh_status } as unknown as Api
+  const methods = ['get_approvals', 'get_always_ask', 'mesh_status', 'list_sessions']
+  // This machine asks; the owner's pin is off. Neither the shield's key nor its fallback may use this machine's switch.
+  useConnection.setState({
+    api: fakeApi,
+    info: { approvals: { global: true, session: true } } as never,
+    discovery: { phase: 'ready', capabilities: null, document: discoveryDoc(methods), unavailable: new Set() },
+  })
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  await act(async () => {
+    root!.render(h(QueryClientProvider, { client: qc }, h(ApprovalShield, { session: 'remote' })))
+  })
+  await vi.waitFor(() => expect(get_approvals).toHaveBeenCalledWith('remote'))
+  await vi.waitFor(() => expect(shield().dataset.shield).toBe('off'))
+  expect(qc.getQueryData(['approvals', 'remote'])).toEqual({ global: true, session: false, pin: false })
+
+  // Another client (on the owner, or relayed from it) turns approvals on: the shield follows without a refetch.
+  await act(async () => applyApprovalsChanged(qc, { session: 'remote', state: { global: true, session: true, pin: true } }))
+  await vi.waitFor(() => expect(shield().dataset.shield).toBe('on'))
+  click(shield())
+  const levels = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+  expect(levels.find((l) => l.getAttribute('aria-checked') === 'true')?.dataset.level).toBe('on')
+  expect(levels.find((l) => l.dataset.level === 'default')?.textContent).toBe('Studio default (on)')
+  expect(get_approvals).toHaveBeenCalledTimes(1)
 })
 
 test('tailTone: muted below the low mark, normal from the low mark up, never warning or danger', () => {

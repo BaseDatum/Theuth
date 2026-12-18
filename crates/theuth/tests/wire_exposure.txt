@@ -258,6 +258,7 @@ telegram.events#Unreachable public
 tools.approval-explained#ApprovalExplained public
 tools.approval-requested#ApprovalRequested public reviewed=secret_reads
 tools.approval-resolved#ApprovalResolved public
+tools.approvals-changed#ApprovalsChanged public reviewed=state.pin
 tools.ask-requested#AskRequested public
 tools.ask-resolved#AskResolved public
 tools.jobs#JobFinished public

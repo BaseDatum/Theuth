@@ -221,8 +221,8 @@ pub enum Msg {
         session: String,
         /// Event seq (shared with [`Msg::Event`] on the same stream).
         seq: u64,
-        /// `ApprovalRequested` | `ApprovalResolved` | `AskRequested` |
-        /// `AskResolved` | `JobEvent` | `CellEvent`; `Watching` (empty
+        /// `ApprovalRequested` | `ApprovalResolved` | `ApprovalsChanged` |
+        /// `AskRequested` | `AskResolved` | `JobEvent` | `CellEvent`; `Watching` (empty
         /// `bytes`, seq 0) is the owner's first frame, proof it speaks Watch.
         kind: String,
         /// The event as JSON.

@@ -92,10 +92,11 @@ pub use activity::{
 };
 pub use approval::{
     AlwaysAskWhy, Approval, ApprovalExplainState, ApprovalExplained, ApprovalId, ApprovalOutlier,
-    ApprovalRequested, ApprovalResolved, Approved, ChatGuest, Decision, Dismiss, ForgetSession,
-    GuestOf, IsHumanOnly, PendingApprovals, PendingHumanOnly, RequestHumanOnly, Resolve, ResolveBy,
-    ResolveWithReason, SetSubagentGuest, SetTurnGuest, approved, approved_scope, ask_human_only,
-    ask_human_only_on, guest_of, pending_human_only, set_subagent_guest, set_turn_guest,
+    ApprovalRequested, ApprovalResolved, ApprovalsChanged, Approved, ChatGuest, Decision, Dismiss,
+    ForgetSession, GuestOf, IsHumanOnly, PendingApprovals, PendingHumanOnly, RequestHumanOnly,
+    Resolve, ResolveBy, ResolveWithReason, SetSubagentGuest, SetTurnGuest, approved,
+    approved_scope, ask_human_only, ask_human_only_on, guest_of, pending_human_only,
+    set_subagent_guest, set_turn_guest,
 };
 pub use approval_describe::{describe_approval_args, is_obvious_approval};
 pub use ask::{
@@ -1055,6 +1056,7 @@ pub async fn declare_wire(rt: &runtime::Runtime) -> anyhow::Result<()> {
 
     rt.register_wire_event::<ApprovalRequested>().await?;
     rt.register_wire_event::<ApprovalResolved>().await?;
+    rt.register_wire_event::<ApprovalsChanged>().await?;
     rt.register_wire_event::<ApprovalExplained>().await?;
     rt.register_wire_event::<AskRequested>().await?;
     rt.register_wire_event::<AskResolved>().await?;

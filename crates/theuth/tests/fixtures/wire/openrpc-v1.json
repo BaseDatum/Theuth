@@ -48667,6 +48667,133 @@
           }
         ]
       },
+      "event.tools_2eapprovals_2dchanged.output.ApprovalsChanged": {
+        "description": "Event (183 §4.5 / §12.2): approval prompts were switched on the engine that applies them —\nfor `session` (its pin set or cleared) or, with `None`, that engine's global\n`tools.approvals`. `state` is that engine's reading after the change, exactly what\n`get_approvals(session)` answers there, so a client writes it into its view instead of\nkeeping a copy of its own. A viewer of a session owned elsewhere gets it relayed from the\nowner (the session's `Watch` stream), so every client of every engine shows the mode the\nowner gates by.",
+        "properties": {
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.tools_2eapprovals_2dchanged.output.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The session whose pin changed; `None` for the engine's global switch."
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.tools_2eapprovals_2dchanged.output.ApprovalsState"
+              }
+            ],
+            "description": "The switches after the change, as `get_approvals(session)` reads them."
+          },
+          "type": {
+            "const": "ApprovalsChanged",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "state",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.tools_2eapprovals_2dchanged.output.ApprovalsState": {
+        "description": "Whether prompts are on, globally and for the session asked about.",
+        "properties": {
+          "global": {
+            "description": "`tools.approvals`.",
+            "type": "boolean"
+          },
+          "pin": {
+            "description": "183 §4.5 (W-4): the session's own pin (`sessions.approvals`): `Some(true)`\n= `'on'`, `Some(false)` = `'off'`, `None` = inherit (or a global query).\nAbsent when `None`, as the TS `pin?` says (a `null` read as \"off\").",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "Whether the session prompts: its (or the nearest ancestor's) pin, else\n`tools.approvals`; meaningful only for a session query.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "global",
+          "session"
+        ],
+        "type": "object"
+      },
+      "event.tools_2eapprovals_2dchanged.output.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.tools_2eapprovals_2dchanged.receiver.ApprovalsChanged": {
+        "description": "Event (183 §4.5 / §12.2): approval prompts were switched on the engine that applies them —\nfor `session` (its pin set or cleared) or, with `None`, that engine's global\n`tools.approvals`. `state` is that engine's reading after the change, exactly what\n`get_approvals(session)` answers there, so a client writes it into its view instead of\nkeeping a copy of its own. A viewer of a session owned elsewhere gets it relayed from the\nowner (the session's `Watch` stream), so every client of every engine shows the mode the\nowner gates by.",
+        "properties": {
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.tools_2eapprovals_2dchanged.receiver.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The session whose pin changed; `None` for the engine's global switch."
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.tools_2eapprovals_2dchanged.receiver.ApprovalsState"
+              }
+            ],
+            "description": "The switches after the change, as `get_approvals(session)` reads them."
+          },
+          "type": {
+            "const": "ApprovalsChanged",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.tools_2eapprovals_2dchanged.receiver.ApprovalsState": {
+        "description": "Whether prompts are on, globally and for the session asked about.",
+        "properties": {
+          "global": {
+            "description": "`tools.approvals`.",
+            "type": "boolean"
+          },
+          "pin": {
+            "description": "183 §4.5 (W-4): the session's own pin (`sessions.approvals`): `Some(true)`\n= `'on'`, `Some(false)` = `'off'`, `None` = inherit (or a global query).\nAbsent when `None`, as the TS `pin?` says (a `null` read as \"off\").",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "Whether the session prompts: its (or the nearest ancestor's) pin, else\n`tools.approvals`; meaningful only for a session query.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "global",
+          "session"
+        ],
+        "type": "object"
+      },
+      "event.tools_2eapprovals_2dchanged.receiver.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
       "event.tools_2eask_2drequested.output.AskId": {
         "description": "Correlates a request with its answer.",
         "format": "uuid",
@@ -241410,6 +241537,17 @@
           "$ref": "#/components/schemas/event.tools_2eapproval_2dresolved.output.ApprovalResolved"
         },
         "topic": "tools.approval-resolved",
+        "version": 1
+      },
+      {
+        "exposure": "public",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.tools_2eapprovals_2dchanged.receiver.ApprovalsChanged"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.tools_2eapprovals_2dchanged.output.ApprovalsChanged"
+        },
+        "topic": "tools.approvals-changed",
         "version": 1
       },
       {

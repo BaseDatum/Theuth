@@ -55,7 +55,8 @@ use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use tools::{
-    ApprovalExplained, ApprovalRequested, ApprovalResolved, AskRequested, AskResolved, JobEvent,
+    ApprovalExplained, ApprovalRequested, ApprovalResolved, ApprovalsChanged, AskRequested,
+    AskResolved, JobEvent,
 };
 
 use crate::types::{MAX_FRAME, Msg};
@@ -93,8 +94,8 @@ pub struct Serve {
 pub struct Relayed {
     /// The session it belongs to.
     pub session: SessionId,
-    /// `ApprovalRequested` | `ApprovalResolved` | `AskRequested` | `AskResolved` | `JobEvent` |
-    /// `CellEvent`, or a [`WIRE_RELAYED`] kind (209 §4.4).
+    /// `ApprovalRequested` | `ApprovalResolved` | `ApprovalsChanged` | `AskRequested` |
+    /// `AskResolved` | `JobEvent` | `CellEvent`, or a [`WIRE_RELAYED`] kind (209 §4.4).
     pub kind: String,
     /// The event as the owner's bridge would serialise it.
     pub event: serde_json::Value,
@@ -294,6 +295,9 @@ pub struct EventRelay {
     /// Owner side: pending approval / ask id → its session, because the
     /// `*Resolved` events carry no session (§5.1).
     prompts: HashMap<uuid::Uuid, SessionId>,
+    /// Owner side: a pending subagent approval's id → its tree's root, whose viewers get the
+    /// card too (the parent chat shows its subagents' cards), so its resolution follows.
+    roots: HashMap<uuid::Uuid, SessionId>,
     /// Owner side: a [`WIRE_RELAYED`] request's id → its session, for its resolution (209 §4.4).
     wired: HashMap<uuid::Uuid, SessionId>,
     /// Owner side: live user-cell kernel jobs, kept off the relay (183 R1 S4).
@@ -321,6 +325,7 @@ impl EventRelay {
                 transport: None,
                 served: HashMap::new(),
                 prompts: HashMap::new(),
+                roots: HashMap::new(),
                 wired: HashMap::new(),
                 cells: std::collections::HashSet::new(),
                 following: HashMap::new(),
@@ -331,6 +336,7 @@ impl EventRelay {
         rt.subscribe::<Self, ApprovalRequested>(&actor).await;
         rt.subscribe::<Self, ApprovalResolved>(&actor).await;
         rt.subscribe::<Self, ApprovalExplained>(&actor).await;
+        rt.subscribe::<Self, ApprovalsChanged>(&actor).await;
         rt.subscribe::<Self, AskRequested>(&actor).await;
         rt.subscribe::<Self, AskResolved>(&actor).await;
         rt.subscribe::<Self, JobEvent>(&actor).await;
@@ -405,15 +411,20 @@ impl EventRelay {
 }
 
 /// The approval and ask cards of `session` pending on this engine, as
-/// `(id, kind, bytes)`, for a `Watch` that opens after they were raised.
-async fn pending_prompts(session: SessionId) -> Vec<(uuid::Uuid, &'static str, Vec<u8>)> {
+/// `(id, kind, bytes, subagent)`, for a `Watch` that opens after they were raised.
+/// `subagent`: an approval of a session below `session` (its `root_session`), which the
+/// parent chat shows too.
+async fn pending_prompts(session: SessionId) -> Vec<(uuid::Uuid, &'static str, Vec<u8>, bool)> {
     let mut out = Vec::new();
     if let Ok(Some(a)) = ActorRef::<tools::Approval>::lookup(tools::APPROVAL_ACTOR)
         && let Ok(v) = a.ask(tools::PendingApprovals).await
     {
-        for r in v.into_iter().filter(|r| r.session == session) {
-            if let Ok(b) = serde_json::to_vec(&r) {
-                out.push((r.id.0, "ApprovalRequested", b));
+        for r in v.into_iter() {
+            let subagent = r.session != session && r.root_session == Some(session);
+            if (r.session == session || subagent)
+                && let Ok(b) = serde_json::to_vec(&r)
+            {
+                out.push((r.id.0, "ApprovalRequested", b, subagent));
             }
         }
     }
@@ -422,7 +433,7 @@ async fn pending_prompts(session: SessionId) -> Vec<(uuid::Uuid, &'static str, V
     {
         for r in v.into_iter().filter(|r| r.session == session) {
             if let Ok(b) = serde_json::to_vec(&r) {
-                out.push((r.id.0, "AskRequested", b));
+                out.push((r.id.0, "AskRequested", b, false));
             }
         }
     }
@@ -507,8 +518,12 @@ impl Message<Serve> for EventRelay {
             // The cards already waiting: a focus after the ask still shows it.
             // 183 R2 (5a): a replay, not a live ask: seq 0 (with `Watching`),
             // so the viewer flags it and its UI states no deadline.
-            for (id, kind, bytes) in pending_prompts(session).await {
-                self.prompts.insert(id, session);
+            for (id, kind, bytes, subagent) in pending_prompts(session).await {
+                if subagent {
+                    self.roots.insert(id, session);
+                } else {
+                    self.prompts.insert(id, session);
+                }
                 let _ = m.tx.try_send(Msg::Bus {
                     session: m.session.clone(),
                     seq: 0,
@@ -618,6 +633,14 @@ impl Message<ApprovalRequested> for EventRelay {
     async fn handle(&mut self, ev: ApprovalRequested, _: &mut Context<Self, ()>) {
         self.prompts.insert(ev.id.0, ev.session);
         self.bus(ev.session, "ApprovalRequested", &ev);
+        // A subagent's card also goes to the viewers of its tree's root: the parent chat
+        // shows (and groups) its subagents' approvals, as it does on the owner.
+        if let Some(root) = ev.root_session.filter(|r| *r != ev.session)
+            && self.served.contains_key(&root.to_string())
+        {
+            self.roots.insert(ev.id.0, root);
+            self.bus(root, "ApprovalRequested", &ev);
+        }
     }
 }
 
@@ -637,6 +660,9 @@ impl Message<ApprovalResolved> for EventRelay {
         if let Some(session) = self.prompts.remove(&ev.id.0) {
             self.bus(session, "ApprovalResolved", &ev);
         }
+        if let Some(root) = self.roots.remove(&ev.id.0) {
+            self.bus(root, "ApprovalResolved", &ev);
+        }
     }
 }
 
@@ -645,6 +671,36 @@ impl Message<ApprovalExplained> for EventRelay {
 
     async fn handle(&mut self, ev: ApprovalExplained, _: &mut Context<Self, ()>) {
         self.bus(ev.session, "ApprovalExplained", &ev);
+        // A subagent card's explanation follows it to the root's viewers.
+        if let Some(root) = ev
+            .id
+            .parse::<uuid::Uuid>()
+            .ok()
+            .and_then(|id| self.roots.get(&id).copied())
+            .filter(|r| *r != ev.session)
+        {
+            self.bus(root, "ApprovalExplained", &ev);
+        }
+    }
+}
+
+impl Message<ApprovalsChanged> for EventRelay {
+    type Reply = ();
+
+    /// 183 §12.2: a mode switched here reaches the viewers of the session on other engines, so
+    /// their clients show the mode this engine gates by. A global switch changes the effective
+    /// mode of every session that inherits it: every watched session's viewers get it.
+    async fn handle(&mut self, ev: ApprovalsChanged, _: &mut Context<Self, ()>) {
+        match ev.session {
+            Some(session) => self.bus(session, "ApprovalsChanged", &ev),
+            None => {
+                let served: Vec<SessionId> =
+                    self.served.keys().filter_map(|s| s.parse().ok()).collect();
+                for session in served {
+                    self.bus(session, "ApprovalsChanged", &ev);
+                }
+            }
+        }
     }
 }
 
