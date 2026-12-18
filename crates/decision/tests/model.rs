@@ -1,6 +1,10 @@
 //! End-to-end against the real checkpoint in `~/.theuth/models/decision/` (or
 //! `$DECISION_MODEL_DIR`; `$THEUTH_DATA_DIR` moves the data dir). Skips with a printed reason
 //! when it is not there.
+//!
+//! Own test binary (design 253 row 1.5 kept it apart): `release_reclaims_the_checkpoint` measures
+//! the process memory footprint, so the model loads of `embed_actor` and `gliner` in the shared `it`
+//! binary made its numbers meaningless ("the load did not show" in the integration gate).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -91,7 +95,7 @@ fn readme_questions_match_the_reference() {
         return;
     };
     let reference: Vec<Vec<f32>> =
-        serde_json::from_str(include_str!("../fixtures/probs-cpu-fp32.json")).unwrap();
+        serde_json::from_str(include_str!("fixtures/probs-cpu-fp32.json")).unwrap();
     let metal = Device::Auto.metal();
     let dtype = if metal { DType::F16 } else { DType::F32 };
     let m = Loaded::open(&dir, if metal { Gpu::Metal } else { Gpu::None }, dtype).expect("open");
