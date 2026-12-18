@@ -391,7 +391,9 @@ mod tests {
     #[tokio::test]
     async fn oversized_head_is_refused() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let (mut client, server) = tokio::io::duplex(1 << 20);
+        // Use a 16 KiB duplex (matching a TLS 1.3 record) so the oversized head arrives
+        // incrementally rather than being swallowed in one BytesMut over-allocation.
+        let (mut client, server) = tokio::io::duplex(16 * 1024);
         tokio::spawn(async move {
             let _ = http_server()
                 .serve_connection_with_upgrades(

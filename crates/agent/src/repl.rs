@@ -90,7 +90,7 @@ const TAIL_CHARS: usize = 2_000;
 /// Characters of an inner tool output shown in [`AgentEvent::ToolCallFinished`].
 const DISPLAY_CHARS: usize = 2_000;
 /// Summary length in a signature line.
-const SUMMARY_CHARS: usize = 120;
+const SUMMARY_CHARS: usize = 140;
 
 const DESCRIPTION: &str = "Run Python in your persistent runtime - your working memory. Globals, functions and \
 imports persist across calls and across sessions. Tools are async functions named as listed under \

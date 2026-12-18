@@ -20,11 +20,14 @@ fn corpus(root: &Path) {
     fixtures::corpus(root).unwrap();
     let xlsx = fixtures::xlsx(&[("Summary", "A1", "Totals"), ("Budget", "C4", "needle cell")]);
     std::fs::write(root.join("budget.xlsx"), &xlsx).unwrap();
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/notes.sqlite"),
-        root.join("notes.sqlite"),
-    )
-    .unwrap();
+    {
+        let conn = rusqlite::Connection::open(root.join("notes.sqlite")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);
+             INSERT INTO notes (id, body) VALUES (1, 'first row'), (2, 'the needle row');",
+        )
+        .unwrap();
+    }
     std::fs::write(root.join("movie.srt"), SRT).unwrap();
     std::fs::write(root.join("cal.ics"), ICS).unwrap();
     std::fs::write(

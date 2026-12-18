@@ -1757,6 +1757,11 @@
               "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
               "type": "string",
               "const": "terminal"
+            },
+            {
+              "description": "A front-page deck edition, story or item (`<deck>/(editions/<n>|stories/<st-id>[@<n>]|items/<it-id>)`, 249 §9.5).",
+              "type": "string",
+              "const": "frontpage"
             }
           ]
         },
@@ -2189,6 +2194,11 @@
               "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
               "type": "string",
               "const": "terminal"
+            },
+            {
+              "description": "A front-page deck edition, story or item (`<deck>/(editions/<n>|stories/<st-id>[@<n>]|items/<it-id>)`, 249 §9.5).",
+              "type": "string",
+              "const": "frontpage"
             }
           ]
         },

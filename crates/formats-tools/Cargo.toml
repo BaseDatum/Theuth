@@ -125,6 +125,7 @@ all = [
 ]
 
 [dev-dependencies]
+rusqlite = "0.38"
 tempfile = "3"
 tokio-util = { workspace = true }
 tools = { workspace = true, features = ["test-support"] }  # grep_documents + docsearch fixtures
