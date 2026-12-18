@@ -2,8 +2,8 @@
 //! (network). Ignored by default; runs when `THEUTH_LIVE=1`:
 //!
 //! ```sh
-//! THEUTH_LIVE=1 THEUTH_LIVE_IMPERSONATE=always cargo test -p scrape --test live -- --ignored --nocapture
-//! THEUTH_LIVE=1 THEUTH_LIVE_IMPERSONATE=never  cargo test -p scrape --test live -- --ignored --nocapture
+//! THEUTH_LIVE=1 THEUTH_LIVE_IMPERSONATE=always cargo test -p scrape --test it -- live:: --ignored --nocapture
+//! THEUTH_LIVE=1 THEUTH_LIVE_IMPERSONATE=never  cargo test -p scrape --test it -- live:: --ignored --nocapture
 //! ```
 //!
 //! `THEUTH_LIVE_IMPERSONATE` is the test-local switch for `web.impersonate`.
