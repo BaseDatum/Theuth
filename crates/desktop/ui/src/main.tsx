@@ -11,7 +11,6 @@ import { notify } from '@/lib/notify'
 import { installIosZoomGuard } from '@/lib/ios-zoom-guard'
 import { installMacStrayKeyGuard } from '@/lib/mac-stray-key-text'
 import { initHardwareKeyboard } from '@/lib/mobile'
-import { installWindowOpen } from '@/lib/open-link'
 import { container, isDesktop, isIos, markContainer } from '@/lib/platform'
 import { connection, isOverlay, isTauri } from '@/lib/tauri'
 import { initAnimations } from '@/lib/animations'
@@ -33,7 +32,11 @@ installMacStrayKeyGuard()
 installIosZoomGuard()
 // The webview has no popup handler, so `window.open` (Streamdown's link-safety modal, etc.) is a silent no-op: route it
 // through the link router, so an http(s) address follows "Open links in theuth's browser" and the rest is the system's.
-if (container() !== 'web') installWindowOpen(window, (err) => notify.error(String(err)))
+// 254 P4: loaded beside the App chunk, not in the entry: `open-link` reaches the generated RPC bindings (1.5 MB of
+// source) through `link-settings` → `rpc/discovery`, and nothing calls `window.open` before the App has mounted.
+if (container() !== 'web') {
+  void import('@/lib/open-link').then(({ installWindowOpen }) => installWindowOpen(window, (err) => notify.error(String(err))))
+}
 
 const root = document.getElementById('root')
 if (!root) throw new Error('#root missing')

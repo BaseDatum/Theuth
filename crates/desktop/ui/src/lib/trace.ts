@@ -29,8 +29,14 @@
  *   menu.openchange                 the Session menu's onOpenChange: `open`, `cause` (the last input event)
  *   cli.enter / cli.exit / cli.done openInCli: `session`, then every early exit with its `reason`, and the final outcome
  */
-import { active } from '@/store/engine-scope'
 import { setStartupSink } from '@/lib/startup-marks'
+
+/** 254 P4: the engine scope (the stores, the RPC client) is loaded lazily: `main.tsx` imports this file, and a static
+ * import here pulled the whole engine-scope chunk into the entry, ahead of the first frame. */
+type EngineScope = typeof import('@/store/engine-scope')
+let scopeMod: EngineScope | null = null
+const engineScope = (): Promise<EngineScope> =>
+  scopeMod ? Promise.resolve(scopeMod) : import('@/store/engine-scope').then((m) => (scopeMod = m))
 
 /** localStorage key and `?` query name that turn the trace on. */
 export const TRACE_KEY = 'theuth.trace'
@@ -106,7 +112,11 @@ export function traceText(): string {
 function flush(): void {
   timer = undefined
   if (!enabled || unsent.length === 0) return
-  const api = active().connection.getState().api
+  if (!scopeMod) {
+    void engineScope().then(flush, () => undefined)
+    return
+  }
+  const api = scopeMod.active().connection.getState().api
   if (!api) {
     timer = setTimeout(flush, FLUSH_MS)
     return
@@ -256,17 +266,19 @@ export function installTrace(): void {
     if (e.key === TRACE_KEY || e.key === null) setTrace(flagged(), false)
   })
   // 254 §7: the startup marks go to the engine log (source `startup`) once the active engine's API is wired.
-  const wire = () => {
-    const api = active().connection.getState().api
-    if (!api) return false
-    setStartupSink((line) => api.client_log('info', 'startup', line))
-    return true
-  }
-  if (!wire()) {
-    const off = active().connection.subscribe(() => {
-      if (wire()) off()
-    })
-  }
+  void engineScope().then(({ active }) => {
+    const wire = () => {
+      const api = active().connection.getState().api
+      if (!api) return false
+      setStartupSink((line) => api.client_log('info', 'startup', line))
+      return true
+    }
+    if (!wire()) {
+      const off = active().connection.subscribe(() => {
+        if (wire()) off()
+      })
+    }
+  }, () => undefined)
 }
 
 /** The Session menu's `onOpenChange`, with the input event that caused it. */
