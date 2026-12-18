@@ -361,7 +361,10 @@ impl IosEngine {
                 }
             }
         };
-        if let Some(lc) = self.inner.lifecycle.lock().clone() {
+        // Clone out first: the guard must not live across the `.await` below (parking_lot guards are
+        // not `Send`, and an `if let` scrutinee's temporaries live through its block).
+        let lifecycle = self.inner.lifecycle.lock().clone();
+        if let Some(lc) = lifecycle {
             let listener = lc.listener.clone();
             if let Ok(Ok((conn, _))) = lc
                 .handle
