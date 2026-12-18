@@ -853,7 +853,7 @@ pub mod fake {
         }
 
         fn step(&self, s: &mut Inner, say: Vec<BriefingUtterance>, list: bool) -> BriefingStep {
-            let open = s.states.iter().any(|st| *st == ItemBriefState::Pending)
+            let open = s.states.contains(&ItemBriefState::Pending)
                 || s.pending.iter().any(Option::is_some);
             if !open && s.status == BriefingStatus::Running {
                 s.status = BriefingStatus::Done;

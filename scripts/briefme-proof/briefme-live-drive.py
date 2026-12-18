@@ -136,10 +136,11 @@ def replies_in(view):
         if isinstance(e, dict) and e.get("role") == "user" and "[briefing reply]" in str(e.get("text", "")):
             found.append({"where": "history", "text": e.get("text")})
     # The forward is `OwnerSendInput` with the default `Delivery::Steer` (crates/briefing/src/live.rs,
-    # crates/agent/src/lib.rs:484-490): injected after the current tool batch. C's turn is parked on its
-    # own pending approval, so the reply waits in the queue until that batch ends — the same as a steer
-    # typed on the screen (D10: the briefing moves on; the agent's reply comes back as a new item). A
-    # queued steer therefore counts as received.
+    # crates/agent/src/lib.rs:484-490): injected after the current tool batch. Observed on the
+    # integration run: C's turn is parked on its own pending approval, and the steer is held inside that
+    # turn — in neither `list_queued` nor `load_session.queued` — until the batch ends; it lands as a
+    # `user` history row then (D10: the briefing moves on; the agent's reply comes back later). The run
+    # therefore resolves C's approval on the "screen" after the briefing and looks for the history row.
     for q in (view.get("list_queued") or []) + ((view.get("load_session") or {}).get("queued") or []):
         if isinstance(q, dict) and "[briefing reply]" in str(q.get("text", "")):
             found.append({"where": "queued", "id": q.get("id"), "text": q.get("text")})
@@ -181,9 +182,8 @@ def cmd_run(a):
     log(f"engine info: {json.dumps(info)[:300] if info else err}")
 
     # The provider row is written before boot; ask the engine to list its models so the catalog
-    # knows `briefme/fake-1` (crates/agent/src/rpc_settings.rs:389-392).
-    # TODO(int): best-effort; if set_model/send_input then fail with an unknown-model error, check that
-    # this call succeeded (steps.jsonl) and that models.json in the data dir lists `briefme`.
+    # knows `briefme/fake-1` (crates/agent/src/rpc_settings.rs:389-392). Verified: it answers with
+    # `models: 1` for the keyless local row, and set_model then resolves `briefme/fake-1`.
     _, err = rpc.try_call("refresh_provider_models", ["briefme"], "refresh_provider_models")
     if err:
         log(f"refresh_provider_models failed (continuing; agent.model is set in config): {err}")
@@ -292,9 +292,22 @@ def cmd_run(a):
         after = rpc.call("attention_list", [])
         view_c = session_view(rpc, sids["C"])
         a_gone = ids["A"] not in {i.get("id") for i in after}
-        if (a_gone and replies_in(view_c)) or time.time() > deadline:
+        if a_gone or time.time() > deadline:
             break
         time.sleep(1)
+    # The forward to C waits inside C's turn until its pending approval is answered (see replies_in):
+    # answer it as the owner would on the screen, then the steer lands as a user row and C acks it.
+    c_approval = found["C"].get("approval")
+    if c_approval and not any(r["where"] == "history" for r in replies_in(view_c)):
+        _, err = rpc.try_call("resolve_approval", [c_approval, "allow"], "resolve_approval C (screen)")
+        if err:
+            log(f"resolve_approval C failed: {err}")
+        t_end = time.time() + a.effect_timeout
+        while time.time() < t_end:
+            view_c = session_view(rpc, sids["C"])
+            if any(r["where"] == "history" for r in replies_in(view_c)):
+                break
+            time.sleep(1)
     # A delivered reply makes C answer `ack: …`; give it a moment so the transcript shows it.
     if any(r["where"] == "history" for r in replies_in(view_c)):
         t_end = time.time() + 10
@@ -447,8 +460,8 @@ def render(path, a, sids, ids, before, after, last_step, final, blog, view_c, re
     acks = acks_in(view_c)
     L.append(f"- assistant `ack:` replies: {', '.join(f'`{md_cell(x)}`' for x in acks) if acks else 'none'}")
     L.append(
-        "- note: C's own approval is still pending, so a `steer` forward waits for that tool batch "
-        "(`queued`) unless the engine delivers it earlier; `history` means the turn reached the session.\n"
+        "- note: the `steer` forward waits inside C's turn while C's own approval is pending; the run "
+        "then allows that approval as the owner would on screen, and `history` means the reply reached C.\n"
     )
     L.append("## Script log (`briefing_log`)\n")
     L.append("| seq | item | validator | text | refs |")

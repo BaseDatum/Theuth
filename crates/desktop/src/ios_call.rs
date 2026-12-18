@@ -1784,12 +1784,22 @@ impl CallSessionHandle {
 struct PreparedSession {
     parsed: ParsedLink,
     timing: CallTiming,
-    audio_rx: mpsc::Receiver<AudioFrame>,
-    control_rx: mpsc::UnboundedReceiver<BriefingControl>,
+    inputs: CallInputs,
     net_notify: Arc<Notify>,
     stop: CancellationToken,
     snapshot: Arc<Mutex<CallSnapshot>>,
     on_event: Arc<dyn Fn(CallEvent) + Send + Sync>,
+}
+
+/// What the call session receives from the device for the whole call (every connection of it).
+struct CallInputs {
+    /// Captured audio.
+    audio_rx: mpsc::Receiver<AudioFrame>,
+    /// 248: headset / AirPods / CallKit controls for a phone briefing.
+    control_rx: mpsc::UnboundedReceiver<BriefingControl>,
+    /// 248: whether CallKit mute paused the phone briefing, so unmute resumes only that pause. Lives for the
+    /// call, not one connection: a mute made before a Wi-Fi → 5G reconnect still resumes on the unmute after it.
+    paused_by_mute: bool,
 }
 
 impl PreparedSession {
@@ -1798,8 +1808,7 @@ impl PreparedSession {
             run_session(
                 self.parsed,
                 self.timing,
-                self.audio_rx,
-                self.control_rx,
+                self.inputs,
                 self.net_notify,
                 self.stop,
                 self.snapshot,
@@ -1847,8 +1856,11 @@ impl CallSession {
         let prepared = PreparedSession {
             parsed,
             timing,
-            audio_rx,
-            control_rx,
+            inputs: CallInputs {
+                audio_rx,
+                control_rx,
+                paused_by_mute: false,
+            },
             net_notify,
             stop,
             snapshot,
@@ -2385,9 +2397,7 @@ async fn pump_connection(
     mut conn: EncryptedConn,
     talk_id: &str,
     timing: CallTiming,
-    audio_rx: &mut mpsc::Receiver<AudioFrame>,
-    control_rx: &mut mpsc::UnboundedReceiver<BriefingControl>,
-    paused_by_mute: &mut bool,
+    inputs: &mut CallInputs,
     net_notify: &Arc<Notify>,
     stop: &CancellationToken,
     ctx: &mut EventDispatch<'_>,
@@ -2431,12 +2441,12 @@ async fn pump_connection(
                 let _ = conn.ws.close(None).await;
                 return PumpOutcome::Stopped;
             }
-            Some(control) = control_rx.recv() => {
-                if let Err(e) = apply_briefing_control(&mut conn, talk_id, control, paused_by_mute, ctx).await {
+            Some(control) = inputs.control_rx.recv() => {
+                if let Err(e) = apply_briefing_control(&mut conn, talk_id, control, &mut inputs.paused_by_mute, ctx).await {
                     return PumpOutcome::Disconnected(e);
                 }
             }
-            Some(frame) = audio_rx.recv() => {
+            Some(frame) = inputs.audio_rx.recv() => {
                 let id = conn.next_id;
                 conn.next_id += 1;
                 if !logged_first_audio {
@@ -2585,8 +2595,7 @@ pub(crate) fn build_talk_start_params(
 async fn run_session(
     parsed: ParsedLink,
     timing: CallTiming,
-    mut audio_rx: mpsc::Receiver<AudioFrame>,
-    mut control_rx: mpsc::UnboundedReceiver<BriefingControl>,
+    mut inputs: CallInputs,
     net_notify: Arc<Notify>,
     stop: CancellationToken,
     snapshot: Arc<Mutex<CallSnapshot>>,
@@ -2679,18 +2688,13 @@ async fn run_session(
 
     // 2. Active pump + automatic reconnect/reattach loop on transient drops.
     let mut current_conn = Some(conn);
-    // 248: whether CallKit mute paused the phone briefing (so unmute resumes only that pause). Kept for
-    // the whole call: a mute made before a Wi-Fi → 5G reconnect still resumes on the unmute after it.
-    let mut paused_by_mute = false;
     loop {
         if let Some(c) = current_conn.take() {
             match pump_connection(
                 c,
                 &talk_id,
                 timing,
-                &mut audio_rx,
-                &mut control_rx,
-                &mut paused_by_mute,
+                &mut inputs,
                 &net_notify,
                 &stop,
                 &mut ctx,

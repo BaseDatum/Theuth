@@ -187,9 +187,10 @@ EOF
 # Keyless local custom provider (crates/agent/src/providers.rs:78-97 `Entry`, :173 `load`: a
 # loopback base_url needs no vault key). models.json is the user catalog file the provider listing
 # writes (providers.rs:355-450, models::Provider/Model); pre-written so `briefme/fake-1` resolves
-# even before `refresh_provider_models` runs.
-# TODO(int): if the engine rejects `agent.model: briefme/fake-1` at boot, check engine.log for the
-# catalog error; the RPC fallback is `add_provider ["briefme","http://127.0.0.1:$FAKE_PORT/v1/",null,null]`.
+# even before `refresh_provider_models` runs. Verified on the integration run: the engine boots on
+# `agent.model: briefme/fake-1`, `refresh_provider_models ["briefme"]` lists it and `set_model` takes it.
+# The context window is 1M because the fake model reads nothing: with `runtime_only: false` every tool
+# is direct and the preflight estimates ~194k prompt tokens, over a 128k window ("prompt is too long").
 cat >"$DATA_DIR/providers.yaml" <<EOF
 briefme:
   base_url: http://127.0.0.1:$FAKE_PORT/v1/
@@ -206,7 +207,7 @@ cat >"$DATA_DIR/models.json" <<EOF
       "${MODEL#*/}": {
         "id": "${MODEL#*/}",
         "name": "${MODEL#*/}",
-        "limit": { "context": 128000, "output": 8192, "source": "user" },
+        "limit": { "context": 1000000, "output": 8192, "source": "user" },
         "tool_call": true
       }
     }
