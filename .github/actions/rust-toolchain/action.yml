@@ -1,7 +1,7 @@
 # Install the Rust toolchain pinned in rust-toolchain.toml (design 253 row 0.2).
 #
-# Every workflow uses this instead of `dtolnay/rust-toolchain@stable`, so CI compiles with exactly the
-# channel the repository names and a new stable release never silently empties the sccache (a new rustc
+# Every workflow uses this instead of a floating channel, so CI compiles with exactly the toolchain the
+# repository names and a new Rust release never silently empties the sccache (a new rustc
 # is a new cache key for every crate). Bump the toolchain on purpose, in its own commit, by editing
 # rust-toolchain.toml; nothing in .github/ names a version.
 name: Rust toolchain from rust-toolchain.toml
