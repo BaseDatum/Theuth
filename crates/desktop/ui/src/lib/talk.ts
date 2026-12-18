@@ -14,6 +14,7 @@ import {
   startNativeCall,
   stopNativeCall,
 } from '@/lib/ios-call'
+import { onAudioStop } from '@/lib/ios-live-activity'
 import { closeTap, openTap, type Tap, wireTap } from '@/lib/mic-tap'
 import { isIos } from '@/lib/platform'
 import * as speech from '@/lib/speech'
@@ -25,6 +26,7 @@ import type { Aec } from "@/rpc/bindings/method.talk.output"
 import type { State } from "@/rpc/bindings/method.talk.output"
 import type { TalkEvent } from "@/rpc/bindings/event.talk_2eevents.output"
 import type { VoiceEvent } from "@/rpc/bindings/event.voice_2eevents.output"
+import { useConnection } from '@/store/connection'
 import { on, useSessions } from '@/store/sessions'
 import { openDraftSession, useDrafts } from '@/lib/drafts'
 import { sessionCap } from '@/lib/sessionCaps'
@@ -414,6 +416,13 @@ export function installTalkListeners(): () => void {
   ]
   if (isIos()) {
     offs.push(onNativeCallEvent(handleNativeCallEvent))
+    // The audio Live Activity's Stop button ends the talk (a native call is also ended natively).
+    offs.push(
+      onAudioStop(() => {
+        const api = useConnection.getState().api
+        if (api && talk.phase !== 'off') void stop(api)
+      }),
+    )
     if (typeof document !== 'undefined') {
       const onVisibility = () => {
         if (document.visibilityState === 'visible') {

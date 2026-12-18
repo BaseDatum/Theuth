@@ -31,6 +31,8 @@ targets:
     sources:
       - path: Sources
       - path: WidgetExtension/WidgetSharedOpenIntent.swift
+      - path: WidgetExtension/LiveAudioActivityModel.swift
+      - path: WidgetExtension/LiveAudioActivityShared.swift
       - path: Assets.xcassets
       - path: Externals
       - path: desktop_iOS
@@ -56,6 +58,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         CFBundleShortVersionString: 1.0.0
         CFBundleVersion: "1.0.0"
+        NSSupportsLiveActivities: true
     entitlements:
       path: desktop_iOS/desktop_iOS.entitlements
     scheme:
@@ -92,6 +95,8 @@ targets:
       - sdk: WebKit.framework
       - sdk: WidgetKit.framework
       - sdk: AppIntents.framework
+      - sdk: ActivityKit.framework
+      - sdk: UserNotifications.framework
       - target: ShareExtension
         embed: true
       - target: WidgetExtension
@@ -166,6 +171,7 @@ targets:
       - sdk: WidgetKit.framework
       - sdk: SwiftUI.framework
       - sdk: AppIntents.framework
+      - sdk: ActivityKit.framework
       - sdk: Security.framework
     settings:
       base:

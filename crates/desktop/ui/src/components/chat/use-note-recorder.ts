@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FrameSource, VisualFrame } from '@/lib/audio/types'
 import { MIN_NOTE_MS } from '@/lib/hold'
+import { onAudioStop } from '@/lib/ios-live-activity'
 import { notify as toast } from '@/lib/notify'
 import * as speech from '@/lib/speech'
 import { analyserSource } from '@/lib/visual-source'
@@ -71,6 +72,16 @@ export function useNoteRecorder(onNote: (blob: Blob, ms: number) => void): NoteR
       releaseSpeech()
     }
   }, [])
+
+  // The audio Live Activity's Stop button (iOS): end the note as lifting the finger would (it is sent).
+  useEffect(
+    () =>
+      onAudioStop(() => {
+        const r = recorder.current
+        if (r && r.rec.state !== 'inactive') r.rec.stop()
+      }),
+    [],
+  )
 
   const stop = (discard: boolean) => {
     const r = recorder.current

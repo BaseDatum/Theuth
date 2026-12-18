@@ -33,6 +33,8 @@ pub(crate) mod ios_call;
 mod ios_engine;
 #[cfg(target_os = "ios")]
 mod ios_keyboard;
+#[cfg(target_os = "ios")]
+mod ios_live_activity;
 #[cfg(any(target_os = "ios", test))]
 mod ios_share_queue;
 #[cfg(target_os = "ios")]
@@ -488,6 +490,8 @@ mod mobile {
                 crate::ios_audio::ios_audio_play,
                 #[cfg(target_os = "ios")]
                 crate::ios_audio::ios_audio_stop,
+                #[cfg(target_os = "ios")]
+                crate::ios_live_activity::ios_live_activity_set,
                 #[cfg(not(target_os = "ios"))]
                 crate::wb_capture
             ])
@@ -500,6 +504,8 @@ mod mobile {
                 crate::ios_share_queue::init(app.handle());
                 #[cfg(target_os = "ios")]
                 crate::ios_widgets::init(app.handle());
+                #[cfg(target_os = "ios")]
+                crate::ios_live_activity::init(app.handle());
                 let builder =
                     WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                         .background_color(crate::page_background(system_dark()));
@@ -574,6 +580,7 @@ mod mobile {
                 crate::ios_widgets::shutdown();
                 crate::ios_share_queue::shutdown();
                 crate::ios_call::shutdown();
+                crate::ios_live_activity::shutdown();
                 crate::ios_keyboard::unwatch_hardware_keyboard();
                 crate::ios_engine::shutdown(app);
                 crate::apple_cookies::unwatch(app);

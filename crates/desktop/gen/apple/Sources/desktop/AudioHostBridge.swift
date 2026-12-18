@@ -50,6 +50,7 @@ public final class TheuthAudioBridge: NSObject, AVAudioPlayerDelegate {
                 return false
             }
             player = next
+            TheuthLiveActivityBridge.set(.nativeSpeak, LiveAudioClaim(mode: .speak))
             return true
         } catch {
             NSLog("TheuthAudioBridge: failed to play audio: %@", error.localizedDescription)
@@ -64,6 +65,7 @@ public final class TheuthAudioBridge: NSObject, AVAudioPlayerDelegate {
         lock.unlock()
 
         active?.stop()
+        TheuthLiveActivityBridge.set(.nativeSpeak, nil)
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
     }
 
@@ -75,19 +77,29 @@ public final class TheuthAudioBridge: NSObject, AVAudioPlayerDelegate {
 
     public func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         lock.lock()
-        if self.player === player {
+        let current = self.player === player
+        if current {
             self.player = nil
         }
         lock.unlock()
+        // A player replaced by a newer clip finishing late must not end the newer clip's activity.
+        if current {
+            TheuthLiveActivityBridge.set(.nativeSpeak, nil)
+        }
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
     }
 
     public func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
         lock.lock()
-        if self.player === player {
+        let current = self.player === player
+        if current {
             self.player = nil
         }
         lock.unlock()
+        // A player replaced by a newer clip finishing late must not end the newer clip's activity.
+        if current {
+            TheuthLiveActivityBridge.set(.nativeSpeak, nil)
+        }
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
     }
 }
