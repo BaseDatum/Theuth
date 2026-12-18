@@ -38,7 +38,8 @@ const rpcMock = vi.hoisted(() => ({
   notify: Object.assign(vi.fn(), { error: vi.fn() }),
 }))
 
-vi.mock('@/store/connection', () => ({
+vi.mock('@/store/connection', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   useConnection: <T,>(
     sel: (s: {
       client: typeof rpcMock.client

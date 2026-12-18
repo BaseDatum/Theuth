@@ -33,7 +33,7 @@ describe('display name', () => {
   test('trimmed, control and bidi-override characters stripped, capped at 40 scalars', () => {
     expect(cleanName('  Ana  ')).toBe('Ana')
     expect(cleanName('A\u202Ena\u0007')).toBe('Ana')
-    expect([...cleanName('😀'.repeat(50))].length).toBe(40)
+    expect([...cleanName('\u{1F600}'.repeat(50))].length).toBe(40)
     expect(cleanName(' \u200F ')).toBe('')
   })
 })

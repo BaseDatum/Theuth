@@ -150,6 +150,7 @@ function assertLiquidGlassPopover(): HTMLElement {
 
 beforeEach(() => {
   localStorage.clear()
+  useConnection.setState({ state: 'open' })
   mocks.navigate.mockReset()
   for (const key of Object.keys(mocks.overrides)) delete mocks.overrides[key]
   mocks.rest.clear()

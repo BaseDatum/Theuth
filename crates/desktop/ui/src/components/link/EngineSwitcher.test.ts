@@ -20,7 +20,10 @@ vi.mock('@/link/engines', () => ({
   LOCAL_NAME: 'This iPhone',
   hasLocal: () => true,
   useEngineTree: () => [],
-  useEngines: (sel: (s: object) => unknown) => sel({ engines: env.engines, active: env.active, presence: {}, pairError: {}, setActive: vi.fn() }),
+  useEngines: Object.assign(
+    (sel: (s: object) => unknown) => sel({ engines: env.engines, active: env.active, presence: {}, pairError: {}, setActive: vi.fn() }),
+    { getState: () => ({ engines: env.engines, active: env.active, presence: {}, pairError: {}, setActive: vi.fn() }) },
+  ),
 }))
 vi.mock('@/store/connection', async (original) => ({ ...(await original<typeof Connection>()), useConnection: (sel: (s: object) => unknown) => sel({ info: null }) }))
 vi.mock('@/rpc/capabilities', () => ({ Capability: ({ children }: { children: unknown }) => (env.cloud ? children : null) }))

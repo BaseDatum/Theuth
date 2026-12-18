@@ -13,6 +13,7 @@ import type * as Rpc from '@/lib/rpc'
 import type { VoiceEvent } from '@/rpc/bindings/event.voice_2eevents.output'
 import type { ModelState } from '@/rpc/bindings/method.talk.output'
 import { useShortcuts } from '@/lib/shortcuts'
+import { useConnection } from '@/store/connection'
 import { useSessions } from '@/store/sessions'
 import { Composer } from './Composer'
 import { FRESH } from './slash'
@@ -99,6 +100,7 @@ async function dictate(partial: string) {
 }
 
 beforeEach(() => {
+  useConnection.setState({ state: 'open' })
   for (const f of Object.values(api)) f.mockReset().mockResolvedValue(null)
   api.dictation_start.mockResolvedValue('d1')
   offListeners = dictation.installDictationListeners()

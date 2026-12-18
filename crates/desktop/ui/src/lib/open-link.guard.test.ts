@@ -22,6 +22,7 @@ const SYSTEM_CALL = /\b(?:openSystem|openSystemStrict|openExternal)\s*\(/
 export const RAW_ALLOWLIST: Record<string, string> = {
   'lib/platform.ts': 'the one home of the raw opener: `openSystem` / `openSystemStrict`, what the router and the Open in browser buttons end at',
   'lib/popout.ts': 'opens this app\'s own pop-out windows (`popoutUrl`), not an address the user clicked',
+  'chat-guest/shims/open-link.ts': 'standalone chat-guest browser shim for @/lib/open-link; opens only https:/mailto: in a new tab with noopener,noreferrer',
 }
 
 /** Files allowed to call the system opener directly. */

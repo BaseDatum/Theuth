@@ -159,8 +159,8 @@ test('edge labels sit on a mask off the stroke (§5.4 #2): mask ∩ stroke = ∅
   }
 })
 
-test('adjacencyText prints sub, tag, nested groups and ✗→ like crates/surface::graph (the w100 golden)', () => {
-  const golden = readFileSync(new URL('../../../../../../surface/tests/golden/valid-graph-extended-w100.txt', import.meta.url), 'utf8')
+test('adjacencyText prints sub, tag, nested groups and ✗→ like crates/surface::graph (the w60 fallback golden)', () => {
+  const golden = readFileSync(new URL('../../../../../../surface/tests/golden/valid-graph-extended-w60.txt', import.meta.url), 'utf8')
   expect(`${adjacencyText(graphOf('valid-graph-extended', true))}\n`).toBe(golden)
 })
 
