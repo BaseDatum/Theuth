@@ -119,7 +119,16 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         k.hash(&mut kh);
         expanded_hash ^= kh.finish();
     }
-    let ui_ver = s.ui.version();
+    let ui_ver = {
+        let mut uh = DefaultHasher::new();
+        s.ui.hash_excluding(&["sidebar/", "status/"], &mut uh);
+        uh.finish()
+    };
+    let width_bucket = if rune::is_headless() {
+        ctx.pane_width.min(810.0).round() as i32
+    } else {
+        (ctx.pane_width.min(810.0) / 64.0).round() as i32
+    };
     let cells_sig = (
         s.session.cells.runs.len(),
         s.session.cells.kernels.len(),
@@ -182,7 +191,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         (
             ctx.compact,
             ctx.read_only,
-            ctx.pane_width.min(810.0).round() as i32,
+            width_bucket,
             approvals_here,
             asks_here,
             secrets_here,

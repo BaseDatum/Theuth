@@ -135,6 +135,46 @@ impl UiState {
         self.version
     }
 
+    /// Hash only `UiState` entries whose keys do NOT start with any prefix in `exclude_prefixes`.
+    /// Prevents unrelated sidebar/status tooltips and popovers from busting session-pane memos.
+    pub fn hash_excluding<H: std::hash::Hasher>(&self, exclude_prefixes: &[&str], h: &mut H) {
+        use std::hash::Hash;
+        let keep = |k: &str| !exclude_prefixes.iter().any(|p| k.starts_with(p));
+        for k in &self.open {
+            if keep(k) {
+                1u8.hash(h);
+                k.hash(h);
+            }
+        }
+        for (k, v) in &self.highlighted {
+            if keep(k) {
+                2u8.hash(h);
+                k.hash(h);
+                v.hash(h);
+            }
+        }
+        for (k, v) in &self.highlighted_index {
+            if keep(k) {
+                3u8.hash(h);
+                k.hash(h);
+                v.hash(h);
+            }
+        }
+        for (k, v) in &self.submenus {
+            if keep(k) {
+                4u8.hash(h);
+                k.hash(h);
+                v.hash(h);
+            }
+        }
+        for k in &self.tooltips {
+            if keep(k) {
+                5u8.hash(h);
+                k.hash(h);
+            }
+        }
+    }
+
     #[inline]
     fn bump(&mut self) {
         self.version = self.version.wrapping_add(1);

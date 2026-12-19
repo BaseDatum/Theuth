@@ -143,13 +143,15 @@ pub fn view(
         wide.hash(&mut h);
         compact.hash(&mut h);
         (pane_width >= WIDE_TOGGLE_MIN_WIDTH).hash(&mut h);
+        (pane_width >= 640.0).hash(&mut h);
         (pane_width >= 540.0).hash(&mut h);
-        ((pane_width.min(810.0) / 16.0).round() as i32).hash(&mut h);
+        (pane_width >= 440.0).hash(&mut h);
+        ((pane_width.min(810.0) / 64.0).round() as i32).hash(&mut h);
         cx.system_dark().hash(&mut h);
         cx.system_reduced_motion().hash(&mut h);
         cx.system_reduced_transparency().hash(&mut h);
         std::mem::discriminant(&s.conn).hash(&mut h);
-        s.ui.version().hash(&mut h);
+        s.ui.hash_excluding(&["sidebar/", "status/"], &mut h);
         s.status.pause_all.hash(&mut h);
         s.panes.leaves.len().hash(&mut h);
         s.panes.focused.as_deref().hash(&mut h);
