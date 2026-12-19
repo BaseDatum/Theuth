@@ -333,7 +333,7 @@ pub fn fetch_external_entries(
                 .secrets
                 .list
                 .external_lists
-                .entry(conn_cb)
+                .entry(conn_cb.clone())
                 .or_default();
             if st.req_seq != seq {
                 return;
@@ -350,6 +350,8 @@ pub fn fetch_external_entries(
                     } else {
                         st.entries = page.entries;
                     }
+                    let cached_entries = st.entries.clone();
+                    super::vault_detail_pane::cache_external_entries(&conn_cb, cached_entries);
                 }
                 Err(err) => {
                     st.error = Some(err.message);
@@ -840,7 +842,7 @@ fn build_flat_rows(s: &State, now: i64) -> Vec<FlatVaultRow> {
 
 /// Ordered list of selectable items currently visible in the left pane (for keyboard Up/Down nav).
 pub fn selectable_items(s: &State) -> Vec<VaultSelection> {
-    build_flat_rows(s, now_ms())
+    build_flat_rows(s, now_ms() as i64)
         .into_iter()
         .filter_map(|r| r.as_selection())
         .collect()
@@ -1483,7 +1485,7 @@ fn render_flat_row(row_item: &FlatVaultRow, t: &Tok, dark: bool, now: i64) -> El
             let exp_text = secret
                 .expires
                 .as_deref()
-                .and_then(|exp| describe_expiry(exp, now));
+                .map(|exp| describe_expiry(exp, now));
             let name_for_press = secret.name.clone();
 
             let mut title_row = row().items_center().gap(6.0).min_w(0.0).child(
@@ -1849,7 +1851,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = *tok(cx);
     let dark = cx.system_dark();
     let sv = &s.viewers.secrets;
-    let now = now_ms();
+    let now = now_ms() as i64;
     let filter = active_filter(s);
     let win_w = cx.window_width();
     let is_narrow = win_w < MOBILE_BREAKPOINT;

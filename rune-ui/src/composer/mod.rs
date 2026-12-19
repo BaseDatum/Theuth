@@ -234,7 +234,7 @@ pub fn start(s: &mut State) {
 pub fn on_event(s: &mut State, ev: &Event, tx: &mut Tx) {
     let active_sid = match &s.route {
         Route::Session(id) => Some(id.as_str()),
-        Route::NewChat => None,
+        Route::NewChat | Route::View(_) => None,
     };
 
     match ev {

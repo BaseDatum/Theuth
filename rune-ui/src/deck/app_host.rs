@@ -155,7 +155,7 @@ pub fn view_app_host(
     let t = tok(cx);
     let rev_key = format!("app-host:rev:{key}");
     let _rev = s.ui.highlighted_index(&rev_key);
-    let offline = !matches!(s.conn, ConnState::Connected);
+    let offline = !matches!(s.conn, ConnState::Open);
 
     // 1. Disabled fallback -> Source view.
     if opts.disabled {
@@ -259,11 +259,11 @@ pub fn view_app_host(
                 .key(format!("{key}/offline"))
                 .w_full()
                 .min_w(0.0)
-                .items(Align::Center)
+                .items_center()
                 .gap(6.0)
-                .pad_xy(10.0, 6.0)
+                .px(10.0).py(6.0)
                 .radius(6.0)
-                .bg(t.status_warning_bg)
+                .fill(t.status_warning_bg)
                 .border(1.0, t.status_warning_border)
                 .child(icons::render(&icons::raw::TRIANGLE_ALERT, 13.0, t.status_warning_fg))
                 .child(
@@ -288,11 +288,11 @@ pub fn view_app_host(
                 .key(format!("{key}/version-banner"))
                 .w_full()
                 .min_w(0.0)
-                .items(Align::Center)
+                .items_center()
                 .gap(8.0)
-                .pad_xy(10.0, 6.0)
+                .px(10.0).py(6.0)
                 .radius(6.0)
-                .bg(t.status_info_bg)
+                .fill(t.status_info_bg)
                 .border(1.0, t.status_info_border)
                 .child(icons::render(&icons::raw::INFO, 13.0, t.status_info_fg))
                 .child(
@@ -310,7 +310,7 @@ pub fn view_app_host(
                         ButtonProps::new(ButtonVariant::Outline, ButtonSize::Xs)
                             .key(format!("{key}/switch-latest")),
                     )
-                    .on_press(move |st: &mut State, _tx| {
+                    .on_press(move |st: &mut State| {
                         load_app_doc(st, &k_reload, &rc_reload, sess_reload.as_deref(), &rk_reload);
                     }),
                 ),
@@ -328,11 +328,11 @@ pub fn view_app_host(
                 .key(format!("{key}/hydrate"))
                 .w_full()
                 .min_w(0.0)
-                .items(Align::Center)
+                .items_center()
                 .gap(8.0)
-                .pad(10.0)
+                .padding(10.0)
                 .radius(6.0)
-                .bg(t.bg_layer_2.alpha(0.5))
+                .fill(t.bg_layer_2.alpha(0.5))
                 .border(1.0, t.border_subtle)
                 .child(
                     text("Interactive app ready to load.")
@@ -348,7 +348,7 @@ pub fn view_app_host(
                         ButtonProps::new(ButtonVariant::Secondary, ButtonSize::Xs)
                             .key(format!("{key}/hydrate-btn")),
                     )
-                    .on_press(move |st: &mut State, _tx| {
+                    .on_press(move |st: &mut State| {
                         load_app_doc(st, &k_load, &rc_load, sess_load.as_deref(), &rk_load);
                     }),
                 ),
@@ -378,13 +378,13 @@ pub fn view_app_host(
                 .w_full()
                 .min_w(0.0)
                 .gap(4.0)
-                .pad_xy(10.0, 8.0)
+                .px(10.0).py(8.0)
                 .radius(6.0)
-                .bg(t.status_warning_bg)
+                .fill(t.status_warning_bg)
                 .border(1.0, t.status_warning_border)
                 .child(
                     row()
-                        .items(Align::Center)
+                        .items_center()
                         .gap(6.0)
                         .child(icons::render(&icons::raw::TRIANGLE_ALERT, 13.0, t.status_warning_fg))
                         .child(
@@ -404,11 +404,11 @@ pub fn view_app_host(
                 .key(format!("{key}/render-err"))
                 .w_full()
                 .min_w(0.0)
-                .items(Align::Start)
+                .items_start()
                 .gap(6.0)
-                .pad_xy(10.0, 8.0)
+                .px(10.0).py(8.0)
                 .radius(6.0)
-                .bg(t.status_danger_bg)
+                .fill(t.status_danger_bg)
                 .border(1.0, t.status_danger_border)
                 .child(icons::render(&icons::raw::TRIANGLE_ALERT, 13.0, t.status_danger_fg))
                 .child(
@@ -429,9 +429,9 @@ pub fn view_app_host(
                 el()
                     .key(format!("{key}/empty-root"))
                     .w_full()
-                    .pad(12.0)
+                    .padding(12.0)
                     .radius(6.0)
-                    .bg(t.bg_layer_2.alpha(0.35))
+                    .fill(t.bg_layer_2.alpha(0.35))
                     .border(1.0, t.border_subtle)
                     .child(
                         text("App rendered an empty root.")
@@ -488,7 +488,7 @@ fn view_statement_strip(
         .w_full()
         .min_w(0.0)
         .gap(4.0)
-        .pad_top(4.0);
+        .pt(4.0);
 
     for b in bindings {
         let is_mutation = b.kind == "mutation";
@@ -555,11 +555,11 @@ fn view_statement_strip(
             .key(format!("{key}/stmt/{}", b.statement_id))
             .w_full()
             .min_w(0.0)
-            .items(Align::Center)
+            .items_center()
             .gap(6.0)
-            .pad_xy(8.0, 5.0)
+            .px(8.0).py(5.0)
             .radius(6.0)
-            .bg(t.bg_layer_2.alpha(0.45))
+            .fill(t.bg_layer_2.alpha(0.45))
             .border(1.0, t.border_subtle)
             .child(
                 text(format!("{} ({})", b.tool, b.statement_id))
@@ -571,9 +571,9 @@ fn view_statement_strip(
             )
             .child(
                 el()
-                    .pad_xy(5.0, 1.5)
+                    .px(5.0).py(1.5)
                     .radius(4.0)
-                    .bg(risk_bg)
+                    .fill(risk_bg)
                     .child(
                         text(risk_label)
                             .font(text_px(10.0, 13.0, weight::MEDIUM))
@@ -593,7 +593,7 @@ fn view_statement_strip(
                         .key(format!("{key}/stmt-btn/{}", b.statement_id))
                         .disabled(disabled),
                 )
-                .on_press(move |st: &mut State, _tx| {
+                .on_press(move |st: &mut State| {
                     invoke_app_tool(
                         st,
                         &k_call,
@@ -777,13 +777,13 @@ fn view_loading_skeleton(cx: &Cx<State>, key: &str) -> El {
         .w_full()
         .min_w(0.0)
         .gap(8.0)
-        .pad(12.0)
+        .padding(12.0)
         .radius(8.0)
-        .bg(t.bg_layer_2.alpha(0.35))
+        .fill(t.bg_layer_2.alpha(0.35))
         .border(1.0, t.border_subtle)
         .child(
             row()
-                .items(Align::Center)
+                .items_center()
                 .gap(6.0)
                 .child(icons::render(&icons::raw::LOADER_CIRCLE, 13.0, t.muted_foreground))
                 .child(
@@ -792,8 +792,8 @@ fn view_loading_skeleton(cx: &Cx<State>, key: &str) -> El {
                         .color(t.muted_foreground),
                 ),
         )
-        .child(el().w_full().h(18.0).radius(4.0).bg(t.muted.alpha(0.35)))
-        .child(el().w_full().h(48.0).radius(4.0).bg(t.muted.alpha(0.25)))
+        .child(el().w_full().h(18.0).radius(4.0).fill(t.muted.alpha(0.35)))
+        .child(el().w_full().h(48.0).radius(4.0).fill(t.muted.alpha(0.25)))
 }
 
 fn view_preview_mode(
@@ -819,7 +819,7 @@ fn view_preview_mode(
         .gap(8.0)
         .child(
             row()
-                .items(Align::Center)
+                .items_center()
                 .gap(6.0)
                 .child(icons::render(&icons::raw::LOADER_CIRCLE, 12.0, t.fg_accent))
                 .child(
@@ -834,11 +834,11 @@ fn view_preview_mode(
             row()
                 .w_full()
                 .min_w(0.0)
-                .items(Align::Center)
+                .items_center()
                 .gap(6.0)
-                .pad_xy(8.0, 6.0)
+                .px(8.0).py(6.0)
                 .radius(6.0)
-                .bg(t.status_danger_bg)
+                .fill(t.status_danger_bg)
                 .border(1.0, t.status_danger_border)
                 .child(icons::render(&icons::raw::TRIANGLE_ALERT, 13.0, t.status_danger_fg))
                 .child(
@@ -886,15 +886,15 @@ fn view_error_with_retry(
         .w_full()
         .min_w(0.0)
         .gap(6.0)
-        .pad(10.0)
+        .padding(10.0)
         .radius(6.0)
-        .bg(t.status_danger_bg)
+        .fill(t.status_danger_bg)
         .border(1.0, t.status_danger_border)
         .child(
             row()
                 .w_full()
                 .min_w(0.0)
-                .items(Align::Center)
+                .items_center()
                 .gap(6.0)
                 .child(icons::render(&icons::raw::TRIANGLE_ALERT, 14.0, t.status_danger_fg))
                 .child(
@@ -912,7 +912,7 @@ fn view_error_with_retry(
                         ButtonProps::new(ButtonVariant::Outline, ButtonSize::Xs)
                             .key(format!("{key}/retry-load")),
                     )
-                    .on_press(move |st: &mut State, _tx| {
+                    .on_press(move |st: &mut State| {
                         load_app_doc(st, &k_retry, &rc_retry, sess_retry.as_deref(), &rk_retry);
                     }),
                 ),
@@ -944,13 +944,13 @@ fn view_source_fallback(
         .w_full()
         .min_w(0.0)
         .gap(6.0)
-        .pad(10.0)
+        .padding(10.0)
         .radius(6.0)
-        .bg(t.bg_layer_2.alpha(0.45))
+        .fill(t.bg_layer_2.alpha(0.45))
         .border(1.0, t.border_subtle)
         .child(
             row()
-                .items(Align::Center)
+                .items_center()
                 .gap(6.0)
                 .child(icons::render(&icons::raw::INFO, 13.0, t.muted_foreground))
                 .child(
@@ -977,14 +977,14 @@ fn view_source_disclosure(s: &State, cx: &Cx<State>, key: &str, source: &str) ->
     let mut box_el = col().w_full().min_w(0.0).gap(4.0).child(
         row()
             .key(format!("{key}/source-toggle"))
-            .items(Align::Center)
+            .items_center()
             .gap(4.0)
-            .pad_xy(4.0, 2.0)
+            .px(4.0).py(2.0)
             .radius(4.0)
             .cursor(Cursor::Pointer)
-            .bg_hover(t.accent.alpha(0.4))
+            .hover_fill(t.accent.alpha(0.4))
             .press_on_return()
-            .on_press(move |st: &mut State, _tx| {
+            .on_press(move |st: &mut State| {
                 st.ui.toggle(&tk);
             })
             .child(icons::render(
@@ -1009,9 +1009,9 @@ fn view_source_disclosure(s: &State, cx: &Cx<State>, key: &str, source: &str) ->
                 .key(format!("{key}/source-code"))
                 .w_full()
                 .min_w(0.0)
-                .pad(8.0)
+                .padding(8.0)
                 .radius(6.0)
-                .bg(t.bg_layer_2)
+                .fill(t.bg_layer_2)
                 .border(1.0, t.border_subtle)
                 .child(
                     text(source)

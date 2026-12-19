@@ -6,7 +6,9 @@ use rune::{Color, Cursor, Cx, El, GridTrack, ScrollSpec, TextEdit, Tx, col, el, 
 
 use crate::app::State;
 use crate::icons;
-use crate::new_chat::pickers::project_style::{PROJECT_COLOR_KEYS, color_for, resolve_color_key};
+use crate::new_chat::pickers::project_style::{
+    PROJECT_COLOR_KEYS, ProjectColorKey, resolve_color_key,
+};
 use crate::sidebar::pinned_decks::DEFAULT_DECK_PIN_ICON;
 use crate::theme::{radius, text_px, text_sm, text_xs, tok, weight};
 use crate::ui::{
@@ -242,7 +244,8 @@ pub fn open_for_deck(s: &mut State, deck_id: &str) {
     s.deck.view.pin_color = existing_pin
         .as_ref()
         .and_then(|p| p.color.as_deref())
-        .map(|c| resolve_color_key(c).to_string());
+        .and_then(|c| resolve_color_key(Some(c)))
+        .map(|k| k.as_str().to_string());
     s.deck.view.pin_label = TextEdit::new(
         existing_pin
             .as_ref()
@@ -355,16 +358,15 @@ pub fn view(s: &State, cx: &mut Cx<State>, deck_id: &str) -> Option<El> {
             .unwrap_or(DEFAULT_DECK_PIN_ICON)
     };
 
-    let active_color_key = if s.deck.view.pin_loaded_deck_id.as_deref() == Some(deck_id) {
-        s.deck.view.pin_color.as_deref()
-    } else {
-        existing_pin
-            .and_then(|p| p.color.as_deref())
-            .map(resolve_color_key)
-    };
+    let active_color_key: Option<ProjectColorKey> =
+        if s.deck.view.pin_loaded_deck_id.as_deref() == Some(deck_id) {
+            resolve_color_key(s.deck.view.pin_color.as_deref())
+        } else {
+            resolve_color_key(existing_pin.and_then(|p| p.color.as_deref()))
+        };
 
     let preview_icon_color: Color = active_color_key
-        .map(|k| color_for(cx, k))
+        .map(|k| k.token_color(t))
         .unwrap_or(t.fg_secondary);
 
     let custom_label = s.deck.view.pin_label.text.trim();
@@ -500,7 +502,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, deck_id: &str) -> Option<El> {
             },
         )
         .cursor(Cursor::Pointer)
-        .focusable()
+        .focusable(true)
         .press_on_return()
         .child(icons::slash(12.0, t.fg_tertiary))
         .on_press(|st: &mut State, _tx: &mut Tx| {
@@ -508,12 +510,13 @@ pub fn view(s: &State, cx: &mut Cx<State>, deck_id: &str) -> Option<El> {
         });
     swatches = swatches.child(tooltip(default_swatch, "Default"));
 
-    for &ckey in PROJECT_COLOR_KEYS {
-        let swatch_color = color_for(cx, ckey);
+    for ckey in PROJECT_COLOR_KEYS {
+        let swatch_color = ckey.token_color(t);
         let selected = active_color_key == Some(ckey);
-        let ckey_owned = ckey.to_string();
+        let ckey_str = ckey.as_str();
+        let ckey_owned = ckey_str.to_string();
         let dot = row()
-            .key(format!("{dialog_key}/color/{ckey}"))
+            .key(format!("{dialog_key}/color/{ckey_str}"))
             .w(24.0)
             .h(24.0)
             .items_center()
@@ -529,7 +532,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, deck_id: &str) -> Option<El> {
                 },
             )
             .cursor(Cursor::Pointer)
-            .focusable()
+            .focusable(true)
             .press_on_return()
             .child(if selected {
                 icons::check(12.0, t.background)
@@ -539,7 +542,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, deck_id: &str) -> Option<El> {
             .on_press(move |st: &mut State, _tx: &mut Tx| {
                 st.deck.view.pin_color = Some(ckey_owned.clone());
             });
-        swatches = swatches.child(tooltip(dot, ckey));
+        swatches = swatches.child(tooltip(dot, ckey.label()));
     }
 
     body = body.child(
@@ -598,7 +601,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, deck_id: &str) -> Option<El> {
             let ekey = entry.key.to_string();
             let icon_color = if selected {
                 active_color_key
-                    .map(|k| color_for(cx, k))
+                    .map(|k| k.token_color(t))
                     .unwrap_or(t.fg_accent)
             } else {
                 t.fg_secondary
@@ -628,7 +631,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, deck_id: &str) -> Option<El> {
                     t.bg_layer_2
                 })
                 .cursor(Cursor::Pointer)
-                .focusable()
+                .focusable(true)
                 .press_on_return()
                 .child(icons::deck_pin_icon(entry.key, 16.0, icon_color))
                 .on_press(move |st: &mut State, _tx: &mut Tx| {

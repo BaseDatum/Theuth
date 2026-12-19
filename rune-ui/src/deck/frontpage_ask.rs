@@ -150,7 +150,18 @@ pub fn ask_about_frontpage(
     let floor = pastes::shelf_floor(s.composer.drafts.shelf_mut(&draft_key));
 
     if let Some(ref r) = attach_ref {
-        let _ = pastes::attach_ref(r.clone(), &mut draft.pastes, floor);
+        let paste_ref = pastes::AttachRef {
+            kind: r.kind.as_str().to_string(),
+            id: r.id.clone(),
+            title: r.title.clone(),
+            subtitle: if r.meta.is_empty() {
+                None
+            } else {
+                Some(r.meta.clone())
+            },
+            marker: r.marker(),
+        };
+        let _ = pastes::attach_ref(paste_ref, &mut draft.pastes, floor);
     }
 
     if let Some(prompt_text) = opts.prompt.as_deref().map(str::trim).filter(|p| !p.is_empty())

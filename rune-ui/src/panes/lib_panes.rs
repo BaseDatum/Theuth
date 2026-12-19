@@ -1793,6 +1793,17 @@ pub fn close_leaves(s: &mut State, ids: &[LeafId], remember: bool, by_layout: bo
         }
     }
 
+    for leaf in ids {
+        if let Some(tid) = tile_of(leaf) {
+            let pop_key = crate::panes::lib_popout::popout_label(
+                &crate::panes::PopoutTarget::Tile(tid.to_owned()),
+            );
+            if !s.panes.popouts.contains_key(&pop_key) {
+                crate::panes::tiles::kinds::view::cleanup_tile_history(s, tid);
+            }
+        }
+    }
+
     mirror_from_workspace(s);
 
     // Apply neighbor continuity if calculated.

@@ -339,7 +339,7 @@ pub fn upload_attachment_bytes(
     s: &mut State,
     bytes: &[u8],
     ext: &str,
-    on_done: impl FnOnce(&mut State, Result<String, String>, &mut Tx) + 'static,
+    on_done: impl FnOnce(&mut State, Result<String, String>, &mut Tx) + Send + 'static,
 ) {
     let clean_ext = sanitize_ext(ext, "bin");
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
@@ -355,7 +355,7 @@ pub fn fetch_file_bytes(
     s: &mut State,
     doc_id: &str,
     url: &str,
-    on_done: impl FnOnce(&mut State, Result<Vec<u8>, String>, &mut Tx) + 'static,
+    on_done: impl FnOnce(&mut State, Result<Vec<u8>, String>, &mut Tx) + Send + 'static,
 ) {
     let key = cache_key(doc_id, url);
     if let Some(cached) = FILE_BYTES_CACHE.with(|c| c.borrow().get(&key).cloned()) {

@@ -404,6 +404,7 @@ fn send_fp_interact(
     action: &str,
     args: serde_json::Value,
     on_done: impl FnOnce(&mut State, Result<crate::wire::types::InteractResponse, String>, &mut Tx)
+        + Send
         + 'static,
 ) {
     let req_id = new_request_id();
@@ -917,7 +918,7 @@ pub fn view_inline(
                         } else {
                             Cursor::Pointer
                         })
-                        .focusable()
+                        .focusable(true)
                         .press_on_return()
                         .child(
                             text(wlabel)
@@ -1295,7 +1296,7 @@ pub fn view_inline(
                 } else {
                     Cursor::Pointer
                 })
-                .focusable()
+                .focusable(true)
                 .press_on_return()
                 .child(
                     row()

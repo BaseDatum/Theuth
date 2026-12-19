@@ -437,7 +437,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                     .gap(6.0)
                     .child(icon)
                     .child(
-                        text(&resolved.title, text_xs(weight::SEMIBOLD))
+                        text(&resolved.title).font(text_xs(weight::SEMIBOLD))
                             .color(t.fg_primary)
                             .truncate()
                             .grow(1.0)
@@ -479,7 +479,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                     .gap(6.0)
                     .child(icon)
                     .child(
-                        text(&resolved.title, text_xs(weight::SEMIBOLD))
+                        text(&resolved.title).font(text_xs(weight::SEMIBOLD))
                             .color(t.fg_primary)
                             .truncate()
                             .grow(1.0)
@@ -491,7 +491,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                             .radius(4.0)
                             .fill(accent.alpha(0.12))
                             .child(
-                                text(badge_label, text_px(10.0, 14.0, weight::MEDIUM))
+                                text(badge_label).font(text_px(10.0, 14.0, weight::MEDIUM))
                                     .color(accent),
                             ),
                     ),
@@ -499,19 +499,19 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
 
         body = match &resolved.status {
             PageFetchStatus::NotFound if snippet.is_empty() => body.child(
-                text("Source gone", text_px(11.0, 15.0, weight::NORMAL))
+                text("Source gone").font(text_px(11.0, 15.0, weight::NORMAL))
                     .color(t.status_danger_fg),
             ),
             PageFetchStatus::Loading if snippet.is_empty() => body.child(
-                text("Loading note…", text_px(11.0, 15.0, weight::NORMAL))
+                text("Loading note…").font(text_px(11.0, 15.0, weight::NORMAL))
                     .color(t.fg_tertiary),
             ),
             _ if snippet.is_empty() => body.child(
-                text("Empty note", text_px(11.0, 15.0, weight::NORMAL))
+                text("Empty note").font(text_px(11.0, 15.0, weight::NORMAL))
                     .color(t.fg_tertiary),
             ),
             _ => body.child(
-                text(&snippet, text_px(11.5, 16.0, weight::NORMAL))
+                text(&snippet).font(text_px(11.5, 16.0, weight::NORMAL))
                     .color(t.fg_secondary)
                     .wrap()
                     .max_lines(4),
@@ -545,7 +545,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
         .child(icon)
         .child(
-            text(&resolved.title, text_xs(weight::SEMIBOLD))
+            text(&resolved.title).font(text_xs(weight::SEMIBOLD))
                 .color(t.fg_primary)
                 .truncate()
                 .grow(1.0)
@@ -558,7 +558,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                 .py(1.0)
                 .radius(4.0)
                 .fill(accent.alpha(0.12))
-                .child(text("Board", text_px(10.0, 14.0, weight::MEDIUM)).color(accent)),
+                .child(text("Board").font(text_px(10.0, 14.0, weight::MEDIUM)).color(accent)),
         );
     }
 
@@ -583,7 +583,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                 })
                 .child(icons::panel_right(11.0, t.fg_secondary))
                 .child(
-                    text(open_label, text_px(11.0, 14.0, weight::MEDIUM))
+                    text(open_label).font(text_px(11.0, 14.0, weight::MEDIUM))
                         .color(t.fg_secondary),
                 ),
         );
@@ -609,7 +609,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                     .border(1.0, t.status_danger_border)
                     .child(icons::alert_circle(14.0, t.status_danger_fg))
                     .child(
-                        text("source gone", text_xs(weight::MEDIUM)).color(t.status_danger_fg),
+                        text("source gone").font(text_xs(weight::MEDIUM)).color(t.status_danger_fg),
                     ),
             ),
         PageFetchStatus::Error(msg) if resolved.body.trim().is_empty() => col()
@@ -631,7 +631,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                     .border(1.0, t.status_warning_border)
                     .child(icons::alert_circle(14.0, t.status_warning_fg))
                     .child(
-                        text(msg, text_xs(weight::MEDIUM))
+                        text(msg).font(text_xs(weight::MEDIUM))
                             .color(t.status_warning_fg)
                             .max_lines(2)
                             .wrap(),
@@ -661,7 +661,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                 .justify_center()
                 .padding(14.0)
                 .child(
-                    text(empty_label, text_xs(weight::NORMAL))
+                    text(empty_label).font(text_xs(weight::NORMAL))
                         .color(t.fg_tertiary)
                         .wrap(),
                 )
@@ -670,7 +670,10 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
             let body_h = (card.h as f32 - 32.0).max(120.0);
             let spec = WebSpec {
                 key: format!("wb-page-{}-{}", resolved.doc_id, card.id),
-                source: WebSource::Html(resolved.body.clone()),
+                source: WebSource::Html {
+                    html: resolved.body.clone(),
+                    base_url: None,
+                },
                 sandbox: WebSandbox::Artifact,
                 height: WebHeight::Fixed(body_h),
                 themed: true,
@@ -683,7 +686,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                 .clip_soft(0.0)
                 .child(web_view(&spec, cx, |_: &mut State, ev, tx| {
                     if let crate::web::WebEvent::LinkClicked(url) = ev {
-                        tx.open_url(&url);
+                        let _ = tx.open_url(&url);
                     }
                 }))
         }

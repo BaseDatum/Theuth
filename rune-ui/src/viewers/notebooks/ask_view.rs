@@ -95,8 +95,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str, host: &ViewHost) ->
     let back_btn = button_with(
         cx,
         ButtonContent::Children(vec![
-            icons::arrow_left(14.0).color(t.fg_secondary),
-            text("Notebooks").font(text_xs()).color(t.fg_secondary),
+            icons::arrow_left(14.0, t.fg_secondary),
+            text("Notebooks").font(text_xs(crate::theme::weight::NORMAL)).color(t.fg_secondary),
         ]),
         ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Sm)
             .key(format!("notebooks/ask-view/{session_id}/back"))
@@ -110,13 +110,13 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str, host: &ViewHost) ->
     let open_chat_btn = tooltip_with(
         button_with(
             cx,
-            icons::external_link(14.0).color(t.fg_secondary),
+            icons::external_link(14.0, t.fg_secondary),
             ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconSm)
                 .key(format!("notebooks/ask-view/{session_id}/open-chat"))
                 .a11y_label("Open in the chat list"),
         )
         .on_press(move |st: &mut State, tx: &mut Tx| {
-            st.navigate(Route::Session(sid_chat.clone()), tx);
+            crate::app::navigate(st, Route::Session(sid_chat.clone()), tx);
         }),
         "Open in the chat list",
         TooltipOptions::default().side(Side::Bottom),
@@ -140,11 +140,11 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str, host: &ViewHost) ->
                 .gap(2.0)
                 .child(
                     text(question.clone())
-                        .font(text_base().weight(weight::SEMIBOLD))
+                        .font(text_base(weight::SEMIBOLD))
                         .color(t.fg_primary)
                         .truncate(),
                 )
-                .child(text(subtitle).font(text_px(11.0)).color(t.fg_tertiary)),
+                .child(text(subtitle).font(text_px(11.0, 15.4, crate::theme::weight::NORMAL)).color(t.fg_tertiary)),
         )
         .child(open_chat_btn);
 
@@ -248,10 +248,10 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str, host: &ViewHost) ->
 
     let field = textarea_with(cx, FOLLOWUP_INPUT_KEY, &nb.chat_draft_edit, textarea_props.clone())
         .on_edit(|st: &mut State| &mut st.viewers.notebooks.chat_draft_edit)
-        .on_input_change(|st: &mut State, val: &str, _tx: &mut Tx| {
-            st.viewers.notebooks.chat_draft = val.to_owned();
+        .on_input_change(|st: &mut State, _tx: &mut Tx| {
+            st.viewers.notebooks.chat_draft = st.viewers.notebooks.chat_draft_edit.text.clone();
         })
-        .on_submit(move |st: &mut State, _val: &str, _tx: &mut Tx| {
+        .on_submit(move |st: &mut State, _tx: &mut Tx| {
             store::submit_session_followup(st, sid_submit.clone());
         });
 
@@ -282,7 +282,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str, host: &ViewHost) ->
         let sid_send = sid.clone();
         button_with(
             cx,
-            icons::arrow_right(14.0).color(t.primary_foreground),
+            icons::arrow_right(14.0, t.primary_foreground),
             ButtonProps::new(ButtonVariant::Default, ButtonSize::IconSm)
                 .key(format!("notebooks/ask-view/{session_id}/send"))
                 .disabled(!can_send)
@@ -334,13 +334,18 @@ fn render_ask_structure(
         if !steps.is_empty() {
             let mut plan_col = col().w_full().gap(4.0).child(
                 text("Plan")
-                    .font(text_xs().weight(weight::SEMIBOLD))
+                    .font(text_xs(weight::SEMIBOLD))
                     .color(t.fg_secondary),
             );
-            for (i, step) in steps.iter().enumerate() {
+            for (i, (nb_label, query)) in steps.iter().enumerate() {
+                let line = if nb_label.is_empty() {
+                    format!("{}. {query}", i + 1)
+                } else {
+                    format!("{}. {nb_label} — {query}", i + 1)
+                };
                 plan_col = plan_col.child(
-                    text(format!("{}. {step}", i + 1))
-                        .font(text_xs())
+                    text(line)
+                        .font(text_xs(crate::theme::weight::NORMAL))
                         .color(t.fg_secondary)
                         .wrap(),
                 );
@@ -378,18 +383,15 @@ fn render_ask_structure(
                 .py(7.0)
                 .cursor(Cursor::Pointer)
                 .hover_fill(t.layer_2)
-                .child(
-                    if collapsed {
-                        icons::chevron_right(13.0)
-                    } else {
-                        icons::chevron_down(13.0)
-                    }
-                    .color(t.fg_tertiary),
-                )
-                .child(icons::arrow_right(12.0).color(t.fg_accent))
+                .child(if collapsed {
+                    icons::chevron_right(13.0, t.fg_tertiary)
+                } else {
+                    icons::chevron_down(13.0, t.fg_tertiary)
+                })
+                .child(icons::arrow_right(12.0, t.fg_accent))
                 .child(
                     text(format!("Branch {} · {}", i + 1, branch.query))
-                        .font(text_xs().weight(weight::MEDIUM))
+                        .font(text_xs(weight::MEDIUM))
                         .color(t.fg_primary)
                         .truncate()
                         .grow(1.0)
@@ -397,7 +399,7 @@ fn render_ask_structure(
                 )
                 .child(
                     text(status_txt)
-                        .font(text_px(11.0))
+                        .font(text_px(11.0, 15.4, crate::theme::weight::NORMAL))
                         .color(t.fg_tertiary)
                         .shrink_by(0.0),
                 )
@@ -457,7 +459,7 @@ fn render_ask_structure(
                             .build(&k),
                     );
                 } else if !hits.is_empty() && !is_done {
-                    body = body.child(text("answering…").font(text_xs()).color(t.fg_tertiary));
+                    body = body.child(text("answering…").font(text_xs(crate::theme::weight::NORMAL)).color(t.fg_tertiary));
                 }
 
                 card = card.child(body);
@@ -483,7 +485,7 @@ fn render_ask_structure(
                 .fill(t.background)
                 .child(
                     text("Answer")
-                        .font(text_xs().weight(weight::SEMIBOLD))
+                        .font(text_xs(weight::SEMIBOLD))
                         .color(t.fg_secondary),
                 )
                 .child(
@@ -552,10 +554,10 @@ fn render_ask_structure(
                 .radius(radius::MD)
                 .fill(t.danger_bg)
                 .border(1.0, t.danger_border)
-                .child(icons::circle_x(16.0).color(t.danger))
+                .child(icons::circle_x(16.0, t.danger))
                 .child(
                     text(msg)
-                        .font(text_xs())
+                        .font(text_xs(crate::theme::weight::NORMAL))
                         .color(t.danger)
                         .wrap()
                         .grow(1.0)

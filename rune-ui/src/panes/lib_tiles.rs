@@ -458,10 +458,10 @@ pub fn open_tile(
     title: String,
     props: Value,
     edge: Option<DropEdge>,
-    _tx: &mut Tx,
+    tx: &mut Tx,
 ) -> TileId {
     let fallback_id = tile_id(kind, &host_session, key.as_deref());
-    open_tile_opts(
+    let id = open_tile_opts(
         s,
         OpenTileOpts {
             kind: kind.as_str().to_owned(),
@@ -474,7 +474,73 @@ pub fn open_tile(
             edge,
         },
     )
-    .unwrap_or(fallback_id)
+    .unwrap_or(fallback_id);
+
+    if let Some(tile) = s.panes.tiles.get(&id).cloned() {
+        match tile.kind {
+            TileKind::View => {
+                let path = crate::panes::tiles::kinds::view::active_path(s, &tile);
+                let parsed = crate::library::router::parse_view_path(&path);
+                crate::library::router::on_route_enter(s, &parsed, tx);
+            }
+            TileKind::Note => {
+                let doc_id = crate::panes::tiles::kinds::note::doc_id_of(&tile);
+                if doc_id.is_empty() {
+                    crate::viewers::notes::ensure_list_loaded(s);
+                } else {
+                    crate::viewers::notes::ensure_loaded(s, &doc_id, tx);
+                }
+            }
+            TileKind::Whiteboard => {
+                let board_id = crate::panes::tiles::kinds::whiteboard::board_id_of(&tile);
+                if board_id.is_empty() {
+                    crate::whiteboard::ensure_list_loaded(s);
+                } else {
+                    crate::whiteboard::ensure_loaded(s, &board_id, tx);
+                }
+            }
+            TileKind::Skill => {
+                let name = crate::panes::tiles::kinds::skill::skill_name_of(&tile);
+                crate::library::skills::ensure_loaded(s, name.as_deref());
+            }
+            TileKind::Terminals => {
+                match crate::panes::tiles::kinds::terminals::resolve_target(&tile) {
+                    crate::panes::tiles::kinds::terminals::TerminalTarget::History {
+                        record_id,
+                        ..
+                    } => {
+                        crate::viewers::terminals::ensure_history_loaded(s, &record_id);
+                    }
+                    crate::panes::tiles::kinds::terminals::TerminalTarget::Node {
+                        engine,
+                        shell,
+                        ..
+                    } => {
+                        crate::viewers::terminals::ensure_node_terminal(s, &engine, &shell, tx);
+                    }
+                    crate::panes::tiles::kinds::terminals::TerminalTarget::List
+                    | crate::panes::tiles::kinds::terminals::TerminalTarget::LivePty { .. } => {
+                        crate::viewers::terminals::ensure_list_loaded(s);
+                    }
+                }
+            }
+            TileKind::Archive => {
+                let archive_id = crate::panes::tiles::kinds::archive::archive_id_of(&tile);
+                let snap_id = crate::panes::tiles::kinds::archive::snapshot_id_of(&tile);
+                if !archive_id.is_empty() {
+                    crate::viewers::webarchive::ensure_loaded(s, &archive_id, snap_id.as_deref());
+                }
+            }
+            TileKind::Deck => {
+                let url = crate::panes::tiles::registry::tile_popout_url(s, &tile);
+                let parsed = crate::library::router::parse_view_path(&url);
+                crate::library::router::on_route_enter(s, &parsed, tx);
+            }
+            _ => {}
+        }
+    }
+
+    id
 }
 
 /// Close tile `id` for good (`closeTile` in `lib/tiles.ts`).
@@ -576,12 +642,18 @@ pub fn promote_draft(s: &mut State, draft: &str, session: &str) {
         ),
     );
 
-    // Update tile metadata records in `s.panes.tiles`.
+    // Update tile metadata records in `s.panes.tiles` and per-tile view router state.
     for (old_id, next_id) in tile_renames {
         if let Some(mut rec) = s.panes.tiles.remove(&old_id) {
             rec.id = next_id.clone();
             rec.host_session = session.to_owned();
-            s.panes.tiles.insert(next_id, rec);
+            s.panes.tiles.insert(next_id.clone(), rec);
+        }
+        if let Some(hist) = s.library.view_tile_history.remove(&old_id) {
+            s.library.view_tile_history.insert(next_id.clone(), hist);
+        }
+        if let Some(title) = s.library.view_tile_titles.remove(&old_id) {
+            s.library.view_tile_titles.insert(next_id, title);
         }
     }
 

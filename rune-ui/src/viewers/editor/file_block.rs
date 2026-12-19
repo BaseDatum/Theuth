@@ -158,21 +158,17 @@ pub fn view(_s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock) -> E
 
     let mut meta = row().items_center().gap(6.0);
     if !ext.is_empty() {
-        meta = meta.child(text(
-            ext.to_ascii_uppercase(),
-            text_xs_mono(weight::MEDIUM),
-            t.fg_tertiary,
-        ));
+        meta = meta.child(text(ext.to_ascii_uppercase()).font(text_xs_mono(weight::MEDIUM)).color(t.fg_tertiary));
     }
     if !size_str.is_empty() {
         if !ext.is_empty() {
-            meta = meta.child(text("·", text_xs(weight::NORMAL), t.fg_tertiary));
+            meta = meta.child(text("·").font(text_xs(weight::NORMAL)).color(t.fg_tertiary));
         }
-        meta = meta.child(text(size_str, text_xs_mono(weight::NORMAL), t.fg_tertiary));
+        meta = meta.child(text(size_str).font(text_xs_mono(weight::NORMAL)).color(t.fg_tertiary));
     }
     if let Some(ref cap) = extra.file_caption {
-        meta = meta.child(text("·", text_xs(weight::NORMAL), t.fg_tertiary)).child(
-            text(cap, text_xs(weight::NORMAL), t.fg_secondary)
+        meta = meta.child(text("·").font(text_xs(weight::NORMAL)).color(t.fg_tertiary)).child(
+            text(cap).font(text_xs(weight::NORMAL)).color(t.fg_secondary)
                 .truncate()
                 .min_w(0.0),
         );
@@ -191,7 +187,7 @@ pub fn view(_s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock) -> E
         .px(12.0)
         .py(10.0)
         .radius(radius::LG)
-        .bg(t.bg_layer_1)
+        .fill(t.bg_layer_1)
         .hover_fill(t.bg_layer_2)
         .border(1.0, t.border_subtle)
         .child(
@@ -199,7 +195,7 @@ pub fn view(_s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock) -> E
                 .w(36.0)
                 .h(36.0)
                 .radius(radius::MD)
-                .bg(t.bg_layer_2)
+                .fill(t.bg_layer_2)
                 .items_center()
                 .justify_center()
                 .child(kind_icon(kind, accent)),
@@ -210,7 +206,7 @@ pub fn view(_s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock) -> E
                 .min_w(0.0)
                 .gap(2.0)
                 .child(
-                    text(display_name, text_sm(weight::MEDIUM), t.fg_primary)
+                    text(display_name).font(text_sm(weight::MEDIUM)).color(t.fg_primary)
                         .truncate()
                         .w_full(),
                 )

@@ -83,6 +83,7 @@ pub struct DeckState {
     pub frontpage_loading: bool,
     pub frontpage_settings_open: bool,
     pub frontpage_query: String,
+    pub view: deck_view::DeckViewUiState,
 }
 
 pub fn start(s: &mut State) {

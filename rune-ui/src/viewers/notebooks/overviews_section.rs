@@ -59,7 +59,7 @@ pub fn view_with_host(
         .justify_between()
         .child(
             text("Overviews")
-                .font(text_xs().weight(weight::SEMIBOLD))
+                .font(text_xs(weight::SEMIBOLD))
                 .color(t.fg_secondary),
         );
 
@@ -73,7 +73,7 @@ pub fn view_with_host(
         section = section.child(
             col().w_full().px(12.0).pb(10.0).child(
                 text(err_msg.clone())
-                    .font(text_xs())
+                    .font(text_xs(crate::theme::weight::NORMAL))
                     .color(t.danger)
                     .wrap(),
             ),
@@ -84,7 +84,7 @@ pub fn view_with_host(
         return section.child(
             col().w_full().px(12.0).pb(12.0).child(
                 text("Generate a briefing, FAQ, timeline, mind map, or audio overview from the Overviews menu above.")
-                    .font(text_xs())
+                    .font(text_xs(crate::theme::weight::NORMAL))
                     .color(t.fg_tertiary)
                     .wrap(),
             ),
@@ -113,7 +113,7 @@ pub fn view_with_host(
                     .radius(radius::FULL)
                     .fill(t.warning_bg)
                     .border(1.0, t.warning_border)
-                    .child(text("running…").font(text_px(10.5)).color(t.warning)),
+                    .child(text("running…").font(text_px(10.5, 14.7, crate::theme::weight::NORMAL)).color(t.warning)),
             ),
             OverviewStatus::Failed => Some(
                 row()
@@ -122,7 +122,7 @@ pub fn view_with_host(
                     .radius(radius::FULL)
                     .fill(t.danger_bg)
                     .border(1.0, t.danger_border)
-                    .child(text("failed").font(text_px(10.5)).color(t.danger)),
+                    .child(text("failed").font(text_px(10.5, 14.7, crate::theme::weight::NORMAL)).color(t.danger)),
             ),
             OverviewStatus::Ready => None,
         };
@@ -153,7 +153,7 @@ pub fn view_with_host(
         let regen_btn = tooltip_with(
             button_with(
                 cx,
-                icons::refresh_cw(12.5).color(t.fg_secondary),
+                icons::refresh_cw(12.5, t.fg_secondary),
                 ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
                     .key(format!("notebooks/{notebook_id}/overviews/{kind:?}/regen"))
                     .disabled(is_running || nb.overviews_running_mut)
@@ -169,7 +169,7 @@ pub fn view_with_host(
 
         let mut title_row = row().w_full().items_center().gap(6.0).child(
             text(store::overview_label(kind))
-                .font(text_xs().weight(weight::MEDIUM))
+                .font(text_xs(weight::MEDIUM))
                 .color(t.fg_primary)
                 .truncate(),
         );
@@ -184,7 +184,7 @@ pub fn view_with_host(
             .child(
                 el().pt(2.0)
                     .shrink_by(0.0)
-                    .child(overview_kind_icon(kind).color(t.fg_secondary)),
+                    .child(overview_kind_icon(kind, t.fg_secondary)),
             )
             .child(
                 col()
@@ -194,7 +194,7 @@ pub fn view_with_host(
                     .child(title_row)
                     .child(
                         text(subtitle)
-                            .font(text_px(11.0))
+                            .font(text_px(11.0, 15.4, crate::theme::weight::NORMAL))
                             .color(t.fg_tertiary)
                             .truncate(),
                     ),
@@ -217,7 +217,7 @@ pub fn view_with_host(
             if let Some(err_txt) = latest.error.as_deref().filter(|e| !e.trim().is_empty()) {
                 card = card.child(
                     text(err_txt.to_owned())
-                        .font(text_px(11.0))
+                        .font(text_px(11.0, 15.4, crate::theme::weight::NORMAL))
                         .color(t.danger)
                         .wrap(),
                 );
@@ -251,16 +251,16 @@ pub fn view_with_host(
                     .border(1.0, t.border_subtle)
                     .cursor(Cursor::Pointer)
                     .hover_fill(t.layer_3)
-                    .child(icons::audio_lines(14.0).color(t.fg_accent))
+                    .child(icons::audio_lines(14.0, t.fg_accent))
                     .child(
                         text(audio_label)
-                            .font(text_px(11.0))
+                            .font(text_px(11.0, 15.4, crate::theme::weight::NORMAL))
                             .color(t.fg_primary)
                             .truncate()
                             .grow(1.0)
                             .min_w(0.0),
                     )
-                    .child(icons::external_link(12.0).color(t.fg_tertiary))
+                    .child(icons::external_link(12.0, t.fg_tertiary))
                     .on_press(move |st: &mut State, tx: &mut Tx| {
                         if call_id_nonempty {
                             navigate_in_host(st, &host_audio, &href_audio, tx);
@@ -272,7 +272,7 @@ pub fn view_with_host(
             if let Some(note_txt) = latest.note.as_deref().filter(|n| !n.trim().is_empty()) {
                 card = card.child(
                     text(note_txt.to_owned())
-                        .font(text_px(11.0))
+                        .font(text_px(11.0, 15.4, crate::theme::weight::NORMAL))
                         .color(t.fg_tertiary)
                         .wrap(),
                 );
@@ -300,10 +300,10 @@ pub fn view_with_host(
                                 .radius(radius::SM)
                                 .cursor(Cursor::Pointer)
                                 .hover_fill(t.layer_2)
-                                .child(icons::file_text(12.0).color(t.fg_tertiary))
+                                .child(icons::file_text(12.0, t.fg_tertiary))
                                 .child(
                                     text(store::OVERVIEW_SCRIPT_NAME)
-                                        .font(text_px(11.0))
+                                        .font(text_px(11.0, 15.4, crate::theme::weight::NORMAL))
                                         .color(t.fg_secondary)
                                         .truncate(),
                                 )
@@ -330,17 +330,14 @@ pub fn view_with_host(
                 .px(2.0)
                 .py(2.0)
                 .cursor(Cursor::Pointer)
-                .child(
-                    if expanded {
-                        icons::chevron_down(12.0)
-                    } else {
-                        icons::chevron_right(12.0)
-                    }
-                    .color(t.fg_tertiary),
-                )
+                .child(if expanded {
+                    icons::chevron_down(12.0, t.fg_tertiary)
+                } else {
+                    icons::chevron_right(12.0, t.fg_tertiary)
+                })
                 .child(
                     text(format!("versions · {}", older.len()))
-                        .font(text_px(11.0))
+                        .font(text_px(11.0, 15.4, crate::theme::weight::NORMAL))
                         .color(t.fg_tertiary),
                 )
                 .on_press(move |st: &mut State, _tx: &mut Tx| {
@@ -374,7 +371,7 @@ pub fn view_with_host(
                         .gap(6.0)
                         .child(
                             text(ov_label)
-                                .font(text_px(11.0))
+                                .font(text_px(11.0, 15.4, crate::theme::weight::NORMAL))
                                 .color(t.fg_tertiary)
                                 .truncate(),
                         );

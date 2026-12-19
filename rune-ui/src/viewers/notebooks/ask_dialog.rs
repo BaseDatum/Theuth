@@ -70,25 +70,25 @@ pub fn view_with_host(
         .justify_between()
         .child(
             text("Notebooks")
-                .font(text_xs().weight(weight::MEDIUM))
+                .font(text_xs(weight::MEDIUM))
                 .color(t.fg_secondary),
         )
         .child(
             text(format!("{included_count} of {total}"))
-                .font(text_xs())
+                .font(text_xs(crate::theme::weight::NORMAL))
                 .color(t.fg_tertiary),
         );
 
     let scope_list_body = if !nb.list_loaded && nb.list_loading {
         col().w_full().padding(12.0).child(
             text("Loading notebooks…")
-                .font(text_xs())
+                .font(text_xs(crate::theme::weight::NORMAL))
                 .color(t.fg_tertiary),
         )
     } else if ordered.is_empty() {
         col().w_full().padding(12.0).child(
             text("No notebooks yet.")
-                .font(text_xs())
+                .font(text_xs(crate::theme::weight::NORMAL))
                 .color(t.fg_tertiary),
         )
     } else {
@@ -117,7 +117,7 @@ pub fn view_with_host(
                 })
                 .border(1.0, if checked { t.primary } else { t.border_strong });
             if checked {
-                checkbox = checkbox.child(icons::check(11.0).color(t.primary_foreground));
+                checkbox = checkbox.child(icons::check(11.0, t.primary_foreground));
             }
 
             let id_toggle = id.clone();
@@ -134,7 +134,7 @@ pub fn view_with_host(
                 .child(checkbox)
                 .child(
                     text(title)
-                        .font(text_sm())
+                        .font(text_sm(crate::theme::weight::NORMAL))
                         .color(t.fg_primary)
                         .truncate()
                         .grow(1.0)
@@ -143,7 +143,7 @@ pub fn view_with_host(
             if is_current {
                 item_row = item_row.child(
                     text("this notebook")
-                        .font(text_xs())
+                        .font(text_xs(crate::theme::weight::NORMAL))
                         .color(t.fg_tertiary)
                         .shrink_by(0.0),
                 );
@@ -194,10 +194,10 @@ pub fn view_with_host(
 
     let field = textarea_with(cx, QUESTION_KEY, &nb.ask_draft_edit, textarea_props.clone())
         .on_edit(|st: &mut State| &mut st.viewers.notebooks.ask_draft_edit)
-        .on_input_change(|st: &mut State, val: &str, _tx: &mut Tx| {
-            st.viewers.notebooks.ask_draft = val.to_owned();
+        .on_input_change(|st: &mut State, _tx: &mut Tx| {
+            st.viewers.notebooks.ask_draft = st.viewers.notebooks.ask_draft_edit.text.clone();
         })
-        .on_submit(move |st: &mut State, _val: &str, _tx: &mut Tx| {
+        .on_submit(move |st: &mut State, _tx: &mut Tx| {
             store::submit_ask_dialog(st, host_submit.clone());
         });
 
@@ -206,7 +206,7 @@ pub fn view_with_host(
         .gap(4.0)
         .child(
             text("Question")
-                .font(text_xs().weight(weight::MEDIUM))
+                .font(text_xs(weight::MEDIUM))
                 .color(t.fg_secondary),
         )
         .child(textarea_scroll_box(
@@ -217,7 +217,7 @@ pub fn view_with_host(
         ))
         .child(
             text("Press ⌘/Ctrl+Enter to ask")
-                .font(text_xs())
+                .font(text_xs(crate::theme::weight::NORMAL))
                 .color(t.fg_tertiary),
         );
 
@@ -260,7 +260,7 @@ pub fn view_with_host(
         .gap(12.0)
         .child(
             text("Save the answer as a note into")
-                .font(text_xs())
+                .font(text_xs(crate::theme::weight::NORMAL))
                 .color(t.fg_secondary),
         )
         .child(save_select);

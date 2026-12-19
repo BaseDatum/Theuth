@@ -96,9 +96,9 @@ fn group_into_rows<'a>(mut cards: Vec<&'a Card>) -> Vec<Vec<&'a Card>> {
 
 fn find_containing_frame<'a>(card: &Card, frames: &[&'a Frame]) -> Option<&'a str> {
     if let Some(fid) = &card.frame_id
-        && frames.iter().any(|f| f.id == *fid)
+        && let Some(f) = frames.iter().find(|f| f.id == *fid)
     {
-        return Some(fid.as_str());
+        return Some(f.id.as_str());
     }
     let cx = card.x + card.w * 0.5;
     let cy = card.y + card.h * 0.5;
@@ -239,7 +239,7 @@ fn card_outline_row(
             el()
                 .px(4.5)
                 .py(1.0)
-                .radius(radius::XS)
+                .radius(4.0)
                 .fill(t.bg_layer_2)
                 .child(
                     text(al.to_string())
@@ -688,7 +688,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
         .h_full()
         .min_h(0.0)
         .radius(radius::XL)
-        .clip()
+        .clip_rounded(0.0)
         .child(header)
         .child(scroll_body)
         .child(resize_handle);

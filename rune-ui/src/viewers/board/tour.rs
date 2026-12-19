@@ -7,7 +7,9 @@
 //!
 //! Owned by lane `viewer-board`.
 
-use rune::{col, el, row, text, Cursor, Cx, Drag, El, Key, KeyEvent, Phase, TextStyle, Tx};
+use rune::{
+    col, el, row, text, Cursor, Cx, Drag, El, Key, KeyEvent, Phase, ScrollSpec, TextStyle, Tx,
+};
 
 use crate::app::State;
 use crate::icons;
@@ -258,7 +260,7 @@ pub fn view_diagram(
                     .font(mono(11.0, 15.0, if is_active { 600.0 } else { 400.0 }))
                     .color(fg),
             )
-            .on_press(move |s: &mut State, tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 if in_tour {
                     let target_idx = s
                         .viewers
@@ -356,7 +358,7 @@ pub fn view_board_diagram(
                             .font(mono(11.0, 14.0, 500.0))
                             .color(t.fg_secondary),
                     )
-                    .on_press(move |s: &mut State, tx| {
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
                         open_diagram_tour(s, &doc_tour, &blk_tour, &diag_tour, tx);
                     }),
             );
@@ -454,7 +456,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
             row()
                 .items_center()
                 .gap(8.0)
-                .flex_1()
+                .grow(1.0)
                 .min_w(0.0)
                 .child(icons::route(14.0, t.fg_accent))
                 .child(
@@ -475,15 +477,15 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
             text("j/k or ←/→ to step · Esc to exit")
                 .font(mono(11.0, 15.0, 400.0))
                 .color(t.fg_tertiary)
-                .shrink(0.0),
+                .shrink_by(0.0),
         );
 
     let stage_body = col()
         .w_full()
-        .flex_1()
+        .grow(1.0)
         .min_h(0.0)
-        .p(24.0)
-        .scroll_y()
+        .padding(24.0)
+        .scroll(ScrollSpec::default())
         .child(match (stage_block_id, stage_target) {
             (Some(bid), Some(StageBlock::Diagram(ref diag))) => view_diagram(
                 s,
@@ -509,7 +511,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
                     active_stop.anchor.as_ref(),
                 )
             }
-            _ => el().p(24.0).child(
+            _ => el().padding(24.0).child(
                 text("No stage visual for this stop")
                     .font(mono(12.0, 16.0, 400.0))
                     .color(t.fg_tertiary),
@@ -517,7 +519,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
         });
 
     let mut stage = col()
-        .flex_1()
+        .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
         .fill(t.bg_page)
@@ -553,7 +555,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
         })
         .hover_fill(if can_prev { t.bg_layer_3 } else { t.bg_layer_2 })
         .help("Previous stop (k / ←)")
-        .a11y_label("Previous stop")
+        .label("Previous stop")
         .child(icons::chevron_left(
             14.0,
             if can_prev {
@@ -562,7 +564,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
                 t.fg_tertiary.alpha(0.45)
             },
         ))
-        .on_press(move |s: &mut State, tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             if can_prev {
                 go_tour_stop(s, &doc_prev, idx - 1, tx);
             }
@@ -582,7 +584,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
         })
         .hover_fill(if can_next { t.bg_layer_3 } else { t.bg_layer_2 })
         .help("Next stop (j / →)")
-        .a11y_label("Next stop")
+        .label("Next stop")
         .child(icons::chevron_right(
             14.0,
             if can_next {
@@ -591,7 +593,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
                 t.fg_tertiary.alpha(0.45)
             },
         ))
-        .on_press(move |s: &mut State, tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             if can_next {
                 go_tour_stop(s, &doc_next, idx + 1, tx);
             }
@@ -615,7 +617,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
                 .font(mono(11.0, 14.0, 500.0))
                 .color(t.fg_primary),
         )
-        .on_press(move |s: &mut State, tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             let quote = match ask_stop.anchor.as_ref() {
                 Some(a) => format!("{} · {}", ask_stop.label, format_anchor(a)),
                 None => ask_stop.label.clone(),
@@ -644,9 +646,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
         .cursor(Cursor::Pointer)
         .hover_fill(t.bg_layer_2)
         .help("Exit tour (Esc)")
-        .a11y_label("Exit tour")
+        .label("Exit tour")
         .child(icons::x(15.0, t.fg_secondary))
-        .on_press(move |s: &mut State, _tx| {
+        .on_press(move |s: &mut State| {
             close_tour(s, &doc_close);
         });
 
@@ -676,11 +678,11 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
 
     let mut feed = col()
         .w_full()
-        .flex_1()
+        .grow(1.0)
         .min_h(0.0)
-        .p(16.0)
+        .padding(16.0)
         .gap(12.0)
-        .scroll_y();
+        .scroll(ScrollSpec::default());
 
     for (i, stop) in session.stops.iter().enumerate() {
         let is_cur = i == idx;
@@ -689,7 +691,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
         let badge = el()
             .size(24.0, 24.0)
             .radius(9999.0)
-            .shrink(0.0)
+            .shrink_by(0.0)
             .center()
             .fill(if is_cur { t.fg_accent } else { t.bg_layer_3 })
             .child(
@@ -712,7 +714,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
                 text(stop.label.clone())
                     .font(TextStyle::new(13.5, 600.0).lh(19.0).family(font::SANS))
                     .color(t.fg_primary)
-                    .flex_1()
+                    .grow(1.0)
                     .min_w(0.0),
             );
 
@@ -723,14 +725,14 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
                     .color(t.fg_tertiary)
                     .max_w(180.0)
                     .truncate_middle()
-                    .shrink(0.0),
+                    .shrink_by(0.0),
             );
         }
 
         let mut card = col()
             .key(format!("board-tour-stop-{doc_id}-{i}"))
             .w_full()
-            .p(14.0)
+            .padding(14.0)
             .gap(10.0)
             .radius(10.0)
             .fill(if is_cur { t.bg_elevated } else { t.bg_layer_1 })
@@ -742,7 +744,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
                     t.border_subtle
                 },
             )
-            .child(card_hdr.on_press(move |s: &mut State, tx| {
+            .child(card_hdr.on_press(move |s: &mut State, tx: &mut Tx| {
                 go_tour_stop(s, &doc_jump, i, tx);
             }));
 
@@ -782,7 +784,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
         pane = pane
             .w_full()
             .h(pane_h)
-            .shrink(0.0)
+            .shrink_by(0.0)
             .border_sides([1.0, 0.0, 0.0, 0.0], t.border_default);
         col().w_full().h_full().child(stage).child(pane)
     } else {
@@ -791,7 +793,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
             .key(format!("board-tour-resizer-{doc_id}"))
             .w(10.0)
             .h_full()
-            .shrink(0.0)
+            .shrink_by(0.0)
             .cursor(Cursor::ResizeColumn)
             .hover_fill(t.fg_accent.alpha(0.14))
             .center()
@@ -813,7 +815,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
                 }
             });
 
-        pane = pane.w(pane_w).h_full().shrink(0.0);
+        pane = pane.w(pane_w).h_full().shrink_by(0.0);
         row()
             .w_full()
             .h_full()
@@ -826,8 +828,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
     Some(
         el()
             .key(format!("board-tour-overlay-{doc_id}"))
-            .abs()
-            .inset(0.0)
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .fill(t.bg_page)
             .modal_tx(false, move |s: &mut State, _tx| {
                 close_tour(s, &doc_modal);

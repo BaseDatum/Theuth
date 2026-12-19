@@ -91,7 +91,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
         header = header.child(tooltip_with(
             button_with(
                 cx,
-                icons::arrow_left(15.0).color(t.fg_secondary),
+                icons::arrow_left(15.0, t.fg_secondary),
                 ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconSm)
                     .key(format!("notebooks/{notebook_id}/header/back"))
                     .a11y_label("All notebooks"),
@@ -111,7 +111,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
         let nb_blur = nb_id.clone();
         let orig = title.clone();
         let orig_blur = title.clone();
-        text_input(&nb.header_title_edit, text_base().weight(weight::SEMIBOLD))
+        text_input(&nb.header_title_edit, text_base(weight::SEMIBOLD))
             .key(HEADER_TITLE_KEY)
             .single_line()
             .align_y(Align::Center)
@@ -126,8 +126,14 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
             .color(t.fg_primary)
             .caret(t.fg_primary, t.primary.alpha(0.25))
             .on_edit(|st: &mut State| &mut st.viewers.notebooks.header_title_edit)
-            .on_submit(move |st: &mut State, val: &str, _tx: &mut Tx| {
-                let next = val.trim().to_owned();
+            .on_submit(move |st: &mut State, _tx: &mut Tx| {
+                let next = st
+                    .viewers
+                    .notebooks
+                    .header_title_edit
+                    .text
+                    .trim()
+                    .to_owned();
                 st.viewers.notebooks.header_title_editing_id = None;
                 if !next.is_empty() && next != orig {
                     store::rename_notebook(st, nb_commit.clone(), next);
@@ -170,7 +176,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
             .hover_fill(t.layer_2)
             .child(
                 text(title)
-                    .font(text_base().weight(weight::SEMIBOLD))
+                    .font(text_base(weight::SEMIBOLD))
                     .color(t.fg_primary)
                     .truncate(),
             )
@@ -191,7 +197,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
     if let Some(desc) = description {
         title_stack = title_stack.child(
             text(desc)
-                .font(text_xs())
+                .font(text_xs(crate::theme::weight::NORMAL))
                 .color(t.fg_tertiary)
                 .max_w(520.0)
                 .px(6.0)
@@ -213,7 +219,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
                 .border(1.0, t.project_lapis.alpha(0.28))
                 .child(
                     text(format!("project · {proj}"))
-                        .font(text_px(11.0).weight(weight::MEDIUM))
+                        .font(text_px(11.0, 15.4, weight::MEDIUM))
                         .color(t.project_lapis),
                 ),
         );
@@ -232,10 +238,10 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
                 .radius(radius::FULL)
                 .fill(t.project_malachite.alpha(0.14))
                 .border(1.0, t.project_malachite.alpha(0.3))
-                .child(icons::users(12.0).color(t.project_malachite))
+                .child(icons::users(12.0, t.project_malachite))
                 .child(
                     text(format!("shared · {members} members · live"))
-                        .font(text_px(11.0).weight(weight::MEDIUM))
+                        .font(text_px(11.0, 15.4, weight::MEDIUM))
                         .color(t.project_malachite),
                 ),
         );
@@ -248,7 +254,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
     let left_toggle = tooltip_with(
         button_with(
             cx,
-            icons::panel_left_close(15.0).color(if nb.collapsed_sources {
+            icons::panel_left_close(15.0, if nb.collapsed_sources {
                 t.fg_tertiary
             } else {
                 t.fg_secondary
@@ -275,7 +281,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
     let right_toggle = tooltip_with(
         button_with(
             cx,
-            icons::panel_right_close(15.0).color(if nb.collapsed_notes {
+            icons::panel_right_close(15.0, if nb.collapsed_notes {
                 t.fg_tertiary
             } else {
                 t.fg_secondary
@@ -482,7 +488,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
                 .shrink_by(0.0)
                 .fill(t.danger_bg)
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.danger_border)
-                .child(text(err_msg.clone()).font(text_xs()).color(t.danger).wrap()),
+                .child(text(err_msg.clone()).font(text_xs(crate::theme::weight::NORMAL)).color(t.danger).wrap()),
         );
     }
 

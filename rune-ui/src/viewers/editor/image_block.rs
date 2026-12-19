@@ -101,14 +101,14 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock) -> El
                 .w(width)
                 .h(180.0)
                 .radius(radius::LG)
-                .bg(t.bg_layer_2)
+                .fill(t.bg_layer_2)
                 .border(1.0, t.border_subtle)
                 .items_center()
                 .justify_center()
                 .gap(8.0)
                 .cursor(Cursor::Pointer)
                 .child(icons::image(18.0, t.fg_tertiary))
-                .child(text("Load image", text_xs(weight::MEDIUM), t.fg_secondary))
+                .child(text("Load image").font(text_xs(weight::MEDIUM)).color(t.fg_secondary))
                 .on_press(move |s2: &mut State, tx: &mut Tx| {
                     note_images::ensure_image(s2, &d_load, &u_load);
                     tx.instant();
@@ -119,13 +119,13 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock) -> El
             .w(width)
             .h(200.0)
             .radius(radius::LG)
-            .bg(t.bg_layer_2)
+            .fill(t.bg_layer_2)
             .border(1.0, t.border_subtle)
             .items_center()
             .justify_center()
             .gap(8.0)
             .child(icons::loader_2(16.0, t.fg_tertiary))
-            .child(text("Loading image…", text_xs(weight::NORMAL), t.fg_tertiary)),
+            .child(text("Loading image…").font(text_xs(weight::NORMAL)).color(t.fg_tertiary)),
         Some(ImageLoadState::Error(err)) => {
             let d_retry = doc_id.to_owned();
             let u_retry = url.to_owned();
@@ -135,9 +135,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock) -> El
                 .key(format!("editor-img-err-{doc_id}-{}", block.id))
                 .w_full()
                 .max_w(width)
-                .p(12.0)
+                .padding(12.0)
                 .radius(radius::LG)
-                .bg(t.bg_layer_1)
+                .fill(t.bg_layer_1)
                 .border(1.0, t.border_default)
                 .items_center()
                 .justify_between()
@@ -150,7 +150,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock) -> El
                         .min_w(0.0)
                         .child(icons::image(16.0, t.status_danger_fg))
                         .child(
-                            text(err, text_xs(weight::NORMAL), t.fg_secondary)
+                            text(err).font(text_xs(weight::NORMAL)).color(t.fg_secondary)
                                 .truncate()
                                 .grow(1.0)
                                 .min_w(0.0),
@@ -215,7 +215,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock) -> El
                 .w(width)
                 .h(display_h)
                 .radius(radius::LG)
-                .bg(t.bg_layer_1)
+                .fill(t.bg_layer_1)
                 .border(1.0, t.border_subtle)
                 .pixels_fit(&pixels, SurfaceFit::Fit)
                 .cursor(Cursor::Pointer)
@@ -273,9 +273,9 @@ fn resize_handle(
         .w(6.0)
         .h(48.0)
         .radius(radius::FULL)
-        .bg(t.border_strong)
+        .fill(t.border_strong)
         .group_opacity(0.0, 0.85)
-        .cursor(Cursor::EwResize)
+        .cursor(Cursor::ResizeEw)
         .on_drag(move |s2: &mut State, d: &mut Drag, tx: &mut Tx| match d.phase {
             Phase::Down => {
                 update_ui(s2, &k_drag, |u| {
@@ -328,24 +328,20 @@ fn view_caption_row(
             .px(8.0)
             .py(3.0)
             .radius(radius::SM)
-            .bg(t.bg_layer_2)
+            .fill(t.bg_layer_2)
             .border(1.0, t.ring)
             .focusable(true)
             .cursor(Cursor::Text)
             .child(
-                text(
-                    if ui.caption_draft.is_empty() {
+                text(if ui.caption_draft.is_empty() {
                         "Add a caption…"
                     } else {
                         ui.caption_draft.as_str()
-                    },
-                    text_xs(weight::NORMAL),
-                    if ui.caption_draft.is_empty() {
+                    }).font(text_xs(weight::NORMAL)).color(if ui.caption_draft.is_empty() {
                         t.fg_tertiary
                     } else {
                         t.fg_secondary
-                    },
-                )
+                    })
                 .truncate()
                 .grow(1.0)
                 .min_w(0.0),
@@ -394,19 +390,15 @@ fn view_caption_row(
         .radius(radius::SM)
         .hover_fill(t.bg_layer_2)
         .cursor(Cursor::Text)
-        .child(text(
-            if caption.is_empty() {
+        .child(text(if caption.is_empty() {
                 "Add a caption…"
             } else {
                 caption
-            },
-            text_xs(weight::NORMAL),
-            if caption.is_empty() {
+            }).font(text_xs(weight::NORMAL)).color(if caption.is_empty() {
                 t.fg_tertiary
             } else {
                 t.fg_secondary
-            },
-        ))
+            }))
         .on_press(move |s2: &mut State, tx: &mut Tx| {
             update_ui(s2, &k_click, |u| {
                 u.editing_caption = true;
@@ -437,9 +429,9 @@ fn view_empty_placeholder(
     row()
         .key(format!("editor-img-empty-{doc_id}-{}", block.id))
         .w_full()
-        .p(12.0)
+        .padding(12.0)
         .radius(radius::LG)
-        .bg(t.bg_layer_1)
+        .fill(t.bg_layer_1)
         .border(1.0, t.border_default)
         .items_center()
         .gap(10.0)
@@ -452,24 +444,20 @@ fn view_empty_placeholder(
                 .px(8.0)
                 .py(5.0)
                 .radius(radius::SM)
-                .bg(t.bg_layer_2)
+                .fill(t.bg_layer_2)
                 .border(1.0, t.border_subtle)
                 .focusable(true)
                 .cursor(Cursor::Text)
                 .child(
-                    text(
-                        if ui.url_draft.is_empty() {
+                    text(if ui.url_draft.is_empty() {
                             "Paste image URL or attachments/… path"
                         } else {
                             ui.url_draft.as_str()
-                        },
-                        text_xs(weight::NORMAL),
-                        if ui.url_draft.is_empty() {
+                        }).font(text_xs(weight::NORMAL)).color(if ui.url_draft.is_empty() {
                             t.fg_tertiary
                         } else {
                             t.fg_primary
-                        },
-                    )
+                        })
                     .truncate()
                     .grow(1.0)
                     .min_w(0.0),

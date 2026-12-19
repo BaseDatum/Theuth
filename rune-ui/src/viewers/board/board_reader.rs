@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use rune::{
     col, el, rich, row, text, Color, Cursor, Cx, Drag, El, Key, KeyEvent, Link, LinkPaint, Phase,
-    SelectionChange, Span, TextStyle, Tx,
+    ScrollSpec, SelectionChange, Span, TextStyle, Tx,
 };
 use rune_kit::syntax::SyntaxTheme;
 
@@ -569,7 +569,7 @@ fn view_plain_code(
                             t.fg_secondary
                         }),
                 )
-                .on_press(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     tx.copy(code_copy.clone());
                     s.viewers.board.ui_mut(&doc_copy).copied_key = Some(copied_key.clone());
                 }),
@@ -580,8 +580,9 @@ fn view_plain_code(
     let lines = excerpt_lines(code);
     let body = with_builtin_highlighter(|hl| {
         let mut inner = col().w_full().px(14.0).py(10.0).gap(1.0).scroll_x();
+        let lang_opt = (!lang.is_empty()).then_some(lang);
         for &line in &lines {
-            let tokens = hl.highlight(lang, line);
+            let tokens = hl.highlight(lang_opt, line);
             let spans = syn_theme.spans(&tokens, 0);
             let line_el = if spans.is_empty() {
                 text(if line.is_empty() {
@@ -656,7 +657,7 @@ fn view_table(
                     font::SERIF
                 });
             let mut cell_el = el()
-                .flex_1()
+                .grow(1.0)
                 .min_w(120.0)
                 .px(12.0)
                 .py(8.0)
@@ -847,10 +848,10 @@ fn view_single_block(
                 text("•")
                     .font(prose_font(17.0, 28.0, 600.0, serif))
                     .color(t.fg_tertiary)
-                    .shrink(0.0),
+                    .shrink_by(0.0),
             )
             .child(
-                el().flex_1().min_w(0.0).child(view_inlines(
+                el().grow(1.0).min_w(0.0).child(view_inlines(
                     s,
                     cx,
                     doc_id,
@@ -873,10 +874,10 @@ fn view_single_block(
                     .font(mono(13.0, 28.0, 500.0).features("'tnum' 1"))
                     .color(t.fg_tertiary)
                     .w(24.0)
-                    .shrink(0.0),
+                    .shrink_by(0.0),
             )
             .child(
-                el().flex_1().min_w(0.0).child(view_inlines(
+                el().grow(1.0).min_w(0.0).child(view_inlines(
                     s,
                     cx,
                     doc_id,
@@ -899,7 +900,7 @@ fn view_single_block(
                     .mt(6.0)
                     .size(15.0, 15.0)
                     .radius(4.0)
-                    .shrink(0.0)
+                    .shrink_by(0.0)
                     .center()
                     .fill(if *checked { t.fg_accent } else { t.bg_layer_1 })
                     .border(
@@ -917,7 +918,7 @@ fn view_single_block(
                     }),
             )
             .child(
-                el().flex_1().min_w(0.0).child(view_inlines(
+                el().grow(1.0).min_w(0.0).child(view_inlines(
                     s,
                     cx,
                     doc_id,
@@ -941,11 +942,11 @@ fn view_single_block(
             .child(
                 el()
                     .mt(6.0)
-                    .shrink(0.0)
+                    .shrink_by(0.0)
                     .child(icons::chevron_down(14.0, t.fg_tertiary)),
             )
             .child(
-                el().flex_1().min_w(0.0).child(view_inlines(
+                el().grow(1.0).min_w(0.0).child(view_inlines(
                     s,
                     cx,
                     doc_id,
@@ -1023,7 +1024,7 @@ fn view_single_block(
         BlockKind::Unsupported { block_type, raw } => el()
             .w_full()
             .my(8.0)
-            .p(10.0)
+            .padding(10.0)
             .radius(6.0)
             .fill(t.bg_layer_1)
             .border(1.0, t.border_subtle)
@@ -1120,7 +1121,7 @@ fn view_board_chrome_strip(
                         .font(mono(11.0, 14.0, 500.0))
                         .color(t.status_warning_fg),
                 )
-                .on_press(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     let place = s
                         .viewers
                         .board
@@ -1158,7 +1159,7 @@ fn view_board_chrome_strip(
                         .font(mono(11.0, 14.0, 500.0))
                         .color(t.fg_secondary),
                 )
-                .on_press(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     open_board_tour(s, &doc_tour, tx);
                 }),
         );
@@ -1314,19 +1315,19 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
 
     let scroll_stage = col()
         .key(format!("board-scroll-{doc_id}"))
-        .flex_1()
+        .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .scroll_y()
+        .scroll(ScrollSpec::default())
         .child(article);
 
     // Combine left TOC rail (when wide) with scrollable editorial column.
-    let mut reader_area = row().flex_1().min_w(0.0).h_full();
+    let mut reader_area = row().grow(1.0).min_w(0.0).h_full();
     if rail_toc {
         let toc_rail = col()
             .w(TOC_WIDTH + 24.0)
             .h_full()
-            .shrink(0.0)
+            .shrink_by(0.0)
             .pt(28.0)
             .pl(16.0)
             .pr(8.0)
@@ -1345,7 +1346,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
     // Wrap reader_area so floating overlays (floating TOC pill/card, DrawingBadge, AskFloat)
     // sit inside the reader stage without blocking scroll.
     let mut reader_host = el()
-        .flex_1()
+        .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
         .h_full()
@@ -1354,9 +1355,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
     if !rail_toc && (!toc_entries.is_empty() || has_tour) {
         reader_host = reader_host.child(
             el()
-                .abs()
-                .top(18.0)
-                .left(18.0)
+                .pin(Some(18.0), Some(18.0), None, None)
                 .child(toc::view(s, cx, doc_id)),
         );
     }
@@ -1366,11 +1365,13 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
         ui.and_then(|u| u.reveal.last_fresh.as_deref()),
     );
     if let Some(badge) = view_drawing_badge(s, cx, doc_id, active_drawing_sec.as_deref()) {
-        reader_host = reader_host.child(el().abs().top(18.0).right(24.0).child(badge));
+        reader_host =
+            reader_host.child(el().pin(None, Some(18.0), Some(24.0), None).child(badge));
     }
 
     if let Some(ask_float) = view_ask_float(s, cx, doc_id) {
-        reader_host = reader_host.child(el().abs().bottom(24.0).right(28.0).child(ask_float));
+        reader_host =
+            reader_host.child(el().pin(None, None, Some(28.0), Some(24.0)).child(ask_float));
     }
 
     // Main split with optional SidePane (+ 10px draggable resizer on wide viewports).
@@ -1388,7 +1389,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
                 .key(format!("board-pane-resizer-{doc_id}"))
                 .w(10.0)
                 .h_full()
-                .shrink(0.0)
+                .shrink_by(0.0)
                 .cursor(Cursor::ResizeColumn)
                 .hover_fill(t.fg_accent.alpha(0.14))
                 .center()

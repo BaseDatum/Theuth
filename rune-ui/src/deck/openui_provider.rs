@@ -537,7 +537,7 @@ pub fn dispatch_deck_openui_tool(
     tool_name: &str,
     args: Value,
     generation: u64,
-    on_done: impl FnOnce(&mut State, Result<Value, String>) + 'static,
+    on_done: impl FnOnce(&mut State, Result<Value, String>) + Send + 'static,
 ) {
     if tool_name == DECK_DATA_TOOL {
         let val = s

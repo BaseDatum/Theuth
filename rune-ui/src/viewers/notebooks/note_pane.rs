@@ -63,8 +63,8 @@ pub fn view_in_notebook(
     let back_btn = button_with(
         cx,
         ButtonContent::Children(vec![
-            icons::chevron_left(14.0).color(t.fg_secondary),
-            text("Notes").font(text_xs()).color(t.fg_secondary),
+            icons::chevron_left(14.0, t.fg_secondary),
+            text("Notes").font(text_xs(crate::theme::weight::NORMAL)).color(t.fg_secondary),
         ]),
         ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Sm)
             .key(format!("notebooks/{notebook_id}/note-pane/back"))
@@ -85,7 +85,7 @@ pub fn view_in_notebook(
         let doc_blur = doc_id.to_owned();
         let orig_title = live_title.clone();
         let orig_blur = live_title.clone();
-        text_input(&nb.note_pane_title_edit, text_sm().weight(weight::MEDIUM))
+        text_input(&nb.note_pane_title_edit, text_sm(weight::MEDIUM))
             .key(TITLE_INPUT_KEY)
             .single_line()
             .align_y(Align::Center)
@@ -99,8 +99,14 @@ pub fn view_in_notebook(
             .color(t.fg_primary)
             .caret(t.fg_primary, t.primary.alpha(0.25))
             .on_edit(|st: &mut State| &mut st.viewers.notebooks.note_pane_title_edit)
-            .on_submit(move |st: &mut State, val: &str, _tx: &mut Tx| {
-                let next = val.trim().to_owned();
+            .on_submit(move |st: &mut State, _tx: &mut Tx| {
+                let next = st
+                    .viewers
+                    .notebooks
+                    .note_pane_title_edit
+                    .text
+                    .trim()
+                    .to_owned();
                 st.viewers.notebooks.note_pane_title_doc = None;
                 if !next.is_empty() && next != orig_title {
                     store::rename_note_doc(st, doc_commit.clone(), next);
@@ -144,7 +150,7 @@ pub fn view_in_notebook(
             .hover_fill(t.layer_2)
             .child(
                 text(live_title)
-                    .font(text_sm().weight(weight::MEDIUM))
+                    .font(text_sm(weight::MEDIUM))
                     .color(t.fg_primary)
                     .truncate()
                     .grow(1.0)
@@ -178,7 +184,7 @@ pub fn view_in_notebook(
         let pop_btn = tooltip_with(
             button_with(
                 cx,
-                icons::app_window(14.0).color(t.fg_secondary),
+                icons::app_window(14.0, t.fg_secondary),
                 ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconSm)
                     .key(format!("notebooks/{notebook_id}/note-pane/popout/{doc_id}"))
                     .a11y_label("Open note in new window"),

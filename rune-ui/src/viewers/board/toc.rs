@@ -8,7 +8,7 @@
 //!
 //! Owned by lane `viewer-board`.
 
-use rune::{col, el, row, text, Cursor, Cx, El, TextStyle};
+use rune::{col, el, row, text, Cursor, Cx, El, ScrollSpec, TextStyle, Tx};
 
 use crate::app::State;
 use crate::icons;
@@ -90,14 +90,14 @@ pub fn view_toc_panel(
                 .cursor(Cursor::Pointer)
                 .hover_fill(t.bg_layer_3)
                 .help("Tour this board (T)")
-                .a11y_label("Tour this board")
+                .label("Tour this board")
                 .child(icons::route(11.5, t.fg_secondary))
                 .child(
                     text("Tour")
                         .font(TextStyle::new(11.0, 500.0).lh(14.0).mono())
                         .color(t.fg_secondary),
                 )
-                .on_press(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     super::tour::open_board_tour(s, &doc_tour, tx);
                 }),
         );
@@ -114,9 +114,9 @@ pub fn view_toc_panel(
                 .cursor(Cursor::Pointer)
                 .hover_fill(t.bg_layer_2)
                 .help("Close contents (Esc)")
-                .a11y_label("Close table of contents")
+                .label("Close table of contents")
                 .child(icons::x(13.0, t.fg_tertiary))
-                .on_press(move |s: &mut State, _tx| {
+                .on_press(move |s: &mut State| {
                     s.viewers.board.ui_mut(&doc_close).toc_card_open = false;
                 }),
         );
@@ -124,7 +124,11 @@ pub fn view_toc_panel(
 
     header = header.child(actions);
 
-    let mut list = col().w_full().gap(1.0).scroll_y().max_h(580.0);
+    let mut list = col()
+        .w_full()
+        .gap(1.0)
+        .scroll(ScrollSpec::default())
+        .max_h(580.0);
     for entry in entries {
         let is_active = active_id == Some(entry.id.as_str());
         let pad_left = match entry.level {
@@ -171,10 +175,10 @@ pub fn view_toc_panel(
                         t.fg_secondary
                     })
                     .max_lines(2)
-                    .flex_1()
+                    .grow(1.0)
                     .min_w(0.0),
             )
-            .on_press(move |s: &mut State, tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 let ui = s.viewers.board.ui_mut(&doc_click);
                 if let Some(ref sid) = sec_id {
                     ui.collapsed.remove(sid);
@@ -197,7 +201,7 @@ pub fn view_toc_panel(
         .key(format!("board-toc-panel-{doc_id}"))
         .w(TOC_WIDTH)
         .max_h(640.0)
-        .p(8.0)
+        .padding(8.0)
         .gap(2.0)
         .child(header)
         .child(list);
@@ -228,9 +232,9 @@ pub fn view_toc_pill(cx: &mut Cx<State>, doc_id: &str) -> El {
         .cursor(Cursor::Pointer)
         .hover_fill(t.bg_layer_2)
         .help("Table of contents")
-        .a11y_label("Open table of contents")
+        .label("Open table of contents")
         .child(icons::list(15.0, t.fg_secondary))
-        .on_press(move |s: &mut State, _tx| {
+        .on_press(move |s: &mut State| {
             let ui = s.viewers.board.ui_mut(&doc_open);
             ui.toc_card_open = !ui.toc_card_open;
             ui.toc_open = true;

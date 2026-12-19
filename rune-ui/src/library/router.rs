@@ -376,29 +376,80 @@ fn apply_library_query_on_enter(s: &mut State, query: Option<&str>) {
         Some(q) => {
             let parsed = parse_filter_input(q);
             s.library.ui.tokens = parsed.tokens;
-            s.library.omnibox.draft = parsed.free_text.clone();
+            crate::library::omnibox::set_draft(s, parsed.free_text.clone());
             s.library.ui.free_text = parsed.free_text;
         }
         None => {
             s.library.ui.tokens.clear();
             s.library.ui.free_text.clear();
-            s.library.omnibox.draft.clear();
+            crate::library::omnibox::set_draft(s, String::new());
         }
     }
     s.library.ui.selected_index = None;
 }
 
-/// Apply optional `?sort=` query parameter when navigating to `/library` (defaults to `UpdatedDesc`).
+/// Apply optional `?sort=` query parameter when navigating to `/library` (defaults to `Updated`).
 fn apply_library_sort_param(s: &mut State, raw: &str) {
     if !matches!(parse_view_path(raw), LibraryRoute::Library { .. }) {
         return;
     }
     s.library.ui.sort = match query_param(raw, "sort").as_deref() {
-        Some("oldest") => LibrarySort::UpdatedAsc,
-        Some("name") => LibrarySort::TitleAsc,
-        Some("name_desc") => LibrarySort::TitleDesc,
-        _ => LibrarySort::UpdatedDesc,
+        Some("name") => LibrarySort::Name,
+        Some("type") => LibrarySort::Type,
+        _ => LibrarySort::Updated,
     };
+}
+
+/// Forward route-specific query/hash parameters (`?sort=`, `?q=`, `?section=`/`?anchor=`,
+/// `?nb=`/`?tab=`) to the destination viewer without altering `LibraryRoute`'s public variants.
+pub fn apply_route_query_params(
+    s: &mut State,
+    raw: &str,
+    route: &LibraryRoute,
+    tx: &mut Tx,
+) {
+    match route {
+        LibraryRoute::Library { .. } => apply_library_sort_param(s, raw),
+        LibraryRoute::ArtifactDetail { call_id } => {
+            let q = query_param(raw, "q");
+            s.viewers.artifacts.search_match_query = q.clone();
+            if let Some(ref query) = q {
+                crate::viewers::artifacts::ensure_search_match_loaded(s, call_id, query);
+            }
+        }
+        LibraryRoute::NoteDetail { doc_id, .. } => {
+            let hash = raw
+                .split_once('#')
+                .map(|(_, h)| percent_decode(h, false))
+                .filter(|h| !h.is_empty());
+            if let Some(anchor) = query_param(raw, "anchor")
+                .or_else(|| query_param(raw, "section"))
+                .or(hash)
+            {
+                crate::viewers::board::reveal::reveal_anchor(s, doc_id, &anchor, tx);
+            }
+        }
+        LibraryRoute::SourceDetail { source_id } => {
+            if let Some(nb) = query_param(raw, "nb") {
+                s.viewers
+                    .sources
+                    .return_notebook
+                    .insert(source_id.clone(), nb);
+            }
+            if let Some(tab_str) = query_param(raw, "tab") {
+                let tab = match tab_str.as_str() {
+                    "insights" => crate::viewers::sources::SourceTab::Insights,
+                    "details" => crate::viewers::sources::SourceTab::Details,
+                    _ => crate::viewers::sources::SourceTab::Content,
+                };
+                s.viewers
+                    .sources
+                    .active_tab
+                    .insert(source_id.clone(), tab);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Trigger lazy data loads / subscriptions when entering `route`.
@@ -450,8 +501,12 @@ pub fn on_route_enter(s: &mut State, route: &LibraryRoute, tx: &mut Tx) {
         LibraryRoute::NodeTerminal { engine, shell } => {
             crate::viewers::terminals::ensure_node_terminal(s, engine, shell, tx)
         }
-        LibraryRoute::MeetingsList | LibraryRoute::MeetingNew | LibraryRoute::MeetingBriefs => {
+        LibraryRoute::MeetingsList | LibraryRoute::MeetingBriefs => {
             crate::viewers::meetings::ensure_list_loaded(s)
+        }
+        LibraryRoute::MeetingNew => {
+            crate::viewers::meetings::ensure_list_loaded(s);
+            crate::viewers::meetings::ensure_start_form_loaded(s);
         }
         LibraryRoute::MeetingDetail { meeting_id } => {
             crate::viewers::meetings::ensure_loaded(s, meeting_id)
@@ -616,10 +671,12 @@ pub fn navigate_tile(
     sync_tile_path_props(s, tile_id, &norm);
     if let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) {
         set_tile_title(s, tile_id, t);
+    } else {
+        s.library.view_tile_titles.remove(tile_id);
     }
-    apply_library_sort_param(s, &norm);
     let parsed = parse_view_path(&norm);
     on_route_enter(s, &parsed, tx);
+    apply_route_query_params(s, &norm, &parsed, tx);
 }
 
 /// True when `tile_id` has a prior page in its per-tile navigation history.
@@ -649,9 +706,10 @@ pub fn tile_go_back(s: &mut State, tile_id: &TileId, tx: &mut Tx) -> bool {
     };
 
     sync_tile_path_props(s, tile_id, &prev_path);
-    apply_library_sort_param(s, &prev_path);
+    s.library.view_tile_titles.remove(tile_id);
     let parsed = parse_view_path(&prev_path);
     on_route_enter(s, &parsed, tx);
+    apply_route_query_params(s, &prev_path, &parsed, tx);
     true
 }
 

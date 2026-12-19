@@ -993,7 +993,7 @@ fn seg_btn(
     disabled: bool,
     on_press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let mut b = row()
+    let b = row()
         .key(key.to_owned())
         .items_center()
         .justify_center()

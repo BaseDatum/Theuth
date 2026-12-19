@@ -46,10 +46,9 @@ impl UpdatedWindow {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LibrarySort {
     #[default]
-    UpdatedDesc,
-    UpdatedAsc,
-    TitleAsc,
-    TitleDesc,
+    Updated,
+    Name,
+    Type,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -493,31 +492,34 @@ fn cmp_title(a: &str, b: &str) -> Ordering {
         .then_with(|| a.cmp(b))
 }
 
-/// Sort rows in place according to [`LibrarySort`].
+fn type_rank(ty: LibraryItemType) -> usize {
+    LibraryItemType::ALL
+        .iter()
+        .position(|&t| t == ty)
+        .unwrap_or(usize::MAX)
+}
+
+/// Sort rows in place according to [`LibrarySort`] (matches `sortLibraryItemsInPlace` in `libraryFilter.ts`).
 pub fn sort_rows(rows: &mut [&LibraryRow], sort: LibrarySort) {
     match sort {
-        LibrarySort::UpdatedDesc => {
+        LibrarySort::Updated => {
             rows.sort_by(|a, b| {
                 b.updated_ms
                     .cmp(&a.updated_ms)
                     .then_with(|| cmp_title(&a.title, &b.title))
             });
         }
-        LibrarySort::UpdatedAsc => {
-            rows.sort_by(|a, b| {
-                a.updated_ms
-                    .cmp(&b.updated_ms)
-                    .then_with(|| cmp_title(&a.title, &b.title))
-            });
-        }
-        LibrarySort::TitleAsc => {
+        LibrarySort::Name => {
             rows.sort_by(|a, b| {
                 cmp_title(&a.title, &b.title).then_with(|| b.updated_ms.cmp(&a.updated_ms))
             });
         }
-        LibrarySort::TitleDesc => {
+        LibrarySort::Type => {
             rows.sort_by(|a, b| {
-                cmp_title(&b.title, &a.title).then_with(|| b.updated_ms.cmp(&a.updated_ms))
+                type_rank(a.item_type)
+                    .cmp(&type_rank(b.item_type))
+                    .then_with(|| b.updated_ms.cmp(&a.updated_ms))
+                    .then_with(|| cmp_title(&a.title, &b.title))
             });
         }
     }

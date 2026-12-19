@@ -268,7 +268,7 @@ fn render_status_badge(row: &LibraryRow, t: &Tok) -> Option<El> {
         raw_status
     };
 
-    let mut pill = row()
+    let mut pill = rune::row()
         .items_center()
         .gap(4.0)
         .px(6.0)

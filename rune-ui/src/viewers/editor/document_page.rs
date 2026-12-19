@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use rune::{Cursor, Cx, El, Key, KeyEvent, Tx, col, el, row, text};
+use rune::{Cursor, Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 
 use crate::app::State;
 use crate::doc_sync::{self, DocConnectionState};
@@ -16,7 +16,7 @@ use crate::library::origin::origin_back_band;
 use crate::library::router::{ViewHost, navigate_in_host};
 use crate::theme::{radius, text_lg, text_sm, text_xs, tok, weight};
 use crate::ui::{ButtonSize, ButtonVariant, TooltipOptions, button, tooltip_with};
-use crate::viewers::editor::{editor, image_lightbox};
+use crate::viewers::editor::editor;
 use crate::viewers::notes::server_chip;
 use crate::wire::methods;
 
@@ -135,7 +135,7 @@ pub fn view_with_options(
         .h_full()
         .min_h(0.0)
         .min_w(0.0)
-        .bg(t.bg_page);
+        .fill(t.bg_page);
 
     // Optional origin back-band when navigated from Library / another surface
     if let Some(band) = origin_back_band(s, cx, host) {
@@ -156,7 +156,7 @@ pub fn view_with_options(
     ));
 
     // Subtle 1px header divider
-    page = page.child(el().w_full().h(1.0).bg(t.border_subtle));
+    page = page.child(el().w_full().h(1.0).fill(t.border_subtle));
 
     // Scrollable body
     let body_content = match &conn {
@@ -171,7 +171,7 @@ pub fn view_with_options(
         .grow(1.0)
         .min_h(0.0)
         .min_w(0.0)
-        .scroll_y()
+        .scroll(ScrollSpec::default())
         .items_center()
         .px(24.0)
         .py(28.0)
@@ -184,11 +184,6 @@ pub fn view_with_options(
         );
 
     page = page.child(scroll_body);
-
-    // Ensure fullscreen lightbox renders above page shell when open
-    if let Some(lb) = image_lightbox::view(s, cx) {
-        page = page.child(lb);
-    }
 
     page
 }
@@ -247,24 +242,20 @@ fn view_header(
             .px(8.0)
             .py(3.0)
             .radius(radius::SM)
-            .bg(t.bg_layer_2)
+            .fill(t.bg_layer_2)
             .border(1.0, t.ring)
             .focusable(true)
             .cursor(Cursor::Text)
             .child(
-                text(
-                    if title_state.draft.is_empty() {
+                text(if title_state.draft.is_empty() {
                         "Untitled"
                     } else {
                         title_state.draft.as_str()
-                    },
-                    text_lg(weight::SEMIBOLD),
-                    if title_state.draft.is_empty() {
+                    }).font(text_lg(weight::SEMIBOLD)).color(if title_state.draft.is_empty() {
                         t.fg_tertiary
                     } else {
                         t.fg_primary
-                    },
-                )
+                    })
                 .truncate()
                 .grow(1.0)
                 .min_w(0.0),
@@ -351,7 +342,7 @@ fn view_header(
             .py(3.0)
             .radius(radius::SM)
             .child(
-                text(title, text_lg(weight::SEMIBOLD), t.fg_primary)
+                text(title).font(text_lg(weight::SEMIBOLD)).color(t.fg_primary)
                     .truncate()
                     .grow(1.0)
                     .min_w(0.0),
@@ -472,9 +463,9 @@ fn view_loading_skeleton(cx: &Cx<State>, doc_id: &str) -> El {
         .w_full()
         .gap(12.0)
         .py(12.0)
-        .child(el().w(240.0).h(24.0).radius(radius::MD).bg(t.bg_layer_2))
-        .child(el().w_full().h(14.0).radius(radius::SM).bg(t.bg_layer_2))
-        .child(el().w(420.0).h(14.0).radius(radius::SM).bg(t.bg_layer_2))
+        .child(el().w(240.0).h(24.0).radius(radius::MD).fill(t.bg_layer_2))
+        .child(el().w_full().h(14.0).radius(radius::SM).fill(t.bg_layer_2))
+        .child(el().w(420.0).h(14.0).radius(radius::SM).fill(t.bg_layer_2))
 }
 
 fn view_error_state(cx: &Cx<State>, doc_id: &str, err: &str) -> El {
@@ -483,9 +474,9 @@ fn view_error_state(cx: &Cx<State>, doc_id: &str, err: &str) -> El {
     col()
         .key(format!("doc-page-error-{doc_id}"))
         .w_full()
-        .p(20.0)
+        .padding(20.0)
         .radius(radius::LG)
-        .bg(t.bg_layer_1)
+        .fill(t.bg_layer_1)
         .border(1.0, t.border_default)
         .gap(10.0)
         .child(
@@ -493,13 +484,9 @@ fn view_error_state(cx: &Cx<State>, doc_id: &str, err: &str) -> El {
                 .items_center()
                 .gap(8.0)
                 .child(icons::cloud_off(16.0, t.status_danger_fg))
-                .child(text(
-                    "Unable to load document",
-                    text_sm(weight::SEMIBOLD),
-                    t.fg_primary,
-                )),
+                .child(text("Unable to load document").font(text_sm(weight::SEMIBOLD)).color(t.fg_primary)),
         )
-        .child(text(err, text_xs(weight::NORMAL), t.fg_secondary).w_full().wrap())
+        .child(text(err).font(text_xs(weight::NORMAL)).color(t.fg_secondary).w_full().wrap())
         .child(
             row().child(
                 button(cx, "Retry", ButtonVariant::Outline, ButtonSize::Sm)

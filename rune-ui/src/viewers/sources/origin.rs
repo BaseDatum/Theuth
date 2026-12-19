@@ -121,7 +121,7 @@ pub fn view_origin_glyph(t: &Tok, origin: &SourceOrigin) -> El {
         .unselectable()
         .child(
             text(g.text)
-                .text_style(text_px(9.0, 10.0, weight::BOLD))
+                .font(text_px(9.0, 10.0, weight::BOLD))
                 .color(t.fg_inverse),
         )
 }
@@ -138,7 +138,7 @@ pub fn view_origin_badge(t: &Tok, origin: &str) -> El {
         .center()
         .child(
             text(shown)
-                .text_style(text_px(10.0, 14.0, weight::MEDIUM))
+                .font(text_px(10.0, 14.0, weight::MEDIUM))
                 .color(t.fg_secondary)
                 .truncate(),
         )

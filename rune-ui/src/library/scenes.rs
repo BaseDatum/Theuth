@@ -1204,7 +1204,7 @@ fn seed_library_home(s: &mut State) {
 
     s.library.ui.tokens.clear();
     s.library.ui.free_text.clear();
-    s.library.ui.sort = LibrarySort::UpdatedDesc;
+    s.library.ui.sort = LibrarySort::Updated;
     s.library.ui.archive_layout = ArchiveLayoutMode::Grid;
     // Highlight/hover preview on the top row.
     s.library.ui.selected_index = Some(0);
@@ -2696,7 +2696,7 @@ fn seed_viewer_notebook(s: &mut State) {
         harness_model: None,
         here: true,
         id: "sess-nb-01".to_owned(),
-        kind: crate::wire::types::SessionKind::Root,
+        kind: crate::wire::types::SessionKind::Chat,
         memory: MemoryMode::Endless,
         mesh_id: None,
         model: "claude-sonnet-4-5".to_owned(),
@@ -2711,7 +2711,7 @@ fn seed_viewer_notebook(s: &mut State) {
         remote_parent: None,
         remote_parent_engine: None,
         remote_session: None,
-        retention: crate::wire::types::Retention::Keep,
+        retention: crate::wire::types::Retention::Durable,
         running: false,
         stream_fork_seq: None,
         stream_of: None,

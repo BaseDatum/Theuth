@@ -272,7 +272,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, deck_id: &str, section: &DeckSection)
     } else {
         WebHeight::Content {
             min: DECK_HTML_MIN_HEIGHT.max(measured_height.min(DECK_HTML_MAX_HEIGHT)),
-            max: DECK_HTML_MAX_HEIGHT,
+            max: Some(DECK_HTML_MAX_HEIGHT),
         }
     };
 
@@ -338,13 +338,13 @@ pub fn view(s: &State, cx: &mut Cx<State>, deck_id: &str, section: &DeckSection)
         }
         let dismiss_btn = el()
             .key(format!("deck/html-err-dismiss/{deck_id}/{}", section.id))
-            .pad_xy(4.0, 4.0)
+            .px(4.0).py(4.0)
             .radius(4.0)
             .cursor(Cursor::Pointer)
-            .bg_hover(t.destructive.alpha(0.12))
+            .hover_fill(t.destructive.alpha(0.12))
             .press_on_return()
-            .a11y_label("Dismiss HTML section errors")
-            .on_press(move |st: &mut State, _tx| {
+            .label("Dismiss HTML section errors")
+            .on_press(move |st: &mut State| {
                 HTML_MOUNTS.with(|m| {
                     if let Some(entry) = m.borrow_mut().get_mut(&(dk_dismiss.clone(), sk_dismiss.clone())) {
                         entry.guest_errors.clear();
@@ -360,11 +360,11 @@ pub fn view(s: &State, cx: &mut Cx<State>, deck_id: &str, section: &DeckSection)
                 .key(format!("deck/html-err-banner/{deck_id}/{}", section.id))
                 .w_full()
                 .min_w(0.0)
-                .items(Align::Start)
+                .items_start()
                 .gap(8.0)
-                .pad_xy(10.0, 8.0)
+                .px(10.0).py(8.0)
                 .radius(6.0)
-                .bg(t.destructive.alpha(0.08))
+                .fill(t.destructive.alpha(0.08))
                 .border(1.0, t.destructive.alpha(0.3))
                 .child(icons::render(&icons::raw::TRIANGLE_ALERT, 14.0, t.destructive))
                 .child(err_lines)
@@ -377,7 +377,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, deck_id: &str, section: &DeckSection)
         root = root.child(
             row()
                 .key(format!("deck/html-booting/{deck_id}/{}", section.id))
-                .items(Align::Center)
+                .items_center()
                 .gap(6.0)
                 .child(icons::render(&icons::raw::LOADER_CIRCLE, 12.0, t.muted_foreground))
                 .child(
@@ -403,7 +403,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, deck_id: &str, section: &DeckSection)
         root = root.child(
             row()
                 .key(format!("deck/html-pinned-hint/{deck_id}/{}", section.id))
-                .items(Align::Center)
+                .items_center()
                 .gap(4.0)
                 .child(icons::render(&icons::raw::LOCK, 11.0, t.muted_foreground))
                 .child(

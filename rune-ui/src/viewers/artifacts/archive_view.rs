@@ -612,51 +612,48 @@ fn view_loaded(
         let call_key = call_id.to_owned();
         let rows_data = flat_rows;
 
-        let list_el = el()
+        let list_el = col()
             .key(format!("archive:tree-scroll:{call_id}"))
             .w_full()
+            .min_w(0.0)
             .grow(1.0)
             .min_h(0.0)
-            .child(
-                El::virtual_rows::<State>(
-                    rows_count,
-                    28.0,
-                    {
-                        let rows_k = rows_data.clone();
-                        let ck = call_key.clone();
-                        move |_s: &State, i: usize| {
-                            let r = &rows_k[i];
-                            format!("ar:{ck}:{}:{i}", r.path)
-                        }
-                    },
-                    {
-                        let rows_r = rows_data;
-                        let ck = call_key;
-                        move |_s: &State, i: usize, cx: &mut Cx<State>| {
-                            let r = &rows_r[i];
-                            render_tree_row(
-                                cx,
-                                &ck,
-                                r,
-                                selected_path.as_deref() == Some(r.path.as_str()),
-                            )
-                        }
-                    },
-                )
-                .virtual_rows_version(
-                    (rows_count as u64)
-                        ^ ((st.archive_closed_dirs.len() as u64) << 20)
-                        ^ (st
-                            .selected_archive_entry
-                            .as_deref()
-                            .map(artifacts::hash_str)
-                            .unwrap_or(0)),
-                )
-                .virtual_overscan(0.2, 0.2)
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0),
-            );
+            .scroll(rune::ScrollSpec::default())
+            .virtual_rows::<State>(
+                rows_count,
+                28.0,
+                {
+                    let rows_k = rows_data.clone();
+                    let ck = call_key.clone();
+                    move |_s: &State, i: usize| {
+                        let r = &rows_k[i];
+                        std::borrow::Cow::Owned(format!("ar:{ck}:{}:{i}", r.path))
+                    }
+                },
+                {
+                    let rows_r = rows_data;
+                    let ck = call_key;
+                    move |_s: &State, i: usize| {
+                        let r = &rows_r[i];
+                        render_tree_row(
+                            t,
+                            &ck,
+                            r,
+                            selected_path.as_deref() == Some(r.path.as_str()),
+                        )
+                    }
+                },
+            )
+            .virtual_rows_version(
+                (rows_count as u64)
+                    ^ ((st.archive_closed_dirs.len() as u64) << 20)
+                    ^ (st
+                        .selected_archive_entry
+                        .as_deref()
+                        .map(artifacts::hash_str)
+                        .unwrap_or(0)),
+            )
+            .virtual_overscan(0.2, 0.2);
 
         col()
             .key(format!("archive:tree-box:{call_id}"))
@@ -828,8 +825,12 @@ fn view_loaded(
     root_col
 }
 
-fn render_tree_row(cx: &Cx<State>, call_id: &str, r: &FlatArchiveRow, selected: bool) -> El {
-    let t = tok(cx);
+fn render_tree_row(
+    t: &'static crate::theme::Tok,
+    call_id: &str,
+    r: &FlatArchiveRow,
+    selected: bool,
+) -> El {
     let indent = 8.0 + (r.depth as f32) * 16.0;
     let display_name = if r.dir {
         format!("{}/", r.name)
@@ -870,7 +871,7 @@ fn render_tree_row(cx: &Cx<State>, call_id: &str, r: &FlatArchiveRow, selected: 
         .pr(sp(2.5))
         .gap(sp(1.5))
         .cursor(Cursor::Pointer)
-        .focusable()
+        .focusable(true)
         .press_on_return()
         .fill(if selected {
             t.bg_layer_2

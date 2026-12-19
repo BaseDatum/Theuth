@@ -101,7 +101,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut footer = row()
         .key("knowledge/raw-editor/footer")
         .w_full()
-        .shrink(0.0)
+        .shrink_by(0.0)
         .items_center()
         .gap(8.0)
         .px(16.0)
@@ -223,9 +223,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .show_close_button(false)
                 .title_key("knowledge/discard-dialog/title")
                 .description_key("knowledge/discard-dialog/desc")
-                .on_close(Rc::new(|st: &mut State, _tx: &mut Tx| {
+                .on_close(|st: &mut State, _tx: &mut Tx| {
                     st.viewers.knowledge.editor_confirm_discard = false;
-                })),
+                }),
         );
         root = root.child(discard_dialog);
     }

@@ -480,7 +480,7 @@ fn render_snapshots_dialog(s: &State, cx: &mut Cx<State>, doc_id: &str, now: u64
 
     let left_pane = col()
         .w(240.0)
-        .shrink(0.0)
+        .shrink_by(0.0)
         .h_full()
         .min_h(0.0)
         .border_sides([0.0, 1.0, 0.0, 0.0], t.border_subtle)
@@ -1096,7 +1096,7 @@ pub fn view(
         .key(format!("notes/{doc_id}/hdr-right"))
         .items_center()
         .gap(4.0)
-        .shrink(0.0);
+        .shrink_by(0.0);
 
     // Compact stats badge
     let stats_tip = format!(

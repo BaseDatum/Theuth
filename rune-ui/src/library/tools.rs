@@ -23,7 +23,6 @@ use crate::library::origin::{mcp_name_segments, origin_back_band};
 use crate::library::router::{ViewHost, navigate_in_host};
 use crate::library::tool_categories;
 use crate::new_chat::header::{MOBILE_BREAKPOINT, corner_pad_left, header_toggle};
-use crate::new_chat::search_trigger::search_trigger;
 use crate::new_chat::sidebar_toggle::sidebar_toggle;
 use crate::rpc::capabilities::is_query_supported;
 use crate::rpc::discovery::DiscoveryPhase;
@@ -50,26 +49,26 @@ const NO_CATEGORY_VALUE: &str = "__none__";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ToolsTab {
     #[default]
+    Categories,
     Mcp,
     Builtins,
-    Categories,
 }
 
 impl ToolsTab {
     fn from_param(tab: Option<&str>) -> Option<Self> {
         match tab?.trim().to_ascii_lowercase().as_str() {
-            "mcp" | "servers" => Some(Self::Mcp),
-            "builtins" | "builtin" => Some(Self::Builtins),
             "categories" | "category" => Some(Self::Categories),
+            "mcp" | "servers" | "tools" => Some(Self::Mcp),
+            "builtins" | "builtin" => Some(Self::Builtins),
             _ => None,
         }
     }
 
     fn as_param(self) -> &'static str {
         match self {
+            Self::Categories => "categories",
             Self::Mcp => "mcp",
             Self::Builtins => "builtins",
-            Self::Categories => "categories",
         }
     }
 }
@@ -927,7 +926,6 @@ fn render_top_bar(s: &State, cx: &mut Cx<State>, host: &ViewHost) -> El {
             row()
                 .key("library/tools/top-bar/sidebar-lead")
                 .items_center()
-                .child(search_trigger(s, cx))
                 .child(sidebar_toggle(s, cx)),
         );
     }
@@ -972,9 +970,9 @@ fn render_tab_bar(
     };
 
     let tabs = [
-        (ToolsTab::Mcp, "MCP Servers", ts.mcp_servers.len()),
-        (ToolsTab::Builtins, "Builtins", builtin_count),
         (ToolsTab::Categories, "Categories", ts.categories.len()),
+        (ToolsTab::Mcp, "MCP", ts.mcp_servers.len()),
+        (ToolsTab::Builtins, "Builtins", builtin_count),
     ];
 
     let mut bar = row()
@@ -1242,7 +1240,7 @@ fn render_mcp_panel(s: &State, cx: &mut Cx<State>, session: Option<&str>) -> El 
         .min_w(0.0)
         .on_edit(|s: &mut State| &mut s.library.tools.query_edit)
         .on_input_change(|s: &mut State, _tx: &mut Tx| {
-            s.library.tools.query = s.library.tools.query_edit.text().to_string();
+            s.library.tools.query = s.library.tools.query_edit.text.clone();
         })
         .on_input_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
             if ev.key == Key::Escape && !s.library.tools.query.is_empty() {
@@ -1490,7 +1488,7 @@ fn render_server_row(
             .gap(6.0)
             .child(el().size(8.0, 8.0).radius(999.0).fill(dot_color).shrink_by(0.0))
             .child(
-                text(status_label)
+                text(status_label.as_str())
                     .font(text_px(13.0, 18.0, weight::NORMAL))
                     .color(t.fg_secondary),
             )
@@ -1728,43 +1726,6 @@ fn render_server_row(
                         }
                     });
                 }
-            }),
-        );
-    }
-
-    // Start / Retry button when server is in error/unavailable state and not disabled.
-    if sw != ServerSwitch::Always
-        && matches!(srv.state, McpState::Error | McpState::UnavailableHere)
-        && method_supported(s, &["mcp_start"])
-    {
-        let start_srv = srv.name.clone();
-        let sess_start = session.map(str::to_string);
-        controls = controls.child(
-            button_with(
-                cx,
-                ButtonContent::IconText {
-                    icon: icons::plug_zap(14.0, t.fg_primary),
-                    text: "Start".to_string(),
-                },
-                ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm)
-                    .key(format!("library/tools/mcp/srv/{}/start", srv.name))
-                    .has_svg(true)
-                    .disabled(ts.mcp_busy),
-            )
-            .on_press(move |s: &mut State, _tx: &mut Tx| {
-                if s.library.tools.mcp_busy {
-                    return;
-                }
-                s.library.tools.mcp_busy = true;
-                let name = start_srv.clone();
-                let sess_cb = sess_start.clone();
-                s.rpc.call::<methods::McpStart>((name,), move |s, res, _tx| {
-                    s.library.tools.mcp_busy = false;
-                    match res {
-                        Ok(()) => refresh_mcp(s, sess_cb),
-                        Err(err) => set_notice(s, NoticeTone::Error, err.message),
-                    }
-                });
             }),
         );
     }

@@ -1069,10 +1069,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
                     tx.live_only();
                 }
             }
-            Phase::End | Phase::Cancel => {
-                tx.live_only();
-            }
-            _ => {
+            Phase::Up | Phase::Down => {
                 tx.live_only();
             }
         })
@@ -1159,7 +1156,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
                     .max_w(640.0)
                     .child(
                         text(caption.trim().to_owned())
-                            .font(text_px(13.0, weight::NORMAL))
+                            .font(text_px(13.0, 18.2, weight::NORMAL))
                             .color(t.fg_primary),
                     ),
             )

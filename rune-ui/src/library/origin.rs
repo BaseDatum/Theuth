@@ -67,7 +67,7 @@ pub fn clear_origin(s: &mut State) {
 pub fn remember_library_return(tokens: &[FilterToken], free_text: &str, sort: LibrarySort) {
     let q = format_filter_query(tokens, free_text);
     let sort_opt = match sort {
-        LibrarySort::UpdatedDesc => None,
+        LibrarySort::Updated => None,
         other => Some(other),
     };
     let mut guard = match RETURN_MEMORY.lock() {
@@ -130,10 +130,9 @@ pub fn format_library_return_path(search: &LibraryReturnSearch) -> String {
     }
     if let Some(sort) = search.sort {
         let s = match sort {
-            LibrarySort::UpdatedDesc => None,
-            LibrarySort::UpdatedAsc => Some("oldest"),
-            LibrarySort::TitleAsc => Some("name"),
-            LibrarySort::TitleDesc => Some("name_desc"),
+            LibrarySort::Updated => None,
+            LibrarySort::Name => Some("name"),
+            LibrarySort::Type => Some("type"),
         };
         if let Some(val) = s {
             params.push(format!("sort={val}"));
@@ -391,7 +390,7 @@ fn render_back_band(
             } else if target_owned == "/library" {
                 s.library.ui.tokens.clear();
                 s.library.ui.free_text.clear();
-                s.library.ui.sort = LibrarySort::UpdatedDesc;
+                s.library.ui.sort = LibrarySort::Updated;
             }
             match &host_owned {
                 ViewHost::FullWindow => {

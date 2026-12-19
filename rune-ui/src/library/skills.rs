@@ -13,10 +13,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::{
-    Align, Color, Cursor, Cx, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, rich_shared,
-    row, text, text_input,
+    Align, Color, Cursor, Cx, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text,
+    text_input,
 };
-use rune_kit::syntax::{Highlighter, SyntaxTheme};
 use rune_kit::{Markdown, Spinner};
 
 use crate::app::{Route, State, navigate};
@@ -33,9 +32,7 @@ use crate::panes::tiles::kinds::skill::skill_name_of;
 use crate::rpc::{ConnState, RpcError};
 use crate::status::store::push_notice;
 use crate::status::{NoticeItem, NoticeKind};
-use crate::theme::{
-    font, radius, text_lg, text_px, text_sm, text_sm_mono, text_xs, text_xs_mono, tok, weight,
-};
+use crate::theme::{font, radius, text_lg, text_px, text_sm, text_xs, tok, weight};
 use crate::theme_kit;
 use crate::ui::button::button_text_color;
 use crate::ui::textarea::textarea_scroll_box;
@@ -58,7 +55,6 @@ const ASIDE_WIDTH_FULL: f32 = 280.0;
 const ASIDE_WIDTH_TILED: f32 = 248.0;
 const DETAIL_MAX_W: f32 = 768.0; // Tailwind max-w-3xl (48rem)
 const EMPTY_MAX_W: f32 = 448.0; // Tailwind max-w-md (28rem)
-const COPIED_HOLD_S: f64 = 1.5;
 
 const KEY_SEARCH_INPUT: &str = "library/skills/search-input";
 const KEY_DIALOG_NEW: &str = "library/skills/dialog/new";
@@ -69,10 +65,6 @@ const KEY_NEW_DESC: &str = "library/skills/new/description";
 const KEY_NEW_BODY: &str = "library/skills/new/body";
 const KEY_NEW_ALWAYS: &str = "library/skills/new/always";
 const KEY_REPO_URL: &str = "library/skills/repos/url";
-
-thread_local! {
-    static BUILTIN_HIGHLIGHTER: Highlighter = Highlighter::builtin();
-}
 
 /// Target of the in-app confirmation modal replacing browser `confirm()`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -888,23 +880,6 @@ fn open_new_skill_dialog(s: &mut State, host: &ViewHost) {
     s.ui.open(format!("{KEY_DIALOG_NEW}{scope}"));
 }
 
-fn open_edit_skill_dialog(s: &mut State, skill: &SkillMeta, body_text: &str, host: &ViewHost) {
-    let clean_body = strip_frontmatter(body_text).to_owned();
-    let scope = host_scope(host);
-    let st = &mut s.library.skills;
-    st.edit_mode = true;
-    st.draft_name = skill.name.clone();
-    st.draft_description = skill.description.clone();
-    st.draft_body = clean_body.clone();
-    st.draft_always = skill.always;
-    st.draft_name_edit = TextEdit::new(&skill.name);
-    st.draft_desc_edit = TextEdit::new(&skill.description);
-    st.draft_body_edit = TextEdit::new(&clean_body);
-    st.add_skill_open = true;
-    st.dialog_scope = scope.clone();
-    s.ui.open(format!("{KEY_DIALOG_NEW}{scope}"));
-}
-
 fn close_add_skill_dialog(s: &mut State) {
     let scope = s.library.skills.dialog_scope.clone();
     s.library.skills.add_skill_open = false;
@@ -965,18 +940,6 @@ fn reset_draft(s: &mut State) {
     st.draft_name_edit = TextEdit::new("");
     st.draft_desc_edit = TextEdit::new("");
     st.draft_body_edit = TextEdit::new("");
-}
-
-fn mark_copied(s: &mut State, tag: String, value: String, tx: &mut Tx) {
-    tx.copy(value);
-    let now = s.library.skills.last_now_s;
-    s.library.skills.copied_tag = Some(tag);
-    s.library.skills.copied_until_s = Some(now + COPIED_HOLD_S);
-}
-
-fn is_copied(s: &State, tag: &str) -> bool {
-    s.library.skills.copied_tag.as_deref() == Some(tag)
-        && s.library.skills.copied_until_s.is_some()
 }
 
 fn sync_edit_from_backing<'a>(edit: &'a mut TextEdit, backing: &str) -> &'a mut TextEdit {
@@ -1051,29 +1014,6 @@ fn strip_frontmatter(src: &str) -> &str {
         }
     }
     src
-}
-
-/// Build the full raw markdown (including YAML frontmatter if the backend already stripped it)
-/// for the Raw source view.
-fn build_raw_markdown(skill: Option<&SkillMeta>, body: &str) -> String {
-    if body.starts_with("---\n") || body.starts_with("---\r\n") {
-        return body.to_owned();
-    }
-    let Some(meta) = skill else {
-        return body.to_owned();
-    };
-    let mut out = String::new();
-    out.push_str("---\n");
-    out.push_str(&format!("name: {}\n", meta.name));
-    if !meta.description.is_empty() {
-        out.push_str(&format!("description: {}\n", meta.description));
-    }
-    if meta.always {
-        out.push_str("always: true\n");
-    }
-    out.push_str("---\n\n");
-    out.push_str(body);
-    out
 }
 
 fn str_hash(s: &str) -> u64 {
@@ -1193,7 +1133,7 @@ pub fn view(
                 .a11y_label("Sync skill repos"),
         )
         .help("Pull latest changes from all skill repos")
-        .on_press(|s: &mut State, _tx| trigger_sync(s)),
+        .on_press(|s: &mut State, _tx: &mut Tx| trigger_sync(s)),
         button_with(
             cx,
             ButtonContent::IconText {
@@ -1205,7 +1145,7 @@ pub fn view(
                 .has_svg(true)
                 .a11y_label("Manage skill repos"),
         )
-        .on_press(move |s: &mut State, _tx| open_repos_dialog(s, &repos_host)),
+        .on_press(move |s: &mut State, _tx: &mut Tx| open_repos_dialog(s, &repos_host)),
         button_with(
             cx,
             ButtonContent::IconText {
@@ -1217,7 +1157,7 @@ pub fn view(
                 .has_svg(true)
                 .a11y_label("Create new skill"),
         )
-        .on_press(move |s: &mut State, _tx| open_new_skill_dialog(s, &new_host)),
+        .on_press(move |s: &mut State, _tx: &mut Tx| open_new_skill_dialog(s, &new_host)),
     ];
 
     let aside = view_aside(s, cx, active_name, effective_session, host);
@@ -1252,8 +1192,7 @@ pub fn view(
 /// Standalone rendered skill markdown body (`export function SkillBody` in `Skills.tsx`).
 /// Shared between the `/skills/:name` detail pane, `TileKind::Skill`, and transcript cards.
 pub fn view_skill_body(s: &State, cx: &mut Cx<State>, name: &str) -> El {
-    let meta = s.library.skills.skills.iter().find(|m| m.name == name);
-    view_skill_body_inner(s, cx, name, meta, false)
+    view_skill_body_inner(s, cx, name)
 }
 
 // ---------------------------------------------------------------------------
@@ -1291,60 +1230,6 @@ fn view_single_skill_tile(
     } else {
         // Metadata hasn't loaded yet or skill is referenced by name only (like transcript cards):
         // show compact name header + direct SkillBody.
-        let st = &s.library.skills;
-        let outline_ink = button_text_color(t, ButtonVariant::Outline);
-        let slash_pill = view_slash_pill(s, cx, skill_name);
-        let body_text = resolve_body(st, skill_name)
-            .map(|b| strip_frontmatter(&b.body).to_owned())
-            .unwrap_or_default();
-        let copy_tag = format!("prompt:{skill_name}");
-        let copied_prompt = is_copied(s, &copy_tag);
-
-        let copy_btn = button_with(
-            cx,
-            ButtonContent::IconText {
-                icon: if copied_prompt {
-                    icons::check(14.0, t.status_success_fg)
-                } else {
-                    icons::copy(14.0, outline_ink)
-                },
-                text: if copied_prompt {
-                    "Copied".to_owned()
-                } else {
-                    "Copy prompt".to_owned()
-                },
-            },
-            ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm)
-                .key(format!("library/skills/tile/copy/{skill_name}{scope}"))
-                .has_svg(true)
-                .disabled(body_text.is_empty()),
-        )
-        .on_press(move |s: &mut State, tx| {
-            mark_copied(s, copy_tag.clone(), body_text.clone(), tx);
-        });
-
-        let raw_btn = button_with(
-            cx,
-            ButtonContent::IconText {
-                icon: if st.raw_mode {
-                    icons::eye(14.0, outline_ink)
-                } else {
-                    icons::code(14.0, outline_ink)
-                },
-                text: if st.raw_mode {
-                    "Rendered".to_owned()
-                } else {
-                    "Raw".to_owned()
-                },
-            },
-            ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm)
-                .key(format!("library/skills/tile/raw-toggle/{skill_name}{scope}"))
-                .has_svg(true),
-        )
-        .on_press(|s: &mut State, _tx| {
-            s.library.skills.raw_mode = !s.library.skills.raw_mode;
-        });
-
         col()
             .key(format!("library/skills/tile/raw/{skill_name}{scope}"))
             .w_full()
@@ -1361,26 +1246,13 @@ fn view_single_skill_tile(
                     .py(16.0)
                     .gap(12.0)
                     .child(
-                        row()
-                            .w_full()
-                            .min_w(0.0)
-                            .items_center()
-                            .flex_wrap()
-                            .gap(8.0)
-                            .child(
-                                text(skill_name.to_owned())
-                                    .font(text_lg(weight::SEMIBOLD))
-                                    .color(t.fg_primary)
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .truncate(),
-                            )
-                            .child(slash_pill)
-                            .child(copy_btn)
-                            .child(raw_btn),
+                        text(skill_name.to_owned())
+                            .font(text_lg(weight::SEMIBOLD))
+                            .color(t.fg_primary)
+                            .truncate(),
                     )
                     .child(el().w_full().h(1.0).fill(t.border_subtle))
-                    .child(view_skill_body_inner(s, cx, skill_name, None, st.raw_mode)),
+                    .child(view_skill_body_inner(s, cx, skill_name)),
             )
     };
 
@@ -1462,7 +1334,7 @@ fn view_aside(
                         ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm)
                             .key("library/skills/list/retry"),
                     )
-                    .on_press(|s: &mut State, _tx| fetch_skills(s)),
+                    .on_press(|s: &mut State, _tx: &mut Tx| fetch_skills(s)),
                 ),
         );
     }
@@ -1573,11 +1445,10 @@ fn view_search_bar(s: &State, cx: &mut Cx<State>) -> El {
 
     let has_query = !st.query.is_empty();
 
-    let field = text_input(edit_ref)
+    let field = text_input(edit_ref, text_sm(weight::NORMAL))
         .key(KEY_SEARCH_INPUT)
         .grow(1.0)
         .min_w(0.0)
-        .font(text_sm(weight::NORMAL))
         .color(t.fg_primary)
         .placeholder("Search skills", t.fg_tertiary)
         .label("Search skills")
@@ -1585,7 +1456,7 @@ fn view_search_bar(s: &State, cx: &mut Cx<State>) -> El {
             let backing = s.library.skills.query.clone();
             sync_edit_from_backing(&mut s.library.skills.query_edit, &backing)
         })
-        .on_input_change(|s: &mut State, _tx| {
+        .on_input_change(|s: &mut State, _tx: &mut Tx| {
             s.library.skills.query = s.library.skills.query_edit.text.clone();
         })
         .on_input_key(|s: &mut State, k: &KeyEvent, _tx| {
@@ -1625,7 +1496,7 @@ fn view_search_bar(s: &State, cx: &mut Cx<State>) -> El {
             .press_on_return()
             .cursor(Cursor::Pointer)
             .child(icons::x(12.0, t.fg_tertiary))
-            .on_press(|s: &mut State, tx| {
+            .on_press(|s: &mut State, tx: &mut Tx| {
                 s.library.skills.query.clear();
                 s.library.skills.query_edit = TextEdit::new("");
                 tx.focus(KEY_SEARCH_INPUT, false);
@@ -1654,7 +1525,7 @@ fn view_search_bar(s: &State, cx: &mut Cx<State>) -> El {
             .a11y_label("Sync skills"),
     )
     .help("Sync skill repos")
-    .on_press(|s: &mut State, _tx| trigger_sync(s));
+    .on_press(|s: &mut State, _tx: &mut Tx| trigger_sync(s));
 
     row()
         .key("library/skills/search-bar")
@@ -1731,7 +1602,7 @@ fn view_harness_section(
                     .press_on_return()
                     .cursor(Cursor::Pointer)
                     .hover_fill(t.bg_layer_2)
-                    .on_press(move |s: &mut State, _tx| {
+                    .on_press(move |s: &mut State, _tx: &mut Tx| {
                         send_harness_command(s, sid.clone(), cmd.clone());
                     });
             }
@@ -1804,7 +1675,7 @@ fn view_harness_section(
                     .press_on_return()
                     .cursor(Cursor::Pointer)
                     .hover_fill(t.bg_layer_2)
-                    .on_press(move |s: &mut State, _tx| {
+                    .on_press(move |s: &mut State, _tx: &mut Tx| {
                         send_harness_command(s, sid.clone(), cmd_name.clone());
                     });
             }
@@ -1911,7 +1782,7 @@ fn view_skill_group(
             );
         }
 
-        item = item.on_press(move |s: &mut State, tx| {
+        item = item.on_press(move |s: &mut State, tx: &mut Tx| {
             navigate_in_host(s, &nav_host, &nav_path, tx);
         });
 
@@ -1994,7 +1865,7 @@ fn view_main(
                     ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Sm)
                         .key("library/skills/not-found/back"),
                 )
-                .on_press(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     navigate_in_host(s, &back_host, &back_path, tx);
                 }),
             );
@@ -2039,46 +1910,30 @@ fn view_skill_detail(
     let body_opt = resolve_body(st, &skill.name);
     let body_text = body_opt.map(|b| b.body.clone()).unwrap_or_default();
 
-    let outline_ink = button_text_color(t, ButtonVariant::Outline);
     let ghost_ink = button_text_color(t, ButtonVariant::Ghost);
 
-    // ── Header Title + Slash-Command Pill + Source Badge ──
-    let slash_pill = view_slash_pill(s, cx, &skill.name);
-    let source_badge = match &skill.repo {
-        Some(repo) => badge(cx, repo.clone(), BadgeVariant::Outline),
-        None => badge(cx, "local", BadgeVariant::Secondary),
-    };
-
+    // ── Header Title (Skills.tsx ~228-253: title only; source stays in metadata dl) ──
     let title_group = row()
         .grow(1.0)
         .min_w(0.0)
         .items_center()
-        .flex_wrap()
-        .gap(8.0)
         .child(
             text(skill.name.clone())
                 .font(text_lg(weight::SEMIBOLD))
                 .color(t.fg_primary)
                 .truncate(),
-        )
-        .child(slash_pill)
-        .child(source_badge);
+        );
 
-    // ── Header Actions ──
+    // ── Header Actions: Use, Reveal file, Open repo (repo skills), Remove (trash) ──
     let mut action_btns: Vec<El> = Vec::new();
 
-    // Use / Open in New Chat
+    // Use (always labeled "Use"; drafts into current chat or starts a new chat)
     let use_name = skill.name.clone();
     let use_session = session.map(str::to_owned);
-    let use_label = if session.is_some() {
-        "Use"
-    } else {
-        "Open in New Chat"
-    };
     action_btns.push(
         button_with(
             cx,
-            use_label,
+            "Use",
             ButtonProps::new(ButtonVariant::Default, ButtonSize::Sm)
                 .key(format!("library/skills/detail/use/{}", skill.name))
                 .disabled(st.using_skill),
@@ -2088,95 +1943,10 @@ fn view_skill_detail(
         } else {
             "Start a new chat with this skill parked in the composer"
         })
-        .on_press(move |s: &mut State, tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             use_skill(s, use_name.clone(), use_session.clone(), tx);
         }),
     );
-
-    // Copy prompt
-    let copy_tag = format!("prompt:{}", skill.name);
-    let copied_prompt = is_copied(s, &copy_tag);
-    let copy_payload = if !body_text.is_empty() {
-        strip_frontmatter(&body_text).to_owned()
-    } else {
-        skill.description.clone()
-    };
-    action_btns.push(
-        button_with(
-            cx,
-            ButtonContent::IconText {
-                icon: if copied_prompt {
-                    icons::check(14.0, t.status_success_fg)
-                } else {
-                    icons::copy(14.0, outline_ink)
-                },
-                text: if copied_prompt {
-                    "Copied".to_owned()
-                } else {
-                    "Copy prompt".to_owned()
-                },
-            },
-            ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm)
-                .key(format!("library/skills/detail/copy/{}", skill.name))
-                .has_svg(true),
-        )
-        .on_press(move |s: &mut State, tx| {
-            mark_copied(s, copy_tag.clone(), copy_payload.clone(), tx);
-        }),
-    );
-
-    // Raw / Rendered toggle
-    action_btns.push(
-        button_with(
-            cx,
-            ButtonContent::IconText {
-                icon: if st.raw_mode {
-                    icons::eye(14.0, outline_ink)
-                } else {
-                    icons::code(14.0, outline_ink)
-                },
-                text: if st.raw_mode {
-                    "Rendered".to_owned()
-                } else {
-                    "Raw".to_owned()
-                },
-            },
-            ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm)
-                .key(format!("library/skills/detail/raw-toggle/{}", skill.name))
-                .has_svg(true),
-        )
-        .help(if st.raw_mode {
-            "Switch to rendered markdown"
-        } else {
-            "Inspect raw frontmatter and markdown source"
-        })
-        .on_press(|s: &mut State, _tx| {
-            s.library.skills.raw_mode = !s.library.skills.raw_mode;
-        }),
-    );
-
-    // Edit (for editable local `<name>.md` skills)
-    if editable {
-        let edit_skill = skill.clone();
-        let edit_body = body_text.clone();
-        let edit_host = host.clone();
-        action_btns.push(
-            button_with(
-                cx,
-                ButtonContent::IconText {
-                    icon: icons::pencil(14.0, outline_ink),
-                    text: "Edit".to_owned(),
-                },
-                ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm)
-                    .key(format!("library/skills/detail/edit/{}", skill.name))
-                    .has_svg(true)
-                    .disabled(body_opt.is_none()),
-            )
-            .on_press(move |s: &mut State, _tx| {
-                open_edit_skill_dialog(s, &edit_skill, &edit_body, &edit_host);
-            }),
-        );
-    }
 
     // Reveal file
     if !skill.path.is_empty() {
@@ -2188,7 +1958,7 @@ fn view_skill_detail(
                 ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm)
                     .key(format!("library/skills/detail/reveal/{}", skill.name)),
             )
-            .on_press(move |s: &mut State, tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 if let Err(err) = tx.reveal_path(Path::new(&reveal_path)) {
                     push_skill_notice(
                         s,
@@ -2210,7 +1980,7 @@ fn view_skill_detail(
                 ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm)
                     .key(format!("library/skills/detail/open-repo/{}", skill.name)),
             )
-            .on_press(move |s: &mut State, tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 if let Err(err) = tx.open_path(Path::new(&dir)) {
                     push_skill_notice(
                         s,
@@ -2249,7 +2019,7 @@ fn view_skill_detail(
                     .a11y_label(remove_label),
             )
             .help(remove_tip)
-            .on_press(move |s: &mut State, _tx| {
+            .on_press(move |s: &mut State, _tx: &mut Tx| {
                 open_confirm_remove(
                     s,
                     remove_target.clone(),
@@ -2295,13 +2065,7 @@ fn view_skill_detail(
     content_col = content_col
         .child(meta_rows)
         .child(el().w_full().h(1.0).my(16.0).fill(t.border_subtle))
-        .child(view_skill_body_inner(
-            s,
-            cx,
-            &skill.name,
-            Some(skill),
-            st.raw_mode,
-        ));
+        .child(view_skill_body_inner(s, cx, &skill.name));
 
     let mut detail = col()
         .key(format!("library/skills/detail/{}", skill.name))
@@ -2317,49 +2081,6 @@ fn view_skill_detail(
     }
 
     detail
-}
-
-fn view_slash_pill(s: &State, cx: &mut Cx<State>, name: &str) -> El {
-    let t = tok(cx);
-    let slash_cmd = format!("/{name}");
-    let tag = format!("slash:{name}");
-    let copied = is_copied(s, &tag);
-
-    let pill_icon = if copied {
-        icons::check(12.0, t.status_success_fg)
-    } else {
-        icons::copy(12.0, t.fg_tertiary)
-    };
-
-    row()
-        .key(format!("library/skills/slash-pill/{name}"))
-        .role("button")
-        .label(format!("Copy {slash_cmd}"))
-        .help(if copied {
-            "Copied!".to_owned()
-        } else {
-            format!("Copy {slash_cmd}")
-        })
-        .items_center()
-        .gap(4.0)
-        .px(8.0)
-        .py(3.0)
-        .radius(radius::FULL)
-        .fill(t.bg_layer_2)
-        .hover_fill(t.bg_layer_3)
-        .border(1.0, t.border_subtle)
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .child(
-            text(slash_cmd.clone())
-                .font(text_xs_mono(weight::MEDIUM))
-                .color(t.fg_secondary),
-        )
-        .child(pill_icon)
-        .on_press(move |s: &mut State, tx| {
-            mark_copied(s, tag.clone(), slash_cmd.clone(), tx);
-        })
 }
 
 fn view_metadata_dl(
@@ -2400,7 +2121,7 @@ fn view_metadata_dl(
             .disabled(always_disabled)
             .a11y_label("Inline into every system prompt"),
     )
-    .on_press(move |s: &mut State, _tx| {
+    .on_press(move |s: &mut State, _tx: &mut Tx| {
         if !always_disabled {
             toggle_always(s, always_skill.clone(), body_text.clone());
         }
@@ -2475,13 +2196,7 @@ fn view_metadata_dl(
 // Skill Markdown / Raw Source Body
 // ---------------------------------------------------------------------------
 
-fn view_skill_body_inner(
-    s: &State,
-    cx: &mut Cx<State>,
-    name: &str,
-    meta: Option<&SkillMeta>,
-    raw_mode: bool,
-) -> El {
+fn view_skill_body_inner(s: &State, cx: &mut Cx<State>, name: &str) -> El {
     let t = tok(cx);
     let dark = cx.system_dark();
     let st = &s.library.skills;
@@ -2505,7 +2220,7 @@ fn view_skill_body_inner(
                     ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm)
                         .key(format!("library/skills/body/retry/{name}")),
                 )
-                .on_press(move |s: &mut State, _tx| fetch_skill_body(s, retry_name.clone())),
+                .on_press(move |s: &mut State, _tx: &mut Tx| fetch_skill_body(s, retry_name.clone())),
             );
     }
 
@@ -2538,59 +2253,21 @@ fn view_skill_body_inner(
         return col().key(format!("library/skills/body/empty/{name}")).w_full();
     };
 
-    let content_el = if raw_mode {
-        let raw_src = build_raw_markdown(meta, &body.body);
-        let h = str_hash(&raw_src);
-        let len = raw_src.len();
-        rune::memo(
-            format!("library/skills/body/raw/{name}"),
-            (h, len, dark),
-            || {
-                let kit = theme_kit::kit(cx);
-                let syn_theme = SyntaxTheme::from_kit(&kit);
-                let spans = BUILTIN_HIGHLIGHTER
-                    .with(|hl| hl.shared_spans(Some("markdown"), &raw_src, &syn_theme, 0));
-                let code_style = text_sm_mono(weight::NORMAL);
-                let code_el = if spans.is_empty() {
-                    text(raw_src.clone())
-                        .font(code_style)
-                        .color(t.fg_primary)
-                        .wrap()
-                        .selectable(true)
-                } else {
-                    rich_shared(raw_src.clone(), spans)
-                        .font(code_style)
-                        .color(t.fg_primary)
-                        .wrap()
-                        .selectable(true)
-                };
-                col()
-                    .w_full()
-                    .min_w(0.0)
-                    .padding(14.0)
-                    .radius(radius::MD)
-                    .fill(t.bg_layer_1)
-                    .border(1.0, t.border_subtle)
-                    .child(code_el)
-            },
-        )
-    } else {
-        let stripped = strip_frontmatter(&body.body);
-        let h = str_hash(stripped);
-        let len = stripped.len();
-        let md_owned = stripped.to_owned();
-        rune::memo(
-            format!("library/skills/body/md/{name}"),
-            (h, len, dark),
-            || {
-                let kit = theme_kit::kit(cx);
-                col()
-                    .w_full()
-                    .min_w(0.0)
-                    .child(Markdown::new(md_owned).selectable(true).build(&kit))
-            },
-        )
-    };
+    let stripped = strip_frontmatter(&body.body);
+    let h = str_hash(stripped);
+    let len = stripped.len();
+    let md_owned = stripped.to_owned();
+    let content_el = rune::memo(
+        format!("library/skills/body/md/{name}"),
+        (h, len, dark),
+        || {
+            let kit = theme_kit::kit(cx);
+            col()
+                .w_full()
+                .min_w(0.0)
+                .child(Markdown::new(md_owned).selectable(true).build(&kit))
+        },
+    );
 
     let mut out = col()
         .key(format!("library/skills/body/{name}"))
@@ -2615,7 +2292,7 @@ fn view_skill_body_inner(
 }
 
 // ---------------------------------------------------------------------------
-// Dialogs: New / Edit Skill, Skill Repos, Confirm Remove
+// Dialogs: New Skill, Skill Repos, Confirm Remove
 // ---------------------------------------------------------------------------
 
 fn view_new_skill_dialog(
@@ -2629,7 +2306,6 @@ fn view_new_skill_dialog(
     let scope = host_scope(&host);
     let dialog_key = format!("{KEY_DIALOG_NEW}{scope}");
     let open = st.add_skill_open && st.dialog_scope == scope;
-    let edit_mode = st.edit_mode;
     let ready = !st.draft_name.trim().is_empty() && !st.draft_body.trim().is_empty();
 
     let name_fallback;
@@ -2664,18 +2340,17 @@ fn view_new_skill_dialog(
         name_edit_ref,
         InputProps::default()
             .placeholder("lowercase, digits, . _ -")
-            .disabled(edit_mode)
-            .autofocus(!edit_mode)
+            .autofocus(true)
             .a11y_label("Skill name"),
     )
     .on_edit(|s: &mut State| {
         let backing = s.library.skills.draft_name.clone();
         sync_edit_from_backing(&mut s.library.skills.draft_name_edit, &backing)
     })
-    .on_input_change(|s: &mut State, _tx| {
+    .on_input_change(|s: &mut State, _tx: &mut Tx| {
         s.library.skills.draft_name = s.library.skills.draft_name_edit.text.clone();
     })
-    .on_submit(move |s: &mut State, _tx| {
+    .on_submit(move |s: &mut State, _tx: &mut Tx| {
         submit_save_skill(s, submit_session_1.clone(), submit_host_1.clone());
     });
 
@@ -2693,10 +2368,10 @@ fn view_new_skill_dialog(
         let backing = s.library.skills.draft_description.clone();
         sync_edit_from_backing(&mut s.library.skills.draft_desc_edit, &backing)
     })
-    .on_input_change(|s: &mut State, _tx| {
+    .on_input_change(|s: &mut State, _tx: &mut Tx| {
         s.library.skills.draft_description = s.library.skills.draft_desc_edit.text.clone();
     })
-    .on_submit(move |s: &mut State, _tx| {
+    .on_submit(move |s: &mut State, _tx: &mut Tx| {
         submit_save_skill(s, submit_session_2.clone(), submit_host_2.clone());
     });
 
@@ -2704,7 +2379,6 @@ fn view_new_skill_dialog(
         .placeholder("Markdown instructions")
         .min_height(220.0)
         .max_height(340.0)
-        .autofocus(edit_mode)
         .a11y_label("Skill body");
 
     let submit_session_3 = session.clone();
@@ -2715,10 +2389,10 @@ fn view_new_skill_dialog(
             let backing = s.library.skills.draft_body.clone();
             sync_edit_from_backing(&mut s.library.skills.draft_body_edit, &backing)
         })
-        .on_input_change(|s: &mut State, _tx| {
+        .on_input_change(|s: &mut State, _tx: &mut Tx| {
             s.library.skills.draft_body = s.library.skills.draft_body_edit.text.clone();
         })
-        .on_submit(move |s: &mut State, _tx| {
+        .on_submit(move |s: &mut State, _tx: &mut Tx| {
             submit_save_skill(s, submit_session_3.clone(), submit_host_3.clone());
         });
     let body_box = textarea_scroll_box(cx, KEY_NEW_BODY, body_field, &body_props);
@@ -2735,7 +2409,7 @@ fn view_new_skill_dialog(
                 st.draft_always,
                 SwitchProps::default().a11y_label("Always inline into every system prompt"),
             )
-            .on_press(|s: &mut State, _tx| {
+            .on_press(|s: &mut State, _tx: &mut Tx| {
                 s.library.skills.draft_always = !s.library.skills.draft_always;
             }),
         )
@@ -2745,7 +2419,7 @@ fn view_new_skill_dialog(
                 .color(t.fg_primary)
                 .wrap()
                 .cursor(Cursor::Pointer)
-                .on_press(|s: &mut State, _tx| {
+                .on_press(|s: &mut State, _tx: &mut Tx| {
                     s.library.skills.draft_always = !s.library.skills.draft_always;
                 }),
         );
@@ -2762,7 +2436,7 @@ fn view_new_skill_dialog(
                 ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Default)
                     .key("library/skills/new/cancel"),
             )
-            .on_press(|s: &mut State, _tx| close_add_skill_dialog(s)),
+            .on_press(|s: &mut State, _tx: &mut Tx| close_add_skill_dialog(s)),
             button_with(
                 cx,
                 if st.saving { "Saving\u{2026}" } else { "Save" },
@@ -2771,7 +2445,7 @@ fn view_new_skill_dialog(
                     .disabled(!ready || st.saving)
                     .default_button(true),
             )
-            .on_press(move |s: &mut State, _tx| {
+            .on_press(move |s: &mut State, _tx: &mut Tx| {
                 submit_save_skill(s, session.clone(), host.clone());
             }),
         ],
@@ -2782,11 +2456,7 @@ fn view_new_skill_dialog(
         .w_full()
         .gap(16.0)
         .child(dialog_header(vec![
-            dialog_title(
-                cx,
-                Some(&title_key),
-                if edit_mode { "Edit skill" } else { "New skill" },
-            ),
+            dialog_title(cx, Some(&title_key), "New skill"),
             dialog_description(
                 cx,
                 Some(&desc_key),
@@ -2867,10 +2537,10 @@ fn view_repos_dialog(
         let backing = s.library.skills.draft_repo_url.clone();
         sync_edit_from_backing(&mut s.library.skills.draft_repo_url_edit, &backing)
     })
-    .on_input_change(|s: &mut State, _tx| {
+    .on_input_change(|s: &mut State, _tx: &mut Tx| {
         s.library.skills.draft_repo_url = s.library.skills.draft_repo_url_edit.text.clone();
     })
-    .on_submit(|s: &mut State, _tx| submit_add_repo(s));
+    .on_submit(|s: &mut State, _tx: &mut Tx| submit_add_repo(s));
 
     let add_form = row()
         .w_full()
@@ -2890,7 +2560,7 @@ fn view_repos_dialog(
                     .key("library/skills/repos/add")
                     .disabled(!url_ready || st.adding_repo),
             )
-            .on_press(|s: &mut State, _tx| submit_add_repo(s)),
+            .on_press(|s: &mut State, _tx: &mut Tx| submit_add_repo(s)),
         );
 
     // Derive sorted unique repos and counts (matching `Skills.tsx:393`).
@@ -2944,7 +2614,7 @@ fn view_repos_dialog(
                             .a11y_label(format!("Remove repo {repo_name}")),
                     )
                     .help(format!("Remove repo {repo_name}"))
-                    .on_press(move |s: &mut State, _tx| {
+                    .on_press(move |s: &mut State, _tx: &mut Tx| {
                         open_confirm_remove(
                             s,
                             RemoveTarget::Repo(repo_owned.clone()),
@@ -2990,7 +2660,7 @@ fn view_repos_dialog(
                     .has_svg(true)
                     .disabled(st.syncing),
             )
-            .on_press(|s: &mut State, _tx| trigger_sync(s)),
+            .on_press(|s: &mut State, _tx: &mut Tx| trigger_sync(s)),
         ],
         DialogFooterProps::default(),
     );
@@ -3055,7 +2725,7 @@ fn view_confirm_remove_dialog(s: &State, cx: &mut Cx<State>, host: &ViewHost) ->
                 ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Default)
                     .key("library/skills/confirm/cancel"),
             )
-            .on_press(|s: &mut State, _tx| close_confirm_remove(s)),
+            .on_press(|s: &mut State, _tx: &mut Tx| close_confirm_remove(s)),
             button_with(
                 cx,
                 if st.removing {
@@ -3068,7 +2738,7 @@ fn view_confirm_remove_dialog(s: &State, cx: &mut Cx<State>, host: &ViewHost) ->
                     .disabled(st.removing)
                     .default_button(true),
             )
-            .on_press(|s: &mut State, _tx| execute_remove(s)),
+            .on_press(|s: &mut State, _tx: &mut Tx| execute_remove(s)),
         ],
         DialogFooterProps::default(),
     );

@@ -434,7 +434,6 @@ fn whiteboard_menu_item_full(
             );
     }
 
-    let pinned = s.sidebar.library.is_whiteboard_pinned(&doc.id);
     let can_popout = crate::panes::lib_popout::can_popout() || s.new_chat.can_popout;
     let target = whiteboard_target(&doc.id, title);
     let menu_id = format!("wb-ctx-{}", doc.id);
@@ -593,7 +592,6 @@ fn whiteboard_menu_item_full(
     let m_win = target;
     let rename_id = doc.id.clone();
     let rename_title = title.to_owned();
-    let pin_id = doc.id.clone();
     let delete_id = doc.id.clone();
 
     let mut entries: Vec<DropdownEntry> = vec![
@@ -658,24 +656,6 @@ fn whiteboard_menu_item_full(
         )
         .into(),
     );
-    entries.push(
-        dropdown_menu_item(
-            cx,
-            &menu_key,
-            "pin",
-            if pinned { "Unpin" } else { "Pin" },
-            DropdownMenuItemProps::default().icon(if pinned {
-                icons::pin_off(14.0, t.fg_secondary)
-            } else {
-                icons::pin(14.0, t.fg_secondary)
-            }),
-            move |s: &mut State, _tx: &mut Tx| {
-                s.sidebar.library.set_open_row_menu(None);
-                toggle_whiteboard_pin(s, &pin_id);
-            },
-        )
-        .into(),
-    );
     entries.push(DropdownEntry::Separator);
     entries.push(
         dropdown_menu_item(
@@ -733,14 +713,7 @@ fn whiteboard_menu_item_full(
         .hover_fill(t.sidebar_accent.alpha(0.6))
         .child(label_row);
 
-    if pinned {
-        r = r.child(
-            el().key(format!("{key_prefix}/pin-badge"))
-                .help("Pinned whiteboard")
-                .child(icons::pin(11.0, t.fg_tertiary))
-                .group_opacity(1.0, 0.0),
-        );
-    } else if !rel_time.is_empty() {
+    if !rel_time.is_empty() {
         r = r.child(
             text(rel_time)
                 .key(format!("{key_prefix}/ago"))
@@ -776,11 +749,8 @@ pub fn whiteboards_menu(s: &State, cx: &Cx<State>, active_whiteboard_id: Option<
         .filter(|d| d.kind == DocKind::Whiteboard)
         .collect();
     boards.sort_by(|a, b| {
-        let a_pin = s.sidebar.library.is_whiteboard_pinned(&a.id);
-        let b_pin = s.sidebar.library.is_whiteboard_pinned(&b.id);
-        b_pin
-            .cmp(&a_pin)
-            .then_with(|| b.updated_ms.cmp(&a.updated_ms))
+        b.updated_ms
+            .cmp(&a.updated_ms)
             .then_with(|| a.id.cmp(&b.id))
     });
 

@@ -615,7 +615,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
                     .h(3.0)
                     .radius(radius::FULL)
                     .fill(t.bg_layer_3)
-                    .clip()
+                    .clip_rounded(0.0)
                     .child(
                         el()
                             .w(ratio * 220.0)
@@ -737,15 +737,18 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
         .child(col().grow(1.0).min_w(0.0).child(prompt_input))
         .child(send_btn);
 
-    let dock = col()
+    let mut dock = col()
         .key(format!("wb/{doc_id}/composer"))
         .w(396.0)
         .padding(10.0)
         .gap(8.0)
         .radius(20.0)
         .child(top_row)
-        .child(budget_row)
-        .child(input_row);
+        .child(budget_row);
+    if let Some(marks_tray) = super::send::marks_tray_view(s, cx, doc_id) {
+        dock = dock.child(marks_tray);
+    }
+    dock = dock.child(input_row);
 
     swallow_pointer(wb_glass(cx, dock)).pin(None, None, Some(14.0), Some(14.0))
 }

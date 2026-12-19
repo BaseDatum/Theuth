@@ -261,16 +261,6 @@ pub fn create_user_terminal_with_placement(
         node_id.filter(|id| !id.is_empty())
     };
     let display_name = terminal_name(&node_name, is_local, &s.sidebar.library.user_terminals);
-    let cwd = {
-        let raw = s.sidebar.library.terminal_cwd().text.trim();
-        if raw.is_empty() {
-            None
-        } else {
-            Some(raw.to_owned())
-        }
-    };
-    let project = s.sidebar.library.terminal_project().map(str::to_owned);
-    let shell_program = s.sidebar.library.terminal_shell().map(str::to_owned);
     let machine_label = node_name.clone();
 
     s.sidebar.library.creating = true;
@@ -300,9 +290,9 @@ pub fn create_user_terminal_with_placement(
                         &shell.engine,
                         &shell.shell,
                         &display_name,
-                        cwd.as_deref(),
-                        project.as_deref(),
-                        shell_program.as_deref(),
+                        None,
+                        None,
+                        None,
                     );
                     open_library_target(s, target, mode, placement.clone(), tx);
                 }
@@ -420,109 +410,6 @@ pub fn create_terminal_view(s: &State, cx: &mut Cx<State>) -> El {
                     s.sidebar.library.error = None;
                 }),
         );
-
-    // Inline working directory input.
-    let cwd_row = col()
-        .key("sidebar/lib/term/cwd-section")
-        .w_full()
-        .gap(3.0)
-        .px(6.0)
-        .pt(4.0)
-        .child(
-            text("Working directory")
-                .font(theme::text_px(11.0, 14.0, weight::MEDIUM))
-                .color(t.fg_tertiary),
-        )
-        .child(
-            row()
-                .key("sidebar/lib/term/cwd-box")
-                .w_full()
-                .h(28.0)
-                .items_center()
-                .gap(6.0)
-                .px(7.0)
-                .radius(radius::SM)
-                .fill(t.muted.alpha(0.45))
-                .border(1.0, t.border_subtle)
-                .child(icons::folder(12.0, t.fg_tertiary))
-                .child(
-                    text_input(
-                        s.sidebar.library.terminal_cwd(),
-                        theme::text_px(12.0, 16.0, weight::NORMAL),
-                    )
-                    .key("sidebar/lib/term/cwd-input")
-                    .single_line()
-                    .label("Working directory")
-                    .placeholder("Default (~ or project root)", t.fg_tertiary)
-                    .color(t.fg_primary)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .on_edit(|s: &mut State| -> &mut TextEdit {
-                        s.sidebar.library.terminal_cwd_mut()
-                    }),
-                ),
-        );
-
-    // Project selector pills (active non-archived projects).
-    let active_projects: Vec<String> = s
-        .pickers
-        .projects
-        .iter()
-        .filter(|p| p.status != "archived")
-        .map(|p| p.name.clone())
-        .collect();
-    let selected_project = s.sidebar.library.terminal_project();
-
-    let project_section = if !active_projects.is_empty() {
-        let mut pills = row()
-            .key("sidebar/lib/term/project-pills")
-            .w_full()
-            .flex_wrap()
-            .gap(4.0)
-            .child(selector_pill(
-                cx,
-                "sidebar/lib/term/proj/none".to_owned(),
-                "None".to_owned(),
-                selected_project.is_none(),
-                creating,
-                |s: &mut State, _tx: &mut Tx| {
-                    s.sidebar.library.set_terminal_project(None);
-                },
-            ));
-        for (idx, proj) in active_projects.iter().take(6).enumerate() {
-            let is_sel = selected_project == Some(proj.as_str());
-            let proj_clone = proj.clone();
-            pills = pills.child(selector_pill(
-                cx,
-                format!("sidebar/lib/term/proj/{idx}/{proj}"),
-                proj.clone(),
-                is_sel,
-                creating,
-                move |s: &mut State, _tx: &mut Tx| {
-                    s.sidebar.library.set_terminal_project(Some(proj_clone.clone()));
-                    if let Some(dir) = project_cwd(s, &proj_clone) {
-                        s.sidebar.library.terminal_cwd_mut().replace_text(&dir);
-                    }
-                },
-            ));
-        }
-        Some(
-            col()
-                .key("sidebar/lib/term/project-section")
-                .w_full()
-                .gap(4.0)
-                .px(6.0)
-                .pt(4.0)
-                .child(
-                    text("Project")
-                        .font(theme::text_px(11.0, 14.0, weight::MEDIUM))
-                        .color(t.fg_tertiary),
-                )
-                .child(pills),
-        )
-    } else {
-        None
-    };
 
     // Shell selector pills (`Default` + `zsh` / `bash` / `fish` or `ShellsList` entries).
     let selected_shell = s.sidebar.library.terminal_shell();
@@ -922,13 +809,6 @@ pub fn create_terminal_view(s: &State, cx: &mut Cx<State>) -> El {
                 .h(1.0)
                 .fill(t.border_subtle),
         )
-        .child(cwd_row);
-
-    if let Some(proj_sec) = project_section {
-        root = root.child(proj_sec);
-    }
-
-    root = root
         .child(shell_section)
         .child(
             el().key("sidebar/lib/term/sep-nodes")

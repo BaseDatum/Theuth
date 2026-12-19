@@ -31,7 +31,7 @@ use crate::ui::sheet::{
     SheetProps, SheetSide, sheet_description, sheet_header, sheet_title, sheet_with,
 };
 use crate::ui::tooltip::tooltip;
-use crate::wire::types::Concept;
+use crate::wire::types::{Concept, RpcComposeSource};
 
 use super::frontmatter::{is_reserved_id, strip_frontmatter};
 use super::status::status_badge;
@@ -63,13 +63,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     // 1. Draft creation mode (`?draft=<title>` in `Document.tsx:140-159`).
     if k.draft_mode.is_some() {
-        return frame(
-            s,
-            cx,
-            id,
-            Vec::new(),
-            editor::view(s, cx),
-        );
+        let body = editor::view(s, cx);
+        return frame(s, cx, id, Vec::new(), body);
     }
 
     // 2. Read-only historical snapshot mode (`?change=...&snapshot=...` in `Document.tsx:160-170`).
@@ -87,13 +82,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 open_history_sheet(st, Some(hist_id_c.clone()), Some(change_c.clone()));
             }),
         );
-        return frame(
-            s,
-            cx,
-            hist_id,
-            vec![changes_action],
-            historical_view(s, cx, hist_id, change, snapshot),
-        );
+        let body = historical_view(s, cx, hist_id, change, snapshot);
+        return frame(s, cx, hist_id, vec![changes_action], body);
     }
 
     // 3. Loading state (`Document.tsx:171-182`).
@@ -105,7 +95,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .min_w(0.0)
             .min_h(0.0)
             .items_center()
-            .p(24.0)
+            .padding(24.0)
             .child(
                 col()
                     .w_full()
@@ -248,9 +238,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .close_on_outside_click(true)
                 .title_key("knowledge/raw-sheet/title")
                 .description_key("knowledge/raw-sheet/desc")
-                .on_close(Rc::new(|st: &mut State, tx: &mut Tx| {
+                .on_close(|st: &mut State, tx: &mut Tx| {
                     request_leave_editor(st, tx);
-                })),
+                }),
         ));
     }
 
@@ -277,7 +267,7 @@ fn frame(
         .key("knowledge/doc/bar")
         .w_full()
         .h(44.0)
-        .shrink(0.0)
+        .shrink_by(0.0)
         .px(16.0)
         .gap(8.0)
         .items_center()
@@ -311,7 +301,7 @@ fn frame(
     );
 
     if !actions.is_empty() {
-        let mut act_row = row().items_center().gap(2.0).shrink(0.0);
+        let mut act_row = row().items_center().gap(2.0).shrink_by(0.0);
         for a in actions {
             act_row = act_row.child(a);
         }
@@ -490,13 +480,13 @@ fn paper_reader(s: &State, cx: &mut Cx<State>, concept: &Concept) -> El {
         );
 
     if !meta.r#type.is_empty() {
-        title_row = title_row.child(badge(cx, &meta.r#type, BadgeVariant::Outline));
+        title_row = title_row.child(badge(cx, meta.r#type.as_str(), BadgeVariant::Outline));
     }
     if let Some(sb) = status_badge(cx, meta) {
         title_row = title_row.child(sb);
     }
     for tag in &meta.tags {
-        title_row = title_row.child(badge(cx, tag, BadgeVariant::Secondary));
+        title_row = title_row.child(badge(cx, tag.as_str(), BadgeVariant::Secondary));
     }
 
     let mut header = col()
@@ -522,8 +512,14 @@ fn paper_reader(s: &State, cx: &mut Cx<State>, concept: &Concept) -> El {
     if let Some(sc) = meta.scope.as_deref().filter(|v| !v.is_empty()) {
         facts.push(sc);
     }
-    if let Some(src) = meta.source.as_deref().filter(|v| !v.is_empty()) {
-        facts.push(src);
+    if let Some(src) = meta.source {
+        facts.push(match src {
+            RpcComposeSource::Harvest => "harvest",
+            RpcComposeSource::Model => "model",
+            RpcComposeSource::User => "user",
+            RpcComposeSource::Sync => "sync",
+            RpcComposeSource::Dreaming => "dreaming",
+        });
     }
     if let Some(ts) = meta.timestamp.as_deref().filter(|v| !v.is_empty()) {
         facts.push(ts);
@@ -658,9 +654,9 @@ fn paper_reader(s: &State, cx: &mut Cx<State>, concept: &Concept) -> El {
         .min_h(0.0)
         .h_full()
         .fill(t.background)
-        .p(pad)
+        .padding(pad)
         .items_center()
-        .scroll(ScrollSpec::vertical())
+        .scroll(ScrollSpec::default())
         .child(paper)
 }
 
@@ -833,7 +829,7 @@ fn historical_view(
         .min_w(0.0)
         .min_h(0.0)
         .items_center()
-        .scroll(ScrollSpec::vertical())
+        .scroll(ScrollSpec::default())
         .child(inner)
 }
 
@@ -896,11 +892,11 @@ fn delete_dialog(cx: &mut Cx<State>, concept: &Concept, deleting: bool) -> El {
             .show_close_button(false)
             .title_key("knowledge/delete-dialog/title")
             .description_key("knowledge/delete-dialog/desc")
-            .on_close(Rc::new(|st: &mut State, _tx: &mut Tx| {
+            .on_close(|st: &mut State, _tx: &mut Tx| {
                 if !st.viewers.knowledge.deleting {
                     st.viewers.knowledge.delete_confirm_open = false;
                 }
-            })),
+            }),
     )
 }
 

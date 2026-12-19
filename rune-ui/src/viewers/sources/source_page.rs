@@ -6,7 +6,7 @@
 
 #![allow(dead_code)]
 
-use rune::{Align, Cursor, Cx, El, LoopSpec, ScrollSpec, col, el, row, spacer, text};
+use rune::{Align, Cursor, Cx, El, LoopSpec, ScrollSpec, Tx, col, el, row, spacer, text};
 use rune_kit::Markdown;
 
 use crate::app::State;
@@ -289,7 +289,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, source_id: &str, host: &ViewHost) -> 
 
     header = header.child(
         text(&title_str)
-            .text_style(text_sm(weight::SEMIBOLD))
+            .font(text_sm(weight::SEMIBOLD))
             .color(title_color)
             .grow(1.0)
             .min_w(0.0)
@@ -390,7 +390,7 @@ fn view_back_button(
         ButtonContent::Children(vec![
             icons::arrow_left(13.0, t.fg_secondary),
             text(&label)
-                .text_style(text_xs(weight::MEDIUM))
+                .font(text_xs(weight::MEDIUM))
                 .color(t.fg_secondary)
                 .truncate(),
         ]),
@@ -400,7 +400,7 @@ fn view_back_button(
             .a11y_label(label.clone()),
     )
     .max_w(220.0)
-    .on_press(move |s: &mut State, tx| {
+    .on_press(move |s: &mut State, tx: &mut Tx| {
         if clears_origin {
             clear_origin(s);
         }
@@ -426,7 +426,7 @@ fn view_notebooks_chip(
         cx,
         ButtonContent::Children(vec![
             text(&chip_label)
-                .text_style(text_px(11.0, 14.0, weight::MEDIUM))
+                .font(text_px(11.0, 14.0, weight::MEDIUM))
                 .color(t.fg_secondary),
             icons::chevron_down(11.0, t.fg_tertiary),
         ]),
@@ -517,7 +517,7 @@ fn view_tab_bar(
             .role("tab")
             .checked(is_active)
             .label(label.clone())
-            .on_press(move |s: &mut State, _tx| {
+            .on_press(move |s: &mut State| {
                 s.viewers
                     .sources
                     .active_tab
@@ -525,7 +525,7 @@ fn view_tab_bar(
             })
             .child(
                 text(&label)
-                    .text_style(text_xs(if is_active {
+                    .font(text_xs(if is_active {
                         weight::SEMIBOLD
                     } else {
                         weight::MEDIUM
@@ -555,7 +555,7 @@ fn view_tab_bar(
         if !meta.is_empty() {
             bar = bar.child(
                 text(meta)
-                    .text_style(text_px(11.0, 14.0, weight::NORMAL))
+                    .font(text_px(11.0, 14.0, weight::NORMAL))
                     .color(t.fg_tertiary)
                     .truncate(),
             );
@@ -572,7 +572,7 @@ fn view_tab_bar(
                 .child(dot)
                 .child(
                     text(word.replace(" \u{00b7} retry", ""))
-                        .text_style(text_px(11.0, 14.0, weight::NORMAL))
+                        .font(text_px(11.0, 14.0, weight::NORMAL))
                         .color(t.fg_tertiary),
                 ),
         );
@@ -587,7 +587,7 @@ fn view_tab_bar(
             ButtonContent::Children(vec![
                 ref_icon,
                 text("Refresh now")
-                    .text_style(text_px(11.0, 14.0, weight::MEDIUM))
+                    .font(text_px(11.0, 14.0, weight::MEDIUM))
                     .color(t.fg_secondary),
             ]),
             ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Xs)
@@ -596,7 +596,7 @@ fn view_tab_bar(
                 .has_svg(true)
                 .a11y_label("Refresh source now"),
         )
-        .on_press(move |s: &mut State, _tx| {
+        .on_press(move |s: &mut State| {
             refresh_source(s, &ref_id);
         });
         bar = bar.child(refresh_btn);
@@ -648,7 +648,7 @@ fn view_content_tab(
             )
             .child(
                 text(format!("0:00 / {dur_label}"))
-                    .text_style(text_xs_mono(weight::NORMAL))
+                    .font(text_xs_mono(weight::NORMAL))
                     .color(t.fg_tertiary),
             );
         inner = inner.child(media_bar);
@@ -662,7 +662,7 @@ fn view_content_tab(
             ButtonProps::new(ButtonVariant::Outline, ButtonSize::Xs)
                 .key(format!("source-page/md-retry/{source_id}")),
         )
-        .on_press(move |s: &mut State, _tx| {
+        .on_press(move |s: &mut State| {
             fetch_source_markdown(s, &retry_id);
         });
         inner = inner.child(
@@ -675,7 +675,7 @@ fn view_content_tab(
                 .border(1.0, t.status_danger_border)
                 .child(
                     text(err)
-                        .text_style(text_sm(weight::NORMAL))
+                        .font(text_sm(weight::NORMAL))
                         .color(t.status_danger_fg)
                         .wrap(),
                 )
@@ -706,7 +706,7 @@ fn view_content_tab(
             };
             inner = inner.child(
                 text(empty_msg)
-                    .text_style(text_sm(weight::NORMAL))
+                    .font(text_sm(weight::NORMAL))
                     .color(t.fg_tertiary)
                     .wrap(),
             );
@@ -736,7 +736,7 @@ fn view_content_tab(
     } else {
         inner = inner.child(
             text("Loading\u{2026}")
-                .text_style(text_sm(weight::NORMAL))
+                .font(text_sm(weight::NORMAL))
                 .color(t.fg_tertiary),
         );
     }
@@ -775,13 +775,13 @@ fn view_insights_tab(
         );
         trigger_children.push(
             text("Running\u{2026}")
-                .text_style(text_xs(weight::MEDIUM))
+                .font(text_xs(weight::MEDIUM))
                 .color(t.fg_tertiary),
         );
     } else {
         trigger_children.push(
             text("Run")
-                .text_style(text_xs(weight::MEDIUM))
+                .font(text_xs(weight::MEDIUM))
                 .color(t.fg_primary),
         );
     }
@@ -875,7 +875,7 @@ fn view_insights_tab(
         .gap(8.0)
         .child(
             text(format!("Insights \u{00b7} {}", sections.len()))
-                .text_style(text_xs(weight::SEMIBOLD))
+                .font(text_xs(weight::SEMIBOLD))
                 .color(t.fg_secondary),
         )
         .child(spacer())
@@ -897,7 +897,7 @@ fn view_insights_tab(
                 .border_dash(4.0, 3.0)
                 .child(
                     text("No insights yet \u{2014} Run \u{25be} generates one.")
-                        .text_style(text_sm(weight::NORMAL))
+                        .font(text_sm(weight::NORMAL))
                         .color(t.fg_tertiary)
                         .wrap(),
                 ),
@@ -922,7 +922,7 @@ fn view_insights_tab(
                     .key(format!("source-page/promote/{source_id}/{idx}"))
                     .disabled(promoting),
             )
-            .on_press(move |s: &mut State, _tx| {
+            .on_press(move |s: &mut State| {
                 promote_insight(s, &src_id, &blk_id, nb_opt.clone(), nav_host.clone());
             });
 
@@ -936,14 +936,14 @@ fn view_insights_tab(
 
             let mut head_left = col().grow(1.0).min_w(0.0).gap(2.0).child(
                 text(&sec.name)
-                    .text_style(text_sm(weight::SEMIBOLD))
+                    .font(text_sm(weight::SEMIBOLD))
                     .color(t.fg_primary)
                     .wrap(),
             );
             if !meta_parts.is_empty() {
                 head_left = head_left.child(
                     text(meta_parts.join(" \u{00b7} "))
-                        .text_style(text_px(11.0, 14.0, weight::NORMAL))
+                        .font(text_px(11.0, 14.0, weight::NORMAL))
                         .color(t.fg_tertiary),
                 );
             }
@@ -974,7 +974,7 @@ fn view_insights_tab(
                         num_ordinal = 0;
                         text(p)
                             .key(format!("source-page/ins-b/{source_id}/{idx}/{bi}"))
-                            .text_style(text_sm(weight::NORMAL))
+                            .font(text_sm(weight::NORMAL))
                             .color(t.fg_primary)
                             .wrap()
                             .selectable(true)
@@ -990,12 +990,12 @@ fn view_insights_tab(
                             .pl(4.0)
                             .child(
                                 text("\u{2022}")
-                                    .text_style(text_sm(weight::NORMAL))
+                                    .font(text_sm(weight::NORMAL))
                                     .color(t.fg_tertiary),
                             )
                             .child(
                                 text(b)
-                                    .text_style(text_sm(weight::NORMAL))
+                                    .font(text_sm(weight::NORMAL))
                                     .color(t.fg_primary)
                                     .grow(1.0)
                                     .min_w(0.0)
@@ -1014,12 +1014,12 @@ fn view_insights_tab(
                             .pl(4.0)
                             .child(
                                 text(format!("{num_ordinal}."))
-                                    .text_style(text_sm(weight::NORMAL))
+                                    .font(text_sm(weight::NORMAL))
                                     .color(t.fg_tertiary),
                             )
                             .child(
                                 text(n)
-                                    .text_style(text_sm(weight::NORMAL))
+                                    .font(text_sm(weight::NORMAL))
                                     .color(t.fg_primary)
                                     .grow(1.0)
                                     .min_w(0.0)
@@ -1031,7 +1031,7 @@ fn view_insights_tab(
                         num_ordinal = 0;
                         text(h)
                             .key(format!("source-page/ins-b/{source_id}/{idx}/{bi}"))
-                            .text_style(text_xs(weight::SEMIBOLD))
+                            .font(text_xs(weight::SEMIBOLD))
                             .color(t.fg_secondary)
                             .wrap()
                             .selectable(true)
@@ -1082,7 +1082,7 @@ fn view_details_tab(
             .padding(24.0)
             .child(
                 text(msg)
-                    .text_style(text_sm(weight::NORMAL))
+                    .font(text_sm(weight::NORMAL))
                     .color(if source_err.is_some() {
                         t.status_danger_fg
                     } else {
@@ -1136,14 +1136,14 @@ fn view_details_tab(
 
     let mut status_cell = col().grow(1.0).min_w(0.0).gap(2.0).child(
         text(format!("{status_clean} \u{00b7} {attempts_str}"))
-            .text_style(text_sm(weight::NORMAL))
+            .font(text_sm(weight::NORMAL))
             .color(t.fg_primary)
             .wrap(),
     );
     if let Some(err) = src.error.as_deref().filter(|e| !e.trim().is_empty()) {
         status_cell = status_cell.child(
             text(err)
-                .text_style(text_xs(weight::NORMAL))
+                .font(text_xs(weight::NORMAL))
                 .color(t.status_danger_fg)
                 .wrap()
                 .selectable(true),
@@ -1160,7 +1160,7 @@ fn view_details_tab(
             t,
             "origin",
             text(origin_value)
-                .text_style(text_sm(weight::NORMAL))
+                .font(text_sm(weight::NORMAL))
                 .color(t.fg_primary)
                 .wrap()
                 .selectable(true),
@@ -1171,7 +1171,7 @@ fn view_details_tab(
             t,
             "fetched",
             text(fetched_value)
-                .text_style(text_sm(weight::NORMAL))
+                .font(text_sm(weight::NORMAL))
                 .color(t.fg_primary),
             true,
         ))
@@ -1179,7 +1179,7 @@ fn view_details_tab(
             t,
             "content sha",
             text(sha_value)
-                .text_style(text_xs_mono(weight::NORMAL))
+                .font(text_xs_mono(weight::NORMAL))
                 .color(t.fg_secondary)
                 .selectable(true),
             true,
@@ -1190,7 +1190,7 @@ fn view_details_tab(
             t,
             "changed since",
             text(format_at_ms(cs.max(0) as u64, now))
-                .text_style(text_sm(weight::NORMAL))
+                .font(text_sm(weight::NORMAL))
                 .color(t.status_warning_fg),
             true,
         ));
@@ -1200,7 +1200,7 @@ fn view_details_tab(
         t,
         "size",
         text(size_value)
-            .text_style(text_sm(weight::NORMAL))
+            .font(text_sm(weight::NORMAL))
             .color(t.fg_primary),
         false,
     ));
@@ -1217,7 +1217,7 @@ fn view_details_tab(
         ButtonContent::Children(vec![
             ref_icon,
             text("Re-fetch")
-                .text_style(text_xs(weight::MEDIUM))
+                .font(text_xs(weight::MEDIUM))
                 .color(t.fg_primary),
         ]),
         ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm)
@@ -1225,7 +1225,7 @@ fn view_details_tab(
             .disabled(refreshing)
             .has_svg(true),
     )
-    .on_press(move |s: &mut State, _tx| {
+    .on_press(move |s: &mut State| {
         refresh_source(s, &ref_id);
     });
 
@@ -1236,7 +1236,7 @@ fn view_details_tab(
         ButtonContent::Children(vec![
             icons::external_link(13.0, t.fg_primary),
             text("Open original")
-                .text_style(text_xs(weight::MEDIUM))
+                .font(text_xs(weight::MEDIUM))
                 .color(t.fg_primary),
         ]),
         ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm)
@@ -1245,7 +1245,7 @@ fn view_details_tab(
             .has_svg(true),
     );
     if let Some(url) = openable {
-        open_btn = open_btn.on_press(move |_s: &mut State, tx| {
+        open_btn = open_btn.on_press(move |_s: &mut State, tx: &mut Tx| {
             let _ = tx.open_url(&url);
         });
     } else {
@@ -1258,14 +1258,14 @@ fn view_details_tab(
         ButtonContent::Children(vec![
             icons::trash_2(13.0, t.status_danger_fg),
             text("Delete")
-                .text_style(text_xs(weight::MEDIUM))
+                .font(text_xs(weight::MEDIUM))
                 .color(t.status_danger_fg),
         ]),
         ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm)
             .key(format!("source-page/delete-open/{source_id}"))
             .has_svg(true),
     )
-    .on_press(move |s: &mut State, _tx| {
+    .on_press(move |s: &mut State| {
         s.viewers.sources.delete_confirm_source = Some(del_id.clone());
     });
 
@@ -1283,20 +1283,20 @@ fn view_details_tab(
     let nbs_loading = s.viewers.sources.item_notebooks_loading.contains(source_id);
     let mut nbs_section = col().w_full().min_w(0.0).gap(8.0).child(
         text("In notebooks")
-            .text_style(text_xs(weight::SEMIBOLD))
+            .font(text_xs(weight::SEMIBOLD))
             .color(t.fg_secondary),
     );
 
     if nbs_loading && item_nbs.is_empty() {
         nbs_section = nbs_section.child(
             text("Loading\u{2026}")
-                .text_style(text_sm(weight::NORMAL))
+                .font(text_sm(weight::NORMAL))
                 .color(t.fg_tertiary),
         );
     } else if item_nbs.is_empty() {
         nbs_section = nbs_section.child(
             text("None.")
-                .text_style(text_sm(weight::NORMAL))
+                .font(text_sm(weight::NORMAL))
                 .color(t.fg_tertiary),
         );
     } else {
@@ -1324,12 +1324,12 @@ fn view_details_tab(
                 .focusable(true)
                 .press_on_return()
                 .role("link")
-                .on_press(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     navigate_in_host(s, &nav_host, &format!("/notebooks/{nav_id}"), tx);
                 })
                 .child(
                     text(&nb_name)
-                        .text_style(text_sm(weight::MEDIUM))
+                        .font(text_sm(weight::MEDIUM))
                         .color(t.fg_primary)
                         .truncate(),
                 );
@@ -1340,7 +1340,7 @@ fn view_details_tab(
                 ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Xs)
                     .key(format!("source-page/nb-rm/{source_id}/{nb_id}")),
             )
-            .on_press(move |s: &mut State, _tx| {
+            .on_press(move |s: &mut State| {
                 remove_from_notebook(s, &rm_nb, &rm_src);
             });
 
@@ -1396,7 +1396,7 @@ fn kv_row(t: &crate::theme::Tok, label: &str, value: El, divider: bool) -> El {
         .child(
             el().w(116.0).child(
                 text(label)
-                    .text_style(text_xs(weight::MEDIUM))
+                    .font(text_xs(weight::MEDIUM))
                     .color(t.fg_tertiary),
             ),
         )
@@ -1442,7 +1442,7 @@ fn view_delete_dialog(
             .key("source-page/del-cancel")
             .disabled(s.viewers.sources.deleting),
     )
-    .on_press(|s: &mut State, _tx| {
+    .on_press(|s: &mut State| {
         s.viewers.sources.delete_confirm_source = None;
     });
 
@@ -1460,7 +1460,7 @@ fn view_delete_dialog(
             .key("source-page/del-confirm")
             .disabled(s.viewers.sources.deleting),
     )
-    .on_press(move |s: &mut State, _tx| {
+    .on_press(move |s: &mut State| {
         delete_source(s, &del_id, del_nb.clone(), del_host.clone());
     });
 

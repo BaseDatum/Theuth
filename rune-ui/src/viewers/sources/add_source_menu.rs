@@ -42,7 +42,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str) -> Option<El> {
         ButtonContent::Children(vec![
             icons::plus(13.0, t.fg_primary),
             text("Add")
-                .text_style(text_xs(weight::MEDIUM))
+                .font(text_xs(weight::MEDIUM))
                 .color(t.fg_primary),
             icons::chevron_down(12.0, t.fg_tertiary),
         ]),
@@ -228,7 +228,7 @@ fn view_url_dialog(s: &State, cx: &Cx<State>, notebook_id: &str) -> El {
         "Cancel",
         ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm).key("sources/url-cancel"),
     )
-    .on_press(|s: &mut State, _tx| close_add_dialog(s));
+    .on_press(|s: &mut State| close_add_dialog(s));
 
     let add_btn = button_with(
         cx,
@@ -238,7 +238,7 @@ fn view_url_dialog(s: &State, cx: &Cx<State>, notebook_id: &str) -> El {
             .disabled(!can_submit)
             .default_button(true),
     )
-    .on_press(move |s: &mut State, _tx| submit_url(s, &nb_btn));
+    .on_press(move |s: &mut State| submit_url(s, &nb_btn));
 
     let content = col()
         .w_full()
@@ -332,7 +332,7 @@ fn view_paste_dialog(s: &State, cx: &Cx<State>, notebook_id: &str) -> El {
         "Cancel",
         ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm).key("sources/paste-cancel"),
     )
-    .on_press(|s: &mut State, _tx| close_add_dialog(s));
+    .on_press(|s: &mut State| close_add_dialog(s));
 
     let add_btn = button_with(
         cx,
@@ -342,7 +342,7 @@ fn view_paste_dialog(s: &State, cx: &Cx<State>, notebook_id: &str) -> El {
             .disabled(!can_submit)
             .default_button(true),
     )
-    .on_press(move |s: &mut State, _tx| submit_paste(s, &nb_btn));
+    .on_press(move |s: &mut State| submit_paste(s, &nb_btn));
 
     let content = col()
         .w_full()
@@ -439,7 +439,7 @@ fn view_mcp_dialog(s: &State, cx: &Cx<State>, notebook_id: &str, is_confluence: 
         "Cancel",
         ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm).key("sources/mcp-cancel"),
     )
-    .on_press(|s: &mut State, _tx| close_add_dialog(s));
+    .on_press(|s: &mut State| close_add_dialog(s));
 
     let add_btn = button_with(
         cx,
@@ -449,7 +449,7 @@ fn view_mcp_dialog(s: &State, cx: &Cx<State>, notebook_id: &str, is_confluence: 
             .disabled(!can_submit)
             .default_button(true),
     )
-    .on_press(move |s: &mut State, _tx| submit_mcp(s, &nb_btn, is_confluence));
+    .on_press(move |s: &mut State| submit_mcp(s, &nb_btn, is_confluence));
 
     let content = col()
         .w_full()
@@ -489,12 +489,12 @@ fn view_meeting_dialog(s: &State, cx: &Cx<State>, notebook_id: &str) -> El {
     let body = match &s.viewers.sources.meetings {
         None => el().py(16.0).child(
             text("Loading\u{2026}")
-                .text_style(text_sm(weight::NORMAL))
+                .font(text_sm(weight::NORMAL))
                 .color(t.fg_tertiary),
         ),
         Some(list) if list.is_empty() => el().py(16.0).child(
             text("Nothing to add.")
-                .text_style(text_sm(weight::NORMAL))
+                .font(text_sm(weight::NORMAL))
                 .color(t.fg_tertiary),
         ),
         Some(list) => {
@@ -533,7 +533,7 @@ fn view_meeting_dialog(s: &State, cx: &Cx<State>, notebook_id: &str) -> El {
                     .press_on_return()
                     .role("button")
                     .label(format!("Add meeting {row_title}"))
-                    .on_press(move |s: &mut State, _tx| {
+                    .on_press(move |s: &mut State| {
                         let args = SourceAddArgs {
                             notebook: nb.clone(),
                             meeting: Some(mid.clone()),
@@ -545,7 +545,7 @@ fn view_meeting_dialog(s: &State, cx: &Cx<State>, notebook_id: &str) -> El {
                     })
                     .child(
                         text(&row_title)
-                            .text_style(text_sm(weight::NORMAL))
+                            .font(text_sm(weight::NORMAL))
                             .color(t.fg_primary)
                             .grow(1.0)
                             .min_w(0.0)
@@ -553,7 +553,7 @@ fn view_meeting_dialog(s: &State, cx: &Cx<State>, notebook_id: &str) -> El {
                     )
                     .child(
                         text(when)
-                            .text_style(text_px(11.0, 14.0, weight::NORMAL))
+                            .font(text_px(11.0, 14.0, weight::NORMAL))
                             .color(t.fg_tertiary),
                     );
                 items_col = items_col.child(item_row);
@@ -595,7 +595,7 @@ fn view_chat_dialog(s: &State, cx: &Cx<State>, notebook_id: &str) -> El {
     let body = match &s.viewers.sources.sessions {
         None => el().py(16.0).child(
             text("Loading\u{2026}")
-                .text_style(text_sm(weight::NORMAL))
+                .font(text_sm(weight::NORMAL))
                 .color(t.fg_tertiary),
         ),
         Some(all) => {
@@ -609,7 +609,7 @@ fn view_chat_dialog(s: &State, cx: &Cx<State>, notebook_id: &str) -> El {
             if roots.is_empty() {
                 el().py(16.0).child(
                     text("Nothing to add.")
-                        .text_style(text_sm(weight::NORMAL))
+                        .font(text_sm(weight::NORMAL))
                         .color(t.fg_tertiary),
                 )
             } else {
@@ -647,7 +647,7 @@ fn view_chat_dialog(s: &State, cx: &Cx<State>, notebook_id: &str) -> El {
                         .press_on_return()
                         .role("button")
                         .label(format!("Add chat {row_title}"))
-                        .on_press(move |s: &mut State, _tx| {
+                        .on_press(move |s: &mut State| {
                             let args = SourceAddArgs {
                                 notebook: nb.clone(),
                                 session: Some(sid.clone()),
@@ -659,7 +659,7 @@ fn view_chat_dialog(s: &State, cx: &Cx<State>, notebook_id: &str) -> El {
                         })
                         .child(
                             text(&row_title)
-                                .text_style(text_sm(weight::NORMAL))
+                                .font(text_sm(weight::NORMAL))
                                 .color(t.fg_primary)
                                 .grow(1.0)
                                 .min_w(0.0)
@@ -667,7 +667,7 @@ fn view_chat_dialog(s: &State, cx: &Cx<State>, notebook_id: &str) -> El {
                         )
                         .child(
                             text(when)
-                                .text_style(text_px(11.0, 14.0, weight::NORMAL))
+                                .font(text_px(11.0, 14.0, weight::NORMAL))
                                 .color(t.fg_tertiary),
                         );
                     items_col = items_col.child(item_row);

@@ -270,11 +270,11 @@ pub fn view(s: &State, cx: &mut Cx<State>, deck_id: &str, section: &DeckSection)
                 .key(format!("deck/openui-rt-banner/{deck_id}/{}", section.id))
                 .w_full()
                 .min_w(0.0)
-                .items(Align::Start)
+                .items_start()
                 .gap(8.0)
-                .pad_xy(10.0, 8.0)
+                .px(10.0).py(8.0)
                 .radius(6.0)
-                .bg(t.status_warning_bg)
+                .fill(t.status_warning_bg)
                 .border(1.0, t.status_warning_border)
                 .child(icons::render(&icons::raw::TRIANGLE_ALERT, 14.0, t.status_warning_fg))
                 .child(
@@ -292,13 +292,13 @@ pub fn view(s: &State, cx: &mut Cx<State>, deck_id: &str, section: &DeckSection)
                 .child(
                     el()
                         .key(format!("deck/openui-rt-dismiss/{deck_id}/{}", section.id))
-                        .pad_xy(4.0, 4.0)
+                        .px(4.0).py(4.0)
                         .radius(4.0)
                         .cursor(Cursor::Pointer)
-                        .bg_hover(t.status_warning_border.alpha(0.3))
+                        .hover_fill(t.status_warning_border.alpha(0.3))
                         .press_on_return()
-                        .a11y_label("Dismiss OpenUI warning")
-                        .on_press(move |st: &mut State, _tx| {
+                        .label("Dismiss OpenUI warning")
+                        .on_press(move |st: &mut State| {
                             OPENUI_STATE.with(|map| {
                                 if let Some(entry) = map.borrow_mut().get_mut(&mk_clear) {
                                     entry.runtime_errors.clear();
@@ -346,9 +346,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, deck_id: &str, section: &DeckSection)
             .w_full()
             .min_w(0.0)
             .wrap()
-            .items(Align::Center)
+            .items_center()
             .gap(6.0)
-            .pad_top(4.0);
+            .pt(4.0);
 
         for b in action_bindings {
             let is_running = running_stmt.as_deref() == Some(b.statement_id.as_str());
@@ -386,7 +386,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, deck_id: &str, section: &DeckSection)
                 ))
                 .disabled(disabled),
             )
-            .on_press(move |st: &mut State, _tx| {
+            .on_press(move |st: &mut State| {
                 OPENUI_STATE.with(|map| {
                     let mut m = map.borrow_mut();
                     let entry = m.entry(mk_call.clone()).or_default();
@@ -473,14 +473,14 @@ fn render_validation_error_card(
 
     let toggle = row()
         .key(format!("{key}/toggle"))
-        .items(Align::Center)
+        .items_center()
         .gap(4.0)
-        .pad_xy(6.0, 2.0)
+        .px(6.0).py(2.0)
         .radius(4.0)
         .cursor(Cursor::Pointer)
-        .bg_hover(t.destructive.alpha(0.12))
+        .hover_fill(t.destructive.alpha(0.12))
         .press_on_return()
-        .on_press(move |st: &mut State, _tx| {
+        .on_press(move |st: &mut State| {
             st.ui.toggle(&tk);
         })
         .child(icons::render(&icons::raw::CODE, 11.0, t.destructive))
@@ -495,15 +495,15 @@ fn render_validation_error_card(
         .w_full()
         .min_w(0.0)
         .gap(6.0)
-        .pad(10.0)
+        .padding(10.0)
         .radius(6.0)
-        .bg(t.destructive.alpha(0.06))
+        .fill(t.destructive.alpha(0.06))
         .border(1.0, t.destructive.alpha(0.28))
         .child(
             row()
                 .w_full()
                 .min_w(0.0)
-                .items(Align::Center)
+                .items_center()
                 .gap(6.0)
                 .child(icons::render(&icons::raw::SHIELD_ALERT, 14.0, t.destructive))
                 .child(
@@ -524,9 +524,9 @@ fn render_validation_error_card(
                 .key(format!("{key}/raw"))
                 .w_full()
                 .min_w(0.0)
-                .pad(8.0)
+                .padding(8.0)
                 .radius(4.0)
-                .bg(t.bg_layer_2)
+                .fill(t.bg_layer_2)
                 .border(1.0, t.border_subtle)
                 .child(
                     text(raw_source)

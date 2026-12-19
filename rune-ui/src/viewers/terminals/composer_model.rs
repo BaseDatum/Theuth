@@ -195,7 +195,7 @@ pub fn sessions_for_engine<'a>(
         .iter()
         .filter(|s| {
             s.parent.is_none()
-                && s.archived_at.is_none()
+                && !s.archived
                 && s.desk.is_none()
                 && matches!(s.kind, SessionKind::Chat | SessionKind::Observed)
                 && is_session_on_engine(s, target_engine, self_engine)

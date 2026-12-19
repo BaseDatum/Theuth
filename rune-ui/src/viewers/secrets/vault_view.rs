@@ -46,6 +46,7 @@ pub fn start(_s: &mut State) {}
 /// Ensure vault status, local secrets, external connections, and (when on the Environments tab)
 /// environments are fetched (frozen seam).
 pub fn ensure_loaded(s: &mut State) {
+    super::unseal::ensure_loaded(s);
     let on_env_route = matches!(&s.route, Route::View(p) if p.starts_with("/vault/environments"));
     if on_env_route {
         s.viewers.secrets.active_tab = VaultTab::Environments;
@@ -317,7 +318,9 @@ pub fn on_event(s: &mut State, ev: &wire::Event, _tx: &mut Tx) {
                     reload_all(s);
                 }
             }
-            types::SecretsEvent::SecretResolved { stored: true, .. } => {
+            types::SecretsEvent::SecretResolved {
+                stored: Some(_), ..
+            } => {
                 if s.viewers.secrets.loaded {
                     reload_all(s);
                 }

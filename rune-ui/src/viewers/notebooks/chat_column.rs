@@ -52,7 +52,7 @@ pub fn view_with_host(
     let lens = active_lens(s);
     let nb_id = notebook_id.to_owned();
 
-    let session_id = store::notebook_session(s, notebook_id).map(str::to_owned);
+    let session_id = store::notebook_session(s, notebook_id);
     let chats = nb
         .chats_by_notebook
         .get(notebook_id)
@@ -99,7 +99,7 @@ pub fn view_with_host(
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
         .child(
             text("Chat · this notebook")
-                .font(text_xs().weight(weight::SEMIBOLD))
+                .font(text_xs(weight::SEMIBOLD))
                 .color(t.fg_secondary)
                 .shrink_by(0.0),
         )
@@ -137,9 +137,9 @@ pub fn view_with_host(
             cx,
             ButtonContent::Children(vec![
                 text(format!("Chats · {}", chats.len()))
-                    .font(text_xs())
+                    .font(text_xs(crate::theme::weight::NORMAL))
                     .color(t.fg_primary),
-                icons::chevron_down(13.0).color(t.fg_tertiary),
+                icons::chevron_down(13.0, t.fg_tertiary),
             ]),
             ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Xs)
                 .key(format!("notebooks/{notebook_id}/chat/threads-trigger"))
@@ -165,11 +165,11 @@ pub fn view_with_host(
 
             let mut props = DropdownMenuItemProps::default().trailing(
                 text(trailing_text)
-                    .font(text_px(11.0))
+                    .font(text_px(11.0, 15.4, crate::theme::weight::NORMAL))
                     .color(t.fg_tertiary),
             );
             if active {
-                props = props.icon(icons::check(13.0).color(t.fg_accent));
+                props = props.icon(icons::check(13.0, t.fg_accent));
             }
             let nb_pick = nb_id.clone();
             entries.push(DropdownEntry::Item(dropdown_menu_item(
@@ -205,8 +205,8 @@ pub fn view_with_host(
         button_with(
             cx,
             ButtonContent::Children(vec![
-                icons::square_pen(13.0).color(t.fg_secondary),
-                text("New chat").font(text_xs()).color(t.fg_primary),
+                icons::square_pen(13.0, t.fg_secondary),
+                text("New chat").font(text_xs(crate::theme::weight::NORMAL)).color(t.fg_primary),
             ]),
             ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Xs)
                 .key(format!("notebooks/{notebook_id}/chat/new-chat"))
@@ -223,13 +223,13 @@ pub fn view_with_host(
         header = header.child(tooltip_with(
             button_with(
                 cx,
-                icons::external_link(13.5).color(t.fg_secondary),
+                icons::external_link(13.5, t.fg_secondary),
                 ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
                     .key(format!("notebooks/{notebook_id}/chat/open-session/{sid}"))
                     .a11y_label("Open in the chat list"),
             )
             .on_press(move |st: &mut State, tx: &mut Tx| {
-                st.navigate(Route::Session(sid_open.clone()), tx);
+                crate::app::navigate(st, Route::Session(sid_open.clone()), tx);
             }),
             "Open in the chat list",
             TooltipOptions::default().side(Side::Bottom),
@@ -288,16 +288,16 @@ pub fn view_with_host(
             .justify_center()
             .px(24.0)
             .gap(8.0)
-            .child(icons::message_square_more(24.0).color(t.fg_tertiary))
+            .child(icons::message_square_more(24.0, t.fg_tertiary))
             .child(
                 text("Ask theuth about this notebook — the first message starts a chat with it attached.")
-                    .font(text_sm())
+                    .font(text_sm(crate::theme::weight::NORMAL))
                     .color(t.fg_secondary)
                     .wrap(),
             )
             .child(
                 text("Tip: type /ask <question> to search across multiple notebooks.")
-                    .font(text_xs())
+                    .font(text_xs(crate::theme::weight::NORMAL))
                     .color(t.fg_tertiary)
                     .wrap(),
             )
@@ -337,7 +337,7 @@ pub fn view_with_host(
         .gap(8.0)
         .child(
             text(ctx_summary)
-                .font(text_px(11.0))
+                .font(text_px(11.0, 15.4, crate::theme::weight::NORMAL))
                 .color(t.fg_tertiary)
                 .truncate()
                 .grow(1.0)
@@ -355,7 +355,7 @@ pub fn view_with_host(
                 .fill(t.danger_bg)
                 .border(1.0, t.danger_border)
                 .cursor(Cursor::Pointer)
-                .child(text(omitted_label).font(text_px(10.5)).color(t.danger))
+                .child(text(omitted_label).font(text_px(10.5, 14.7, crate::theme::weight::NORMAL)).color(t.danger))
                 .on_press(move |st: &mut State, tx: &mut Tx| {
                     store::notify_info(
                         st,
@@ -374,11 +374,11 @@ pub fn view_with_host(
         let draft_mode = store::draft_memory_mode(s, notebook_id);
         let hint = match draft_mode {
             MemoryMode::Endless => Some("Endless mode compacts older turns automatically."),
-            MemoryMode::Raw => Some("Log mode keeps every turn verbatim without compaction."),
+            MemoryMode::Log => Some("Log mode keeps every turn verbatim without compaction."),
             MemoryMode::Epochs => None,
         };
         if let Some(hint_txt) = hint {
-            dock = dock.child(text(hint_txt).font(text_px(11.0)).color(t.fg_tertiary));
+            dock = dock.child(text(hint_txt).font(text_px(11.0, 15.4, crate::theme::weight::NORMAL)).color(t.fg_tertiary));
         }
     }
 
@@ -396,10 +396,10 @@ pub fn view_with_host(
         .radius(radius::FULL)
         .fill(t.layer_2)
         .border(1.0, t.border_subtle)
-        .child(icons::notebook(12.0).color(t.fg_secondary))
+        .child(icons::notebook(12.0, t.fg_secondary))
         .child(
             text(chip_label)
-                .font(text_px(11.0))
+                .font(text_px(11.0, 15.4, crate::theme::weight::NORMAL))
                 .color(t.fg_secondary)
                 .truncate(),
         );
@@ -428,10 +428,10 @@ pub fn view_with_host(
 
     let field = textarea_with(cx, CHAT_INPUT_KEY, &nb.chat_draft_edit, textarea_props.clone())
         .on_edit(|st: &mut State| &mut st.viewers.notebooks.chat_draft_edit)
-        .on_input_change(|st: &mut State, val: &str, _tx: &mut Tx| {
-            st.viewers.notebooks.chat_draft = val.to_owned();
+        .on_input_change(|st: &mut State, _tx: &mut Tx| {
+            st.viewers.notebooks.chat_draft = st.viewers.notebooks.chat_draft_edit.text.clone();
         })
-        .on_submit(move |st: &mut State, _val: &str, tx: &mut Tx| {
+        .on_submit(move |st: &mut State, tx: &mut Tx| {
             store::submit_notebook_chat(st, nb_submit.clone(), nb_title_submit.clone(), tx);
         });
 
@@ -465,7 +465,7 @@ pub fn view_with_host(
         let nb_title_send = nb_title.clone();
         button_with(
             cx,
-            icons::arrow_right(14.0).color(t.primary_foreground),
+            icons::arrow_right(14.0, t.primary_foreground),
             ButtonProps::new(ButtonVariant::Default, ButtonSize::IconSm)
                 .key(format!("notebooks/{notebook_id}/chat/send"))
                 .disabled(!can_send)
@@ -497,7 +497,7 @@ fn new_chat_mode_picker(t: &Tok, notebook_id: &str, current: MemoryMode) -> El {
     let modes = [
         (MemoryMode::Epochs, "Epochs"),
         (MemoryMode::Endless, "Endless"),
-        (MemoryMode::Raw, "Log"),
+        (MemoryMode::Log, "Log"),
     ];
     let mut bar = row()
         .items_center()
@@ -521,7 +521,7 @@ fn new_chat_mode_picker(t: &Tok, notebook_id: &str, current: MemoryMode) -> El {
                 .hover_fill(if active { t.layer_3 } else { t.layer_2 })
                 .child(
                     text(label)
-                        .font(text_px(10.5).weight(if active {
+                        .font(text_px(10.5, 14.7, if active {
                             weight::MEDIUM
                         } else {
                             weight::NORMAL

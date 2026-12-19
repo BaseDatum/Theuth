@@ -455,7 +455,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El> {
                 .radius(radius::MD)
                 .border(1.0, t.border_subtle)
                 .fill(t.bg_layer_1)
-                .clip()
+                .clip_rounded(0.0)
                 .child(view_card_body(s, cx, doc_id, card, LodLevel::Full)),
         );
 

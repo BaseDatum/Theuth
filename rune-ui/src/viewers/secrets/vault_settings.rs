@@ -637,7 +637,7 @@ fn unlock_methods_list(
         let eng_rm = engine.map(str::to_owned);
         let mid = m.id.clone();
 
-        let mut row_el = row()
+        let row_el = row()
             .key(format!("{key_base}/method/{}", m.id))
             .w_full()
             .items_center()

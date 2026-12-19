@@ -104,7 +104,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
         .grow(1.0)
         .px(16.0)
         .pb(16.0)
-        .scroll(ScrollSpec::vertical());
+        .scroll(ScrollSpec::default());
 
     if k.history_loading && changes.is_empty() {
         body = body.child(
@@ -143,7 +143,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
             .min_w(0.0)
             .max_h(list_max_h)
             .px(4.0)
-            .scroll(ScrollSpec::vertical());
+            .scroll(ScrollSpec::default());
 
         for (idx, c) in changes.iter().enumerate() {
             let active = current
@@ -306,9 +306,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> Option<El> {
             .gap(0.0)
             .title_key("knowledge/history/title")
             .description_key("knowledge/history/desc")
-            .on_close(Rc::new(|st: &mut State, _tx: &mut Tx| {
+            .on_close(|st: &mut State, _tx: &mut Tx| {
                 st.viewers.knowledge.history_open = false;
-            })),
+            }),
     ))
 }
 
@@ -640,11 +640,11 @@ fn restore_dialog(
             .show_close_button(false)
             .title_key("knowledge/restore-dialog/title")
             .description_key("knowledge/restore-dialog/desc")
-            .on_close(Rc::new(|st: &mut State, _tx: &mut Tx| {
+            .on_close(|st: &mut State, _tx: &mut Tx| {
                 if !st.viewers.knowledge.restore_pending {
                     close_restore_dialog(st);
                 }
-            })),
+            }),
     )
 }
 

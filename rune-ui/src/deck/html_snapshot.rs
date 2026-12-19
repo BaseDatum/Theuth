@@ -370,34 +370,30 @@ pub fn request_snapshot_with_correlation(
     }
 
     // Path 2: Section not currently mounted -> render offscreen via `crate::web::web_snapshot`.
-    let section_opt = s
-        .deck
-        .open
-        .get(deck_id)
-        .and_then(|entry| entry.detail.as_ref())
-        .and_then(|detail| {
-            let sec = detail
-                .doc
-                .sections
-                .iter()
-                .find(|sec| sec.id == section_id)
-                .cloned()?;
-            let data = entry
-                .live_data
-                .as_ref()
-                .or_else(|| detail.live_frame.as_ref().map(|f| &f.data))
-                .or_else(|| detail.last_snapshot.as_ref().map(|sn| &sn.data))
-                .cloned();
-            let status = DeckHtmlStatusPayload {
-                state: format!("{:?}", detail.runtime.state).to_ascii_lowercase(),
-                stale: detail.runtime.stale,
-                run_epoch: detail.runtime.run_epoch,
-                last_ok_at: detail.runtime.last_ok_at.clone(),
-                interactive: false,
-                pinned: entry.selected_snapshot_id.is_some(),
-            };
-            Some((sec, data, status))
-        });
+    let section_opt = s.deck.open.get(deck_id).and_then(|entry| {
+        let detail = entry.detail.as_ref()?;
+        let sec = detail
+            .doc
+            .sections
+            .iter()
+            .find(|sec| sec.id == section_id)
+            .cloned()?;
+        let data = entry
+            .live_data
+            .as_ref()
+            .or_else(|| detail.live_frame.as_ref().map(|f| &f.data))
+            .or_else(|| detail.last_snapshot.as_ref().map(|sn| &sn.data))
+            .cloned();
+        let status = DeckHtmlStatusPayload {
+            state: format!("{:?}", detail.runtime.state).to_ascii_lowercase(),
+            stale: detail.runtime.stale,
+            run_epoch: detail.runtime.run_epoch,
+            last_ok_at: detail.runtime.last_ok_at.clone(),
+            interactive: false,
+            pinned: entry.selected_snapshot_id.is_some(),
+        };
+        Some((sec, data, status))
+    });
 
     let Some((section, data, status)) = section_opt else {
         record_snapshot_result(

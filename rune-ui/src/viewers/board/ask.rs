@@ -377,12 +377,9 @@ pub fn ask_board(s: &mut State, doc_id: &str, place: Place, _tx: &mut Tx) {
     // Prefill the note's bound composer draft and open the NoteChat panel.
     s.composer
         .clear_editor_to(&format!("note:{doc_id}"), &composed);
-    s.viewers
-        .notes
-        .by_id
-        .entry(doc_id.to_owned())
-        .or_default()
-        .chat_open = true;
+    let note_ui = s.viewers.notes.by_id.entry(doc_id.to_owned()).or_default();
+    note_ui.chat_draft = rune::TextEdit::new(&composed);
+    note_ui.chat_open = true;
 }
 
 /// Render the floating `"Ask"` pill beside an active text selection inside the board reader.
@@ -410,14 +407,14 @@ pub fn view_ask_float(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El>
             .cursor(Cursor::Pointer)
             .hover_fill(t.fg_accent.alpha(0.10))
             .help(tip)
-            .a11y_label("Ask about selection")
+            .label("Ask about selection")
             .child(icons::message_square_quote(13.0, t.fg_accent))
             .child(
                 text("Ask")
                     .font(TextStyle::new(12.0, 500.0).lh(15.0).mono())
                     .color(t.fg_primary),
             )
-            .on_press(move |s: &mut State, tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 ask_board(s, &doc_id_owned, place.clone(), tx);
             }),
     )
@@ -454,7 +451,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
                 .font(TextStyle::new(11.5, 500.0).lh(15.0).mono())
                 .color(t.fg_primary),
         )
-        .on_press(move |s: &mut State, tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             let place = current_default_place(s, &doc_id_owned);
             ask_board(s, &doc_id_owned, place, tx);
         });
@@ -470,7 +467,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
         .child(
             el()
                 .w_full()
-                .p(8.0)
+                .padding(8.0)
                 .radius(6.0)
                 .fill(t.bg_layer_1)
                 .border(1.0, t.border_subtle)

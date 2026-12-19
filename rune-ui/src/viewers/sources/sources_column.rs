@@ -35,13 +35,13 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
     // ---- Header: "Sources · N" + "+ Add ▾" ----
     let mut title_group = row().items_center().gap(4.0).child(
         text("Sources")
-            .text_style(text_xs(weight::SEMIBOLD))
+            .font(text_xs(weight::SEMIBOLD))
             .color(t.fg_primary),
     );
     if loaded {
         title_group = title_group.child(
             text(format!("\u{00b7} {}", sources.len()))
-                .text_style(text_xs(weight::NORMAL))
+                .font(text_xs(weight::NORMAL))
                 .color(t.fg_tertiary),
         );
     }
@@ -102,7 +102,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
             ButtonProps::new(ButtonVariant::Outline, ButtonSize::Xs)
                 .key(format!("sources-col/retry/{notebook_id}")),
         )
-        .on_press(move |s: &mut State, _tx| {
+        .on_press(move |s: &mut State| {
             fetch_notebook_sources(s, &nb_retry);
         });
         body = body.child(
@@ -115,7 +115,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
                 .border(1.0, t.status_danger_border)
                 .child(
                     text(err)
-                        .text_style(text_xs(weight::NORMAL))
+                        .font(text_xs(weight::NORMAL))
                         .color(t.status_danger_fg)
                         .wrap(),
                 )
@@ -142,7 +142,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, notebook_id: &str, host: &ViewHost) -
                 .border_dash(4.0, 3.0)
                 .child(
                     text("No sources yet. Add a file, a link, a meeting, a chat or paste text \u{2014} the agent\u{2019}s source_add lands here too.")
-                        .text_style(text_xs(weight::NORMAL))
+                        .font(text_xs(weight::NORMAL))
                         .color(t.fg_tertiary)
                         .wrap(),
                 ),

@@ -81,7 +81,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .p(12.0)
+            .padding(12.0)
             .gap(8.0)
             .child(skeleton_bar(cx, "knowledge/tree/sk-1", 190.0))
             .child(skeleton_bar(cx, "knowledge/tree/sk-2", 130.0))
@@ -96,7 +96,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .p(12.0)
+            .padding(12.0)
             .gap(8.0)
             .child(
                 text(err.as_str())
@@ -130,7 +130,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .p(12.0)
+            .padding(12.0)
             .child(
                 text(msg)
                     .font(text_sm(weight::NORMAL))

@@ -396,7 +396,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, meeting_id: &str, host: &ViewHost) ->
         .h(5.0)
         .fill(t.border_subtle.alpha(0.4))
         .hover_fill(t.fg_accent.alpha(0.45))
-        .cursor(Cursor::RowResize)
+        .cursor(Cursor::ResizeRow)
         .on_drag(move |s: &mut State, d: &mut Drag, _tx: &mut Tx| match d.phase {
             Phase::Down => {
                 s.viewers.meetings.drag_start_val = s.viewers.meetings.center_top_ratio;
@@ -433,7 +433,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, meeting_id: &str, host: &ViewHost) ->
             .h_full()
             .fill(Color::TRANSPARENT)
             .hover_fill(t.fg_accent.alpha(0.45))
-            .cursor(Cursor::ColResize)
+            .cursor(Cursor::ResizeColumn)
             .on_drag(|s: &mut State, d: &mut Drag, _tx: &mut Tx| match d.phase {
                 Phase::Down => {
                     s.viewers.meetings.drag_start_val = s.viewers.meetings.briefs_panel_width;
@@ -460,7 +460,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, meeting_id: &str, host: &ViewHost) ->
                 .h_full()
                 .fill(Color::TRANSPARENT)
                 .hover_fill(t.fg_accent.alpha(0.45))
-                .cursor(Cursor::ColResize)
+                .cursor(Cursor::ResizeColumn)
                 .on_drag(|s: &mut State, d: &mut Drag, _tx: &mut Tx| match d.phase {
                     Phase::Down => {
                         s.viewers.meetings.drag_start_val = s.viewers.meetings.note_panel_width;
@@ -529,7 +529,7 @@ fn live_top_pane(s: &State, cx: &mut Cx<State>, meeting_id: &str) -> El {
         .min_w(0.0)
         .gap(6.0)
         .padding(12.0)
-        .scroll(ScrollSpec::vertical());
+        .scroll(ScrollSpec::default());
 
     if utterances.is_empty() && m.partial_mic.is_none() && m.partial_system.is_none() {
         log_col = log_col.child(
@@ -682,7 +682,7 @@ fn completed_top_pane(
         .min_w(0.0)
         .gap(12.0)
         .padding(14.0)
-        .scroll(ScrollSpec::vertical());
+        .scroll(ScrollSpec::default());
 
     // Summary markdown card when available (`Summary.tsx`)
     if let Some(summary_md) = m.summaries.get(meeting_id) {

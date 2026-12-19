@@ -224,7 +224,7 @@ pub fn clear_spot(preferred: BoxRect, others: &[BoxRect], gap: f64) -> (f64, f64
     let step_y = (preferred[3] * 0.5).max(80.0) + gap;
 
     // Expanding ring search around `preferred`: right, down, left, up, and diagonals.
-    for ring in 1..=12 {
+    for ring in 1_i32..=12 {
         let r = ring as f64;
         let mut best: Option<((f64, f64), f64)> = None;
         for dy in -ring..=ring {

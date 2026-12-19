@@ -250,7 +250,7 @@ pub fn all_rows(s: &State) -> Vec<&LibraryRow> {
 
 /// Flattened rows filtered by the active Space lens (keeping global sources such as `skills` and
 /// live/node `terminals`), mirroring `useLibraryItems.ts`.
-pub fn lens_rows(s: &State, space_projects: Option<&[String]>) -> Vec<&LibraryRow> {
+pub fn lens_rows<'a>(s: &'a State, space_projects: Option<&[String]>) -> Vec<&'a LibraryRow> {
     let Some(allowed) = space_projects else {
         return all_rows(s);
     };

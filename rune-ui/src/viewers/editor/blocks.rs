@@ -108,7 +108,7 @@ pub fn decode_blocks_with_extras(ydoc: &yrs::Doc) -> (Vec<DocBlock>, HashMap<Str
 
     for child in frag.children(&txn) {
         if let XmlOut::Element(el) = child {
-            match el.try_tag().as_deref() {
+            match el.try_tag().map(|t| &**t) {
                 Some("blockGroup") => {
                     decode_block_group(&txn, &el, 0, &mut out, &mut extras, &mut fallback_idx);
                 }
@@ -144,7 +144,7 @@ fn decode_block_group<T: ReadTxn>(
 ) {
     for child in group.children(txn) {
         if let XmlOut::Element(el) = child {
-            match el.try_tag().as_deref() {
+            match el.try_tag().map(|t| &**t) {
                 Some("blockContainer") => {
                     if let Some(block) =
                         decode_block_container(txn, &el, indent, extras, fallback_idx)
@@ -192,7 +192,7 @@ fn decode_block_container<T: ReadTxn>(
 
     for child in container.children(txn) {
         if let XmlOut::Element(el) = child {
-            if el.try_tag().as_deref() == Some("blockGroup") {
+            if el.try_tag().map(|t| &**t) == Some("blockGroup") {
                 decode_block_group(
                     txn,
                     &el,
@@ -251,7 +251,7 @@ fn extract_inline_text<T: ReadTxn>(txn: &T, el: &XmlElementRef) -> String {
         match child {
             XmlOut::Text(t) => buf.push_str(&t.get_string(txn)),
             XmlOut::Element(sub) => {
-                match sub.try_tag().as_deref() {
+                match sub.try_tag().map(|t| &**t) {
                     Some("hardBreak") | Some("br") => buf.push('\n'),
                     Some("link") => {
                         let inner = extract_inline_text(txn, &sub);
@@ -279,7 +279,7 @@ fn decode_table_rows<T: ReadTxn>(txn: &T, table_el: &XmlElementRef) -> Vec<Vec<S
     let mut rows = Vec::new();
     for child in table_el.children(txn) {
         if let XmlOut::Element(el) = child {
-            match el.try_tag().as_deref() {
+            match el.try_tag().map(|t| &**t) {
                 Some("tableRow") | Some("tr") => {
                     let mut cells = Vec::new();
                     for cell_child in el.children(txn) {
@@ -492,7 +492,7 @@ pub fn invalidate_cache(doc_id: &str) {
 }
 
 /// Ensure `s.viewers.editor.docs[doc_id]` is synchronized with the latest `doc_sync` revision.
-pub fn sync_instance_blocks(s: &mut State, doc_id: &str) -> &mut DocEditorInstance {
+pub fn sync_instance_blocks<'a>(s: &'a mut State, doc_id: &str) -> &'a mut DocEditorInstance {
     let channel_rev = s
         .doc_sync
         .channels
@@ -642,7 +642,7 @@ fn write_block_content(
         }
         DocBlockKind::Heading(level) => {
             let el = container.push_back(txn, XmlElementPrelim::empty("heading"));
-            el.insert_attribute(txn, "level", level.clamp(1, 3).to_string());
+            el.insert_attribute(txn, "level", (*level).clamp(1, 3).to_string());
             if !block.text.is_empty() {
                 el.push_back(txn, XmlTextPrelim::new(block.text.as_str()));
             }

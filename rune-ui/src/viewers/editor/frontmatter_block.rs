@@ -388,7 +388,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock) -> El
         .w_full()
         .min_w(0.0)
         .radius(radius::LG)
-        .bg(t.bg_layer_1)
+        .fill(t.bg_layer_1)
         .border(1.0, t.border_subtle)
         .hover_group();
 
@@ -439,9 +439,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock) -> El
                 .px(6.0)
                 .py(1.0)
                 .radius(radius::SM)
-                .bg(t.bg_layer_2)
+                .fill(t.bg_layer_2)
                 .border(1.0, t.status_warning_fg)
-                .child(text("type?", text_xs_mono(weight::MEDIUM), t.status_warning_fg)),
+                .child(text("type?").font(text_xs_mono(weight::MEDIUM)).color(t.status_warning_fg)),
         );
     }
 
@@ -450,7 +450,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock) -> El
         .clone()
         .unwrap_or_else(|| "Frontmatter".to_owned());
     left = left.child(
-        text(title_str, text_base(weight::SEMIBOLD), t.fg_primary)
+        text(title_str).font(text_base(weight::SEMIBOLD)).color(t.fg_primary)
             .truncate()
             .grow(1.0)
             .min_w(0.0),
@@ -506,7 +506,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock) -> El
 
     if let Some(ref desc) = parsed.description {
         details = details.child(
-            text(desc, text_xs(weight::NORMAL), t.fg_secondary)
+            text(desc).font(text_xs(weight::NORMAL)).color(t.fg_secondary)
                 .w_full()
                 .wrap(),
         );
@@ -521,9 +521,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock) -> El
                     .px(6.0)
                     .py(1.0)
                     .radius(radius::FULL)
-                    .bg(t.bg_layer_2)
+                    .fill(t.bg_layer_2)
                     .border(1.0, t.border_subtle)
-                    .child(text(format!("#{tag}"), text_xs(weight::MEDIUM), t.fg_secondary)),
+                    .child(text(format!("#{tag}")).font(text_xs(weight::MEDIUM)).color(t.fg_secondary)),
             );
         }
         details = details.child(tag_row);
@@ -542,7 +542,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock) -> El
     }
     if !meta_parts.is_empty() {
         details = details.child(
-            text(meta_parts.join(" · "), text_xs_mono(weight::NORMAL), t.fg_tertiary)
+            text(meta_parts.join(" · ")).font(text_xs_mono(weight::NORMAL)).color(t.fg_tertiary)
                 .w_full()
                 .wrap(),
         );
@@ -564,12 +564,12 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock) -> El
                     .items_center()
                     .gap(10.0)
                     .child(
-                        text(k, text_xs_mono(weight::MEDIUM), t.fg_tertiary)
+                        text(k).font(text_xs_mono(weight::MEDIUM)).color(t.fg_tertiary)
                             .w(110.0)
                             .truncate(),
                     )
                     .child(
-                        text(v, text_xs(weight::NORMAL), t.fg_primary)
+                        text(v).font(text_xs(weight::NORMAL)).color(t.fg_primary)
                             .truncate()
                             .grow(1.0)
                             .min_w(0.0),
@@ -583,11 +583,11 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock) -> El
         details = details.child(
             col()
                 .w_full()
-                .p(8.0)
+                .padding(8.0)
                 .radius(radius::MD)
-                .bg(t.bg_layer_2)
+                .fill(t.bg_layer_2)
                 .child(
-                    text(&block.text, text_xs_mono(weight::NORMAL), t.fg_secondary)
+                    text(&block.text).font(text_xs_mono(weight::NORMAL)).color(t.fg_secondary)
                         .w_full()
                         .wrap(),
                 ),
@@ -611,7 +611,7 @@ fn view_edit_form(
         .key(format!("editor-fm-form-{doc_id}-{}", block.id))
         .w_full()
         .min_w(0.0)
-        .p(12.0)
+        .padding(12.0)
         .gap(8.0);
 
     // Top bar: label + Raw/Fields toggle + Done button
@@ -663,7 +663,7 @@ fn view_edit_form(
             .w_full()
             .items_center()
             .justify_between()
-            .child(text("Properties", text_xs_mono(weight::SEMIBOLD), t.fg_secondary))
+            .child(text("Properties").font(text_xs_mono(weight::SEMIBOLD)).color(t.fg_secondary))
             .child(row().items_center().gap(6.0).child(raw_toggle).child(done_btn)),
     );
 
@@ -682,26 +682,22 @@ fn view_edit_form(
             .key(raw_field_key)
             .w_full()
             .min_h(96.0)
-            .p(8.0)
+            .padding(8.0)
             .radius(radius::MD)
-            .bg(t.bg_layer_2)
+            .fill(t.bg_layer_2)
             .border(1.0, if is_active { t.ring } else { t.border_default })
             .focusable(true)
             .cursor(Cursor::Text)
             .child(
-                text(
-                    if ui.draft_raw.is_empty() {
+                text(if ui.draft_raw.is_empty() {
                         "key: value"
                     } else {
                         ui.draft_raw.as_str()
-                    },
-                    text_xs_mono(weight::NORMAL),
-                    if ui.draft_raw.is_empty() {
+                    }).font(text_xs_mono(weight::NORMAL)).color(if ui.draft_raw.is_empty() {
                         t.fg_tertiary
                     } else {
                         t.fg_primary
-                    },
-                )
+                    })
                 .w_full()
                 .wrap(),
             )
@@ -762,7 +758,7 @@ fn view_edit_form(
             .w_full()
             .items_center()
             .gap(10.0)
-            .child(text("type", text_xs_mono(weight::MEDIUM), t.fg_tertiary).w(104.0))
+            .child(text("type").font(text_xs_mono(weight::MEDIUM)).color(t.fg_tertiary).w(104.0))
             .child(col().grow(1.0).min_w(0.0).child(type_sel)),
     );
 
@@ -814,9 +810,9 @@ fn view_edit_form(
                 .px(6.0)
                 .py(2.0)
                 .radius(radius::FULL)
-                .bg(t.bg_layer_2)
+                .fill(t.bg_layer_2)
                 .border(1.0, t.border_subtle)
-                .child(text(tag, text_xs(weight::MEDIUM), t.fg_primary))
+                .child(text(tag).font(text_xs(weight::MEDIUM)).color(t.fg_primary))
                 .child(
                     el()
                         .cursor(Cursor::Pointer)
@@ -848,23 +844,19 @@ fn view_edit_form(
         .px(6.0)
         .py(2.0)
         .radius(radius::SM)
-        .bg(t.bg_layer_2)
+        .fill(t.bg_layer_2)
         .border(1.0, if tag_active { t.ring } else { t.border_subtle })
         .focusable(true)
         .cursor(Cursor::Text)
-        .child(text(
-            if ui.tag_input.is_empty() {
+        .child(text(if ui.tag_input.is_empty() {
                 "add tag…"
             } else {
                 ui.tag_input.as_str()
-            },
-            text_xs(weight::NORMAL),
-            if ui.tag_input.is_empty() {
+            }).font(text_xs(weight::NORMAL)).color(if ui.tag_input.is_empty() {
                 t.fg_tertiary
             } else {
                 t.fg_primary
-            },
-        ))
+            }))
         .on_press(move |s2: &mut State, tx: &mut Tx| {
             update_ui(s2, &k_tf, &y_tf, |u| {
                 u.active_field = Some("tag_input".to_owned());
@@ -904,7 +896,7 @@ fn view_edit_form(
             .w_full()
             .items_start()
             .gap(10.0)
-            .child(text("tags", text_xs_mono(weight::MEDIUM), t.fg_tertiary).w(104.0).pt(2.0))
+            .child(text("tags").font(text_xs_mono(weight::MEDIUM)).color(t.fg_tertiary).w(104.0).pt(2.0))
             .child(col().grow(1.0).min_w(0.0).child(tags_wrap)),
     );
 
@@ -937,12 +929,12 @@ fn view_edit_form(
             .px(8.0)
             .py(4.0)
             .radius(radius::SM)
-            .bg(t.bg_layer_2)
+            .fill(t.bg_layer_2)
             .border(1.0, if is_act { t.ring } else { t.border_subtle })
             .focusable(true)
             .cursor(Cursor::Text)
             .child(
-                text(k_val, text_xs(weight::NORMAL), t.fg_primary)
+                text(k_val).font(text_xs(weight::NORMAL)).color(t.fg_primary)
                     .truncate()
                     .grow(1.0)
                     .min_w(0.0),
@@ -982,7 +974,7 @@ fn view_edit_form(
                 .items_center()
                 .gap(8.0)
                 .child(
-                    text(k_name, text_xs_mono(weight::MEDIUM), t.fg_tertiary)
+                    text(k_name).font(text_xs_mono(weight::MEDIUM)).color(t.fg_tertiary)
                         .w(104.0)
                         .truncate(),
                 )
@@ -1016,7 +1008,7 @@ fn view_edit_form(
             .items_center()
             .gap(4.0)
             .child(icons::plus(11.0, t.fg_secondary))
-            .child(text("add key", text_xs(weight::MEDIUM), t.fg_secondary)),
+            .child(text("add key").font(text_xs(weight::MEDIUM)).color(t.fg_secondary)),
         ButtonVariant::Ghost,
         ButtonSize::Xs,
     )
@@ -1074,20 +1066,16 @@ fn editable_scalar_row(
         .px(8.0)
         .py(4.0)
         .radius(radius::SM)
-        .bg(t.bg_layer_2)
+        .fill(t.bg_layer_2)
         .border(1.0, if active { t.ring } else { t.border_subtle })
         .focusable(true)
         .cursor(Cursor::Text)
         .child(
-            text(
-                if value.is_empty() { placeholder } else { value },
-                text_xs(weight::NORMAL),
-                if value.is_empty() {
+            text(if value.is_empty() { placeholder } else { value }).font(text_xs(weight::NORMAL)).color(if value.is_empty() {
                     t.fg_tertiary
                 } else {
                     t.fg_primary
-                },
-            )
+                })
             .truncate()
             .grow(1.0)
             .min_w(0.0),
@@ -1137,7 +1125,7 @@ fn editable_scalar_row(
         .w_full()
         .items_center()
         .gap(10.0)
-        .child(text(field, text_xs_mono(weight::MEDIUM), t.fg_tertiary).w(104.0))
+        .child(text(field).font(text_xs_mono(weight::MEDIUM)).color(t.fg_tertiary).w(104.0))
         .child(input_box)
 }
 
@@ -1156,9 +1144,9 @@ fn readonly_meta_row(cx: &Cx<State>, label: &str, val: &str) -> El {
         .w_full()
         .items_center()
         .gap(10.0)
-        .child(text(label, text_xs_mono(weight::MEDIUM), t.fg_tertiary).w(104.0))
+        .child(text(label).font(text_xs_mono(weight::MEDIUM)).color(t.fg_tertiary).w(104.0))
         .child(
-            text(val, text_xs_mono(weight::NORMAL), t.fg_secondary)
+            text(val).font(text_xs_mono(weight::NORMAL)).color(t.fg_secondary)
                 .truncate()
                 .grow(1.0)
                 .min_w(0.0),

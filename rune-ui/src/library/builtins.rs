@@ -533,7 +533,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, session: Option<&str>) -> El {
         .label("Search built-in tools")
         .on_edit(|s: &mut State| &mut s.library.tools.query_edit)
         .on_input_change(|s: &mut State, _tx: &mut Tx| {
-            s.library.tools.query = s.library.tools.query_edit.text().to_string();
+            s.library.tools.query = s.library.tools.query_edit.text.clone();
         })
         .on_input_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
             if ev.key == Key::Escape && !s.library.tools.query.is_empty() {

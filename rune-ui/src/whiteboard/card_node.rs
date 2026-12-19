@@ -247,7 +247,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodLe
                 kind_label(&card.kind)
             };
             surface = surface.center().padding(10.0).child(
-                text(label, t.text_px(13.0, 17.0, weight::SEMIBOLD))
+                text(label).font(crate::theme::text_px(13.0, 17.0, weight::SEMIBOLD))
                     .color(fg_color)
                     .max_lines(2)
                     .truncate(),
@@ -286,7 +286,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodLe
                     doc_id,
                     session,
                     "Write a note… (⌘↵ to save)",
-                    t.text_px(13.0, 19.0, weight::NORMAL),
+                    crate::theme::text_px(13.0, 19.0, weight::NORMAL),
                     fg_color,
                     fg_color.alpha(0.45),
                     t.fg_accent,
@@ -385,7 +385,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodLe
                 })
                 .child(icons::eye_off(11.0, t.fg_tertiary))
                 .child(
-                    text(label, t.text_px(10.5, 14.0, weight::MEDIUM))
+                    text(label).font(crate::theme::text_px(10.5, 14.0, weight::MEDIUM))
                         .color(t.fg_secondary)
                         .nowrap(),
                 ),
@@ -440,7 +440,7 @@ fn build_card_header(
             doc_id,
             session,
             "Title…",
-            t.text_px(12.0, 16.0, weight::SEMIBOLD),
+            crate::theme::text_px(12.0, 16.0, weight::SEMIBOLD),
             fg_color,
             fg_color.alpha(0.45),
             t.fg_accent,
@@ -471,7 +471,7 @@ fn build_card_header(
                 );
             })
             .child(
-                text(display, t.text_px(12.0, 16.0, weight::SEMIBOLD))
+                text(display).font(crate::theme::text_px(12.0, 16.0, weight::SEMIBOLD))
                     .color(if card.title.is_empty() {
                         fg_color.alpha(0.55)
                     } else {
@@ -501,7 +501,7 @@ fn build_card_header(
                         .looping(LoopSpec::opacity(1.2, 0.0, 0.25, 1.0)),
                 )
                 .child(
-                    text("Updating", t.text_px(10.0, 13.0, weight::MEDIUM))
+                    text("Updating").font(crate::theme::text_px(10.0, 13.0, weight::MEDIUM))
                         .color(t.fg_accent)
                         .nowrap(),
                 ),
@@ -514,14 +514,14 @@ fn build_card_header(
                 .radius(999.0)
                 .fill(t.destructive.alpha(0.14))
                 .child(
-                    text("Error", t.text_px(10.0, 13.0, weight::MEDIUM))
+                    text("Error").font(crate::theme::text_px(10.0, 13.0, weight::MEDIUM))
                         .color(t.destructive)
                         .nowrap(),
                 ),
         );
     } else if !is_sticky {
         header = header.child(
-            text(kind_label(&card.kind), t.text_px(10.0, 13.0, weight::MEDIUM))
+            text(kind_label(&card.kind)).font(crate::theme::text_px(10.0, 13.0, weight::MEDIUM))
                 .color(t.fg_tertiary)
                 .nowrap(),
         );
@@ -1045,7 +1045,7 @@ fn build_card_toolbar(
                     doc_id,
                     session,
                     "Dim reason (optional)…",
-                    t.text_px(11.5, 15.0, weight::NORMAL),
+                    crate::theme::text_px(11.5, 15.0, weight::NORMAL),
                     t.fg_primary,
                     t.fg_tertiary,
                     t.fg_accent,
@@ -1063,7 +1063,7 @@ fn build_card_toolbar(
                         super::input::commit_inline_edit(s, &doc_ok, tx);
                     })
                     .child(
-                        text("Dim", t.text_px(11.0, 14.0, weight::SEMIBOLD))
+                        text("Dim").font(crate::theme::text_px(11.0, 14.0, weight::SEMIBOLD))
                             .color(t.fg_inverse)
                             .nowrap(),
                     ),
@@ -1250,7 +1250,7 @@ fn toolbar_btn(key: String, icon: El, label: &str, t: &crate::theme::Tok) -> El 
         .cursor(Cursor::Pointer)
         .child(icon)
         .child(
-            text(label, t.text_px(11.0, 14.0, weight::MEDIUM))
+            text(label).font(crate::theme::text_px(11.0, 14.0, weight::MEDIUM))
                 .color(t.fg_primary)
                 .nowrap(),
         )

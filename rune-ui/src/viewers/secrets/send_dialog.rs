@@ -1547,7 +1547,7 @@ fn mode_pill(
     disabled: bool,
     on_press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let mut b = row()
+    let b = row()
         .key(key.to_owned())
         .items_center()
         .gap(5.0)
@@ -1591,7 +1591,7 @@ fn expiry_preset_chip(
     active: bool,
     disabled: bool,
 ) -> El {
-    let mut chip = row()
+    let chip = row()
         .key(format!("secrets/send-dialog/exp/{label}"))
         .items_center()
         .justify_center()
@@ -1643,7 +1643,7 @@ fn pw_chip(
     disabled: bool,
     target: PasswordMode,
 ) -> El {
-    let mut chip = row()
+    let chip = row()
         .key(format!("secrets/send-dialog/pw/{id}"))
         .items_center()
         .justify_center()

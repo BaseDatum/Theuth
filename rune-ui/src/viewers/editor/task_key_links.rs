@@ -195,12 +195,12 @@ pub fn view_task_key_pill(s: &State, cx: &Cx<State>, el_key: String, task_key: &
         .px(5.0)
         .py(1.0)
         .radius(radius::SM)
-        .bg(t.bg_layer_2)
+        .fill(t.bg_layer_2)
         .hover_fill(t.bg_layer_3)
         .border(1.0, t.border_subtle)
         .cursor(Cursor::Pointer)
         .press_on_return()
-        .child(text(task_key, text_xs_mono(weight::MEDIUM), t.fg_accent));
+        .child(text(task_key).font(text_xs_mono(weight::MEDIUM)).color(t.fg_accent));
 
     if let Some(ref res) = resolved {
         if !res.title.trim().is_empty() {
@@ -211,7 +211,7 @@ pub fn view_task_key_pill(s: &State, cx: &Cx<State>, el_key: String, task_key: &
             } else {
                 res.title.clone()
             };
-            pill = pill.child(text(short_title, text_xs(weight::NORMAL), t.fg_secondary));
+            pill = pill.child(text(short_title).font(text_xs(weight::NORMAL)).color(t.fg_secondary));
         }
     }
 

@@ -20,7 +20,7 @@ use crate::deck::{bind_badge, card_body, frontpage_ask, frontpage_rpc, interval_
 use crate::icons;
 use crate::library::origin::origin_back_band;
 use crate::library::router::{ViewHost, navigate_in_host};
-use crate::new_chat::pickers::project_style::{color_for, resolve_color_key};
+use crate::new_chat::pickers::project_style::resolve_color_key;
 use crate::panes::{PopoutTarget, TileKind, lib_popout};
 use crate::sidebar::pinned_decks::DEFAULT_DECK_PIN_ICON;
 use crate::status::{NoticeItem, NoticeKind};
@@ -436,6 +436,8 @@ fn section_kind_label(kind: SectionKind) -> &'static str {
         SectionKind::JsonRender => "Live Card (JSON)",
         SectionKind::Note => "Markdown Note",
         SectionKind::Html => "Sandboxed HTML",
+        SectionKind::Openui => "Interactive (OpenUI)",
+        SectionKind::Model3d => "3D Visualization",
     }
 }
 
@@ -463,7 +465,7 @@ fn view_mesh_bar(s: &State, cx: &mut Cx<State>, deck_id: &str, mesh: &DeckMeshSt
         .border(1.0, t.border_subtle)
         .hover_fill(t.bg_layer_3)
         .cursor(Cursor::Pointer)
-        .focusable()
+        .focusable(true)
         .press_on_return()
         .child(icons::server(11.0, t.fg_secondary))
         .child(
@@ -1849,7 +1851,7 @@ fn view_add_section_panel(
                     },
                 )
                 .cursor(Cursor::Pointer)
-                .focusable()
+                .focusable(true)
                 .press_on_return()
                 .child(
                     text(section_kind_label(kind))
@@ -1888,7 +1890,7 @@ fn view_add_section_panel(
                     },
                 )
                 .cursor(Cursor::Pointer)
-                .focusable()
+                .focusable(true)
                 .press_on_return()
                 .child(
                     text(format!("{sp}"))
@@ -1937,6 +1939,8 @@ fn view_add_section_panel(
                 SectionKind::Note => "Markdown content…",
                 SectionKind::JsonRender => "{ \"root\": \"card\", \"elements\": { ... } }",
                 SectionKind::Html => "<div>Sandboxed HTML…</div>",
+                SectionKind::Openui => "OpenUI Lang markup…",
+                SectionKind::Model3d => "{ \"layers\": [ ... ] }",
             })
             .min_height(96.0)
             .max_height(200.0),
@@ -2539,7 +2543,7 @@ fn view_section_card(
                         },
                     )
                     .cursor(Cursor::Pointer)
-                    .focusable()
+                    .focusable(true)
                     .press_on_return()
                     .child(
                         text(format!("{sp}"))
@@ -2785,7 +2789,8 @@ pub fn view(
     let pin_color = summary_row
         .and_then(|d| d.pin.as_ref())
         .and_then(|p| p.color.as_deref())
-        .map(|c| color_for(cx, resolve_color_key(c)));
+        .and_then(|c| resolve_color_key(Some(c)))
+        .map(|k| k.token_color(t));
 
     let header_icon = if let Some(pin) = summary_row.and_then(|d| d.pin.as_ref()) {
         let key = if pin.icon.is_empty() {
@@ -3243,7 +3248,7 @@ pub fn view(
             .border(1.0, t.border_subtle)
             .hover_fill(t.bg_layer_3)
             .cursor(Cursor::Pointer)
-            .focusable()
+            .focusable(true)
             .press_on_return()
             .child(icons::code_2(12.0, t.fg_secondary))
             .child(
@@ -4315,7 +4320,7 @@ fn frontpage_story_card(
         row()
             .w_full()
             .cursor(Cursor::Pointer)
-            .focusable()
+            .focusable(true)
             .press_on_return()
             .child(
                 text(story.headline.clone())
@@ -4370,7 +4375,7 @@ fn frontpage_story_card(
                             .border(1.0, t.border_subtle)
                             .hover_fill(t.bg_layer_3)
                             .cursor(Cursor::Pointer)
-                            .focusable()
+                            .focusable(true)
                             .press_on_return()
                             .child(
                                 text(format!("[{}]", ci + 1))
@@ -4594,7 +4599,7 @@ pub fn view_frontpage(
                     },
                 )
                 .cursor(Cursor::Pointer)
-                .focusable()
+                .focusable(true)
                 .press_on_return()
                 .child(
                     text(flabel)
@@ -4761,7 +4766,7 @@ pub fn view_frontpage(
                     .border(1.0, t.border_subtle)
                     .hover_border(t.border_strong)
                     .cursor(Cursor::Pointer)
-                    .focusable()
+                    .focusable(true)
                     .press_on_return()
                     .on_press(move |st: &mut State, _tx: &mut Tx| {
                         trigger_frontpage_get(st, r_ref.clone());
@@ -5255,8 +5260,20 @@ pub fn view_frontpage(
                             .color(t.fg_secondary),
                     );
                 for c in cited_in {
+                    let detail = if !c.sentence.trim().is_empty() {
+                        c.sentence.trim()
+                    } else if let Some(ref story) = c.story {
+                        story.as_str()
+                    } else {
+                        c.section.as_str()
+                    };
+                    let label = if !c.section.trim().is_empty() && detail != c.section.as_str() {
+                        format!("Edition #{} ({}) — {}", c.edition, c.section.trim(), detail)
+                    } else {
+                        format!("Edition #{} — {}", c.edition, detail)
+                    };
                     ccol = ccol.child(
-                        text(format!("Edition #{} — {}", c.edition, c.headline))
+                        text(label)
                             .font(text_xs(weight::NORMAL))
                             .color(t.fg_secondary)
                             .wrap(),

@@ -541,7 +541,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
     col()
         .key(format!("notes/{doc_id}/chat-panel"))
         .w(NOTE_CHAT_WIDTH)
-        .shrink(0.0)
+        .shrink_by(0.0)
         .h_full()
         .min_h(0.0)
         .fill(t.bg_layer_1.alpha(0.75))

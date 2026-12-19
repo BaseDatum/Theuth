@@ -100,8 +100,8 @@ pub fn view_with_host(
     let new_note_btn = button_with(
         cx,
         ButtonContent::Children(vec![
-            icons::plus(13.0).color(t.fg_secondary),
-            text("New note").font(text_xs()).color(t.fg_primary),
+            icons::plus(13.0, t.fg_secondary),
+            text("New note").font(text_xs(crate::theme::weight::NORMAL)).color(t.fg_primary),
         ]),
         ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Xs)
             .key(format!("notebooks/{notebook_id}/notes/new"))
@@ -123,7 +123,7 @@ pub fn view_with_host(
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
         .child(
             text(format!("Notes · {}", note_items.len()))
-                .font(text_xs().weight(weight::SEMIBOLD))
+                .font(text_xs(weight::SEMIBOLD))
                 .color(t.fg_secondary),
         )
         .child(new_note_btn);
@@ -161,7 +161,7 @@ pub fn view_with_host(
                     .hover_fill(if active { t.layer_3 } else { t.layer_2 })
                     .child(
                         text(store::context_level_label(level))
-                            .font(text_px(10.5).weight(if active {
+                            .font(text_px(10.5, 14.7, if active {
                                 weight::MEDIUM
                             } else {
                                 weight::NORMAL
@@ -200,7 +200,7 @@ pub fn view_with_host(
                     .gap(6.0)
                     .child(
                         text("all notes:")
-                            .font(text_px(11.0))
+                            .font(text_px(11.0, 15.4, crate::theme::weight::NORMAL))
                             .color(t.fg_tertiary)
                             .shrink_by(0.0),
                     )
@@ -209,7 +209,7 @@ pub fn view_with_host(
         if total_note_tokens > 0 {
             bulk_row = bulk_row.child(
                 text(format!("~{}", store::fmt_tokens(total_note_tokens)))
-                    .font(text_xs_mono())
+                    .font(text_xs_mono(crate::theme::weight::NORMAL))
                     .color(t.fg_tertiary)
                     .shrink_by(0.0),
             );
@@ -225,7 +225,7 @@ pub fn view_with_host(
         scroll_inner = scroll_inner.child(
             col().w_full().padding(12.0).child(
                 text(err_msg.clone())
-                    .font(text_xs())
+                    .font(text_xs(crate::theme::weight::NORMAL))
                     .color(t.danger)
                     .wrap(),
             ),
@@ -234,7 +234,7 @@ pub fn view_with_host(
         scroll_inner = scroll_inner.child(
             col().w_full().px(12.0).py(16.0).child(
                 text("No notes yet. Create one or save an answer from chat.")
-                    .font(text_xs())
+                    .font(text_xs(crate::theme::weight::NORMAL))
                     .color(t.fg_tertiary)
                     .wrap(),
             ),
@@ -303,20 +303,20 @@ pub fn view_with_host(
                             .fill(t.project_malachite.alpha(0.14))
                             .child(
                                 text("AI")
-                                    .font(text_px(10.0).weight(weight::SEMIBOLD))
+                                    .font(text_px(10.0, 14.0, weight::SEMIBOLD))
                                     .color(t.project_malachite),
                             ),
                     )
                     .child(
                         text(prov_text)
-                            .font(text_px(11.0))
+                            .font(text_px(11.0, 15.4, crate::theme::weight::NORMAL))
                             .color(t.fg_tertiary)
                             .truncate(),
                     );
             } else if let Some(d) = summary {
                 meta_row = meta_row.child(
                     text(format!("edited {}", store::format_ago_ms(d.updated_ms)))
-                        .font(text_px(11.0))
+                        .font(text_px(11.0, 15.4, crate::theme::weight::NORMAL))
                         .color(t.fg_tertiary),
                 );
             }
@@ -357,7 +357,7 @@ pub fn view_with_host(
             let menu_open = s.ui.is_open(&menu_key);
             let menu_trigger = button_with(
                 cx,
-                icons::more_horizontal(14.0).color(t.fg_secondary),
+                icons::more_horizontal(14.0, t.fg_secondary),
                 ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
                     .key(format!("notebooks/{notebook_id}/notes/menu-btn/{doc_id}"))
                     .a11y_label("Note actions"),
@@ -372,7 +372,7 @@ pub fn view_with_host(
                     format!("{menu_key}/popout"),
                     "Open in new window",
                     DropdownMenuItemProps::default()
-                        .icon(icons::app_window(14.0).color(t.fg_secondary)),
+                        .icon(icons::app_window(14.0, t.fg_secondary)),
                     move |st: &mut State, tx: &mut Tx| {
                         store::popout_note(st, &doc_pop, tx);
                     },
@@ -387,7 +387,7 @@ pub fn view_with_host(
                 "Remove from notebook",
                 DropdownMenuItemProps::default()
                     .variant(DropdownItemVariant::Destructive)
-                    .icon(icons::trash_2(14.0).color(t.danger)),
+                    .icon(icons::trash_2(14.0, t.danger)),
                 move |st: &mut State, _tx: &mut Tx| {
                     store::remove_item_from_notebook(
                         st,
@@ -431,7 +431,7 @@ pub fn view_with_host(
                         .gap(3.0)
                         .child(
                             text(title)
-                                .font(text_sm().weight(weight::MEDIUM))
+                                .font(text_sm(weight::MEDIUM))
                                 .color(t.fg_primary)
                                 .truncate(),
                         )
@@ -508,7 +508,7 @@ fn pill(label: &str, bg: Color, fg: Color, border: Color) -> El {
         .radius(radius::FULL)
         .fill(bg)
         .border(1.0, border)
-        .child(text(label.to_owned()).font(text_px(10.0)).color(fg))
+        .child(text(label.to_owned()).font(text_px(10.0, 14.0, crate::theme::weight::NORMAL)).color(fg))
 }
 
 /// 4-segment context dial (`off | mention | summary | full`) with pinned dot, reset button,
@@ -548,7 +548,7 @@ fn note_dial(
                 .hover_fill(if active { t.layer_3 } else { t.layer_2 })
                 .child(
                     text(store::context_level_label(level))
-                        .font(text_px(10.5).weight(if active {
+                        .font(text_px(10.5, 14.7, if active {
                             weight::MEDIUM
                         } else {
                             weight::NORMAL
@@ -589,7 +589,7 @@ fn note_dial(
                 .cursor(Cursor::Pointer)
                 .hover_fill(t.layer_3)
                 .child(el().w(5.0).h(5.0).radius(radius::FULL).fill(t.fg_accent))
-                .child(icons::x(10.0).color(t.fg_tertiary))
+                .child(icons::x(10.0, t.fg_tertiary))
                 .on_press(move |st: &mut State, _tx: &mut Tx| {
                     store::clear_context_level(st, nb_rst.clone(), doc_rst.clone());
                 }),
@@ -608,7 +608,7 @@ fn note_dial(
     if tokens > 0 {
         dial_row = dial_row.child(
             text(format!("~{}", store::fmt_tokens(tokens)))
-                .font(text_xs_mono())
+                .font(text_xs_mono(crate::theme::weight::NORMAL))
                 .color(t.fg_tertiary)
                 .shrink_by(0.0),
         );

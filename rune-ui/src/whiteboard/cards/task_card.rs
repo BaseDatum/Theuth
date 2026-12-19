@@ -439,7 +439,7 @@ fn status_pill(state: TaskState, t: &Tok) -> El {
         .fill(bg)
         .border(1.0, border)
         .child(el().w(6.0).h(6.0).radius(999.0).fill(fg))
-        .child(text(state_label(state), text_px(10.5, 14.0, weight::MEDIUM)).color(fg))
+        .child(text(state_label(state)).font(text_px(10.5, 14.0, weight::MEDIUM)).color(fg))
 }
 
 // ---------------------------------------------------------------------------
@@ -485,7 +485,7 @@ pub fn task_tools(s: &State, cx: &mut Cx<State>, card: &Card) -> Option<El> {
                 open_task_in_pane(st, &open_id, &open_title, tx);
             })
             .child(icons::external_link(11.0, t.fg_secondary))
-            .child(text("Open", text_px(11.0, 14.0, weight::MEDIUM)).color(t.fg_secondary)),
+            .child(text("Open").font(text_px(11.0, 14.0, weight::MEDIUM)).color(t.fg_secondary)),
     );
 
     for mv in moves {
@@ -516,7 +516,7 @@ pub fn task_tools(s: &State, cx: &mut Cx<State>, card: &Card) -> Option<El> {
                 })
                 .child(icon)
                 .child(
-                    text(mv.label, text_px(11.0, 14.0, weight::MEDIUM)).color(t.fg_primary),
+                    text(mv.label).font(text_px(11.0, 14.0, weight::MEDIUM)).color(t.fg_primary),
                 ),
         );
     }
@@ -574,7 +574,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                     .gap(6.0)
                     .child(icons::list_todo(15.0, accent))
                     .child(
-                        text(&title, text_xs(weight::SEMIBOLD))
+                        text(&title).font(text_xs(weight::SEMIBOLD))
                             .color(t.fg_primary)
                             .truncate()
                             .grow(1.0)
@@ -606,14 +606,11 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                         .gap(6.0)
                         .child(icons::alert_circle(13.0, t.fg_tertiary))
                         .child(
-                            text("task deleted", text_xs(weight::MEDIUM)).color(t.fg_secondary),
+                            text("task deleted").font(text_xs(weight::MEDIUM)).color(t.fg_secondary),
                         ),
                 )
                 .child(
-                    text(
-                        &format!("#{}", short_id(task_id)),
-                        text_xs_mono(weight::NORMAL),
-                    )
+                    text(&format!("#{}", short_id(task_id))).font(text_xs_mono(weight::NORMAL))
                     .color(t.fg_tertiary),
                 );
         }
@@ -632,12 +629,12 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                         .gap(6.0)
                         .child(icons::alert_circle(13.0, t.status_warning_fg))
                         .child(
-                            text("Task unavailable", text_xs(weight::MEDIUM))
+                            text("Task unavailable").font(text_xs(weight::MEDIUM))
                                 .color(t.status_warning_fg),
                         ),
                 )
                 .child(
-                    text(msg, text_px(11.0, 15.0, weight::NORMAL))
+                    text(msg).font(text_px(11.0, 15.0, weight::NORMAL))
                         .color(t.fg_tertiary)
                         .max_lines(2)
                         .wrap(),
@@ -665,7 +662,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
 
     // 2. Compact LOD: status pill + 2-line title + owner/priority footer.
     if lod == LodLevel::Compact {
-        let mut title_el = text(&disp.title, text_px(12.0, 16.5, weight::SEMIBOLD))
+        let mut title_el = text(&disp.title).font(text_px(12.0, 16.5, weight::SEMIBOLD))
             .color(t.fg_primary)
             .wrap()
             .max_lines(2);
@@ -688,7 +685,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                     .child(status_pill(disp.state, t))
                     .child(el().grow(1.0))
                     .child(
-                        text(&disp.key_label, text_xs_mono(weight::NORMAL)).color(t.fg_tertiary),
+                        text(&disp.key_label).font(text_xs_mono(weight::NORMAL)).color(t.fg_tertiary),
                     ),
             )
             .child(title_el)
@@ -698,16 +695,13 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                     .items_center()
                     .gap(6.0)
                     .child(
-                        text(&disp.owner, text_px(11.0, 14.0, weight::NORMAL))
+                        text(&disp.owner).font(text_px(11.0, 14.0, weight::NORMAL))
                             .color(t.fg_secondary)
                             .truncate(),
                     )
-                    .child(text("·", text_px(11.0, 14.0, weight::NORMAL)).color(t.fg_tertiary))
+                    .child(text("·").font(text_px(11.0, 14.0, weight::NORMAL)).color(t.fg_tertiary))
                     .child(
-                        text(
-                            priority_label(disp.priority),
-                            text_px(11.0, 14.0, weight::MEDIUM),
-                        )
+                        text(priority_label(disp.priority)).font(text_px(11.0, 14.0, weight::MEDIUM))
                         .color(priority_color(disp.priority, t)),
                     ),
             );
@@ -741,7 +735,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                 .border(1.0, t.status_warning_border)
                 .child(icons::hourglass(10.5, t.status_warning_fg))
                 .child(
-                    text(&blockers_text, text_px(10.5, 14.0, weight::MEDIUM))
+                    text(&blockers_text).font(text_px(10.5, 14.0, weight::MEDIUM))
                         .color(t.status_warning_fg),
                 ),
         );
@@ -771,7 +765,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
         );
     }
 
-    let mut title_el = text(&disp.title, text_px(13.0, 18.0, weight::SEMIBOLD))
+    let mut title_el = text(&disp.title).font(text_px(13.0, 18.0, weight::SEMIBOLD))
         .color(t.fg_primary)
         .wrap()
         .max_lines(3);
@@ -784,20 +778,17 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
         .items_center()
         .gap(6.0)
         .child(
-            text(&disp.owner, text_px(11.0, 15.0, weight::MEDIUM))
+            text(&disp.owner).font(text_px(11.0, 15.0, weight::MEDIUM))
                 .color(t.fg_secondary)
                 .truncate(),
         )
-        .child(text("·", text_px(11.0, 15.0, weight::NORMAL)).color(t.fg_tertiary))
+        .child(text("·").font(text_px(11.0, 15.0, weight::NORMAL)).color(t.fg_tertiary))
         .child(
-            text(
-                priority_label(disp.priority),
-                text_px(11.0, 15.0, weight::MEDIUM),
-            )
+            text(priority_label(disp.priority)).font(text_px(11.0, 15.0, weight::MEDIUM))
             .color(priority_color(disp.priority, t)),
         )
         .child(el().grow(1.0))
-        .child(text(&disp.key_label, text_xs_mono(weight::NORMAL)).color(t.fg_tertiary));
+        .child(text(&disp.key_label).font(text_xs_mono(weight::NORMAL)).color(t.fg_tertiary));
 
     if let Some(sid) = disp.session_id.clone() {
         row3 = row3.child(
@@ -819,7 +810,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                 })
                 .child(icons::play(9.5, t.status_info_fg))
                 .child(
-                    text("Session", text_px(10.0, 13.0, weight::MEDIUM)).color(t.status_info_fg),
+                    text("Session").font(text_px(10.0, 13.0, weight::MEDIUM)).color(t.status_info_fg),
                 ),
         );
     }
@@ -846,7 +837,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                 .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
                 .child(icons::circle_check(11.5, t.fg_tertiary))
                 .child(
-                    text(done_when, text_px(11.0, 15.0, weight::NORMAL))
+                    text(done_when).font(text_px(11.0, 15.0, weight::NORMAL))
                         .color(t.fg_tertiary)
                         .truncate()
                         .grow(1.0)

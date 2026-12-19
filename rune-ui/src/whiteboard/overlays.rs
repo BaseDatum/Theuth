@@ -129,7 +129,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
             let color = peer
                 .color
                 .as_deref()
-                .and_then(Color::hex)
+                .and_then(rune::hex)
                 .unwrap_or_else(|| {
                     let hash = peer
                         .client_id
@@ -162,7 +162,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
                             .fill(color)
                             .shadow(2.0, 6.0, t.fg_primary.alpha(0.18))
                             .child(
-                                text(label, t.text_px(10.5, 13.0, weight::SEMIBOLD))
+                                text(label).font(crate::theme::text_px(10.5, 13.0, weight::SEMIBOLD))
                                     .color(t.fg_inverse)
                                     .nowrap(),
                             ),
@@ -190,10 +190,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
                         .border(1.0, t.fg_accent.alpha(0.6))
                         .shadow(4.0, 14.0, t.fg_primary.alpha(0.14))
                         .child(
-                            text(
-                                "Click another card's port to connect",
-                                t.text_px(11.5, 15.0, weight::MEDIUM),
-                            )
+                            text("Click another card's port to connect").font(crate::theme::text_px(11.5, 15.0, weight::MEDIUM))
                             .color(t.fg_primary)
                             .nowrap(),
                         )
@@ -328,7 +325,7 @@ fn build_offscreen_agent_pill(
         )
         .child(chevron)
         .child(
-            text(title, t.text_px(11.0, 14.0, weight::MEDIUM))
+            text(title).font(crate::theme::text_px(11.0, 14.0, weight::MEDIUM))
                 .color(t.fg_primary)
                 .max_w(120.0)
                 .nowrap()
@@ -386,7 +383,7 @@ fn build_selection_bar(
         .border(1.0, t.border_default)
         .shadow(6.0, 20.0, t.fg_primary.alpha(0.18))
         .child(
-            text(summary, t.text_px(11.5, 15.0, weight::SEMIBOLD))
+            text(summary).font(crate::theme::text_px(11.5, 15.0, weight::SEMIBOLD))
                 .color(t.fg_primary)
                 .px(4.0)
                 .nowrap(),
@@ -401,7 +398,7 @@ fn build_selection_bar(
                     doc_id,
                     session,
                     "Dim reason (optional)…",
-                    t.text_px(11.5, 15.0, weight::NORMAL),
+                    crate::theme::text_px(11.5, 15.0, weight::NORMAL),
                     t.fg_primary,
                     t.fg_tertiary,
                     t.fg_accent,
@@ -419,7 +416,7 @@ fn build_selection_bar(
                         commit_inline_edit(s, &doc_ok, tx);
                     })
                     .child(
-                        text("Dim", t.text_px(11.0, 14.0, weight::SEMIBOLD))
+                        text("Dim").font(crate::theme::text_px(11.0, 14.0, weight::SEMIBOLD))
                             .color(t.fg_inverse)
                             .nowrap(),
                     ),
@@ -452,7 +449,7 @@ fn build_selection_bar(
                         })
                         .child(icons::eye_off(12.0, t.fg_secondary))
                         .child(
-                            text("Dim", t.text_px(11.0, 14.0, weight::MEDIUM))
+                            text("Dim").font(crate::theme::text_px(11.0, 14.0, weight::MEDIUM))
                                 .color(t.fg_primary)
                                 .nowrap(),
                         ),
@@ -472,7 +469,7 @@ fn build_selection_bar(
                         })
                         .child(icons::plus(12.0, t.fg_secondary))
                         .child(
-                            text("Duplicate", t.text_px(11.0, 14.0, weight::MEDIUM))
+                            text("Duplicate").font(crate::theme::text_px(11.0, 14.0, weight::MEDIUM))
                                 .color(t.fg_primary)
                                 .nowrap(),
                         ),
@@ -498,7 +495,7 @@ fn build_selection_bar(
                     })
                     .child(icons::trash_2(12.0, t.destructive))
                     .child(
-                        text("Delete", t.text_px(11.0, 14.0, weight::MEDIUM))
+                        text("Delete").font(crate::theme::text_px(11.0, 14.0, weight::MEDIUM))
                             .color(t.destructive)
                             .nowrap(),
                     ),
@@ -569,10 +566,7 @@ fn build_quick_connect_menu(
                 })
                 .child(icons::plus(13.0, t.fg_accent))
                 .child(
-                    text(
-                        "New sticky linked here",
-                        t.text_px(12.0, 16.0, weight::MEDIUM),
-                    )
+                    text("New sticky linked here").font(crate::theme::text_px(12.0, 16.0, weight::MEDIUM))
                     .color(t.fg_primary)
                     .nowrap(),
                 ),
@@ -600,7 +594,7 @@ fn build_quick_connect_menu(
                 })
                 .child(icons::x(13.0, t.fg_secondary))
                 .child(
-                    text("Cancel", t.text_px(12.0, 16.0, weight::NORMAL))
+                    text("Cancel").font(crate::theme::text_px(12.0, 16.0, weight::NORMAL))
                         .color(t.fg_secondary)
                         .nowrap(),
                 ),

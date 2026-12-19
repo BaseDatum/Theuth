@@ -110,20 +110,25 @@ pub fn collect_requests(blocks: &[DocBlock]) -> Vec<LiveRequest> {
         .collect()
 }
 
+fn insert_req(
+    map: &mut BTreeMap<String, LocateAnchor>,
+    order: &mut Vec<String>,
+    key: String,
+    req: LocateAnchor,
+) {
+    if !map.contains_key(&key) {
+        order.push(key.clone());
+        map.insert(key, req);
+    } else if req.text_sha.is_some() {
+        map.insert(key, req);
+    }
+}
+
 fn collect_requests_inner(
     blocks: &[DocBlock],
     map: &mut BTreeMap<String, LocateAnchor>,
     order: &mut Vec<String>,
 ) {
-    let mut insert_req = |key: String, req: LocateAnchor| {
-        if !map.contains_key(&key) {
-            order.push(key.clone());
-            map.insert(key, req);
-        } else if req.text_sha.is_some() {
-            map.insert(key, req);
-        }
-    };
-
     for b in blocks {
         if let BlockKind::CodeBlock { language, content } = &b.kind {
             let code = plain_text(content);
@@ -141,6 +146,8 @@ fn collect_requests_inner(
                     let sha = sha256_hex(&joined);
                     let key = excerpt_key(&ex);
                     insert_req(
+                        map,
+                        order,
                         key,
                         LocateAnchor {
                             path: ex.path,
@@ -155,7 +162,7 @@ fn collect_requests_inner(
                     for u in units_of(&d) {
                         if let Some(a) = u.anchor {
                             if let Some(req) = to_locate(&a) {
-                                insert_req(format_anchor(&a), req);
+                                insert_req(map, order, format_anchor(&a), req);
                             }
                         }
                     }
@@ -168,7 +175,7 @@ fn collect_requests_inner(
             if let Inline::Link { href, .. } = item {
                 if let Some(a) = code_anchor(href) {
                     if let Some(req) = to_locate(&a) {
-                        insert_req(format_anchor(&a), req);
+                        insert_req(map, order, format_anchor(&a), req);
                     }
                 }
             }
@@ -224,7 +231,7 @@ pub fn verify_all(s: &mut State, doc_id: &str, blocks: &[DocBlock]) {
     let keys: Vec<String> = reqs.iter().map(|r| r.key.clone()).collect();
     let anchors: Vec<LocateAnchor> = reqs.into_iter().map(|r| r.anchor).collect();
 
-    let gen = {
+    let generation = {
         let ui = s.viewers.board.ui_mut(doc_id);
         ui.live.generation = ui.live.generation.wrapping_add(1);
         ui.live.verifying = true;
@@ -240,7 +247,7 @@ pub fn verify_all(s: &mut State, doc_id: &str, blocks: &[DocBlock]) {
     s.rpc
         .call::<methods::CodeLocate>((root, anchors), move |s, res, _tx| {
             let ui = s.viewers.board.ui_mut(&doc_id_owned);
-            if ui.live.generation != gen {
+            if ui.live.generation != generation {
                 return;
             }
             ui.live.verifying = false;
@@ -414,7 +421,7 @@ pub fn view_live_pill(s: &State, cx: &mut Cx<State>, doc_id: &str) -> Option<El>
                     .color(fg),
             )
             .child(icons::refresh_cw(11.0, fg))
-            .on_press(move |s: &mut State, _tx| {
+            .on_press(move |s: &mut State| {
                 if let Some(ch) = s.doc_sync.channels.get(&doc_id_owned) {
                     let blocks = memoized_blocks(&doc_id_owned, &ch.doc, ch.revision);
                     verify_all(s, &doc_id_owned, &blocks);

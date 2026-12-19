@@ -72,7 +72,7 @@ fn collect_xml_headings<T: ReadTxn>(
         return;
     };
     let tag = el.try_tag();
-    match tag.as_deref() {
+    match tag.map(|t| &**t) {
         Some("blockGroup") => {
             for child in el.children(txn) {
                 collect_xml_headings(txn, child, None, out, fallback_idx);
@@ -367,7 +367,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
     col()
         .key(format!("notes/{doc_id}/outline-rail"))
         .w(OUTLINE_RAIL_WIDTH)
-        .shrink(0.0)
+        .shrink_by(0.0)
         .h_full()
         .min_h(0.0)
         .fill(t.bg_layer_1.alpha(0.65))

@@ -310,42 +310,42 @@ pub fn view_list(s: &State, cx: &mut Cx<State>, host: &ViewHost) -> El {
     } else {
         let selected_idx = st.list_selected_idx;
         let host_row = host.clone();
+        let in_popout = is_popout_window(cx);
         let list_ver = st.list_version
             ^ ((filtered_count as u64) << 16)
             ^ (selected_idx.unwrap_or(usize::MAX) as u64);
 
-        el().key("artifacts:list:vrows")
+        col()
+            .key("artifacts:list:vrows")
             .w_full()
+            .min_w(0.0)
             .grow(1.0)
             .min_h(0.0)
-            .child(
-                El::virtual_rows::<State>(
-                    filtered_count,
-                    56.0,
-                    {
-                        let rows = items.clone();
-                        move |_s: &State, i: usize| format!("art-row:{}", rows[i].call_id)
-                    },
-                    {
-                        let rows = items;
-                        move |s: &State, i: usize, cx: &mut Cx<State>| {
-                            render_list_row(
-                                s,
-                                cx,
-                                &rows[i],
-                                selected_idx == Some(i),
-                                now,
-                                &host_row,
-                            )
-                        }
-                    },
-                )
-                .virtual_rows_version(list_ver)
-                .virtual_overscan(0.15, 0.15)
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0),
+            .scroll(ScrollSpec::default())
+            .virtual_rows::<State>(
+                filtered_count,
+                56.0,
+                {
+                    let rows = items.clone();
+                    move |_s: &State, i: usize| Cow::Owned(format!("art-row:{}", rows[i].call_id))
+                },
+                {
+                    let rows = items;
+                    move |s: &State, i: usize| {
+                        render_list_row(
+                            s,
+                            t,
+                            in_popout,
+                            &rows[i],
+                            selected_idx == Some(i),
+                            now,
+                            &host_row,
+                        )
+                    }
+                },
             )
+            .virtual_rows_version(list_ver)
+            .virtual_overscan(0.15, 0.15)
     };
 
     col()
@@ -434,7 +434,7 @@ fn kind_chip(
         })
         .hover_fill(t.bg_layer_2)
         .cursor(Cursor::Pointer)
-        .focusable()
+        .focusable(true)
         .press_on_return()
         .child(
             text(label)
@@ -463,13 +463,13 @@ fn kind_chip(
 
 fn render_list_row(
     s: &State,
-    cx: &mut Cx<State>,
+    t: &'static crate::theme::Tok,
+    in_popout: bool,
     art: &Artifact,
     selected: bool,
     now: u64,
     host: &ViewHost,
 ) -> El {
-    let t = tok(cx);
     let kind_str = kind_to_str(art.kind);
     let title = if art.title.trim().is_empty() {
         art.name.clone()
@@ -500,17 +500,28 @@ fn render_list_row(
     let art_split = art.clone();
     let art_popout = art.clone();
     let art_export = art.clone();
-    let in_popout = is_popout_window(cx);
+
+    let icon_btn = |key: String, a11y: &'static str, icon_el: El| {
+        el().key(key)
+            .size(24.0, 24.0)
+            .center()
+            .shrink_by(0.0)
+            .radius(radius::MD)
+            .fill(Color::TRANSPARENT)
+            .hover_fill(t.accent)
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .press_on_return()
+            .label(a11y)
+            .child(icon_el)
+    };
 
     let split_btn = tooltip(
-        button_with(
-            cx,
-            ButtonContent::El(icons::columns_2(13.0, t.fg_secondary)),
-            ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
-                .key(format!("art-row:split:{}", art.call_id))
-                .a11y_label("Open in split"),
+        icon_btn(
+            format!("art-row:split:{}", art.call_id),
+            "Open in split",
+            icons::columns_2(13.0, t.fg_secondary),
         )
-        .press_on_return()
         .on_press(move |s: &mut State, tx: &mut Tx| {
             artifacts::open_artifact_in_split(s, &art_split, tx);
         }),
@@ -519,14 +530,11 @@ fn render_list_row(
 
     let pop_btn = if !in_popout {
         tooltip(
-            button_with(
-                cx,
-                ButtonContent::El(icons::app_window(13.0, t.fg_secondary)),
-                ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
-                    .key(format!("art-row:pop:{}", art.call_id))
-                    .a11y_label("Open in new window"),
+            icon_btn(
+                format!("art-row:pop:{}", art.call_id),
+                "Open in new window",
+                icons::app_window(13.0, t.fg_secondary),
             )
-            .press_on_return()
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 artifacts::popout_artifact(s, &art_popout, tx);
             }),
@@ -537,14 +545,11 @@ fn render_list_row(
     };
 
     let dl_btn = tooltip(
-        button_with(
-            cx,
-            ButtonContent::El(icons::download(13.0, t.fg_secondary)),
-            ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
-                .key(format!("art-row:dl:{}", art.call_id))
-                .a11y_label("Save as…"),
+        icon_btn(
+            format!("art-row:dl:{}", art.call_id),
+            "Save as…",
+            icons::download(13.0, t.fg_secondary),
         )
-        .press_on_return()
         .on_press(move |s: &mut State, tx: &mut Tx| {
             artifacts::export_artifact(s, &art_export, tx);
         }),
@@ -576,7 +581,7 @@ fn render_list_row(
         .hover_fill(t.bg_layer_1)
         .hover_group()
         .cursor(Cursor::Pointer)
-        .focusable()
+        .focusable(true)
         .press_on_return()
         .child(
             el().w(30.0)
@@ -608,7 +613,7 @@ fn render_list_row(
                         .min_w(0.0),
                 ),
         )
-        .child(session_label::view(s, cx, &art.session))
+        .child(session_label::view_with_tok(s, t, in_popout, &art.session))
         .child(actions)
         .child(
             text(age_text)

@@ -40,11 +40,11 @@ pub fn effective_category_hidden(
 }
 
 fn submit_create_category(s: &mut State, session: Option<String>) {
-    let label = s.library.tools.cat_create_label.text().trim().to_string();
+    let label = s.library.tools.cat_create_label.text.trim().to_string();
     if label.is_empty() || s.library.tools.categories_busy {
         return;
     }
-    let desc_raw = s.library.tools.cat_create_desc.text().trim().to_string();
+    let desc_raw = s.library.tools.cat_create_desc.text.trim().to_string();
     let desc = if desc_raw.is_empty() {
         None
     } else {
@@ -70,11 +70,11 @@ fn submit_create_category(s: &mut State, session: Option<String>) {
 }
 
 fn submit_edit_category(s: &mut State, id: String, session: Option<String>) {
-    let label = s.library.tools.cat_edit_label.text().trim().to_string();
+    let label = s.library.tools.cat_edit_label.text.trim().to_string();
     if label.is_empty() || s.library.tools.categories_busy {
         return;
     }
-    let desc_raw = s.library.tools.cat_edit_desc.text().trim().to_string();
+    let desc_raw = s.library.tools.cat_edit_desc.text.trim().to_string();
     let desc = if desc_raw.is_empty() {
         None
     } else {
@@ -180,7 +180,7 @@ pub fn view_for_session(s: &State, cx: &mut Cx<State>, session: Option<&str>) ->
     let sess_submit_1 = session.map(str::to_string);
     let sess_submit_2 = session.map(str::to_string);
     let sess_submit_btn = session.map(str::to_string);
-    let create_label_nonempty = !ts.cat_create_label.text().trim().is_empty();
+    let create_label_nonempty = !ts.cat_create_label.text.trim().is_empty();
 
     let label_input = input_with(
         cx,
@@ -632,7 +632,7 @@ fn render_category_row(
 
     // Inline custom category edit form.
     if is_editing {
-        let can_save = !ts.cat_edit_label.text().trim().is_empty() && !ts.categories_busy;
+        let can_save = !ts.cat_edit_label.text.trim().is_empty() && !ts.categories_busy;
         let id_1 = c.id.clone();
         let id_2 = c.id.clone();
         let id_btn = c.id.clone();

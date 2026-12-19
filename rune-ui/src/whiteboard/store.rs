@@ -347,6 +347,9 @@ pub fn on_event(s: &mut State, ev: &wire::Event, tx: &mut Tx) {
                 wb_wire::fetch_sessions(s, &opened.doc);
             }
         }
+        wire::Event::TasksChanged(tc) => {
+            super::cards::task_card::invalidate_task(&tc.id);
+        }
         wire::Event::RpcStream(StreamControl::Lagged(_)) => {
             if s.whiteboard.list_loaded {
                 refresh_list(s);
@@ -417,7 +420,9 @@ pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
         tx.cancel_wake(wake_keys::WHITEBOARD_SHIMMER);
     }
 
-    dirty
+    let ink_dirty = super::ink::poll_ink_idle(s, _now, tx);
+
+    dirty || ink_dirty
 }
 
 // ============================================================================

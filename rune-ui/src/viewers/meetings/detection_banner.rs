@@ -62,10 +62,11 @@ pub fn view_with_host(s: &State, cx: &mut Cx<State>, host: &ViewHost) -> Option<
         );
     }
     if let Some(proj) = &det.project {
+        let icon_el = project_icon(s, cx, Some(proj), 11.0);
         subtitle_row = subtitle_row.child(badge(
             cx,
             vec![
-                project_icon(s, cx, Some(proj), 11.0),
+                icon_el,
                 text(proj.clone())
                     .font(text_xs(weight::MEDIUM))
                     .color(t.secondary_foreground),

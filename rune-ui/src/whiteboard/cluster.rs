@@ -556,7 +556,7 @@ fn more_menu_content(s: &State, cx: &Cx<State>, doc_id: &str, host: &ViewHost, p
             .child(
                 el()
                     .size(16.0, 16.0)
-                    .radius(radius::XS)
+                    .radius(4.0)
                     .center()
                     .fill(if on { t.primary } else { t.bg_layer_2 })
                     .border(1.0, if on { t.primary } else { t.border_default })

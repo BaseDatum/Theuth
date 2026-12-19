@@ -26,9 +26,10 @@ use crate::theme::{
     Tok, radius, text_2xl, text_base, text_lg, text_sm, text_xl, text_xs, text_xs_mono, tok,
     weight,
 };
+use crate::ui::popover::popover_portal;
 use crate::ui::{
     ButtonSize, ButtonVariant, DropdownEntry, DropdownMenuItemProps, DropdownMenuProps,
-    PopoverProps, button, dropdown_menu_item, dropdown_menu_with, popover_portal,
+    PopoverProps, button, dropdown_menu_item, dropdown_menu_with,
 };
 use crate::viewers::editor::{
     blocks::{self, DocBlock, DocBlockKind},
@@ -151,11 +152,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, editable: bool) -> El {
                 .w_full()
                 .py(28.0)
                 .items_center()
-                .child(text(
-                    "Empty document",
-                    text_sm(weight::NORMAL),
-                    t.fg_tertiary,
-                )),
+                .child(text("Empty document").font(text_sm(weight::NORMAL)).color(t.fg_tertiary)),
         );
     } else {
         for (idx, block) in flat.iter().enumerate() {
@@ -176,7 +173,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, editable: bool) -> El {
                         .w_full()
                         .h(2.0)
                         .radius(radius::FULL)
-                        .bg(t.fg_accent),
+                        .fill(t.fg_accent),
                 );
             }
 
@@ -323,7 +320,7 @@ fn view_block_row(
     // Reveal highlight pulse background / ring
     if pulse > 0.01 {
         outer = outer
-            .bg(t.bg_layer_2)
+            .fill(t.bg_layer_2)
             .border(1.0, t.fg_accent);
     }
 
@@ -346,11 +343,7 @@ fn view_block_row(
                 .items_center()
                 .gap(4.0)
                 .child(icons::sparkles(10.0, t.fg_accent))
-                .child(text(
-                    format!("Edited by {label}"),
-                    text_xs(weight::MEDIUM),
-                    t.fg_accent,
-                )),
+                .child(text(format!("Edited by {label}")).font(text_xs(weight::MEDIUM)).color(t.fg_accent)),
         );
     }
 
@@ -469,7 +462,7 @@ fn view_side_gutter(
             &menu_key,
             format!("turn-{cmd_id}"),
             label,
-            DropdownMenuItemProps::new(),
+            DropdownMenuItemProps::default(),
             move |s2, tx| {
                 blocks::apply_slash_command(s2, &d_ti, &b_ti, cmd_id, tx);
             },
@@ -484,7 +477,7 @@ fn view_side_gutter(
         &menu_key,
         "move-up",
         "Move up",
-        DropdownMenuItemProps::new()
+        DropdownMenuItemProps::default()
             .disabled(idx == 0)
             .icon(icons::arrow_up(12.0, t.fg_secondary)),
         move |s2, tx| {
@@ -499,7 +492,7 @@ fn view_side_gutter(
         &menu_key,
         "move-down",
         "Move down",
-        DropdownMenuItemProps::new()
+        DropdownMenuItemProps::default()
             .disabled(idx + 1 >= total_blocks)
             .icon(icons::arrow_down(12.0, t.fg_secondary)),
         move |s2, tx| {
@@ -514,7 +507,7 @@ fn view_side_gutter(
         &menu_key,
         "indent",
         "Indent",
-        DropdownMenuItemProps::new()
+        DropdownMenuItemProps::default()
             .icon(icons::indent_increase(12.0, t.fg_secondary))
             .shortcut("Tab"),
         move |s2, tx| {
@@ -529,7 +522,7 @@ fn view_side_gutter(
         &menu_key,
         "outdent",
         "Outdent",
-        DropdownMenuItemProps::new()
+        DropdownMenuItemProps::default()
             .disabled(block.indent == 0)
             .icon(icons::indent_decrease(12.0, t.fg_secondary))
             .shortcut("⇧Tab"),
@@ -545,7 +538,7 @@ fn view_side_gutter(
         &menu_key,
         "duplicate",
         "Duplicate",
-        DropdownMenuItemProps::new().icon(icons::copy(12.0, t.fg_secondary)),
+        DropdownMenuItemProps::default().icon(icons::copy(12.0, t.fg_secondary)),
         move |s2, tx| {
             if let Some(new_id) = blocks::duplicate_block(s2, &d_dup, &b_dup, tx) {
                 focus_block(s2, &d_dup, &new_id, None, tx);
@@ -559,7 +552,7 @@ fn view_side_gutter(
         &menu_key,
         "copy-anchor",
         "Copy link to block",
-        DropdownMenuItemProps::new().icon(icons::link(12.0, t.fg_secondary)),
+        DropdownMenuItemProps::default().icon(icons::link(12.0, t.fg_secondary)),
         move |_s2, tx| {
             tx.copy(anchor_link.clone());
         },
@@ -574,7 +567,7 @@ fn view_side_gutter(
         &menu_key,
         "delete",
         "Delete block",
-        DropdownMenuItemProps::new()
+        DropdownMenuItemProps::default()
             .destructive()
             .icon(icons::trash_2(12.0, t.status_danger_fg)),
         move |s2, tx| {
@@ -588,7 +581,7 @@ fn view_side_gutter(
         menu_open,
         drag_trigger,
         entries,
-        DropdownMenuProps::new()
+        DropdownMenuProps::default()
             .side(Side::Bottom)
             .align(Align::Start)
             .min_width(196.0)
@@ -641,7 +634,7 @@ fn view_block_prefix(
                 .w(20.0)
                 .pt(2.0)
                 .justify_center()
-                .child(text("•", text_base(weight::BOLD), t.fg_secondary)),
+                .child(text("•").font(text_base(weight::BOLD)).color(t.fg_secondary)),
         ),
         DocBlockKind::NumberedListItem => Some(
             row()
@@ -649,11 +642,7 @@ fn view_block_prefix(
                 .pt(2.0)
                 .justify_end()
                 .pr(4.0)
-                .child(text(
-                    format!("{ordinal}."),
-                    text_sm(weight::MEDIUM),
-                    t.fg_secondary,
-                )),
+                .child(text(format!("{ordinal}.")).font(text_sm(weight::MEDIUM)).color(t.fg_secondary)),
         ),
         DocBlockKind::CheckListItem { checked } => {
             let is_checked = *checked;
@@ -704,11 +693,7 @@ fn view_inactive_text_block(
     };
 
     let body_el = if block.text.is_empty() {
-        text(
-            if editable { " " } else { "" },
-            style,
-            t.fg_tertiary,
-        )
+        text(if editable { " " } else { "" }).font(style).color(t.fg_tertiary)
         .w_full()
     } else {
         render_inline_rich_text(s, cx, doc_id, &block.id, &block.text, style, fg)
@@ -724,7 +709,7 @@ fn view_inactive_text_block(
         content = content
             .pl(12.0)
             .py(3.0)
-            .child(el().w(3.0).min_h(20.0).radius(radius::FULL).bg(t.border_strong))
+            .child(el().w(3.0).min_h(20.0).radius(radius::FULL).fill(t.border_strong))
             .child(col().grow(1.0).min_w(0.0).child(body_el));
     } else {
         if let Some(prefix) = view_block_prefix(cx, doc_id, block, ordinal, editable) {
@@ -779,7 +764,7 @@ fn render_inline_rich_text(
     }
 
     if tokens.is_empty() {
-        return text(raw, style, fg).w_full().wrap();
+        return text(raw).font(style).color(fg).w_full().wrap();
     }
 
     tokens.sort_by_key(|tok| match tok {
@@ -794,7 +779,7 @@ fn render_inline_rich_text(
                 if a > cursor {
                     let seg = raw[cursor..a].trim_end();
                     if !seg.is_empty() {
-                        flow = flow.child(text(seg, style, fg));
+                        flow = flow.child(text(seg).font(style).color(fg));
                     }
                 }
                 flow = flow.child(note_links::view_note_link_pill(
@@ -808,7 +793,7 @@ fn render_inline_rich_text(
                 if a > cursor {
                     let seg = raw[cursor..a].trim_end();
                     if !seg.is_empty() {
-                        flow = flow.child(text(seg, style, fg));
+                        flow = flow.child(text(seg).font(style).color(fg));
                     }
                 }
                 flow = flow.child(task_key_links::view_task_key_pill(
@@ -824,7 +809,7 @@ fn render_inline_rich_text(
     if cursor < raw.len() {
         let tail = raw[cursor..].trim_start();
         if !tail.is_empty() {
-            flow = flow.child(text(tail, style, fg));
+            flow = flow.child(text(tail).font(style).color(fg));
         }
     }
     flow
@@ -856,8 +841,8 @@ fn view_focused_editable_block(
             .w_full()
             .items_center()
             .gap(1.0)
-            .child(el().w(1.5).h(18.0).bg(t.fg_accent))
-            .child(text(block_placeholder(&block.kind), style, t.fg_tertiary))
+            .child(el().w(1.5).h(18.0).fill(t.fg_accent))
+            .child(text(block_placeholder(&block.kind)).font(style).color(t.fg_tertiary))
     } else {
         let before = &block.text[..caret];
         let after = &block.text[caret..];
@@ -867,7 +852,7 @@ fn view_focused_editable_block(
         } else {
             format!("{before}|{after}")
         };
-        text(display_str, style, t.fg_primary).w_full().wrap()
+        text(display_str).font(style).color(t.fg_primary).w_full().wrap()
     };
 
     let live_key = format!("editor-live-{doc_id}-{}", block.id);
@@ -886,7 +871,7 @@ fn view_focused_editable_block(
         .px(4.0)
         .py(1.0)
         .radius(radius::SM)
-        .bg(t.bg_layer_1)
+        .fill(t.bg_layer_1)
         .border(1.0, t.border_default)
         .focusable(true)
         .cursor(Cursor::Text)
@@ -1154,7 +1139,7 @@ fn view_focused_editable_block(
         content = content
             .pl(12.0)
             .py(3.0)
-            .child(el().w(3.0).min_h(22.0).radius(radius::FULL).bg(t.fg_accent))
+            .child(el().w(3.0).min_h(22.0).radius(radius::FULL).fill(t.fg_accent))
             .child(field);
     } else {
         if let Some(prefix) = view_block_prefix(cx, doc_id, block, ordinal, true) {
@@ -1172,7 +1157,7 @@ fn view_divider_block(cx: &Cx<State>, doc_id: &str, block: &DocBlock, editable: 
         .w_full()
         .py(10.0)
         .items_center()
-        .child(el().w_full().h(1.0).bg(t.border_default));
+        .child(el().w_full().h(1.0).fill(t.border_default));
 
     if editable {
         let d_id = doc_id.to_owned();
@@ -1213,7 +1198,7 @@ fn view_table_block(
             .key(format!("editor-tr-{doc_id}-{}-{r_idx}", block.id))
             .w_full()
             .min_w(0.0)
-            .bg(if is_header {
+            .fill(if is_header {
                 t.bg_layer_2
             } else {
                 t.bg_layer_1
@@ -1235,15 +1220,11 @@ fn view_table_block(
                 .py(6.0)
                 .border(1.0, if is_active { t.ring } else { t.border_subtle })
                 .child(
-                    text(
-                        if cell_val.is_empty() { " " } else { cell_val },
-                        text_sm(if is_header {
+                    text(if cell_val.is_empty() { " " } else { cell_val }).font(text_sm(if is_header {
                             weight::SEMIBOLD
                         } else {
                             weight::NORMAL
-                        }),
-                        t.fg_primary,
-                    )
+                        })).color(t.fg_primary)
                     .w_full()
                     .wrap(),
                 );
@@ -1320,7 +1301,7 @@ fn view_table_block(
                 .w_full()
                 .px(8.0)
                 .py(4.0)
-                .bg(t.bg_layer_2)
+                .fill(t.bg_layer_2)
                 .child(
                     button(
                         cx,
@@ -1328,7 +1309,7 @@ fn view_table_block(
                             .items_center()
                             .gap(4.0)
                             .child(icons::plus(11.0, t.fg_secondary))
-                            .child(text("Add row", text_xs(weight::MEDIUM), t.fg_secondary)),
+                            .child(text("Add row").font(text_xs(weight::MEDIUM)).color(t.fg_secondary)),
                         ButtonVariant::Ghost,
                         ButtonSize::Xs,
                     )
@@ -1368,12 +1349,8 @@ fn view_slash_popover(
             .py(4.0)
             .items_center()
             .justify_between()
-            .child(text("Insert block", text_xs(weight::MEDIUM), t.fg_tertiary))
-            .child(text(
-                if query.is_empty() { "/" } else { query },
-                text_xs_mono(weight::NORMAL),
-                t.fg_secondary,
-            )),
+            .child(text("Insert block").font(text_xs(weight::MEDIUM)).color(t.fg_tertiary))
+            .child(text(if query.is_empty() { "/" } else { query }).font(text_xs_mono(weight::NORMAL)).color(t.fg_secondary)),
     );
 
     if items.is_empty() {
@@ -1382,11 +1359,7 @@ fn view_slash_popover(
                 .w_full()
                 .px(8.0)
                 .py(10.0)
-                .child(text(
-                    "No matching block types",
-                    text_xs(weight::NORMAL),
-                    t.fg_tertiary,
-                )),
+                .child(text("No matching block types").font(text_xs(weight::NORMAL)).color(t.fg_tertiary)),
         );
     } else {
         let mut last_group = "";
@@ -1399,11 +1372,7 @@ fn view_slash_popover(
                         .px(8.0)
                         .pt(6.0)
                         .pb(2.0)
-                        .child(text(
-                            cmd.group,
-                            text_xs(weight::SEMIBOLD),
-                            t.fg_tertiary,
-                        )),
+                        .child(text(cmd.group).font(text_xs(weight::SEMIBOLD)).color(t.fg_tertiary)),
                 );
             }
 
@@ -1429,27 +1398,23 @@ fn view_slash_popover(
                         .w(24.0)
                         .h(24.0)
                         .radius(radius::SM)
-                        .bg(t.bg_layer_2)
+                        .fill(t.bg_layer_2)
                         .border(1.0, t.border_subtle)
                         .items_center()
                         .justify_center()
-                        .child(text(
-                            cmd.badge,
-                            text_xs_mono(weight::SEMIBOLD),
-                            t.fg_secondary,
-                        )),
+                        .child(text(cmd.badge).font(text_xs_mono(weight::SEMIBOLD)).color(t.fg_secondary)),
                 )
                 .child(
                     col()
                         .grow(1.0)
                         .min_w(0.0)
                         .child(
-                            text(cmd.title, text_sm(weight::MEDIUM), t.fg_primary)
+                            text(cmd.title).font(text_sm(weight::MEDIUM)).color(t.fg_primary)
                                 .truncate()
                                 .w_full(),
                         )
                         .child(
-                            text(cmd.subtext, text_xs(weight::NORMAL), t.fg_tertiary)
+                            text(cmd.subtext).font(text_xs(weight::NORMAL)).color(t.fg_tertiary)
                                 .truncate()
                                 .w_full(),
                         ),
@@ -1459,7 +1424,7 @@ fn view_slash_popover(
                 });
 
             if is_sel {
-                item = item.bg(t.bg_layer_2);
+                item = item.fill(t.bg_layer_2);
             }
             list = list.child(item);
         }
@@ -1471,7 +1436,7 @@ fn view_slash_popover(
         format!("editor-slash-popover-{doc_id}"),
         true,
         list,
-        PopoverProps::new()
+        PopoverProps::default()
             .side(Side::Bottom)
             .align(Align::Start)
             .width(Some(284.0))
@@ -1512,7 +1477,7 @@ fn view_link_prompt_bar(
         .px(10.0)
         .py(6.0)
         .radius(radius::MD)
-        .bg(t.bg_layer_1)
+        .fill(t.bg_layer_1)
         .border(1.0, t.border_default)
         .child(icons::link(13.0, t.fg_accent))
         .child(
@@ -1523,24 +1488,20 @@ fn view_link_prompt_bar(
                 .px(8.0)
                 .py(4.0)
                 .radius(radius::SM)
-                .bg(t.bg_layer_2)
+                .fill(t.bg_layer_2)
                 .border(1.0, t.ring)
                 .focusable(true)
                 .cursor(Cursor::Text)
                 .child(
-                    text(
-                        if lp.url_draft.is_empty() {
+                    text(if lp.url_draft.is_empty() {
                             "https://… or note title"
                         } else {
                             lp.url_draft.as_str()
-                        },
-                        text_xs(weight::NORMAL),
-                        if lp.url_draft.is_empty() {
+                        }).font(text_xs(weight::NORMAL)).color(if lp.url_draft.is_empty() {
                             t.fg_tertiary
                         } else {
                             t.fg_primary
-                        },
-                    )
+                        })
                     .truncate()
                     .grow(1.0)
                     .min_w(0.0),
@@ -1648,8 +1609,8 @@ fn view_status_footer(s: &State, cx: &Cx<State>, doc_id: &str, editable: bool) -
     let mut left = row()
         .items_center()
         .gap(6.0)
-        .child(el().w(6.0).h(6.0).radius(radius::FULL).bg(dot_color))
-        .child(text(status_label, text_xs_mono(weight::NORMAL), t.fg_tertiary));
+        .child(el().w(6.0).h(6.0).radius(radius::FULL).fill(dot_color))
+        .child(text(status_label).font(text_xs_mono(weight::NORMAL)).color(t.fg_tertiary));
 
     // Remote peer / agent presence indicators from DocChannel.awareness
     if let Some(ch) = s.doc_sync.channels.get(doc_id) {
@@ -1668,10 +1629,10 @@ fn view_status_footer(s: &State, cx: &Cx<State>, doc_id: &str, editable: bool) -
                         .px(6.0)
                         .py(1.0)
                         .radius(radius::FULL)
-                        .bg(t.bg_layer_2)
+                        .fill(t.bg_layer_2)
                         .border(1.0, t.border_subtle)
                         .child(icons::sparkles(10.0, t.fg_accent))
-                        .child(text(label, text_xs(weight::MEDIUM), t.fg_secondary)),
+                        .child(text(label).font(text_xs(weight::MEDIUM)).color(t.fg_secondary)),
                 );
             }
         }

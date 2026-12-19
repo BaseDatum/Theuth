@@ -52,6 +52,7 @@ pub fn on_event(s: &mut State, ev: &wire::Event, tx: &mut Tx) {
     artifacts::on_event(s, ev, tx);
     webarchive::on_event(s, ev, tx);
     notes::on_event(s, ev, tx);
+    board::on_event(s, ev);
     knowledge::on_event(s, ev, tx);
     notebooks::on_event(s, ev, tx);
     sources::on_event(s, ev, tx);

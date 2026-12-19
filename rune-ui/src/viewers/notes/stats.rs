@@ -140,7 +140,7 @@ fn collect_xml_block_lines<T: ReadTxn>(txn: &T, node: XmlOut, out: &mut Vec<Stri
     match node {
         XmlOut::Element(el) => {
             let tag = el.try_tag();
-            match tag.as_deref() {
+            match tag.map(|t| &**t) {
                 Some("frontmatter") | Some("divider") | Some("horizontalRule") => return,
                 Some("blockContainer") | Some("blockGroup") => {
                     for child in el.children(txn) {
@@ -175,7 +175,7 @@ fn collect_inline_text<T: ReadTxn>(txn: &T, node: XmlOut, buf: &mut String) {
         XmlOut::Text(t) => buf.push_str(&t.get_string(txn)),
         XmlOut::Element(el) => {
             let tag = el.try_tag();
-            match tag.as_deref() {
+            match tag.map(|t| &**t) {
                 Some("frontmatter") => return,
                 Some("hardBreak") | Some("br") => {
                     buf.push('\n');
@@ -320,7 +320,7 @@ pub fn day_heading(epoch_ms: i64, now_ms: i64) -> String {
 }
 
 /// Gregorian civil day number (Howard Hinnant's algorithm) for exact local calendar day diffs.
-pub(crate) fn calendar_day_ordinal(year: i32, month: u8, day: u8) -> i64 {
+pub(crate) fn calendar_day_ordinal(year: i32, month: u32, day: u32) -> i64 {
     let y = year as i64 - if month <= 2 { 1 } else { 0 };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;
@@ -330,7 +330,7 @@ pub(crate) fn calendar_day_ordinal(year: i32, month: u8, day: u8) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-fn month_short(m: u8) -> &'static str {
+fn month_short(m: u32) -> &'static str {
     match m {
         1 => "Jan",
         2 => "Feb",

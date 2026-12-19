@@ -376,7 +376,7 @@ pub fn view_for_node(
             .key(format!("term-composer/session-menu/{term_key}"))
             .w_full()
             .max_h(220.0)
-            .scroll(ScrollSpec::vertical())
+            .scroll(ScrollSpec::default())
             .gap(2.0)
             .padding(6.0)
             .radius(radius::MD)
@@ -843,7 +843,7 @@ fn handle_command_keys(
     ev: &KeyEvent,
     tx: &mut Tx,
 ) -> bool {
-    if ev.mods.meta || ev.mods.ctrl || ev.mods.alt {
+    if ev.mods.cmd || ev.mods.logo || ev.mods.ctrl || ev.mods.alt {
         return false;
     }
     match ev.key {
@@ -954,7 +954,7 @@ fn handle_session_keys(
     ev: &KeyEvent,
     tx: &mut Tx,
 ) -> bool {
-    if ev.mods.meta || ev.mods.ctrl || ev.mods.alt {
+    if ev.mods.cmd || ev.mods.logo || ev.mods.ctrl || ev.mods.alt {
         return false;
     }
     match ev.key {

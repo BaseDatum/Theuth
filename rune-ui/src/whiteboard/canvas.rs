@@ -466,7 +466,7 @@ fn handle_canvas_drag(s: &mut State, doc_id: &str, d: &mut Drag, tx: &mut Tx) {
             }
 
             // Focus canvas for keyboard shortcuts
-            tx.focus(format!("wb:{doc_id}:canvas"));
+            tx.focus(format!("wb:{doc_id}:canvas"), false);
 
             let route = with_runtime(doc_id, vp, |rt| {
                 rt.quick_connect = None;

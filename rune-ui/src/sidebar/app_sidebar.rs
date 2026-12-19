@@ -653,6 +653,7 @@ fn expanded_sidebar_memo_version(s: &State, cx: &Cx<State>) -> u64 {
         || s.sidebar.spaces.archive_confirm_id.is_some()
         || s.sidebar.spaces.delete_confirm_id.is_some()
         || s.sidebar.library.open
+        || s.panes.sidebar_drag.is_some()
         || s.pickers.style_dialog_project.is_some();
     if any_transient {
         return SIDEBAR_MEMO_NONCE.fetch_add(1, Ordering::Relaxed);
@@ -1047,7 +1048,10 @@ fn expanded_sidebar_body(s: &State, cx: &mut Cx<State>) -> El {
         None,
     );
 
-    let vault_active = active_stub == Some("vault");
+    let vault_active = matches!(
+        &s.route,
+        Route::View(p) if p == "/secrets" || p == "/vault" || p.starts_with("/vault/")
+    );
     let vault_row = sidebar_nav_item(
         "sidebar/nav/vault",
         sidebar_nav_row(
@@ -1057,9 +1061,9 @@ fn expanded_sidebar_body(s: &State, cx: &mut Cx<State>) -> El {
             "Vault",
             vault_active,
             None,
-            |st: &mut State, _tx: &mut Tx| {
-                st.sidebar.shell.active_nav_stub = Some("vault".to_owned());
-                st.new_chat.status_notice = Some("TODO: Vault view not yet ported".to_owned());
+            |st: &mut State, tx: &mut Tx| {
+                st.sidebar.shell.active_nav_stub = None;
+                crate::app::navigate_view(st, "/secrets", tx);
             },
         ),
         Some(sidebar_row_actions(
@@ -1215,6 +1219,7 @@ fn collapsed_rail_memo_version(s: &State, cx: &Cx<State>) -> u64 {
         || s.sidebar.menu.open_target.is_some()
         || s.sidebar.menu.delete_confirm_id.is_some()
         || s.sidebar.list.project_menu_target.is_some()
+        || s.panes.sidebar_drag.is_some()
         || s.pickers.style_dialog_project.is_some();
     if any_transient {
         return SIDEBAR_MEMO_NONCE.fetch_add(1, Ordering::Relaxed);
@@ -1392,7 +1397,10 @@ fn collapsed_rail_body(s: &State, cx: &mut Cx<State>) -> El {
     let task_active = active_stub == Some("task");
     let agents_active = active_stub == Some("agents");
     let projects_active = active_stub == Some("projects");
-    let vault_active = active_stub == Some("vault");
+    let vault_active = matches!(
+        &s.route,
+        Route::View(p) if p == "/secrets" || p == "/vault" || p.starts_with("/vault/")
+    );
 
     // Scrollable icon navigation stack (`grow(1.0).min_h(0.0).scroll(...)`).
     let mut nav = col()
@@ -1479,9 +1487,9 @@ fn collapsed_rail_body(s: &State, cx: &mut Cx<State>) -> El {
             "Vault".to_owned(),
             vault_active,
             icons::vault(18.0, icon_col(vault_active)).group_color(t.foreground),
-            |st: &mut State, _tx: &mut Tx| {
-                st.sidebar.shell.active_nav_stub = Some("vault".to_owned());
-                st.new_chat.status_notice = Some("TODO: Vault view not yet ported".to_owned());
+            |st: &mut State, tx: &mut Tx| {
+                st.sidebar.shell.active_nav_stub = None;
+                crate::app::navigate_view(st, "/secrets", tx);
             },
         ));
 

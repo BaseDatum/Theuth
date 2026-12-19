@@ -116,7 +116,7 @@ pub fn view_with(
         } else {
             Cursor::Pointer
         })
-        .focusable()
+        .focusable(true)
         .press_on_return()
         .child(icons::clock(12.0, t.fg_secondary))
         .child(
@@ -210,7 +210,7 @@ pub fn view_with(
                 } else {
                     Cursor::Pointer
                 })
-                .focusable()
+                .focusable(true)
                 .press_on_return()
                 .child(
                     text(preset_label)
@@ -260,7 +260,7 @@ pub fn view_with(
             )
             .hover_fill(t.bg_layer_3)
             .cursor(Cursor::Pointer)
-            .focusable()
+            .focusable(true)
             .press_on_return()
             .child(
                 text("Manual only")

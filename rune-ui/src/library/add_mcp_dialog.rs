@@ -18,11 +18,12 @@ use crate::app::State;
 use crate::icons;
 use crate::library::tools::{self, NoticeTone, method_supported, toggle_group};
 use crate::theme::{text_px, text_sm, text_xs, text_xs_mono, tok, weight};
+use crate::ui::textarea::textarea_scroll_box;
 use crate::ui::{
     BadgeVariant, ButtonContent, ButtonProps, ButtonSize, ButtonVariant, DialogProps, InputProps,
     TextareaProps, badge, button, button_with, control_ring_color, dialog_description,
     dialog_header, dialog_title, dialog_with, input_with, label, label_for, radius_md, shadow_xs,
-    textarea_scroll_box, textarea_with,
+    textarea_with,
 };
 use crate::wire;
 use crate::wire::methods;

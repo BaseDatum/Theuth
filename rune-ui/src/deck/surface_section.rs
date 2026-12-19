@@ -292,6 +292,7 @@ fn normalize_table_props(props: &mut Map<String, Value>) {
         return;
     }
 
+    let mut inferred_columns: Option<Vec<Value>> = None;
     let col_keys: Vec<String> = if let Some(cols) = props.get("columns").and_then(Value::as_array) {
         cols.iter()
             .filter_map(|c| {
@@ -303,10 +304,7 @@ fn normalize_table_props(props: &mut Map<String, Value>) {
             .collect()
     } else if let Some(first_obj) = rows_arr.iter().find_map(Value::as_object) {
         let keys: Vec<String> = first_obj.keys().cloned().collect();
-        props.insert(
-            "columns".to_owned(),
-            Value::Array(keys.iter().map(|k| Value::String(k.clone())).collect()),
-        );
+        inferred_columns = Some(keys.iter().map(|k| Value::String(k.clone())).collect());
         keys
     } else {
         return;
@@ -333,6 +331,9 @@ fn normalize_table_props(props: &mut Map<String, Value>) {
             other => other.clone(),
         })
         .collect();
+    if let Some(cols) = inferred_columns {
+        props.insert("columns".to_owned(), Value::Array(cols));
+    }
     props.insert("rows".to_owned(), Value::Array(normalized_rows));
 }
 
@@ -422,7 +423,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, deck_id: &str, section: &DeckSection)
 
     let fence_ctx = FenceCtx {
         streaming: false,
-        session_id: &session_id,
+        session_id,
         bare: true,
         deck: Some(deck_ctx),
     };
@@ -535,14 +536,14 @@ fn render_spec_error_card(
 
     let toggle_btn = row()
         .key(format!("{key}/toggle"))
-        .items(Align::Center)
+        .items_center()
         .gap(4.0)
-        .pad_xy(6.0, 2.0)
+        .px(6.0).py(2.0)
         .radius(4.0)
         .cursor(Cursor::Pointer)
-        .bg_hover(t.destructive.alpha(0.12))
+        .hover_fill(t.destructive.alpha(0.12))
         .press_on_return()
-        .on_press(move |st: &mut State, _tx| {
+        .on_press(move |st: &mut State| {
             st.ui.toggle(&tk);
         })
         .child(icons::render(&icons::raw::CODE, 11.0, t.destructive))
@@ -557,15 +558,15 @@ fn render_spec_error_card(
         .w_full()
         .min_w(0.0)
         .gap(6.0)
-        .pad(10.0)
+        .padding(10.0)
         .radius(6.0)
-        .bg(t.destructive.alpha(0.06))
+        .fill(t.destructive.alpha(0.06))
         .border(1.0, t.destructive.alpha(0.28))
         .child(
             row()
                 .w_full()
                 .min_w(0.0)
-                .items(Align::Center)
+                .items_center()
                 .gap(6.0)
                 .child(icons::render(&icons::raw::TRIANGLE_ALERT, 14.0, t.destructive))
                 .child(
@@ -591,9 +592,9 @@ fn render_spec_error_card(
                 .key(format!("{key}/raw"))
                 .w_full()
                 .min_w(0.0)
-                .pad(8.0)
+                .padding(8.0)
                 .radius(4.0)
-                .bg(t.bg_layer_2)
+                .fill(t.bg_layer_2)
                 .border(1.0, t.border_subtle)
                 .child(
                     text(raw_source)

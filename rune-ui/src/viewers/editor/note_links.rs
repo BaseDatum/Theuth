@@ -10,7 +10,8 @@ use rune::{Align, Cursor, Cx, El, Side, Tx, col, el, row, text};
 use crate::app::{State, navigate_view};
 use crate::icons;
 use crate::theme::{radius, text_sm, text_xs, tok, weight};
-use crate::ui::{PopoverProps, popover_portal};
+use crate::ui::PopoverProps;
+use crate::ui::popover::popover_portal;
 use crate::viewers::editor::blocks;
 use crate::wire::{methods, types};
 
@@ -480,13 +481,13 @@ pub fn view_note_link_pill(
         .px(6.0)
         .py(1.0)
         .radius(radius::SM)
-        .bg(t.bg_layer_2)
+        .fill(t.bg_layer_2)
         .hover_fill(t.bg_layer_3)
         .border(1.0, t.border_subtle)
         .cursor(Cursor::Pointer)
         .press_on_return()
         .child(icons::sticky_note(11.0, t.fg_accent))
-        .child(text(target, text_xs(weight::MEDIUM), t.fg_accent))
+        .child(text(target).font(text_xs(weight::MEDIUM)).color(t.fg_accent))
         .on_press(move |s: &mut State, tx: &mut Tx| {
             navigate_note_link(s, &target_owned, tx);
         })
@@ -519,16 +520,12 @@ pub fn view_note_link_popover(
             .py(4.0)
             .items_center()
             .justify_between()
-            .child(text("Link to note", text_xs(weight::MEDIUM), t.fg_tertiary))
-            .child(text(
-                if st.query.is_empty() {
+            .child(text("Link to note").font(text_xs(weight::MEDIUM)).color(t.fg_tertiary))
+            .child(text(if st.query.is_empty() {
                     "Type to filter"
                 } else {
                     st.query.as_str()
-                },
-                text_xs(weight::NORMAL),
-                t.fg_secondary,
-            )),
+                }).font(text_xs(weight::NORMAL)).color(t.fg_secondary)),
     );
 
     for (idx, cand) in matches.iter().enumerate() {
@@ -551,18 +548,18 @@ pub fn view_note_link_popover(
             .hover_fill(t.bg_layer_2)
             .press_on_return();
         if is_selected {
-            item = item.bg(t.bg_layer_2);
+            item = item.fill(t.bg_layer_2);
         }
         item = item
             .child(icons::sticky_note(13.0, t.fg_secondary))
             .child(
-                text(&cand.title, text_sm(weight::NORMAL), t.fg_primary)
+                text(&cand.title).font(text_sm(weight::NORMAL)).color(t.fg_primary)
                     .truncate()
                     .grow(1.0)
                     .min_w(0.0),
             );
         if !date_str.is_empty() {
-            item = item.child(text(date_str, text_xs(weight::NORMAL), t.fg_tertiary));
+            item = item.child(text(date_str).font(text_xs(weight::NORMAL)).color(t.fg_tertiary));
         }
         item = item.on_press(move |s2: &mut State, tx: &mut Tx| {
             insert_note_link_into_block(s2, &d_id, &b_id, &title, tx);
@@ -578,7 +575,7 @@ pub fn view_note_link_popover(
     let b_create = st.block_id.clone();
     let q_create = st.query.clone();
 
-    list = list.child(el().w_full().h(1.0).bg(t.border_subtle).my(2.0));
+    list = list.child(el().w_full().h(1.0).fill(t.border_subtle).my(2.0));
     let mut create_row = row()
         .key(format!("note-link-create-{doc_id}"))
         .w_full()
@@ -593,7 +590,7 @@ pub fn view_note_link_popover(
         .press_on_return()
         .child(icons::file_plus_2(13.0, t.fg_accent))
         .child(
-            text(create_label, text_sm(weight::MEDIUM), t.fg_accent)
+            text(create_label).font(text_sm(weight::MEDIUM)).color(t.fg_accent)
                 .truncate()
                 .grow(1.0)
                 .min_w(0.0),
@@ -602,7 +599,7 @@ pub fn view_note_link_popover(
             create_and_insert_note_link(s2, &d_create, &b_create, &q_create, tx);
         });
     if create_selected {
-        create_row = create_row.bg(t.bg_layer_2);
+        create_row = create_row.fill(t.bg_layer_2);
     }
     list = list.child(create_row);
 
@@ -612,7 +609,7 @@ pub fn view_note_link_popover(
         format!("note-link-popover-{doc_id}"),
         true,
         list,
-        PopoverProps::new()
+        PopoverProps::default()
             .side(Side::Bottom)
             .align(Align::Start)
             .width(Some(300.0))

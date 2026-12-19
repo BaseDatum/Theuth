@@ -45,11 +45,10 @@ pub fn view_with_host(
         .unwrap_or_else(|| "Shared notebook".to_owned());
 
     let role_label = match guest.role {
-        Role::Owner => "owner",
         Role::Editor => "editor",
         Role::Viewer => "viewer",
     };
-    let can_edit = matches!(guest.role, Role::Owner | Role::Editor);
+    let can_edit = matches!(guest.role, Role::Editor);
 
     // ---- Top header ----
     let mut header = row()
@@ -68,8 +67,8 @@ pub fn view_with_host(
             button_with(
                 cx,
                 ButtonContent::Children(vec![
-                    icons::arrow_left(14.0).color(t.fg_secondary),
-                    text("Back").font(text_xs()).color(t.fg_primary),
+                    icons::arrow_left(14.0, t.fg_secondary),
+                    text("Back").font(text_xs(crate::theme::weight::NORMAL)).color(t.fg_primary),
                 ]),
                 ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Sm)
                     .key(format!("notebooks/{notebook_id}/guest/back"))
@@ -91,17 +90,17 @@ pub fn view_with_host(
         .radius(radius::FULL)
         .fill(t.project_malachite.alpha(0.14))
         .border(1.0, t.project_malachite.alpha(0.3))
-        .child(icons::users(12.0).color(t.project_malachite))
+        .child(icons::users(12.0, t.project_malachite))
         .child(
             text(format!("you are a guest · {role_label}"))
-                .font(text_px(11.0).weight(weight::MEDIUM))
+                .font(text_px(11.0, 15.4, weight::MEDIUM))
                 .color(t.project_malachite),
         );
 
     header = header
         .child(
             text(title)
-                .font(text_base().weight(weight::SEMIBOLD))
+                .font(text_base(weight::SEMIBOLD))
                 .color(t.fg_primary)
                 .truncate()
                 .grow(1.0)
@@ -151,19 +150,19 @@ pub fn view_with_host(
                     .scroll(ScrollSpec::default())
                     .child(
                         text(src_title)
-                            .font(text_base().weight(weight::SEMIBOLD))
+                            .font(text_base(weight::SEMIBOLD))
                             .color(t.fg_primary)
                             .wrap(),
                     );
                 if let Some(ml) = meta_line.filter(|s| !s.is_empty()) {
-                    preview = preview.child(text(ml).font(text_xs()).color(t.fg_tertiary));
+                    preview = preview.child(text(ml).font(text_xs(crate::theme::weight::NORMAL)).color(t.fg_tertiary));
                 }
                 if let Some(err) = err_line.filter(|s| !s.is_empty()) {
-                    preview = preview.child(text(err).font(text_xs()).color(t.danger).wrap());
+                    preview = preview.child(text(err).font(text_xs(crate::theme::weight::NORMAL)).color(t.danger).wrap());
                 } else {
                     preview = preview.child(
                         text("Read-only source preview.")
-                            .font(text_sm())
+                            .font(text_sm(crate::theme::weight::NORMAL))
                             .color(t.fg_secondary)
                             .wrap(),
                     );
@@ -219,7 +218,7 @@ pub fn view_with_host(
     if source_items.is_empty() {
         sources_list = sources_list.child(
             text("No sources shared yet.")
-                .font(text_xs())
+                .font(text_xs(crate::theme::weight::NORMAL))
                 .color(t.fg_tertiary)
                 .padding(8.0),
         );
@@ -249,10 +248,10 @@ pub fn view_with_host(
                     .fill(t.layer_1)
                     .hover_fill(t.layer_2)
                     .cursor(Cursor::Pointer)
-                    .child(icons::file_text(14.0).color(t.fg_secondary))
+                    .child(icons::file_text(14.0, t.fg_secondary))
                     .child(
                         text(label)
-                            .font(text_sm())
+                            .font(text_sm(crate::theme::weight::NORMAL))
                             .color(t.fg_primary)
                             .truncate()
                             .grow(1.0)
@@ -281,7 +280,7 @@ pub fn view_with_host(
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
                 .child(
                     text(format!("Sources · {}", source_items.len()))
-                        .font(text_xs().weight(weight::SEMIBOLD))
+                        .font(text_xs(weight::SEMIBOLD))
                         .color(t.fg_secondary),
                 ),
         )
@@ -300,7 +299,7 @@ pub fn view_with_host(
     if promoted_notes.is_empty() {
         promoted_list = promoted_list.child(
             text("No promoted answers yet.")
-                .font(text_xs())
+                .font(text_xs(crate::theme::weight::NORMAL))
                 .color(t.fg_tertiary),
         );
     } else {
@@ -336,13 +335,13 @@ pub fn view_with_host(
                                 .fill(t.project_malachite.alpha(0.14))
                                 .child(
                                     text("AI")
-                                        .font(text_px(10.0).weight(weight::SEMIBOLD))
+                                        .font(text_px(10.0, 14.0, weight::SEMIBOLD))
                                         .color(t.project_malachite),
                                 ),
                         )
                         .child(
                             text(title)
-                                .font(text_sm().weight(weight::MEDIUM))
+                                .font(text_sm(weight::MEDIUM))
                                 .color(t.fg_primary)
                                 .truncate()
                                 .grow(1.0)
@@ -355,7 +354,7 @@ pub fn view_with_host(
                         "{cites} {} kept",
                         if cites == 1 { "citation" } else { "citations" }
                     ))
-                    .font(text_px(11.0))
+                    .font(text_px(11.0, 15.4, crate::theme::weight::NORMAL))
                     .color(t.fg_tertiary),
                 );
             }
@@ -381,7 +380,7 @@ pub fn view_with_host(
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
                 .child(
                     text("Answers the owner promoted")
-                        .font(text_xs().weight(weight::SEMIBOLD))
+                        .font(text_xs(weight::SEMIBOLD))
                         .color(t.fg_secondary),
                 ),
         )
@@ -404,7 +403,7 @@ pub fn view_with_host(
                 .fill(t.layer_1)
                 .child(
                     text("No composer here — ask the owner, or edit the notes.")
-                        .font(text_xs())
+                        .font(text_xs(crate::theme::weight::NORMAL))
                         .color(t.fg_tertiary),
                 ),
         );
@@ -414,7 +413,7 @@ pub fn view_with_host(
     if regular_notes.is_empty() {
         notes_list = notes_list.child(
             text("No notes yet.")
-                .font(text_xs())
+                .font(text_xs(crate::theme::weight::NORMAL))
                 .color(t.fg_tertiary)
                 .padding(8.0),
         );
@@ -440,10 +439,10 @@ pub fn view_with_host(
                     .fill(t.layer_1)
                     .hover_fill(t.layer_2)
                     .cursor(Cursor::Pointer)
-                    .child(icons::file_text(14.0).color(t.fg_secondary))
+                    .child(icons::file_text(14.0, t.fg_secondary))
                     .child(
                         text(title)
-                            .font(text_sm())
+                            .font(text_sm(crate::theme::weight::NORMAL))
                             .color(t.fg_primary)
                             .truncate()
                             .grow(1.0)
@@ -473,7 +472,7 @@ pub fn view_with_host(
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
                 .child(
                     text(format!("Notes · {}", note_items.len()))
-                        .font(text_xs().weight(weight::SEMIBOLD))
+                        .font(text_xs(weight::SEMIBOLD))
                         .color(t.fg_secondary),
                 )
                 .child(
@@ -482,7 +481,7 @@ pub fn view_with_host(
                     } else {
                         "live · view only"
                     })
-                    .font(text_px(11.0))
+                    .font(text_px(11.0, 15.4, crate::theme::weight::NORMAL))
                     .color(t.fg_tertiary),
                 ),
         )

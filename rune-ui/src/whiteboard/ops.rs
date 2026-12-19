@@ -426,10 +426,16 @@ pub fn move_items(
         let writes = drag_end(&ob.board, card_ids, frame_ids, dx, dy);
         let moved_cards_all: BTreeSet<String> = writes.cards.iter().map(|c| c.id.clone()).collect();
         let riders = if let Some(wb) = doc_sync::with_doc(s, doc_id, decode_wb_board) {
-            let rider_ids = riders_of_moved(&wb.ink, &ob.board.cards, &moved_cards_all);
+            let anchored_stroke_ids: BTreeSet<String> = wb
+                .ink
+                .iter()
+                .filter(|(_, st)| st.card.is_some())
+                .map(|(id, _)| id.clone())
+                .collect();
+            let rider_ids = riders_of_moved(&ob.board, &moved_cards_all, &anchored_stroke_ids);
             rider_ids
                 .into_iter()
-                .filter_map(|sid| {
+                .filter_map(|(sid, _cid)| {
                     let mut st = wb.ink.get(&sid)?.clone();
                     st.o[0] += dx;
                     st.o[1] += dy;
@@ -726,7 +732,7 @@ pub fn dim_cards(s: &mut State, doc_id: &str, ids: &[String], dimmed: bool, tx: 
     let st = if dimmed {
         WbCardState::Dimmed.as_str()
     } else {
-        WbCardState::Active.as_str()
+        WbCardState::Live.as_str()
     };
     commit_doc(
         s,

@@ -226,7 +226,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, host: &ViewHost) -> El {
         .min_w(0.0)
         .grow(1.0)
         .min_h(0.0)
-        .scroll(ScrollSpec::vertical())
+        .scroll(ScrollSpec::default())
         .items_center()
         .child(content);
 

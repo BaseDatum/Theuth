@@ -219,7 +219,7 @@ pub fn composer(s: &State, cx: &mut Cx<State>, mode: ComposerMode) -> El {
         .layout_size("composer-meta/model-slot")
         .map(|[w, _]| w.round() as i32);
     let route_sid = match &s.route {
-        crate::app::Route::NewChat => None,
+        crate::app::Route::NewChat | crate::app::Route::View(_) => None,
         crate::app::Route::Session(id) => Some(id.as_str()),
     };
     let dark = cx.system_dark();

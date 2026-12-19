@@ -515,7 +515,7 @@ pub fn read_blocks_from_doc(doc: &yrs::Doc) -> Vec<DocBlock> {
     let mut synthetic_idx = 0usize;
     for child in frag.children(&txn) {
         if let XmlOut::Element(el) = child {
-            match el.try_tag().as_deref() {
+            match el.try_tag().map(|t| &**t) {
                 Some("blockGroup") => {
                     read_block_group(&txn, &el, &mut out, &mut synthetic_idx);
                 }
@@ -543,7 +543,7 @@ fn read_block_group<T: ReadTxn>(
 ) {
     for child in group.children(txn) {
         if let XmlOut::Element(el) = child {
-            match el.try_tag().as_deref() {
+            match el.try_tag().map(|t| &**t) {
                 Some("blockContainer") => {
                     if let Some(b) = read_block_container(txn, &el, synthetic_idx) {
                         out.push(b);
@@ -591,7 +591,7 @@ fn read_block_container<T: ReadTxn>(
 
     for child in container.children(txn) {
         if let XmlOut::Element(el) = child {
-            match el.try_tag().as_deref() {
+            match el.try_tag().map(|t| &**t) {
                 Some("blockGroup") => {
                     read_block_group(txn, &el, &mut children, synthetic_idx);
                 }
@@ -810,12 +810,12 @@ fn read_table<T: ReadTxn>(txn: &T, table_el: &XmlElementRef) -> TableContent {
     let mut row_elements = Vec::new();
     for child in table_el.children(txn) {
         if let XmlOut::Element(el) = child {
-            match el.try_tag().as_deref() {
+            match el.try_tag().map(|t| &**t) {
                 Some("tableRow") => row_elements.push(el),
                 Some("tableContent") | Some("tbody") | Some("thead") => {
                     for sub in el.children(txn) {
                         if let XmlOut::Element(r) = sub
-                            && r.try_tag().as_deref() == Some("tableRow")
+                            && r.try_tag().map(|t| &**t) == Some("tableRow")
                         {
                             row_elements.push(r);
                         }

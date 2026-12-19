@@ -84,8 +84,8 @@ pub fn view(s: &State, cx: &mut Cx<State>, host: &ViewHost) -> El {
             let archived_btn = button_with(
                 cx,
                 ButtonContent::Children(vec![
-                    icons::archive(14.0).color(t.fg_secondary),
-                    text("Archived").font(text_xs()).color(t.fg_primary),
+                    icons::archive(14.0, t.fg_secondary),
+                    text("Archived").font(text_xs(crate::theme::weight::NORMAL)).color(t.fg_primary),
                 ]),
                 ButtonProps::new(archived_variant, ButtonSize::Sm)
                     .key("notebooks/list/archived-toggle")
@@ -103,13 +103,13 @@ pub fn view(s: &State, cx: &mut Cx<State>, host: &ViewHost) -> El {
             let new_btn = button_with(
                 cx,
                 ButtonContent::Children(vec![
-                    icons::plus(14.0).color(t.primary_foreground),
+                    icons::plus(14.0, t.primary_foreground),
                     text(if nb.creating {
                         "Creating…"
                     } else {
                         "New notebook"
                     })
-                    .font(text_xs().weight(weight::MEDIUM))
+                    .font(text_xs(weight::MEDIUM))
                     .color(t.primary_foreground),
                 ]),
                 ButtonProps::new(ButtonVariant::Default, ButtonSize::Sm)
@@ -127,9 +127,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, host: &ViewHost) -> El {
             let ask_btn = button_with(
                 cx,
                 ButtonContent::Children(vec![
-                    icons::sparkles(14.0).color(t.primary_foreground),
+                    icons::sparkles(14.0, t.primary_foreground),
                     text("Ask across notebooks")
-                        .font(text_xs().weight(weight::MEDIUM))
+                        .font(text_xs(weight::MEDIUM))
                         .color(t.primary_foreground),
                 ]),
                 ButtonProps::new(ButtonVariant::Default, ButtonSize::Sm)
@@ -219,7 +219,7 @@ fn tab_btn(
         .hover_fill(if active { t.layer_3 } else { t.layer_2 })
         .child(
             text(label)
-                .font(text_xs().weight(if active {
+                .font(text_xs(if active {
                     weight::SEMIBOLD
                 } else {
                     weight::MEDIUM
@@ -271,7 +271,7 @@ fn render_notebooks_tab(
                 .radius(radius::MD)
                 .fill(t.danger_bg)
                 .border(1.0, t.danger_border)
-                .child(text(err_msg.clone()).font(text_xs()).color(t.danger).wrap()),
+                .child(text(err_msg.clone()).font(text_xs(crate::theme::weight::NORMAL)).color(t.danger).wrap()),
         );
     }
 
@@ -287,10 +287,10 @@ fn render_notebooks_tab(
                 .py(48.0)
                 .items_center()
                 .gap(8.0)
-                .child(icons::notebook(24.0).color(t.fg_tertiary))
+                .child(icons::notebook(24.0, t.fg_tertiary))
                 .child(
                     text(empty_msg)
-                        .font(text_sm())
+                        .font(text_sm(crate::theme::weight::NORMAL))
                         .color(t.fg_tertiary)
                         .wrap(),
                 ),
@@ -329,7 +329,7 @@ fn render_notebooks_tab(
             let orig = title.clone();
             let orig_blur = title.clone();
             col().grow(1.0).min_w(0.0).child(
-                text_input(&nb.renaming_row_edit, text_sm().weight(weight::MEDIUM))
+                text_input(&nb.renaming_row_edit, text_sm(weight::MEDIUM))
                     .key(RENAME_INPUT_KEY)
                     .single_line()
                     .align_y(Align::Center)
@@ -342,8 +342,14 @@ fn render_notebooks_tab(
                     .color(t.fg_primary)
                     .caret(t.fg_primary, t.primary.alpha(0.25))
                     .on_edit(|st: &mut State| &mut st.viewers.notebooks.renaming_row_edit)
-                    .on_submit(move |st: &mut State, val: &str, _tx: &mut Tx| {
-                        let next = val.trim().to_owned();
+                    .on_submit(move |st: &mut State, _tx: &mut Tx| {
+                        let next = st
+                            .viewers
+                            .notebooks
+                            .renaming_row_edit
+                            .text
+                            .trim()
+                            .to_owned();
                         st.viewers.notebooks.renaming_row_id = None;
                         if !next.is_empty() && next != orig {
                             store::rename_notebook(st, id_commit.clone(), next);
@@ -381,7 +387,7 @@ fn render_notebooks_tab(
                 .gap(8.0)
                 .child(
                     text(title.clone())
-                        .font(text_sm().weight(weight::MEDIUM))
+                        .font(text_sm(weight::MEDIUM))
                         .color(t.fg_primary)
                         .truncate(),
                 );
@@ -395,7 +401,7 @@ fn render_notebooks_tab(
                         .fill(t.project_lapis.alpha(0.14))
                         .child(
                             text(format!("project · {proj}"))
-                                .font(text_px(10.5))
+                                .font(text_px(10.5, 14.7, crate::theme::weight::NORMAL))
                                 .color(t.project_lapis),
                         ),
                 );
@@ -405,12 +411,12 @@ fn render_notebooks_tab(
             if let Some(d) = desc {
                 info = info.child(
                     text(d)
-                        .font(text_xs())
+                        .font(text_xs(crate::theme::weight::NORMAL))
                         .color(t.fg_secondary)
                         .truncate(),
                 );
             }
-            info = info.child(text(counts).font(text_px(11.0)).color(t.fg_tertiary));
+            info = info.child(text(counts).font(text_px(11.0, 15.4, crate::theme::weight::NORMAL)).color(t.fg_tertiary));
 
             let href = format!("/notebooks/{id}");
             let host_open = host.clone();
@@ -430,7 +436,7 @@ fn render_notebooks_tab(
         let menu_open = s.ui.is_open(&menu_key);
         let menu_trigger = button_with(
             cx,
-            icons::more_horizontal(15.0).color(t.fg_secondary),
+            icons::more_horizontal(15.0, t.fg_secondary),
             ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconXs)
                 .key(format!("notebooks/list/menu-btn/{id}"))
                 .a11y_label("Notebook actions"),
@@ -450,7 +456,7 @@ fn render_notebooks_tab(
                 &menu_key,
                 format!("{menu_key}/rename"),
                 "Rename",
-                DropdownMenuItemProps::default().icon(icons::pencil(14.0).color(t.fg_secondary)),
+                DropdownMenuItemProps::default().icon(icons::pencil(14.0, t.fg_secondary)),
                 move |st: &mut State, tx: &mut Tx| {
                     let nb_st = &mut st.viewers.notebooks;
                     nb_st.renaming_row_id = Some(id_ren.clone());
@@ -464,14 +470,11 @@ fn render_notebooks_tab(
                 &menu_key,
                 format!("{menu_key}/archive"),
                 if is_arch { "Unarchive" } else { "Archive" },
-                DropdownMenuItemProps::default().icon(
-                    if is_arch {
-                        icons::archive_restore(14.0)
-                    } else {
-                        icons::archive(14.0)
-                    }
-                    .color(t.fg_secondary),
-                ),
+                DropdownMenuItemProps::default().icon(if is_arch {
+                    icons::archive_restore(14.0, t.fg_secondary)
+                } else {
+                    icons::archive(14.0, t.fg_secondary)
+                }),
                 move |st: &mut State, _tx: &mut Tx| {
                     store::set_notebook_archived(st, id_arch.clone(), title_arch.clone(), !is_arch);
                 },
@@ -486,7 +489,7 @@ fn render_notebooks_tab(
                 format!("{menu_key}/popout"),
                 "Open in new window",
                 DropdownMenuItemProps::default()
-                    .icon(icons::app_window(14.0).color(t.fg_secondary)),
+                    .icon(icons::app_window(14.0, t.fg_secondary)),
                 move |st: &mut State, tx: &mut Tx| {
                     store::popout_notebook(st, &id_pop, tx);
                 },
@@ -501,7 +504,7 @@ fn render_notebooks_tab(
             "Delete",
             DropdownMenuItemProps::default()
                 .variant(DropdownItemVariant::Destructive)
-                .icon(icons::trash_2(14.0).color(t.danger)),
+                .icon(icons::trash_2(14.0, t.danger)),
             move |st: &mut State, _tx: &mut Tx| {
                 store::request_delete_preview(st, id_del.clone(), title_del.clone());
             },
@@ -535,11 +538,11 @@ fn render_notebooks_tab(
             .border(1.0, t.border_subtle)
             .fill(t.layer_1)
             .hover_fill(t.layer_2)
-            .child(icons::notebook(16.0).color(t.fg_secondary))
+            .child(icons::notebook(16.0, t.fg_secondary))
             .child(middle)
             .child(
                 text(ago_str)
-                    .font(text_xs())
+                    .font(text_xs(crate::theme::weight::NORMAL))
                     .color(t.fg_tertiary)
                     .shrink_by(0.0),
             )
@@ -569,7 +572,7 @@ fn render_ask_tab(s: &State, _cx: &mut Cx<State>, t: &Tok, host: &ViewHost) -> E
                 .radius(radius::MD)
                 .fill(t.danger_bg)
                 .border(1.0, t.danger_border)
-                .child(text(err_msg.clone()).font(text_xs()).color(t.danger).wrap()),
+                .child(text(err_msg.clone()).font(text_xs(crate::theme::weight::NORMAL)).color(t.danger).wrap()),
         );
     }
 
@@ -580,10 +583,10 @@ fn render_ask_tab(s: &State, _cx: &mut Cx<State>, t: &Tok, host: &ViewHost) -> E
                 .py(48.0)
                 .items_center()
                 .gap(8.0)
-                .child(icons::sparkles(24.0).color(t.fg_tertiary))
+                .child(icons::sparkles(24.0, t.fg_tertiary))
                 .child(
                     text("No cross-notebook asks yet. Ask a question across multiple notebooks to synthesise an answer with citations.")
-                        .font(text_sm())
+                        .font(text_sm(crate::theme::weight::NORMAL))
                         .color(t.fg_tertiary)
                         .wrap(),
                 ),
@@ -618,7 +621,7 @@ fn render_ask_tab(s: &State, _cx: &mut Cx<State>, t: &Tok, host: &ViewHost) -> E
             .fill(t.layer_1)
             .hover_fill(t.layer_2)
             .cursor(Cursor::Pointer)
-            .child(icons::sparkles(15.0).color(t.fg_accent))
+            .child(icons::sparkles(15.0, t.fg_accent))
             .child(
                 col()
                     .grow(1.0)
@@ -630,13 +633,13 @@ fn render_ask_tab(s: &State, _cx: &mut Cx<State>, t: &Tok, host: &ViewHost) -> E
                         } else {
                             ask.question.clone()
                         })
-                        .font(text_sm().weight(weight::MEDIUM))
+                        .font(text_sm(weight::MEDIUM))
                         .color(t.fg_primary)
                         .truncate(),
                     )
-                    .child(text(sub).font(text_px(11.0)).color(t.fg_tertiary)),
+                    .child(text(sub).font(text_px(11.0, 15.4, crate::theme::weight::NORMAL)).color(t.fg_tertiary)),
             )
-            .child(icons::chevron_right(14.0).color(t.fg_tertiary))
+            .child(icons::chevron_right(14.0, t.fg_tertiary))
             .on_press(move |st: &mut State, tx: &mut Tx| {
                 navigate_in_host(st, &host_open, &href, tx);
             });

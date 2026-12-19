@@ -376,7 +376,7 @@ fn block_kind_label(kind: &DocBlockKind) -> &'static str {
 fn badge_glyph(label: &str, color: rune::Color) -> El {
     el().size(16.0, 16.0)
         .center()
-        .child(text(label.to_owned()).font(text_px(10.5, weight::SEMIBOLD)).color(color))
+        .child(text(label.to_owned()).font(text_px(10.5, 14.7, weight::SEMIBOLD)).color(color))
 }
 
 fn toolbar_divider(t: &'static Tok) -> El {

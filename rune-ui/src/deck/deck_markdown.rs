@@ -461,9 +461,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, deck_id: &str, section: &DeckSection)
                 let fkey = format!("deck/md-fence/{deck_id}/{}/{idx}", section.id);
                 let fence_el = match lang.as_str() {
                     "json-render" => {
-                        let fctx = FenceCtx {
+                        let fctx = surface::FenceCtx {
                             streaming: false,
-                            session_id: &session_id,
+                            session_id: session_id.clone(),
                             bare: true,
                             deck: Some(deck_ctx.clone()),
                         };
@@ -498,9 +498,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, deck_id: &str, section: &DeckSection)
             .w_full()
             .min_w(0.0)
             .wrap()
-            .items(Align::Center)
+            .items_center()
             .gap(6.0)
-            .pad_top(2.0);
+            .pt(2.0);
         for (i, link) in fp_links.iter().enumerate() {
             let chip_key = format!("deck/md-fp/{deck_id}/{}/{i}", section.id);
             if link.is_ask {
@@ -551,17 +551,17 @@ fn view_frontpage_ask_chip(cx: &Cx<State>, key: &str, link: &ParsedFrontpageLink
     let fp_ref = link.fp_ref.clone();
     row()
         .key(key)
-        .items(Align::Center)
+        .items_center()
         .gap(4.0)
-        .pad_xy(8.0, 3.0)
+        .px(8.0).py(3.0)
         .radius(999.0)
-        .bg(t.muted.alpha(0.45))
-        .bg_hover(t.accent)
+        .fill(t.muted.alpha(0.45))
+        .hover_fill(t.accent)
         .border(1.0, t.border_subtle)
         .cursor(Cursor::Pointer)
         .press_on_return()
-        .a11y_label(format!("Ask about {}", link.label))
-        .on_press(move |st: &mut State, tx| {
+        .label(format!("Ask about {}", link.label))
+        .on_press(move |st: &mut State, tx: &mut Tx| {
             ask_about_frontpage_ref(st, &fp_ref, tx);
         })
         .child(icons::render(&icons::raw::MESSAGE_SQUARE, 11.0, t.fg_accent))
@@ -601,12 +601,12 @@ fn view_frontpage_source_chip(
 
     let mut trigger = row()
         .key(format!("{key}/trigger"))
-        .items(Align::Center)
+        .items_center()
         .gap(5.0)
-        .pad_xy(7.0, 2.5)
+        .px(7.0).py(2.5)
         .radius(999.0)
-        .bg(t.bg_layer_2.alpha(0.75))
-        .bg_hover(t.accent)
+        .fill(t.bg_layer_2.alpha(0.75))
+        .hover_fill(t.accent)
         .border(1.0, t.border_subtle)
         .cursor(Cursor::Pointer)
         .press_on_return()
@@ -615,10 +615,10 @@ fn view_frontpage_source_chip(
                 .w(14.0)
                 .h(14.0)
                 .radius(999.0)
-                .bg(glyph_color.alpha(0.2))
+                .fill(glyph_color.alpha(0.2))
                 .border(1.0, glyph_color.alpha(0.5))
-                .items(Align::Center)
-                .justify(rune::Justify::Center)
+                .items_center()
+                .justify_center()
                 .child(
                     text(glyph_initial)
                         .font(text_px(9.0, 10.0, weight::BOLD))
@@ -709,7 +709,7 @@ fn ask_about_frontpage_ref(s: &mut State, fp_ref: &str, tx: &mut Tx) {
                 Ok(FrontpageGetResult::Story {
                     headline,
                     dek,
-                    r#ref,
+                    r#ref: fp_ref,
                     ..
                 }) => {
                     let dek_line = dek
@@ -718,14 +718,14 @@ fn ask_about_frontpage_ref(s: &mut State, fp_ref: &str, tx: &mut Tx) {
                         .map(|d| format!("\n> {d}"))
                         .unwrap_or_default();
                     format!(
-                        "Tell me more about this Frontpage story ({r#ref}):\n**{headline}**{dek_line}"
+                        "Tell me more about this Frontpage story ({fp_ref}):\n**{headline}**{dek_line}"
                     )
                 }
                 Ok(FrontpageGetResult::Item {
                     title,
                     link,
                     summary,
-                    r#ref,
+                    r#ref: fp_ref,
                     ..
                 }) => {
                     let sum = if summary.trim().is_empty() {
@@ -734,7 +734,7 @@ fn ask_about_frontpage_ref(s: &mut State, fp_ref: &str, tx: &mut Tx) {
                         format!("\n> {}", summary.trim())
                     };
                     format!(
-                        "Tell me more about this Frontpage item ({r#ref}):\n**{title}** ({link}){sum}"
+                        "Tell me more about this Frontpage item ({fp_ref}):\n**{title}** ({link}){sum}"
                     )
                 }
                 _ => format!("Tell me more about `theuth://frontpage/{ref_owned}`."),

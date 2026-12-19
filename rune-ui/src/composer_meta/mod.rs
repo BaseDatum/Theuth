@@ -337,7 +337,7 @@ impl MetaState {
     /// Current session id from the app's active route, or `None` on `Route::NewChat`.
     pub fn active_session(route: &Route) -> Option<&str> {
         match route {
-            Route::NewChat => None,
+            Route::NewChat | Route::View(_) => None,
             Route::Session(id) => Some(id.as_str()),
         }
     }

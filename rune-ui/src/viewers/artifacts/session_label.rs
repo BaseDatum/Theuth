@@ -77,9 +77,14 @@ pub fn open_session(s: &mut State, session_id: String, in_popout: bool, tx: &mut
 /// Frozen seam (`CONTRACT.md`): clickable source session pill for an artifact header or row.
 pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
     let t = tok(cx);
+    let in_popout = is_popout_window(cx);
+    view_with_tok(s, t, in_popout, session_id)
+}
+
+/// Clickable source session pill usable inside `El::virtual_rows` where `Cx` is unavailable.
+pub fn view_with_tok(s: &State, t: &'static crate::theme::Tok, in_popout: bool, session_id: &str) -> El {
     let label = label_for_session(session_id, &s.sidebar.store.sessions);
     let clickable = !is_export_session(session_id);
-    let in_popout = is_popout_window(cx);
 
     let pill = row()
         .key(format!("artifact:session-pill:{session_id}"))
@@ -119,9 +124,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
         let btn = pill
             .cursor(Cursor::Pointer)
             .hover_fill(t.bg_layer_2)
-            .focusable()
+            .focusable(true)
             .press_on_return()
-            .a11y_label(format!("Open source chat {label}"))
+            .label(format!("Open source chat {label}"))
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 open_session(s, sid.clone(), in_popout, tx);
             });
@@ -143,7 +148,7 @@ pub fn inline_link(s: &State, cx: &Cx<State>, key: &str, session_id: &str) -> El
         let link = el()
             .key(format!("{key}:session-link"))
             .cursor(Cursor::Pointer)
-            .focusable()
+            .focusable(true)
             .press_on_return()
             .hover_brightness(0.82)
             .child(

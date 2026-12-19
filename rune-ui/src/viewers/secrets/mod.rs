@@ -88,6 +88,8 @@ pub struct SecretsVaultState {
     pub password_draft: String,
     pub password_busy: bool,
     pub password_error: Option<String>,
+    pub list: vault_list_pane::VaultListState,
+    pub sso: sso::SsoState,
 }
 
 pub fn start(s: &mut State) {

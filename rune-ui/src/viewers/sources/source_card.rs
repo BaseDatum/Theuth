@@ -6,7 +6,7 @@
 
 #![allow(dead_code)]
 
-use rune::{Cursor, Cx, El, LoopSpec, col, el, row, spacer, text};
+use rune::{Cursor, Cx, El, LoopSpec, Tx, col, el, row, spacer, text};
 
 use crate::app::State;
 use crate::composer_meta::money::now_ms;
@@ -50,7 +50,7 @@ pub fn view(_s: &State, cx: &mut Cx<State>, source: &RpcComposeSource) -> El {
         .child(view_origin_badge(t, label))
         .child(
             text(label)
-                .text_style(text_px(13.0, 18.0, weight::MEDIUM))
+                .font(text_px(13.0, 18.0, weight::MEDIUM))
                 .color(t.fg_primary)
                 .grow(1.0)
                 .min_w(0.0)
@@ -96,7 +96,7 @@ pub fn view_source(
         .press_on_return()
         .role("link")
         .label(format!("Open source {title}"))
-        .on_press(move |s: &mut State, tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             if let Some(nb) = &nav_nb {
                 s.viewers
                     .sources
@@ -111,7 +111,7 @@ pub fn view_source(
         })
         .child(
             text(&title)
-                .text_style(text_px(13.0, 18.0, weight::MEDIUM))
+                .font(text_px(13.0, 18.0, weight::MEDIUM))
                 .color(t.fg_primary)
                 .wrap(),
         );
@@ -137,12 +137,12 @@ pub fn view_source(
             .role("button")
             .label("Retry ingest")
             .help("Re-fetch failed source")
-            .on_press(move |s: &mut State, _tx| {
+            .on_press(move |s: &mut State| {
                 refresh_source(s, &retry_id);
             })
             .child(
                 text(&status_text)
-                    .text_style(text_px(11.0, 14.0, weight::MEDIUM))
+                    .font(text_px(11.0, 14.0, weight::MEDIUM))
                     .color(t.status_danger_fg),
             )
     } else {
@@ -152,7 +152,7 @@ pub fn view_source(
             t.fg_tertiary
         };
         text(&status_text)
-            .text_style(text_px(11.0, 14.0, weight::NORMAL))
+            .font(text_px(11.0, 14.0, weight::NORMAL))
             .color(fg)
     };
 
@@ -185,7 +185,7 @@ pub fn view_source(
         has_meta = true;
         meta_row = meta_row.child(
             text(&meta_line)
-                .text_style(text_px(11.0, 14.0, weight::NORMAL))
+                .font(text_px(11.0, 14.0, weight::NORMAL))
                 .color(t.fg_tertiary)
                 .wrap(),
         );
@@ -201,7 +201,7 @@ pub fn view_source(
                     .border(1.0, t.status_warning_border)
                     .child(
                         text("changed since")
-                            .text_style(text_px(10.0, 13.0, weight::MEDIUM))
+                            .font(text_px(10.0, 13.0, weight::MEDIUM))
                             .color(t.status_warning_fg),
                     ),
             );
@@ -219,12 +219,12 @@ pub fn view_source(
                     .press_on_return()
                     .role("button")
                     .label("Re-fetch changed source")
-                    .on_press(move |s: &mut State, _tx| {
+                    .on_press(move |s: &mut State| {
                         refresh_source(s, &ref_id);
                     })
                     .child(
                         text("changed since \u{00b7} re-fetch")
-                            .text_style(text_px(10.0, 13.0, weight::MEDIUM))
+                            .font(text_px(10.0, 13.0, weight::MEDIUM))
                             .color(t.status_warning_fg),
                     ),
             );
@@ -243,7 +243,7 @@ pub fn view_source(
                 .help(err_msg)
                 .child(
                     text(err_msg)
-                        .text_style(text_px(10.0, 13.0, weight::NORMAL))
+                        .font(text_px(10.0, 13.0, weight::NORMAL))
                         .color(t.status_danger_fg)
                         .truncate(),
                 ),
@@ -260,7 +260,7 @@ pub fn view_source(
                 .help("Cut to fit the first injection.")
                 .child(
                     text("truncated")
-                        .text_style(text_px(10.0, 13.0, weight::MEDIUM))
+                        .font(text_px(10.0, 13.0, weight::MEDIUM))
                         .color(t.status_warning_fg),
                 ),
         );
@@ -276,7 +276,7 @@ pub fn view_source(
                 .help("Left out: the thread\u{2019}s context was full.")
                 .child(
                     text("omitted")
-                        .text_style(text_px(10.0, 13.0, weight::NORMAL))
+                        .font(text_px(10.0, 13.0, weight::NORMAL))
                         .color(t.fg_tertiary),
                 ),
         );
@@ -325,7 +325,7 @@ pub fn view_source(
                 .role("button")
                 .label("Re-fetch source")
                 .help("Re-fetch source")
-                .on_press(move |s: &mut State, _tx| {
+                .on_press(move |s: &mut State| {
                     refresh_source(s, &ref_id);
                 })
                 .child(ref_icon);
@@ -344,7 +344,7 @@ pub fn view_source(
                 .role("button")
                 .label("Remove from notebook")
                 .help("Remove from notebook")
-                .on_press(move |s: &mut State, _tx| {
+                .on_press(move |s: &mut State| {
                     remove_from_notebook(s, &rm_nb, &rm_id);
                 })
                 .child(icons::x(12.0, t.fg_tertiary));
@@ -418,7 +418,7 @@ pub fn dial(
             .checked(active)
             .label(lbl)
             .help(tip)
-            .on_press(move |s: &mut State, _tx| {
+            .on_press(move |s: &mut State| {
                 set_dial(s, &nb_click, &id_click, kind, lv);
             });
 
@@ -438,7 +438,7 @@ pub fn dial(
 
         seg = seg.child(
             text(lbl)
-                .text_style(text_px(
+                .font(text_px(
                     10.5,
                     14.0,
                     if active {
@@ -483,7 +483,7 @@ pub fn dial(
             .role("button")
             .label("Clear context pin")
             .help("Return to default context rule")
-            .on_press(move |s: &mut State, _tx| {
+            .on_press(move |s: &mut State| {
                 clear_dial(s, &nb_clear, &id_clear);
             })
             .child(icons::x(10.0, t.fg_tertiary));
@@ -528,12 +528,12 @@ pub fn bulk_row(
             .press_on_return()
             .role("button")
             .label(format!("Set {label} to {lbl}"))
-            .on_press(move |s: &mut State, _tx| {
+            .on_press(move |s: &mut State| {
                 set_dial_all(s, &nb, ids.clone(), kind, lv);
             })
             .child(
                 text(lbl)
-                    .text_style(text_px(10.0, 13.0, weight::NORMAL))
+                    .font(text_px(10.0, 13.0, weight::NORMAL))
                     .color(t.fg_tertiary),
             );
         group = group.child(btn);
@@ -561,14 +561,14 @@ pub fn bulk_row(
                 .gap(6.0)
                 .child(
                     text(label)
-                        .text_style(text_px(11.0, 14.0, weight::NORMAL))
+                        .font(text_px(11.0, 14.0, weight::NORMAL))
                         .color(t.fg_tertiary),
                 )
                 .child(group),
         )
         .child(
             text(tok_label)
-                .text_style(text_px(11.0, 14.0, weight::NORMAL))
+                .font(text_px(11.0, 14.0, weight::NORMAL))
                 .color(t.fg_tertiary),
         )
 }

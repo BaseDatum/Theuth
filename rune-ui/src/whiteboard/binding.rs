@@ -538,7 +538,7 @@ fn read_card<T: ReadTxn>(txn: &T, id: &str, out: &Out) -> Option<WbCard> {
     let viewport = obj.get("viewport").and_then(parse_device_viewport);
     let state = val_str(obj.get("state"))
         .and_then(WbCardState::from_str)
-        .unwrap_or(WbCardState::Active);
+        .unwrap_or(WbCardState::Live);
     let tag = val_str(obj.get("tag")).map(str::to_owned);
     let frame = val_str(obj.get("frame")).map(str::to_owned);
     let placeholder = val_str(obj.get("placeholder")).map(str::to_owned);
@@ -626,7 +626,7 @@ fn parse_source(v: &Value) -> Option<WbSource> {
             frozen: obj.get("frozen").and_then(|f| {
                 let fo = f.as_object()?;
                 Some(ArtifactRef {
-                    session: val_str(fo.get("session")).map(str::to_owned),
+                    session: val_str(fo.get("session")).unwrap_or("").to_owned(),
                     call_id: val_str(fo.get("call_id"))?.to_owned(),
                 })
             }),
@@ -1319,7 +1319,7 @@ pub fn card_to_wb_card(card: &Card, by: &str, at: i64) -> WbCard {
         title: card.title.clone(),
         versions,
         viewport: None,
-        state: WbCardState::Active,
+        state: WbCardState::Live,
         tag: None,
         frame: card.frame_id.clone(),
         placeholder: if card.state == CardState::AgentUpdating {

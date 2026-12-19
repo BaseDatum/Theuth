@@ -1388,14 +1388,14 @@ pub fn poll(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
 
     // Detect RPC transport reconnect (new connection generation) -> refresh open decks & list.
-    let gen = s.rpc.generation();
+    let rpc_gen = s.rpc.generation();
     let reconnected = with_store(|st| {
-        if gen != 0 && st.last_rpc_generation != 0 && gen != st.last_rpc_generation {
-            st.last_rpc_generation = gen;
+        if rpc_gen != 0 && st.last_rpc_generation != 0 && rpc_gen != st.last_rpc_generation {
+            st.last_rpc_generation = rpc_gen;
             true
         } else {
-            if st.last_rpc_generation == 0 && gen != 0 {
-                st.last_rpc_generation = gen;
+            if st.last_rpc_generation == 0 && rpc_gen != 0 {
+                st.last_rpc_generation = rpc_gen;
             }
             false
         }

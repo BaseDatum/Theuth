@@ -11,9 +11,9 @@
 
 #![allow(dead_code, unused_imports, unused_variables)]
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 
-use rune::{Align, Cx, El, Side, Tx, row, text};
+use rune::{Align, Color, Cx, El, Side, Tx, row, text};
 
 use crate::app::State;
 use crate::icons;
@@ -50,8 +50,8 @@ pub fn view_with_host(
     let ask_btn = button_with(
         cx,
         ButtonContent::Children(vec![
-            icons::sparkles(14.0).color(t.fg_secondary),
-            text("Ask across notebooks").font(text_xs()).color(t.fg_primary),
+            icons::sparkles(14.0, t.fg_secondary),
+            text("Ask across notebooks").font(text_xs(crate::theme::weight::NORMAL)).color(t.fg_primary),
         ]),
         ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm)
             .key(format!("notebooks/{notebook_id}/header/ask"))
@@ -62,7 +62,7 @@ pub fn view_with_host(
     });
 
     // ---- Overviews dropdown ----
-    let mut running_kinds: BTreeSet<OverviewKind> = BTreeSet::new();
+    let mut running_kinds: HashSet<OverviewKind> = HashSet::new();
     if let Some(list) = nb.overviews_by_notebook.get(notebook_id) {
         for o in list {
             if o.status == OverviewStatus::Running {
@@ -76,9 +76,9 @@ pub fn view_with_host(
     let overviews_trigger = button_with(
         cx,
         ButtonContent::Children(vec![
-            icons::sparkles(14.0).color(t.fg_secondary),
-            text("Overviews").font(text_xs()).color(t.fg_primary),
-            icons::chevron_down(14.0).color(t.fg_tertiary),
+            icons::sparkles(14.0, t.fg_secondary),
+            text("Overviews").font(text_xs(crate::theme::weight::NORMAL)).color(t.fg_primary),
+            icons::chevron_down(14.0, t.fg_tertiary),
         ]),
         ButtonProps::new(ButtonVariant::Outline, ButtonSize::Sm)
             .key(format!("notebooks/{notebook_id}/header/overviews-trigger"))
@@ -91,12 +91,12 @@ pub fn view_with_host(
         let disabled = is_running || nb.overviews_running_mut;
         let nb_id_run = nb_id.clone();
         let mut props = DropdownMenuItemProps::default()
-            .icon(overview_kind_icon(kind).color(t.fg_secondary))
+            .icon(overview_kind_icon(kind, t.fg_secondary))
             .disabled(disabled);
         if is_running {
             props = props.trailing(
                 text("running…")
-                    .font(text_xs())
+                    .font(text_xs(crate::theme::weight::NORMAL))
                     .color(t.fg_tertiary),
             );
         }
@@ -134,8 +134,8 @@ pub fn view_with_host(
     let share_btn = button_with(
         cx,
         ButtonContent::Children(vec![
-            icons::share_2(14.0).color(t.fg_secondary),
-            text("Share").font(text_xs()).color(t.fg_primary),
+            icons::share_2(14.0, t.fg_secondary),
+            text("Share").font(text_xs(crate::theme::weight::NORMAL)).color(t.fg_primary),
         ]),
         ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Sm)
             .key(format!("notebooks/{notebook_id}/header/share"))
@@ -164,7 +164,7 @@ pub fn view_with_host(
         let popout_btn = tooltip_with(
             button_with(
                 cx,
-                icons::app_window(15.0).color(t.fg_secondary),
+                icons::app_window(15.0, t.fg_secondary),
                 ButtonProps::new(ButtonVariant::Ghost, ButtonSize::IconSm)
                     .key(format!("notebooks/{notebook_id}/header/popout"))
                     .a11y_label("Open in new window"),
@@ -181,12 +181,12 @@ pub fn view_with_host(
     cluster
 }
 
-pub(crate) fn overview_kind_icon(kind: OverviewKind) -> El {
+pub(crate) fn overview_kind_icon(kind: OverviewKind, color: Color) -> El {
     match kind {
-        OverviewKind::Briefing => icons::file_text(14.0),
-        OverviewKind::Faq => icons::message_circle_question(14.0),
-        OverviewKind::Timeline => icons::calendar_range(14.0),
-        OverviewKind::MindMap => icons::network(14.0),
-        OverviewKind::Audio => icons::audio_lines(14.0),
+        OverviewKind::Briefing => icons::file_text(14.0, color),
+        OverviewKind::Faq => icons::message_circle_question(14.0, color),
+        OverviewKind::Timeline => icons::calendar_range(14.0, color),
+        OverviewKind::MindMap => icons::network(14.0, color),
+        OverviewKind::Audio => icons::audio_lines(14.0, color),
     }
 }

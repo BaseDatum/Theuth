@@ -96,11 +96,11 @@ pub fn info_chip(t: &Tok, icon: El, label: &str, detail: Option<&str>, danger: b
                 .fill(bg)
                 .border(1.0, border)
                 .child(icon)
-                .child(text(label, text_xs(weight::MEDIUM)).color(fg)),
+                .child(text(label).font(text_xs(weight::MEDIUM)).color(fg)),
         );
     if let Some(d) = detail.map(str::trim).filter(|d| !d.is_empty()) {
         inner = inner.child(
-            text(d, text_px(11.0, 15.0, weight::NORMAL))
+            text(d).font(text_px(11.0, 15.0, weight::NORMAL))
                 .color(t.fg_tertiary)
                 .max_lines(2)
                 .wrap(),
@@ -279,7 +279,7 @@ fn view_sticky(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: Lo
                     .gap(6.0)
                     .child(icons::sticky_note(15.0, fg.alpha(0.78)))
                     .child(
-                        text(&label, text_xs(weight::SEMIBOLD))
+                        text(&label).font(text_xs(weight::SEMIBOLD))
                             .color(fg)
                             .truncate()
                             .grow(1.0)
@@ -307,7 +307,7 @@ fn view_sticky(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: Lo
             .border(1.0, border)
             .clip_soft(0.0)
             .child(
-                text(&preview, text_px(12.5, 17.5, weight::NORMAL))
+                text(&preview).font(text_px(12.5, 17.5, weight::NORMAL))
                     .color(if is_empty { fg.alpha(0.5) } else { fg })
                     .wrap()
                     .max_lines(4),
@@ -399,14 +399,11 @@ fn view_sticky(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: Lo
                     .justify_end()
                     .gap(6.0)
                     .child(
-                        text("Esc to finish", text_px(10.0, 13.0, weight::NORMAL))
+                        text("Esc to finish").font(text_px(10.0, 13.0, weight::NORMAL))
                             .color(fg.alpha(0.45)),
                     )
                     .child(
-                        text(
-                            &format!("{char_count}/{STICKY_MAX}"),
-                            text_px(10.0, 13.0, weight::MEDIUM),
-                        )
+                        text(&format!("{char_count}/{STICKY_MAX}")).font(text_px(10.0, 13.0, weight::MEDIUM))
                         .color(counter_color),
                     ),
             );
@@ -426,7 +423,7 @@ fn view_sticky(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: Lo
 
     if !card.title.trim().is_empty() && !card.body.trim().is_empty() {
         content = content.child(
-            text(card.title.trim(), text_px(13.0, 18.0, weight::SEMIBOLD))
+            text(card.title.trim()).font(text_px(13.0, 18.0, weight::SEMIBOLD))
                 .color(fg)
                 .wrap(),
         );
@@ -442,7 +439,7 @@ fn view_sticky(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: Lo
 
     if md_src.is_empty() {
         content = content.child(
-            text("Double-click to write…", text_px(13.0, 18.0, weight::NORMAL))
+            text("Double-click to write…").font(text_px(13.0, 18.0, weight::NORMAL))
                 .color(fg.alpha(0.48)),
         );
     } else {
@@ -495,7 +492,7 @@ fn view_text(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodL
                     .gap(6.0)
                     .child(icons::shapes(14.0, icon_color))
                     .child(
-                        text(&label, text_xs(weight::SEMIBOLD))
+                        text(&label).font(text_xs(weight::SEMIBOLD))
                             .color(fg)
                             .truncate()
                             .grow(1.0)
@@ -519,7 +516,7 @@ fn view_text(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodL
         }
         if !preview.is_empty() {
             box_el = box_el.child(
-                text(&preview, text_px(13.0, 18.0, weight::MEDIUM))
+                text(&preview).font(text_px(13.0, 18.0, weight::MEDIUM))
                     .color(fg)
                     .wrap()
                     .max_lines(4),
@@ -620,7 +617,7 @@ fn view_text(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodL
     if card.body.trim().is_empty() && !card.title.trim().is_empty() {
         // Pure typographic label / geometric shape title.
         root = root.justify_center().child(
-            text(card.title.trim(), text_px(16.0, 22.0, weight::SEMIBOLD))
+            text(card.title.trim()).font(text_px(16.0, 22.0, weight::SEMIBOLD))
                 .color(fg)
                 .wrap(),
         );
@@ -633,7 +630,7 @@ fn view_text(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodL
             .scroll(ScrollSpec::default());
         if !card.title.trim().is_empty() {
             inner = inner.child(
-                text(card.title.trim(), text_px(14.0, 19.0, weight::SEMIBOLD))
+                text(card.title.trim()).font(text_px(14.0, 19.0, weight::SEMIBOLD))
                     .color(fg)
                     .wrap(),
             );
@@ -643,7 +640,7 @@ fn view_text(s: &State, cx: &mut Cx<State>, doc_id: &str, card: &Card, lod: LodL
         root = root.child(inner);
     } else {
         root = root.justify_center().child(
-            text("Double-click to add text", text_xs(weight::NORMAL)).color(t.fg_tertiary),
+            text("Double-click to add text").font(text_xs(weight::NORMAL)).color(t.fg_tertiary),
         );
     }
 
@@ -873,7 +870,7 @@ fn view_image(
                     .gap(6.0)
                     .child(icons::image(15.0, accent))
                     .child(
-                        text(label, text_xs(weight::SEMIBOLD))
+                        text(label).font(text_xs(weight::SEMIBOLD))
                             .color(t.fg_primary)
                             .truncate()
                             .grow(1.0)
@@ -901,7 +898,7 @@ fn view_image(
             .gap(6.0)
             .fill(t.bg_layer_2)
             .child(icons::loader_2(18.0, t.fg_tertiary))
-            .child(text("Loading image…", text_xs(weight::NORMAL)).color(t.fg_tertiary)),
+            .child(text("Loading image…").font(text_xs(weight::NORMAL)).color(t.fg_tertiary)),
         Some(ImageEntry::Unavailable(reason)) => info_chip(
             t,
             icons::alert_circle(14.0, t.status_danger_fg),
@@ -911,7 +908,7 @@ fn view_image(
         ),
         None => {
             if let Some(u) = url.map(str::trim).filter(|u| !u.is_empty()) {
-                let host = web_live::host_of(u).unwrap_or_else(|| u.to_string());
+                let host = web_live::host_of(u);
                 info_chip(
                     t,
                     icons::image(14.0, accent),
@@ -949,7 +946,7 @@ fn view_image(
                 .fill(t.bg_layer_2)
                 .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
                 .child(
-                    text(display_caption, text_px(11.5, 15.5, weight::NORMAL))
+                    text(display_caption).font(text_px(11.5, 15.5, weight::NORMAL))
                         .color(t.fg_secondary)
                         .wrap()
                         .max_lines(2)
@@ -984,7 +981,7 @@ fn view_error_card(t: &Tok, card: &Card, lod: LodLevel) -> El {
                     .gap(6.0)
                     .child(icons::alert_circle(14.0, t.status_danger_fg))
                     .child(
-                        text(&label, text_xs(weight::SEMIBOLD))
+                        text(&label).font(text_xs(weight::SEMIBOLD))
                             .color(t.status_danger_fg)
                             .truncate()
                             .grow(1.0)
@@ -1045,7 +1042,7 @@ fn wrap_agent_updating(inner: El, t: &Tok, lod: LodLevel) -> El {
                 .absolute(8.0, 8.0)
                 .child(icons::sparkles(11.0, t.status_info_fg))
                 .child(
-                    text("Updating…", text_px(10.5, 14.0, weight::MEDIUM))
+                    text("Updating…").font(text_px(10.5, 14.0, weight::MEDIUM))
                         .color(t.status_info_fg),
                 ),
         )

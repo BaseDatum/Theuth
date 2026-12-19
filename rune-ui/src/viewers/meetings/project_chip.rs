@@ -276,7 +276,7 @@ pub fn view_picker(
         .child(
             list_col
                 .max_h(220.0)
-                .scroll(ScrollSpec::vertical()),
+                .scroll(ScrollSpec::default()),
         );
 
     let on_close_key = pop_key.clone();

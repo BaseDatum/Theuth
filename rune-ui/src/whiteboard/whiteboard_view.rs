@@ -930,7 +930,7 @@ pub(crate) fn close_whiteboard(s: &mut State, host: &ViewHost, tx: &mut Tx) {
         ViewHost::FullWindow => navigate(s, Route::View("/whiteboards".to_string()), tx),
         ViewHost::Tile { tile_id, .. } => {
             let leaf = lib_panes::tile_leaf(tile_id);
-            lib_panes::close_pane(s, &leaf, tx);
+            lib_panes::close_leaves(s, &[leaf], true, false);
         }
     }
 }
@@ -2000,7 +2000,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, host: &ViewHost) -> El 
         .min_w(0.0)
         .min_h(0.0)
         .fill(t.bg_page)
-        .clip()
+        .clip_rounded(0.0)
         .on_layout_tx(move |s: &mut State, rect: [f32; 4], tx: &mut Tx| {
             let w = f64::from(rect[2]).max(1.0);
             let h = f64::from(rect[3]).max(1.0);
@@ -2032,7 +2032,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, host: &ViewHost) -> El 
         .grow(1.0)
         .min_h(0.0)
         .min_w(0.0)
-        .clip()
+        .clip_rounded(0.0)
         .child(
             col()
                 .key(format!("wb/{doc_id}/canvas-host"))
@@ -2125,11 +2125,6 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, host: &ViewHost) -> El 
         if let Some(cd) = chooser_dialog(s, cx, doc_id) {
             stage = stage.child(cd);
         }
-    }
-
-    // Global AddToWhiteboard dialog if triggered while on a whiteboard view
-    if let Some(add_dlg) = add_to_whiteboard::view_dialog(s, cx) {
-        stage = stage.child(add_dlg);
     }
 
     root.child(stage)

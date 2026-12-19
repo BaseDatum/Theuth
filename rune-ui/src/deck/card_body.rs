@@ -200,41 +200,24 @@ pub fn view_section(
         )
     });
 
-    let border_col = if is_focused {
-        t.fg_accent.alpha(0.75)
-    } else {
-        t.border_default
-    };
-
-    let mut card = col()
-        .key(format!("deck/section-card/{deck_id}/{}", section.id))
-        .w_full()
-        .min_w(0.0)
-        .gap(10.0)
-        .pad(if host.is_tiled() { 12.0 } else { 16.0 })
-        .radius(12.0)
-        .bg(t.bg_layer_1.alpha(0.65))
-        .border(if is_focused { 1.5 } else { 1.0 }, border_col)
-        .hover_group();
-
-    // 1. Section Card Header Chrome
-    card = card.child(view_section_header(
-        s,
-        cx,
-        deck_id,
-        section,
-        bind_status,
+    let _ = (
         is_focused,
-        pinned,
+        bind_status,
         edit_mode,
-        edit_draft.is_some(),
-        is_refreshing,
         section_idx,
         section_count,
-        &rev_key,
-    ));
+        show_trust_banner,
+    );
 
-    // 2. Card-level state banners (Loading, Stale, Untrusted Script, Error Boundary)
+    let mut card = col()
+        .key(format!("deck/section-body/{deck_id}/{}", section.id))
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0);
+
+    // 1. Body-level state banners (Loading, Stale, Error Boundary).
+    // Note: Section header chrome and deck-level Trust confirmation belong exclusively in `deck_view.rs`
+    // (never render a second header or a one-click per-section Trust button here).
     if deck_loading {
         card = card.child(view_loading_skeleton(cx, deck_id, &section.id));
     }
@@ -247,11 +230,11 @@ pub fn view_section(
                 .key(format!("deck/sec-stale/{deck_id}/{}", section.id))
                 .w_full()
                 .min_w(0.0)
-                .items(Align::Center)
+                .items_center()
                 .gap(8.0)
-                .pad_xy(10.0, 6.0)
+                .px(10.0).py(6.0)
                 .radius(6.0)
-                .bg(t.status_warning_bg)
+                .fill(t.status_warning_bg)
                 .border(1.0, t.status_warning_border)
                 .child(icons::render(&icons::raw::CLOCK, 13.0, t.status_warning_fg))
                 .child(
@@ -270,97 +253,8 @@ pub fn view_section(
                             .key(format!("deck/sec-stale-ref/{deck_id}/{}", section.id))
                             .disabled(is_refreshing),
                     )
-                    .on_press(move |st: &mut State, _tx| {
+                    .on_press(move |st: &mut State| {
                         trigger_deck_run_once(st, &dk_ref, &rk_ref);
-                    }),
-                ),
-        );
-    }
-
-    if show_trust_banner {
-        let dk_trust = deck_id.to_owned();
-        let dk_inspect = deck_id.to_owned();
-        let rk_trust = rev_key.clone();
-        card = card.child(
-            row()
-                .key(format!("deck/sec-untrusted/{deck_id}/{}", section.id))
-                .w_full()
-                .min_w(0.0)
-                .items(Align::Center)
-                .gap(8.0)
-                .pad_xy(10.0, 8.0)
-                .radius(6.0)
-                .bg(t.status_warning_bg)
-                .border(1.0, t.status_warning_border)
-                .child(icons::render(&icons::raw::SHIELD_ALERT, 15.0, t.status_warning_fg))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(1.0)
-                        .child(
-                            text("Untrusted Deck script awaiting approval")
-                                .font(text_xs(weight::SEMIBOLD))
-                                .color(t.status_warning_fg),
-                        )
-                        .child(
-                            text("Review or grant trust before live collection and interactive actions run.")
-                                .font(text_xs(weight::NORMAL))
-                                .color(t.fg_secondary)
-                                .wrap(),
-                        ),
-                )
-                .child(
-                    button_with(
-                        cx,
-                        "Review script",
-                        ButtonProps::new(ButtonVariant::Outline, ButtonSize::Xs)
-                            .key(format!("deck/sec-trust-review/{deck_id}/{}", section.id)),
-                    )
-                    .on_press(move |st: &mut State, _tx| {
-                        if let Some(e) = st.deck.open.get_mut(&dk_inspect) {
-                            e.script_drawer_open = true;
-                        }
-                    }),
-                )
-                .child(
-                    button_with(
-                        cx,
-                        "Trust deck",
-                        ButtonProps::new(ButtonVariant::Default, ButtonSize::Xs)
-                            .key(format!("deck/sec-trust-grant/{deck_id}/{}", section.id)),
-                    )
-                    .on_press(move |st: &mut State, _tx| {
-                        let dk_done = dk_trust.clone();
-                        let rk_done = rk_trust.clone();
-                        st.rpc.call::<methods::DeckTrustSet>(
-                            (
-                                dk_trust.clone(),
-                                true,
-                                Some("Approved from section card banner".to_owned()),
-                            ),
-                            move |st2, res, _tx| {
-                                match res {
-                                    Ok(trust) => {
-                                        if let Some(entry) = st2.deck.open.get_mut(&dk_done)
-                                            && let Some(det) = entry.detail.as_mut()
-                                        {
-                                            det.trust = trust;
-                                            det.runtime.trusted = det.trust.trusted;
-                                        }
-                                    }
-                                    Err(err) => {
-                                        SECTION_STORE.with(|store| {
-                                            store.borrow_mut().action_errors.insert(
-                                                (dk_done.clone(), String::new()),
-                                                err.to_string(),
-                                            );
-                                        });
-                                    }
-                                }
-                                bump_rev(st2, &rk_done);
-                            },
-                        );
                     }),
                 ),
         );
@@ -375,11 +269,11 @@ pub fn view_section(
                 .key(format!("deck/sec-err/{deck_id}/{}", section.id))
                 .w_full()
                 .min_w(0.0)
-                .items(Align::Start)
+                .items_start()
                 .gap(8.0)
-                .pad_xy(10.0, 8.0)
+                .px(10.0).py(8.0)
                 .radius(6.0)
-                .bg(t.status_danger_bg)
+                .fill(t.status_danger_bg)
                 .border(1.0, t.status_danger_border)
                 .child(icons::render(&icons::raw::TRIANGLE_ALERT, 14.0, t.status_danger_fg))
                 .child(
@@ -406,7 +300,7 @@ pub fn view_section(
                         ButtonProps::new(ButtonVariant::Outline, ButtonSize::Xs)
                             .key(format!("deck/sec-err-retry/{deck_id}/{}", section.id)),
                     )
-                    .on_press(move |st: &mut State, _tx| {
+                    .on_press(move |st: &mut State| {
                         SECTION_STORE.with(|store| {
                             store
                                 .borrow_mut()
@@ -485,16 +379,16 @@ fn view_section_header(
     // Drag handle (visible in edit mode or on card hover via `.group_opacity`).
     let drag_handle = el()
         .key(format!("deck/sec-drag/{deck_id}/{}", section.id))
-        .pad_xy(2.0, 2.0)
+        .px(2.0).py(2.0)
         .radius(4.0)
         .cursor(Cursor::Grab)
         .group_opacity(if edit_mode { 0.8 } else { 0.0 }, 1.0)
-        .a11y_label("Drag to reorder section")
+        .label("Drag to reorder section")
         .child(icons::render(&icons::raw::GRIP_VERTICAL, 14.0, t.muted_foreground));
 
     // Title + subtitle / data_key + BindBadge freshness pill.
     let mut title_row = row()
-        .items(Align::Center)
+        .items_center()
         .gap(6.0)
         .min_w(0.0)
         .child(
@@ -506,9 +400,9 @@ fn view_section_header(
         )
         .child(
             el()
-                .pad_xy(5.0, 1.0)
+                .px(5.0).py(1.0)
                 .radius(4.0)
-                .bg(t.bg_layer_2.alpha(0.75))
+                .fill(t.bg_layer_2.alpha(0.75))
                 .child(
                     text(kind_label(section.kind))
                         .font(text_px(10.0, 13.0, weight::MEDIUM))
@@ -519,9 +413,9 @@ fn view_section_header(
     if let Some(dk) = section.data_key.as_deref().filter(|k| !k.trim().is_empty()) {
         title_row = title_row.child(
             el()
-                .pad_xy(5.0, 1.0)
+                .px(5.0).py(1.0)
                 .radius(4.0)
-                .bg(t.bg_layer_2.alpha(0.45))
+                .fill(t.bg_layer_2.alpha(0.45))
                 .border(1.0, t.border_subtle)
                 .child(
                     text(dk)
@@ -674,13 +568,13 @@ fn view_section_header(
         .key(format!("deck/sec-hdr/{deck_id}/{}", section.id))
         .w_full()
         .min_w(0.0)
-        .items(Align::Start)
+        .items_start()
         .gap(6.0)
         .child(drag_handle)
         .child(title_block)
         .child(
             row()
-                .items(Align::Center)
+                .items_center()
                 .gap(2.0)
                 .child(refresh_btn)
                 .child(focus_btn)
@@ -706,13 +600,13 @@ fn view_section_more_menu(
 
     let trigger = el()
         .key(format!("{menu_key}/trigger"))
-        .pad_xy(5.0, 5.0)
+        .px(5.0).py(5.0)
         .radius(6.0)
         .cursor(Cursor::Pointer)
-        .bg_hover(t.accent.alpha(0.6))
+        .hover_fill(t.accent.alpha(0.6))
         .press_on_return()
         .group_opacity(if open { 1.0 } else { 0.0 }, 1.0)
-        .a11y_label("Section actions")
+        .label("Section actions")
         .child(icons::render(&icons::raw::ELLIPSIS, 14.0, t.muted_foreground));
 
     let mut entries: Vec<DropdownEntry> = Vec::new();
@@ -1093,11 +987,11 @@ fn view_inline_editor(
                 .key(format!("deck/sec-conflict/{deck_id}/{}", section.id))
                 .w_full()
                 .min_w(0.0)
-                .items(Align::Center)
+                .items_center()
                 .gap(8.0)
-                .pad_xy(10.0, 6.0)
+                .px(10.0).py(6.0)
                 .radius(6.0)
-                .bg(t.status_warning_bg)
+                .fill(t.status_warning_bg)
                 .border(1.0, t.status_warning_border)
                 .child(icons::render(&icons::raw::TRIANGLE_ALERT, 13.0, t.status_warning_fg))
                 .child(
@@ -1115,7 +1009,7 @@ fn view_inline_editor(
                         ButtonProps::new(ButtonVariant::Outline, ButtonSize::Xs)
                             .key(format!("deck/sec-conflict-reload/{deck_id}/{}", section.id)),
                     )
-                    .on_press(move |st: &mut State, _tx| {
+                    .on_press(move |st: &mut State| {
                         SECTION_STORE.with(|store| {
                             store.borrow_mut().edits.insert(
                                 (dk_rel.clone(), sec_rel.id.clone()),
@@ -1139,7 +1033,7 @@ fn view_inline_editor(
                         ButtonProps::new(ButtonVariant::Destructive, ButtonSize::Xs)
                             .key(format!("deck/sec-conflict-overwrite/{deck_id}/{}", section.id)),
                     )
-                    .on_press(move |st: &mut State, _tx| {
+                    .on_press(move |st: &mut State| {
                         save_section_edit(st, &dk_ovr, &sk_ovr, true, &rk_ovr);
                     }),
                 ),
@@ -1163,7 +1057,7 @@ fn view_inline_editor(
     form = form.child(
         row()
             .w_full()
-            .items(Align::Center)
+            .items_center()
             .gap(6.0)
             .child(spacer())
             .child(
@@ -1174,7 +1068,7 @@ fn view_inline_editor(
                         .key(format!("deck/sec-edit-cancel/{deck_id}/{}", section.id))
                         .disabled(draft.saving),
                 )
-                .on_press(move |st: &mut State, _tx| {
+                .on_press(move |st: &mut State| {
                     SECTION_STORE.with(|store| {
                         store
                             .borrow_mut()
@@ -1192,7 +1086,7 @@ fn view_inline_editor(
                         .key(format!("deck/sec-edit-save/{deck_id}/{}", section.id))
                         .disabled(draft.saving),
                 )
-                .on_press(move |st: &mut State, _tx| {
+                .on_press(move |st: &mut State| {
                     save_section_edit(st, &dk_save, &sk_save, false, &rk_save);
                 }),
             ),
@@ -1298,14 +1192,14 @@ fn view_history_panel(
         .w_full()
         .min_w(0.0)
         .gap(6.0)
-        .pad(10.0)
+        .padding(10.0)
         .radius(8.0)
-        .bg(t.bg_layer_2.alpha(0.45))
+        .fill(t.bg_layer_2.alpha(0.45))
         .border(1.0, t.border_subtle)
         .child(
             row()
                 .w_full()
-                .items(Align::Center)
+                .items_center()
                 .gap(6.0)
                 .child(icons::render(&icons::raw::ROTATE_CCW_CLOCK, 13.0, t.muted_foreground))
                 .child(
@@ -1318,13 +1212,13 @@ fn view_history_panel(
                 .child(
                     el()
                         .key(format!("deck/sec-hist-close/{deck_id}/{}", section.id))
-                        .pad_xy(4.0, 4.0)
+                        .px(4.0).py(4.0)
                         .radius(4.0)
                         .cursor(Cursor::Pointer)
-                        .bg_hover(t.accent.alpha(0.5))
+                        .hover_fill(t.accent.alpha(0.5))
                         .press_on_return()
-                        .a11y_label("Close revision history")
-                        .on_press(move |st: &mut State, _tx| {
+                        .label("Close revision history")
+                        .on_press(move |st: &mut State| {
                             if let Some(entry) = st.deck.open.get_mut(&dk_close) {
                                 entry.history_section_id = None;
                             }
@@ -1338,7 +1232,7 @@ fn view_history_panel(
         None | Some(SectionHistoryCache { loading: true, .. }) => {
             panel = panel.child(
                 row()
-                    .items(Align::Center)
+                    .items_center()
                     .gap(6.0)
                     .child(icons::render(&icons::raw::LOADER_CIRCLE, 12.0, t.muted_foreground))
                     .child(
@@ -1380,11 +1274,11 @@ fn view_history_panel(
                         ))
                         .w_full()
                         .min_w(0.0)
-                        .items(Align::Center)
+                        .items_center()
                         .gap(8.0)
-                        .pad_xy(6.0, 4.0)
+                        .px(6.0).py(4.0)
                         .radius(4.0)
-                        .bg(t.bg_layer_1.alpha(0.5))
+                        .fill(t.bg_layer_1.alpha(0.5))
                         .child(
                             text(format!("r{}", rev.rev))
                                 .font(text_xs_mono(weight::SEMIBOLD))
@@ -1571,20 +1465,20 @@ fn icon_action_button(
     };
     let mut btn = el()
         .key(key)
-        .pad_xy(5.0, 5.0)
+        .px(5.0).py(5.0)
         .radius(6.0)
-        .bg(if active {
+        .fill(if active {
             t.fg_accent.alpha(0.14)
         } else {
             rune::Color::TRANSPARENT
         })
-        .a11y_label(a11y)
+        .label(a11y)
         .child(icons::render(icon, 13.5, fg));
 
     if !disabled {
         btn = btn
             .cursor(Cursor::Pointer)
-            .bg_hover(t.accent.alpha(0.6))
+            .hover_fill(t.accent.alpha(0.6))
             .press_on_return()
             .on_press(on_press);
     }
@@ -1598,8 +1492,8 @@ fn view_loading_skeleton(cx: &Cx<State>, deck_id: &str, section_id: &str) -> El 
         .w_full()
         .min_w(0.0)
         .gap(8.0)
-        .child(el().w_full().h(16.0).radius(4.0).bg(t.muted.alpha(0.35)))
-        .child(el().w_full().h(56.0).radius(6.0).bg(t.muted.alpha(0.25)))
+        .child(el().w_full().h(16.0).radius(4.0).fill(t.muted.alpha(0.35)))
+        .child(el().w_full().h(56.0).radius(6.0).fill(t.muted.alpha(0.25)))
 }
 
 /// Whiteboard embedded Deck card (`DeckCardBody.tsx`): renders a compact Deck card with status
@@ -1621,10 +1515,10 @@ pub fn view_embedded_deck_card(
             .w_full()
             .min_w(0.0)
             .gap(8.0)
-            .pad(12.0)
+            .padding(12.0)
             .child(
                 row()
-                    .items(Align::Center)
+                    .items_center()
                     .gap(6.0)
                     .child(icons::render(&icons::raw::LOADER_CIRCLE, 13.0, t.muted_foreground))
                     .child(
@@ -1650,14 +1544,14 @@ pub fn view_embedded_deck_card(
     let header = row()
         .w_full()
         .min_w(0.0)
-        .items(Align::Center)
+        .items_center()
         .gap(6.0)
         .child(
             el()
                 .w(7.0)
                 .h(7.0)
                 .radius(999.0)
-                .bg(status_color),
+                .fill(status_color),
         )
         .child(
             text(if det.doc.title.trim().is_empty() {
@@ -1678,7 +1572,7 @@ pub fn view_embedded_deck_card(
                 ButtonProps::new(ButtonVariant::Ghost, ButtonSize::Xs)
                     .key(format!("deck/embed-open/{deck_id}")),
             )
-            .on_press(move |st: &mut State, tx| {
+            .on_press(move |st: &mut State, tx: &mut rune::Tx| {
                 crate::app::navigate_view(st, format!("/decks/{dk_open}"), tx);
             }),
         );
@@ -1688,7 +1582,7 @@ pub fn view_embedded_deck_card(
         .w_full()
         .min_w(0.0)
         .gap(8.0)
-        .pad(10.0)
+        .padding(10.0)
         .child(header);
 
     if let Some(sec) = target_section {

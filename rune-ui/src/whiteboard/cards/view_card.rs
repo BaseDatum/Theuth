@@ -219,7 +219,7 @@ fn invalid_view_chip(t: &Tok, message: &str) -> El {
                 .fill(t.status_warning_bg)
                 .border(1.0, t.status_warning_border)
                 .child(icons::alert_circle(14.0, t.status_warning_fg))
-                .child(text(message, text_xs(weight::MEDIUM)).color(t.status_warning_fg)),
+                .child(text(message).font(text_xs(weight::MEDIUM)).color(t.status_warning_fg)),
         )
 }
 
@@ -258,7 +258,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                     .gap(6.0)
                     .child(icons::layout_dashboard(15.0, accent))
                     .child(
-                        text(&title, text_xs(weight::SEMIBOLD))
+                        text(&title).font(text_xs(weight::SEMIBOLD))
                             .color(t.fg_primary)
                             .truncate()
                             .grow(1.0)
@@ -283,7 +283,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
             .gap(6.0)
             .child(route_icon(&route, 13.0, accent))
             .child(
-                text(&title, text_xs(weight::SEMIBOLD))
+                text(&title).font(text_xs(weight::SEMIBOLD))
                     .color(t.fg_primary)
                     .truncate()
                     .grow(1.0)
@@ -297,7 +297,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                     .radius(4.0)
                     .fill(accent.alpha(0.12))
                     .child(
-                        text(kind_label, text_px(10.0, 14.0, weight::MEDIUM)).color(accent),
+                        text(kind_label).font(text_px(10.0, 14.0, weight::MEDIUM)).color(accent),
                     ),
             );
         }
@@ -317,7 +317,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                     .fill(t.bg_layer_2)
                     .border(1.0, t.border_subtle)
                     .child(
-                        text(&current, text_xs_mono(weight::NORMAL))
+                        text(&current).font(text_xs_mono(weight::NORMAL))
                             .color(t.fg_tertiary)
                             .truncate(),
                     ),
@@ -325,7 +325,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
 
         if !card.body.trim().is_empty() {
             root = root.child(
-                text(card.body.trim(), text_px(11.0, 15.0, weight::NORMAL))
+                text(card.body.trim()).font(text_px(11.0, 15.0, weight::NORMAL))
                     .color(t.fg_secondary)
                     .wrap()
                     .max_lines(3),
@@ -368,7 +368,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
         .child(leading)
         .child(
-            text(&title, text_xs(weight::SEMIBOLD))
+            text(&title).font(text_xs(weight::SEMIBOLD))
                 .color(t.fg_primary)
                 .truncate()
                 .grow(1.0)
@@ -381,7 +381,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                 .py(1.0)
                 .radius(4.0)
                 .fill(accent.alpha(0.12))
-                .child(text(kind_label, text_px(10.0, 14.0, weight::MEDIUM)).color(accent)),
+                .child(text(kind_label).font(text_px(10.0, 14.0, weight::MEDIUM)).color(accent)),
         );
     }
 
@@ -404,7 +404,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
             })
             .child(icons::external_link(11.0, t.fg_secondary))
             .child(
-                text("Open in pane", text_px(11.0, 14.0, weight::MEDIUM)).color(t.fg_secondary),
+                text("Open in pane").font(text_px(11.0, 14.0, weight::MEDIUM)).color(t.fg_secondary),
             ),
     );
 
@@ -435,10 +435,10 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                     .padding(16.0)
                     .child(route_icon(&route, 22.0, accent))
                     .child(
-                        text(&title, text_px(13.0, 18.0, weight::SEMIBOLD)).color(t.fg_primary),
+                        text(&title).font(text_px(13.0, 18.0, weight::SEMIBOLD)).color(t.fg_primary),
                     )
                     .child(
-                        text(path, text_xs_mono(weight::NORMAL))
+                        text(path).font(text_xs_mono(weight::NORMAL))
                             .color(t.fg_tertiary)
                             .truncate(),
                     )
@@ -461,7 +461,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, card: &Card, lod: LodLevel) -> El {
                             })
                             .child(icons::external_link(12.0, t.fg_primary))
                             .child(
-                                text("Open in pane", text_xs(weight::MEDIUM)).color(t.fg_primary),
+                                text("Open in pane").font(text_xs(weight::MEDIUM)).color(t.fg_primary),
                             ),
                     )
             }

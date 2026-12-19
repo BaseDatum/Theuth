@@ -70,7 +70,7 @@ pub fn refocus_composer(s: &State, tx: &mut Tx) {
 /// Derive the active `ComposerMode` from `s.route`.
 pub fn active_mode(s: &State) -> ComposerMode {
     match &s.route {
-        Route::NewChat => ComposerMode::NewChat,
+        Route::NewChat | Route::View(_) => ComposerMode::NewChat,
         Route::Session(id) => ComposerMode::Session(id.clone()),
     }
 }

@@ -127,11 +127,11 @@ pub fn view_links(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
                 samples.clone(),
                 false,
                 (stroke_w + 5.0) / zoom.clamp(0.45, 2.5),
-                &style,
+                style.clone(),
                 t.fg_accent.alpha(0.18),
             );
         }
-        shape = shape.stroke_styled(samples, false, stroke_w, &style, stroke_color);
+        shape = shape.stroke_styled(samples, false, stroke_w, style, stroke_color);
 
         // Arrowhead pointing into target port
         let arrow_scale = (1.0 / zoom.clamp(0.55, 2.0)).clamp(0.6, 1.5);
@@ -258,7 +258,7 @@ fn build_link_midpoint(
                 doc_id,
                 session,
                 "Label…",
-                t.text_px(11.0, 15.0, weight::MEDIUM),
+                crate::theme::text_px(11.0, 15.0, weight::MEDIUM),
                 t.fg_primary,
                 t.fg_tertiary,
                 t.fg_accent,
@@ -307,7 +307,7 @@ fn build_link_midpoint(
                 );
             })
             .child(
-                text(lbl, t.text_px(11.0, 15.0, weight::MEDIUM))
+                text(lbl).font(crate::theme::text_px(11.0, 15.0, weight::MEDIUM))
                     .color(if is_selected {
                         t.fg_accent
                     } else {
@@ -394,14 +394,11 @@ fn build_link_toolbar(
         })
         .child(icons::pencil(12.0, t.fg_secondary))
         .child(
-            text(
-                if link.label.as_deref().map_or(true, str::is_empty) {
+            text(if link.label.as_deref().map_or(true, str::is_empty) {
                     "Label"
                 } else {
                     "Edit"
-                },
-                t.text_px(11.0, 14.0, weight::MEDIUM),
-            )
+                }).font(crate::theme::text_px(11.0, 14.0, weight::MEDIUM))
             .color(t.fg_primary)
             .nowrap(),
         );
@@ -440,7 +437,7 @@ fn build_link_toolbar(
         })
         .child(icons::arrow_left_right(12.0, t.fg_secondary))
         .child(
-            text("Flip", t.text_px(11.0, 14.0, weight::MEDIUM))
+            text("Flip").font(crate::theme::text_px(11.0, 14.0, weight::MEDIUM))
                 .color(t.fg_primary)
                 .nowrap(),
         );

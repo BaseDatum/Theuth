@@ -685,7 +685,7 @@ pub fn pick_item(s: &mut State, index: usize, tx: &mut Tx) {
 
     let active_session = match &s.route {
         Route::Session(id) => Some(id.clone()),
-        Route::NewChat => None,
+        Route::NewChat | Route::View(_) => None,
     };
 
     if item.raw
@@ -748,7 +748,7 @@ pub fn run_command(s: &mut State, line: &str, tx: &mut Tx) -> Result<(), String>
 
     let session = match &s.route {
         Route::Session(id) => Some(id.clone()),
-        Route::NewChat => None,
+        Route::NewChat | Route::View(_) => None,
     };
     let need_session = || -> Result<String, String> {
         session.clone().ok_or_else(|| "no session".to_string())

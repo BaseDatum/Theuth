@@ -1298,58 +1298,7 @@ fn render_filter_sort_bar(
         },
     );
 
-    // 3. Grouping segmented control (`None` / `Date` / `Project`)
-    let grouping_seg = {
-        let mut seg = row()
-            .key("library/grouping-toggle")
-            .h(28.0)
-            .shrink_by(0.0)
-            .items_center()
-            .padding(2.0)
-            .gap(2.0)
-            .radius(8.0)
-            .fill(t.bg_page)
-            .border(1.0, t.border_default);
-
-        let modes = [
-            (LibraryGrouping::None, "Flat"),
-            (LibraryGrouping::Date, "Date"),
-            (LibraryGrouping::Project, "Project"),
-        ];
-        for (mode, label) in modes {
-            let active = s.library.ui.grouping == mode;
-            seg = seg.child(
-                el().key(format!("library/group-mode/{label}"))
-                    .h(22.0)
-                    .px(8.0)
-                    .center()
-                    .radius(6.0)
-                    .fill(if active {
-                        t.bg_layer_2
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .hover_fill(t.bg_layer_2)
-                    .cursor(Cursor::Pointer)
-                    .label(format!("Group by {label}"))
-                    .child(
-                        text(label)
-                            .font(text_px(11.0, 14.0, if active { weight::MEDIUM } else { weight::NORMAL }))
-                            .color(if active {
-                                t.fg_primary
-                            } else {
-                                t.fg_tertiary
-                            }),
-                    )
-                    .on_press(move |s: &mut State, _tx: &mut Tx| {
-                        s.library.ui.grouping = mode;
-                    }),
-            );
-        }
-        seg
-    };
-
-    // 4. Left filter cluster
+    // 3. Left filter cluster
     let mut bar = row()
         .key("library/filter-bar")
         .w_full()
@@ -1363,8 +1312,7 @@ fn render_filter_sort_bar(
         .fill(t.bg_layer_1.alpha(0.6))
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
         .child(project_select)
-        .child(updated_select)
-        .child(grouping_seg);
+        .child(updated_select);
 
     // Space lens pill (when an active workspace space lens is present)
     if let Some((lens_name, _)) = active_space_lens(s) {
@@ -1625,18 +1573,16 @@ fn render_filter_sort_bar(
             .shrink_by(0.0),
     );
 
-    // Sort select
+    // Sort select (exact 3 React options in `UnifiedLibrary.tsx`)
     let sort_value = match s.library.ui.sort {
-        LibrarySort::UpdatedDesc => "updated_desc",
-        LibrarySort::UpdatedAsc => "updated_asc",
-        LibrarySort::TitleAsc => "title_asc",
-        LibrarySort::TitleDesc => "title_desc",
+        LibrarySort::Updated => "updated",
+        LibrarySort::Name => "name",
+        LibrarySort::Type => "type",
     };
     let sort_entries: Vec<SelectEntry> = vec![
-        SelectOption::new("updated_desc", "Sort: Newest").into(),
-        SelectOption::new("updated_asc", "Sort: Oldest").into(),
-        SelectOption::new("title_asc", "Sort: Title A–Z").into(),
-        SelectOption::new("title_desc", "Sort: Title Z–A").into(),
+        SelectOption::new("updated", "Sort: Updated").into(),
+        SelectOption::new("name", "Sort: Name").into(),
+        SelectOption::new("type", "Sort: Type").into(),
     ];
     let sort_select = select_with(
         s,
@@ -1646,15 +1592,14 @@ fn render_filter_sort_bar(
         sort_entries,
         SelectProps::default()
             .size(SelectSize::Sm)
-            .min_popup_width(152.0)
+            .min_popup_width(140.0)
             .align(Align::End)
-            .a11y_label("Sort library items"),
+            .a11y_label("Sort items"),
         |s: &mut State, val: String, _tx: &mut Tx| {
             s.library.ui.sort = match val.as_str() {
-                "updated_asc" => LibrarySort::UpdatedAsc,
-                "title_asc" => LibrarySort::TitleAsc,
-                "title_desc" => LibrarySort::TitleDesc,
-                _ => LibrarySort::UpdatedDesc,
+                "name" => LibrarySort::Name,
+                "type" => LibrarySort::Type,
+                _ => LibrarySort::Updated,
             };
             s.library.ui.selected_index = None;
         },
@@ -1740,7 +1685,7 @@ fn render_loading_skeleton(cx: &mut Cx<State>) -> El {
 
     let widths = [210.0, 170.0, 240.0, 190.0, 225.0, 160.0, 200.0, 185.0];
     for (idx, w) in widths.into_iter().enumerate() {
-        let phase = (idx as f32) * 0.12;
+        let phase = (idx as f64) * 0.12;
         list = list.child(
             row()
                 .key(format!("library/skel/{idx}"))
@@ -2530,10 +2475,10 @@ pub fn view(s: &State, cx: &mut Cx<State>, host: &ViewHost) -> El {
     } else if exclusive_archive && s.library.ui.archive_layout == ArchiveLayoutMode::Grid {
         web_archive_grid::view(s, cx, &computed.filtered, host)
     } else {
-        // Virtualized dense row list (`El::virtual_rows`)
+        // Virtualized dense flat row list (`El::virtual_rows`), matching `UnifiedLibrary.tsx`.
         let entries = Rc::new(build_virtual_entries(
             &computed.filtered,
-            s.library.ui.grouping,
+            LibraryGrouping::None,
             s.library.items.now_ms,
         ));
         let count = entries.len();

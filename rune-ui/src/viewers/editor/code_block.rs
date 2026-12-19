@@ -194,7 +194,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock, edita
         .gap(8.0)
         .px(10.0)
         .py(6.0)
-        .bg(t.bg_layer_2);
+        .fill(t.bg_layer_2);
 
     if editable {
         let opts: Vec<SelectOption> = CODE_LANGUAGES
@@ -214,11 +214,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock, edita
             },
         ));
     } else {
-        header = header.child(text(
-            language_label(canon_lang),
-            text_xs_mono(weight::MEDIUM),
-            t.fg_secondary,
-        ));
+        header = header.child(text(language_label(canon_lang)).font(text_xs_mono(weight::MEDIUM)).color(t.fg_secondary));
     }
 
     let mut actions = row().items_center().gap(4.0);
@@ -247,15 +243,11 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock, edita
                 } else {
                     icons::copy(12.0, t.fg_secondary)
                 })
-                .child(text(
-                    if copied { "Copied" } else { "Copy" },
-                    text_xs(weight::NORMAL),
-                    if copied {
+                .child(text(if copied { "Copied" } else { "Copy" }).font(text_xs(weight::NORMAL)).color(if copied {
                         t.status_success_fg
                     } else {
                         t.fg_secondary
-                    },
-                )),
+                    })),
             ButtonVariant::Ghost,
             ButtonSize::Xs,
         )
@@ -278,11 +270,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock, edita
             .w_full()
             .px(12.0)
             .py(10.0)
-            .child(text(
-                "Type code…",
-                text_xs_mono(weight::NORMAL),
-                t.fg_tertiary,
-            ))
+            .child(text("Type code…").font(text_xs_mono(weight::NORMAL)).color(t.fg_tertiary))
     } else {
         let cv = CodeView::new(&block.text)
             .language(canon_lang)
@@ -371,7 +359,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock, edita
         .w_full()
         .min_w(0.0)
         .radius(radius::LG)
-        .bg(t.bg_layer_1)
+        .fill(t.bg_layer_1)
         .border(1.0, if is_focused { t.ring } else { t.border_subtle })
         .clip_rounded(radius::LG)
         .child(header)
@@ -383,19 +371,11 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str, block: &DocBlock, edita
                 .w_full()
                 .px(10.0)
                 .py(4.0)
-                .bg(t.bg_layer_2)
+                .fill(t.bg_layer_2)
                 .items_center()
                 .justify_between()
-                .child(text(
-                    "Editing code block · Esc to finish",
-                    text_xs(weight::NORMAL),
-                    t.fg_tertiary,
-                ))
-                .child(text(
-                    format!("{} lines", block.text.lines().count().max(1)),
-                    text_xs_mono(weight::NORMAL),
-                    t.fg_tertiary,
-                )),
+                .child(text("Editing code block · Esc to finish").font(text_xs(weight::NORMAL)).color(t.fg_tertiary))
+                .child(text(format!("{} lines", block.text.lines().count().max(1))).font(text_xs_mono(weight::NORMAL)).color(t.fg_tertiary)),
         );
     }
 
@@ -435,8 +415,8 @@ fn view_diagram_preview(
         .justify_between()
         .px(10.0)
         .py(5.0)
-        .bg(t.bg_layer_2)
-        .child(text(kind_label, text_xs_mono(weight::MEDIUM), t.fg_secondary));
+        .fill(t.bg_layer_2)
+        .child(text(kind_label).font(text_xs_mono(weight::MEDIUM)).color(t.fg_secondary));
 
     let mut right = row().items_center().gap(4.0).group_opacity(0.65, 1.0);
     if editable {
@@ -448,7 +428,7 @@ fn view_diagram_preview(
                     .items_center()
                     .gap(4.0)
                     .child(icons::code(12.0, t.fg_secondary))
-                    .child(text("Edit source", text_xs(weight::NORMAL), t.fg_secondary)),
+                    .child(text("Edit source").font(text_xs(weight::NORMAL)).color(t.fg_secondary)),
                 ButtonVariant::Ghost,
                 ButtonSize::Xs,
             )
@@ -472,15 +452,11 @@ fn view_diagram_preview(
                 } else {
                     icons::copy(12.0, t.fg_secondary)
                 })
-                .child(text(
-                    if copied { "Copied" } else { "Copy" },
-                    text_xs(weight::NORMAL),
-                    if copied {
+                .child(text(if copied { "Copied" } else { "Copy" }).font(text_xs(weight::NORMAL)).color(if copied {
                         t.status_success_fg
                     } else {
                         t.fg_secondary
-                    },
-                )),
+                    })),
             ButtonVariant::Ghost,
             ButtonSize::Xs,
         )
@@ -498,10 +474,10 @@ fn view_diagram_preview(
         .w_full()
         .min_w(0.0)
         .radius(radius::LG)
-        .bg(t.bg_layer_1)
+        .fill(t.bg_layer_1)
         .border(1.0, t.border_subtle)
         .clip_rounded(radius::LG)
         .hover_group()
         .child(toolbar)
-        .child(col().w_full().min_w(0.0).p(8.0).child(rendered))
+        .child(col().w_full().min_w(0.0).padding(8.0).child(rendered))
 }

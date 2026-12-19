@@ -44,9 +44,9 @@ const PLAIN_LINE_EST_HEIGHT: f32 = 20.0;
 const COPY_FEEDBACK_MS: u64 = 1_800;
 
 /// Build the Theuth warm-papyrus/soot ANSI 16-color palette for `AnsiLogView`.
-fn theuth_ansi_palette(t: &Tok, kit: &rune_kit::Theme) -> AnsiPalette {
-    AnsiPalette::from_theme(kit)
-        .with_standard([
+fn theuth_ansi_palette(t: &Tok, kit: &rune_kit::Kit) -> AnsiPalette {
+    AnsiPalette::from_kit(kit)
+        .with_colors([
             t.ansi_black,
             t.ansi_red,
             t.ansi_green,
@@ -55,8 +55,6 @@ fn theuth_ansi_palette(t: &Tok, kit: &rune_kit::Theme) -> AnsiPalette {
             t.ansi_magenta,
             t.ansi_cyan,
             t.ansi_white,
-        ])
-        .with_bright([
             t.ansi_bright_black,
             t.ansi_bright_red,
             t.ansi_bright_green,
@@ -1095,7 +1093,7 @@ fn render_transcript_tab(
             .grow(1.0)
             .min_h(0.0)
             .fill(t.bg_layer_1)
-            .scroll(ScrollSpec::vertical())
+            .scroll(ScrollSpec::default())
             .child(
                 col()
                     .key(format!("term-hist/plain-rows/{record_id}"))
@@ -1308,7 +1306,7 @@ fn render_commands_tab(
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
-        .scroll(ScrollSpec::vertical())
+        .scroll(ScrollSpec::default())
         .items_center()
         .child(list)
 }
@@ -1538,7 +1536,7 @@ fn render_events_tab(cx: &Cx<State>, record_id: &str, st: &HistoryRecordState) -
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
-        .scroll(ScrollSpec::vertical())
+        .scroll(ScrollSpec::default())
         .items_center()
         .padding(16.0)
         .child(list)

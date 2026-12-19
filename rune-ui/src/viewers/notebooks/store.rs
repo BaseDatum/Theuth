@@ -1708,6 +1708,7 @@ pub fn cancel_session_turn(s: &mut State, session_id: String) {
 pub fn search_notebook(s: &mut State, notebook_id: Option<String>, query: String) {
     let key = notebook_id.clone().unwrap_or_else(|| "*".to_owned());
     let args = NbSearchArgs {
+        docs: None,
         kinds: None,
         limit: Some(20),
         notebooks: notebook_id.map(|id| vec![id]),

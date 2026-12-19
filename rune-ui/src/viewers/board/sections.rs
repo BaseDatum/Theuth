@@ -226,9 +226,12 @@ where
         section.title.clone()
     };
 
+    let mut chev = Some(chev);
     let mut header_inner = row().w_full().items_center().gap(8.0);
     if narrow {
-        header_inner = header_inner.child(chev);
+        if let Some(c) = chev.take() {
+            header_inner = header_inner.child(c);
+        }
     }
     header_inner = header_inner.child(
         text(heading_title)
@@ -238,7 +241,7 @@ where
             } else {
                 t.fg_primary
             })
-            .flex_1()
+            .grow(1.0)
             .min_w(0.0),
     );
 
@@ -247,7 +250,7 @@ where
             text(format_collapsed_meta(section.blocks, section.anchors))
                 .font(TextStyle::new(12.0, 400.0).lh(16.0).mono())
                 .color(t.fg_tertiary)
-                .shrink(0.0),
+                .shrink_by(0.0),
         );
     }
 
@@ -258,13 +261,13 @@ where
         .radius(6.0)
         .cursor(Cursor::Pointer)
         .hover_fill(t.fg_accent.alpha(0.05))
-        .a11y_label(if collapsed {
+        .label(if collapsed {
             format!("Expand section {}", section.title)
         } else {
             format!("Collapse section {}", section.title)
         })
         .child(header_inner)
-        .on_press(move |s: &mut State, _tx| {
+        .on_press(move |s: &mut State| {
             let ui = s.viewers.board.ui_mut(&doc_id_owned);
             if !ui.collapsed.remove(&sec_id_owned) {
                 ui.collapsed.insert(sec_id_owned.clone());
@@ -272,7 +275,9 @@ where
         });
 
     if !narrow {
-        header_btn = header_btn.child(el().abs().left(-24.0).top(9.0).child(chev));
+        if let Some(c) = chev.take() {
+            header_btn = header_btn.child(el().pin(Some(-24.0), Some(9.0), None, None).child(c));
+        }
     }
 
     let mut wrapper = col()

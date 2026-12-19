@@ -7,7 +7,7 @@
 //!
 //! Owned by lane `viewer-board`.
 
-use rune::{col, el, rich, row, text, Cursor, Cx, El, TextStyle};
+use rune::{col, el, rich, row, text, Cursor, Cx, El, ScrollSpec, TextStyle, Tx};
 use rune_kit::syntax::SyntaxTheme;
 
 use crate::app::State;
@@ -113,7 +113,7 @@ pub fn view_live_chip(
                     .font(mono(10.5, 14.0, 500.0))
                     .color(t.fg_secondary),
                 )
-                .on_press(move |s: &mut State, _tx| {
+                .on_press(move |s: &mut State| {
                     let ui = s.viewers.board.ui_mut(&doc_toggle);
                     if !ui.excerpt_show_current.remove(&key_toggle) {
                         ui.excerpt_show_current.insert(key_toggle.clone());
@@ -222,7 +222,7 @@ pub fn view_board_excerpt(
     let mut header_left = row()
         .items_center()
         .gap(6.0)
-        .flex_1()
+        .grow(1.0)
         .min_w(0.0)
         .child(
             text(range_label)
@@ -259,7 +259,7 @@ pub fn view_board_excerpt(
         );
     }
 
-    let mut header_right = row().items_center().gap(6.0).shrink(0.0);
+    let mut header_right = row().items_center().gap(6.0).shrink_by(0.0);
     if let Some(loc) = loc {
         if let Some(chip) = view_live_chip(s, cx, doc_id, live_key, loc) {
             header_right = header_right.child(chip);
@@ -302,7 +302,7 @@ pub fn view_board_excerpt(
                         t.fg_secondary
                     }),
             )
-            .on_press(move |s: &mut State, tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 tx.copy(copy_text.clone());
                 s.viewers.board.ui_mut(&doc_copy).copied_key = Some(copied_key_owned.clone());
             }),
@@ -327,6 +327,7 @@ pub fn view_board_excerpt(
 
     let code_body = with_builtin_highlighter(|hl| {
         let mut body = col().w_full().py(6.0).scroll_x();
+        let lang_opt = (!lang.is_empty()).then_some(lang);
         for (idx, line_text) in raw_lines.iter().take(visible_lines).enumerate() {
             let ln = start_line.saturating_add(idx as u32);
             let is_active = active_range
@@ -335,7 +336,7 @@ pub fn view_board_excerpt(
             let is_marked =
                 !show_current && ex.mark.iter().any(|&(a, b)| ln >= a && ln <= b);
 
-            let tokens = hl.highlight(lang, line_text);
+            let tokens = hl.highlight(lang_opt, line_text);
             let spans = syn_theme.spans(&tokens, 0);
             let line_el = if spans.is_empty() {
                 text(if line_text.is_empty() {
@@ -373,7 +374,7 @@ pub fn view_board_excerpt(
                 } else {
                     t.fg_accent.alpha(0.05)
                 })
-                .on_press(move |s: &mut State, _tx| {
+                .on_press(move |s: &mut State| {
                     let anchor = Anchor::code(path_pin.clone(), Some((ln, ln)));
                     let formatted = format_anchor(&anchor);
                     let by = format!("excerpt:{blk_pin}:L{ln}");
@@ -413,7 +414,7 @@ pub fn view_board_excerpt(
                 .child(
                     row()
                         .w(42.0)
-                        .shrink(0.0)
+                        .shrink_by(0.0)
                         .justify_end()
                         .child(
                             text(ln.to_string())
@@ -463,7 +464,7 @@ pub fn view_board_excerpt(
                     .font(mono(11.0, 15.0, 500.0))
                     .color(t.fg_secondary),
                 )
-                .on_press(move |s: &mut State, _tx| {
+                .on_press(move |s: &mut State| {
                     let ui = s.viewers.board.ui_mut(&doc_exp);
                     if !ui.excerpt_expanded.remove(&blk_exp) {
                         ui.excerpt_expanded.insert(blk_exp.clone());
@@ -550,7 +551,7 @@ pub fn view_live_window(
     if loading {
         return el()
             .w_full()
-            .p(16.0)
+            .padding(16.0)
             .radius(8.0)
             .fill(t.bg_layer_1)
             .border(1.0, t.border_subtle)
@@ -618,7 +619,7 @@ fn view_placeholder_card(
     let t = tok(cx);
     let mut card = col()
         .w_full()
-        .p(16.0)
+        .padding(16.0)
         .gap(8.0)
         .radius(8.0)
         .fill(t.bg_layer_1)
@@ -656,7 +657,7 @@ fn view_placeholder_card(
                             .font(mono(11.5, 15.0, 500.0))
                             .color(t.fg_primary),
                     )
-                    .on_press(move |s: &mut State, _tx| {
+                    .on_press(move |s: &mut State| {
                         let ui = s.viewers.board.ui_mut(&doc_fetch);
                         ui.live.entries.remove(&key_fetch);
                         ui.live.errors.remove(&key_fetch);
@@ -708,7 +709,7 @@ pub fn view_anchor_body(
             let target = id.clone();
             col()
                 .w_full()
-                .p(16.0)
+                .padding(16.0)
                 .gap(10.0)
                 .radius(8.0)
                 .fill(t.bg_layer_1)
@@ -741,7 +742,7 @@ pub fn view_anchor_body(
                                 .font(mono(11.5, 15.0, 500.0))
                                 .color(t.fg_primary),
                         )
-                        .on_press(move |_s: &mut State, tx| {
+                        .on_press(move |_s: &mut State, tx: &mut Tx| {
                             tx.scroll_key_to(format!("board-block-{target}"), 64.0);
                         }),
                 )
@@ -807,14 +808,14 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
                     .font(TextStyle::new(13.5, 600.0).lh(19.0).family(font::SANS))
                     .color(t.fg_primary)
                     .max_lines(2)
-                    .flex_1()
+                    .grow(1.0)
                     .min_w(0.0),
             )
             .child(
                 row()
                     .items_center()
                     .gap(4.0)
-                    .shrink(0.0)
+                    .shrink_by(0.0)
                     .child(
                         row()
                             .key(format!("board-side-ask-{doc_id}"))
@@ -828,14 +829,14 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
                             .cursor(Cursor::Pointer)
                             .hover_fill(t.bg_layer_3)
                             .help("Ask about this anchor (⌘⇧A)")
-                            .a11y_label("Ask about this anchor")
+                            .label("Ask about this anchor")
                             .child(icons::message_square_quote(12.5, t.fg_secondary))
                             .child(
                                 text("Ask")
                                     .font(mono(11.0, 14.0, 500.0))
                                     .color(t.fg_primary),
                             )
-                            .on_press(move |s: &mut State, tx| {
+                            .on_press(move |s: &mut State, tx: &mut Tx| {
                                 let blocks_now = s
                                     .doc_sync
                                     .channels
@@ -863,9 +864,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
                             .cursor(Cursor::Pointer)
                             .hover_fill(t.bg_layer_2)
                             .help("Close side pane (Esc)")
-                            .a11y_label("Close side pane")
+                            .label("Close side pane")
                             .child(icons::x(14.0, t.fg_secondary))
-                            .on_press(move |s: &mut State, tx| {
+                            .on_press(move |s: &mut State, tx: &mut Tx| {
                                 super::unpin_and_restore_focus(s, &doc_close, tx);
                             }),
                     ),
@@ -881,7 +882,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
                     .font(mono(11.5, 16.0, 400.0))
                     .color(t.fg_tertiary)
                     .truncate_middle()
-                    .flex_1()
+                    .grow(1.0)
                     .min_w(0.0),
             )
             .child(
@@ -900,7 +901,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
                     } else {
                         icons::copy(11.0, t.fg_tertiary)
                     })
-                    .on_press(move |s: &mut State, tx| {
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
                         tx.copy(anchor_copy.clone());
                         s.viewers.board.ui_mut(&doc_copy).copied_key = Some(copy_id.clone());
                     }),
@@ -927,9 +928,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
                         .cursor(Cursor::Pointer)
                         .hover_fill(t.bg_layer_2)
                         .help("Close side pane (Esc)")
-                        .a11y_label("Close side pane")
+                        .label("Close side pane")
                         .child(icons::x(14.0, t.fg_secondary))
-                        .on_press(move |s: &mut State, tx| {
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
                             super::unpin_and_restore_focus(s, &doc_close, tx);
                         }),
                 ),
@@ -941,7 +942,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
     } else {
         col()
             .w_full()
-            .p(20.0)
+            .padding(20.0)
             .gap(8.0)
             .items_center()
             .child(icons::book_open(22.0, t.fg_tertiary))
@@ -954,11 +955,11 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
 
     let body = col()
         .w_full()
-        .flex_1()
+        .grow(1.0)
         .min_h(0.0)
-        .p(16.0)
+        .padding(16.0)
         .gap(12.0)
-        .scroll_y()
+        .scroll(ScrollSpec::default())
         .child(body_content);
 
     let mut pane = col()
@@ -972,14 +973,14 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
         pane = pane
             .w_full()
             .h(sheet_h)
-            .shrink(0.0)
+            .shrink_by(0.0)
             .border_sides([1.0, 0.0, 0.0, 0.0], t.border_default)
             .shadow(-4.0, 16.0, t.fg_primary.alpha(0.12));
     } else {
         pane = pane
             .w(width)
             .h_full()
-            .shrink(0.0)
+            .shrink_by(0.0)
             .border_sides([0.0, 0.0, 0.0, 1.0], t.border_subtle);
     }
 

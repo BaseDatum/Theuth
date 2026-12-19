@@ -835,7 +835,7 @@ fn model_command(s: &State, cx: &mut Cx<State>, session: Option<&str>) -> El {
 pub fn composer_model(s: &State, cx: &mut Cx<State>, props: ComposerModelProps) -> El {
     let t = tok(cx);
     let session: Option<String> = props.session.or_else(|| match &s.route {
-        Route::NewChat => None,
+        Route::NewChat | Route::View(_) => None,
         Route::Session(id) => Some(id.clone()),
     });
     let sm = session.as_deref().and_then(|id| s.meta.sessions.get(id));

@@ -520,7 +520,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, host: &ViewHost) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .items_center()
-                .scroll(ScrollSpec::vertical())
+                .scroll(ScrollSpec::default())
                 .child(form),
         )
 }

@@ -926,7 +926,7 @@ pub fn build_overlay_shape(rt: &CanvasRuntime, board: &Board) -> Shape {
                     .with_cap(LineCap::Round)
                     .with_join(LineJoin::Round)
                     .with_dash_array([6.0, 4.0]);
-                shape = shape.stroke_styled(screen_pts, true, 1.75, &dash, accent.alpha(0.9));
+                shape = shape.stroke_styled(screen_pts, true, 1.75, dash, accent.alpha(0.9));
             }
         }
         ActiveGesture::FrameCreate {
@@ -951,7 +951,7 @@ pub fn build_overlay_shape(rt: &CanvasRuntime, board: &Board) -> Shape {
                     .with_cap(LineCap::Round)
                     .with_join(LineJoin::Round)
                     .with_dash_array([6.0, 5.0]);
-                shape = shape.stroke_styled(pts, true, 1.5, &dash, accent.alpha(0.75));
+                shape = shape.stroke_styled(pts, true, 1.5, dash, accent.alpha(0.75));
             }
         }
         ActiveGesture::CardResize { current, .. } | ActiveGesture::FrameResize { current, .. } => {
@@ -972,7 +972,7 @@ pub fn build_overlay_shape(rt: &CanvasRuntime, board: &Board) -> Shape {
                 .with_cap(LineCap::Round)
                 .with_join(LineJoin::Round)
                 .with_dash_array([5.0, 4.0]);
-            shape = shape.stroke_styled(pts, true, 1.75, &dash, accent);
+            shape = shape.stroke_styled(pts, true, 1.75, dash, accent);
         }
         ActiveGesture::LinkDrag {
             from_card_id,
@@ -1010,7 +1010,7 @@ pub fn build_overlay_shape(rt: &CanvasRuntime, board: &Board) -> Shape {
                     .with_cap(LineCap::Round)
                     .with_join(LineJoin::Round)
                     .with_dash_array([6.0, 4.0]);
-                shape = shape.stroke_styled(samples, false, 2.0, &dash, accent);
+                shape = shape.stroke_styled(samples, false, 2.0, dash, accent);
 
                 // Arrowhead at end
                 let arrow = arrowhead_poly(c2, p3, 9.0, 5.5);
@@ -1069,7 +1069,7 @@ pub fn build_wet_ink_shape(rt: &CanvasRuntime) -> Shape {
     let style = StrokeStyle::new()
         .with_cap(LineCap::Round)
         .with_join(LineJoin::Round);
-    Shape::new().stroke_styled(screen_pts, false, w_px, &style, stroke_color)
+    Shape::new().stroke_styled(screen_pts, false, w_px, style, stroke_color)
 }
 
 /// Builds the cursor hover ring for Pen, Marker, and Eraser tools.
@@ -1570,7 +1570,7 @@ pub fn start_inline_edit(
         rt.quick_connect = None;
         rt.inline_edit = Some(session);
     });
-    tx.focus(focus_key);
+    tx.focus(focus_key, false);
 }
 
 pub fn commit_inline_edit(s: &mut State, doc_id: &str, tx: &mut Tx) {
@@ -1806,9 +1806,9 @@ pub fn view_inline_editor(
         row()
             .items_center()
             .child(el().size(1.5, style.size * 1.15).fill(caret_color))
-            .child(text(placeholder, style).color(placeholder_fg).pl(2.0).nowrap())
+            .child(text(placeholder).font(style).color(placeholder_fg).pl(2.0).nowrap())
     } else if session.select_all {
-        let mut txt = text(session.draft.as_str(), style).color(fg);
+        let mut txt = text(session.draft.as_str()).font(style).color(fg);
         if !session.multiline {
             txt = txt.nowrap();
         }
@@ -1826,7 +1826,7 @@ pub fn view_inline_editor(
         let (before, after) = session.draft.split_at(idx);
         let mut r = row().items_start();
         if !before.is_empty() {
-            let mut t_before = text(before, style).color(fg);
+            let mut t_before = text(before).font(style).color(fg);
             if !session.multiline {
                 t_before = t_before.nowrap();
             }
@@ -1834,7 +1834,7 @@ pub fn view_inline_editor(
         }
         r = r.child(el().size(1.5, style.size * 1.15).fill(caret_color));
         if !after.is_empty() {
-            let mut t_after = text(after, style).color(fg);
+            let mut t_after = text(after).font(style).color(fg);
             if !session.multiline {
                 t_after = t_after.nowrap();
             }

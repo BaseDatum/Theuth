@@ -179,7 +179,7 @@ fn build_title_pill(
                 doc_id,
                 session,
                 "Frame title…",
-                t.text_px(11.5, 15.0, weight::SEMIBOLD),
+                crate::theme::text_px(11.5, 15.0, weight::SEMIBOLD),
                 t.fg_primary,
                 t.fg_tertiary,
                 t.fg_accent,
@@ -229,14 +229,11 @@ fn build_title_pill(
             );
         })
         .child(
-            text(
-                if frame.title.is_empty() {
+            text(if frame.title.is_empty() {
                     "Frame"
                 } else {
                     frame.title.as_str()
-                },
-                t.text_px(11.5, 15.0, weight::SEMIBOLD),
-            )
+                }).font(crate::theme::text_px(11.5, 15.0, weight::SEMIBOLD))
             .color(pill_fg)
             .nowrap(),
         );
@@ -249,10 +246,7 @@ fn build_title_pill(
                 .radius(999.0)
                 .fill(accent.alpha(0.14))
                 .child(
-                    text(
-                        contained_count.to_string(),
-                        t.text_px(10.0, 13.0, weight::MEDIUM),
-                    )
+                    text(contained_count.to_string()).font(crate::theme::text_px(10.0, 13.0, weight::MEDIUM))
                     .color(pill_fg)
                     .nowrap(),
                 ),
@@ -530,7 +524,7 @@ fn build_frame_toolbar(doc_id: &str, frame: &Frame, t: &crate::theme::Tok) -> El
         })
         .child(icons::pencil(12.0, t.fg_secondary))
         .child(
-            text("Rename", t.text_px(11.0, 14.0, weight::MEDIUM))
+            text("Rename").font(crate::theme::text_px(11.0, 14.0, weight::MEDIUM))
                 .color(t.fg_primary)
                 .nowrap(),
         );
@@ -549,7 +543,7 @@ fn build_frame_toolbar(doc_id: &str, frame: &Frame, t: &crate::theme::Tok) -> El
         })
         .child(icons::maximize_2(12.0, t.fg_secondary))
         .child(
-            text("Fit", t.text_px(11.0, 14.0, weight::MEDIUM))
+            text("Fit").font(crate::theme::text_px(11.0, 14.0, weight::MEDIUM))
                 .color(t.fg_primary)
                 .nowrap(),
         );

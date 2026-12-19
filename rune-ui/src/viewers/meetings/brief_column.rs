@@ -59,7 +59,7 @@ pub fn view_with_host(s: &State, cx: &mut Cx<State>, meeting_id: &str, host: &Vi
         .min_w(0.0)
         .gap(8.0)
         .padding(10.0)
-        .scroll(ScrollSpec::vertical());
+        .scroll(ScrollSpec::default());
 
     if briefs.is_empty() {
         body = body.child(

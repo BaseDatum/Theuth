@@ -145,7 +145,7 @@ pub fn new_note_project(s: &crate::app::State) -> Option<String> {
         .pickers
         .last_project_by_lens
         .get(&lens.id)
-        .map(String::as_str);
+        .and_then(|v| v.as_deref());
     let archived: std::collections::BTreeSet<String> = s
         .pickers
         .projects

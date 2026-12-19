@@ -136,8 +136,55 @@ pub fn navigate(s: &mut State, to: Route, tx: &mut Tx) {
             s.rpc.focus_session(None);
             let parsed = crate::library::router::parse_view_path(path);
             crate::library::router::on_route_enter(s, &parsed, tx);
+            crate::library::router::apply_route_query_params(s, path, &parsed, tx);
             let title = crate::panes::tiles::open::view_title(path);
             tx.set_title(format!("{title} — {WINDOW_TITLE}"));
+        }
+    }
+    let was_secrets = matches!(
+        &s.route,
+        Route::View(p) if p == "/secrets" || p == "/vault" || p.starts_with("/vault/")
+    );
+    let to_secrets = matches!(
+        &to,
+        Route::View(p) if p == "/secrets" || p == "/vault" || p.starts_with("/vault/")
+    );
+    if was_secrets && !to_secrets {
+        crate::viewers::secrets::reveal::clear_all_revealed(s, tx);
+    }
+    if let Route::View(prev_path) = &s.route
+        && let crate::library::router::LibraryRoute::DeckDetail { deck_id, .. } =
+            crate::library::router::parse_view_path(prev_path)
+    {
+        let staying = matches!(
+            &to,
+            Route::View(next_path)
+                if matches!(
+                    crate::library::router::parse_view_path(next_path),
+                    crate::library::router::LibraryRoute::DeckDetail { deck_id: ref next_id, .. }
+                        if next_id == &deck_id
+                )
+        );
+        if !staying {
+            let still_in_tile = s.panes.tiles.values().any(|t| {
+                (t.kind == crate::panes::TileKind::Deck && t.key == deck_id)
+                    || (t.kind == crate::panes::TileKind::View
+                        && t.props
+                            .get("path")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|p| {
+                                matches!(
+                                    crate::library::router::parse_view_path(p),
+                                    crate::library::router::LibraryRoute::DeckDetail {
+                                        deck_id: ref tid,
+                                        ..
+                                    } if tid == &deck_id
+                                )
+                            }))
+            });
+            if !still_in_tile {
+                crate::deck::store::close_deck(s, &deck_id, tx);
+            }
         }
     }
     s.route = to;
@@ -330,7 +377,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     // Each route places `.window_drag()` solely on its empty flex-1 header spacer so interactive
     // header controls in the 52 pt titlebar band always receive pointer presses cleanly.
-    let shell = col()
+    let mut shell = col()
         .key("app/shell")
         .grow(1.0)
         .min_w(0.0)
@@ -345,6 +392,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .min_h(0.0)
                 .child(route_content),
         );
+    if let Some(meeting_bar) = crate::viewers::meetings::bar::view_global(s, cx) {
+        shell = shell.child(meeting_bar);
+    }
 
     let show_sidebar = s.sidebar.shell.open || s.sidebar.shell.rail_enabled;
     let mut layout = row()
@@ -382,6 +432,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     if s.pickers.create_project_open {
         root = root.child(crate::new_chat::pickers::project_create_dialog(s, cx));
+    }
+    if let Some(add_wb_dlg) = crate::whiteboard::add_to_whiteboard::view_dialog(s, cx) {
+        root = root.child(add_wb_dlg);
+    }
+    if let Some(unlock_overlay) = crate::viewers::secrets::unlock_host::view_overlay(s, cx) {
+        root = root.child(unlock_overlay);
     }
 
     overlay_hosts(root)

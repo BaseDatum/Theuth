@@ -341,7 +341,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, meeting_id: &str) -> El {
             .radius(radius::MD)
             .border(1.0, t.border)
             .fill(t.card)
-            .scroll(ScrollSpec::vertical())
+            .scroll(ScrollSpec::default())
             .virtual_rows(
                 count,
                 56.0,

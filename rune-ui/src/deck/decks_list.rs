@@ -13,7 +13,7 @@ use crate::deck::pin_dialog;
 use crate::icons;
 use crate::library::router::{ViewHost, navigate_in_host};
 use crate::new_chat::pickers::defaults::Lens;
-use crate::new_chat::pickers::project_style::{color_for, resolve_color_key};
+use crate::new_chat::pickers::project_style::resolve_color_key;
 use crate::panes::{DropEdge, PopoutTarget, TileKind, lib_popout};
 use crate::sidebar::pinned_decks::{DEFAULT_DECK_PIN_ICON, sort_pinned_decks};
 use crate::sidebar::workspaces::active_lens;
@@ -233,7 +233,8 @@ fn deck_card(
         .pin
         .as_ref()
         .and_then(|p| p.color.as_deref())
-        .map(|c| color_for(cx, resolve_color_key(c)));
+        .and_then(|c| resolve_color_key(Some(c)))
+        .map(|k| k.token_color(t));
 
     let card_icon = if let Some(ref pin) = deck.pin {
         let key = if pin.icon.is_empty() {

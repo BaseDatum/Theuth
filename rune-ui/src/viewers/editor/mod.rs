@@ -64,7 +64,9 @@ pub struct EditorState {
 }
 
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    find_bar::poll(s, now, tx)
+    let find_active = find_bar::poll(s, now, tx);
+    let reveal_active = reveal::poll(s, now, tx);
+    find_active || reveal_active
 }
 
 pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {

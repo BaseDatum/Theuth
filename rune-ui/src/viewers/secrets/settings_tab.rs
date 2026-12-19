@@ -121,7 +121,7 @@ fn connections_section(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
 
-    let mut section = col()
+    let section = col()
         .key("secrets/settings-tab/connections")
         .w_full()
         .gap(sp(3.0))

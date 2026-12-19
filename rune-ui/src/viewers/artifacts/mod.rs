@@ -605,6 +605,7 @@ pub fn ensure_pdf_page_rasterized(s: &mut State, call_id: &str, page_idx: usize)
     };
     let cid = call_id.to_owned();
     crate::bg::spawn_then(
+        "artifacts-pdf-rasterize",
         move || {
             doc.rasterize(page_idx, MAX_PDF_EDGE)
                 .ok()
@@ -1056,7 +1057,7 @@ pub fn format_unix_date(ts_secs: i64) -> String {
     if ts_secs <= 0 {
         return "—".to_owned();
     }
-    when((ts_secs as u64).saturating_mul(1_000))
+    when((ts_secs as u64).saturating_mul(1_000), now_ms())
 }
 
 /// Extract lowercase file extension (without leading dot), matching `extOf` in `Viewer.tsx:207`.
@@ -1142,7 +1143,7 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
                 return false;
             }
             match k.key {
-                Key::ArrowDown => {
+                Key::Down => {
                     let next = match s.viewers.artifacts.list_selected_idx {
                         None => 0,
                         Some(i) => (i + 1).min(items.len() - 1),
@@ -1150,7 +1151,7 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
                     s.viewers.artifacts.list_selected_idx = Some(next);
                     return true;
                 }
-                Key::ArrowUp => {
+                Key::Up => {
                     let prev = match s.viewers.artifacts.list_selected_idx {
                         None => 0,
                         Some(i) => i.saturating_sub(1),
@@ -1183,7 +1184,7 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
                 }
                 return false;
             }
-            // PDF pagination with ArrowLeft/ArrowRight or PageUp/PageDown.
+            // PDF pagination with Left/Right or PageUp/PageDown.
             if let Some(CachedPayload::Ready(DecodedPayload::Pdf { page_count, .. })) =
                 s.viewers.artifacts.payload_cache.get(&call_id)
             {
@@ -1197,7 +1198,7 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
                         .copied()
                         .unwrap_or(0);
                     match k.key {
-                        Key::PageDown | Key::ArrowRight => {
+                        Key::PageDown | Key::Right => {
                             let next = (cur + 1).min(count - 1);
                             if next != cur {
                                 s.viewers
@@ -1208,7 +1209,7 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
                                 return true;
                             }
                         }
-                        Key::PageUp | Key::ArrowLeft => {
+                        Key::PageUp | Key::Left => {
                             let prev = cur.saturating_sub(1);
                             if prev != cur {
                                 s.viewers

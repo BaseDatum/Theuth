@@ -13,10 +13,10 @@ use rune::{
 use crate::app::State;
 use crate::icons;
 use crate::library::tools::{self, method_supported};
-use crate::theme::tok;
+use crate::theme::{text_sm, tok};
 use crate::ui::{
     OVERLAY_POPOVERS, apply_shadow_md, control_ring_color, popover_transition, radius_md,
-    radius_sm, shadow_xs, text_sm,
+    radius_sm, shadow_xs,
 };
 use crate::wire::methods;
 use crate::wire::types::AlwaysAskState;
@@ -342,8 +342,8 @@ pub fn view(
             row()
                 .items_center()
                 .gap(6.0)
-                .child(text("Always ask").font(text_sm()).color(t.fg_tertiary))
-                .child(text(display_value).font(text_sm()).color(t.foreground)),
+                .child(text("Always ask").font(text_sm(crate::theme::weight::NORMAL)).color(t.fg_tertiary))
+                .child(text(display_value).font(text_sm(crate::theme::weight::NORMAL)).color(t.foreground)),
         )
         .child(icons::chevron_down(16.0, t.muted_foreground.alpha(0.5)));
 
@@ -418,7 +418,7 @@ pub fn view(
             .unselectable()
             .child(
                 text(lbl)
-                    .font(text_sm())
+                    .font(text_sm(crate::theme::weight::NORMAL))
                     .color(t.popover_foreground)
                     .truncate()
                     .grow(1.0)
