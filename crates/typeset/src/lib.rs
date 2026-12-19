@@ -32,6 +32,7 @@ use typst_layout::PagedDocument;
 
 pub use session::{DocSession, DocSessions, sessions};
 pub use skill::{TEMPLATES, Template, skill};
+pub use world::embedded_fonts;
 use world::TsWorld;
 
 /// Light or dark UI.

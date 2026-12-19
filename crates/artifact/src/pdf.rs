@@ -21,6 +21,7 @@ use typst::diag::{FileError, FileResult, SourceDiagnostic, Warned};
 use typst::foundations::{Bytes, Dict, IntoValue, Label, Selector};
 use typst::introspection::{Introspector as _, MetadataElem};
 use typst::syntax::{DiagSpan, FileId, Source as TypstSource, VirtualRoot};
+use typst::text::Font;
 use typst::utils::Scalar;
 use typst::{World as _, WorldExt as _};
 use typst_as_lib::conversions::IntoFileId;
@@ -301,10 +302,16 @@ fn engine(extra_fonts: &[PathBuf]) -> &'static Engine {
         let files = Files::default();
         let fonts = TypstKitFontOptions::new()
             .include_system_fonts(!cfg!(target_os = "ios"))
-            .include_embedded_fonts(true)
             .include_dirs(extra_fonts.iter().cloned());
+        // Newsreader first, then typst-kit's embedded fonts (from `typeset`, the binary's one copy),
+        // then system fonts and `extra_fonts`.
+        let embedded: Vec<Font> = NEWSREADER
+            .into_iter()
+            .flat_map(|data| Font::iter(Bytes::new(data)))
+            .chain(typeset::embedded_fonts())
+            .collect();
         let typst = TypstEngine::builder()
-            .fonts(NEWSREADER)
+            .fonts(embedded)
             .search_fonts_with(fonts)
             .with_static_source_file_resolver([
                 ("/document.typ", DOCUMENT),
