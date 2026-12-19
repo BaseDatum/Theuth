@@ -1275,6 +1275,45 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
         run: pwsh -NoProfile -File scripts/package-windows.ps1
 
+      # The shipped engine must load. Windows refuses a PE image whose SizeOfImage is above 0x77000000
+      # (1,996,488,704 bytes: STATUS_INVALID_IMAGE_FORMAT, os error 193); v2.50.3's x86_64 t.exe
+      # (SizeOfImage 2,051,203,072) shipped over it and never started. Fail at 1.9e9 bytes (file size or
+      # SizeOfImage) to keep headroom, then run the t.exe from the CLI zip on this runner.
+      - name: Check the packaged t.exe (size ceiling, --version)
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ceiling = 1900000000
+          $dir = Join-Path $env:RUNNER_TEMP 't-exe-check'
+          if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
+          Expand-Archive -Path "target/release/dist/theuth_${env:VERSION}_windows-${env:ARCH}.zip" -DestinationPath $dir
+          $exe = Join-Path $dir 't.exe'
+          $bytes = (Get-Item $exe).Length
+          $fs = [System.IO.File]::OpenRead($exe)
+          try {
+            $br = [System.IO.BinaryReader]::new($fs)
+            $fs.Position = 0x3C
+            $pe = $br.ReadInt32()
+            $fs.Position = $pe
+            if ($br.ReadUInt32() -ne 0x00004550) { throw "$exe has no PE signature" }
+            $fs.Position = $pe + 24 + 56   # IMAGE_OPTIONAL_HEADER.SizeOfImage (PE32 and PE32+)
+            $sizeOfImage = $br.ReadUInt32()
+          } finally {
+            $fs.Dispose()
+          }
+          Write-Host ('t.exe: {0:N0} bytes, SizeOfImage {1:N0}, ceiling {2:N0}' -f $bytes, $sizeOfImage, $ceiling)
+          if ($bytes -gt $ceiling -or $sizeOfImage -gt $ceiling) {
+            throw "t.exe is over the ceiling (Windows will not load an image whose SizeOfImage is above 1,996,488,704)"
+          }
+          $out = (& $exe --version 2>&1 | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "t.exe --version exited ${LASTEXITCODE}: $out" }
+          if ($out -notlike "*$env:VERSION*") { throw "t.exe --version printed '$out', expected $env:VERSION" }
+          Write-Host $out
+          Remove-Item $dir -Recurse -Force
+
       - name: Show sccache stats
         if: always()
         shell: pwsh

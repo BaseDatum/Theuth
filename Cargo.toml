@@ -781,9 +781,24 @@ debug = true
 [profile.dev-full.package."*"]
 debug = true
 
+# Workspace crates compile as one codegen unit each in release. rustc copies every item a crate
+# instantiates itself (generic and `#[inline]` functions, and the body of every upstream `async fn` it
+# polls) into each of the crate's codegen units that uses it, and our crates poll the same agent and
+# kameo futures from many units: v2.50.3's linux-x86_64 `t` carried 219 MB of such same-crate copies
+# (18% of its code), and its Windows x86_64 `t.exe` (SizeOfImage 2,051,203,072) went over the PE
+# loader's image limit (SizeOfImage above 0x77000000 = 1,996,488,704 does not load: os error 193).
+# One unit = one copy. Dependencies keep the default 16 units. Profiles that inherit `release`
+# (release-lite) inherit both settings.
+[profile.release]
+codegen-units = 1
+
+[profile.release.package."*"]
+codegen-units = 16
+
 # The microsandbox SDK embeds its 28.5 MB runtime archive as a `const` (`include_bytes!`), which
 # rustc materialises once per codegen unit that touches it: with the default 16 units the release
-# `t` carried four copies (+114 MiB, F6 measured). One unit for that crate = one copy.
+# `t` carried four copies (+114 MiB, F6 measured). One unit for that crate = one copy. A crate that
+# polls its setup futures (`sandbox`) instantiates them and carries one more copy.
 [profile.release.package.microsandbox]
 codegen-units = 1
 
