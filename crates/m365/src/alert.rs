@@ -162,6 +162,15 @@ impl SigninAlert {
         }
     }
 
+    /// The user signed in explicitly: the timed-out item (its hint asks for exactly that) goes.
+    pub fn clear_failed(&self) {
+        let cleared = self.state.lock().failed.take().is_some();
+        if cleared {
+            tracing::info!(target: "m365", "timed-out sign-in Attention item cleared by an explicit sign-in");
+            self.changed();
+        }
+    }
+
     /// The current items: the open sign-in item, or the timed-out one, or nothing.
     #[must_use]
     pub fn items(&self) -> Vec<AttentionItem> {
@@ -216,6 +225,12 @@ impl roster::attention::Source for SigninAlert {
     async fn items(&self) -> Vec<AttentionItem> {
         SigninAlert::items(self)
     }
+}
+
+/// The engine's one sign-in item holder (a [`runtime::Runtime`] extension), shared by the token
+/// source and the explicit sign-in reset.
+pub fn shared(rt: &runtime::Runtime) -> Arc<SigninAlert> {
+    rt.extension(SigninAlert::new)
 }
 
 /// Register `alert` with the Attention inbox once it runs, and re-gather on every change.

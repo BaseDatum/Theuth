@@ -1,6 +1,9 @@
 //! [`EngineTokenSource`]: the engine's [`TokenSource`], fed by the desktop app over the event
 //! feed + RPC round trip of [`crate::wire`]. One request per resource at a time (concurrent tool
-//! calls share it); tokens are cached in memory until [`REFRESH_BEFORE`] before they expire.
+//! calls share it), and one interactive request at a time across resources (they share one
+//! Outlook sign-in); tokens are cached in memory until [`REFRESH_BEFORE`] before they expire. A
+//! failed sign-in latches ([`crate::latch`], fix plan F5): nothing is published until the cooldown
+//! passes or the user signs in ([`signin_reset`]). A dropped call cancels its request (F8).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -10,11 +13,14 @@ use parking_lot::Mutex;
 use runtime::Runtime;
 
 use crate::alert::{SigninAlert, Waiter};
+use crate::latch::Latch;
+pub use crate::latch::LatchInfo;
 use crate::token::{
     AudienceMatch, Resource, TokenError, TokenSource, audience_match, jwt_account, jwt_aud, jwt_exp,
 };
 use crate::wire::{
-    M365TokenAnswer, M365TokenFailure, M365TokenInvalidate, M365TokenRequest, M365TokenRequestId,
+    M365SignedIn, M365TokenAnswer, M365TokenCancel, M365TokenFailure, M365TokenInvalidate,
+    M365TokenRequest, M365TokenRequestId,
 };
 
 /// No `Claimed` (or terminal answer) within this → [`TokenError::NoHost`].
@@ -71,6 +77,15 @@ pub fn answer(rt: &Runtime, id: M365TokenRequestId, answer: M365TokenAnswer, by:
     delivered
 }
 
+/// The user signed in explicitly (Settings › Sign in, Switch account, the Inbox action; RPC
+/// `m365_signin_reset`): lift the engine's sign-in latch at once, drop the timed-out Attention
+/// item, and publish `m365.signed-in`.
+pub async fn signin_reset(rt: &Runtime) {
+    crate::latch::shared(rt).clear("explicit sign-in");
+    crate::alert::shared(rt).clear_failed();
+    rt.publish(M365SignedIn {}).await;
+}
+
 /// A cached token and when it stops being served.
 struct Cached {
     token: String,
@@ -90,6 +105,19 @@ pub trait TokenHost: Send + Sync {
     fn done(&self, id: M365TokenRequestId);
     /// Tell the desktop the token for `resource` was rejected.
     fn invalidated(&self, resource: Resource);
+    /// The call waiting on request `id` was dropped before an answer: tell the desktop to stop
+    /// working on it. Sync (called from a drop guard). Default: nothing.
+    fn cancelled(&self, id: M365TokenRequestId, resource: Resource) {
+        let _ = (id, resource);
+    }
+}
+
+/// Publish `event` from sync code (no await): a full bus mailbox drops it, logged.
+fn publish_now<T: Clone + Send + 'static>(rt: &Runtime, event: T, what: &str) {
+    use runtime::kameo_actors::message_bus::Publish;
+    if rt.bus.tell(Publish(event)).try_send().is_err() {
+        tracing::debug!(target: "m365", what, "event not published");
+    }
 }
 
 /// [`TokenHost`] over the engine's event bus and the `m365_token_answer` RPC.
@@ -125,15 +153,38 @@ impl TokenHost for BusHost {
     }
 
     fn invalidated(&self, resource: Resource) {
-        use runtime::kameo_actors::message_bus::Publish;
-        if self
-            .rt
-            .bus
-            .tell(Publish(M365TokenInvalidate { resource }))
-            .try_send()
-            .is_err()
-        {
-            tracing::debug!(target: "m365", %resource, "token invalidation not published");
+        publish_now(
+            &self.rt,
+            M365TokenInvalidate { resource },
+            "token invalidation",
+        );
+    }
+
+    fn cancelled(&self, id: M365TokenRequestId, resource: Resource) {
+        publish_now(&self.rt, M365TokenCancel { id, resource }, "token cancel");
+    }
+}
+
+/// Cleans up one request however `fetch` ends: the request stops waiting on the sign-in item and
+/// leaves the host's map; dropped before an answer (the tool call was cancelled), it also tells
+/// the desktop (fix plan F8).
+struct InFlight<'a> {
+    host: &'a dyn TokenHost,
+    alert: &'a SigninAlert,
+    id: M365TokenRequestId,
+    resource: Resource,
+    finished: bool,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        // Token, failure (the window was closed) or no host: the request no longer waits on the
+        // sign-in window. After a timeout `fail` already turned the item into the failed one.
+        self.alert.resolve(self.id);
+        self.host.done(self.id);
+        if !self.finished {
+            tracing::info!(target: "m365", id = ?self.id, resource = %self.resource, "tool call dropped; token request cancelled");
+            self.host.cancelled(self.id, self.resource);
         }
     }
 }
@@ -149,9 +200,13 @@ pub struct EngineTokenSource {
     account: Mutex<Option<String>>,
     /// One in-flight request per resource.
     flights: HashMap<Resource, tokio::sync::Mutex<()>>,
+    /// One request to the desktop at a time across resources: Graph, Outlook and presence come
+    /// from the same Outlook sign-in, Teams shares its data store.
+    signin_flight: tokio::sync::Mutex<()>,
     claim_wait: Duration,
     claimed_wait: Duration,
     alert: Arc<SigninAlert>,
+    latch: Arc<Latch>,
 }
 
 impl EngineTokenSource {
@@ -160,13 +215,36 @@ impl EngineTokenSource {
     #[must_use]
     pub fn new(rt: Runtime) -> Self {
         let cfg: crate::M365Config = rt.section("m365").unwrap_or_default();
-        Self::with_host(Arc::new(BusHost::new(rt)), CLAIM_WAIT, cfg.signin_wait())
+        let (latch, alert) = (crate::latch::shared(&rt), crate::alert::shared(&rt));
+        Self {
+            latch,
+            alert,
+            ..Self::with_host(Arc::new(BusHost::new(rt)), CLAIM_WAIT, cfg.signin_wait())
+        }
     }
 
     /// The sign-in Attention item's state (the plugin registers it as an inbox source).
     #[must_use]
     pub fn alert(&self) -> Arc<SigninAlert> {
         self.alert.clone()
+    }
+
+    /// The sign-in latch this source books its outcomes on (the engine's shared one under
+    /// [`Self::new`]).
+    #[must_use]
+    pub fn latch(&self) -> Arc<Latch> {
+        self.latch.clone()
+    }
+
+    /// The latched sign-in failure, if any ([`Latch::info`]).
+    #[must_use]
+    pub fn latch_info(&self) -> Option<LatchInfo> {
+        self.latch.info()
+    }
+
+    /// Lift the latch (an explicit sign-in or a backend switch).
+    pub fn clear_latch(&self) {
+        self.latch.clear("cleared by the owner");
     }
 
     /// How long a claimed request waits for its token.
@@ -191,9 +269,11 @@ impl EngineTokenSource {
                 .into_iter()
                 .map(|r| (r, tokio::sync::Mutex::new(())))
                 .collect(),
+            signin_flight: tokio::sync::Mutex::new(()),
             claim_wait,
             claimed_wait,
             alert: SigninAlert::new(),
+            latch: Arc::new(Latch::default()),
         }
     }
 
@@ -220,6 +300,13 @@ impl EngineTokenSource {
         };
         tracing::info!(target: "m365", ?id, %resource, after_rejection, claims_challenge, "requesting token from desktop");
         let waiter = Waiter::current();
+        let mut guard = InFlight {
+            host: &*self.host,
+            alert: &self.alert,
+            id,
+            resource,
+            finished: false,
+        };
         let mut rx = self.host.request(req).await;
         let mut deadline = tokio::time::Instant::now() + self.claim_wait;
         let mut claimed = false;
@@ -277,10 +364,7 @@ impl EngineTokenSource {
                 }
             }
         };
-        // Token, failure (the window was closed) or no host: the request no longer waits on the
-        // sign-in window. After a timeout `fail` already turned the item into the failed one.
-        self.alert.resolve(id);
-        self.host.done(id);
+        guard.finished = true;
         out
     }
 
@@ -371,12 +455,21 @@ impl TokenSource for EngineTokenSource {
         if let Some(t) = self.cached(resource) {
             return Ok(t);
         }
+        // Latched: answer at once and publish nothing (fix plan F5).
+        self.latch.check()?;
         let _flight = self.flights[&resource].lock().await;
         // Another caller may have fetched it while this one waited.
         if let Some(t) = self.cached(resource) {
             return Ok(t);
         }
-        self.fetch(resource).await
+        let _signin = self.signin_flight.lock().await;
+        if let Some(t) = self.cached(resource) {
+            return Ok(t);
+        }
+        // The request this one queued behind may have failed and latched.
+        self.latch.check()?;
+        let out = self.fetch(resource).await;
+        self.latch.record(out)
     }
 
     fn invalidate(&self, resource: Resource) {
