@@ -280,6 +280,66 @@ pub fn ensure_image(s: &mut State, doc_id: &str, attachment_id: &str) {
     );
 }
 
+/// Auto-prefetch all `<image url="...">` blocks in `doc_id`'s `"document-store"` fragment once
+/// per `(doc_id, channel.revision)`. Safe to call on `bump_revision`, `ensure_verified`, or scene
+/// seeding with zero redundant work on unchanged revisions.
+pub fn prefetch_doc_images(s: &mut State, doc_id: &str) {
+    thread_local! {
+        static PREFETCHED_REV: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::new());
+    }
+    let urls: Vec<String> = {
+        let Some(ch) = s.doc_sync.channels.get(doc_id) else {
+            return;
+        };
+        let rev = ch.revision;
+        let already = PREFETCHED_REV.with(|m| m.borrow().get(doc_id).copied() == Some(rev));
+        if already {
+            return;
+        }
+        let mut found = Vec::new();
+        collect_doc_image_urls(&ch.doc, &mut found);
+        PREFETCHED_REV.with(|m| {
+            let mut map = m.borrow_mut();
+            if map.len() >= 128 && !map.contains_key(doc_id) {
+                map.clear();
+            }
+            map.insert(doc_id.to_owned(), rev);
+        });
+        found
+    };
+    for url in urls {
+        ensure_image(s, doc_id, &url);
+    }
+}
+
+fn collect_doc_image_urls(doc: &yrs::Doc, out: &mut Vec<String>) {
+    use yrs::{ReadTxn, Transact, Xml, XmlFragment, XmlOut};
+
+    fn walk<T: ReadTxn>(txn: &T, el: &yrs::XmlElementRef, out: &mut Vec<String>) {
+        if matches!(el.try_tag().map(|t| &**t), Some("image")) {
+            if let Some(url) = el.get_attribute(txn, "url").map(|v| v.to_string(txn)) {
+                let trimmed = url.trim();
+                if !trimmed.is_empty() {
+                    out.push(trimmed.to_owned());
+                }
+            }
+        }
+        for child in el.children(txn) {
+            if let XmlOut::Element(sub) = child {
+                walk(txn, &sub, out);
+            }
+        }
+    }
+
+    let frag = doc.get_or_insert_xml_fragment("document-store");
+    let txn = doc.transact();
+    for child in frag.children(&txn) {
+        if let XmlOut::Element(el) = child {
+            walk(&txn, &el, out);
+        }
+    }
+}
+
 fn decode_b64_and_rasterize(
     s: &mut State,
     key: String,
@@ -288,7 +348,20 @@ fn decode_b64_and_rasterize(
     tx: &mut Tx,
 ) {
     let trimmed = b64.trim();
-    match base64::engine::general_purpose::STANDARD.decode(trimmed) {
+    let payload = if let Some(after_data) = trimmed.strip_prefix("data:") {
+        after_data
+            .split_once(',')
+            .map(|(_, p)| p.trim())
+            .unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    let clean: String = if payload.contains(['\n', '\r', ' ']) {
+        payload.chars().filter(|c| !c.is_whitespace()).collect()
+    } else {
+        payload.to_owned()
+    };
+    match base64::engine::general_purpose::STANDARD.decode(&clean) {
         Ok(bytes) => {
             tx.live_only();
             dispatch_rasterize(s, key, bytes, is_svg);
@@ -305,7 +378,7 @@ fn decode_b64_and_rasterize(
 
 fn dispatch_rasterize(s: &mut State, key: String, bytes: Vec<u8>, is_svg: bool) {
     let byte_len = bytes.len();
-    if crate::bg::handle().is_some() {
+    if crate::bg::handle().is_some() && !rune::is_headless() {
         let key_apply = key.clone();
         crate::bg::spawn_then(
             "theuth-editor-image",

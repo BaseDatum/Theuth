@@ -809,6 +809,7 @@ fn bump_revision(s: &mut State, doc_id: &str) {
         ch.revision = ch.revision.saturating_add(1);
     }
     s.doc_sync.revision = s.doc_sync.revision.saturating_add(1);
+    crate::viewers::editor::note_images::prefetch_doc_images(s, doc_id);
 }
 
 fn enqueue_local_update(s: &mut State, doc_id: &str, bytes: Vec<u8>, tx: &mut Tx) {

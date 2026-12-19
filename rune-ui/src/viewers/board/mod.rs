@@ -177,6 +177,7 @@ pub fn ensure_verified(s: &mut State, doc_id: &str) {
     if needs_verify {
         live::verify_all(s, doc_id, &blocks);
     }
+    crate::viewers::editor::note_images::prefetch_doc_images(s, doc_id);
 }
 
 /// Optional event hook (recommended to wire from `viewers::on_event` / `notes::on_event`)

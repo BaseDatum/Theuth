@@ -84,6 +84,17 @@ pub enum BlockKind {
     Divider,
     Table(TableContent),
     CodeBlock { language: String, content: Vec<Inline> },
+    Image {
+        url: String,
+        caption: String,
+        preview_width: Option<f32>,
+    },
+    File {
+        url: String,
+        name: String,
+        caption: String,
+        size: Option<u64>,
+    },
     Unsupported { block_type: String, raw: String },
 }
 
@@ -109,6 +120,8 @@ impl DocBlock {
             BlockKind::Frontmatter { .. }
             | BlockKind::Divider
             | BlockKind::Table(_)
+            | BlockKind::Image { .. }
+            | BlockKind::File { .. }
             | BlockKind::Unsupported { .. } => &[],
         }
     }
@@ -674,6 +687,30 @@ fn read_block_kind<T: ReadTxn>(txn: &T, el: &XmlElementRef) -> BlockKind {
             BlockKind::CodeBlock { language, content }
         }
         "table" => BlockKind::Table(read_table(txn, el)),
+        "image" => {
+            let url = attr_str(txn, el, "url").unwrap_or_default();
+            let caption = attr_str(txn, el, "caption").unwrap_or_default();
+            let preview_width = attr_str(txn, el, "previewWidth")
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .filter(|w| w.is_finite() && *w > 0.0);
+            BlockKind::Image {
+                url,
+                caption,
+                preview_width,
+            }
+        }
+        "file" => {
+            let url = attr_str(txn, el, "url").unwrap_or_default();
+            let name = attr_str(txn, el, "name").unwrap_or_default();
+            let caption = attr_str(txn, el, "caption").unwrap_or_default();
+            let size = attr_str(txn, el, "size").and_then(|s| s.trim().parse::<u64>().ok());
+            BlockKind::File {
+                url,
+                name,
+                caption,
+                size,
+            }
+        }
         other => {
             let text = read_element_plain_text(txn, el);
             BlockKind::Unsupported {
@@ -889,4 +926,61 @@ fn read_table<T: ReadTxn>(txn: &T, table_el: &XmlElementRef) -> TableContent {
 /// Frozen seam function: render the board blocks for `doc_id`.
 pub fn view_blocks(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
     crate::viewers::board::board_reader::view_doc_blocks(s, cx, doc_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yrs::{Transact, XmlElementPrelim};
+
+    #[test]
+    fn decodes_image_and_file_blocks_from_yjs() {
+        let doc = yrs::Doc::new();
+        let frag = doc.get_or_insert_xml_fragment(FRAGMENT);
+        {
+            let mut txn = doc.transact_mut();
+            let group = frag.push_back(&mut txn, XmlElementPrelim::empty("blockGroup"));
+            let c1 = group.push_back(&mut txn, XmlElementPrelim::empty("blockContainer"));
+            c1.insert_attribute(&mut txn, "id", "img-1");
+            let img = c1.push_back(&mut txn, XmlElementPrelim::empty("image"));
+            img.insert_attribute(&mut txn, "url", "attachments/slide-chart.png");
+            img.insert_attribute(&mut txn, "caption", "Q3 Slide Chart");
+            img.insert_attribute(&mut txn, "previewWidth", "640");
+
+            let c2 = group.push_back(&mut txn, XmlElementPrelim::empty("blockContainer"));
+            c2.insert_attribute(&mut txn, "id", "file-1");
+            let file = c2.push_back(&mut txn, XmlElementPrelim::empty("file"));
+            file.insert_attribute(&mut txn, "url", "attachments/deck.pptx");
+            file.insert_attribute(&mut txn, "name", "deck.pptx");
+            file.insert_attribute(&mut txn, "size", "42000");
+        }
+
+        let blocks = read_blocks_from_doc(&doc);
+        assert_eq!(blocks.len(), 2);
+        match &blocks[0].kind {
+            BlockKind::Image {
+                url,
+                caption,
+                preview_width,
+            } => {
+                assert_eq!(url, "attachments/slide-chart.png");
+                assert_eq!(caption, "Q3 Slide Chart");
+                assert_eq!(*preview_width, Some(640.0));
+            }
+            other => panic!("expected BlockKind::Image, got {other:?}"),
+        }
+        match &blocks[1].kind {
+            BlockKind::File {
+                url,
+                name,
+                size,
+                ..
+            } => {
+                assert_eq!(url, "attachments/deck.pptx");
+                assert_eq!(name, "deck.pptx");
+                assert_eq!(*size, Some(42000));
+            }
+            other => panic!("expected BlockKind::File, got {other:?}"),
+        }
+    }
 }

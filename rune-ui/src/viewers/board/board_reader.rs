@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use rune::{
     col, el, rich, row, text, Color, Cursor, Cx, Drag, El, Key, KeyEvent, Link, LinkPaint, Phase,
-    ScrollSpec, SelectionChange, Span, TextStyle, Tx,
+    ScrollSpec, SelectionChange, Span, SurfaceFit, TextStyle, Tx,
 };
 use rune_kit::syntax::SyntaxTheme;
 
@@ -29,6 +29,7 @@ use crate::session::surface::registry::with_builtin_highlighter;
 use crate::session::{mermaid_card, model3d_card, surface, typst_card};
 use crate::theme::{font, tok};
 use crate::theme_kit::kit;
+use crate::viewers::editor::{image_lightbox, note_images};
 use crate::wire::types::LocateStatus;
 
 use super::anchors::{
@@ -1029,6 +1030,22 @@ fn view_single_block(
             }
         }
 
+        BlockKind::Image {
+            url,
+            caption,
+            preview_width,
+        } => {
+            is_wide = preview_width.is_some_and(|w| w > 720.0);
+            view_board_image(s, cx, doc_id, &b.id, url, caption, *preview_width)
+        }
+
+        BlockKind::File {
+            url,
+            name,
+            caption,
+            size,
+        } => view_board_file(cx, doc_id, &b.id, url, name, caption, *size),
+
         BlockKind::Unsupported { block_type, raw } => el()
             .w_full()
             .my(8.0)
@@ -1092,6 +1109,7 @@ fn view_board_chrome_strip(
     doc_id: &str,
     has_tour: bool,
     narrow: bool,
+    clear_floating_toc: bool,
 ) -> Option<El> {
     let t = tok(cx);
     let live_pill = view_live_pill(s, cx, doc_id);
@@ -1107,7 +1125,16 @@ fn view_board_chrome_strip(
         return None;
     }
 
-    let mut strip = row().w_full().min_w(0.0).items_center().justify_between().gap(8.0).flex_wrap();
+    let mut strip = row()
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .justify_between()
+        .gap(8.0)
+        .flex_wrap();
+    if clear_floating_toc {
+        strip = strip.pl(28.0);
+    }
     let mut left = row().min_w(0.0).items_center().gap(8.0).flex_wrap();
 
     if let Some(pill) = live_pill {
@@ -1207,6 +1234,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
     let rail_toc = use_rail(win_w, side_open)
         && ui.map(|u| u.toc_open).unwrap_or(true)
         && (!toc_entries.is_empty() || has_tour);
+    let clear_floating_toc = side_open && !rail_toc && (!toc_entries.is_empty() || has_tour);
 
     // Editorial body: loading, empty, or partitioned lead + collapsible sections.
     let doc_sel = doc_id.to_owned();
@@ -1233,7 +1261,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
             });
         });
 
-    if let Some(strip) = view_board_chrome_strip(s, cx, doc_id, has_tour, narrow_col) {
+    if let Some(strip) =
+        view_board_chrome_strip(s, cx, doc_id, has_tour, narrow_col, clear_floating_toc)
+    {
         article = article.child(strip);
     }
 
@@ -1448,6 +1478,246 @@ pub fn view(s: &State, cx: &mut Cx<State>, doc_id: &str) -> El {
     if let Some(tour_overlay) = tour::view(s, cx, doc_id) {
         root = root.portal(crate::ui::OVERLAY_MODALS, tour_overlay);
     }
+    if let Some(lb) = image_lightbox::view(s, cx) {
+        root = root.portal(crate::ui::OVERLAY_MODALS, lb);
+    }
 
     root
+}
+
+fn view_board_image(
+    s: &State,
+    cx: &mut Cx<State>,
+    doc_id: &str,
+    block_id: &str,
+    url: &str,
+    caption: &str,
+    preview_width: Option<f32>,
+) -> El {
+    let _img_rev = s.ui.highlighted_index("editor-image-rev");
+    let t = tok(cx);
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return el().w_full().h(0.0);
+    }
+
+    let max_w = preview_width.unwrap_or(640.0).clamp(180.0, 960.0);
+    let load_state = note_images::get_image_state(doc_id, trimmed);
+
+    let media = match load_state {
+        None => {
+            let d_load = doc_id.to_owned();
+            let u_load = trimmed.to_owned();
+            row()
+                .key(format!("board-img-pending-{doc_id}-{block_id}"))
+                .w_full()
+                .max_w(max_w)
+                .h(180.0)
+                .radius(8.0)
+                .fill(t.bg_layer_1)
+                .border(1.0, t.border_subtle)
+                .items_center()
+                .justify_center()
+                .gap(8.0)
+                .cursor(Cursor::Pointer)
+                .child(icons::image(18.0, t.fg_tertiary))
+                .child(
+                    text("Load image")
+                        .font(mono(12.0, 16.0, 500.0))
+                        .color(t.fg_secondary),
+                )
+                .on_press(move |s2: &mut State, tx: &mut Tx| {
+                    note_images::ensure_image(s2, &d_load, &u_load);
+                    tx.instant();
+                })
+        }
+        Some(note_images::ImageLoadState::Loading) => row()
+            .key(format!("board-img-loading-{doc_id}-{block_id}"))
+            .w_full()
+            .max_w(max_w)
+            .h(200.0)
+            .radius(8.0)
+            .fill(t.bg_layer_1)
+            .border(1.0, t.border_subtle)
+            .items_center()
+            .justify_center()
+            .gap(8.0)
+            .child(icons::loader_2(16.0, t.fg_tertiary))
+            .child(
+                text("Loading image…")
+                    .font(mono(12.0, 16.0, 400.0))
+                    .color(t.fg_tertiary),
+            ),
+        Some(note_images::ImageLoadState::Error(err)) => {
+            let d_retry = doc_id.to_owned();
+            let u_retry = trimmed.to_owned();
+            row()
+                .key(format!("board-img-err-{doc_id}-{block_id}"))
+                .w_full()
+                .max_w(max_w)
+                .padding(12.0)
+                .radius(8.0)
+                .fill(t.bg_layer_1)
+                .border(1.0, t.border_default)
+                .items_center()
+                .justify_between()
+                .gap(10.0)
+                .child(
+                    row()
+                        .items_center()
+                        .gap(8.0)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(icons::image(16.0, t.status_danger_fg))
+                        .child(
+                            text(err)
+                                .font(mono(12.0, 16.0, 400.0))
+                                .color(t.fg_secondary)
+                                .truncate()
+                                .grow(1.0)
+                                .min_w(0.0),
+                        ),
+                )
+                .child(
+                    el()
+                        .key(format!("board-img-retry-{doc_id}-{block_id}"))
+                        .px(10.0)
+                        .py(4.0)
+                        .radius(6.0)
+                        .fill(t.bg_layer_2)
+                        .border(1.0, t.border_subtle)
+                        .cursor(Cursor::Pointer)
+                        .child(
+                            text("Retry")
+                                .font(mono(11.0, 15.0, 500.0))
+                                .color(t.fg_primary),
+                        )
+                        .on_press(move |s2: &mut State, tx: &mut Tx| {
+                            note_images::retry_image(s2, &d_retry, &u_retry);
+                            tx.instant();
+                        }),
+                )
+        }
+        Some(note_images::ImageLoadState::Ready {
+            pixels,
+            natural_w,
+            natural_h,
+            ..
+        }) => {
+            let aspect = if natural_w > 0 && natural_h > 0 {
+                natural_h as f32 / natural_w as f32
+            } else {
+                0.62
+            };
+            let display_w = if natural_w > 0 {
+                (natural_w as f32).min(max_w)
+            } else {
+                max_w
+            };
+            let display_h = (display_w * aspect).clamp(96.0, 560.0);
+            let d_lb = doc_id.to_owned();
+            let u_lb = trimmed.to_owned();
+            let cap_lb = caption.to_owned();
+
+            el()
+                .key(format!("board-img-px-{doc_id}-{block_id}"))
+                .w_full()
+                .max_w(display_w)
+                .h(display_h)
+                .radius(8.0)
+                .fill(t.bg_layer_1)
+                .border(1.0, t.border_subtle)
+                .pixels_fit(&pixels, SurfaceFit::Fit)
+                .cursor(Cursor::Pointer)
+                .on_press(move |s2: &mut State, tx: &mut Tx| {
+                    image_lightbox::open_single(s2, u_lb.clone(), cap_lb.clone(), Some(&d_lb), tx);
+                })
+        }
+    };
+
+    let mut frame = col()
+        .key(format!("board-img-{doc_id}-{block_id}"))
+        .w_full()
+        .min_w(0.0)
+        .my(14.0)
+        .items_center()
+        .gap(6.0)
+        .child(media);
+
+    if !caption.trim().is_empty() {
+        frame = frame.child(
+            text(caption.trim().to_owned())
+                .font(mono(12.0, 17.0, 400.0))
+                .color(t.fg_tertiary)
+                .wrap()
+                .w_full()
+                .max_w(max_w),
+        );
+    }
+
+    frame
+}
+
+fn view_board_file(
+    cx: &Cx<State>,
+    doc_id: &str,
+    block_id: &str,
+    url: &str,
+    name: &str,
+    caption: &str,
+    size: Option<u64>,
+) -> El {
+    let t = tok(cx);
+    let label = if !name.trim().is_empty() {
+        name.trim().to_owned()
+    } else {
+        url.rsplit('/').next().unwrap_or(url).to_owned()
+    };
+    let meta = match (size, caption.trim()) {
+        (Some(bytes), "") => format_file_size(bytes),
+        (Some(bytes), cap) => format!("{} · {cap}", format_file_size(bytes)),
+        (None, "") => String::new(),
+        (None, cap) => cap.to_owned(),
+    };
+    let mut info = col().grow(1.0).min_w(0.0).gap(2.0).child(
+        text(label)
+            .font(mono(12.5, 17.0, 500.0))
+            .color(t.fg_primary)
+            .truncate()
+            .w_full(),
+    );
+    if !meta.is_empty() {
+        info = info.child(
+            text(meta)
+                .font(mono(11.0, 15.0, 400.0))
+                .color(t.fg_tertiary)
+                .truncate()
+                .w_full(),
+        );
+    }
+    row()
+        .key(format!("board-file-{doc_id}-{block_id}"))
+        .w_full()
+        .my(8.0)
+        .px(12.0)
+        .py(9.0)
+        .radius(8.0)
+        .fill(t.bg_layer_1)
+        .border(1.0, t.border_subtle)
+        .items_center()
+        .gap(10.0)
+        .child(icons::file_text(16.0, t.fg_secondary))
+        .child(info)
+}
+
+fn format_file_size(bytes: u64) -> String {
+    if bytes < 1_000 {
+        format!("{bytes} B")
+    } else if bytes < 1_000_000 {
+        format!("{:.1} kB", bytes as f64 / 1_000.0)
+    } else if bytes < 1_000_000_000 {
+        format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+    } else {
+        format!("{:.1} GB", bytes as f64 / 1_000_000_000.0)
+    }
 }

@@ -2250,6 +2250,14 @@ fn seed_viewer_board(s: &mut State) {
             "Every collaborative Note, Board, and Whiteboard replicates through `code:crates/document/src/actor.rs#L118-L144` using base64-encoded yrs V1 updates.",
         ),
         blk(
+            "b-brd-img",
+            DocBlockKind::Image {
+                url: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='640' height='220' viewBox='0 0 640 220'><rect width='640' height='220' rx='10' fill='#1b1f27'/><text x='24' y='34' fill='#e5e7eb' font-family='sans-serif' font-size='15' font-weight='600'>Replication Throughput (docs/sec)</text><line x1='24' y1='176' x2='616' y2='176' stroke='#374151' stroke-width='1'/><rect x='56' y='118' width='68' height='58' rx='4' fill='#60a5fa'/><rect x='168' y='92' width='68' height='84' rx='4' fill='#34d399'/><rect x='280' y='74' width='68' height='102' rx='4' fill='#fbbf24'/><rect x='392' y='56' width='68' height='120' rx='4' fill='#a78bfa'/><rect x='504' y='44' width='68' height='132' rx='4' fill='#38bdf8'/><text x='90' y='198' text-anchor='middle' fill='#9ca3af' font-family='sans-serif' font-size='11'>M1</text><text x='202' y='198' text-anchor='middle' fill='#9ca3af' font-family='sans-serif' font-size='11'>M2</text><text x='314' y='198' text-anchor='middle' fill='#9ca3af' font-family='sans-serif' font-size='11'>M3</text><text x='426' y='198' text-anchor='middle' fill='#9ca3af' font-family='sans-serif' font-size='11'>M4</text><text x='538' y='198' text-anchor='middle' fill='#9ca3af' font-family='sans-serif' font-size='11'>M5</text></svg>".to_owned(),
+                caption: "Yjs V1 sync throughput across five milestones".to_owned(),
+            },
+            "",
+        ),
+        blk(
             "b-brd-h2-1",
             DocBlockKind::Heading(2),
             "Replication Pipeline",
@@ -2305,6 +2313,7 @@ fn seed_viewer_board(s: &mut State) {
         None,
         BTreeMap::new(),
     );
+    crate::viewers::editor::note_images::prefetch_doc_images(s, "board-01");
 
     let mut note_ui = NoteViewUi::default();
     note_ui.editing_board = false;
