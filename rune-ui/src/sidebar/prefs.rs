@@ -10,7 +10,7 @@
 //! Disabled in headless mode (`rune::is_headless()`) so deterministic `--scene` / `--snap` runs
 //! never read or mutate user preferences on disk.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,8 @@ pub struct UiPrefs {
     pub last_project_by_lens: BTreeMap<String, Option<String>>,
     #[serde(default = "default_linger_hours")]
     pub linger_hours: f64,
+    #[serde(default)]
+    pub collapsed_tray_cards: BTreeSet<String>,
 }
 
 fn default_open() -> bool {
@@ -62,6 +64,7 @@ impl Default for UiPrefs {
             active_lens_id: default_lens(),
             last_project_by_lens: BTreeMap::new(),
             linger_hours: default_linger_hours(),
+            collapsed_tray_cards: BTreeSet::new(),
         }
     }
 }
@@ -138,6 +141,7 @@ pub fn hydrate_state(s: &mut State) {
     s.pickers.active_lens_id = prefs.active_lens_id;
     s.pickers.last_project_by_lens = prefs.last_project_by_lens;
     s.sidebar.store.set_linger_hours(prefs.linger_hours);
+    s.status.collapsed_tray_cards = prefs.collapsed_tray_cards;
     crate::sidebar::sync_header_flags(s);
 }
 
@@ -166,6 +170,7 @@ pub fn save_state(s: &State) {
         },
         last_project_by_lens: s.pickers.last_project_by_lens.clone(),
         linger_hours: s.sidebar.store.linger_hours(),
+        collapsed_tray_cards: s.status.collapsed_tray_cards.clone(),
     };
     let Ok(json) = serde_json::to_vec_pretty(&prefs) else {
         return;

@@ -845,6 +845,39 @@ fn render_public_share_pill(s: &State, cx: &Cx<State>, now: u64) -> Option<El> {
         );
     }
 
+    // Footer link: "Manage in Settings" (`PublicSharePill.tsx`)
+    body.push(
+        row()
+            .w_full()
+            .pt(6.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+            .justify_end()
+            .child(
+                button_with(
+                    cx,
+                    ButtonContent::Text("Manage in Settings".to_string()),
+                    ButtonProps::default()
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Xs)
+                        .key("status/shares-manage-settings"),
+                )
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    store::close_all_status_popovers(s);
+                    // TODO(surface): route directly to Settings > Public share once Surface 4 lands
+                    crate::panes::open_tile(
+                        s,
+                        crate::panes::TileKind::Settings,
+                        String::new(),
+                        Some("settings:public-share".to_string()),
+                        "Settings".to_string(),
+                        serde_json::json!({ "section": "public-share", "path": "/settings/public-share" }),
+                        None,
+                        tx,
+                    );
+                }),
+            ),
+    );
+
     Some(popover_with(
         cx,
         store::POPOVER_PUBLIC_SHARES,
@@ -1124,6 +1157,39 @@ fn render_events_chip(s: &State, cx: &Cx<State>, now: u64) -> Option<El> {
                 .children(ep_rows),
         );
     }
+
+    // Footer link: "Manage in Settings" (`EventsChip.tsx`)
+    body.push(
+        row()
+            .w_full()
+            .pt(6.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+            .justify_end()
+            .child(
+                button_with(
+                    cx,
+                    ButtonContent::Text("Manage in Settings".to_string()),
+                    ButtonProps::default()
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Xs)
+                        .key("status/events-manage-settings"),
+                )
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    store::close_all_status_popovers(s);
+                    // TODO(surface): route directly to Settings > Events once Surface 4 lands
+                    crate::panes::open_tile(
+                        s,
+                        crate::panes::TileKind::Settings,
+                        String::new(),
+                        Some("settings:events".to_string()),
+                        "Settings".to_string(),
+                        serde_json::json!({ "section": "events", "path": "/settings/events" }),
+                        None,
+                        tx,
+                    );
+                }),
+            ),
+    );
 
     Some(popover_with(
         cx,

@@ -276,9 +276,13 @@ pub fn view_empty_workspace(s: &State, cx: &mut Cx<State>) -> El {
     );
 
     let subtitle_str = if empty_custom_space {
-        "This space has no projects yet. Add projects in Space settings or switch spaces."
+        format!(
+            "Choose projects for {} to focus your lists and chats.",
+            active_lens.name
+        )
     } else {
-        "Start a new chat or drag a session from the sidebar to split or tab it here."
+        "This space is empty. Drag any chat or view from the sidebar here, or start a new chat."
+            .to_owned()
     };
 
     let subtitle = text(subtitle_str)
@@ -288,33 +292,162 @@ pub fn view_empty_workspace(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .wrap();
 
+    let mut project_picker: Option<El> = None;
+    if empty_custom_space {
+        let active_projects: Vec<&crate::wire::types::Project> = s
+            .pickers
+            .projects
+            .iter()
+            .filter(|p| !archived.contains(&p.name))
+            .collect();
+        let selected_set = active_lens.projects.clone().unwrap_or_default();
+        let mut list_col = col()
+            .key("panes/empty/project-multiselect")
+            .w_full()
+            .min_w(0.0)
+            .max_h(190.0)
+            .padding(6.0)
+            .gap(2.0)
+            .radius(10.0)
+            .fill(t.bg_layer_1)
+            .border(1.0, t.border_subtle)
+            .scroll(rune::ScrollSpec {
+                stick_bottom: false,
+            });
+
+        if active_projects.is_empty() {
+            list_col = list_col.child(
+                text("No projects yet.")
+                    .font(TextStyle::new(12.0, 400.0).lh(16.0))
+                    .color(t.fg_tertiary)
+                    .px(8.0)
+                    .py(6.0),
+            );
+        } else {
+            for proj in active_projects {
+                let checked = selected_set.iter().any(|n| n == &proj.name);
+                let space_id = active_lens.id.clone();
+                let proj_name = proj.name.clone();
+                let dot_color = bg_color_for(proj.color.as_deref(), t);
+                let mut item_row = row()
+                    .key(format!("panes/empty/proj/{}", proj.name))
+                    .w_full()
+                    .min_w(0.0)
+                    .h(28.0)
+                    .px(8.0)
+                    .gap(8.0)
+                    .items_center()
+                    .radius(6.0)
+                    .hover_fill(t.bg_layer_2)
+                    .role("checkbox")
+                    .checked(checked)
+                    .label(format!("Toggle project {}", proj.name))
+                    .focusable(true)
+                    .press_on_return()
+                    .cursor(rune::Cursor::Pointer)
+                    .child(
+                        el().size(14.0, 14.0)
+                            .radius(4.0)
+                            .center()
+                            .fill(if checked { t.primary } else { t.bg_page })
+                            .border(
+                                1.0,
+                                if checked {
+                                    t.primary
+                                } else {
+                                    t.border_default
+                                },
+                            )
+                            .child(if checked {
+                                icons::check(10.0, t.primary_foreground)
+                            } else {
+                                el()
+                            }),
+                    );
+                if let Some(dc) = dot_color {
+                    item_row = item_row.child(el().size(7.0, 7.0).radius(4.0).fill(dc));
+                }
+                item_row = item_row
+                    .child(
+                        text(proj.name.clone())
+                            .font(TextStyle::new(12.5, 400.0).lh(17.0))
+                            .color(t.fg_primary)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                    )
+                    .on_press(move |st: &mut State, _tx: &mut Tx| {
+                        let next_checked = !checked;
+                        let add = if next_checked {
+                            Some(vec![proj_name.clone()])
+                        } else {
+                            None
+                        };
+                        let remove = if !next_checked {
+                            Some(vec![proj_name.clone()])
+                        } else {
+                            None
+                        };
+                        if let Some(lens) = st.pickers.lenses.iter_mut().find(|l| l.id == space_id) {
+                            let list = lens.projects.get_or_insert_with(Vec::new);
+                            if next_checked {
+                                if !list.iter().any(|n| n == &proj_name) {
+                                    list.push(proj_name.clone());
+                                }
+                            } else {
+                                list.retain(|n| n != &proj_name);
+                            }
+                        }
+                        crate::sidebar::store::rebuild_rows(st);
+                        let sid_cb = space_id.clone();
+                        st.rpc.call::<crate::wire::methods::WorkspaceSetProjects>(
+                            (space_id.clone(), add, remove),
+                            move |s2, res, _tx2| {
+                                if let Ok(ws) = res {
+                                    let updated = crate::new_chat::pickers::Lens::from_workspace(&ws);
+                                    if let Some(l) = s2.pickers.lenses.iter_mut().find(|l| l.id == sid_cb) {
+                                        *l = updated;
+                                    }
+                                    crate::sidebar::store::rebuild_rows(s2);
+                                }
+                            },
+                        );
+                    });
+                list_col = list_col.child(item_row);
+            }
+        }
+        project_picker = Some(list_col);
+    }
+
     let cta_label = match default_project.as_deref() {
         Some(proj) if is_custom_space => format!("New chat in {proj}"),
         _ => "New chat".to_owned(),
     };
 
-    let new_chat_btn = button_with(
-        cx,
-        ButtonContent::Children(vec![
-            icons::render(&icons::raw::PLUS, 14.0, t.fg_inverse),
-            text(cta_label)
-                .font(TextStyle::new(13.0, 500.0).lh(18.0))
-                .color(t.fg_inverse),
-        ]),
-        ButtonProps::new(ButtonVariant::Default, ButtonSize::Sm)
-            .key("panes/empty/new-chat")
-            .has_svg(true),
-    )
-    .on_press(|s: &mut State, tx: &mut Tx| {
-        crate::app::navigate(s, Route::NewChat, tx);
-    });
-
     let mut actions = row()
         .key("panes/empty/actions")
         .items_center()
         .justify_center()
-        .gap(8.0)
-        .child(new_chat_btn);
+        .gap(8.0);
+
+    if !empty_custom_space {
+        let new_chat_btn = button_with(
+            cx,
+            ButtonContent::Children(vec![
+                icons::render(&icons::raw::PLUS, 14.0, t.fg_inverse),
+                text(cta_label)
+                    .font(TextStyle::new(13.0, 500.0).lh(18.0))
+                    .color(t.fg_inverse),
+            ]),
+            ButtonProps::new(ButtonVariant::Default, ButtonSize::Sm)
+                .key("panes/empty/new-chat")
+                .has_svg(true),
+        )
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            crate::app::navigate(s, Route::NewChat, tx);
+        });
+        actions = actions.child(new_chat_btn);
+    }
 
     if has_multiple_spaces {
         let switch_btn = button_with(
@@ -329,16 +462,21 @@ pub fn view_empty_workspace(s: &State, cx: &mut Cx<State>) -> El {
         actions = actions.child(switch_btn);
     }
 
-    let center_card = col()
+    let mut center_card = col()
         .key("panes/empty/card")
-        .max_w(320.0)
+        .max_w(360.0)
         .w_full()
         .items_center()
         .gap(12.0)
         .child(icon_card)
         .child(title_row)
-        .child(subtitle)
-        .child(actions);
+        .child(subtitle);
+
+    if let Some(picker) = project_picker {
+        center_card = center_card.child(picker);
+    }
+
+    let center_card = center_card.child(actions);
 
     let mut root = col()
         .key("panes/empty")

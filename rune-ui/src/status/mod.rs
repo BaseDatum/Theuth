@@ -152,6 +152,8 @@ pub struct StatusState {
     pub active_popover: Option<StatusPopover>,
     pub trays: BTreeMap<String, SessionTrayState>,
     pub streams: BTreeMap<String, SessionStreamsState>,
+    /// Persisted set of collapsed Folded Horizon tray card categories (e.g. `"todos"`, `"jobs"`).
+    pub collapsed_tray_cards: std::collections::BTreeSet<String>,
 }
 
 impl Default for StatusState {
@@ -174,6 +176,7 @@ impl Default for StatusState {
             active_popover: None,
             trays: BTreeMap::new(),
             streams: BTreeMap::new(),
+            collapsed_tray_cards: std::collections::BTreeSet::new(),
         }
     }
 }

@@ -3,15 +3,17 @@
 //! caption, MIME/path details, `"Removed from context · archive only"` subtitle when removed,
 //! and copy/open actions.
 
-use rune::{Cx, El, Tx, col, el, row, text};
+use rune::{Cx, El, ScrollSpec, Tx, col, row, text};
+use serde_json::json;
 
 use crate::app::State;
 use crate::icons;
+use crate::panes::tiles::host;
 use crate::panes::tiles::tile_context::TileContext;
 use crate::panes::tiles::tile_frame::{self, TileFrameOptions, header_icon_button};
 use crate::panes::TileRecord;
-use crate::theme::{radius, text_base, text_sm, text_xs, text_xs_mono, tok, weight};
-use crate::ui::{ButtonSize, ButtonVariant, button};
+use crate::session::{CardCtx, Entry, EntryKind, ToolStatus};
+use crate::theme::{radius, text_xs, tok, weight};
 
 pub fn view(s: &State, cx: &mut Cx<State>, tile: &TileRecord, ctx: &TileContext) -> El {
     let t = tok(cx);
@@ -36,6 +38,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, tile: &TileRecord, ctx: &TileContext)
     let mime = item
         .get("mime")
         .or_else(|| item.get("mimeType"))
+        .or_else(|| item.get("mime_type"))
         .and_then(|v| v.as_str())
         .unwrap_or("");
 
@@ -43,12 +46,6 @@ pub fn view(s: &State, cx: &mut Cx<State>, tile: &TileRecord, ctx: &TileContext)
         .get("path")
         .or_else(|| item.get("url"))
         .or_else(|| item.get("src"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-
-    let caption = item
-        .get("caption")
-        .or_else(|| item.get("alt"))
         .and_then(|v| v.as_str())
         .unwrap_or("");
 
@@ -96,33 +93,86 @@ pub fn view(s: &State, cx: &mut Cx<State>, tile: &TileRecord, ctx: &TileContext)
         ));
     }
 
-    let mut card = col()
-        .key(format!("tile/{tile_id}/media-card"))
-        .w(520.0)
-        .max_w_full()
-        .padding(24.0)
-        .gap(12.0)
-        .radius(t.radius)
-        .fill(t.card)
-        .border(1.0, t.border)
-        .items_center()
-        .child(
-            el().size(48.0, 48.0)
-                .radius(radius::LG)
-                .fill(t.muted)
-                .center()
-                .child(icons::image(24.0, t.fg_secondary)),
-        )
-        .child(
-            text(name)
-                .font(text_base(weight::SEMIBOLD))
-                .color(t.foreground)
-                .truncate()
-                .max_w_full(),
+    let host_session = host::host_session_of(s, tile).unwrap_or(tile.host_session.as_str());
+    let mut output_obj = item.as_object().cloned().unwrap_or_default();
+    output_obj
+        .entry("title".to_string())
+        .or_insert_with(|| json!(name));
+    if !mime.is_empty() {
+        output_obj
+            .entry("mime".to_string())
+            .or_insert_with(|| json!(mime));
+    }
+    if !path.is_empty() {
+        output_obj
+            .entry("path".to_string())
+            .or_insert_with(|| json!(path));
+    }
+
+    let is_av = mime.starts_with("video/")
+        || mime.starts_with("audio/")
+        || path.ends_with(".mp4")
+        || path.ends_with(".mov")
+        || path.ends_with(".webm")
+        || path.ends_with(".mp3")
+        || path.ends_with(".wav")
+        || path.ends_with(".m4a")
+        || path.ends_with(".ogg")
+        || matches!(
+            item.get("media_kind")
+                .or_else(|| item.get("mediaKind"))
+                .and_then(|v| v.as_str()),
+            Some("video" | "audio")
         );
 
+    let synthetic = Entry {
+        id: format!("tile-media-{tile_id}"),
+        seq: None,
+        ts_ms: 0,
+        removed,
+        kind: EntryKind::Tool {
+            call_id: format!("tile-media-{tile_id}"),
+            name: if is_av {
+                "show_media".to_owned()
+            } else {
+                "show_image".to_owned()
+            },
+            input: json!({ "path": path, "mime": mime, "title": name }),
+            output: Some(serde_json::Value::Object(output_obj)),
+            status: ToolStatus::Done,
+            started_ms: 0,
+            ended_ms: None,
+            meta: item.clone(),
+        },
+    };
+
+    let card_ctx = CardCtx {
+        session_id: host_session,
+        pane_leaf: &tile_id,
+        read_only: removed,
+        compact: false,
+        wide: true,
+        pane_width: 680.0,
+    };
+
+    let media_card = if is_av {
+        crate::session::media_player::view(s, cx, &card_ctx, &synthetic)
+    } else {
+        crate::session::media_image::view(s, cx, &card_ctx, &synthetic)
+    };
+
+    let mut body_col = col()
+        .key(format!("tile/{tile_id}/media-body"))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0)
+        .padding(16.0)
+        .gap(10.0)
+        .scroll(ScrollSpec { stick_bottom: false });
+
     if removed {
-        card = card.child(
+        body_col = body_col.child(
             row()
                 .px(8.0)
                 .py(3.0)
@@ -137,62 +187,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, tile: &TileRecord, ctx: &TileContext)
         );
     }
 
-    if !caption.is_empty() {
-        card = card.child(
-            text(caption)
-                .font(text_sm(weight::NORMAL))
-                .color(t.fg_secondary)
-                .w_full()
-                .wrap(),
-        );
-    }
-
-    if !path.is_empty() {
-        card = card.child(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .px(10.0)
-                .py(8.0)
-                .radius(radius::MD)
-                .fill(t.bg_layer_2.alpha(0.45))
-                .border(1.0, t.border_subtle)
-                .child(
-                    text(path)
-                        .font(text_xs_mono(weight::NORMAL))
-                        .color(t.fg_secondary)
-                        .w_full()
-                        .wrap(),
-                ),
-        );
-    }
-
-    if !path.is_empty() {
-        let copy_str = path.to_string();
-        card = card.child(
-            row()
-                .gap(8.0)
-                .mt(4.0)
-                .items_center()
-                .child(
-                    button(cx, "Copy reference", ButtonVariant::Outline, ButtonSize::Sm)
-                        .key(format!("tile/{tile_id}/media-copy-btn"))
-                        .on_press(move |_s: &mut State, tx: &mut Tx| {
-                            tx.copy(copy_str.clone());
-                        }),
-                ),
-        );
-    }
-
-    let body = col()
-        .key(format!("tile/{tile_id}/media-body"))
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .min_w(0.0)
-        .padding(24.0)
-        .center()
-        .child(card);
+    body_col = body_col.child(media_card);
 
     tile_frame::view_with_options(
         s,
@@ -201,7 +196,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, tile: &TileRecord, ctx: &TileContext)
         ctx.is_first_panel,
         ctx.tiled,
         actions,
-        body,
+        body_col,
         TileFrameOptions {
             subtitle_override,
             ..Default::default()

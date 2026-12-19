@@ -663,6 +663,41 @@ pub fn web_pill(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                     let tr = s.status.trays.entry(sid_p.clone()).or_default();
                     tr.web_provider = prov_val.clone();
                     tr.web_enabled = true;
+                    if s.conn == crate::rpc::ConnState::Open {
+                        let want = prov_val.clone().map(|p| p.to_ascii_lowercase());
+                        s.rpc.call::<methods::SearchSettingsGet>((), move |s2, res, _tx2| {
+                            if let Ok(settings) = res
+                                && let Ok(mut val) = serde_json::to_value(&settings)
+                            {
+                                if let Some(provs) =
+                                    val.get_mut("providers").and_then(|v| v.as_array_mut())
+                                {
+                                    for (idx, p) in provs.iter_mut().enumerate() {
+                                        let name = p
+                                            .get("name")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("")
+                                            .to_ascii_lowercase();
+                                        let matched = want.as_deref().is_some_and(|w| {
+                                            name == w || name.contains(w) || w.contains(&name)
+                                        });
+                                        if matched {
+                                            p["enabled"] = json!(true);
+                                            p["priority"] = json!(0u32);
+                                        } else {
+                                            p["priority"] = json!((idx as u32) + 1);
+                                        }
+                                    }
+                                }
+                                if let Ok(input) = serde_json::from_value::<
+                                    crate::wire::types::SearchProvidersSearchSettingsInput,
+                                >(val)
+                                {
+                                    s2.rpc.fire::<methods::SearchSettingsSet>((input,));
+                                }
+                            }
+                        });
+                    }
                 }),
         );
     }
@@ -770,19 +805,84 @@ pub fn rung_glyph(rung: u8) -> &'static str {
     }
 }
 
+/// Parse an ISO-8601 / epoch `will_act_at` value into whole seconds remaining (`DoubleChip.tsx`).
+fn seconds_until_val(val: Option<&serde_json::Value>) -> Option<u64> {
+    let v = val?;
+    let target_ms = if let Some(n) = v.as_u64() {
+        n
+    } else if let Some(s) = v.as_str() {
+        // Basic RFC3339 parser via time/epoch fallback using crate::composer_meta::money::now_ms
+        // or numeric string
+        s.parse::<u64>().ok()?
+    } else {
+        return None;
+    };
+    let now = crate::composer_meta::money::now_ms();
+    if target_ms <= now {
+        Some(0)
+    } else {
+        Some((target_ms - now).div_ceil(1000))
+    }
+}
+
 pub fn double_chip(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
     let active = s
         .status
         .trays
         .get(session_id)
         .is_some_and(|tr| tr.double_active);
-    if !active {
+
+    // Inspect any pending approval/ask for this session to surface live Double prediction & countdown.
+    let active_pred = s
+        .session
+        .approvals
+        .values()
+        .find(|a| a.session_id == session_id)
+        .and_then(|a| crate::session::approvals_store::get_double_prediction(&a.id))
+        .or_else(|| {
+            s.session
+                .asks
+                .values()
+                .find(|a| a.session_id == session_id)
+                .and_then(|a| crate::session::approvals_store::get_double_prediction(&a.id))
+        });
+
+    if !active && active_pred.is_none() {
         return el();
     }
 
     let t = tok(cx);
     let open = s.status.active_popover == Some(StatusPopover::Double);
     let pop_key = format!("status/popover/double/{session_id}");
+
+    let pred_qid = active_pred
+        .as_ref()
+        .and_then(|v| v.get("question_id").and_then(|x| x.as_str()))
+        .map(str::to_owned);
+    let pred_choice = active_pred
+        .as_ref()
+        .and_then(|v| v.get("choice").and_then(|x| x.as_str()))
+        .map(str::to_owned);
+    let pred_rung = active_pred
+        .as_ref()
+        .and_then(|v| v.get("rung").and_then(|x| x.as_u64()))
+        .map(|r| r as u8)
+        .unwrap_or(3);
+    let pred_p = active_pred
+        .as_ref()
+        .and_then(|v| v.get("p").and_then(|x| x.as_f64()));
+    let grace_secs = active_pred
+        .as_ref()
+        .and_then(|v| seconds_until_val(v.get("will_act_at")));
+
+    let chip_label = match (pred_choice.as_deref(), grace_secs) {
+        (Some(ch), Some(secs)) if secs > 0 => format!("double answers {ch} in {secs}s"),
+        (Some(ch), _) if pred_p.is_some() => {
+            let pct = (pred_p.unwrap_or(0.0) * 100.0).round() as u64;
+            format!("{} double · {ch} · {pct}%", rung_glyph(pred_rung))
+        }
+        _ => "Double".to_string(),
+    };
 
     let trigger = row()
         .key(format!("status/double-chip/{session_id}"))
@@ -795,13 +895,13 @@ pub fn double_chip(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
         .hover_fill(t.bg_layer_3)
         .border(1.0, t.success_border)
         .role("button")
-        .label("Double-check active")
+        .label(format!("Double: {chip_label}"))
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
         .child(icons::sparkles(11.0, t.status_success_fg))
         .child(
-            text("Double")
+            text(chip_label)
                 .font(text_px(11.0, 15.0, weight::MEDIUM))
                 .color(t.status_success_fg),
         )
@@ -814,7 +914,100 @@ pub fn double_chip(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
         });
 
     let sid_toggle = session_id.to_string();
-    let sid_takeover = session_id.to_string();
+    let takeover_id = pred_qid.clone().unwrap_or_else(|| session_id.to_string());
+    let forget_qid = pred_qid.clone();
+    let mut actions_row = row()
+        .w_full()
+        .items_center()
+        .gap(6.0)
+        .pt(2.0)
+        .child(
+            row()
+                .key(format!("status/double-takeover/{session_id}"))
+                .items_center()
+                .h(24.0)
+                .px(8.0)
+                .radius(6.0)
+                .fill(t.bg_layer_2)
+                .hover_fill(t.bg_layer_3)
+                .border(1.0, t.border_subtle)
+                .role("button")
+                .label("Take over manually")
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .child(
+                    text("Take over")
+                        .font(text_px(11.0, 15.0, weight::MEDIUM))
+                        .color(t.fg_primary),
+                )
+                .on_press(move |s: &mut State, _tx: &mut Tx| {
+                    s.status.active_popover = None;
+                    s.rpc.fire::<methods::DoubleTakeOver>((takeover_id.clone(),));
+                }),
+        );
+
+    if let Some(qid) = forget_qid {
+        actions_row = actions_row.child(
+            row()
+                .key(format!("status/double-forget/{session_id}"))
+                .items_center()
+                .h(24.0)
+                .px(8.0)
+                .radius(6.0)
+                .fill(t.bg_layer_2)
+                .hover_fill(t.bg_layer_3)
+                .border(1.0, t.border_subtle)
+                .role("button")
+                .label("Don't learn from this one")
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .child(
+                    text("Don't learn")
+                        .font(text_px(11.0, 15.0, weight::MEDIUM))
+                        .color(t.fg_secondary),
+                )
+                .on_press(move |s: &mut State, _tx: &mut Tx| {
+                    s.status.active_popover = None;
+                    s.rpc.fire::<methods::DoubleForget>((
+                        crate::wire::types::ForgetTarget::Examples {
+                            ids: vec![qid.clone()],
+                        },
+                    ));
+                }),
+        );
+    }
+
+    actions_row = actions_row
+        .child(spacer())
+        .child(
+            row()
+                .key(format!("status/double-off/{session_id}"))
+                .items_center()
+                .h(24.0)
+                .px(8.0)
+                .radius(6.0)
+                .hover_fill(t.danger_bg)
+                .role("button")
+                .label("Pause double")
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .child(
+                    text("Pause")
+                        .font(text_px(11.0, 15.0, weight::MEDIUM))
+                        .color(t.status_danger_fg),
+                )
+                .on_press(move |s: &mut State, _tx: &mut Tx| {
+                    s.status.active_popover = None;
+                    if let Some(tr) = s.status.trays.get_mut(&sid_toggle) {
+                        tr.double_active = false;
+                    }
+                    s.rpc.fire::<methods::DoublePause>((true,));
+                }),
+        );
+
     let content = col()
         .key(format!("status/double-pop-body/{session_id}"))
         .w_full()
@@ -833,7 +1026,7 @@ pub fn double_chip(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                 )
                 .child(spacer())
                 .child(
-                    text(format!("{} active", rung_glyph(3)))
+                    text(format!("{} L{pred_rung}", rung_glyph(pred_rung)))
                         .font(text_px(11.0, 15.0, weight::MEDIUM))
                         .color(t.status_success_fg),
                 ),
@@ -845,65 +1038,7 @@ pub fn double_chip(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                 .w_full()
                 .wrap(),
         )
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(6.0)
-                .pt(2.0)
-                .child(
-                    row()
-                        .key(format!("status/double-takeover/{session_id}"))
-                        .items_center()
-                        .h(24.0)
-                        .px(8.0)
-                        .radius(6.0)
-                        .fill(t.bg_layer_2)
-                        .hover_fill(t.bg_layer_3)
-                        .border(1.0, t.border_subtle)
-                        .role("button")
-                        .label("Take over manually")
-                        .focusable(true)
-                        .press_on_return()
-                        .cursor(Cursor::Pointer)
-                        .child(
-                            text("Take over")
-                                .font(text_px(11.0, 15.0, weight::MEDIUM))
-                                .color(t.fg_primary),
-                        )
-                        .on_press(move |s: &mut State, _tx: &mut Tx| {
-                            s.status.active_popover = None;
-                            s.rpc.fire::<methods::DoubleTakeOver>((sid_takeover.clone(),));
-                        }),
-                )
-                .child(spacer())
-                .child(
-                    row()
-                        .key(format!("status/double-off/{session_id}"))
-                        .items_center()
-                        .h(24.0)
-                        .px(8.0)
-                        .radius(6.0)
-                        .hover_fill(t.danger_bg)
-                        .role("button")
-                        .label("Pause double")
-                        .focusable(true)
-                        .press_on_return()
-                        .cursor(Cursor::Pointer)
-                        .child(
-                            text("Pause")
-                                .font(text_px(11.0, 15.0, weight::MEDIUM))
-                                .color(t.status_danger_fg),
-                        )
-                        .on_press(move |s: &mut State, _tx: &mut Tx| {
-                            s.status.active_popover = None;
-                            if let Some(tr) = s.status.trays.get_mut(&sid_toggle) {
-                                tr.double_active = false;
-                            }
-                            s.rpc.fire::<methods::DoublePause>((true,));
-                        }),
-                ),
-        );
+        .child(actions_row);
 
     popover_with(
         cx,
@@ -914,7 +1049,7 @@ pub fn double_chip(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
         PopoverProps::default()
             .side(Side::Top)
             .align(Align::Start)
-            .width(Some(256.0))
+            .width(Some(272.0))
             .padding(12.0)
             .wire_trigger_toggle(false)
             .a11y_label("Double status")
@@ -1099,6 +1234,14 @@ pub fn tool_env_chips(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                                 if tr.tool_envs.is_empty() {
                                     s.status.active_popover = None;
                                 }
+                            }
+                            if s.conn == crate::rpc::ConnState::Open {
+                                s.rpc.fire::<methods::SetSessionEnvironments>((
+                                    sid_rm.clone(),
+                                    env_name.clone(),
+                                    false,
+                                    None,
+                                ));
                             }
                         }),
                 ),

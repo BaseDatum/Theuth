@@ -118,6 +118,7 @@ pub fn poll(s: &mut State, now: f64, _tx: &mut Tx) -> bool {
 /// The card uses the `.tray-float` surface (`card/94`, subtle border, `rounded-xl`, medium shadow)
 /// with the body positioned above the category header bar so cards unfold upward from the composer.
 pub fn background_card(
+    s: &State,
     cx: &Cx<State>,
     key: String,
     category: &str,
@@ -126,14 +127,34 @@ pub fn background_card(
     body: El,
 ) -> El {
     let t = tok(cx);
+    let collapsed = s.status.collapsed_tray_cards.contains(category);
+    let cat_owned = category.to_string();
     let header = row()
+        .key(format!("{key}/hdr"))
         .w_full()
         .min_w(0.0)
         .items_center()
         .gap(8.0)
         .px(10.0)
         .py(7.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+        .border_sides(
+            if collapsed {
+                [0.0, 0.0, 0.0, 0.0]
+            } else {
+                [1.0, 0.0, 0.0, 0.0]
+            },
+            t.border_subtle,
+        )
+        .hover_fill(t.bg_layer_2.alpha(0.55))
+        .role("button")
+        .expanded(!collapsed)
+        .label(format!(
+            "{} {title}",
+            if collapsed { "Expand" } else { "Collapse" }
+        ))
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
         .child(tray_items::category_mark(cx, category))
         .child(
             text(title.to_string())
@@ -145,18 +166,31 @@ pub fn background_card(
             text(summary.to_string())
                 .font(text_xs_mono(weight::NORMAL))
                 .color(t.fg_tertiary),
-        );
+        )
+        .child(if collapsed {
+            icons::chevron_up(12.0, t.fg_tertiary)
+        } else {
+            icons::chevron_down(12.0, t.fg_tertiary)
+        })
+        .on_press(move |st: &mut State, _tx: &mut Tx| {
+            if !st.status.collapsed_tray_cards.remove(&cat_owned) {
+                st.status.collapsed_tray_cards.insert(cat_owned.clone());
+            }
+            crate::sidebar::prefs::save_state(st);
+        });
 
-    let card = col()
+    let mut card = col()
         .key(key)
         .w_full()
         .min_w(0.0)
         .radius(12.0)
         .fill(t.card.alpha(0.94))
         .border(1.0, t.border_subtle)
-        .clip_rounded(12.0)
-        .child(col().w_full().min_w(0.0).padding(6.0).child(body))
-        .child(header);
+        .clip_rounded(12.0);
+    if !collapsed {
+        card = card.child(col().w_full().min_w(0.0).padding(6.0).child(body));
+    }
+    card = card.child(header);
 
     apply_shadow_md(card)
 }
@@ -244,6 +278,7 @@ fn build_drawer_cards(s: &State, cx: &mut Cx<State>, session_id: &str) -> Vec<El
             .count();
         let summary = format!("{done}/{}", todos.len());
         cards.push(background_card(
+            s,
             cx,
             format!("status/card/todos/{session_id}"),
             "todos",
@@ -268,6 +303,7 @@ fn build_drawer_cards(s: &State, cx: &mut Cx<State>, session_id: &str) -> Vec<El
                 body = body.child(tray_items::view_tray_item_row(cx, session_id, item));
             }
             cards.push(background_card(
+                s,
                 cx,
                 format!("status/card/jobs/{session_id}"),
                 "jobs",
@@ -295,6 +331,7 @@ fn build_drawer_cards(s: &State, cx: &mut Cx<State>, session_id: &str) -> Vec<El
                 body = body.child(tray_items::view_tray_item_row(cx, session_id, item));
             }
             cards.push(background_card(
+                s,
                 cx,
                 format!("status/card/terminals/{session_id}"),
                 "terminals",
@@ -317,6 +354,7 @@ fn build_drawer_cards(s: &State, cx: &mut Cx<State>, session_id: &str) -> Vec<El
                 body = body.child(tray_items::view_tray_item_row(cx, session_id, item));
             }
             cards.push(background_card(
+                s,
                 cx,
                 format!("status/card/artifacts/{session_id}"),
                 "artifacts",
@@ -336,6 +374,7 @@ fn build_drawer_cards(s: &State, cx: &mut Cx<State>, session_id: &str) -> Vec<El
             };
             let body = subagent_strip::view_card_body(s, cx, session_id);
             cards.push(background_card(
+                s,
                 cx,
                 format!("status/card/subagents/{session_id}"),
                 "subagents",
@@ -350,6 +389,7 @@ fn build_drawer_cards(s: &State, cx: &mut Cx<State>, session_id: &str) -> Vec<El
             let summary = format!("{}", tr.docs.len());
             let body = tray_items::view_docs_card_body(s, cx, session_id);
             cards.push(background_card(
+                s,
                 cx,
                 format!("status/card/docs/{session_id}"),
                 "docs",
@@ -364,6 +404,7 @@ fn build_drawer_cards(s: &State, cx: &mut Cx<State>, session_id: &str) -> Vec<El
             let summary = format!("{}", tr.links.len());
             let body = tray_items::view_links_card_body(s, cx, session_id);
             cards.push(background_card(
+                s,
                 cx,
                 format!("status/card/links/{session_id}"),
                 "links",

@@ -608,6 +608,58 @@ fn session_outside_active_space(s: &State, session: &str) -> Option<String> {
     }
 }
 
+fn is_harness_wide_path(path: &str) -> bool {
+    let pathname = path.split(['?', '#']).next().unwrap_or("");
+    const PREFIXES: &[&str] = &[
+        "/settings",
+        "/attention",
+        "/costs",
+        "/agents",
+        "/routines",
+        "/knowledge",
+        "/skills",
+        "/search",
+        "/secrets",
+        "/vault",
+        "/activity",
+        "/library",
+        "/tools",
+    ];
+    PREFIXES
+        .iter()
+        .any(|p| pathname == *p || pathname.starts_with(&format!("{p}/")))
+}
+
+fn resolve_target_project(s: &State, path: &str, calling_session: &str) -> Option<String> {
+    if let Some(sid) = parse_session_view_path(path) {
+        if let Some(sess) = s.sidebar.store.sessions.iter().find(|row| row.id == sid) {
+            return sess
+                .project
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned);
+        }
+    }
+    if !calling_session.is_empty() {
+        if let Some(sess) = s
+            .sidebar
+            .store
+            .sessions
+            .iter()
+            .find(|row| row.id == calling_session)
+        {
+            return sess
+                .project
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned);
+        }
+    }
+    None
+}
+
 /// Execute a wire [`WireLayoutOp`] on `s` and return a wire [`WireAnswer`].
 pub fn apply_wire_layout_op(
     s: &mut State,
@@ -615,46 +667,158 @@ pub fn apply_wire_layout_op(
     calling_session: &str,
     tx: &mut Tx,
 ) -> WireAnswer {
-    if !matches!(op, WireLayoutOp::List)
-        && let Some(reason) = session_outside_active_space(s, calling_session)
-    {
-        return WireAnswer::Failed { reason };
-    }
-
     let route = active_route_string(s);
-    match op {
-        WireLayoutOp::List => WireAnswer::Done {
-            result: lib_panes::serialize_layout(s, &route),
-        },
-        WireLayoutOp::OpenView {
-            focus,
-            path,
-            placement,
-            target,
-            title,
-        } => {
+
+    // `OpenView` follows `executeOpenView` cross-space semantics from `lib/layout-agent.ts`:
+    // 1. Harness-wide paths open directly in the active Space even if caller is in another Space.
+    // 2. If target is outside the active Space:
+    //    - uniquely owned by another active Space -> switch to that Space and open there (`switched_space`)
+    //    - otherwise -> Peek in the current workspace without failing `not_in_active_space`.
+    if let WireLayoutOp::OpenView {
+        focus,
+        path,
+        placement,
+        target,
+        title,
+    } = op
+    {
+        let normalized_path = match validate_view_path(path) {
+            Ok(p) => p,
+            Err(reason) => return WireAnswer::Failed { reason },
+        };
+        let resolved_title = view_title(&normalized_path, title.as_deref());
+        let caller_outside = session_outside_active_space(s, calling_session).is_some();
+
+        if is_harness_wide_path(&normalized_path) {
+            let anchor = if caller_outside || calling_session.is_empty() {
+                None
+            } else {
+                Some(calling_session)
+            };
             let ans = lib_panes::apply_open_view_op(
                 s,
-                path,
-                title.as_deref(),
+                &normalized_path,
+                Some(&resolved_title),
                 placement.map(from_wire_placement),
                 target.as_deref(),
                 focus.unwrap_or(false),
-                if calling_session.is_empty() {
-                    None
-                } else {
-                    Some(calling_session)
-                },
+                anchor,
                 tx,
             );
-            if ans.ok {
+            return if ans.ok {
                 WireAnswer::Done { result: ans.layout }
             } else {
                 WireAnswer::Failed {
                     reason: ans.error.unwrap_or_else(|| "open_view failed".into()),
                 }
-            }
+            };
         }
+
+        if caller_outside {
+            let proj = resolve_target_project(s, &normalized_path, calling_session);
+            let matching_spaces: Vec<String> = if let Some(ref p) = proj {
+                s.pickers
+                    .lenses
+                    .iter()
+                    .filter(|l| {
+                        !l.archived
+                            && l.id != MAIN_ID
+                            && l.projects
+                                .as_ref()
+                                .is_some_and(|ps| ps.iter().any(|m| m == p))
+                    })
+                    .map(|l| l.id.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            if matching_spaces.len() == 1 {
+                let target_space = matching_spaces[0].clone();
+                crate::sidebar::workspaces::switch_space(s, &target_space, tx);
+                let ans = lib_panes::apply_open_view_op(
+                    s,
+                    &normalized_path,
+                    Some(&resolved_title),
+                    placement.map(from_wire_placement),
+                    target.as_deref(),
+                    focus.unwrap_or(false),
+                    None,
+                    tx,
+                );
+                if ans.ok {
+                    let mut res_val = ans.layout;
+                    if let Some(obj) = res_val.as_object_mut() {
+                        obj.insert(
+                            "switched_space".into(),
+                            serde_json::Value::String(target_space),
+                        );
+                    }
+                    return WireAnswer::Done { result: res_val };
+                }
+                return WireAnswer::Failed {
+                    reason: ans.error.unwrap_or_else(|| "open_view failed".into()),
+                };
+            }
+
+            // Cross-space Peek: open in active workspace without switching Spaces and report `peeked: true`.
+            let _ = lib_panes::apply_open_view_op(
+                s,
+                &normalized_path,
+                Some(&resolved_title),
+                placement.map(from_wire_placement),
+                target.as_deref(),
+                focus.unwrap_or(false),
+                None,
+                tx,
+            );
+            return WireAnswer::Done {
+                result: serde_json::json!({
+                    "pane": "peek",
+                    "path": normalized_path,
+                    "title": resolved_title,
+                    "reused": false,
+                    "peeked": true,
+                }),
+            };
+        }
+
+        let ans = lib_panes::apply_open_view_op(
+            s,
+            &normalized_path,
+            Some(&resolved_title),
+            placement.map(from_wire_placement),
+            target.as_deref(),
+            focus.unwrap_or(false),
+            if calling_session.is_empty() {
+                None
+            } else {
+                Some(calling_session)
+            },
+            tx,
+        );
+        return if ans.ok {
+            WireAnswer::Done { result: ans.layout }
+        } else {
+            WireAnswer::Failed {
+                reason: ans.error.unwrap_or_else(|| "open_view failed".into()),
+            }
+        };
+    }
+
+    if !matches!(op, WireLayoutOp::List)
+        && let Some(_reason) = session_outside_active_space(s, calling_session)
+    {
+        return WireAnswer::Failed {
+            reason: "not_in_active_space".into(),
+        };
+    }
+
+    match op {
+        WireLayoutOp::List => WireAnswer::Done {
+            result: lib_panes::serialize_layout(s, &route),
+        },
+        WireLayoutOp::OpenView { .. } => unreachable!(),
         WireLayoutOp::Close { pane } => {
             let ans = lib_panes::apply_layout_op(
                 s,

@@ -1064,18 +1064,33 @@ pub fn is_relaunching() -> bool {
     with_extra(|ex| ex.relaunching)
 }
 
-/// Trigger reconnect retry / engine relaunch offer from the status bar.
+/// Trigger reconnect retry and spawn a local `theuth` daemon when the engine has been down
+/// (`relaunchEngine()` in `store/relaunch.ts` / `crates/desktop/src/launch.rs`).
 pub fn request_relaunch(s: &mut State) {
     with_extra_mut(|ex| {
         ex.relaunching = true;
     });
+    if !rune::is_headless() {
+        // Look for a sibling `theuth` binary next to our executable, else fall back to `theuth` on PATH.
+        let bin = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("theuth")))
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| std::path::PathBuf::from("theuth"));
+        let _ = std::process::Command::new(bin)
+            .arg("daemon")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
     s.rpc.retry_now();
     push_notice(
         s,
         NoticeItem {
             id: "status/relaunch".to_string(),
             kind: NoticeKind::Info,
-            text: "Reconnecting to engine…".to_string(),
+            text: "Relaunching engine…".to_string(),
             detail: None,
             created_ms: wall_now_ms(),
             expires_ms: None,
