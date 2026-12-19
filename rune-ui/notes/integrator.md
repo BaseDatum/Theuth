@@ -207,7 +207,36 @@ Integration pass over the 10 parallel writer lanes (`commit 6873a8592` on branch
 2. **Unported document & deck views (`pinned_decks.rs`, `decks.rs`, `whiteboards.rs`, `library_popover.rs`, `open_in_cli.rs`)**: Opening a Deck, Whiteboard, Note, Terminal, or `/library` routes to `status_notice`.
 3. **Split panes & pop-out windows (`app_sidebar.rs`, `chrome.rs`, `session_menu.rs`, `pinned_decks.rs`, `rail.rs`)**: All hover/menu/RailTip "Open in split" and "Open in new window" actions remain visible and record a `status_notice`; Trellis pane counts in the Space switcher show project counts until split panes exist.
 4. **Remote engine switching & pairing (`engine_switcher.rs`)**: Choosing a remote peer, `"Pair…"`, or `"Manage engines…"` records a `status_notice`; `can_open_in_cli` checks `ConnState::Open` (needs `active_engine == local` guard once multi-engine switching lands); remote `routed()` forwarding is deferred.
-5. **Deferred secondary affordances**: Drag-to-split-pane (subagents, decks, rail items, library items), swipe gestures & coarse-pointer touch variants, broadcast-picker tick mode (belongs to `BroadcastDialog`), task label chip on subagent rows (awaits tasks store), space editor's Environments section, and SessionMenu `"Open meeting"` / `"Attach to chat"`.
+5. **Deferred secondary affordances**: Drag-to-split-pane (subagents, decks, rail items, library items), swipe gestures & coarse-pointer touch variants, broadcast-picker tick mode (belongs to `BroadcastDialog`), task label chip on subagent rows (awaits tasks store), and SessionMenu `"Open meeting"` / `"Attach to chat"`.
+
+---
+
+## Surface 2 Follow-Up Pass — Spaces Popout Full Parity & Live-Review Defects
+
+### Spaces Popout & Editor Full Parity (`workspaces.rs`, `workspace_switcher.rs`, `app_sidebar.rs`, `ui/popover.rs`, `ui/responsive_popover.rs`)
+- **Expanded `Spaces` row (`workspace_row`) & collapsed rail `Spaces` button (`workspace_rail`)**:
+  - Matched `Workspaces.tsx`: hover-open + 150 ms close grace (`workspaces::poll` wired into `sidebar::poll`), click toggles/pins open, `ArrowRight` opens popover, right-click opens `WorkspaceSwitcherDialog` (also bound to `⌘\`` / `Ctrl+\`` in `app_sidebar::on_key`), `RailTip` suppressed while the Spaces popover is open.
+  - Expanded trigger: `h(36)`, `px(10)`, `Eye(16)` + `"Spaces"` + `max_w(88)` active pill with 6 px mineral dot only when coloured, no trailing chevron.
+  - Rail trigger: `36×36`, `Eye(18)`, 8 px mineral dot with 2 px `t.sidebar` ring pinned top-right strictly inside bounds (`pin(None, Some(5.0), Some(5.0), None)`) when active space is coloured.
+- **`SpacesPopoverBody` (`spaces_popover_body`)**:
+  - Added `PopoverProps::radius(f32)` so the Spaces popover renders with `w(240)`, `radius(12)` (`rounded-xl`), `padding(4)`, `.focus_group()` keyboard arrow navigation, and `popover_transition(Side::Right)` open/close animation.
+  - Exact React structure: sentence-case `"Spaces"` header, active rows with icon or 8 px colour dot (no hollow ring on uncoloured Main), `Check(14)` immediately after name, count always shown including `0`, `⌘1`..`⌘9` shortcut hints, always-visible `SlidersHorizontal(14)` edit button (`group_opacity(0.60, 1.0)`), right-click edit on custom spaces, always-visible `"Archived"` section with `"Restore"` (`RotateCcw(12)`), and footer with `"Edit {active.name}…"` when a custom space is active + `"+ New space…"`.
+- **`WorkspaceSwitcherDialog`, `SpaceEditorDialog`, `SpaceEnvironmentsSection`, `ArchiveSpaceDialog`**:
+  - `WorkspaceSwitcherDialog`: `↑`/`↓`/`Enter` includes trailing `"New space…"`, sentence-case `"Archived"` heading, right-click context menu enabled on `Main` (disabled Rename/Delete, enabled local Colour picker).
+  - `SpaceEditorDialog`: scrollable body (`max_h` up to 640 pt), exact 28×28 neutral `SpaceIconPicker`, live `WorkspaceSetProjects` toggle with optimistic rollback in Edit mode, and full **`SpaceEnvironmentsSection`** port (`GetWorkspaceEnvironments` + `SetWorkspaceEnvironments` with slug validation, `On` / `Available` segmented toggle, `×` remove, dashed empty state, inline add form, and error banner).
+  - `ArchiveSpaceDialog`: fetches `ListEnvironments` + `GetWorkspaceEnvironments` to offer opt-in archiving (default unchecked) of sole environments with `"pauses N active"` badge, calling `ArchiveEnvironment` for checked entries on confirm.
+  - Note on space reordering: `reorderWorkspace` exists only in React's `lib/panes.ts` store + unit test; neither `Workspaces.tsx` nor `WorkspaceSwitcher.tsx` exposes reorder drag/buttons in React (server sorts by `(sort_key, created_ms, id)`).
+
+### Session / Subagent Title Widths & EngineSwitcher `"333"` Fit (`session_item.rs`, `subagent_row.rs`, `app_sidebar.rs`, `engine_switcher.rs`, `chrome.rs`)
+- **Expanded session titles (`session_item.rs`)**: Removed permanent 56–64 pt unhovered right padding; hover-revealed actions float over the right edge in a `t.sidebar_accent` pill (`group_opacity(0.0, 1.0)`). Compact `18×18` clickable `Network` subagents toggle matches `SessionSubagents`. Title uses `grow(1.0).shrink_by(1.0).min_w(64.0)` while `MachineChip` yields (`shrink_by(6.0).min_w(0.0).max_w(84.0)`).
+- **Subagent rows (`subagent_row.rs`)**: Name uses `grow(1.0).shrink_by(1.0).min_w(60.0)` so subagent names never collapse to 0 px or `"re…"`; `model` yields first (`shrink_by(24.0).min_w(0.0)`) and `machine` yields next (`shrink_by(4.0).min_w(0.0)`).
+- **Engine switcher `"333"` fit (`app_sidebar.rs`, `engine_switcher.rs`, `chrome.rs`)**: Expanded header action buttons (`Search`, `Broadcast`, `Collapse`) sized to `32×32` (`header_pl = 82.0` on macOS, `pr(6.0)`), giving `"333"` clean clearance after the macOS traffic lights and ample room before the action cluster while keeping rail buttons at `36×36`.
+
+### Verification (16 Headless Scenes + Live Read-Only Capture)
+- Added 3 new headless scenes (`sidebar-spaces-dark`, `sidebar-spaces-editor`, `sidebar-spaces-rail`) alongside `sidebar-spaces` and seeded mesh (`self_name = "333"`, peer `"studio"`), archived space (`Legacy`), shared project membership (`theuth` in both `Core` and `Research`), and workspace environments (`dev-box`, `staging`) in `sidebar/scenes.rs`.
+- Snapped all **16** scenes (`new-chat`, `new-chat-dark`, `new-chat-typing`, `new-chat-offline`, `model-menu-open`, `sidebar-open`, `sidebar-open-dark`, `sidebar-select-bar`, `sidebar-session-menu`, `sidebar-rail`, `sidebar-rail-popover`, `sidebar-library`, `sidebar-spaces`, `sidebar-spaces-dark`, `sidebar-spaces-editor`, `sidebar-spaces-rail`) into `/tmp/theuth-rune-snaps/*.png` + `*.json`.
+- `python3 rune-ui/tools/overflow.py /tmp/theuth-rune-snaps/*.json` → **0 violations across all 16 scenes**.
+- Live read-only capture against the real running `theuth` engine saved to `rune-ui/notes/sidebar-spaces-live.png` (verifying real Spaces popout, `"333"` in EngineSwitcher with clean macOS traffic-light clearance, and full-width session titles).
 
 ---
 
@@ -216,7 +245,7 @@ Integration pass over the 10 parallel writer lanes (`commit 6873a8592` on branch
 - [x] **Expanded sidebar & 56 pt collapsed icon rail**: Exact dimensions (`256 pt` default, `192–448 pt` drag resize, `56 pt` rail), light/dark theme tokens, unified `SidebarContent` scrolling, collapse/expand transition, and device-local persistence (`ui-state.json`).
 - [x] **Icons**: All 187 `DECK_PIN_ICONS`, `ArchiveRestore`, `FolderInput`, `Inbox`, and `Slash` generated directly from `lucide-react` via `tools/gen_icons.py` (no hand-written paths or fallback icons).
 - [x] **Animations**: Live `.theta-glyph-eclipse` crescent, rotating harvest/job cogs, `.pty-live` blink + prompt nudge, and `animate-pulse` dots/glyphs all animate in the live window while idling at 0 CPU frames when nothing animating is visible.
-- [x] **Virtual list, multi-select, menus, rail popovers, library & spaces**: Local-midnight day headers, configurable linger, `"N running elsewhere"` dropdown, `"Show all N →"` reveal, `allSettled` bulk selection retention, Escape clearing selection, `PopChat` inline rename, 320 pt Library popover with `120 ms`/`150 ms` rail hover-dwell, and Space switcher + editor.
-- [ ] **Known minor parity difference — `EngineSwitcher` padding at 256 pt**: Expanded `EngineSwitcher` uses tighter `px(4) gap(4)` inside the `flex-1 min-w-0` header slot so short hostnames remain readable alongside Search/Broadcast/Collapse without overflowing 256 pt; React uses `px-2.5 gap-2`.
+- [x] **Virtual list, multi-select, menus, rail popovers, library & spaces**: Local-midnight day headers, configurable linger, `"N running elsewhere"` dropdown, `"Show all N →"` reveal, `allSettled` bulk selection retention, Escape clearing selection, `PopChat` inline rename, 320 pt Library popover with `120 ms`/`150 ms` rail hover-dwell, and full Spaces popout + Switcher + Editor (including Environments + sole-environment archiving).
+- [ ] **Known minor parity difference — Trellis pane counts in Spaces**: Displays project counts per space until split panes (Trellis) exist.
 - [ ] **Known minor parity difference — Collapse animation mechanics**: Rune animates the sidebar container width with `clip_x()` rather than React's off-thread Web Animation `translateX` on an inset column.
 - [ ] **Known minor parity difference — Window vibrancy / Liquid Glass & backdrop blur**: Same as Surface 1 (native `SystemMaterial::Sidebar` without CSS rim gradients or popover `backdrop-filter`).

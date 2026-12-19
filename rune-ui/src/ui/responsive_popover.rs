@@ -161,6 +161,7 @@ pub fn responsive_popover_with(
         max_width: props.max_width,
         max_height: props.max_height,
         padding: props.padding,
+        radius: None,
         modal: props.modal,
         a11y_label: (!props.title.is_empty()).then_some(props.title),
         anchor: PopoverAnchor::Trigger,

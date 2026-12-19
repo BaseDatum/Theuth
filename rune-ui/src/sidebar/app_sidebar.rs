@@ -108,6 +108,7 @@ pub(crate) fn poll(s: &mut State, now: f64, now_ms: u64) -> bool {
     if s.sidebar.shell.open
         || s.sidebar.rail.open_popover.is_some()
         || s.sidebar.library.open
+        || s.sidebar.spaces.popover_open
     {
         if s.sidebar.shell.rail_tip_key.take().is_some() {
             s.sidebar.shell.rail_tip_in_trigger = false;
@@ -171,7 +172,7 @@ fn close_transient_menus(s: &mut State) {
     s.sidebar.list.project_menu_target = None;
     s.sidebar.list.elsewhere_menu_open = false;
     crate::sidebar::rail::close_popover(s);
-    s.sidebar.spaces.popover_open = false;
+    crate::sidebar::workspaces::close_popover(s);
     s.sidebar.library.close_reset();
     s.sidebar.desks.deck_menu_id = None;
 }
@@ -195,6 +196,7 @@ pub fn set_open(s: &mut State, open: bool) {
 /// - `⌘B` / `Ctrl+B` or `⇧⌘S` / `Ctrl+Shift+S`: toggle sidebar expanded/collapsed
 /// - `⌘N` / `Ctrl+N`: navigate to `Route::NewChat`
 /// - `⌘K` / `Ctrl+K`: stubbed search dialog notice
+/// - `⌘\`` / `Ctrl+\``: toggle `WorkspaceSwitcherDialog`
 /// - `⌘1`..=`⌘9` (when no text input is focused): switch Space by index
 /// - `Escape`: dismiss open sidebar popovers/menus/inline rename and clear multi-selection
 ///   (returns `false` so Rune's `EscapeBand` and composer still run)
@@ -214,6 +216,15 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
     if ev.is_command('k') && !ev.mods.shift && !ev.mods.alt {
         s.new_chat.status_notice = Some("TODO: search dialog not yet ported".to_owned());
+        return true;
+    }
+
+    if ev.is_command('`') && !ev.mods.shift && !ev.mods.alt {
+        if s.sidebar.spaces.switcher_open {
+            crate::sidebar::workspaces::close_switcher(s);
+        } else {
+            crate::sidebar::workspaces::open_switcher(s);
+        }
         return true;
     }
 
@@ -253,10 +264,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
 }
 
-/// Utility ghost icon button (`36×36`, `rounded-lg`) used in the expanded header and collapsed rail.
+/// Utility ghost icon button (`32×32` in expanded header, `36×36` on collapsed rail).
+#[allow(clippy::too_many_arguments)]
 fn header_icon_button(
     cx: &Cx<State>,
     key: &str,
+    size: f32,
     label: String,
     tip: String,
     tip_side: Side,
@@ -276,7 +289,7 @@ fn header_icon_button(
         .press_on_return()
         .hover_group()
         .cursor(Cursor::Pointer)
-        .size(36.0, 36.0)
+        .size(size, size)
         .center()
         .radius(t.radius)
         .fill(Color::TRANSPARENT)
@@ -308,7 +321,9 @@ fn rail_nav_button(
 
     let key_enter = key.to_owned();
     let key_leave = key.to_owned();
-    let other_popover_open = s.sidebar.rail.open_popover.is_some() || s.sidebar.library.open;
+    let other_popover_open = s.sidebar.rail.open_popover.is_some()
+        || s.sidebar.library.open
+        || s.sidebar.spaces.popover_open;
     let tip_open =
         !other_popover_open && s.sidebar.shell.rail_tip_key.as_deref() == Some(key);
 
@@ -331,7 +346,10 @@ fn rail_nav_button(
             if inside {
                 st.sidebar.shell.rail_tip_in_trigger = true;
                 st.sidebar.shell.rail_tip_close_ms = None;
-                if st.sidebar.rail.open_popover.is_none() && !st.sidebar.library.open {
+                if st.sidebar.rail.open_popover.is_none()
+                    && !st.sidebar.library.open
+                    && !st.sidebar.spaces.popover_open
+                {
                     st.sidebar.shell.rail_tip_key = Some(key_enter.clone());
                 }
             } else if st.sidebar.shell.rail_tip_key.as_deref() == Some(key_leave.as_str()) {
@@ -540,8 +558,8 @@ fn expanded_sidebar(s: &State, cx: &mut Cx<State>) -> El {
     let active_stub = s.sidebar.shell.active_nav_stub.as_deref();
     let chat_active = s.route == Route::NewChat && active_stub.is_none();
 
-    // ── Header (`h-[52px]`, `pl-20` on macOS to clear traffic lights) ──
-    let header_pl = if cfg!(target_os = "macos") { 80.0 } else { 8.0 };
+    // ── Header (`h-[52px]`, `pl-[82px]` on macOS for clean traffic-light clearance while fitting host names) ──
+    let header_pl = if cfg!(target_os = "macos") { 82.0 } else { 8.0 };
     let mut left_slot = row()
         .key("sidebar/header/left")
         .grow(1.0)
@@ -573,6 +591,7 @@ fn expanded_sidebar(s: &State, cx: &mut Cx<State>) -> El {
         .child(header_icon_button(
             cx,
             "sidebar/broadcast",
+            32.0,
             "Broadcast".to_owned(),
             "Broadcast…".to_owned(),
             Side::Bottom,
@@ -585,6 +604,7 @@ fn expanded_sidebar(s: &State, cx: &mut Cx<State>) -> El {
         .child(header_icon_button(
             cx,
             "sidebar/collapse",
+            32.0,
             "Collapse sidebar".to_owned(),
             format!("Collapse sidebar ({}B)", mod_key_prefix()),
             Side::Bottom,
@@ -601,7 +621,7 @@ fn expanded_sidebar(s: &State, cx: &mut Cx<State>) -> El {
         .h(52.0)
         .items_center()
         .pl(header_pl)
-        .pr(8.0)
+        .pr(6.0)
         .py(8.0)
         .clip_x()
         .child(left_slot)
@@ -937,6 +957,7 @@ fn collapsed_rail(s: &State, cx: &mut Cx<State>) -> El {
         .child(header_icon_button(
             cx,
             "sidebar/rail/expand",
+            36.0,
             "Expand sidebar".to_owned(),
             format!("Expand sidebar ({}B)", mod_key_prefix()),
             Side::Right,
@@ -955,6 +976,7 @@ fn collapsed_rail(s: &State, cx: &mut Cx<State>) -> El {
         .child(header_icon_button(
             cx,
             "sidebar/rail/broadcast",
+            36.0,
             "Broadcast".to_owned(),
             "Broadcast…".to_owned(),
             Side::Right,

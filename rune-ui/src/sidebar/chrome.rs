@@ -280,6 +280,7 @@ pub fn sidebar_search_trigger(_s: &State, cx: &mut Cx<State>, key: &str, rail: b
     let tip = format!("Search ({}K)", mod_key_prefix());
     let side = if rail { Side::Right } else { Side::Bottom };
 
+    let btn_size = if rail { 36.0 } else { 32.0 };
     let btn = el()
         .key(key)
         .role("button")
@@ -289,7 +290,7 @@ pub fn sidebar_search_trigger(_s: &State, cx: &mut Cx<State>, key: &str, rail: b
         .press_on_return()
         .hover_group()
         .cursor(Cursor::Pointer)
-        .size(36.0, 36.0)
+        .size(btn_size, btn_size)
         .center()
         .radius(t.radius)
         .fill(Color::TRANSPARENT)

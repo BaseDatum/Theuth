@@ -428,13 +428,6 @@ fn subagents_pill(
     } else {
         t.fg_tertiary
     };
-    let text_color = if counts.waiting_approval {
-        t.status_warning_fg
-    } else if counts.running > 0 {
-        t.status_success_fg
-    } else {
-        t.fg_tertiary
-    };
     let tip = if counts.running > 0 {
         format!(
             "{} of {} subagent{} running",
@@ -451,8 +444,7 @@ fn subagents_pill(
     };
 
     let root_id = session_id.to_owned();
-    row()
-        .key(format!("sidebar/subagents/{row_key}"))
+    el().key(format!("sidebar/subagents/{row_key}"))
         .role("button")
         .label(tip.clone())
         .help(tip)
@@ -460,10 +452,8 @@ fn subagents_pill(
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .h(18.0)
-        .px(5.0)
-        .gap(3.0)
-        .items_center()
+        .size(18.0, 18.0)
+        .center()
         .radius(4.0)
         .fill(if expanded {
             t.sidebar_accent
@@ -475,19 +465,20 @@ fn subagents_pill(
         .on_press(move |s: &mut State, _tx: &mut Tx| {
             toggle_tree(s, &root_id);
         })
-        .child(icons::network(12.0, icon_color))
-        .child(
-            text(counts.total.to_string())
-                .font(text_px(10.0, 14.0, weight::MEDIUM).features("'tnum' 1"))
-                .color(text_color),
-        )
+        .child(if counts.running > 0 && !counts.waiting_approval {
+            crate::sidebar::indicators::animate_pulse(icons::network(14.0, icon_color))
+        } else {
+            icons::network(14.0, icon_color)
+        })
 }
 
 /// Compact muted machine badge for remote/mesh sessions (`MachineChip` in `SessionItem.tsx`).
 fn machine_chip(name: &str, epoch: u32, t: Tok) -> El {
     row()
         .h(16.0)
-        .max_w(112.0)
+        .shrink_by(6.0)
+        .min_w(0.0)
+        .max_w(84.0)
         .px(4.0)
         .items_center()
         .radius(4.0)
@@ -624,8 +615,10 @@ pub fn session_item_row(
         .as_ref()
         .is_some_and(|m| m.anchor_key == anchor_key);
 
-    // Build line-1 content (leading glyphs -> truncated title -> inline markers -> trailing badges).
-    let mut line1 = row().w_full().min_w(0.0).items_center().gap(8.0);
+    // Build line-1 content (leading glyphs -> truncated title -> inline markers -> trailing chips).
+    // Matches React `SessionItem.tsx`: title takes the free width (`grow(1.0).shrink_by(1.0)`) and
+    // trailing chips yield first; hover actions float on hover instead of stealing permanent width.
+    let mut line1 = row().w_full().min_w(0.0).items_center().gap(6.0);
 
     if selecting {
         line1 = line1.child(select_checkbox(is_selected, t));
@@ -657,6 +650,19 @@ pub fn session_item_row(
         );
     }
 
+    // Compact pending-work glyphs & running subagent icon (matching React `SessionPending` & `SessionSubagents`).
+    if let Some(pending) = s.sidebar.store.pending.get(session_id)
+        && let Some(pending_el) = pending_indicators(pending, t)
+    {
+        line1 = line1.child(pending_el);
+    }
+
+    let sub_counts = subagent_counts(s, session_id);
+    let sub_expanded = s.sidebar.tree.expanded_roots.contains(session_id);
+    if sub_counts.running > 0 || (sub_counts.total > 0 && sub_expanded) {
+        line1 = line1.child(subagents_pill(s, t, session_id, &row_key, &sub_counts));
+    }
+
     let title_weight = if is_open || is_unread {
         weight::MEDIUM
     } else {
@@ -674,9 +680,9 @@ pub fn session_item_row(
         text(shown)
             .font(text_sm(title_weight))
             .color(title_color)
-            .min_w(0.0)
+            .min_w(64.0)
             .grow(1.0)
-            .shrink()
+            .shrink_by(1.0)
             .truncate(),
     );
 
@@ -703,25 +709,14 @@ pub fn session_item_row(
         }
     }
 
-    // Trailing badges (non-shrinking by default in Rune).
-    if let Some(pending) = s.sidebar.store.pending.get(session_id)
-        && let Some(pending_el) = pending_indicators(pending, t)
-    {
-        line1 = line1.child(pending_el);
-    }
-
-    let sub_counts = subagent_counts(s, session_id);
-    if sub_counts.total > 0 {
-        line1 = line1.child(subagents_pill(s, t, session_id, &row_key, &sub_counts));
-    }
-
     if let Some(machine_name) = row_machine_name(sess, s.pickers.mesh.as_ref()) {
         line1 = line1.child(machine_chip(&machine_name, sess.epoch, t));
     }
 
     // Assemble the clickable row surface (1-row vs 2-row geometry).
+    // No permanent unhovered right padding is wasted on invisible hover actions; the hover cluster
+    // floats over the right edge on hover with an opaque `sidebar_accent` pill backdrop.
     let mut item_btn = if two_row {
-        let right_pad = if can_popout { 56.0 } else { 24.0 };
         let mut body = col()
             .w_full()
             .min_w(0.0)
@@ -730,17 +725,15 @@ pub fn session_item_row(
             .py(6.0)
             .gap(4.0)
             .radius(10.0)
-            .child(line1.pr(right_pad));
+            .child(line1);
         if let Some(chips) = session_meta_chips(s, t, sess, hide_project) {
             body = body.child(chips);
         }
         body
     } else {
-        let right_pad = if can_popout { 64.0 } else { 32.0 };
         line1
             .h(36.0)
-            .pl(10.0)
-            .pr(right_pad)
+            .px(10.0)
             .radius(10.0)
     };
 
@@ -818,10 +811,11 @@ pub fn session_item_row(
             );
         });
 
-    // Hover-revealed action cluster pinned top-right (`SidebarPopoutButton` + `⋯` menu trigger).
+    // Hover-revealed action cluster pinned top-right (`SidebarPopoutButton` + `⋯` menu trigger)
+    // with a matching `sidebar_accent` pill backing so hovered buttons stay crisp over full-width titles.
     let sid_menu = session_id.to_owned();
     let anchor_menu = anchor_key.clone();
-    let mut menu_btn = el()
+    let menu_btn = el()
         .key(anchor_key)
         .role("button")
         .label("Chat options")
@@ -873,17 +867,20 @@ pub fn session_item_row(
             .group_color(t.foreground),
         );
 
-    menu_btn = if is_menu_open {
-        menu_btn.opacity(1.0)
-    } else {
-        menu_btn.group_opacity(0.0, 1.0)
-    };
-
     let mut actions = row()
         .key(format!("sidebar/actions/{row_key}"))
-        .pin(None, Some(6.0), Some(8.0), None)
+        .pin(None, Some(5.0), Some(6.0), None)
         .items_center()
-        .gap(2.0);
+        .gap(2.0)
+        .px(2.0)
+        .py(1.0)
+        .radius(6.0)
+        .fill(t.sidebar_accent);
+    actions = if is_menu_open {
+        actions.opacity(1.0)
+    } else {
+        actions.group_opacity(0.0, 1.0)
+    };
     if can_popout {
         actions = actions.child(sidebar_popout_button(
             t,
