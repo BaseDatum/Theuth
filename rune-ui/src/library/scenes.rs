@@ -2150,6 +2150,36 @@ fn seed_viewer_note(s: &mut State) {
         peers,
     );
 
+    // Append a real Yjs XmlText block with `code` and `bold` attributes to verify inline mark decoding.
+    crate::doc_sync::with_doc(s, "note-01", |ydoc| {
+        use yrs::types::Attrs;
+        use yrs::{Any, Text as _, Transact as _, Xml as _, XmlElementPrelim, XmlFragment as _, XmlTextPrelim};
+        let frag = ydoc.get_or_insert_xml_fragment("document-store");
+        let mut txn = ydoc.transact_mut();
+        let group = frag.push_back(&mut txn, XmlElementPrelim::empty("blockGroup"));
+        let container = group.push_back(&mut txn, XmlElementPrelim::empty("blockContainer"));
+        container.insert_attribute(&mut txn, "id", "b-inline-code");
+        let item = container.push_back(&mut txn, XmlElementPrelim::empty("bulletListItem"));
+        let xt = item.push_back(&mut txn, XmlTextPrelim::new(""));
+        let full = "Turn ended (stop) — undo via dreaming_undo(\"2026-12-19\")";
+        xt.insert(&mut txn, 0, full);
+        let mut code_attrs = Attrs::new();
+        code_attrs.insert(
+            "code".into(),
+            Any::Map(std::sync::Arc::new(std::collections::HashMap::new())),
+        );
+        xt.format(&mut txn, 12, 4, code_attrs);
+        let mut code_attrs2 = Attrs::new();
+        code_attrs2.insert("code".into(), Any::Bool(true));
+        let undo_offset = full.find("dreaming_undo").unwrap() as u32;
+        let undo_len = "dreaming_undo(\"2026-12-19\")".len() as u32;
+        xt.format(&mut txn, undo_offset, undo_len, code_attrs2);
+    });
+    if let Some(ch) = s.doc_sync.channels.get_mut("note-01") {
+        ch.revision = ch.revision.wrapping_add(1);
+    }
+    crate::viewers::editor::blocks::invalidate_cache("note-01");
+
     let mut ui = NoteViewUi::default();
     ui.outline_open = true;
     ui.history_open = false;

@@ -749,17 +749,63 @@ fn view_inactive_text_block(
     content
 }
 
-/// Render a text slice applying any overlapping Find match highlight spans.
-fn render_segment_with_highlights(
+/// Collect `rune::Span`s and strikethrough ranges for a text slice `seg` starting at `seg_offset`,
+/// combining `EditorInlineRun` marks (code, bold, italic, underline, strike, link) and Find highlights.
+fn collect_segment_spans(
     seg: &str,
     seg_offset: usize,
+    inline_runs: &[blocks::EditorInlineRun],
     match_ranges: &[(std::ops::Range<usize>, bool)],
     style: TextStyle,
     fg: rune::Color,
     t: &Tok,
-) -> El {
+) -> (Vec<rune::Span>, Vec<(usize, usize, Option<rune::Color>)>) {
     let seg_end = seg_offset + seg.len();
     let mut spans = Vec::new();
+    let mut strikes = Vec::new();
+    let code_bg = t.bg_layer_2.alpha(0.65);
+
+    for run in inline_runs {
+        let lo = run.start.max(seg_offset);
+        let hi = run.end.min(seg_end);
+        if lo >= hi {
+            continue;
+        }
+        let rel_lo = lo - seg_offset;
+        let rel_hi = hi - seg_offset;
+        if !seg.is_char_boundary(rel_lo) || !seg.is_char_boundary(rel_hi) {
+            continue;
+        }
+        let st = &run.style;
+        if st.bold || st.italic || st.underline || st.code || st.link.is_some() {
+            let mut sp = rune::Span::new(rel_lo, rel_hi);
+            if st.bold {
+                sp = sp.bold();
+            }
+            if st.italic {
+                sp = sp.italic();
+            }
+            if st.code {
+                sp = sp
+                    .mono()
+                    .size((style.size * 0.875).max(11.5))
+                    .bg(code_bg, 3.0)
+                    .color(t.fg_primary);
+            }
+            if st.link.is_some() {
+                sp = sp
+                    .color(t.fg_accent)
+                    .underline(t.fg_accent.alpha(0.42));
+            } else if st.underline {
+                sp = sp.underline(fg);
+            }
+            spans.push(sp);
+        }
+        if st.strike {
+            strikes.push((rel_lo, rel_hi, None));
+        }
+    }
+
     for (r, is_active) in match_ranges {
         let lo = r.start.max(seg_offset);
         let hi = r.end.min(seg_end);
@@ -778,14 +824,36 @@ fn render_segment_with_highlights(
             }
         }
     }
-    if spans.is_empty() {
+
+    (spans, strikes)
+}
+
+/// Render a text slice applying overlapping inline marks and Find match highlight spans.
+#[allow(clippy::too_many_arguments)]
+fn render_segment_with_highlights(
+    seg: &str,
+    seg_offset: usize,
+    inline_runs: &[blocks::EditorInlineRun],
+    match_ranges: &[(std::ops::Range<usize>, bool)],
+    style: TextStyle,
+    fg: rune::Color,
+    t: &Tok,
+) -> El {
+    let (spans, strikes) =
+        collect_segment_spans(seg, seg_offset, inline_runs, match_ranges, style, fg, t);
+    if spans.is_empty() && strikes.is_empty() {
         text(seg).font(style).color(fg)
     } else {
-        rune::rich(seg, spans).font(style).color(fg)
+        let mut node = rune::rich(seg, spans).font(style).color(fg);
+        if !strikes.is_empty() {
+            node = node.strikes(strikes);
+        }
+        node
     }
 }
 
 /// Render rich inline text segments splitting out `[[note]]` links and `TASK-123` key pills,
+/// applying Yjs inline marks (inline code, bold, italic, underline, strike, links),
 /// and applying inline Find match highlight spans when the Find bar is active.
 #[allow(clippy::too_many_arguments)]
 fn render_inline_rich_text(
@@ -805,15 +873,38 @@ fn render_inline_rich_text(
     }
 
     let t = tok(cx);
+    let extra_runs = blocks::block_extra(doc_id, block_id).inline_runs;
+    let fallback_parsed = if extra_runs.is_empty() {
+        blocks::parse_inline_html_fallback(raw)
+    } else {
+        None
+    };
+    let (display_text, inline_runs): (&str, &[blocks::EditorInlineRun]) =
+        if let Some((ref cleaned, ref parsed_runs)) = fallback_parsed {
+            (cleaned.as_str(), parsed_runs.as_slice())
+        } else {
+            (raw, extra_runs.as_slice())
+        };
+
     let find_active = s.viewers.editor.find.open
         && s.viewers.editor.find.active_doc_id.as_deref() == Some(doc_id)
         && !s.viewers.editor.find.matches.is_empty();
 
+    let match_ranges = if find_active {
+        find_plugin::match_spans_for_block(
+            &s.viewers.editor.find.matches,
+            s.viewers.editor.find.active_index,
+            block_id,
+        )
+    } else {
+        Vec::new()
+    };
+
     let mut tokens: Vec<InlineToken> = Vec::new();
-    for (a, b, target) in note_links::parse_note_links(raw) {
+    for (a, b, target) in note_links::parse_note_links(display_text) {
         tokens.push(InlineToken::NoteLink(a, b, target));
     }
-    for (a, b, key) in task_key_links::parse_task_keys(raw) {
+    for (a, b, key) in task_key_links::parse_task_keys(display_text) {
         let overlaps = tokens.iter().any(|tok| match tok {
             InlineToken::NoteLink(sa, sb, _) | InlineToken::TaskKey(sa, sb, _) => {
                 a < *sb && *sa < b
@@ -825,39 +916,34 @@ fn render_inline_rich_text(
     }
 
     if tokens.is_empty() {
-        if find_active {
-            let spans = find_plugin::highlight_spans_for_block(
-                &s.viewers.editor.find.matches,
-                s.viewers.editor.find.active_index,
-                block_id,
-                t,
-            );
-            if !spans.is_empty() {
-                return rune::rich(raw, spans)
-                    .font(style)
-                    .color(fg)
-                    .align(text_align)
-                    .w_full()
-                    .wrap();
+        let (spans, strikes) = collect_segment_spans(
+            display_text,
+            0,
+            inline_runs,
+            &match_ranges,
+            style,
+            fg,
+            t,
+        );
+        if !spans.is_empty() || !strikes.is_empty() {
+            let mut node = rune::rich(display_text, spans)
+                .font(style)
+                .color(fg)
+                .align(text_align)
+                .w_full()
+                .wrap();
+            if !strikes.is_empty() {
+                node = node.strikes(strikes);
             }
+            return node;
         }
-        return text(raw)
+        return text(display_text)
             .font(style)
             .color(fg)
             .align(text_align)
             .w_full()
             .wrap();
     }
-
-    let match_ranges = if find_active {
-        find_plugin::match_spans_for_block(
-            &s.viewers.editor.find.matches,
-            s.viewers.editor.find.active_index,
-            block_id,
-        )
-    } else {
-        Vec::new()
-    };
 
     tokens.sort_by_key(|tok| match tok {
         InlineToken::NoteLink(a, _, _) | InlineToken::TaskKey(a, _, _) => *a,
@@ -874,11 +960,12 @@ fn render_inline_rich_text(
         match tok {
             InlineToken::NoteLink(a, b, target) => {
                 if a > cursor {
-                    let seg = raw[cursor..a].trim_end();
+                    let seg = display_text[cursor..a].trim_end();
                     if !seg.is_empty() {
                         flow = flow.child(render_segment_with_highlights(
                             seg,
                             cursor,
+                            inline_runs,
                             &match_ranges,
                             style,
                             fg,
@@ -895,11 +982,12 @@ fn render_inline_rich_text(
             }
             InlineToken::TaskKey(a, b, key) => {
                 if a > cursor {
-                    let seg = raw[cursor..a].trim_end();
+                    let seg = display_text[cursor..a].trim_end();
                     if !seg.is_empty() {
                         flow = flow.child(render_segment_with_highlights(
                             seg,
                             cursor,
+                            inline_runs,
                             &match_ranges,
                             style,
                             fg,
@@ -917,14 +1005,15 @@ fn render_inline_rich_text(
             }
         }
     }
-    if cursor < raw.len() {
-        let slice = &raw[cursor..];
+    if cursor < display_text.len() {
+        let slice = &display_text[cursor..];
         let trimmed = slice.trim_start();
         let lead = slice.len() - trimmed.len();
         if !trimmed.is_empty() {
             flow = flow.child(render_segment_with_highlights(
                 trimmed,
                 cursor + lead,
+                inline_runs,
                 &match_ranges,
                 style,
                 fg,

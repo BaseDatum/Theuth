@@ -8,7 +8,7 @@
 
 use rune::{Cursor, Cx, El, Key, KeyEvent, ScrollAnchor, ScrollSpec, Tx, col, el, row, text};
 use yrs::types::xml::XmlOut;
-use yrs::{GetString as _, ReadTxn, Transact as _, Xml as _, XmlFragment as _};
+use yrs::{ReadTxn, Transact as _, Xml as _, XmlFragment as _};
 
 use crate::app::State;
 use crate::icons;
@@ -116,7 +116,7 @@ fn collect_xml_headings<T: ReadTxn>(
 
 fn collect_heading_text<T: ReadTxn>(txn: &T, node: XmlOut, buf: &mut String) {
     match node {
-        XmlOut::Text(t) => buf.push_str(&t.get_string(txn)),
+        XmlOut::Text(t) => buf.push_str(&crate::viewers::editor::blocks::xml_text_plain(txn, &t)),
         XmlOut::Element(el) => {
             for child in el.children(txn) {
                 collect_heading_text(txn, child, buf);

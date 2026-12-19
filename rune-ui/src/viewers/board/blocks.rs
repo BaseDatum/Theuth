@@ -12,7 +12,7 @@ use rune::{Cx, El};
 use serde_json::Value;
 use yrs::types::text::YChange;
 use yrs::types::xml::XmlOut;
-use yrs::{Any, GetString, Out, ReadTxn, Text, Transact, Xml, XmlElementRef, XmlFragment};
+use yrs::{Any, Out, ReadTxn, Text, Transact, Xml, XmlElementRef, XmlFragment};
 
 use crate::app::State;
 use crate::session::model3d_card::parse_scene3d_json;
@@ -688,7 +688,9 @@ fn read_element_plain_text<T: ReadTxn>(txn: &T, el: &XmlElementRef) -> String {
     let mut out = String::new();
     for child in el.children(txn) {
         match child {
-            XmlOut::Text(t) => out.push_str(&t.get_string(txn)),
+            XmlOut::Text(t) => {
+                out.push_str(&crate::viewers::editor::blocks::xml_text_plain(txn, &t))
+            }
             XmlOut::Element(sub) => out.push_str(&read_element_plain_text(txn, &sub)),
             XmlOut::Fragment(_) => {}
         }
@@ -773,7 +775,26 @@ fn read_inlines<T: ReadTxn>(txn: &T, el: &XmlElementRef) -> Vec<Inline> {
                         }
                     }
                 } else {
-                    out.extend(read_inlines(txn, &sub));
+                    let mut nested = read_inlines(txn, &sub);
+                    let apply = |st: &mut InlineStyle| match tag.as_str() {
+                        "code" => st.code = true,
+                        "strong" | "b" | "bold" => st.bold = true,
+                        "em" | "i" | "italic" => st.italic = true,
+                        "u" | "underline" => st.underline = true,
+                        "s" | "del" | "strike" | "strikethrough" => st.strike = true,
+                        _ => {}
+                    };
+                    for item in &mut nested {
+                        match item {
+                            Inline::Text(r) => apply(&mut r.styles),
+                            Inline::Link { content, .. } => {
+                                for r in content {
+                                    apply(&mut r.styles);
+                                }
+                            }
+                        }
+                    }
+                    out.extend(nested);
                 }
             }
             XmlOut::Fragment(_) => {}

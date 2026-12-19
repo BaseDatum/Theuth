@@ -5,7 +5,7 @@
 //! reading time (225 WPM), and relative/absolute timestamp helpers.
 
 use yrs::types::xml::XmlOut;
-use yrs::{GetString as _, ReadTxn, Transact as _, Xml as _, XmlFragment as _};
+use yrs::{ReadTxn, Transact as _, Xml as _, XmlFragment as _};
 
 use crate::viewers::editor::blocks::{DocBlock, DocBlockKind};
 
@@ -157,7 +157,7 @@ fn collect_xml_block_lines<T: ReadTxn>(txn: &T, node: XmlOut, out: &mut Vec<Stri
             }
         }
         XmlOut::Text(t) => {
-            let s = t.get_string(txn);
+            let s = crate::viewers::editor::blocks::xml_text_plain(txn, &t);
             if !s.trim().is_empty() {
                 out.push(s);
             }
@@ -172,7 +172,7 @@ fn collect_xml_block_lines<T: ReadTxn>(txn: &T, node: XmlOut, out: &mut Vec<Stri
 
 fn collect_inline_text<T: ReadTxn>(txn: &T, node: XmlOut, buf: &mut String) {
     match node {
-        XmlOut::Text(t) => buf.push_str(&t.get_string(txn)),
+        XmlOut::Text(t) => buf.push_str(&crate::viewers::editor::blocks::xml_text_plain(txn, &t)),
         XmlOut::Element(el) => {
             let tag = el.try_tag();
             match tag.map(|t| &**t) {

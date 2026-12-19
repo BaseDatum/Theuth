@@ -7,10 +7,11 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
 use rune::Tx;
+use yrs::types::text::YChange;
 use yrs::types::xml::XmlOut;
 use yrs::{
-    GetString as _, ReadTxn, Transact as _, TransactionMut, Xml as _, XmlElementPrelim,
-    XmlElementRef, XmlFragment as _, XmlTextPrelim,
+    Any, Out, ReadTxn, Text as _, Transact as _, TransactionMut, Xml as _, XmlElementPrelim,
+    XmlElementRef, XmlFragment as _, XmlTextPrelim, XmlTextRef,
 };
 
 use crate::app::State;
@@ -47,8 +48,38 @@ pub struct DocBlock {
     pub children: Vec<DocBlock>,
 }
 
+/// Inline text marks decoded from Yjs `XmlText` formatting deltas (BlockNote / ProseMirror marks).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditorInlineStyle {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
+    pub code: bool,
+    pub link: Option<String>,
+}
+
+impl EditorInlineStyle {
+    pub fn is_plain(&self) -> bool {
+        !self.bold
+            && !self.italic
+            && !self.underline
+            && !self.strike
+            && !self.code
+            && self.link.is_none()
+    }
+}
+
+/// A styled UTF-8 byte range inside `DocBlock.text`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorInlineRun {
+    pub start: usize,
+    pub end: usize,
+    pub style: EditorInlineStyle,
+}
+
 /// Extra per-block metadata not carried directly on the frozen `DocBlock` struct
-/// (e.g. image preview width, file caption, table cells, alignment, text/bg color).
+/// (e.g. image preview width, file caption, table cells, alignment, text/bg color, inline runs).
 #[derive(Clone, Debug, Default)]
 pub struct BlockExtra {
     pub preview_width: Option<f32>,
@@ -57,6 +88,7 @@ pub struct BlockExtra {
     pub text_alignment: Option<String>,
     pub text_color: Option<String>,
     pub background_color: Option<String>,
+    pub inline_runs: Vec<EditorInlineRun>,
 }
 
 #[derive(Clone, Debug)]
@@ -248,34 +280,262 @@ fn attr_bool<T: ReadTxn>(txn: &T, el: &XmlElementRef, name: &str) -> bool {
     }
 }
 
-fn extract_inline_text<T: ReadTxn>(txn: &T, el: &XmlElementRef) -> String {
-    let mut buf = String::new();
+/// Extract plain text from a `yrs::XmlTextRef` without XML-serialized formatting tags.
+///
+/// `XmlTextRef::get_string` serializes Yjs text formatting attributes as XML markup
+/// (e.g. `<code>stop</code>`), so readers and word counters must walk `diff(YChange::identity)`
+/// instead.
+pub fn xml_text_plain<T: ReadTxn>(txn: &T, t: &XmlTextRef) -> String {
+    let mut out = String::new();
+    for diff in t.diff(txn, YChange::identity) {
+        if let Out::Any(Any::String(s)) = diff.insert {
+            out.push_str(&s);
+        }
+    }
+    out
+}
+
+fn attr_any_truthy(v: &Any) -> bool {
+    match v {
+        Any::Null | Any::Undefined => false,
+        Any::Bool(b) => *b,
+        _ => true,
+    }
+}
+
+fn attr_any_href(v: &Any) -> Option<String> {
+    match v {
+        Any::String(s) if !s.is_empty() => Some(s.to_string()),
+        Any::Map(m) => match m.get("href") {
+            Some(Any::String(s)) if !s.is_empty() => Some(s.to_string()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn merge_inline_style(base: &EditorInlineStyle, overlay: &EditorInlineStyle) -> EditorInlineStyle {
+    EditorInlineStyle {
+        bold: base.bold || overlay.bold,
+        italic: base.italic || overlay.italic,
+        underline: base.underline || overlay.underline,
+        strike: base.strike || overlay.strike,
+        code: base.code || overlay.code,
+        link: overlay.link.clone().or_else(|| base.link.clone()),
+    }
+}
+
+fn push_inline_run(runs: &mut Vec<EditorInlineRun>, start: usize, end: usize, style: EditorInlineStyle) {
+    if end <= start || style.is_plain() {
+        return;
+    }
+    if let Some(last) = runs.last_mut()
+        && last.end == start
+        && last.style == style
+    {
+        last.end = end;
+    } else {
+        runs.push(EditorInlineRun { start, end, style });
+    }
+}
+
+fn extract_inline_rec<T: ReadTxn>(
+    txn: &T,
+    el: &XmlElementRef,
+    inherited: &EditorInlineStyle,
+    buf: &mut String,
+    runs: &mut Vec<EditorInlineRun>,
+) {
     for child in el.children(txn) {
         match child {
-            XmlOut::Text(t) => buf.push_str(&t.get_string(txn)),
-            XmlOut::Element(sub) => {
-                match sub.try_tag().map(|t| &**t) {
-                    Some("hardBreak") | Some("br") => buf.push('\n'),
-                    Some("link") => {
-                        let inner = extract_inline_text(txn, &sub);
-                        let href = attr_str(txn, &sub, "href").unwrap_or_default();
-                        if !href.is_empty() && href.starts_with("/notes/") {
-                            buf.push_str("[[");
-                            buf.push_str(if inner.is_empty() { &href } else { &inner });
-                            buf.push_str("]]");
-                        } else if !inner.is_empty() {
-                            buf.push_str(&inner);
-                        } else {
-                            buf.push_str(&href);
+            XmlOut::Text(t) => {
+                for diff in t.diff(txn, YChange::identity) {
+                    let Out::Any(Any::String(s)) = diff.insert else {
+                        continue;
+                    };
+                    if s.is_empty() {
+                        continue;
+                    }
+                    let mut st = inherited.clone();
+                    if let Some(attrs) = diff.attributes.as_deref() {
+                        for (k, v) in attrs.iter() {
+                            match k.as_ref() {
+                                "bold" | "strong" => st.bold = st.bold || attr_any_truthy(v),
+                                "italic" | "em" => st.italic = st.italic || attr_any_truthy(v),
+                                "underline" | "u" => {
+                                    st.underline = st.underline || attr_any_truthy(v)
+                                }
+                                "strike" | "strikethrough" | "s" => {
+                                    st.strike = st.strike || attr_any_truthy(v)
+                                }
+                                "code" => st.code = st.code || attr_any_truthy(v),
+                                "link" | "a" => {
+                                    if let Some(href) = attr_any_href(v) {
+                                        st.link = Some(href);
+                                    }
+                                }
+                                _ => {}
+                            }
                         }
                     }
-                    _ => buf.push_str(&extract_inline_text(txn, &sub)),
+                    let start = buf.len();
+                    buf.push_str(&s);
+                    let end = buf.len();
+                    push_inline_run(runs, start, end, st);
+                }
+            }
+            XmlOut::Element(sub) => {
+                let tag = sub.try_tag();
+                match tag.map(|t| &**t) {
+                    Some("hardBreak") | Some("br") => buf.push('\n'),
+                    Some("link") | Some("a") => {
+                        let href = attr_str(txn, &sub, "href").unwrap_or_default();
+                        let mut next = inherited.clone();
+                        if !href.is_empty() {
+                            next.link = Some(href.clone());
+                        }
+                        let before = buf.len();
+                        extract_inline_rec(txn, &sub, &next, buf, runs);
+                        if buf.len() == before && !href.is_empty() {
+                            let start = buf.len();
+                            buf.push_str(&href);
+                            let end = buf.len();
+                            push_inline_run(runs, start, end, next);
+                        }
+                    }
+                    Some("code") => {
+                        let mut next = inherited.clone();
+                        next.code = true;
+                        extract_inline_rec(txn, &sub, &next, buf, runs);
+                    }
+                    Some("strong") | Some("b") | Some("bold") => {
+                        let mut next = inherited.clone();
+                        next.bold = true;
+                        extract_inline_rec(txn, &sub, &next, buf, runs);
+                    }
+                    Some("em") | Some("i") | Some("italic") => {
+                        let mut next = inherited.clone();
+                        next.italic = true;
+                        extract_inline_rec(txn, &sub, &next, buf, runs);
+                    }
+                    Some("u") | Some("underline") => {
+                        let mut next = inherited.clone();
+                        next.underline = true;
+                        extract_inline_rec(txn, &sub, &next, buf, runs);
+                    }
+                    Some("s") | Some("del") | Some("strike") | Some("strikethrough") => {
+                        let mut next = inherited.clone();
+                        next.strike = true;
+                        extract_inline_rec(txn, &sub, &next, buf, runs);
+                    }
+                    _ => extract_inline_rec(txn, &sub, inherited, buf, runs),
                 }
             }
             XmlOut::Fragment(_) => {}
         }
     }
+}
+
+fn extract_inline_content<T: ReadTxn>(
+    txn: &T,
+    el: &XmlElementRef,
+) -> (String, Vec<EditorInlineRun>) {
+    let mut buf = String::new();
+    let mut runs = Vec::new();
+    let base = EditorInlineStyle::default();
+    extract_inline_rec(txn, el, &base, &mut buf, &mut runs);
+    (buf, runs)
+}
+
+fn extract_inline_text<T: ReadTxn>(txn: &T, el: &XmlElementRef) -> String {
+    let (buf, _) = extract_inline_content(txn, el);
     buf
+}
+
+/// Parse simple inline HTML formatting tags (`<code>`, `<strong>`/`<b>`, `<em>`/`<i>`,
+/// `<u>`, `<s>`/`<del>`) into plain text + `EditorInlineRun`s when a block has no decoded
+/// Yjs inline runs. Returns `None` if no supported tag pair is found.
+pub fn parse_inline_html_fallback(raw: &str) -> Option<(String, Vec<EditorInlineRun>)> {
+    if !raw.contains('<') {
+        return None;
+    }
+    const TAGS: &[(&str, &str)] = &[
+        ("<code>", "</code>"),
+        ("<strong>", "</strong>"),
+        ("<b>", "</b>"),
+        ("<em>", "</em>"),
+        ("<i>", "</i>"),
+        ("<u>", "</u>"),
+        ("<s>", "</s>"),
+        ("<del>", "</del>"),
+    ];
+    let mut matched_any = false;
+    let mut out = String::with_capacity(raw.len());
+    let mut runs = Vec::new();
+    let mut stack: Vec<(&str, EditorInlineStyle)> = Vec::new();
+    let mut i = 0usize;
+    let bytes = raw.as_bytes();
+
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let rest = &raw[i..];
+            // Check closing tag matching top of stack first.
+            if let Some((expected_close, _)) = stack.last()
+                && rest.starts_with(expected_close)
+            {
+                i += expected_close.len();
+                stack.pop();
+                continue;
+            }
+            // Check opening tag with a matching closing tag later in the string.
+            let mut opened = false;
+            for &(open_tag, close_tag) in TAGS {
+                if rest.starts_with(open_tag) && rest[open_tag.len()..].contains(close_tag) {
+                    let mut st = EditorInlineStyle::default();
+                    match open_tag {
+                        "<code>" => st.code = true,
+                        "<strong>" | "<b>" => st.bold = true,
+                        "<em>" | "<i>" => st.italic = true,
+                        "<u>" => st.underline = true,
+                        "<s>" | "<del>" => st.strike = true,
+                        _ => {}
+                    }
+                    stack.push((close_tag, st));
+                    i += open_tag.len();
+                    matched_any = true;
+                    opened = true;
+                    break;
+                }
+            }
+            if opened {
+                continue;
+            }
+        }
+        // Advance at least one UTF-8 char (up to the next '<').
+        let step = raw[i..].chars().next().map_or(1, char::len_utf8);
+        let next_lt = raw[i + step..]
+            .find('<')
+            .map(|d| i + step + d)
+            .unwrap_or(raw.len());
+        let chunk = &raw[i..next_lt];
+        let start = out.len();
+        out.push_str(chunk);
+        let end = out.len();
+        if !stack.is_empty() {
+            let mut combined = EditorInlineStyle::default();
+            for (_, st) in &stack {
+                combined = merge_inline_style(&combined, st);
+            }
+            push_inline_run(&mut runs, start, end, combined);
+        }
+        i = next_lt;
+    }
+
+    if matched_any {
+        Some((out, runs))
+    } else {
+        None
+    }
 }
 
 fn decode_table_rows<T: ReadTxn>(txn: &T, table_el: &XmlElementRef) -> Vec<Vec<String>> {
@@ -321,23 +581,45 @@ fn decode_content_element<T: ReadTxn>(
 
     let mut extra = BlockExtra::default();
     let (kind, text) = match tag.as_ref() {
-        "paragraph" => (DocBlockKind::Paragraph, extract_inline_text(txn, el)),
+        "paragraph" => {
+            let (t, runs) = extract_inline_content(txn, el);
+            extra.inline_runs = runs;
+            (DocBlockKind::Paragraph, t)
+        }
         "heading" => {
             let level = attr_str(txn, el, "level")
                 .and_then(|s| s.parse::<u8>().ok())
                 .unwrap_or(1)
                 .clamp(1, 3);
-            (DocBlockKind::Heading(level), extract_inline_text(txn, el))
+            let (t, runs) = extract_inline_content(txn, el);
+            extra.inline_runs = runs;
+            (DocBlockKind::Heading(level), t)
         }
-        "bulletListItem" => (DocBlockKind::BulletListItem, extract_inline_text(txn, el)),
-        "numberedListItem" => (DocBlockKind::NumberedListItem, extract_inline_text(txn, el)),
-        "checkListItem" => (
-            DocBlockKind::CheckListItem {
-                checked: attr_bool(txn, el, "checked"),
-            },
-            extract_inline_text(txn, el),
-        ),
-        "quote" | "blockquote" => (DocBlockKind::Quote, extract_inline_text(txn, el)),
+        "bulletListItem" => {
+            let (t, runs) = extract_inline_content(txn, el);
+            extra.inline_runs = runs;
+            (DocBlockKind::BulletListItem, t)
+        }
+        "numberedListItem" => {
+            let (t, runs) = extract_inline_content(txn, el);
+            extra.inline_runs = runs;
+            (DocBlockKind::NumberedListItem, t)
+        }
+        "checkListItem" => {
+            let (t, runs) = extract_inline_content(txn, el);
+            extra.inline_runs = runs;
+            (
+                DocBlockKind::CheckListItem {
+                    checked: attr_bool(txn, el, "checked"),
+                },
+                t,
+            )
+        }
+        "quote" | "blockquote" => {
+            let (t, runs) = extract_inline_content(txn, el);
+            extra.inline_runs = runs;
+            (DocBlockKind::Quote, t)
+        }
         "codeBlock" => {
             let language = attr_str(txn, el, "language")
                 .unwrap_or_else(|| "text".to_owned());
@@ -383,7 +665,11 @@ fn decode_content_element<T: ReadTxn>(
             (DocBlockKind::Table, flat)
         }
         "divider" | "horizontalRule" | "hr" => (DocBlockKind::Divider, String::new()),
-        _ => (DocBlockKind::Paragraph, extract_inline_text(txn, el)),
+        _ => {
+            let (t, runs) = extract_inline_content(txn, el);
+            extra.inline_runs = runs;
+            (DocBlockKind::Paragraph, t)
+        }
     };
 
     extra.text_alignment = attr_str(txn, el, "textAlignment")
@@ -399,6 +685,7 @@ fn decode_content_element<T: ReadTxn>(
         || extra.text_alignment.is_some()
         || extra.text_color.is_some()
         || extra.background_color.is_some()
+        || !extra.inline_runs.is_empty()
     {
         extras.insert(id.clone(), extra);
     }
@@ -2004,4 +2291,74 @@ pub fn block_index_map(flat: &[DocBlock]) -> BTreeMap<String, usize> {
         .enumerate()
         .map(|(i, b)| (b.id.clone(), i))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yrs::types::Attrs;
+
+    #[test]
+    fn decode_yjs_xml_text_code_and_marks_without_raw_tags() {
+        let doc = yrs::Doc::new();
+        {
+            let frag = doc.get_or_insert_xml_fragment(DOCUMENT_STORE_FRAGMENT);
+            let mut txn = doc.transact_mut();
+            let group = frag.push_back(&mut txn, XmlElementPrelim::empty("blockGroup"));
+            let container = group.push_back(&mut txn, XmlElementPrelim::empty("blockContainer"));
+            container.insert_attribute(&mut txn, "id", "b-code-1");
+            let item = container.push_back(&mut txn, XmlElementPrelim::empty("bulletListItem"));
+            let xt = item.push_back(&mut txn, XmlTextPrelim::new(""));
+            let full = "turn ended (stop) — undo: dreaming_undo(\"2026-12-19\")";
+            xt.insert(&mut txn, 0, full);
+            let mut code_attrs = Attrs::new();
+            code_attrs.insert("code".into(), Any::Map(std::sync::Arc::new(HashMap::new())));
+            xt.format(&mut txn, 12, 4, code_attrs);
+            let mut code_attrs2 = Attrs::new();
+            code_attrs2.insert("code".into(), Any::Bool(true));
+            let undo_offset = full.find("dreaming_undo").unwrap() as u32;
+            let undo_len = "dreaming_undo(\"2026-12-19\")".len() as u32;
+            xt.format(&mut txn, undo_offset, undo_len, code_attrs2);
+        }
+
+        let (blocks, extras) = decode_blocks_with_extras(&doc);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(
+            blocks[0].text,
+            "turn ended (stop) — undo: dreaming_undo(\"2026-12-19\")"
+        );
+        assert!(!blocks[0].text.contains("<code>"));
+        let extra = extras.get("b-code-1").expect("extra inline runs");
+        assert_eq!(extra.inline_runs.len(), 2);
+        assert!(extra.inline_runs[0].style.code);
+        assert_eq!(
+            &blocks[0].text[extra.inline_runs[0].start..extra.inline_runs[0].end],
+            "stop"
+        );
+        assert!(extra.inline_runs[1].style.code);
+        assert_eq!(
+            &blocks[0].text[extra.inline_runs[1].start..extra.inline_runs[1].end],
+            "dreaming_undo(\"2026-12-19\")"
+        );
+    }
+
+    #[test]
+    fn inline_html_fallback_parses_code_and_preserves_multibyte_and_generics() {
+        let raw = "turn ended (<code>stop</code>) — undo: <code>dreaming_undo(\"2026-12-19\")</code> · <strong>ok</strong>";
+        let (clean, runs) = parse_inline_html_fallback(raw).expect("should parse");
+        assert_eq!(
+            clean,
+            "turn ended (stop) — undo: dreaming_undo(\"2026-12-19\") · ok"
+        );
+        assert_eq!(runs.len(), 3);
+        assert!(runs[0].style.code);
+        assert_eq!(&clean[runs[0].start..runs[0].end], "stop");
+        assert!(runs[1].style.code);
+        assert_eq!(&clean[runs[1].start..runs[1].end], "dreaming_undo(\"2026-12-19\")");
+        assert!(runs[2].style.bold);
+        assert_eq!(&clean[runs[2].start..runs[2].end], "ok");
+
+        // Plain Rust generics should NOT be treated as inline HTML.
+        assert!(parse_inline_html_fallback("Vec<String> and Result<T, E>").is_none());
+    }
 }
