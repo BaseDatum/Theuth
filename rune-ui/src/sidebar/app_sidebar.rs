@@ -217,19 +217,15 @@ pub fn toggle(s: &mut State, tx: &mut Tx) {
     let next = !s.sidebar.shell.open;
     close_transient_menus(s);
     cancel_sidebar_hover_wakes(tx);
+    tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_WIDTH);
     set_open(s, next);
-    if !rune::is_headless()
-        && !s.sidebar.shell.dragging
-        && (s.sidebar.shell.target_width() - s.sidebar.shell.display_width).abs() >= 0.5
-    {
-        tx.wake_after_key(crate::bg::wake_keys::SIDEBAR_WIDTH, Duration::from_millis(16));
-    }
 }
 
 /// Explicitly set open/collapsed state, sync `s.new_chat` header flags, and persist device state.
 pub fn set_open(s: &mut State, open: bool) {
     s.sidebar.shell.open = open;
-    s.sidebar.shell.last_anim_s = 0.0;
+    let target = s.sidebar.shell.target_width();
+    s.sidebar.shell.set_display_width_immediate(target);
     crate::sidebar::sync_header_flags(s);
     crate::sidebar::prefs::save_state(s);
 }
@@ -294,23 +290,6 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Render the desktop sidebar (expanded or collapsed 56 pt rail) plus shared sidebar portals.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    if !rune::is_headless() {
-        // Keep the expanded sidebar mounted (hidden via `Display::None`) while collapsed so
-        // toggling the rail (`⌘B`) preserves virtual-list measurements, shaped text, and scroll
-        // offset without paying a full rebuild + text-shaping spike on re-expand.
-        let mut host = row().key("sidebar/host").h_full().min_h(0.0);
-        host = host.child(
-            el().key("sidebar/expanded-slot")
-                .h_full()
-                .min_h(0.0)
-                .hidden(!s.sidebar.shell.open)
-                .child(expanded_sidebar(s, cx)),
-        );
-        if !s.sidebar.shell.open && s.sidebar.shell.rail_enabled {
-            host = host.child(collapsed_rail(s, cx));
-        }
-        return host;
-    }
     if s.sidebar.shell.open {
         expanded_sidebar(s, cx)
     } else if s.sidebar.shell.rail_enabled {

@@ -621,7 +621,7 @@ pub(crate) fn session_list_with_header(s: &State, cx: &mut Cx<State>, header: Op
                 },
             )
             .virtual_rows_version(v_ver)
-            .virtual_overscan(0.5, 0.25)
+            .virtual_overscan(0.15, 0.15)
     };
 
     col()
