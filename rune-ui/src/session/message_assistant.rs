@@ -221,9 +221,7 @@ pub(crate) fn split_assistant_segments(src: &str) -> Vec<Segment> {
         match custom {
             Some((kind, lang)) => {
                 let surface_index = if kind.is_surface_shakeable() {
-                    let idx = surface_ordinal;
-                    surface_ordinal += 1;
-                    Some(idx)
+                    Some(surface_ordinal)
                 } else {
                     None
                 };

@@ -27,6 +27,9 @@ pub const BAR_ANCHOR_KEY: &str = "status/bar";
 /// Render the portaled `NoticeHistory` popover anchored above the bottom `StatusBar`.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let open = s.status.active_popover == Some(StatusPopover::NoticeHistory);
+    if !open {
+        return el();
+    }
     let (_, win_h) = cx.window_size();
     let max_h = (win_h * 0.7).min(420.0).max(160.0);
 

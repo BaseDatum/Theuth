@@ -155,7 +155,7 @@ pub fn refresh_sessions(s: &mut State) {
                     s.sidebar
                         .store
                         .harvesting
-                        .retain(|id, _| index.contains_id(id));
+                        .retain(|id| index.contains_id(id));
                     s.sidebar
                         .list
                         .selected_ids

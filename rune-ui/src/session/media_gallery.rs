@@ -10,15 +10,14 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use rune::{
-    Color, Cursor, Cx, Drag, El, EscapeBand, Key, KeyEvent, Phase, Tx, WheelEvent, col, el, row,
-    spacer, text,
+    Cursor, Cx, Drag, El, EscapeBand, Key, KeyEvent, Phase, Tx, WheelEvent, col, el, row, text,
 };
 use rune_kit::media_viewer::{MediaRect, ViewerCamera, pan_camera_by, zoom_camera_at};
 
 use crate::app::State;
 use crate::icons;
 use crate::session::{CardCtx, Entry, media_annotations, media_image};
-use crate::theme::{Tok, radius, text_px, text_sm, text_xs, text_xs_mono, tok, weight};
+use crate::theme::{radius, text_px, text_sm, text_xs, text_xs_mono, tok, weight};
 use crate::ui::{OVERLAY_MODALS, overlay_fade_transition, scrim_color};
 
 // ---------------------------------------------------------------------------

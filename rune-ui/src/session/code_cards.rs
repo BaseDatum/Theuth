@@ -389,19 +389,23 @@ pub fn view_diff_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
     let show_all_key = format!("diff-all:{card_key}:body");
     let dark = cx.system_dark();
     let version = (
-        tool_status_tag(*status),
-        call_id.as_str(),
-        hash_val(input),
-        hash_opt_value(output.as_ref()),
-        hash_val(meta),
-        cached_diff_rev(&card_key),
-        tiles_kind_sig(s, TileKind::Diff),
-        s.ui.is_open(&preview_key),
-        s.ui.is_open(&split_key),
-        s.ui.is_open(&show_all_key),
-        DIFF_COLLAPSE_REV.load(Ordering::Relaxed),
-        ctx.compact,
-        dark,
+        (
+            tool_status_tag(*status),
+            call_id.as_str(),
+            hash_val(input),
+            hash_opt_value(output.as_ref()),
+            hash_val(meta),
+            cached_diff_rev(&card_key),
+            tiles_kind_sig(s, TileKind::Diff),
+        ),
+        (
+            s.ui.is_open(&preview_key),
+            s.ui.is_open(&split_key),
+            s.ui.is_open(&show_all_key),
+            DIFF_COLLAPSE_REV.load(Ordering::Relaxed),
+            ctx.compact,
+            dark,
+        ),
     );
 
     rune::memo(card_key.clone(), version, || {

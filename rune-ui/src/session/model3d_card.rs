@@ -619,19 +619,23 @@ fn render_stage_card(
     let preview_sig = preview_px.as_ref().map(Pixels::size);
     let preview_rev = s.ui.highlighted_index(&format!("m3d:rev:{key}"));
     let stage_version = (
-        src_sig,
-        artifact_id,
-        dark,
-        fill,
-        show_source,
-        preview_sig,
-        preview_rev,
-        orbit.yaw.to_bits(),
-        orbit.pitch.to_bits(),
-        orbit.zoom.to_bits(),
-        orbit.wireframe,
-        orbit.show_labels,
-        orbit.dragging,
+        (
+            src_sig,
+            artifact_id,
+            dark,
+            fill,
+            show_source,
+            preview_sig,
+            preview_rev,
+        ),
+        (
+            orbit.yaw.to_bits(),
+            orbit.pitch.to_bits(),
+            orbit.zoom.to_bits(),
+            orbit.wireframe,
+            orbit.show_labels,
+            orbit.dragging,
+        ),
     );
     let stage_body = rune::memo(format!("m3d:stage:{key}"), stage_version, || {
         if show_source {
@@ -1350,7 +1354,7 @@ fn render_error_card(
         );
     }
 
-    let mut card = col()
+    let card = col()
         .key(format!("m3d:errcard:{key}"))
         .w_full()
         .min_w(0.0)

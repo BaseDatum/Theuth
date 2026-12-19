@@ -352,6 +352,10 @@ pub fn composer(s: &State, cx: &mut Cx<State>, mode: ComposerMode) -> El {
         .on_key_up(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
             if matches!(ev.key, Key::Escape) && s.composer.stop_gesture.is_held() {
                 let _ = s.composer.stop_gesture.step(StopAct::Up { t: tx.clock() });
+                if s.composer.stop_hold_wake_armed {
+                    s.composer.stop_hold_wake_armed = false;
+                    tx.cancel_wake(crate::bg::wake_keys::COMPOSER_STOP_HOLD);
+                }
             }
             false
         });
@@ -598,7 +602,11 @@ fn handle_editor_key_preview(
                     repeat: tx.key_repeat(),
                 });
                 if s.composer.stop_gesture.is_held() {
-                    tx.wake_after(Duration::from_millis(ESC_POLL_MS));
+                    s.composer.stop_hold_wake_armed = true;
+                    tx.wake_after_key(
+                        crate::bg::wake_keys::COMPOSER_STOP_HOLD,
+                        Duration::from_millis(ESC_POLL_MS),
+                    );
                 }
                 if let Some(v) = verb {
                     let scope = match v {

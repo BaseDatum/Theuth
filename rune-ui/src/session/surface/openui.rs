@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
-use rune::{Color, Cursor, Cx, El, TextStyle, Tx, col, el, hairline, rich, row, text};
+use rune::{Cursor, Cx, El, TextStyle, Tx, col, el, hairline, rich, row, text};
 use rune_kit::Markdown;
 use rune_kit::syntax::SyntaxTheme;
 use serde_json::{Map, Value};
@@ -682,7 +682,7 @@ pub fn view_openui_fence(
     let pub_key = format!("{key}/openui-pub");
     let pub_status = s.ui.highlighted(&pub_key).map(str::to_owned);
 
-    let mut build_body = |cx: &mut Cx<State>, attach_root_key: bool| -> El {
+    let build_body = |cx: &mut Cx<State>, attach_root_key: bool| -> El {
         let t = tok(cx);
 
         // Top-right toolbar (`Open as app` + `Show source`)

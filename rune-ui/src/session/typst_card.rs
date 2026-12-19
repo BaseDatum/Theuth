@@ -422,20 +422,24 @@ fn render_typst_view(
             // Main body: Source OR Page view (+ PageStrip)
             let dark = cx.system_dark();
             let body_version = (
-                cache_key,
-                version,
-                dark,
-                fill,
-                show_source,
-                show_strip,
-                current_idx,
-                page_count,
-                zoom.to_bits(),
-                hash_str(&src_text),
-                src_text.len(),
-                hash_str(&current_page.svg),
-                current_page.svg.len(),
-                output.diagnostics.len(),
+                (
+                    cache_key,
+                    version,
+                    dark,
+                    fill,
+                    show_source,
+                    show_strip,
+                    current_idx,
+                ),
+                (
+                    page_count,
+                    zoom.to_bits(),
+                    hash_str(&src_text),
+                    src_text.len(),
+                    hash_str(&current_page.svg),
+                    current_page.svg.len(),
+                    output.diagnostics.len(),
+                ),
             );
             let body = rune::memo(format!("typ:body:{key}"), body_version, || {
                 if show_source {

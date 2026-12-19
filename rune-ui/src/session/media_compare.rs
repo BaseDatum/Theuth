@@ -11,10 +11,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{
     Color, Cursor, Cx, Drag, El, Key, KeyEvent, LineCap, LiveRev, Phase, PointerEvent, Shape, Tx,
-    canvas_with_live, col, el, row, spacer, text,
+    canvas_with_live, col, el, row, text,
 };
 use rune_kit::media_viewer::{
-    AspectRatio, MediaRect, ViewerCamera, ViewerMode, WipeOrientation, compute_viewer_layout,
+    AspectRatio, ViewerCamera, ViewerMode, WipeOrientation, compute_viewer_layout,
     hit_test_wipe_handle, screen_to_wipe_position, zoom_camera_at,
 };
 use serde_json::Value;
@@ -22,7 +22,7 @@ use serde_json::Value;
 use crate::app::State;
 use crate::icons;
 use crate::session::{CardCtx, Entry, EntryKind, media_annotations, media_image};
-use crate::theme::{Tok, radius, text_px, text_xs, text_xs_mono, tok, weight};
+use crate::theme::{radius, text_px, text_xs, text_xs_mono, tok, weight};
 
 // ---------------------------------------------------------------------------
 // Per-card compare state

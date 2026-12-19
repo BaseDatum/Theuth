@@ -515,7 +515,7 @@ fn with_player_mut<R>(key: &str, f: impl FnOnce(&mut PlayerLocalState) -> R) -> 
             && !rune::is_headless()
             && let Some(w) = crate::bg::waker()
         {
-            w.wake();
+            w();
         }
         out
     })

@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 
 use crate::app::State;
 use crate::icons;
-use crate::theme::{Tok, radius, text_px, text_xs, text_xs_mono, tok, weight};
+use crate::theme::{radius, text_px, text_xs, text_xs_mono, tok, weight};
 use crate::wire::{methods, types};
 
 // ---------------------------------------------------------------------------

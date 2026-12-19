@@ -145,7 +145,11 @@ pub fn submit(s: &mut State, mode: ComposerMode, interject: bool, tx: &mut Tx) {
     s.composer.status_notice = None;
     s.composer.send_pulse = s.composer.send_pulse.wrapping_add(1);
     s.composer.send_playing_until = Some(tx.clock() + 1.4);
-    tx.wake_after(Duration::from_millis(1400));
+    s.composer.send_anim_wake_armed = true;
+    tx.wake_after_key(
+        crate::bg::wake_keys::COMPOSER_SEND_ANIM,
+        Duration::from_millis(1400),
+    );
 
     let client_id = draft.unsent.clone().unwrap_or_else(new_client_id);
 

@@ -19,7 +19,7 @@ use rune_kit::Markdown;
 use crate::app::State;
 use crate::icons;
 use crate::session::{CardCtx, Entry, EntryKind, chrome, citations};
-use crate::theme::{Tok, radius, text_px, text_sm, text_xs, text_xs_mono, tok, weight};
+use crate::theme::{Tok, radius, text_px, text_xs, text_xs_mono, tok, weight};
 use crate::theme_kit::kit;
 
 // ---------------------------------------------------------------------------

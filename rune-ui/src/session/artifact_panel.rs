@@ -12,8 +12,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rune::{
-    Align, Color, Cursor, Cx, El, PdfPreview, Pixels, ScrollSpec, SurfaceFit, Tx, col, el, row,
-    spacer, text,
+    Color, Cursor, Cx, El, PdfPreview, Pixels, ScrollSpec, SurfaceFit, Tx, col, el, row, spacer,
+    text,
 };
 use rune_kit::Markdown;
 

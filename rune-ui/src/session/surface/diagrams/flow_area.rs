@@ -14,10 +14,10 @@ use crate::app::State;
 use crate::session::surface::parse::{json_value_hash, str_hash};
 
 use super::{
-    AXIS_LH, DiagramPalette, LABEL_LH, Rect, UnitState, axis_mono_style, axis_style,
-    center_label_el, chart_container, circle_path, empty_diagram, label_medium_style,
-    label_mono_style, left_label_el, masked_label_el, num, paint_of, plot_stage, right_label_el,
-    selected_unit, toggle_unit, truncate_chars, unit_paint, with_unit,
+    DiagramPalette, Rect, UnitState, axis_mono_style, axis_style, chart_container, circle_path,
+    empty_diagram, label_medium_style, label_mono_style, left_label_el, masked_label_el, num,
+    paint_of, plot_stage, right_label_el, selected_unit, toggle_unit, truncate_chars, unit_paint,
+    with_unit,
 };
 
 pub fn view(s: &State, cx: &mut Cx<State>, kind: &str, props: &serde_json::Value, key: &str) -> El {

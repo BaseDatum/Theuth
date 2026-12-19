@@ -1478,9 +1478,7 @@ fn render_scatter_chart(
                     dx * dx + dy * dy < min_d * min_d
                 })
             };
-            if !overlaps(cy, &placed) {
-                found = true;
-            } else {
+            if overlaps(cy, &placed) {
                 for step in 1..40 {
                     let d = (step as f32) * 3.0;
                     for sign in [-1.0_f32, 1.0_f32] {
