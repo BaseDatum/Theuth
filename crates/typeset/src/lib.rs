@@ -33,6 +33,7 @@ use typst_layout::PagedDocument;
 pub use session::{DocSession, DocSessions, sessions};
 pub use skill::{TEMPLATES, Template, skill};
 use world::TsWorld;
+pub use world::embedded_fonts;
 
 /// Light or dark UI.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

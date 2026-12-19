@@ -44,9 +44,21 @@ pub(crate) fn fonts() -> &'static FontStore {
     &FONTS
 }
 
+/// typst-kit's embedded fonts (Libertinus Serif, New Computer Modern, DejaVu Sans Mono), loaded.
+/// The workspace's one call of `typst_kit::fonts::embedded`: `typst_assets::fonts` is small
+/// enough for rustc to copy into every crate that calls it, and each copy carries the 9.6 MB of
+/// font files. `artifact`'s PDF engine takes its embedded fonts from here.
+#[inline(never)]
+pub fn embedded_fonts() -> Vec<Font> {
+    typst_kit::fonts::embedded().map(|(font, _)| font).collect()
+}
+
 static FONTS: LazyLock<FontStore> = LazyLock::new(|| {
     let mut store = FontStore::new();
-    store.extend(typst_kit::fonts::embedded());
+    store.extend(embedded_fonts().into_iter().map(|font| {
+        let info = font.info().clone();
+        (font, info)
+    }));
     if !cfg!(target_os = "ios") {
         store.extend(typst_kit::fonts::system());
     }
