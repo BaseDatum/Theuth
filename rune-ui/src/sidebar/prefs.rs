@@ -97,20 +97,9 @@ fn prefs_path() -> Option<PathBuf> {
     }
 }
 
-/// Load persisted preferences from disk (returns defaults in headless mode or when missing/corrupt).
-pub fn load() -> UiPrefs {
-    if rune::is_headless() {
-        return UiPrefs::default();
-    }
-    let Some(path) = prefs_path() else {
-        return UiPrefs::default();
-    };
-    let Ok(bytes) = std::fs::read(&path) else {
-        return UiPrefs::default();
-    };
-    let Ok(mut prefs) = serde_json::from_slice::<UiPrefs>(&bytes) else {
-        return UiPrefs::default();
-    };
+/// Parse and normalize persisted preference JSON bytes.
+fn parse_prefs(bytes: &[u8]) -> Option<UiPrefs> {
+    let mut prefs = serde_json::from_slice::<UiPrefs>(bytes).ok()?;
     if !prefs.sidebar_width.is_finite() {
         prefs.sidebar_width = SIDEBAR_WIDTH_DEFAULT;
     } else {
@@ -122,15 +111,11 @@ pub fn load() -> UiPrefs {
         prefs.active_lens_id = MAIN_ID.to_owned();
     }
     prefs.linger_hours = clamp_linger_hours(prefs.linger_hours);
-    prefs
+    Some(prefs)
 }
 
-/// Apply persisted preferences onto `State` (no-op in headless mode).
-pub fn hydrate_state(s: &mut State) {
-    if rune::is_headless() {
-        return;
-    }
-    let prefs = load();
+/// Apply normalized `UiPrefs` onto `State`.
+fn apply_prefs(s: &mut State, prefs: UiPrefs) {
     s.sidebar.shell.open = prefs.sidebar_open;
     s.sidebar.shell.width = prefs.sidebar_width;
     s.sidebar.shell.set_display_width_immediate(if prefs.sidebar_open {
@@ -145,7 +130,68 @@ pub fn hydrate_state(s: &mut State) {
     crate::sidebar::sync_header_flags(s);
 }
 
-/// Snapshot the persisted fields from `State` and atomically write them to disk (no-op in headless mode).
+/// Load persisted preferences from disk (returns defaults in headless mode or when missing/corrupt).
+///
+/// Kept for unit tests and synchronous call sites; live startup uses [`hydrate_async`].
+pub fn load() -> UiPrefs {
+    if rune::is_headless() {
+        return UiPrefs::default();
+    }
+    let Some(path) = prefs_path() else {
+        return UiPrefs::default();
+    };
+    let Ok(bytes) = std::fs::read(&path) else {
+        return UiPrefs::default();
+    };
+    parse_prefs(&bytes).unwrap_or_default()
+}
+
+/// Apply persisted preferences onto `State` synchronously (no-op in headless mode; kept for tests).
+pub fn hydrate_state(s: &mut State) {
+    if rune::is_headless() {
+        return;
+    }
+    apply_prefs(s, load());
+}
+
+/// Read and apply persisted preferences off the UI thread (called from `App::on_ready`).
+///
+/// No-op in headless mode so `--scene` / `--snap` runs never touch disk.
+pub fn hydrate_async() {
+    if rune::is_headless() {
+        return;
+    }
+    let Some(path) = prefs_path() else {
+        return;
+    };
+    crate::bg::read_file_then(path, |s, res, tx| {
+        let Ok(bytes) = res else {
+            tx.live_only();
+            return;
+        };
+        let Some(prefs) = parse_prefs(&bytes) else {
+            tx.live_only();
+            return;
+        };
+        apply_prefs(s, prefs);
+        if !s.sidebar.store.sessions.is_empty() {
+            crate::sidebar::store::rebuild_rows(s);
+            let now = crate::composer_meta::money::now_ms();
+            if let Some(delay) = crate::sidebar::store::next_wake_ms(s, now) {
+                tx.wake_after_key(
+                    crate::bg::wake_keys::SIDEBAR_LINGER,
+                    std::time::Duration::from_millis(delay),
+                );
+            } else {
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_LINGER);
+            }
+        }
+        tx.instant();
+    });
+}
+
+/// Snapshot the persisted fields from `State` and atomically write them to disk off the UI thread
+/// (no-op in headless mode).
 pub fn save_state(s: &State) {
     if rune::is_headless() {
         return;
@@ -153,9 +199,6 @@ pub fn save_state(s: &State) {
     let Some(path) = prefs_path() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     let prefs = UiPrefs {
         sidebar_open: s.sidebar.shell.open,
         sidebar_width: s
@@ -175,8 +218,5 @@ pub fn save_state(s: &State) {
     let Ok(json) = serde_json::to_vec_pretty(&prefs) else {
         return;
     };
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, &json).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
+    crate::bg::write_file_atomic(path, json);
 }

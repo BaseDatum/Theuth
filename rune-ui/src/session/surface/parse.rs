@@ -3,7 +3,11 @@
 
 #![allow(dead_code, unused_variables)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
@@ -15,11 +19,130 @@ pub const MAX_ELEMENTS: usize = 256;
 pub const MAX_DEPTH: usize = 32;
 pub const MAX_EXCERPT_LINES: usize = 200;
 
+/// Maximum cached parsed surface specs per thread (bounded LRU).
+const PARSE_CACHE_CAP: usize = 128;
+
+/// Zero-allocation structural hash for [`serde_json::Value`].
+/// Traverses `Null`/`Bool`/`Number`/`String`/`Array`/`Object` in place without serializing.
+pub(crate) fn hash_json_value(v: &Value, h: &mut impl Hasher) {
+    match v {
+        Value::Null => 0u8.hash(h),
+        Value::Bool(b) => {
+            1u8.hash(h);
+            b.hash(h);
+        }
+        Value::Number(n) => {
+            2u8.hash(h);
+            if let Some(i) = n.as_i64() {
+                0u8.hash(h);
+                i.hash(h);
+            } else if let Some(u) = n.as_u64() {
+                1u8.hash(h);
+                u.hash(h);
+            } else if let Some(f) = n.as_f64() {
+                2u8.hash(h);
+                f.to_bits().hash(h);
+            }
+        }
+        Value::String(s) => {
+            3u8.hash(h);
+            s.hash(h);
+        }
+        Value::Array(arr) => {
+            4u8.hash(h);
+            arr.len().hash(h);
+            for item in arr {
+                hash_json_value(item, h);
+            }
+        }
+        Value::Object(map) => {
+            5u8.hash(h);
+            map.len().hash(h);
+            for (k, val) in map {
+                k.hash(h);
+                hash_json_value(val, h);
+            }
+        }
+    }
+}
+
+/// Compute a 64-bit structural hash of a [`serde_json::Value`] with zero allocations.
+#[inline]
+pub(crate) fn json_value_hash(v: &Value) -> u64 {
+    let mut h = DefaultHasher::new();
+    hash_json_value(v, &mut h);
+    h.finish()
+}
+
+/// Compute a 64-bit hash of a string slice.
+#[inline]
+pub(crate) fn str_hash(s: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
 /// Detailed parse result including whether streaming/lenient JSON repair was used.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParseOutcome {
     pub spec: SurfaceSpec,
     pub repaired: bool,
+}
+
+struct ParseCacheEntry {
+    raw: String,
+    last_used: u64,
+    result: Result<Arc<ParseOutcome>, String>,
+}
+
+struct ParseCache {
+    clock: u64,
+    entries: HashMap<(u64, usize, bool), ParseCacheEntry>,
+}
+
+impl ParseCache {
+    fn new() -> Self {
+        Self {
+            clock: 0,
+            entries: HashMap::with_capacity(32),
+        }
+    }
+
+    fn get(&mut self, key: (u64, usize, bool), trimmed: &str) -> Option<Result<Arc<ParseOutcome>, String>> {
+        let entry = self.entries.get_mut(&key)?;
+        if entry.raw != trimmed {
+            return None;
+        }
+        self.clock = self.clock.wrapping_add(1);
+        entry.last_used = self.clock;
+        Some(entry.result.clone())
+    }
+
+    fn insert(&mut self, key: (u64, usize, bool), trimmed: &str, result: Result<Arc<ParseOutcome>, String>) {
+        if self.entries.len() >= PARSE_CACHE_CAP && !self.entries.contains_key(&key) {
+            if let Some(evict_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, e)| e.last_used)
+                .map(|(k, _)| *k)
+            {
+                self.entries.remove(&evict_key);
+            }
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.entries.insert(
+            key,
+            ParseCacheEntry {
+                raw: trimmed.to_owned(),
+                last_used: self.clock,
+                result,
+            },
+        );
+    }
+}
+
+thread_local! {
+    static PARSE_CACHE: RefCell<ParseCache> = RefCell::new(ParseCache::new());
 }
 
 /// Parsed file anchor (`path:start-end` or `path:line`) matching `anchor.ts`.
@@ -193,13 +316,29 @@ pub fn parse_spec(raw: &str, streaming: bool) -> Result<SurfaceSpec, String> {
     parse_spec_detailed(raw, streaming).map(|o| o.spec)
 }
 
-/// Parse a `json-render` payload and report whether lenient/streaming repair was applied.
-pub fn parse_spec_detailed(raw: &str, streaming: bool) -> Result<ParseOutcome, String> {
+/// Parse a `json-render` payload with bounded thread-local LRU caching.
+pub(crate) fn parse_spec_cached(raw: &str, streaming: bool) -> Result<Arc<ParseOutcome>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("empty surface spec".to_owned());
     }
 
+    let cache_key = (str_hash(trimmed), trimmed.len(), streaming);
+    if let Some(cached) = PARSE_CACHE.with(|c| c.borrow_mut().get(cache_key, trimmed)) {
+        return cached;
+    }
+
+    let parsed = parse_spec_uncached(trimmed, streaming).map(Arc::new);
+    PARSE_CACHE.with(|c| c.borrow_mut().insert(cache_key, trimmed, parsed.clone()));
+    parsed
+}
+
+/// Parse a `json-render` payload and report whether lenient/streaming repair was applied.
+pub fn parse_spec_detailed(raw: &str, streaming: bool) -> Result<ParseOutcome, String> {
+    parse_spec_cached(raw, streaming).map(|arc| (*arc).clone())
+}
+
+fn parse_spec_uncached(trimmed: &str, streaming: bool) -> Result<ParseOutcome, String> {
     // 1. Try JSONL patch stream (`{"op":"add"|"replace"|"remove","path":"/...","value":...}`).
     if let Some((doc, repaired)) = try_parse_jsonl_patches(trimmed, streaming)? {
         let spec = normalize_value_to_spec(doc, streaming)?;

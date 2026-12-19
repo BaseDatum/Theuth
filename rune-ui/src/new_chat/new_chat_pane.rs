@@ -351,6 +351,32 @@ pub fn new_chat_pane(s: &State, cx: &mut Cx<State>) -> El {
         .new_chat
         .syncing_target_note(sel.engine.as_deref(), priv_on);
 
+    let compact = is_compact(s, cx);
+    let hero = rune::memo(
+        "new-chat/hero",
+        (cx.system_dark(), compact, cx.is_reduced_motion()),
+        || {
+            col()
+                .w_full()
+                .items_center()
+                .child(eclipse_mark(cx, 64.0, 24.0).mb(20.0))
+                .child(
+                    text("Where should we begin?")
+                        .key("new-chat/headline")
+                        .role("heading")
+                        .level(1)
+                        .font(TextStyle::new(28.0, 600.0).lh(36.0))
+                        .color(t.foreground)
+                        .align(Align::Center)
+                        .w_full()
+                        .max_w(768.0)
+                        .px(16.0)
+                        .wrap()
+                        .mb(24.0),
+                )
+        },
+    );
+
     let center_body = col()
         .key("new-chat/body")
         .role("main")
@@ -361,21 +387,7 @@ pub fn new_chat_pane(s: &State, cx: &mut Cx<State>) -> El {
         .justify_center()
         .items_center()
         .pb(96.0)
-        .child(eclipse_mark(cx, 64.0, 24.0).mb(20.0))
-        .child(
-            text("Where should we begin?")
-                .key("new-chat/headline")
-                .role("heading")
-                .level(1)
-                .font(TextStyle::new(28.0, 600.0).lh(36.0))
-                .color(t.foreground)
-                .align(Align::Center)
-                .w_full()
-                .max_w(768.0)
-                .px(16.0)
-                .wrap()
-                .mb(24.0),
-        )
+        .child(hero)
         .child(if is_unavailable {
             unavailable(cx)
         } else {
@@ -397,7 +409,6 @@ pub fn new_chat_pane(s: &State, cx: &mut Cx<State>) -> El {
     root = root.child(center_body);
 
     // Mount header overlays at the new-chat root so they escape the 52px header bounds.
-    let compact = is_compact(s, cx);
     if compact {
         let nav = show_nav(s, cx);
         if let Some(pop) = header_menu_popover(s, cx, nav) {

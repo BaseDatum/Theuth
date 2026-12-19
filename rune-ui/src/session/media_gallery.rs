@@ -986,8 +986,13 @@ pub(crate) fn view_lightbox_portal(
         })
         .on_wheel(move |_s: &mut State, ev: WheelEvent, tx: &mut Tx| {
             let factor = if ev.dy < 0.0 { 1.15 } else { 1.0 / 1.15 };
-            with_gallery_mut(&k_wheel, |g| {
-                let next = (g.lightbox_camera.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+            let changed = with_gallery_mut(&k_wheel, |g| {
+                let prev = g.lightbox_camera.zoom;
+                let prev_one = g.one_to_one;
+                let next = (prev * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+                if (next - prev).abs() < 1e-4 {
+                    return false;
+                }
                 g.lightbox_camera = zoom_camera_at(
                     g.lightbox_camera,
                     next,
@@ -997,8 +1002,13 @@ pub(crate) fn view_lightbox_portal(
                     MAX_ZOOM,
                 );
                 g.one_to_one = false;
+                (g.lightbox_camera.zoom - prev).abs() >= 1e-4 || prev_one
             });
-            tx.instant();
+            if changed {
+                tx.instant();
+            } else {
+                tx.live_only();
+            }
             true
         })
         .on_double_press(move |_s: &mut State, tx: &mut Tx| {
@@ -1020,20 +1030,30 @@ pub(crate) fn view_lightbox_portal(
             tx.instant();
         })
         .on_drag(move |_s: &mut State, drag: &mut Drag, tx: &mut Tx| {
-            if drag.phase == Phase::Move {
-                let rect = MediaRect::new(0.0, 0.0, drag.w.max(1.0), drag.h.max(1.0));
-                with_gallery_mut(&k_drag, |g| {
-                    if g.lightbox_camera.zoom > 1.01 {
-                        g.lightbox_camera = pan_camera_by(
-                            g.lightbox_camera,
-                            [drag.dx * 0.12, drag.dy * 0.12],
-                            rect,
-                            MIN_ZOOM,
-                            MAX_ZOOM,
-                        );
-                    }
-                });
+            if drag.phase != Phase::Move {
+                tx.live_only();
+                return;
+            }
+            let rect = MediaRect::new(0.0, 0.0, drag.w.max(1.0), drag.h.max(1.0));
+            let changed = with_gallery_mut(&k_drag, |g| {
+                if g.lightbox_camera.zoom <= 1.01 {
+                    return false;
+                }
+                let prev_pan = g.lightbox_camera.pan;
+                g.lightbox_camera = pan_camera_by(
+                    g.lightbox_camera,
+                    [drag.dx * 0.12, drag.dy * 0.12],
+                    rect,
+                    MIN_ZOOM,
+                    MAX_ZOOM,
+                );
+                (g.lightbox_camera.pan[0] - prev_pan[0]).abs() >= 1e-4
+                    || (g.lightbox_camera.pan[1] - prev_pan[1]).abs() >= 1e-4
+            });
+            if changed {
                 tx.instant();
+            } else {
+                tx.live_only();
             }
         })
         .child(stage_surface);

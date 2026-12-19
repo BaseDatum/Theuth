@@ -11,10 +11,11 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::sync::{Mutex, OnceLock};
 
 use rune::{
-    Align, Cursor, Cx, El, Key, KeyEvent, ScrollSpec, SurfaceFit, Tx, col, el, row, spacer, text,
+    Cursor, Cx, El, Key, KeyEvent, ScrollSpec, SurfaceFit, Tx, col, el, row, spacer, text,
 };
 
 use crate::app::State;
@@ -277,6 +278,12 @@ pub fn typst_thumb(s: &State, cx: &mut Cx<State>, artifact_id: &str) -> Option<E
     None
 }
 
+fn hash_str(s: &str) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_typst_view(
     s: &State,
@@ -413,41 +420,59 @@ fn render_typst_view(
             };
 
             // Main body: Source OR Page view (+ PageStrip)
-            let body = if show_source {
-                render_source_pane(t, key, &src_text, &output.diagnostics, fill)
-            } else {
-                let page_el = render_page_stage(t, key, current_page, zoom, fill);
-                if show_strip {
-                    let strip = render_page_strip(
-                        cx,
-                        t,
-                        key,
-                        &page_key,
-                        &output.pages,
-                        current_idx,
-                        fill,
-                    );
-                    if fill {
-                        row()
-                            .key(format!("typ:split:{key}"))
-                            .w_full()
-                            .grow(1.0)
-                            .min_h(0.0)
-                            .min_w(0.0)
-                            .child(strip)
-                            .child(page_el)
-                    } else {
-                        col()
-                            .key(format!("typ:stack:{key}"))
-                            .w_full()
-                            .min_w(0.0)
-                            .child(page_el)
-                            .child(strip)
-                    }
+            let dark = cx.system_dark();
+            let body_version = (
+                cache_key,
+                version,
+                dark,
+                fill,
+                show_source,
+                show_strip,
+                current_idx,
+                page_count,
+                zoom.to_bits(),
+                hash_str(&src_text),
+                src_text.len(),
+                hash_str(&current_page.svg),
+                current_page.svg.len(),
+                output.diagnostics.len(),
+            );
+            let body = rune::memo(format!("typ:body:{key}"), body_version, || {
+                if show_source {
+                    render_source_pane(t, key, &src_text, &output.diagnostics, fill)
                 } else {
-                    page_el
+                    let page_el = render_page_stage(t, key, current_page, zoom, fill);
+                    if show_strip {
+                        let page_el = page_el.key(format!("typ:stage:{key}"));
+                        let strip = render_page_strip(
+                            cx,
+                            t,
+                            key,
+                            &page_key,
+                            &output.pages,
+                            current_idx,
+                            fill,
+                        );
+                        if fill {
+                            row()
+                                .w_full()
+                                .grow(1.0)
+                                .min_h(0.0)
+                                .min_w(0.0)
+                                .child(strip)
+                                .child(page_el)
+                        } else {
+                            col()
+                                .w_full()
+                                .min_w(0.0)
+                                .child(page_el)
+                                .child(strip)
+                        }
+                    } else {
+                        page_el
+                    }
                 }
-            };
+            });
 
             let mut card = col()
                 .key(format!("typ:card:{key}"))
@@ -805,10 +830,30 @@ fn build_toolbar(
             format!("Export page {page_num} as PNG…"),
             DropdownMenuItemProps::default().icon(icons::image_down(13.0, t.fg_secondary)),
             move |_s, tx| {
-                if let Some(png) = rasterize_svg_to_png(&png_export, 2400) {
+                let svg_bg = png_export.clone();
+                let stem_bg = stem_png.clone();
+                if !rune::is_headless() && crate::bg::handle().is_some() {
+                    crate::bg::spawn_then(
+                        "theuth-typst-png",
+                        move || rasterize_svg_to_png(&svg_bg, 2400),
+                        move |_s, png, tx2| {
+                            if let Some(png) = png {
+                                save_bytes_dialog(
+                                    tx2,
+                                    &format!("{stem_bg}-p{page_num}.png"),
+                                    "PNG Image",
+                                    "png",
+                                    png,
+                                );
+                            }
+                            tx2.live_only();
+                        },
+                    );
+                    tx.live_only();
+                } else if let Some(png) = rasterize_svg_to_png(&svg_bg, 2400) {
                     save_bytes_dialog(
                         tx,
-                        &format!("{stem_png}-p{page_num}.png"),
+                        &format!("{stem_bg}-p{page_num}.png"),
                         "PNG Image",
                         "png",
                         png,
@@ -935,7 +980,6 @@ fn render_page_stage(
     };
 
     let mut stage = col()
-        .key(format!("typ:stage:{key}"))
         .w_full()
         .min_w(0.0)
         .items_center()
@@ -1395,7 +1439,6 @@ fn render_source_pane(
     }
 
     let mut box_el = col()
-        .key(format!("typ:srcbox:{key}"))
         .w_full()
         .min_w(0.0)
         .padding(sp(2.0))
@@ -1600,7 +1643,7 @@ fn render_diagnostics_card(
         .key(format!("typ:errcard:{key}"))
         .w_full()
         .min_w(0.0)
-        .align(Align::Start)
+        .items_start()
         .radius(radius::MD)
         .clip_rounded(radius::MD)
         .border(1.0, t.status_danger_border)
@@ -1609,7 +1652,10 @@ fn render_diagnostics_card(
         .child(diag_rows);
 
     if show_src && !source.is_empty() {
-        card = card.child(render_source_pane(t, key, source, diagnostics, false));
+        card = card.child(
+            render_source_pane(t, key, source, diagnostics, false)
+                .key(format!("typ:srcbox:{key}")),
+        );
     }
 
     if fill {

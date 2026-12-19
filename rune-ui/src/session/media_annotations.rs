@@ -12,8 +12,8 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use rune::{
-    Color, Cursor, Cx, Drag, El, Key, KeyEvent, LineCap, Phase, Shape, Tx, canvas_with, col, el,
-    row, spacer, text,
+    Color, Cursor, Cx, Drag, El, Key, KeyEvent, LineCap, Live, Phase, Shape, Tx, canvas_with, col,
+    el, row, spacer, text,
 };
 use rune_kit::media_viewer::{
     AnnotationId, AnnotationKind, AnnotationStroke, MediaRect, MediaSlot, NormPoint, ViewerCamera,
@@ -133,7 +133,7 @@ pub struct MediaImageControlState {
 
 /// Per-card interactive annotation state (stored in thread-local registry because `SessionState`
 /// is frozen across lanes).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct CardAnnotationState {
     pub active: bool,
     pub tool: AnnotationToolKind,
@@ -145,6 +145,10 @@ pub struct CardAnnotationState {
     pub draft_points: Vec<[f32; 2]>,
     /// Last hover position in normalized `[0, 1]` coordinates (for eraser preview ring).
     pub hover_norm: Option<[f32; 2]>,
+    /// Live screen-space center for the eraser cursor preview ring (zero commits on hover move).
+    pub(crate) eraser_pos: Live<[f32; 2]>,
+    /// Live opacity (`0.0` hidden, `1.0` visible) for the eraser cursor preview ring.
+    pub(crate) eraser_opacity: Live<f32>,
     /// Undo stack of previous note snapshots.
     pub undo_stack: Vec<Vec<types::MediaNote>>,
     /// Counter for deterministic local note IDs.
@@ -158,6 +162,30 @@ pub struct CardAnnotationState {
     pub frame_t_ms: Option<u64>,
     /// Transient notice badge when an agent places or modifies annotations.
     pub agent_notice: Option<String>,
+}
+
+impl Default for CardAnnotationState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            tool: AnnotationToolKind::default(),
+            notes: Vec::new(),
+            selected_note_id: None,
+            draft_rect: None,
+            draft_points: Vec::new(),
+            hover_norm: None,
+            eraser_pos: Live::new([0.0, 0.0]),
+            eraser_opacity: Live::new(0.0),
+            undo_stack: Vec::new(),
+            next_seq: 0,
+            rpc_loaded: false,
+            saving: false,
+            sent_feedback: false,
+            error: None,
+            frame_t_ms: None,
+            agent_notice: None,
+        }
+    }
 }
 
 thread_local! {
@@ -178,8 +206,9 @@ pub(crate) fn with_card_state_mut<R>(
 }
 
 /// Snapshot the current per-card annotation state (cheap clone for `view`).
+/// Ensures the entry exists in `ANNOTATION_STORE` so `Live` handles stay shared with handlers.
 pub(crate) fn snapshot_card_state(key: &str) -> CardAnnotationState {
-    ANNOTATION_STORE.with(|store| store.borrow().get(key).cloned().unwrap_or_default())
+    with_card_state_mut(key, |st| st.clone())
 }
 
 pub(crate) fn is_annotating(key: &str) -> bool {
@@ -192,6 +221,7 @@ pub(crate) fn set_annotating(key: &str, active: bool) {
         if !active {
             st.draft_rect = None;
             st.draft_points.clear();
+            st.eraser_opacity.set(0.0);
         }
     });
 }
@@ -202,6 +232,7 @@ pub(crate) fn toggle_annotating(key: &str) -> bool {
         if !st.active {
             st.draft_rect = None;
             st.draft_points.clear();
+            st.eraser_opacity.set(0.0);
         }
         st.active
     })
@@ -212,6 +243,9 @@ pub(crate) fn set_tool(key: &str, tool: AnnotationToolKind) {
         st.tool = tool;
         st.draft_rect = None;
         st.draft_points.clear();
+        if tool != AnnotationToolKind::Eraser {
+            st.eraser_opacity.set(0.0);
+        }
     });
 }
 
@@ -1110,7 +1144,6 @@ pub(crate) fn view_overlay(
     let selected_id = st.selected_note_id.clone();
     let draft_rect = st.draft_rect;
     let draft_points = st.draft_points.clone();
-    let hover_norm = st.hover_norm;
     let active_tool = st.tool;
     let badge_bg = t.bg_elevated;
     let badge_fg = t.fg_primary;
@@ -1225,16 +1258,6 @@ pub(crate) fn view_overlay(
             );
         }
 
-        // 4. Eraser cursor preview ring
-        if active_tool == AnnotationToolKind::Eraser
-            && let Some(hp) = hover_norm
-        {
-            let c = media_to_screen(hp, stage, camera);
-            let ring = circle_pts(c, 14.0, 20);
-            sh = sh.fill(ring.clone(), badge_bg.alpha(0.25));
-            sh = sh.stroke_with(ring, true, 1.5, LineCap::Round, badge_fg);
-        }
-
         sh
     })
     .key(format!("{key}/ann-canvas"))
@@ -1249,6 +1272,22 @@ pub(crate) fn view_overlay(
 
     // Interactive pointer drawing when annotation mode is active and not read-only.
     if st.active && !read_only {
+        if st.tool == AnnotationToolKind::Eraser {
+            // Live-driven eraser cursor preview ring (0 view commits on mouse move).
+            let eraser_ring = el()
+                .key(format!("{key}/eraser-ring"))
+                .absolute(-14.0, -14.0)
+                .size(28.0, 28.0)
+                .radius(radius::FULL)
+                .fill(badge_bg.alpha(0.25))
+                .border(1.5, badge_fg)
+                .live_offset(&st.eraser_pos)
+                .opacity(0.0)
+                .live_opacity(&st.eraser_opacity)
+                .a11y_hidden();
+            overlay = overlay.child(eraser_ring);
+        }
+
         let cursor = match st.tool {
             AnnotationToolKind::Select => Cursor::Pointer,
             _ => Cursor::Crosshair,
@@ -1262,27 +1301,35 @@ pub(crate) fn view_overlay(
         overlay = overlay
             .cursor(cursor)
             .on_pointer_move_local(move |_s: &mut State, ev, tx: &mut Tx| {
+                tx.live_only();
                 if ev.w <= 1.0 || ev.h <= 1.0 {
                     return;
                 }
                 let stage = MediaRect::new(0.0, 0.0, ev.w, ev.h);
                 let norm = screen_to_media_clamped([ev.x, ev.y], stage, camera, 1.0).xy();
-                let is_eraser = with_card_state_mut(&k_move, |st| {
+                with_card_state_mut(&k_move, |st| {
                     st.hover_norm = Some(norm);
-                    st.tool == AnnotationToolKind::Eraser
+                    if st.tool == AnnotationToolKind::Eraser {
+                        let c = media_to_screen(norm, stage, camera);
+                        st.eraser_pos.set(c);
+                        st.eraser_opacity.set(1.0);
+                    } else {
+                        st.eraser_opacity.set(0.0);
+                    }
                 });
-                if is_eraser {
-                    tx.instant();
-                }
             })
             .on_hover_change(move |_s: &mut State, hovered: bool, tx: &mut Tx| {
+                tx.live_only();
                 if !hovered {
-                    with_card_state_mut(&k_leave, |st| st.hover_norm = None);
-                    tx.instant();
+                    with_card_state_mut(&k_leave, |st| {
+                        st.hover_norm = None;
+                        st.eraser_opacity.set(0.0);
+                    });
                 }
             })
             .on_drag(move |s: &mut State, drag: &mut Drag, tx: &mut Tx| {
                 if drag.w <= 1.0 || drag.h <= 1.0 {
+                    tx.live_only();
                     return;
                 }
                 let stage = MediaRect::new(0.0, 0.0, drag.w, drag.h);
@@ -1290,19 +1337,30 @@ pub(crate) fn view_overlay(
                 let start =
                     screen_to_media_clamped([drag.start_x, drag.start_y], stage, camera, 1.0).xy();
                 let mut mutated_notes = false;
+                let mut view_changed = false;
 
                 with_card_state_mut(&k_drag, |st| match st.tool {
                     AnnotationToolKind::Select => {
                         if drag.phase == Phase::Down {
-                            st.selected_note_id = hit_test_note(&st.notes, pt);
+                            let next = hit_test_note(&st.notes, pt);
+                            if next != st.selected_note_id {
+                                st.selected_note_id = next;
+                                view_changed = true;
+                            }
                         }
                     }
                     AnnotationToolKind::Rect => match drag.phase {
                         Phase::Down | Phase::Move => {
-                            st.draft_rect = Some((start, pt));
+                            let next = Some((start, pt));
+                            if st.draft_rect != next {
+                                st.draft_rect = next;
+                                view_changed = true;
+                            }
                         }
                         Phase::Up => {
-                            st.draft_rect = None;
+                            if st.draft_rect.take().is_some() {
+                                view_changed = true;
+                            }
                             let min_x = start[0].min(pt[0]);
                             let min_y = start[1].min(pt[1]);
                             let w = (start[0] - pt[0]).abs();
@@ -1333,6 +1391,7 @@ pub(crate) fn view_overlay(
                                 st.selected_note_id = Some(id);
                                 st.sent_feedback = false;
                                 mutated_notes = true;
+                                view_changed = true;
                             }
                         }
                     },
@@ -1340,6 +1399,7 @@ pub(crate) fn view_overlay(
                         Phase::Down => {
                             st.draft_points.clear();
                             st.draft_points.push(pt);
+                            view_changed = true;
                         }
                         Phase::Move => {
                             let should_push = st.draft_points.last().is_none_or(|last| {
@@ -1349,10 +1409,14 @@ pub(crate) fn view_overlay(
                             });
                             if should_push {
                                 st.draft_points.push(pt);
+                                view_changed = true;
                             }
                         }
                         Phase::Up => {
                             let pts = std::mem::take(&mut st.draft_points);
+                            if !pts.is_empty() {
+                                view_changed = true;
+                            }
                             if pts.len() >= 2 {
                                 let closed = st.tool == AnnotationToolKind::Polygon;
                                 st.undo_stack.push(st.notes.clone());
@@ -1382,6 +1446,7 @@ pub(crate) fn view_overlay(
                                 st.selected_note_id = Some(id);
                                 st.sent_feedback = false;
                                 mutated_notes = true;
+                                view_changed = true;
                             }
                         }
                     },
@@ -1423,10 +1488,14 @@ pub(crate) fn view_overlay(
                             st.selected_note_id = Some(id);
                             st.sent_feedback = false;
                             mutated_notes = true;
+                            view_changed = true;
                         }
                     }
                     AnnotationToolKind::Eraser => {
                         st.hover_norm = Some(pt);
+                        let c = media_to_screen(pt, stage, camera);
+                        st.eraser_pos.set(c);
+                        st.eraser_opacity.set(1.0);
                         if matches!(drag.phase, Phase::Down | Phase::Move)
                             && let Some(hit_id) = hit_test_note(&st.notes, pt)
                         {
@@ -1437,6 +1506,7 @@ pub(crate) fn view_overlay(
                             }
                             st.sent_feedback = false;
                             mutated_notes = true;
+                            view_changed = true;
                         }
                     }
                 });
@@ -1444,7 +1514,11 @@ pub(crate) fn view_overlay(
                 if mutated_notes {
                     save_notes_rpc(s, &k_drag, &cid_drag, &sid_drag);
                 }
-                tx.instant();
+                if view_changed || mutated_notes {
+                    tx.instant();
+                } else {
+                    tx.live_only();
+                }
             });
     }
 

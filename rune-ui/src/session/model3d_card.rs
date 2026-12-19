@@ -11,17 +11,19 @@
 
 #![allow(dead_code)]
 
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rune::{
-    Align, Color, Cursor, Cx, Drag, El, LineCap, Phase, Pixels, ScrollSpec, Shape, SurfaceFit, Tx,
+    Color, Cursor, Cx, Drag, El, LineCap, Phase, Pixels, ScrollSpec, Shape, SurfaceFit, Tx,
     canvas_with, col, el, row, spacer, text,
 };
 
 use crate::app::State;
 use crate::icons;
-use crate::session::diagram_frame::{b64_decode, decode_raster_pixels, hash_stem, save_bytes_dialog};
+use crate::session::diagram_frame::{b64_decode, hash_stem, save_bytes_dialog};
 use crate::theme::{Tok, radius, sp, text_px, text_xs, text_xs_mono, tok, weight};
 use crate::ui::{
     BadgeVariant, ButtonContent, ButtonProps, ButtonSize, ButtonVariant, DropdownEntry,
@@ -412,6 +414,33 @@ fn parse_scene3d(raw: &str) -> Result<SceneSummary, String> {
     })
 }
 
+fn hash_str(s: &str) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+thread_local! {
+    static SCENE3D_CACHE: RefCell<HashMap<(u64, usize), Result<Arc<SceneSummary>, String>>> =
+        RefCell::new(HashMap::new());
+}
+
+fn parse_scene3d_cached(raw: &str) -> Result<Arc<SceneSummary>, String> {
+    let key = (hash_str(raw), raw.len());
+    if let Some(hit) = SCENE3D_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        return hit;
+    }
+    let parsed = parse_scene3d(raw).map(Arc::new);
+    SCENE3D_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() > 32 {
+            map.clear();
+        }
+        map.insert(key, parsed.clone());
+    });
+    parsed
+}
+
 fn ensure_preview_image(s: &State, cache_key: &str, rev_key: &str, artifact_id: &str, session_id: &str) -> Option<Pixels> {
     if let Ok(map) = preview_cache().lock() {
         match map.get(cache_key) {
@@ -431,20 +460,27 @@ fn ensure_preview_image(s: &State, cache_key: &str, rev_key: &str, artifact_id: 
     } else {
         Some(session_id.to_owned())
     };
-    s.rpc.call::<methods::ArtifactBytes>((artifact_id.to_owned(), sid), move |st, res, _tx| {
-        let entry = match res {
-            Ok(payload) if payload.mime.starts_with("image/") => b64_decode(&payload.bytes)
-                .and_then(|b| decode_raster_pixels(&b, 1280, 960))
-                .map(PreviewCacheEntry::Image)
-                .unwrap_or(PreviewCacheEntry::Unavailable),
-            _ => PreviewCacheEntry::Unavailable,
-        };
-        if let Ok(mut map) = preview_cache().lock() {
-            map.insert(ck, entry);
-        }
-        let rev = st.ui.highlighted_index(&rk);
-        st.ui.set_highlighted_index(&rk, rev.wrapping_add(1));
-    });
+    s.rpc.call_map::<methods::ArtifactBytes, Option<(u32, u32, Vec<u8>)>>(
+        (artifact_id.to_owned(), sid),
+        |payload| {
+            if !payload.mime.starts_with("image/") {
+                return None;
+            }
+            let bytes = b64_decode(&payload.bytes)?;
+            rune::raster_rgba_contain(&bytes, 1280, 960, rune::ImageLimits::default()).ok()
+        },
+        move |st, res, _tx| {
+            let entry = match res {
+                Ok(Some((w, h, rgba))) => PreviewCacheEntry::Image(Pixels::from_rgba(w, h, rgba)),
+                _ => PreviewCacheEntry::Unavailable,
+            };
+            if let Ok(mut map) = preview_cache().lock() {
+                map.insert(ck, entry);
+            }
+            let rev = st.ui.highlighted_index(&rk);
+            st.ui.set_highlighted_index(&rk, rev.wrapping_add(1));
+        },
+    );
     None
 }
 
@@ -457,7 +493,7 @@ pub fn view(
     session_id: &str,
 ) -> El {
     let t = tok(cx);
-    match parse_scene3d(source) {
+    match parse_scene3d_cached(source) {
         Ok(summary) => render_stage_card(
             s,
             cx,
@@ -518,7 +554,7 @@ pub fn view_scene(
 ) -> El {
     let t = tok(cx);
     let key = format!("m3d:scene:{artifact_id}");
-    match parse_scene3d(json_source) {
+    match parse_scene3d_cached(json_source) {
         Ok(summary) => render_stage_card(
             s,
             cx,
@@ -578,39 +614,58 @@ fn render_stage_card(
     let preset_bar = build_camera_bar(cx, t, key, &orbit_key, orbit, summary);
 
     // Stage body: Source JSON, engine-rendered preview PNG, or interactive 3D wireframe/shaded canvas
-    let stage_body = if show_source {
-        let src = source_json.unwrap_or("// Binary 3D model artifact");
-        col()
-            .key(format!("m3d:srcpane:{key}"))
-            .w_full()
-            .min_w(0.0)
-            .padding(sp(3.0))
-            .fill(t.bg_page)
-            .scroll(ScrollSpec::default())
-            .max_h(if fill { 800.0 } else { 320.0 })
-            .child(
-                text(src)
-                    .font(text_xs_mono(weight::NORMAL))
-                    .color(t.fg_primary)
-                    .wrap(),
-            )
-    } else if let Some(px) = preview_px {
-        col()
-            .key(format!("m3d:previmg:{key}"))
-            .w_full()
-            .min_w(0.0)
-            .min_h(if fill { 360.0 } else { 260.0 })
-            .center()
-            .fill(t.bg_page)
-            .child(
-                el().key(format!("m3d:px:{key}"))
-                    .w(if fill { 640.0 } else { 480.0 })
-                    .h(if fill { 420.0 } else { 280.0 })
-                    .pixels_fit(&px, SurfaceFit::Fit),
-            )
-    } else {
-        build_geometric_canvas(t, key, &orbit_key, orbit, summary, fill)
-    };
+    let dark = cx.system_dark();
+    let src_sig = source_json.map(|src| (hash_str(src), src.len()));
+    let preview_sig = preview_px.as_ref().map(Pixels::size);
+    let preview_rev = s.ui.highlighted_index(&format!("m3d:rev:{key}"));
+    let stage_version = (
+        src_sig,
+        artifact_id,
+        dark,
+        fill,
+        show_source,
+        preview_sig,
+        preview_rev,
+        orbit.yaw.to_bits(),
+        orbit.pitch.to_bits(),
+        orbit.zoom.to_bits(),
+        orbit.wireframe,
+        orbit.show_labels,
+        orbit.dragging,
+    );
+    let stage_body = rune::memo(format!("m3d:stage:{key}"), stage_version, || {
+        if show_source {
+            let src = source_json.unwrap_or("// Binary 3D model artifact");
+            col()
+                .w_full()
+                .min_w(0.0)
+                .padding(sp(3.0))
+                .fill(t.bg_page)
+                .scroll(ScrollSpec::default())
+                .max_h(if fill { 800.0 } else { 320.0 })
+                .child(
+                    text(src)
+                        .font(text_xs_mono(weight::NORMAL))
+                        .color(t.fg_primary)
+                        .wrap(),
+                )
+        } else if let Some(px) = preview_px {
+            col()
+                .w_full()
+                .min_w(0.0)
+                .min_h(if fill { 360.0 } else { 260.0 })
+                .center()
+                .fill(t.bg_page)
+                .child(
+                    el().key(format!("m3d:px:{key}"))
+                        .w(if fill { 640.0 } else { 480.0 })
+                        .h(if fill { 420.0 } else { 280.0 })
+                        .pixels_fit(&px, SurfaceFit::Fit),
+                )
+        } else {
+            build_geometric_canvas(t, key, &orbit_key, orbit, summary, fill)
+        }
+    });
 
     // Bounding dimensions footer strip
     let dims = summary.dims();
@@ -1026,7 +1081,7 @@ fn build_camera_bar(
 /// Interactive orthographic/perspective geometric 3D canvas projection using `rune::canvas_with`.
 fn build_geometric_canvas(
     t: &Tok,
-    key: &str,
+    _key: &str,
     orbit_key: &str,
     orbit: OrbitState,
     summary: &SceneSummary,
@@ -1171,7 +1226,6 @@ fn build_geometric_canvas(
     };
 
     let mut stage = el()
-        .key(format!("m3d:cv:{key}"))
         .w_full()
         .min_w(0.0)
         .fill(t.bg_page)
@@ -1300,7 +1354,7 @@ fn render_error_card(
         .key(format!("m3d:errcard:{key}"))
         .w_full()
         .min_w(0.0)
-        .align(Align::Start)
+        .items_start()
         .radius(radius::MD)
         .clip_rounded(radius::MD)
         .border(1.0, t.status_danger_border)

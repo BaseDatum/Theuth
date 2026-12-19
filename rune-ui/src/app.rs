@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use rune::{
     App, AppSpec, ColorScheme, Cx, El, SystemMaterial, Titlebar, Tx, Waker, WindowBackdrop,
@@ -54,8 +55,9 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         // Desktop starts with the left sidebar expanded (`open = true`, `rail_enabled = true`)
-        // matching `-MainShell.tsx` + `SidebarProvider defaultOpen`, overridden by persisted
-        // device-local prefs in live runs (`prefs::hydrate_state` is a no-op when headless).
+        // matching `-MainShell.tsx` + `SidebarProvider defaultOpen`. Persisted device-local prefs
+        // are hydrated asynchronously in `App::on_ready` (`prefs::hydrate_async`, no-op headless)
+        // so `init` / frame 1 never performs synchronous disk I/O.
         let sidebar = crate::sidebar::SidebarState::default();
         let mut state = Self {
             rpc: crate::rpc::Rpc::default(),
@@ -73,7 +75,6 @@ impl Default for State {
             session: crate::session::SessionState::default(),
             status: crate::status::StatusState::default(),
         };
-        crate::sidebar::prefs::hydrate_state(&mut state);
         crate::sidebar::sync_header_flags(&mut state);
         state
     }
@@ -147,12 +148,17 @@ pub fn start_lanes(s: &mut State) {
 }
 
 /// `AppSpec::setup` callback (runs once at startup with the event-loop waker).
-fn setup(_s: &mut State, _waker: Waker) {}
+fn setup(_s: &mut State, waker: Waker) {
+    crate::bg::set_waker(waker);
+    if !rune::is_headless() {
+        crate::rpc::transport::register_ui_thread();
+    }
+}
 
 /// `AppSpec::poll` callback. Returns `true` only when visible state changed so idle windows draw
 /// nothing; RPC responses and stream events wake the UI through `AppHandle::update`.
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    let meta_changed = crate::composer_meta::poll(s, crate::composer_meta::money::now_ms());
+    let meta_changed = crate::composer_meta::poll(s, crate::composer_meta::money::now_ms(), tx);
     let composer_changed = crate::composer::poll(s, now, tx);
     let sidebar_changed = crate::sidebar::poll(s, now, tx);
     let session_changed = crate::session::poll(s, now, tx);
@@ -463,6 +469,13 @@ fn scene_theme_argv() -> Option<Vec<String>> {
     Some(out)
 }
 
+/// Parse a positive millisecond duration from an environment variable (`0` or unset = disabled).
+fn env_duration_ms(var: &str) -> Option<Duration> {
+    let raw = std::env::var(var).ok()?;
+    let ms = raw.trim().parse::<u64>().ok()?;
+    (ms > 0).then(|| Duration::from_millis(ms))
+}
+
 /// Construct the configured `rune::App<State>` (window chrome, transparency, `on_ready` RPC boot).
 pub fn build_app() -> App<State> {
     rune::set_app_id(APP_ID);
@@ -474,11 +487,19 @@ pub fn build_app() -> App<State> {
         .window_options(WindowOptions::default().transparent(true))
         .window_backdrop(WindowBackdrop::Blur);
 
+    if let Some(watchdog) = env_duration_ms("RUNE_PERF_WATCHDOG_MS") {
+        app = app.stall_watchdog(watchdog);
+    }
+    if let Some(budget) = env_duration_ms("RUNE_COMMIT_BUDGET_MS") {
+        app = app.commit_budget(budget);
+    }
+
     if let Some(argv) = scene_theme_argv() {
         app = app.args(argv);
     }
 
     let handle = app.handle();
+    crate::bg::set_handle(handle.clone());
     let started = Arc::new(AtomicBool::new(false));
     app.on_ready(move |_| {
         if started.swap(true, Ordering::AcqRel) {
@@ -487,6 +508,8 @@ pub fn build_app() -> App<State> {
         let rpc_handle = handle.clone();
         handle.update(move |s, tx| {
             tx.instant();
+            crate::bg::warm_local_tz();
+            crate::sidebar::prefs::hydrate_async();
             s.rpc.start(rpc_handle);
             start_lanes(s);
         });

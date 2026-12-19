@@ -3,18 +3,21 @@
 
 #![allow(dead_code, unused_variables)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
 
 use rune::{Color, Cursor, Cx, El, TextStyle, Tx, col, el, hairline, rich, row, text};
 use rune_kit::Markdown;
-use rune_kit::syntax::{Highlighter, SyntaxTheme};
+use rune_kit::syntax::SyntaxTheme;
 use serde_json::{Map, Value};
 
 use crate::app::State;
 use crate::icons;
 use crate::session::surface::catalog;
 use crate::session::surface::diagrams;
-use crate::session::surface::registry::{render_tag, tone_colors};
+use crate::session::surface::parse::str_hash;
+use crate::session::surface::registry::{render_tag, tone_colors, with_builtin_highlighter};
 use crate::session::surface::view_fence_fallback;
 use crate::theme::{font, tok};
 use crate::theme_kit::kit;
@@ -122,6 +125,82 @@ struct OpenUiDoc {
     bindings: BTreeMap<String, Expr>,
     order: Vec<String>,
     root_expr: Option<Expr>,
+    has_diagram: bool,
+}
+
+fn expr_has_diagram(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { name, args } => {
+            name == "AreaChart"
+                || catalog::is_diagram_kind(name)
+                || args.iter().any(expr_has_diagram)
+        }
+        Expr::Array(items) => items.iter().any(expr_has_diagram),
+        Expr::Object(entries) => entries.iter().any(|(_, v)| expr_has_diagram(v)),
+        _ => false,
+    }
+}
+
+const OPENUI_PARSE_CACHE_CAP: usize = 64;
+
+struct OpenUiParseEntry {
+    hash: u64,
+    len: usize,
+    streaming: bool,
+    raw: String,
+    result: Result<Arc<OpenUiDoc>, String>,
+}
+
+thread_local! {
+    static OPENUI_PARSE_CACHE: RefCell<VecDeque<OpenUiParseEntry>> = const { RefCell::new(VecDeque::new()) };
+    static OPENUI_REV: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::new());
+}
+
+fn openui_rev(fence_key: &str) -> u64 {
+    OPENUI_REV.with(|m| m.borrow().get(fence_key).copied().unwrap_or(0))
+}
+
+fn bump_openui_rev(fence_key: &str) {
+    OPENUI_REV.with(|m| {
+        let mut map = m.borrow_mut();
+        if map.len() >= 256 && !map.contains_key(fence_key) {
+            map.clear();
+        }
+        let e = map.entry(fence_key.to_owned()).or_insert(0);
+        *e = e.wrapping_add(1);
+    });
+}
+
+fn fence_root_key(key: &str) -> &str {
+    key.split("/root").next().unwrap_or(key)
+}
+
+fn parse_openui_cached(source: &str, streaming: bool) -> Result<Arc<OpenUiDoc>, String> {
+    let hash = str_hash(source);
+    let len = source.len();
+    OPENUI_PARSE_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(pos) = cache.iter().position(|e| {
+            e.hash == hash && e.len == len && e.streaming == streaming && e.raw == source
+        }) {
+            let entry = cache.remove(pos).expect("valid cache index");
+            let res = entry.result.clone();
+            cache.push_back(entry);
+            return res;
+        }
+        let res = parse_openui(source, streaming).map(Arc::new);
+        if cache.len() >= OPENUI_PARSE_CACHE_CAP {
+            cache.pop_front();
+        }
+        cache.push_back(OpenUiParseEntry {
+            hash,
+            len,
+            streaming,
+            raw: source.to_owned(),
+            result: res.clone(),
+        });
+        res
+    })
 }
 
 fn parse_openui(source: &str, streaming: bool) -> Result<OpenUiDoc, String> {
@@ -143,6 +222,9 @@ fn parse_openui(source: &str, streaming: bool) -> Result<OpenUiDoc, String> {
         match parsed {
             Ok((maybe_name, expr)) => {
                 had_any = true;
+                if !doc.has_diagram && expr_has_diagram(&expr) {
+                    doc.has_diagram = true;
+                }
                 if let Some(name) = maybe_name {
                     doc.order.push(name.clone());
                     doc.bindings.insert(name, expr);
@@ -566,12 +648,11 @@ pub fn view_openui_fence(
     streaming: bool,
     session_id: &str,
 ) -> El {
-    let t = tok(cx);
-
-    let parsed = parse_openui(source, streaming);
+    let parsed = parse_openui_cached(source, streaming);
     let doc = match parsed {
         Ok(d) => d,
         Err(err) => {
+            let t = tok(cx);
             if streaming {
                 return row()
                     .key(key)
@@ -595,175 +676,207 @@ pub fn view_openui_fence(
         }
     };
 
+    let dark = cx.system_dark();
     let src_key = format!("{key}/openui-src");
     let show_src = s.ui.is_open(&src_key);
     let pub_key = format!("{key}/openui-pub");
     let pub_status = s.ui.highlighted(&pub_key).map(str::to_owned);
 
-    // Top-right toolbar (`Open as app` + `Show source`)
-    let mut toolbar = row()
-        .w_full()
-        .min_w(0.0)
-        .items_center()
-        .justify_end()
-        .gap(6.0);
+    let mut build_body = |cx: &mut Cx<State>, attach_root_key: bool| -> El {
+        let t = tok(cx);
 
-    if let Some(status) = pub_status.as_deref() {
-        let is_err = status.starts_with("err|");
-        let msg = status
-            .strip_prefix("ok|")
-            .or_else(|| status.strip_prefix("err|"))
-            .unwrap_or(status);
-        toolbar = toolbar.child(
-            text(msg.to_owned())
-                .font(sans(11.0, 15.0, 500.0))
-                .color(if is_err { t.status_danger_fg } else { t.status_success_fg }),
-        );
-    }
-
-    if !session_id.is_empty() {
-        let sid = session_id.to_owned();
-        let name = app_name(source);
-        let src_owned = source.to_owned();
-        let pk = pub_key.clone();
-        let mut open_btn = row()
-            .key(format!("{key}/open-app"))
+        // Top-right toolbar (`Open as app` + `Show source`)
+        let mut toolbar = row()
+            .w_full()
+            .min_w(0.0)
             .items_center()
-            .gap(5.0)
-            .px(8.0)
-            .py(3.5)
-            .radius(6.0)
-            .fill(t.bg_layer_1)
-            .border(1.0, t.border_default)
-            .child(icons::sparkles(12.0, t.fg_accent))
-            .child(
-                text("Open as app")
+            .justify_end()
+            .gap(6.0);
+
+        if let Some(status) = pub_status.as_deref() {
+            let is_err = status.starts_with("err|");
+            let msg = status
+                .strip_prefix("ok|")
+                .or_else(|| status.strip_prefix("err|"))
+                .unwrap_or(status);
+            toolbar = toolbar.child(
+                text(msg.to_owned())
                     .font(sans(11.0, 15.0, 500.0))
-                    .color(t.fg_primary),
+                    .color(if is_err { t.status_danger_fg } else { t.status_success_fg }),
             );
-        if streaming {
-            open_btn = open_btn.opacity(0.45);
-        } else {
-            open_btn = open_btn
+        }
+
+        if !session_id.is_empty() {
+            let sid = session_id.to_owned();
+            let name = app_name(source);
+            let src_owned = source.to_owned();
+            let pk = pub_key.clone();
+            let mut open_btn = row()
+                .key(format!("{key}/open-app"))
+                .items_center()
+                .gap(5.0)
+                .px(8.0)
+                .py(3.5)
+                .radius(6.0)
+                .fill(t.bg_layer_1)
+                .border(1.0, t.border_default)
+                .child(icons::sparkles(12.0, t.fg_accent))
+                .child(
+                    text("Open as app")
+                        .font(sans(11.0, 15.0, 500.0))
+                        .color(t.fg_primary),
+                );
+            if streaming {
+                open_btn = open_btn.opacity(0.45);
+            } else {
+                open_btn = open_btn
+                    .cursor(Cursor::Pointer)
+                    .hover_fill(t.bg_layer_2)
+                    .press_on_return()
+                    .label("Open as app")
+                    .on_press(move |s: &mut State| {
+                        let pk_done = pk.clone();
+                        let app_label = name.clone();
+                        s.ui.set_highlighted(pk.clone(), "ok|Publishing…");
+                        s.rpc.call::<PublishApp>(
+                            (sid.clone(), name.clone(), src_owned.clone()),
+                            move |s, res, _tx| match res {
+                                Ok(doc) => {
+                                    let opened = if doc.artifact.name.is_empty() {
+                                        app_label
+                                    } else {
+                                        doc.artifact.name
+                                    };
+                                    s.ui.set_highlighted(pk_done, format!("ok|Opened {opened}"));
+                                }
+                                Err(err) => {
+                                    s.ui.set_highlighted(pk_done, format!("err|{err}"));
+                                }
+                            },
+                        );
+                    });
+            }
+            toolbar = toolbar.child(open_btn);
+        }
+
+        let toggle_src_key = src_key.clone();
+        toolbar = toolbar.child(
+            row()
+                .key(format!("{key}/src-toggle"))
+                .items_center()
+                .gap(4.0)
+                .px(8.0)
+                .py(3.5)
+                .radius(6.0)
+                .fill(t.bg_layer_1)
+                .border(1.0, t.border_default)
                 .cursor(Cursor::Pointer)
                 .hover_fill(t.bg_layer_2)
                 .press_on_return()
-                .label("Open as app")
+                .label(if show_src { "Hide source" } else { "Show source" })
                 .on_press(move |s: &mut State| {
-                    let pk_done = pk.clone();
-                    let app_label = name.clone();
-                    s.ui.set_highlighted(pk.clone(), "ok|Publishing…");
-                    s.rpc.call::<PublishApp>(
-                        (sid.clone(), name.clone(), src_owned.clone()),
-                        move |s, res, _tx| match res {
-                            Ok(doc) => {
-                                let opened = if doc.artifact.name.is_empty() {
-                                    app_label
-                                } else {
-                                    doc.artifact.name
-                                };
-                                s.ui.set_highlighted(pk_done, format!("ok|Opened {opened}"));
-                            }
-                            Err(err) => {
-                                s.ui.set_highlighted(pk_done, format!("err|{err}"));
-                            }
-                        },
-                    );
-                });
-        }
-        toolbar = toolbar.child(open_btn);
-    }
-
-    let toggle_src_key = src_key.clone();
-    toolbar = toolbar.child(
-        row()
-            .key(format!("{key}/src-toggle"))
-            .items_center()
-            .gap(4.0)
-            .px(8.0)
-            .py(3.5)
-            .radius(6.0)
-            .fill(t.bg_layer_1)
-            .border(1.0, t.border_default)
-            .cursor(Cursor::Pointer)
-            .hover_fill(t.bg_layer_2)
-            .press_on_return()
-            .label(if show_src { "Hide source" } else { "Show source" })
-            .on_press(move |s: &mut State| {
-                s.ui.toggle(toggle_src_key.clone());
-            })
-            .child(icons::code_2(12.0, t.fg_secondary))
-            .child(
-                text(if show_src { "Hide source" } else { "Show source" })
-                    .font(sans(11.0, 15.0, 500.0))
-                    .color(t.fg_secondary),
-            ),
-    );
-
-    let mut outer = col().key(key).w_full().min_w(0.0).gap(6.0).child(toolbar);
-
-    if show_src {
-        let k = kit(cx);
-        let syn = SyntaxTheme::from_kit(&k);
-        let hl = Highlighter::builtin().highlight(Some("javascript"), source);
-        let spans = syn.spans(&hl, 0);
-        let code_el = if spans.is_empty() {
-            text(source).font(mono(11.5, 17.0, 400.0)).color(t.fg_primary)
-        } else {
-            rich(source, spans)
-                .font(mono(11.5, 17.0, 400.0))
-                .color(t.fg_primary)
-        };
-        outer = outer.child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .padding(10.0)
-                .radius(8.0)
-                .fill(t.bg_layer_1)
-                .border(1.0, t.border_subtle)
-                .scroll_x()
-                .child(code_el),
-        );
-    }
-
-    // Resolve root expression (`root` binding > explicit root_expr > first binding).
-    let root = doc
-        .bindings
-        .get("root")
-        .or(doc.root_expr.as_ref())
-        .or_else(|| doc.order.first().and_then(|k| doc.bindings.get(k)));
-
-    if let Some(root_expr) = root {
-        let mut visited = BTreeSet::new();
-        let body = render_expr(
-            s,
-            cx,
-            &doc,
-            root_expr,
-            &format!("{key}/root"),
-            session_id,
-            0,
-            &mut visited,
-        );
-        outer = outer.child(body.min_w(0.0));
-    }
-
-    if streaming {
-        outer = outer.child(
-            row()
-                .items_center()
-                .gap(6.0)
-                .child(el().size(6.0, 6.0).radius(9999.0).fill(t.fg_accent))
+                    s.ui.toggle(toggle_src_key.clone());
+                })
+                .child(icons::code_2(12.0, t.fg_secondary))
                 .child(
-                    text("Streaming OpenUI…")
-                        .font(sans(10.5, 14.0, 400.0))
-                        .color(t.fg_tertiary),
+                    text(if show_src { "Hide source" } else { "Show source" })
+                        .font(sans(11.0, 15.0, 500.0))
+                        .color(t.fg_secondary),
                 ),
         );
-    }
 
-    outer
+        let mut outer = col().w_full().min_w(0.0).gap(6.0).child(toolbar);
+        if attach_root_key {
+            outer = outer.key(key);
+        }
+
+        if show_src {
+            let src_view = rune::memo(
+                format!("{key}/src-view"),
+                (str_hash(source), source.len(), dark),
+                || {
+                    let t = tok(cx);
+                    let k = kit(cx);
+                    let syn = SyntaxTheme::from_kit(&k);
+                    let spans = with_builtin_highlighter(|hl| {
+                        let tokens = hl.highlight(Some("javascript"), source);
+                        syn.spans(&tokens, 0)
+                    });
+                    let code_el = if spans.is_empty() {
+                        text(source).font(mono(11.5, 17.0, 400.0)).color(t.fg_primary)
+                    } else {
+                        rich(source, spans)
+                            .font(mono(11.5, 17.0, 400.0))
+                            .color(t.fg_primary)
+                    };
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .padding(10.0)
+                        .radius(8.0)
+                        .fill(t.bg_layer_1)
+                        .border(1.0, t.border_subtle)
+                        .scroll_x()
+                        .child(code_el)
+                },
+            );
+            outer = outer.child(src_view);
+        }
+
+        // Resolve root expression (`root` binding > explicit root_expr > first binding).
+        let root = doc
+            .bindings
+            .get("root")
+            .or(doc.root_expr.as_ref())
+            .or_else(|| doc.order.first().and_then(|k| doc.bindings.get(k)));
+
+        if let Some(root_expr) = root {
+            let mut visited = BTreeSet::new();
+            let body = render_expr(
+                s,
+                cx,
+                &doc,
+                root_expr,
+                &format!("{key}/root"),
+                session_id,
+                0,
+                &mut visited,
+            );
+            outer = outer.child(body.min_w(0.0));
+        }
+
+        if streaming {
+            outer = outer.child(
+                row()
+                    .items_center()
+                    .gap(6.0)
+                    .child(el().size(6.0, 6.0).radius(9999.0).fill(t.fg_accent))
+                    .child(
+                        text("Streaming OpenUI…")
+                            .font(sans(10.5, 14.0, 400.0))
+                            .color(t.fg_tertiary),
+                    ),
+            );
+        }
+
+        outer
+    };
+
+    if !streaming && !doc.has_diagram {
+        let pub_status_hash = pub_status.as_deref().map(str_hash);
+        let version = (
+            str_hash(source),
+            source.len(),
+            dark,
+            show_src,
+            pub_status_hash,
+            openui_rev(key),
+            str_hash(session_id),
+        );
+        rune::memo(key, version, || build_body(cx, false))
+    } else {
+        build_body(cx, true)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -926,12 +1039,15 @@ fn render_call(
         }
         "TextContent" | "MarkDownRenderer" => {
             let src = args.first().map(|a| expr_as_string(a, doc)).unwrap_or_default();
-            let k = kit(cx);
-            col()
-                .key(key)
-                .w_full()
-                .min_w(0.0)
-                .child(Markdown::new(src).build(&k))
+            let dark = cx.system_dark();
+            let version = (str_hash(&src), src.len(), dark);
+            rune::memo(key, version, || {
+                let k = kit(cx);
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .child(Markdown::new(src).build(&k))
+            })
         }
         "Callout" | "TextCallout" => {
             let variant = args.first().map(|a| expr_as_string(a, doc)).unwrap_or_else(|| "info".to_owned());
@@ -962,25 +1078,31 @@ fn render_call(
             let lang = args.first().map(|a| expr_as_string(a, doc));
             let code = args.get(1).map(|a| expr_as_string(a, doc)).unwrap_or_else(|| lang.clone().unwrap_or_default());
             let lang_opt = if args.len() >= 2 { lang.as_deref() } else { None };
-            let k = kit(cx);
-            let syn = SyntaxTheme::from_kit(&k);
-            let hl = Highlighter::builtin().highlight(lang_opt, &code);
-            let spans = syn.spans(&hl, 0);
-            let el_code = if spans.is_empty() {
-                text(code).font(mono(12.0, 18.0, 400.0)).color(t.fg_primary)
-            } else {
-                rich(code, spans).font(mono(12.0, 18.0, 400.0)).color(t.fg_primary)
-            };
-            row()
-                .key(key)
-                .w_full()
-                .min_w(0.0)
-                .padding(10.0)
-                .radius(8.0)
-                .fill(t.bg_layer_1)
-                .border(1.0, t.border_subtle)
-                .scroll_x()
-                .child(el_code)
+            let dark = cx.system_dark();
+            let version = (lang_opt.map(str_hash), str_hash(&code), code.len(), dark);
+            rune::memo(key, version, || {
+                let t = tok(cx);
+                let k = kit(cx);
+                let syn = SyntaxTheme::from_kit(&k);
+                let spans = with_builtin_highlighter(|hl| {
+                    let tokens = hl.highlight(lang_opt, &code);
+                    syn.spans(&tokens, 0)
+                });
+                let el_code = if spans.is_empty() {
+                    text(code).font(mono(12.0, 18.0, 400.0)).color(t.fg_primary)
+                } else {
+                    rich(code, spans).font(mono(12.0, 18.0, 400.0)).color(t.fg_primary)
+                };
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .padding(10.0)
+                    .radius(8.0)
+                    .fill(t.bg_layer_1)
+                    .border(1.0, t.border_subtle)
+                    .scroll_x()
+                    .child(el_code)
+            })
         }
         "Separator" => row()
             .key(key)
@@ -1123,6 +1245,7 @@ fn render_call(
                 panels.push(body);
                 let is_active = idx == active;
                 let sk = state_key.clone();
+                let fk = fence_root_key(key).to_owned();
                 let mut tab_btn = row()
                     .key(format!("{key}/t{idx}"))
                     .px(10.0)
@@ -1133,6 +1256,7 @@ fn render_call(
                     .label(label.clone())
                     .on_press(move |s: &mut State| {
                         s.ui.set_highlighted_index(sk.clone(), idx);
+                        bump_openui_rev(&fk);
                     })
                     .child(
                         text(label)
@@ -1176,6 +1300,7 @@ fn render_call(
                 let ak = format!("{key}/a{idx}");
                 let open = s.ui.is_open(&ak);
                 let tk = ak.clone();
+                let fk = fence_root_key(key).to_owned();
                 let mut hdr = row()
                     .key(format!("{ak}/h"))
                     .w_full()
@@ -1190,6 +1315,7 @@ fn render_call(
                     .label(title.clone())
                     .on_press(move |s: &mut State| {
                         s.ui.toggle(tk.clone());
+                        bump_openui_rev(&fk);
                     })
                     .child(text(title).font(sans(12.5, 18.0, 500.0)).color(t.fg_primary).wrap())
                     .child(if open {
@@ -1379,6 +1505,7 @@ fn render_call(
                 let ok_key = format!("{key}/opt/{idx}");
                 let selected = s.ui.is_open(&ok_key);
                 let tk = ok_key.clone();
+                let fk = fence_root_key(key).to_owned();
                 wrap = wrap.child(
                     row()
                         .key(ok_key)
@@ -1395,6 +1522,7 @@ fn render_call(
                         .label(lbl.clone())
                         .on_press(move |s: &mut State| {
                             s.ui.toggle(tk.clone());
+                            bump_openui_rev(&fk);
                         })
                         .child(
                             text(lbl)
@@ -1454,6 +1582,7 @@ fn render_call(
             let mk = format!("{key}/modal");
             let open = s.ui.is_open(&mk);
             let tk = mk.clone();
+            let fk = fence_root_key(key).to_owned();
             let mut out = col().key(key).w_full().min_w(0.0).gap(6.0).child(
                 row()
                     .w_fit()
@@ -1468,6 +1597,7 @@ fn render_call(
                     .label(title.clone())
                     .on_press(move |s: &mut State| {
                         s.ui.toggle(tk.clone());
+                        bump_openui_rev(&fk);
                     })
                     .child(text(title).font(sans(12.0, 16.0, 500.0)).color(t.fg_primary)),
             );

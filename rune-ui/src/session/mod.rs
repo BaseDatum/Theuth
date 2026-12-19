@@ -528,9 +528,13 @@ pub fn schedule_copy_reset(s: &mut State, key: String) {
     s.session.copy_resets.insert(key, deadline);
 }
 
+/// Private keyed wake slot for `poll_copy_resets` (disjoint from `crate::bg::wake_keys` 1..=26).
+const SESSION_COPY_RESET_WAKE: rune::WakeKey = rune::WakeKey::new(1001);
+
 fn poll_copy_resets(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.session.last_poll_now = now;
     if s.session.copy_resets.is_empty() {
+        tx.cancel_wake(SESSION_COPY_RESET_WAKE);
         return false;
     }
     let mut expired = Vec::new();
@@ -552,7 +556,9 @@ fn poll_copy_resets(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if soonest.is_finite() {
         let wait = (soonest - now).max(0.05);
-        tx.wake_at(now + wait);
+        tx.wake_at_key(SESSION_COPY_RESET_WAKE, now + wait);
+    } else {
+        tx.cancel_wake(SESSION_COPY_RESET_WAKE);
     }
     changed
 }
@@ -564,6 +570,7 @@ pub fn start(s: &mut State) {
 
 pub fn on_event(s: &mut State, ev: &Event, tx: &mut Tx) {
     reduce::on_event(s, ev, tx);
+    scroll::sync_wake(s, tx);
     approvals_store::on_event(s, ev, tx);
     cells::on_event(s, ev, tx);
     diagram_frame::on_event(s, ev, tx);

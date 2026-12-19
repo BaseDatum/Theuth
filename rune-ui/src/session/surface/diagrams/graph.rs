@@ -17,6 +17,7 @@ use rune::{
 
 use crate::app::State;
 use crate::icons;
+use crate::session::surface::parse::{json_value_hash, str_hash};
 use crate::theme::{Tok, font, text_px, text_xs, tok, weight};
 use crate::theme_kit::chart_palette;
 
@@ -25,15 +26,25 @@ use crate::theme_kit::chart_palette;
 // ---------------------------------------------------------------------------
 
 pub fn view(s: &State, cx: &mut Cx<State>, kind: &str, props: &serde_json::Value, key: &str) -> El {
-    let t = tok(cx);
-    match kind {
-        "Graph" => render_graph(s, t, props, key),
-        "GraphDelta" => render_graph_delta(s, t, props, key),
-        "StateMachine" => render_state_machine(s, t, props, key),
-        "Entities" => render_entities(s, t, props, key),
-        "TreeDiagram" | "Tree" => render_tree_diagram(s, t, props, key),
-        _ => empty_state(&format!("Unsupported graph diagram kind: {kind}"), t, key),
-    }
+    let dark = cx.system_dark();
+    let props_hash = json_value_hash(props);
+    let active_hash = active_unit(s, key).map(str_hash);
+    rune::memo(
+        format!("{key}/memo"),
+        (kind, props_hash, dark, active_hash),
+        || {
+            let t = tok(cx);
+            let inner = match kind {
+                "Graph" => render_graph(s, t, props, key),
+                "GraphDelta" => render_graph_delta(s, t, props, key),
+                "StateMachine" => render_state_machine(s, t, props, key),
+                "Entities" => render_entities(s, t, props, key),
+                "TreeDiagram" | "Tree" => render_tree_diagram(s, t, props, key),
+                _ => empty_state(&format!("Unsupported graph diagram kind: {kind}"), t, key),
+            };
+            col().child(inner)
+        },
+    )
 }
 
 // ---------------------------------------------------------------------------

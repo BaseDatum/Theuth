@@ -56,6 +56,9 @@ pub struct TreeState {
 pub fn toggle_tree(s: &mut State, root_id: &str) {
     if s.sidebar.tree.expanded_roots.contains(root_id) {
         s.sidebar.tree.expanded_roots.remove(root_id);
+        if s.sidebar.tree.expanded_roots.is_empty() {
+            s.sidebar.tree.last_ago_tick_ms = 0;
+        }
     } else {
         s.sidebar.tree.expanded_roots.insert(root_id.to_owned());
         fetch_tree(s, root_id.to_owned());
@@ -74,7 +77,7 @@ pub fn fetch_tree(s: &mut State, root_id: String) {
 
     let root_for_agents = root_id.clone();
     s.rpc
-        .call::<methods::ListAgents>((root_id.clone(),), move |s, res, _tx| {
+        .call::<methods::ListAgents>((root_id.clone(),), move |s, res, tx| {
             if s.sidebar.tree.fetch_seq.get(&root_for_agents).copied() != Some(seq) {
                 return;
             }
@@ -96,9 +99,23 @@ pub fn fetch_tree(s: &mut State, root_id: String) {
                 for child_id in counted_observed {
                     fetch_observed_cost(s, child_id);
                 }
+                if !rune::is_headless() && s.sidebar.tree.last_ago_tick_ms == 0 {
+                    let now = crate::composer_meta::money::now_ms();
+                    s.sidebar.tree.last_ago_tick_ms = now;
+                    s.sidebar.tree.now_ms = now;
+                }
                 bump_rows_version(s);
             } else {
                 bump_rows_version(s);
+            }
+            let now = effective_now_ms(s);
+            if let Some(delay) = next_wake_ms(s, now) {
+                tx.wake_after_key(
+                    crate::bg::wake_keys::SIDEBAR_AGENT_AGO,
+                    std::time::Duration::from_millis(delay),
+                );
+            } else {
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_AGENT_AGO);
             }
         });
 
@@ -225,10 +242,14 @@ pub fn on_event(s: &mut State, ev: &Event, _tx: &mut Tx) {
 /// expanded) to refresh relative `ago` labels. Returns `true` only when visible labels change.
 pub fn poll(s: &mut State, now_ms: u64) -> bool {
     if s.sidebar.tree.expanded_roots.is_empty() {
+        s.sidebar.tree.last_ago_tick_ms = 0;
         return false;
     }
     if rune::is_headless() && s.sidebar.store.now_ms > 0 {
         s.sidebar.tree.now_ms = s.sidebar.store.now_ms;
+        return false;
+    }
+    if !s.sidebar.shell.open && !s.sidebar.shell.rail_enabled {
         return false;
     }
 
@@ -252,10 +273,78 @@ pub fn poll(s: &mut State, now_ms: u64) -> bool {
     false
 }
 
+/// Relative delay (ms) until the next `ago` label refresh for `bg::wake_keys::SIDEBAR_AGENT_AGO`.
+///
+/// Returns `None` when headless, no trees are expanded, sidebar is hidden, or no visible rows exist.
+pub(crate) fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
+    if rune::is_headless()
+        || s.sidebar.tree.expanded_roots.is_empty()
+        || (!s.sidebar.shell.open && !s.sidebar.shell.rail_enabled)
+    {
+        return None;
+    }
+    let step_ms = ago_step_ms(s, now_ms)?;
+    let last = s.sidebar.tree.last_ago_tick_ms;
+    if last == 0 {
+        Some(step_ms)
+    } else {
+        let elapsed = now_ms.saturating_sub(last);
+        Some(step_ms.saturating_sub(elapsed).max(1))
+    }
+}
+
+#[inline]
+fn index_matches(sessions: &[SessionSummary], index: &session_tree::SessionIndex) -> bool {
+    index.len() == sessions.len()
+}
+
+#[inline]
+fn lookup_session<'a>(
+    id: &str,
+    sessions: &'a [SessionSummary],
+    index: &session_tree::SessionIndex,
+) -> Option<&'a SessionSummary> {
+    if index_matches(sessions, index) {
+        index.get(id, sessions)
+    } else {
+        sessions.iter().find(|sess| sess.id == id)
+    }
+}
+
+/// Fallback mirror lookup used only when `SessionIndex` was not built (e.g. synthetic tests).
+fn proxy_for_remote_root_scan<'a>(id: &str, sessions: &'a [SessionSummary]) -> Option<&'a str> {
+    let is_root = sessions.iter().any(|r| r.id == id && r.parent.is_none());
+    if !is_root {
+        return None;
+    }
+    sessions
+        .iter()
+        .find(|p| p.parent.is_some() && p.id != id && p.remote_session.as_deref() == Some(id))
+        .map(|p| p.id.as_str())
+}
+
+#[inline]
+fn fold_parent_id<'a>(
+    id: &'a str,
+    sessions: &'a [SessionSummary],
+    index: &'a session_tree::SessionIndex,
+    use_index: bool,
+) -> &'a str {
+    if use_index {
+        index.proxy_for_remote_root(id).unwrap_or(id)
+    } else {
+        proxy_for_remote_root_scan(id, sessions).unwrap_or(id)
+    }
+}
+
 /// Render the nested `AgentTree` block inside `El::virtual_rows` (receives `Tok` + `dark`, no `Cx`).
 pub fn agent_tree_row(s: &State, t: Tok, dark: bool, root_id: &str) -> El {
     let sessions = &s.sidebar.store.sessions;
+    let index = &s.sidebar.store.index;
+    let use_index = index_matches(sessions, index);
     let is_loading = s.sidebar.tree.loading_roots.contains(root_id);
+
+    let parent_archived = lookup_session(root_id, sessions, index).is_some_and(|sess| sess.archived);
 
     // Resolve source rows: cached `list_agents` snapshot, falling back to `store.sessions`
     // descendants while loading or before the first snapshot lands.
@@ -263,16 +352,11 @@ pub fn agent_tree_row(s: &State, t: Tok, dark: bool, root_id: &str) -> El {
     let raw_agents: &[AgentInfo] = match s.sidebar.tree.agents_by_root.get(root_id) {
         Some(cached) => cached.as_slice(),
         None => {
-            owned_fallback = fallback_agents_from_sessions(root_id, sessions);
+            owned_fallback =
+                fallback_agents_from_sessions(root_id, sessions, index, parent_archived);
             owned_fallback.as_slice()
         }
     };
-
-    let by_session_id: HashMap<&str, &SessionSummary> =
-        sessions.iter().map(|sess| (sess.id.as_str(), sess)).collect();
-    let parent_archived = by_session_id
-        .get(root_id)
-        .is_some_and(|sess| sess.archived);
 
     let filtered: Vec<&AgentInfo> = raw_agents
         .iter()
@@ -280,8 +364,7 @@ pub fn agent_tree_row(s: &State, t: Tok, dark: bool, root_id: &str) -> El {
             not_advisor(a.kind)
                 && (parent_archived
                     || is_stream(a.kind)
-                    || !by_session_id
-                        .get(a.id.as_str())
+                    || !lookup_session(a.id.as_str(), sessions, index)
                         .is_some_and(|sess| sess.archived))
         })
         .collect();
@@ -319,25 +402,23 @@ pub fn agent_tree_row(s: &State, t: Tok, dark: bool, root_id: &str) -> El {
         );
     }
 
-    // Group children by parent id and fold mirrored remote roots' children under their proxy row.
-    let mirrors = build_mirrors(sessions);
+    // Group children by parent id, folding mirrored remote roots' children under their proxy row
+    // in O(1) per agent via `SessionIndex`.
     let mut by_parent: HashMap<&str, Vec<&AgentInfo>> = HashMap::new();
-    let mut by_agent_id: HashMap<&str, &AgentInfo> = HashMap::new();
+    let mut by_agent_id: HashMap<&str, &AgentInfo> = HashMap::with_capacity(filtered.len());
     for &agent in &filtered {
         by_agent_id.insert(agent.id.as_str(), agent);
-        by_parent
-            .entry(agent.parent.as_str())
-            .or_default()
-            .push(agent);
+        let parent_key = fold_parent_id(agent.parent.as_str(), sessions, index, use_index);
+        by_parent.entry(parent_key).or_default().push(agent);
     }
-    fold_mirrored_agents(&mut by_parent, &mirrors);
 
     // Keep the open chat and all its ancestors visible even when a branch is capped at `TREE_CAP`.
     let active_session = match &s.route {
         Route::Session(id) => Some(id.as_str()),
         Route::NewChat => None,
     };
-    let active_tree_row = active_session.map(|id| tree_row_of(id, &mirrors));
+    let active_tree_row =
+        active_session.map(|id| fold_parent_id(id, sessions, index, use_index));
     let keep = with_ancestors(&by_agent_id, active_tree_row);
 
     let mut emitted: BTreeSet<&str> = BTreeSet::new();
@@ -352,7 +433,6 @@ pub fn agent_tree_row(s: &State, t: Tok, dark: bool, root_id: &str) -> El {
         root_id,
         1,
         &by_parent,
-        &by_session_id,
         &keep,
         &mut emitted,
     )
@@ -368,7 +448,6 @@ fn render_branch<'a>(
     parent_id: &str,
     depth: usize,
     by_parent: &HashMap<&'a str, Vec<&'a AgentInfo>>,
-    by_session_id: &HashMap<&str, &SessionSummary>,
     keep: &BTreeSet<&str>,
     emitted: &mut BTreeSet<&'a str>,
 ) -> El {
@@ -379,10 +458,15 @@ fn render_branch<'a>(
         return out;
     }
 
+    let sessions = &s.sidebar.store.sessions;
+    let index = &s.sidebar.store.index;
     let expanded = s.sidebar.tree.show_all_roots.contains(parent_id);
-    let (shown, hidden) = capped_tree(rows, by_session_id, expanded, keep, TREE_CAP);
-    let can_collapse =
-        expanded && capped_tree(rows, by_session_id, false, keep, TREE_CAP).1 > 0;
+    let (shown, hidden) = capped_tree(rows, sessions, index, expanded, keep, TREE_CAP);
+    let can_collapse = expanded
+        && shown
+            .iter()
+            .enumerate()
+            .any(|(idx, agent)| idx >= TREE_CAP && !keep.contains(agent.id.as_str()));
 
     let branch_depth = rows
         .first()
@@ -411,7 +495,6 @@ fn render_branch<'a>(
             agent.id.as_str(),
             row_depth + 1,
             by_parent,
-            by_session_id,
             keep,
             emitted,
         );
@@ -472,14 +555,15 @@ fn render_branch<'a>(
 /// live rows first, then most recently active, then newest created.
 fn capped_tree<'a>(
     rows: &[&'a AgentInfo],
-    by_session_id: &HashMap<&str, &SessionSummary>,
+    sessions: &[SessionSummary],
+    index: &session_tree::SessionIndex,
     expanded: bool,
     keep: &BTreeSet<&str>,
     limit: usize,
 ) -> (Vec<&'a AgentInfo>, usize) {
     let mut ranked: Vec<(&'a AgentInfo, (bool, u64, u64))> = rows
         .iter()
-        .map(|&a| (a, rank_agent(a, by_session_id)))
+        .map(|&a| (a, rank_agent(a, sessions, index)))
         .collect();
     ranked.sort_by(|(a, ra), (b, rb)| {
         rb.0.cmp(&ra.0)
@@ -505,9 +589,10 @@ fn capped_tree<'a>(
 /// Rank key: `(live, latest_activity_ms, created_ms)` (`rank` in `lib/session-tree.ts`).
 fn rank_agent(
     agent: &AgentInfo,
-    by_session_id: &HashMap<&str, &SessionSummary>,
+    sessions: &[SessionSummary],
+    index: &session_tree::SessionIndex,
 ) -> (bool, u64, u64) {
-    let sess = by_session_id.get(agent.id.as_str()).copied();
+    let sess = lookup_session(agent.id.as_str(), sessions, index);
     let at = latest_ms(&[
         agent.activity.last_active.as_deref(),
         sess.map(|x| x.updated_at.as_str()),
@@ -545,73 +630,41 @@ fn with_ancestors<'a>(
     out
 }
 
-/// Mirrored remote-root index (`mirrorsOf` in `lib/remote-roots.ts`).
-struct Mirrors<'a> {
-    /// Mirrored remote root id -> proxy session row that stands for it.
-    roots: HashMap<&'a str, &'a SessionSummary>,
-}
-
-fn build_mirrors<'a>(sessions: &'a [SessionSummary]) -> Mirrors<'a> {
-    let by_id: HashMap<&str, &SessionSummary> =
-        sessions.iter().map(|s| (s.id.as_str(), s)).collect();
-    let mut roots: HashMap<&str, &SessionSummary> = HashMap::new();
-    for p in sessions {
-        let Some(remote_id) = p.remote_session.as_deref() else {
-            continue;
-        };
-        let Some(&r) = by_id.get(remote_id) else {
-            continue;
-        };
-        if r.id == p.id || p.parent.is_none() || r.parent.is_some() {
-            continue;
-        }
-        roots.entry(r.id.as_str()).or_insert(p);
-    }
-    Mirrors { roots }
-}
-
-fn tree_row_of<'a>(id: &'a str, mirrors: &Mirrors<'a>) -> &'a str {
-    mirrors
-        .roots
-        .get(id)
-        .map(|proxy| proxy.id.as_str())
-        .unwrap_or(id)
-}
-
-fn fold_mirrored_agents<'a, 'b: 'a>(
-    by_parent: &mut HashMap<&'a str, Vec<&'a AgentInfo>>,
-    mirrors: &Mirrors<'b>,
-) {
-    for (&remote_root, &proxy) in &mirrors.roots {
-        if let Some(kids) = by_parent.remove(remote_root) {
-            by_parent
-                .entry(proxy.id.as_str())
-                .or_default()
-                .extend(kids);
-        }
-    }
-}
-
 /// Synthesize temporary `AgentInfo` rows from `s.sidebar.store.sessions` descending from
 /// `root_id` while `list_agents(root_id)` is still in flight.
-fn fallback_agents_from_sessions(root_id: &str, sessions: &[SessionSummary]) -> Vec<AgentInfo> {
-    let mirrors = build_mirrors(sessions);
+///
+/// Uses `index.subtree(root_id)` (`O(|subtree|)`) for active roots and falls back to scanning
+/// `sessions` only for archived roots or unindexed synthetic fixtures.
+fn fallback_agents_from_sessions<'a>(
+    root_id: &str,
+    sessions: &'a [SessionSummary],
+    index: &'a session_tree::SessionIndex,
+    parent_archived: bool,
+) -> Vec<AgentInfo> {
+    let use_index = index_matches(sessions, index);
     let mut by_parent: HashMap<&str, Vec<&SessionSummary>> = HashMap::new();
-    for sess in sessions {
-        let Some(parent) = sess.parent.as_deref() else {
-            continue;
-        };
-        if !not_advisor(sess.kind) {
-            continue;
+
+    if use_index && !parent_archived {
+        for desc_id in index.subtree(root_id) {
+            let Some(sess) = index.get(desc_id, sessions) else {
+                continue;
+            };
+            let Some(raw_parent) = sess.parent.as_deref() else {
+                continue;
+            };
+            let parent = index.proxy_for_remote_root(raw_parent).unwrap_or(raw_parent);
+            by_parent.entry(parent).or_default().push(sess);
         }
-        by_parent.entry(parent).or_default().push(sess);
-    }
-    for (&remote_root, &proxy) in &mirrors.roots {
-        if let Some(kids) = by_parent.remove(remote_root) {
-            by_parent
-                .entry(proxy.id.as_str())
-                .or_default()
-                .extend(kids);
+    } else {
+        for sess in sessions {
+            let Some(raw_parent) = sess.parent.as_deref() else {
+                continue;
+            };
+            if !not_advisor(sess.kind) {
+                continue;
+            }
+            let parent = fold_parent_id(raw_parent, sessions, index, use_index);
+            by_parent.entry(parent).or_default().push(sess);
         }
     }
 
@@ -696,8 +749,8 @@ fn fallback_agents_from_sessions(root_id: &str, sessions: &[SessionSummary]) -> 
     out
 }
 
-/// Resolve the expanded root owning `id`, checking `expanded_roots`, `session_tree::root_of`,
-/// and cached `agents_by_root` (handles races and `SessionDeleted` after `store::on_event`).
+/// Resolve the expanded root owning `id`, checking `expanded_roots`, `SessionIndex::root_of`
+/// (`O(1)`), and cached `agents_by_root` (handles races and `SessionDeleted` after `store::on_event`).
 fn find_expanded_root(s: &State, id: &str) -> Option<String> {
     if s.sidebar.tree.expanded_roots.is_empty() {
         return None;
@@ -705,7 +758,11 @@ fn find_expanded_root(s: &State, id: &str) -> Option<String> {
     if s.sidebar.tree.expanded_roots.contains(id) {
         return Some(id.to_owned());
     }
-    let resolved = session_tree::root_of(id, &s.sidebar.store.sessions);
+    let resolved = if index_matches(&s.sidebar.store.sessions, &s.sidebar.store.index) {
+        s.sidebar.store.index.root_of(id)
+    } else {
+        session_tree::root_of(id, &s.sidebar.store.sessions)
+    };
     if s.sidebar.tree.expanded_roots.contains(resolved) {
         return Some(resolved.to_owned());
     }

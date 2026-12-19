@@ -5,10 +5,11 @@
 //! Owned by the `sidebar-rail` lane.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use rune::{
-    Align, Color, Cursor, Cx, El, EscapeBand, Key, KeyEvent, PointerPress, ScrollSpec, Side, Tx,
-    col, el, row, text, text_input,
+    Align, Color, Cursor, Cx, El, EscapeBand, PointerPress, ScrollSpec, Side, Tx, col, el, row,
+    text,
 };
 
 use crate::app::{Route, State, navigate};
@@ -32,9 +33,7 @@ use crate::sidebar::session_tree;
 use crate::sidebar::store::LiveActivity;
 use crate::sidebar::workspaces;
 use crate::theme::{Tok, text_px, text_sm, text_xs, tok, weight};
-use crate::ui::{
-    OVERLAY_POPOVERS, PopoverAnchor, apply_shadow_md, control_ring_color, popover_transition,
-};
+use crate::ui::{OVERLAY_POPOVERS, PopoverAnchor, apply_shadow_md, popover_transition};
 use crate::wire::types::{AgentState, AgentSummary, SessionKind, SessionSummary};
 
 /// Width of the rail section popover surface (points).
@@ -99,12 +98,13 @@ pub fn rail_popover_portal(s: &State, cx: &mut Cx<State>) -> El {
         .fill(t.popover)
         .border(1.0, t.border)
         .no_focus_ring()
-        .on_hover_change(|s: &mut State, inside: bool, _tx: &mut Tx| {
-            on_popover_hover_change(s, inside);
+        .on_hover_change(|s: &mut State, inside: bool, tx: &mut Tx| {
+            on_popover_hover_change(s, inside, tx);
         })
         .escape_band(EscapeBand::POPOVER)
-        .on_escape(|s: &mut State, _tx: &mut Tx| {
+        .on_escape(|s: &mut State, tx: &mut Tx| {
             close_popover(s);
+            tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
         })
         .focus_return(anchor_key.clone());
 
@@ -121,8 +121,9 @@ pub fn rail_popover_portal(s: &State, cx: &mut Cx<State>) -> El {
         .hover_passes_below()
         .press_focuses_below()
         .wheel_dismiss_below(true)
-        .on_background_press(|s: &mut State, _tx: &mut Tx| {
+        .on_background_press(|s: &mut State, tx: &mut Tx| {
             close_popover(s);
+            tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
         })
         .anchored_backdrop(anchor_key)
         .a11y_hidden();
@@ -173,6 +174,7 @@ fn pop_header(
             .help_side(Side::Top)
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 close_popover(s);
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
                 s.pickers.reset_draft(proj.clone());
                 if proj.is_none() {
                     s.pickers.project_override = Some(None);
@@ -243,7 +245,7 @@ fn build_section_popover(
     kind: &RailPopoverKind,
     scroll_max_h: f32,
 ) -> (String, El) {
-    let (sections, _active_set, _elsewhere) = collect_rail_sections(s);
+    let (sections, _elsewhere) = collect_rail_sections(s);
     let section: Option<&RailSectionData> = sections.iter().find(|sec| &sec.kind == kind);
     let default_label = match kind {
         RailPopoverKind::Active => "Active".to_owned(),
@@ -293,6 +295,7 @@ fn build_section_popover(
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     let target = workspace_target(s);
                     close_popover(s);
+                    tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
                     match target {
                         Some(id) => navigate(s, Route::Session(id), tx),
                         None => navigate(s, Route::NewChat, tx),
@@ -346,8 +349,9 @@ fn build_section_popover(
                     .cursor(Cursor::Pointer)
                     .help("Project options")
                     .help_side(Side::Top)
-                    .on_press(move |s: &mut State, _tx: &mut Tx| {
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
                         pin_open_popover(s);
+                        tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
                         s.sidebar.list.project_menu_target = Some(ProjectMenuTarget {
                             name: proj_name.clone(),
                             anchor_key: menu_anchor.clone(),
@@ -361,7 +365,6 @@ fn build_section_popover(
 
     let header = pop_header(t, header_icon, &label, total, extra, add, menu);
 
-    let subtrees_map = session_tree::subtrees(&s.sidebar.store.sessions);
     let here_root = active_root_session_id(s);
     let now = current_now_ms(s);
     let prefix = section_prefix(kind);
@@ -393,12 +396,11 @@ fn build_section_popover(
             if let Some(sess) = s
                 .sidebar
                 .store
-                .sessions
-                .iter()
-                .find(|r| r.id == item.session_id)
+                .index
+                .get(&item.session_id, &s.sidebar.store.sessions)
             {
                 let is_active = here_root.as_deref() == Some(sess.id.as_str());
-                let running_subs = running_subagents_for(s, &sess.id, &subtrees_map);
+                let running_subs = running_subagents_for(s, &sess.id);
                 list = list.child(pop_chat(
                     s,
                     t,
@@ -430,6 +432,7 @@ fn build_section_popover(
         };
         body = body.child(show_all_button(t, total, move |s: &mut State, tx: &mut Tx| {
             close_popover(s);
+            tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
             crate::sidebar::session_list::reveal_section(s, &reveal_key, tx);
         }));
     }
@@ -440,11 +443,11 @@ fn build_section_popover(
 /// Choose the chat to open from the Active header's `"Open space"` button (`workspaceTarget` in `Rail.tsx`).
 fn workspace_target(s: &State) -> Option<String> {
     if let Route::Session(id) = &s.route
-        && s.sidebar.store.sessions.iter().any(|sess| sess.id == *id)
+        && s.sidebar.store.index.get(id, &s.sidebar.store.sessions).is_some()
     {
         return Some(id.clone());
     }
-    let mut roots: Vec<&SessionSummary> = s
+    let newest = s
         .sidebar
         .store
         .sessions
@@ -452,13 +455,13 @@ fn workspace_target(s: &State) -> Option<String> {
         .filter(|sess| {
             !sess.archived
                 && sess.desk.is_none()
-                && session_tree::is_root_chat(sess, &s.sidebar.store.sessions)
+                && s.sidebar.store.index.is_root_chat(&sess.id)
         })
-        .collect();
-    roots.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    roots.first().map(|sess| {
-        session_tree::open_target(&sess.id, &s.sidebar.store.sessions).to_owned()
-    })
+        .fold(None::<&SessionSummary>, |best, sess| match best {
+            Some(cur) if cur.updated_at >= sess.updated_at => Some(cur),
+            _ => Some(sess),
+        });
+    newest.map(|sess| s.sidebar.store.index.open_target(&sess.id).to_owned())
 }
 
 // ---------------------------------------------------------------------------
@@ -567,12 +570,14 @@ fn pop_chat(
         .press_fill(t.accent.alpha(0.85))
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State, tx: &mut Tx| {
-            let target = session_tree::open_target(&nav_id, &s.sidebar.store.sessions).to_owned();
+            let target = s.sidebar.store.index.open_target(&nav_id).to_owned();
             close_popover(s);
+            tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
             navigate(s, Route::Session(target), tx);
         })
-        .on_secondary_press(move |s: &mut State, p: PointerPress, _tx: &mut Tx| {
+        .on_secondary_press(move |s: &mut State, p: PointerPress, tx: &mut Tx| {
             pin_open_popover(s);
+            tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
             session_menu::open_session_menu(
                 s,
                 SessionMenuTarget {
@@ -679,8 +684,9 @@ fn pop_chat(
             .cursor(Cursor::Pointer)
             .help(sub_label)
             .help_side(Side::Top)
-            .on_press(move |s: &mut State, _tx: &mut Tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 pin_open_popover(s);
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
                 if !s.sidebar.rail.expanded_subagents.remove(&toggle_id) {
                     s.sidebar.rail.expanded_subagents.insert(toggle_id.clone());
                 }
@@ -717,8 +723,9 @@ fn pop_chat(
         .cursor(Cursor::Pointer)
         .help("Chat options")
         .help_side(Side::Top)
-        .on_press(move |s: &mut State, _tx: &mut Tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             pin_open_popover(s);
+            tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
             session_menu::open_session_menu(
                 s,
                 SessionMenuTarget {
@@ -752,9 +759,8 @@ fn pop_chat(
         let sub_sess = s
             .sidebar
             .store
-            .sessions
-            .iter()
-            .find(|r| r.id == sub.id)
+            .index
+            .get(&sub.id, &s.sidebar.store.sessions)
             .unwrap_or(sess);
         group = group.child(pop_subagent(s, t, prefix, &sess.id, sub, sub_sess));
     }
@@ -800,8 +806,9 @@ fn pop_subagent(
         .press_fill(t.accent.alpha(0.85))
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State, tx: &mut Tx| {
-            let target = session_tree::open_target(&nav_id, &s.sidebar.store.sessions).to_owned();
+            let target = s.sidebar.store.index.open_target(&nav_id).to_owned();
             close_popover(s);
+            tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
             navigate(s, Route::Session(target), tx);
         })
         .child(dot)
@@ -842,11 +849,6 @@ fn machine_chip(t: &Tok, name: &str) -> El {
 
 /// Active root sessions running outside the active Space lens (`runningOutsideLens` in `SessionList.tsx`).
 pub(crate) fn running_elsewhere_sessions(s: &State) -> Vec<&SessionSummary> {
-    let active_set = session_tree::active_roots(
-        &s.sidebar.store.sessions,
-        &s.sidebar.store.activities,
-        &s.sidebar.store.pending,
-    );
     let active_lens = workspaces::active_lens(s);
 
     let mut items: Vec<&SessionSummary> =
@@ -855,19 +857,14 @@ pub(crate) fn running_elsewhere_sessions(s: &State) -> Vec<&SessionSummary> {
         } else {
             s.sidebar
                 .store
-                .sessions
+                .active_roots
                 .iter()
+                .filter_map(|id| s.sidebar.store.index.get(id, &s.sidebar.store.sessions))
                 .filter(|sess| {
                     !sess.archived
                         && sess.desk.is_none()
-                        && session_tree::is_root_chat(sess, &s.sidebar.store.sessions)
+                        && s.sidebar.store.index.is_root_chat(&sess.id)
                         && !in_lens(&active_lens, sess.project.as_deref())
-                        && (active_set.contains(&sess.id)
-                            || session_tree::is_session_running(
-                                sess,
-                                &s.sidebar.store.activities,
-                                &s.sidebar.store.pending,
-                            ))
                 })
                 .collect()
         };
@@ -977,8 +974,14 @@ fn build_running_elsewhere_popover(s: &State, t: &Tok, scroll_max_h: f32) -> (St
     if items.len() > POPOVER_CAP || items.is_empty() {
         body = body.child(show_all_button(t, count, |s: &mut State, tx: &mut Tx| {
             close_popover(s);
+            tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
             workspaces::switch_space(s, MAIN_ID, tx);
             crate::sidebar::set_open(s, true);
+            if !rune::is_headless()
+                && (s.sidebar.shell.target_width() - s.sidebar.shell.display_width).abs() >= 0.5
+            {
+                tx.wake_after_key(crate::bg::wake_keys::SIDEBAR_WIDTH, Duration::from_millis(16));
+            }
         }));
     }
 
@@ -1012,8 +1015,9 @@ pub(crate) fn open_session_across_lenses(
         };
         workspaces::switch_space(s, &target_space, tx);
     }
-    let target = session_tree::open_target(&sess_id, &s.sidebar.store.sessions).to_owned();
+    let target = s.sidebar.store.index.open_target(&sess_id).to_owned();
     close_popover(s);
+    tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
     navigate(s, Route::Session(target), tx);
 }
 
@@ -1030,15 +1034,18 @@ struct DeskStreamRow {
 }
 
 fn collect_desk_streams(s: &State, desk_id: &str) -> Vec<DeskStreamRow> {
-    let subtrees_map = session_tree::subtrees(&s.sidebar.store.sessions);
     let mut seen = BTreeSet::new();
     let mut rows = Vec::new();
 
     // 1. Streams / child sessions from `s.sidebar.store.sessions`.
-    let sub_ids: BTreeSet<&str> = subtrees_map
-        .get(desk_id)
-        .map(|v| v.iter().map(String::as_str).collect())
-        .unwrap_or_default();
+    let sub_ids: BTreeSet<&str> = s
+        .sidebar
+        .store
+        .index
+        .subtree(desk_id)
+        .iter()
+        .map(String::as_str)
+        .collect();
 
     for sess in &s.sidebar.store.sessions {
         if sess.id == desk_id {
@@ -1277,9 +1284,9 @@ fn build_desk_popover(
                 .press_fill(t.accent.alpha(0.85))
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    let target =
-                        session_tree::open_target(&nav_id, &s.sidebar.store.sessions).to_owned();
+                    let target = s.sidebar.store.index.open_target(&nav_id).to_owned();
                     close_popover(s);
+                    tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
                     navigate(s, Route::Session(target), tx);
                 })
                 .child(dot);
@@ -1354,6 +1361,7 @@ fn build_desk_popover(
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State, tx: &mut Tx| {
             close_popover(s);
+            tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
             desks::open_desk(s, open_name.clone(), tx);
         })
         .child(icons::arrow_right(14.0, t.fg_secondary))
@@ -1382,9 +1390,18 @@ fn build_desk_popover(
         body = body.child(show_all_button(
             t,
             total_streams,
-            |s: &mut State, _tx: &mut Tx| {
+            |s: &mut State, tx: &mut Tx| {
                 close_popover(s);
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
                 crate::sidebar::set_open(s, true);
+                if !rune::is_headless()
+                    && (s.sidebar.shell.target_width() - s.sidebar.shell.display_width).abs() >= 0.5
+                {
+                    tx.wake_after_key(
+                        crate::bg::wake_keys::SIDEBAR_WIDTH,
+                        Duration::from_millis(16),
+                    );
+                }
             },
         ));
     }

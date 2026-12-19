@@ -356,7 +356,7 @@ fn build_stage(
             let rev = s.ui.highlighted_index(&tf_drag_key);
             s.ui.set_highlighted_index(&tf_drag_key, rev.wrapping_add(1));
         })
-        .on_wheel(move |s: &mut State, ev: WheelEvent, _tx: &mut Tx| {
+        .on_wheel(move |s: &mut State, ev: WheelEvent, tx: &mut Tx| {
             if ev.mods.ctrl || ev.mods.cmd {
                 let factor = (-ev.dy.clamp(-36.0, 36.0) / 140.0).exp();
                 update_transform(&tf_wheel_key, |st| st.zoom_by(factor));
@@ -364,6 +364,7 @@ fn build_stage(
                 s.ui.set_highlighted_index(&tf_wheel_key, rev.wrapping_add(1));
                 return true;
             }
+            tx.live_only();
             false
         })
         .on_double_press(move |s: &mut State, _tx: &mut Tx| {
@@ -544,8 +545,28 @@ fn build_toolbar(
                 "Export as PNG…",
                 DropdownMenuItemProps::default().icon(icons::image_down(13.0, t.fg_secondary)),
                 move |_s, tx| {
-                    if let Some(png) = rasterize_svg_to_png(&svg_for_png, 2048) {
-                        save_bytes_dialog(tx, &format!("{stem_png}.png"), "PNG Image", "png", png);
+                    let svg_bg = svg_for_png.clone();
+                    let stem_bg = stem_png.clone();
+                    if !rune::is_headless() && crate::bg::handle().is_some() {
+                        crate::bg::spawn_then(
+                            "theuth-diagram-png",
+                            move || rasterize_svg_to_png(&svg_bg, 2048),
+                            move |_s, png, tx2| {
+                                if let Some(png) = png {
+                                    save_bytes_dialog(
+                                        tx2,
+                                        &format!("{stem_bg}.png"),
+                                        "PNG Image",
+                                        "png",
+                                        png,
+                                    );
+                                }
+                                tx2.live_only();
+                            },
+                        );
+                        tx.live_only();
+                    } else if let Some(png) = rasterize_svg_to_png(&svg_bg, 2048) {
+                        save_bytes_dialog(tx, &format!("{stem_bg}.png"), "PNG Image", "png", png);
                     }
                 },
             )),
@@ -683,6 +704,54 @@ pub fn on_event(s: &mut State, ev: &Event, _tx: &mut Tx) {
             ));
 
             let dark = matches!(req.appearance, types::ArtifactAppearance::Dark);
+            if matches!(req.lang, types::FenceLang::Mermaid)
+                && !rune::is_headless()
+                && crate::bg::handle().is_some()
+            {
+                let src = req.source.clone();
+                let target_px = (req.width.max(320) * req.scale.clamp(1, 3)).min(2400);
+                crate::bg::spawn_then(
+                    "theuth-fence-snapshot",
+                    move || {
+                        let palette = if dark {
+                            crate::theme::dark()
+                        } else {
+                            crate::theme::light()
+                        };
+                        let kit = theme_kit::kit_for(palette, dark);
+                        let md_style = rune_kit::MarkdownStyle::from_kit(&kit);
+                        match rune_kit::mermaid::try_svg_bare(&src, &md_style) {
+                            Ok(svg) => match rasterize_svg_to_png_dims(&svg, target_px) {
+                                Some((w, h, png_bytes)) => types::FenceSnapshotAnswer::Done {
+                                    client: types::Client::Desktop,
+                                    width: w,
+                                    height: h,
+                                    png: b64_encode(&png_bytes),
+                                    svg: Some(svg),
+                                },
+                                None => types::FenceSnapshotAnswer::Failed {
+                                    client: types::Client::Desktop,
+                                    reason: "SVG rasterization failed".into(),
+                                },
+                            },
+                            Err(err) => types::FenceSnapshotAnswer::Failed {
+                                client: types::Client::Desktop,
+                                reason: format!("Mermaid render error: {err}"),
+                            },
+                        }
+                    },
+                    move |st, answer, tx2| {
+                        st.rpc
+                            .fire::<methods::AnswerFenceSnapshot>((id.clone(), answer, session));
+                        if let Ok(mut set) = active_snapshots().lock() {
+                            set.remove(&id);
+                        }
+                        tx2.live_only();
+                    },
+                );
+                return;
+            }
+
             let answer = match req.lang {
                 types::FenceLang::Mermaid => {
                     let palette = if dark {
@@ -871,10 +940,11 @@ pub fn save_bytes_dialog(
     if !ext.is_empty() {
         opts.filters = vec![(filter_label.to_owned(), vec![ext.to_owned()])];
     }
-    tx.save_file::<State>(opts, move |_s, res, _tx| {
+    tx.save_file::<State>(opts, move |_s, res, tx| {
         if let Ok(Some(path)) = res {
-            let _ = std::fs::write(path, &bytes);
+            crate::bg::write_file(path, bytes);
         }
+        tx.live_only();
     });
 }
 

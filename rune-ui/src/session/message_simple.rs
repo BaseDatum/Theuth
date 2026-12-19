@@ -163,20 +163,39 @@ fn view_compacted(
     if open
         && let Some(md) = summary.filter(|m| !m.trim().is_empty())
     {
-        let rendered = Markdown::new(md)
-            .key(format!(
-                "session/{}/compacted-md/{}",
-                ctx.session_id, entry.id
-            ))
-            .selectable(true)
-            .scroll_wide(true)
-            .wrap_anywhere(true)
-            .on_link_tx::<State>(|st, href, tx| {
-                citations::open_theuth_href(st, href, tx);
-            })
-            .build(&kit(cx));
+        let search_query = s
+            .session
+            .slices
+            .get(ctx.session_id)
+            .filter(|sl| sl.search_open && !sl.search_query.trim().is_empty())
+            .map(|sl| sl.search_query.as_str());
+        let memo_id = format!(
+            "session/{}/{}/compacted-md-wrap/{}",
+            ctx.session_id, ctx.pane_leaf, entry.id
+        );
+        let version = (
+            ctx.session_id,
+            entry.id.as_str(),
+            md.len(),
+            citations::key_hash(md),
+            search_query,
+            cx.system_dark(),
+        );
+        let summary_box = rune::memo(memo_id, version, || {
+            let rendered = Markdown::new(md)
+                .key(format!(
+                    "session/{}/compacted-md/{}",
+                    ctx.session_id, entry.id
+                ))
+                .selectable(true)
+                .scroll_wide(true)
+                .wrap_anywhere(true)
+                .on_link_key("theuth-href")
+                .on_link_tx::<State>(|st, href, tx| {
+                    citations::open_theuth_href(st, href, tx);
+                })
+                .build(&kit(cx));
 
-        root = root.child(
             col()
                 .w_full()
                 .min_w(0.0)
@@ -184,8 +203,10 @@ fn view_compacted(
                 .radius(radius::MD)
                 .fill(t.bg_layer_1)
                 .border(1.0, t.border_subtle)
-                .child(rendered),
-        );
+                .child(rendered)
+        });
+
+        root = root.child(summary_box);
     }
 
     root
@@ -612,19 +633,41 @@ fn view_advisory(
         .child(header);
 
     if open {
-        let md = Markdown::new(body)
-            .key(format!(
-                "session/{}/advisory-md/{}",
-                ctx.session_id, entry.id
-            ))
-            .selectable(true)
-            .scroll_wide(true)
-            .wrap_anywhere(true)
-            .on_link_tx::<State>(|st, href, tx| {
-                citations::open_theuth_href(st, href, tx);
-            })
-            .build(&kit(cx));
-        card = card.child(md);
+        let search_query = s
+            .session
+            .slices
+            .get(ctx.session_id)
+            .filter(|sl| sl.search_open && !sl.search_query.trim().is_empty())
+            .map(|sl| sl.search_query.as_str());
+        let memo_id = format!(
+            "session/{}/{}/advisory-md-wrap/{}",
+            ctx.session_id, ctx.pane_leaf, entry.id
+        );
+        let version = (
+            ctx.session_id,
+            entry.id.as_str(),
+            body.len(),
+            citations::key_hash(body),
+            search_query,
+            cx.system_dark(),
+        );
+        let md_wrap = rune::memo(memo_id, version, || {
+            let md = Markdown::new(body)
+                .key(format!(
+                    "session/{}/advisory-md/{}",
+                    ctx.session_id, entry.id
+                ))
+                .selectable(true)
+                .scroll_wide(true)
+                .wrap_anywhere(true)
+                .on_link_key("theuth-href")
+                .on_link_tx::<State>(|st, href, tx| {
+                    citations::open_theuth_href(st, href, tx);
+                })
+                .build(&kit(cx));
+            el().w_full().min_w(0.0).child(md)
+        });
+        card = card.child(md_wrap);
     }
 
     card

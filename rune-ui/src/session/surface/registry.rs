@@ -19,12 +19,21 @@ use crate::icons;
 use crate::session::model3d_card;
 use crate::session::surface::catalog;
 use crate::session::surface::diagrams;
-use crate::session::surface::parse::{MAX_DEPTH, excerpt_lines};
+use crate::session::surface::parse::{MAX_DEPTH, excerpt_lines, json_value_hash};
 use crate::session::surface::{SurfaceElement, SurfaceSpec};
 use crate::theme::{Tok, font, tok};
 use crate::theme_kit::kit;
 use crate::wire::methods::{DeckInteract, DeckRuntimeControl};
 use crate::wire::types::RuntimeControlOp;
+
+thread_local! {
+    static BUILTIN_HIGHLIGHTER: Highlighter = Highlighter::builtin();
+}
+
+/// Borrow the per-thread cached [`Highlighter::builtin()`] without reconstructing it per frame.
+pub(crate) fn with_builtin_highlighter<R>(f: impl FnOnce(&Highlighter) -> R) -> R {
+    BUILTIN_HIGHLIGHTER.with(f)
+}
 
 /// Optional ambient deck context wired into `ActionButton`, `StreamControls`, and `ResultBanner`
 /// (ports `deck-context.ts`).
@@ -1968,7 +1977,7 @@ fn highlight_code_el(cx: &Cx<State>, code: &str, language: Option<&str>) -> El {
     let t = tok(cx);
     let k = kit(cx);
     let theme = SyntaxTheme::from_kit(&k);
-    let hl = Highlighter::builtin().highlight(language, code);
+    let hl = with_builtin_highlighter(|h| h.highlight(language, code));
     let spans = theme.spans(&hl, 0);
     if spans.is_empty() {
         text(code)
@@ -1982,404 +1991,421 @@ fn highlight_code_el(cx: &Cx<State>, code: &str, language: Option<&str>) -> El {
 }
 
 fn render_code(s: &State, cx: &mut Cx<State>, props: &Value, key: &str) -> El {
-    let t = tok(cx);
-    let code = prop_str(props, "text")
-        .or_else(|| prop_str(props, "code"))
-        .unwrap_or("");
-    let language = prop_str(props, "lang")
-        .or_else(|| prop_str(props, "language"))
-        .filter(|v| !v.is_empty());
-    let title = prop_str(props, "title").filter(|v| !v.is_empty());
-    let caption = prop_str(props, "caption").filter(|v| !v.is_empty());
-
+    let dark = cx.system_dark();
     let copy_key = format!("{key}/copied");
     let copied = s.ui.is_open(&copy_key);
-    let copy_text = code.to_owned();
-    let copy_state_key = copy_key.clone();
+    let props_hash = json_value_hash(props);
 
-    let copy_btn = row()
-        .key(format!("{key}/copy-btn"))
-        .items_center()
-        .gap(4.0)
-        .px(7.0)
-        .py(3.0)
-        .radius(5.0)
-        .cursor(Cursor::Pointer)
-        .hover_fill(t.bg_layer_2)
-        .press_on_return()
-        .label("Copy code")
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            tx.copy(copy_text.clone());
-            s.ui.open(copy_state_key.clone());
-        })
-        .child(if copied {
-            icons::check(12.0, t.status_success_fg)
-        } else {
-            icons::copy(12.0, t.fg_secondary)
-        })
-        .child(
-            text(if copied { "Copied" } else { "Copy" })
-                .font(sans(11.0, 14.0, 500.0))
-                .color(if copied { t.status_success_fg } else { t.fg_secondary }),
-        );
+    rune::memo(key, (props_hash, dark, copied), || {
+        let t = tok(cx);
+        let code = prop_str(props, "text")
+            .or_else(|| prop_str(props, "code"))
+            .unwrap_or("");
+        let language = prop_str(props, "lang")
+            .or_else(|| prop_str(props, "language"))
+            .filter(|v| !v.is_empty());
+        let title = prop_str(props, "title").filter(|v| !v.is_empty());
+        let caption = prop_str(props, "caption").filter(|v| !v.is_empty());
 
-    let header_label = title.or(language).unwrap_or("code");
-    let header = row()
-        .w_full()
-        .min_w(0.0)
-        .items_center()
-        .justify_between()
-        .gap(8.0)
-        .px(10.0)
-        .py(6.0)
-        .fill(t.bg_layer_2.alpha(0.45))
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
-        .child(
-            row()
-                .items_center()
-                .gap(6.0)
-                .min_w(0.0)
-                .child(icons::code_2(13.0, t.fg_tertiary))
-                .child(
-                    text(header_label)
-                        .font(mono(11.0, 15.0, 500.0))
-                        .color(t.fg_secondary),
-                ),
-        )
-        .child(copy_btn);
+        let copy_text = code.to_owned();
+        let copy_state_key = copy_key.clone();
 
-    let body = row()
-        .w_full()
-        .min_w(0.0)
-        .padding(10.0)
-        .scroll_x()
-        .child(highlight_code_el(cx, code, language));
+        let copy_btn = row()
+            .key(format!("{key}/copy-btn"))
+            .items_center()
+            .gap(4.0)
+            .px(7.0)
+            .py(3.0)
+            .radius(5.0)
+            .cursor(Cursor::Pointer)
+            .hover_fill(t.bg_layer_2)
+            .press_on_return()
+            .label("Copy code")
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                tx.copy(copy_text.clone());
+                s.ui.open(copy_state_key.clone());
+            })
+            .child(if copied {
+                icons::check(12.0, t.status_success_fg)
+            } else {
+                icons::copy(12.0, t.fg_secondary)
+            })
+            .child(
+                text(if copied { "Copied" } else { "Copy" })
+                    .font(sans(11.0, 14.0, 500.0))
+                    .color(if copied { t.status_success_fg } else { t.fg_secondary }),
+            );
 
-    let frame = col()
-        .w_full()
-        .min_w(0.0)
-        .radius(8.0)
-        .clip_rounded(8.0)
-        .fill(t.bg_layer_1)
-        .border(1.0, t.border_subtle)
-        .child(header)
-        .child(body);
+        let header_label = title.or(language).unwrap_or("code");
+        let header = row()
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .justify_between()
+            .gap(8.0)
+            .px(10.0)
+            .py(6.0)
+            .fill(t.bg_layer_2.alpha(0.45))
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
+            .child(
+                row()
+                    .items_center()
+                    .gap(6.0)
+                    .min_w(0.0)
+                    .child(icons::code_2(13.0, t.fg_tertiary))
+                    .child(
+                        text(header_label)
+                            .font(mono(11.0, 15.0, 500.0))
+                            .color(t.fg_secondary),
+                    ),
+            )
+            .child(copy_btn);
 
-    let mut outer = col().key(key).w_full().min_w(0.0).gap(5.0).child(frame);
-    if let Some(cap) = caption {
-        outer = outer.child(
-            text(cap)
-                .font(sans(11.0, 15.0, 400.0))
-                .color(t.fg_tertiary)
-                .wrap(),
-        );
-    }
-    outer
-}
+        let body = row()
+            .w_full()
+            .min_w(0.0)
+            .padding(10.0)
+            .scroll_x()
+            .child(highlight_code_el(cx, code, language));
 
-fn render_diff(cx: &Cx<State>, props: &Value, key: &str) -> El {
-    let t = tok(cx);
-    let before = prop_str(props, "before").unwrap_or("");
-    let after = prop_str(props, "after").unwrap_or("");
-    let before_label = prop_str(props, "beforeLabel").unwrap_or("Before");
-    let after_label = prop_str(props, "afterLabel").unwrap_or("After");
-    let title = prop_str(props, "title").filter(|s| !s.is_empty());
-
-    let before_lines: Vec<&str> = before.lines().collect();
-    let after_lines: Vec<&str> = after.lines().collect();
-    let after_set: BTreeSet<&str> = after_lines.iter().copied().collect();
-    let before_set: BTreeSet<&str> = before_lines.iter().copied().collect();
-
-    let render_side = |side_key: &str, heading: &str, lines: &[&str], other: &BTreeSet<&str>, removed: bool| -> El {
-        let mut pane = col()
-            .key(side_key)
-            .grow(1.0)
+        let frame = col()
+            .w_full()
             .min_w(0.0)
             .radius(8.0)
             .clip_rounded(8.0)
             .fill(t.bg_layer_1)
             .border(1.0, t.border_subtle)
-            .child(
-                row()
-                    .w_full()
-                    .px(10.0)
-                    .py(6.0)
-                    .fill(t.bg_layer_2.alpha(0.45))
-                    .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
-                    .child(
-                        text(heading)
-                            .font(sans(11.0, 15.0, 600.0))
-                            .color(if removed { t.status_danger_fg } else { t.status_success_fg }),
-                    ),
+            .child(header)
+            .child(body);
+
+        let mut outer = col().w_full().min_w(0.0).gap(5.0).child(frame);
+        if let Some(cap) = caption {
+            outer = outer.child(
+                text(cap)
+                    .font(sans(11.0, 15.0, 400.0))
+                    .color(t.fg_tertiary)
+                    .wrap(),
             );
-
-        let mut code_col = col().w_full().py(6.0).scroll_x();
-        for (i, line) in lines.iter().enumerate() {
-            let changed = !other.contains(line);
-            let mut lrow = row()
-                .key(format!("{side_key}/l{i}"))
-                .w_full()
-                .px(8.0)
-                .py(1.0)
-                .gap(8.0);
-            if changed {
-                lrow = lrow.fill(if removed {
-                    t.status_danger_bg
-                } else {
-                    t.status_success_bg
-                });
-            }
-            let marker = if !changed {
-                " "
-            } else if removed {
-                "-"
-            } else {
-                "+"
-            };
-            let marker_fg = if !changed {
-                t.fg_tertiary
-            } else if removed {
-                t.status_danger_fg
-            } else {
-                t.status_success_fg
-            };
-            lrow = lrow
-                .child(text(marker).font(mono(11.5, 17.0, 600.0)).color(marker_fg))
-                .child(text(*line).font(mono(11.5, 17.0, 400.0)).color(t.fg_primary));
-            code_col = code_col.child(lrow);
         }
-        pane = pane.child(code_col);
-        pane
-    };
+        outer
+    })
+}
 
-    let mut outer = col().key(key).w_full().min_w(0.0).gap(6.0);
-    if let Some(title) = title {
-        outer = outer.child(
-            text(title)
-                .font(sans(12.0, 16.0, 600.0))
-                .color(t.fg_primary),
-        );
-    }
+fn render_diff(cx: &Cx<State>, props: &Value, key: &str) -> El {
+    let dark = cx.system_dark();
+    let props_hash = json_value_hash(props);
 
-    outer.child(
-        row()
-            .w_full()
-            .min_w(0.0)
-            .gap(8.0)
-            .items_stretch()
-            .child(render_side(
-                &format!("{key}/before"),
-                before_label,
-                &before_lines,
-                &after_set,
-                true,
-            ))
-            .child(render_side(
-                &format!("{key}/after"),
-                after_label,
-                &after_lines,
-                &before_set,
-                false,
-            )),
-    )
+    rune::memo(key, (props_hash, dark), || {
+        let t = tok(cx);
+        let before = prop_str(props, "before").unwrap_or("");
+        let after = prop_str(props, "after").unwrap_or("");
+        let before_label = prop_str(props, "beforeLabel").unwrap_or("Before");
+        let after_label = prop_str(props, "afterLabel").unwrap_or("After");
+        let title = prop_str(props, "title").filter(|s| !s.is_empty());
+
+        let before_lines: Vec<&str> = before.lines().collect();
+        let after_lines: Vec<&str> = after.lines().collect();
+        let after_set: BTreeSet<&str> = after_lines.iter().copied().collect();
+        let before_set: BTreeSet<&str> = before_lines.iter().copied().collect();
+
+        let render_side = |side_key: &str, heading: &str, lines: &[&str], other: &BTreeSet<&str>, removed: bool| -> El {
+            let mut pane = col()
+                .key(side_key)
+                .grow(1.0)
+                .min_w(0.0)
+                .radius(8.0)
+                .clip_rounded(8.0)
+                .fill(t.bg_layer_1)
+                .border(1.0, t.border_subtle)
+                .child(
+                    row()
+                        .w_full()
+                        .px(10.0)
+                        .py(6.0)
+                        .fill(t.bg_layer_2.alpha(0.45))
+                        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
+                        .child(
+                            text(heading)
+                                .font(sans(11.0, 15.0, 600.0))
+                                .color(if removed { t.status_danger_fg } else { t.status_success_fg }),
+                        ),
+                );
+
+            let mut code_col = col().w_full().py(6.0).scroll_x();
+            for (i, line) in lines.iter().enumerate() {
+                let changed = !other.contains(line);
+                let mut lrow = row()
+                    .key(format!("{side_key}/l{i}"))
+                    .w_full()
+                    .px(8.0)
+                    .py(1.0)
+                    .gap(8.0);
+                if changed {
+                    lrow = lrow.fill(if removed {
+                        t.status_danger_bg
+                    } else {
+                        t.status_success_bg
+                    });
+                }
+                let marker = if !changed {
+                    " "
+                } else if removed {
+                    "-"
+                } else {
+                    "+"
+                };
+                let marker_fg = if !changed {
+                    t.fg_tertiary
+                } else if removed {
+                    t.status_danger_fg
+                } else {
+                    t.status_success_fg
+                };
+                lrow = lrow
+                    .child(text(marker).font(mono(11.5, 17.0, 600.0)).color(marker_fg))
+                    .child(text(*line).font(mono(11.5, 17.0, 400.0)).color(t.fg_primary));
+                code_col = code_col.child(lrow);
+            }
+            pane = pane.child(code_col);
+            pane
+        };
+
+        let mut outer = col().w_full().min_w(0.0).gap(6.0);
+        if let Some(title) = title {
+            outer = outer.child(
+                text(title)
+                    .font(sans(12.0, 16.0, 600.0))
+                    .color(t.fg_primary),
+            );
+        }
+
+        outer.child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .items_stretch()
+                .child(render_side(
+                    &format!("{key}/before"),
+                    before_label,
+                    &before_lines,
+                    &after_set,
+                    true,
+                ))
+                .child(render_side(
+                    &format!("{key}/after"),
+                    after_label,
+                    &after_lines,
+                    &before_set,
+                    false,
+                )),
+        )
+    })
 }
 
 /// Numbered source excerpt with syntax highlighting, marked highlight rows, 18-line cap +
 /// expand toggle, and copy action (ports `Excerpt.tsx`).
 pub fn render_excerpt(s: &State, cx: &mut Cx<State>, props: &Value, key: &str) -> El {
-    let t = tok(cx);
-    let path = prop_str(props, "path").unwrap_or("file");
-    let code = prop_str(props, "text")
-        .or_else(|| prop_str(props, "code"))
-        .unwrap_or("");
-    let start_line = prop_i64(props, "start")
-        .or_else(|| prop_i64(props, "startLine"))
-        .unwrap_or(1)
-        .max(1) as usize;
-    let language = prop_str(props, "lang")
-        .or_else(|| prop_str(props, "language"))
-        .filter(|v| !v.is_empty())
-        .or_else(|| infer_lang_from_path(path));
-    let caption = prop_str(props, "caption").filter(|v| !v.is_empty());
-
-    let highlights: BTreeSet<usize> = props
-        .get("highlights")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_u64)
-                .map(|n| n as usize)
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let lines = excerpt_lines(code, start_line).unwrap_or_default();
-    let total_lines = lines.len();
-    let end_line = if total_lines == 0 {
-        start_line
-    } else {
-        start_line + total_lines - 1
-    };
-
-    const CAP: usize = 18;
+    let dark = cx.system_dark();
     let expand_key = format!("{key}/expand");
     let expanded = s.ui.is_open(&expand_key);
-    let visible_count = if expanded || total_lines <= CAP {
-        total_lines
-    } else {
-        CAP
-    };
-
     let copy_key = format!("{key}/copied");
     let copied = s.ui.is_open(&copy_key);
-    let copy_text = code.to_owned();
-    let copy_state_key = copy_key.clone();
+    let version = (json_value_hash(props), dark, expanded, copied);
 
-    let header = row()
-        .w_full()
-        .min_w(0.0)
-        .items_center()
-        .justify_between()
-        .gap(8.0)
-        .px(10.0)
-        .py(6.0)
-        .fill(t.bg_layer_2.alpha(0.45))
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
-        .child(
-            row()
-                .items_center()
-                .gap(6.0)
-                .min_w(0.0)
-                .child(icons::file(13.0, t.fg_tertiary))
-                .child(
-                    text(format!("{path}:{start_line}-{end_line}"))
-                        .font(tnum(mono(11.0, 15.0, 500.0)))
-                        .color(t.fg_secondary),
-                ),
-        )
-        .child(
-            row()
-                .key(format!("{key}/copy"))
-                .items_center()
-                .gap(4.0)
-                .px(7.0)
-                .py(3.0)
-                .radius(5.0)
-                .cursor(Cursor::Pointer)
-                .hover_fill(t.bg_layer_2)
-                .press_on_return()
-                .label("Copy excerpt")
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    tx.copy(copy_text.clone());
-                    s.ui.open(copy_state_key.clone());
-                })
-                .child(if copied {
-                    icons::check(12.0, t.status_success_fg)
-                } else {
-                    icons::copy(12.0, t.fg_secondary)
-                })
-                .child(
-                    text(if copied { "Copied" } else { "Copy" })
-                        .font(sans(11.0, 14.0, 500.0))
-                        .color(if copied { t.status_success_fg } else { t.fg_secondary }),
-                ),
-        );
+    rune::memo(key, version, || {
+        let t = tok(cx);
+        let path = prop_str(props, "path").unwrap_or("file");
+        let code = prop_str(props, "text")
+            .or_else(|| prop_str(props, "code"))
+            .unwrap_or("");
+        let start_line = prop_i64(props, "start")
+            .or_else(|| prop_i64(props, "startLine"))
+            .unwrap_or(1)
+            .max(1) as usize;
+        let language = prop_str(props, "lang")
+            .or_else(|| prop_str(props, "language"))
+            .filter(|v| !v.is_empty())
+            .or_else(|| infer_lang_from_path(path));
+        let caption = prop_str(props, "caption").filter(|v| !v.is_empty());
 
-    let k = kit(cx);
-    let syn_theme = SyntaxTheme::from_kit(&k);
-    let hl = Highlighter::builtin();
+        let highlights: BTreeSet<usize> = props
+            .get("highlights")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_u64)
+                    .map(|n| n as usize)
+                    .collect()
+            })
+            .unwrap_or_default();
 
-    let mut body = col().w_full().py(6.0).scroll_x();
-    for &(ln, line_text) in lines.iter().take(visible_count) {
-        let marked = highlights.contains(&ln);
-        let tokens = hl.highlight(language, line_text);
-        let spans = syn_theme.spans(&tokens, 0);
-        let line_el = if spans.is_empty() {
-            text(line_text)
-                .font(mono(12.0, 18.0, 400.0))
-                .color(t.fg_primary)
+        let lines = excerpt_lines(code, start_line).unwrap_or_default();
+        let total_lines = lines.len();
+        let end_line = if total_lines == 0 {
+            start_line
         } else {
-            rich(line_text, spans)
-                .font(mono(12.0, 18.0, 400.0))
-                .color(t.fg_primary)
+            start_line + total_lines - 1
         };
 
-        let mut row_el = row()
-            .key(format!("{key}/ln/{ln}"))
+        const CAP: usize = 18;
+        let visible_count = if expanded || total_lines <= CAP {
+            total_lines
+        } else {
+            CAP
+        };
+
+        let copy_text = code.to_owned();
+        let copy_state_key = copy_key.clone();
+
+        let header = row()
             .w_full()
-            .items_start()
-            .gap(10.0)
+            .min_w(0.0)
+            .items_center()
+            .justify_between()
+            .gap(8.0)
             .px(10.0)
-            .py(1.0);
-        if marked {
-            row_el = row_el
-                .fill(t.status_info_bg)
-                .border_sides([0.0, 0.0, 0.0, 2.0], t.fg_accent);
-        }
-        row_el = row_el
+            .py(6.0)
+            .fill(t.bg_layer_2.alpha(0.45))
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle)
             .child(
                 row()
-                    .w(34.0)
-                    .justify_end()
+                    .items_center()
+                    .gap(6.0)
+                    .min_w(0.0)
+                    .child(icons::file(13.0, t.fg_tertiary))
                     .child(
-                        text(ln.to_string())
-                            .font(tnum(mono(11.0, 18.0, 400.0)))
-                            .color(if marked { t.fg_accent } else { t.fg_tertiary }),
+                        text(format!("{path}:{start_line}-{end_line}"))
+                            .font(tnum(mono(11.0, 15.0, 500.0)))
+                            .color(t.fg_secondary),
                     ),
             )
-            .child(line_el);
-        body = body.child(row_el);
-    }
+            .child(
+                row()
+                    .key(format!("{key}/copy"))
+                    .items_center()
+                    .gap(4.0)
+                    .px(7.0)
+                    .py(3.0)
+                    .radius(5.0)
+                    .cursor(Cursor::Pointer)
+                    .hover_fill(t.bg_layer_2)
+                    .press_on_return()
+                    .label("Copy excerpt")
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        tx.copy(copy_text.clone());
+                        s.ui.open(copy_state_key.clone());
+                    })
+                    .child(if copied {
+                        icons::check(12.0, t.status_success_fg)
+                    } else {
+                        icons::copy(12.0, t.fg_secondary)
+                    })
+                    .child(
+                        text(if copied { "Copied" } else { "Copy" })
+                            .font(sans(11.0, 14.0, 500.0))
+                            .color(if copied { t.status_success_fg } else { t.fg_secondary }),
+                    ),
+            );
 
-    let mut frame = col()
-        .w_full()
-        .min_w(0.0)
-        .radius(8.0)
-        .clip_rounded(8.0)
-        .fill(t.bg_layer_1)
-        .border(1.0, t.border_subtle)
-        .child(header)
-        .child(body);
+        let k = kit(cx);
+        let syn_theme = SyntaxTheme::from_kit(&k);
 
-    if total_lines > CAP {
-        let toggle_key = expand_key.clone();
-        let btn_label = if expanded {
-            "Collapse excerpt".to_owned()
-        } else {
-            format!("Show all {total_lines} lines")
-        };
-        frame = frame.child(
-            row()
-                .key(format!("{key}/expand-btn"))
-                .w_full()
-                .justify_center()
-                .py(6.0)
-                .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
-                .cursor(Cursor::Pointer)
-                .hover_fill(t.bg_layer_2.alpha(0.5))
-                .press_on_return()
-                .label(btn_label.clone())
-                .on_press(move |s: &mut State| {
-                    s.ui.toggle(toggle_key.clone());
-                })
-                .child(
-                    text(btn_label)
-                        .font(sans(11.5, 16.0, 500.0))
-                        .color(t.fg_accent),
-                ),
-        );
-    }
+        let body = with_builtin_highlighter(|hl| {
+            let mut body = col().w_full().py(6.0).scroll_x();
+            for &(ln, line_text) in lines.iter().take(visible_count) {
+                let marked = highlights.contains(&ln);
+                let tokens = hl.highlight(language, line_text);
+                let spans = syn_theme.spans(&tokens, 0);
+                let line_el = if spans.is_empty() {
+                    text(line_text)
+                        .font(mono(12.0, 18.0, 400.0))
+                        .color(t.fg_primary)
+                } else {
+                    rich(line_text, spans)
+                        .font(mono(12.0, 18.0, 400.0))
+                        .color(t.fg_primary)
+                };
 
-    let mut outer = col().key(key).w_full().min_w(0.0).gap(5.0).child(frame);
-    if let Some(cap) = caption {
-        outer = outer.child(
-            text(cap)
-                .font(sans(11.0, 15.0, 400.0))
-                .color(t.fg_tertiary)
-                .wrap(),
-        );
-    }
-    outer
+                let mut row_el = row()
+                    .key(format!("{key}/ln/{ln}"))
+                    .w_full()
+                    .items_start()
+                    .gap(10.0)
+                    .px(10.0)
+                    .py(1.0);
+                if marked {
+                    row_el = row_el
+                        .fill(t.status_info_bg)
+                        .border_sides([0.0, 0.0, 0.0, 2.0], t.fg_accent);
+                }
+                row_el = row_el
+                    .child(
+                        row()
+                            .w(34.0)
+                            .justify_end()
+                            .child(
+                                text(ln.to_string())
+                                    .font(tnum(mono(11.0, 18.0, 400.0)))
+                                    .color(if marked { t.fg_accent } else { t.fg_tertiary }),
+                            ),
+                    )
+                    .child(line_el);
+                body = body.child(row_el);
+            }
+            body
+        });
+
+        let mut frame = col()
+            .w_full()
+            .min_w(0.0)
+            .radius(8.0)
+            .clip_rounded(8.0)
+            .fill(t.bg_layer_1)
+            .border(1.0, t.border_subtle)
+            .child(header)
+            .child(body);
+
+        if total_lines > CAP {
+            let toggle_key = expand_key.clone();
+            let btn_label = if expanded {
+                "Collapse excerpt".to_owned()
+            } else {
+                format!("Show all {total_lines} lines")
+            };
+            frame = frame.child(
+                row()
+                    .key(format!("{key}/expand-btn"))
+                    .w_full()
+                    .justify_center()
+                    .py(6.0)
+                    .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+                    .cursor(Cursor::Pointer)
+                    .hover_fill(t.bg_layer_2.alpha(0.5))
+                    .press_on_return()
+                    .label(btn_label.clone())
+                    .on_press(move |s: &mut State| {
+                        s.ui.toggle(toggle_key.clone());
+                    })
+                    .child(
+                        text(btn_label)
+                            .font(sans(11.5, 16.0, 500.0))
+                            .color(t.fg_accent),
+                    ),
+            );
+        }
+
+        let mut outer = col().w_full().min_w(0.0).gap(5.0).child(frame);
+        if let Some(cap) = caption {
+            outer = outer.child(
+                text(cap)
+                    .font(sans(11.0, 15.0, 400.0))
+                    .color(t.fg_tertiary)
+                    .wrap(),
+            );
+        }
+        outer
+    })
 }
 
 fn infer_lang_from_path(path: &str) -> Option<&'static str> {

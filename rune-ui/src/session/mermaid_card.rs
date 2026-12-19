@@ -9,7 +9,11 @@
 
 #![allow(dead_code)]
 
-use rune::{Align, Cx, El, ScrollSpec, Tx, col, el, row, spacer, text};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
+use rune::{Cx, El, ScrollSpec, Tx, col, el, row, spacer, text};
 use rune_kit::MarkdownStyle;
 
 use crate::app::State;
@@ -20,6 +24,47 @@ use crate::theme_kit;
 use crate::ui::{
     ButtonContent, ButtonProps, ButtonSize, ButtonVariant, button_with, tooltip,
 };
+
+thread_local! {
+    static MERMAID_META_CACHE: RefCell<HashMap<(u64, usize, bool), Result<Option<String>, String>>> =
+        RefCell::new(HashMap::new());
+}
+
+fn hash_str(s: &str) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+fn cached_mermaid_meta(
+    cx: &Cx<State>,
+    trimmed: &str,
+    src_hash: u64,
+    dark: bool,
+    max_width: f32,
+) -> Result<Option<String>, String> {
+    let cache_key = (src_hash, trimmed.len(), dark);
+    if let Some(hit) = MERMAID_META_CACHE.with(|c| c.borrow().get(&cache_key).cloned()) {
+        return hit;
+    }
+    let kit = theme_kit::kit(cx);
+    let md_style = MarkdownStyle::from_kit(&kit);
+    let entry = match rune_kit::mermaid::try_svg_bare(trimmed, &md_style) {
+        Ok(svg) => Ok(Some(svg)),
+        Err(_) => match rune_kit::mermaid::try_drawing(trimmed, &md_style, max_width) {
+            Ok(_) => Ok(None),
+            Err(err) => Err(err.to_string()),
+        },
+    };
+    MERMAID_META_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() > 64 {
+            map.clear();
+        }
+        map.insert(cache_key, entry.clone());
+    });
+    entry
+}
 
 /// Frozen seam (`CONTRACT.md`): inline Mermaid fence card in the chat transcript.
 pub fn view(
@@ -79,12 +124,6 @@ fn render_mermaid(
     let show_source = s.ui.is_open(&source_key);
     let copied_src = s.ui.is_open(&copied_src_key);
 
-    let kit = theme_kit::kit(cx);
-    let md_style = MarkdownStyle::from_kit(&kit);
-    let stem = name
-        .map(|n| n.trim_end_matches(".mmd").trim_end_matches(".mermaid").to_owned())
-        .unwrap_or_else(|| hash_stem("mermaid", trimmed));
-
     // Toggle segmented pill: Diagram | Source
     let mode_toggle = build_mode_toggle(cx, t, &source_key, show_source);
 
@@ -101,13 +140,44 @@ fn render_mermaid(
         );
     }
 
+    let dark = cx.system_dark();
+    let src_hash = hash_str(trimmed);
     let max_width = if fill { 1200.0 } else { 780.0 };
-    match rune_kit::mermaid::try_drawing(trimmed, &md_style, max_width) {
-        Ok(drawing) => {
-            let svg = rune_kit::mermaid::try_svg_bare(trimmed, &md_style).ok();
-            let fs_drawing = rune_kit::mermaid::try_drawing(trimmed, &md_style, 1400.0)
-                .ok()
-                .map(|d| d.el);
+    let stem = name
+        .map(|n| n.trim_end_matches(".mmd").trim_end_matches(".mermaid").to_owned())
+        .unwrap_or_else(|| hash_stem("mermaid", trimmed));
+
+    match cached_mermaid_meta(cx, trimmed, src_hash, dark, max_width) {
+        Ok(svg) => {
+            let body = rune::memo(
+                format!("mmd:draw:{key}"),
+                (src_hash, trimmed.len(), dark, fill),
+                || {
+                    let kit = theme_kit::kit(cx);
+                    let md_style = MarkdownStyle::from_kit(&kit);
+                    match rune_kit::mermaid::try_drawing(trimmed, &md_style, max_width) {
+                        Ok(d) => el().child(d.el),
+                        Err(_) => el(),
+                    }
+                },
+            );
+            let fs_open = s.ui.is_open(&format!("df:fs:{key}"));
+            let fs_drawing = if fs_open {
+                Some(rune::memo(
+                    format!("mmd:fsdraw:{key}"),
+                    (src_hash, trimmed.len(), dark),
+                    || {
+                        let kit = theme_kit::kit(cx);
+                        let md_style = MarkdownStyle::from_kit(&kit);
+                        match rune_kit::mermaid::try_drawing(trimmed, &md_style, 1400.0) {
+                            Ok(d) => el().child(d.el),
+                            Err(_) => el(),
+                        }
+                    },
+                ))
+            } else {
+                None
+            };
             let mut cfg = DiagramFrameConfig::new(key, "Mermaid", session_id);
             cfg.name = &stem;
             cfg.svg = svg.as_deref();
@@ -115,7 +185,7 @@ fn render_mermaid(
             cfg.min_height = 160.0;
             cfg.extra_actions = vec![mode_toggle];
             cfg.fullscreen_body = fs_drawing;
-            view_frame_ext(s, cx, cfg, drawing.el)
+            view_frame_ext(s, cx, cfg, body)
         }
         Err(err) => render_error_card(
             s,
@@ -123,7 +193,7 @@ fn render_mermaid(
             t,
             key,
             trimmed,
-            &err.to_string(),
+            &err,
             &copied_src_key,
             copied_src,
             fill,
@@ -383,7 +453,7 @@ fn render_error_card(
         .key(format!("mmd:errcard:{key}"))
         .w_full()
         .min_w(0.0)
-        .align(Align::Start)
+        .items_start()
         .radius(radius::MD)
         .clip_rounded(radius::MD)
         .border(1.0, t.status_danger_border)

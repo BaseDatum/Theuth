@@ -415,7 +415,6 @@ pub fn view_panel<S: 'static, R: ViewRenderer<S>>(
     tokens: &ThemeTokens,
 ) -> El {
     let ws = (access.get)(state);
-    let root_origin = tabs::workspace_root_origin(cx);
     let mode = tabs::bar_mode(ws, panel);
     let bar = match mode {
         BarMode::Normal => f64::from(tokens.tabbar_height),
@@ -506,9 +505,10 @@ pub fn view_panel<S: 'static, R: ViewRenderer<S>>(
             .justify_center()
             .cursor(Cursor::Grab)
             .unselectable()
-            .on_double_press(move |s: &mut S, _tx: &mut Tx| {
+            .on_double_press(move |s: &mut S, tx: &mut Tx| {
                 let ws = (access.get_mut)(s);
                 if ws.dragger.suppress_clicks(ws.last_tick_ms) {
+                    tx.live_only();
                     return;
                 }
                 ws.toggle_frame(&dbl_pid);
@@ -517,7 +517,7 @@ pub fn view_panel<S: 'static, R: ViewRenderer<S>>(
                 let ws = (access.get_mut)(s);
                 let now_ms = d.time * 1000.0;
                 ws.last_tick_ms = now_ms;
-                let local = to_local_point(d.window_point(), root_origin);
+                let local = to_local_point(d.window_point(), ws.root_origin);
                 match d.phase {
                     Phase::Down => {
                         dnd::begin_drag(ws, &drag_pid, None, local, None, now_ms);
@@ -563,8 +563,8 @@ pub fn view_panel<S: 'static, R: ViewRenderer<S>>(
     let overlay_end_inset = if mode == BarMode::Overlay {
         let acc_key = format!("trellis/panel/{}/accessories", panel.id);
         let btn_key = format!("trellis/panel/{}/menu-btn", panel.id);
-        let acc_w = cx.window_layout(&acc_key).map_or(0.0, |r| r[2]);
-        let btn_w = cx.window_layout(&btn_key).map_or(20.0, |r| r[2]);
+        let acc_w = cx.layout_size(&acc_key).map_or(0.0, |s| s[0]);
+        let btn_w = cx.layout_size(&btn_key).map_or(20.0, |s| s[0]);
         let scale_f32 = (placement.scale as f32).max(0.05);
         (acc_w + btn_w + 24.0) / scale_f32
     } else {
@@ -635,16 +635,22 @@ pub fn view_panel<S: 'static, R: ViewRenderer<S>>(
     // Clicking inside a docked panel updates workspace focus.
     let focus_pid = panel.id.clone();
     let focus_vid = selected_id.clone();
-    surface = surface.on_press(move |s: &mut S, _tx: &mut Tx| {
+    surface = surface.on_press(move |s: &mut S, tx: &mut Tx| {
         let ws = (access.get_mut)(s);
+        let mut changed = false;
         if floating {
             let raised = document::raise_float(&ws.doc, &focus_pid);
             if raised != ws.doc {
                 ws.doc = raised;
+                changed = true;
             }
         }
         if !focus_vid.is_empty() && ws.focused_view.as_deref() != Some(focus_vid.as_str()) {
             ws.focus(&focus_vid);
+            changed = true;
+        }
+        if !changed {
+            tx.live_only();
         }
     });
 
@@ -776,7 +782,6 @@ pub fn view_dividers<S: 'static>(
             ..hover_exit
         }
     };
-    let root_origin = tabs::workspace_root_origin(cx);
     let gap = f64::from(tokens.gap);
     let pad = gap * 0.5;
     let strip_size = (gap + 4.0).max(8.0);
@@ -946,7 +951,7 @@ pub fn view_dividers<S: 'static>(
                 })
                 .on_drag(move |s: &mut S, d: &mut Drag, _tx: &mut Tx| {
                     let ws = (access.get_mut)(s);
-                    let local = to_local_point(d.window_point(), root_origin);
+                    let local = to_local_point(d.window_point(), ws.root_origin);
                     match d.phase {
                         Phase::Down => {
                             let Some(root_clone) = ws.doc.root.clone() else {
@@ -1060,7 +1065,6 @@ pub fn view_float_handles<S: 'static>(
 ) -> El {
     let ws = (access.get)(state);
     let tabbar_h = f64::from(ws.resolved_tokens().tabbar_height);
-    let root_origin = tabs::workspace_root_origin(cx);
 
     let handles: Vec<El> = FloatResizeDir::ALL
         .iter()
@@ -1119,7 +1123,7 @@ pub fn view_float_handles<S: 'static>(
                 .cursor(cursor)
                 .on_drag(move |s: &mut S, d: &mut Drag, _tx: &mut Tx| {
                     let ws = (access.get_mut)(s);
-                    let local = to_local_point(d.window_point(), root_origin);
+                    let local = to_local_point(d.window_point(), ws.root_origin);
                     match d.phase {
                         Phase::Down => {
                             let raised = document::raise_float(&ws.doc, &pid);
@@ -1323,7 +1327,6 @@ pub fn view_hidden_dock<S: 'static>(
 
     let reduced = ws.reduced_motion || cx.system_reduced_motion() || rune::is_headless();
     let hover_anim = motion::to_rune_hover_anim(reduced);
-    let root_origin = tabs::workspace_root_origin(cx);
     let border_color = if tokens.forced_colors {
         tokens.text
     } else {
@@ -1337,12 +1340,7 @@ pub fn view_hidden_dock<S: 'static>(
         .map(|hidden| {
             let pid = hidden.panel.id.clone();
             let pill_key = format!("trellis/hidden-dock/pill/{pid}");
-            let pill_rect = cx.window_layout(&pill_key).map(|r| Rect {
-                x: f64::from(r[0]) - root_origin.0,
-                y: f64::from(r[1]) - root_origin.1,
-                w: f64::from(r[2]),
-                h: f64::from(r[3]),
-            });
+            let pill_key_press = pill_key.clone();
 
             let base_title = ws.title_of(&hidden.panel.selected);
             let label = if hidden.panel.views.len() > 1 {
@@ -1369,8 +1367,22 @@ pub fn view_hidden_dock<S: 'static>(
                 .press_on_return()
                 .focus_ring(tokens.focus_ring_width, 0.0, tokens.focus_ring_color)
                 .unselectable()
-                .on_press(move |s: &mut S, _tx: &mut Tx| {
-                    (access.get_mut)(s).restore(&pid, pill_rect);
+                .on_press(move |_s: &mut S, tx: &mut Tx| {
+                    let pid = pid.clone();
+                    tx.read_layout(
+                        pill_key_press.clone(),
+                        move |s: &mut S, rect, _tx: &mut Tx| {
+                            let ws = (access.get_mut)(s);
+                            let root_origin = ws.root_origin;
+                            let pill_rect = rect.map(|r| Rect {
+                                x: f64::from(r[0]) - root_origin.0,
+                                y: f64::from(r[1]) - root_origin.1,
+                                w: f64::from(r[2]),
+                                h: f64::from(r[3]),
+                            });
+                            ws.restore(&pid, pill_rect);
+                        },
+                    );
                 })
                 .child(
                     text(label)

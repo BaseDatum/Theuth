@@ -7,6 +7,8 @@ use std::fmt;
 use std::io;
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::thread::ThreadId;
 use std::time::Duration;
 
 use tungstenite::Message;
@@ -16,6 +18,20 @@ use tungstenite::WebSocket;
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:7777";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+static UI_THREAD_ID: OnceLock<ThreadId> = OnceLock::new();
+
+/// Record the live Rune UI thread ID (called once from `app::setup` when not headless) so debug
+/// builds assert that blocking endpoint discovery I/O never executes on the UI thread.
+pub(crate) fn register_ui_thread() {
+    let _ = UI_THREAD_ID.set(std::thread::current().id());
+}
+
+fn is_ui_thread() -> bool {
+    UI_THREAD_ID
+        .get()
+        .is_some_and(|&id| id == std::thread::current().id())
+}
 
 /// Socket lifecycle as the UI and connection store show it (`transport.ts` `ConnState`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -112,7 +128,14 @@ impl EngineLocation {
 
     /// Read `<data_dir>/token` (required) and `<data_dir>/engine.json`'s `listen`
     /// (optional; falls back to `127.0.0.1:7777`).
+    ///
+    /// Performs synchronous filesystem I/O and MUST execute exclusively off the Rune UI thread
+    /// (inside `Worker::run` on `theuth-rpc` or in the `--live-check` CLI).
     pub fn discover(data_dir: Option<&Path>) -> Result<Self, TransportError> {
+        debug_assert!(
+            !is_ui_thread(),
+            "EngineLocation::discover performs blocking filesystem I/O and must run off the Rune UI thread"
+        );
         let owned;
         let dir = match data_dir {
             Some(p) => p,
@@ -264,14 +287,34 @@ pub trait Transport: Send + 'static {
 
 type EndpointResolver = Box<dyn Fn() -> Result<LocalEndpoint, TransportError> + Send + 'static>;
 
+enum Resolver {
+    Env,
+    DataDir(PathBuf),
+    Custom(EndpointResolver),
+}
+
+impl Resolver {
+    fn resolve(&self) -> Result<LocalEndpoint, TransportError> {
+        match self {
+            Resolver::Env => EngineLocation::discover(None).map(EngineLocation::into_endpoint),
+            Resolver::DataDir(dir) => {
+                EngineLocation::discover(Some(dir)).map(EngineLocation::into_endpoint)
+            }
+            Resolver::Custom(f) => f(),
+        }
+    }
+}
+
 /// Blocking loopback WebSocket transport using `tungstenite` over `TcpStream`.
 ///
 /// Authenticates via `?token=<token>&client=<tag>` and refreshes `engine.json` + `token`
 /// on every reconnect when constructed with [`LocalTransport::from_env`] or a resolver.
+/// Construction performs zero filesystem I/O; [`EngineLocation::discover`] runs lazily
+/// inside [`Transport::connect`] on the `theuth-rpc` worker thread (or `--live-check`).
 pub struct LocalTransport {
     url: Option<String>,
     client_tag: Option<String>,
-    resolver: Option<EndpointResolver>,
+    resolver: Option<Resolver>,
     needs_refresh: bool,
     ws: Option<WebSocket<TcpStream>>,
     last_read_timeout: Option<Duration>,
@@ -279,14 +322,12 @@ pub struct LocalTransport {
 
 impl LocalTransport {
     /// Loopback transport that discovers `~/.theuth/engine.json` and `~/.theuth/token`
-    /// before each dial (and refreshes on every reconnect).
+    /// lazily before each dial (and refreshes on every reconnect). Performs zero I/O here.
     pub fn from_env(client_tag: Option<String>) -> Self {
         Self {
             url: None,
             client_tag,
-            resolver: Some(Box::new(|| {
-                EngineLocation::discover(None).map(EngineLocation::into_endpoint)
-            })),
+            resolver: Some(Resolver::Env),
             needs_refresh: true,
             ws: None,
             last_read_timeout: None,
@@ -294,13 +335,12 @@ impl LocalTransport {
     }
 
     /// Loopback transport pointing at a specific data directory (e.g. for tests).
+    /// Performs zero filesystem I/O here; discovery runs lazily in [`Transport::connect`].
     pub fn from_data_dir(data_dir: PathBuf, client_tag: Option<String>) -> Self {
         Self {
             url: None,
             client_tag,
-            resolver: Some(Box::new(move || {
-                EngineLocation::discover(Some(&data_dir)).map(EngineLocation::into_endpoint)
-            })),
+            resolver: Some(Resolver::DataDir(data_dir)),
             needs_refresh: true,
             ws: None,
             last_read_timeout: None,
@@ -318,7 +358,7 @@ impl LocalTransport {
         Self {
             url: Some(formatted),
             client_tag,
-            resolver,
+            resolver: resolver.map(Resolver::Custom),
             needs_refresh: false,
             ws: None,
             last_read_timeout: None,
@@ -329,7 +369,7 @@ impl LocalTransport {
         if (self.needs_refresh || self.url.is_none())
             && let Some(resolver) = &self.resolver
         {
-            match resolver() {
+            match resolver.resolve() {
                 Ok(ep) => {
                     self.url = Some(format_local_url(
                         &ep.url,

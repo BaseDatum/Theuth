@@ -6,9 +6,12 @@
 
 #![allow(dead_code, unused_variables)]
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
+use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::{Mutex, OnceLock};
+use std::ops::Bound;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rune::{
     Cursor, Cx, El, Key, KeyEvent, LoopSpec, SurfaceFit, TextStyle, Tx, col, el, row, spacer, text,
@@ -18,6 +21,7 @@ use rune_kit::{AnsiLog, AnsiLogView, AnsiPalette, Markdown};
 use crate::app::State;
 use crate::icons;
 use crate::session::cells::store::{self, OutputFileCache};
+use crate::session::surface::parse::{hash_json_value, str_hash};
 use crate::session::{CardCtx, Entry, EntryKind};
 use crate::theme::{font, radius, text_px, text_xs, text_xs_mono, tok, weight};
 use crate::theme_kit::kit;
@@ -300,13 +304,29 @@ pub fn view_result_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry:
 // Frozen Seam 2: Untyped JSON outputs router (`view_outputs`)
 // ============================================================================
 
-/// Route an untyped slice of nbformat `serde_json::Value` outputs through the MIME router.
-pub fn view_outputs(
-    s: &State,
-    cx: &mut Cx<State>,
-    key: &str,
-    outputs: &[serde_json::Value],
-) -> El {
+const OUTPUTS_PARSE_CACHE_CAP: usize = 128;
+
+struct OutputsParseEntry {
+    hash: u64,
+    len: usize,
+    raw: Vec<serde_json::Value>,
+    parsed: Arc<Vec<CellOutput>>,
+}
+
+thread_local! {
+    static OUTPUTS_PARSE_CACHE: RefCell<VecDeque<OutputsParseEntry>> = const { RefCell::new(VecDeque::new()) };
+}
+
+fn outputs_slice_hash(outputs: &[serde_json::Value]) -> u64 {
+    let mut h = DefaultHasher::new();
+    outputs.len().hash(&mut h);
+    for v in outputs {
+        hash_json_value(v, &mut h);
+    }
+    h.finish()
+}
+
+fn parse_untyped_outputs(outputs: &[serde_json::Value]) -> Vec<CellOutput> {
     let mut parsed: Vec<CellOutput> = Vec::with_capacity(outputs.len());
     for val in outputs {
         if let Ok(typed) = serde_json::from_value::<CellOutput>(val.clone()) {
@@ -380,7 +400,148 @@ pub fn view_outputs(
             });
         }
     }
+    parsed
+}
 
+fn parse_untyped_outputs_cached(outputs: &[serde_json::Value]) -> Arc<Vec<CellOutput>> {
+    let hash = outputs_slice_hash(outputs);
+    let len = outputs.len();
+    OUTPUTS_PARSE_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(pos) = cache
+            .iter()
+            .position(|e| e.hash == hash && e.len == len && e.raw.as_slice() == outputs)
+        {
+            let entry = cache.remove(pos).expect("valid cache index");
+            let parsed = entry.parsed.clone();
+            cache.push_back(entry);
+            return parsed;
+        }
+        let parsed = Arc::new(parse_untyped_outputs(outputs));
+        if cache.len() >= OUTPUTS_PARSE_CACHE_CAP {
+            cache.pop_front();
+        }
+        cache.push_back(OutputsParseEntry {
+            hash,
+            len,
+            raw: outputs.to_vec(),
+            parsed: parsed.clone(),
+        });
+        parsed
+    })
+}
+
+fn cell_output_hash(out: &CellOutput) -> u64 {
+    let mut h = DefaultHasher::new();
+    match out {
+        CellOutput::Stream { name, text } => {
+            0u8.hash(&mut h);
+            name.hash(&mut h);
+            text.hash(&mut h);
+        }
+        CellOutput::DisplayData { data, metadata } => {
+            1u8.hash(&mut h);
+            data.len().hash(&mut h);
+            for (k, v) in data {
+                k.hash(&mut h);
+                hash_json_value(v, &mut h);
+            }
+            hash_json_value(metadata, &mut h);
+        }
+        CellOutput::ExecuteResult {
+            data,
+            execution_count,
+            metadata,
+        } => {
+            2u8.hash(&mut h);
+            execution_count.hash(&mut h);
+            data.len().hash(&mut h);
+            for (k, v) in data {
+                k.hash(&mut h);
+                hash_json_value(v, &mut h);
+            }
+            hash_json_value(metadata, &mut h);
+        }
+        CellOutput::Error {
+            ename,
+            evalue,
+            traceback,
+        } => {
+            3u8.hash(&mut h);
+            ename.hash(&mut h);
+            evalue.hash(&mut h);
+            traceback.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+fn disclosures_hash_for_prefix(map: &BTreeMap<String, bool>, prefix: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    for (k, v) in map.range::<str, _>((Bound::Included(prefix), Bound::Unbounded)) {
+        if !k.starts_with(prefix) {
+            break;
+        }
+        k.hash(&mut h);
+        v.hash(&mut h);
+    }
+    h.finish()
+}
+
+fn output_file_state_hash(s: &State, run_id: &str, out: &CellOutput) -> u64 {
+    let data = match out {
+        CellOutput::DisplayData { data, .. } | CellOutput::ExecuteResult { data, .. } => data,
+        _ => return 0,
+    };
+    let Some(mime) = select_mime_type(data) else {
+        return 0;
+    };
+    if !matches!(
+        mime.as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp" | "image/svg+xml"
+    ) {
+        return 0;
+    }
+    let Some(val) = data.get(&mime) else {
+        return 0;
+    };
+    let filename = if let Some(raw) = val.as_str() {
+        extract_cell_file_ref(raw)
+    } else {
+        extract_cell_file_ref(&value_as_text(val))
+    };
+    let Some(filename) = filename else {
+        return 0;
+    };
+    let cache_key = format!("{run_id}/{filename}");
+    let mut h = DefaultHasher::new();
+    match s.session.cells.output_files.get(&cache_key) {
+        None => 0u8.hash(&mut h),
+        Some(OutputFileCache::Loading) => 1u8.hash(&mut h),
+        Some(OutputFileCache::Ready { width, height, .. }) => {
+            2u8.hash(&mut h);
+            width.hash(&mut h);
+            height.hash(&mut h);
+        }
+        Some(OutputFileCache::Failed(err)) => {
+            3u8.hash(&mut h);
+            err.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+/// Route an untyped slice of nbformat `serde_json::Value` outputs through the MIME router.
+pub fn view_outputs(
+    s: &State,
+    cx: &mut Cx<State>,
+    key: &str,
+    outputs: &[serde_json::Value],
+) -> El {
+    if outputs.is_empty() {
+        return el().key(format!("{key}-empty"));
+    }
+    let parsed = parse_untyped_outputs_cached(outputs);
     view_cell_outputs(s, cx, key, "", &parsed, None, false)
 }
 
@@ -404,6 +565,7 @@ pub fn view_cell_outputs(
         return el().key(format!("{key}-empty"));
     }
 
+    let dark = cx.system_dark();
     let expand_h_key = format!("{key}:expand-h");
     let expanded_h = s.session.cells.disclosed(&expand_h_key, false);
     let max_h = if expanded_h {
@@ -534,13 +696,20 @@ pub fn view_cell_outputs(
 
         if showing_all {
             if let Some(full) = run_cache.and_then(|c| c.full_text.as_deref()) {
-                stack = stack.child(view_ansi_block(
-                    cx,
-                    &format!("{key}-full-ansi"),
-                    full,
-                    false,
-                    Some(max_h),
-                ));
+                let full_el = rune::memo(
+                    format!("{key}-full-ansi:memo"),
+                    (str_hash(full), full.len(), max_h.to_bits(), dark),
+                    || {
+                        col().w_full().min_w(0.0).child(view_ansi_block(
+                            cx,
+                            &format!("{key}-full-ansi"),
+                            full,
+                            false,
+                            Some(max_h),
+                        ))
+                    },
+                );
+                stack = stack.child(full_el);
                 return stack;
             }
         }
@@ -548,39 +717,54 @@ pub fn view_cell_outputs(
 
     for (idx, out) in outputs.iter().enumerate() {
         let item_key = format!("{key}:out:{idx}");
-        let child = match out {
-            CellOutput::Stream { name, text: body } => {
-                let is_stderr = name == "stderr";
-                view_ansi_stream(s, cx, &item_key, body, is_stderr, Some(max_h))
-            }
-            CellOutput::DisplayData { data, .. } => {
-                view_mime_bundle(s, cx, &item_key, run_id, data, Some(max_h))
-            }
-            CellOutput::ExecuteResult {
-                data,
-                execution_count,
-                ..
-            } => col()
-                .key(format!("{item_key}-exec"))
-                .w_full()
-                .min_w(0.0)
-                .gap(4.0)
-                .child(
-                    text(format!("Out[{execution_count}]:"))
-                        .font(text_px(11.0, 14.0, weight::MEDIUM).family(font::MONO))
-                        .color(t.fg_tertiary),
-                )
-                .child(view_mime_bundle(s, cx, &item_key, run_id, data, Some(max_h))),
-            CellOutput::Error {
-                ename,
-                evalue,
-                traceback,
-            } => {
-                let payload = classic_traceback_to_payload(ename, evalue, traceback);
-                view_traceback(s, cx, &item_key, &payload)
-            }
-        };
-        stack = stack.child(child);
+        let disc_prefix = format!("{item_key}:");
+        let version = (
+            dark,
+            max_h.to_bits(),
+            str_hash(run_id),
+            cell_output_hash(out),
+            disclosures_hash_for_prefix(&s.session.cells.disclosures, &disc_prefix),
+            s.session.cells.selected_tb_frame.get(&item_key).copied(),
+            s.session.cells.is_copied(&format!("{item_key}:tb-copy")),
+            output_file_state_hash(s, run_id, out),
+        );
+        let item = rune::memo(format!("{item_key}:memo"), version, || {
+            let t = tok(cx);
+            let child = match out {
+                CellOutput::Stream { name, text: body } => {
+                    let is_stderr = name == "stderr";
+                    view_ansi_stream(s, cx, &item_key, body, is_stderr, Some(max_h))
+                }
+                CellOutput::DisplayData { data, .. } => {
+                    view_mime_bundle(s, cx, &item_key, run_id, data, Some(max_h))
+                }
+                CellOutput::ExecuteResult {
+                    data,
+                    execution_count,
+                    ..
+                } => col()
+                    .key(format!("{item_key}-exec"))
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(4.0)
+                    .child(
+                        text(format!("Out[{execution_count}]:"))
+                            .font(text_px(11.0, 14.0, weight::MEDIUM).family(font::MONO))
+                            .color(t.fg_tertiary),
+                    )
+                    .child(view_mime_bundle(s, cx, &item_key, run_id, data, Some(max_h))),
+                CellOutput::Error {
+                    ename,
+                    evalue,
+                    traceback,
+                } => {
+                    let payload = classic_traceback_to_payload(ename, evalue, traceback);
+                    view_traceback(s, cx, &item_key, &payload)
+                }
+            };
+            col().w_full().min_w(0.0).child(child)
+        });
+        stack = stack.child(item);
     }
 
     stack

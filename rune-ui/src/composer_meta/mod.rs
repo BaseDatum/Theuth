@@ -19,16 +19,18 @@ pub mod shake;
 pub mod subscription_limit;
 
 use std::collections::{BTreeSet, HashMap};
+use std::time::Duration;
 
 use rune::{TextEdit, Tx};
-use serde_json::Value;
 
 use crate::app::{Route, State};
+use crate::wire::Event;
 use crate::wire::methods;
 use crate::wire::types::{
-    AdvisorStatus, AgentContextTarget, AgentEndlessConfig, AgentProviderInfo, AlwaysAskState,
-    ApprovalsState, ConfigOption, ContextSnapshot, LogIndexStatus, LoginInfo, MemoryMode,
-    ModelInfo, ObservedMeta, SessionCost, SessionKnowledgeHarvester, SessionMemory, UsageLimits,
+    AdvisorStatus, AgentContextTarget, AgentEndlessConfig, AgentEvent, AgentProviderInfo,
+    AlwaysAskState, ApprovalsState, ConfigOption, ContextSnapshot, LogIndexStatus, LoginInfo,
+    MemoryMode, ModelInfo, ObservedMeta, SessionCost, SessionKnowledgeHarvester, SessionMemory,
+    UsageLimits,
 };
 
 pub use composer_meta::{
@@ -237,6 +239,7 @@ pub struct MetaState {
     pub context_compact_hint: Option<CompactPick>,
     pub context_clear_armed: bool,
     pub context_clear_armed_at_ms: Option<u64>,
+    pub(crate) context_clear_wake_armed: bool,
     pub memory_panel_open: bool,
     pub shield_menu_open: bool,
     pub cost_dialog_open: bool,
@@ -571,185 +574,150 @@ pub fn fetch_for_session(s: &mut State, session: String) {
 
 /// Frame-start poll hook: disarms the two-tap Clear confirmation after `CLEAR_CONFIRM_MS`.
 /// Returns `true` ONLY when visible state actually changed (zero work at rest).
-pub fn poll(s: &mut State, now_ms: u64) -> bool {
+pub fn poll(s: &mut State, now_ms: u64, tx: &mut Tx) -> bool {
     if let Some(armed_at) = s.meta.context_clear_armed_at_ms {
-        if now_ms.saturating_sub(armed_at) >= CLEAR_CONFIRM_MS {
+        let elapsed = now_ms.saturating_sub(armed_at);
+        if elapsed >= CLEAR_CONFIRM_MS {
             s.meta.disarm_clear();
+            s.meta.context_clear_wake_armed = false;
+            tx.cancel_wake(crate::bg::wake_keys::COMPOSER_META_CLEAR);
             return true;
         }
+        let remaining = CLEAR_CONFIRM_MS.saturating_sub(elapsed).max(1);
+        s.meta.context_clear_wake_armed = true;
+        tx.wake_after_key(
+            crate::bg::wake_keys::COMPOSER_META_CLEAR,
+            Duration::from_millis(remaining),
+        );
+    } else if s.meta.context_clear_wake_armed {
+        s.meta.context_clear_wake_armed = false;
+        tx.cancel_wake(crate::bg::wake_keys::COMPOSER_META_CLEAR);
     }
     false
 }
 
 /// Handle live subscription events (`CONTRACT.md` lane lifecycle hook).
 ///
-/// Inspects the serialized JSON event payload so `meta` stays resilient to how `wire` nests
-/// topic/event enums while reacting to every relevant engine event.
-pub fn on_event(s: &mut State, ev: &crate::wire::Event, tx: &mut Tx) {
-    let Ok(val) = serde_json::to_value(ev) else {
-        return;
-    };
-    let Some(ty) = val.get("type").and_then(Value::as_str) else {
-        return;
-    };
-    match ty {
-        "DefaultModelChanged" => {
-            if let Some(model) = val.get("model").and_then(Value::as_str) {
-                s.meta.default_model = Some(model.to_owned());
-                tx.instant();
+/// Matches typed [`Event`] / [`AgentEvent`] variants directly with zero JSON re-serialization on
+/// the UI thread.
+pub fn on_event(s: &mut State, ev: &Event, tx: &mut Tx) {
+    match ev {
+        Event::ToolsApprovalsChanged(ac) => {
+            match &ac.session {
+                Some(session) => {
+                    s.meta
+                        .sessions
+                        .entry(session.clone())
+                        .or_default()
+                        .approvals = Some(ac.state.clone());
+                }
+                None => {
+                    s.meta.own_approvals = Some(ac.state.clone());
+                    s.meta.draft_approvals = Some(ac.state.clone());
+                }
             }
-        }
-        "DefaultEffortChanged" => {
-            s.meta.default_effort = val
-                .get("effort")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
             tx.instant();
         }
-        "FavoriteModelsChanged" => {
-            if let Some(arr) = val.get("models").and_then(Value::as_array) {
-                s.meta.favorite_models = arr
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect();
+        Event::AgentEvents(agent_ev) => match agent_ev {
+            AgentEvent::DefaultModelChanged { model } => {
+                s.meta.default_model = Some(model.clone());
                 tx.instant();
             }
-        }
-        "ModelChanged" => {
-            if let (Some(session), Some(model)) = (
-                val.get("session").and_then(Value::as_str),
-                val.get("model").and_then(Value::as_str),
-            ) {
-                s.meta.sessions.entry(session.to_owned()).or_default().model =
-                    Some(model.to_owned());
+            AgentEvent::DefaultEffortChanged { effort } => {
+                s.meta.default_effort = effort.clone();
                 tx.instant();
             }
-        }
-        "EffortChanged" => {
-            if let Some(session) = val.get("session").and_then(Value::as_str) {
-                let effort = val
-                    .get("effort")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                s.meta.sessions.entry(session.to_owned()).or_default().effort = effort;
+            AgentEvent::FavoriteModelsChanged { models } => {
+                s.meta.favorite_models = models.clone();
                 tx.instant();
             }
-        }
-        "HarnessModelChanged" => {
-            if let (Some(session), Some(model)) = (
-                val.get("session").and_then(Value::as_str),
-                val.get("model").and_then(Value::as_str),
-            ) {
-                let sid = session.to_owned();
-                s.meta.sessions.entry(sid.clone()).or_default().harness_model =
-                    Some(model.to_owned());
-                s.rpc.call::<methods::HarnessOptions>((sid.clone(),), move |s, res, tx| {
-                    if let Ok(opts) = res {
-                        s.meta.sessions.entry(sid).or_default().harness_options = Some(opts);
-                        tx.instant();
-                    }
-                });
+            AgentEvent::ModelChanged { session, model } => {
+                s.meta.sessions.entry(session.clone()).or_default().model = Some(model.clone());
                 tx.instant();
             }
-        }
-        "ApprovalsChanged" => {
-            if let Some(state_val) = val.get("state") {
-                if let Ok(approvals) = serde_json::from_value::<ApprovalsState>(state_val.clone()) {
-                    match val.get("session").and_then(Value::as_str) {
-                        Some(session) => {
-                            s.meta
-                                .sessions
-                                .entry(session.to_owned())
-                                .or_default()
-                                .approvals = Some(approvals);
+            AgentEvent::EffortChanged { session, effort } => {
+                s.meta.sessions.entry(session.clone()).or_default().effort = effort.clone();
+                tx.instant();
+            }
+            AgentEvent::HarnessModelChanged { session, model } => {
+                let sid = session.clone();
+                s.meta
+                    .sessions
+                    .entry(sid.clone())
+                    .or_default()
+                    .harness_model = Some(model.clone());
+                s.rpc
+                    .call::<methods::HarnessOptions>((sid.clone(),), move |s, res, tx| {
+                        if let Ok(opts) = res {
+                            s.meta.sessions.entry(sid).or_default().harness_options = Some(opts);
+                            tx.instant();
                         }
-                        None => {
-                            s.meta.own_approvals = Some(approvals.clone());
-                            s.meta.draft_approvals = Some(approvals);
-                        }
-                    }
-                    tx.instant();
-                }
+                    });
+                tx.instant();
             }
-        }
-        "AdvisorChanged" => {
-            if let Some(session) = val.get("session").and_then(Value::as_str) {
-                if let Some(status_val) = val.get("status") {
-                    if let Ok(status) = serde_json::from_value::<AdvisorStatus>(status_val.clone()) {
-                        s.meta.sessions.entry(session.to_owned()).or_default().advisor =
-                            Some(status);
-                        tx.instant();
-                    }
-                }
+            AgentEvent::AdvisorChanged { session, status } => {
+                s.meta.sessions.entry(session.clone()).or_default().advisor =
+                    Some(status.clone());
+                tx.instant();
             }
-        }
-        "ContextChanged" => {
-            if let Some(session) = val.get("session").and_then(Value::as_str) {
-                let entry = s.meta.sessions.entry(session.to_owned()).or_default();
+            AgentEvent::ContextChanged {
+                session, revision, ..
+            } => {
+                let entry = s.meta.sessions.entry(session.clone()).or_default();
                 entry.context_stale = true;
-                if let Some(rev) = val.get("revision").and_then(Value::as_str) {
-                    entry.context_revision = Some(rev.to_owned());
-                }
+                entry.context_revision = Some(revision.clone());
                 tx.instant();
             }
-        }
-        "TurnStarted" => {
-            if let Some(session) = val.get("session").and_then(Value::as_str) {
-                s.meta.sessions.entry(session.to_owned()).or_default().running = true;
+            AgentEvent::TurnStarted { session, .. } => {
+                s.meta.sessions.entry(session.clone()).or_default().running = true;
                 tx.instant();
             }
-        }
-        "TurnFinished" => {
-            if let Some(session) = val.get("session").and_then(Value::as_str) {
-                let sid = session.to_owned();
+            AgentEvent::TurnFinished { session, usage, .. } => {
+                let sid = session.clone();
                 let entry = s.meta.sessions.entry(sid.clone()).or_default();
                 entry.running = false;
                 entry.pending_harness.clear();
-                if let Some(usage) = val.get("usage") {
-                    if let Some(prompt) = usage.get("prompt").and_then(Value::as_u64) {
-                        entry.prompt_tokens = Some(prompt);
-                        entry.context_used = Some(prompt);
-                        entry.context_estimated = false;
-                    }
-                    if let Some(cached) = usage.get("cached").and_then(Value::as_u64) {
-                        entry.cached_tokens = Some(cached);
-                    }
-                }
+                let prompt = u64::from(usage.prompt);
+                entry.prompt_tokens = Some(prompt);
+                entry.context_used = Some(prompt);
+                entry.context_estimated = false;
+                entry.cached_tokens = Some(u64::from(usage.cached));
                 let sid_cost = sid.clone();
-                s.rpc.call::<methods::SessionCost>((sid_cost.clone(),), move |s, res, tx| {
-                    if let Ok(cost) = res {
-                        s.meta.sessions.entry(sid_cost).or_default().cost = Some(cost);
-                        tx.instant();
-                    }
-                });
+                s.rpc
+                    .call::<methods::SessionCost>((sid_cost.clone(),), move |s, res, tx| {
+                        if let Ok(cost) = res {
+                            s.meta.sessions.entry(sid_cost).or_default().cost = Some(cost);
+                            tx.instant();
+                        }
+                    });
                 let is_tail = entry
                     .memory_mode
                     .as_ref()
                     .is_some_and(|m| matches!(m, MemoryMode::Endless | MemoryMode::Log));
                 if is_tail {
                     let sid_mem = sid.clone();
-                    s.rpc.call::<methods::SessionMemory>((sid_mem.clone(),), move |s, res, tx| {
-                        if let Ok(mem) = res {
-                            s.meta.sessions.entry(sid_mem).or_default().memory = Some(mem);
-                            tx.instant();
-                        }
-                    });
+                    s.rpc
+                        .call::<methods::SessionMemory>((sid_mem.clone(),), move |s, res, tx| {
+                            if let Ok(mem) = res {
+                                s.meta.sessions.entry(sid_mem).or_default().memory = Some(mem);
+                                tx.instant();
+                            }
+                        });
                 }
                 tx.instant();
             }
-        }
-        "Compacted" => {
-            if let Some(session) = val.get("session").and_then(Value::as_str) {
-                let sid = session.to_owned();
-                s.rpc.call::<methods::SessionMemory>((sid.clone(),), move |s, res, tx| {
-                    if let Ok(mem) = res {
-                        s.meta.sessions.entry(sid).or_default().memory = Some(mem);
-                        tx.instant();
-                    }
-                });
+            AgentEvent::Compacted { session, .. } => {
+                let sid = session.clone();
+                s.rpc
+                    .call::<methods::SessionMemory>((sid.clone(),), move |s, res, tx| {
+                        if let Ok(mem) = res {
+                            s.meta.sessions.entry(sid).or_default().memory = Some(mem);
+                            tx.instant();
+                        }
+                    });
             }
-        }
+            _ => {}
+        },
         _ => {}
     }
 }

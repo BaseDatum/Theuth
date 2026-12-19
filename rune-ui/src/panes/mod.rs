@@ -287,12 +287,13 @@ pub fn start(s: &mut State) {
     lib_panes::start(s);
 }
 
-pub fn poll(s: &mut State, now_ms: f64, tx: &mut Tx) -> bool {
-    lib_panes::poll(s, now_ms, tx)
+pub fn poll(s: &mut State, now_secs: f64, tx: &mut Tx) -> bool {
+    lib_panes::poll(s, now_secs, tx)
 }
 
 pub fn on_event(s: &mut State, ev: &wire::Event, tx: &mut Tx) {
     lib_layout_agent::on_event(s, ev, tx);
+    lib_panes::arm_active_wakes(s, tx);
 }
 
 pub fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
@@ -313,7 +314,9 @@ pub fn open_tile(
     edge: Option<DropEdge>,
     tx: &mut Tx,
 ) -> TileId {
-    lib_tiles::open_tile(s, kind, host_session, key, title, props, edge, tx)
+    let tid = lib_tiles::open_tile(s, kind, host_session, key, title, props, edge, tx);
+    lib_panes::arm_active_wakes(s, tx);
+    tid
 }
 
 pub fn begin_drag(s: &mut State, payload: DragPayload, label: String, x: f64, y: f64) {

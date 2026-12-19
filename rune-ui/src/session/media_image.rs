@@ -8,6 +8,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use rune::{
     Color, Cursor, Cx, Drag, El, FileDialogOptions, ImageLimits, Key, KeyEvent, LineCap, Phase,
@@ -550,6 +551,24 @@ pub(crate) fn fmt_bytes(bytes: u64) -> String {
 // Live `ArtifactBytes` RPC fetch (skipped in headless scenes)
 // ---------------------------------------------------------------------------
 
+fn decode_and_rasterize_artifact(
+    payload: crate::wire::types::ArtifactBytes,
+) -> (String, Vec<u8>, Option<(u32, u32, Vec<u8>)>) {
+    let decoded = decode_base64(&payload.bytes);
+    let is_svg = payload.mime.contains("svg")
+        || decoded
+            .iter()
+            .take(64)
+            .position(|&b| b == b'<')
+            .is_some_and(|i| decoded[i..].starts_with(b"<svg"));
+    let rgba = if is_svg {
+        rune::svg_rgba_with_options(&decoded, &rune::SvgRasterOptions::new(1600)).ok()
+    } else {
+        rune::raster_rgba_contain(&decoded, 2048, 2048, ImageLimits::new()).ok()
+    };
+    (payload.mime, decoded, rgba)
+}
+
 pub(crate) fn maybe_fetch_artifact_bytes(
     s: &State,
     key: &str,
@@ -582,42 +601,49 @@ pub(crate) fn maybe_fetch_artifact_bytes(
     };
     s.rpc.call::<methods::ArtifactBytes>(
         (aid.to_owned(), sid),
-        move |_s, res, tx| {
-            with_image_state_mut(&key_owned, |st| {
-                st.loading_bytes = false;
-                match res {
-                    Ok(payload) => {
-                        let decoded = decode_base64(&payload.bytes);
-                        let is_svg = payload.mime.contains("svg")
-                            || decoded
-                                .iter()
-                                .take(64)
-                                .position(|&b| b == b'<')
-                                .is_some_and(|i| decoded[i..].starts_with(b"<svg"));
-                        let pixels = if is_svg {
-                            rune::svg_rgba_with_options(
-                                &decoded,
-                                &rune::SvgRasterOptions::new(1600),
-                            )
-                            .ok()
-                            .map(|(w, h, rgba)| Pixels::from_rgba(w, h, rgba))
-                        } else {
-                            rune::raster_rgba_contain(&decoded, 2048, 2048, ImageLimits::new())
-                                .ok()
-                                .map(|(w, h, rgba)| Pixels::from_rgba(w, h, rgba))
-                        };
-                        st.fetched_mime = Some(payload.mime);
+        move |_s, res, tx| match res {
+            Ok(payload) => {
+                let k_apply = key_owned.clone();
+                if crate::bg::handle().is_some() {
+                    tx.live_only();
+                    crate::bg::spawn_then(
+                        "theuth-decode-image",
+                        move || decode_and_rasterize_artifact(payload),
+                        move |_s2, (mime, decoded, rgba), tx2| {
+                            let pixels =
+                                rgba.map(|(w, h, bytes)| Pixels::from_rgba(w, h, bytes));
+                            with_image_state_mut(&k_apply, |st| {
+                                st.loading_bytes = false;
+                                st.fetched_mime = Some(mime);
+                                st.fetched_byte_len = Some(decoded.len());
+                                st.raw_bytes = Some(decoded);
+                                st.pixels = pixels;
+                                st.fetch_error = None;
+                            });
+                            tx2.instant();
+                        },
+                    );
+                } else {
+                    let (mime, decoded, rgba) = decode_and_rasterize_artifact(payload);
+                    let pixels = rgba.map(|(w, h, bytes)| Pixels::from_rgba(w, h, bytes));
+                    with_image_state_mut(&k_apply, |st| {
+                        st.loading_bytes = false;
+                        st.fetched_mime = Some(mime);
                         st.fetched_byte_len = Some(decoded.len());
                         st.raw_bytes = Some(decoded);
                         st.pixels = pixels;
                         st.fetch_error = None;
-                    }
-                    Err(err) => {
-                        st.fetch_error = Some(err.to_string());
-                    }
+                    });
+                    tx.instant();
                 }
-            });
-            tx.instant();
+            }
+            Err(err) => {
+                with_image_state_mut(&key_owned, |st| {
+                    st.loading_bytes = false;
+                    st.fetch_error = Some(err.to_string());
+                });
+                tx.instant();
+            }
         },
     );
 }
@@ -1334,27 +1360,33 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entry) -> 
             let mut opts = FileDialogOptions::new();
             opts.title = "Save image".to_owned();
             opts.file_name = Some(save_title.clone());
-            tx.save_file::<State>(opts, move |st_app, res, tx2| {
+            tx.save_file::<State>(opts, move |_st_app, res, tx2| {
+                tx2.live_only();
                 if let Ok(Some(dest)) = res {
-                    let bytes = snapshot_image_state(&k_cb).raw_bytes.or_else(|| {
-                        std::fs::read(&src_path).ok()
-                    });
-                    match bytes {
-                        Some(data) => match std::fs::write(&dest, data) {
-                            Ok(()) => {
-                                with_image_state_mut(&k_cb, |st| st.downloaded = true);
-                            }
-                            Err(err) => {
-                                st_app.new_chat.status_notice =
-                                    Some(format!("Save image failed: {err}"));
-                            }
+                    let raw_bytes = snapshot_image_state(&k_cb).raw_bytes;
+                    let src_path = PathBuf::from(&src_path);
+                    let k_done = k_cb.clone();
+                    crate::bg::spawn_then(
+                        "theuth-save-image",
+                        move || {
+                            let data = raw_bytes
+                                .or_else(|| std::fs::read(&src_path).ok())
+                                .ok_or_else(|| "Image bytes not loaded yet".to_owned())?;
+                            std::fs::write(&dest, data)
+                                .map_err(|err| format!("Save image failed: {err}"))
                         },
-                        None => {
-                            st_app.new_chat.status_notice =
-                                Some("Image bytes not loaded yet".to_owned());
-                        }
-                    }
-                    tx2.instant();
+                        move |st_app, write_res, tx3| {
+                            match write_res {
+                                Ok(()) => {
+                                    with_image_state_mut(&k_done, |st| st.downloaded = true);
+                                }
+                                Err(msg) => {
+                                    st_app.new_chat.status_notice = Some(msg);
+                                }
+                            }
+                            tx3.instant();
+                        },
+                    );
                 }
             });
         },
@@ -1458,11 +1490,18 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entry) -> 
             .focusable(true)
             .on_wheel(move |_s: &mut State, ev: WheelEvent, tx: &mut Tx| {
                 if !(ev.mods.ctrl || ev.mods.cmd) {
+                    tx.live_only();
                     return false;
                 }
                 let factor = if ev.dy < 0.0 { 1.15 } else { 1.0 / 1.15 };
-                with_image_state_mut(&k_wheel, |st| {
-                    let next = (st.camera.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+                let changed = with_image_state_mut(&k_wheel, |st| {
+                    let prev_zoom = st.camera.zoom;
+                    let prev_pan = st.camera.pan;
+                    let prev_one = st.one_to_one;
+                    let next = (prev_zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+                    if (next - prev_zoom).abs() < 1e-4 && !prev_one {
+                        return false;
+                    }
                     st.camera = zoom_camera_at(
                         st.camera,
                         next,
@@ -1472,8 +1511,16 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entry) -> 
                         MAX_ZOOM,
                     );
                     st.one_to_one = false;
+                    (st.camera.zoom - prev_zoom).abs() >= 1e-4
+                        || (st.camera.pan[0] - prev_pan[0]).abs() >= 1e-4
+                        || (st.camera.pan[1] - prev_pan[1]).abs() >= 1e-4
+                        || st.one_to_one != prev_one
                 });
-                tx.instant();
+                if changed {
+                    tx.instant();
+                } else {
+                    tx.live_only();
+                }
                 true
             })
             .on_key(move |_s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
@@ -1532,20 +1579,31 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entry) -> 
                     tx.instant();
                 })
                 .on_drag(move |_s: &mut State, drag: &mut Drag, tx: &mut Tx| {
-                    if drag.phase == Phase::Move {
-                        let local_stage = MediaRect::new(0.0, 0.0, drag.w.max(1.0), drag.h.max(1.0));
-                        with_image_state_mut(&k_drag, |st| {
-                            if st.camera.zoom > 1.01 {
-                                st.camera = pan_camera_by(
-                                    st.camera,
-                                    [drag.dx * 0.12, drag.dy * 0.12],
-                                    local_stage,
-                                    MIN_ZOOM,
-                                    MAX_ZOOM,
-                                );
-                            }
-                        });
+                    if drag.phase != Phase::Move {
+                        tx.live_only();
+                        return;
+                    }
+                    let local_stage = MediaRect::new(0.0, 0.0, drag.w.max(1.0), drag.h.max(1.0));
+                    let changed = with_image_state_mut(&k_drag, |st| {
+                        if st.camera.zoom > 1.01 {
+                            let prev_pan = st.camera.pan;
+                            st.camera = pan_camera_by(
+                                st.camera,
+                                [drag.dx * 0.12, drag.dy * 0.12],
+                                local_stage,
+                                MIN_ZOOM,
+                                MAX_ZOOM,
+                            );
+                            (st.camera.pan[0] - prev_pan[0]).abs() >= 1e-4
+                                || (st.camera.pan[1] - prev_pan[1]).abs() >= 1e-4
+                        } else {
+                            false
+                        }
+                    });
+                    if changed {
                         tx.instant();
+                    } else {
+                        tx.live_only();
                     }
                 });
         }

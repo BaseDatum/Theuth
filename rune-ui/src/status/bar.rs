@@ -19,9 +19,8 @@
 #![allow(dead_code)]
 
 use rune::{
-    Align, Color, Cursor, Cx, El, LineCap, LineJoin, LoopSpec, ScrollSpec, Shape, ShapeGradient,
-    Side, Spring, SpringPair, StrokeStyle, TextStyle, Transition, Tx, canvas, col, el, row,
-    spacer, text,
+    Align, Cursor, Cx, El, LoopSpec, ScrollSpec, Side, Spring, SpringPair, TextStyle, Transition,
+    Tx, canvas, canvas_live, col, el, row, spacer, text,
 };
 
 use crate::app::State;
@@ -32,7 +31,7 @@ use crate::status::model::{
     EventsChipTone, SPARK_H, SharePillTone, dot_of, event_rate, events_chip_model,
     format_display_label, format_last_delivery, format_rate, is_active_share, is_awaiting_approval,
     is_down, live_state, pill_time_left, share_host_path, share_pill_model, share_source_kind,
-    shorten_endpoint_path, spark_paths, total_rejected,
+    shorten_endpoint_path, total_rejected,
 };
 use crate::status::parts::{
     act_notice, close_notice, engine_name, icon_close_button, kind_tag, needs_you_badge,
@@ -390,36 +389,21 @@ fn render_sparkline_and_rate(s: &State, cx: &Cx<State>, down: bool, rate: f32) -
         t.fg_tertiary.alpha(0.65)
     };
 
-    let (line_d, area_d) = spark_paths(
-        &s.status.buckets,
-        w,
-        h,
-        s.status.spark_snap_dir,
-        s.status.spark_snap_age_s,
-    );
-
-    let area_grad = ShapeGradient::linear(
-        [0.0, 0.0],
-        [0.0, h],
-        [
-            (0.0, spark_color.alpha(0.26)),
-            (1.0, spark_color.alpha(0.0)),
-        ],
-    );
-    let stroke_style = StrokeStyle::new()
-        .with_cap(LineCap::Round)
-        .with_join(LineJoin::Round);
-
-    let shape = Shape::new()
-        .view_box(w, h)
-        .fill_svg_gradient(&area_d, area_grad)
-        .stroke_svg_styled(&line_d, 1.0, &stroke_style, spark_color);
-
-    let spark_canvas = canvas(shape)
-        .key("status/sparkline")
-        .size(w, h)
-        .shrink_by(0.0)
-        .a11y_hidden();
+    let spark_canvas = if rune::is_headless() {
+        canvas(store::build_sparkline_shape(s, w, spark_color))
+            .key("status/sparkline")
+            .size(w, h)
+            .shrink_by(0.0)
+            .a11y_hidden()
+    } else {
+        store::sync_sparkline_live(s, w, spark_color);
+        canvas_live(store::sparkline_live_shape())
+            .key("status/sparkline")
+            .size(w, h)
+            .live_width(store::sparkline_live_width())
+            .shrink_by(0.0)
+            .a11y_hidden()
+    };
 
     let rate_text = format!("{} ev/s", format_rate(rate));
     let rate_el = text(rate_text)
@@ -502,65 +486,70 @@ fn render_desktop_viewing_pill(s: &State, cx: &Cx<State>) -> Option<El> {
                 .unselectable(),
         );
 
-    let displays_text = if snap.displays.is_empty() {
-        "Primary display".to_string()
-    } else {
-        snap.displays
-            .iter()
-            .map(|d| format_display_label(d))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+    let content = if open {
+        let displays_text = if snap.displays.is_empty() {
+            "Primary display".to_string()
+        } else {
+            snap.displays
+                .iter()
+                .map(|d| format_display_label(d))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
 
-    let mut body: Vec<El> = Vec::with_capacity(5);
-    body.push(
-        text("Desktop is being viewed")
-            .font(TextStyle::new(12.5, weight::SEMIBOLD).lh(17.0).family(font::SANS))
-            .color(t.popover_foreground)
-            .w_full()
-            .wrap(),
-    );
-    body.push(popover_meta_row(
-        cx,
-        "Active viewers",
-        snap.active_viewers.to_string(),
-    ));
-    body.push(popover_meta_row(cx, "Displays", displays_text));
-    if let Some(err) = &snap.error {
-        body.push(popover_error_banner(cx, err));
-    }
-    body.push(
-        row()
-            .w_full()
-            .pt(4.0)
-            .items_center()
-            .child(spacer())
-            .child(
-                button_with(
-                    cx,
-                    ButtonContent::Text(if snap.stopping {
-                        "Stopping…".to_string()
-                    } else {
-                        "Stop viewing".to_string()
+        let mut body: Vec<El> = Vec::with_capacity(5);
+        body.push(
+            text("Desktop is being viewed")
+                .font(TextStyle::new(12.5, weight::SEMIBOLD).lh(17.0).family(font::SANS))
+                .color(t.popover_foreground)
+                .w_full()
+                .wrap(),
+        );
+        body.push(popover_meta_row(
+            cx,
+            "Active viewers",
+            snap.active_viewers.to_string(),
+        ));
+        body.push(popover_meta_row(cx, "Displays", displays_text));
+        if let Some(err) = &snap.error {
+            body.push(popover_error_banner(cx, err));
+        }
+        body.push(
+            row()
+                .w_full()
+                .pt(4.0)
+                .items_center()
+                .child(spacer())
+                .child(
+                    button_with(
+                        cx,
+                        ButtonContent::Text(if snap.stopping {
+                            "Stopping…".to_string()
+                        } else {
+                            "Stop viewing".to_string()
+                        }),
+                        ButtonProps::default()
+                            .variant(ButtonVariant::Destructive)
+                            .size(ButtonSize::Xs)
+                            .disabled(snap.stopping)
+                            .key("status/desktop-viewing-stop"),
+                    )
+                    .on_press(|s: &mut State, _tx: &mut Tx| {
+                        store::desktop_viewing_stop(s);
                     }),
-                    ButtonProps::default()
-                        .variant(ButtonVariant::Destructive)
-                        .size(ButtonSize::Xs)
-                        .disabled(snap.stopping)
-                        .key("status/desktop-viewing-stop"),
-                )
-                .on_press(|s: &mut State, _tx: &mut Tx| {
-                    store::desktop_viewing_stop(s);
-                }),
-            ),
-    );
+                ),
+        );
+        col().w_full().gap(6.0).children(body)
+    } else {
+        el()
+    };
 
     Some(popover_with(
         cx,
         store::POPOVER_DESKTOP_VIEWING,
         open,
         trigger,
-        col().w_full().gap(6.0).children(body),
+        content,
         PopoverProps::default()
             .side(Side::Top)
             .align(Align::End)
@@ -660,230 +649,236 @@ fn render_public_share_pill(s: &State, cx: &Cx<State>, now: u64) -> Option<El> {
                 .unselectable(),
         );
 
-    let active_shares: Vec<&Share> = snap
-        .shares
-        .iter()
-        .filter(|sh| is_active_share(sh))
-        .collect();
+    let content = if open {
+        let active_shares: Vec<&Share> = snap
+            .shares
+            .iter()
+            .filter(|sh| is_active_share(sh))
+            .collect();
 
-    let mut body: Vec<El> = Vec::with_capacity(active_shares.len() + 4);
+        let mut body: Vec<El> = Vec::with_capacity(active_shares.len() + 4);
 
-    // Header
-    body.push(
-        row()
-            .w_full()
-            .items_center()
-            .gap(8.0)
-            .child(
-                text(if model.count > 0 {
-                    format!("Public shares ({})", model.count)
-                } else {
-                    "Public shares".to_string()
-                })
-                .font(TextStyle::new(12.5, weight::SEMIBOLD).lh(17.0).family(font::SANS))
-                .color(t.popover_foreground)
-                .unselectable(),
-            )
-            .child(spacer())
-            .child(if model.count > 0 {
-                button_with(
-                    cx,
-                    ButtonContent::Text(if snap.stopping_all {
-                        "Stopping…".to_string()
-                    } else {
-                        "Stop all".to_string()
-                    }),
-                    ButtonProps::default()
-                        .variant(ButtonVariant::Destructive)
-                        .size(ButtonSize::Xs)
-                        .disabled(snap.stopping_all)
-                        .key("status/shares-stop-all"),
-                )
-                .on_press(|s: &mut State, _tx: &mut Tx| {
-                    store::share_stop_all(s);
-                })
-            } else {
-                el().size(0.0, 0.0).a11y_hidden()
-            }),
-    );
-
-    if let Some(pending) = snap.edge_pending.as_deref().filter(|p| !p.is_empty()) {
+        // Header
         body.push(
-            col()
+            row()
                 .w_full()
-                .px(8.0)
-                .py(6.0)
-                .radius(5.0)
-                .fill(t.warning_bg)
-                .border(1.0, t.status_warning_fg.alpha(0.35))
+                .items_center()
+                .gap(8.0)
                 .child(
-                    text(format!("Edge stop pending: {pending}"))
-                        .font(TextStyle::new(11.0, weight::NORMAL).lh(15.0).family(font::SANS))
-                        .color(t.status_warning_fg)
-                        .w_full()
-                        .wrap(),
-                ),
+                    text(if model.count > 0 {
+                        format!("Public shares ({})", model.count)
+                    } else {
+                        "Public shares".to_string()
+                    })
+                    .font(TextStyle::new(12.5, weight::SEMIBOLD).lh(17.0).family(font::SANS))
+                    .color(t.popover_foreground)
+                    .unselectable(),
+                )
+                .child(spacer())
+                .child(if model.count > 0 {
+                    button_with(
+                        cx,
+                        ButtonContent::Text(if snap.stopping_all {
+                            "Stopping…".to_string()
+                        } else {
+                            "Stop all".to_string()
+                        }),
+                        ButtonProps::default()
+                            .variant(ButtonVariant::Destructive)
+                            .size(ButtonSize::Xs)
+                            .disabled(snap.stopping_all)
+                            .key("status/shares-stop-all"),
+                    )
+                    .on_press(|s: &mut State, _tx: &mut Tx| {
+                        store::share_stop_all(s);
+                    })
+                } else {
+                    el().size(0.0, 0.0).a11y_hidden()
+                }),
         );
-    }
 
-    if let Some(err) = &snap.last_error {
-        body.push(popover_error_banner(cx, err));
-    }
-
-    if active_shares.is_empty() {
-        if model.count > 0 {
+        if let Some(pending) = snap.edge_pending.as_deref().filter(|p| !p.is_empty()) {
             body.push(
-                text(format!(
-                    "{} active public {} running on this engine.",
-                    model.count,
-                    if model.count == 1 { "share" } else { "shares" }
-                ))
-                .font(TextStyle::new(11.5, weight::NORMAL).lh(16.0).family(font::SANS))
-                .color(t.muted_foreground)
-                .w_full()
-                .wrap(),
-            );
-        }
-    } else {
-        let mut share_rows: Vec<El> = Vec::with_capacity(active_shares.len());
-        for sh in active_shares {
-            let counters = snap.traffic.get(&sh.id).copied().unwrap_or_default();
-            let stopping = snap.stopping_id.as_deref() == Some(sh.id.as_str()) || snap.stopping_all;
-            let url_copy = sh.url.clone();
-            let stop_id = sh.id.clone();
-
-            let state_label = match sh.state {
-                ShareState::Live => "live",
-                ShareState::Pending => "pending",
-                ShareState::Offline => "offline",
-                ShareState::Stopped => "stopped",
-            };
-            let access_label = match sh.access {
-                Access::Password => "password",
-                Access::Public => "public",
-            };
-            let mut meta = format!(
-                "{} · {} · {}",
-                share_source_kind(&sh.source),
-                access_label,
-                state_label
-            );
-            if counters.requests > 0 {
-                meta.push_str(&format!(
-                    " · {} req / {} vis",
-                    counters.requests, counters.visitors
-                ));
-            }
-            if let Some(exp) = sh.expires_ms {
-                meta.push_str(&format!(" · {}", pill_time_left(exp, now)));
-            }
-
-            share_rows.push(
-                row()
-                    .key(format!("status/share-row/{}", sh.id))
+                col()
                     .w_full()
-                    .min_w(0.0)
+                    .px(8.0)
                     .py(6.0)
-                    .gap(8.0)
-                    .items_center()
-                    .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+                    .radius(5.0)
+                    .fill(t.warning_bg)
+                    .border(1.0, t.status_warning_fg.alpha(0.35))
                     .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(
-                                text(share_host_path(sh))
-                                    .font(TextStyle::new(11.5, weight::MEDIUM).lh(15.0).family(font::MONO))
-                                    .color(t.popover_foreground)
-                                    .truncate(),
-                            )
-                            .child(
-                                text(meta)
-                                    .font(TextStyle::new(10.5, weight::NORMAL).lh(14.0).family(font::SANS))
-                                    .font_features([(*b"tnum", 1)])
-                                    .color(t.muted_foreground)
-                                    .truncate(),
-                            ),
-                    )
-                    .child(
-                        button_with(
-                            cx,
-                            ButtonContent::Text("Copy".to_string()),
-                            ButtonProps::default()
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Xs)
-                                .key(format!("status/share-copy/{}", sh.id)),
-                        )
-                        .on_press(move |_s: &mut State, tx: &mut Tx| {
-                            tx.copy(url_copy.clone());
-                        }),
-                    )
-                    .child(
-                        button_with(
-                            cx,
-                            ButtonContent::Text(if stopping { "…" } else { "Stop" }.to_string()),
-                            ButtonProps::default()
-                                .variant(ButtonVariant::Outline)
-                                .size(ButtonSize::Xs)
-                                .disabled(stopping)
-                                .key(format!("status/share-stop/{}", sh.id)),
-                        )
-                        .on_press(move |s: &mut State, _tx: &mut Tx| {
-                            store::share_stop_one(s, stop_id.clone());
-                        }),
+                        text(format!("Edge stop pending: {pending}"))
+                            .font(TextStyle::new(11.0, weight::NORMAL).lh(15.0).family(font::SANS))
+                            .color(t.status_warning_fg)
+                            .w_full()
+                            .wrap(),
                     ),
             );
         }
-        body.push(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .max_h(220.0)
-                .scroll(ScrollSpec { stick_bottom: false })
-                .children(share_rows),
-        );
-    }
 
-    // Footer link: "Manage in Settings" (`PublicSharePill.tsx`)
-    body.push(
-        row()
-            .w_full()
-            .pt(6.0)
-            .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
-            .justify_end()
-            .child(
-                button_with(
-                    cx,
-                    ButtonContent::Text("Manage in Settings".to_string()),
-                    ButtonProps::default()
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Xs)
-                        .key("status/shares-manage-settings"),
-                )
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    store::close_all_status_popovers(s);
-                    // TODO(surface): route directly to Settings > Public share once Surface 4 lands
-                    crate::panes::open_tile(
-                        s,
-                        crate::panes::TileKind::Settings,
-                        String::new(),
-                        Some("settings:public-share".to_string()),
-                        "Settings".to_string(),
-                        serde_json::json!({ "section": "public-share", "path": "/settings/public-share" }),
-                        None,
-                        tx,
-                    );
-                }),
-            ),
-    );
+        if let Some(err) = &snap.last_error {
+            body.push(popover_error_banner(cx, err));
+        }
+
+        if active_shares.is_empty() {
+            if model.count > 0 {
+                body.push(
+                    text(format!(
+                        "{} active public {} running on this engine.",
+                        model.count,
+                        if model.count == 1 { "share" } else { "shares" }
+                    ))
+                    .font(TextStyle::new(11.5, weight::NORMAL).lh(16.0).family(font::SANS))
+                    .color(t.muted_foreground)
+                    .w_full()
+                    .wrap(),
+                );
+            }
+        } else {
+            let mut share_rows: Vec<El> = Vec::with_capacity(active_shares.len());
+            for sh in active_shares {
+                let counters = snap.traffic.get(&sh.id).copied().unwrap_or_default();
+                let stopping = snap.stopping_id.as_deref() == Some(sh.id.as_str()) || snap.stopping_all;
+                let url_copy = sh.url.clone();
+                let stop_id = sh.id.clone();
+
+                let state_label = match sh.state {
+                    ShareState::Live => "live",
+                    ShareState::Pending => "pending",
+                    ShareState::Offline => "offline",
+                    ShareState::Stopped => "stopped",
+                };
+                let access_label = match sh.access {
+                    Access::Password => "password",
+                    Access::Public => "public",
+                };
+                let mut meta = format!(
+                    "{} · {} · {}",
+                    share_source_kind(&sh.source),
+                    access_label,
+                    state_label
+                );
+                if counters.requests > 0 {
+                    meta.push_str(&format!(
+                        " · {} req / {} vis",
+                        counters.requests, counters.visitors
+                    ));
+                }
+                if let Some(exp) = sh.expires_ms {
+                    meta.push_str(&format!(" · {}", pill_time_left(exp, now)));
+                }
+
+                share_rows.push(
+                    row()
+                        .key(format!("status/share-row/{}", sh.id))
+                        .w_full()
+                        .min_w(0.0)
+                        .py(6.0)
+                        .gap(8.0)
+                        .items_center()
+                        .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(2.0)
+                                .child(
+                                    text(share_host_path(sh))
+                                        .font(TextStyle::new(11.5, weight::MEDIUM).lh(15.0).family(font::MONO))
+                                        .color(t.popover_foreground)
+                                        .truncate(),
+                                )
+                                .child(
+                                    text(meta)
+                                        .font(TextStyle::new(10.5, weight::NORMAL).lh(14.0).family(font::SANS))
+                                        .font_features([(*b"tnum", 1)])
+                                        .color(t.muted_foreground)
+                                        .truncate(),
+                                ),
+                        )
+                        .child(
+                            button_with(
+                                cx,
+                                ButtonContent::Text("Copy".to_string()),
+                                ButtonProps::default()
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::Xs)
+                                    .key(format!("status/share-copy/{}", sh.id)),
+                            )
+                            .on_press(move |_s: &mut State, tx: &mut Tx| {
+                                tx.copy(url_copy.clone());
+                            }),
+                        )
+                        .child(
+                            button_with(
+                                cx,
+                                ButtonContent::Text(if stopping { "…" } else { "Stop" }.to_string()),
+                                ButtonProps::default()
+                                    .variant(ButtonVariant::Outline)
+                                    .size(ButtonSize::Xs)
+                                    .disabled(stopping)
+                                    .key(format!("status/share-stop/{}", sh.id)),
+                            )
+                            .on_press(move |s: &mut State, _tx: &mut Tx| {
+                                store::share_stop_one(s, stop_id.clone());
+                            }),
+                        ),
+                );
+            }
+            body.push(
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .max_h(220.0)
+                    .scroll(ScrollSpec { stick_bottom: false })
+                    .children(share_rows),
+            );
+        }
+
+        // Footer link: "Manage in Settings" (`PublicSharePill.tsx`)
+        body.push(
+            row()
+                .w_full()
+                .pt(6.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+                .justify_end()
+                .child(
+                    button_with(
+                        cx,
+                        ButtonContent::Text("Manage in Settings".to_string()),
+                        ButtonProps::default()
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Xs)
+                            .key("status/shares-manage-settings"),
+                    )
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        store::close_all_status_popovers(s);
+                        // TODO(surface): route directly to Settings > Public share once Surface 4 lands
+                        crate::panes::open_tile(
+                            s,
+                            crate::panes::TileKind::Settings,
+                            String::new(),
+                            Some("settings:public-share".to_string()),
+                            "Settings".to_string(),
+                            serde_json::json!({ "section": "public-share", "path": "/settings/public-share" }),
+                            None,
+                            tx,
+                        );
+                    }),
+                ),
+        );
+
+        col().w_full().gap(6.0).children(body)
+    } else {
+        el()
+    };
 
     Some(popover_with(
         cx,
         store::POPOVER_PUBLIC_SHARES,
         open,
         trigger,
-        col().w_full().gap(6.0).children(body),
+        content,
         PopoverProps::default()
             .side(Side::Top)
             .align(Align::End)
@@ -995,208 +990,214 @@ fn render_events_chip(s: &State, cx: &Cx<State>, now: u64) -> Option<El> {
         trigger = trigger.outline(1.5, 0.5, fg.alpha(0.55));
     }
 
-    let mut body: Vec<El> = Vec::with_capacity(snap.endpoints.len() + 6);
-    body.push(
-        row()
-            .w_full()
-            .items_center()
-            .gap(8.0)
-            .child(
-                text("Webhook receiver")
-                    .font(TextStyle::new(12.5, weight::SEMIBOLD).lh(17.0).family(font::SANS))
-                    .color(t.popover_foreground)
-                    .unselectable(),
-            )
-            .child(spacer())
-            .child(
-                button_with(
-                    cx,
-                    ButtonContent::Text(if snap.turning_off {
-                        "Turning off…".to_string()
-                    } else {
-                        "Turn off".to_string()
-                    }),
-                    ButtonProps::default()
-                        .variant(ButtonVariant::Destructive)
-                        .size(ButtonSize::Xs)
-                        .disabled(snap.turning_off)
-                        .key("status/events-disable"),
+    let content = if open {
+        let mut body: Vec<El> = Vec::with_capacity(snap.endpoints.len() + 6);
+        body.push(
+            row()
+                .w_full()
+                .items_center()
+                .gap(8.0)
+                .child(
+                    text("Webhook receiver")
+                        .font(TextStyle::new(12.5, weight::SEMIBOLD).lh(17.0).family(font::SANS))
+                        .color(t.popover_foreground)
+                        .unselectable(),
                 )
-                .on_press(|s: &mut State, _tx: &mut Tx| {
-                    store::events_disable_receiver(s);
-                }),
-            ),
-    );
-
-    if let Some(rx) = &snap.receiver {
-        if !rx.url.is_empty() {
-            let url_copy = rx.url.clone();
-            body.push(
-                row()
-                    .w_full()
-                    .min_w(0.0)
-                    .px(8.0)
-                    .py(5.0)
-                    .gap(6.0)
-                    .items_center()
-                    .radius(4.0)
-                    .fill(t.layer_2)
-                    .child(
-                        text(rx.url.clone())
-                            .font(TextStyle::new(10.5, weight::NORMAL).lh(14.0).family(font::MONO))
-                            .color(t.popover_foreground)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate(),
-                    )
-                    .child(
-                        button_with(
-                            cx,
-                            ButtonContent::Text("Copy".to_string()),
-                            ButtonProps::default()
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Xs)
-                                .key("status/events-copy-url"),
-                        )
-                        .on_press(move |_s: &mut State, tx: &mut Tx| {
-                            tx.copy(url_copy.clone());
+                .child(spacer())
+                .child(
+                    button_with(
+                        cx,
+                        ButtonContent::Text(if snap.turning_off {
+                            "Turning off…".to_string()
+                        } else {
+                            "Turn off".to_string()
                         }),
-                    ),
-            );
-        }
-        body.push(popover_meta_row(cx, "Status", rx.state.clone()));
-    }
+                        ButtonProps::default()
+                            .variant(ButtonVariant::Destructive)
+                            .size(ButtonSize::Xs)
+                            .disabled(snap.turning_off)
+                            .key("status/events-disable"),
+                    )
+                    .on_press(|s: &mut State, _tx: &mut Tx| {
+                        store::events_disable_receiver(s);
+                    }),
+                ),
+        );
 
-    body.push(popover_meta_row(
-        cx,
-        "Accepted",
-        model.total_accepted.to_string(),
-    ));
-    if model.total_rejected > 0 {
+        if let Some(rx) = &snap.receiver {
+            if !rx.url.is_empty() {
+                let url_copy = rx.url.clone();
+                body.push(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .px(8.0)
+                        .py(5.0)
+                        .gap(6.0)
+                        .items_center()
+                        .radius(4.0)
+                        .fill(t.layer_2)
+                        .child(
+                            text(rx.url.clone())
+                                .font(TextStyle::new(10.5, weight::NORMAL).lh(14.0).family(font::MONO))
+                                .color(t.popover_foreground)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .truncate(),
+                        )
+                        .child(
+                            button_with(
+                                cx,
+                                ButtonContent::Text("Copy".to_string()),
+                                ButtonProps::default()
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::Xs)
+                                    .key("status/events-copy-url"),
+                            )
+                            .on_press(move |_s: &mut State, tx: &mut Tx| {
+                                tx.copy(url_copy.clone());
+                            }),
+                        ),
+                );
+            }
+            body.push(popover_meta_row(cx, "Status", rx.state.clone()));
+        }
+
         body.push(popover_meta_row(
             cx,
-            "Rejected",
-            model.total_rejected.to_string(),
+            "Accepted",
+            model.total_accepted.to_string(),
         ));
-    }
+        if model.total_rejected > 0 {
+            body.push(popover_meta_row(
+                cx,
+                "Rejected",
+                model.total_rejected.to_string(),
+            ));
+        }
 
-    if let Some(err) = snap.disable_error.as_deref().or(snap.error.as_deref()) {
-        body.push(popover_error_banner(cx, err));
-    }
+        if let Some(err) = snap.disable_error.as_deref().or(snap.error.as_deref()) {
+            body.push(popover_error_banner(cx, err));
+        }
 
-    if !snap.endpoints.is_empty() {
-        let mut ep_rows: Vec<El> = Vec::with_capacity(snap.endpoints.len());
-        for ep in &snap.endpoints {
-            let awaiting = is_awaiting_approval(ep);
-            let rej = total_rejected(ep);
-            let status_txt = match ep.approval {
-                ApprovalStatus::Approved if ep.enabled => "active",
-                ApprovalStatus::Approved => "disabled",
-                ApprovalStatus::Pending => "pending approval",
-                ApprovalStatus::Changed => "changed · re-approve",
-                ApprovalStatus::Invalid => "invalid",
-            };
-            let mut sub = format!(
-                "{} · {} · last {}",
-                shorten_endpoint_path(ep),
-                status_txt,
-                format_last_delivery(ep.counters.last_ms, now)
-            );
-            if rej > 0 {
-                sub.push_str(&format!(" · {rej} rejected"));
+        if !snap.endpoints.is_empty() {
+            let mut ep_rows: Vec<El> = Vec::with_capacity(snap.endpoints.len());
+            for ep in &snap.endpoints {
+                let awaiting = is_awaiting_approval(ep);
+                let rej = total_rejected(ep);
+                let status_txt = match ep.approval {
+                    ApprovalStatus::Approved if ep.enabled => "active",
+                    ApprovalStatus::Approved => "disabled",
+                    ApprovalStatus::Pending => "pending approval",
+                    ApprovalStatus::Changed => "changed · re-approve",
+                    ApprovalStatus::Invalid => "invalid",
+                };
+                let mut sub = format!(
+                    "{} · {} · last {}",
+                    shorten_endpoint_path(ep),
+                    status_txt,
+                    format_last_delivery(ep.counters.last_ms, now)
+                );
+                if rej > 0 {
+                    sub.push_str(&format!(" · {rej} rejected"));
+                }
+
+                ep_rows.push(
+                    col()
+                        .key(format!("status/ep-row/{}", ep.name))
+                        .w_full()
+                        .min_w(0.0)
+                        .py(5.0)
+                        .gap(2.0)
+                        .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+                        .child(
+                            row()
+                                .w_full()
+                                .min_w(0.0)
+                                .gap(6.0)
+                                .items_center()
+                                .child(
+                                    text(ep.name.clone())
+                                        .font(TextStyle::new(11.5, weight::MEDIUM).lh(15.0).family(font::SANS))
+                                        .color(if awaiting {
+                                            t.status_warning_fg
+                                        } else {
+                                            t.popover_foreground
+                                        })
+                                        .grow(1.0)
+                                        .min_w(0.0)
+                                        .truncate(),
+                                )
+                                .child(
+                                    text(ep.counters.accepted.to_string())
+                                        .font(status_mono_style(weight::NORMAL))
+                                        .font_features([(*b"tnum", 1)])
+                                        .color(t.muted_foreground)
+                                        .shrink_by(0.0),
+                                ),
+                        )
+                        .child(
+                            text(sub)
+                                .font(TextStyle::new(10.5, weight::NORMAL).lh(14.0).family(font::SANS))
+                                .color(t.muted_foreground)
+                                .truncate(),
+                        ),
+                );
             }
-
-            ep_rows.push(
+            body.push(
                 col()
-                    .key(format!("status/ep-row/{}", ep.name))
                     .w_full()
                     .min_w(0.0)
-                    .py(5.0)
-                    .gap(2.0)
-                    .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
-                    .child(
-                        row()
-                            .w_full()
-                            .min_w(0.0)
-                            .gap(6.0)
-                            .items_center()
-                            .child(
-                                text(ep.name.clone())
-                                    .font(TextStyle::new(11.5, weight::MEDIUM).lh(15.0).family(font::SANS))
-                                    .color(if awaiting {
-                                        t.status_warning_fg
-                                    } else {
-                                        t.popover_foreground
-                                    })
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .truncate(),
-                            )
-                            .child(
-                                text(ep.counters.accepted.to_string())
-                                    .font(status_mono_style(weight::NORMAL))
-                                    .font_features([(*b"tnum", 1)])
-                                    .color(t.muted_foreground)
-                                    .shrink_by(0.0),
-                            ),
-                    )
-                    .child(
-                        text(sub)
-                            .font(TextStyle::new(10.5, weight::NORMAL).lh(14.0).family(font::SANS))
-                            .color(t.muted_foreground)
-                            .truncate(),
-                    ),
+                    .max_h(200.0)
+                    .scroll(ScrollSpec { stick_bottom: false })
+                    .children(ep_rows),
             );
         }
-        body.push(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .max_h(200.0)
-                .scroll(ScrollSpec { stick_bottom: false })
-                .children(ep_rows),
-        );
-    }
 
-    // Footer link: "Manage in Settings" (`EventsChip.tsx`)
-    body.push(
-        row()
-            .w_full()
-            .pt(6.0)
-            .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
-            .justify_end()
-            .child(
-                button_with(
-                    cx,
-                    ButtonContent::Text("Manage in Settings".to_string()),
-                    ButtonProps::default()
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Xs)
-                        .key("status/events-manage-settings"),
-                )
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    store::close_all_status_popovers(s);
-                    // TODO(surface): route directly to Settings > Events once Surface 4 lands
-                    crate::panes::open_tile(
-                        s,
-                        crate::panes::TileKind::Settings,
-                        String::new(),
-                        Some("settings:events".to_string()),
-                        "Settings".to_string(),
-                        serde_json::json!({ "section": "events", "path": "/settings/events" }),
-                        None,
-                        tx,
-                    );
-                }),
-            ),
-    );
+        // Footer link: "Manage in Settings" (`EventsChip.tsx`)
+        body.push(
+            row()
+                .w_full()
+                .pt(6.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+                .justify_end()
+                .child(
+                    button_with(
+                        cx,
+                        ButtonContent::Text("Manage in Settings".to_string()),
+                        ButtonProps::default()
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Xs)
+                            .key("status/events-manage-settings"),
+                    )
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        store::close_all_status_popovers(s);
+                        // TODO(surface): route directly to Settings > Events once Surface 4 lands
+                        crate::panes::open_tile(
+                            s,
+                            crate::panes::TileKind::Settings,
+                            String::new(),
+                            Some("settings:events".to_string()),
+                            "Settings".to_string(),
+                            serde_json::json!({ "section": "events", "path": "/settings/events" }),
+                            None,
+                            tx,
+                        );
+                    }),
+                ),
+        );
+
+        col().w_full().gap(6.0).children(body)
+    } else {
+        el()
+    };
 
     Some(popover_with(
         cx,
         store::POPOVER_EVENTS,
         open,
         trigger,
-        col().w_full().gap(6.0).children(body),
+        content,
         PopoverProps::default()
             .side(Side::Top)
             .align(Align::End)

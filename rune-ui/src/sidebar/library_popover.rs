@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use rune::{
     Align, Color, Cursor, Cx, El, Key, KeyEvent, LoopSpec, Mods, ScrollSpec, Side, TextEdit, Tx,
@@ -352,10 +353,12 @@ fn open_library_popover(s: &mut State, pinned: bool) {
 
 /// Toggle `s.sidebar.library.open`, resetting subview to `Main` and kicking off `DocList` if not
 /// yet loaded.
-fn toggle_library_popover(s: &mut State) {
+fn toggle_library_popover(s: &mut State, tx: &mut Tx) {
+    tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_LIBRARY_HOVER);
     if s.sidebar.library.open && (s.sidebar.shell.open || s.sidebar.library.rail_pinned) {
         s.sidebar.library.close_reset();
     } else {
+        tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
         open_library_popover(s, true);
     }
 }
@@ -380,13 +383,15 @@ pub(crate) fn poll_rail_hover(s: &mut State, now_ms: u64) -> bool {
 
     let mut changed = false;
 
-    if !s.sidebar.library.open
-        && s.sidebar.library.rail_pointer_in_trigger
-        && let Some(since) = s.sidebar.library.rail_hover_since_ms
-        && now_ms.saturating_sub(since) >= crate::sidebar::rail::HOVER_DWELL_MS
-    {
-        open_library_popover(s, false);
-        changed = true;
+    if !s.sidebar.library.open {
+        s.sidebar.library.rail_close_since_ms = None;
+        if s.sidebar.library.rail_pointer_in_trigger
+            && let Some(since) = s.sidebar.library.rail_hover_since_ms
+            && now_ms.saturating_sub(since) >= crate::sidebar::rail::HOVER_DWELL_MS
+        {
+            open_library_popover(s, false);
+            changed = true;
+        }
     }
 
     if s.sidebar.library.open && !s.sidebar.library.rail_pinned {
@@ -410,6 +415,34 @@ pub(crate) fn poll_rail_hover(s: &mut State, now_ms: u64) -> bool {
     }
 
     changed
+}
+
+/// Earliest millisecond delta until a pending collapsed-rail Library hover/close timer fires,
+/// or `None` when idle.
+pub(crate) fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
+    if s.sidebar.shell.open {
+        return None;
+    }
+    let mut soonest: Option<u64> = None;
+    if !s.sidebar.library.open
+        && s.sidebar.library.rail_pointer_in_trigger
+        && let Some(since) = s.sidebar.library.rail_hover_since_ms
+    {
+        let rem = crate::sidebar::rail::HOVER_DWELL_MS
+            .saturating_sub(now_ms.saturating_sub(since))
+            .max(1);
+        soonest = Some(soonest.map_or(rem, |cur| cur.min(rem)));
+    }
+    if s.sidebar.library.open
+        && !s.sidebar.library.rail_pinned
+        && let Some(since) = s.sidebar.library.rail_close_since_ms
+    {
+        let rem = crate::sidebar::rail::CLOSE_DELAY_MS
+            .saturating_sub(now_ms.saturating_sub(since))
+            .max(1);
+        soonest = Some(soonest.map_or(rem, |cur| cur.min(rem)));
+    }
+    soonest
 }
 
 /// Return `true` when paired mesh peers exist beyond this machine.
@@ -1375,8 +1408,9 @@ fn library_popover_props(side_offset: f32) -> PopoverProps {
         .padding(6.0)
         .a11y_label("Library")
         .wire_trigger_toggle(false)
-        .on_close(|s: &mut State, _tx: &mut Tx| {
+        .on_close(|s: &mut State, tx: &mut Tx| {
             s.sidebar.library.close_reset();
+            tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_LIBRARY_HOVER);
         })
 }
 
@@ -1402,8 +1436,8 @@ pub fn library_row(s: &State, cx: &mut Cx<State>) -> El {
             "/library",
             "Library",
         )),
-        |s: &mut State, _tx: &mut Tx| {
-            toggle_library_popover(s);
+        |s: &mut State, tx: &mut Tx| {
+            toggle_library_popover(s, tx);
         },
     );
 
@@ -1453,25 +1487,46 @@ pub fn library_rail(s: &State, cx: &mut Cx<State>) -> El {
                 t.fg_secondary
             },
         ))
-        .on_hover_change(|s: &mut State, inside: bool, _tx: &mut Tx| {
+        .hover_delays(Duration::from_millis(120), Duration::from_millis(150))
+        .on_hover_change(|s: &mut State, inside: bool, tx: &mut Tx| {
+            let prev_open = s.sidebar.library.open;
+            let prev_rail = s.sidebar.rail.open_popover.is_some();
+
             s.sidebar.library.rail_pointer_in_trigger = inside;
             if inside {
+                s.sidebar.library.rail_hover_since_ms = None;
                 s.sidebar.library.rail_close_since_ms = None;
-                if !s.sidebar.library.open {
-                    s.sidebar.library.rail_hover_since_ms = Some(now_ms());
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_LIBRARY_HOVER);
+                if !s.sidebar.shell.open && !s.sidebar.library.open {
+                    open_library_popover(s, false);
+                    tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
                 }
             } else {
                 s.sidebar.library.rail_hover_since_ms = None;
-                if s.sidebar.library.open
-                    && !s.sidebar.library.rail_pinned
-                    && !s.sidebar.library.rail_pointer_in_popover
-                {
-                    s.sidebar.library.rail_close_since_ms = Some(now_ms());
+                if s.sidebar.library.open && !s.sidebar.library.rail_pinned {
+                    let busy_inside = s.sidebar.library.open_row_menu.is_some()
+                        || !s.sidebar.library.query.text.is_empty()
+                        || s.sidebar.library.subview != LibrarySubView::Main
+                        || s.sidebar.library.creating;
+                    if busy_inside {
+                        s.sidebar.library.rail_pinned = true;
+                        s.sidebar.library.rail_close_since_ms = None;
+                        tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_LIBRARY_HOVER);
+                    } else if !s.sidebar.library.rail_pointer_in_popover {
+                        s.sidebar.library.close_reset();
+                        tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_LIBRARY_HOVER);
+                    }
                 }
             }
+
+            if s.sidebar.library.open == prev_open
+                && s.sidebar.rail.open_popover.is_some() == prev_rail
+            {
+                tx.live_only();
+            }
         })
-        .on_press(|s: &mut State, _tx: &mut Tx| {
-            toggle_library_popover(s);
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            toggle_library_popover(s, tx);
         });
     if !any_open {
         trigger = trigger.help("Library").help_side(Side::Right);
@@ -1481,16 +1536,22 @@ pub fn library_rail(s: &State, cx: &mut Cx<State>) -> El {
         col()
             .key("sidebar/lib/rail-hover-surface")
             .w_full()
-            .on_hover_change(|s: &mut State, inside: bool, _tx: &mut Tx| {
+            .on_hover_change(|s: &mut State, inside: bool, tx: &mut Tx| {
                 s.sidebar.library.rail_pointer_in_popover = inside;
                 if inside {
                     s.sidebar.library.rail_close_since_ms = None;
+                    tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_LIBRARY_HOVER);
                 } else if s.sidebar.library.open
                     && !s.sidebar.library.rail_pinned
                     && !s.sidebar.library.rail_pointer_in_trigger
                 {
                     s.sidebar.library.rail_close_since_ms = Some(now_ms());
+                    tx.wake_after_key(
+                        crate::bg::wake_keys::SIDEBAR_LIBRARY_HOVER,
+                        Duration::from_millis(crate::sidebar::rail::CLOSE_DELAY_MS),
+                    );
                 }
+                tx.live_only();
             })
             .child(library_popover_body(s, cx))
     } else {

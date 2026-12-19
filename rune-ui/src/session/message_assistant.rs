@@ -248,6 +248,60 @@ pub(crate) fn split_assistant_segments(src: &str) -> Vec<Segment> {
     out
 }
 
+/// Fast check for whether `src` contains any custom fenced block (`json-render`, `openui`,
+/// `mermaid`, `typst`, `model3d`, `widget`, runnable `cell`).
+/// Avoids allocating segment strings on settled pure-prose replies so `rune::memo` can hit in O(1).
+fn has_custom_fence(src: &str) -> bool {
+    if !src.contains("```") && !src.contains("~~~") {
+        return false;
+    }
+    let mut in_fence: Option<(u8, usize)> = None;
+    for raw_line in src.split_inclusive('\n') {
+        let line = raw_line.trim_end_matches(['\r', '\n']);
+        if let Some((f_ch, f_len)) = in_fence {
+            if is_fence_close(line, f_ch, f_len) {
+                in_fence = None;
+            }
+            continue;
+        }
+        if let Some((f_ch, f_len, info)) = parse_fence_open(line) {
+            if CustomFenceKind::from_info(info).is_some() {
+                return true;
+            }
+            in_fence = Some((f_ch, f_len));
+        }
+    }
+    false
+}
+
+fn build_prose_markdown(
+    prose: &str,
+    md_key: String,
+    streaming: bool,
+    search_query: Option<&str>,
+    cx: &Cx<State>,
+) -> El {
+    let mut md = Markdown::new(prose)
+        .key(md_key)
+        .streaming(streaming)
+        .selectable(true)
+        .scroll_wide(true)
+        .wrap_anywhere(true)
+        .on_link_key("theuth-href")
+        .on_link_tx::<State>(|st, href, tx| {
+            citations::open_theuth_href(st, href, tx);
+        });
+
+    if let Some(q) = search_query {
+        let hits = markdown::find(prose, q, Case::Insensitive);
+        if !hits.is_empty() {
+            md = md.highlights(hits);
+        }
+    }
+
+    md.build(&kit(cx))
+}
+
 // ---------------------------------------------------------------------------
 // Frozen seam: `view`
 // ---------------------------------------------------------------------------
@@ -270,6 +324,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entry) -> 
     };
 
     let t = tok(cx);
+    let dark = cx.system_dark();
     let search_query = s
         .session
         .slices
@@ -277,184 +332,237 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entry) -> 
         .filter(|sl| sl.search_open && !sl.search_query.trim().is_empty())
         .map(|sl| sl.search_query.as_str());
 
-    let segments = split_assistant_segments(raw_text);
-    let mut stack = col()
-        .key(format!(
-            "session/{}/assistant-body/{}",
-            ctx.session_id, entry.id
-        ))
-        .w_full()
-        .min_w(0.0)
-        .gap(8.0);
-
-    let seg_count = segments.len();
-    for (idx, seg) in segments.into_iter().enumerate() {
-        let is_last = idx + 1 == seg_count;
-        match seg {
-            Segment::Prose(prose) => {
-                let mut md = Markdown::new(prose.clone())
-                    .key(format!(
-                        "session/{}/asst-md/{}/{idx}",
-                        ctx.session_id, entry.id
-                    ))
-                    .streaming(*streaming && is_last)
-                    .selectable(true)
-                    .scroll_wide(true)
-                    .wrap_anywhere(true)
-                    .on_link_tx::<State>(|st, href, tx| {
-                        citations::open_theuth_href(st, href, tx);
-                    });
-
-                if let Some(q) = search_query {
-                    let hits = markdown::find(&prose, q, Case::Insensitive);
-                    if !hits.is_empty() {
-                        md = md.highlights(hits);
-                    }
-                }
-
-                stack = stack.child(
+    let stack = if !*streaming
+        && !has_custom_fence(raw_text)
+        && !raw_text.contains("](theuth://")
+    {
+        // Settled pure-prose reply: memoize the entire body stack in O(1) across commits.
+        // Do NOT set `.key(...)` on the root returned by `rune::memo` (memo sets it to `memo_id`).
+        let memo_id = format!(
+            "session/{}/{}/assistant-body/{}",
+            ctx.session_id, ctx.pane_leaf, entry.id
+        );
+        let version = (
+            ctx.session_id,
+            entry.id.as_str(),
+            raw_text.len(),
+            citations::key_hash(raw_text),
+            search_query,
+            dark,
+        );
+        rune::memo(memo_id, version, || {
+            let mut body = col().w_full().min_w(0.0).gap(8.0);
+            if !raw_text.trim().is_empty() {
+                let md_key = format!("session/{}/asst-md/{}/0", ctx.session_id, entry.id);
+                body = body.child(
                     el()
                         .key(format!(
-                            "session/{}/asst-prose/{}/{idx}",
-                            ctx.session_id, entry.id
+                            "session/{}/{}/asst-prose/{}/0",
+                            ctx.session_id, ctx.pane_leaf, entry.id
                         ))
                         .w_full()
                         .min_w(0.0)
-                        .child(md.build(&kit(cx))),
+                        .child(build_prose_markdown(raw_text, md_key, false, search_query, cx)),
                 );
             }
-            Segment::CustomFence {
-                kind,
-                lang,
-                body,
-                closed,
-                surface_index,
-            } => {
-                let fence_key = format!(
-                    "session/{}/asst-fence/{}/{idx}",
-                    ctx.session_id, entry.id
-                );
-                let fence_streaming = *streaming && !closed;
-                let rendered = match kind {
-                    CustomFenceKind::JsonRender => surface::view_json_render_fence(
-                        s,
-                        cx,
-                        &fence_key,
-                        &body,
-                        fence_streaming,
-                        ctx.session_id,
-                    ),
-                    CustomFenceKind::OpenUi => surface::openui::view_openui_fence(
-                        s,
-                        cx,
-                        &fence_key,
-                        &body,
-                        fence_streaming,
-                        ctx.session_id,
-                    ),
-                    CustomFenceKind::Mermaid => {
-                        mermaid_card::view(s, cx, &fence_key, &body, ctx.session_id)
-                    }
-                    CustomFenceKind::Typst => {
-                        typst_card::view(s, cx, &fence_key, &body, ctx.session_id)
-                    }
-                    CustomFenceKind::Model3d => {
-                        model3d_card::view(s, cx, &fence_key, &body, ctx.session_id)
-                    }
-                    CustomFenceKind::Widget => {
-                        if let Ok(spec) = serde_json::from_str::<serde_json::Value>(&body) {
-                            surface::widgets::view_widget(
-                                s,
+            body
+        })
+    } else {
+        let segments = split_assistant_segments(raw_text);
+        let mut stack = col()
+            .key(format!(
+                "session/{}/{}/assistant-body/{}",
+                ctx.session_id, ctx.pane_leaf, entry.id
+            ))
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0);
+
+        let seg_count = segments.len();
+        for (idx, seg) in segments.into_iter().enumerate() {
+            let is_last = idx + 1 == seg_count;
+            match seg {
+                Segment::Prose(prose) => {
+                    let md_key = format!("session/{}/asst-md/{}/{idx}", ctx.session_id, entry.id);
+                    let prose_streaming = *streaming && is_last;
+                    if !prose_streaming {
+                        let memo_id = format!(
+                            "session/{}/{}/asst-prose/{}/{idx}",
+                            ctx.session_id, ctx.pane_leaf, entry.id
+                        );
+                        let version = (
+                            ctx.session_id,
+                            entry.id.as_str(),
+                            idx,
+                            prose.len(),
+                            citations::key_hash(&prose),
+                            search_query,
+                            dark,
+                        );
+                        let prose_el = rune::memo(memo_id, version, || {
+                            el().w_full().min_w(0.0).child(build_prose_markdown(
+                                &prose,
+                                md_key,
+                                false,
+                                search_query,
                                 cx,
-                                &fence_key,
-                                &spec,
-                                ctx.session_id,
-                            )
-                        } else {
-                            // Streaming partial JSON for a widget — render placeholder until valid
-                            row()
-                                .key(format!("{fence_key}/loading"))
+                            ))
+                        });
+                        stack = stack.child(prose_el);
+                    } else {
+                        stack = stack.child(
+                            el()
+                                .key(format!(
+                                    "session/{}/{}/asst-prose/{}/{idx}",
+                                    ctx.session_id, ctx.pane_leaf, entry.id
+                                ))
                                 .w_full()
                                 .min_w(0.0)
-                                .padding(10.0)
-                                .radius(radius::MD)
-                                .fill(t.bg_layer_1)
-                                .border(1.0, t.border_subtle)
-                                .items_center()
-                                .gap(6.0)
-                                .child(icons::sparkles(12.0, t.fg_accent))
-                                .child(
-                                    text(if fence_streaming {
-                                        "Rendering widget…"
-                                    } else {
-                                        "Invalid widget spec"
-                                    })
-                                    .font(text_xs(weight::NORMAL))
-                                    .color(t.fg_tertiary),
-                                )
+                                .child(build_prose_markdown(
+                                    &prose,
+                                    md_key,
+                                    true,
+                                    search_query,
+                                    cx,
+                                )),
+                        );
+                    }
+                }
+                Segment::CustomFence {
+                    kind,
+                    lang,
+                    body,
+                    closed,
+                    surface_index,
+                } => {
+                    let fence_key = format!(
+                        "session/{}/asst-fence/{}/{idx}",
+                        ctx.session_id, entry.id
+                    );
+                    let fence_streaming = *streaming && !closed;
+                    let rendered = match kind {
+                        CustomFenceKind::JsonRender => surface::view_json_render_fence(
+                            s,
+                            cx,
+                            &fence_key,
+                            &body,
+                            fence_streaming,
+                            ctx.session_id,
+                        ),
+                        CustomFenceKind::OpenUi => surface::openui::view_openui_fence(
+                            s,
+                            cx,
+                            &fence_key,
+                            &body,
+                            fence_streaming,
+                            ctx.session_id,
+                        ),
+                        CustomFenceKind::Mermaid => {
+                            mermaid_card::view(s, cx, &fence_key, &body, ctx.session_id)
                         }
-                    }
-                    CustomFenceKind::Cell => {
-                        cells::view_fence(s, cx, &fence_key, &lang, &body, ctx.session_id)
-                    }
-                };
+                        CustomFenceKind::Typst => {
+                            typst_card::view(s, cx, &fence_key, &body, ctx.session_id)
+                        }
+                        CustomFenceKind::Model3d => {
+                            model3d_card::view(s, cx, &fence_key, &body, ctx.session_id)
+                        }
+                        CustomFenceKind::Widget => {
+                            if let Ok(spec) = serde_json::from_str::<serde_json::Value>(&body) {
+                                surface::widgets::view_widget(
+                                    s,
+                                    cx,
+                                    &fence_key,
+                                    &spec,
+                                    ctx.session_id,
+                                )
+                            } else {
+                                // Streaming partial JSON for a widget — render placeholder until valid
+                                row()
+                                    .key(format!("{fence_key}/loading"))
+                                    .w_full()
+                                    .min_w(0.0)
+                                    .padding(10.0)
+                                    .radius(radius::MD)
+                                    .fill(t.bg_layer_1)
+                                    .border(1.0, t.border_subtle)
+                                    .items_center()
+                                    .gap(6.0)
+                                    .child(icons::sparkles(12.0, t.fg_accent))
+                                    .child(
+                                        text(if fence_streaming {
+                                            "Rendering widget…"
+                                        } else {
+                                            "Invalid widget spec"
+                                        })
+                                        .font(text_xs(weight::NORMAL))
+                                        .color(t.fg_tertiary),
+                                    )
+                            }
+                        }
+                        CustomFenceKind::Cell => {
+                            cells::view_fence(s, cx, &fence_key, &lang, &body, ctx.session_id)
+                        }
+                    };
 
-                let wrapped = if let Some(sf_idx) = surface_index {
-                    chrome::view_shake_fence_wrapper(
-                        s,
-                        cx,
-                        ctx.session_id,
-                        &entry.id,
-                        entry.seq,
-                        sf_idx,
-                        kind.label(),
-                        ctx.read_only,
-                        *streaming,
-                        rendered,
-                    )
-                } else {
-                    rendered
-                };
+                    let wrapped = if let Some(sf_idx) = surface_index {
+                        chrome::view_shake_fence_wrapper(
+                            s,
+                            cx,
+                            ctx.session_id,
+                            &entry.id,
+                            entry.seq,
+                            sf_idx,
+                            kind.label(),
+                            ctx.read_only,
+                            *streaming,
+                            rendered,
+                        )
+                    } else {
+                        rendered
+                    };
 
-                stack = stack.child(
-                    el()
-                        .key(format!("{fence_key}/wrap"))
-                        .w_full()
-                        .min_w(0.0)
-                        .child(wrapped),
-                );
+                    stack = stack.child(
+                        el()
+                            .key(format!("{fence_key}/wrap"))
+                            .w_full()
+                            .min_w(0.0)
+                            .child(wrapped),
+                    );
+                }
             }
         }
-    }
 
-    // Trailing blinking accent caret while streaming (`2×14` pt `t.fg_accent`)
-    if *streaming {
-        let caret = el()
-            .key(format!(
-                "session/{}/asst-caret/{}",
-                ctx.session_id, entry.id
-            ))
-            .size(2.0, 14.0)
-            .radius(1.0)
-            .fill(t.fg_accent);
-        let caret = if rune::is_headless() {
-            caret
-        } else {
-            caret.looping(LoopSpec::opacity(1.0, 0.0, 0.0, 1.0))
-        };
-        stack = stack.child(row().items_center().pt(2.0).child(caret));
-    }
+        // Trailing blinking accent caret while streaming (`2×14` pt `t.fg_accent`)
+        if *streaming {
+            let caret = el()
+                .key(format!(
+                    "session/{}/asst-caret/{}",
+                    ctx.session_id, entry.id
+                ))
+                .size(2.0, 14.0)
+                .radius(1.0)
+                .fill(t.fg_accent);
+            let caret = if rune::is_headless() {
+                caret
+            } else {
+                caret.looping(LoopSpec::opacity(1.0, 0.0, 0.0, 1.0))
+            };
+            stack = stack.child(row().items_center().pt(2.0).child(caret));
+        }
 
-    // References footer when `theuth://` links exist in the reply
-    let cite_hrefs = citations::collect_citations(raw_text);
-    if !cite_hrefs.is_empty() {
-        stack = stack.child(citations::view_references_footer(
-            s,
-            cx,
-            &format!("session/{}/asst/{}", ctx.session_id, entry.id),
-            &cite_hrefs,
-        ));
-    }
+        // References footer when `theuth://` links exist in the reply
+        let cite_hrefs = citations::collect_citations(raw_text);
+        if !cite_hrefs.is_empty() {
+            stack = stack.child(citations::view_references_footer(
+                s,
+                cx,
+                &format!("session/{}/asst/{}", ctx.session_id, entry.id),
+                &cite_hrefs,
+            ));
+        }
+
+        stack
+    };
 
     // Footer row: hover action bar (Copy markdown, Speak, Fork, Remove) + Stamp
     let stamp_label = chrome::assistant_stamp_label(

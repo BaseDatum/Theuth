@@ -11,6 +11,7 @@ use rune::{Cursor, Cx, El, LineCap, Path, Shape, Tx, col, el, text};
 use serde::Deserialize;
 
 use crate::app::State;
+use crate::session::surface::parse::{json_value_hash, str_hash};
 
 use super::{
     AXIS_LH, DiagramPalette, LABEL_LH, Rect, UnitState, axis_mono_style, axis_style,
@@ -20,13 +21,23 @@ use super::{
 };
 
 pub fn view(s: &State, cx: &mut Cx<State>, kind: &str, props: &serde_json::Value, key: &str) -> El {
-    let pal = DiagramPalette::from_cx(cx);
-    match kind {
-        "Treemap" => render_treemap(s, props, key, &pal),
-        "Sankey" => render_sankey(s, props, key, &pal),
-        "Venn" => render_venn(s, props, key, &pal),
-        other => empty_diagram(key, None, &format!("Unknown flow/area diagram: {other}"), &pal),
-    }
+    let dark = cx.system_dark();
+    let props_hash = json_value_hash(props);
+    let sel_hash = selected_unit(s, key).map(str_hash);
+    rune::memo(
+        format!("{key}/memo"),
+        (kind, props_hash, dark, sel_hash),
+        || {
+            let pal = DiagramPalette::from_cx(cx);
+            let inner = match kind {
+                "Treemap" => render_treemap(s, props, key, &pal),
+                "Sankey" => render_sankey(s, props, key, &pal),
+                "Venn" => render_venn(s, props, key, &pal),
+                other => empty_diagram(key, None, &format!("Unknown flow/area diagram: {other}"), &pal),
+            };
+            col().w_full().min_w(0.0).child(inner)
+        },
+    )
 }
 
 // ===========================================================================

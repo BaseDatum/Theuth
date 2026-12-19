@@ -3,7 +3,8 @@
 //! Ports `components/sidebar/Rail.tsx` (rail icon column + hover-dwell/close-delay state machine).
 //! Owned by the `sidebar-rail` lane.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+use std::time::Duration;
 
 use rune::{Color, Cursor, Cx, El, HasPopup, Key, KeyEvent, Tx, col, el, text};
 
@@ -15,7 +16,7 @@ use crate::new_chat::pickers::project_style::project_icon;
 use crate::sidebar::indicators::{pulse_dot, thinking_indicator};
 use crate::sidebar::rail_popover::rail_tip;
 use crate::sidebar::session_tree::{self, Row};
-use crate::sidebar::{desks, workspaces};
+use crate::sidebar::desks;
 use crate::theme::{Tok, text_px, tok, weight};
 use crate::wire::types::{AgentState, AgentStatus, AgentSummary};
 
@@ -106,6 +107,16 @@ pub(crate) fn current_now_ms(s: &State) -> u64 {
     }
 }
 
+/// Wall-clock ms for interactive hover timers (live clock in interactive mode so idle periods never
+/// produce stale timestamps; deterministic `store.now_ms` in headless scenes/tests).
+fn hover_now_ms(s: &State) -> u64 {
+    if rune::is_headless() && s.sidebar.store.now_ms > 0 {
+        s.sidebar.store.now_ms
+    } else {
+        money::now_ms()
+    }
+}
+
 /// True when `project` belongs to `lens` (`inLens` in `lib/lens.ts`).
 pub(crate) fn in_lens(lens: &Lens, project: Option<&str>) -> bool {
     if lens.id == MAIN_ID {
@@ -117,12 +128,12 @@ pub(crate) fn in_lens(lens: &Lens, project: Option<&str>) -> bool {
     project.is_some_and(|p| projects.iter().any(|lp| lp == p))
 }
 
-/// Resolve the currently active root session id from `s.route`, walking parent/mirror links.
+/// Resolve the currently active root session id from `s.route`, walking parent/mirror links in O(1).
 pub(crate) fn active_root_session_id(s: &State) -> Option<String> {
     let Route::Session(id) = &s.route else {
         return None;
     };
-    Some(session_tree::root_of(id, &s.sidebar.store.sessions).to_owned())
+    Some(s.sidebar.store.index.root_of(id).to_owned())
 }
 
 /// True when an `AgentState` represents active/live work (`live` in `lib/session-tree.ts`).
@@ -134,12 +145,8 @@ pub(crate) fn is_agent_state_live(state: &AgentState) -> bool {
 }
 
 /// Collect running subagents for `root_id` from both `s.sidebar.tree.agents_by_root` and
-/// `session_tree::subtrees`, deduplicated by session id (`runningKey` in `Rail.tsx`).
-pub(crate) fn running_subagents_for(
-    s: &State,
-    root_id: &str,
-    subtrees_map: &BTreeMap<String, Vec<String>>,
-) -> Vec<RunningSubagent> {
+/// `s.sidebar.store.index.subtree`, deduplicated by session id (`runningKey` in `Rail.tsx`).
+pub(crate) fn running_subagents_for(s: &State, root_id: &str) -> Vec<RunningSubagent> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
 
@@ -159,68 +166,50 @@ pub(crate) fn running_subagents_for(
         }
     }
 
-    if let Some(desc_ids) = subtrees_map.get(root_id) {
-        for sid in desc_ids {
-            if seen.contains(sid) {
-                continue;
-            }
-            if let Some(sess) = s.sidebar.store.sessions.iter().find(|r| r.id == *sid)
-                && session_tree::is_session_running(
-                    sess,
-                    &s.sidebar.store.activities,
-                    &s.sidebar.store.pending,
-                )
-            {
-                seen.insert(sess.id.clone());
-                let name = sess
-                    .name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|n| !n.is_empty())
-                    .or_else(|| {
-                        let t = sess.title.trim();
-                        (!t.is_empty()).then_some(t)
-                    })
-                    .unwrap_or("Subagent")
-                    .to_owned();
-                out.push(RunningSubagent {
-                    id: sess.id.clone(),
-                    name,
-                    state: AgentState::Running,
-                });
-            }
+    for sid in s.sidebar.store.index.subtree(root_id) {
+        if seen.contains(sid.as_str()) {
+            continue;
+        }
+        if let Some(sess) = s
+            .sidebar
+            .store
+            .index
+            .get(sid.as_str(), &s.sidebar.store.sessions)
+            && session_tree::is_session_running(
+                sess,
+                &s.sidebar.store.activities,
+                &s.sidebar.store.pending,
+            )
+        {
+            seen.insert(sess.id.clone());
+            let name = sess
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .or_else(|| {
+                    let t = sess.title.trim();
+                    (!t.is_empty()).then_some(t)
+                })
+                .unwrap_or("Subagent")
+                .to_owned();
+            out.push(RunningSubagent {
+                id: sess.id.clone(),
+                name,
+                state: AgentState::Running,
+            });
         }
     }
 
     out
 }
 
-/// Derive ordered rail sections (`Active`, `Pinned`, per-project buckets, `Ungrouped`) from
-/// `session_tree::build_rows` with nothing collapsed (`railSections` in `Rail.tsx`), plus the
-/// active root id set and the `running_elsewhere` count.
-pub(crate) fn collect_rail_sections(s: &State) -> (Vec<RailSectionData>, BTreeSet<String>, usize) {
-    let active_set = session_tree::active_roots(
-        &s.sidebar.store.sessions,
-        &s.sidebar.store.activities,
-        &s.sidebar.store.pending,
-    );
-    let lens = workspaces::active_lens(s);
-    let empty = BTreeSet::new();
-    let now = current_now_ms(s);
-    let (rows, elsewhere_from_build) = session_tree::build_rows(
-        &s.sidebar.store.sessions,
-        &s.pickers.projects,
-        &lens,
-        &empty,
-        false,
-        &empty,
-        &active_set,
-        &s.sidebar.store.lingering,
-        now,
-    );
-
+/// Derive ordered rail sections (`Active`, `Pinned`, per-project buckets, `Ungrouped`) from the
+/// cached uncollapsed `s.sidebar.store.rail_rows` snapshot (`railSections` in `Rail.tsx`), plus
+/// the `running_elsewhere` count — zero `session_tree` tree walks inside `view`.
+pub(crate) fn collect_rail_sections(s: &State) -> (Vec<RailSectionData>, usize) {
     let mut sections: Vec<RailSectionData> = Vec::new();
-    for row in rows {
+    for row in &s.sidebar.store.rail_rows {
         match row {
             Row::ArchivedToggle { .. } => break,
             Row::Header { key, label } => {
@@ -262,10 +251,10 @@ pub(crate) fn collect_rail_sections(s: &State) -> (Vec<RailSectionData>, BTreeSe
             Row::Project { name, running, .. } => {
                 let label = name.clone().unwrap_or_else(|| "Ungrouped".to_owned());
                 sections.push(RailSectionData {
-                    kind: RailPopoverKind::Project(name),
+                    kind: RailPopoverKind::Project(name.clone()),
                     label,
                     items: Vec::new(),
-                    running_count: running,
+                    running_count: *running,
                 });
             }
             Row::Session { id, lingering, .. } => {
@@ -279,8 +268,8 @@ pub(crate) fn collect_rail_sections(s: &State) -> (Vec<RailSectionData>, BTreeSe
                 }
                 if let Some(cur) = sections.last_mut() {
                     cur.items.push(RailSectionItem {
-                        session_id: id,
-                        lingering,
+                        session_id: id.clone(),
+                        lingering: *lingering,
                     });
                 }
             }
@@ -295,8 +284,12 @@ pub(crate) fn collect_rail_sections(s: &State) -> (Vec<RailSectionData>, BTreeSe
         _ => !sec.items.is_empty(),
     });
 
-    let running_elsewhere = elsewhere_from_build.max(s.sidebar.store.running_elsewhere);
-    (sections, active_set, running_elsewhere)
+    let running_elsewhere = s
+        .sidebar
+        .store
+        .rail_elsewhere
+        .max(s.sidebar.store.running_elsewhere);
+    (sections, running_elsewhere)
 }
 
 /// Active roster agents ordered with `theuth` first (`deskList` in `lib/desks.ts`).
@@ -355,9 +348,8 @@ pub(crate) fn is_desk_working(s: &State, agent: &AgentSummary) -> bool {
     };
     s.sidebar
         .store
-        .sessions
-        .iter()
-        .find(|sess| sess.id == desk_id)
+        .index
+        .get(desk_id, &s.sidebar.store.sessions)
         .is_some_and(|sess| {
             session_tree::is_session_running(
                 sess,
@@ -381,7 +373,7 @@ pub(crate) fn is_desk_active(s: &State, agent: &AgentSummary) -> bool {
     if route_id == desk_id {
         return true;
     }
-    session_tree::root_of(route_id, &s.sidebar.store.sessions) == desk_id
+    s.sidebar.store.index.root_of(route_id) == desk_id
 }
 
 /// Human-readable status word for a roster agent desk (`PopDesk` / tooltip).
@@ -427,52 +419,107 @@ pub(crate) fn pin_open_popover(s: &mut State) {
 
 /// Hover handler called from the `RailPopover` surface so crossing from a rail icon into its
 /// popover keeps it open and leaving starts the `CLOSE_DELAY_MS` timer.
-pub(crate) fn on_popover_hover_change(s: &mut State, inside: bool) {
+///
+/// Always calls `tx.live_only()` because it never mutates `open_popover` directly.
+pub(crate) fn on_popover_hover_change(s: &mut State, inside: bool, tx: &mut Tx) {
     s.sidebar.rail.pointer_in_popover = inside;
     if inside {
         s.sidebar.rail.close_since_ms = None;
+        tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
     } else if s.sidebar.rail.open_popover.is_some()
         && !s.sidebar.rail.pinned_open
         && !s.sidebar.rail.pointer_in_trigger
     {
-        s.sidebar.rail.close_since_ms = Some(current_now_ms(s));
+        s.sidebar.rail.close_since_ms = Some(hover_now_ms(s));
+        tx.wake_after_key(
+            crate::bg::wake_keys::SIDEBAR_RAIL_HOVER,
+            Duration::from_millis(CLOSE_DELAY_MS),
+        );
     }
+    tx.live_only();
 }
 
-fn on_trigger_hover_change(s: &mut State, kind: &RailPopoverKind, inside: bool) {
-    let now = current_now_ms(s);
+/// Delayed hover handler for collapsed rail triggers (`.hover_delays(HOVER_DWELL_MS, CLOSE_DELAY_MS)`):
+/// - `inside == true` arrives after the pointer has already dwelled `HOVER_DWELL_MS` (120 ms), so
+///   the popover opens directly (or calls `tx.live_only()` if already open on the same section).
+/// - `inside == false` arrives after the pointer has already stayed out `CLOSE_DELAY_MS` (150 ms),
+///   closing only when `!pointer_in_popover && !pinned_open && !nested_open`, and calling
+///   `tx.live_only()` whenever `open_popover` did not change.
+fn on_trigger_hover_change(s: &mut State, kind: &RailPopoverKind, inside: bool, tx: &mut Tx) {
+    if s.sidebar.shell.open {
+        tx.live_only();
+        return;
+    }
+
     if inside {
+        let prev_open = s.sidebar.rail.open_popover.clone();
+        let lib_was_open = s.sidebar.library.open;
+
         s.sidebar.rail.pointer_in_trigger = true;
+        s.sidebar.rail.hover_candidate = None;
         s.sidebar.rail.close_since_ms = None;
+        tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
+
         if s.sidebar.rail.open_popover.as_ref() != Some(kind) {
-            s.sidebar.rail.hover_candidate = Some(kind.clone());
-            s.sidebar.rail.hover_since_ms = now;
-        } else {
-            s.sidebar.rail.hover_candidate = None;
+            s.sidebar.rail.pinned_open = false;
+            s.sidebar.rail.pointer_in_popover = false;
+            crate::sidebar::library_popover::close_if_rail_hover(s);
+            s.sidebar.rail.open_popover = Some(kind.clone());
+            s.sidebar.rail.expanded_subagents.clear();
+        }
+
+        let lib_changed = s.sidebar.library.open != lib_was_open;
+        if lib_changed {
+            tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_LIBRARY_HOVER);
+        }
+        if s.sidebar.rail.open_popover == prev_open && !lib_changed {
+            tx.live_only();
         }
     } else {
-        s.sidebar.rail.pointer_in_trigger = false;
         if s.sidebar.rail.hover_candidate.as_ref() == Some(kind) {
             s.sidebar.rail.hover_candidate = None;
         }
-        if s.sidebar.rail.open_popover.as_ref() == Some(kind)
-            && !s.sidebar.rail.pinned_open
-            && !s.sidebar.rail.pointer_in_popover
-        {
-            s.sidebar.rail.close_since_ms = Some(now);
+        if s.sidebar.rail.open_popover.as_ref() != Some(kind) {
+            tx.live_only();
+            return;
+        }
+
+        s.sidebar.rail.pointer_in_trigger = false;
+        let nested_open = s.sidebar.menu.open_target.is_some()
+            || s.sidebar.menu.delete_confirm_id.is_some()
+            || s.sidebar.list.project_menu_target.is_some()
+            || s.sidebar.item.editing_id.is_some();
+
+        if nested_open {
+            s.sidebar.rail.pinned_open = true;
+            s.sidebar.rail.close_since_ms = None;
+            tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
+            tx.live_only();
+        } else if !s.sidebar.rail.pointer_in_popover && !s.sidebar.rail.pinned_open {
+            s.sidebar.rail.close_since_ms = None;
+            tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
+            if s.sidebar.rail.open_popover.take().is_some() {
+                s.sidebar.rail.expanded_subagents.clear();
+            } else {
+                tx.live_only();
+            }
+        } else {
+            tx.live_only();
         }
     }
 }
 
-fn on_section_click(s: &mut State, kind: RailPopoverKind) {
+fn on_section_click(s: &mut State, kind: RailPopoverKind, tx: &mut Tx) {
     s.sidebar.rail.hover_candidate = None;
     s.sidebar.rail.close_since_ms = None;
+    tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
     if s.sidebar.rail.open_popover.as_ref() == Some(&kind) {
         if s.sidebar.rail.pinned_open {
             close_popover(s);
         } else {
             // Clicking a hover-opened popover pins it open (`Rail.tsx:245`).
             s.sidebar.rail.pinned_open = true;
+            tx.live_only();
         }
     } else {
         s.sidebar.rail.open_popover = Some(kind);
@@ -481,12 +528,18 @@ fn on_section_click(s: &mut State, kind: RailPopoverKind) {
     }
 }
 
-fn on_trigger_arrow_right(s: &mut State, kind: &RailPopoverKind, ev: &KeyEvent) -> bool {
+fn on_trigger_arrow_right(
+    s: &mut State,
+    kind: &RailPopoverKind,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+) -> bool {
     if ev.key != Key::Right || ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
         return false;
     }
     s.sidebar.rail.hover_candidate = None;
     s.sidebar.rail.close_since_ms = None;
+    tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
     s.sidebar.rail.open_popover = Some(kind.clone());
     s.sidebar.rail.pinned_open = true;
     s.sidebar.rail.expanded_subagents.clear();
@@ -532,11 +585,15 @@ fn rail_icon_button(
         .hover_fill(t.sidebar_accent)
         .press_fill(t.sidebar_accent.alpha(0.85))
         .cursor(Cursor::Pointer)
-        .on_hover_change(move |s: &mut State, inside: bool, _tx: &mut Tx| {
-            on_trigger_hover_change(s, &hover_kind, inside);
+        .hover_delays(
+            Duration::from_millis(HOVER_DWELL_MS),
+            Duration::from_millis(CLOSE_DELAY_MS),
+        )
+        .on_hover_change(move |s: &mut State, inside: bool, tx: &mut Tx| {
+            on_trigger_hover_change(s, &hover_kind, inside, tx);
         })
-        .on_key(move |s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
-            on_trigger_arrow_right(s, &key_kind, ev)
+        .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+            on_trigger_arrow_right(s, &key_kind, ev, tx)
         })
         .on_press(on_click)
         .child(content);
@@ -594,38 +651,28 @@ fn active_count_badge(t: &Tok, count: usize, live: bool) -> El {
         )
 }
 
-fn section_has_running(
-    s: &State,
-    sec: &RailSectionData,
-    active_set: &BTreeSet<String>,
-    subtrees_map: &BTreeMap<String, Vec<String>>,
-) -> bool {
+fn section_has_running(s: &State, sec: &RailSectionData) -> bool {
     if sec.running_count > 0 {
         return true;
+    }
+    let active_set = &s.sidebar.store.active_roots;
+    if active_set.is_empty() && s.sidebar.tree.agents_by_root.is_empty() {
+        return false;
     }
     sec.items.iter().any(|item| {
         (!item.lingering && active_set.contains(&item.session_id))
             || s.sidebar
-                .store
-                .sessions
-                .iter()
-                .find(|sess| sess.id == item.session_id)
-                .is_some_and(|sess| {
-                    session_tree::is_session_running(
-                        sess,
-                        &s.sidebar.store.activities,
-                        &s.sidebar.store.pending,
-                    )
-                })
-            || !running_subagents_for(s, &item.session_id, subtrees_map).is_empty()
+                .tree
+                .agents_by_root
+                .get(&item.session_id)
+                .is_some_and(|agents| agents.iter().any(|a| is_agent_state_live(&a.state)))
     })
 }
 
 /// Render the rail's Active, Pinned, per-project, Ungrouped, and RunningElsewhere section icons.
 pub fn rail_sections(s: &State, cx: &mut Cx<State>) -> El {
     let t = *tok(cx);
-    let (sections, active_set, running_elsewhere) = collect_rail_sections(s);
-    let subtrees_map = session_tree::subtrees(&s.sidebar.store.sessions);
+    let (sections, running_elsewhere) = collect_rail_sections(s);
     let here_root = active_root_session_id(s);
     let any_open = s.sidebar.rail.open_popover.is_some();
 
@@ -683,7 +730,7 @@ pub fn rail_sections(s: &State, cx: &mut Cx<State>) -> El {
             any_open,
             glyph,
             badge,
-            |s: &mut State, _tx: &mut Tx| on_section_click(s, RailPopoverKind::Active),
+            |s: &mut State, tx: &mut Tx| on_section_click(s, RailPopoverKind::Active, tx),
         ));
     }
 
@@ -698,7 +745,7 @@ pub fn rail_sections(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             t.fg_secondary
         };
-        let running = section_has_running(s, sec, &active_set, &subtrees_map);
+        let running = section_has_running(s, sec);
         let count = sec.items.len();
         let label = format!("Pinned, {count} chat{}", if count == 1 { "" } else { "s" });
         let badge = running.then(|| running_corner_dot(&t, true));
@@ -713,7 +760,7 @@ pub fn rail_sections(s: &State, cx: &mut Cx<State>) -> El {
             any_open,
             icons::pin(18.0, icon_color),
             badge,
-            |s: &mut State, _tx: &mut Tx| on_section_click(s, RailPopoverKind::Pinned),
+            |s: &mut State, tx: &mut Tx| on_section_click(s, RailPopoverKind::Pinned, tx),
         ));
     }
 
@@ -734,7 +781,7 @@ pub fn rail_sections(s: &State, cx: &mut Cx<State>) -> El {
         let is_active = here_root
             .as_deref()
             .is_some_and(|h| sec.items.iter().any(|i| i.session_id == h));
-        let running = section_has_running(s, sec, &active_set, &subtrees_map);
+        let running = section_has_running(s, sec);
         let count = sec.items.len();
         let label = format!(
             "{proj_name}, {count} chat{}",
@@ -754,7 +801,7 @@ pub fn rail_sections(s: &State, cx: &mut Cx<State>) -> El {
             any_open,
             glyph,
             badge,
-            move |s: &mut State, _tx: &mut Tx| on_section_click(s, click_kind.clone()),
+            move |s: &mut State, tx: &mut Tx| on_section_click(s, click_kind.clone(), tx),
         ));
     }
 
@@ -820,7 +867,7 @@ pub fn rail_sections(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             t.fg_secondary
         };
-        let running = section_has_running(s, sec, &active_set, &subtrees_map);
+        let running = section_has_running(s, sec);
         let count = sec.items.len();
         let label = format!(
             "{}, {count} chat{}",
@@ -840,7 +887,7 @@ pub fn rail_sections(s: &State, cx: &mut Cx<State>) -> El {
             any_open,
             glyph,
             badge,
-            |s: &mut State, _tx: &mut Tx| on_section_click(s, RailPopoverKind::Project(None)),
+            |s: &mut State, tx: &mut Tx| on_section_click(s, RailPopoverKind::Project(None), tx),
         ));
     }
 
@@ -866,7 +913,7 @@ pub fn rail_sections(s: &State, cx: &mut Cx<State>) -> El {
             any_open,
             icons::globe(18.0, icon_color),
             badge,
-            |s: &mut State, _tx: &mut Tx| on_section_click(s, RailPopoverKind::RunningElsewhere),
+            |s: &mut State, tx: &mut Tx| on_section_click(s, RailPopoverKind::RunningElsewhere, tx),
         ));
     }
 
@@ -962,6 +1009,7 @@ pub fn rail_desks(s: &State, cx: &mut Cx<State>) -> Option<El> {
             Some(badge),
             move |s: &mut State, tx: &mut Tx| {
                 close_popover(s);
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
                 desks::open_desk(s, click_name.clone(), tx);
             },
         ));
@@ -975,10 +1023,16 @@ pub fn rail_desks(s: &State, cx: &mut Cx<State>) -> Option<El> {
 pub fn poll(s: &mut State, now_ms: u64) -> bool {
     let mut changed = false;
 
-    // Never leave a rail popover open if the sidebar was expanded.
-    if s.sidebar.shell.open && s.sidebar.rail.open_popover.is_some() {
-        close_popover(s);
-        return true;
+    // Never leave a rail popover or pending hover timer active if the sidebar was expanded.
+    if s.sidebar.shell.open {
+        let was_open = s.sidebar.rail.open_popover.is_some();
+        if was_open
+            || s.sidebar.rail.hover_candidate.is_some()
+            || s.sidebar.rail.close_since_ms.is_some()
+        {
+            close_popover(s);
+        }
+        return was_open;
     }
 
     // Promote hover candidate after 120 ms dwell.
@@ -1021,6 +1075,27 @@ pub fn poll(s: &mut State, now_ms: u64) -> bool {
 
     let lib_changed = crate::sidebar::library_popover::poll_rail_hover(s, now_ms);
     changed || lib_changed
+}
+
+/// Earliest millisecond delta until a pending rail hover/close timer fires, or `None` when idle.
+pub(crate) fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
+    if s.sidebar.shell.open {
+        return None;
+    }
+    let mut soonest: Option<u64> = None;
+    if s.sidebar.rail.hover_candidate.is_some() {
+        let rem = HOVER_DWELL_MS
+            .saturating_sub(now_ms.saturating_sub(s.sidebar.rail.hover_since_ms))
+            .max(1);
+        soonest = Some(soonest.map_or(rem, |cur| cur.min(rem)));
+    }
+    if let Some(since) = s.sidebar.rail.close_since_ms {
+        let rem = CLOSE_DELAY_MS
+            .saturating_sub(now_ms.saturating_sub(since))
+            .max(1);
+        soonest = Some(soonest.map_or(rem, |cur| cur.min(rem)));
+    }
+    soonest
 }
 
 /// Close any open rail popover and clear pending hover/grace state.

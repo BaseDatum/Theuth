@@ -6,16 +6,18 @@
 //! Owned by lane `panes-adapter-core`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use rune::{KeyEvent, Tx};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use trellis::{
     Command, Edge, Keymap, LayoutDocument, LayoutNode, MissingTypePolicy, NavigationMode,
-    OpenOptions, PanelNode, Params, Placement, Point, Rect, SplitNode, ViewRecord, Workspace,
-    WorkspaceEvent, WorkspaceOptions,
+    OpenOptions, PanelNode, Params, Placement, Point, Rect, SplitNode, StorageBackend, ViewRecord,
+    Workspace, WorkspaceEvent, WorkspaceOptions,
 };
 
 use crate::app::{Route, State};
@@ -98,6 +100,14 @@ struct RuntimeBookkeeping {
     relayout: bool,
     /// Optional remembered route session restored from a space switch.
     restored_route_session: Option<String>,
+    /// Set to `true` once the user mutates panes so late async disk hydration never clobbers
+    /// an already-populated workspace.
+    user_mutated: bool,
+    /// Monotonic token incremented on each async hydration start so stale callbacks drop cleanly.
+    hydration_gen: u64,
+    /// Tracks whether a tile arrival pulse was active on the previous `poll` so the final
+    /// settling tick commits once and then stays idle.
+    arrivals_active: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -117,6 +127,12 @@ fn runtime() -> &'static Mutex<RuntimeBookkeeping> {
     RT.get_or_init(|| Mutex::new(RuntimeBookkeeping::default()))
 }
 
+fn mark_user_mutated() {
+    if let Ok(mut rt) = runtime().lock() {
+        rt.user_mutated = true;
+    }
+}
+
 #[cfg(test)]
 pub fn reset_runtime_bookkeeping() {
     if let Ok(mut rt) = runtime().lock() {
@@ -125,6 +141,9 @@ pub fn reset_runtime_bookkeeping() {
         rt.unrecorded.clear();
         rt.relayout = false;
         rt.restored_route_session = None;
+        rt.user_mutated = false;
+        rt.hydration_gen = rt.hydration_gen.wrapping_add(1);
+        rt.arrivals_active = false;
     }
 }
 
@@ -463,6 +482,82 @@ fn snapshot_slots(doc: &LayoutDocument, ws: &Workspace) {
     }
 }
 
+/// Non-blocking file-backed [`StorageBackend`] with an in-memory read cache.
+///
+/// - `get_item` reads strictly from memory (0 disk I/O on the UI thread).
+/// - `set_item` updates memory and dispatches an atomic off-thread write via
+///   [`crate::bg::write_file_atomic`].
+/// - `remove_item` removes from memory and dispatches an off-thread delete via
+///   [`crate::bg::remove_file`].
+/// - File paths are resolved through [`trellis::FileStorage::path_for_key`] to preserve the
+///   exact on-disk filename encoding in `~/.config/theuth/rune-panes/`.
+#[derive(Clone)]
+struct BgFileStorage {
+    fs: trellis::FileStorage,
+    cache: Arc<Mutex<HashMap<String, String>>>,
+}
+
+impl BgFileStorage {
+    fn new(dir: PathBuf) -> Self {
+        Self {
+            fs: trellis::FileStorage::new(dir),
+            cache: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn path_for_key(&self, key: &str) -> PathBuf {
+        self.fs.path_for_key(key)
+    }
+
+    /// Seed an entry loaded asynchronously from disk into the memory cache without writing back
+    /// to disk and without overwriting a newer in-memory value.
+    fn seed_if_absent(&self, key: &str, value: String) {
+        let mut guard = match self.cache.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.entry(key.to_owned()).or_insert(value);
+    }
+}
+
+impl StorageBackend for BgFileStorage {
+    fn get_item(&self, key: &str) -> Option<String> {
+        let guard = match self.cache.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.get(key).cloned()
+    }
+
+    fn set_item(&mut self, key: &str, value: &str) {
+        {
+            let mut guard = match self.cache.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            guard.insert(key.to_owned(), value.to_owned());
+        }
+        if !rune::is_headless() {
+            let path = self.fs.path_for_key(key);
+            crate::bg::write_file_atomic(path, value.as_bytes().to_vec());
+        }
+    }
+
+    fn remove_item(&mut self, key: &str) {
+        {
+            let mut guard = match self.cache.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            guard.remove(key);
+        }
+        if !rune::is_headless() {
+            let path = self.fs.path_for_key(key);
+            crate::bg::remove_file(path);
+        }
+    }
+}
+
 /// Configure `State::panes.ws` with theuth's options, preserving any already-attached storage
 /// backend (useful in tests that attach `MemoryStorage` before calling `start`).
 pub fn configure_workspace(s: &mut State, initial: Option<LayoutDocument>) {
@@ -473,7 +568,7 @@ pub fn configure_workspace(s: &mut State, initial: Option<LayoutDocument>) {
         ws.storage = Some(storage);
     } else if !rune::is_headless() {
         if let Some(dir) = default_storage_dir() {
-            ws.storage = Some(Box::new(trellis::FileStorage::new(dir)));
+            ws.storage = Some(Box::new(BgFileStorage::new(dir)));
         }
     }
     ws.first_panel_start_inset = lib_tile_shell::corner_tab_inset(s);
@@ -481,25 +576,20 @@ pub fn configure_workspace(s: &mut State, initial: Option<LayoutDocument>) {
     mirror_from_workspace(s);
 }
 
-fn default_storage_dir() -> Option<std::path::PathBuf> {
+fn default_storage_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| {
-        std::path::PathBuf::from(h)
+        PathBuf::from(h)
             .join(".config")
             .join("theuth")
             .join("rune-panes")
     })
 }
 
-// ---------------------------------------------------------------------------
-// Lifecycle hooks (`start`, `poll`, `on_key`)
-// ---------------------------------------------------------------------------
-
-pub fn start(s: &mut State) {
-    configure_workspace(s, None);
-    hydrate_workspaces(s);
+fn apply_hydrated_active_layout(s: &mut State) {
     if let Some(layout) = active_workspace_layout(s) {
         let prepared = prepare_stored(layout, &s.panes.ws.options.types);
         s.panes.ws.set_document(prepared, false);
+        let _ = s.panes.ws.drain_events();
         mirror_from_workspace(s);
         if let Some(active) = s
             .panes
@@ -509,8 +599,169 @@ pub fn start(s: &mut State) {
             .cloned()
         {
             apply_space_focus_selection(s, &active);
+            let _ = s.panes.ws.drain_events();
         }
     }
+}
+
+fn hydration_superseded(s: &State, generation: u64) -> bool {
+    if !s.panes.leaves.is_empty() || s.panes.ws.get_document().root.is_some() {
+        return true;
+    }
+    runtime()
+        .lock()
+        .ok()
+        .is_none_or(|rt| rt.hydration_gen != generation || rt.user_mutated)
+}
+
+fn hydrate_v2_from_bytes(s: &mut State, storage: &BgFileStorage, bytes: Vec<u8>) -> bool {
+    let Ok(raw) = String::from_utf8(bytes) else {
+        return false;
+    };
+    let Ok(v2) = serde_json::from_str::<PersistedWorkspacesV2>(&raw) else {
+        return false;
+    };
+    if v2.spaces.is_empty() {
+        return false;
+    }
+    storage.seed_if_absent(WORKSPACE_LAYOUTS_V2_KEY, raw);
+    s.panes.spaces = v2.spaces;
+    s.panes.active_space_id = v2.active_space_id;
+    ensure_default_space(s);
+    apply_hydrated_active_layout(s);
+    true
+}
+
+fn hydrate_legacy_ws_from_bytes(s: &mut State, storage: &BgFileStorage, bytes: Vec<u8>) -> bool {
+    let Ok(raw) = String::from_utf8(bytes) else {
+        return false;
+    };
+    let Ok(spaces) = serde_json::from_str::<Vec<WorkspaceSpaceRecord>>(&raw) else {
+        return false;
+    };
+    if spaces.is_empty() {
+        return false;
+    }
+    storage.seed_if_absent(WORKSPACES_STORAGE_KEY, raw);
+    s.panes.spaces = spaces;
+    ensure_default_space(s);
+    apply_hydrated_active_layout(s);
+    true
+}
+
+fn hydrate_legacy_panes_from_bytes(s: &mut State, storage: &BgFileStorage, bytes: Vec<u8>) -> bool {
+    let Ok(raw) = String::from_utf8(bytes) else {
+        return false;
+    };
+    let Some(doc) = parse_stored_document(&raw, &s.panes.ws.options.types) else {
+        return false;
+    };
+    storage.seed_if_absent(STORAGE_KEY, raw);
+    ensure_default_space(s);
+    if let Some(main) = s.panes.spaces.first_mut() {
+        main.layout = Some(doc);
+    }
+    apply_hydrated_active_layout(s);
+    true
+}
+
+fn start_async_hydration(storage: BgFileStorage, generation: u64) {
+    let path_v2 = storage.path_for_key(WORKSPACE_LAYOUTS_V2_KEY);
+    let st_v2 = storage.clone();
+    crate::bg::read_file_then(path_v2, move |s, res, tx| {
+        if hydration_superseded(s, generation) {
+            return;
+        }
+        if let Ok(bytes) = res
+            && hydrate_v2_from_bytes(s, &st_v2, bytes)
+        {
+            tx.instant();
+            return;
+        }
+        let path_ws = st_v2.path_for_key(WORKSPACES_STORAGE_KEY);
+        let st_ws = st_v2.clone();
+        crate::bg::read_file_then(path_ws, move |s, res, tx| {
+            if hydration_superseded(s, generation) {
+                return;
+            }
+            if let Ok(bytes) = res
+                && hydrate_legacy_ws_from_bytes(s, &st_ws, bytes)
+            {
+                tx.instant();
+                return;
+            }
+            let path_panes = st_ws.path_for_key(STORAGE_KEY);
+            let st_panes = st_ws.clone();
+            crate::bg::read_file_then(path_panes, move |s, res, tx| {
+                if hydration_superseded(s, generation) {
+                    return;
+                }
+                if let Ok(bytes) = res
+                    && hydrate_legacy_panes_from_bytes(s, &st_panes, bytes)
+                {
+                    tx.instant();
+                }
+            });
+        });
+    });
+}
+
+/// Arm `PANES_SPRING` / `PANES_ARRIVAL` wakes whenever a pane mutation starts a Trellis
+/// transition or tile arrival pulse.
+pub(crate) fn arm_active_wakes(s: &State, tx: &mut Tx) {
+    if rune::is_headless() {
+        return;
+    }
+    if s.panes.ws.is_moving() || !s.panes.ws.settled {
+        tx.wake_after_key(crate::bg::wake_keys::PANES_SPRING, Duration::from_millis(16));
+    }
+    let unix_ms = crate::composer_meta::money::now_ms() as f64;
+    if lib_tile_arrival::tick_arrivals(s, unix_ms) {
+        if let Ok(mut rt) = runtime().lock() {
+            rt.arrivals_active = true;
+        }
+        tx.wake_after_key(
+            crate::bg::wake_keys::PANES_ARRIVAL,
+            Duration::from_millis(16),
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lifecycle hooks (`start`, `poll`, `on_key`)
+// ---------------------------------------------------------------------------
+
+pub fn start(s: &mut State) {
+    let had_custom_storage = s.panes.ws.storage.is_some();
+    configure_workspace(s, None);
+
+    if had_custom_storage {
+        // Tests and callers supplying an in-memory StorageBackend hydrate synchronously.
+        hydrate_workspaces(s);
+        apply_hydrated_active_layout(s);
+        return;
+    }
+
+    ensure_default_space(s);
+    if rune::is_headless() {
+        return;
+    }
+
+    let Some(dir) = default_storage_dir() else {
+        return;
+    };
+    let bg_storage = BgFileStorage::new(dir);
+    s.panes.ws.storage = Some(Box::new(bg_storage.clone()));
+
+    let generation = if let Ok(mut rt) = runtime().lock() {
+        rt.user_mutated = false;
+        rt.hydration_gen = rt.hydration_gen.wrapping_add(1);
+        rt.hydration_gen
+    } else {
+        0
+    };
+
+    start_async_hydration(bg_storage, generation);
 }
 
 pub fn poll(s: &mut State, now_secs: f64, tx: &mut Tx) -> bool {
@@ -524,7 +775,10 @@ pub fn poll(s: &mut State, now_secs: f64, tx: &mut Tx) -> bool {
     }
 
     // Advance Trellis springs/tweens/compacting (Rune passes monotonic seconds; Trellis expects ms).
-    if s.panes.ws.tick(now_secs * 1000.0) {
+    let ws_was_moving = s.panes.ws.is_moving() || !s.panes.ws.settled;
+    let ws_tick_active = s.panes.ws.tick(now_secs * 1000.0);
+    let ws_moving_after_tick = s.panes.ws.is_moving() || !s.panes.ws.settled;
+    if ws_was_moving || ws_moving_after_tick {
         changed = true;
     }
 
@@ -541,10 +795,46 @@ pub fn poll(s: &mut State, now_secs: f64, tx: &mut Tx) -> bool {
         }
     }
 
+    // Arm keyed wakes ONLY while springs/tweens or debounced persists are active; cancel on settle.
+    let ws_moving = s.panes.ws.is_moving() || !s.panes.ws.settled;
+    let ws_persist_pending = ws_tick_active && !ws_moving;
+    if ws_moving && !rune::is_headless() {
+        tx.wake_after_key(crate::bg::wake_keys::PANES_SPRING, Duration::from_millis(16));
+    } else {
+        tx.cancel_wake(crate::bg::wake_keys::PANES_SPRING);
+    }
+    if ws_persist_pending && !rune::is_headless() {
+        tx.wake_after_key(
+            crate::bg::wake_keys::PANES_PERSIST,
+            Duration::from_millis(120),
+        );
+    } else {
+        tx.cancel_wake(crate::bg::wake_keys::PANES_PERSIST);
+    }
+
     // Tick tile arrival pulse animation only while an arrival is active (`mark_arrived` records Unix ms).
     let unix_ms = crate::composer_meta::money::now_ms() as f64;
-    if lib_tile_arrival::tick_arrivals(s, unix_ms) {
+    let arrivals_now = lib_tile_arrival::tick_arrivals(s, unix_ms);
+    let arrivals_was_active = if let Ok(mut rt) = runtime().lock() {
+        let prev = rt.arrivals_active;
+        rt.arrivals_active = arrivals_now;
+        prev
+    } else {
+        false
+    };
+    if arrivals_now {
         changed = true;
+        if !rune::is_headless() {
+            tx.wake_after_key(
+                crate::bg::wake_keys::PANES_ARRIVAL,
+                Duration::from_millis(16),
+            );
+        }
+    } else {
+        if arrivals_was_active {
+            changed = true;
+        }
+        tx.cancel_wake(crate::bg::wake_keys::PANES_ARRIVAL);
     }
 
     changed
@@ -554,6 +844,7 @@ pub fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     // ⌘⇧T: reopen most recently closed tile tab.
     if key.is_command('t') && key.mods.shift && !key.mods.alt && !tx.text_focused() {
         if reopen_closed(s, None).is_some() {
+            arm_active_wakes(s, tx);
             return true;
         }
     }
@@ -561,6 +852,7 @@ pub fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     // ⌥⌘W: close focused/selected pane with theuth close hooks & focus continuity.
     if key.is_command('w') && key.mods.alt && !key.mods.shift && !tx.text_focused() {
         if close_focused_view(s) {
+            arm_active_wakes(s, tx);
             return true;
         }
     }
@@ -569,6 +861,7 @@ pub fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     let handled = s.panes.ws.handle_key(key, tx.text_focused());
     if handled {
         process_workspace_events(s, tx);
+        arm_active_wakes(s, tx);
     }
     handled
 }
@@ -585,6 +878,7 @@ pub fn process_workspace_events(s: &mut State, tx: &mut Tx) -> bool {
         changed = true;
         match ev {
             WorkspaceEvent::Change(_doc) => {
+                mark_user_mutated();
                 mirror_from_workspace(s);
                 if !s.panes.space_switch_in_flight && !s.panes.ws.dragger.active() {
                     save_active_workspace_layout(s);
@@ -601,13 +895,16 @@ pub fn process_workspace_events(s: &mut State, tx: &mut Tx) -> bool {
                 picked(s, &view_id, tx);
             }
             WorkspaceEvent::ViewOpened(view_id) => {
+                mark_user_mutated();
                 touch_leaf(s, &view_id);
                 mirror_from_workspace(s);
             }
             WorkspaceEvent::ViewClosed(view_id) => {
+                mark_user_mutated();
                 handle_workspace_view_closed(s, &view_id, tx);
             }
             WorkspaceEvent::PopoutRequested(req) => {
+                mark_user_mutated();
                 handle_popout_request(s, &req.view_id, tx);
             }
             WorkspaceEvent::Navigate(_) | WorkspaceEvent::Camera(_) | WorkspaceEvent::MenuRequested(_) => {}
@@ -810,7 +1107,8 @@ pub fn picked(s: &mut State, leaf: &str, tx: &mut Tx) {
 ///   sessions in the sidebar doesn't multiply panes.
 /// - Else (empty workspace or only frames left): place on the left of the first frame (or open as
 ///   the initial pane if empty).
-pub fn open_chat(s: &mut State, session_id: String, _tx: &mut Tx) {
+pub fn open_chat(s: &mut State, session_id: String, tx: &mut Tx) {
+    mark_user_mutated();
     if let Ok(mut rt) = runtime().lock() {
         rt.restored_route_session = None;
     }
@@ -825,6 +1123,7 @@ pub fn open_chat(s: &mut State, session_id: String, _tx: &mut Tx) {
         s.panes.focused = Some(session_id.clone());
         s.panes.selected = Some(session_id);
         persist_active_workspace_focus(s);
+        arm_active_wakes(s, tx);
         return;
     }
 
@@ -863,6 +1162,7 @@ pub fn open_chat(s: &mut State, session_id: String, _tx: &mut Tx) {
     mirror_from_workspace(s);
     persist_active_workspace_focus(s);
     save_active_workspace_layout(s);
+    arm_active_wakes(s, tx);
 }
 
 fn session_title_for(s: &State, session_id: &str) -> Option<String> {
@@ -1812,6 +2112,7 @@ pub fn place_payload(
             crate::session::ensure_loaded(s, &leaf);
             tx.set_title(format!("{} — {leaf}", crate::app::WINDOW_TITLE));
         }
+        arm_active_wakes(s, tx);
         Some(leaf)
     } else {
         None
@@ -2080,6 +2381,7 @@ pub fn hydrate_workspaces(s: &mut State) {
 }
 
 fn persist_all_spaces(s: &mut State) {
+    mark_user_mutated();
     ensure_default_space(s);
     let payload = PersistedWorkspacesV2 {
         version: 2,
@@ -2165,6 +2467,7 @@ fn apply_space_focus_selection(s: &mut State, target: &WorkspaceSpaceRecord) {
 /// focus, and selection, clears transient MRU/closed state, loads the incoming Space's saved
 /// layout without animation, and restores its focused chat & selected tab.
 pub fn switch_space(s: &mut State, space_id: &str, tx: &mut Tx) {
+    mark_user_mutated();
     ensure_default_space(s);
     if s.panes.active_space_id == space_id {
         return;
@@ -2234,6 +2537,7 @@ pub fn switch_space(s: &mut State, space_id: &str, tx: &mut Tx) {
         crate::session::ensure_loaded(s, &foc);
         tx.set_title(format!("{} — {foc}", crate::app::WINDOW_TITLE));
     }
+    arm_active_wakes(s, tx);
 }
 
 /// Remove a deleted `session_id` (and all tiles owned by it) from every Space's persisted layout

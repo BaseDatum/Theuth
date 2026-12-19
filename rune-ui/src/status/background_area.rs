@@ -11,6 +11,7 @@
 //! - `crates/desktop/ui/src/components/chat/background.ts`
 
 use std::cell::Cell;
+use std::time::Duration;
 
 use rune::{
     Cursor, Cx, Drag, El, Phase, ScrollSpec, Tx, col, el, row, spacer, text,
@@ -56,8 +57,10 @@ fn ease_out_cubic(t: f32) -> f32 {
 }
 
 /// Drive the `320 ms` Folded Horizon drawer tween and 1 Hz held-message deadline ticks.
+/// Arms `STATUS_HORIZON` (16 ms) and `STATUS_HELD_DEADLINE` (1 s) keyed wakes ONLY while
+/// their animations or deadlines are active, cancelling each immediately when settled.
 /// Returns `true` ONLY when a visible animation or countdown value actually changed.
-pub fn poll(s: &mut State, now: f64, _tx: &mut Tx) -> bool {
+pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let prev = LAST_POLL_SECS.with(|c| {
         let p = c.get();
         c.set(now);
@@ -75,6 +78,7 @@ pub fn poll(s: &mut State, now: f64, _tx: &mut Tx) -> bool {
     };
 
     let mut changed = false;
+    let mut horizon_animating = false;
     for tray in s.status.trays.values_mut() {
         let target = if tray.horizon_open { 1.0_f32 } else { 0.0_f32 };
         let diff = target - tray.horizon_anim;
@@ -85,10 +89,23 @@ pub fn poll(s: &mut State, now: f64, _tx: &mut Tx) -> bool {
                 tray.horizon_anim += diff.signum() * step;
             }
             changed = true;
+            if (target - tray.horizon_anim).abs() > 1e-4 {
+                horizon_animating = true;
+            }
         } else if tray.horizon_anim != target {
             tray.horizon_anim = target;
             changed = true;
         }
+    }
+
+    if horizon_animating && !rune::is_headless() {
+        tx.wake_after_key(
+            crate::bg::wake_keys::STATUS_HORIZON,
+            Duration::from_millis(16),
+        );
+    } else {
+        LAST_POLL_SECS.with(|c| c.set(0.0));
+        tx.cancel_wake(crate::bg::wake_keys::STATUS_HORIZON);
     }
 
     // 1 Hz countdown refresh only while a held message has an active future deadline.
@@ -105,6 +122,14 @@ pub fn poll(s: &mut State, now: f64, _tx: &mut Tx) -> bool {
         if prev_sec != sec {
             changed = true;
         }
+        if !rune::is_headless() {
+            tx.wake_after_key(
+                crate::bg::wake_keys::STATUS_HELD_DEADLINE,
+                Duration::from_secs(1),
+            );
+        }
+    } else {
+        tx.cancel_wake(crate::bg::wake_keys::STATUS_HELD_DEADLINE);
     }
 
     changed
@@ -277,6 +302,11 @@ fn build_drawer_cards(s: &State, cx: &mut Cx<State>, session_id: &str) -> Vec<El
             })
             .count();
         let summary = format!("{done}/{}", todos.len());
+        let body = if s.status.collapsed_tray_cards.contains("todos") {
+            el()
+        } else {
+            view_todos_card_body(cx, session_id, todos)
+        };
         cards.push(background_card(
             s,
             cx,
@@ -284,7 +314,7 @@ fn build_drawer_cards(s: &State, cx: &mut Cx<State>, session_id: &str) -> Vec<El
             "todos",
             "Todos",
             &summary,
-            view_todos_card_body(cx, session_id, todos),
+            body,
         ));
     }
 
@@ -298,10 +328,15 @@ fn build_drawer_cards(s: &State, cx: &mut Cx<State>, session_id: &str) -> Vec<El
             } else {
                 format!("{}", jobs.len())
             };
-            let mut body = col().w_full().min_w(0.0).gap(2.0);
-            for item in jobs {
-                body = body.child(tray_items::view_tray_item_row(cx, session_id, item));
-            }
+            let body = if s.status.collapsed_tray_cards.contains("jobs") {
+                el()
+            } else {
+                let mut body = col().w_full().min_w(0.0).gap(2.0);
+                for item in jobs {
+                    body = body.child(tray_items::view_tray_item_row(cx, session_id, item));
+                }
+                body
+            };
             cards.push(background_card(
                 s,
                 cx,
@@ -326,10 +361,15 @@ fn build_drawer_cards(s: &State, cx: &mut Cx<State>, session_id: &str) -> Vec<El
             } else {
                 format!("{}", terms.len())
             };
-            let mut body = col().w_full().min_w(0.0).gap(2.0);
-            for item in terms {
-                body = body.child(tray_items::view_tray_item_row(cx, session_id, item));
-            }
+            let body = if s.status.collapsed_tray_cards.contains("terminals") {
+                el()
+            } else {
+                let mut body = col().w_full().min_w(0.0).gap(2.0);
+                for item in terms {
+                    body = body.child(tray_items::view_tray_item_row(cx, session_id, item));
+                }
+                body
+            };
             cards.push(background_card(
                 s,
                 cx,
@@ -349,10 +389,15 @@ fn build_drawer_cards(s: &State, cx: &mut Cx<State>, session_id: &str) -> Vec<El
             .collect();
         if !others.is_empty() {
             let summary = format!("{}", others.len());
-            let mut body = col().w_full().min_w(0.0).gap(2.0);
-            for item in others {
-                body = body.child(tray_items::view_tray_item_row(cx, session_id, item));
-            }
+            let body = if s.status.collapsed_tray_cards.contains("artifacts") {
+                el()
+            } else {
+                let mut body = col().w_full().min_w(0.0).gap(2.0);
+                for item in others {
+                    body = body.child(tray_items::view_tray_item_row(cx, session_id, item));
+                }
+                body
+            };
             cards.push(background_card(
                 s,
                 cx,
@@ -372,7 +417,11 @@ fn build_drawer_cards(s: &State, cx: &mut Cx<State>, session_id: &str) -> Vec<El
             } else {
                 format!("{}", tr.subagents.len())
             };
-            let body = subagent_strip::view_card_body(s, cx, session_id);
+            let body = if s.status.collapsed_tray_cards.contains("subagents") {
+                el()
+            } else {
+                subagent_strip::view_card_body(s, cx, session_id)
+            };
             cards.push(background_card(
                 s,
                 cx,
@@ -387,7 +436,11 @@ fn build_drawer_cards(s: &State, cx: &mut Cx<State>, session_id: &str) -> Vec<El
         // Docs card
         if !tr.docs.is_empty() {
             let summary = format!("{}", tr.docs.len());
-            let body = tray_items::view_docs_card_body(s, cx, session_id);
+            let body = if s.status.collapsed_tray_cards.contains("docs") {
+                el()
+            } else {
+                tray_items::view_docs_card_body(s, cx, session_id)
+            };
             cards.push(background_card(
                 s,
                 cx,
@@ -402,7 +455,11 @@ fn build_drawer_cards(s: &State, cx: &mut Cx<State>, session_id: &str) -> Vec<El
         // Links card
         if !tr.links.is_empty() {
             let summary = format!("{}", tr.links.len());
-            let body = tray_items::view_links_card_body(s, cx, session_id);
+            let body = if s.status.collapsed_tray_cards.contains("links") {
+                el()
+            } else {
+                tray_items::view_links_card_body(s, cx, session_id)
+            };
             cards.push(background_card(
                 s,
                 cx,
@@ -529,14 +586,19 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                     })
                     .a11y_hidden(),
             )
-            .on_press(move |s: &mut State, _tx: &mut Tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 let tr = s.status.trays.entry(sid_toggle.clone()).or_default();
                 tr.horizon_open = !tr.horizon_open;
                 if rune::is_headless() {
                     tr.horizon_anim = if tr.horizon_open { 1.0 } else { 0.0 };
+                } else {
+                    tx.wake_after_key(
+                        crate::bg::wake_keys::STATUS_HORIZON,
+                        Duration::from_millis(16),
+                    );
                 }
             })
-            .on_drag(move |s: &mut State, d: &mut Drag, _tx: &mut Tx| {
+            .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
                 if matches!(d.phase, Phase::Move | Phase::Up)
                     && tray_items::is_swipe_down(d.dy, 0.0)
                 {
@@ -545,9 +607,16 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                         tr.horizon_open = false;
                         if rune::is_headless() {
                             tr.horizon_anim = 0.0;
+                        } else {
+                            tx.wake_after_key(
+                                crate::bg::wake_keys::STATUS_HORIZON,
+                                Duration::from_millis(16),
+                            );
                         }
+                        return;
                     }
                 }
+                tx.live_only();
             });
 
         let left_slot = row()
@@ -619,11 +688,16 @@ pub fn view(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
                                 .font(text_px(11.0, 15.0, weight::MEDIUM))
                                 .color(t.fg_secondary),
                         )
-                        .on_press(move |s: &mut State, _tx: &mut Tx| {
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
                             let tr = s.status.trays.entry(sid_td.clone()).or_default();
                             tr.horizon_open = !tr.horizon_open;
                             if rune::is_headless() {
                                 tr.horizon_anim = if tr.horizon_open { 1.0 } else { 0.0 };
+                            } else {
+                                tx.wake_after_key(
+                                    crate::bg::wake_keys::STATUS_HORIZON,
+                                    Duration::from_millis(16),
+                                );
                             }
                         }),
                 ),

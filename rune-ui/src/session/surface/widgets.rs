@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::app::State;
 use crate::icons;
+use crate::session::surface::parse::{json_value_hash, str_hash};
 use crate::theme::{Tok, font, tok};
 use crate::wire::methods::{AnswerWidgetRender, DeckInteract};
 use crate::wire::types::{
@@ -210,98 +211,111 @@ pub fn view_widget(
     spec: &serde_json::Value,
     session_id: &str,
 ) -> El {
-    let t = tok(cx);
+    let dark = cx.system_dark();
+    let status_key = format!("widget/action-status/{key}");
+    let action_status_hash = s.ui.highlighted(&status_key).map(str_hash);
+    let version = (
+        json_value_hash(spec),
+        dark,
+        action_status_hash,
+        str_hash(session_id),
+    );
 
-    let explicit_family: Option<WidgetFamily> = spec
-        .get("family")
-        .and_then(|v| serde_json::from_value::<WidgetFamily>(v.clone()).ok())
-        .or_else(|| {
-            spec.get("families")
-                .and_then(Value::as_array)
-                .and_then(|a| a.first())
-                .and_then(|v| serde_json::from_value::<WidgetFamily>(v.clone()).ok())
-        });
-    let explicit_name = spec
-        .get("name")
-        .and_then(Value::as_str)
-        .filter(|v| !v.is_empty());
+    rune::memo(key, version, || {
+        let t = tok(cx);
 
-    // 1. Wrapper `{ snapshot: WidgetSnapshot, family?, name? }` or `WidgetSummary.latest_snapshot`.
-    if let Some(snap_val) = spec.get("snapshot").or_else(|| spec.get("latest_snapshot")) {
-        if let Ok(snapshot) = serde_json::from_value::<WidgetSnapshot>(snap_val.clone()) {
+        let explicit_family: Option<WidgetFamily> = spec
+            .get("family")
+            .and_then(|v| serde_json::from_value::<WidgetFamily>(v.clone()).ok())
+            .or_else(|| {
+                spec.get("families")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                    .and_then(|v| serde_json::from_value::<WidgetFamily>(v.clone()).ok())
+            });
+        let explicit_name = spec
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty());
+
+        // 1. Wrapper `{ snapshot: WidgetSnapshot, family?, name? }` or `WidgetSummary.latest_snapshot`.
+        if let Some(snap_val) = spec.get("snapshot").or_else(|| spec.get("latest_snapshot")) {
+            if let Ok(snapshot) = serde_json::from_value::<WidgetSnapshot>(snap_val.clone()) {
+                let family = explicit_family.unwrap_or(WidgetFamily::Medium);
+                return view_widget_frame(s, cx, key, &snapshot, family, explicit_name);
+            }
+        }
+
+        // 2. Direct `WidgetSnapshot`.
+        if let Ok(snapshot) = serde_json::from_value::<WidgetSnapshot>(spec.clone()) {
             let family = explicit_family.unwrap_or(WidgetFamily::Medium);
             return view_widget_frame(s, cx, key, &snapshot, family, explicit_name);
         }
-    }
 
-    // 2. Direct `WidgetSnapshot`.
-    if let Ok(snapshot) = serde_json::from_value::<WidgetSnapshot>(spec.clone()) {
-        let family = explicit_family.unwrap_or(WidgetFamily::Medium);
-        return view_widget_frame(s, cx, key, &snapshot, family, explicit_name);
-    }
+        // 3. `WidgetSpec` (materialize static data if present).
+        if let Ok(wspec) = serde_json::from_value::<WidgetSpec>(spec.clone()) {
+            let data = match &wspec.data {
+                Some(WidgetDataSource::Static { r#static }) => r#static.clone(),
+                _ => Value::Object(serde_json::Map::new()),
+            };
+            let snapshot = WidgetSnapshot {
+                widget_id: wspec.id.clone(),
+                rev: wspec.rev,
+                generated_ms: wspec.updated_ms,
+                stale_after_ms: wspec
+                    .updated_ms
+                    .saturating_add(wspec.refresh.min_interval_secs * 1000),
+                layout: wspec.layout,
+                data,
+            };
+            let family = wspec
+                .families
+                .first()
+                .copied()
+                .or(explicit_family)
+                .unwrap_or(WidgetFamily::Medium);
+            return view_widget_frame(s, cx, key, &snapshot, family, Some(wspec.name.as_str()));
+        }
 
-    // 3. `WidgetSpec` (materialize static data if present).
-    if let Ok(wspec) = serde_json::from_value::<WidgetSpec>(spec.clone()) {
-        let data = match &wspec.data {
-            Some(WidgetDataSource::Static { r#static }) => r#static.clone(),
-            _ => Value::Object(serde_json::Map::new()),
-        };
-        let snapshot = WidgetSnapshot {
-            widget_id: wspec.id.clone(),
-            rev: wspec.rev,
-            generated_ms: wspec.updated_ms,
-            stale_after_ms: wspec.updated_ms.saturating_add(wspec.refresh.min_interval_secs * 1000),
-            layout: wspec.layout,
-            data,
-        };
-        let family = wspec
-            .families
-            .first()
-            .copied()
-            .or(explicit_family)
-            .unwrap_or(WidgetFamily::Medium);
-        return view_widget_frame(s, cx, key, &snapshot, family, Some(wspec.name.as_str()));
-    }
+        // 4. Raw `{ layout: WidgetsNode, data?: Value }` or bare `WidgetsNode`.
+        let maybe_node = spec
+            .get("layout")
+            .and_then(|v| serde_json::from_value::<WidgetsNode>(v.clone()).ok())
+            .or_else(|| serde_json::from_value::<WidgetsNode>(spec.clone()).ok());
+        if let Some(layout) = maybe_node {
+            let data = spec
+                .get("data")
+                .cloned()
+                .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+            let snapshot = WidgetSnapshot {
+                widget_id: key.to_owned(),
+                rev: 1,
+                generated_ms: 0,
+                stale_after_ms: u64::MAX,
+                layout,
+                data,
+            };
+            let family = explicit_family.unwrap_or(WidgetFamily::Medium);
+            return view_widget_frame(s, cx, key, &snapshot, family, explicit_name);
+        }
 
-    // 4. Raw `{ layout: WidgetsNode, data?: Value }` or bare `WidgetsNode`.
-    let maybe_node = spec
-        .get("layout")
-        .and_then(|v| serde_json::from_value::<WidgetsNode>(v.clone()).ok())
-        .or_else(|| serde_json::from_value::<WidgetsNode>(spec.clone()).ok());
-    if let Some(layout) = maybe_node {
-        let data = spec
-            .get("data")
-            .cloned()
-            .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
-        let snapshot = WidgetSnapshot {
-            widget_id: key.to_owned(),
-            rev: 1,
-            generated_ms: 0,
-            stale_after_ms: u64::MAX,
-            layout,
-            data,
-        };
-        let family = explicit_family.unwrap_or(WidgetFamily::Medium);
-        return view_widget_frame(s, cx, key, &snapshot, family, explicit_name);
-    }
-
-    // Fallback card when widget JSON is unrecognized.
-    row()
-        .key(key)
-        .w_fit()
-        .items_center()
-        .gap(8.0)
-        .px(12.0)
-        .py(8.0)
-        .radius(10.0)
-        .fill(t.bg_layer_1)
-        .border(1.0, t.border_subtle)
-        .child(icons::triangle_alert(14.0, t.status_warning_fg))
-        .child(
-            text("Widget unavailable")
-                .font(sans(12.0, 16.0, 500.0))
-                .color(t.fg_secondary),
-        )
+        // Fallback card when widget JSON is unrecognized.
+        row()
+            .w_fit()
+            .items_center()
+            .gap(8.0)
+            .px(12.0)
+            .py(8.0)
+            .radius(10.0)
+            .fill(t.bg_layer_1)
+            .border(1.0, t.border_subtle)
+            .child(icons::triangle_alert(14.0, t.status_warning_fg))
+            .child(
+                text("Widget unavailable")
+                    .font(sans(12.0, 16.0, 500.0))
+                    .color(t.fg_secondary),
+            )
+    })
 }
 
 /// Render a full [`WidgetSnapshot`] inside its sized iOS/iPadOS WidgetKit card frame

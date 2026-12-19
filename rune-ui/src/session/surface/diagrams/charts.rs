@@ -4,38 +4,105 @@
 
 #![allow(dead_code)]
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
 use std::f32::consts::PI;
+use std::hash::{Hash, Hasher};
 
-use rune::{Cursor, Cx, El, LineCap, Path, Shape, Tx, col, el, text};
+use rune::{Align, Cursor, Cx, El, LineCap, LiveText, Path, Shape, Tx, col, el, row, text};
 use serde::Deserialize;
 
 use crate::app::State;
+use crate::session::surface::parse::{json_value_hash, str_hash};
 use crate::theme_kit::kit;
 
 use super::{
     AXIS_FONT_SIZE, AXIS_LH, BandScale, DiagramPalette, LegendItem, LinearScale, Rect, UnitState,
     add_axes_frame, add_horizontal_grid, add_vertical_grid, axis_mono_style, axis_style,
     bottom_category_axis_els, bottom_numeric_tick_els, center_label_el, chart_container,
-    circle_path, dashed_style, empty_diagram, extent, hovered_band, is_ordinal_labels,
-    is_series_hidden, label_medium_style, label_mono_style, layout_bottom_labels,
-    layout_left_labels, left_category_axis_els, left_label_el, left_numeric_tick_els, legend_bar,
-    measure_px, nice_domain, num, paint_of, plot_stage, right_label_el, sector_path, selected_unit,
-    set_hovered_band, signed, ticks, toggle_unit, truncate_chars, unit_paint, with_unit,
-    x_axis_title_el, y_axis_title_el,
+    circle_path, dashed_style, empty_diagram, extent, is_ordinal_labels, is_series_hidden,
+    label_medium_style, label_mono_style, layout_bottom_labels, layout_left_labels,
+    left_category_axis_els, left_label_el, left_numeric_tick_els, legend_bar, measure_px,
+    nice_domain, num, paint_of, plot_stage, right_label_el, sector_path, selected_unit, signed,
+    ticks, toggle_unit, truncate_chars, unit_paint, with_unit, x_axis_title_el, y_axis_title_el,
 };
 
-pub fn view(s: &State, cx: &mut Cx<State>, kind: &str, props: &serde_json::Value, key: &str) -> El {
-    let pal = DiagramPalette::from_cx(cx);
-    match kind {
-        "BarChart" => render_bar_chart(s, cx, props, key, &pal),
-        "LineChart" => render_line_chart(s, cx, props, key, &pal),
-        "ScatterChart" => render_scatter_chart(s, props, key, &pal),
-        "RadarChart" => render_radar_chart(s, props, key, &pal),
-        "Waterfall" => render_waterfall(s, props, key, &pal),
-        "Funnel" => render_funnel(s, props, key, &pal),
-        other => empty_diagram(key, None, &format!("Unknown chart kind: {other}"), &pal),
+const MAX_LIVE_READOUTS: usize = 256;
+
+thread_local! {
+    static CHART_READOUTS: RefCell<HashMap<String, LiveText>> = RefCell::new(HashMap::new());
+}
+
+fn chart_readout_live(key: &str) -> LiveText {
+    CHART_READOUTS.with(|m| {
+        let mut map = m.borrow_mut();
+        if let Some(existing) = map.get(key) {
+            return existing.clone();
+        }
+        if map.len() >= MAX_LIVE_READOUTS {
+            map.clear();
+        }
+        let live = LiveText::new("");
+        map.insert(key.to_owned(), live.clone());
+        live
+    })
+}
+
+fn hidden_series_mask(s: &State, key: &str, kind: &str, props: &serde_json::Value) -> u64 {
+    let mut h = DefaultHasher::new();
+    if kind == "ScatterChart" {
+        if let Some(groups) = props.get("groups").and_then(|v| v.as_array()) {
+            for g in groups {
+                let id = g.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let label = g.get("label").and_then(|v| v.as_str()).unwrap_or("");
+                let name = if label.trim().is_empty() { id } else { label };
+                if !name.is_empty() {
+                    name.hash(&mut h);
+                    is_series_hidden(s, key, name).hash(&mut h);
+                }
+            }
+        }
+        if let Some(points) = props.get("points").and_then(|v| v.as_array()) {
+            for p in points {
+                if let Some(g) = p.get("group").and_then(|v| v.as_str()).filter(|g| !g.is_empty()) {
+                    g.hash(&mut h);
+                    is_series_hidden(s, key, g).hash(&mut h);
+                }
+            }
+        }
+    } else if let Some(series) = props.get("series").and_then(|v| v.as_array()) {
+        for ser in series {
+            let name = ser.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            name.hash(&mut h);
+            is_series_hidden(s, key, name).hash(&mut h);
+        }
     }
+    h.finish()
+}
+
+pub fn view(s: &State, cx: &mut Cx<State>, kind: &str, props: &serde_json::Value, key: &str) -> El {
+    let dark = cx.system_dark();
+    let props_hash = json_value_hash(props);
+    let sel_hash = selected_unit(s, key).map(str_hash);
+    let hidden_hash = hidden_series_mask(s, key, kind, props);
+    rune::memo(
+        format!("{key}/memo"),
+        (kind, props_hash, dark, sel_hash, hidden_hash),
+        || {
+            let pal = DiagramPalette::from_cx(cx);
+            let inner = match kind {
+                "BarChart" => render_bar_chart(s, cx, props, key, &pal),
+                "LineChart" => render_line_chart(s, cx, props, key, &pal),
+                "ScatterChart" => render_scatter_chart(s, props, key, &pal),
+                "RadarChart" => render_radar_chart(s, props, key, &pal),
+                "Waterfall" => render_waterfall(s, props, key, &pal),
+                "Funnel" => render_funnel(s, props, key, &pal),
+                other => empty_diagram(key, None, &format!("Unknown chart kind: {other}"), &pal),
+            };
+            col().w_full().min_w(0.0).child(inner)
+        },
+    )
 }
 
 // ===========================================================================
@@ -143,17 +210,12 @@ fn render_bar_chart(
             let max_v = vals.iter().copied().fold(0.0_f64, f64::max);
             let (_, nice_hi) = nice_domain(0.0, max_v, true, 5);
             let unit_owned = props.unit.clone();
-            let k_hov = key.to_string();
             let k = kit(cx);
 
             let mut bc = rune_kit::BarChart::new(format!("{key}/kit-bar"))
                 .color(pal.series_color(si))
                 .range(0.0, nice_hi as f32)
-                .format(move |v| with_unit(v as f64, unit_owned.as_deref()))
-                .hovered(hovered_band(s, key))
-                .on_hover(move |st: &mut State, idx| {
-                    set_hovered_band(st, &k_hov, idx);
-                });
+                .format(move |v| with_unit(v as f64, unit_owned.as_deref()));
 
             if let Some(lbl) = props.title.as_deref().filter(|t| !t.trim().is_empty()) {
                 bc = bc.label(lbl);
@@ -167,7 +229,84 @@ fn render_bar_chart(
                 let v = vals[i] as f32;
                 bc = bc.bar(truncate_chars(cat, 22), v);
             }
-            return chart_container(key, None, bc.build(&k), legend, pal);
+
+            let body = if variant == "horizontal" {
+                let mut overlay = col()
+                    .key(format!("{key}/hover-rows"))
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .gap(4.0);
+                for i in 0..n_cat {
+                    overlay = overlay.child(
+                        el().key(format!("{key}/hover-band-{i}"))
+                            .grow(1.0)
+                            .w_full()
+                            .radius(3.0)
+                            .hover_fill(pal.accent.alpha(0.08)),
+                    );
+                }
+                col().w_full().min_w(0.0).child(bc.build(&k)).child(overlay)
+            } else {
+                let live = chart_readout_live(key);
+                let live_leave = live.clone();
+                let readout_h = k.text_size(16.0);
+                let readout_font = k.ty.small.lh(readout_h);
+                let readout_row = row()
+                    .key(format!("{key}/readout"))
+                    .w_full()
+                    .min_w(0.0)
+                    .h(readout_h)
+                    .gap(6.0)
+                    .center_y()
+                    .child(
+                        text("")
+                            .w_full()
+                            .min_w(0.0)
+                            .h(readout_h)
+                            .font(readout_font)
+                            .color(pal.text_muted)
+                            .truncate()
+                            .live_text(&live),
+                    );
+                let mut overlay = row()
+                    .key(format!("{key}/hover-bands"))
+                    .pin(Some(36.0), Some(0.0), Some(0.0), Some(22.0))
+                    .on_hover_change(move |_st: &mut State, inside: bool, tx: &mut Tx| {
+                        tx.live_only();
+                        if !inside {
+                            live_leave.set_instant("");
+                        }
+                    });
+                for (i, cat) in props.labels.iter().enumerate() {
+                    let readout = format!(
+                        "{}  {}",
+                        truncate_chars(cat, 22),
+                        with_unit(vals[i], props.unit.as_deref()),
+                    );
+                    let live_i = live.clone();
+                    overlay = overlay.child(
+                        el().key(format!("{key}/hover-band-{i}"))
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .h_full()
+                            .radius(3.0)
+                            .hover_fill(pal.accent.alpha(0.08))
+                            .on_hover_change(move |_st: &mut State, inside: bool, tx: &mut Tx| {
+                                tx.live_only();
+                                if inside {
+                                    live_i.set_instant(readout.as_str());
+                                }
+                            }),
+                    );
+                }
+                let plot_wrap = col().w_full().min_w(0.0).child(bc.build(&k)).child(overlay);
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(6.0)
+                    .child(readout_row)
+                    .child(plot_wrap)
+            };
+            return chart_container(key, None, body, legend, pal);
         }
     }
 
@@ -737,7 +876,6 @@ fn render_line_chart(
         let (lo, hi) = extent(&all_vals);
         let (d0, d1) = nice_domain(lo, hi, false, 5);
         let unit_owned = props.unit.clone();
-        let k_hov = key.to_string();
         let k = kit(cx);
 
         let mut lc = rune_kit::LineChart::new(format!("{key}/kit-line"))
@@ -746,11 +884,7 @@ fn render_line_chart(
             .range(d0 as f32, d1 as f32)
             .height(210.0)
             .line_width(2.0)
-            .format(move |v| with_unit(v as f64, unit_owned.as_deref()))
-            .hovered(hovered_band(s, key))
-            .on_hover(move |st: &mut State, idx| {
-                set_hovered_band(st, &k_hov, idx);
-            });
+            .format(move |v| with_unit(v as f64, unit_owned.as_deref()));
 
         if let Some(lbl) = props.title.as_deref().filter(|t| !t.trim().is_empty()) {
             lc = lc.label(lbl);
@@ -761,7 +895,106 @@ fn render_line_chart(
                 .collect();
             lc = lc.series_colored(ser.name.clone(), vals, pal.series_color(si));
         }
-        return chart_container(key, None, lc.build(&k), legend, pal);
+
+        let live = chart_readout_live(key);
+        let live_leave = live.clone();
+        let readout_h = k.text_size(16.0);
+        let readout_font = k.ty.small.lh(readout_h);
+        let has_kit_header = visible.len() > 1;
+        let top_inset = if has_kit_header { readout_h + 6.0 } else { 0.0 };
+
+        let mut overlay = row()
+            .key(format!("{key}/hover-bands"))
+            .pin(Some(36.0), Some(top_inset), Some(0.0), Some(22.0))
+            .on_hover_change(move |_st: &mut State, inside: bool, tx: &mut Tx| {
+                tx.live_only();
+                if !inside {
+                    live_leave.set_instant("");
+                }
+            });
+        for (i, lbl) in props.labels.iter().enumerate() {
+            let mut readout = truncate_chars(lbl, 16);
+            readout.push_str("  ");
+            for (vi, &(_, ser)) in visible.iter().enumerate() {
+                if vi > 0 {
+                    readout.push_str(" · ");
+                }
+                if visible.len() > 1 {
+                    readout.push_str(&ser.name);
+                    readout.push(' ');
+                }
+                let v = ser.values.get(i).copied().unwrap_or(f64::NAN);
+                if v.is_finite() {
+                    readout.push_str(&with_unit(v, props.unit.as_deref()));
+                } else {
+                    readout.push('–');
+                }
+            }
+            let live_i = live.clone();
+            overlay = overlay.child(
+                el().key(format!("{key}/hover-band-{i}"))
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .h_full()
+                    .radius(3.0)
+                    .hover_fill(pal.accent.alpha(0.07))
+                    .on_hover_change(move |_st: &mut State, inside: bool, tx: &mut Tx| {
+                        tx.live_only();
+                        if inside {
+                            live_i.set_instant(readout.as_str());
+                        }
+                    }),
+            );
+        }
+
+        let body = if has_kit_header {
+            let readout_overlay = row()
+                .key(format!("{key}/readout"))
+                .pin(None, Some(0.0), Some(0.0), None)
+                .h(readout_h)
+                .center_y()
+                .child(
+                    text("")
+                        .w(260.0)
+                        .h(readout_h)
+                        .font(readout_font)
+                        .color(pal.text_muted)
+                        .align(Align::End)
+                        .truncate()
+                        .live_text(&live),
+                );
+            col()
+                .w_full()
+                .min_w(0.0)
+                .child(lc.build(&k))
+                .child(overlay)
+                .child(readout_overlay)
+        } else {
+            let readout_row = row()
+                .key(format!("{key}/readout"))
+                .w_full()
+                .min_w(0.0)
+                .h(readout_h)
+                .center_y()
+                .child(
+                    text("")
+                        .w_full()
+                        .min_w(0.0)
+                        .h(readout_h)
+                        .font(readout_font)
+                        .color(pal.text_muted)
+                        .truncate()
+                        .live_text(&live),
+                );
+            let plot_wrap = col().w_full().min_w(0.0).child(lc.build(&k)).child(overlay);
+            col()
+                .w_full()
+                .min_w(0.0)
+                .gap(6.0)
+                .child(readout_row)
+                .child(plot_wrap)
+        };
+        return chart_container(key, None, body, legend, pal);
     }
 
     // Full vector canvas renderer for `area`, `step`, `slope`, `bump`, custom states, and

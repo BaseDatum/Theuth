@@ -4,6 +4,8 @@
 //! `components/sidebar/AppSidebar.tsx`.
 //! Owned by the `sidebar-shell` lane.
 
+use std::time::Duration;
+
 use rune::{
     Align, Color, Cursor, Cx, Drag, El, Key, KeyEvent, Orientation, Phase, ScrollSpec, Side, Tx,
     col, el, row, text,
@@ -43,7 +45,7 @@ pub struct ShellState {
     pub app_version: String,
     pub active_nav_stub: Option<String>,
     // Private animation & rich RailTip hover card state (allowed by CONTRACT.md).
-    display_width: f32,
+    pub(crate) display_width: f32,
     last_anim_s: f64,
     rail_tip_key: Option<String>,
     rail_tip_in_trigger: bool,
@@ -80,7 +82,7 @@ impl ShellState {
         self.last_anim_s = 0.0;
     }
 
-    fn target_width(&self) -> f32 {
+    pub(crate) fn target_width(&self) -> f32 {
         if self.open {
             self.width.clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX)
         } else if self.rail_enabled {
@@ -110,10 +112,10 @@ pub(crate) fn poll(s: &mut State, now: f64, now_ms: u64) -> bool {
         || s.sidebar.library.open
         || s.sidebar.spaces.popover_open
     {
+        s.sidebar.shell.rail_tip_in_trigger = false;
+        s.sidebar.shell.rail_tip_in_card = false;
+        s.sidebar.shell.rail_tip_close_ms = None;
         if s.sidebar.shell.rail_tip_key.take().is_some() {
-            s.sidebar.shell.rail_tip_in_trigger = false;
-            s.sidebar.shell.rail_tip_in_card = false;
-            s.sidebar.shell.rail_tip_close_ms = None;
             changed = true;
         }
     } else if let Some(since) = s.sidebar.shell.rail_tip_close_ms {
@@ -160,6 +162,29 @@ pub(crate) fn poll(s: &mut State, now: f64, now_ms: u64) -> bool {
     changed
 }
 
+/// Earliest millisecond delta until sidebar width animation or RailTip close grace ticks,
+/// or `None` when idle.
+pub(crate) fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
+    if !rune::is_headless()
+        && !s.sidebar.shell.dragging
+        && (s.sidebar.shell.target_width() - s.sidebar.shell.display_width).abs() >= 0.5
+    {
+        return Some(16);
+    }
+    if !s.sidebar.shell.open
+        && s.sidebar.rail.open_popover.is_none()
+        && !s.sidebar.library.open
+        && !s.sidebar.spaces.popover_open
+        && let Some(since) = s.sidebar.shell.rail_tip_close_ms
+    {
+        let rem = crate::sidebar::rail::CLOSE_DELAY_MS
+            .saturating_sub(now_ms.saturating_sub(since))
+            .max(1);
+        return Some(rem);
+    }
+    None
+}
+
 /// Close transient sidebar menus and popovers (used on toggle, navigation, and Escape).
 fn close_transient_menus(s: &mut State) {
     s.sidebar.shell.engine_menu_open = false;
@@ -177,11 +202,25 @@ fn close_transient_menus(s: &mut State) {
     s.sidebar.desks.deck_menu_id = None;
 }
 
+fn cancel_sidebar_hover_wakes(tx: &mut Tx) {
+    tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_TIP);
+    tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_HOVER);
+    tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_SPACES_HOVER);
+    tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_LIBRARY_HOVER);
+}
+
 /// Toggle expanded <-> collapsed icon rail (and sync `s.new_chat` header flags).
-pub fn toggle(s: &mut State, _tx: &mut Tx) {
+pub fn toggle(s: &mut State, tx: &mut Tx) {
     let next = !s.sidebar.shell.open;
     close_transient_menus(s);
+    cancel_sidebar_hover_wakes(tx);
     set_open(s, next);
+    if !rune::is_headless()
+        && !s.sidebar.shell.dragging
+        && (s.sidebar.shell.target_width() - s.sidebar.shell.display_width).abs() >= 0.5
+    {
+        tx.wake_after_key(crate::bg::wake_keys::SIDEBAR_WIDTH, Duration::from_millis(16));
+    }
 }
 
 /// Explicitly set open/collapsed state, sync `s.new_chat` header flags, and persist device state.
@@ -243,6 +282,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             crate::sidebar::select_bar::clear_selection(s);
         }
         close_transient_menus(s);
+        cancel_sidebar_hover_wakes(tx);
         return false;
     }
 
@@ -342,21 +382,38 @@ fn rail_nav_button(
         .fill(if active { pill } else { Color::TRANSPARENT })
         .hover_fill(pill)
         .press_fill(pill)
-        .on_hover_change(move |st: &mut State, inside: bool, _tx: &mut Tx| {
+        .hover_delays(
+            Duration::from_millis(120),
+            Duration::from_millis(crate::sidebar::rail::CLOSE_DELAY_MS),
+        )
+        .on_hover_change(move |st: &mut State, inside: bool, tx: &mut Tx| {
             if inside {
                 st.sidebar.shell.rail_tip_in_trigger = true;
                 st.sidebar.shell.rail_tip_close_ms = None;
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_TIP);
                 if st.sidebar.rail.open_popover.is_none()
                     && !st.sidebar.library.open
                     && !st.sidebar.spaces.popover_open
                 {
-                    st.sidebar.shell.rail_tip_key = Some(key_enter.clone());
+                    if st.sidebar.shell.rail_tip_key.as_deref() != Some(key_enter.as_str()) {
+                        st.sidebar.shell.rail_tip_key = Some(key_enter.clone());
+                    } else {
+                        tx.live_only();
+                    }
+                } else {
+                    tx.live_only();
                 }
             } else if st.sidebar.shell.rail_tip_key.as_deref() == Some(key_leave.as_str()) {
                 st.sidebar.shell.rail_tip_in_trigger = false;
                 if !st.sidebar.shell.rail_tip_in_card {
-                    st.sidebar.shell.rail_tip_close_ms = Some(now_ms());
+                    st.sidebar.shell.rail_tip_key = None;
+                    st.sidebar.shell.rail_tip_close_ms = None;
+                    tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_TIP);
+                } else {
+                    tx.live_only();
                 }
+            } else {
+                tx.live_only();
             }
         })
         .on_press(move |st: &mut State, tx: &mut Tx| {
@@ -364,6 +421,7 @@ fn rail_nav_button(
             st.sidebar.shell.rail_tip_in_trigger = false;
             st.sidebar.shell.rail_tip_in_card = false;
             st.sidebar.shell.rail_tip_close_ms = None;
+            tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_TIP);
             on_press(st, tx);
         })
         .child(icon);
@@ -391,8 +449,12 @@ fn rail_nav_button(
         .focusable(true)
         .press_on_return()
         .help("Open in split pane")
-        .on_press(move |st: &mut State, _tx: &mut Tx| {
+        .on_press(move |st: &mut State, tx: &mut Tx| {
             st.sidebar.shell.rail_tip_key = None;
+            st.sidebar.shell.rail_tip_in_trigger = false;
+            st.sidebar.shell.rail_tip_in_card = false;
+            st.sidebar.shell.rail_tip_close_ms = None;
+            tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_TIP);
             st.new_chat.status_notice = Some(format!(
                 "TODO: open {name_pane} in split pane (split panes not yet ported)"
             ));
@@ -412,8 +474,12 @@ fn rail_nav_button(
         .focusable(true)
         .press_on_return()
         .help("Open in new window")
-        .on_press(move |st: &mut State, _tx: &mut Tx| {
+        .on_press(move |st: &mut State, tx: &mut Tx| {
             st.sidebar.shell.rail_tip_key = None;
+            st.sidebar.shell.rail_tip_in_trigger = false;
+            st.sidebar.shell.rail_tip_in_card = false;
+            st.sidebar.shell.rail_tip_close_ms = None;
+            tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_TIP);
             st.new_chat.status_notice = Some(format!(
                 "TODO: open {name_win} in new window (pop-out windows not yet ported)"
             ));
@@ -430,13 +496,19 @@ fn rail_nav_button(
             .radius(8.0)
             .fill(t.popover)
             .border(1.0, t.border)
-            .on_hover_change(|st: &mut State, inside: bool, _tx: &mut Tx| {
+            .on_hover_change(|st: &mut State, inside: bool, tx: &mut Tx| {
                 st.sidebar.shell.rail_tip_in_card = inside;
                 if inside {
                     st.sidebar.shell.rail_tip_close_ms = None;
+                    tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_RAIL_TIP);
                 } else if !st.sidebar.shell.rail_tip_in_trigger {
                     st.sidebar.shell.rail_tip_close_ms = Some(now_ms());
+                    tx.wake_after_key(
+                        crate::bg::wake_keys::SIDEBAR_RAIL_TIP,
+                        Duration::from_millis(crate::sidebar::rail::CLOSE_DELAY_MS),
+                    );
                 }
+                tx.live_only();
             })
             .child(
                 text(tip)
@@ -492,33 +564,43 @@ fn resize_handle(s: &State, cx: &Cx<State>) -> El {
         .focusable(true)
         .hover_group()
         .cursor(Cursor::ResizeColumn)
-        .on_drag(|st: &mut State, drag: &mut Drag, _tx: &mut Tx| match drag.phase {
+        .on_drag(|st: &mut State, drag: &mut Drag, tx: &mut Tx| match drag.phase {
             Phase::Down => {
                 drag.data = st.sidebar.shell.width;
                 st.sidebar.shell.dragging = true;
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_WIDTH);
             }
             Phase::Move => {
                 let next = (drag.data + drag.dx).clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
-                st.sidebar.shell.width = next;
-                st.sidebar.shell.display_width = next;
+                if (next - st.sidebar.shell.width).abs() < f32::EPSILON
+                    && (next - st.sidebar.shell.display_width).abs() < f32::EPSILON
+                {
+                    tx.live_only();
+                } else {
+                    st.sidebar.shell.width = next;
+                    st.sidebar.shell.display_width = next;
+                }
             }
             Phase::Up => {
                 st.sidebar.shell.dragging = false;
                 st.sidebar.shell.display_width = st.sidebar.shell.width;
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_WIDTH);
                 crate::sidebar::prefs::save_state(st);
             }
         })
-        .on_double_press(|st: &mut State, _tx: &mut Tx| {
+        .on_double_press(|st: &mut State, tx: &mut Tx| {
             st.sidebar.shell.width = SIDEBAR_WIDTH_DEFAULT;
             st.sidebar.shell.display_width = SIDEBAR_WIDTH_DEFAULT;
+            tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_WIDTH);
             crate::sidebar::prefs::save_state(st);
         })
-        .on_key(|st: &mut State, ev: &KeyEvent, _tx: &mut Tx| match ev.key {
+        .on_key(|st: &mut State, ev: &KeyEvent, tx: &mut Tx| match ev.key {
             Key::Left => {
                 let next = (st.sidebar.shell.width - RESIZE_STEP_KEY)
                     .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
                 st.sidebar.shell.width = next;
                 st.sidebar.shell.display_width = next;
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_WIDTH);
                 crate::sidebar::prefs::save_state(st);
                 true
             }
@@ -527,6 +609,7 @@ fn resize_handle(s: &State, cx: &Cx<State>) -> El {
                     .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
                 st.sidebar.shell.width = next;
                 st.sidebar.shell.display_width = next;
+                tx.cancel_wake(crate::bg::wake_keys::SIDEBAR_WIDTH);
                 crate::sidebar::prefs::save_state(st);
                 true
             }

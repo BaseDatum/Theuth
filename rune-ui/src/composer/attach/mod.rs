@@ -440,9 +440,12 @@ pub fn untoken(text: &str, key: u64) -> String {
     out.join("\n")
 }
 
-// ---- Local image thumbnail decoding (synchronous, zero extra crates via `rune::raster_rgba_contain`)
+// ---- Local image thumbnail decoding (blocking I/O; call off the UI thread via `crate::bg::spawn_then*`)
 
 /// Decode a local raster image file into `Pixels`, scaled to fit `max_side × max_side`.
+///
+/// Performs blocking filesystem I/O and image decoding — invoke from a background worker
+/// (e.g. `crate::bg::spawn_then` / `spawn_then_if`), never directly on the UI thread.
 pub fn decode_local_image(path: &Path, max_side: u32) -> Option<(u32, u32, Pixels)> {
     let bytes = std::fs::read(path).ok()?;
     let (w, h, rgba) =
@@ -694,32 +697,79 @@ impl AttachState {
     }
 
     /// Hold a local file path (from native file dialog or OS drag-and-drop).
-    /// Reads file size and decodes an image thumbnail synchronously when applicable.
+    ///
+    /// Inserts the held item immediately without touching the filesystem on the UI thread, then
+    /// reads file size and decodes an image thumbnail off-thread via [`crate::bg::spawn_then_if`].
     pub fn add_file_path(&mut self, path: PathBuf) {
         let path_str = path.to_string_lossy().to_string();
         let name = file_name(&path_str).to_string();
-        let size_bytes = std::fs::metadata(&path).ok().map(|m| m.len());
-        let (width, height, pixels, image_failed) = if is_image_path(&path_str) {
-            match decode_local_image(&path, 512) {
-                Some((w, h, px)) => (w, h, Some(px), false),
-                None => (0, 0, None, true),
-            }
-        } else {
-            (0, 0, None, false)
-        };
+        let is_img = is_image_path(&path_str);
         let k = self.alloc_key();
         self.held.push((
             k,
             HeldItem::File {
                 path: path_str,
                 name,
-                width,
-                height,
-                size_bytes,
-                pixels,
-                image_failed,
+                width: 0,
+                height: 0,
+                size_bytes: None,
+                pixels: None,
+                image_failed: false,
             },
         ));
+        if !rune::is_headless() {
+            crate::bg::spawn_then_if(
+                "theuth-attach-decode",
+                move || {
+                    let size_bytes = std::fs::metadata(&path).ok().map(|m| m.len());
+                    let img = if is_img {
+                        decode_local_image(&path, 512)
+                    } else {
+                        None
+                    };
+                    (size_bytes, img)
+                },
+                move |s, (size_bytes, img), tx| {
+                    let Some((_, HeldItem::File {
+                        width,
+                        height,
+                        size_bytes: slot_size,
+                        pixels,
+                        image_failed,
+                        ..
+                    })) = s.attach.held.iter_mut().find(|(id, _)| *id == k)
+                    else {
+                        return false;
+                    };
+                    let mut changed = false;
+                    if *slot_size != size_bytes {
+                        *slot_size = size_bytes;
+                        changed = true;
+                    }
+                    if is_img {
+                        match img {
+                            Some((w, h, px)) => {
+                                *width = w;
+                                *height = h;
+                                *pixels = Some(px);
+                                *image_failed = false;
+                                changed = true;
+                            }
+                            None => {
+                                if !*image_failed {
+                                    *image_failed = true;
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    if changed {
+                        tx.instant();
+                    }
+                    changed
+                },
+            );
+        }
     }
 
     pub fn add_file_paths(&mut self, paths: &[PathBuf]) {

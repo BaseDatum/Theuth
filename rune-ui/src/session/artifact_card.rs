@@ -9,7 +9,9 @@
 
 #![allow(dead_code)]
 
-use rune::{Align, Cursor, Cx, El, ScrollSpec, Tx, col, el, row, spacer, text};
+use std::hash::{Hash, Hasher};
+
+use rune::{Cursor, Cx, El, ScrollSpec, Tx, col, el, row, spacer, text};
 use rune_kit::Markdown;
 
 use crate::app::State;
@@ -576,6 +578,12 @@ fn build_preview_slot(
         .child(inner)
 }
 
+fn hash_str(s: &str) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
 fn render_inline_drawer(
     cx: &Cx<State>,
     t: &Tok,
@@ -584,31 +592,42 @@ fn render_inline_drawer(
     content: &str,
     mode: &str,
 ) -> El {
-    let kit = theme_kit::kit(cx);
-    let inner = if mode == "source" || art.kind == "text" {
-        let fenced = format!("```{}\n{}\n```", art.lang_hint(), content);
-        Markdown::new(fenced).selectable(true).build(&kit)
-    } else if art.kind == "markdown" {
-        Markdown::new(content.to_owned()).selectable(true).build(&kit)
-    } else if art.kind == "svg" {
-        svg_preview_el(t, &format!("artcard:inlinesvg:{card_key}"), content, 800)
-    } else {
-        text(content)
-            .font(text_xs_mono(weight::NORMAL))
-            .color(t.fg_primary)
-            .wrap()
-    };
+    let dark = cx.system_dark();
+    let content_hash = hash_str(content);
+    let kind = art.kind.as_str();
+    let lang_hint = art.lang_hint();
+    let memo_id = format!("artcard:drawer:{card_key}");
 
-    col()
-        .key(format!("artcard:drawer:{card_key}"))
-        .w_full()
-        .min_w(0.0)
-        .padding(sp(3.0))
-        .fill(t.bg_page)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
-        .scroll(ScrollSpec::default())
-        .max_h(340.0)
-        .child(inner)
+    rune::memo(
+        memo_id,
+        (content_hash, content.len(), kind, lang_hint, dark, mode),
+        || {
+            let kit = theme_kit::kit(cx);
+            let inner = if mode == "source" || kind == "text" {
+                let fenced = format!("```{lang_hint}\n{content}\n```");
+                Markdown::new(fenced).selectable(true).build(&kit)
+            } else if kind == "markdown" {
+                Markdown::new(content.to_owned()).selectable(true).build(&kit)
+            } else if kind == "svg" {
+                svg_preview_el(t, &format!("artcard:inlinesvg:{card_key}"), content, 800)
+            } else {
+                text(content)
+                    .font(text_xs_mono(weight::NORMAL))
+                    .color(t.fg_primary)
+                    .wrap()
+            };
+
+            col()
+                .w_full()
+                .min_w(0.0)
+                .padding(sp(3.0))
+                .fill(t.bg_page)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+                .scroll(ScrollSpec::default())
+                .max_h(340.0)
+                .child(inner)
+        },
+    )
 }
 
 fn render_inline_html_card(
@@ -733,7 +752,7 @@ fn render_error_card(
         .w_full()
         .min_w(0.0)
         .my(sp(1.5))
-        .align(Align::Start)
+        .items_start()
         .radius(radius::MD)
         .clip_rounded(radius::MD)
         .border(1.0, t.status_danger_border)

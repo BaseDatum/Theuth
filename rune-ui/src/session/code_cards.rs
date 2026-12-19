@@ -10,7 +10,11 @@
 //! - `crates/desktop/ui/src/lib/editDiff.ts`
 
 use std::collections::BTreeMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use rune::{
@@ -32,11 +36,164 @@ use crate::ui::{ButtonProps, ButtonSize, ButtonVariant, button_with};
 use crate::wire::methods::{DiffViewRead, FileViewRead};
 use crate::wire::types::{ArtifactDiffSpecInput, DiffMode};
 
+thread_local! {
+    static BUILTIN_HIGHLIGHTER: Highlighter = Highlighter::builtin();
+}
+
+fn with_highlighter<R>(f: impl FnOnce(&Highlighter) -> R) -> R {
+    BUILTIN_HIGHLIGHTER.with(f)
+}
+
+fn highlight_spans(
+    highlighter: &Highlighter,
+    lang: Option<&str>,
+    code: &str,
+    syn_theme: &SyntaxTheme,
+    streaming: bool,
+) -> Rc<[Span]> {
+    if streaming {
+        let highlights = highlighter.highlight_streaming(lang, code);
+        Rc::from(syn_theme.spans(&highlights, 0))
+    } else {
+        highlighter.shared_spans(lang, code, syn_theme, 0)
+    }
+}
+
+/// Bumped whenever a multi-file diff header is collapsed or expanded so memoized diff cards
+/// invalidate immediately without scanning all `UiState` keys on every frame.
+static DIFF_COLLAPSE_REV: AtomicU64 = AtomicU64::new(0);
+
+fn hash_str(s: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+fn hash_value(v: &Value, h: &mut impl Hasher) {
+    match v {
+        Value::Null => 0u8.hash(h),
+        Value::Bool(b) => {
+            1u8.hash(h);
+            b.hash(h);
+        }
+        Value::Number(n) => {
+            2u8.hash(h);
+            if let Some(i) = n.as_i64() {
+                0u8.hash(h);
+                i.hash(h);
+            } else if let Some(u) = n.as_u64() {
+                1u8.hash(h);
+                u.hash(h);
+            } else if let Some(f) = n.as_f64() {
+                2u8.hash(h);
+                f.to_bits().hash(h);
+            }
+        }
+        Value::String(s) => {
+            3u8.hash(h);
+            s.hash(h);
+        }
+        Value::Array(arr) => {
+            4u8.hash(h);
+            arr.len().hash(h);
+            for item in arr {
+                hash_value(item, h);
+            }
+        }
+        Value::Object(map) => {
+            5u8.hash(h);
+            map.len().hash(h);
+            for (k, val) in map {
+                k.hash(h);
+                hash_value(val, h);
+            }
+        }
+    }
+}
+
+fn hash_val(v: &Value) -> u64 {
+    let mut h = DefaultHasher::new();
+    hash_value(v, &mut h);
+    h.finish()
+}
+
+fn hash_opt_value(v: Option<&Value>) -> u64 {
+    let mut h = DefaultHasher::new();
+    match v {
+        None => 0u8.hash(&mut h),
+        Some(val) => {
+            1u8.hash(&mut h);
+            hash_value(val, &mut h);
+        }
+    }
+    h.finish()
+}
+
+fn hash_diff_files(files: &[FileDiff]) -> u64 {
+    let mut h = DefaultHasher::new();
+    files.len().hash(&mut h);
+    for f in files {
+        f.old_path.hash(&mut h);
+        f.new_path.hash(&mut h);
+        f.binary.hash(&mut h);
+        f.hunks.len().hash(&mut h);
+        for hk in &f.hunks {
+            hk.old_start.hash(&mut h);
+            hk.old_count.hash(&mut h);
+            hk.new_start.hash(&mut h);
+            hk.new_count.hash(&mut h);
+            hk.section.hash(&mut h);
+            hk.lines.len().hash(&mut h);
+            for ln in &hk.lines {
+                let kind_tag: u8 = match ln.kind {
+                    LineKind::Context => 0,
+                    LineKind::Added => 1,
+                    LineKind::Removed => 2,
+                };
+                kind_tag.hash(&mut h);
+                ln.old.hash(&mut h);
+                ln.new.hash(&mut h);
+                ln.text.hash(&mut h);
+                ln.changes.len().hash(&mut h);
+                for r in &ln.changes {
+                    r.start.hash(&mut h);
+                    r.end.hash(&mut h);
+                }
+            }
+        }
+    }
+    h.finish()
+}
+
+fn tool_status_tag(status: ToolStatus) -> u8 {
+    match status {
+        ToolStatus::Running => 0,
+        ToolStatus::Done => 1,
+        ToolStatus::Error => 2,
+        ToolStatus::Interrupted => 3,
+    }
+}
+
+fn tiles_kind_sig(s: &State, kind: TileKind) -> u64 {
+    let mut h = DefaultHasher::new();
+    for (k, rec) in &s.panes.tiles {
+        if rec.kind == kind {
+            k.hash(&mut h);
+            rec.id.hash(&mut h);
+            rec.key.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 #[derive(Default)]
 struct CodeFetchCache {
     diffs: BTreeMap<String, Vec<FileDiff>>,
+    diff_revs: BTreeMap<String, u64>,
     files: BTreeMap<String, String>,
+    file_revs: BTreeMap<String, u64>,
     inflight: BTreeMap<String, bool>,
+    next_rev: u64,
 }
 
 fn code_fetch_cache() -> &'static Mutex<CodeFetchCache> {
@@ -48,8 +205,24 @@ fn cached_diff_files(key: &str) -> Option<Vec<FileDiff>> {
     code_fetch_cache().lock().ok()?.diffs.get(key).cloned()
 }
 
+fn cached_diff_rev(key: &str) -> u64 {
+    code_fetch_cache()
+        .lock()
+        .ok()
+        .and_then(|g| g.diff_revs.get(key).copied())
+        .unwrap_or(0)
+}
+
 fn cached_file_text(key: &str) -> Option<String> {
     code_fetch_cache().lock().ok()?.files.get(key).cloned()
+}
+
+fn cached_file_rev(key: &str) -> u64 {
+    code_fetch_cache()
+        .lock()
+        .ok()
+        .and_then(|g| g.file_revs.get(key).copied())
+        .unwrap_or(0)
 }
 
 fn build_diff_spec(input: &Value, meta: &Value) -> ArtifactDiffSpecInput {
@@ -109,17 +282,28 @@ fn fetch_diff_on_demand(
         g.inflight.insert(key.clone(), true);
     }
     let k_cb = key.clone();
-    s.rpc
-        .call::<DiffViewRead>((session_id, spec), move |_s, res, tx| {
+    s.rpc.call_map::<DiffViewRead, Vec<FileDiff>>(
+        (session_id, spec),
+        |diff_res| {
+            let mut parsed = parse(&diff_res.text);
+            for f in &mut parsed {
+                pair_lines(&mut f.hunks);
+            }
+            parsed
+        },
+        move |_s, res, tx| {
             if let Ok(mut g) = code_fetch_cache().lock() {
                 g.inflight.remove(&k_cb);
-                if let Ok(diff_res) = res {
-                    let parsed = parse(&diff_res.text);
+                if let Ok(parsed) = res {
+                    g.next_rev = g.next_rev.wrapping_add(1).max(1);
+                    let rev = g.next_rev;
+                    g.diff_revs.insert(k_cb.clone(), rev);
                     g.diffs.insert(k_cb, parsed);
                 }
             }
             tx.instant();
-        });
+        },
+    );
 }
 
 fn fetch_file_on_demand(s: &mut State, key: String, session_id: String, path: String) {
@@ -138,6 +322,9 @@ fn fetch_file_on_demand(s: &mut State, key: String, session_id: String, path: St
             if let Ok(mut g) = code_fetch_cache().lock() {
                 g.inflight.remove(&k_cb);
                 if let Ok(file_res) = res {
+                    g.next_rev = g.next_rev.wrapping_add(1).max(1);
+                    let rev = g.next_rev;
+                    g.file_revs.insert(k_cb.clone(), rev);
                     g.files.insert(k_cb, file_res.text);
                 }
             }
@@ -165,9 +352,6 @@ pub(crate) struct ToolDiff {
 
 /// `DiffViewCard`: transcript card for `show_diff` tool calls.
 pub fn view_diff_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entry) -> El {
-    let t = theme::tok(cx);
-    let k = theme_kit::kit(cx);
-
     let EntryKind::Tool {
         call_id,
         input,
@@ -180,11 +364,89 @@ pub fn view_diff_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
         return el().key(format!("diff-card-empty:{}", entry.id));
     };
 
-    let receipt = output_as_text(output.as_ref());
+    let card_key = format!("diff-card:{}:{}", ctx.session_id, entry.id);
+    let preview_key = format!("diff-preview:{}:{}", ctx.session_id, call_id);
+    let split_key = format!("diff-split:{}:{}", ctx.session_id, call_id);
+
+    if *status == ToolStatus::Running {
+        return build_diff_card(
+            s,
+            cx,
+            ctx,
+            call_id,
+            input,
+            output.as_ref(),
+            *status,
+            meta,
+            &card_key,
+            &preview_key,
+            &split_key,
+            true,
+            false,
+        );
+    }
+
+    let show_all_key = format!("diff-all:{card_key}:body");
+    let dark = cx.system_dark();
+    let version = (
+        tool_status_tag(*status),
+        call_id.as_str(),
+        hash_val(input),
+        hash_opt_value(output.as_ref()),
+        hash_val(meta),
+        cached_diff_rev(&card_key),
+        tiles_kind_sig(s, TileKind::Diff),
+        s.ui.is_open(&preview_key),
+        s.ui.is_open(&split_key),
+        s.ui.is_open(&show_all_key),
+        DIFF_COLLAPSE_REV.load(Ordering::Relaxed),
+        ctx.compact,
+        dark,
+    );
+
+    rune::memo(card_key.clone(), version, || {
+        build_diff_card(
+            s,
+            cx,
+            ctx,
+            call_id,
+            input,
+            output.as_ref(),
+            *status,
+            meta,
+            &card_key,
+            &preview_key,
+            &split_key,
+            false,
+            true,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_diff_card(
+    s: &State,
+    cx: &mut Cx<State>,
+    ctx: &CardCtx<'_>,
+    call_id: &str,
+    input: &Value,
+    output: Option<&Value>,
+    status: ToolStatus,
+    meta: &Value,
+    card_key: &str,
+    preview_key: &str,
+    split_key: &str,
+    streaming: bool,
+    omit_root_key: bool,
+) -> El {
+    let t = theme::tok(cx);
+    let k = theme_kit::kit(cx);
+
+    let receipt = output_as_text(output);
     let parsed = parse_diff_receipt(&receipt);
-    let running = *status == ToolStatus::Running;
-    let is_error = *status == ToolStatus::Error;
-    let is_interrupted = *status == ToolStatus::Interrupted;
+    let running = status == ToolStatus::Running;
+    let is_error = status == ToolStatus::Error;
+    let is_interrupted = status == ToolStatus::Interrupted;
 
     let title = parsed
         .title
@@ -202,13 +464,9 @@ pub fn view_diff_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
         .as_deref()
         .is_some_and(|id| is_tile_open(s, TileKind::Diff, id));
 
-    let card_key = format!("diff-card:{}:{}", ctx.session_id, entry.id);
-    let preview_key = format!("diff-preview:{}:{}", ctx.session_id, call_id);
-    let split_key = format!("diff-split:{}:{}", ctx.session_id, call_id);
-
-    let mut inline_files = extract_card_diff_files(input, output.as_ref(), meta, &parsed);
+    let mut inline_files = extract_card_diff_files(input, output, meta, &parsed);
     if inline_files.is_empty() {
-        if let Some(fetched) = cached_diff_files(&card_key) {
+        if let Some(fetched) = cached_diff_files(card_key) {
             inline_files = fetched;
         }
     }
@@ -222,9 +480,9 @@ pub fn view_diff_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
     // Inline preview defaults open when compact/embedded or toggled open by the user.
     let has_inline = !inline_files.is_empty();
     let default_open = has_inline && (ctx.compact || tile_id.is_none());
-    let toggled = s.ui.is_open(&preview_key);
+    let toggled = s.ui.is_open(preview_key);
     let show_inline = has_inline && (default_open ^ toggled);
-    let split = s.ui.is_open(&split_key);
+    let split = s.ui.is_open(split_key);
 
     // Subtitle: file count + +/- stats or path.
     let mut meta_row = row().items_center().gap(6.0).min_w(0.0).flex_wrap();
@@ -264,7 +522,7 @@ pub fn view_diff_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
     }
 
     if has_inline {
-        let pk = preview_key.clone();
+        let pk = preview_key.to_owned();
         let preview_label = if show_inline { "Hide" } else { "Preview" };
         let preview_btn = button_with(
             cx,
@@ -283,10 +541,10 @@ pub fn view_diff_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
         });
         actions = actions.child(preview_btn);
     } else if !running && !is_error {
-        let ck = card_key.clone();
+        let ck = card_key.to_owned();
         let sid = ctx.session_id.to_owned();
         let spec = build_diff_spec(input, meta);
-        let pk = preview_key.clone();
+        let pk = preview_key.to_owned();
         let load_btn = button_with(
             cx,
             vec![
@@ -323,7 +581,7 @@ pub fn view_diff_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
             icons::panel_right(12.0, t.fg_primary)
         };
         let sid = ctx.session_id.to_owned();
-        let tile_key = tile_id.clone().unwrap_or_else(|| call_id.clone());
+        let tile_key = tile_id.clone().unwrap_or_else(|| call_id.to_owned());
         let title_for_open = title.clone();
         let props = build_diff_tile_props(input, &parsed, &title);
         let open_btn = button_with(
@@ -383,7 +641,6 @@ pub fn view_diff_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
         .child(actions);
 
     let mut card = col()
-        .key(card_key.clone())
         .w_full()
         .min_w(0.0)
         .fill(t.background)
@@ -391,6 +648,9 @@ pub fn view_diff_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
         .radius(t.radius_lg)
         .clip_rounded(t.radius_lg)
         .child(header);
+    if !omit_root_key {
+        card = card.key(card_key.to_owned());
+    }
 
     if is_error {
         let msg = first_non_empty_line(&receipt).unwrap_or("Failed to load diff");
@@ -446,9 +706,9 @@ pub fn view_diff_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
                 .color(t.fg_secondary)
                 .truncate(),
             )
-            .child(diff_layout_toggle(s, cx, &split_key, split));
+            .child(diff_layout_toggle(s, cx, split_key, split));
 
-        card = card.child(toolbar).child(render_diff_files(
+        card = card.child(toolbar).child(render_diff_files_inner(
             s,
             cx,
             &format!("{card_key}:body"),
@@ -456,6 +716,9 @@ pub fn view_diff_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
             split,
             CARD_DIFF_ROW_CAP,
             380.0,
+            streaming,
+            false,
+            false,
         ));
     }
 
@@ -464,9 +727,6 @@ pub fn view_diff_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
 
 /// `FileViewCard`: transcript card for `show_file` tool calls.
 pub fn view_file_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entry) -> El {
-    let t = theme::tok(cx);
-    let k = theme_kit::kit(cx);
-
     let EntryKind::Tool {
         call_id,
         input,
@@ -479,11 +739,80 @@ pub fn view_file_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
         return el().key(format!("file-card-empty:{}", entry.id));
     };
 
-    let receipt = output_as_text(output.as_ref());
+    let card_key = format!("file-card:{}:{}", ctx.session_id, entry.id);
+    let preview_key = format!("file-preview:{}:{}", ctx.session_id, call_id);
+
+    if *status == ToolStatus::Running {
+        return build_file_card(
+            s,
+            cx,
+            ctx,
+            input,
+            output.as_ref(),
+            *status,
+            meta,
+            &card_key,
+            &preview_key,
+            true,
+            false,
+        );
+    }
+
+    let copied_key = format!("file-copied:{card_key}:body");
+    let dark = cx.system_dark();
+    let version = (
+        tool_status_tag(*status),
+        call_id.as_str(),
+        hash_val(input),
+        hash_opt_value(output.as_ref()),
+        hash_val(meta),
+        cached_file_rev(&card_key),
+        tiles_kind_sig(s, TileKind::File),
+        s.ui.is_open(&preview_key),
+        s.ui.is_open(&copied_key),
+        ctx.compact,
+        dark,
+    );
+
+    rune::memo(card_key.clone(), version, || {
+        build_file_card(
+            s,
+            cx,
+            ctx,
+            input,
+            output.as_ref(),
+            *status,
+            meta,
+            &card_key,
+            &preview_key,
+            false,
+            true,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_file_card(
+    s: &State,
+    cx: &mut Cx<State>,
+    ctx: &CardCtx<'_>,
+    input: &Value,
+    output: Option<&Value>,
+    status: ToolStatus,
+    meta: &Value,
+    card_key: &str,
+    preview_key: &str,
+    streaming: bool,
+    omit_root_key: bool,
+) -> El {
+    let t = theme::tok(cx);
+    let k = theme_kit::kit(cx);
+
+    let receipt = output_as_text(output);
     let parsed = parse_file_receipt(&receipt);
-    let running = *status == ToolStatus::Running;
-    let is_error = *status == ToolStatus::Error;
-    let is_interrupted = *status == ToolStatus::Interrupted;
+    let running = status == ToolStatus::Running;
+    let is_error = status == ToolStatus::Error;
+    let is_interrupted = status == ToolStatus::Interrupted;
 
     let path = parsed
         .path
@@ -522,18 +851,11 @@ pub fn view_file_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
         .as_deref()
         .is_some_and(|id| is_tile_open(s, TileKind::File, id));
 
-    let card_key = format!("file-card:{}:{}", ctx.session_id, entry.id);
-    let preview_key = format!("file-preview:{}:{}", ctx.session_id, call_id);
-
     let content = json_str(meta, &["content", "text"])
         .or_else(|| json_str(input, &["content", "text"]))
-        .or_else(|| {
-            output
-                .as_ref()
-                .and_then(|v| json_str(v, &["content", "text"]))
-        })
+        .or_else(|| output.and_then(|v| json_str(v, &["content", "text"])))
         .map(str::to_owned)
-        .or_else(|| cached_file_text(&card_key));
+        .or_else(|| cached_file_text(card_key));
 
     let lang = json_str(input, &["lang", "language"])
         .or_else(|| json_str(meta, &["lang", "language"]))
@@ -541,7 +863,7 @@ pub fn view_file_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
 
     let has_inline = content.as_deref().is_some_and(|c| !c.is_empty());
     let default_open = has_inline && (ctx.compact || tile_id.is_none());
-    let show_inline = has_inline && (default_open ^ s.ui.is_open(&preview_key));
+    let show_inline = has_inline && (default_open ^ s.ui.is_open(preview_key));
 
     let path_label = format_path_range(&path, line, end_line);
 
@@ -558,7 +880,7 @@ pub fn view_file_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
     }
 
     if has_inline {
-        let pk = preview_key.clone();
+        let pk = preview_key.to_owned();
         let preview_label = if show_inline { "Hide" } else { "Preview" };
         let preview_btn = button_with(
             cx,
@@ -577,10 +899,10 @@ pub fn view_file_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
         });
         actions = actions.child(preview_btn);
     } else if !running && !is_error && !path.is_empty() {
-        let ck = card_key.clone();
+        let ck = card_key.to_owned();
         let sid = ctx.session_id.to_owned();
         let p_fetch = path.clone();
-        let pk = preview_key.clone();
+        let pk = preview_key.to_owned();
         let load_btn = button_with(
             cx,
             vec![
@@ -686,7 +1008,6 @@ pub fn view_file_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
         .child(actions);
 
     let mut card = col()
-        .key(card_key.clone())
         .w_full()
         .min_w(0.0)
         .fill(t.background)
@@ -694,6 +1015,9 @@ pub fn view_file_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
         .radius(t.radius_lg)
         .clip_rounded(t.radius_lg)
         .child(header);
+    if !omit_root_key {
+        card = card.key(card_key.to_owned());
+    }
 
     if is_error {
         let msg = first_non_empty_line(&receipt).unwrap_or("Failed to open file");
@@ -733,7 +1057,7 @@ pub fn view_file_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
                     .w_full()
                     .min_w(0.0)
                     .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
-                    .child(view_file_body(
+                    .child(view_file_body_inner(
                         s,
                         cx,
                         &format!("{card_key}:body"),
@@ -741,6 +1065,7 @@ pub fn view_file_card(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &
                         body_text,
                         lang,
                         highlight_lines,
+                        streaming,
                     )),
             );
         }
@@ -760,9 +1085,37 @@ pub fn view_diff_body(
     path: &str,
     split: bool,
 ) -> El {
-    let mut file = FileDiff::from_texts(path, before, after);
-    pair_lines(&mut file.hunks);
-    render_diff_files(s, cx, key, &[file], split, CARD_DIFF_ROW_CAP, 420.0)
+    let dark = cx.system_dark();
+    let show_all = s.ui.is_open(&format!("diff-all:{key}"));
+    rune::memo(
+        key.to_owned(),
+        (
+            hash_str(path),
+            hash_str(before),
+            before.len(),
+            hash_str(after),
+            after.len(),
+            split,
+            show_all,
+            dark,
+        ),
+        || {
+            let mut file = FileDiff::from_texts(path, before, after);
+            pair_lines(&mut file.hunks);
+            render_diff_files_inner(
+                s,
+                cx,
+                key,
+                &[file],
+                split,
+                CARD_DIFF_ROW_CAP,
+                420.0,
+                false,
+                false,
+                true,
+            )
+        },
+    )
 }
 
 /// `FileView`: syntax-highlighted source file with line numbers, optional `line..=end_line`
@@ -776,18 +1129,29 @@ pub fn view_file_body(
     lang: Option<&str>,
     highlight_lines: Option<(usize, usize)>,
 ) -> El {
+    view_file_body_inner(s, cx, key, path, content, lang, highlight_lines, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn view_file_body_inner(
+    s: &State,
+    cx: &mut Cx<State>,
+    key: &str,
+    path: &str,
+    content: &str,
+    lang: Option<&str>,
+    highlight_lines: Option<(usize, usize)>,
+    streaming: bool,
+) -> El {
     let t = theme::tok(cx);
-    let k = theme_kit::kit(cx);
-    let syn_theme = SyntaxTheme::from_kit(&k);
-    let highlighter = Highlighter::builtin();
+    let dark = cx.system_dark();
     let effective_lang = lang.or_else(|| lang_from_path(path));
 
-    let lines: Vec<&str> = if content.is_empty() {
-        Vec::new()
+    let line_count = if content.is_empty() {
+        0
     } else {
-        content.split('\n').collect()
+        content.as_bytes().iter().filter(|&&b| b == b'\n').count() + 1
     };
-    let line_count = lines.len();
     let digits = line_count.max(1).to_string().len();
     let gutter_w = (digits as f32 * 7.5 + 16.0).max(36.0);
 
@@ -868,74 +1232,99 @@ pub fn view_file_body(
     let mono = text_px(12.0, 18.0, weight::NORMAL).family(t.font_mono);
     let gutter_style = text_px(11.0, 18.0, weight::NORMAL).family(t.font_mono);
 
-    let mut body_rows = col().min_w(0.0).py(4.0);
-    for (idx, line_str) in lines.iter().enumerate() {
-        let lineno = idx + 1;
-        let highlighted = highlight_lines.is_some_and(|(s_ln, e_ln)| lineno >= s_ln && lineno <= e_ln);
+    let build_scroller = |cx: &Cx<State>, omit_scroll_key: bool| -> El {
+        let k = theme_kit::kit(cx);
+        let syn_theme = SyntaxTheme::from_kit(&k);
+        let body_rows = with_highlighter(|highlighter| {
+            let mut rows = col().min_w(0.0).py(4.0);
+            if !content.is_empty() {
+                for (idx, line_str) in content.split('\n').enumerate() {
+                    let lineno = idx + 1;
+                    let highlighted =
+                        highlight_lines.is_some_and(|(s_ln, e_ln)| lineno >= s_ln && lineno <= e_ln);
 
-        let spans = highlighter.shared_spans(effective_lang, line_str, &syn_theme, 0);
-        let code_el = if line_str.is_empty() {
-            text(" ").font(mono).color(t.fg_primary)
-        } else if spans.is_empty() {
-            text(*line_str).font(mono).color(t.fg_primary).selectable(true)
-        } else {
-            rich_shared(*line_str, spans)
-                .font(mono)
-                .color(t.fg_primary)
-                .selectable(true)
-        };
-
-        let mut gutter = row()
-            .w(gutter_w)
-            .shrink_by(0.0)
-            .pr(8.0)
-            .pl(if highlighted { 6.0 } else { 8.0 })
-            .justify_end()
-            .border_sides(
-                [0.0, 1.0, 0.0, if highlighted { 2.0 } else { 0.0 }],
-                if highlighted {
-                    t.fg_accent
-                } else {
-                    t.border_subtle
-                },
-            )
-            .child(
-                text(lineno.to_string())
-                    .font(gutter_style)
-                    .color(if highlighted {
-                        t.fg_accent
+                    let spans =
+                        highlight_spans(highlighter, effective_lang, line_str, &syn_theme, streaming);
+                    let code_el = if line_str.is_empty() {
+                        text(" ").font(mono).color(t.fg_primary)
+                    } else if spans.is_empty() {
+                        text(line_str).font(mono).color(t.fg_primary).selectable(true)
                     } else {
-                        t.fg_tertiary
-                    }),
-            );
+                        rich_shared(line_str, spans)
+                            .font(mono)
+                            .color(t.fg_primary)
+                            .selectable(true)
+                    };
 
-        if highlighted {
-            gutter = gutter.fill(t.fg_accent.alpha(0.08));
-        }
+                    let mut gutter = row()
+                        .w(gutter_w)
+                        .shrink_by(0.0)
+                        .pr(8.0)
+                        .pl(if highlighted { 6.0 } else { 8.0 })
+                        .justify_end()
+                        .border_sides(
+                            [0.0, 1.0, 0.0, if highlighted { 2.0 } else { 0.0 }],
+                            if highlighted {
+                                t.fg_accent
+                            } else {
+                                t.border_subtle
+                            },
+                        )
+                        .child(
+                            text(lineno.to_string())
+                                .font(gutter_style)
+                                .color(if highlighted {
+                                    t.fg_accent
+                                } else {
+                                    t.fg_tertiary
+                                }),
+                        );
 
-        let mut line_row = row()
-            .key(format!("{key}:ln:{lineno}"))
-            .items_start()
+                    if highlighted {
+                        gutter = gutter.fill(t.fg_accent.alpha(0.08));
+                    }
+
+                    let mut line_row = row()
+                        .key(format!("{key}:ln:{lineno}"))
+                        .items_start()
+                        .w_full()
+                        .min_w(0.0)
+                        .child(gutter)
+                        .child(el().pl(10.0).pr(12.0).child(code_el));
+
+                    if highlighted {
+                        line_row = line_row.fill(t.fg_accent.alpha(0.10));
+                    }
+
+                    rows = rows.child(line_row);
+                }
+            }
+            rows
+        });
+
+        let mut scroller = col()
             .w_full()
             .min_w(0.0)
-            .child(gutter)
-            .child(el().pl(10.0).pr(12.0).child(code_el));
-
-        if highlighted {
-            line_row = line_row.fill(t.fg_accent.alpha(0.10));
+            .max_h(360.0)
+            .scroll_xy()
+            .fill(t.background)
+            .child(body_rows);
+        if !omit_scroll_key {
+            scroller = scroller.key(format!("{key}:scroll"));
         }
+        scroller
+    };
 
-        body_rows = body_rows.child(line_row);
-    }
-
-    let scroller = col()
-        .key(format!("{key}:scroll"))
-        .w_full()
-        .min_w(0.0)
-        .max_h(360.0)
-        .scroll_xy()
-        .fill(t.background)
-        .child(body_rows);
+    let scroller = if streaming {
+        build_scroller(cx, false)
+    } else {
+        let content_hash = hash_str(content);
+        rune::memo(
+            format!("{key}:scroll"),
+            (content_hash, content.len(), effective_lang, dark, highlight_lines),
+            || build_scroller(cx, true),
+        )
+    };
 
     col()
         .key(key.to_owned())
@@ -1194,10 +1583,9 @@ pub(crate) fn highlight_code_block(
     let t = theme::tok(cx);
     let k = theme_kit::kit(cx);
     let syn_theme = SyntaxTheme::from_kit(&k);
-    let highlighter = Highlighter::builtin();
     let resolved_lang = lang.or_else(|| path.and_then(lang_from_path));
 
-    let spans = highlighter.shared_spans(resolved_lang, code, &syn_theme, 0);
+    let spans = with_highlighter(|h| h.shared_spans(resolved_lang, code, &syn_theme, 0));
     if spans.is_empty() {
         text(code.to_owned())
             .font(style)
@@ -1266,14 +1654,78 @@ fn render_diff_files(
     row_cap: usize,
     max_h: f32,
 ) -> El {
+    render_diff_files_inner(s, cx, key, files, split, row_cap, max_h, false, true, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_diff_files_inner(
+    s: &State,
+    cx: &mut Cx<State>,
+    key: &str,
+    files: &[FileDiff],
+    split: bool,
+    row_cap: usize,
+    max_h: f32,
+    streaming: bool,
+    memoize: bool,
+    omit_root_key: bool,
+) -> El {
+    if memoize && !streaming {
+        let dark = cx.system_dark();
+        let show_all = s.ui.is_open(&format!("diff-all:{key}"));
+        let files_hash = hash_diff_files(files);
+        let mut ch = DefaultHasher::new();
+        if files.len() > 1 {
+            for fi in 0..files.len() {
+                let ckey = format!("diff-file-closed:{key}:f:{fi}");
+                s.ui.is_open(&ckey).hash(&mut ch);
+            }
+        }
+        let collapsed_sig = ch.finish();
+        return rune::memo(
+            key.to_owned(),
+            (
+                files_hash,
+                split,
+                show_all,
+                collapsed_sig,
+                row_cap,
+                max_h.to_bits(),
+                dark,
+            ),
+            || build_diff_files(s, cx, key, files, split, row_cap, max_h, false, true),
+        );
+    }
+
+    build_diff_files(
+        s,
+        cx,
+        key,
+        files,
+        split,
+        row_cap,
+        max_h,
+        streaming,
+        omit_root_key,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_diff_files(
+    s: &State,
+    cx: &mut Cx<State>,
+    key: &str,
+    files: &[FileDiff],
+    split: bool,
+    row_cap: usize,
+    max_h: f32,
+    streaming: bool,
+    omit_root_key: bool,
+) -> El {
     let t = theme::tok(cx);
-    let k = theme_kit::kit(cx);
-    let syn_theme = SyntaxTheme::from_kit(&k);
-    let highlighter = Highlighter::builtin();
 
     if files.is_empty() {
-        return col()
-            .key(key.to_owned())
+        let mut empty = col()
             .w_full()
             .min_w(0.0)
             .px(12.0)
@@ -1283,7 +1735,14 @@ fn render_diff_files(
                     .font(text_xs(weight::NORMAL))
                     .color(t.fg_tertiary),
             );
+        if !omit_root_key {
+            empty = empty.key(key.to_owned());
+        }
+        return empty;
     }
+
+    let k = theme_kit::kit(cx);
+    let syn_theme = SyntaxTheme::from_kit(&k);
 
     let show_all_key = format!("diff-all:{key}");
     let show_all = s.ui.is_open(&show_all_key);
@@ -1291,136 +1750,149 @@ fn render_diff_files(
 
     let mut total_rows = 0usize;
     let mut truncated_rows = 0usize;
-    let mut inner = col().min_w(0.0).w_full();
+    let inner = with_highlighter(|highlighter| {
+        let mut inner = col().min_w(0.0).w_full();
 
-    for (fi, file) in files.iter().enumerate() {
-        let fkey = format!("{key}:f:{fi}");
-        let collapsed_key = format!("diff-file-closed:{fkey}");
-        let collapsed = multi_file && s.ui.is_open(&collapsed_key);
+        for (fi, file) in files.iter().enumerate() {
+            let fkey = format!("{key}:f:{fi}");
+            let collapsed_key = format!("diff-file-closed:{fkey}");
+            let collapsed = multi_file && s.ui.is_open(&collapsed_key);
 
-        if multi_file {
-            let ck = collapsed_key.clone();
-            let chevron = icons::chevron_right(12.0, t.fg_tertiary)
-                .rotate(if collapsed {
-                    0.0
-                } else {
-                    std::f32::consts::FRAC_PI_2
-                })
-                .shrink_by(0.0);
+            if multi_file {
+                let ck = collapsed_key.clone();
+                let chevron = icons::chevron_right(12.0, t.fg_tertiary)
+                    .rotate(if collapsed {
+                        0.0
+                    } else {
+                        std::f32::consts::FRAC_PI_2
+                    })
+                    .shrink_by(0.0);
 
-            let file_hdr = row()
-                .key(format!("{fkey}:hdr"))
-                .items_center()
-                .gap(6.0)
-                .w_full()
-                .min_w(0.0)
-                .px(10.0)
-                .py(5.0)
-                .fill(t.bg_layer_1)
-                .hover_fill(t.bg_layer_2)
-                .border_sides([if fi > 0 { 1.0 } else { 0.0 }, 0.0, 1.0, 0.0], t.border_subtle)
-                .role("button")
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut State, _tx: &mut Tx| {
-                    s.ui.toggle(ck.clone());
-                })
-                .child(chevron)
-                .child(
-                    text(file.path().to_owned())
-                        .font(text_px(11.0, 14.0, weight::MEDIUM).family(t.font_mono))
-                        .color(t.fg_primary)
-                        .truncate(),
-                )
-                .child(spacer())
-                .child(diff_stats_view(cx, file.additions(), file.deletions()));
-
-            inner = inner.child(file_hdr);
-        }
-
-        if collapsed {
-            continue;
-        }
-
-        if file.binary {
-            inner = inner.child(
-                col()
-                    .key(format!("{fkey}:bin"))
-                    .px(12.0)
-                    .py(8.0)
+                let file_hdr = row()
+                    .key(format!("{fkey}:hdr"))
+                    .items_center()
+                    .gap(6.0)
+                    .w_full()
+                    .min_w(0.0)
+                    .px(10.0)
+                    .py(5.0)
+                    .fill(t.bg_layer_1)
+                    .hover_fill(t.bg_layer_2)
+                    .border_sides(
+                        [if fi > 0 { 1.0 } else { 0.0 }, 0.0, 1.0, 0.0],
+                        t.border_subtle,
+                    )
+                    .role("button")
+                    .focusable(true)
+                    .press_on_return()
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut State, _tx: &mut Tx| {
+                        s.ui.toggle(ck.clone());
+                        DIFF_COLLAPSE_REV.fetch_add(1, Ordering::Relaxed);
+                    })
+                    .child(chevron)
                     .child(
-                        text("Binary file changed")
-                            .font(text_xs(weight::NORMAL))
-                            .color(t.fg_tertiary),
-                    ),
-            );
-            continue;
-        }
+                        text(file.path().to_owned())
+                            .font(text_px(11.0, 14.0, weight::MEDIUM).family(t.font_mono))
+                            .color(t.fg_primary)
+                            .truncate(),
+                    )
+                    .child(spacer())
+                    .child(diff_stats_view(cx, file.additions(), file.deletions()));
 
-        let lang = lang_from_path(file.path());
+                inner = inner.child(file_hdr);
+            }
 
-        for (hi, hunk) in file.hunks.iter().enumerate() {
-            if !show_all && total_rows >= row_cap {
-                truncated_rows += hunk.lines.len();
+            if collapsed {
                 continue;
             }
-            let hkey = format!("{fkey}:h:{hi}");
 
-            // Hunk header (`@@ -a,b +c,d @@ section`)
-            let hunk_header = row()
-                .key(format!("{hkey}:hdr"))
-                .w_full()
-                .min_w(0.0)
-                .px(10.0)
-                .py(3.0)
-                .fill(t.bg_layer_2.alpha(0.7))
-                .border_sides([if hi > 0 { 1.0 } else { 0.0 }, 0.0, 1.0, 0.0], t.border_subtle)
-                .child(
-                    text(hunk.header())
-                        .font(text_px(11.0, 15.0, weight::NORMAL).family(t.font_mono))
-                        .color(t.fg_tertiary)
-                        .truncate(),
+            if file.binary {
+                inner = inner.child(
+                    col()
+                        .key(format!("{fkey}:bin"))
+                        .px(12.0)
+                        .py(8.0)
+                        .child(
+                            text("Binary file changed")
+                                .font(text_xs(weight::NORMAL))
+                                .color(t.fg_tertiary),
+                        ),
                 );
-            inner = inner.child(hunk_header);
+                continue;
+            }
 
-            if split {
-                let rows: Vec<SplitRow> = hunk.split_rows().collect();
-                for (ri, sr) in rows.into_iter().enumerate() {
-                    if !show_all && total_rows >= row_cap {
-                        truncated_rows += 1;
-                        continue;
-                    }
-                    total_rows += 1;
-                    inner = inner.child(render_split_row(
-                        &t,
-                        &highlighter,
-                        &syn_theme,
-                        lang,
-                        hunk,
-                        sr,
-                        &format!("{hkey}:sr:{ri}"),
-                    ));
+            let lang = lang_from_path(file.path());
+
+            for (hi, hunk) in file.hunks.iter().enumerate() {
+                if !show_all && total_rows >= row_cap {
+                    truncated_rows += hunk.lines.len();
+                    continue;
                 }
-            } else {
-                for (li, line) in hunk.lines.iter().enumerate() {
-                    if !show_all && total_rows >= row_cap {
-                        truncated_rows += 1;
-                        continue;
+                let hkey = format!("{fkey}:h:{hi}");
+
+                // Hunk header (`@@ -a,b +c,d @@ section`)
+                let hunk_header = row()
+                    .key(format!("{hkey}:hdr"))
+                    .w_full()
+                    .min_w(0.0)
+                    .px(10.0)
+                    .py(3.0)
+                    .fill(t.bg_layer_2.alpha(0.7))
+                    .border_sides(
+                        [if hi > 0 { 1.0 } else { 0.0 }, 0.0, 1.0, 0.0],
+                        t.border_subtle,
+                    )
+                    .child(
+                        text(hunk.header())
+                            .font(text_px(11.0, 15.0, weight::NORMAL).family(t.font_mono))
+                            .color(t.fg_tertiary)
+                            .truncate(),
+                    );
+                inner = inner.child(hunk_header);
+
+                if split {
+                    let rows: Vec<SplitRow> = hunk.split_rows().collect();
+                    for (ri, sr) in rows.into_iter().enumerate() {
+                        if !show_all && total_rows >= row_cap {
+                            truncated_rows += 1;
+                            continue;
+                        }
+                        total_rows += 1;
+                        inner = inner.child(render_split_row(
+                            &t,
+                            highlighter,
+                            &syn_theme,
+                            lang,
+                            hunk,
+                            sr,
+                            &format!("{hkey}:sr:{ri}"),
+                            streaming,
+                        ));
                     }
-                    total_rows += 1;
-                    inner = inner.child(render_unified_line(
-                        &t,
-                        &highlighter,
-                        &syn_theme,
-                        lang,
-                        line,
-                        &format!("{hkey}:ln:{li}"),
-                    ));
+                } else {
+                    for (li, line) in hunk.lines.iter().enumerate() {
+                        if !show_all && total_rows >= row_cap {
+                            truncated_rows += 1;
+                            continue;
+                        }
+                        total_rows += 1;
+                        inner = inner.child(render_unified_line(
+                            &t,
+                            highlighter,
+                            &syn_theme,
+                            lang,
+                            line,
+                            &format!("{hkey}:ln:{li}"),
+                            streaming,
+                        ));
+                    }
                 }
             }
         }
-    }
+
+        inner
+    });
 
     let scroller = col()
         .key(format!("{key}:scroll"))
@@ -1431,7 +1903,10 @@ fn render_diff_files(
         .fill(t.background)
         .child(inner);
 
-    let mut out = col().key(key.to_owned()).w_full().min_w(0.0).child(scroller);
+    let mut out = col().w_full().min_w(0.0).child(scroller);
+    if !omit_root_key {
+        out = out.key(key.to_owned());
+    }
 
     if truncated_rows > 0 {
         let sak = show_all_key.clone();
@@ -1465,6 +1940,7 @@ fn render_diff_files(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_unified_line(
     t: &Tok,
     highlighter: &Highlighter,
@@ -1472,6 +1948,7 @@ fn render_unified_line(
     lang: Option<&str>,
     line: &Line,
     key: &str,
+    streaming: bool,
 ) -> El {
     let (row_bg, word_bg, sign, sign_color) = match line.kind {
         LineKind::Added => (
@@ -1504,6 +1981,7 @@ fn render_unified_line(
         &line.changes,
         word_bg,
         code_style,
+        streaming,
     );
 
     let mut r = row()
@@ -1542,6 +2020,7 @@ fn render_unified_line(
     r
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_split_row(
     t: &Tok,
     highlighter: &Highlighter,
@@ -1550,6 +2029,7 @@ fn render_split_row(
     hunk: &Hunk,
     sr: SplitRow,
     key: &str,
+    streaming: bool,
 ) -> El {
     let (left, right): (Option<&Line>, Option<&Line>) = match sr {
         SplitRow::Pair { del, add } => (hunk.lines.get(del), hunk.lines.get(add)),
@@ -1574,6 +2054,7 @@ fn render_split_row(
             left,
             true,
             &format!("{key}:l"),
+            streaming,
         ))
         .child(
             el().w(1.0)
@@ -1589,9 +2070,11 @@ fn render_split_row(
             right,
             false,
             &format!("{key}:r"),
+            streaming,
         ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_split_cell(
     t: &Tok,
     highlighter: &Highlighter,
@@ -1600,6 +2083,7 @@ fn render_split_cell(
     line: Option<&Line>,
     is_left: bool,
     key: &str,
+    streaming: bool,
 ) -> El {
     let num_style = text_px(11.0, 18.0, weight::NORMAL).family(t.font_mono);
     let code_style = text_px(12.0, 18.0, weight::NORMAL).family(t.font_mono);
@@ -1647,6 +2131,7 @@ fn render_split_cell(
         &line.changes,
         word_bg,
         code_style,
+        streaming,
     );
 
     let mut cell = row()
@@ -1691,12 +2176,13 @@ fn render_diff_line_text(
     changes: &[Range<usize>],
     word_bg: Option<Color>,
     style: TextStyle,
+    streaming: bool,
 ) -> El {
     if line_text.is_empty() {
         return text(" ").font(style).color(t.fg_primary);
     }
 
-    let syn_spans = highlighter.shared_spans(lang, line_text, syn_theme, 0);
+    let syn_spans = highlight_spans(highlighter, lang, line_text, syn_theme, streaming);
 
     if changes.is_empty() || word_bg.is_none() {
         if syn_spans.is_empty() {

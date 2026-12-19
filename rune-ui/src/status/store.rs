@@ -17,15 +17,18 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::OnceLock;
+use std::time::Duration;
 
-use rune::Tx;
+use rune::{Color, LineCap, LineJoin, Live, LiveShape, Shape, ShapeGradient, StrokeStyle, Tx};
 
 use crate::app::State;
 use crate::composer_meta::money::now_ms as wall_now_ms;
 use crate::rpc::{ConnState, METHOD_NOT_FOUND_CODE};
 use crate::status::model::{
-    RATE_BUCKETS, SPARK_COMPACT_W, SPARK_ENERGY_EPS, SPARK_FULL_W, is_active_share, is_down,
-    live_state, pill_time_left, seconds_until, soonest_expiry_ms, spark_energy,
+    LIVE_MS, RATE_BUCKETS, SPARK_COMPACT_W, SPARK_ENERGY_EPS, SPARK_FULL_W, SPARK_H,
+    is_active_share, is_down, live_state, pill_time_left, seconds_until, soonest_expiry_ms,
+    spark_energy, spark_paths,
 };
 use crate::status::{DesktopViewingInfo, NoticeItem, NoticeKind, StatusPopover};
 use crate::wire::Event;
@@ -177,6 +180,11 @@ struct ExtraStatusStore {
     spark_settled: bool,
     spark_last_now_s: Option<f64>,
     spark_had_notice: bool,
+    spark_last_color: Option<Color>,
+    spark_last_w_bits: u32,
+    spark_last_dir: i8,
+    spark_last_age_bits: u32,
+    spark_last_buckets: Vec<u32>,
 
     // --- Connection / down timer / update ---
     last_conn_gen: u64,
@@ -242,6 +250,11 @@ impl Default for ExtraStatusStore {
             spark_settled: true,
             spark_last_now_s: None,
             spark_had_notice: false,
+            spark_last_color: None,
+            spark_last_w_bits: 0,
+            spark_last_dir: 0,
+            spark_last_age_bits: 0,
+            spark_last_buckets: Vec::new(),
 
             last_conn_gen: 0,
             last_effective_state: ConnState::Connecting,
@@ -286,6 +299,117 @@ thread_local! {
     static EXTRA: RefCell<ExtraStatusStore> = RefCell::new(ExtraStatusStore::default());
 }
 
+static SPARKLINE_SHAPE: OnceLock<LiveShape> = OnceLock::new();
+static SPARKLINE_WIDTH: OnceLock<Live<f32>> = OnceLock::new();
+
+/// Shared `LiveShape` for the Plucked-Cord sparkline so 60 Hz wave oscillations paint
+/// directly without triggering `view()` commits (and never trip `scroll-commit-poll`).
+pub(crate) fn sparkline_live_shape() -> &'static LiveShape {
+    SPARKLINE_SHAPE.get_or_init(|| LiveShape::new(Shape::new()))
+}
+
+/// Shared `Live<f32>` width binding for the Plucked-Cord sparkline so spring recoil
+/// reflows smoothly in-place without triggering `view()` commits.
+pub(crate) fn sparkline_live_width() -> &'static Live<f32> {
+    SPARKLINE_WIDTH.get_or_init(|| Live::new(SPARK_FULL_W))
+}
+
+fn populate_sparkline_shape(
+    buf: Shape,
+    buckets: &[u32],
+    w: f32,
+    snap_dir: i8,
+    snap_age_s: f32,
+    spark_color: Color,
+) -> Shape {
+    let h = SPARK_H;
+    let (line_d, area_d) = spark_paths(buckets, w, h, snap_dir, snap_age_s);
+    let area_grad = ShapeGradient::linear(
+        [0.0, 0.0],
+        [0.0, h],
+        [
+            (0.0, spark_color.alpha(0.26)),
+            (1.0, spark_color.alpha(0.0)),
+        ],
+    );
+    let stroke_style = StrokeStyle::new()
+        .with_cap(LineCap::Round)
+        .with_join(LineJoin::Round);
+    buf.view_box(w, h)
+        .fill_svg_gradient(&area_d, area_grad)
+        .stroke_svg_styled(&line_d, 1.0, &stroke_style, spark_color)
+}
+
+/// Build a static sparkline `Shape` (used in headless mode for deterministic snapshots).
+pub(crate) fn build_sparkline_shape(s: &State, w: f32, spark_color: Color) -> Shape {
+    populate_sparkline_shape(
+        Shape::new(),
+        &s.status.buckets,
+        w,
+        s.status.spark_snap_dir,
+        s.status.spark_snap_age_s,
+        spark_color,
+    )
+}
+
+/// Sync the live sparkline width and `LiveShape` from `bar::view` (skips rebuilding SVG
+/// path strings on unrelated view commits when width, wave phase, color, and buckets match).
+pub(crate) fn sync_sparkline_live(s: &State, w: f32, spark_color: Color) {
+    let w_bits = w.to_bits();
+    let dir = s.status.spark_snap_dir;
+    let age_bits = s.status.spark_snap_age_s.to_bits();
+    let needs_update = with_extra_mut(|ex| {
+        let same = ex.spark_last_color == Some(spark_color)
+            && ex.spark_last_w_bits == w_bits
+            && ex.spark_last_dir == dir
+            && ex.spark_last_age_bits == age_bits
+            && ex.spark_last_buckets == s.status.buckets;
+        if same {
+            return false;
+        }
+        ex.spark_last_color = Some(spark_color);
+        ex.spark_last_w_bits = w_bits;
+        ex.spark_last_dir = dir;
+        ex.spark_last_age_bits = age_bits;
+        ex.spark_last_buckets.clear();
+        ex.spark_last_buckets.extend_from_slice(&s.status.buckets);
+        true
+    });
+    if !needs_update {
+        return;
+    }
+    sparkline_live_width().set(w);
+    sparkline_live_shape().update(|buf| {
+        populate_sparkline_shape(
+            buf,
+            &s.status.buckets,
+            w,
+            dir,
+            s.status.spark_snap_age_s,
+            spark_color,
+        )
+    });
+}
+
+fn push_sparkline_live_from_poll(s: &State, w: f32) -> bool {
+    let color = with_extra(|ex| ex.spark_last_color);
+    let Some(spark_color) = color else {
+        // Before the first `bar::view` supplies the resolved theme color, fall back to a commit.
+        return false;
+    };
+    sync_sparkline_live(s, w, spark_color);
+    true
+}
+
+#[inline]
+fn wake_poll_soon() {
+    if !rune::is_headless() {
+        if let Some(w) = crate::bg::waker() {
+            w();
+        }
+    }
+}
+
 #[inline]
 fn with_extra<R>(f: impl FnOnce(&ExtraStatusStore) -> R) -> R {
     EXTRA.with(|cell| f(&cell.borrow()))
@@ -328,6 +452,7 @@ fn kick_spark(s: &mut State, retract: bool) {
         ex.spark_settled = false;
         ex.spark_had_notice = retract;
     });
+    wake_poll_soon();
 }
 
 // ---------------------------------------------------------------------------
@@ -401,6 +526,7 @@ pub fn push_notice(s: &mut State, mut notice: NoticeItem) {
         if same_id || same_payload {
             let keep_id = top.id.clone();
             notice.id = keep_id;
+            let has_expiry = notice.expires_ms.is_some();
             *top = notice.clone();
             s.status.current_notice = Some(notice);
             s.status.held_notice = None;
@@ -408,6 +534,9 @@ pub fn push_notice(s: &mut State, mut notice: NoticeItem) {
             with_extra_mut(|ex| {
                 ex.dismissed_ids.remove(&top.id);
             });
+            if has_expiry {
+                wake_poll_soon();
+            }
             return;
         }
     }
@@ -441,12 +570,15 @@ pub fn push_notice(s: &mut State, mut notice: NoticeItem) {
         ex.last_notice_id = Some(notice.id.clone());
     });
 
+    let has_expiry = notice.expires_ms.is_some();
     s.status.current_notice = Some(notice);
     s.status.held_notice = None;
     s.status.held_notice_until_ms = 0;
 
     if !had_active {
         kick_spark(s, true);
+    } else if has_expiry {
+        wake_poll_soon();
     }
 }
 
@@ -512,9 +644,13 @@ pub fn dismiss_notice(s: &mut State, id: &str) {
         // Promote the next non-dismissed, non-expired notice if any exists.
         let next = next_active_notice(s, now);
         if let Some(n) = next {
+            let has_expiry = n.expires_ms.is_some();
             s.status.current_notice = Some(n);
             s.status.held_notice = None;
             s.status.held_notice_until_ms = 0;
+            if has_expiry {
+                wake_poll_soon();
+            }
         } else {
             s.status.held_notice = prev;
             s.status.held_notice_until_ms = now.saturating_add(FADE_HOLD_MS);
@@ -663,7 +799,7 @@ pub fn spark_width(s: &State) -> f32 {
 /// - Reduces `PauseAllChanged`, `DesktopViewingChanged`, `ShareChanged`, `ShareTraffic`,
 ///   `ShareStatus`, `UpdateProgress`, `UpdateReady`, `StreamControl::Lagged`, and
 ///   webhook receiver events (`events.received` / `events.changed` / `events.receiver`).
-pub fn on_event(s: &mut State, ev: &Event, _tx: &mut Tx) {
+pub fn on_event(s: &mut State, ev: &Event, tx: &mut Tx) {
     let now = wall_now_ms();
     ensure_buckets_len(s);
 
@@ -672,6 +808,15 @@ pub fn on_event(s: &mut State, ev: &Event, _tx: &mut Tx) {
     with_extra_mut(|ex| {
         ex.open_count = ex.open_count.saturating_add(1);
     });
+    if !rune::is_headless() {
+        let rem_ms = 1_000u64
+            .saturating_sub(now.saturating_sub(s.status.last_roll_ms))
+            .max(50);
+        tx.wake_after_key(
+            crate::bg::wake_keys::STATUS_RATE_ROLL,
+            Duration::from_millis(rem_ms),
+        );
+    }
 
     match ev {
         Event::AgentEvents(AgentEvent::PauseAllChanged {
@@ -705,6 +850,7 @@ pub fn on_event(s: &mut State, ev: &Event, _tx: &mut Tx) {
 
         Event::ShareChanged(sc) => {
             let share = sc.share.clone();
+            let has_expiry = share.state != ShareState::Stopped && share.expires_ms.is_some();
             let active_count = with_extra_mut(|ex| {
                 if share.state == ShareState::Stopped {
                     ex.shares_map.remove(&share.id);
@@ -718,6 +864,12 @@ pub fn on_event(s: &mut State, ev: &Event, _tx: &mut Tx) {
                     .count()
             });
             s.status.active_public_shares = active_count;
+            if has_expiry && !rune::is_headless() {
+                tx.wake_after_key(
+                    crate::bg::wake_keys::STATUS_NOTICE,
+                    Duration::from_secs(1),
+                );
+            }
             // Receiver shares also drive the Events chip; refresh receiver status.
             if matches!(sc.share.source, crate::wire::types::ShareSource::Receiver) {
                 events_refresh(s);
@@ -793,6 +945,12 @@ pub fn on_event(s: &mut State, ev: &Event, _tx: &mut Tx) {
                 || ev_type.eq_ignore_ascii_case("ReceiverChanged");
             if is_received {
                 trigger_events_blip(s, now);
+                if !rune::is_headless() {
+                    tx.wake_after_key(
+                        crate::bg::wake_keys::STATUS_NOTICE,
+                        Duration::from_millis(EVENTS_BLIP_MS),
+                    );
+                }
                 events_refresh(s);
             } else if is_events_meta {
                 events_refresh(s);
@@ -807,8 +965,11 @@ pub fn on_event(s: &mut State, ev: &Event, _tx: &mut Tx) {
 /// 1 s event-rate roll, reconnect countdown, 10 s down Relaunch offer, pause-all retry,
 /// and 1.8 s events-blip expiry.
 ///
-/// Returns `false` when completely idle so idle windows consume 0% CPU.
-pub fn poll(s: &mut State, now: f64, _tx: &mut Tx) -> bool {
+/// Arms keyed wakes (`STATUS_NOTICE`, `STATUS_RECONNECT`, `STATUS_RATE_ROLL`, `STATUS_SPARK`)
+/// only while their respective timers/animations are active, cancels them on settle, and
+/// returns `false` when completely idle (and on pure sparkline live-shape frames) so idle
+/// windows consume 0% CPU and scrolling never sees unnecessary view commits.
+pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if rune::is_headless() {
         return false;
     }
@@ -902,8 +1063,10 @@ pub fn poll(s: &mut State, now: f64, _tx: &mut Tx) -> bool {
     }
 
     // 5. Plucked-Cord sparkline spring + transverse wave (`StatusBar.tsx:317-344`).
+    // Updates the shared `LiveShape` + `Live<f32>` width directly so 60 Hz wave oscillations
+    // never force a full `view()` commit during scroll.
     let has_notice = s.status.current_notice.is_some();
-    let spark_dirty = with_extra_mut(|ex| {
+    let (spark_stepped, spark_still_active, spark_w_now) = with_extra_mut(|ex| {
         if ex.spark_had_notice != has_notice {
             ex.spark_had_notice = has_notice;
             ex.spark_target_w = if has_notice {
@@ -921,7 +1084,7 @@ pub fn poll(s: &mut State, now: f64, _tx: &mut Tx) -> bool {
         let active = !ex.spark_settled || energy > SPARK_ENERGY_EPS || s.status.spark_snap_dir != 0;
         if !active {
             ex.spark_last_now_s = None;
-            return false;
+            return (false, false, ex.spark_w.clamp(24.0, SPARK_FULL_W + 16.0));
         }
 
         let dt = ex
@@ -950,10 +1113,17 @@ pub fn poll(s: &mut State, now: f64, _tx: &mut Tx) -> bool {
             s.status.spark_snap_dir = 0;
             s.status.spark_snap_age_s = 0.0;
         }
-        true
+        (true, !settled, ex.spark_w.clamp(24.0, SPARK_FULL_W + 16.0))
     });
-    if spark_dirty {
-        dirty = true;
+    if spark_stepped {
+        if !push_sparkline_live_from_poll(s, spark_w_now) {
+            dirty = true;
+        }
+    }
+    if spark_still_active {
+        tx.wake_after_key(crate::bg::wake_keys::STATUS_SPARK, Duration::from_millis(16));
+    } else {
+        tx.cancel_wake(crate::bg::wake_keys::STATUS_SPARK);
     }
 
     // 6. 1-second event-rate bucket roll.
@@ -1008,10 +1178,10 @@ pub fn poll(s: &mut State, now: f64, _tx: &mut Tx) -> bool {
     }
 
     // 9. Public share expiry countdown tick (only marks dirty when rendered minute/danger changes).
-    let share_tick_dirty = with_extra_mut(|ex| {
+    let (share_tick_dirty, share_soonest_exp) = with_extra_mut(|ex| {
         if ex.shares_map.is_empty() {
             ex.shares_last_tick_label = None;
-            return false;
+            return (false, None);
         }
         let shares: Vec<Share> = ex.shares_map.values().cloned().collect();
         let soonest = soonest_expiry_ms(&shares);
@@ -1021,15 +1191,85 @@ pub fn poll(s: &mut State, now: f64, _tx: &mut Tx) -> bool {
                 crate::status::model::is_in_danger_window(Some(ms), now_ms),
             )
         });
-        if ex.shares_last_tick_label != next {
+        let changed = if ex.shares_last_tick_label != next {
             ex.shares_last_tick_label = next;
             true
         } else {
             false
-        }
+        };
+        (changed, soonest)
     });
     if share_tick_dirty {
         dirty = true;
+    }
+
+    // 10. Arm/cancel keyed wakes so idle windows perform 0 polling work.
+    let (open_count_now, pause_retry_ms) = with_extra(|ex| (ex.open_count, ex.pause_next_retry_ms));
+
+    // STATUS_RECONNECT: down countdown, liveness grace expiry, or pause-all backoff retry.
+    if is_down(eff) {
+        tx.wake_after_key(crate::bg::wake_keys::STATUS_RECONNECT, Duration::from_secs(1));
+    } else if is_down(s.conn) {
+        let rem_grace = LIVE_MS
+            .saturating_sub(now_ms.saturating_sub(s.status.last_rx_ms))
+            .max(50);
+        tx.wake_after_key(
+            crate::bg::wake_keys::STATUS_RECONNECT,
+            Duration::from_millis(rem_grace),
+        );
+    } else if pause_retry_ms > 0 {
+        let rem = pause_retry_ms.saturating_sub(now_ms).max(50);
+        tx.wake_after_key(
+            crate::bg::wake_keys::STATUS_RECONNECT,
+            Duration::from_millis(rem),
+        );
+    } else {
+        tx.cancel_wake(crate::bg::wake_keys::STATUS_RECONNECT);
+    }
+
+    // STATUS_NOTICE: earliest active deadline among held fade-out, notice expiry,
+    // events-blip ring, and public-share expiry countdown.
+    let mut notice_wake_ms: Option<u64> = None;
+    let mut push_wake = |delay_ms: u64| {
+        notice_wake_ms = Some(match notice_wake_ms {
+            Some(cur) => cur.min(delay_ms),
+            None => delay_ms,
+        });
+    };
+    if s.status.held_notice.is_some() && s.status.held_notice_until_ms > 0 {
+        push_wake(s.status.held_notice_until_ms.saturating_sub(now_ms).max(16));
+    }
+    if let Some(exp) = s.status.current_notice.as_ref().and_then(|n| n.expires_ms) {
+        push_wake(exp.saturating_sub(now_ms).max(16));
+    }
+    if s.status.events_blip_until_ms > 0 {
+        push_wake(s.status.events_blip_until_ms.saturating_sub(now_ms).max(16));
+    }
+    if let Some(exp) = share_soonest_exp {
+        let rem = exp.saturating_sub(now_ms);
+        push_wake(if rem <= 120_000 { 1_000 } else { 30_000 });
+    }
+    if let Some(delay_ms) = notice_wake_ms {
+        tx.wake_after_key(
+            crate::bg::wake_keys::STATUS_NOTICE,
+            Duration::from_millis(delay_ms),
+        );
+    } else {
+        tx.cancel_wake(crate::bg::wake_keys::STATUS_NOTICE);
+    }
+
+    // STATUS_RATE_ROLL: 1 s bucket roll ONLY while any bucket or open_count is non-zero.
+    let rate_active = open_count_now > 0 || s.status.buckets.iter().any(|&b| b > 0);
+    if rate_active {
+        let rem_ms = 1_000u64
+            .saturating_sub(now_ms.saturating_sub(s.status.last_roll_ms))
+            .max(50);
+        tx.wake_after_key(
+            crate::bg::wake_keys::STATUS_RATE_ROLL,
+            Duration::from_millis(rem_ms),
+        );
+    } else {
+        tx.cancel_wake(crate::bg::wake_keys::STATUS_RATE_ROLL);
     }
 
     dirty
@@ -1071,18 +1311,20 @@ pub fn request_relaunch(s: &mut State) {
         ex.relaunching = true;
     });
     if !rune::is_headless() {
-        // Look for a sibling `theuth` binary next to our executable, else fall back to `theuth` on PATH.
-        let bin = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join("theuth")))
-            .filter(|p| p.is_file())
-            .unwrap_or_else(|| std::path::PathBuf::from("theuth"));
-        let _ = std::process::Command::new(bin)
-            .arg("daemon")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+        crate::bg::spawn("theuth-relaunch", || {
+            // Look for a sibling `theuth` binary next to our executable, else fall back to `theuth` on PATH.
+            let bin = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("theuth")))
+                .filter(|p| p.is_file())
+                .unwrap_or_else(|| std::path::PathBuf::from("theuth"));
+            let _ = std::process::Command::new(bin)
+                .arg("daemon")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        });
     }
     s.rpc.retry_now();
     push_notice(
@@ -1178,7 +1420,7 @@ pub fn pause_all_refresh(s: &mut State) {
         ex.pause_next_retry_ms = 0;
         ex.pause_rev
     });
-    s.rpc.call::<PauseAllGet>((), move |s, res, _tx| {
+    s.rpc.call::<PauseAllGet>((), move |s, res, tx| {
         let stale = with_extra(|ex| ex.pause_rev != my_rev);
         if stale {
             return;
@@ -1211,7 +1453,7 @@ pub fn pause_all_refresh(s: &mut State) {
                     return;
                 }
                 let now = wall_now_ms();
-                with_extra_mut(|ex| {
+                let scheduled_delay = with_extra_mut(|ex| {
                     ex.pause_hydrated = true;
                     ex.pause.unknown = true;
                     if ex.pause_retry_attempt < PAUSE_RETRY_MS.len() {
@@ -1219,11 +1461,21 @@ pub fn pause_all_refresh(s: &mut State) {
                         ex.pause_retry_attempt += 1;
                         ex.pause.retrying = true;
                         ex.pause_next_retry_ms = now.saturating_add(delay);
+                        Some(delay)
                     } else {
                         ex.pause.retrying = false;
                         ex.pause_next_retry_ms = 0;
+                        None
                     }
                 });
+                if let Some(delay) = scheduled_delay
+                    && !rune::is_headless()
+                {
+                    tx.wake_after_key(
+                        crate::bg::wake_keys::STATUS_RECONNECT,
+                        Duration::from_millis(delay),
+                    );
+                }
             }
         }
     });
@@ -1420,18 +1672,28 @@ pub fn shares_refresh(s: &mut State) {
     if !s.rpc.supports_query(&["share_list"]) {
         return;
     }
-    s.rpc.call::<ShareList>((), |s, res, _tx| {
+    s.rpc.call::<ShareList>((), |s, res, tx| {
         if let Ok(list) = res {
-            let active_count = with_extra_mut(|ex| {
+            let (active_count, has_expiry) = with_extra_mut(|ex| {
                 ex.shares_map.clear();
+                let mut any_exp = false;
                 for sh in list {
                     if is_active_share(&sh) {
+                        if sh.expires_ms.is_some() {
+                            any_exp = true;
+                        }
                         ex.shares_map.insert(sh.id.clone(), sh);
                     }
                 }
-                ex.shares_map.len()
+                (ex.shares_map.len(), any_exp)
             });
             s.status.active_public_shares = active_count;
+            if has_expiry && !rune::is_headless() {
+                tx.wake_after_key(
+                    crate::bg::wake_keys::STATUS_NOTICE,
+                    Duration::from_secs(1),
+                );
+            }
         }
     });
 }

@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rune::{
@@ -387,16 +388,18 @@ fn ensure_artifact_bytes(
     } else {
         Some(session_id.to_owned())
     };
-    s.rpc
-        .call::<methods::ArtifactBytes>((artifact_id.to_owned(), sid), move |st, res, _tx| {
+    s.rpc.call_map::<methods::ArtifactBytes, BytesState>(
+        (artifact_id.to_owned(), sid),
+        |payload| match b64_decode(&payload.bytes) {
+            Some(raw) => BytesState::Ready {
+                bytes: Arc::from(raw),
+                mime: payload.mime,
+            },
+            None => BytesState::Error("Failed to decode artifact base64 payload".into()),
+        },
+        move |st, res, _tx| {
             let next = match res {
-                Ok(payload) => match b64_decode(&payload.bytes) {
-                    Some(raw) => BytesState::Ready {
-                        bytes: Arc::from(raw),
-                        mime: payload.mime,
-                    },
-                    None => BytesState::Error("Failed to decode artifact base64 payload".into()),
-                },
+                Ok(ready_or_err) => ready_or_err,
                 Err(e) => BytesState::Error(e.message),
             };
             if let Ok(mut map) = bytes_cache().lock() {
@@ -404,7 +407,8 @@ fn ensure_artifact_bytes(
             }
             let rev = st.ui.highlighted_index(&rk);
             st.ui.set_highlighted_index(&rk, rev.wrapping_add(1));
-        });
+        },
+    );
     BytesState::Loading
 }
 
@@ -1014,6 +1018,7 @@ fn render_artifact_body(
                     .wrap(),
             ),
         BytesState::Ready { bytes, mime } => {
+            let dark = cx.system_dark();
             if show_source && art.is_text_kind() {
                 let text_src = String::from_utf8_lossy(bytes);
                 return render_code_view(cx, t, panel_key, art.lang_hint(), &text_src);
@@ -1021,17 +1026,24 @@ fn render_artifact_body(
 
             match art.kind.as_str() {
                 "markdown" => {
-                    let md = String::from_utf8_lossy(bytes);
-                    let kit = theme_kit::kit(cx);
-                    col()
-                        .key(format!("artpanel:md:{panel_key}"))
-                        .w_full()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .min_h(0.0)
-                        .padding(sp(4.0))
-                        .scroll(ScrollSpec::default())
-                        .child(Markdown::new(md.into_owned()).selectable(true).build(&kit))
+                    let bhash = hash_bytes(bytes);
+                    let blen = bytes.len();
+                    rune::memo(
+                        format!("artpanel:md:{panel_key}"),
+                        (art.id.as_str(), bhash, blen, dark, show_source),
+                        || {
+                            let md = String::from_utf8_lossy(bytes);
+                            let kit = theme_kit::kit(cx);
+                            col()
+                                .w_full()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .min_h(0.0)
+                                .padding(sp(4.0))
+                                .scroll(ScrollSpec::default())
+                                .child(Markdown::new(md.into_owned()).selectable(true).build(&kit))
+                        },
+                    )
                 }
                 "text" | "app" => {
                     let src = String::from_utf8_lossy(bytes);
@@ -1044,7 +1056,7 @@ fn render_artifact_body(
                     } else {
                         ','
                     };
-                    render_csv_table(t, panel_key, &src, sep)
+                    render_csv_table(t, dark, panel_key, &src, sep)
                 }
                 "mermaid" => {
                     let src = String::from_utf8_lossy(bytes);
@@ -1059,7 +1071,7 @@ fn render_artifact_body(
                     cfg.fill = true;
                     view_frame_ext(s, cx, cfg, body)
                 }
-                "image" => render_image_viewer(t, panel_key, bytes, &art.name),
+                "image" => render_image_viewer(t, dark, panel_key, bytes, &art.name),
                 "pdf" => render_pdf_viewer(s, cx, t, panel_key, bytes.clone()),
                 "html" => {
                     let html = String::from_utf8_lossy(bytes);
@@ -1075,20 +1087,37 @@ fn render_artifact_body(
     }
 }
 
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
+
+fn hash_str(s: &str) -> u64 {
+    hash_bytes(s.as_bytes())
+}
+
 fn render_code_view(cx: &Cx<State>, t: &Tok, key: &str, lang: &str, src: &str) -> El {
-    let kit = theme_kit::kit(cx);
-    // Use rune_kit::Markdown fenced code block for built-in syntax highlighting via `rune_kit::syntax`.
-    let fenced = format!("```{lang}\n{src}\n```");
-    col()
-        .key(format!("artpanel:code:{key}"))
-        .w_full()
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .padding(sp(3.0))
-        .fill(t.bg_page)
-        .scroll(ScrollSpec::default())
-        .child(Markdown::new(fenced).selectable(true).build(&kit))
+    let dark = cx.system_dark();
+    let src_hash = hash_str(src);
+    rune::memo(
+        format!("artpanel:code:{key}"),
+        (src_hash, src.len(), lang, dark),
+        || {
+            let kit = theme_kit::kit(cx);
+            // Use rune_kit::Markdown fenced code block for built-in syntax highlighting via `rune_kit::syntax`.
+            let fenced = format!("```{lang}\n{src}\n```");
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .min_h(0.0)
+                .padding(sp(3.0))
+                .fill(t.bg_page)
+                .scroll(ScrollSpec::default())
+                .child(Markdown::new(fenced).selectable(true).build(&kit))
+        },
+    )
 }
 
 fn parse_csv_rows(src: &str, delim: char) -> Vec<Vec<String>> {
@@ -1132,166 +1161,176 @@ fn parse_csv_rows(src: &str, delim: char) -> Vec<Vec<String>> {
     rows
 }
 
-fn render_csv_table(t: &Tok, key: &str, src: &str, delim: char) -> El {
-    let parsed = parse_csv_rows(src, delim);
-    if parsed.is_empty() {
-        return col()
-            .key(format!("csv:empty:{key}"))
-            .w_full()
-            .grow(1.0)
-            .center()
-            .child(
-                text("Empty table")
-                    .font(text_xs(weight::NORMAL))
-                    .color(t.fg_tertiary),
-            );
-    }
-    let headers = &parsed[0];
-    let body_rows = &parsed[1..];
-    let col_count = headers.len().max(1);
-    let max_display_rows = body_rows.len().min(500);
-
-    let mut hdr_row = row()
-        .key(format!("csv:hdr:{key}"))
-        .w_full()
-        .min_w(0.0)
-        .fill(t.bg_layer_2)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_default);
-
-    for (ci, h) in headers.iter().enumerate() {
-        hdr_row = hdr_row.child(
-            el().key(format!("csv:h:{key}:{ci}"))
-                .grow(1.0)
-                .min_w(96.0)
-                .px(sp(2.5))
-                .py(sp(1.5))
-                .child(
-                    text(h)
-                        .font(text_xs(weight::SEMIBOLD))
-                        .color(t.fg_primary)
-                        .truncate(),
-                ),
-        );
-    }
-
-    let mut rows_col = col()
-        .key(format!("csv:rows:{key}"))
-        .w_full()
-        .min_w(0.0);
-
-    for (ri, r) in body_rows.iter().take(max_display_rows).enumerate() {
-        let mut r_el = row()
-            .key(format!("csv:r:{key}:{ri}"))
-            .w_full()
-            .min_w(0.0)
-            .fill(if ri % 2 == 1 {
-                t.bg_layer_1
-            } else {
-                t.bg_page
-            })
-            .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle);
-
-        for ci in 0..col_count {
-            let val = r.get(ci).map(String::as_str).unwrap_or("");
-            r_el = r_el.child(
-                el().key(format!("csv:c:{key}:{ri}:{ci}"))
+fn render_csv_table(t: &Tok, dark: bool, key: &str, src: &str, delim: char) -> El {
+    let src_hash = hash_str(src);
+    rune::memo(
+        format!("csv:wrap:{key}"),
+        (src_hash, src.len(), delim, dark),
+        || {
+            let parsed = parse_csv_rows(src, delim);
+            if parsed.is_empty() {
+                return col()
+                    .w_full()
                     .grow(1.0)
-                    .min_w(96.0)
-                    .px(sp(2.5))
-                    .py(sp(1.5))
+                    .center()
                     .child(
-                        text(val)
-                            .font(text_xs_mono(weight::NORMAL))
-                            .color(t.fg_primary)
-                            .truncate(),
-                    ),
-            );
-        }
-        rows_col = rows_col.child(r_el);
-    }
+                        text("Empty table")
+                            .font(text_xs(weight::NORMAL))
+                            .color(t.fg_tertiary),
+                    );
+            }
+            let headers = &parsed[0];
+            let body_rows = &parsed[1..];
+            let col_count = headers.len().max(1);
+            let max_display_rows = body_rows.len().min(500);
 
-    let footer = row()
-        .key(format!("csv:foot:{key}"))
-        .w_full()
-        .items_center()
-        .px(sp(3.0))
-        .py(sp(1.5))
-        .fill(t.bg_layer_1)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
-        .child(
-            text(if body_rows.len() > max_display_rows {
-                format!(
-                    "Showing {} of {} rows · {} columns",
-                    max_display_rows,
-                    body_rows.len(),
-                    col_count
-                )
-            } else {
-                format!("{} rows · {} columns", body_rows.len(), col_count)
-            })
-            .font(text_xs_mono(weight::NORMAL))
-            .color(t.fg_tertiary),
-        );
+            let mut hdr_row = row()
+                .key(format!("csv:hdr:{key}"))
+                .w_full()
+                .min_w(0.0)
+                .fill(t.bg_layer_2)
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_default);
 
-    col()
-        .key(format!("csv:wrap:{key}"))
-        .w_full()
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .child(hdr_row)
-        .child(
+            for (ci, h) in headers.iter().enumerate() {
+                hdr_row = hdr_row.child(
+                    el().key(format!("csv:h:{key}:{ci}"))
+                        .grow(1.0)
+                        .min_w(96.0)
+                        .px(sp(2.5))
+                        .py(sp(1.5))
+                        .child(
+                            text(h)
+                                .font(text_xs(weight::SEMIBOLD))
+                                .color(t.fg_primary)
+                                .truncate(),
+                        ),
+                );
+            }
+
+            let mut rows_col = col()
+                .key(format!("csv:rows:{key}"))
+                .w_full()
+                .min_w(0.0);
+
+            for (ri, r) in body_rows.iter().take(max_display_rows).enumerate() {
+                let mut r_el = row()
+                    .key(format!("csv:r:{key}:{ri}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .fill(if ri % 2 == 1 {
+                        t.bg_layer_1
+                    } else {
+                        t.bg_page
+                    })
+                    .border_sides([0.0, 0.0, 1.0, 0.0], t.border_subtle);
+
+                for ci in 0..col_count {
+                    let val = r.get(ci).map(String::as_str).unwrap_or("");
+                    r_el = r_el.child(
+                        el().key(format!("csv:c:{key}:{ri}:{ci}"))
+                            .grow(1.0)
+                            .min_w(96.0)
+                            .px(sp(2.5))
+                            .py(sp(1.5))
+                            .child(
+                                text(val)
+                                    .font(text_xs_mono(weight::NORMAL))
+                                    .color(t.fg_primary)
+                                    .truncate(),
+                            ),
+                    );
+                }
+                rows_col = rows_col.child(r_el);
+            }
+
+            let footer = row()
+                .key(format!("csv:foot:{key}"))
+                .w_full()
+                .items_center()
+                .px(sp(3.0))
+                .py(sp(1.5))
+                .fill(t.bg_layer_1)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle)
+                .child(
+                    text(if body_rows.len() > max_display_rows {
+                        format!(
+                            "Showing {} of {} rows · {} columns",
+                            max_display_rows,
+                            body_rows.len(),
+                            col_count
+                        )
+                    } else {
+                        format!("{} rows · {} columns", body_rows.len(), col_count)
+                    })
+                    .font(text_xs_mono(weight::NORMAL))
+                    .color(t.fg_tertiary),
+                );
+
             col()
                 .w_full()
                 .grow(1.0)
+                .min_w(0.0)
                 .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(rows_col),
-        )
-        .child(footer)
+                .child(hdr_row)
+                .child(
+                    col()
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .scroll(ScrollSpec::default())
+                        .child(rows_col),
+                )
+                .child(footer)
+        },
+    )
 }
 
-fn render_image_viewer(t: &Tok, key: &str, bytes: &[u8], name: &str) -> El {
-    if let Some(px) = decode_raster_pixels(bytes, 1600, 1200) {
-        let (pw, ph) = px.size();
-        col()
-            .key(format!("img:wrap:{key}"))
-            .w_full()
-            .grow(1.0)
-            .min_w(0.0)
-            .min_h(0.0)
-            .center()
-            .gap(sp(2.0))
-            .padding(sp(4.0))
-            .fill(t.bg_layer_1)
-            .scroll(ScrollSpec::default())
-            .child(
-                el().key(format!("img:px:{key}"))
-                    .w((pw as f32).min(960.0))
-                    .h((ph as f32).min(720.0))
-                    .radius(radius::SM)
-                    .clip_rounded(radius::SM)
-                    .pixels_fit(&px, SurfaceFit::Fit),
-            )
-            .child(
-                text(format!("{name} · {pw} × {ph} px"))
-                    .font(text_xs_mono(weight::NORMAL))
-                    .color(t.fg_tertiary),
-            )
-    } else {
-        col()
-            .key(format!("img:err:{key}"))
-            .w_full()
-            .grow(1.0)
-            .center()
-            .gap(sp(2.0))
-            .child(icons::image(24.0, t.fg_tertiary))
-            .child(
-                text("Unable to decode image preview")
-                    .font(text_xs(weight::MEDIUM))
-                    .color(t.fg_secondary),
-            )
-    }
+fn render_image_viewer(t: &Tok, dark: bool, key: &str, bytes: &[u8], name: &str) -> El {
+    let bhash = hash_bytes(bytes);
+    rune::memo(
+        format!("img:wrap:{key}"),
+        (bhash, bytes.len(), dark, name),
+        || {
+            if let Some(px) = decode_raster_pixels(bytes, 1600, 1200) {
+                let (pw, ph) = px.size();
+                col()
+                    .w_full()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .min_h(0.0)
+                    .center()
+                    .gap(sp(2.0))
+                    .padding(sp(4.0))
+                    .fill(t.bg_layer_1)
+                    .scroll(ScrollSpec::default())
+                    .child(
+                        el().key(format!("img:px:{key}"))
+                            .w((pw as f32).min(960.0))
+                            .h((ph as f32).min(720.0))
+                            .radius(radius::SM)
+                            .clip_rounded(radius::SM)
+                            .pixels_fit(&px, SurfaceFit::Fit),
+                    )
+                    .child(
+                        text(format!("{name} · {pw} × {ph} px"))
+                            .font(text_xs_mono(weight::NORMAL))
+                            .color(t.fg_tertiary),
+                    )
+            } else {
+                col()
+                    .w_full()
+                    .grow(1.0)
+                    .center()
+                    .gap(sp(2.0))
+                    .child(icons::image(24.0, t.fg_tertiary))
+                    .child(
+                        text("Unable to decode image preview")
+                            .font(text_xs(weight::MEDIUM))
+                            .color(t.fg_secondary),
+                    )
+            }
+        },
+    )
 }
 
 fn render_pdf_viewer(
@@ -1606,62 +1645,71 @@ pub fn view_html_page(
             "Save HTML…",
         ));
 
+    let dark = cx.system_dark();
     let body = if show_src {
         render_code_view(cx, t, &format!("htmlsrc:{key}"), "html", html)
     } else {
         // Render embedded inline <svg> if present, plus clean Markdown projection of HTML prose.
-        let mut preview_col = col()
-            .key(format!("html:prev:{key}"))
-            .w_full()
-            .min_w(0.0)
-            .padding(sp(4.0))
-            .gap(sp(2.5))
-            .fill(t.bg_page);
+        let html_hash = hash_str(html);
+        rune::memo(
+            format!("html:prevwrap:{key}"),
+            (html_hash, html.len(), dark, max_height.to_bits(), has_svg, has_style),
+            || {
+                let mut preview_col = col()
+                    .key(format!("html:prev:{key}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .padding(sp(4.0))
+                    .gap(sp(2.5))
+                    .fill(t.bg_page);
 
-        if has_svg {
-            if let Some(svg_frag) = extract_raw_svg(html) {
-                preview_col = preview_col.child(
-                    col()
-                        .w_full()
-                        .center()
-                        .padding(sp(2.0))
-                        .radius(radius::SM)
-                        .border(1.0, t.border_subtle)
-                        .fill(t.bg_layer_1)
-                        .child(svg_preview_el(t, &format!("html:svg:{key}"), &svg_frag, 960)),
-                );
-            }
-        }
+                if has_svg {
+                    if let Some(svg_frag) = extract_raw_svg(html) {
+                        preview_col = preview_col.child(
+                            col()
+                                .w_full()
+                                .center()
+                                .padding(sp(2.0))
+                                .radius(radius::SM)
+                                .border(1.0, t.border_subtle)
+                                .fill(t.bg_layer_1)
+                                .child(svg_preview_el(t, &format!("html:svg:{key}"), &svg_frag, 960)),
+                        );
+                    }
+                }
 
-        let prose_md = html_to_readable_markdown(html);
-        if !prose_md.trim().is_empty() {
-            let kit = theme_kit::kit(cx);
-            preview_col = preview_col.child(Markdown::new(prose_md).selectable(true).build(&kit));
-        } else {
-            preview_col = preview_col.child(
-                row()
-                    .items_center()
-                    .gap(sp(2.0))
-                    .child(icons::code(14.0, t.fg_tertiary))
-                    .child(
-                        text(format!(
-                            "Self-contained HTML document ({}{})",
-                            format_bytes(html.len() as u64),
-                            if has_style { ", styled" } else { "" }
-                        ))
-                        .font(text_xs(weight::NORMAL))
-                        .color(t.fg_secondary),
-                    ),
-            );
-        }
+                let prose_md = html_to_readable_markdown(html);
+                if !prose_md.trim().is_empty() {
+                    let kit = theme_kit::kit(cx);
+                    preview_col =
+                        preview_col.child(Markdown::new(prose_md).selectable(true).build(&kit));
+                } else {
+                    preview_col = preview_col.child(
+                        row()
+                            .items_center()
+                            .gap(sp(2.0))
+                            .child(icons::code(14.0, t.fg_tertiary))
+                            .child(
+                                text(format!(
+                                    "Self-contained HTML document ({}{})",
+                                    format_bytes(html.len() as u64),
+                                    if has_style { ", styled" } else { "" }
+                                ))
+                                .font(text_xs(weight::NORMAL))
+                                .color(t.fg_secondary),
+                            ),
+                    );
+                }
 
-        col()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .max_h(max_height)
-            .scroll(ScrollSpec::default())
-            .child(preview_col)
+                col()
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .max_h(max_height)
+                    .scroll(ScrollSpec::default())
+                    .child(preview_col)
+            },
+        )
     };
 
     col()
