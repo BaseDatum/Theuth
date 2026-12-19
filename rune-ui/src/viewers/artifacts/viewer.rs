@@ -1765,7 +1765,18 @@ fn view_markdown_body(s: &State, cx: &mut Cx<State>, art: &Artifact) -> El {
                     (*content_hash, md_src.len(), dark),
                     || {
                         let k = kit(cx);
-                        Markdown::new(md_src.clone()).selectable(true).build(&k)
+                        let (fm_entries, body_md) = split_yaml_frontmatter(md_src);
+                        let md_el = Markdown::new(body_md.to_owned()).selectable(true).build(&k);
+                        if fm_entries.is_empty() {
+                            md_el
+                        } else {
+                            col()
+                                .w_full()
+                                .min_w(0.0)
+                                .gap(sp(5.0))
+                                .child(view_frontmatter_card(cx, call_id, &fm_entries))
+                                .child(md_el)
+                        }
                     },
                 );
                 col()
@@ -3247,3 +3258,222 @@ fn kind_display_label(k: RpcComposeKind) -> &'static str {
         RpcComposeKind::File => "Files",
     }
 }
+
+/// Split leading YAML frontmatter (`---\n...\n---`) from a markdown document into ordered
+/// `(key, value)` pairs and the remaining markdown body.
+///
+/// If no valid leading YAML key-value frontmatter block is present, returns `(Vec::new(), raw)`
+/// untouched so body horizontal rules are never misinterpreted.
+fn split_yaml_frontmatter(raw: &str) -> (Vec<(String, String)>, &str) {
+    let trimmed_bom = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let split = crate::viewers::knowledge::frontmatter::strip_frontmatter(trimmed_bom);
+    let Some(fm_block) = split.frontmatter else {
+        return (Vec::new(), raw);
+    };
+
+    let entries = parse_frontmatter_entries(fm_block);
+    if entries.is_empty() {
+        return (Vec::new(), raw);
+    }
+
+    (entries, split.body.trim_start_matches(['\r', '\n']))
+}
+
+fn unquote_yaml_scalar(s: &str) -> String {
+    let t = s.trim();
+    if t.len() >= 2
+        && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
+    {
+        t[1..t.len() - 1].to_owned()
+    } else if let Some(inner) = t.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+        inner
+            .split(',')
+            .map(|part| {
+                let p = part.trim();
+                if p.len() >= 2
+                    && ((p.starts_with('"') && p.ends_with('"'))
+                        || (p.starts_with('\'') && p.ends_with('\'')))
+                {
+                    p[1..p.len() - 1].to_owned()
+                } else {
+                    p.to_owned()
+                }
+            })
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        t.to_owned()
+    }
+}
+
+fn parse_frontmatter_entries(fm: &str) -> Vec<(String, String)> {
+    let mut entries: Vec<(String, String)> = Vec::new();
+    let mut active_block_list = false;
+
+    for raw_line in fm.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+
+        // Indented continuation or block list item belongs to the previous key.
+        let is_indented = line.starts_with(' ') || line.starts_with('\t');
+        if is_indented || (active_block_list && trimmed.starts_with("- ")) {
+            if let Some((_, val)) = entries.last_mut() {
+                if let Some(item) = trimmed.strip_prefix("- ") {
+                    let clean = unquote_yaml_scalar(item);
+                    if !clean.is_empty() {
+                        if !val.is_empty() {
+                            val.push_str(", ");
+                        }
+                        val.push_str(&clean);
+                    }
+                    active_block_list = true;
+                } else {
+                    let clean = unquote_yaml_scalar(trimmed);
+                    if !clean.is_empty() {
+                        if !val.is_empty() {
+                            val.push(' ');
+                        }
+                        val.push_str(&clean);
+                    }
+                }
+                continue;
+            }
+        }
+
+        active_block_list = false;
+        let Some((k_raw, v_raw)) = line.split_once(':') else {
+            // Non-YAML line at top level: abort parsing so arbitrary prose isn't treated as YAML.
+            return Vec::new();
+        };
+        let key = k_raw.trim();
+        if key.is_empty()
+            || !key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        {
+            return Vec::new();
+        }
+
+        let v_trimmed = v_raw.trim();
+        let val = if v_trimmed.is_empty() || matches!(v_trimmed, "|" | ">" | "|-" | ">-" | "|+" | ">+") {
+            active_block_list = v_trimmed.is_empty();
+            String::new()
+        } else {
+            unquote_yaml_scalar(v_trimmed)
+        };
+        entries.push((key.to_owned(), val));
+    }
+
+    entries.retain(|(_, v)| !v.is_empty());
+    entries
+}
+
+/// Render parsed YAML frontmatter key/value pairs as a compact bordered metadata block.
+fn view_frontmatter_card(
+    cx: &mut Cx<State>,
+    call_id: &str,
+    entries: &[(String, String)],
+) -> El {
+    let t = tok(cx);
+    let mut card = col()
+        .key(format!("artifact:md-fm:{call_id}"))
+        .w_full()
+        .min_w(0.0)
+        .radius(radius::MD)
+        .fill(t.bg_layer_1.alpha(0.55))
+        .border(1.0, t.border_subtle)
+        .clip_soft(radius::MD);
+
+    for (idx, (key, val)) in entries.iter().enumerate() {
+        let mut r = row()
+            .key(format!("artifact:md-fm:{call_id}:{idx}:{key}"))
+            .w_full()
+            .min_w(0.0)
+            .px(sp(3.5))
+            .py(sp(2.0))
+            .gap(sp(3.0))
+            .items_start();
+        if idx > 0 {
+            r = r.border_sides([1.0, 0.0, 0.0, 0.0], t.border_subtle.alpha(0.6));
+        }
+        r = r
+            .child(
+                text(key.as_str())
+                    .font(text_xs_mono(weight::MEDIUM))
+                    .color(t.fg_tertiary)
+                    .w(108.0)
+                    .shrink_by(0.0)
+                    .truncate(),
+            )
+            .child(
+                text(val.as_str())
+                    .font(text_xs(weight::NORMAL))
+                    .color(t.fg_secondary)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
+            );
+        card = card.child(r);
+    }
+    card
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_yaml_frontmatter;
+
+    #[test]
+    fn splits_standard_skill_frontmatter() {
+        let src = "---\nname: rune\ndescription: Build, port, theme, and verify native Rust GPU UI apps.\n---\n\n# Rune UI Framework\n\nBody text.";
+        let (entries, body) = split_yaml_frontmatter(src);
+        assert_eq!(
+            entries,
+            vec![
+                ("name".to_owned(), "rune".to_owned()),
+                (
+                    "description".to_owned(),
+                    "Build, port, theme, and verify native Rust GPU UI apps.".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(body, "# Rune UI Framework\n\nBody text.");
+    }
+
+    #[test]
+    fn handles_crlf_bom_lists_and_folded_values() {
+        let src = "\u{feff}---\r\nname: \"rune\"\r\ntags:\r\n  - gpu\r\n  - layout\r\nsummary: >\r\n  First line\r\n  second line\r\n---\r\n\r\nHello";
+        let (entries, body) = split_yaml_frontmatter(src);
+        assert_eq!(
+            entries,
+            vec![
+                ("name".to_owned(), "rune".to_owned()),
+                ("tags".to_owned(), "gpu, layout".to_owned()),
+                ("summary".to_owned(), "First line second line".to_owned()),
+            ]
+        );
+        assert_eq!(body, "Hello");
+    }
+
+    #[test]
+    fn ignores_body_horizontal_rules_and_unclosed_fences() {
+        let no_fm = "# Heading\n\n---\n\nParagraph";
+        let (entries, body) = split_yaml_frontmatter(no_fm);
+        assert!(entries.is_empty());
+        assert_eq!(body, no_fm);
+
+        let unclosed = "---\nname: rune\n# Missing close";
+        let (entries2, body2) = split_yaml_frontmatter(unclosed);
+        assert!(entries2.is_empty());
+        assert_eq!(body2, unclosed);
+
+        let non_yaml = "---\nJust a regular paragraph between rules.\n---\nNext";
+        let (entries3, body3) = split_yaml_frontmatter(non_yaml);
+        assert!(entries3.is_empty());
+        assert_eq!(body3, non_yaml);
+    }
+}
+

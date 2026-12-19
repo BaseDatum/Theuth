@@ -1761,6 +1761,11 @@ fn seed_viewer_artifact(s: &mut State) {
     s.viewers.artifacts.show_source = false;
 
     let report_preview = concat!(
+        "---\n",
+        "name: surface-4-parity-audit\n",
+        "description: Automated visual and behavioral audit across all 30 headless Rune scenes and 14 live read-only routes.\n",
+        "status: pass\n",
+        "---\n\n",
         "# Surface 4 Parity Audit\n\n",
         "Automated visual and behavioral audit across all 30 headless Rune scenes.\n\n",
         "## Summary Metrics\n\n",
