@@ -472,6 +472,7 @@ fn render_typst_view(
                     show_source,
                     show_strip,
                     current_idx,
+                    crate::typst_doc::preview::raster_revision(),
                 ),
                 (
                     page_count,

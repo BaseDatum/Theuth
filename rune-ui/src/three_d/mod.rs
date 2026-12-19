@@ -108,6 +108,11 @@ pub fn take_pending_ui_updates() -> bool {
     worker::take_pending_ui_updates()
 }
 
+/// Monotonic revision counter bumped only when 3D overlay/load UI state changes.
+pub fn ui_revision() -> u64 {
+    worker::ui_revision()
+}
+
 // ── Frozen SEAM D Entry Points ─────────────────────────────────────────────
 
 /// Interactive perspective/orthographic 3D viewer matching `Model3DStage` / `Scene3DView`.

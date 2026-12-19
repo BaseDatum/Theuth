@@ -163,6 +163,96 @@ impl CellsState {
             .entry(run_id.to_string())
             .or_default()
     }
+
+    /// Cheap content-sensitive signature of all visible/interactive cell state for `rune::memo`.
+    pub fn sig(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.runs.len().hash(&mut h);
+        for (k, r) in &self.runs {
+            k.hash(&mut h);
+            r.run_id.hash(&mut h);
+            r.status.hash(&mut h);
+            r.ansi_output.len().hash(&mut h);
+            r.outputs.len().hash(&mut h);
+            r.duration_ms.hash(&mut h);
+        }
+        self.kernels.hash(&mut h);
+        self.confirm_line.hash(&mut h);
+        self.scopes.len().hash(&mut h);
+        for (k, sc) in &self.scopes {
+            k.hash(&mut h);
+            sc.live_runs.len().hash(&mut h);
+            for (rid, r) in &sc.live_runs {
+                rid.hash(&mut h);
+                std::mem::discriminant(&r.state).hash(&mut h);
+            }
+            sc.states.len().hash(&mut h);
+            sc.history.len().hash(&mut h);
+            sc.kernels.len().hash(&mut h);
+        }
+        self.run_outputs.len().hash(&mut h);
+        for (k, ro) in &self.run_outputs {
+            k.hash(&mut h);
+            ro.full_text.as_deref().map(str::len).hash(&mut h);
+            ro.full_total_bytes.hash(&mut h);
+            ro.loading.hash(&mut h);
+            ro.error.as_deref().hash(&mut h);
+        }
+        self.output_files.len().hash(&mut h);
+        self.disclosures.hash(&mut h);
+        self.html_errors.len().hash(&mut h);
+        for (k, errs) in &self.html_errors {
+            k.hash(&mut h);
+            errs.len().hash(&mut h);
+        }
+        self.live_terms.len().hash(&mut h);
+        for (k, lt) in &self.live_terms {
+            k.hash(&mut h);
+            lt.term.with_term(crate::term::Term::generation).hash(&mut h);
+            lt.focused.hash(&mut h);
+            lt.visible_rows.hash(&mut h);
+            lt.full_height.hash(&mut h);
+            lt.show_keys.hash(&mut h);
+            lt.alt_screen_seen.hash(&mut h);
+            lt.received_reset.hash(&mut h);
+            lt.ended.hash(&mut h);
+            lt.elsewhere.as_deref().hash(&mut h);
+        }
+        self.editors.len().hash(&mut h);
+        for (k, ed) in &self.editors {
+            k.hash(&mut h);
+            ed.text.len().hash(&mut h);
+            ed.anchor.hash(&mut h);
+            ed.focus.hash(&mut h);
+            ed.focused.hash(&mut h);
+        }
+        self.input_edits.len().hash(&mut h);
+        for (k, ed) in &self.input_edits {
+            k.hash(&mut h);
+            ed.text.len().hash(&mut h);
+            ed.anchor.hash(&mut h);
+            ed.focus.hash(&mut h);
+            ed.focused.hash(&mut h);
+        }
+        self.edited_code.len().hash(&mut h);
+        self.picked_run.hash(&mut h);
+        self.stopped_at_ms.len().hash(&mut h);
+        self.line_marks.len().hash(&mut h);
+        self.line_gate_warning.len().hash(&mut h);
+        self.active_ask.len().hash(&mut h);
+        self.advisory_confirm.len().hash(&mut h);
+        self.selected_tb_frame.hash(&mut h);
+        self.copied_until_ms.len().hash(&mut h);
+        self.asked_runs.len().hash(&mut h);
+        self.cell_errors.hash(&mut h);
+        self.promoting.len().hash(&mut h);
+        self.runbook_error.hash(&mut h);
+        self.interpreter_override.hash(&mut h);
+        self.live_tick_sec.hash(&mut h);
+        self.armed_kill_count.hash(&mut h);
+        h.finish()
+    }
 }
 
 /// Kick off initial live-cell hydration (`CellLive`) once the RPC transport is ready.

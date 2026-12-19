@@ -134,6 +134,11 @@ pub fn poll<S: 'static>(state: &mut S, now: f64, tx: &mut Tx) -> bool {
     host::poll(state, now, tx)
 }
 
+/// Monotonic revision counter bumped only when `poll` reports visible web view state changes.
+pub fn revision() -> u64 {
+    host::revision()
+}
+
 /// Render a hosted native web view element for `spec`, delivering events to `on_event`.
 pub fn web_view<S: 'static>(
     spec: &WebSpec,

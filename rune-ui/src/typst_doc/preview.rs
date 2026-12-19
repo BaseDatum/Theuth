@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use rune::{
@@ -177,7 +177,15 @@ fn bucket_max_side(max_side: u32) -> u32 {
     rounded.clamp(128, 3200)
 }
 
+static RASTER_REVISION: AtomicU64 = AtomicU64::new(0);
+
+/// Monotonic revision counter bumped only when an off-thread Typst SVG rasterization finishes.
+pub fn raster_revision() -> u64 {
+    RASTER_REVISION.load(Ordering::Relaxed)
+}
+
 fn wake_ui() {
+    RASTER_REVISION.fetch_add(1, Ordering::Relaxed);
     let hub = raster_hub();
     hub.dirty.store(true, Ordering::Release);
     if let Ok(guard) = hub.waker.lock() {

@@ -85,6 +85,17 @@ struct ViewCache {
     pending_fetches: Vec<PendingFetch>,
 }
 
+static CARD_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Monotonic revision counter bumped when MCP App view cache or bridge state changes.
+pub fn revision() -> u64 {
+    CARD_REVISION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn bump_revision() {
+    CARD_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn cache() -> &'static Mutex<ViewCache> {
     static CACHE: OnceLock<Mutex<ViewCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(ViewCache::default()))
@@ -309,6 +320,7 @@ fn dispatch_fetch_view(
                     }
                 }
             }
+            bump_revision();
             tx.instant();
         },
     );
@@ -346,6 +358,9 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
 
+    if changed {
+        bump_revision();
+    }
     changed
 }
 

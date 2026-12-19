@@ -32,10 +32,16 @@ use crate::three_d::{ModelSource, ViewerCmd, ViewerEvent, ViewerSpec};
 
 static APP_WAKER: OnceLock<Mutex<Option<Waker>>> = OnceLock::new();
 static ANY_UI_DIRTY: AtomicBool = AtomicBool::new(false);
+static UI_REVISION: AtomicU64 = AtomicU64::new(0);
 static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
 
 fn next_revision() -> u64 {
     NEXT_REVISION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Monotonic revision bumped only when a 3D viewer changes visible overlay/load UI state.
+pub fn ui_revision() -> u64 {
+    UI_REVISION.load(Ordering::Relaxed)
 }
 
 /// Register the Rune application [`Waker`] (called from `app.rs::setup`).
@@ -72,6 +78,7 @@ pub fn take_pending_ui_updates() -> bool {
 }
 
 fn mark_ui_dirty() {
+    UI_REVISION.fetch_add(1, Ordering::Relaxed);
     ANY_UI_DIRTY.store(true, Ordering::Release);
     wake_app();
 }

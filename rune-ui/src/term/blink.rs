@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use rune::Tx;
@@ -14,6 +15,19 @@ use rune::Tx;
 const BLINK_PERIOD_SECS: f64 = 0.53;
 const BLINK_IDLE_SECS: f64 = 10.0;
 const MAX_TRACKED_TERMINALS: usize = 64;
+
+static REDUCED_MOTION: AtomicBool = AtomicBool::new(false);
+static BLINK_REVISION: AtomicU64 = AtomicU64::new(0);
+
+/// Monotonic revision counter bumped only when a focused terminal's cursor visibly flips phase.
+pub(crate) fn revision() -> u64 {
+    BLINK_REVISION.load(Ordering::Relaxed)
+}
+
+/// Syncs system reduced-motion state observed during `term_view`.
+pub(crate) fn set_reduced_motion(reduced: bool) {
+    REDUCED_MOTION.store(reduced, Ordering::Relaxed);
+}
 
 #[derive(Clone, Debug)]
 struct BlinkEntry {
@@ -39,6 +53,17 @@ impl Default for BlinkEntry {
 
 thread_local! {
     static BLINK: RefCell<HashMap<String, BlinkEntry>> = RefCell::new(HashMap::new());
+}
+
+/// Clears blink tracking when a terminal unmounts (e.g. scrolled out of a virtualized transcript)
+/// so off-screen terminals schedule zero wakes.
+pub(crate) fn on_unmount(key: &str) {
+    if key.is_empty() {
+        return;
+    }
+    BLINK.with(|map| {
+        map.borrow_mut().remove(key);
+    });
 }
 
 /// Synchronizes the `opts.focused` hint observed during `term_view`. Never calls `Tx` or wakes.
@@ -75,11 +100,12 @@ pub(crate) fn on_focus(key: &str, focused: bool, tx: &mut Tx) {
         return;
     }
     let now = tx.clock();
+    let reduced = REDUCED_MOTION.load(Ordering::Relaxed);
     let should_wake = BLINK.with(|map| {
         let mut map = map.borrow_mut();
-        if !focused {
+        if !focused || reduced {
             if let Some(entry) = map.get_mut(key) {
-                entry.focused = false;
+                entry.focused = focused;
                 entry.lit = true;
                 entry.armed = false;
             }
@@ -106,6 +132,7 @@ pub(crate) fn on_activity(key: &str, tx: &mut Tx) {
         return;
     }
     let now = tx.clock();
+    let reduced = REDUCED_MOTION.load(Ordering::Relaxed);
     let should_wake = BLINK.with(|map| {
         let mut map = map.borrow_mut();
         if map.len() >= MAX_TRACKED_TERMINALS && !map.contains_key(key) {
@@ -115,8 +142,8 @@ pub(crate) fn on_activity(key: &str, tx: &mut Tx) {
         entry.focused = true;
         entry.anchor = Some(now);
         entry.lit = true;
-        entry.armed = true;
-        true
+        entry.armed = !reduced;
+        !reduced
     });
     if should_wake {
         tx.wake_after(Duration::from_secs_f64(BLINK_PERIOD_SECS));
@@ -125,7 +152,7 @@ pub(crate) fn on_activity(key: &str, tx: &mut Tx) {
 
 /// Returns whether the cursor for `key` should currently be painted lit.
 pub(crate) fn is_cursor_lit(key: &str, focused: bool, cursor_blinking: bool) -> bool {
-    if !focused || !cursor_blinking || key.is_empty() {
+    if !focused || !cursor_blinking || key.is_empty() || REDUCED_MOTION.load(Ordering::Relaxed) {
         return true;
     }
     BLINK.with(|map| map.borrow().get(key).map_or(true, |e| e.lit))
@@ -137,6 +164,7 @@ pub(crate) fn is_cursor_lit(key: &str, focused: bool, cursor_blinking: bool) -> 
 /// one focused terminal's cursor visibly flips phase, and schedules `tx.wake_after` for the
 /// earliest upcoming flip while any focused terminal is actively blinking.
 pub(crate) fn poll(now: f64, tx: &mut Tx) -> bool {
+    let reduced = REDUCED_MOTION.load(Ordering::Relaxed);
     let mut changed = false;
     let mut earliest_wait: Option<f64> = None;
 
@@ -144,6 +172,14 @@ pub(crate) fn poll(now: f64, tx: &mut Tx) -> bool {
         let mut map = map.borrow_mut();
         for entry in map.values_mut() {
             if !entry.focused {
+                continue;
+            }
+            if reduced {
+                if !entry.lit {
+                    entry.lit = true;
+                    changed = true;
+                }
+                entry.armed = false;
                 continue;
             }
             // Programmatic focus set via `opts.focused` without `on_focus_change`: arm once.
@@ -190,6 +226,9 @@ pub(crate) fn poll(now: f64, tx: &mut Tx) -> bool {
 
     if let Some(wait) = earliest_wait {
         tx.wake_after(Duration::from_secs_f64(wait));
+    }
+    if changed {
+        BLINK_REVISION.fetch_add(1, Ordering::Relaxed);
     }
     changed
 }

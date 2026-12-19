@@ -353,3 +353,8 @@ pub fn term_view<S: 'static>(
 pub fn poll(now: f64, tx: &mut Tx) -> bool {
     blink::poll(now, tx)
 }
+
+/// Monotonic revision counter bumped only when a focused terminal's cursor visibly flips.
+pub fn revision() -> u64 {
+    blink::revision()
+}

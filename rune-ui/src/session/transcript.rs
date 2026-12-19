@@ -130,11 +130,13 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         (ctx.pane_width.min(810.0) / 64.0).round() as i32
     };
     let cells_sig = (
-        s.session.cells.runs.len(),
-        s.session.cells.kernels.len(),
-        s.session.cells.run_outputs.len(),
-        s.session.cells.output_files.len(),
-        s.session.cells.confirm_line.is_some(),
+        s.session.cells.sig(),
+        crate::web::revision(),
+        crate::term::revision(),
+        crate::three_d::ui_revision(),
+        crate::session::model3d_card::revision(),
+        crate::session::mcp_app_card::revision(),
+        crate::typst_doc::preview::raster_revision(),
     );
     let approvals_here = s
         .session

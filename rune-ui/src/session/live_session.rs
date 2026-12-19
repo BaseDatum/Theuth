@@ -221,6 +221,13 @@ pub fn view(
             tr.tray_items.len().hash(&mut h);
             tr.subagents.len().hash(&mut h);
         }
+        s.session.cells.sig().hash(&mut h);
+        crate::web::revision().hash(&mut h);
+        crate::term::revision().hash(&mut h);
+        crate::three_d::ui_revision().hash(&mut h);
+        crate::session::model3d_card::revision().hash(&mut h);
+        crate::session::mcp_app_card::revision().hash(&mut h);
+        crate::typst_doc::preview::raster_revision().hash(&mut h);
         h.finish() | (1u64 << 63)
     };
 

@@ -955,7 +955,13 @@ fn parse_scene3d_cached(raw: &str) -> CachedSceneParse {
 // ---------------------------------------------------------------------------
 
 static DIRTY: AtomicBool = AtomicBool::new(false);
+static CARD_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static IN_FLIGHT_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+/// Monotonic revision counter bumped when 3D card state or background model/preview loads change.
+pub fn revision() -> u64 {
+    CARD_REVISION.load(Ordering::Relaxed)
+}
 
 fn waker_slot() -> &'static Mutex<Option<Waker>> {
     static SLOT: OnceLock<Mutex<Option<Waker>>> = OnceLock::new();
@@ -1203,6 +1209,7 @@ fn update_card(key: &str, f: impl FnOnce(&mut CardState)) {
         let entry = map.entry(key.to_owned()).or_default();
         entry.initialized = true;
         f(entry);
+        CARD_REVISION.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -1297,6 +1304,9 @@ pub fn poll(_s: &mut State, _now: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_millis(60));
     }
 
+    if changed {
+        CARD_REVISION.fetch_add(1, Ordering::Relaxed);
+    }
     changed
 }
 

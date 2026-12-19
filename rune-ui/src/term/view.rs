@@ -44,6 +44,7 @@ pub(crate) fn term_view<S: 'static>(
         )
     };
 
+    blink::set_reduced_motion(cx.system_reduced_motion());
     blink::sync_focused(&opts.key, opts.focused);
 
     let cols = snap.cols.max(1);
@@ -131,6 +132,7 @@ pub(crate) fn term_view<S: 'static>(
     let cb_move = Rc::clone(&on_input);
 
     let key_for_focus = opts.key.clone();
+    let key_for_unmount = opts.key.clone();
     let cb_focus = Rc::clone(&on_input);
 
     let inner_layout = Rc::clone(&term.inner);
@@ -167,6 +169,9 @@ pub(crate) fn term_view<S: 'static>(
     }
 
     container
+        .on_unmount_any(move |_tx: &mut Tx| {
+            blink::on_unmount(&key_for_unmount);
+        })
         .on_focus_change(move |s: &mut S, focused: bool, tx: &mut Tx| {
             blink::on_focus(&key_for_focus, focused, tx);
             cb_focus(s, TermInput::Focus(focused), tx);

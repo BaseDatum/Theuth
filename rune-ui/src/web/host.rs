@@ -19,7 +19,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -80,9 +80,16 @@ struct QueuedReply {
 static WAKER: OnceLock<Waker> = OnceLock::new();
 static LAST_DARK: AtomicBool = AtomicBool::new(false);
 static HAS_WORK: AtomicBool = AtomicBool::new(false);
+static WEB_REVISION: AtomicU64 = AtomicU64::new(0);
 static CMD_QUEUE: OnceLock<Mutex<VecDeque<HostCommand>>> = OnceLock::new();
 static EVENT_QUEUE: OnceLock<Mutex<VecDeque<QueuedEvent>>> = OnceLock::new();
 static REPLY_QUEUE: OnceLock<Mutex<VecDeque<QueuedReply>>> = OnceLock::new();
+
+/// Monotonic revision incremented only when a web view's visible layout or event state changes.
+/// Safe to hash into `rune::memo` version keys (zero overhead at idle).
+pub fn revision() -> u64 {
+    WEB_REVISION.load(Ordering::Relaxed)
+}
 
 fn cmd_queue() -> &'static Mutex<VecDeque<HostCommand>> {
     CMD_QUEUE.get_or_init(|| Mutex::new(VecDeque::new()))
@@ -737,13 +744,15 @@ pub fn poll<S: 'static>(state: &mut S, _now: f64, tx: &mut Tx) -> bool {
                 (handler)(state as &mut dyn Any, item.event, tx);
                 changed = true;
             }
-            EventDispatch::Fallback => {
-                if let WebEvent::LinkClicked(url) = item.event
-                    && ipc::is_http_url(&url)
-                {
+            EventDispatch::Fallback => match item.event {
+                WebEvent::ContentHeight(_) | WebEvent::Loading(_) => {
+                    changed = true;
+                }
+                WebEvent::LinkClicked(url) if ipc::is_http_url(&url) => {
                     let _ = tx.open_url(&url);
                 }
-            }
+                _ => {}
+            },
         }
     }
 
@@ -791,6 +800,9 @@ pub fn poll<S: 'static>(state: &mut S, _now: f64, tx: &mut Tx) -> bool {
         tx.wake_after(delay);
     }
 
+    if changed {
+        WEB_REVISION.fetch_add(1, Ordering::Relaxed);
+    }
     changed
 }
 
