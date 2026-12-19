@@ -1,30 +1,17 @@
 #!/usr/bin/env bash
-# Build the lite `t` (headless nodes: desktop-only subsystems compiled out, symbols stripped) and pack its
-# CLI tarball beside the full one:
+# Build the lite `t` (headless nodes: desktop-only subsystems compiled out, symbols stripped, thin
+# LTO) and pack its CLI tarball beside the full one:
 #
-#   cargo build --release --no-default-features --features lite -p theuth   (the full build's target dir)
-#   strip                                                                    (post-link; see below)
+#   cargo build --profile release-lite --no-default-features --features lite -p theuth
 #   → target/release/dist/theuth_<ver>_lite-<os>-<arch>.tar.gz   (entries `t` + the app parser helper,
 #     the same layout as the full CLI tarball, so every updater unpacks it; unsigned — release-s3.sh signs)
-#
-# Design 253 row 1.2: lite is built with the plain `release` profile, right after the full release build
-# and in the same target dir, so every unit whose features match the full build's is already compiled
-# (sccache and Cargo's fingerprints both hit) and only the units lite's feature set changes are rebuilt.
-# The old `release-lite` profile (thin LTO, strip in the profile) shared nothing with the full build and
-# spent 59-70 minutes per platform in an LTO link no cache can store. Stripping after the link, instead of
-# `strip = "symbols"` in a profile, keeps the compile units identical to the full build's. `strip -x`
-# (macOS) and `strip --strip-all` (Linux) are what rustc's `strip = "symbols"` runs/asks the linker for.
-#
-# The lite build overwrites the top-level `t` in the target dir (both builds produce `t`), so it runs after
-# the full `t` has been staged: package-macos.sh / stage-linux.sh copy it out first. The stripped lite `t`
-# is kept at $TARGET_DIR/release/lite-bin/t.
 #
 # release-s3.sh publishes each lite tarball it finds under the manifest key `cli-lite-<os>-<arch>`,
 # which only a lite `t` reads (crates/update `Flavor`); `THEUTH_FLAVOR=lite theuth-install.sh` installs it.
 #
 # Stages (THEUTH_LITE_STAGE; 253 row 1.6 — CI compiles in one job and signs in another):
 #   all      (default) build, then package
-#   build    cargo build + strip → $TARGET_DIR/release/lite-bin/t (no signing, no tarball)
+#   build    cargo build → $TARGET_DIR/release/lite-bin/t (no signing, no tarball)
 #   package  codesign (macOS) + tarball from an existing $TARGET_DIR/release/lite-bin/t (no compile)
 #
 # Env:
@@ -56,20 +43,11 @@ check_lite() {
 }
 
 if [[ "$STAGE" != "package" ]]; then
-  echo "==> [1/3] cargo build --release --no-default-features --features lite -p theuth ($KEY)"
-  cargo build --locked --release --no-default-features --features lite -p theuth
-  BUILT="$TARGET_DIR/release/t"
-  check_lite "$BUILT"
+  echo "==> [1/3] cargo build --profile release-lite --no-default-features --features lite -p theuth ($KEY)"
+  cargo build --locked --profile release-lite --no-default-features --features lite -p theuth
+  check_lite "$TARGET_DIR/release-lite/t"
   mkdir -p "$(dirname "$LITE")"
-  install -m 755 "$BUILT" "$LITE"
-  before="$(wc -c <"$LITE" | tr -d ' ')"
-  if [[ "$KEY" == macos-* ]]; then
-    strip -x "$LITE"
-  else
-    strip --strip-all "$LITE"
-  fi
-  check_lite "$LITE"
-  echo "    stripped $LITE: $before → $(wc -c <"$LITE" | tr -d ' ') bytes"
+  install -m 755 "$TARGET_DIR/release-lite/t" "$LITE"
   if [[ "$STAGE" == "build" ]]; then
     echo "done (THEUTH_LITE_STAGE=build): $LITE; THEUTH_LITE_STAGE=package signs and packs it"
     exit 0

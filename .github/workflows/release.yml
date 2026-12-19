@@ -9,7 +9,7 @@
 #   6. iOS/iPadOS          (aarch64-apple-ios signed IPA) on macos-26 (`build-ios`)
 # Every native build and the Docker image build wait on `ui-chunk-sweep` (imports each built UI chunk in a fresh Chrome page).
 # macOS compiles in `build-macos-arm64` and signs/notarizes in `package-macos-arm64` (design 253 row 1.6); the
-# lite `t` is built in each macOS/Linux build job from the full build's target dir (253 row 1.2). Every job
+# lite `t` (profile release-lite) is built in each macOS/Linux build job after the full build. Every job
 # installs the Rust toolchain pinned in rust-toolchain.toml (.github/actions/rust-toolchain; 253 row 0.2).
 # Once all builds succeed, two publish jobs run in parallel:
 #   - `publish`     (sign, S3, Wasabi, Homebrew tap, GitHub Release)
@@ -462,8 +462,7 @@ jobs:
           xcodebuild -version
 
       # The hosted macOS image carries several Xcodes, Android, .NET and toolcache SDKs this job never uses;
-      # the full release build plus the lite units it adds to the same target dir need the room (v2.49.1 ran
-      # out of disk).
+      # the full release profile plus the lite profile need the room (v2.49.1 ran out of disk).
       - name: Free disk space on macOS runner
         run: |
           set -uo pipefail
@@ -602,18 +601,6 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
         run: ./scripts/package-macos.sh
 
-      # The lite `t` (headless: desktop-only subsystems compiled out) from the same target dir as the full build
-      # (253 row 1.2): only the units lite's features change are compiled, then `strip -x`. Signed and packed
-      # by package-macos-arm64; release-s3.sh publishes it under `cli-lite-macos-aarch64`.
-      - name: Build macOS lite t (same target dir, stripped)
-        env:
-          THEUTH_LITE_STAGE: build
-        run: |
-          set -euo pipefail
-          df -h .
-          ./scripts/package-lite.sh
-          df -h .
-
       - name: Save pruned target/ cache (Wasabi S3)
         if: always()
         env:
@@ -623,6 +610,29 @@ jobs:
           WASABI_S3_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
           WASABI_CACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
         run: ./scripts/ci-target-cache.sh save macos-aarch64 target/release
+
+      # The lite build writes a second full profile (target/release-lite); on the hosted runner's disk that
+      # does not fit beside the full release profile (v2.49.1: "No space left on device"). The target/ cache is
+      # saved by now, and later steps read only the app bundle and the top-level app-parser stub, so drop the
+      # intermediates first.
+      - name: Free target/release build intermediates before the lite build
+        run: |
+          set -euo pipefail
+          df -h .
+          du -sh target/release target/release-lite 2>/dev/null || true
+          rm -rf target/release/deps target/release/build target/release/incremental target/release/.fingerprint
+          df -h .
+
+      # The lite `t` (headless: desktop-only subsystems compiled out, stripped, thin LTO: profile release-lite)
+      # → target/release/lite-bin/t. Signed and packed by package-macos-arm64; release-s3.sh publishes it under
+      # `cli-lite-macos-aarch64`.
+      - name: Build macOS lite t
+        env:
+          THEUTH_LITE_STAGE: build
+        run: |
+          set -euo pipefail
+          ./scripts/package-lite.sh
+          df -h .
 
       - name: Show sccache stats
         if: always()
@@ -926,16 +936,6 @@ jobs:
           ./scripts/package-linux.sh
           ./scripts/stage-linux.sh
 
-      # The lite `t` for headless nodes (`cli-lite-linux-<arch>`; `THEUTH_FLAVOR=lite theuth-install.sh`), built
-      # with --release in the full build's target dir right after it (253 row 1.2): only the units lite's
-      # features change are compiled; then `strip --strip-all`. stage-linux.sh has already packed the full `t`.
-      - name: Build and package Linux lite CLI tarball (same target dir, stripped)
-        run: |
-          set -euo pipefail
-          df -h .
-          ./scripts/package-lite.sh
-          df -h .
-
       - name: Save pruned target/ cache (Wasabi S3)
         if: always()
         env:
@@ -945,6 +945,22 @@ jobs:
           WASABI_S3_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
           WASABI_CACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
         run: ./scripts/ci-target-cache.sh save "linux-${{ matrix.arch }}" target/release
+
+      # The lite build writes a second full profile (target/release-lite); on the hosted runner's disk that
+      # does not fit beside the full release profile (v2.49.1: "No space left on device"). The full app is
+      # packaged and its target/ cache saved by now, and later steps read only target/release/dist and the
+      # top-level app-parser stub, so drop the intermediates first.
+      - name: Free target/release build intermediates before the lite build
+        run: |
+          set -euo pipefail
+          df -h .
+          du -sh target/release target/release-lite 2>/dev/null || true
+          rm -rf target/release/deps target/release/build target/release/incremental target/release/.fingerprint
+          df -h .
+
+      # The lite `t` for headless nodes (`cli-lite-linux-<arch>`; `THEUTH_FLAVOR=lite theuth-install.sh`).
+      - name: Build and package Linux lite CLI tarball
+        run: ./scripts/package-lite.sh
 
       - name: Show sccache stats
         if: always()

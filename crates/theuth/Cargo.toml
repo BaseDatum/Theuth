@@ -117,7 +117,7 @@ tempfile = "3"
 # `--no-default-features` builds without Bitwarden, CAD or Microsoft 365 code/deps.
 #
 # `full` (the default) is the desktop/CLI `t`. `lite` is the headless `t` for servers, cloud nodes and
-# small boxes: `cargo build --release --no-default-features --features lite -p theuth` (+ strip; scripts/package-lite.sh).
+# small boxes: `cargo build --profile release-lite --no-default-features --features lite -p theuth`.
 # It keeps agent, tools, MCP, mesh, schedules, channels, sandboxes, voice notes and Bitwarden, and
 # compiles out the desktop-only subsystems below; their plugins, RPCs, tools and skills are absent,
 # so the agent never sees a tool that cannot run. The build's flavour reaches the updater through
