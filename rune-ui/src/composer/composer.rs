@@ -215,6 +215,106 @@ pub fn composer(s: &State, cx: &mut Cx<State>, mode: ComposerMode) -> El {
         narrow,
     );
 
+    let model_slot_w = cx
+        .layout_size("composer-meta/model-slot")
+        .map(|[w, _]| w.round() as i32);
+    let route_sid = match &s.route {
+        crate::app::Route::NewChat => None,
+        crate::app::Route::Session(id) => Some(id.as_str()),
+    };
+    let dark = cx.system_dark();
+    let waiting_outbox = s.composer.outbox.held_of(&draft_key);
+    let remote_start_machine = session
+        .as_deref()
+        .and_then(|sid| s.composer.remote_start.machine_for(sid));
+    let has_unsent = s
+        .composer
+        .drafts
+        .get_ref(&draft_key)
+        .and_then(|d| d.unsent.as_ref())
+        .is_some();
+
+    let any_transient = rune::is_headless()
+        || s.composer.add_menu_open
+        || s.composer.stop_hold_menu_open
+        || s.composer.send_context_menu_open
+        || s.composer.send_playing_until.is_some()
+        || !voice_idle
+        || s.composer.voice.dictating
+        || s.composer.voice.talk_here
+        || !s.composer.queued.is_empty()
+        || s.composer.status_notice.is_some()
+        || s.composer.queue_error.is_some()
+        || s.composer.editor.preedit().is_some()
+        || !s.attach.held.is_empty()
+        || !s.attach.uploads.is_empty()
+        || s.attach.pinned.is_some()
+        || s.attach.drag_over
+        || s.attach.open_chip_popover.is_some()
+        || s.attach.lightbox.is_some()
+        || s.attach.text_editor.is_some()
+        || s.attach.picker.open
+        || s.attach.status_notice.is_some()
+        || s.slash.is_open()
+        || s.slash.last_feedback.is_some()
+        || s.meta.model_menu_open
+        || s.meta.context_menu_open
+        || s.meta.shield_menu_open
+        || s.meta.cost_dialog_open
+        || s.meta.memory_panel_open
+        || s.meta.combobox_open.is_some()
+        || s.meta.context_picker.is_open();
+
+    let memo_ver: u64 = if any_transient {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COMPOSER_BYPASS_NONCE: AtomicU64 = AtomicU64::new(1);
+        COMPOSER_BYPASS_NONCE.fetch_add(1, Ordering::Relaxed)
+    } else {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        0xC039_05E2u64.hash(&mut h);
+        dark.hash(&mut h);
+        reduced.hash(&mut h);
+        draft_key.hash(&mut h);
+        route_sid.hash(&mut h);
+        bar_tight.hash(&mut h);
+        narrow.hash(&mut h);
+        model_slot_w.hash(&mut h);
+        s.composer.editor.text.hash(&mut h);
+        s.composer.editor.anchor.hash(&mut h);
+        s.composer.editor.focus.hash(&mut h);
+        s.composer.editor.focused.hash(&mut h);
+        s.composer.auto_focus.hash(&mut h);
+        s.composer.busy.hash(&mut h);
+        read_only.hash(&mut h);
+        running.hash(&mut h);
+        steers_len.hash(&mut h);
+        filled.hash(&mut h);
+        uploading.hash(&mut h);
+        waiting_reason.hash(&mut h);
+        runs_on.hash(&mut h);
+        parked_skill_str.hash(&mut h);
+        active_suffix
+            .map(|sf| (&sf.id, &sf.name, &sf.text))
+            .hash(&mut h);
+        has_top_meta.hash(&mut h);
+        arrive.hash(&mut h);
+        s.composer.has_exports.hash(&mut h);
+        s.composer.descendants.hash(&mut h);
+        s.composer.can_dictate.hash(&mut h);
+        s.composer.stream_refusal.hash(&mut h);
+        waiting_outbox.len().hash(&mut h);
+        remote_start_machine.hash(&mut h);
+        has_unsent.hash(&mut h);
+        s.meta.composer_sig(session.as_deref()).hash(&mut h);
+        if route_sid != session.as_deref() {
+            s.meta.composer_sig(route_sid).hash(&mut h);
+        }
+        s.ui.version().hash(&mut h);
+        h.finish() | (1u64 << 63)
+    };
+
+    let build_inner = |cx: &mut Cx<State>| -> El {
     // ---- Above-box strips ----
     let mut inner = col()
         .key("composer/container")
@@ -224,7 +324,6 @@ pub fn composer(s: &State, cx: &mut Cx<State>, mode: ComposerMode) -> El {
         .pb(8.0);
 
     // 1. Offline outbox waiting strip (`Waiting to reconnect…`)
-    let waiting_outbox = s.composer.outbox.held_of(&draft_key);
     if !waiting_outbox.is_empty() {
         inner = inner.child(waiting_strip(
             cx,
@@ -235,19 +334,11 @@ pub fn composer(s: &State, cx: &mut Cx<State>, mode: ComposerMode) -> El {
     }
 
     // 2. Remote-start status strip (`Starting on <machine>…`)
-    if let Some(sid) = session.as_deref()
-        && let Some(machine) = s.composer.remote_start.machine_for(sid)
-    {
+    if let Some(machine) = remote_start_machine {
         inner = inner.child(remote_starting_strip(cx, machine));
     }
 
     // 3. Unsent retry banner (70 SEND-NEVER-LOSES)
-    let has_unsent = s
-        .composer
-        .drafts
-        .get_ref(&draft_key)
-        .and_then(|d| d.unsent.as_ref())
-        .is_some();
     if session.is_some() && has_unsent && !s.composer.busy {
         inner = inner.child(unsent_banner(cx, mode.clone()));
     }
@@ -548,11 +639,21 @@ pub fn composer(s: &State, cx: &mut Cx<State>, mode: ComposerMode) -> El {
         inner = inner.child(layer);
     }
 
-    col()
-        .key("composer/root")
-        .w_full()
-        .items_center()
-        .child(inner)
+    inner
+    };
+
+    if rune::is_headless() {
+        return col()
+            .key("composer/root")
+            .w_full()
+            .items_center()
+            .child(build_inner(cx));
+    }
+
+    let memo_key = format!("composer/root/{draft_key}");
+    rune::memo(memo_key, memo_ver, || {
+        col().w_full().items_center().child(build_inner(cx))
+    })
 }
 
 /// Keyboard preview handler installed on `"composer/editor"` (`El::on_key_preview`).

@@ -379,6 +379,104 @@ impl MetaState {
         self.context_clear_armed = false;
         self.context_clear_armed_at_ms = None;
     }
+
+    /// Cheap content signature of all `MetaState` fields rendered inside `composer` when no
+    /// meta popup/dialog is open.
+    pub(crate) fn composer_sig(&self, session: Option<&str>) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        0xC039_4E7Au64.hash(&mut h);
+        self.default_model.hash(&mut h);
+        self.default_effort.hash(&mut h);
+        self.models.len().hash(&mut h);
+        self.models_loading.hash(&mut h);
+        self.models_error.hash(&mut h);
+        self.providers.len().hash(&mut h);
+        self.logins.len().hash(&mut h);
+        self.favorite_models.len().hash(&mut h);
+        self.voice_recording.hash(&mut h);
+        self.last_notice.hash(&mut h);
+        self.draft_pick.model.hash(&mut h);
+        self.draft_pick.effort.hash(&mut h);
+        self.draft_approvals_override.hash(&mut h);
+        self.draft_advisor.hash(&mut h);
+        self.draft_knowledge_harvester.hash(&mut h);
+        self.draft_harness.hash(&mut h);
+        self.draft_engine.hash(&mut h);
+        self.draft_private.hash(&mut h);
+        self.draft_opening.hash(&mut h);
+        self.harness_options_cache.len().hash(&mut h);
+        self.endless_settings.is_some().hash(&mut h);
+        self.log_index_status.is_some().hash(&mut h);
+        if let Some(a) = &self.own_approvals {
+            (a.global, a.session, a.pin).hash(&mut h);
+        }
+        if let Some(a) = &self.draft_approvals {
+            (a.global, a.session, a.pin).hash(&mut h);
+        }
+        if let Some(ul) = &self.usage_limits {
+            ul.generated_at_ms.hash(&mut h);
+            ul.providers.len().hash(&mut h);
+            ul.budgets.len().hash(&mut h);
+            // Refresh pace/reset labels once per minute.
+            (money::now_ms() / 60_000).hash(&mut h);
+        }
+        if let Some(sid) = session
+            && let Some(sm) = self.sessions.get(sid)
+        {
+            true.hash(&mut h);
+            sm.model.hash(&mut h);
+            sm.effort.hash(&mut h);
+            sm.agent.hash(&mut h);
+            sm.harness_model.hash(&mut h);
+            sm.watching.hash(&mut h);
+            sm.memory_mode.hash(&mut h);
+            sm.context_used.hash(&mut h);
+            sm.context_estimated.hash(&mut h);
+            sm.context_size.hash(&mut h);
+            sm.prompt_tokens.hash(&mut h);
+            sm.cached_tokens.hash(&mut h);
+            sm.running.hash(&mut h);
+            sm.context_stale.hash(&mut h);
+            sm.context_revision.hash(&mut h);
+            sm.owner_label.hash(&mut h);
+            sm.owner_offline.hash(&mut h);
+            sm.owner_old.hash(&mut h);
+            sm.here.hash(&mut h);
+            if let Some(c) = &sm.cost {
+                (
+                    c.direct.calls,
+                    c.direct.dispatched,
+                    c.direct.returned.len(),
+                    c.direct.unavailable,
+                    c.descendants.calls,
+                    c.descendants.dispatched,
+                    c.children.len(),
+                    c.delta_suspected,
+                    c.remote_meter_gaps,
+                )
+                    .hash(&mut h);
+            }
+            if let Some(mem) = &sm.memory {
+                (
+                    mem.drafts,
+                    mem.backfill.is_some(),
+                    mem.backlog.is_some(),
+                )
+                    .hash(&mut h);
+            }
+            if let Some(a) = &sm.approvals {
+                (a.global, a.session, a.pin).hash(&mut h);
+            }
+            sm.pending_approvals.len().hash(&mut h);
+            sm.advisor.is_some().hash(&mut h);
+            sm.knowledge_harvester.is_some().hash(&mut h);
+            sm.harness_options.as_ref().map(|v| v.len()).hash(&mut h);
+            sm.harness_options_error.hash(&mut h);
+            sm.pending_harness.len().hash(&mut h);
+        }
+        h.finish()
+    }
 }
 
 /// Kick off initial RPC fetches once the app is ready (`CONTRACT.md` lane lifecycle hook).

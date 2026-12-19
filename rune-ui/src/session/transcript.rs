@@ -32,7 +32,7 @@ use crate::session::{
 };
 use crate::theme::{radius, text_px, text_sm, text_xs, tok, weight};
 
-const ESTIMATED_ROW_HEIGHT: f32 = 84.0;
+const ESTIMATED_ROW_HEIGHT: f32 = 240.0;
 const NEAR_TOP_THRESHOLD_PX: f32 = 200.0;
 const NORMAL_MAX_W: f32 = 768.0;
 const WIDE_MAX_W: f32 = 1229.0;
@@ -368,7 +368,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>) -> El {
         .virtual_rows_append_only()
         .virtual_rows_version(v_version)
         .virtual_rows_prefix_version(effective_prefix)
-        .virtual_overscan(0.5, 0.25);
+        .virtual_overscan(0.15, 0.15);
 
     // Top load-earlier banner/indicator
     let top_header = if slice.loading_older {

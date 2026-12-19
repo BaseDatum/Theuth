@@ -1275,6 +1275,34 @@ pub fn view_phone_presence(_s: &State, cx: &Cx<State>, count: u32) -> El {
         )
 }
 
+/// Lightweight signature for `view_presence_chip` used by `header::view` memoization.
+pub(crate) fn presence_sig(s: &State, session_id: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let shares = session_shares(session_id);
+    let live = live_shares(&shares);
+    let presences = session_presence(session_id);
+    let slice_guests = s
+        .session
+        .slices
+        .get(session_id)
+        .map(|sl| sl.shared_guests as u32)
+        .unwrap_or(0);
+    slice_guests.hash(&mut h);
+    live.len().hash(&mut h);
+    for sh in &live {
+        sh.id.hash(&mut h);
+        std::mem::discriminant(&sh.mode).hash(&mut h);
+        sh.viewers.hash(&mut h);
+    }
+    presences.len().hash(&mut h);
+    for p in &presences {
+        p.share.hash(&mut h);
+        p.count.hash(&mut h);
+    }
+    h.finish()
+}
+
 /// Frozen skeleton entry point for `PresenceChip` (`PresenceChip.tsx`).
 pub fn view_presence_chip(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
     let shares = session_shares(session_id);

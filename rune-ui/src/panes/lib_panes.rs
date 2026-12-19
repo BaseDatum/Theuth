@@ -601,6 +601,16 @@ fn apply_hydrated_active_layout(s: &mut State) {
             apply_space_focus_selection(s, &active);
             let _ = s.panes.ws.drain_events();
         }
+        let chat_leaves: Vec<String> = s
+            .panes
+            .leaves
+            .iter()
+            .filter(|leaf| !is_draft(leaf) && !is_tile(leaf) && !is_web(leaf))
+            .cloned()
+            .collect();
+        for sid in chat_leaves {
+            crate::session::ensure_loaded(s, &sid);
+        }
     }
 }
 
