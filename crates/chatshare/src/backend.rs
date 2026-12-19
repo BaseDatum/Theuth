@@ -2,8 +2,9 @@
 //! [`http::ChatBackend`] over the engine, [`Handler`] is the `share::chat::ChatHandler` the
 //! plugin installs, and [`EdgeMount`] is the [`engine::Mount`] over `share::chat`.
 
+use std::io::Read as _;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use ::http::{Response, StatusCode};
 use bytes::Bytes;
@@ -19,8 +20,20 @@ use crate::http::{self, ApiCall, ChatBackend, GuestSocket};
 use crate::model::ChatShareEndedBy;
 use crate::socket::{self, WsIn, WsOut};
 
-/// The guest bundle (lane 3's single-file build).
-pub const GUEST_HTML: &str = include_str!("../assets/guest.html");
+/// The guest bundle (lane 3's single-file build, `assets/guest.html`), gzipped by `build.rs`.
+pub static GUEST_HTML_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/guest.html.gz"));
+
+/// The guest bundle, inflated from [`GUEST_HTML_GZ`] once, on first use.
+pub fn guest_html() -> &'static str {
+    static HTML: LazyLock<String> = LazyLock::new(|| {
+        let mut html = String::new();
+        flate2::read::GzDecoder::new(GUEST_HTML_GZ)
+            .read_to_string(&mut html)
+            .expect("build.rs gzipped the UTF-8 guest.html");
+        html
+    });
+    &HTML
+}
 
 #[derive(Deserialize)]
 struct ApiBody {
@@ -156,16 +169,26 @@ impl ChatBackend for Backend {
 /// The `share::chat::ChatHandler` the plugin installs.
 pub struct Handler {
     engine: Arc<Engine>,
-    router: http::Router,
+    /// Built on the first chat-host request: the page is inflated and its CSP hashed then, not
+    /// at engine start.
+    router: OnceLock<http::Router>,
 }
 
 impl Handler {
-    /// Over `engine`, serving [`GUEST_HTML`].
+    /// Over `engine`, serving [`guest_html`] (and [`GUEST_HTML_GZ`] as is to browsers that take
+    /// gzip).
     pub fn new(engine: Arc<Engine>) -> Self {
         Self {
-            router: http::Router::new(GUEST_HTML, Arc::new(Backend(engine.clone()))),
             engine,
+            router: OnceLock::new(),
         }
+    }
+
+    fn router(&self) -> &http::Router {
+        self.router.get_or_init(|| {
+            http::Router::new(guest_html(), Arc::new(Backend(self.engine.clone())))
+                .with_gzipped(GUEST_HTML_GZ)
+        })
     }
 }
 
@@ -178,7 +201,7 @@ impl share::chat::ChatHandler for Handler {
         visitor: SocketAddr,
         stop: CancellationToken,
     ) -> share::chat::Response<share::chat::RespBody> {
-        self.router.handle(req, rest, visitor, stop).await
+        self.router().handle(req, rest, visitor, stop).await
     }
 
     fn on_stopped(&self, by: share::model::StoppedBy) {

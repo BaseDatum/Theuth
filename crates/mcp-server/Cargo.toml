@@ -46,7 +46,11 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 http = { workspace = true }
 http-body-util = "0.1"
 bytes = { workspace = true }
+flate2 = { workspace = true }  # inflate the gzipped json-render.html (build.rs)
 ts-rs = { workspace = true, optional = true }
+
+[build-dependencies]
+flate2 = { workspace = true }  # gzip assets/json-render.html (build.rs)
 
 [dev-dependencies]
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest", "transport-io"] }

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chatshare::ChatShareMode;
-use chatshare::backend::{Backend, GUEST_HTML};
+use chatshare::backend::{Backend, GUEST_HTML_GZ, guest_html};
 use chatshare::http::Router;
 use common::wire::{self, SAME, WIRE_HOST};
 use common::*;
@@ -113,15 +113,31 @@ async fn keyed_interact_guest_journey() {
         s.token.len(),
         key.len()
     ));
-    let r = Arc::new(Router::new(GUEST_HTML, Arc::new(Backend(w.engine.clone()))));
+    let r = Arc::new(
+        Router::new(guest_html(), Arc::new(Backend(w.engine.clone()))).with_gzipped(GUEST_HTML_GZ),
+    );
+    let committed = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/guest.html"))
+        .expect("assets/guest.html");
 
-    // 1. The page and the keyed open: nothing about the chat before the key.
+    // 1. The page and the keyed open: nothing about the chat before the key. `t` carries the page
+    // gzipped: as is it is the committed page, and so is the gzip a browser that takes it gets.
     let (page, body) = wire::call(&r, wire::req(Method::GET, "/c/", &[], ""), visitor(1)).await;
     assert_eq!(page.status(), 200);
+    assert_eq!(body.as_ref(), &committed[..], "the committed guest page");
+    let (gz_page, gz) = wire::call(
+        &r,
+        wire::req(Method::GET, "/c/", &[("accept-encoding", "gzip")], ""),
+        visitor(1),
+    )
+    .await;
+    assert_eq!(gz_page.status(), 200);
+    assert_eq!(gz_page.headers()[http::header::CONTENT_ENCODING], "gzip");
+    let mut inflated = Vec::new();
+    std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&gz[..]), &mut inflated)
+        .expect("valid gzip");
     assert_eq!(
-        body.as_ref(),
-        GUEST_HTML.as_bytes(),
-        "the committed guest page"
+        inflated, committed,
+        "the gzipped page inflates to the committed page"
     );
     assert!(!String::from_utf8_lossy(&body).contains(TITLE));
     t.line(format!(

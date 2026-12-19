@@ -88,7 +88,8 @@ pub struct Router {
     csp_head: String,
     backend: Arc<dyn ChatBackend>,
     sockets: Arc<AtomicUsize>,
-    /// The page gzipped, made once off the runtime on the first request that accepts gzip.
+    /// The page gzipped: given ([`Router::with_gzipped`]) or made once off the runtime on the
+    /// first request that accepts gzip.
     gzipped: tokio::sync::OnceCell<Bytes>,
 }
 
@@ -137,6 +138,13 @@ impl Router {
             sockets: Arc::new(AtomicUsize::new(0)),
             gzipped: tokio::sync::OnceCell::new(),
         }
+    }
+
+    /// Serve `gz`, the gzip of the router's page, to browsers that take gzip instead of
+    /// compressing the page on the first such request.
+    pub fn with_gzipped(mut self, gz: &'static [u8]) -> Self {
+        self.gzipped = tokio::sync::OnceCell::new_with(Some(Bytes::from_static(gz)));
+        self
     }
 
     /// Answer one request; `rest` is the path plus `?query` as `share::chat` passes it. The
@@ -754,7 +762,7 @@ mod tests {
     /// The page `/c/` serves pins its own inline module script as the browser will hash it.
     #[tokio::test]
     async fn served_guest_page_pins_its_script_as_parsed() {
-        let html = crate::backend::GUEST_HTML;
+        let html = crate::backend::guest_html();
         let r = Router::new(html, Arc::new(Fake::default()));
         let resp = call(&r, req(Method::GET, "/c/", &[], Bytes::new())).await;
         let csp = resp.headers()[header::CONTENT_SECURITY_POLICY]
