@@ -181,8 +181,9 @@ pub fn viewer<S: 'static>(
             h_layout.set_layout(rect[2], rect[3], tx.scale());
             tx.live_only();
         })
-        .on_unmount_any(move |_tx: &mut Tx| {
+        .on_unmount_any(move |tx: &mut Tx| {
             h_unmount.set_unmounted();
+            tx.live_only();
         })
         .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
             match d.phase {

@@ -169,8 +169,9 @@ pub(crate) fn term_view<S: 'static>(
     }
 
     container
-        .on_unmount_any(move |_tx: &mut Tx| {
+        .on_unmount_any(move |tx: &mut Tx| {
             blink::on_unmount(&key_for_unmount);
+            tx.live_only();
         })
         .on_focus_change(move |s: &mut S, focused: bool, tx: &mut Tx| {
             blink::on_focus(&key_for_focus, focused, tx);

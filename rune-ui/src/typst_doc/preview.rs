@@ -2741,6 +2741,9 @@ struct LiveDocEntry {
     target: DocTarget,
     doc: TypstDoc,
     pane: DocPaneState,
+    /// True while the pane is mounted in the active view tree; cleared on unmount so
+    /// scrolled-away or hidden `.typ` documents schedule zero poll wakes.
+    mounted: bool,
     /// Monotonic jump sequence passed to [`EditorOpts::jump_to`] so repeated jumps to the
     /// same byte offset still scroll and focus the editor caret.
     jump_seq: u64,
@@ -2759,13 +2762,16 @@ fn editor_instance_key(key: &str) -> String {
 
 /// Poll all open live Typst documents in the registry.
 ///
-/// Returns `true` ONLY when at least one document produced a visible state change
+/// Returns `true` ONLY when at least one mounted document produced a visible state change
 /// (compiled pages, diagnostics, status, save, export completion, or async click-jump).
 /// Wire this into `app.rs` `poll()` alongside [`poll_raster_cache`].
 pub fn poll_live_docs(tx: &mut Tx) -> bool {
     let mut changed = false;
     if let Ok(mut map) = live_docs().lock() {
         for entry in map.values_mut() {
+            if !entry.mounted {
+                continue;
+            }
             if entry.doc.poll(tx) {
                 changed = true;
                 entry.pane.dirty = entry.doc.is_dirty();
@@ -2791,6 +2797,9 @@ pub fn poll_live_docs(tx: &mut Tx) -> bool {
                 }
             }
         }
+    }
+    if changed {
+        RASTER_REVISION.fetch_add(1, Ordering::Relaxed);
     }
     changed
 }
@@ -2843,6 +2852,7 @@ pub fn seed_fixture_doc(key: &str, target: DocTarget, doc: TypstDoc, pane: DocPa
                 target,
                 doc,
                 pane,
+                mounted: true,
                 jump_seq: 0,
                 jump_target: None,
             },
@@ -2859,9 +2869,12 @@ fn ensure_live_doc_entry(
 ) {
     let mut replaced = false;
     if let Ok(mut map) = live_docs().lock() {
-        let need_open = match map.get(key) {
-            Some(existing) => existing.target != *target,
-            None => true,
+        let need_open = match map.get_mut(key) {
+            Some(existing) if existing.target == *target => {
+                existing.mounted = true;
+                false
+            }
+            _ => true,
         };
         if need_open {
             if let Some(mut old) = map.remove(key) {
@@ -2880,6 +2893,7 @@ fn ensure_live_doc_entry(
                     target: target.clone(),
                     doc,
                     pane: DocPaneState::default(),
+                    mounted: true,
                     jump_seq: 0,
                     jump_target: None,
                 },
@@ -2895,6 +2909,7 @@ fn update_live_entry(key: &str, f: impl FnOnce(&mut LiveDocEntry)) {
     if let Ok(mut map) = live_docs().lock() {
         if let Some(entry) = map.get_mut(key) {
             f(entry);
+            RASTER_REVISION.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -3129,7 +3144,15 @@ pub fn view_live_typst_pane(
     );
 
     drop(guard);
-    view_el
+    let k_unmount = key_owned;
+    view_el.on_unmount_any(move |tx: &mut Tx| {
+        if let Ok(mut map) = live_docs().lock() {
+            if let Some(entry) = map.get_mut(&k_unmount) {
+                entry.mounted = false;
+            }
+        }
+        tx.live_only();
+    })
 }
 
 /// Build the live Typst source editor pane inside [`view_live_typst_pane`] by composing
