@@ -296,260 +296,278 @@ impl Message<Mirrored> for Agents {
 
 /// [`LoadSession`]'s reads over the handler's snapshot; `communication` is
 /// left `None` for the mailbox to fill.
-async fn load_session(
+///
+/// A boxed future, not an `async fn`: an `async fn` body (and everything it awaits) is compiled
+/// again in every crate that polls it; through this box other crates share one compiled copy.
+fn load_session<'a>(
     m: LoadSession,
-    store: &Store,
-    durable: &Store,
+    store: &'a Store,
+    durable: &'a Store,
     live: Option<LiveActor>,
-    root: &Path,
+    root: &'a Path,
     retention: Retention,
-) -> Loaded {
-    // Raw rows and their context metadata in one consistent read (48 §5):
-    // through the session actor when it is live (it owns admission and
-    // fills editable/reason), from the store when no actor exists (idle
-    // by construction) or the session runs on an external harness.
-    let row = store.session(m.session).await.unwrap_or_else(|e| {
-        tracing::error!(session = %m.session, "load session: {e:#}");
-        None
-    });
-    let external = row.as_ref().is_some_and(|r| r.agent.is_some());
-    let native = live.as_ref().and_then(|a| a.native().ok());
-    // `Err(reason)` = the actor refused a settled read (busy); the store
-    // still answers so the reply is honest but not installable.
-    let (read, refused) = match native {
-        Some(a) => match a
-            .ask(ContextHistoryNow {
-                settled_only: m.settled_only,
-            })
-            .await
-        {
-            Ok(h) => (Ok(h), None),
-            Err(SendError::HandlerError(busy)) => {
-                (store.context_history(m.session).await, Some(busy))
-            }
-            Err(e) => (Err(anyhow::anyhow!("{e}")), None),
-        },
-        None => (store.context_history(m.session).await, None),
-    };
-    let (running, resumed, queued) = match &live {
-        Some(actor) => (
-            actor.is_running().await,
-            actor.resumed_turn().await,
-            match actor {
-                LiveActor::Native(a) => a.ask(QueuedInputs).await.unwrap_or_default(),
-                #[cfg(not(target_os = "ios"))]
-                LiveActor::Acp(a) => a.ask(QueuedInputs).await.unwrap_or_default(),
+) -> futures::future::BoxFuture<'a, Loaded> {
+    Box::pin(async move {
+        // Raw rows and their context metadata in one consistent read (48 §5):
+        // through the session actor when it is live (it owns admission and
+        // fills editable/reason), from the store when no actor exists (idle
+        // by construction) or the session runs on an external harness.
+        let row = store.session(m.session).await.unwrap_or_else(|e| {
+            tracing::error!(session = %m.session, "load session: {e:#}");
+            None
+        });
+        let external = row.as_ref().is_some_and(|r| r.agent.is_some());
+        let native = live.as_ref().and_then(|a| a.native().ok());
+        // `Err(reason)` = the actor refused a settled read (busy); the store
+        // still answers so the reply is honest but not installable.
+        let (read, refused) = match native {
+            Some(a) => match a
+                .ask(ContextHistoryNow {
+                    settled_only: m.settled_only,
+                })
+                .await
+            {
+                Ok(h) => (Ok(h), None),
+                Err(SendError::HandlerError(busy)) => {
+                    (store.context_history(m.session).await, Some(busy))
+                }
+                Err(e) => (Err(anyhow::anyhow!("{e}")), None),
             },
-        ),
-        None => (false, None, Vec::new()),
-    };
-    // ponytail: every row is read and rendered per page; a seq-ranged
-    // query is the upgrade if a measured session makes this slow.
-    let (history, first_seq, more, skills, context) = match read {
-        Ok(h) => {
-            let ContextHistory {
-                revision,
-                messages,
-                epochs,
-                entries,
-                thinking,
-                heads,
-                snapshot,
-            } = h;
-            // The frame is the latest epoch's tail (07 §8.4); its skills
-            // are the badge (04 §2.4), read off the effective rows.
-            let from = epochs.last().map_or(0, |e| e.tail_from);
-            let at = messages.partition_point(|(seq, _)| *seq < from);
-            let tail = &messages[at..];
-            let removed = |seq: &i64| entries.get(seq).is_some_and(|e| e.removed);
-            let skills = if tail.iter().any(|(seq, _)| removed(seq)) {
-                let kept: Vec<_> = tail.iter().filter(|(s, _)| !removed(s)).cloned().collect();
-                skills::in_frame(&kept)
-            } else {
-                skills::in_frame(tail)
-            }
-            .into_iter()
-            .collect();
-            // A boundary sits right after the last entry completed at or
-            // before `at_seq`, i.e. before the first entry past it.
-            let mut dividers = epochs.iter().peekable();
-            let mut out = Vec::new();
-            // 125 §5.4: Advisory rows render as typed cards (`role: "advisory"`).
-            let advisories = store.advisories(m.session).await.unwrap_or_default();
-            let moved = store.moved(m.session).await.unwrap_or_default();
-            for (seq, entry) in render_with(&messages, &entries, &thinking, &advisories, &moved) {
-                while let Some(e) = dividers.next_if(|e| e.at_seq < seq) {
-                    out.push((e.at_seq, compacted(e, heads.get(&e.n).cloned())));
+            None => (store.context_history(m.session).await, None),
+        };
+        let (running, resumed, queued) = match &live {
+            Some(actor) => (
+                actor.is_running().await,
+                actor.resumed_turn().await,
+                match actor {
+                    LiveActor::Native(a) => a.ask(QueuedInputs).await.unwrap_or_default(),
+                    #[cfg(not(target_os = "ios"))]
+                    LiveActor::Acp(a) => a.ask(QueuedInputs).await.unwrap_or_default(),
+                },
+            ),
+            None => (false, None, Vec::new()),
+        };
+        // ponytail: every row is read and rendered per page; a seq-ranged
+        // query is the upgrade if a measured session makes this slow.
+        let (history, first_seq, more, skills, context) = match read {
+            Ok(h) => {
+                let ContextHistory {
+                    revision,
+                    messages,
+                    epochs,
+                    entries,
+                    thinking,
+                    heads,
+                    snapshot,
+                } = h;
+                // The frame is the latest epoch's tail (07 §8.4); its skills
+                // are the badge (04 §2.4), read off the effective rows.
+                let from = epochs.last().map_or(0, |e| e.tail_from);
+                let at = messages.partition_point(|(seq, _)| *seq < from);
+                let tail = &messages[at..];
+                let removed = |seq: &i64| entries.get(seq).is_some_and(|e| e.removed);
+                let skills = if tail.iter().any(|(seq, _)| removed(seq)) {
+                    let kept: Vec<_> = tail.iter().filter(|(s, _)| !removed(s)).cloned().collect();
+                    skills::in_frame(&kept)
+                } else {
+                    skills::in_frame(tail)
                 }
-                out.push((seq, entry));
-            }
-            out.extend(dividers.map(|e| (e.at_seq, compacted(e, heads.get(&e.n).cloned()))));
-            // 172: the channel that delivered each user row (`messages.channel`).
-            match store.channels(m.session).await {
-                Ok(channels) => mark_channels(&mut out, &channels),
-                Err(e) => tracing::error!(session = %m.session, "channels: {e:#}"),
-            }
-            // Durable failures sit behind their anchor's whole seq group
-            // (tool siblings, a divider), so paging keeps them with it.
-            match store.errors(m.session).await {
-                Ok(errors) if !errors.is_empty() => {
-                    out.extend(errors.into_iter().map(|(at, text)| {
-                        (
-                            at,
-                            HistoryEntry::Error {
-                                text,
-                                context: None,
-                            },
-                        )
-                    }));
-                    // Unfinished calls trail the transcript, regardless of
-                    // their older call seq (they have no completion seq).
-                    out.sort_by_key(|(seq, entry)| {
-                        (
-                            matches!(entry, HistoryEntry::Tool { result: None, .. }),
-                            *seq,
-                        )
-                    });
+                .into_iter()
+                .collect();
+                // A boundary sits right after the last entry completed at or
+                // before `at_seq`, i.e. before the first entry past it.
+                let mut dividers = epochs.iter().peekable();
+                let mut out = Vec::new();
+                // 125 §5.4: Advisory rows render as typed cards (`role: "advisory"`).
+                let advisories = store.advisories(m.session).await.unwrap_or_default();
+                let moved = store.moved(m.session).await.unwrap_or_default();
+                for (seq, entry) in render_with(&messages, &entries, &thinking, &advisories, &moved)
+                {
+                    while let Some(e) = dividers.next_if(|e| e.at_seq < seq) {
+                        out.push((e.at_seq, compacted(e, heads.get(&e.n).cloned())));
+                    }
+                    out.push((seq, entry));
                 }
-                Ok(_) => {}
-                Err(e) => tracing::error!(session = %m.session, "errors: {e:#}"),
-            }
-            // Typed provenance for replay (50 §9): this engine's consumption
-            // records, else the replicated `messages.peer`, by history row.
-            match store.peer_origins(m.session).await {
-                Ok(peers) => mark_peers(&mut out, &peers),
-                Err(e) => tracing::error!(session = %m.session, "peer_origins: {e:#}"),
-            }
-            let (mut history, first_seq, more) = page(out, m.before, m.limit);
-            match store.inner_calls(m.session).await {
-                Ok(mut inner) if !inner.is_empty() => {
-                    attach_inner(&mut history, &mut inner, running);
+                out.extend(dividers.map(|e| (e.at_seq, compacted(e, heads.get(&e.n).cloned()))));
+                // 172: the channel that delivered each user row (`messages.channel`).
+                match store.channels(m.session).await {
+                    Ok(channels) => mark_channels(&mut out, &channels),
+                    Err(e) => tracing::error!(session = %m.session, "channels: {e:#}"),
                 }
-                Ok(_) => {}
-                Err(e) => tracing::error!(session = %m.session, "inner_calls: {e:#}"),
-            }
-            // Design 246: attach lightweight persisted MCP App view refs for history replay.
-            match store.mcp_app_refs_for_session(m.session).await {
-                Ok(refs) if !refs.is_empty() => {
-                    for entry in &mut history {
-                        if let HistoryEntry::Tool {
-                            call_id, mcp_app, ..
-                        } = entry
-                            && let Some(r) = refs.get(call_id)
-                        {
-                            *mcp_app = Some(r.clone());
+                // Durable failures sit behind their anchor's whole seq group
+                // (tool siblings, a divider), so paging keeps them with it.
+                match store.errors(m.session).await {
+                    Ok(errors) if !errors.is_empty() => {
+                        out.extend(errors.into_iter().map(|(at, text)| {
+                            (
+                                at,
+                                HistoryEntry::Error {
+                                    text,
+                                    context: None,
+                                },
+                            )
+                        }));
+                        // Unfinished calls trail the transcript, regardless of
+                        // their older call seq (they have no completion seq).
+                        out.sort_by_key(|(seq, entry)| {
+                            (
+                                matches!(entry, HistoryEntry::Tool { result: None, .. }),
+                                *seq,
+                            )
+                        });
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::error!(session = %m.session, "errors: {e:#}"),
+                }
+                // Typed provenance for replay (50 §9): this engine's consumption
+                // records, else the replicated `messages.peer`, by history row.
+                match store.peer_origins(m.session).await {
+                    Ok(peers) => mark_peers(&mut out, &peers),
+                    Err(e) => tracing::error!(session = %m.session, "peer_origins: {e:#}"),
+                }
+                let (mut history, first_seq, more) = page(out, m.before, m.limit);
+                match store.inner_calls(m.session).await {
+                    Ok(mut inner) if !inner.is_empty() => {
+                        attach_inner(&mut history, &mut inner, running);
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::error!(session = %m.session, "inner_calls: {e:#}"),
+                }
+                // Design 246: attach lightweight persisted MCP App view refs for history replay.
+                match store.mcp_app_refs_for_session(m.session).await {
+                    Ok(refs) if !refs.is_empty() => {
+                        for entry in &mut history {
+                            if let HistoryEntry::Tool {
+                                call_id, mcp_app, ..
+                            } = entry
+                                && let Some(r) = refs.get(call_id)
+                            {
+                                *mcp_app = Some(r.clone());
+                            }
                         }
                     }
+                    Ok(_) => {}
+                    Err(e) => tracing::error!(session = %m.session, "mcp_app_refs: {e:#}"),
                 }
-                Ok(_) => {}
-                Err(e) => tracing::error!(session = %m.session, "mcp_app_refs: {e:#}"),
+                // Previews land under the tree's root (51 §4.5): the data
+                // dir for durable, the scratch dir for private.
+                materialize(&mut history, &messages, &epochs, root);
+                let (editable, reason, settled) = match (&refused, native.is_some(), external) {
+                    (Some(busy), _, _) => (false, Some(busy.clone()), false),
+                    (None, _, true) => (false, Some(NOT_NATIVE.to_owned()), !running),
+                    // The actor filled these from its own idle state.
+                    (None, true, false) => (snapshot.editable, snapshot.reason, snapshot.editable),
+                    // No actor: nothing runs; a removal resumes one.
+                    (None, false, false) => (true, None, true),
+                };
+                let context = (
+                    revision,
+                    editable,
+                    reason,
+                    (!external).then_some(snapshot.estimated_tokens),
+                    settled,
+                );
+                (history, first_seq, more, skills, context)
             }
-            // Previews land under the tree's root (51 §4.5): the data
-            // dir for durable, the scratch dir for private.
-            materialize(&mut history, &messages, &epochs, root);
-            let (editable, reason, settled) = match (&refused, native.is_some(), external) {
-                (Some(busy), _, _) => (false, Some(busy.clone()), false),
-                (None, _, true) => (false, Some(NOT_NATIVE.to_owned()), !running),
-                // The actor filled these from its own idle state.
-                (None, true, false) => (snapshot.editable, snapshot.reason, snapshot.editable),
-                // No actor: nothing runs; a removal resumes one.
-                (None, false, false) => (true, None, true),
-            };
-            let context = (
-                revision,
-                editable,
-                reason,
-                (!external).then_some(snapshot.estimated_tokens),
-                settled,
-            );
-            (history, first_seq, more, skills, context)
-        }
-        Err(e) => {
-            tracing::error!(session = %m.session, "load session: {e:#}");
-            let reason = Some(format!("load session: {e:#}"));
-            (
-                Vec::new(),
-                None,
-                false,
-                Vec::new(),
-                (String::new(), false, reason, None, false),
-            )
-        }
-    };
-    let undone = store.hidden_turns(m.session).await.unwrap_or_else(|e| {
-        tracing::error!(session = %m.session, "hidden_turns: {e:#}");
-        0
-    });
-    let mesh_id = row.as_ref().and_then(|r| r.mesh_id.clone());
-    let (model, effort, agent, harness_model, context_size, name, parent, project, kind, observed) =
-        row.map(|r| {
-            (
-                r.model,
-                r.effort,
-                r.agent,
-                r.harness_model,
-                r.context_size,
-                r.name,
-                r.parent,
-                r.project,
-                r.kind,
-                r.observed,
-            )
-        })
-        .unwrap_or_default();
-    // 75 §3: the harness's manifest, only where a harness exists.
-    let harness_commands = if external {
-        store.harness_commands(m.session).await.unwrap_or_else(|e| {
-            tracing::error!(session = %m.session, "harness_commands: {e:#}");
+            Err(e) => {
+                tracing::error!(session = %m.session, "load session: {e:#}");
+                let reason = Some(format!("load session: {e:#}"));
+                (
+                    Vec::new(),
+                    None,
+                    false,
+                    Vec::new(),
+                    (String::new(), false, reason, None, false),
+                )
+            }
+        };
+        let undone = store.hidden_turns(m.session).await.unwrap_or_else(|e| {
+            tracing::error!(session = %m.session, "hidden_turns: {e:#}");
+            0
+        });
+        let mesh_id = row.as_ref().and_then(|r| r.mesh_id.clone());
+        let (
+            model,
+            effort,
+            agent,
+            harness_model,
+            context_size,
+            name,
+            parent,
+            project,
+            kind,
+            observed,
+        ) = row
+            .map(|r| {
+                (
+                    r.model,
+                    r.effort,
+                    r.agent,
+                    r.harness_model,
+                    r.context_size,
+                    r.name,
+                    r.parent,
+                    r.project,
+                    r.kind,
+                    r.observed,
+                )
+            })
+            .unwrap_or_default();
+        // 75 §3: the harness's manifest, only where a harness exists.
+        let harness_commands = if external {
+            store.harness_commands(m.session).await.unwrap_or_else(|e| {
+                tracing::error!(session = %m.session, "harness_commands: {e:#}");
+                Vec::new()
+            })
+        } else {
             Vec::new()
-        })
-    } else {
-        Vec::new()
-    };
-    let (context_revision, context_editable, context_reason, context_estimate, settled) = context;
-    // 47 §5.1: the committed plan, independent of paging and of a running
-    // turn; a failed read is `None` (unavailable), never an empty plan.
-    let todos = store
-        .todos(m.session)
-        .await
-        .map_err(|e| tracing::error!(session = %m.session, "todos: {e:#}"))
-        .ok();
-    // 109 W5 §10.3: the open turn's state and its partial, after everything
-    // stored. `resumed` tells a relaunched open turn from one that is
-    // simply running (no banner for the latter).
-    let (resume, partial) = Agents::resume_state(durable, m.session, running, resumed).await;
-    let mut history = history;
-    history.extend(partial);
-    Loaded {
-        history,
-        running,
-        model,
-        effort,
-        queued,
-        undone,
-        agent,
-        harness_model,
-        harness_commands,
-        context_size,
-        name,
-        parent,
-        skills,
-        first_seq,
-        more,
-        context_revision,
-        context_editable,
-        context_reason,
-        context_estimate,
-        settled,
-        todos,
-        communication: None,
-        project,
-        mesh_id,
-        retention,
-        resume,
-        kind,
-        observed,
-    }
+        };
+        let (context_revision, context_editable, context_reason, context_estimate, settled) =
+            context;
+        // 47 §5.1: the committed plan, independent of paging and of a running
+        // turn; a failed read is `None` (unavailable), never an empty plan.
+        let todos = store
+            .todos(m.session)
+            .await
+            .map_err(|e| tracing::error!(session = %m.session, "todos: {e:#}"))
+            .ok();
+        // 109 W5 §10.3: the open turn's state and its partial, after everything
+        // stored. `resumed` tells a relaunched open turn from one that is
+        // simply running (no banner for the latter).
+        let (resume, partial) = Agents::resume_state(durable, m.session, running, resumed).await;
+        let mut history = history;
+        history.extend(partial);
+        Loaded {
+            history,
+            running,
+            model,
+            effort,
+            queued,
+            undone,
+            agent,
+            harness_model,
+            harness_commands,
+            context_size,
+            name,
+            parent,
+            skills,
+            first_seq,
+            more,
+            context_revision,
+            context_editable,
+            context_reason,
+            context_estimate,
+            settled,
+            todos,
+            communication: None,
+            project,
+            mesh_id,
+            retention,
+            resume,
+            kind,
+            observed,
+        }
+    })
 }
 
 impl Message<RenameSession> for Agents {
