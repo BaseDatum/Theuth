@@ -513,7 +513,7 @@ pub fn start(s: &mut State) {
     }
 }
 
-pub fn poll(s: &mut State, now_ms: f64, tx: &mut Tx) -> bool {
+pub fn poll(s: &mut State, now_secs: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
 
     // Keep first-panel traffic-light start inset synced with live sidebar state.
@@ -523,8 +523,8 @@ pub fn poll(s: &mut State, now_ms: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
 
-    // Advance Trellis springs/tweens/compacting.
-    if s.panes.ws.tick(now_ms) {
+    // Advance Trellis springs/tweens/compacting (Rune passes monotonic seconds; Trellis expects ms).
+    if s.panes.ws.tick(now_secs * 1000.0) {
         changed = true;
     }
 
@@ -541,8 +541,9 @@ pub fn poll(s: &mut State, now_ms: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    // Tick tile arrival pulse animation only while an arrival is active.
-    if lib_tile_arrival::tick_arrivals(s, now_ms) {
+    // Tick tile arrival pulse animation only while an arrival is active (`mark_arrived` records Unix ms).
+    let unix_ms = crate::composer_meta::money::now_ms() as f64;
+    if lib_tile_arrival::tick_arrivals(s, unix_ms) {
         changed = true;
     }
 
@@ -743,18 +744,14 @@ pub fn mirror_from_workspace(s: &mut State) {
             .cloned();
     }
 
-    // `selected` can be any laid-out leaf (chat, draft, web, or tile).
-    let selected_valid = s
-        .panes
+    // `selected` can be any laid-out leaf (chat, draft, web, or tile), or `None`.
+    // Matches `lib/panes.ts`: "A stale value (no longer laid out) counts as none."
+    if s.panes
         .selected
         .as_ref()
-        .is_some_and(|sel| s.panes.leaves.contains(sel));
-    if !selected_valid {
-        s.panes.selected = s
-            .panes
-            .focused
-            .clone()
-            .or_else(|| s.panes.first.clone());
+        .is_some_and(|sel| !s.panes.leaves.contains(sel))
+    {
+        s.panes.selected = None;
     }
 
     // Drop any closed_stack entries that are currently open again.
@@ -1915,8 +1912,13 @@ pub fn target_at(s: &State, x: f64, y: f64) -> Option<SidebarDragTarget> {
         } else {
             panel.views.first().cloned().unwrap_or_default()
         };
-        // Over a multi-tab panel's tabbar: always drop as a tab of that panel.
-        if panel.views.len() > 1 && (y - rect.y) <= tabbar_h {
+        // Over a panel's visible tabbar (`[data-trellis-part="tabbar"]` in `lib/panes.ts`):
+        // always drop as a tab of that panel.
+        if !matches!(
+            trellis::tabs::bar_mode(&s.panes.ws, panel),
+            trellis::tabs::BarMode::Hidden
+        ) && (y - rect.y) <= tabbar_h
+        {
             return Some(SidebarDragTarget {
                 leaf,
                 edge: DropEdge::Tab,

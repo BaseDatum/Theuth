@@ -1923,12 +1923,30 @@ pub fn promote_fence(
 pub fn open_as_note(s: &mut State, session_id: String, entry_id: String, title: String) {
     let map_key = format!("{session_id}:{entry_id}");
     if let Some(existing) = s.session.cells.reply_notes.get(&map_key).cloned() {
-        s.new_chat.status_notice = Some(format!("Runbook note ready ({existing})"));
+        let note_title = if title.trim().is_empty() {
+            "Runbook".to_string()
+        } else {
+            title
+        };
+        s.session
+            .pending_pane_requests
+            .push(crate::session::PaneOpenRequest {
+                kind: "note".to_string(),
+                host_session: session_id,
+                key: Some(existing.clone()),
+                title: note_title,
+                props: serde_json::json!({ "id": existing }),
+            });
         return;
     }
 
     let sid = session_id.clone();
     let eid = entry_id.clone();
+    let note_title = if title.trim().is_empty() {
+        "Runbook".to_string()
+    } else {
+        title.clone()
+    };
     s.rpc
         .call::<CellReplyNoteGet>((session_id, entry_id), move |s, res, _tx| match res {
             Ok(Some(doc_id)) => {
@@ -1936,14 +1954,18 @@ pub fn open_as_note(s: &mut State, session_id: String, entry_id: String, title: 
                     .cells
                     .reply_notes
                     .insert(map_key, doc_id.clone());
-                s.new_chat.status_notice = Some(format!("Opened runbook note ({doc_id})"));
+                s.session
+                    .pending_pane_requests
+                    .push(crate::session::PaneOpenRequest {
+                        kind: "note".to_string(),
+                        host_session: sid,
+                        key: Some(doc_id.clone()),
+                        title: note_title,
+                        props: serde_json::json!({ "id": doc_id }),
+                    });
             }
             Ok(None) => {
-                let doc_title = if title.trim().is_empty() {
-                    "Runbook".to_string()
-                } else {
-                    title
-                };
+                let doc_title = note_title.clone();
                 s.rpc
                     .call::<DocCreate>((doc_title, None, None), move |s, created, _tx| {
                         match created {
@@ -1953,9 +1975,16 @@ pub fn open_as_note(s: &mut State, session_id: String, entry_id: String, title: 
                                     .cells
                                     .reply_notes
                                     .insert(map_key, doc_id.clone());
-                                s.rpc.fire::<CellReplyNoteSet>((sid, eid, doc_id.clone()));
-                                s.new_chat.status_notice =
-                                    Some(format!("Promoted runbook to note \"{}\"", summary.title));
+                                s.rpc.fire::<CellReplyNoteSet>((sid.clone(), eid, doc_id.clone()));
+                                s.session
+                                    .pending_pane_requests
+                                    .push(crate::session::PaneOpenRequest {
+                                        kind: "note".to_string(),
+                                        host_session: sid,
+                                        key: Some(doc_id.clone()),
+                                        title: summary.title.clone(),
+                                        props: serde_json::json!({ "id": doc_id }),
+                                    });
                             }
                             Err(err) => {
                                 s.new_chat.status_notice =

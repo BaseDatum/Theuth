@@ -2241,10 +2241,12 @@ fn format_utc_human(epoch_ms: i64) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let (y, m, d, hh, mm, ss, dow) = split_utc_ms(epoch_ms);
+    let offset_ms = crate::sidebar::session_tree::local_utc_offset_ms();
+    let tz = crate::sidebar::session_tree::local_tz_abbr();
+    let (y, m, d, hh, mm, ss, dow) = split_utc_ms(epoch_ms.saturating_add(offset_ms));
     let mon = MONTHS.get(m.saturating_sub(1) as usize).copied().unwrap_or("Jan");
     format!(
-        "{}, {mon} {d}, {y} {hh:02}:{mm:02}:{ss:02} UTC",
+        "{}, {mon} {d}, {y} {hh:02}:{mm:02}:{ss:02} {tz}",
         DAYS[dow]
     )
 }

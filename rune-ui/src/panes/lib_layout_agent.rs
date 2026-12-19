@@ -54,6 +54,11 @@ pub fn reset_handled_calls() {
 pub fn available_views() -> Vec<AvailableView> {
     vec![
         AvailableView {
+            path: "/c/<session_id>".into(),
+            title: "Chat".into(),
+            detail_templates: vec!["/c/<session_id>".into()],
+        },
+        AvailableView {
             path: "/projects".into(),
             title: "Projects".into(),
             detail_templates: vec!["/projects/<name>".into()],
@@ -61,7 +66,12 @@ pub fn available_views() -> Vec<AvailableView> {
         AvailableView {
             path: "/tasks".into(),
             title: "Tasks".into(),
-            detail_templates: vec!["/tasks/<id>".into(), "/tasks/graph".into()],
+            detail_templates: vec!["/tasks/<id>".into()],
+        },
+        AvailableView {
+            path: "/tasks/graph".into(),
+            title: "Task graph".into(),
+            detail_templates: vec![],
         },
         AvailableView {
             path: "/notebooks".into(),
@@ -103,6 +113,11 @@ pub fn available_views() -> Vec<AvailableView> {
             ],
         },
         AvailableView {
+            path: "/meetings/new".into(),
+            title: "Meeting".into(),
+            detail_templates: vec![],
+        },
+        AvailableView {
             path: "/whiteboards".into(),
             title: "Whiteboards".into(),
             detail_templates: vec!["/whiteboards/<id>".into()],
@@ -126,6 +141,11 @@ pub fn available_views() -> Vec<AvailableView> {
             ],
         },
         AvailableView {
+            path: "/library?type=artifact".into(),
+            title: "Artifacts".into(),
+            detail_templates: vec!["/artifacts/<id>".into()],
+        },
+        AvailableView {
             path: "/artifacts".into(),
             title: "Artifacts".into(),
             detail_templates: vec!["/artifacts/<id>".into()],
@@ -142,7 +162,7 @@ pub fn available_views() -> Vec<AvailableView> {
         },
         AvailableView {
             path: "/attention".into(),
-            title: "Attention".into(),
+            title: "Inbox".into(),
             detail_templates: vec!["/attention/<id>".into()],
         },
         AvailableView {
@@ -161,12 +181,22 @@ pub fn available_views() -> Vec<AvailableView> {
             detail_templates: vec![],
         },
         AvailableView {
-            path: "/settings".into(),
+            path: "/secrets".into(),
+            title: "Vault".into(),
+            detail_templates: vec![],
+        },
+        AvailableView {
+            path: "/settings/appearance".into(),
             title: "Settings".into(),
             detail_templates: vec![
                 "/settings/<section>".into(),
                 "/settings/environments/<id>".into(),
             ],
+        },
+        AvailableView {
+            path: "/vault/environments".into(),
+            title: "Environments".into(),
+            detail_templates: vec!["/vault/environments/<id>".into()],
         },
         AvailableView {
             path: "/vault".into(),
@@ -441,53 +471,64 @@ pub fn view_title(path: &str, explicit: Option<&str>) -> String {
     if let Some(t) = explicit.map(str::trim).filter(|t| !t.is_empty()) {
         return t.to_owned();
     }
-    let (pathname, _) = split_pathname_suffix(path.trim());
-    let segments: Vec<&str> = pathname.trim_start_matches('/').split('/').filter(|s| !s.is_empty()).collect();
-    match segments.as_slice() {
-        [] => "Workspace".into(),
-        ["new"] => "New chat".into(),
-        ["c", _] | ["sessions", _] | ["session", _] => "Chat".into(),
-        ["attention", ..] => "Attention".into(),
-        ["activity", ..] => "Activity".into(),
-        ["agents", "new"] => "New agent".into(),
-        ["agents", ..] => "Agents".into(),
-        ["projects", name] => lib_tiles::decode_uri_component(name),
-        ["projects", ..] => "Projects".into(),
-        ["tasks", "graph"] => "Task graph".into(),
-        ["tasks", ..] => "Tasks".into(),
-        ["routines", "new"] => "New routine".into(),
-        ["routines", ..] => "Routines".into(),
-        ["graphs", ..] => "Graphs".into(),
-        ["autoresearch", "new"] => "New study".into(),
-        ["autoresearch", ..] => "Autoresearch".into(),
-        ["artifacts", ..] => "Artifacts".into(),
-        ["knowledge", rest @ ..] => {
-            if let Some(last) = rest.last() {
-                lib_tiles::decode_uri_component(last)
-            } else {
-                "Knowledge".into()
-            }
+    let trimmed = path.trim();
+    let normalized = if trimmed.is_empty() {
+        "/".to_owned()
+    } else if trimmed.starts_with('/') {
+        trimmed.to_owned()
+    } else {
+        format!("/{trimmed}")
+    };
+    let (pathname, _) = split_pathname_suffix(&normalized);
+    let pathname = if pathname.is_empty() { "/" } else { pathname };
+
+    // Exact table from `crates/desktop/ui/src/lib/view-title.ts` (`ROUTE_TITLES`).
+    const ROUTE_TITLES: &[(&str, &str)] = &[
+        ("/meetings/new", "Meeting"),
+        ("/projects", "Projects"),
+        ("/tasks", "Tasks"),
+        ("/notebooks", "Notebooks"),
+        ("/notes", "Notes"),
+        ("/agents", "Agents"),
+        ("/routines", "Routines"),
+        ("/graphs", "Graphs"),
+        ("/meetings", "Meetings"),
+        ("/knowledge", "Knowledge"),
+        ("/skills", "Skills"),
+        ("/artifacts", "Artifacts"),
+        ("/archives", "Web archive"),
+        ("/whiteboards", "Whiteboards"),
+        ("/decks", "Decks"),
+        ("/terminals", "Terminals"),
+        ("/terminal", "Terminal"),
+        ("/autoresearch", "Autoresearch"),
+        ("/attention", "Inbox"),
+        ("/activity", "Activity"),
+        ("/agent-graph", "Agent graph"),
+        ("/costs", "Costs"),
+        ("/settings", "Settings"),
+        ("/secrets", "Vault"),
+        ("/vault/environments", "Environments"),
+        ("/vault", "Vault"),
+        ("/search", "Search"),
+        ("/library", "Library"),
+        ("/tools", "Tools"),
+        ("/sources", "Source"),
+        ("/c", "Chat"),
+        ("/sessions", "Chat"),
+        ("/session", "Chat"),
+    ];
+
+    for (prefix, title) in ROUTE_TITLES {
+        if pathname == *prefix || pathname.starts_with(&format!("{prefix}/")) {
+            return (*title).to_owned();
         }
-        ["skills", name] => lib_tiles::decode_uri_component(name),
-        ["skills", ..] => "Skills".into(),
-        ["notes", ..] => "Notes".into(),
-        ["whiteboards", ..] => "Whiteboards".into(),
-        ["decks", ..] => "Decks".into(),
-        ["terminals", ..] | ["terminal", ..] => "Terminals".into(),
-        ["notebooks", ..] => "Notebooks".into(),
-        ["meetings", "new"] => "New meeting".into(),
-        ["meetings", "briefs"] => "Briefs".into(),
-        ["meetings", ..] => "Meetings".into(),
-        ["secrets", ..] | ["vault", ..] => "Vault".into(),
-        ["costs", ..] => "Costs".into(),
-        ["search", ..] => "Search".into(),
-        ["settings", section] => title_case_segment(section),
-        ["settings", ..] => "Settings".into(),
-        ["library", ..] => "Library".into(),
-        ["tools", ..] => "Tools".into(),
-        ["sources", ..] => "Source".into(),
-        [head, ..] => title_case_segment(head),
     }
+
+    let Some(seg) = pathname.split('/').find(|s| !s.is_empty()) else {
+        return "View".to_owned();
+    };
+    title_case_segment(seg)
 }
 
 fn title_case_segment(seg: &str) -> String {

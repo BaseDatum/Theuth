@@ -155,14 +155,42 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let meta_changed = crate::composer_meta::poll(s, crate::composer_meta::money::now_ms());
     let composer_changed = crate::composer::poll(s, now, tx);
     let sidebar_changed = crate::sidebar::poll(s, now, tx);
-    let panes_changed = crate::panes::poll(s, now, tx);
     let session_changed = crate::session::poll(s, now, tx);
+    let mut pane_req_changed = false;
+    if !s.session.pending_pane_requests.is_empty() {
+        let reqs = std::mem::take(&mut s.session.pending_pane_requests);
+        for req in reqs {
+            if let Some(kind) = crate::panes::lib_tiles::parse_tile_kind(&req.kind) {
+                let host = if req.host_session.is_empty() {
+                    s.panes.focused.clone().unwrap_or_default()
+                } else {
+                    req.host_session
+                };
+                crate::panes::open_tile(
+                    s,
+                    kind,
+                    host.clone(),
+                    req.key,
+                    req.title,
+                    req.props,
+                    Some(crate::panes::DropEdge::Right),
+                    tx,
+                );
+                if matches!(s.route, Route::NewChat) {
+                    s.route = Route::Session(host);
+                }
+                pane_req_changed = true;
+            }
+        }
+    }
+    let panes_changed = crate::panes::poll(s, now, tx);
     let status_changed = crate::status::poll(s, now, tx);
     meta_changed
         || composer_changed
         || sidebar_changed
         || panes_changed
         || session_changed
+        || pane_req_changed
         || status_changed
 }
 

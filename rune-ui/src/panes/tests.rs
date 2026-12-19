@@ -172,8 +172,8 @@ fn tiling_with_storage(
             prev = (*leaf).to_owned();
         }
         let first = leaves[0].to_owned();
-        s.panes.focused = Some(first.clone());
-        s.panes.selected = Some(first);
+        s.panes.focused = Some(first);
+        s.panes.selected = None;
         save_active_workspace_layout(&mut s);
     }
     s
@@ -307,7 +307,8 @@ fn tiles_deterministic_id_and_reuse_semantics() {
     let _g = lock_panes_tests();
 
     // Deterministic URI-encoded tile IDs (including special chars `:`, `/`, space).
-    assert_eq!(tile_id_str("artifact", "a", None), "artifact:a");
+    // Matches `makeTileId = (kind, session, key = '') => [kind, session, key].map(encodeURIComponent).join(':')`.
+    assert_eq!(tile_id_str("artifact", "a", None), "artifact:a:");
     assert_eq!(tile_id_str("skill", "a", Some("x")), "skill:a:x");
     assert_eq!(
         tile_id_str("view", "", Some("/tasks/t-1?a=b c")),
@@ -317,7 +318,7 @@ fn tiles_deterministic_id_and_reuse_semantics() {
         decode_uri_component(&encode_uri_component("/tasks/a:b c?x=1&y=2")),
         "/tasks/a:b c?x=1&y=2"
     );
-    assert_eq!(tile_id(TileKind::TasksGraph, "s1", None), "tasksGraph:s1");
+    assert_eq!(tile_id(TileKind::TasksGraph, "s1", None), "tasksGraph:s1:");
     assert_eq!(parse_tile_kind("tasks-graph"), Some(TileKind::TasksGraph));
     assert_eq!(parse_tile_kind("new-task"), Some(TileKind::NewTask));
     assert_eq!(parse_tile_kind("job-terminal"), Some(TileKind::Terminals));
@@ -829,9 +830,26 @@ fn chat_tabs_drop_center_tabs_and_edge_splits_and_closing_active_focuses_neighbo
     let z_right = zone(&right_hit);
     assert!((z_right.w - right_hit.rect.w * 0.5).abs() < 1.0);
 
-    // Top edge band of pane `b` (below tabbar height ~32..36px -> wait: tabbar is top 36px,
-    // so tabbar hit-tests as Tab!).
-    let tabbar_hit = target_at(&s3, 500.0, 12.0).expect("tabbar hits pane b");
+    // Top edge band of single-tab pane `b` (no visible tabbar in Auto mode -> Top split).
+    let top_hit = target_at(&s3, 600.0, 12.0).expect("top edge hits pane b");
+    assert_eq!(top_hit.leaf, "b");
+    assert_eq!(top_hit.edge, DropEdge::Top);
+
+    // Over a multi-tab panel's visible tabbar (`[data-trellis-part="tabbar"]`) -> always Tab.
+    let mut s3_tabs = tiling(&["a", "b"]);
+    s3_tabs.panes.ws.set_viewport(800.0, 400.0);
+    let pb = panel_of(&s3_tabs, "b").id;
+    place_view(
+        &mut s3_tabs,
+        "b",
+        "b2".to_owned(),
+        DropEdge::Tab,
+        CHAT_TYPE,
+        chat_params("b2"),
+        None,
+    );
+    assert_eq!(panel_of(&s3_tabs, "b2").id, pb);
+    let tabbar_hit = target_at(&s3_tabs, 500.0, 12.0).expect("tabbar hits multi-tab pane b");
     assert_eq!(tabbar_hit.edge, DropEdge::Tab);
 
     // Sidebar drag lifecycle commits tab drop cleanly via `start_payload_drag` / `move_drag` / `end_drag`.
@@ -1885,6 +1903,7 @@ fn panes_tab_close_clicking_inactive_tab_close_closes_without_reordering_or_stra
     assert_eq!(s.panes.selected.as_deref(), Some(second.as_str()));
 
     // Also test 3 tabs (`t1`, `t2*`, `t3`) closing inactive `t3` leaves `t1|t2*` in exact order.
+    select_leaf(&mut s, "a");
     let f1 = tile_leaf(&open_file(&mut s, "f1", "a").unwrap());
     let f2 = tile_leaf(&open_file(&mut s, "f2", "a").unwrap());
     let f3 = tile_leaf(&open_file(&mut s, "f3", "a").unwrap());

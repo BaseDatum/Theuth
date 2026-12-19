@@ -1770,3 +1770,102 @@ fn empty_copy(t: &Tok, msg: &str) -> El {
             .color(t.muted_foreground),
     )
 }
+
+// ---------------------------------------------------------------------------
+// Approvals sheet (`ApprovalsSheet.tsx`)
+// ---------------------------------------------------------------------------
+
+pub fn view_approvals_sheet(s: &State, cx: &mut Cx<State>, session_id: &str) -> El {
+    let t = tok(cx);
+    let approvals: Vec<&crate::session::PendingApproval> = s
+        .session
+        .approvals
+        .values()
+        .filter(|a| a.session_id == session_id)
+        .collect();
+    let asks: Vec<&crate::session::PendingAsk> = s
+        .session
+        .asks
+        .values()
+        .filter(|a| a.session_id == session_id)
+        .collect();
+    let secrets: Vec<&crate::session::PendingSecret> = s
+        .session
+        .secrets
+        .values()
+        .filter(|a| a.session_id == session_id)
+        .collect();
+    let forms: Vec<&crate::session::PendingElementForm> = s
+        .session
+        .forms
+        .values()
+        .filter(|f| f.session_id == session_id)
+        .collect();
+
+    let total = approvals.len() + asks.len() + secrets.len() + forms.len();
+    let top = row()
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .child(icons::shield_alert(15.0, t.status_warning_fg))
+        .child(
+            text("Pending approvals")
+                .font(text_sm(weight::MEDIUM))
+                .color(t.foreground),
+        )
+        .child(badge(
+            cx,
+            total.to_string(),
+            if total > 0 {
+                BadgeVariant::Default
+            } else {
+                BadgeVariant::Secondary
+            },
+        ));
+
+    let ctx = crate::session::CardCtx {
+        session_id,
+        pane_leaf: "approvals-sheet",
+        read_only: false,
+        compact: true,
+        wide: false,
+        pane_width: 412.0,
+    };
+
+    let mut body = col()
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .gap(10.0)
+        .scroll(ScrollSpec::default());
+
+    if total == 0 {
+        body = body.child(empty_copy(&t, "No pending approvals for this session."));
+    } else {
+        for appr in approvals {
+            body = body.child(crate::session::approval_card::view(s, cx, &ctx, appr, None));
+        }
+        for ask in asks {
+            body = body.child(crate::session::ask_card::view_pending(s, cx, &ctx, ask, None));
+        }
+        for sec in secrets {
+            body = body.child(crate::session::secret_cards::view_request(s, cx, &ctx, sec, None));
+        }
+        for form in forms {
+            body = body.child(crate::session::element_form_card::view(s, cx, &ctx, &form.id, None));
+        }
+    }
+
+    col()
+        .key(format!("approvals-sheet/{session_id}"))
+        .w_full()
+        .h_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .padding(14.0)
+        .gap(10.0)
+        .child(top)
+        .child(body)
+}
+

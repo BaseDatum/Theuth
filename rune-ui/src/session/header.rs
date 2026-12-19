@@ -861,8 +861,7 @@ pub fn view(
                     .press_fill(t.accent)
                     .shrink_by(0.0)
                     .on_press(move |s: &mut State, _tx: &mut Tx| {
-                        s.session.open_sheet = Some((sid_pend.clone(), OpenSheet::Tools));
-                        sheets::fetch_tools(s, &sid_pend, false);
+                        s.session.open_sheet = Some((sid_pend.clone(), OpenSheet::Approvals));
                     })
                     .child(
                         el().size(6.0, 6.0)

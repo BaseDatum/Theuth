@@ -458,10 +458,22 @@ pub enum OpenSheet {
     Loadout,
     ContextView,
     Tools,
+    Approvals,
     Messaging,
     Jobs,
     ShareChat,
     Broadcast,
+}
+
+/// Decoupled request emitted by session cards (e.g. Runbook Note, BoardCard) and drained by
+/// `crate::app::poll` into `crate::panes::open_tile`, keeping `crate::session` free of `trellis`/`panes`.
+#[derive(Clone, Debug)]
+pub struct PaneOpenRequest {
+    pub kind: String,
+    pub host_session: String,
+    pub key: Option<String>,
+    pub title: String,
+    pub props: serde_json::Value,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -474,6 +486,7 @@ pub struct SessionState {
     pub open_sheet: Option<(String, OpenSheet)>,
     pub cells: cells::CellsState,
     pub media_lightboxes: BTreeMap<String, media_gallery::LightboxState>,
+    pub pending_pane_requests: Vec<PaneOpenRequest>,
 }
 
 pub fn start(s: &mut State) {

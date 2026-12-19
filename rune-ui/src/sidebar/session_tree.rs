@@ -716,6 +716,25 @@ pub(crate) fn local_utc_offset_ms() -> i64 {
     })
 }
 
+/// Cached local timezone abbreviation (e.g. `"PDT"`, `"EST"`, `"UTC"`), deterministic in headless mode.
+pub(crate) fn local_tz_abbr() -> &'static str {
+    if rune::is_headless() {
+        return "UTC";
+    }
+    static TZ_ABBR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TZ_ABBR.get_or_init(|| {
+        std::process::Command::new("date")
+            .arg("+%Z")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "UTC".to_owned())
+    })
+}
+
 /// Classify an RFC-3339 / ISO-8601 timestamp into `"Today"`, `"Yesterday"`, `"Previous 7 days"`, or `"Older"`,
 /// anchored to local midnight (matching `new Date(now).setHours(0, 0, 0, 0)` in React).
 fn day_group(iso: &str, now_ms: u64) -> &'static str {

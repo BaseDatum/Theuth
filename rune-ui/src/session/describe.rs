@@ -14,14 +14,14 @@ use crate::session::{Entry, EntryKind};
 // ---------------------------------------------------------------------------
 
 /// Minimum gap between adjacent entries that produces a `Row::Gap` divider.
-/// Lane contract specifies `>= 30 min` (`1_800_000` ms).
-pub const GAP_MS: u64 = 30 * 60 * 1_000;
+/// Matches `GAP_MS = 3_600_000` (60 min) in `crates/desktop/ui/src/lib/time.ts`.
+pub const GAP_MS: u64 = 60 * 60 * 1_000;
 
 const MINUTE_MS: u64 = 60_000;
 const HOUR_MS: u64 = 3_600_000;
 const DAY_MS: u64 = 86_400_000;
 
-/// Decomposed UTC civil date/time (days-from-civil / civil-from-days, Hinnant).
+/// Decomposed civil date/time (days-from-civil / civil-from-days, Hinnant).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CivilDateTime {
     pub year: i32,
@@ -35,8 +35,18 @@ pub struct CivilDateTime {
 
 impl CivilDateTime {
     pub fn from_unix_ms(ms: u64) -> Self {
-        let total_secs = (ms / 1_000) as i64;
-        let millis = (ms % 1_000) as u32;
+        Self::from_unix_ms_with_offset(ms, 0)
+    }
+
+    pub fn from_unix_ms_local(ms: u64) -> Self {
+        let offset_ms = crate::sidebar::session_tree::local_utc_offset_ms();
+        Self::from_unix_ms_with_offset(ms, offset_ms)
+    }
+
+    fn from_unix_ms_with_offset(ms: u64, offset_ms: i64) -> Self {
+        let shifted = (ms as i64).saturating_add(offset_ms);
+        let total_secs = shifted.div_euclid(1_000);
+        let millis = shifted.rem_euclid(1_000) as u32;
         let days = total_secs.div_euclid(86_400);
         let sod = total_secs.rem_euclid(86_400) as u32;
         let hour = sod / 3_600;
@@ -176,8 +186,8 @@ pub fn parse_rfc3339_ms(s: &str) -> Option<u64> {
 
 /// Format an instant for compact badges (`15:15`, `Yesterday · 15:15`, `12 Apr · 15:15`, `12 Apr 2025 · 15:15`).
 pub fn format_at_ms(at_ms: u64, now_ms: u64) -> String {
-    let dt = CivilDateTime::from_unix_ms(at_ms);
-    let now = CivilDateTime::from_unix_ms(now_ms);
+    let dt = CivilDateTime::from_unix_ms_local(at_ms);
+    let now = CivilDateTime::from_unix_ms_local(now_ms);
     let hhmm = dt.hhmm();
     if dt.same_day(now) {
         return hhmm;
@@ -209,8 +219,8 @@ pub fn gap_label_ms(prev_ms: u64, next_ms: u64, now_ms: u64) -> Option<String> {
     if delta < GAP_MS {
         return None;
     }
-    let prev_dt = CivilDateTime::from_unix_ms(prev_ms);
-    let next_dt = CivilDateTime::from_unix_ms(next_ms);
+    let prev_dt = CivilDateTime::from_unix_ms_local(prev_ms);
+    let next_dt = CivilDateTime::from_unix_ms_local(next_ms);
     if !prev_dt.same_day(next_dt) {
         return Some(format_at_ms(next_ms, now_ms));
     }

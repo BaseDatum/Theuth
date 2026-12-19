@@ -120,12 +120,28 @@ pub fn end_shell(s: &State, id: &str) {
     }
 }
 
-/// True when closing `tile` should also end its backing shell PTY (`endsOnClose: true` on a
-/// `/terminals/<id>` view tile). Mirrors `endsShellOnClose` in `lib/tile-shell.ts`.
-pub fn ends_shell_on_close(tile: &TileRecord) -> bool {
-    if tile.kind != TileKind::View {
-        return false;
+fn shell_id_of_tile(tile: &TileRecord) -> Option<String> {
+    match tile.kind {
+        TileKind::View => tile
+            .props
+            .get("path")
+            .and_then(|v| v.as_str())
+            .and_then(terminal_of_path),
+        TileKind::Terminals => tile
+            .props
+            .get("shell")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| (!tile.key.is_empty()).then(|| tile.key.clone())),
+        _ => None,
     }
+}
+
+/// True when closing `tile` should also end its backing shell PTY (`endsOnClose: true` on a
+/// `/terminals/<id>` view tile or `Terminals` tile, unless handed off via [`keep_shell_on_close`]).
+/// Mirrors `endsShellOnClose` in `lib/tile-shell.ts`.
+pub fn ends_shell_on_close(tile: &TileRecord) -> bool {
     let ends = tile
         .props
         .get("endsOnClose")
@@ -134,11 +150,15 @@ pub fn ends_shell_on_close(tile: &TileRecord) -> bool {
     if !ends {
         return false;
     }
-    tile.props
-        .get("path")
-        .and_then(|v| v.as_str())
-        .and_then(terminal_of_path)
-        .is_some()
+    let Some(id) = shell_id_of_tile(tile) else {
+        return false;
+    };
+    if let Ok(reg) = registry().lock() {
+        if reg.handed_off.contains(&id) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Called when a tile leaf is closed from the workspace: if it is a spawned terminal view with
@@ -147,12 +167,7 @@ pub fn handle_tile_closed(s: &State, tile: &TileRecord) {
     if !ends_shell_on_close(tile) {
         return;
     }
-    let Some(id) = tile
-        .props
-        .get("path")
-        .and_then(|v| v.as_str())
-        .and_then(terminal_of_path)
-    else {
+    let Some(id) = shell_id_of_tile(tile) else {
         return;
     };
     let handed_off = if let Ok(mut reg) = registry().lock() {

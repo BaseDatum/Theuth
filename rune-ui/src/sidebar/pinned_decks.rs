@@ -150,13 +150,28 @@ fn deck_live_dot(t: Tok, deck: &DeckSummary) -> Option<(Color, &'static str)> {
     }
 }
 
-/// Record a non-panicking TODO notice when opening an unported Deck surface.
-fn open_deck_stub(s: &mut State, deck_id: String, label: String) {
+/// Open a pinned Deck inside a pane (`TileKind::Deck`).
+fn open_deck_stub(s: &mut State, deck_id: String, label: String, tx: &mut Tx) {
     s.sidebar.desks.deck_menu_id = None;
     s.sidebar.shell.active_nav_stub = Some(format!("deck:{deck_id}"));
-    s.new_chat.status_notice = Some(format!(
-        "TODO: Deck view \"{label}\" ({deck_id}) is not ported yet"
-    ));
+    let host = match &s.route {
+        crate::app::Route::Session(id) => id.clone(),
+        crate::app::Route::NewChat => s.panes.focused.clone().unwrap_or_default(),
+    };
+    crate::panes::open_tile(
+        s,
+        crate::panes::TileKind::Deck,
+        host.clone(),
+        Some(deck_id.clone()),
+        label,
+        serde_json::json!({ "deck_id": deck_id, "id": deck_id }),
+        Some(crate::panes::DropEdge::Right),
+        tx,
+    );
+    if matches!(s.route, crate::app::Route::NewChat) {
+        s.route = crate::app::Route::Session(host);
+    }
+    tx.instant();
 }
 
 /// Unpin a Deck via `methods::DeckPinSet` with optimistic UI update and rollback on failure.
@@ -220,11 +235,12 @@ fn pinned_deck_menu_entries(
         format!("{menu_key}/open"),
         "Open",
         DropdownMenuItemProps::default().icon(icons::external_link(14.0, t.fg_secondary)),
-        move |s: &mut State, _tx: &mut Tx| {
-            open_deck_stub(s, open_id.clone(), open_label.clone());
+        move |s: &mut State, tx: &mut Tx| {
+            open_deck_stub(s, open_id.clone(), open_label.clone(), tx);
         },
     );
 
+    let pane_id = deck_id.to_owned();
     let pane_label = label.to_owned();
     let pane_item = dropdown_menu_item(
         cx,
@@ -232,14 +248,12 @@ fn pinned_deck_menu_entries(
         format!("{menu_key}/open-pane"),
         "Open in new pane",
         DropdownMenuItemProps::default().icon(icons::columns_2(14.0, t.fg_secondary)),
-        move |s: &mut State, _tx: &mut Tx| {
-            s.sidebar.desks.deck_menu_id = None;
-            s.new_chat.status_notice = Some(format!(
-                "TODO: Open \"{pane_label}\" in split pane is not ported yet"
-            ));
+        move |s: &mut State, tx: &mut Tx| {
+            open_deck_stub(s, pane_id.clone(), pane_label.clone(), tx);
         },
     );
 
+    let win_id = deck_id.to_owned();
     let win_label = label.to_owned();
     let win_item = dropdown_menu_item(
         cx,
@@ -247,11 +261,32 @@ fn pinned_deck_menu_entries(
         format!("{menu_key}/open-window"),
         "Open in new window",
         DropdownMenuItemProps::default().icon(icons::app_window(14.0, t.fg_secondary)),
-        move |s: &mut State, _tx: &mut Tx| {
+        move |s: &mut State, tx: &mut Tx| {
             s.sidebar.desks.deck_menu_id = None;
-            s.new_chat.status_notice = Some(format!(
-                "TODO: Pop-out window for \"{win_label}\" is not ported yet"
-            ));
+            let host = match &s.route {
+                crate::app::Route::Session(id) => id.clone(),
+                crate::app::Route::NewChat => s.panes.focused.clone().unwrap_or_default(),
+            };
+            let tile_id = crate::panes::lib_tiles::tile_id(
+                crate::panes::TileKind::Deck,
+                &host,
+                Some(&win_id),
+            );
+            s.panes.tiles.insert(
+                tile_id.clone(),
+                crate::panes::TileRecord {
+                    id: tile_id.clone(),
+                    kind: crate::panes::TileKind::Deck,
+                    host_session: host,
+                    key: win_id.clone(),
+                    title: win_label.clone(),
+                    subtitle: None,
+                    props: serde_json::json!({ "deck_id": win_id, "id": win_id }),
+                    arrived_at_ms: crate::composer_meta::money::now_ms() as f64,
+                },
+            );
+            crate::panes::popout::open_popout(s, crate::panes::PopoutTarget::Tile(tile_id), tx);
+            tx.instant();
         },
     );
 
@@ -396,8 +431,8 @@ pub fn pinned_decks_rows(s: &State, cx: &mut Cx<State>) -> Option<El> {
             label,
             active,
             trailing,
-            move |s: &mut State, _tx: &mut Tx| {
-                open_deck_stub(s, press_id.clone(), press_label.clone());
+            move |s: &mut State, tx: &mut Tx| {
+                open_deck_stub(s, press_id.clone(), press_label.clone(), tx);
             },
         );
 
@@ -494,8 +529,8 @@ pub fn pinned_decks_rail(s: &State, cx: &mut Cx<State>) -> Option<El> {
             .focusable(true)
             .focus_ring(2.0, 0.0, t.sidebar_ring)
             .press_on_return()
-            .on_press(move |s: &mut State, _tx: &mut Tx| {
-                open_deck_stub(s, press_id.clone(), press_label.clone());
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                open_deck_stub(s, press_id.clone(), press_label.clone(), tx);
             })
             .on_secondary_press(move |s: &mut State, _pt, _tx: &mut Tx| {
                 s.sidebar.desks.deck_menu_id = Some(ctx_id.clone());

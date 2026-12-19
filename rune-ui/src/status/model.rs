@@ -343,11 +343,11 @@ pub fn format_rate(rate: f32) -> String {
     }
 }
 
-/// Format Unix epoch milliseconds as `HH:MM` (24-hour UTC fallback when local offset is
-/// unavailable; matches `NoticeHistory.tsx:hhmm` structure).
+/// Format Unix epoch milliseconds as local `HH:MM` (matches `NoticeHistory.tsx:hhmm`).
 pub fn hhmm(ms: u64) -> String {
-    let total_secs = ms / 1_000;
-    let secs_in_day = total_secs % 86_400;
+    let offset_ms = crate::sidebar::session_tree::local_utc_offset_ms();
+    let shifted_secs = (ms as i64).saturating_add(offset_ms).div_euclid(1_000);
+    let secs_in_day = shifted_secs.rem_euclid(86_400) as u64;
     let h = secs_in_day / 3_600;
     let m = (secs_in_day % 3_600) / 60;
     format!("{h:02}:{m:02}")

@@ -181,10 +181,25 @@ pub(crate) fn sidebar_row_actions_at(
         .fill(Color::TRANSPARENT)
         .hover_fill(t.accent)
         .press_fill(t.accent)
-        .on_press(move |s: &mut State, _tx: &mut Tx| {
-            s.new_chat.status_notice = Some(format!(
-                "TODO: open {title} ({path}) in split pane not yet ported"
-            ));
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            let host = match &s.route {
+                Route::Session(id) => id.clone(),
+                Route::NewChat => s.panes.focused.clone().unwrap_or_default(),
+            };
+            crate::panes::open_tile(
+                s,
+                crate::panes::TileKind::View,
+                host.clone(),
+                Some(path.to_owned()),
+                title.to_owned(),
+                serde_json::json!({ "path": path }),
+                Some(crate::panes::DropEdge::Right),
+                tx,
+            );
+            if matches!(s.route, Route::NewChat) {
+                s.route = Route::Session(host);
+            }
+            tx.instant();
         })
         .child(icons::columns_2(14.0, t.fg_tertiary).group_color(t.foreground));
 
@@ -209,10 +224,31 @@ pub(crate) fn sidebar_row_actions_at(
         .fill(Color::TRANSPARENT)
         .hover_fill(t.accent)
         .press_fill(t.accent)
-        .on_press(move |s: &mut State, _tx: &mut Tx| {
-            s.new_chat.status_notice = Some(format!(
-                "TODO: open {title} ({path}) in new window not yet ported"
-            ));
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            let host = match &s.route {
+                Route::Session(id) => id.clone(),
+                Route::NewChat => s.panes.focused.clone().unwrap_or_default(),
+            };
+            let tile_id = crate::panes::lib_tiles::tile_id(
+                crate::panes::TileKind::View,
+                &host,
+                Some(path),
+            );
+            s.panes.tiles.insert(
+                tile_id.clone(),
+                crate::panes::TileRecord {
+                    id: tile_id.clone(),
+                    kind: crate::panes::TileKind::View,
+                    host_session: host,
+                    key: path.to_owned(),
+                    title: title.to_owned(),
+                    subtitle: None,
+                    props: serde_json::json!({ "path": path }),
+                    arrived_at_ms: crate::composer_meta::money::now_ms() as f64,
+                },
+            );
+            crate::panes::popout::open_popout(s, crate::panes::PopoutTarget::Tile(tile_id), tx);
+            tx.instant();
         })
         .child(icons::app_window(14.0, t.fg_tertiary).group_color(t.foreground));
 
@@ -255,10 +291,13 @@ pub fn sidebar_popout_button(t: Tok, key: &str, session_id: String) -> El {
         .hover_fill(t.accent.alpha(0.5))
         .press_fill(t.accent)
         .group_opacity(0.0, 1.0)
-        .on_press(move |s: &mut State, _tx: &mut Tx| {
-            s.new_chat.status_notice = Some(format!(
-                "TODO: pop out session {session_id} in new window not yet ported"
-            ));
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            crate::panes::popout::open_popout(
+                s,
+                crate::panes::PopoutTarget::Session(session_id.clone()),
+                tx,
+            );
+            tx.instant();
         })
         .child(icons::app_window(14.0, t.fg_tertiary).group_color(t.foreground));
 

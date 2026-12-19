@@ -356,7 +356,9 @@ pub fn view_board(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entr
         let preview_key = format!("board-preview:{bid}");
         let open_preview = s.ui.is_open(&preview_key);
         let pk_toggle = preview_key.clone();
-        let bid_win = bid.clone();
+        let bid_pane = bid.clone();
+        let host_sid = ctx.session_id.to_owned();
+        let board_title = title.clone();
         hdr = hdr
             .child(
                 button(
@@ -379,9 +381,18 @@ pub fn view_board(s: &State, cx: &mut Cx<State>, ctx: &CardCtx<'_>, entry: &Entr
                     ButtonSize::IconXs,
                 )
                 .key(format!("{key_prefix}/open-win"))
-                .help("Open in new window")
-                .on_press(move |_s: &mut State, tx: &mut Tx| {
-                    let _ = tx.open_url(&format!("theuth://board/{bid_win}"));
+                .help("Open board in pane")
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.session
+                        .pending_pane_requests
+                        .push(crate::session::PaneOpenRequest {
+                            kind: "whiteboard".to_string(),
+                            host_session: host_sid.clone(),
+                            key: Some(bid_pane.clone()),
+                            title: board_title.clone(),
+                            props: serde_json::json!({ "id": bid_pane, "board_id": bid_pane }),
+                        });
+                    tx.instant();
                 }),
             );
     }
