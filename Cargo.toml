@@ -739,6 +739,11 @@ ptts = { path = "vendor/ptts" }
 # a default one) and `TenVad::new_in(&Environment)`, which `voice::vad` calls with `models::onnx::env`.
 # Drop when a wavekat-vad release builds against ort rc.14+.
 wavekat-vad = { path = "vendor/wavekat-vad" }
+# microsandbox 0.8.5 embeds its runtime bundle (36 MB) as a `const`, which every crate that polls the
+# SDK's setup futures (`sandbox`) copies: `t` carried it twice with one codegen unit per crate, three
+# times with 16. `vendor/microsandbox` = crates.io 0.8.5 with that item a `static` (one copy).
+# Drop when an upstream release makes it a `static`.
+microsandbox = { path = "vendor/microsandbox" }
 
 # maiyulao-cad's geo-polygonize-core 1.3 requests geo 0.32, whose i_overlay range clashes with
 # curvo's; git dependency patches do not propagate, so point crates.io `geo` 0.32 at maiyulao-cad's
@@ -799,13 +804,6 @@ strip = "symbols"
 
 [profile.release.package."*"]
 codegen-units = 16
-
-# The microsandbox SDK embeds its 28.5 MB runtime archive as a `const` (`include_bytes!`), which
-# rustc materialises once per codegen unit that touches it: with the default 16 units the release
-# `t` carried four copies (+114 MiB, F6 measured). One unit for that crate = one copy. A crate that
-# polls its setup futures (`sandbox`) instantiates them and carries one more copy.
-[profile.release.package.microsandbox]
-codegen-units = 1
 
 # The lite `t` (headless nodes, `--no-default-features --features lite -p theuth`): symbols stripped
 # and thin LTO.
